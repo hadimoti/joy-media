@@ -18,8 +18,9 @@ export interface MaskVisionModelInventoryStatus {
   readonly features: readonly VisionFeatureStatus[];
 }
 
-export type WorkerModelInventoryItem =
-  NonNullable<BrowserWorker['modelInventory']>['models'][number];
+export type WorkerModelInventoryItem = NonNullable<
+  BrowserWorker['modelInventory']
+>['models'][number];
 
 function isPinnedDigest(value: string | undefined): value is string {
   return value !== undefined && /^[a-f0-9]{64}$/i.test(value);

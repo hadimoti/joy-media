@@ -88,85 +88,96 @@ describe('BrowserControlPlaneClient local speech jobs', () => {
     modelId: 'faster-whisper-large-v3-turbo',
   };
 
-  it.each(['valid', 'missing', 'wrong-job', 'wrong-asset'])('reads a transcription receipt for %s', async (mode) => {
-    const bytes = new TextEncoder().encode(
-      JSON.stringify({
-        language: 'fa-IR',
-        ...(mode === 'missing' ? {} : { sourceInput: { version: 1,
-          jobId: mode === 'wrong-job' ? 'wrong' : 'desktop-speech-1',
-          assetId: mode === 'wrong-asset' ? 'wrong' : 'asset-speech', sha256: 'b'.repeat(64), bytes: 123 } }),
-        words: [{ text: 'سلام', startUs: 0, endUs: 400_000, confidence: 0.9 }],
-        speakers: [],
-        provenance: {
-          providerId: 'local',
-          modelId: 'faster-whisper-large-v3-turbo',
-          createdAt: '2026-11-22T00:00:00.000Z',
-        },
-      }),
-    );
-    const invoke = vi.fn(async (channel: string) => {
-      if (channel === 'desktop.media.speech.run') return { jobId: 'desktop-speech-1' };
-      if (channel === 'desktop.media.job.status') {
-        return {
-          id: 'desktop-speech-1',
-          jobType: 'speech.transcribe',
-          status: 'done',
-          progress: 100,
-          cancelRequested: false,
-          derivative: {
-            sha256: 'a'.repeat(64),
-            bytes: bytes.byteLength,
-            mimeType: 'application/json',
+  it.each(['valid', 'missing', 'wrong-job', 'wrong-asset'])(
+    'reads a transcription receipt for %s',
+    async (mode) => {
+      const bytes = new TextEncoder().encode(
+        JSON.stringify({
+          language: 'fa-IR',
+          ...(mode === 'missing'
+            ? {}
+            : {
+                sourceInput: {
+                  version: 1,
+                  jobId: mode === 'wrong-job' ? 'wrong' : 'desktop-speech-1',
+                  assetId: mode === 'wrong-asset' ? 'wrong' : 'asset-speech',
+                  sha256: 'b'.repeat(64),
+                  bytes: 123,
+                },
+              }),
+          words: [{ text: 'سلام', startUs: 0, endUs: 400_000, confidence: 0.9 }],
+          speakers: [],
+          provenance: {
+            providerId: 'local',
+            modelId: 'faster-whisper-large-v3-turbo',
+            createdAt: '2026-11-22T00:00:00.000Z',
           },
-        };
-      }
-      if (channel === 'desktop.media.derivative.transfer.begin') {
-        return {
-          transferId: 'transfer-1',
-          mimeType: 'application/json',
-          sha256: 'a'.repeat(64),
-          size: bytes.byteLength,
-          chunkBytes: bytes.byteLength,
-        };
-      }
-      if (channel === 'desktop.media.derivative.transfer.chunk') {
-        return { offset: 0, bytes };
-      }
-      if (channel === 'desktop.media.derivative.transfer.finish') {
-        return { sha256: 'a'.repeat(64), size: bytes.byteLength };
-      }
-      return {};
-    });
-    const client = new BrowserControlPlaneClient({ invoke } as DesktopMediaBridge);
-    const progress: number[] = [];
+        }),
+      );
+      const invoke = vi.fn(async (channel: string) => {
+        if (channel === 'desktop.media.speech.run') return { jobId: 'desktop-speech-1' };
+        if (channel === 'desktop.media.job.status') {
+          return {
+            id: 'desktop-speech-1',
+            jobType: 'speech.transcribe',
+            status: 'done',
+            progress: 100,
+            cancelRequested: false,
+            derivative: {
+              sha256: 'a'.repeat(64),
+              bytes: bytes.byteLength,
+              mimeType: 'application/json',
+            },
+          };
+        }
+        if (channel === 'desktop.media.derivative.transfer.begin') {
+          return {
+            transferId: 'transfer-1',
+            mimeType: 'application/json',
+            sha256: 'a'.repeat(64),
+            size: bytes.byteLength,
+            chunkBytes: bytes.byteLength,
+          };
+        }
+        if (channel === 'desktop.media.derivative.transfer.chunk') {
+          return { offset: 0, bytes };
+        }
+        if (channel === 'desktop.media.derivative.transfer.finish') {
+          return { sha256: 'a'.repeat(64), size: bytes.byteLength };
+        }
+        return {};
+      });
+      const client = new BrowserControlPlaneClient({ invoke } as DesktopMediaBridge);
+      const progress: number[] = [];
 
-    const pending = client.runLocalTranscription(
-      'project-speech',
-      'asset-speech',
-      request,
-      undefined,
-      (percent) => progress.push(percent),
-      { projectId: 'folder-project', revision: 'revision-1' },
-    );
+      const pending = client.runLocalTranscription(
+        'project-speech',
+        'asset-speech',
+        request,
+        undefined,
+        (percent) => progress.push(percent),
+        { projectId: 'folder-project', revision: 'revision-1' },
+      );
 
-    if (mode === 'wrong-job' || mode === 'wrong-asset') {
-      await expect(pending).rejects.toThrow('invalid speech source receipt');
-      return;
-    }
-    const transcript = await pending;
-    expect(transcript.sourceInput?.sha256).toBe(mode === 'valid' ? 'b'.repeat(64) : undefined);
-    expect(invoke).toHaveBeenCalledWith('desktop.media.speech.run', {
-      jobType: 'speech.transcribe',
-      refId: 'asset-speech',
-      payload: request,
-      folderSource: { projectId: 'folder-project', revision: 'revision-1' },
-    });
-    expect(transcript.words[0]?.text).toBe('سلام');
-    expect(progress).toEqual([100]);
-    expect(invoke).toHaveBeenCalledWith('desktop.media.derivative.transfer.finish', {
-      transferId: 'transfer-1',
-    });
-  });
+      if (mode === 'wrong-job' || mode === 'wrong-asset') {
+        await expect(pending).rejects.toThrow('invalid speech source receipt');
+        return;
+      }
+      const transcript = await pending;
+      expect(transcript.sourceInput?.sha256).toBe(mode === 'valid' ? 'b'.repeat(64) : undefined);
+      expect(invoke).toHaveBeenCalledWith('desktop.media.speech.run', {
+        jobType: 'speech.transcribe',
+        refId: 'asset-speech',
+        payload: request,
+        folderSource: { projectId: 'folder-project', revision: 'revision-1' },
+      });
+      expect(transcript.words[0]?.text).toBe('سلام');
+      expect(progress).toEqual([100]);
+      expect(invoke).toHaveBeenCalledWith('desktop.media.derivative.transfer.finish', {
+        transferId: 'transfer-1',
+      });
+    },
+  );
 
   it('sends only one cancellation request and ignores the late poll result', async () => {
     let finishStatus!: (value: unknown) => void;

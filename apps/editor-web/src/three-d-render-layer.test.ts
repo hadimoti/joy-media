@@ -30,7 +30,11 @@ function sceneFixture(sceneId = 'scene-orbit') {
     sceneId,
     sourceRefs: ['allocation/0-product.glb'],
     camera: { position: [1, 2, 6] as const, target: [0, 0, 0] as const },
-    model: { position: [0, 0, 0] as const, rotation: [0, 0, 0] as const, scale: [1, 1, 1] as const },
+    model: {
+      position: [0, 0, 0] as const,
+      rotation: [0, 0, 0] as const,
+      scale: [1, 1, 1] as const,
+    },
     light: { intensity: 1, color: '#ffffff' },
     material: { colors: [] },
     futureSettings: { nested: ['preserve', 42] },
@@ -42,22 +46,41 @@ function sessionFixture() {
   const storage = new Map<string, string>();
   const futureTimeline = {
     schemaVersion: 2 as const,
-    items: [{ id: 'future-item', compositionId: 'root', trackId: 'Video 1',
-      elementKind: 'video' as const, startUs: 0, durationUs: 1_000_000,
-      source: { kind: 'asset' as const, id: 'asset-intro' }, withinTrackOrder: 0,
-      futureItemField: { preserve: true } }],
+    items: [
+      {
+        id: 'future-item',
+        compositionId: 'root',
+        trackId: 'Video 1',
+        elementKind: 'video' as const,
+        startUs: 0,
+        durationUs: 1_000_000,
+        source: { kind: 'asset' as const, id: 'asset-intro' },
+        withinTrackOrder: 0,
+        futureItemField: { preserve: true },
+      },
+    ],
     futureTimelineField: { preserve: true },
   };
-  const visual = { ...seed.visual, pluginData: { ...seed.visual.pluginData,
-    'future.plugin': { retained: true },
-    'joy.clipObjects': { futureBinding: { preserve: ['unknown'] } },
-    'joy.timelineElementKinds': { futureClip: 'future-kind' },
-  }, universalTimeline: futureTimeline, futureProjectField: { preserve: true } };
+  const visual = {
+    ...seed.visual,
+    pluginData: {
+      ...seed.visual.pluginData,
+      'future.plugin': { retained: true },
+      'joy.clipObjects': { futureBinding: { preserve: ['unknown'] } },
+      'joy.timelineElementKinds': { futureClip: 'future-kind' },
+    },
+    universalTimeline: futureTimeline,
+    futureProjectField: { preserve: true },
+  };
   return new EditorSession(
     {
       getItem: (key) => storage.get(key) ?? null,
-      setItem: (key, value) => { storage.set(key, value); },
-      removeItem: (key) => { storage.delete(key); },
+      setItem: (key, value) => {
+        storage.set(key, value);
+      },
+      removeItem: (key) => {
+        storage.delete(key);
+      },
     },
     seed.timeline,
     visual,
@@ -135,44 +158,95 @@ describe('buildThreeDRenderLayerInsertion', () => {
 
   it('refuses opaque saved scene data instead of replacing it', () => {
     const seed = buildTimelineElementsShowcase();
-    const project = { ...seed.visual, pluginData: { ...seed.visual.pluginData,
-      [THREE_D_PLUGIN_KEY]: { 'scene-orbit': { futureOnly: { keep: true } } } } };
+    const project = {
+      ...seed.visual,
+      pluginData: {
+        ...seed.visual.pluginData,
+        [THREE_D_PLUGIN_KEY]: { 'scene-orbit': { futureOnly: { keep: true } } },
+      },
+    };
     const before = structuredClone(project);
-    expect(() => buildThreeDRenderLayerInsertion({
-      timeline: seed.timeline, project, playheadUs: 0, token: 'new',
-      asset: { assetId: 'new-render', displayName: 'Render', bytes: 1, mimeType: 'image/png',
-        scene: sceneFixture() },
-    })).toThrow(/already.*import/i);
+    expect(() =>
+      buildThreeDRenderLayerInsertion({
+        timeline: seed.timeline,
+        project,
+        playheadUs: 0,
+        token: 'new',
+        asset: {
+          assetId: 'new-render',
+          displayName: 'Render',
+          bytes: 1,
+          mimeType: 'image/png',
+          scene: sceneFixture(),
+        },
+      }),
+    ).toThrow(/already.*import/i);
     expect(project).toEqual(before);
   });
 
   it('refuses a scene ID already present under a different saved key', () => {
     const seed = buildTimelineElementsShowcase();
-    const project = { ...seed.visual, pluginData: { ...seed.visual.pluginData,
-      [THREE_D_PLUGIN_KEY]: { 'legacy-key': sceneFixture() } } };
+    const project = {
+      ...seed.visual,
+      pluginData: {
+        ...seed.visual.pluginData,
+        [THREE_D_PLUGIN_KEY]: { 'legacy-key': sceneFixture() },
+      },
+    };
     const before = structuredClone(project);
-    expect(() => buildThreeDRenderLayerInsertion({
-      timeline: seed.timeline, project, playheadUs: 0, token: 'new',
-      asset: { assetId: 'new-render', displayName: 'Render', bytes: 1, mimeType: 'image/png',
-        scene: sceneFixture() },
-    })).toThrow(/already.*import/i);
+    expect(() =>
+      buildThreeDRenderLayerInsertion({
+        timeline: seed.timeline,
+        project,
+        playheadUs: 0,
+        token: 'new',
+        asset: {
+          assetId: 'new-render',
+          displayName: 'Render',
+          bytes: 1,
+          mimeType: 'image/png',
+          scene: sceneFixture(),
+        },
+      }),
+    ).toThrow(/already.*import/i);
     expect(project).toEqual(before);
   });
 
   it('refuses a collision for a fallback scene ID or an existing opaque clip binding', () => {
     const seed = buildTimelineElementsShowcase();
     const asset = { assetId: 'new-render', displayName: 'Render', bytes: 1, mimeType: 'image/png' };
-    const withScene = { ...seed.visual, pluginData: { ...seed.visual.pluginData,
-      [THREE_D_PLUGIN_KEY]: { 'scene-new': { unknown: true } } } };
-    expect(() => buildThreeDRenderLayerInsertion({
-      timeline: seed.timeline, project: withScene, playheadUs: 0, token: 'new', asset,
-    })).toThrow(/already.*import/i);
-    const withBinding = { ...seed.visual, pluginData: { ...seed.visual.pluginData,
-      'joy.clipObjects': { 'clip-scene3d-new': { future: true } } } };
-    expect(() => buildThreeDRenderLayerInsertion({
-      timeline: seed.timeline, project: withBinding, playheadUs: 0, token: 'new',
-      asset: { ...asset, scene: sceneFixture('different') },
-    })).toThrow(/layer ID already.*try/i);
+    const withScene = {
+      ...seed.visual,
+      pluginData: {
+        ...seed.visual.pluginData,
+        [THREE_D_PLUGIN_KEY]: { 'scene-new': { unknown: true } },
+      },
+    };
+    expect(() =>
+      buildThreeDRenderLayerInsertion({
+        timeline: seed.timeline,
+        project: withScene,
+        playheadUs: 0,
+        token: 'new',
+        asset,
+      }),
+    ).toThrow(/already.*import/i);
+    const withBinding = {
+      ...seed.visual,
+      pluginData: {
+        ...seed.visual.pluginData,
+        'joy.clipObjects': { 'clip-scene3d-new': { future: true } },
+      },
+    };
+    expect(() =>
+      buildThreeDRenderLayerInsertion({
+        timeline: seed.timeline,
+        project: withBinding,
+        playheadUs: 0,
+        token: 'new',
+        asset: { ...asset, scene: sceneFixture('different') },
+      }),
+    ).toThrow(/layer ID already.*try/i);
     expect(withBinding.pluginData['joy.clipObjects']).toEqual({
       'clip-scene3d-new': { future: true },
     });
@@ -182,13 +256,25 @@ describe('buildThreeDRenderLayerInsertion', () => {
     'refuses an unsupported scene data container without changing it (%s)',
     ({ value }) => {
       const seed = buildTimelineElementsShowcase();
-      const project = { ...seed.visual, pluginData: { ...seed.visual.pluginData,
-        [THREE_D_PLUGIN_KEY]: value } };
-      expect(() => buildThreeDRenderLayerInsertion({
-        timeline: seed.timeline, project, playheadUs: 0, token: 'new',
-        asset: { assetId: 'new-render', displayName: 'Render', bytes: 1, mimeType: 'image/png',
-          scene: sceneFixture() },
-      })).toThrow(/scene data.*unsupported/i);
+      const project = {
+        ...seed.visual,
+        pluginData: { ...seed.visual.pluginData, [THREE_D_PLUGIN_KEY]: value },
+      };
+      expect(() =>
+        buildThreeDRenderLayerInsertion({
+          timeline: seed.timeline,
+          project,
+          playheadUs: 0,
+          token: 'new',
+          asset: {
+            assetId: 'new-render',
+            displayName: 'Render',
+            bytes: 1,
+            mimeType: 'image/png',
+            scene: sceneFixture(),
+          },
+        }),
+      ).toThrow(/scene data.*unsupported/i);
       expect(project.pluginData[THREE_D_PLUGIN_KEY]).toEqual(value);
     },
   );
@@ -198,18 +284,45 @@ describe('production 3D render insertion', () => {
   it('refuses re-adding a scene before persisting media and preserves the original state', async () => {
     const session = sessionFixture();
     const media = new Map<string, string>();
-    const firstAsset = { assetId: 'first-render', displayName: 'First', bytes: 5,
-      mimeType: 'image/png', scene: sceneFixture() };
-    await addThreeDRenderLayer({ session, playheadUs: 0, token: 'first', asset: firstAsset,
-      persist: async () => { media.set('first-render', 'first'); return { sha256: 'a'.repeat(64) }; } });
+    const firstAsset = {
+      assetId: 'first-render',
+      displayName: 'First',
+      bytes: 5,
+      mimeType: 'image/png',
+      scene: sceneFixture(),
+    };
+    await addThreeDRenderLayer({
+      session,
+      playheadUs: 0,
+      token: 'first',
+      asset: firstAsset,
+      persist: async () => {
+        media.set('first-render', 'first');
+        return { sha256: 'a'.repeat(64) };
+      },
+    });
     const visualBefore = structuredClone(session.visualProject);
     const timelineBefore = structuredClone(session.timelineProject);
-    const persistAgain = vi.fn(async () => { media.set('second-render', 'second'); return { sha256: 'b'.repeat(64) }; });
+    const persistAgain = vi.fn(async () => {
+      media.set('second-render', 'second');
+      return { sha256: 'b'.repeat(64) };
+    });
     const beforeDispatch = vi.fn();
 
-    await expect(addThreeDRenderLayer({ session, playheadUs: 0, token: 'second',
-      asset: { ...firstAsset, assetId: 'second-render', scene: { ...sceneFixture(), light: { intensity: 3, color: '#000000' } } },
-      persist: persistAgain, beforeDispatch })).rejects.toThrow(/already.*import/i);
+    await expect(
+      addThreeDRenderLayer({
+        session,
+        playheadUs: 0,
+        token: 'second',
+        asset: {
+          ...firstAsset,
+          assetId: 'second-render',
+          scene: { ...sceneFixture(), light: { intensity: 3, color: '#000000' } },
+        },
+        persist: persistAgain,
+        beforeDispatch,
+      }),
+    ).rejects.toThrow(/already.*import/i);
     expect(persistAgain).not.toHaveBeenCalled();
     expect(beforeDispatch).not.toHaveBeenCalled();
     expect(session.visualProject).toEqual(visualBefore);
@@ -225,33 +338,50 @@ describe('production 3D render insertion', () => {
       futureClip: 'future-kind',
     });
     expect(session.visualProject.universalTimeline).toMatchObject({
-      schemaVersion: 2, futureTimelineField: { preserve: true },
+      schemaVersion: 2,
+      futureTimelineField: { preserve: true },
       items: [expect.objectContaining({ futureItemField: { preserve: true } }), expect.anything()],
     });
     expect(session.visualProject).toMatchObject({ futureProjectField: { preserve: true } });
     expect([...media.entries()]).toEqual([['first-render', 'first']]);
 
     const persistCollision = vi.fn(async () => ({ sha256: 'b'.repeat(64) }));
-    await expect(addThreeDRenderLayer({ session, playheadUs: 0, token: 'second',
-      asset: { ...firstAsset, scene: sceneFixture('fresh-scene') }, persist: persistCollision,
-    })).rejects.toThrow(/media ID already.*try/i);
+    await expect(
+      addThreeDRenderLayer({
+        session,
+        playheadUs: 0,
+        token: 'second',
+        asset: { ...firstAsset, scene: sceneFixture('fresh-scene') },
+        persist: persistCollision,
+      }),
+    ).rejects.toThrow(/media ID already.*try/i);
     expect(persistCollision).not.toHaveBeenCalled();
 
-    await addThreeDRenderLayer({ session, playheadUs: 0, token: 'second',
+    await addThreeDRenderLayer({
+      session,
+      playheadUs: 0,
+      token: 'second',
       asset: { ...firstAsset, assetId: 'second-render', scene: sceneFixture('fresh-scene') },
-      persist: persistAgain });
+      persist: persistAgain,
+    });
     expect(session.visualProject.pluginData[THREE_D_PLUGIN_KEY]).toMatchObject({
       'scene-orbit': { futureSettings: { nested: ['preserve', 42] } },
       'fresh-scene': { sceneId: 'fresh-scene' },
     });
-    expect(session.visualProject.assets['first-render']).toEqual(visualBefore.assets['first-render']);
+    expect(session.visualProject.assets['first-render']).toEqual(
+      visualBefore.assets['first-render'],
+    );
     expect(session.visualProject.pluginData['joy.clipObjects']).toMatchObject({
       futureBinding: { preserve: ['unknown'] },
     });
     expect(session.visualProject.universalTimeline).toMatchObject({
-      schemaVersion: 2, futureTimelineField: { preserve: true },
+      schemaVersion: 2,
+      futureTimelineField: { preserve: true },
     });
-    expect([...media.entries()]).toEqual([['first-render', 'first'], ['second-render', 'second']]);
+    expect([...media.entries()]).toEqual([
+      ['first-render', 'first'],
+      ['second-render', 'second'],
+    ]);
   });
 
   it('rechecks the current project after asynchronous media persistence', async () => {
@@ -259,20 +389,36 @@ describe('production 3D render insertion', () => {
     const media = new Map([['existing', 'original']]);
     const beforeDispatch = vi.fn();
     let release!: () => void;
-    const pending = new Promise<void>((resolve) => { release = resolve; });
-    const asset = { assetId: 'later-render', displayName: 'Later', bytes: 1,
-      mimeType: 'image/png', scene: sceneFixture() };
-    const add = addThreeDRenderLayer({ session, playheadUs: 0, token: 'later', asset,
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const asset = {
+      assetId: 'later-render',
+      displayName: 'Later',
+      bytes: 1,
+      mimeType: 'image/png',
+      scene: sceneFixture(),
+    };
+    const add = addThreeDRenderLayer({
+      session,
+      playheadUs: 0,
+      token: 'later',
+      asset,
       persist: async () => {
         await pending;
         media.set('later-render', 'new');
         return { sha256: 'a'.repeat(64) };
       },
-      beforeDispatch });
+      beforeDispatch,
+    });
     const otherScene = { ...sceneFixture(), futureSettings: { nested: ['concurrent', 99] } };
-    session.synchronizeVisualProject({ ...session.visualProject, pluginData: {
-      ...session.visualProject.pluginData, [THREE_D_PLUGIN_KEY]: { 'scene-orbit': otherScene },
-    } });
+    session.synchronizeVisualProject({
+      ...session.visualProject,
+      pluginData: {
+        ...session.visualProject.pluginData,
+        [THREE_D_PLUGIN_KEY]: { 'scene-orbit': otherScene },
+      },
+    });
     const before = structuredClone(session.visualProject);
     const timelineBefore = structuredClone(session.timelineProject);
     release();
@@ -280,7 +426,10 @@ describe('production 3D render insertion', () => {
     expect(beforeDispatch).not.toHaveBeenCalled();
     expect(session.visualProject).toEqual(before);
     expect(session.timelineProject).toEqual(timelineBefore);
-    expect([...media.entries()]).toEqual([['existing', 'original'], ['later-render', 'new']]);
+    expect([...media.entries()]).toEqual([
+      ['existing', 'original'],
+      ['later-render', 'new'],
+    ]);
   });
 
   it('never replaces existing cached render bytes and fails closed without a shared lock', async () => {
@@ -297,22 +446,39 @@ describe('production 3D render insertion', () => {
           createWritable: async () => {
             let pending = new Blob();
             return {
-              write: async (value: Blob) => { pending = value; },
-              close: async () => { files.set(name, pending); },
+              write: async (value: Blob) => {
+                pending = value;
+              },
+              close: async () => {
+                files.set(name, pending);
+              },
             };
           },
         };
       },
-      removeEntry: async (name) => { files.delete(name); },
+      removeEntry: async (name) => {
+        files.delete(name);
+      },
     };
     const cache = new OpfsOriginalAssetCache(root, { request: async (_name, fn) => fn() });
     const blob = new Blob(['replacement'], { type: 'image/png' });
-    const descriptor = { assetId: 'taken', sha256: createHash('sha256').update('replacement').digest('hex'),
-      bytes: blob.size, mimeType: 'image/png' };
-    await expect(writeThreeDRenderOriginal(cache, descriptor, blob)).rejects.toThrow(/already.*try/i);
+    const descriptor = {
+      assetId: 'taken',
+      sha256: createHash('sha256').update('replacement').digest('hex'),
+      bytes: blob.size,
+      mimeType: 'image/png',
+    };
+    await expect(writeThreeDRenderOriginal(cache, descriptor, blob)).rejects.toThrow(
+      /already.*try/i,
+    );
     expect(await files.get('taken.bin')?.text()).toBe('original');
-    await expect(writeThreeDRenderOriginal(new OpfsOriginalAssetCache(root, null),
-      { ...descriptor, assetId: 'new' }, blob)).rejects.toThrow(/safe.*unavailable/i);
+    await expect(
+      writeThreeDRenderOriginal(
+        new OpfsOriginalAssetCache(root, null),
+        { ...descriptor, assetId: 'new' },
+        blob,
+      ),
+    ).rejects.toThrow(/safe.*unavailable/i);
     expect(files.has('new.bin')).toBe(false);
     await writeThreeDRenderOriginal(cache, { ...descriptor, assetId: 'new' }, blob);
     expect(await files.get('new.bin')?.text()).toBe('replacement');
@@ -322,8 +488,9 @@ describe('production 3D render insertion', () => {
     const cache = new StickerImageCache();
     const original = new Blob(['original']);
     cache.rememberBlob('taken', original);
-    expect(() => claimThreeDRenderMemory(cache, 'taken', new Blob(['replacement'])))
-      .toThrow(/already.*try/i);
+    expect(() => claimThreeDRenderMemory(cache, 'taken', new Blob(['replacement']))).toThrow(
+      /already.*try/i,
+    );
     expect(cache.rememberedBlob('taken')).toBe(original);
   });
 });
@@ -335,8 +502,14 @@ describe('three dimensional scene stepping', () => {
       new NumberKeyframeTrack('.position[x]', [0, 10], [0, 10]),
     ]);
     const stepper = createThreeDSceneStepper(root, [animation]);
-    const clip = { id: 'scene', kind: 'video' as const, assetId: 'image', startUs: 1_000_000,
-      durationUs: 2_000_000, sourceInUs: 250_000 };
+    const clip = {
+      id: 'scene',
+      kind: 'video' as const,
+      assetId: 'image',
+      startUs: 1_000_000,
+      durationUs: 2_000_000,
+      sourceInUs: 250_000,
+    };
     const rate = { num: 30_000, den: 1001 };
     expect(stepper.seek(clip, 30, rate)).toBe(true);
     expect(root.position.x).toBeCloseTo(0.251, 6);
@@ -358,8 +531,14 @@ describe('three dimensional scene stepping', () => {
   it('uses end-exclusive exact boundaries and rejects unsupported or invalid timing', () => {
     const root = new Object3D();
     const stepper = createThreeDSceneStepper(root, []);
-    const clip = { id: 'scene', kind: 'video' as const, assetId: 'image', startUs: 0,
-      durationUs: 1_000_000, sourceInUs: 0 };
+    const clip = {
+      id: 'scene',
+      kind: 'video' as const,
+      assetId: 'image',
+      startUs: 0,
+      durationUs: 1_000_000,
+      sourceInUs: 0,
+    };
     expect(stepper.seek(clip, 23, { num: 24, den: 1 })).toBe(true);
     expect(stepper.seek(clip, 24, { num: 24, den: 1 })).toBe(false);
     expect(() => stepper.seek({ ...clip, playbackRate: 2 }, 0, { num: 24, den: 1 })).toThrow();
@@ -445,7 +624,10 @@ describe('SCENE-01-T2: live SceneClip rational evaluation and Undo/Redo round-tr
           ],
           weights: [
             [{ jointId: 'j-root', weight: 1 }],
-            [{ jointId: 'j-root', weight: 0.5 }, { jointId: 'j-arm', weight: 0.5 }],
+            [
+              { jointId: 'j-root', weight: 0.5 },
+              { jointId: 'j-arm', weight: 0.5 },
+            ],
             [{ jointId: 'j-arm', weight: 1 }],
           ],
         },
@@ -564,7 +746,9 @@ describe('SCENE-01-T2: live SceneClip rational evaluation and Undo/Redo round-tr
         },
       }),
     });
-    expect(session.visualProject.sceneDocuments?.['scene-live-cube']?.nodes.hero?.translation).toEqual([9, 1, -3]);
+    expect(
+      session.visualProject.sceneDocuments?.['scene-live-cube']?.nodes.hero?.translation,
+    ).toEqual([9, 1, -3]);
 
     updateLinkedSceneClipWithUndo(session, {
       clipId: insertion.clipId,
@@ -600,19 +784,25 @@ describe('SCENE-01-T2: live SceneClip rational evaluation and Undo/Redo round-tr
 
     // Undo scene edit -> restores [0, 0, 0]
     session.undo();
-    expect(session.visualProject.sceneDocuments?.['scene-live-cube']?.nodes.hero?.translation).toEqual([0, 0, 0]);
+    expect(
+      session.visualProject.sceneDocuments?.['scene-live-cube']?.nodes.hero?.translation,
+    ).toEqual([0, 0, 0]);
 
     // Undo insertion -> removes sceneDocument, sceneClip, and timeline track
     session.undo();
     expect(session.visualProject.sceneDocuments?.['scene-live-cube']).toBeUndefined();
     expect(session.visualProject.sceneClips?.[insertion.clipId]).toBeUndefined();
-    expect(session.timelineProject.compositions.root?.tracks.some((t) => t.id === insertion.trackId)).toBe(false);
+    expect(
+      session.timelineProject.compositions.root?.tracks.some((t) => t.id === insertion.trackId),
+    ).toBe(false);
 
     // Redo all 3 steps cleanly
     session.redo();
     session.redo();
     session.redo();
-    expect(session.visualProject.sceneDocuments?.['scene-live-cube']?.nodes.hero?.translation).toEqual([9, 1, -3]);
+    expect(
+      session.visualProject.sceneDocuments?.['scene-live-cube']?.nodes.hero?.translation,
+    ).toEqual([9, 1, -3]);
     expect(session.visualProject.sceneClips?.[insertion.clipId]).toMatchObject({
       startUs: 1_500_000,
       durationUs: 3_000_000,

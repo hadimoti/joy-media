@@ -26,74 +26,150 @@ describe('machine render cancellation and reopen', () => {
       const path = join(dir, 'project.json');
       const sqlitePath = join(dir, 'profile.sqlite');
       const out = join(dir, 'output');
-      const source = JSON.stringify(projectDoc({ id: 'spawned-fixture', tracks: [{
-        id: 't1', clips: Array.from({ length: 100 }, (_, i) => ({
-          id: `c${i}`, durationUs: 86_400_000_000,
-        })),
-      }] }));
+      const source = JSON.stringify(
+        projectDoc({
+          id: 'spawned-fixture',
+          tracks: [
+            {
+              id: 't1',
+              clips: Array.from({ length: 100 }, (_, i) => ({
+                id: `c${i}`,
+                durationUs: 86_400_000_000,
+              })),
+            },
+          ],
+        }),
+      );
       writeFileSync(path, source);
       const before = loadProject(path, sqlitePath);
       const require = createRequire(import.meta.url);
-      const esbuildPath = require.resolve('esbuild', { paths: [dirname(require.resolve('vitest/node'))] });
+      const esbuildPath = require.resolve('esbuild', {
+        paths: [dirname(require.resolve('vitest/node'))],
+      });
       const esbuild = require(esbuildPath) as { build(options: object): Promise<unknown> };
       const executable = join(dir, 'cli.mjs');
       await esbuild.build({
         entryPoints: [resolve(dirname(fileURLToPath(import.meta.url)), 'bin.ts')],
-        outfile: executable, bundle: true, platform: 'node', format: 'esm', target: 'node24',
+        outfile: executable,
+        bundle: true,
+        platform: 'node',
+        format: 'esm',
+        target: 'node24',
         logLevel: 'silent',
-        banner: { js: 'import { createRequire as __createRequire } from "node:module"; const require = __createRequire(import.meta.url);' },
+        banner: {
+          js: 'import { createRequire as __createRequire } from "node:module"; const require = __createRequire(import.meta.url);',
+        },
       });
       // Windows child.kill('SIGINT') terminates instead of delivering Node's SIGINT handler.
       // This test-only IPC bridge invokes that handler in the actual child process.
       const bridge = join(dir, 'bridge.mjs');
-      writeFileSync(bridge, `process.on('message', message => {
+      writeFileSync(
+        bridge,
+        `process.on('message', message => {
         if (message !== 'interrupt') return;
         process.emit('SIGINT', 'SIGINT');
         process.send({ delivered: true }, () => process.disconnect());
       });
       await import(${JSON.stringify(pathToFileURL(executable).href)});
-      `);
+      `,
+      );
       const windows = process.platform === 'win32';
-      const child = spawn(process.execPath, [windows ? bridge : executable, 'render', 'plan',
-        '--project', path, '--out', out, '--sqlite-path', sqlitePath, '--format', 'ndjson'], {
-        windowsHide: true, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
-        env: { SystemRoot: process.env['SystemRoot'], PATH: process.env['PATH'],
-          TEMP: dir, TMP: dir, HOME: dir, USERPROFILE: dir, APPDATA: dir,
-          LOCALAPPDATA: dir, JOY_MEDIA_HOME: dir },
-      });
+      const child = spawn(
+        process.execPath,
+        [
+          windows ? bridge : executable,
+          'render',
+          'plan',
+          '--project',
+          path,
+          '--out',
+          out,
+          '--sqlite-path',
+          sqlitePath,
+          '--format',
+          'ndjson',
+        ],
+        {
+          windowsHide: true,
+          stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+          env: {
+            SystemRoot: process.env['SystemRoot'],
+            PATH: process.env['PATH'],
+            TEMP: dir,
+            TMP: dir,
+            HOME: dir,
+            USERPROFILE: dir,
+            APPDATA: dir,
+            LOCALAPPDATA: dir,
+            JOY_MEDIA_HOME: dir,
+          },
+        },
+      );
       let stdout = '';
       let stderr = '';
       let requested = false;
       let delivered = false;
       if (!child.stdout || !child.stderr) throw new Error('Expected piped CLI output');
-      child.on('message', (message) => { if (message && typeof message === 'object' && 'delivered' in message) delivered = true; });
-      child.stderr.setEncoding('utf8').on('data', (chunk: string) => { stderr += chunk; });
+      child.on('message', (message) => {
+        if (message && typeof message === 'object' && 'delivered' in message) delivered = true;
+      });
+      child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+        stderr += chunk;
+      });
       child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
         stdout += chunk;
-        if (!requested && stdout.split('\n').some((line) => {
-          try { const event = JSON.parse(line); return event.type === 'progress' && event.stage === 'start'; }
-          catch { return false; }
-        })) {
+        if (
+          !requested &&
+          stdout.split('\n').some((line) => {
+            try {
+              const event = JSON.parse(line);
+              return event.type === 'progress' && event.stage === 'start';
+            } catch {
+              return false;
+            }
+          })
+        ) {
           requested = true;
           if (windows) child.send('interrupt');
           else child.kill('SIGINT');
         }
       });
-      const result = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolveResult, reject) => {
-        const timeout = setTimeout(() => { child.kill(); reject(new Error('CLI cancellation timed out')); }, 30_000);
-        child.on('error', (error) => { clearTimeout(timeout); reject(error); });
-        child.on('close', (code, signal) => { clearTimeout(timeout); resolveResult({ code, signal }); });
-      });
+      const result = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
+        (resolveResult, reject) => {
+          const timeout = setTimeout(() => {
+            child.kill();
+            reject(new Error('CLI cancellation timed out'));
+          }, 30_000);
+          child.on('error', (error) => {
+            clearTimeout(timeout);
+            reject(error);
+          });
+          child.on('close', (code, signal) => {
+            clearTimeout(timeout);
+            resolveResult({ code, signal });
+          });
+        },
+      );
       expect(requested, stderr).toBe(true);
       if (windows) expect(delivered).toBe(true);
       expect(result).toEqual({ code: 130, signal: null });
-      const events = stdout.trim().split('\n').map((line) => JSON.parse(line));
-      const terminal = events.filter((event) => ['cancelled', 'failed', 'completed'].includes(event.type));
+      const events = stdout
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line));
+      const terminal = events.filter((event) =>
+        ['cancelled', 'failed', 'completed'].includes(event.type),
+      );
       expect(terminal).toHaveLength(1);
-      expect(events.at(-1)).toMatchObject({ type: 'cancelled', exitCode: 130, error: { code: 'CANCELLED' } });
+      expect(events.at(-1)).toMatchObject({
+        type: 'cancelled',
+        exitCode: 130,
+        error: { code: 'CANCELLED' },
+      });
       expect(readdirSync(out)).toEqual([]);
       const reopened = loadProject(path, sqlitePath);
-      if (before.source !== 'file' || reopened.source !== 'file') throw new Error('Expected file project');
+      if (before.source !== 'file' || reopened.source !== 'file')
+        throw new Error('Expected file project');
       expect(reopened.project).toEqual(before.project);
       expect(reopened.contentHash).toBe(before.contentHash);
       expect(readFileSync(path, 'utf8')).toBe(source);
@@ -192,7 +268,8 @@ describe('machine render cancellation and reopen', () => {
         expect(events.some((event) => event.type === 'completed')).toBe(false);
         expect(readdirSync(out)).toEqual([]);
         const reopened = loadProject(path, join(dir, 'profile.sqlite'));
-        if (before.source !== 'file' || reopened.source !== 'file') throw new Error('Expected file project');
+        if (before.source !== 'file' || reopened.source !== 'file')
+          throw new Error('Expected file project');
         expect(reopened.project).toEqual(before.project);
         expect(reopened.contentHash).toBe(before.contentHash);
         expect(readFileSync(path, 'utf8')).toBe(source);
@@ -230,7 +307,10 @@ describe('OPS-02-T3 cancellable long jobs and clean reopen', () => {
         tracks: [
           {
             id: 't1',
-            clips: Array.from({ length: clips }, (_, i) => ({ id: `c${i}`, durationUs: 86_400_000_000 })),
+            clips: Array.from({ length: clips }, (_, i) => ({
+              id: `c${i}`,
+              durationUs: 86_400_000_000,
+            })),
           },
         ],
       }),
@@ -239,7 +319,8 @@ describe('OPS-02-T3 cancellable long jobs and clean reopen', () => {
     const before = loadProject(path, sqlitePath);
     const assertUnchanged = () => {
       const reopened = loadProject(path, sqlitePath);
-      if (before.source !== 'file' || reopened.source !== 'file') throw new Error('Expected file project');
+      if (before.source !== 'file' || reopened.source !== 'file')
+        throw new Error('Expected file project');
       expect(reopened.project).toEqual(before.project);
       expect(reopened.contentHash).toBe(before.contentHash);
       expect(readFileSync(path, 'utf8')).toBe(source);
@@ -266,8 +347,18 @@ describe('OPS-02-T3 cancellable long jobs and clean reopen', () => {
       const out = join(dir, 'output');
       const records = captureStdout();
       const exitCode = await runCli([
-        'render', 'plan', '--project', fixture.path, '--out', out,
-        '--sqlite-path', fixture.sqlitePath, '--format', 'ndjson', '--timeout-ms', '1',
+        'render',
+        'plan',
+        '--project',
+        fixture.path,
+        '--out',
+        out,
+        '--sqlite-path',
+        fixture.sqlitePath,
+        '--format',
+        'ndjson',
+        '--timeout-ms',
+        '1',
       ]);
       vi.restoreAllMocks();
       expect(exitCode).toBe(1);
@@ -304,8 +395,16 @@ describe('OPS-02-T3 cancellable long jobs and clean reopen', () => {
         for (const attempt of [1, 2]) {
           const records = captureStdout();
           const pending = runCli([
-            'render', 'plan', '--project', fixture.path, '--out', out,
-            '--sqlite-path', fixture.sqlitePath, '--format', 'ndjson',
+            'render',
+            'plan',
+            '--project',
+            fixture.path,
+            '--out',
+            out,
+            '--sqlite-path',
+            fixture.sqlitePath,
+            '--format',
+            'ndjson',
           ]);
           await new Promise<void>((resolve) => setImmediate(resolve));
           expect(signalMachineCommand(signal)).toBe(true);
@@ -313,8 +412,14 @@ describe('OPS-02-T3 cancellable long jobs and clean reopen', () => {
           vi.restoreAllMocks();
           const events = parse(records);
           expect(events[0]).toMatchObject({ type: 'started', sequence: 1 });
-          expect(events.filter((event) => terminalTypes.includes(String(event.type)))).toHaveLength(1);
-          expect(events.at(-1)).toMatchObject({ type: 'cancelled', exitCode, error: { code: 'CANCELLED' } });
+          expect(events.filter((event) => terminalTypes.includes(String(event.type)))).toHaveLength(
+            1,
+          );
+          expect(events.at(-1)).toMatchObject({
+            type: 'cancelled',
+            exitCode,
+            error: { code: 'CANCELLED' },
+          });
           expect(existsSync(out) ? readdirSync(out) : []).toEqual([]);
           expect(residue(dir)).toEqual([]);
           expect(signalMachineCommand(signal)).toBe(false);

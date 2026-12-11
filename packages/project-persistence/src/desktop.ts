@@ -7,8 +7,15 @@ export {
   PreparedTrackColorPreviewError,
   validatePreparedTrackColorPlan,
 } from './prepared-track-color.js';
-export type { PreparedTrackColorOperation, PreparedTrackColorPlan } from './prepared-track-color.js';
-export { executePreparedEdit, PreparedEditError, PREPARED_EDIT_POLICY } from './prepared-edit-execution.js';
+export type {
+  PreparedTrackColorOperation,
+  PreparedTrackColorPlan,
+} from './prepared-track-color.js';
+export {
+  executePreparedEdit,
+  PreparedEditError,
+  PREPARED_EDIT_POLICY,
+} from './prepared-edit-execution.js';
 export { compileTitleInsertion, type TextInsertTemplateOperation } from './prepared-title.js';
 
 export {
@@ -113,13 +120,33 @@ export type { NativeOriginalResolution } from './native-project-original.js';
 
 export * from './profile-settings-store.js';
 
-export { createProjectFolder, resumeProjectFolder, openProjectFolder, openProjectFolderDiscover, inspectProjectFolder, projectFolderName, withProjectFolderOperation, captureProjectFolderBinding, sameProjectFolderBinding } from './project-folder-store.js';
+export {
+  createProjectFolder,
+  resumeProjectFolder,
+  openProjectFolder,
+  openProjectFolderDiscover,
+  inspectProjectFolder,
+  projectFolderName,
+  withProjectFolderOperation,
+  captureProjectFolderBinding,
+  sameProjectFolderBinding,
+} from './project-folder-store.js';
 export type { ProjectFolderCreation, ProjectFolderBinding } from './project-folder-store.js';
-export { importProjectFolderAsset, materializeProjectFolderAsset } from './project-folder-resolver.js';
+export {
+  importProjectFolderAsset,
+  materializeProjectFolderAsset,
+} from './project-folder-resolver.js';
 export type { MaterializedFolderAsset } from './project-folder-resolver.js';
 export { MAX_FOLDER_ORIGINAL_BYTES } from './project-folder-contract.js';
-export type { FolderErrorCode, FolderResult, FolderRecovery, ProjectFolderHandle, FolderAsset,
-  FolderAssetSource, FolderAssetQuery } from './project-folder-contract.js';
+export type {
+  FolderErrorCode,
+  FolderResult,
+  FolderRecovery,
+  ProjectFolderHandle,
+  FolderAsset,
+  FolderAssetSource,
+  FolderAssetQuery,
+} from './project-folder-contract.js';
 
 export { SqliteProjectFolderCatalog } from './project-folder-catalog.js';
 export type {
@@ -154,8 +181,15 @@ export type {
   RolledBackLegacyMigration,
 } from './project-folder-migration.js';
 
-export { createFolderProject, validateFolderProjectInitialOriginals } from './project-folder-create.js';
-export type { CreateFolderProjectOptions, CreatedFolderProject, CreateFolderProjectResult } from './project-folder-create.js';
+export {
+  createFolderProject,
+  validateFolderProjectInitialOriginals,
+} from './project-folder-create.js';
+export type {
+  CreateFolderProjectOptions,
+  CreatedFolderProject,
+  CreateFolderProjectResult,
+} from './project-folder-create.js';
 
 export {
   assertCanonicalSubtreeSafe,

@@ -1,17 +1,24 @@
-import { createIsolatedCompositionCapture, type IsolatedCompositionCaptureInput } from './media-observation/isolated-composition-capture.js';
+import {
+  createIsolatedCompositionCapture,
+  type IsolatedCompositionCaptureInput,
+} from './media-observation/isolated-composition-capture.js';
 
 /** Render one isolated saved composition frame and hand it to the existing download boundary. */
-export async function exportSavedStillPng(input: IsolatedCompositionCaptureInput & {
-  readonly timeUs: number;
-  readonly assertCurrent: (signal: AbortSignal) => Promise<void>;
-  readonly download: (blob: Blob, filename: string) => void;
-  readonly filename: string;
-  readonly signal: AbortSignal;
-}): Promise<void> {
+export async function exportSavedStillPng(
+  input: IsolatedCompositionCaptureInput & {
+    readonly timeUs: number;
+    readonly assertCurrent: (signal: AbortSignal) => Promise<void>;
+    readonly download: (blob: Blob, filename: string) => void;
+    readonly filename: string;
+    readonly signal: AbortSignal;
+  },
+): Promise<void> {
   const { signal } = input;
   await input.assertCurrent(signal);
   // HTML scenes may load their own resources outside the saved-original resolver.
-  if (Object.values(input.visualProject.visualObjects).some((object) => object.kind === 'html-scene'))
+  if (
+    Object.values(input.visualProject.visualObjects).some((object) => object.kind === 'html-scene')
+  )
     throw new Error('Still export does not support HTML scenes with unverified resources.');
   const capture = createIsolatedCompositionCapture({ ...input, requireCustomLuts: true });
   try {

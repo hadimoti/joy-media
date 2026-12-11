@@ -33,13 +33,11 @@ import {
   projectFolderName,
   withProjectFolderOperation,
 } from './project-folder-store.js';
-import {
-  readSavedProjectHeadFromDatabase,
-  SqliteProjectHeadStore,
-} from './project-head-store.js';
+import { readSavedProjectHeadFromDatabase, SqliteProjectHeadStore } from './project-head-store.js';
 
 const tempRoots: string[] = [];
-const sha = (bytes: Uint8Array | string): string => createHash('sha256').update(bytes).digest('hex');
+const sha = (bytes: Uint8Array | string): string =>
+  createHash('sha256').update(bytes).digest('hex');
 
 function makeTempDir(prefix = 'joy-port03-t1-'): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -53,7 +51,8 @@ function directoryInventory(root: string): Array<{ path: string; sha256: string 
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const full = join(dir, entry.name);
       if (entry.isDirectory()) walk(full);
-      else if (entry.isFile()) result.push({ path: relative(root, full), sha256: sha(readFileSync(full)) });
+      else if (entry.isFile())
+        result.push({ path: relative(root, full), sha256: sha(readFileSync(full)) });
     }
   };
   walk(root);
@@ -162,10 +161,16 @@ describe('project folder location policy', () => {
   it('uses Documents or the home fallback only when Documents is inside OneDrive', () => {
     expect(selectProjectFoldersDirectory(base)).toBe('C:\\Users\\Hadi\\Documents\\JOY Projects');
     expect(
-      selectProjectFoldersDirectory({ ...base, documentsDirectory: 'c:\\users\\hadi\\onedrive\\Documents' }),
+      selectProjectFoldersDirectory({
+        ...base,
+        documentsDirectory: 'c:\\users\\hadi\\onedrive\\Documents',
+      }),
     ).toBe('C:\\Users\\Hadi\\JOY Projects');
     expect(
-      selectProjectFoldersDirectory({ ...base, documentsDirectory: 'C:\\Users\\Hadi\\OneDriveBackup\\Documents' }),
+      selectProjectFoldersDirectory({
+        ...base,
+        documentsDirectory: 'C:\\Users\\Hadi\\OneDriveBackup\\Documents',
+      }),
     ).toBe('C:\\Users\\Hadi\\OneDriveBackup\\Documents\\JOY Projects');
   });
   it('ignores development override when packaged and rejects relative overrides otherwise', () => {
@@ -173,11 +178,19 @@ describe('project folder location policy', () => {
       'C:\\Users\\Hadi\\Documents\\JOY Projects',
     );
     expect(() =>
-      selectProjectFoldersDirectory({ ...base, isPackaged: false, developmentOverride: 'relative' }),
+      selectProjectFoldersDirectory({
+        ...base,
+        isPackaged: false,
+        developmentOverride: 'relative',
+      }),
     ).toThrow();
-    expect(selectProjectFoldersDirectory({ ...base, isPackaged: false, developmentOverride: 'D:\\Test' })).toBe(
-      'D:\\Test',
-    );
+    expect(
+      selectProjectFoldersDirectory({
+        ...base,
+        isPackaged: false,
+        developmentOverride: 'D:\\Test',
+      }),
+    ).toBe('D:\\Test');
   });
   it('uses native POSIX paths on Linux', () => {
     expect(
@@ -191,12 +204,22 @@ describe('project folder location policy', () => {
     ).toBe('/home/user/Documents/JOY Projects');
   });
   it('rejects Windows roots that depend on the current drive', () => {
-    expect(() => selectProjectFoldersDirectory({ ...base, configuredRoot: '\\Projects' })).toThrow();
     expect(() =>
-      selectProjectFoldersDirectory({ ...base, isPackaged: false, developmentOverride: '\\Projects' }),
+      selectProjectFoldersDirectory({ ...base, configuredRoot: '\\Projects' }),
     ).toThrow();
-    expect(() => selectProjectFoldersDirectory({ ...base, documentsDirectory: '\\Documents' })).toThrow();
-    expect(() => selectProjectFoldersDirectory({ ...base, homeDirectory: '\\Users\\Synthetic' })).toThrow();
+    expect(() =>
+      selectProjectFoldersDirectory({
+        ...base,
+        isPackaged: false,
+        developmentOverride: '\\Projects',
+      }),
+    ).toThrow();
+    expect(() =>
+      selectProjectFoldersDirectory({ ...base, documentsDirectory: '\\Documents' }),
+    ).toThrow();
+    expect(() =>
+      selectProjectFoldersDirectory({ ...base, homeDirectory: '\\Users\\Synthetic' }),
+    ).toThrow();
     expect(
       selectProjectFoldersDirectory({ ...base, configuredRoot: '\\\\server\\share\\Projects' }),
     ).toBe('\\\\server\\share\\Projects');
@@ -244,11 +267,17 @@ describe('PORT-03-T1 canonical root-boundary validation and atomic lifecycle', (
     const junctionAlias = join(projectsRoot, 'junction.joyproj');
     symlinkSync(outsideRoot, junctionAlias, process.platform === 'win32' ? 'junction' : 'dir');
     expect(validateProjectFolderBoundaryPath(junctionAlias, projectsRoot).ok).toBe(false);
-    expect(validateProjectFolderBoundaryPath(join(junctionAlias, 'inner.joyproj'), projectsRoot).ok).toBe(false);
+    expect(
+      validateProjectFolderBoundaryPath(join(junctionAlias, 'inner.joyproj'), projectsRoot).ok,
+    ).toBe(false);
 
     const nestedLinkFolder = join(projectsRoot, 'nested.joyproj');
     mkdirSync(join(nestedLinkFolder, 'assets'), { recursive: true });
-    symlinkSync(outsideRoot, join(nestedLinkFolder, 'assets', 'escape'), process.platform === 'win32' ? 'junction' : 'dir');
+    symlinkSync(
+      outsideRoot,
+      join(nestedLinkFolder, 'assets', 'escape'),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
     expect(assertCanonicalSubtreeSafe(nestedLinkFolder).ok).toBe(false);
     expect(
       validateProjectFolderBoundaryPath(nestedLinkFolder, projectsRoot, {
@@ -277,25 +306,30 @@ describe('PORT-03-T1 canonical root-boundary validation and atomic lifecycle', (
     if (!opened.ok) throw new Error(opened.message);
     let secondRevision = '';
     try {
-      const updated = await withProjectFolderOperation(opened.value, fixture.projectId, true, (db) => {
-        const current = readSavedProjectHeadFromDatabase(db, fixture.projectId)!;
-        const headStore = new SqliteProjectHeadStore({ database: db });
-        try {
-          return headStore.commitWithUndo({
-            projectId: fixture.projectId,
-            requestKey: 'second-edit',
-            expectedRevision: current.revision,
-            policyDigest: 'test',
-            operationDigest: 'second-edit',
-            bundle: {
-              ...current.bundle,
-              visual: { ...current.bundle.visual, title: 'پروژهٔ_دوم' },
-            },
-          });
-        } finally {
-          headStore.close();
-        }
-      });
+      const updated = await withProjectFolderOperation(
+        opened.value,
+        fixture.projectId,
+        true,
+        (db) => {
+          const current = readSavedProjectHeadFromDatabase(db, fixture.projectId)!;
+          const headStore = new SqliteProjectHeadStore({ database: db });
+          try {
+            return headStore.commitWithUndo({
+              projectId: fixture.projectId,
+              requestKey: 'second-edit',
+              expectedRevision: current.revision,
+              policyDigest: 'test',
+              operationDigest: 'second-edit',
+              bundle: {
+                ...current.bundle,
+                visual: { ...current.bundle.visual, title: 'پروژهٔ_دوم' },
+              },
+            });
+          } finally {
+            headStore.close();
+          }
+        },
+      );
       if (!updated.ok) throw new Error(updated.message);
       secondRevision = updated.value.resultingRevision;
     } finally {
@@ -328,15 +362,28 @@ describe('PORT-03-T1 canonical root-boundary validation and atomic lifecycle', (
       catalog.close();
     }
 
-    const verifyRenamed = await openProjectFolder(renamed.value.folder, fixture.projectId, 'read-only');
+    const verifyRenamed = await openProjectFolder(
+      renamed.value.folder,
+      fixture.projectId,
+      'read-only',
+    );
     expect(verifyRenamed.ok).toBe(true);
     if (!verifyRenamed.ok) throw new Error(verifyRenamed.message);
     try {
-      const headRes = await withProjectFolderOperation(verifyRenamed.value, fixture.projectId, false, (db) => ({
-        head: readSavedProjectHeadFromDatabase(db, fixture.projectId)!,
-        undoCount: (db.prepare('SELECT COUNT(*) AS c FROM project_head_undo').get() as { c: number }).c,
-        receiptCount: (db.prepare('SELECT COUNT(*) AS c FROM project_head_receipts').get() as { c: number }).c,
-      }));
+      const headRes = await withProjectFolderOperation(
+        verifyRenamed.value,
+        fixture.projectId,
+        false,
+        (db) => ({
+          head: readSavedProjectHeadFromDatabase(db, fixture.projectId)!,
+          undoCount: (
+            db.prepare('SELECT COUNT(*) AS c FROM project_head_undo').get() as { c: number }
+          ).c,
+          receiptCount: (
+            db.prepare('SELECT COUNT(*) AS c FROM project_head_receipts').get() as { c: number }
+          ).c,
+        }),
+      );
       expect(headRes.ok).toBe(true);
       if (headRes.ok) {
         expect(headRes.value.head.bundle.visual.title).toBe(newTitle);
@@ -382,7 +429,9 @@ describe('PORT-03-T1 canonical root-boundary validation and atomic lifecycle', (
     });
     expect(rollbackConflict.ok).toBe(false);
     expect(existsSync(renamed.value.folder)).toBe(true);
-    expect(existsSync(join(projectsRoot, projectFolderName('Should Not Persist', fixture.projectId)))).toBe(false);
+    expect(
+      existsSync(join(projectsRoot, projectFolderName('Should Not Persist', fixture.projectId))),
+    ).toBe(false);
     expect(directoryInventory(renamed.value.folder)).toEqual(beforeRollbackInventory);
   });
 
@@ -478,16 +527,19 @@ describe('PORT-03-T1 canonical root-boundary validation and atomic lifecycle', (
     expect(dup.value.projectId).not.toBe(fixture.projectId);
     expect(dup.value.assetSha256s).toEqual([fixture.mediaSha]);
     expect(directoryInventory(fixture.folder)).toEqual(sourceInventoryBefore);
-    expect(
-      sha(readFileSync(join(dup.value.folder, 'assets', `${fixture.mediaSha}.bin`))),
-    ).toBe(fixture.mediaSha);
+    expect(sha(readFileSync(join(dup.value.folder, 'assets', `${fixture.mediaSha}.bin`)))).toBe(
+      fixture.mediaSha,
+    );
 
     const reopenedDup = await openProjectFolder(dup.value.folder, dup.value.projectId, 'read-only');
     expect(reopenedDup.ok).toBe(true);
     if (!reopenedDup.ok) throw new Error(reopenedDup.message);
     try {
-      const headRes = await withProjectFolderOperation(reopenedDup.value, dup.value.projectId, false, (db) =>
-        readSavedProjectHeadFromDatabase(db, dup.value.projectId),
+      const headRes = await withProjectFolderOperation(
+        reopenedDup.value,
+        dup.value.projectId,
+        false,
+        (db) => readSavedProjectHeadFromDatabase(db, dup.value.projectId),
       );
       expect(headRes.ok).toBe(true);
       if (headRes.ok && headRes.value) {
@@ -497,7 +549,9 @@ describe('PORT-03-T1 canonical root-boundary validation and atomic lifecycle', (
         expect(headRes.value.bundle.visual.title).toBe('کپی جدید فارسی');
         expect(headRes.value.bundle.lookInstances.id).toBe(dup.value.projectId);
         expect(bundle['customBundleTag']).toBe('keep-me-verbatim');
-        expect((bundle['timeline'] as Record<string, unknown>)['customTimelineMeta']).toBe('keep-me-verbatim');
+        expect((bundle['timeline'] as Record<string, unknown>)['customTimelineMeta']).toBe(
+          'keep-me-verbatim',
+        );
         expect((bundle['visual'] as Record<string, unknown>)['customPreservedField']).toEqual({
           nested: 'keep-me-verbatim',
           count: 42,
@@ -509,9 +563,12 @@ describe('PORT-03-T1 canonical root-boundary validation and atomic lifecycle', (
 
     const catalog = new SqliteProjectFolderCatalog(catalogPath, { readOnly: true });
     try {
-      expect(catalog.list().map((r) => r.projectId).sort()).toEqual(
-        [fixture.projectId, dup.value.projectId].sort(),
-      );
+      expect(
+        catalog
+          .list()
+          .map((r) => r.projectId)
+          .sort(),
+      ).toEqual([fixture.projectId, dup.value.projectId].sort());
     } finally {
       catalog.close();
     }
@@ -531,7 +588,10 @@ describe('PORT-03-T1 canonical root-boundary validation and atomic lifecycle', (
     });
 
     // Inject catalog conflict on target folder path so renameProjectFolder commits temp DB then hits catalog.relocate failure & rolls back.
-    const conflictingTarget = join(projectsRoot, projectFolderName('After Fail', fixture.projectId));
+    const conflictingTarget = join(
+      projectsRoot,
+      projectFolderName('After Fail', fixture.projectId),
+    );
     const cat = new SqliteProjectFolderCatalog(catalogPath);
     let bindingBefore;
     try {
@@ -559,29 +619,40 @@ describe('PORT-03-T1 canonical root-boundary validation and atomic lifecycle', (
     expect(dbStatAfter.ino).toBe(dbStatBefore.ino);
     expect(dbStatAfter.birthtimeNs).toBe(dbStatBefore.birthtimeNs);
 
-    const reopened = await openProjectFolder(fixture.folder, fixture.projectId, 'write', undefined, bindingBefore);
+    const reopened = await openProjectFolder(
+      fixture.folder,
+      fixture.projectId,
+      'write',
+      undefined,
+      bindingBefore,
+    );
     expect(reopened.ok).toBe(true);
     if (!reopened.ok) throw new Error(reopened.message);
     try {
-      const commitRes = await withProjectFolderOperation(reopened.value, fixture.projectId, true, (db) => {
-        const current = readSavedProjectHeadFromDatabase(db, fixture.projectId)!;
-        expect(current.revision).toBe(fixture.revision);
-        expect(current.bundle.visual.title).toBe('Before Fail');
-        const headStore = new SqliteProjectHeadStore({ database: db });
-        const receipt = headStore.commitWithUndo({
-          projectId: fixture.projectId,
-          requestKey: `post-rollback-${randomUUID()}`,
-          expectedRevision: current.revision,
-          policyDigest: 'rollback-test',
-          operationDigest: 'rollback-test',
-          bundle: {
-            ...current.bundle,
-            visual: { ...current.bundle.visual, title: 'After Rollback Edit' },
-          },
-        });
-        headStore.close();
-        return receipt.resultingRevision;
-      });
+      const commitRes = await withProjectFolderOperation(
+        reopened.value,
+        fixture.projectId,
+        true,
+        (db) => {
+          const current = readSavedProjectHeadFromDatabase(db, fixture.projectId)!;
+          expect(current.revision).toBe(fixture.revision);
+          expect(current.bundle.visual.title).toBe('Before Fail');
+          const headStore = new SqliteProjectHeadStore({ database: db });
+          const receipt = headStore.commitWithUndo({
+            projectId: fixture.projectId,
+            requestKey: `post-rollback-${randomUUID()}`,
+            expectedRevision: current.revision,
+            policyDigest: 'rollback-test',
+            operationDigest: 'rollback-test',
+            bundle: {
+              ...current.bundle,
+              visual: { ...current.bundle.visual, title: 'After Rollback Edit' },
+            },
+          });
+          headStore.close();
+          return receipt.resultingRevision;
+        },
+      );
       expect(commitRes.ok).toBe(true);
     } finally {
       await reopened.value.close();
@@ -658,15 +729,40 @@ describe('PORT-03-T1 canonical root-boundary validation and atomic lifecycle', (
                   documentId: 'cap-1',
                   media: {
                     trackId: 'v-track',
-                    clip: { id: 'v1', kind: 'video', assetId: 'clip-video', startUs: 0, durationUs: 500_000, sourceInUs: 0 },
+                    clip: {
+                      id: 'v1',
+                      kind: 'video',
+                      assetId: 'clip-video',
+                      startUs: 0,
+                      durationUs: 500_000,
+                      sourceInUs: 0,
+                    },
                     sourceEndUs: 500_000,
-                    asset: { id: 'clip-video', kind: 'video', sha256: fixture.mediaSha, bytes: fixture.mediaBytes.byteLength },
+                    asset: {
+                      id: 'clip-video',
+                      kind: 'video',
+                      sha256: fixture.mediaSha,
+                      bytes: fixture.mediaBytes.byteLength,
+                    },
                   },
                   caption: {
                     visualTrackId: 'caption-track',
                     timelineTrackId: 'track-0',
-                    visualClip: { id: 'c1', kind: 'caption', captionDocumentId: 'cap-1', startUs: 0, durationUs: 500_000 },
-                    timelineClip: { id: 'c1', kind: 'video', assetId: 'joy-caption-layer', startUs: 0, durationUs: 500_000, sourceInUs: 0 },
+                    visualClip: {
+                      id: 'c1',
+                      kind: 'caption',
+                      captionDocumentId: 'cap-1',
+                      startUs: 0,
+                      durationUs: 500_000,
+                    },
+                    timelineClip: {
+                      id: 'c1',
+                      kind: 'video',
+                      assetId: 'joy-caption-layer',
+                      startUs: 0,
+                      durationUs: 500_000,
+                      sourceInUs: 0,
+                    },
                   },
                   language: 'fa-IR',
                   speakers: [{ id: 'spk-1', name: 'گوینده' }],
@@ -741,7 +837,10 @@ describe('PORT-03-T1 canonical root-boundary validation and atomic lifecycle', (
               ],
             },
           },
-          customNestedExt: { keepSourceReferenceLiteral: 'do-not-corrupt-unknown', nested: { flag: true } },
+          customNestedExt: {
+            keepSourceReferenceLiteral: 'do-not-corrupt-unknown',
+            nested: { flag: true },
+          },
         };
         const headStore = new SqliteProjectHeadStore({ database: db });
         headStore.commitWithUndo({
@@ -769,7 +868,17 @@ describe('PORT-03-T1 canonical root-boundary validation and atomic lifecycle', (
         `);
         db.prepare(
           'INSERT INTO joy_saved_versions VALUES (?, ?, 1, ?, ?, 0, ?, ?, ?, ?, NULL, ?, NULL, NULL)',
-        ).run('ver-1', srcId, 'rev-1', 'Snap 1', 'manual', '2026-12-09T00:00:00.000Z', verSha, verJson, verSha);
+        ).run(
+          'ver-1',
+          srcId,
+          'rev-1',
+          'Snap 1',
+          'manual',
+          '2026-12-09T00:00:00.000Z',
+          verSha,
+          verJson,
+          verSha,
+        );
         db.prepare('INSERT INTO joy_folder_migration VALUES (?, ?)').run('op-1', srcId);
         db.prepare('INSERT INTO joy_code_session_projects VALUES (?, ?)').run('sess-1', srcId);
       });
@@ -793,7 +902,10 @@ describe('PORT-03-T1 canonical root-boundary validation and atomic lifecycle', (
     try {
       const checkRes = await withProjectFolderOperation(reopenedDup.value, dstId, false, (db) => {
         const dupHead = readSavedProjectHeadFromDatabase(db, dstId)!;
-        expect(verifyCanonicalProjectIdPositions(dupHead.bundle, dstId)).toEqual({ ok: true, value: true });
+        expect(verifyCanonicalProjectIdPositions(dupHead.bundle, dstId)).toEqual({
+          ok: true,
+          value: true,
+        });
         expect((dupHead.bundle as unknown as Record<string, unknown>)['customNestedExt']).toEqual({
           keepSourceReferenceLiteral: 'do-not-corrupt-unknown',
           nested: { flag: true },
@@ -801,7 +913,9 @@ describe('PORT-03-T1 canonical root-boundary validation and atomic lifecycle', (
         expect(dupHead.bundle.visual.assets['clip-video']?.id).toBe('clip-video');
 
         const verRow = db
-          .prepare('SELECT project_id, snapshot_sha256, preview_sha256, bundle_json FROM joy_saved_versions WHERE version_id = ?')
+          .prepare(
+            'SELECT project_id, snapshot_sha256, preview_sha256, bundle_json FROM joy_saved_versions WHERE version_id = ?',
+          )
           .get('ver-1') as {
           readonly project_id: string;
           readonly snapshot_sha256: string;
@@ -809,15 +923,26 @@ describe('PORT-03-T1 canonical root-boundary validation and atomic lifecycle', (
           readonly bundle_json: string;
         };
         expect(verRow.project_id).toBe(dstId);
-        expect(verRow.snapshot_sha256).toBe(createHash('sha256').update(verRow.bundle_json, 'utf8').digest('hex'));
+        expect(verRow.snapshot_sha256).toBe(
+          createHash('sha256').update(verRow.bundle_json, 'utf8').digest('hex'),
+        );
         expect(verRow.preview_sha256).toBe(verRow.snapshot_sha256);
-        expect(verifyCanonicalProjectIdPositions(JSON.parse(verRow.bundle_json) as ProjectDocumentBundle, dstId)).toEqual({
+        expect(
+          verifyCanonicalProjectIdPositions(
+            JSON.parse(verRow.bundle_json) as ProjectDocumentBundle,
+            dstId,
+          ),
+        ).toEqual({
           ok: true,
           value: true,
         });
 
-        expect(db.prepare('SELECT COUNT(*) AS c FROM joy_folder_migration').get()).toEqual({ c: 0 });
-        expect(db.prepare('SELECT COUNT(*) AS c FROM joy_code_session_projects').get()).toEqual({ c: 0 });
+        expect(db.prepare('SELECT COUNT(*) AS c FROM joy_folder_migration').get()).toEqual({
+          c: 0,
+        });
+        expect(db.prepare('SELECT COUNT(*) AS c FROM joy_code_session_projects').get()).toEqual({
+          c: 0,
+        });
       });
       expect(checkRes.ok).toBe(true);
     } finally {

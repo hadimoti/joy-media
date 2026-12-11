@@ -16,10 +16,7 @@ import {
   type SceneClipAncestorWindowIR,
   type SceneClipTimingEvaluation,
 } from '@joy-media/render-ir';
-import type {
-  HeadlessScene3DRenderResult,
-  SceneTextureImage,
-} from '@joy-media/renderer-headless';
+import type { HeadlessScene3DRenderResult, SceneTextureImage } from '@joy-media/renderer-headless';
 import { Scene3DBindingError, classifyScene3dClipBinding } from './export-media-readiness.js';
 import { readClipObjectMap } from './sticker-bindings.js';
 import { hiddenClipIds } from './timeline-hidden-clips.js';
@@ -55,8 +52,7 @@ export interface RenderedSceneOccurrenceSurface {
 }
 
 export type SceneEvaluationSample =
-  | { readonly timeUs: number }
-  | { readonly frameIndex: number; readonly frameRate: Rational };
+  { readonly timeUs: number } | { readonly frameIndex: number; readonly frameRate: Rational };
 
 export type ProjectAssetBlobLoader = (assetId: string) => Promise<Blob | undefined>;
 
@@ -92,7 +88,9 @@ function rationalNumeratorAndFps(sample: SceneEvaluationSample): {
     !Number.isSafeInteger(frameRate.den) ||
     frameRate.den <= 0
   ) {
-    throw new RangeError(`Invalid rational scene frame ${frameIndex} @ ${frameRate.num}/${frameRate.den}`);
+    throw new RangeError(
+      `Invalid rational scene frame ${frameIndex} @ ${frameRate.num}/${frameRate.den}`,
+    );
   }
   const fpsNum = BigInt(frameRate.num);
   const fpsDen = BigInt(frameRate.den);
@@ -109,10 +107,7 @@ function defaultLoopDurationForClip(scene: SceneDocumentV1, clip: SceneClipV1): 
   return scene.animations?.find((anim) => anim.id === clip.take?.animationId)?.durationSec;
 }
 
-function explicitSceneBackground(
-  project: JoyProjectV1,
-  scene: SceneDocumentV1,
-): Rgba | undefined {
+function explicitSceneBackground(project: JoyProjectV1, scene: SceneDocumentV1): Rgba | undefined {
   const inline = (scene as { readonly background?: unknown }).background;
   if (
     isPlainRecord(inline) &&
@@ -237,7 +232,9 @@ export function resolveActiveSceneClipOccurrencesAt(
           ? rootBaseZIndex + (track.order + 1) / Math.pow(1000, compDepth)
           : track.order + 1;
 
-      const sortedClips = [...track.clips].sort((a, b) => a.startUs - b.startUs || a.id.localeCompare(b.id));
+      const sortedClips = [...track.clips].sort(
+        (a, b) => a.startUs - b.startUs || a.id.localeCompare(b.id),
+      );
       for (let clipIdx = 0; clipIdx < sortedClips.length; clipIdx += 1) {
         const clip = sortedClips[clipIdx]!;
         if (hiddenClips.has(clip.id)) continue;
@@ -287,14 +284,16 @@ export function resolveActiveSceneClipOccurrencesAt(
     // Handle SceneClipV1 entries placed directly in `visualProject.sceneClips` for this composition
     // without a mirror Spike VideoClip in `track.clips`.
     for (const sceneClip of Object.values(sceneClips)) {
-      if (sceneClip.compositionId !== composition.id || matchedSceneClipIds.has(sceneClip.id)) continue;
+      if (sceneClip.compositionId !== composition.id || matchedSceneClipIds.has(sceneClip.id))
+        continue;
       if (hiddenClips.has(sceneClip.id)) continue;
       const trackEntry = tracks.find(
         (candidate) => (candidate.classic?.id ?? candidate.creative?.id) === sceneClip.trackId,
       );
       if (trackEntry !== undefined) {
         if (!trackEntry.enabled) continue;
-        if (trackEntry.family === 'visual' && soloFamilies.has('visual') && !trackEntry.solo) continue;
+        if (trackEntry.family === 'visual' && soloFamilies.has('visual') && !trackEntry.solo)
+          continue;
       } else {
         const deckRow = visualProject.timelineTrackDeck?.rows.find(
           (row) => row.compositionId === composition.id && row.trackId === sceneClip.trackId,
@@ -321,7 +320,8 @@ export function resolveActiveSceneClipOccurrencesAt(
   walkComposition(rootComp, [], [], new Set([rootComp.id]), undefined, 0);
 
   return activeOccurrences.sort(
-    (left, right) => left.zIndex - right.zIndex || left.occurrenceKey.localeCompare(right.occurrenceKey),
+    (left, right) =>
+      left.zIndex - right.zIndex || left.occurrenceKey.localeCompare(right.occurrenceKey),
   );
 }
 
@@ -415,10 +415,22 @@ async function decodePngBytesToRgba(bytes: Uint8Array): Promise<SceneTextureImag
   }
 
   if (width <= 0 || height <= 0 || bitDepth !== 8 || interlace !== 0) {
-    throw new Error(`Unsupported PNG texture parameters ${width}x${height} depth=${bitDepth} interlace=${interlace}`);
+    throw new Error(
+      `Unsupported PNG texture parameters ${width}x${height} depth=${bitDepth} interlace=${interlace}`,
+    );
   }
   const channels =
-    colorType === 0 ? 1 : colorType === 2 ? 3 : colorType === 3 ? 1 : colorType === 4 ? 2 : colorType === 6 ? 4 : 0;
+    colorType === 0
+      ? 1
+      : colorType === 2
+        ? 3
+        : colorType === 3
+          ? 1
+          : colorType === 4
+            ? 2
+            : colorType === 6
+              ? 4
+              : 0;
   if (channels === 0) {
     throw new Error(`Unsupported PNG colorType ${colorType}`);
   }
@@ -668,9 +680,7 @@ export class Scene3dFrameSurfaceRenderer {
           ...(occurrence.sceneClip.loopDurationUs === undefined
             ? {}
             : { loopDurationUs: occurrence.sceneClip.loopDurationUs }),
-          ...(occurrence.sceneClip.take === undefined
-            ? {}
-            : { take: occurrence.sceneClip.take }),
+          ...(occurrence.sceneClip.take === undefined ? {} : { take: occurrence.sceneClip.take }),
           ...(occurrence.sceneClip.activeCameraNodeId === undefined
             ? {}
             : { activeCameraNodeId: occurrence.sceneClip.activeCameraNodeId }),

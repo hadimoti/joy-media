@@ -26,6 +26,8 @@ describe('private project folder worker envelope', () => {
     const cycle: { self?: unknown } = {};
     cycle.self = cycle;
     expect(isProjectFolderWorkerRequest({ ...request, payload: cycle })).toBe(false);
-    expect(isProjectFolderWorkerRequest({ ...request, payload: 'x'.repeat(32 * 1024 * 1024) })).toBe(false);
+    expect(
+      isProjectFolderWorkerRequest({ ...request, payload: 'x'.repeat(32 * 1024 * 1024) }),
+    ).toBe(false);
   });
 });

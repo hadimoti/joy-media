@@ -43,13 +43,17 @@ describe('content font readiness', () => {
       },
     };
     await expect(waitForContentFonts([family], options)).rejects.toBeInstanceOf(FontReadinessError);
-    await expect(waitForContentFonts([family], {
-      ...options,
-      platform: { ...options.platform, hasRegisteredFont: () => true },
-    })).resolves.toBeUndefined();
-    await expect(waitForContentFonts([family], {
-      ...options,
-      projectFontFamilies: new Set<string>(),
-    })).rejects.toBeInstanceOf(FontReadinessError);
+    await expect(
+      waitForContentFonts([family], {
+        ...options,
+        platform: { ...options.platform, hasRegisteredFont: () => true },
+      }),
+    ).resolves.toBeUndefined();
+    await expect(
+      waitForContentFonts([family], {
+        ...options,
+        projectFontFamilies: new Set<string>(),
+      }),
+    ).rejects.toBeInstanceOf(FontReadinessError);
   });
 });

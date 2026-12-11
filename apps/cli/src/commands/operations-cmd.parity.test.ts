@@ -23,12 +23,15 @@ describe('operation discovery and terminal Studio', () => {
         preparedCli: { terminalStudio: string; prepare: string };
       }>;
     };
-    expect(descriptor.operations.find(({ id }) => id === 'text.setContent')?.preparedCli)
-      .toMatchObject({ terminalStudio: 'listed' });
-    expect(descriptor.operations.find(({ id }) => id === 'caption.setTemplate'))
-      .toMatchObject({ availability: { deterministicCli: 'not-supported' } });
-    expect(descriptor.operations.find(({ id }) => id === 'caption.setTemplate')?.preparedCli)
-      .toBeUndefined();
+    expect(
+      descriptor.operations.find(({ id }) => id === 'text.setContent')?.preparedCli,
+    ).toMatchObject({ terminalStudio: 'listed' });
+    expect(descriptor.operations.find(({ id }) => id === 'caption.setTemplate')).toMatchObject({
+      availability: { deterministicCli: 'not-supported' },
+    });
+    expect(
+      descriptor.operations.find(({ id }) => id === 'caption.setTemplate')?.preparedCli,
+    ).toBeUndefined();
     const color = descriptor.nativeOnlyCli.find(({ id }) => id === 'timeline.setTrackLabelColor');
     expect(color?.preparedCli).toMatchObject({
       terminalStudio: 'not-listed',

@@ -15,12 +15,14 @@ export function guardBrowserStorage(
   if (guarded.removeItem === undefined)
     throw new Error('The browser writer storage boundary does not support removal.');
   return {
-    ...(profileStorage.peekItem === undefined ? {} : {
-      peekItem: (key: string) => {
-        writer.assertActive();
-        return profileStorage.peekItem!(key);
-      },
-    }),
+    ...(profileStorage.peekItem === undefined
+      ? {}
+      : {
+          peekItem: (key: string) => {
+            writer.assertActive();
+            return profileStorage.peekItem!(key);
+          },
+        }),
     getItem: (key) => guarded.getItem(key),
     setItem: (key, value) => {
       guarded.setItem(key, value);

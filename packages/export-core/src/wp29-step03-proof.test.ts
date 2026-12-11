@@ -165,7 +165,8 @@ describe('WP-29 STEP-03 retained export duration and audio proof', () => {
           id: 'vid-1',
           kind: 'video' as const,
           name: 'clip.mp4',
-          relativePath: './media/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.mp4',
+          relativePath:
+            './media/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.mp4',
           width: 1920,
           height: 1080,
           durationUs: 4_000_000,
@@ -250,22 +251,34 @@ describe('WP-29 STEP-03 retained export duration and audio proof', () => {
     expect(fcpOut.ok).toBe(true);
     if (!fcpOut.ok) throw new Error('FCPXML export failed');
     expect(fcpOut.fidelityReport.counts.unsupportedEffects).toBe(1);
-    expect(fcpOut.losses).toContainEqual(expect.objectContaining({ code: 'unsupported-effect', effectName: 'Film Halation' }));
+    expect(fcpOut.losses).toContainEqual(
+      expect.objectContaining({ code: 'unsupported-effect', effectName: 'Film Halation' }),
+    );
     const fcpIn = importFcpxmlTimeline(fcpOut.xml);
     expect(fcpIn.ok).toBe(true);
     if (!fcpIn.ok) throw new Error('FCPXML import failed');
-    expect(fcpIn.document.tracks[1]?.clips[0]?.transform).toMatchObject({ x: 40, y: -20, rotationDeg: 5 });
+    expect(fcpIn.document.tracks[1]?.clips[0]?.transform).toMatchObject({
+      x: 40,
+      y: -20,
+      rotationDeg: 5,
+    });
     expect(fcpIn.document.tracks[0]?.clips[0]?.gain).toBeCloseTo(0.25, 3);
     expect(fcpIn.document.tracks[2]?.clips[0]?.title?.text).toBe('سلام دنیا');
 
     const xmemlOut = exportXmemlTimeline(doc, { version: 5 });
     expect(xmemlOut.ok).toBe(true);
     if (!xmemlOut.ok) throw new Error('XMEML export failed');
-    expect(xmemlOut.losses).toContainEqual(expect.objectContaining({ code: 'unsupported-effect', effectName: 'Film Halation' }));
+    expect(xmemlOut.losses).toContainEqual(
+      expect.objectContaining({ code: 'unsupported-effect', effectName: 'Film Halation' }),
+    );
     const xmemlIn = importXmemlTimeline(xmemlOut.xml);
     expect(xmemlIn.ok).toBe(true);
     if (!xmemlIn.ok) throw new Error('XMEML import failed');
-    expect(xmemlIn.document.tracks[0]?.clips[0]?.transform).toMatchObject({ x: 40, y: -20, rotationDeg: 5 });
+    expect(xmemlIn.document.tracks[0]?.clips[0]?.transform).toMatchObject({
+      x: 40,
+      y: -20,
+      rotationDeg: 5,
+    });
     expect(xmemlIn.document.tracks[1]?.clips[0]?.title?.text).toBe('سلام دنیا');
     expect(xmemlIn.document.tracks[2]?.clips[0]?.gain).toBeCloseTo(0.25, 3);
     expect(xmemlIn.document.markers[0]?.timeUs).toBe(1_500_000);

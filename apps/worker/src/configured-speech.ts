@@ -124,7 +124,7 @@ export function inspectWavPcmFraming(bytes: Buffer): WavPcmFramingInfo {
   let dataOffset: number | undefined;
   let dataBytes = 0;
 
-  for (let offset = 12; offset < riffEnd; ) {
+  for (let offset = 12; offset < riffEnd;) {
     if (offset + 8 > riffEnd) {
       throw new Error('speech runner returned a truncated WAV');
     }
@@ -353,7 +353,10 @@ export function validateConfiguredSpeechEndpoint(
   try {
     parsed = new URL(endpointUrl.trim());
   } catch {
-    throw new SpeechWorkerError('INCOMPATIBLE_REQUEST', 'Configured speech endpoint URL is invalid');
+    throw new SpeechWorkerError(
+      'INCOMPATIBLE_REQUEST',
+      'Configured speech endpoint URL is invalid',
+    );
   }
   if (parsed.username !== '' || parsed.password !== '') {
     throw new SpeechWorkerError(
@@ -489,7 +492,10 @@ export async function runConfiguredSpeechTts(
     throw new SpeechWorkerError('CANCELED', 'Speech synthesis canceled');
   }
   if (options.isConsentRevoked?.()) {
-    throw new SpeechWorkerError('CONSENT_DENIED', 'Speech synthesis consent revoked at synthesis time');
+    throw new SpeechWorkerError(
+      'CONSENT_DENIED',
+      'Speech synthesis consent revoked at synthesis time',
+    );
   }
 
   if (!response.ok) {

@@ -46,15 +46,34 @@ function uint(value: unknown, path: string, positive = false): number {
 function schema(o: Obj, expected: string, path: string): void {
   if (o.OTIO_SCHEMA !== expected) fail(`${path}.OTIO_SCHEMA`, `Expected ${expected}.`);
 }
-const neutralKeys = ['metadata', 'name', 'source_range', 'effects', 'markers', 'enabled', 'color'] as const;
+const neutralKeys = [
+  'metadata',
+  'name',
+  'source_range',
+  'effects',
+  'markers',
+  'enabled',
+  'color',
+] as const;
 function neutral(o: Obj, path: string): void {
-  if (o.metadata !== undefined && (!o.metadata || typeof o.metadata !== 'object' || Array.isArray(o.metadata) || Object.keys(o.metadata).length !== 0)) fail(`${path}.metadata`, 'Nonempty metadata is unsupported.');
+  if (
+    o.metadata !== undefined &&
+    (!o.metadata ||
+      typeof o.metadata !== 'object' ||
+      Array.isArray(o.metadata) ||
+      Object.keys(o.metadata).length !== 0)
+  )
+    fail(`${path}.metadata`, 'Nonempty metadata is unsupported.');
   if (o.name !== undefined && typeof o.name !== 'string') fail(`${path}.name`, 'Expected a name.');
-  if (o.source_range !== undefined && o.source_range !== null) fail(`${path}.source_range`, 'A container source range is unsupported.');
+  if (o.source_range !== undefined && o.source_range !== null)
+    fail(`${path}.source_range`, 'A container source range is unsupported.');
   for (const key of ['effects', 'markers'] as const)
-    if (o[key] !== undefined && (!Array.isArray(o[key]) || o[key].length !== 0)) fail(`${path}.${key}`, 'Nonempty effects or markers are unsupported.');
-  if (o.enabled !== undefined && o.enabled !== true) fail(`${path}.enabled`, 'Disabled items are unsupported.');
-  if (o.color !== undefined && o.color !== null) fail(`${path}.color`, 'Color metadata is unsupported.');
+    if (o[key] !== undefined && (!Array.isArray(o[key]) || o[key].length !== 0))
+      fail(`${path}.${key}`, 'Nonempty effects or markers are unsupported.');
+  if (o.enabled !== undefined && o.enabled !== true)
+    fail(`${path}.enabled`, 'Disabled items are unsupported.');
+  if (o.color !== undefined && o.color !== null)
+    fail(`${path}.color`, 'Color metadata is unsupported.');
 }
 function time(value: number): Obj {
   return { OTIO_SCHEMA: 'RationalTime.1', value, rate: 1_000_000 };
@@ -140,7 +159,8 @@ export function exportOtioCuts(track: TrackV1): OtioCutResult<Obj> {
       if (ids.has(id)) fail(`${path}.id`, 'Duplicate clip ID.');
       ids.add(id);
       const asset = text(c.assetId, `${path}.assetId`);
-      if (asset.includes('://') || asset.includes('\\') || asset.includes('/')) fail(`${path}.assetId`, 'Use an asset ID, not a media path or URL.');
+      if (asset.includes('://') || asset.includes('\\') || asset.includes('/'))
+        fail(`${path}.assetId`, 'Use an asset ID, not a media path or URL.');
       if (uint(c.startUs, `${path}.startUs`) !== cursor)
         fail(path, 'Cuts must be contiguous in order from zero.');
       const duration = uint(c.durationUs, `${path}.durationUs`, true);
@@ -172,20 +192,31 @@ export function exportOtioCuts(track: TrackV1): OtioCutResult<Obj> {
 
 /** Import only the exact subset produced above; returns real JOY v1 clip records. */
 export function importOtioCuts(input: unknown): OtioCutResult<readonly VideoClipV1[]> {
-  const losses: OtioCutIssue[] = [{
-    code: 'media-unresolved',
-    path: '$',
-    message: 'Media identity and availability are not established; create unresolved asset records and explicitly relink them.',
-  }, {
-    code: 'timeline-information-omitted',
-    path: '$',
-    message: 'Timeline, stack, and track names are omitted from this cut-only preview.',
-  }];
+  const losses: OtioCutIssue[] = [
+    {
+      code: 'media-unresolved',
+      path: '$',
+      message:
+        'Media identity and availability are not established; create unresolved asset records and explicitly relink them.',
+    },
+    {
+      code: 'timeline-information-omitted',
+      path: '$',
+      message: 'Timeline, stack, and track names are omitted from this cut-only preview.',
+    },
+  ];
   return wrap(() => {
-    const root = object(input, '$', ['OTIO_SCHEMA', 'tracks', 'metadata', 'name', 'global_start_time']);
+    const root = object(input, '$', [
+      'OTIO_SCHEMA',
+      'tracks',
+      'metadata',
+      'name',
+      'global_start_time',
+    ]);
     schema(root, 'Timeline.1', '$');
     neutral(root, '$');
-    if (root.global_start_time !== undefined && root.global_start_time !== null) fail('$.global_start_time', 'A global start time is unsupported.');
+    if (root.global_start_time !== undefined && root.global_start_time !== null)
+      fail('$.global_start_time', 'A global start time is unsupported.');
     const stack = object(root.tracks, '$.tracks', ['OTIO_SCHEMA', 'children', ...neutralKeys]);
     schema(stack, 'Stack.1', '$.tracks');
     neutral(stack, '$.tracks');
@@ -206,7 +237,19 @@ export function importOtioCuts(input: unknown): OtioCutResult<readonly VideoClip
     const references = new Map<string, string>();
     return track.children.map((item: unknown, i: number): VideoClipV1 => {
       const path = `$.tracks.children[0].children[${i}]`;
-      const c = object(item, path, ['OTIO_SCHEMA', 'name', 'media_reference', 'media_references', 'active_media_reference_key', 'source_range', 'metadata', 'effects', 'markers', 'enabled', 'color']);
+      const c = object(item, path, [
+        'OTIO_SCHEMA',
+        'name',
+        'media_reference',
+        'media_references',
+        'active_media_reference_key',
+        'source_range',
+        'metadata',
+        'effects',
+        'markers',
+        'enabled',
+        'color',
+      ]);
       schema(c, 'Clip.2', path);
       neutral({ ...c, source_range: null }, path);
       const id = text(c.name, `${path}.name`);
@@ -216,17 +259,38 @@ export function importOtioCuts(input: unknown): OtioCutResult<readonly VideoClip
       if (c.media_references !== undefined) {
         if (reference !== undefined) fail(path, 'Conflicting media references.');
         const refs = c.media_references;
-        if (!refs || typeof refs !== 'object' || Array.isArray(refs)) fail(`${path}.media_references`, 'Expected media references.');
+        if (!refs || typeof refs !== 'object' || Array.isArray(refs))
+          fail(`${path}.media_references`, 'Expected media references.');
         const keys = Object.keys(refs);
-        if (keys.length !== 1 || c.active_media_reference_key !== keys[0]) fail(`${path}.media_references`, 'Exactly one active media reference is supported.');
+        if (keys.length !== 1 || c.active_media_reference_key !== keys[0])
+          fail(`${path}.media_references`, 'Exactly one active media reference is supported.');
         reference = (refs as Obj)[keys[0]!];
-      } else if (c.active_media_reference_key !== undefined) fail(path, 'Unexpected active media reference key.');
-      const ref = object(reference, `${path}.media_reference`, ['OTIO_SCHEMA', 'name', 'metadata', 'available_range', 'available_image_bounds']);
+      } else if (c.active_media_reference_key !== undefined)
+        fail(path, 'Unexpected active media reference key.');
+      const ref = object(reference, `${path}.media_reference`, [
+        'OTIO_SCHEMA',
+        'name',
+        'metadata',
+        'available_range',
+        'available_image_bounds',
+      ]);
       schema(ref, 'MissingReference.1', `${path}.media_reference`);
       neutral(ref, `${path}.media_reference`);
-      if ((ref.available_range !== undefined && ref.available_range !== null) || (ref.available_image_bounds !== undefined && ref.available_image_bounds !== null)) fail(`${path}.media_reference`, 'Media availability data is unsupported.');
+      if (
+        (ref.available_range !== undefined && ref.available_range !== null) ||
+        (ref.available_image_bounds !== undefined && ref.available_image_bounds !== null)
+      )
+        fail(`${path}.media_reference`, 'Media availability data is unsupported.');
       const referenceName = text(ref.name, `${path}.media_reference.name`);
-      if (referenceName.includes('://') || referenceName.includes('\\') || referenceName.includes('/')) fail(`${path}.media_reference.name`, 'Media paths and URLs are not accepted as relink hints.');
+      if (
+        referenceName.includes('://') ||
+        referenceName.includes('\\') ||
+        referenceName.includes('/')
+      )
+        fail(
+          `${path}.media_reference.name`,
+          'Media paths and URLs are not accepted as relink hints.',
+        );
       let assetId = references.get(referenceName);
       if (assetId === undefined) {
         assetId = `unresolved-import-${globalThis.crypto.randomUUID()}`;

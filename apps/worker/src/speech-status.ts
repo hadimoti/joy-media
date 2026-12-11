@@ -112,7 +112,11 @@ export async function verifyPersianCheckpointFile(
       ? 'missing'
       : 'unreadable';
   }
-  if (!before.isFile() || before.isSymbolicLink() || before.size !== BigInt(PERSIAN_CHECKPOINT_SIZE))
+  if (
+    !before.isFile() ||
+    before.isSymbolicLink() ||
+    before.size !== BigInt(PERSIAN_CHECKPOINT_SIZE)
+  )
     return 'unrecognized';
 
   let handle: Awaited<ReturnType<typeof open>> | undefined;
@@ -243,7 +247,9 @@ function buildSpeechStatusV1(
 /** Explicit operator status hashes the selected Persian checkpoint; Worker startup stays lightweight. */
 export async function speechStatusFromEnvironment(env: NodeJS.ProcessEnv): Promise<SpeechStatusV1> {
   const modelAvailability = speechAvailabilityFromEnvironment(env);
-  const checkpointProvenance = await verifyPersianCheckpointFile(configuredPersianCheckpointPath(env));
+  const checkpointProvenance = await verifyPersianCheckpointFile(
+    configuredPersianCheckpointPath(env),
+  );
   return buildSpeechStatusV1(modelAvailability, checkpointProvenance);
 }
 

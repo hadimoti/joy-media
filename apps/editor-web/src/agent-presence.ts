@@ -199,9 +199,7 @@ function distinctTargets(
   });
 }
 
-function surfaceFromTarget(
-  target: JoyAgentTarget | undefined,
-): JoyAgentRunTargetSurface {
+function surfaceFromTarget(target: JoyAgentTarget | undefined): JoyAgentRunTargetSurface {
   if (!target || target.panelId === 'agent') return 'composer';
   if (target.panelId === 'timeline') return 'timeline';
   if (target.panelId === 'monitor') return 'monitor';
@@ -487,7 +485,11 @@ export function createAgentPresenceStore(): AgentPresenceStore {
     recordTargetDiagnostic: (input) => {
       if (state.runId !== input.runId) return;
       if (state.projectId !== undefined && input.projectId !== state.projectId) return;
-      if (state.status === 'completed' || state.status === 'failed' || state.status === 'cancelled') {
+      if (
+        state.status === 'completed' ||
+        state.status === 'failed' ||
+        state.status === 'cancelled'
+      ) {
         return;
       }
       const previous = state;

@@ -81,31 +81,38 @@ export async function handleVerifyExportCommand(args: string[], flags: CliFlags)
         !Number.isSafeInteger(expectedFrames) ||
         expectedFrames <= 0)
     )
-      throw new VerifyExportError(
-        'usage',
-        '--expected-frames must be a positive safe integer.',
-        2,
-      );
+      throw new VerifyExportError('usage', '--expected-frames must be a positive safe integer.', 2);
 
     const requestedPath = resolve(args[1]);
     const inputExtension = extname(requestedPath).toLowerCase();
     const containerName = inputExtension === '.mov' ? 'MOV' : 'MP4';
     const inputPath = await realpath(requestedPath).catch(() => undefined);
     if (inputPath === undefined)
-      throw new VerifyExportError('input_missing', `The ${containerName} file could not be opened.`);
+      throw new VerifyExportError(
+        'input_missing',
+        `The ${containerName} file could not be opened.`,
+      );
     const before = await digestInput(inputPath, signal, true);
     const runtime = resolveRuntime();
     const directory = await mkdtemp(join(tmpdir(), VERIFY_DIR_PREFIX));
     try {
       // Decode a private snapshot so a same-size file replacement during range reads
       // cannot make the verifier report facts for bytes it did not hash.
-      const snapshotPath = await realpath(directory).then((dir) => join(dir, `input${inputExtension}`));
+      const snapshotPath = await realpath(directory).then((dir) =>
+        join(dir, `input${inputExtension}`),
+      );
       await copyFile(inputPath, snapshotPath, constants.COPYFILE_EXCL).catch(() => {
-        throw new VerifyExportError('snapshot_failed', `Could not stage the ${containerName} for verification.`);
+        throw new VerifyExportError(
+          'snapshot_failed',
+          `Could not stage the ${containerName} for verification.`,
+        );
       });
       const snapshot = await digestInput(snapshotPath, signal);
       if (snapshot.sha256 !== before.sha256 || snapshot.bytes !== before.bytes)
-        throw new VerifyExportError('input_changed', `The ${containerName} file changed before verification.`);
+        throw new VerifyExportError(
+          'input_changed',
+          `The ${containerName} file changed before verification.`,
+        );
       const requestPath = join(directory, 'request.json');
       await writeFile(
         requestPath,
@@ -118,7 +125,10 @@ export async function handleVerifyExportCommand(args: string[], flags: CliFlags)
       const after = await digestInput(inputPath, signal);
       const snapshotAfter = await digestInput(snapshotPath, signal);
       if (!sameInput(before, after) || !sameInput(snapshot, snapshotAfter))
-        throw new VerifyExportError('input_changed', `The ${containerName} file changed during verification.`);
+        throw new VerifyExportError(
+          'input_changed',
+          `The ${containerName} file changed during verification.`,
+        );
       if (!isVerificationReport(result.verification))
         throw new VerifyExportError(
           'invalid_report',
@@ -126,7 +136,9 @@ export async function handleVerifyExportCommand(args: string[], flags: CliFlags)
         );
       const actualFrames = Number(result.verification.decodedVideoFrames);
       const mismatch =
-        expectedFrames === undefined ? undefined : getFrameCountMismatch(actualFrames, expectedFrames);
+        expectedFrames === undefined
+          ? undefined
+          : getFrameCountMismatch(actualFrames, expectedFrames);
       if (mismatch !== undefined)
         throw new VerifyExportError(
           'frame_count_mismatch',
@@ -368,7 +380,8 @@ export interface MasterDeliveryCertificationEvidence {
 
 export interface MasterDeliveryCertificationResult {
   readonly certified: boolean;
-  readonly deliveryTier: 'verified-master' | 'delivered-with-open-findings' | 'workprint-only' | 'rejected';
+  readonly deliveryTier:
+    'verified-master' | 'delivered-with-open-findings' | 'workprint-only' | 'rejected';
   readonly reasonCode?: string;
   readonly reason?: string;
   readonly audio: {
@@ -471,7 +484,11 @@ export function evaluateMasterDeliveryCertification(
     }
   }
   if (evidence.verification !== undefined && !isVerificationReport(evidence.verification)) {
-    return reject('rejected', 'INVALID_DECODED_REPORT', 'Decoded MP4/MOV verification report is invalid.');
+    return reject(
+      'rejected',
+      'INVALID_DECODED_REPORT',
+      'Decoded MP4/MOV verification report is invalid.',
+    );
   }
   if (
     evidence.verification === undefined &&

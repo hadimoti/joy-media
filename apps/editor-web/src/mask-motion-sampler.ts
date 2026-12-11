@@ -103,7 +103,9 @@ function renderClipBackedFallbackFrames(
   cachedImage: ImageDataLike | undefined,
 ): readonly TrackerFrame[] {
   const baseImage =
-    cachedImage !== undefined ? resizeRgbaImageData(cachedImage, MAX_DECODED_TRACK_WIDTH) : undefined;
+    cachedImage !== undefined
+      ? resizeRgbaImageData(cachedImage, MAX_DECODED_TRACK_WIDTH)
+      : undefined;
   const width = baseImage?.width ?? DEFAULT_SAMPLE_SIZE;
   const height = baseImage?.height ?? DEFAULT_SAMPLE_SIZE;
   const baseX = object?.transform?.x ?? 0;
@@ -201,15 +203,20 @@ export function createInspectorMaskMotionTracker(
     if (ctx.loadProjectAssetBlob !== undefined && !signal.aborted) {
       const blob = await ctx.loadProjectAssetBlob(ctx.target.assetId).catch(() => undefined);
       if (blob !== undefined && !signal.aborted) {
-        frames = await decodeVideoFramesFromBlob(blob, ctx.target.assetId, timestampsUs, signal).catch(
-          () => undefined,
-        );
+        frames = await decodeVideoFramesFromBlob(
+          blob,
+          ctx.target.assetId,
+          timestampsUs,
+          signal,
+        ).catch(() => undefined);
       }
     }
 
     if (frames === undefined || frames.length === 0) {
       const cached =
-        (ctx.target.clipId !== undefined ? ctx.clipFrameCache?.get(ctx.target.clipId) : undefined) ??
+        (ctx.target.clipId !== undefined
+          ? ctx.clipFrameCache?.get(ctx.target.clipId)
+          : undefined) ??
         ctx.clipFrameCache?.get(ctx.target.targetId) ??
         ctx.previewVideoFrame?.bitmap;
       frames = renderClipBackedFallbackFrames(

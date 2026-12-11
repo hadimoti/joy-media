@@ -155,7 +155,14 @@ function paintRect(
       localY >= box.y + box.height
     )
       return null;
-    return applyCpuEffectsToColor(node.color, effects, localX, localY, { x: 0, y: 0, width: node.width, height: node.height }, maskCache);
+    return applyCpuEffectsToColor(
+      node.color,
+      effects,
+      localX,
+      localY,
+      { x: 0, y: 0, width: node.width, height: node.height },
+      maskCache,
+    );
   });
 }
 
@@ -189,7 +196,14 @@ function paintText(
     const character = Math.floor(x / 4);
     const glyphX = x % 4;
     if (glyph(node.text[character] ?? ' ', glyphX, y)) {
-      return applyCpuEffectsToColor(spanColor(node, character), effects, localX, localY, node.background === undefined ? textBounds : plateBounds, maskCache);
+      return applyCpuEffectsToColor(
+        spanColor(node, character),
+        effects,
+        localX,
+        localY,
+        node.background === undefined ? textBounds : plateBounds,
+        maskCache,
+      );
     }
     if (
       node.background !== undefined &&
@@ -198,7 +212,14 @@ function paintText(
       localY >= plateBounds.y &&
       localY < plateBounds.y + plateBounds.height
     ) {
-      return applyCpuEffectsToColor(node.background, effects, localX, localY, plateBounds, maskCache);
+      return applyCpuEffectsToColor(
+        node.background,
+        effects,
+        localX,
+        localY,
+        plateBounds,
+        maskCache,
+      );
     }
     return null;
   });

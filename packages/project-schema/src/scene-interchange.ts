@@ -12,9 +12,7 @@ import {
   type BipedJointV1,
   type BipedRigV1,
 } from './biped-rig.js';
-import {
-  GLB_INTAKE_CEILINGS,
-} from './offline-3d-budget.js';
+import { GLB_INTAKE_CEILINGS } from './offline-3d-budget.js';
 import { computeSceneWorldMatrices, validateScenePrimitiveSpecV1 } from './scene-primitives.js';
 import {
   isPortableSceneAssetPath,
@@ -73,11 +71,7 @@ export interface SceneInvalidResourceRef {
   readonly slot?: SceneTextureSlot;
   readonly reference: string;
   readonly reason:
-    | 'non-portable-path'
-    | 'traversal'
-    | 'external-url'
-    | 'cross-project-escape'
-    | 'symlink-escape';
+    'non-portable-path' | 'traversal' | 'external-url' | 'cross-project-escape' | 'symlink-escape';
 }
 
 export interface SceneResolvedTextureEntry {
@@ -189,7 +183,10 @@ export interface SceneWorldBoundsV1 {
 export interface GlbImportOptions {
   readonly sceneId?: string;
   readonly availableResources?:
-    | ReadonlyMap<string, { readonly bytes?: number; readonly resolvedLocation?: string } | Uint8Array>
+    | ReadonlyMap<
+        string,
+        { readonly bytes?: number; readonly resolvedLocation?: string } | Uint8Array
+      >
     | ReadonlySet<string>
     | readonly string[];
   readonly projectPrefix?: string;
@@ -442,7 +439,15 @@ export function migrateProjectLegacyThreeDScenes(project: JoyProjectV1): SceneMi
 function findClipPlacement(
   compositions: Readonly<Record<string, CompositionV1>>,
   clipId: string,
-): { compositionId: string; trackId: string; startUs: number; durationUs: number; sourceInUs: number } | undefined {
+):
+  | {
+      compositionId: string;
+      trackId: string;
+      startUs: number;
+      durationUs: number;
+      sourceInUs: number;
+    }
+  | undefined {
   for (const composition of Object.values(compositions)) {
     for (const track of composition.tracks) {
       for (const clip of track.clips) {
@@ -490,12 +495,18 @@ export function classifySceneResourceUriRejection(
 export function resolveSceneResources(
   scene: SceneDocumentV1,
   availableResources:
-    | ReadonlyMap<string, { readonly bytes?: number; readonly resolvedLocation?: string } | Uint8Array>
+    | ReadonlyMap<
+        string,
+        { readonly bytes?: number; readonly resolvedLocation?: string } | Uint8Array
+      >
     | ReadonlySet<string>
     | readonly string[],
   options: { readonly projectPrefix?: string } = {},
 ): SceneResourceResolutionReport {
-  const resourceMap = new Map<string, { readonly bytes?: number; readonly resolvedLocation: string }>();
+  const resourceMap = new Map<
+    string,
+    { readonly bytes?: number; readonly resolvedLocation: string }
+  >();
   if (Array.isArray(availableResources) || availableResources instanceof Set) {
     for (const key of availableResources as Iterable<string>) {
       const normalized = normalizeLookupKey(key, options.projectPrefix);
@@ -567,7 +578,9 @@ export function resolveSceneResources(
       const resolved = resourceMap.get(ref);
       if (resolved === undefined) {
         const fallbackApplied =
-          slot === 'texture' || slot === 'baseColorTexture' ? 'solid-base-color' : 'default-pbr-scalar';
+          slot === 'texture' || slot === 'baseColorTexture'
+            ? 'solid-base-color'
+            : 'default-pbr-scalar';
         missingTextures.push({
           materialId,
           slot,
@@ -613,7 +626,9 @@ function normalizeLookupKey(raw: string, projectPrefix?: string): string | undef
 // Quaternion / Euler XYZ / Matrix Math (glTF 2.0 <-> JOY SceneDocumentV1)
 // ============================================================================
 
-export function eulerXyzToQuaternion(euler: SceneVector3): readonly [number, number, number, number] {
+export function eulerXyzToQuaternion(
+  euler: SceneVector3,
+): readonly [number, number, number, number] {
   const [x, y, z] = euler;
   const c1 = Math.cos(x / 2);
   const c2 = Math.cos(y / 2);
@@ -629,7 +644,9 @@ export function eulerXyzToQuaternion(euler: SceneVector3): readonly [number, num
   ];
 }
 
-export function quaternionToEulerXyz(quat: readonly [number, number, number, number]): SceneVector3 {
+export function quaternionToEulerXyz(
+  quat: readonly [number, number, number, number],
+): SceneVector3 {
   const len = Math.hypot(quat[0], quat[1], quat[2], quat[3]) || 1;
   const x = quat[0] / len;
   const y = quat[1] / len;
@@ -739,7 +756,9 @@ function computeVec3Bounds(values: readonly number[]): {
   const min: [number, number, number] = [values[0]!, values[1]!, values[2]!];
   const max: [number, number, number] = [values[0]!, values[1]!, values[2]!];
   for (let i = 3; i < values.length; i += 3) {
-    const x = values[i]!, y = values[i + 1]!, z = values[i + 2]!;
+    const x = values[i]!,
+      y = values[i + 1]!,
+      z = values[i + 2]!;
     if (x < min[0]) min[0] = x;
     if (y < min[1]) min[1] = y;
     if (z < min[2]) min[2] = z;
@@ -763,7 +782,9 @@ export function exportSceneDocumentToGltf(
   options: GlbExportOptions = {},
 ): { readonly gltf: Record<string, unknown>; readonly bin: Uint8Array } {
   if (!validateSceneDocumentV1(scene)) {
-    throw new RangeError(`Cannot export invalid SceneDocumentV1 "${String((scene as { id?: unknown })?.id)}".`);
+    throw new RangeError(
+      `Cannot export invalid SceneDocumentV1 "${String((scene as { id?: unknown })?.id)}".`,
+    );
   }
 
   const binAcc = new BinaryAccumulator();
@@ -809,7 +830,8 @@ export function exportSceneDocumentToGltf(
     let imgIdx = imageIndexByPath.get(relativePath);
     if (imgIdx === undefined) {
       imgIdx = images.length;
-      const embedded = options.embedTextures === true ? options.textureBytes?.get(relativePath) : undefined;
+      const embedded =
+        options.embedTextures === true ? options.textureBytes?.get(relativePath) : undefined;
       if (embedded !== undefined) {
         const { byteOffset, byteLength } = binAcc.append(embedded);
         const bvIndex = bufferViews.length;
@@ -818,7 +840,8 @@ export function exportSceneDocumentToGltf(
           name: relativePath,
           bufferView: bvIndex,
           mimeType:
-            relativePath.toLowerCase().endsWith('.jpg') || relativePath.toLowerCase().endsWith('.jpeg')
+            relativePath.toLowerCase().endsWith('.jpg') ||
+            relativePath.toLowerCase().endsWith('.jpeg')
               ? 'image/jpeg'
               : 'image/png',
           extras: { joyRelativePath: relativePath },
@@ -860,9 +883,15 @@ export function exportSceneDocumentToGltf(
       ...(mat.alphaMode === undefined ? {} : { alphaMode: mat.alphaMode.toUpperCase() }),
       ...(mat.doubleSided === undefined ? {} : { doubleSided: mat.doubleSided }),
       ...(mat.emissiveFactor === undefined ? {} : { emissiveFactor: [...mat.emissiveFactor] }),
-      ...(mat.normalTexture === undefined ? {} : { normalTexture: ensureTexture(mat.normalTexture) }),
-      ...(mat.occlusionTexture === undefined ? {} : { occlusionTexture: ensureTexture(mat.occlusionTexture) }),
-      ...(mat.emissiveTexture === undefined ? {} : { emissiveTexture: ensureTexture(mat.emissiveTexture) }),
+      ...(mat.normalTexture === undefined
+        ? {}
+        : { normalTexture: ensureTexture(mat.normalTexture) }),
+      ...(mat.occlusionTexture === undefined
+        ? {}
+        : { occlusionTexture: ensureTexture(mat.occlusionTexture) }),
+      ...(mat.emissiveTexture === undefined
+        ? {}
+        : { emissiveTexture: ensureTexture(mat.emissiveTexture) }),
       extras: {
         joyMaterialId: matId,
         ...(mat.texture === undefined ? {} : { joyTexture: mat.texture }),
@@ -905,16 +934,42 @@ export function exportSceneDocumentToGltf(
     const vertexCount = geom.positions.length / 3;
     const bounds = computeVec3Bounds(geom.positions);
     const attributes: Record<string, number> = {
-      POSITION: pushViewAndAccessor(f32Bytes(geom.positions), COMPONENT_FLOAT, 'VEC3', vertexCount, 34962, bounds.min, bounds.max),
+      POSITION: pushViewAndAccessor(
+        f32Bytes(geom.positions),
+        COMPONENT_FLOAT,
+        'VEC3',
+        vertexCount,
+        34962,
+        bounds.min,
+        bounds.max,
+      ),
     };
     if (geom.normals !== undefined) {
-      attributes.NORMAL = pushViewAndAccessor(f32Bytes(geom.normals), COMPONENT_FLOAT, 'VEC3', vertexCount, 34962);
+      attributes.NORMAL = pushViewAndAccessor(
+        f32Bytes(geom.normals),
+        COMPONENT_FLOAT,
+        'VEC3',
+        vertexCount,
+        34962,
+      );
     }
     if (geom.uvs !== undefined) {
-      attributes.TEXCOORD_0 = pushViewAndAccessor(f32Bytes(geom.uvs), COMPONENT_FLOAT, 'VEC2', vertexCount, 34962);
+      attributes.TEXCOORD_0 = pushViewAndAccessor(
+        f32Bytes(geom.uvs),
+        COMPONENT_FLOAT,
+        'VEC2',
+        vertexCount,
+        34962,
+      );
     }
     if (geom.colors !== undefined) {
-      attributes.COLOR_0 = pushViewAndAccessor(f32Bytes(geom.colors), COMPONENT_FLOAT, 'VEC3', vertexCount, 34962);
+      attributes.COLOR_0 = pushViewAndAccessor(
+        f32Bytes(geom.colors),
+        COMPONENT_FLOAT,
+        'VEC3',
+        vertexCount,
+        34962,
+      );
     }
     if (skin !== undefined && skin.weights.length === vertexCount) {
       const jointIndexById = new Map(skin.joints.map((j, idx) => [j.id, idx]));
@@ -933,15 +988,39 @@ export function exportSceneDocumentToGltf(
           for (let k = 0; k < 4; k += 1) weightsArray[v * 4 + k] = weightsArray[v * 4 + k]! / sum;
         }
       }
-      attributes.JOINTS_0 = pushViewAndAccessor(u16Bytes(jointsArray), COMPONENT_UNSIGNED_SHORT, 'VEC4', vertexCount, 34962);
-      attributes.WEIGHTS_0 = pushViewAndAccessor(f32Bytes(weightsArray), COMPONENT_FLOAT, 'VEC4', vertexCount, 34962);
+      attributes.JOINTS_0 = pushViewAndAccessor(
+        u16Bytes(jointsArray),
+        COMPONENT_UNSIGNED_SHORT,
+        'VEC4',
+        vertexCount,
+        34962,
+      );
+      attributes.WEIGHTS_0 = pushViewAndAccessor(
+        f32Bytes(weightsArray),
+        COMPONENT_FLOAT,
+        'VEC4',
+        vertexCount,
+        34962,
+      );
     }
     let indicesAccessor: number | undefined;
     if (geom.indices !== undefined) {
       indicesAccessor =
         vertexCount <= 65535
-          ? pushViewAndAccessor(u16Bytes(geom.indices), COMPONENT_UNSIGNED_SHORT, 'SCALAR', geom.indices.length, 34963)
-          : pushViewAndAccessor(u32Bytes(geom.indices), COMPONENT_UNSIGNED_INT, 'SCALAR', geom.indices.length, 34963);
+          ? pushViewAndAccessor(
+              u16Bytes(geom.indices),
+              COMPONENT_UNSIGNED_SHORT,
+              'SCALAR',
+              geom.indices.length,
+              34963,
+            )
+          : pushViewAndAccessor(
+              u32Bytes(geom.indices),
+              COMPONENT_UNSIGNED_INT,
+              'SCALAR',
+              geom.indices.length,
+              34963,
+            );
     }
     const meshIndex = gltfMeshes.length;
     gltfMeshes.push({
@@ -1013,9 +1092,15 @@ export function exportSceneDocumentToGltf(
           extras: {
             joyVerticalFovDeg: node.camera.verticalFovDeg,
             joyOrthoHeight: orthoHeight,
-            ...(node.camera.focalLengthMm === undefined ? {} : { joyFocalLengthMm: node.camera.focalLengthMm }),
-            ...(node.camera.sensorHeightMm === undefined ? {} : { joySensorHeightMm: node.camera.sensorHeightMm }),
-            ...(node.camera.target === undefined ? {} : { joyCameraTarget: [...node.camera.target] }),
+            ...(node.camera.focalLengthMm === undefined
+              ? {}
+              : { joyFocalLengthMm: node.camera.focalLengthMm }),
+            ...(node.camera.sensorHeightMm === undefined
+              ? {}
+              : { joySensorHeightMm: node.camera.sensorHeightMm }),
+            ...(node.camera.target === undefined
+              ? {}
+              : { joyCameraTarget: [...node.camera.target] }),
           },
         });
       } else {
@@ -1033,9 +1118,15 @@ export function exportSceneDocumentToGltf(
           node.camera.target !== undefined
             ? {
                 extras: {
-                  ...(node.camera.focalLengthMm === undefined ? {} : { joyFocalLengthMm: node.camera.focalLengthMm }),
-                  ...(node.camera.sensorHeightMm === undefined ? {} : { joySensorHeightMm: node.camera.sensorHeightMm }),
-                  ...(node.camera.target === undefined ? {} : { joyCameraTarget: [...node.camera.target] }),
+                  ...(node.camera.focalLengthMm === undefined
+                    ? {}
+                    : { joyFocalLengthMm: node.camera.focalLengthMm }),
+                  ...(node.camera.sensorHeightMm === undefined
+                    ? {}
+                    : { joySensorHeightMm: node.camera.sensorHeightMm }),
+                  ...(node.camera.target === undefined
+                    ? {}
+                    : { joyCameraTarget: [...node.camera.target] }),
                 },
               }
             : {}),
@@ -1086,9 +1177,12 @@ export function exportSceneDocumentToGltf(
       jointNodeIndicesByJointId.set(joint.id, idList);
       skinJointNodeIndices.push(jNodeIdx);
       if (joint.parentId === null) rootJointIdx = jNodeIdx;
-      const explicitIbm = 'inverseBindMatrix' in joint && Array.isArray(joint.inverseBindMatrix) && joint.inverseBindMatrix.length === 16
-        ? joint.inverseBindMatrix
-        : undefined;
+      const explicitIbm =
+        'inverseBindMatrix' in joint &&
+        Array.isArray(joint.inverseBindMatrix) &&
+        joint.inverseBindMatrix.length === 16
+          ? joint.inverseBindMatrix
+          : undefined;
       if (explicitIbm !== undefined) {
         for (let i = 0; i < 16; i += 1) ibmFloats.push(explicitIbm[i]!);
       } else {
@@ -1127,7 +1221,12 @@ export function exportSceneDocumentToGltf(
         childrenByIndex.set(pIdx, arr);
       }
     }
-    const ibmAccessor = pushViewAndAccessor(f32Bytes(ibmFloats), COMPONENT_FLOAT, 'MAT4', skin.joints.length);
+    const ibmAccessor = pushViewAndAccessor(
+      f32Bytes(ibmFloats),
+      COMPONENT_FLOAT,
+      'MAT4',
+      skin.joints.length,
+    );
     const skinIndex = gltfSkins.length;
     gltfSkins.push({
       name: skin.id ?? `${skin.meshNodeId}-skin`,
@@ -1178,12 +1277,26 @@ export function exportSceneDocumentToGltf(
       if (track.property === 'rotation') {
         const quats: number[] = [];
         for (let i = 0; i < track.values.length; i += 3) {
-          const q = eulerXyzToQuaternion([track.values[i]!, track.values[i + 1]!, track.values[i + 2]!]);
+          const q = eulerXyzToQuaternion([
+            track.values[i]!,
+            track.values[i + 1]!,
+            track.values[i + 2]!,
+          ]);
           quats.push(q[0], q[1], q[2], q[3]);
         }
-        outputAcc = pushViewAndAccessor(f32Bytes(quats), COMPONENT_FLOAT, 'VEC4', track.timesSec.length);
+        outputAcc = pushViewAndAccessor(
+          f32Bytes(quats),
+          COMPONENT_FLOAT,
+          'VEC4',
+          track.timesSec.length,
+        );
       } else {
-        outputAcc = pushViewAndAccessor(f32Bytes(track.values), COMPONENT_FLOAT, 'VEC3', track.timesSec.length);
+        outputAcc = pushViewAndAccessor(
+          f32Bytes(track.values),
+          COMPONENT_FLOAT,
+          'VEC3',
+          track.timesSec.length,
+        );
       }
       const samplerIndex = samplers.length;
       samplers.push({
@@ -1222,7 +1335,9 @@ export function exportSceneDocumentToGltf(
     nodes: gltfNodes,
     ...(gltfMeshes.length > 0 ? { meshes: gltfMeshes } : {}),
     ...(gltfMaterials.length > 0 ? { materials: gltfMaterials } : {}),
-    ...(textures.length > 0 ? { samplers: [{ magFilter: 9729, minFilter: 9987 }], textures, images } : {}),
+    ...(textures.length > 0
+      ? { samplers: [{ magFilter: 9729, minFilter: 9987 }], textures, images }
+      : {}),
     ...(gltfCameras.length > 0 ? { cameras: gltfCameras } : {}),
     ...(gltfSkins.length > 0 ? { skins: gltfSkins } : {}),
     ...(gltfAnimations.length > 0 ? { animations: gltfAnimations } : {}),
@@ -1250,7 +1365,9 @@ export function exportSceneDocumentToGltf(
       : {}),
     extras: {
       joySceneId: scene.id,
-      ...(scene.activeCameraNodeId === undefined ? {} : { joyActiveCameraNodeId: scene.activeCameraNodeId }),
+      ...(scene.activeCameraNodeId === undefined
+        ? {}
+        : { joyActiveCameraNodeId: scene.activeCameraNodeId }),
       ...(sceneRecord.reconstructionMetadata === undefined
         ? {}
         : { joyReconstructionMetadata: sceneRecord.reconstructionMetadata }),
@@ -1278,11 +1395,17 @@ function encodeBytesToBase64(bytes: Uint8Array): string {
   return out;
 }
 
-function decodeBase64DataUri(uri: string, maxDecodedBytes = GLB_INTAKE_CEILINGS.maxGlbBytes): Uint8Array | undefined {
+function decodeBase64DataUri(
+  uri: string,
+  maxDecodedBytes = GLB_INTAKE_CEILINGS.maxGlbBytes,
+): Uint8Array | undefined {
   const trimmed = uri.trim();
   const maxEncodedLen = Math.ceil(maxDecodedBytes / 3) * 4 + 128;
   if (trimmed.length > maxEncodedLen) return undefined;
-  const match = /^data:(?:application\/octet-stream|model\/gltf-buffer);base64,([A-Za-z0-9+/=]+)$/u.exec(trimmed);
+  const match =
+    /^data:(?:application\/octet-stream|model\/gltf-buffer);base64,([A-Za-z0-9+/=]+)$/u.exec(
+      trimmed,
+    );
   if (match === null) return undefined;
   const clean = match[1]!;
   if (clean.length === 0 || clean.length % 4 !== 0) return undefined;
@@ -1472,8 +1595,7 @@ const COMPONENT_SIZES: Readonly<Record<number, number>> = {
 };
 
 const SUPPORTED_REQUIRED_GLTF_EXTENSIONS = new Set<string>(['KHR_lights_punctual']);
-const MALFORMED_UNICODE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const MALFORMED_UNICODE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
 function assertValidCapOverride(value: number | undefined, ceiling: number, label: string): number {
   if (value === undefined) return ceiling;
@@ -1485,7 +1607,11 @@ function assertValidCapOverride(value: number | undefined, ceiling: number, labe
 
 function resolveEffectiveGlbIntakeCaps(caps?: GlbIntakeCaps): Required<GlbIntakeCaps> {
   return {
-    maxGlbBytes: assertValidCapOverride(caps?.maxGlbBytes, GLB_INTAKE_CEILINGS.maxGlbBytes, 'maxGlbBytes'),
+    maxGlbBytes: assertValidCapOverride(
+      caps?.maxGlbBytes,
+      GLB_INTAKE_CEILINGS.maxGlbBytes,
+      'maxGlbBytes',
+    ),
     maxNodes: assertValidCapOverride(caps?.maxNodes, GLB_INTAKE_CEILINGS.maxNodes, 'maxNodes'),
     maxHierarchyDepth: assertValidCapOverride(
       caps?.maxHierarchyDepth,
@@ -1535,7 +1661,11 @@ export function decomposeGltfMatrix4ToTrs(matrix: readonly number[]): {
   readonly rotation: SceneVector3;
   readonly scale: SceneVector3;
 } {
-  if (!Array.isArray(matrix) || matrix.length !== 16 || !matrix.every((v) => typeof v === 'number' && Number.isFinite(v))) {
+  if (
+    !Array.isArray(matrix) ||
+    matrix.length !== 16 ||
+    !matrix.every((v) => typeof v === 'number' && Number.isFinite(v))
+  ) {
     throw new RangeError('glTF node.matrix must be a 16-element array of finite numbers.');
   }
   if (
@@ -1546,13 +1676,17 @@ export function decomposeGltfMatrix4ToTrs(matrix: readonly number[]): {
   ) {
     throw new RangeError('glTF node.matrix must be affine with bottom row [0, 0, 0, 1].');
   }
-  const c0x = matrix[0]!, c0y = matrix[1]!, c0z = matrix[2]!;
-  const c1x = matrix[4]!, c1y = matrix[5]!, c1z = matrix[6]!;
-  const c2x = matrix[8]!, c2y = matrix[9]!, c2z = matrix[10]!;
+  const c0x = matrix[0]!,
+    c0y = matrix[1]!,
+    c0z = matrix[2]!;
+  const c1x = matrix[4]!,
+    c1y = matrix[5]!,
+    c1z = matrix[6]!;
+  const c2x = matrix[8]!,
+    c2y = matrix[9]!,
+    c2z = matrix[10]!;
   const det =
-    c0x * (c1y * c2z - c1z * c2y) -
-    c0y * (c1x * c2z - c1z * c2x) +
-    c0z * (c1x * c2y - c1y * c2x);
+    c0x * (c1y * c2z - c1z * c2y) - c0y * (c1x * c2z - c1z * c2x) + c0z * (c1x * c2y - c1y * c2x);
   if (!Number.isFinite(det) || Math.abs(det) < 1e-12) {
     throw new RangeError('glTF node.matrix is singular or degenerate.');
   }
@@ -1565,9 +1699,15 @@ export function decomposeGltfMatrix4ToTrs(matrix: readonly number[]): {
   }
   if (det < 0) sx = -sx;
 
-  const r0x = c0x / sx, r0y = c0y / sx, r0z = c0z / sx;
-  const r1x = c1x / sy, r1y = c1y / sy, r1z = c1z / sy;
-  const r2x = c2x / sz, r2y = c2y / sz, r2z = c2z / sz;
+  const r0x = c0x / sx,
+    r0y = c0y / sx,
+    r0z = c0z / sx;
+  const r1x = c1x / sy,
+    r1y = c1y / sy,
+    r1z = c1z / sy;
+  const r2x = c2x / sz,
+    r2y = c2y / sz,
+    r2z = c2z / sz;
 
   const dot01 = Math.abs(r0x * r1x + r0y * r1y + r0z * r1z);
   const dot02 = Math.abs(r0x * r2x + r0y * r2y + r0z * r2z);
@@ -1576,9 +1716,13 @@ export function decomposeGltfMatrix4ToTrs(matrix: readonly number[]): {
     throw new RangeError('glTF node.matrix contains unsupported shear.');
   }
 
-  const m11 = r0x, m12 = r1x, m13 = r2x;
-  const m22 = r1y, m23 = r2y;
-  const m32 = r1z, m33 = r2z;
+  const m11 = r0x,
+    m12 = r1x,
+    m13 = r2x;
+  const m22 = r1y,
+    m23 = r2y;
+  const m32 = r1z,
+    m33 = r2z;
   const ey = Math.asin(Math.max(-1, Math.min(1, m13)));
   let ex: number;
   let ez: number;
@@ -1621,11 +1765,15 @@ function inspectEmbeddedImageHeader(
 
   if (declaredMimeType !== undefined) {
     if (declaredMimeType === 'image/png') {
-      if (!isPngMagic) throw new RangeError('Embedded PNG image failed magic header check (89 50 4E 47 0D 0A 1A 0A).');
+      if (!isPngMagic)
+        throw new RangeError(
+          'Embedded PNG image failed magic header check (89 50 4E 47 0D 0A 1A 0A).',
+        );
       return { mimeType: 'image/png', ext: 'png' };
     }
     if (declaredMimeType === 'image/jpeg') {
-      if (!isJpegMagic) throw new RangeError('Embedded JPEG image failed magic header check (FF D8 FF).');
+      if (!isJpegMagic)
+        throw new RangeError('Embedded JPEG image failed magic header check (FF D8 FF).');
       return { mimeType: 'image/jpeg', ext: 'jpg' };
     }
     throw new RangeError(`Unsupported embedded image mimeType "${String(declaredMimeType)}".`);
@@ -1685,7 +1833,11 @@ function parseGlbHeaderAndChunks(
   bytes: Uint8Array,
   maxGlbBytes: number,
 ): {
-  readonly header: { readonly magic: number; readonly version: number; readonly byteLength: number };
+  readonly header: {
+    readonly magic: number;
+    readonly version: number;
+    readonly byteLength: number;
+  };
   readonly gltf: Record<string, unknown>;
   readonly binChunk: Uint8Array;
 } {
@@ -1693,7 +1845,9 @@ function parseGlbHeaderAndChunks(
     throw new RangeError('Invalid GLB binary: input must be a Uint8Array.');
   }
   if (bytes.byteLength > maxGlbBytes) {
-    throw new RangeError(`GLB byte length ${bytes.byteLength} exceeds maxGlbBytes cap ${maxGlbBytes}.`);
+    throw new RangeError(
+      `GLB byte length ${bytes.byteLength} exceeds maxGlbBytes cap ${maxGlbBytes}.`,
+    );
   }
   if (bytes.byteLength < 20) {
     throw new RangeError('Invalid GLB binary: file smaller than minimum 20-byte header.');
@@ -1703,13 +1857,17 @@ function parseGlbHeaderAndChunks(
   const version = view.getUint32(4, true);
   const totalLength = view.getUint32(8, true);
   if (magic !== GLB_MAGIC) {
-    throw new RangeError(`Invalid GLB magic 0x${magic.toString(16)}; expected 0x46546c67 ("glTF").`);
+    throw new RangeError(
+      `Invalid GLB magic 0x${magic.toString(16)}; expected 0x46546c67 ("glTF").`,
+    );
   }
   if (version !== GLB_VERSION) {
     throw new RangeError(`Unsupported GLB version ${version}; expected 2.`);
   }
   if (totalLength !== bytes.byteLength) {
-    throw new RangeError(`GLB length header ${totalLength} does not match buffer size ${bytes.byteLength}.`);
+    throw new RangeError(
+      `GLB length header ${totalLength} does not match buffer size ${bytes.byteLength}.`,
+    );
   }
 
   let cursor = 12;
@@ -1727,7 +1885,8 @@ function parseGlbHeaderAndChunks(
     const payload = bytes.subarray(cursor, cursor + chunkLength);
     cursor += chunkLength;
     if (gltf === undefined) {
-      if (chunkType !== GLB_CHUNK_JSON || chunkLength === 0) throw new RangeError('First GLB chunk must be non-empty JSON.');
+      if (chunkType !== GLB_CHUNK_JSON || chunkLength === 0)
+        throw new RangeError('First GLB chunk must be non-empty JSON.');
       const decoded = new TextDecoder('utf-8', { fatal: true }).decode(payload);
       const parsed: unknown = JSON.parse(decoded);
       if (!isRec(parsed)) throw new RangeError('GLB JSON chunk must be an object.');
@@ -1796,7 +1955,9 @@ function preflightGltfIntakeInternal(
       (ext) => typeof ext !== 'string' || !SUPPORTED_REQUIRED_GLTF_EXTENSIONS.has(ext),
     );
     if (unsupported.length > 0) {
-      throw new RangeError(`Unsupported required glTF extension(s): ${unsupported.map(String).join(', ')}.`);
+      throw new RangeError(
+        `Unsupported required glTF extension(s): ${unsupported.map(String).join(', ')}.`,
+      );
     }
   }
   if (gltf.extensionsUsed !== undefined && !Array.isArray(gltf.extensionsUsed)) {
@@ -1810,7 +1971,8 @@ function preflightGltfIntakeInternal(
     }
     for (let i = 0; i < gltf.buffers.length; i += 1) {
       const buf = gltf.buffers[i];
-      if (!isRec(buf)) throw new RangeError(`glTF preflight failed: buffers[${i}] must be an object.`);
+      if (!isRec(buf))
+        throw new RangeError(`glTF preflight failed: buffers[${i}] must be an object.`);
       if (
         typeof buf.byteLength !== 'number' ||
         !Number.isSafeInteger(buf.byteLength) ||
@@ -1820,7 +1982,9 @@ function preflightGltfIntakeInternal(
         throw new RangeError(`glTF preflight failed: buffers[${i}].byteLength out of bounds.`);
       }
       if (buf.byteLength > binChunk.byteLength) {
-        throw new RangeError(`glTF preflight failed: buffers[${i}].byteLength (${buf.byteLength}) exceeds BIN bytes (${binChunk.byteLength}).`);
+        throw new RangeError(
+          `glTF preflight failed: buffers[${i}].byteLength (${buf.byteLength}) exceeds BIN bytes (${binChunk.byteLength}).`,
+        );
       }
       if (buf.uri !== undefined) {
         if (typeof buf.uri !== 'string') {
@@ -1829,12 +1993,16 @@ function preflightGltfIntakeInternal(
         const trimmed = buf.uri.trim();
         if (trimmed.startsWith('data:')) {
           if (decodeBase64DataUri(trimmed, effectiveCaps.maxGlbBytes) === undefined) {
-            throw new RangeError(`glTF preflight failed: buffers[${i}].uri is an invalid or oversized data URI.`);
+            throw new RangeError(
+              `glTF preflight failed: buffers[${i}].uri is an invalid or oversized data URI.`,
+            );
           }
         } else {
           const rejection = classifySceneResourceUriRejection(buf.uri);
           if (rejection !== null) {
-            throw new RangeError(`glTF preflight failed: buffers[${i}].uri "${buf.uri}" rejected (${rejection}).`);
+            throw new RangeError(
+              `glTF preflight failed: buffers[${i}].uri "${buf.uri}" rejected (${rejection}).`,
+            );
           }
         }
       }
@@ -1844,12 +2012,15 @@ function preflightGltfIntakeInternal(
   // BufferViews
   const rawBufferViews = gltf.bufferViews === undefined ? [] : gltf.bufferViews;
   if (!Array.isArray(rawBufferViews) || rawBufferViews.length > 4096) {
-    throw new RangeError('glTF preflight failed: bufferViews must be an array of at most 4096 entries.');
+    throw new RangeError(
+      'glTF preflight failed: bufferViews must be an array of at most 4096 entries.',
+    );
   }
   const checkedBufferViews: CheckedBufferViewMeta[] = [];
   for (let i = 0; i < rawBufferViews.length; i += 1) {
     const bv = rawBufferViews[i];
-    if (!isRec(bv)) throw new RangeError(`glTF preflight failed: bufferViews[${i}] must be an object.`);
+    if (!isRec(bv))
+      throw new RangeError(`glTF preflight failed: bufferViews[${i}] must be an object.`);
     if (bv.buffer !== undefined && bv.buffer !== 0) {
       throw new RangeError(`glTF preflight failed: bufferViews[${i}].buffer must be 0.`);
     }
@@ -1884,12 +2055,15 @@ function preflightGltfIntakeInternal(
   // Accessors (checked BEFORE any array allocations using BigInt span math)
   const rawAccessors = gltf.accessors === undefined ? [] : gltf.accessors;
   if (!Array.isArray(rawAccessors) || rawAccessors.length > 8192) {
-    throw new RangeError('glTF preflight failed: accessors must be an array of at most 8192 entries.');
+    throw new RangeError(
+      'glTF preflight failed: accessors must be an array of at most 8192 entries.',
+    );
   }
   const checkedAccessors: CheckedAccessorMeta[] = [];
   for (let i = 0; i < rawAccessors.length; i += 1) {
     const acc = rawAccessors[i];
-    if (!isRec(acc)) throw new RangeError(`glTF preflight failed: accessors[${i}] must be an object.`);
+    if (!isRec(acc))
+      throw new RangeError(`glTF preflight failed: accessors[${i}] must be an object.`);
     if (acc.sparse !== undefined) {
       throw new RangeError(`glTF preflight failed: accessors[${i}].sparse is not supported.`);
     }
@@ -1898,22 +2072,40 @@ function preflightGltfIntakeInternal(
     const count = typeof acc.count === 'number' ? acc.count : -1;
     const compSize = COMPONENT_SIZES[componentType];
     const compCount = ACCESSOR_COMPONENTS[type];
-    if (compSize === undefined || compCount === undefined || !Number.isSafeInteger(count) || count < 0) {
-      throw new RangeError(`glTF preflight failed: accessors[${i}] has invalid componentType/type/count.`);
+    if (
+      compSize === undefined ||
+      compCount === undefined ||
+      !Number.isSafeInteger(count) ||
+      count < 0
+    ) {
+      throw new RangeError(
+        `glTF preflight failed: accessors[${i}] has invalid componentType/type/count.`,
+      );
     }
     const bvIdx = acc.bufferView;
-    if (typeof bvIdx !== 'number' || !Number.isSafeInteger(bvIdx) || bvIdx < 0 || bvIdx >= checkedBufferViews.length) {
+    if (
+      typeof bvIdx !== 'number' ||
+      !Number.isSafeInteger(bvIdx) ||
+      bvIdx < 0 ||
+      bvIdx >= checkedBufferViews.length
+    ) {
       throw new RangeError(`glTF preflight failed: accessors[${i}] references missing bufferView.`);
     }
     const bv = checkedBufferViews[bvIdx]!;
     const accByteOffset = acc.byteOffset === undefined ? 0 : acc.byteOffset;
-    if (typeof accByteOffset !== 'number' || !Number.isSafeInteger(accByteOffset) || accByteOffset < 0) {
+    if (
+      typeof accByteOffset !== 'number' ||
+      !Number.isSafeInteger(accByteOffset) ||
+      accByteOffset < 0
+    ) {
       throw new RangeError(`glTF preflight failed: accessors[${i}].byteOffset is invalid.`);
     }
     const elemSize = compCount * compSize;
     const stride = bv.byteStride !== undefined ? bv.byteStride : elemSize;
     if (bv.byteStride !== undefined && bv.byteStride < elemSize) {
-      throw new RangeError(`glTF preflight failed: accessors[${i}] bufferView byteStride ${bv.byteStride} < element size ${elemSize}.`);
+      throw new RangeError(
+        `glTF preflight failed: accessors[${i}] bufferView byteStride ${bv.byteStride} < element size ${elemSize}.`,
+      );
     }
     const spanBytesBig =
       count === 0 ? 0n : (BigInt(count) - 1n) * BigInt(stride) + BigInt(elemSize);
@@ -1922,7 +2114,9 @@ function preflightGltfIntakeInternal(
       BigInt(accByteOffset) + spanBytesBig > BigInt(bv.byteLength) ||
       BigInt(bv.byteOffset) + BigInt(accByteOffset) + spanBytesBig > BigInt(binChunk.byteLength)
     ) {
-      throw new RangeError(`glTF preflight failed: accessors[${i}] (count=${count}) exceeds bufferView byte bounds.`);
+      throw new RangeError(
+        `glTF preflight failed: accessors[${i}] (count=${count}) exceeds bufferView byte bounds.`,
+      );
     }
     if (
       acc.min !== undefined &&
@@ -1965,18 +2159,25 @@ function preflightGltfIntakeInternal(
   for (let i = 0; i < rawImages.length; i += 1) {
     const img = rawImages[i];
     if (!isRec(img)) throw new RangeError(`glTF preflight failed: images[${i}] must be an object.`);
-    if (img.name !== undefined && (typeof img.name !== 'string' || MALFORMED_UNICODE.test(img.name))) {
+    if (
+      img.name !== undefined &&
+      (typeof img.name !== 'string' || MALFORMED_UNICODE.test(img.name))
+    ) {
       throw new RangeError(`glTF preflight failed: images[${i}].name is invalid.`);
     }
     const imgExtras = isRec(img.extras) ? img.extras : undefined;
     if (typeof imgExtras?.joyRelativePath === 'string') {
       const relRejection = classifySceneResourceUriRejection(imgExtras.joyRelativePath);
       if (relRejection !== null) {
-        throw new RangeError(`glTF preflight failed: images[${i}].extras.joyRelativePath rejected (${relRejection}).`);
+        throw new RangeError(
+          `glTF preflight failed: images[${i}].extras.joyRelativePath rejected (${relRejection}).`,
+        );
       }
     }
     if (img.uri !== undefined && img.bufferView !== undefined) {
-      throw new RangeError(`glTF preflight failed: images[${i}] cannot specify both uri and bufferView.`);
+      throw new RangeError(
+        `glTF preflight failed: images[${i}] cannot specify both uri and bufferView.`,
+      );
     }
     if (img.uri !== undefined) {
       if (typeof img.uri !== 'string') {
@@ -1984,12 +2185,19 @@ function preflightGltfIntakeInternal(
       }
       const rejection = classifySceneResourceUriRejection(img.uri);
       if (rejection !== null) {
-        throw new RangeError(`glTF preflight failed: images[${i}].uri "${img.uri}" rejected (${rejection}).`);
+        throw new RangeError(
+          `glTF preflight failed: images[${i}].uri "${img.uri}" rejected (${rejection}).`,
+        );
       }
     }
     if (img.bufferView !== undefined) {
       const bvIdx = img.bufferView;
-      if (typeof bvIdx !== 'number' || !Number.isSafeInteger(bvIdx) || bvIdx < 0 || bvIdx >= checkedBufferViews.length) {
+      if (
+        typeof bvIdx !== 'number' ||
+        !Number.isSafeInteger(bvIdx) ||
+        bvIdx < 0 ||
+        bvIdx >= checkedBufferViews.length
+      ) {
         throw new RangeError(`glTF preflight failed: images[${i}] references missing bufferView.`);
       }
       const bv = checkedBufferViews[bvIdx]!;
@@ -2016,10 +2224,14 @@ function preflightGltfIntakeInternal(
   }
   for (let t = 0; t < rawTextures.length; t += 1) {
     const tex = rawTextures[t];
-    if (!isRec(tex)) throw new RangeError(`glTF preflight failed: textures[${t}] must be an object.`);
+    if (!isRec(tex))
+      throw new RangeError(`glTF preflight failed: textures[${t}] must be an object.`);
     if (
       tex.source !== undefined &&
-      (typeof tex.source !== 'number' || !Number.isSafeInteger(tex.source) || tex.source < 0 || tex.source >= rawImages.length)
+      (typeof tex.source !== 'number' ||
+        !Number.isSafeInteger(tex.source) ||
+        tex.source < 0 ||
+        tex.source >= rawImages.length)
     ) {
       throw new RangeError(`glTF preflight failed: textures[${t}].source out of range.`);
     }
@@ -2027,11 +2239,14 @@ function preflightGltfIntakeInternal(
 
   const rawMaterials = gltf.materials === undefined ? [] : gltf.materials;
   if (!Array.isArray(rawMaterials) || rawMaterials.length > 1000) {
-    throw new RangeError('glTF preflight failed: materials must be an array of at most 1000 entries.');
+    throw new RangeError(
+      'glTF preflight failed: materials must be an array of at most 1000 entries.',
+    );
   }
   for (let i = 0; i < rawMaterials.length; i += 1) {
     const gm = rawMaterials[i];
-    if (!isRec(gm)) throw new RangeError(`glTF preflight failed: materials[${i}] must be an object.`);
+    if (!isRec(gm))
+      throw new RangeError(`glTF preflight failed: materials[${i}] must be an object.`);
     if (gm.name !== undefined && (typeof gm.name !== 'string' || MALFORMED_UNICODE.test(gm.name))) {
       throw new RangeError(`glTF preflight failed: materials[${i}].name is invalid.`);
     }
@@ -2039,7 +2254,9 @@ function preflightGltfIntakeInternal(
     if (typeof mExtras?.joyTexture === 'string') {
       const rej = classifySceneResourceUriRejection(mExtras.joyTexture);
       if (rej !== null) {
-        throw new RangeError(`glTF preflight failed: materials[${i}].extras.joyTexture rejected (${rej}).`);
+        throw new RangeError(
+          `glTF preflight failed: materials[${i}].extras.joyTexture rejected (${rej}).`,
+        );
       }
     }
     const pbr = isRec(gm.pbrMetallicRoughness) ? gm.pbrMetallicRoughness : undefined;
@@ -2059,7 +2276,9 @@ function preflightGltfIntakeInternal(
         ref.index < 0 ||
         ref.index >= rawTextures.length
       ) {
-        throw new RangeError(`glTF preflight failed: materials[${i}].${slotLabel} has invalid texture index.`);
+        throw new RangeError(
+          `glTF preflight failed: materials[${i}].${slotLabel} has invalid texture index.`,
+        );
       }
     }
   }
@@ -2078,7 +2297,9 @@ function preflightGltfIntakeInternal(
   for (let mIdx = 0; mIdx < rawMeshes.length; mIdx += 1) {
     const gm = rawMeshes[mIdx];
     if (!isRec(gm) || !Array.isArray(gm.primitives) || gm.primitives.length === 0) {
-      throw new RangeError(`glTF preflight failed: meshes[${mIdx}] must contain at least 1 primitive.`);
+      throw new RangeError(
+        `glTF preflight failed: meshes[${mIdx}] must contain at least 1 primitive.`,
+      );
     }
     if (gm.name !== undefined && (typeof gm.name !== 'string' || MALFORMED_UNICODE.test(gm.name))) {
       throw new RangeError(`glTF preflight failed: meshes[${mIdx}].name is invalid.`);
@@ -2097,7 +2318,9 @@ function preflightGltfIntakeInternal(
       }
       const prim = gm.primitives[pIdx];
       if (!isRec(prim) || !isRec(prim.attributes)) {
-        throw new RangeError(`glTF preflight failed: meshes[${mIdx}].primitives[${pIdx}] must be an object with attributes.`);
+        throw new RangeError(
+          `glTF preflight failed: meshes[${mIdx}].primitives[${pIdx}] must be an object with attributes.`,
+        );
       }
       if (prim.mode !== undefined && prim.mode !== 4) {
         throw new RangeError(
@@ -2111,16 +2334,27 @@ function preflightGltfIntakeInternal(
           prim.material < 0 ||
           prim.material >= rawMaterials.length
         ) {
-          throw new RangeError(`glTF preflight failed: meshes[${mIdx}].primitives[${pIdx}].material out of range.`);
+          throw new RangeError(
+            `glTF preflight failed: meshes[${mIdx}].primitives[${pIdx}].material out of range.`,
+          );
         }
       }
       const posAccIdx = prim.attributes.POSITION;
-      if (typeof posAccIdx !== 'number' || !Number.isSafeInteger(posAccIdx) || posAccIdx < 0 || posAccIdx >= checkedAccessors.length) {
-        throw new RangeError(`glTF preflight failed: meshes[${mIdx}].primitives[${pIdx}] missing valid POSITION accessor.`);
+      if (
+        typeof posAccIdx !== 'number' ||
+        !Number.isSafeInteger(posAccIdx) ||
+        posAccIdx < 0 ||
+        posAccIdx >= checkedAccessors.length
+      ) {
+        throw new RangeError(
+          `glTF preflight failed: meshes[${mIdx}].primitives[${pIdx}] missing valid POSITION accessor.`,
+        );
       }
       const posAcc = checkedAccessors[posAccIdx]!;
       if (posAcc.type !== 'VEC3' || posAcc.componentType !== COMPONENT_FLOAT || posAcc.count < 3) {
-        throw new RangeError(`glTF preflight failed: meshes[${mIdx}].primitives[${pIdx}] POSITION must be VEC3 FLOAT with count >= 3.`);
+        throw new RangeError(
+          `glTF preflight failed: meshes[${mIdx}].primitives[${pIdx}] POSITION must be VEC3 FLOAT with count >= 3.`,
+        );
       }
       const vertexCount = posAcc.count;
       aggregateVertices += vertexCount;
@@ -2138,7 +2372,9 @@ function preflightGltfIntakeInternal(
           !Number.isFinite(binView.getFloat32(off + 4, true)) ||
           !Number.isFinite(binView.getFloat32(off + 8, true))
         ) {
-          throw new RangeError(`glTF preflight failed: meshes[${mIdx}].primitives[${pIdx}] POSITION vertex ${v} is non-finite.`);
+          throw new RangeError(
+            `glTF preflight failed: meshes[${mIdx}].primitives[${pIdx}] POSITION vertex ${v} is non-finite.`,
+          );
         }
       }
 
@@ -2146,8 +2382,15 @@ function preflightGltfIntakeInternal(
       if (prim.attributes.NORMAL !== undefined) {
         const idx = prim.attributes.NORMAL;
         const acc = typeof idx === 'number' ? checkedAccessors[idx] : undefined;
-        if (acc === undefined || acc.type !== 'VEC3' || acc.componentType !== COMPONENT_FLOAT || acc.count !== vertexCount) {
-          throw new RangeError(`glTF preflight failed: meshes[${mIdx}].primitives[${pIdx}] invalid NORMAL accessor.`);
+        if (
+          acc === undefined ||
+          acc.type !== 'VEC3' ||
+          acc.componentType !== COMPONENT_FLOAT ||
+          acc.count !== vertexCount
+        ) {
+          throw new RangeError(
+            `glTF preflight failed: meshes[${mIdx}].primitives[${pIdx}] invalid NORMAL accessor.`,
+          );
         }
       }
       if (prim.attributes.TEXCOORD_0 !== undefined) {
@@ -2161,14 +2404,22 @@ function preflightGltfIntakeInternal(
             acc.componentType !== COMPONENT_UNSIGNED_BYTE &&
             acc.componentType !== COMPONENT_UNSIGNED_SHORT)
         ) {
-          throw new RangeError(`glTF preflight failed: meshes[${mIdx}].primitives[${pIdx}] invalid TEXCOORD_0 accessor.`);
+          throw new RangeError(
+            `glTF preflight failed: meshes[${mIdx}].primitives[${pIdx}] invalid TEXCOORD_0 accessor.`,
+          );
         }
       }
       if (prim.attributes.COLOR_0 !== undefined) {
         const idx = prim.attributes.COLOR_0;
         const acc = typeof idx === 'number' ? checkedAccessors[idx] : undefined;
-        if (acc === undefined || (acc.type !== 'VEC3' && acc.type !== 'VEC4') || acc.count !== vertexCount) {
-          throw new RangeError(`glTF preflight failed: meshes[${mIdx}].primitives[${pIdx}] invalid COLOR_0 accessor.`);
+        if (
+          acc === undefined ||
+          (acc.type !== 'VEC3' && acc.type !== 'VEC4') ||
+          acc.count !== vertexCount
+        ) {
+          throw new RangeError(
+            `glTF preflight failed: meshes[${mIdx}].primitives[${pIdx}] invalid COLOR_0 accessor.`,
+          );
         }
       }
       if (prim.attributes.JOINTS_0 !== undefined) {
@@ -2178,9 +2429,12 @@ function preflightGltfIntakeInternal(
           acc === undefined ||
           acc.type !== 'VEC4' ||
           acc.count !== vertexCount ||
-          (acc.componentType !== COMPONENT_UNSIGNED_BYTE && acc.componentType !== COMPONENT_UNSIGNED_SHORT)
+          (acc.componentType !== COMPONENT_UNSIGNED_BYTE &&
+            acc.componentType !== COMPONENT_UNSIGNED_SHORT)
         ) {
-          throw new RangeError(`glTF preflight failed: meshes[${mIdx}].primitives[${pIdx}] invalid JOINTS_0 accessor.`);
+          throw new RangeError(
+            `glTF preflight failed: meshes[${mIdx}].primitives[${pIdx}] invalid JOINTS_0 accessor.`,
+          );
         }
       }
       if (prim.attributes.WEIGHTS_0 !== undefined) {
@@ -2194,21 +2448,32 @@ function preflightGltfIntakeInternal(
             acc.componentType !== COMPONENT_UNSIGNED_BYTE &&
             acc.componentType !== COMPONENT_UNSIGNED_SHORT)
         ) {
-          throw new RangeError(`glTF preflight failed: meshes[${mIdx}].primitives[${pIdx}] invalid WEIGHTS_0 accessor.`);
+          throw new RangeError(
+            `glTF preflight failed: meshes[${mIdx}].primitives[${pIdx}] invalid WEIGHTS_0 accessor.`,
+          );
         }
         aggregateSkinnedVertices += vertexCount;
         for (let v = 0; v < vertexCount; v += 1) {
           const base = acc.byteOffset + v * acc.stride;
           let sum = 0;
           for (let c = 0; c < 4; c += 1) {
-            const w = readComponentFromBin(binView, base + c * acc.compSize, acc.componentType, acc.normalized);
+            const w = readComponentFromBin(
+              binView,
+              base + c * acc.compSize,
+              acc.componentType,
+              acc.normalized,
+            );
             if (!Number.isFinite(w) || w < 0) {
-              throw new RangeError(`glTF preflight failed: meshes[${mIdx}].primitives[${pIdx}] WEIGHTS_0 vertex ${v} invalid.`);
+              throw new RangeError(
+                `glTF preflight failed: meshes[${mIdx}].primitives[${pIdx}] WEIGHTS_0 vertex ${v} invalid.`,
+              );
             }
             sum += w;
           }
           if (Math.abs(sum - 1) > 1e-4) {
-            throw new RangeError(`glTF preflight failed: meshes[${mIdx}].primitives[${pIdx}] vertex ${v} WEIGHTS_0 sum ${sum} != 1.0.`);
+            throw new RangeError(
+              `glTF preflight failed: meshes[${mIdx}].primitives[${pIdx}] vertex ${v} WEIGHTS_0 sum ${sum} != 1.0.`,
+            );
           }
         }
       }
@@ -2216,7 +2481,10 @@ function preflightGltfIntakeInternal(
       // Triangle count & zero-alloc index bounds check
       if (prim.indices !== undefined) {
         const idxAccIdx = prim.indices;
-        const idxAcc = typeof idxAccIdx === 'number' && Number.isSafeInteger(idxAccIdx) ? checkedAccessors[idxAccIdx] : undefined;
+        const idxAcc =
+          typeof idxAccIdx === 'number' && Number.isSafeInteger(idxAccIdx)
+            ? checkedAccessors[idxAccIdx]
+            : undefined;
         if (
           idxAcc === undefined ||
           idxAcc.type !== 'SCALAR' ||
@@ -2226,7 +2494,9 @@ function preflightGltfIntakeInternal(
           idxAcc.count < 3 ||
           idxAcc.count % 3 !== 0
         ) {
-          throw new RangeError(`glTF preflight failed: meshes[${mIdx}].primitives[${pIdx}] invalid indices accessor.`);
+          throw new RangeError(
+            `glTF preflight failed: meshes[${mIdx}].primitives[${pIdx}] invalid indices accessor.`,
+          );
         }
         const triCount = idxAcc.count / 3;
         aggregateTriangles += triCount;
@@ -2236,7 +2506,11 @@ function preflightGltfIntakeInternal(
           );
         }
         for (let k = 0; k < idxAcc.count; k += 1) {
-          const val = readScalarIndexFromBin(binView, idxAcc.byteOffset + k * idxAcc.stride, idxAcc.componentType);
+          const val = readScalarIndexFromBin(
+            binView,
+            idxAcc.byteOffset + k * idxAcc.stride,
+            idxAcc.componentType,
+          );
           if (val < 0 || val >= vertexCount) {
             throw new RangeError(
               `glTF preflight failed: meshes[${mIdx}].primitives[${pIdx}] index ${val} at position ${k} out of range [0, ${vertexCount}).`,
@@ -2245,7 +2519,9 @@ function preflightGltfIntakeInternal(
         }
       } else {
         if (vertexCount % 3 !== 0) {
-          throw new RangeError(`glTF preflight failed: meshes[${mIdx}].primitives[${pIdx}] non-indexed vertex count ${vertexCount} not divisible by 3.`);
+          throw new RangeError(
+            `glTF preflight failed: meshes[${mIdx}].primitives[${pIdx}] non-indexed vertex count ${vertexCount} not divisible by 3.`,
+          );
         }
         const triCount = vertexCount / 3;
         aggregateTriangles += triCount;
@@ -2264,7 +2540,9 @@ function preflightGltfIntakeInternal(
     throw new RangeError('glTF preflight failed: nodes must be an array.');
   }
   if (rawNodes.length > effectiveCaps.maxNodes) {
-    throw new RangeError(`glTF preflight failed: node count (${rawNodes.length}) exceeds maxNodes (${effectiveCaps.maxNodes}).`);
+    throw new RangeError(
+      `glTF preflight failed: node count (${rawNodes.length}) exceeds maxNodes (${effectiveCaps.maxNodes}).`,
+    );
   }
   const rawCameras = Array.isArray(gltf.cameras) ? gltf.cameras : [];
   const rawSkins = Array.isArray(gltf.skins) ? gltf.skins : [];
@@ -2279,29 +2557,54 @@ function preflightGltfIntakeInternal(
     if (typeof nExtras?.joyModelRef === 'string') {
       const rej = classifySceneResourceUriRejection(nExtras.joyModelRef);
       if (rej !== null) {
-        throw new RangeError(`glTF preflight failed: nodes[${i}].extras.joyModelRef rejected (${rej}).`);
+        throw new RangeError(
+          `glTF preflight failed: nodes[${i}].extras.joyModelRef rejected (${rej}).`,
+        );
       }
     }
     if (gn.matrix !== undefined) {
       if (gn.translation !== undefined || gn.rotation !== undefined || gn.scale !== undefined) {
-        throw new RangeError(`glTF preflight failed: nodes[${i}] cannot define both matrix and TRS properties.`);
+        throw new RangeError(
+          `glTF preflight failed: nodes[${i}] cannot define both matrix and TRS properties.`,
+        );
       }
       decomposeGltfMatrix4ToTrs(gn.matrix as readonly number[]);
     }
-    if (gn.mesh !== undefined && (typeof gn.mesh !== 'number' || !Number.isSafeInteger(gn.mesh) || gn.mesh < 0 || gn.mesh >= rawMeshes.length)) {
+    if (
+      gn.mesh !== undefined &&
+      (typeof gn.mesh !== 'number' ||
+        !Number.isSafeInteger(gn.mesh) ||
+        gn.mesh < 0 ||
+        gn.mesh >= rawMeshes.length)
+    ) {
       throw new RangeError(`glTF preflight failed: nodes[${i}].mesh out of range.`);
     }
-    if (gn.camera !== undefined && (typeof gn.camera !== 'number' || !Number.isSafeInteger(gn.camera) || gn.camera < 0 || gn.camera >= rawCameras.length)) {
+    if (
+      gn.camera !== undefined &&
+      (typeof gn.camera !== 'number' ||
+        !Number.isSafeInteger(gn.camera) ||
+        gn.camera < 0 ||
+        gn.camera >= rawCameras.length)
+    ) {
       throw new RangeError(`glTF preflight failed: nodes[${i}].camera out of range.`);
     }
-    if (gn.skin !== undefined && (typeof gn.skin !== 'number' || !Number.isSafeInteger(gn.skin) || gn.skin < 0 || gn.skin >= rawSkins.length)) {
+    if (
+      gn.skin !== undefined &&
+      (typeof gn.skin !== 'number' ||
+        !Number.isSafeInteger(gn.skin) ||
+        gn.skin < 0 ||
+        gn.skin >= rawSkins.length)
+    ) {
       throw new RangeError(`glTF preflight failed: nodes[${i}].skin out of range.`);
     }
     if (gn.children !== undefined) {
-      if (!Array.isArray(gn.children)) throw new RangeError(`glTF preflight failed: nodes[${i}].children must be an array.`);
+      if (!Array.isArray(gn.children))
+        throw new RangeError(`glTF preflight failed: nodes[${i}].children must be an array.`);
       for (const c of gn.children) {
         if (typeof c !== 'number' || !Number.isSafeInteger(c) || c < 0 || c >= rawNodes.length) {
-          throw new RangeError(`glTF preflight failed: nodes[${i}].children contains invalid node index.`);
+          throw new RangeError(
+            `glTF preflight failed: nodes[${i}].children contains invalid node index.`,
+          );
         }
         if (c === i) {
           throw new RangeError(`glTF preflight failed: node ${i} cannot parent itself (cycle).`);
@@ -2321,7 +2624,9 @@ function preflightGltfIntakeInternal(
     let depth = 0;
     while (cur !== undefined) {
       if (path.has(cur)) {
-        throw new RangeError(`glTF preflight failed: node hierarchy contains a parent cycle at node ${cur}.`);
+        throw new RangeError(
+          `glTF preflight failed: node hierarchy contains a parent cycle at node ${cur}.`,
+        );
       }
       path.add(cur);
       depth += 1;
@@ -2339,30 +2644,51 @@ function preflightGltfIntakeInternal(
   let totalJoints = 0;
   if (gltf.skins !== undefined) {
     if (!Array.isArray(gltf.skins) || gltf.skins.length > GLB_INTAKE_CEILINGS.maxSkins) {
-      throw new RangeError(`glTF preflight failed: skin count exceeds ${GLB_INTAKE_CEILINGS.maxSkins}.`);
+      throw new RangeError(
+        `glTF preflight failed: skin count exceeds ${GLB_INTAKE_CEILINGS.maxSkins}.`,
+      );
     }
     for (let sIdx = 0; sIdx < gltf.skins.length; sIdx += 1) {
       const skin = gltf.skins[sIdx];
-      if (!isRec(skin) || !Array.isArray(skin.joints) || skin.joints.length === 0 || skin.joints.length > GLB_INTAKE_CEILINGS.maxJointsPerSkin) {
-        throw new RangeError(`glTF preflight failed: skins[${sIdx}] joints missing or exceeds ${GLB_INTAKE_CEILINGS.maxJointsPerSkin}.`);
+      if (
+        !isRec(skin) ||
+        !Array.isArray(skin.joints) ||
+        skin.joints.length === 0 ||
+        skin.joints.length > GLB_INTAKE_CEILINGS.maxJointsPerSkin
+      ) {
+        throw new RangeError(
+          `glTF preflight failed: skins[${sIdx}] joints missing or exceeds ${GLB_INTAKE_CEILINGS.maxJointsPerSkin}.`,
+        );
       }
       for (const j of skin.joints) {
         if (typeof j !== 'number' || !Number.isSafeInteger(j) || j < 0 || j >= rawNodes.length) {
-          throw new RangeError(`glTF preflight failed: skins[${sIdx}] references invalid joint node.`);
+          throw new RangeError(
+            `glTF preflight failed: skins[${sIdx}] references invalid joint node.`,
+          );
         }
       }
       totalJoints += skin.joints.length;
       if (skin.inverseBindMatrices !== undefined) {
         const ibmAcc =
-          typeof skin.inverseBindMatrices === 'number' ? checkedAccessors[skin.inverseBindMatrices] : undefined;
-        if (ibmAcc === undefined || ibmAcc.type !== 'MAT4' || ibmAcc.componentType !== COMPONENT_FLOAT || ibmAcc.count < skin.joints.length) {
-          throw new RangeError(`glTF preflight failed: skins[${sIdx}].inverseBindMatrices is invalid.`);
+          typeof skin.inverseBindMatrices === 'number'
+            ? checkedAccessors[skin.inverseBindMatrices]
+            : undefined;
+        if (
+          ibmAcc === undefined ||
+          ibmAcc.type !== 'MAT4' ||
+          ibmAcc.componentType !== COMPONENT_FLOAT ||
+          ibmAcc.count < skin.joints.length
+        ) {
+          throw new RangeError(
+            `glTF preflight failed: skins[${sIdx}].inverseBindMatrices is invalid.`,
+          );
         }
       }
     }
     let projectedSkinnedPrimitives = 0;
     for (const rawNode of rawNodes) {
-      if (!isRec(rawNode) || typeof rawNode.skin !== 'number' || typeof rawNode.mesh !== 'number') continue;
+      if (!isRec(rawNode) || typeof rawNode.skin !== 'number' || typeof rawNode.mesh !== 'number')
+        continue;
       const gm = rawMeshes[rawNode.mesh];
       if (isRec(gm) && Array.isArray(gm.primitives)) {
         projectedSkinnedPrimitives += gm.primitives.length;
@@ -2377,34 +2703,49 @@ function preflightGltfIntakeInternal(
 
   let totalAnimationKeys = 0;
   if (gltf.animations !== undefined) {
-    if (!Array.isArray(gltf.animations) || gltf.animations.length > GLB_INTAKE_CEILINGS.maxAnimations) {
-      throw new RangeError(`glTF preflight failed: animation count exceeds ${GLB_INTAKE_CEILINGS.maxAnimations}.`);
+    if (
+      !Array.isArray(gltf.animations) ||
+      gltf.animations.length > GLB_INTAKE_CEILINGS.maxAnimations
+    ) {
+      throw new RangeError(
+        `glTF preflight failed: animation count exceeds ${GLB_INTAKE_CEILINGS.maxAnimations}.`,
+      );
     }
     for (let aIdx = 0; aIdx < gltf.animations.length; aIdx += 1) {
       const ga = gltf.animations[aIdx];
       if (!isRec(ga) || !Array.isArray(ga.samplers) || !Array.isArray(ga.channels)) {
-        throw new RangeError(`glTF preflight failed: animations[${aIdx}] must define samplers and channels.`);
+        throw new RangeError(
+          `glTF preflight failed: animations[${aIdx}] must define samplers and channels.`,
+        );
       }
       for (const sampler of ga.samplers) {
-        if (!isRec(sampler) || typeof sampler.input !== 'number' || typeof sampler.output !== 'number') {
-          throw new RangeError(`glTF preflight failed: animations[${aIdx}] sampler missing input/output.`);
+        if (
+          !isRec(sampler) ||
+          typeof sampler.input !== 'number' ||
+          typeof sampler.output !== 'number'
+        ) {
+          throw new RangeError(
+            `glTF preflight failed: animations[${aIdx}] sampler missing input/output.`,
+          );
         }
         const inAcc = checkedAccessors[sampler.input];
         const outAcc = checkedAccessors[sampler.output];
         if (inAcc === undefined || outAcc === undefined || inAcc.type !== 'SCALAR') {
-          throw new RangeError(`glTF preflight failed: animations[${aIdx}] sampler references invalid accessors.`);
+          throw new RangeError(
+            `glTF preflight failed: animations[${aIdx}] sampler references invalid accessors.`,
+          );
         }
         if (inAcc.count > GLB_INTAKE_CEILINGS.maxAnimationKeysPerTrack) {
-          throw new RangeError(`glTF preflight failed: animations[${aIdx}] sampler key count ${inAcc.count} exceeds limit.`);
+          throw new RangeError(
+            `glTF preflight failed: animations[${aIdx}] sampler key count ${inAcc.count} exceeds limit.`,
+          );
         }
         totalAnimationKeys += inAcc.count;
       }
     }
   }
 
-  const estimatedMeshBytes =
-    aggregateVertices * (3 + 3 + 2 + 4) * 8 +
-    aggregateTriangles * 3 * 8;
+  const estimatedMeshBytes = aggregateVertices * (3 + 3 + 2 + 4) * 8 + aggregateTriangles * 3 * 8;
   const estimatedSkinBytes = totalJoints * 16 * 8 + aggregateSkinnedVertices * 4 * 24;
   const estimatedAnimationBytes = totalAnimationKeys * 4 * 8;
   const allocationEstimateBytes =
@@ -2465,7 +2806,9 @@ export function preflightGltfIntake(
     if (typeof firstUri === 'string' && firstUri.trim().startsWith('data:')) {
       const decoded = decodeBase64DataUri(firstUri, effectiveCaps.maxGlbBytes);
       if (decoded === undefined) {
-        throw new RangeError('glTF preflight failed: buffers[0].uri is an invalid or oversized data URI.');
+        throw new RangeError(
+          'glTF preflight failed: buffers[0].uri is an invalid or oversized data URI.',
+        );
       }
       effectiveBin = decoded;
     }
@@ -2474,8 +2817,14 @@ export function preflightGltfIntake(
 }
 
 export function parseGlbBinary(bytes: Uint8Array): ParsedGlbPackage {
-  const { header, gltf, binChunk } = parseGlbHeaderAndChunks(bytes, GLB_INTAKE_CEILINGS.maxGlbBytes);
-  const { accessorsSummary, imageUris, validationIssues } = validateParsedGltfStructure(gltf, binChunk);
+  const { header, gltf, binChunk } = parseGlbHeaderAndChunks(
+    bytes,
+    GLB_INTAKE_CEILINGS.maxGlbBytes,
+  );
+  const { accessorsSummary, imageUris, validationIssues } = validateParsedGltfStructure(
+    gltf,
+    binChunk,
+  );
   return {
     header,
     gltf,
@@ -2545,27 +2894,41 @@ export function validateParsedGltfStructure(
     const count = Number(acc.count);
     const compSize = COMPONENT_SIZES[componentType];
     const compCount = ACCESSOR_COMPONENTS[type];
-    if (compSize === undefined || compCount === undefined || !Number.isSafeInteger(count) || count < 0) {
+    if (
+      compSize === undefined ||
+      compCount === undefined ||
+      !Number.isSafeInteger(count) ||
+      count < 0
+    ) {
       issues.push(`accessors[${i}] has invalid componentType/type/count`);
       continue;
     }
     const accByteOffset = typeof acc.byteOffset === 'number' ? acc.byteOffset : 0;
     const bvIdx = acc.bufferView;
-    if (typeof bvIdx !== 'number' || !Number.isSafeInteger(bvIdx) || bvIdx < 0 || bvIdx >= bufferViews.length) {
+    if (
+      typeof bvIdx !== 'number' ||
+      !Number.isSafeInteger(bvIdx) ||
+      bvIdx < 0 ||
+      bvIdx >= bufferViews.length
+    ) {
       issues.push(`accessors[${i}] references missing bufferView`);
       continue;
     }
     const bv = bufferViews[bvIdx];
     const bvLen = isRec(bv) && typeof bv.byteLength === 'number' ? bv.byteLength : 0;
     const bvOff = isRec(bv) && typeof bv.byteOffset === 'number' ? bv.byteOffset : 0;
-    const bvStride = isRec(bv) && typeof bv.byteStride === 'number' && bv.byteStride > 0 ? bv.byteStride : undefined;
+    const bvStride =
+      isRec(bv) && typeof bv.byteStride === 'number' && bv.byteStride > 0
+        ? bv.byteStride
+        : undefined;
     const elemSize = compCount * compSize;
     const stride = bvStride !== undefined ? bvStride : elemSize;
     if (bvStride !== undefined && bvStride < elemSize) {
       issues.push(`accessors[${i}] bufferView byteStride smaller than element size`);
       continue;
     }
-    const spanBytesBig = count === 0 ? 0n : (BigInt(count) - 1n) * BigInt(stride) + BigInt(elemSize);
+    const spanBytesBig =
+      count === 0 ? 0n : (BigInt(count) - 1n) * BigInt(stride) + BigInt(elemSize);
     const outOfBounds =
       !Number.isSafeInteger(accByteOffset) ||
       accByteOffset < 0 ||
@@ -2604,7 +2967,11 @@ export function validateParsedGltfStructure(
       type,
       count,
       byteOffset: bvOff + accByteOffset,
-      byteLength: Number(spanBytesBig <= BigInt(Number.MAX_SAFE_INTEGER) ? spanBytesBig : BigInt(Number.MAX_SAFE_INTEGER)),
+      byteLength: Number(
+        spanBytesBig <= BigInt(Number.MAX_SAFE_INTEGER)
+          ? spanBytesBig
+          : BigInt(Number.MAX_SAFE_INTEGER),
+      ),
       ...(Array.isArray(acc.min) ? { min: acc.min as number[] } : {}),
       ...(Array.isArray(acc.max) ? { max: acc.max as number[] } : {}),
     });
@@ -2628,9 +2995,15 @@ export function validateParsedGltfStructure(
         const idxAcc = validAccessors.get(prim.indices);
         if (idxAcc !== undefined && idxAcc.type === 'SCALAR') {
           for (let k = 0; k < idxAcc.count; k += 1) {
-            const val = readScalarIndexFromBin(binView, idxAcc.byteOffset + k * idxAcc.stride, idxAcc.componentType);
+            const val = readScalarIndexFromBin(
+              binView,
+              idxAcc.byteOffset + k * idxAcc.stride,
+              idxAcc.componentType,
+            );
             if (val < 0 || val >= posAcc.count) {
-              issues.push(`meshes[${mIdx}].primitives[${pIdx}] index ${val} out of range [0, ${posAcc.count})`);
+              issues.push(
+                `meshes[${mIdx}].primitives[${pIdx}] index ${val} out of range [0, ${posAcc.count})`,
+              );
               break;
             }
           }
@@ -2639,7 +3012,11 @@ export function validateParsedGltfStructure(
       const weightsAccIdx = prim.attributes.WEIGHTS_0;
       if (typeof weightsAccIdx !== 'number') continue;
       const weightsAcc = validAccessors.get(weightsAccIdx);
-      if (weightsAcc === undefined || weightsAcc.type !== 'VEC4' || weightsAcc.count > GLB_INTAKE_CEILINGS.maxAggregateVertices) {
+      if (
+        weightsAcc === undefined ||
+        weightsAcc.type !== 'VEC4' ||
+        weightsAcc.count > GLB_INTAKE_CEILINGS.maxAggregateVertices
+      ) {
         issues.push(`meshes[${mIdx}] WEIGHTS_0 unreadable`);
         continue;
       }
@@ -2647,9 +3024,24 @@ export function validateParsedGltfStructure(
         const base = weightsAcc.byteOffset + v * weightsAcc.stride;
         const sum =
           readComponentFromBin(binView, base, weightsAcc.componentType, weightsAcc.normalized) +
-          readComponentFromBin(binView, base + weightsAcc.compSize, weightsAcc.componentType, weightsAcc.normalized) +
-          readComponentFromBin(binView, base + weightsAcc.compSize * 2, weightsAcc.componentType, weightsAcc.normalized) +
-          readComponentFromBin(binView, base + weightsAcc.compSize * 3, weightsAcc.componentType, weightsAcc.normalized);
+          readComponentFromBin(
+            binView,
+            base + weightsAcc.compSize,
+            weightsAcc.componentType,
+            weightsAcc.normalized,
+          ) +
+          readComponentFromBin(
+            binView,
+            base + weightsAcc.compSize * 2,
+            weightsAcc.componentType,
+            weightsAcc.normalized,
+          ) +
+          readComponentFromBin(
+            binView,
+            base + weightsAcc.compSize * 3,
+            weightsAcc.componentType,
+            weightsAcc.normalized,
+          );
         if (!Number.isFinite(sum) || Math.abs(sum - 1) > 1e-4) {
           issues.push(`meshes[${mIdx}] vertex ${v} WEIGHTS_0 sum ${sum} != 1.0`);
           break;
@@ -2676,7 +3068,11 @@ export function validateParsedGltfStructure(
   for (let i = 0; i < buffers.length; i += 1) {
     const buf = buffers[i];
     if (!isRec(buf) || typeof buf.uri !== 'string') continue;
-    if (/^data:(?:application\/octet-stream|model\/gltf-buffer);base64,[A-Za-z0-9+/=]+$/u.test(buf.uri.trim())) {
+    if (
+      /^data:(?:application\/octet-stream|model\/gltf-buffer);base64,[A-Za-z0-9+/=]+$/u.test(
+        buf.uri.trim(),
+      )
+    ) {
       continue;
     }
     const rejection = classifySceneResourceUriRejection(buf.uri);
@@ -2706,7 +3102,13 @@ function readAccessorNumbers(
   const compSize = COMPONENT_SIZES[componentType];
   const count = Number(acc.count);
   const normalized = acc.normalized === true;
-  if (compCount === undefined || compSize === undefined || !Number.isSafeInteger(count) || count < 0) return undefined;
+  if (
+    compCount === undefined ||
+    compSize === undefined ||
+    !Number.isSafeInteger(count) ||
+    count < 0
+  )
+    return undefined;
   const bvOffset = typeof bv.byteOffset === 'number' ? bv.byteOffset : 0;
   const accOffset = typeof acc.byteOffset === 'number' ? acc.byteOffset : 0;
   const elemSize = compCount * compSize;
@@ -2732,10 +3134,17 @@ function readAccessorNumbers(
   return out;
 }
 
-function nextUniqueSceneId(existing: Readonly<Record<string, unknown>>, base: string, extraReserved?: ReadonlySet<string>): string {
+function nextUniqueSceneId(
+  existing: Readonly<Record<string, unknown>>,
+  base: string,
+  extraReserved?: ReadonlySet<string>,
+): string {
   if (!Object.hasOwn(existing, base) && !(extraReserved?.has(base) ?? false)) return base;
   let index = 1;
-  while (Object.hasOwn(existing, `${base}-${index}`) || (extraReserved?.has(`${base}-${index}`) ?? false)) {
+  while (
+    Object.hasOwn(existing, `${base}-${index}`) ||
+    (extraReserved?.has(`${base}-${index}`) ?? false)
+  ) {
     index += 1;
   }
   return `${base}-${index}`;
@@ -2744,7 +3153,9 @@ function nextUniqueSceneId(existing: Readonly<Record<string, unknown>>, base: st
 /** Compute transformed world-space AABB, center, size, and bounding radius of a `SceneDocumentV1`. */
 export function computeSceneWorldBounds(scene: SceneDocumentV1): SceneWorldBoundsV1 {
   if (!validateSceneDocumentV1(scene)) {
-    throw new RangeError(`Cannot compute world bounds for invalid SceneDocumentV1 "${String((scene as { id?: unknown })?.id)}".`);
+    throw new RangeError(
+      `Cannot compute world bounds for invalid SceneDocumentV1 "${String((scene as { id?: unknown })?.id)}".`,
+    );
   }
   const evaluated = computeSceneWorldMatrices(scene);
   let minX = Number.POSITIVE_INFINITY;
@@ -2821,7 +3232,9 @@ function stageSceneDocumentInternal(
   readonly createdLights: readonly string[];
 } {
   if (!validateSceneDocumentV1(scene)) {
-    throw new RangeError(`Cannot stage invalid SceneDocumentV1 "${String((scene as { id?: unknown })?.id)}".`);
+    throw new RangeError(
+      `Cannot stage invalid SceneDocumentV1 "${String((scene as { id?: unknown })?.id)}".`,
+    );
   }
 
   const nextNodes: Record<string, SceneNodeV1> = { ...scene.nodes };
@@ -2855,7 +3268,10 @@ function stageSceneDocumentInternal(
     ];
     const near = Math.max(1e-4, Math.min(0.1, (distance - bounds.radius) * 0.1));
     const far = Math.max(near * 200, distance + bounds.radius * 8, 100);
-    const camId = nextUniqueSceneId(nextNodes, Object.hasOwn(nextNodes, 'main-camera') ? 'fit-camera' : 'main-camera');
+    const camId = nextUniqueSceneId(
+      nextNodes,
+      Object.hasOwn(nextNodes, 'main-camera') ? 'fit-camera' : 'main-camera',
+    );
     nextNodes[camId] = {
       id: camId,
       parentId: null,
@@ -2874,7 +3290,8 @@ function stageSceneDocumentInternal(
     nextActiveCameraNodeId = camId;
     fittedCameraNodeId = camId;
   } else if (
-    (nextActiveCameraNodeId === undefined || nextNodes[nextActiveCameraNodeId]?.camera === undefined) &&
+    (nextActiveCameraNodeId === undefined ||
+      nextNodes[nextActiveCameraNodeId]?.camera === undefined) &&
     cameraNodes.length > 0
   ) {
     nextActiveCameraNodeId = cameraNodes[0]!.id;
@@ -2918,7 +3335,11 @@ function stageSceneDocumentInternal(
       },
     ];
     for (const spec of specs) {
-      if (options.lighting === 'three-point' && Object.hasOwn(nextNodes, spec.baseId) && nextNodes[spec.baseId]?.light !== undefined) {
+      if (
+        options.lighting === 'three-point' &&
+        Object.hasOwn(nextNodes, spec.baseId) &&
+        nextNodes[spec.baseId]?.light !== undefined
+      ) {
         continue;
       }
       const lightId = nextUniqueSceneId(nextNodes, spec.baseId);
@@ -2974,18 +3395,27 @@ export function importGltfToSceneDocument(
     if (typeof firstUri === 'string' && firstUri.trim().startsWith('data:')) {
       const decoded = decodeBase64DataUri(firstUri, effectiveCaps.maxGlbBytes);
       if (decoded === undefined) {
-        throw new RangeError('glTF/GLB validation failed: buffers[0].uri is an invalid or oversized data URI.');
+        throw new RangeError(
+          'glTF/GLB validation failed: buffers[0].uri is an invalid or oversized data URI.',
+        );
       }
       effectiveBin = decoded;
     }
   }
 
-  const preflight = preflightGltfIntakeInternal(gltf, effectiveBin, effectiveBin.byteLength, options);
+  const preflight = preflightGltfIntakeInternal(
+    gltf,
+    effectiveBin,
+    effectiveBin.byteLength,
+    options,
+  );
 
   const extras = isRec(gltf.extras) ? gltf.extras : {};
   const sceneId =
     options.sceneId ??
-    (typeof extras.joySceneId === 'string' && isValidSceneId(extras.joySceneId) ? extras.joySceneId : 'imported-scene');
+    (typeof extras.joySceneId === 'string' && isValidSceneId(extras.joySceneId)
+      ? extras.joySceneId
+      : 'imported-scene');
 
   // Embedded bufferView image extraction + texture path mapping
   const images = Array.isArray(gltf.images) ? gltf.images : [];
@@ -3002,11 +3432,17 @@ export function importGltfToSceneDocument(
       if (!isRec(bv)) continue;
       const bvOff = typeof bv.byteOffset === 'number' ? bv.byteOffset : 0;
       const bvLen = typeof bv.byteLength === 'number' ? bv.byteLength : 0;
-      const { mimeType, ext } = inspectEmbeddedImageHeader(effectiveBin, bvOff, bvLen, img.mimeType);
+      const { mimeType, ext } = inspectEmbeddedImageHeader(
+        effectiveBin,
+        bvOff,
+        bvLen,
+        img.mimeType,
+      );
       const imgBytes = effectiveBin.slice(bvOff, bvOff + bvLen);
       const sha256 = sha256Hex(imgBytes);
       const relativePath =
-        typeof imgExtras?.joyRelativePath === 'string' && isPortableSceneAssetPath(imgExtras.joyRelativePath)
+        typeof imgExtras?.joyRelativePath === 'string' &&
+        isPortableSceneAssetPath(imgExtras.joyRelativePath)
           ? imgExtras.joyRelativePath
           : `assets/textures/glb-${sha256}.${ext}`;
       embeddedImages.push({
@@ -3060,7 +3496,9 @@ export function importGltfToSceneDocument(
     materialIdByIndex.set(i, matId);
     const pbr = isRec(gm.pbrMetallicRoughness) ? gm.pbrMetallicRoughness : {};
     const bcf =
-      Array.isArray(pbr.baseColorFactor) && pbr.baseColorFactor.length >= 3 ? pbr.baseColorFactor : [1, 1, 1, 1];
+      Array.isArray(pbr.baseColorFactor) && pbr.baseColorFactor.length >= 3
+        ? pbr.baseColorFactor
+        : [1, 1, 1, 1];
     const baseTexIdx =
       isRec(pbr.baseColorTexture) && typeof pbr.baseColorTexture.index === 'number'
         ? pbr.baseColorTexture.index
@@ -3070,13 +3508,17 @@ export function importGltfToSceneDocument(
         ? pbr.metallicRoughnessTexture.index
         : undefined;
     const normTexIdx =
-      isRec(gm.normalTexture) && typeof gm.normalTexture.index === 'number' ? gm.normalTexture.index : undefined;
+      isRec(gm.normalTexture) && typeof gm.normalTexture.index === 'number'
+        ? gm.normalTexture.index
+        : undefined;
     const occTexIdx =
       isRec(gm.occlusionTexture) && typeof gm.occlusionTexture.index === 'number'
         ? gm.occlusionTexture.index
         : undefined;
     const emTexIdx =
-      isRec(gm.emissiveTexture) && typeof gm.emissiveTexture.index === 'number' ? gm.emissiveTexture.index : undefined;
+      isRec(gm.emissiveTexture) && typeof gm.emissiveTexture.index === 'number'
+        ? gm.emissiveTexture.index
+        : undefined;
     const baseTexPath = baseTexIdx === undefined ? undefined : texturePathByTexIdx.get(baseTexIdx);
     const legacyTex =
       typeof mExtras.joyTexture === 'string' && isPortableSceneAssetPath(mExtras.joyTexture)
@@ -3084,8 +3526,13 @@ export function importGltfToSceneDocument(
         : undefined;
     const alphaModeRaw = typeof gm.alphaMode === 'string' ? gm.alphaMode.toLowerCase() : undefined;
     const alphaMode =
-      alphaModeRaw === 'opaque' || alphaModeRaw === 'mask' || alphaModeRaw === 'blend' ? alphaModeRaw : undefined;
-    const alphaVal = typeof bcf[3] === 'number' && Number.isFinite(bcf[3]) ? Math.max(0, Math.min(1, bcf[3])) : undefined;
+      alphaModeRaw === 'opaque' || alphaModeRaw === 'mask' || alphaModeRaw === 'blend'
+        ? alphaModeRaw
+        : undefined;
+    const alphaVal =
+      typeof bcf[3] === 'number' && Number.isFinite(bcf[3])
+        ? Math.max(0, Math.min(1, bcf[3]))
+        : undefined;
     const metallicVal =
       typeof pbr.metallicFactor === 'number' && Number.isFinite(pbr.metallicFactor)
         ? Math.max(0, Math.min(1, pbr.metallicFactor))
@@ -3112,7 +3559,11 @@ export function importGltfToSceneDocument(
           }
         : {}),
       ...(typeof gm.doubleSided === 'boolean' ? { doubleSided: gm.doubleSided } : {}),
-      ...(legacyTex !== undefined ? { texture: legacyTex } : baseTexPath !== undefined ? { texture: baseTexPath } : {}),
+      ...(legacyTex !== undefined
+        ? { texture: legacyTex }
+        : baseTexPath !== undefined
+          ? { texture: baseTexPath }
+          : {}),
       ...(baseTexPath !== undefined ? { baseColorTexture: baseTexPath } : {}),
       ...(mrTexIdx !== undefined && texturePathByTexIdx.has(mrTexIdx)
         ? { metallicRoughnessTexture: texturePathByTexIdx.get(mrTexIdx)! }
@@ -3153,7 +3604,8 @@ export function importGltfToSceneDocument(
 
     for (let pIdx = 0; pIdx < gm.primitives.length; pIdx += 1) {
       const prim = gm.primitives[pIdx];
-      if (!isRec(prim) || !isRec(prim.attributes) || typeof prim.attributes.POSITION !== 'number') continue;
+      if (!isRec(prim) || !isRec(prim.attributes) || typeof prim.attributes.POSITION !== 'number')
+        continue;
       const positions = readAccessorNumbers(gltf, effectiveBin, prim.attributes.POSITION);
       if (positions === undefined) continue;
       const vertexCount = positions.length / 3;
@@ -3182,8 +3634,11 @@ export function importGltfToSceneDocument(
         }
       }
       const indices =
-        typeof prim.indices === 'number' ? readAccessorNumbers(gltf, effectiveBin, prim.indices) : undefined;
-      const meshId = pIdx === 0 ? baseMeshId : nextUniqueSceneId(meshes, `${baseMeshId}-prim-${pIdx}`);
+        typeof prim.indices === 'number'
+          ? readAccessorNumbers(gltf, effectiveBin, prim.indices)
+          : undefined;
+      const meshId =
+        pIdx === 0 ? baseMeshId : nextUniqueSceneId(meshes, `${baseMeshId}-prim-${pIdx}`);
       const meshName =
         typeof gm.name === 'string' && gm.name.trim().length > 0
           ? gm.primitives.length > 1
@@ -3199,9 +3654,12 @@ export function importGltfToSceneDocument(
         ...(colors !== undefined && colors.length === positions.length ? { colors } : {}),
         ...(indices === undefined ? {} : { indices }),
         primitiveMode: 'triangles',
-        ...(pIdx === 0 && validateScenePrimitiveSpecV1(mExtras.joyPrimitive) ? { primitive: mExtras.joyPrimitive } : {}),
+        ...(pIdx === 0 && validateScenePrimitiveSpecV1(mExtras.joyPrimitive)
+          ? { primitive: mExtras.joyPrimitive }
+          : {}),
       };
-      const materialId = typeof prim.material === 'number' ? materialIdByIndex.get(prim.material) : undefined;
+      const materialId =
+        typeof prim.material === 'number' ? materialIdByIndex.get(prim.material) : undefined;
       primSlots.push({
         meshId,
         ...(materialId === undefined ? {} : { materialId }),
@@ -3259,7 +3717,10 @@ export function importGltfToSceneDocument(
     nodeIdByIndex.set(i, nodeId);
   }
 
-  const splitMeshNodesByNodeIndex = new Map<number, readonly { readonly nodeId: string; readonly primitiveIndex: number }[]>();
+  const splitMeshNodesByNodeIndex = new Map<
+    number,
+    readonly { readonly nodeId: string; readonly primitiveIndex: number }[]
+  >();
 
   for (let i = 0; i < gltfNodes.length; i += 1) {
     if (jointNodeIndices.has(i)) continue;
@@ -3310,11 +3771,15 @@ export function importGltfToSceneDocument(
         const cExtras = isRec(cam.extras) ? cam.extras : {};
         const extraTarget = isTuple3(cExtras.joyCameraTarget) ? cExtras.joyCameraTarget : undefined;
         const extraFocal =
-          typeof cExtras.joyFocalLengthMm === 'number' && Number.isFinite(cExtras.joyFocalLengthMm) && cExtras.joyFocalLengthMm > 0
+          typeof cExtras.joyFocalLengthMm === 'number' &&
+          Number.isFinite(cExtras.joyFocalLengthMm) &&
+          cExtras.joyFocalLengthMm > 0
             ? cExtras.joyFocalLengthMm
             : undefined;
         const extraSensor =
-          typeof cExtras.joySensorHeightMm === 'number' && Number.isFinite(cExtras.joySensorHeightMm) && cExtras.joySensorHeightMm > 0
+          typeof cExtras.joySensorHeightMm === 'number' &&
+          Number.isFinite(cExtras.joySensorHeightMm) &&
+          cExtras.joySensorHeightMm > 0
             ? cExtras.joySensorHeightMm
             : undefined;
         if (cam.type === 'orthographic' && isRec(cam.orthographic)) {
@@ -3330,7 +3795,9 @@ export function importGltfToSceneDocument(
               ? cExtras.joyVerticalFovDeg
               : 50;
           const orthoHeight =
-            typeof cExtras.joyOrthoHeight === 'number' && Number.isFinite(cExtras.joyOrthoHeight) && cExtras.joyOrthoHeight > 0
+            typeof cExtras.joyOrthoHeight === 'number' &&
+            Number.isFinite(cExtras.joyOrthoHeight) &&
+            cExtras.joyOrthoHeight > 0
               ? cExtras.joyOrthoHeight
               : ymag * 2;
           camera = {
@@ -3387,7 +3854,8 @@ export function importGltfToSceneDocument(
       }
     }
 
-    const baseNodeName = typeof gn.name === 'string' && gn.name.trim().length > 0 ? gn.name : nodeId;
+    const baseNodeName =
+      typeof gn.name === 'string' && gn.name.trim().length > 0 ? gn.name : nodeId;
     nodes[nodeId] = {
       id: nodeId,
       parentId,
@@ -3461,7 +3929,8 @@ export function importGltfToSceneDocument(
     const ibmSlotByNodeIndex = new Map<number, number>();
     orderedJointIdxList.forEach((jIdx, slot) => ibmSlotByNodeIndex.set(jIdx, slot));
 
-    const joints: (SceneSkeletonJointV1 & { readonly inverseBindMatrix?: readonly number[] })[] = [];
+    const joints: (SceneSkeletonJointV1 & { readonly inverseBindMatrix?: readonly number[] })[] =
+      [];
     const localJointIds = new Set<string>();
     for (const jNodeIdx of skinNodeSet) {
       const gn = gltfNodes[jNodeIdx];
@@ -3478,7 +3947,10 @@ export function importGltfToSceneDocument(
           : typeof gn.name === 'string' && gn.name.trim().length > 0 && isValidSceneId(gn.name)
             ? gn.name
             : `joint-${jNodeIdx}`;
-      if (localJointIds.has(candidateId) || (usedGlobalJointIds.has(candidateId) && typeof jExtras.joyJointId !== 'string')) {
+      if (
+        localJointIds.has(candidateId) ||
+        (usedGlobalJointIds.has(candidateId) && typeof jExtras.joyJointId !== 'string')
+      ) {
         candidateId = `${candidateId}-${jNodeIdx}`;
       }
       localJointIds.add(candidateId);
@@ -3492,8 +3964,13 @@ export function importGltfToSceneDocument(
       const jointId = jointIdByNodeIndex.get(jNodeIdx)!;
       const parentIdx = parentIndexByNodeIndex.get(jNodeIdx);
       const parentId =
-        parentIdx !== undefined && skinNodeSet.has(parentIdx) ? (jointIdByNodeIndex.get(parentIdx) ?? null) : null;
-      const role = typeof jExtras.joyJointRole === 'string' ? (jExtras.joyJointRole as BipedJointV1['role']) : undefined;
+        parentIdx !== undefined && skinNodeSet.has(parentIdx)
+          ? (jointIdByNodeIndex.get(parentIdx) ?? null)
+          : null;
+      const role =
+        typeof jExtras.joyJointRole === 'string'
+          ? (jExtras.joyJointRole as BipedJointV1['role'])
+          : undefined;
       const ibmSlot = ibmSlotByNodeIndex.get(jNodeIdx);
       const isExternalJoint = jExtras.joyJointId === undefined;
       const explicitIbm =
@@ -3541,13 +4018,16 @@ export function importGltfToSceneDocument(
     for (const meshNodeIdx of targetNodeIndices) {
       const gn = gltfNodes[meshNodeIdx];
       if (!isRec(gn) || typeof gn.mesh !== 'number' || !isRec(gltfMeshes[gn.mesh])) continue;
-      const gltfPrimitives = (gltfMeshes[gn.mesh] as Record<string, unknown>).primitives as unknown[];
+      const gltfPrimitives = (gltfMeshes[gn.mesh] as Record<string, unknown>)
+        .primitives as unknown[];
       const mappedNodes = splitMeshNodesByNodeIndex.get(meshNodeIdx) ?? [];
 
       for (const mapped of mappedNodes) {
         const prim = gltfPrimitives?.[mapped.primitiveIndex];
         const targetNodeId =
-          mapped.primitiveIndex === 0 && typeof sExtras.joyMeshNodeId === 'string' && Object.hasOwn(nodes, sExtras.joyMeshNodeId)
+          mapped.primitiveIndex === 0 &&
+          typeof sExtras.joyMeshNodeId === 'string' &&
+          Object.hasOwn(nodes, sExtras.joyMeshNodeId)
             ? sExtras.joyMeshNodeId
             : mapped.nodeId;
         const jointsAttr =
@@ -3558,7 +4038,11 @@ export function importGltfToSceneDocument(
           isRec(prim) && isRec(prim.attributes) && typeof prim.attributes.WEIGHTS_0 === 'number'
             ? readAccessorNumbers(gltf, effectiveBin, prim.attributes.WEIGHTS_0)
             : undefined;
-        if (jointsAttr === undefined || weightsAttr === undefined || jointsAttr.length !== weightsAttr.length) {
+        if (
+          jointsAttr === undefined ||
+          weightsAttr === undefined ||
+          jointsAttr.length !== weightsAttr.length
+        ) {
           continue;
         }
         const vertexWeights: { readonly jointId: string; readonly weight: number }[][] = [];
@@ -3575,7 +4059,9 @@ export function importGltfToSceneDocument(
           const entries = [...merged.entries()];
           const wSum = entries.reduce((acc, [, w]) => acc + w, 0);
           if (wSum > 0 && Math.abs(wSum - 1) > 1e-6) {
-            vertexWeights.push(entries.map(([jointId, weight]) => ({ jointId, weight: weight / wSum })));
+            vertexWeights.push(
+              entries.map(([jointId, weight]) => ({ jointId, weight: weight / wSum })),
+            );
           } else {
             vertexWeights.push(entries.map(([jointId, weight]) => ({ jointId, weight })));
           }
@@ -3591,7 +4077,9 @@ export function importGltfToSceneDocument(
             translation: j.translation,
             rotation: j.rotation,
             scale: j.scale,
-            ...(j.inverseBindMatrix === undefined ? {} : { inverseBindMatrix: j.inverseBindMatrix }),
+            ...(j.inverseBindMatrix === undefined
+              ? {}
+              : { inverseBindMatrix: j.inverseBindMatrix }),
           })),
           weights: vertexWeights,
         };
@@ -3607,7 +4095,9 @@ export function importGltfToSceneDocument(
               ? sExtras.joySkeletonId
               : `skeleton-${sIdx}`;
           const candidateId =
-            mapped.primitiveIndex === 0 ? baseSkelId : `${baseSkelId}-prim-${mapped.primitiveIndex}`;
+            mapped.primitiveIndex === 0
+              ? baseSkelId
+              : `${baseSkelId}-prim-${mapped.primitiveIndex}`;
           const skelId = !skeletons.some((s) => s.id === candidateId)
             ? candidateId
             : `${baseSkelId}-${skeletons.length}`;
@@ -3645,21 +4135,32 @@ export function importGltfToSceneDocument(
     for (const ch of ga.channels) {
       if (!isRec(ch) || !isRec(ch.target) || typeof ch.sampler !== 'number') continue;
       const sampler = ga.samplers[ch.sampler];
-      if (!isRec(sampler) || typeof sampler.input !== 'number' || typeof sampler.output !== 'number') continue;
+      if (
+        !isRec(sampler) ||
+        typeof sampler.input !== 'number' ||
+        typeof sampler.output !== 'number'
+      )
+        continue;
       const targetNodeIdx = ch.target.node;
       const path = ch.target.path;
-      if (typeof targetNodeIdx !== 'number' || (path !== 'translation' && path !== 'rotation' && path !== 'scale')) {
+      if (
+        typeof targetNodeIdx !== 'number' ||
+        (path !== 'translation' && path !== 'rotation' && path !== 'scale')
+      ) {
         continue;
       }
       const isJoint = jointIdByNodeIndex.has(targetNodeIdx);
-      const targetId = isJoint ? jointIdByNodeIndex.get(targetNodeIdx) : nodeIdByIndex.get(targetNodeIdx);
+      const targetId = isJoint
+        ? jointIdByNodeIndex.get(targetNodeIdx)
+        : nodeIdByIndex.get(targetNodeIdx);
       if (targetId === undefined) continue;
       const trackDedupKey = `${isJoint ? 'joint' : 'node'}::${targetId}::${path}`;
       if (seenTrackTargets.has(trackDedupKey)) continue;
 
       const rawTimesSec = readAccessorNumbers(gltf, effectiveBin, sampler.input);
       const rawValuesAll = readAccessorNumbers(gltf, effectiveBin, sampler.output);
-      if (rawTimesSec === undefined || rawValuesAll === undefined || rawTimesSec.length === 0) continue;
+      if (rawTimesSec === undefined || rawValuesAll === undefined || rawTimesSec.length === 0)
+        continue;
 
       const stridePerKey = path === 'rotation' ? 4 : 3;
       const isCubicSpline = sampler.interpolation === 'CUBICSPLINE';
@@ -3739,7 +4240,8 @@ export function importGltfToSceneDocument(
   }
 
   const activeCameraNodeId =
-    typeof extras.joyActiveCameraNodeId === 'string' && nodes[extras.joyActiveCameraNodeId]?.camera !== undefined
+    typeof extras.joyActiveCameraNodeId === 'string' &&
+    nodes[extras.joyActiveCameraNodeId]?.camera !== undefined
       ? extras.joyActiveCameraNodeId
       : undefined;
 
@@ -3766,7 +4268,10 @@ export function importGltfToSceneDocument(
   }
 
   // Merge embedded extracted images into resource resolution so embedded textures count as resolved
-  const mergedResources = new Map<string, { readonly bytes?: number; readonly resolvedLocation?: string } | Uint8Array>();
+  const mergedResources = new Map<
+    string,
+    { readonly bytes?: number; readonly resolvedLocation?: string } | Uint8Array
+  >();
   const prefixClean =
     options.projectPrefix !== undefined && options.projectPrefix.length > 0
       ? options.projectPrefix.replaceAll('\\', '/').replace(/\/+$/, '') + '/'
@@ -3804,13 +4309,18 @@ export function importGltfToSceneDocument(
     embeddedImages,
     allocationEstimateBytes: preflight.allocationEstimateBytes,
     stagingApplied: {
-      ...(staged.fittedCameraNodeId === undefined ? {} : { fittedCameraNodeId: staged.fittedCameraNodeId }),
+      ...(staged.fittedCameraNodeId === undefined
+        ? {}
+        : { fittedCameraNodeId: staged.fittedCameraNodeId }),
       createdLights: staged.createdLights,
     },
   };
 }
 
-export function importGlbToSceneDocument(bytes: Uint8Array, options: GlbImportOptions = {}): GlbImportResult {
+export function importGlbToSceneDocument(
+  bytes: Uint8Array,
+  options: GlbImportOptions = {},
+): GlbImportResult {
   const effectiveCaps = resolveEffectiveGlbIntakeCaps(options.intakeCaps);
   const { header, gltf, binChunk } = parseGlbHeaderAndChunks(bytes, effectiveCaps.maxGlbBytes);
   const preflight = preflightGltfIntakeInternal(gltf, binChunk, bytes.byteLength, options);
@@ -3829,7 +4339,10 @@ export function importGlbToSceneDocument(bytes: Uint8Array, options: GlbImportOp
   const imported = importGltfToSceneDocument(parsedGlb.gltf, parsedGlb.binChunk, options);
   return {
     ...imported,
-    allocationEstimateBytes: Math.max(imported.allocationEstimateBytes, preflight.allocationEstimateBytes),
+    allocationEstimateBytes: Math.max(
+      imported.allocationEstimateBytes,
+      preflight.allocationEstimateBytes,
+    ),
     parsedGlb,
   };
 }

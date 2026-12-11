@@ -15,8 +15,11 @@ export async function createWindowsRenderLifeline(directory: string) {
   let closed = false;
   let stopRequested = false;
   const sockets = new Set<Socket>();
-  const server = createServer(socket => {
-    if (closed || connection !== undefined || sockets.size >= 4) { socket.destroy(); return; }
+  const server = createServer((socket) => {
+    if (closed || connection !== undefined || sockets.size >= 4) {
+      socket.destroy();
+      return;
+    }
     sockets.add(socket);
     socket.once('close', () => sockets.delete(socket));
     socket.on('error', () => {});
@@ -24,10 +27,19 @@ export async function createWindowsRenderLifeline(directory: string) {
     let message = '';
     const receive = (chunk: Buffer) => {
       message += chunk.toString('utf8');
-      if (message.length > 96) { socket.destroy(); return; }
+      if (message.length > 96) {
+        socket.destroy();
+        return;
+      }
       if (!message.endsWith('\n')) return;
-      if (closed || connection !== undefined || expectedPid === undefined || message !== `${nonce} ${expectedPid}\n`) {
-        socket.destroy(); return;
+      if (
+        closed ||
+        connection !== undefined ||
+        expectedPid === undefined ||
+        message !== `${nonce} ${expectedPid}\n`
+      ) {
+        socket.destroy();
+        return;
       }
       socket.off('data', receive);
       socket.setTimeout(0);
@@ -40,13 +52,21 @@ export async function createWindowsRenderLifeline(directory: string) {
     };
     socket.on('data', receive);
   });
-  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(pipe, resolve); });
-  try { await writeFile(control, bytes, { flag: 'wx', mode: 0o600 }); }
-  catch (error) { server.close(); throw error; }
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(pipe, resolve);
+  });
+  try {
+    await writeFile(control, bytes, { flag: 'wx', mode: 0o600 });
+  } catch (error) {
+    server.close();
+    throw error;
+  }
   return {
     confirmed: () => authenticated,
     setChildPid(pid: number | undefined) {
-      if (!Number.isSafeInteger(pid) || pid === undefined || pid < 1 || expectedPid !== undefined) throw new Error('Invalid renderer process identity.');
+      if (!Number.isSafeInteger(pid) || pid === undefined || pid < 1 || expectedPid !== undefined)
+        throw new Error('Invalid renderer process identity.');
       expectedPid = pid;
     },
     disconnect() {
@@ -65,8 +85,16 @@ export async function createWindowsRenderLifeline(directory: string) {
       server.close();
       try {
         const stat = await lstat(control);
-        if (stat.isFile() && !stat.isSymbolicLink() && stat.nlink === 1 && await readFile(control, 'utf8') === bytes) await rm(control);
-      } catch { /* Preserve any unexpected or replaced file. */ }
+        if (
+          stat.isFile() &&
+          !stat.isSymbolicLink() &&
+          stat.nlink === 1 &&
+          (await readFile(control, 'utf8')) === bytes
+        )
+          await rm(control);
+      } catch {
+        /* Preserve any unexpected or replaced file. */
+      }
     },
   };
 }

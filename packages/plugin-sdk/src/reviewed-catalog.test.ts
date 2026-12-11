@@ -1,5 +1,15 @@
 import { createHash, createHmac, generateKeyPairSync } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -97,20 +107,28 @@ describe('reviewed catalog', () => {
       true,
     );
     const reopened = new ReviewedCatalog(trust, authorization, catalog.snapshot());
-    expect(reopened.list()).toEqual([{ ...catalog.list()[0], state: 'unverified',
-      unverifiedOriginalState: 'quarantined' }]);
+    expect(reopened.list()).toEqual([
+      { ...catalog.list()[0], state: 'unverified', unverifiedOriginalState: 'quarantined' },
+    ]);
     expect(reopened.audit()).toEqual(catalog.audit());
   });
 
   it('retains snapshot metadata without treating approved or pending releases as verified', () => {
     const authorization = new StaticCatalogAuthorization({ reviewer: ['release.review'] });
     const release = {
-      publisherId: 'example', pluginId: 'example.panel', version: '1.0.0',
-      packageSha256: 'legacy-digest', compatibility: '*', permissions: [],
-      state: 'approved' as const, reviewerId: 'reviewer',
+      publisherId: 'example',
+      pluginId: 'example.panel',
+      version: '1.0.0',
+      packageSha256: 'legacy-digest',
+      compatibility: '*',
+      permissions: [],
+      state: 'approved' as const,
+      reviewerId: 'reviewer',
     };
     const snapshot = {
-      publishers: [{ id: 'example', displayName: 'Example', verified: true, signingKeyIds: ['key'] }],
+      publishers: [
+        { id: 'example', displayName: 'Example', verified: true, signingKeyIds: ['key'] },
+      ],
       releases: [release, { ...release, version: '2.0.0', state: 'pending' as const }],
       audit: [],
     };
@@ -119,9 +137,13 @@ describe('reviewed catalog', () => {
     expect(catalog.list(true)).toEqual([]);
     expect(catalog.list().map((item) => item.state)).toEqual(['unverified', 'unverified']);
     expect(catalog.review('reviewer', 'example', 'example.panel', '2.0.0', true)).toBeUndefined();
-    expect(catalog.snapshot().releases).toEqual(original.releases.map((item) => ({
-      ...item, state: 'unverified', unverifiedOriginalState: item.state,
-    })));
+    expect(catalog.snapshot().releases).toEqual(
+      original.releases.map((item) => ({
+        ...item,
+        state: 'unverified',
+        unverifiedOriginalState: item.state,
+      })),
+    );
     expect(snapshot).toEqual(original);
     const reopened = new ReviewedCatalog({ keys: {} }, authorization, catalog.snapshot());
     expect(reopened.list(true)).toEqual([]);
@@ -139,23 +161,35 @@ describe('reviewed catalog', () => {
       operations: [{ type: 'ingest-candidate', sourcePath: 'media/inbox/camera/clip.mp4' }],
     });
     expect(
-      planLocalAutomation(config, { type: 'watch-file', relativePath: '../outside.mp4' }).operations,
-    ).toEqual([]);
-    expect(
-      planLocalAutomation(config, { type: 'watch-file', relativePath: 'C:\\outside.mp4' }).operations,
-    ).toEqual([]);
-    expect(
-      planLocalAutomation({ ...config, enabled: false }, { type: 'watch-file', relativePath: 'clip.mp4' })
+      planLocalAutomation(config, { type: 'watch-file', relativePath: '../outside.mp4' })
         .operations,
+    ).toEqual([]);
+    expect(
+      planLocalAutomation(config, { type: 'watch-file', relativePath: 'C:\\outside.mp4' })
+        .operations,
+    ).toEqual([]);
+    expect(
+      planLocalAutomation(
+        { ...config, enabled: false },
+        { type: 'watch-file', relativePath: 'clip.mp4' },
+      ).operations,
     ).toEqual([]);
   });
 
   it('describes post-export targets without invoking scripts or webhooks', () => {
-    expect(planLocalAutomation({
-      projectId: 'project-b',
-      enabled: true,
-      postExportTargets: [{ id: 'notify-1', kind: 'webhook' }, { id: 'script-1', kind: 'script' }],
-    }, { type: 'post-export', exportId: 'export-42' })).toEqual({
+    expect(
+      planLocalAutomation(
+        {
+          projectId: 'project-b',
+          enabled: true,
+          postExportTargets: [
+            { id: 'notify-1', kind: 'webhook' },
+            { id: 'script-1', kind: 'script' },
+          ],
+        },
+        { type: 'post-export', exportId: 'export-42' },
+      ),
+    ).toEqual({
       mode: 'dry-run',
       execution: 'not-performed',
       projectId: 'project-b',
@@ -308,8 +342,7 @@ describe('EXT-03-T3 watch-folder auto-ingest and post-export webhook/script auto
     const fixture = await startLoopback((req, res, body) => {
       if (req.url === '/hooks/export') {
         webhookHits += 1;
-        const expectedSig =
-          'sha256=' + createHmac('sha256', hmacSecret).update(body).digest('hex');
+        const expectedSig = 'sha256=' + createHmac('sha256', hmacSecret).update(body).digest('hex');
         verifiedHmac = req.headers['x-joy-signature'] === expectedSig;
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ accepted: true, key: req.headers['idempotency-key'] }));
@@ -495,7 +528,11 @@ describe('EXT-03-T3 watch-folder auto-ingest and post-export webhook/script auto
         targets: [badTarget],
       });
       expect(res.processesSpawned, badTarget.id).toBe(0);
-      expect(res.results[0], badTarget.id).toMatchObject({ kind: 'script', ok: false, executed: false });
+      expect(res.results[0], badTarget.id).toMatchObject({
+        kind: 'script',
+        ok: false,
+        executed: false,
+      });
     }
   });
 
@@ -508,16 +545,16 @@ describe('EXT-03-T3 watch-folder auto-ingest and post-export webhook/script auto
     writeFileSync(srcPath, Buffer.from('PARTIAL_COPY_TEST_BYTES'));
 
     // Mismatched expected SHA-256 must close both FDs and remove partial dest file.
-    expect(() =>
-      streamCopyConfinedFile(srcPath, destDir, 'failed.mp4', '0'.repeat(64)),
-    ).toThrow(/SHA-256 mismatch/);
+    expect(() => streamCopyConfinedFile(srcPath, destDir, 'failed.mp4', '0'.repeat(64))).toThrow(
+      /SHA-256 mismatch/,
+    );
     expect(existsSync(join(destDir, 'failed.mp4'))).toBe(false);
 
     // Existing destination causes openSync(O_EXCL) to fail; srcFd must still be closed without deleting existing file.
     writeFileSync(join(destDir, 'existing.mp4'), Buffer.from('KEEP_ME'));
-    expect(() =>
-      streamCopyConfinedFile(srcPath, destDir, 'existing.mp4', '0'.repeat(64)),
-    ).toThrow(/Refusing overwrite|EEXIST/);
+    expect(() => streamCopyConfinedFile(srcPath, destDir, 'existing.mp4', '0'.repeat(64))).toThrow(
+      /Refusing overwrite|EEXIST/,
+    );
     expect(readFileSync(join(destDir, 'existing.mp4'), 'utf8')).toBe('KEEP_ME');
 
     // Unlink source immediately on Windows — succeeds only if srcFd was not leaked.

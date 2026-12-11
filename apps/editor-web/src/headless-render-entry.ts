@@ -1,7 +1,11 @@
 import { decodeHeadlessLookAudio } from './headless-look-audio.js';
 import './content-fonts-css.js';
 import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
-import { renderHeadlessAudioBus, renderHeadlessMp4, verifyExistingMp4 } from './headless-mp4-render.js';
+import {
+  renderHeadlessAudioBus,
+  renderHeadlessMp4,
+  verifyExistingMp4,
+} from './headless-mp4-render.js';
 import { renderHeadlessFrame } from './headless-frame-render.js';
 import {
   appendArrayBufferInChunks,
@@ -37,10 +41,21 @@ interface HeadlessRenderBridge {
   request(): Promise<HeadlessRequest>;
   append(bytes: ArrayBuffer): Promise<void>;
   beginNativeAac(info: { sampleRate: number; bitrate: number; frames: number }): Promise<void>;
-  beginNativeProres(info: { width: number; height: number; frameCount: number;
-    rate: { num: number; den: number }; durationUs: number; frames: number }): Promise<void>;
-  beginNativePngSequence(info: { width: number; height: number; frameCount: number;
-    rate: { num: number; den: number }; durationUs: number }): Promise<void>;
+  beginNativeProres(info: {
+    width: number;
+    height: number;
+    frameCount: number;
+    rate: { num: number; den: number };
+    durationUs: number;
+    frames: number;
+  }): Promise<void>;
+  beginNativePngSequence(info: {
+    width: number;
+    height: number;
+    frameCount: number;
+    rate: { num: number; den: number };
+    durationUs: number;
+  }): Promise<void>;
   appendNativeAudio(bytes: ArrayBuffer): Promise<void>;
   finishNativeAac(): Promise<unknown>;
   finishNativePngSequence(): Promise<Record<string, unknown>>;
@@ -107,7 +122,11 @@ async function run(transport: HeadlessRenderBridge): Promise<void> {
       return;
     }
     if (request.preset === 'audio-bus') {
-      if (request.range === undefined || request.busId === undefined || request.ownerRevision === undefined)
+      if (
+        request.range === undefined ||
+        request.busId === undefined ||
+        request.ownerRevision === undefined
+      )
         throw new Error('The saved audio bus request is incomplete.');
       const audio = await renderHeadlessAudioBus({
         bundle: request.bundle,
@@ -138,30 +157,58 @@ async function run(transport: HeadlessRenderBridge): Promise<void> {
     let nativeUsed = false;
     const { blob, verification } = await renderHeadlessMp4({
       ...request,
-      ...(request.preset === 'prores' ? { nativeProres: async (input: {
-        width: number; height: number; frameCount: number; rate: { num: number; den: number };
-        durationUs: number; channels: readonly Float32Array[]; frame: (index: number) => Promise<Blob>;
-      }) => {
-        nativeUsed = true;
-        const frames = Math.round(input.durationUs * 48000 / 1_000_000);
-        await transport.beginNativeProres({ width: input.width, height: input.height,
-          frameCount: input.frameCount, rate: input.rate, durationUs: input.durationUs, frames });
-        await appendInterleavedPcm(input.channels, transport.appendNativeAudio, frames);
-        for (let index = 0; index < input.frameCount; index += 1)
-          await appendBlobInChunks(await input.frame(index), transport.append);
-        return await transport.finishNativeAac() as Record<string, unknown>;
-      } } : {}),
-      ...(request.preset === 'png-sequence' ? { nativePngSequence: async (input: {
-        width: number; height: number; frameCount: number; rate: { num: number; den: number };
-        durationUs: number; frame: (index: number) => Promise<Blob>;
-      }) => {
-        nativeUsed = true;
-        await transport.beginNativePngSequence({ width: input.width, height: input.height,
-          frameCount: input.frameCount, rate: input.rate, durationUs: input.durationUs });
-        for (let index = 0; index < input.frameCount; index += 1)
-          await appendBlobInChunks(await input.frame(index), transport.append);
-        return await transport.finishNativePngSequence();
-      } } : {}),
+      ...(request.preset === 'prores'
+        ? {
+            nativeProres: async (input: {
+              width: number;
+              height: number;
+              frameCount: number;
+              rate: { num: number; den: number };
+              durationUs: number;
+              channels: readonly Float32Array[];
+              frame: (index: number) => Promise<Blob>;
+            }) => {
+              nativeUsed = true;
+              const frames = Math.round((input.durationUs * 48000) / 1_000_000);
+              await transport.beginNativeProres({
+                width: input.width,
+                height: input.height,
+                frameCount: input.frameCount,
+                rate: input.rate,
+                durationUs: input.durationUs,
+                frames,
+              });
+              await appendInterleavedPcm(input.channels, transport.appendNativeAudio, frames);
+              for (let index = 0; index < input.frameCount; index += 1)
+                await appendBlobInChunks(await input.frame(index), transport.append);
+              return (await transport.finishNativeAac()) as Record<string, unknown>;
+            },
+          }
+        : {}),
+      ...(request.preset === 'png-sequence'
+        ? {
+            nativePngSequence: async (input: {
+              width: number;
+              height: number;
+              frameCount: number;
+              rate: { num: number; den: number };
+              durationUs: number;
+              frame: (index: number) => Promise<Blob>;
+            }) => {
+              nativeUsed = true;
+              await transport.beginNativePngSequence({
+                width: input.width,
+                height: input.height,
+                frameCount: input.frameCount,
+                rate: input.rate,
+                durationUs: input.durationUs,
+              });
+              for (let index = 0; index < input.frameCount; index += 1)
+                await appendBlobInChunks(await input.frame(index), transport.append);
+              return await transport.finishNativePngSequence();
+            },
+          }
+        : {}),
       ...(request.nativeAac
         ? {
             prepareNativeAac: async (

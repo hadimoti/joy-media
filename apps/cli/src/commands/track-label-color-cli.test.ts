@@ -17,26 +17,56 @@ it('refuses legacy track color validation and commit while preserving other dry 
   const database = join(root, 'synthetic.sqlite');
   const projectId = 'synthetic-track-label';
   const { timeline, visual } = createEmptyEditorProject({
-    projectId, title: 'Synthetic', now: '2026-01-01T00:00:00.000Z',
-    width: 640, height: 360, fps: 30, exportPreset: 'custom',
+    projectId,
+    title: 'Synthetic',
+    now: '2026-01-01T00:00:00.000Z',
+    width: 640,
+    height: 360,
+    fps: 30,
+    exportPreset: 'custom',
   });
   const store = new SqliteProjectHeadStore(database);
   try {
     const baseRevision = store.commit({
-      projectId, expectedRevision: null, requestKey: 'seed', policyDigest: 'fixture',
-      operationDigest: 'seed', bundle: { timeline, visual, lookInstances: emptyLookInstancesDocument(projectId) },
+      projectId,
+      expectedRevision: null,
+      requestKey: 'seed',
+      policyDigest: 'fixture',
+      operationDigest: 'seed',
+      bundle: { timeline, visual, lookInstances: emptyLookInstancesDocument(projectId) },
     }).resultingRevision;
     const trackId = timeline.compositions.root!.tracks[0]!.id;
-    const plan = (operation: object) => createPreparedEditPlan(projectId, baseRevision,
-      '12345678-1234-4234-8234-123456789abc', operation, PREPARED_EDIT_POLICY);
-    const color = plan({ kind: 'timeline.setTrackLabelColor', compositionId: 'root', trackId, color: 'forest' });
-    const lock = plan({ kind: 'track.setFlag', field: 'locked', compositionId: 'root', trackId, value: true });
+    const plan = (operation: object) =>
+      createPreparedEditPlan(
+        projectId,
+        baseRevision,
+        '12345678-1234-4234-8234-123456789abc',
+        operation,
+        PREPARED_EDIT_POLICY,
+      );
+    const color = plan({
+      kind: 'timeline.setTrackLabelColor',
+      compositionId: 'root',
+      trackId,
+      color: 'forest',
+    });
+    const lock = plan({
+      kind: 'track.setFlag',
+      field: 'locked',
+      compositionId: 'root',
+      trackId,
+      value: true,
+    });
     const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
     try {
       const invoke = async (action: 'apply' | 'undo', editPlan: unknown, dryRun: boolean) => {
         stdout.mockClear();
         const code = await handleEditCommand([action], {
-          project: projectId, sqlitePath: database, json: true, apply: !dryRun, dryRun,
+          project: projectId,
+          sqlitePath: database,
+          json: true,
+          apply: !dryRun,
+          dryRun,
           machine: { editPlan, signal: new AbortController().signal },
         } as CliFlags);
         return { code, value: JSON.parse(String(stdout.mock.calls[0]?.[0])) };
@@ -44,12 +74,14 @@ it('refuses legacy track color validation and commit while preserving other dry 
       for (const action of ['apply', 'undo'] as const) {
         for (const dryRun of [true, false]) {
           expect(await invoke(action, color, dryRun)).toMatchObject({
-            code: 1, value: { code: 'PROJECT_FOLDER_REQUIRED' },
+            code: 1,
+            value: { code: 'PROJECT_FOLDER_REQUIRED' },
           });
         }
       }
       expect(await invoke('apply', lock, true)).toMatchObject({
-        code: 0, value: { kind: 'edit-validation', projectId, baseRevision },
+        code: 0,
+        value: { kind: 'edit-validation', projectId, baseRevision },
       });
       expect(store.readHead(projectId)?.revision).toBe(baseRevision);
     } finally {
@@ -64,7 +96,10 @@ it('describes catalog-bound saved history in edit help', () => {
   const output = vi.spyOn(console, 'log').mockImplementation(() => undefined);
   try {
     expect(printCommandHelp('edit')).toBe(true);
-    const line = output.mock.calls.flat().map(String).find((entry) => entry.includes('timeline.setTrackLabelColor'));
+    const line = output.mock.calls
+      .flat()
+      .map(String)
+      .find((entry) => entry.includes('timeline.setTrackLabelColor'));
     expect(line).toContain('catalog-bound');
     expect(line).toContain('saved command history');
   } finally {

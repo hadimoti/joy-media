@@ -87,7 +87,8 @@ function nodeKindLabel(node: SceneNodeV1): OutlinerEntry['kindLabel'] {
 export function buildSceneOutliner(scene: SceneDocumentV1): readonly OutlinerEntry[] {
   const childrenByParent = new Map<string | null, SceneNodeV1[]>();
   for (const node of Object.values(scene.nodes)) {
-    const key = node.parentId !== null && Object.hasOwn(scene.nodes, node.parentId) ? node.parentId : null;
+    const key =
+      node.parentId !== null && Object.hasOwn(scene.nodes, node.parentId) ? node.parentId : null;
     const list = childrenByParent.get(key) ?? [];
     list.push(node);
     childrenByParent.set(key, list);
@@ -107,7 +108,10 @@ export function buildSceneOutliner(scene: SceneDocumentV1): readonly OutlinerEnt
 }
 
 /** Return valid parent node candidates for `nodeId` (excluding self and descendants). */
-export function listValidParentNodes(scene: SceneDocumentV1, nodeId: string): readonly SceneNodeV1[] {
+export function listValidParentNodes(
+  scene: SceneDocumentV1,
+  nodeId: string,
+): readonly SceneNodeV1[] {
   const descendants = new Set<string>([nodeId]);
   let changed = true;
   while (changed) {
@@ -213,8 +217,16 @@ export function syncSceneDocumentToThree(options: {
     animationId !== undefined ? { animationId } : undefined,
   );
   const allSkins = [
-    ...(sceneDoc.rigs ?? []).map((r) => ({ meshNodeId: r.meshNodeId, joints: r.joints, weights: r.weights })),
-    ...(sceneDoc.skeletons ?? []).map((s) => ({ meshNodeId: s.meshNodeId, joints: s.joints, weights: s.weights })),
+    ...(sceneDoc.rigs ?? []).map((r) => ({
+      meshNodeId: r.meshNodeId,
+      joints: r.joints,
+      weights: r.weights,
+    })),
+    ...(sceneDoc.skeletons ?? []).map((s) => ({
+      meshNodeId: s.meshNodeId,
+      joints: s.joints,
+      weights: s.weights,
+    })),
   ];
   const skinByMeshNodeId = new Map(allSkins.map((s) => [s.meshNodeId, s]));
 
@@ -290,9 +302,7 @@ export function syncSceneDocumentToThree(options: {
         (node.materialId !== undefined ? materialCache.get(node.materialId) : undefined)?.clone() ??
         new THREE.MeshStandardMaterial({ color: 0xc8d0dc, metalness: 0.1, roughness: 0.5 });
       if (hasColors) mat.vertexColors = true;
-      const mesh = isSkinned
-        ? new THREE.SkinnedMesh(geometry, mat)
-        : new THREE.Mesh(geometry, mat);
+      const mesh = isSkinned ? new THREE.SkinnedMesh(geometry, mat) : new THREE.Mesh(geometry, mat);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       obj = mesh;
@@ -314,7 +324,10 @@ export function syncSceneDocumentToThree(options: {
         obj = new THREE.Group();
         obj.userData.joyLightProxy = node.id;
       } else if (l.kind === 'point') {
-        const pt = new THREE.PointLight(new THREE.Color(l.color[0], l.color[1], l.color[2]), l.intensity);
+        const pt = new THREE.PointLight(
+          new THREE.Color(l.color[0], l.color[1], l.color[2]),
+          l.intensity,
+        );
         obj = pt;
       } else {
         obj = new THREE.Group();

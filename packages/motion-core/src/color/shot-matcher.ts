@@ -238,8 +238,7 @@ export function solveShotMatchColorGrade(
   const adjust: ColorAdjustments = {
     ...IDENTITY_COLOR_ADJUSTMENTS,
     exposure: IDENTITY_COLOR_ADJUSTMENTS.exposure + match.exposure * strength,
-    saturation:
-      IDENTITY_COLOR_ADJUSTMENTS.saturation * (1 + (match.saturation - 1) * strength),
+    saturation: IDENTITY_COLOR_ADJUSTMENTS.saturation * (1 + (match.saturation - 1) * strength),
   };
   return {
     ...identity,
@@ -457,7 +456,11 @@ function softClipChannel(v: number, amount: number): number {
   return knee + (headroom * excess) / (headroom + excess * (1 + amount * 2));
 }
 
-function hueAndSat(r: number, g: number, b: number): { readonly hue: number; readonly sat: number } {
+function hueAndSat(
+  r: number,
+  g: number,
+  b: number,
+): { readonly hue: number; readonly sat: number } {
   const max = Math.max(r, g, b);
   const min = Math.min(r, g, b);
   const delta = max - min;
@@ -599,14 +602,13 @@ export function buildShotMatchAssetBundle(options: {
     options.matchOptions,
   );
   const cubeText = generateShotMatchCubeLut(transform, {
-    ...(options.matchOptions?.lutSize === undefined
-      ? {}
-      : { size: options.matchOptions.lutSize }),
+    ...(options.matchOptions?.lutSize === undefined ? {} : { size: options.matchOptions.lutSize }),
     title: options.displayName ?? `Shot Match (${options.targetClipId})`,
   });
   const cubeBytes = new TextEncoder().encode(cubeText);
   const lutSha256 = sha256BytesHex(cubeBytes);
-  const lutAssetId = options.assetId ?? `shot-match-lut-${options.targetClipId}-${lutSha256.slice(0, 12)}`;
+  const lutAssetId =
+    options.assetId ?? `shot-match-lut-${options.targetClipId}-${lutSha256.slice(0, 12)}`;
   const createdAt = options.createdAt ?? new Date().toISOString();
 
   const parametricFallbackGrade = solveShotMatchColorGrade(
@@ -707,7 +709,12 @@ export function readShotMatchAssetFromProject(
     ? (project.pluginData[SHOT_MATCH_PLUGIN_KEY] as Record<string, unknown>)
     : undefined;
   const raw = root?.[clipId];
-  if (!isRecord(raw) || raw.schemaVersion !== 1 || typeof raw.lutAssetId !== 'string' || typeof raw.lutSha256 !== 'string') {
+  if (
+    !isRecord(raw) ||
+    raw.schemaVersion !== 1 ||
+    typeof raw.lutAssetId !== 'string' ||
+    typeof raw.lutSha256 !== 'string'
+  ) {
     return undefined;
   }
   const record = raw as unknown as ShotMatchAssetRecordV1;
@@ -716,7 +723,9 @@ export function readShotMatchAssetFromProject(
   const lutsRoot = isRecord(project.pluginData[SHOT_MATCH_LUT_PLUGIN_KEY])
     ? (project.pluginData[SHOT_MATCH_LUT_PLUGIN_KEY] as Record<string, unknown>)
     : undefined;
-  const storedLut = isRecord(lutsRoot?.[record.lutAssetId]) ? lutsRoot![record.lutAssetId] : undefined;
+  const storedLut = isRecord(lutsRoot?.[record.lutAssetId])
+    ? lutsRoot![record.lutAssetId]
+    : undefined;
 
   let resolvedBytes: Uint8Array | undefined;
   let storedMetaOk = true;
@@ -809,7 +818,14 @@ function sha256BytesHex(data: Uint8Array): string {
       const s1 = rotr(w[i - 2]!, 17) ^ rotr(w[i - 2]!, 19) ^ (w[i - 2]! >>> 10);
       w[i] = (w[i - 16]! + s0 + w[i - 7]! + s1) >>> 0;
     }
-    let a = h[0]!, b = h[1]!, c = h[2]!, d = h[3]!, e = h[4]!, f = h[5]!, g = h[6]!, hh = h[7]!;
+    let a = h[0]!,
+      b = h[1]!,
+      c = h[2]!,
+      d = h[3]!,
+      e = h[4]!,
+      f = h[5]!,
+      g = h[6]!,
+      hh = h[7]!;
     for (let i = 0; i < 64; i++) {
       const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
       const ch = (e & f) ^ (~e & g);
@@ -817,11 +833,23 @@ function sha256BytesHex(data: Uint8Array): string {
       const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
       const maj = (a & b) ^ (a & c) ^ (b & c);
       const temp2 = (S0 + maj) >>> 0;
-      hh = g; g = f; f = e; e = (d + temp1) >>> 0;
-      d = c; c = b; b = a; a = (temp1 + temp2) >>> 0;
+      hh = g;
+      g = f;
+      f = e;
+      e = (d + temp1) >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (temp1 + temp2) >>> 0;
     }
-    h[0] = (h[0]! + a) >>> 0; h[1] = (h[1]! + b) >>> 0; h[2] = (h[2]! + c) >>> 0; h[3] = (h[3]! + d) >>> 0;
-    h[4] = (h[4]! + e) >>> 0; h[5] = (h[5]! + f) >>> 0; h[6] = (h[6]! + g) >>> 0; h[7] = (h[7]! + hh) >>> 0;
+    h[0] = (h[0]! + a) >>> 0;
+    h[1] = (h[1]! + b) >>> 0;
+    h[2] = (h[2]! + c) >>> 0;
+    h[3] = (h[3]! + d) >>> 0;
+    h[4] = (h[4]! + e) >>> 0;
+    h[5] = (h[5]! + f) >>> 0;
+    h[6] = (h[6]! + g) >>> 0;
+    h[7] = (h[7]! + hh) >>> 0;
   }
 
   return Array.from(h, (v) => v.toString(16).padStart(8, '0')).join('');

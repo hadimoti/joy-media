@@ -9,7 +9,10 @@ import { createBlankProjectDocuments, seedsForCatalogEntry } from './project-fac
 import type { ProjectCatalogEntry } from './project-catalog.js';
 import { ProjectMediaResolver } from './project-media-resolver.js';
 import { createProjectPackageFromBundle } from './project-package.js';
-import { buildTimelineElementsShowcase, TIMELINE_ELEMENTS_SHOWCASE } from './timeline-elements-showcase.js';
+import {
+  buildTimelineElementsShowcase,
+  TIMELINE_ELEMENTS_SHOWCASE,
+} from './timeline-elements-showcase.js';
 import {
   clearTimelineMediaCaches,
   getCachedFilmstripFrames,

@@ -44,7 +44,7 @@ const dbFile = (): string => defaultProjectDbPath(sb);
 describe('a creator starts a project', () => {
   it('names it with the positional argument, the way `project list` suggests', async () => {
     const r = expectOk(await sb.run(['project', 'create', 'My Project']));
-    expect(r.out).toMatch(/Created project: My Project \(proj-[\w-]+\) at revision 1\./);
+    expect(r.out).toMatch(/Created saved project My Project \(project-[\w-]+\)\./);
     expect(hasAnsi(r.stdout), 'ANSI on a piped stdout').toBe(false);
 
     const [only, ...rest] = await listProjects(sb);
@@ -69,35 +69,36 @@ describe('a creator starts a project', () => {
       ]),
     );
     const created = singleJson<{
-      id: string;
+      projectId: string;
       title: string;
-      revision: number;
+      revision: string;
       width: number;
       height: number;
       fps: number;
     }>(r);
     expect(created).toMatchObject({
       title: 'Demo reel',
-      revision: 1,
+      revision: expect.stringMatching(/^revision-/),
       width: 1920,
       height: 1080,
       fps: 30,
     });
 
     // Read back with a fresh process.
-    const show = await showProject(sb, created.id);
+    const show = await showProject(sb, created.projectId);
     expect(show).toMatchObject({
       title: 'Demo reel',
       width: 1920,
       height: 1080,
       frameRate: 30,
-      revision: 1,
+      revision: created.revision,
+      source: 'folder',
     });
   });
 
   it('prints the chosen name (not "Untitled Project") in the human confirmation too', async () => {
     const r = expectOk(await sb.run(['project', 'create', '--name', 'Demo reel']));
-    expect(r.out).toContain('Created project: Demo reel');
+    expect(r.out).toContain('Created saved project Demo reel');
     expect(r.out).not.toContain('Untitled');
   });
 
@@ -107,9 +108,9 @@ describe('a creator starts a project', () => {
     ['--name before the flags', ['--name', 'Flag first', '--width', '1280', '--height', '720']],
   ])('accepts the name as %s', async (_label, args) => {
     const r = expectOk(await sb.run(['project', 'create', ...args, '--json']));
-    const { id, title } = singleJson<{ id: string; title: string }>(r);
+    const { projectId, title } = singleJson<{ projectId: string; title: string }>(r);
     expect(title).not.toMatch(/Untitled/);
-    expect((await showProject(sb, id)).title).toBe(title);
+    expect((await showProject(sb, projectId)).title).toBe(title);
     expect(['Equals form', 'Short form', 'Flag first']).toContain(title);
   });
 
@@ -420,7 +421,7 @@ describe('showing one project', () => {
   it('an unknown subcommand is a usage error that names the valid ones', async () => {
     const r = expectExit(await sb.run(['project', 'frobnicate']), 2);
     expect(r.err).toMatch(/Unknown project subcommand: frobnicate/);
-    expect(r.err).toMatch(/list, create, show, export, import/);
+    expect(r.err).toMatch(/list, create, show, inspect, export, import/);
     expect(r.out.trim(), 'help text is a diagnostic: stderr, not stdout').toBe('');
 
     const asJson = jsonError(await sb.run(['project', 'frobnicate', '--json']), 2);

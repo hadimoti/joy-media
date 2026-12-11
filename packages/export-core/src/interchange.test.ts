@@ -212,11 +212,15 @@ const richTimeline: InterchangeTimelineDocument = {
 describe('bounded XML parser security & Unicode preservation', () => {
   it('rejects XXE / DOCTYPE internal subsets, control chars, and mismatched tags while preserving Persian ZWNJ & CJK', () => {
     expect(() =>
-      parseXmlDocument('<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><fcpxml/>'),
+      parseXmlDocument(
+        '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><fcpxml/>',
+      ),
     ).toThrow(/ENTITY|internal DTD/iu);
     expect(() => parseXmlDocument('<fcpxml><sequence></fcpxml>')).toThrow(/Mismatched/iu);
     expect(() => parseXmlDocument('<fcpxml name="bad\u0000"/>')).toThrow(/illegal XML/iu);
-    const parsed = parseXmlDocument('<root attr="تست&#x200C;مثال"><text><![CDATA[می‌خواهم & 测试]]></text></root>');
+    const parsed = parseXmlDocument(
+      '<root attr="تست&#x200C;مثال"><text><![CDATA[می‌خواهم & 测试]]></text></root>',
+    );
     expect(parsed.attributes.attr).toBe('تست\u200Cمثال');
     expect(parsed.children[0]?.text).toBe('می‌خواهم & 测试');
   });
@@ -316,7 +320,9 @@ describe('FCPXML 1.10+ multi-lane interchange (OF-105)', () => {
     const broll = imported.document.assets.find((a) => a.name === 'broll.mov')!;
     expect(broll.relinkHint).toBe('E:\\مستندات\\فایل‌های_خام\\素材.mov');
     expect(broll.relativePath).toBeUndefined();
-    expect(imported.losses.some((l) => l.code === 'media-unresolved' && l.referenceName === 'broll.mov')).toBe(true);
+    expect(
+      imported.losses.some((l) => l.code === 'media-unresolved' && l.referenceName === 'broll.mov'),
+    ).toBe(true);
   });
 
   it('reports unsupported FCPXML filters, transitions, and timeMaps explicitly in fidelityReport', () => {
@@ -362,14 +368,29 @@ describe('Premiere / Resolve XMEML v4 & v5 interchange (OF-106)', () => {
     { numerator: 25, denominator: 1, tb: 25, ntsc: false },
     { numerator: 30, denominator: 1, tb: 30, ntsc: false },
     { numerator: 60, denominator: 1, tb: 60, ntsc: false },
-  ])('maps rational rate $numerator/$denominator <-> timebase=$tb ntsc=$ntsc', ({ numerator, denominator, tb, ntsc }) => {
-    expect(rationalToXmemlRate({ numerator, denominator })).toEqual({ timebase: tb, ntsc, exact: true });
-    expect(xmemlRateToRational(tb, ntsc)).toEqual({ numerator, denominator });
-  });
+  ])(
+    'maps rational rate $numerator/$denominator <-> timebase=$tb ntsc=$ntsc',
+    ({ numerator, denominator, tb, ntsc }) => {
+      expect(rationalToXmemlRate({ numerator, denominator })).toEqual({
+        timebase: tb,
+        ntsc,
+        exact: true,
+      });
+      expect(xmemlRateToRational(tb, ntsc)).toEqual({ numerator, denominator });
+    },
+  );
 
   it('reduces unreduced NTSC rates via gcdBig before NTSC detection', () => {
-    expect(rationalToXmemlRate({ numerator: 60000, denominator: 2002 })).toEqual({ timebase: 30, ntsc: true, exact: true });
-    expect(rationalToXmemlRate({ numerator: 48000, denominator: 2002 })).toEqual({ timebase: 24, ntsc: true, exact: true });
+    expect(rationalToXmemlRate({ numerator: 60000, denominator: 2002 })).toEqual({
+      timebase: 30,
+      ntsc: true,
+      exact: true,
+    });
+    expect(rationalToXmemlRate({ numerator: 48000, denominator: 2002 })).toEqual({
+      timebase: 24,
+      ntsc: true,
+      exact: true,
+    });
   });
 
   it('round-trips XMEML v5 video/audio tracks, cuts, Basic Motion, Text generator, Audio Levels, and markers', () => {
@@ -416,7 +437,11 @@ describe('Premiere / Resolve XMEML v4 & v5 interchange (OF-106)', () => {
       kind: 'title',
       startUs: 0,
       durationUs: 1_001_000,
-      title: { text: 'می‌خواهم تست کنم — 测试标题', fontFamily: 'Vazirmatn Variable', fontSizePx: 72 },
+      title: {
+        text: 'می‌خواهم تست کنم — 测试标题',
+        fontFamily: 'Vazirmatn Variable',
+        fontSizePx: 72,
+      },
     });
 
     const a1 = imported.document.tracks[3]!;
@@ -457,10 +482,15 @@ describe('Premiere / Resolve XMEML v4 & v5 interchange (OF-106)', () => {
       expect.objectContaining({ code: 'unsupported-effect', effectName: 'Lumetri Color' }),
     );
 
-    const xmlWithUnknown = v4.xml.replace(
-      '</clipitem>',
-      '  <filter><effect><name>Gaussian Blur</name><effectid>gaussian</effectid></effect></filter>\n          </clipitem>',
-    ).replace('</track>', '  <transitionitem><effect><name>Dip to Black</name></effect></transitionitem>\n        </track>');
+    const xmlWithUnknown = v4.xml
+      .replace(
+        '</clipitem>',
+        '  <filter><effect><name>Gaussian Blur</name><effectid>gaussian</effectid></effect></filter>\n          </clipitem>',
+      )
+      .replace(
+        '</track>',
+        '  <transitionitem><effect><name>Dip to Black</name></effect></transitionitem>\n        </track>',
+      );
     const imported = importXmemlTimeline(xmlWithUnknown);
     expect(imported.ok).toBe(true);
     if (!imported.ok) throw new Error('unexpected fail');
@@ -558,9 +588,16 @@ describe('Premiere / Resolve XMEML v4 & v5 interchange (OF-106)', () => {
     expect(fcpIn.ok).toBe(true);
     if (!fcpIn.ok) throw new Error(JSON.stringify(fcpIn.losses));
     expect(fcpIn.document.tracks[0]?.clips[0]?.markers).toHaveLength(1);
-    expect(fcpIn.document.tracks[0]?.clips[0]?.markers?.[0]).toMatchObject({ timeUs: 100_100, label: 'کلیپ_غیرصفر' });
+    expect(fcpIn.document.tracks[0]?.clips[0]?.markers?.[0]).toMatchObject({
+      timeUs: 100_100,
+      label: 'کلیپ_غیرصفر',
+    });
     expect(fcpIn.document.markers).toHaveLength(1);
-    expect(fcpIn.document.markers[0]).toMatchObject({ timeUs: 1_001_000, label: 'فصل_روی_کلیپ', kind: 'chapter' });
+    expect(fcpIn.document.markers[0]).toMatchObject({
+      timeUs: 1_001_000,
+      label: 'فصل_روی_کلیپ',
+      kind: 'chapter',
+    });
 
     const xmlOut = exportXmemlTimeline(docWithOverlap, { version: 5 });
     expect(xmlOut.ok).toBe(true);
@@ -569,7 +606,10 @@ describe('Premiere / Resolve XMEML v4 & v5 interchange (OF-106)', () => {
     expect(xmlIn.ok).toBe(true);
     if (!xmlIn.ok) throw new Error(JSON.stringify(xmlIn.losses));
     expect(xmlIn.document.tracks[0]?.clips[0]?.markers).toHaveLength(1);
-    expect(xmlIn.document.tracks[0]?.clips[0]?.markers?.[0]).toMatchObject({ timeUs: 100_100, label: 'کلیپ_غیرصفر' });
+    expect(xmlIn.document.tracks[0]?.clips[0]?.markers?.[0]).toMatchObject({
+      timeUs: 100_100,
+      label: 'کلیپ_غیرصفر',
+    });
     expect(xmlIn.document.markers[0]).toMatchObject({ timeUs: 1_001_000, label: 'فصل_روی_کلیپ' });
   });
 

@@ -4,7 +4,11 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AudioState } from '@joy-media/commands';
-import { digestPreparedEditIntent, ProjectFolderLegacyAdmissionError, SqliteProjectHeadStore } from '@joy-media/project-persistence/desktop';
+import {
+  digestPreparedEditIntent,
+  ProjectFolderLegacyAdmissionError,
+  SqliteProjectHeadStore,
+} from '@joy-media/project-persistence/desktop';
 import {
   evaluateCameraExpressionTransform,
   evaluateUniversalObjectTransform,
@@ -3057,15 +3061,21 @@ describe('native edit command', () => {
     const preview = await invoke(['prepare', 'text.setContent', 'title', 'Approved title']);
     expect(preview.code).toBe(0);
     writeFileSync(planFile, JSON.stringify(preview.value));
-    const reject = vi.spyOn(SqliteProjectHeadStore.prototype, 'commitWithUndo')
-      .mockImplementation(() => { throw new ProjectFolderLegacyAdmissionError(); });
+    const reject = vi
+      .spyOn(SqliteProjectHeadStore.prototype, 'commitWithUndo')
+      .mockImplementation(() => {
+        throw new ProjectFolderLegacyAdmissionError();
+      });
     try {
       expect(await invoke(['apply', planFile, '--apply'])).toMatchObject({
-        code: 1, value: { code: 'PROJECT_FOLDER_RECOVERY' },
+        code: 1,
+        value: { code: 'PROJECT_FOLDER_RECOVERY' },
       });
       expect(reject).toHaveBeenCalledOnce();
       expect(store.readHead(projectId)?.revision).toBe(baseRevision);
-    } finally { reject.mockRestore(); }
+    } finally {
+      reject.mockRestore();
+    }
   });
 
   it('prepares a saved 3D camera change with readback, replay and exact Undo', async () => {
@@ -9747,7 +9757,19 @@ describe('native edit command', () => {
 
   it.each([
     ['content', ['prepare', 'text.setContent', 'title', 'Shared digest']],
-    ['template', ['prepare', 'text.insertTemplate', 'clean-title', 'Shared digest', '--start', '5', '--duration', '2']],
+    [
+      'template',
+      [
+        'prepare',
+        'text.insertTemplate',
+        'clean-title',
+        'Shared digest',
+        '--start',
+        '5',
+        '--duration',
+        '2',
+      ],
+    ],
   ])('uses the shared digest with real CLI %s apply, retry and undo', async (_name, args) => {
     const before = store.readHead(projectId)!;
     const prepared = await invoke(args);
@@ -9756,8 +9778,17 @@ describe('native edit command', () => {
     expect(operationDigest).toBe(digestPreparedEditIntent(intent));
     expect(operationDigest).toBe(createHash('sha256').update(JSON.stringify(intent)).digest('hex'));
 
-    writeFileSync(planFile, JSON.stringify({ ...prepared.value, operation: { ...intent.operation, content: 'Tampered' } }));
-    expect(await invoke(['apply', planFile, '--apply'])).toMatchObject({ code: 2, value: { code: 'EDIT_PLAN_INVALID' } });
+    writeFileSync(
+      planFile,
+      JSON.stringify({
+        ...prepared.value,
+        operation: { ...intent.operation, content: 'Tampered' },
+      }),
+    );
+    expect(await invoke(['apply', planFile, '--apply'])).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_PLAN_INVALID' },
+    });
     expect(store.readHead(projectId)).toEqual(before);
     writeFileSync(planFile, JSON.stringify(prepared.value));
     const applied = await invoke(['apply', planFile, '--apply']);
@@ -9768,7 +9799,10 @@ describe('native edit command', () => {
     expect(store.readHead(projectId)).toEqual(after);
     const undone = await invoke(['undo', planFile, '--apply']);
     expect(undone.code).toBe(0);
-    expect(store.readHead(projectId)).toEqual({ ...before, revision: undone.value.receipt.resultingRevision });
+    expect(store.readHead(projectId)).toEqual({
+      ...before,
+      revision: undone.value.receipt.resultingRevision,
+    });
     expect(await invoke(['undo', planFile, '--apply'])).toEqual(undone);
   });
 

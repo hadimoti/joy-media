@@ -1,7 +1,10 @@
 import { createReadStream, statSync } from 'node:fs';
 import { Readable } from 'node:stream';
 
-export function parseByteRange(header: string, size: number): { start: number; end: number } | undefined {
+export function parseByteRange(
+  header: string,
+  size: number,
+): { start: number; end: number } | undefined {
   const match = /^bytes=(\d*)-(\d*)$/u.exec(header);
   if (match === null || size === 0) return undefined;
   const [, first, last] = match;
@@ -22,7 +25,11 @@ export function localMediaResponse(
   mimeType: string,
   method: string,
   rangeHeader: string | null,
-  options?: { readonly expectedBytes: number; readonly signal: AbortSignal; readonly onReader?: (closed: Promise<void>) => void },
+  options?: {
+    readonly expectedBytes: number;
+    readonly signal: AbortSignal;
+    readonly onReader?: (closed: Promise<void>) => void;
+  },
 ): Response {
   if (method !== 'GET' && method !== 'HEAD') {
     return new Response(null, { status: 405, headers: { allow: 'GET, HEAD' } });
@@ -57,8 +64,11 @@ export function localMediaResponse(
   const { start, end } = range;
   headers.set('content-length', String(end - start + 1));
   if (rangeHeader !== null) headers.set('content-range', `bytes ${start}-${end}/${size}`);
-  const reader = createReadStream(filePath, { ...range, ...(options === undefined ? {} : { signal: options.signal }) });
-  options?.onReader?.(new Promise<void>(resolve => reader.once('close', resolve)));
+  const reader = createReadStream(filePath, {
+    ...range,
+    ...(options === undefined ? {} : { signal: options.signal }),
+  });
+  options?.onReader?.(new Promise<void>((resolve) => reader.once('close', resolve)));
   return new Response(Readable.toWeb(reader) as ReadableStream, {
     status: rangeHeader === null ? 200 : 206,
     headers,

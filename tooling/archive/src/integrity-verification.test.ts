@@ -51,8 +51,14 @@ describe('verifyNoDataLoss', () => {
 
 describe('verifyProjectArchiveSnapshotIntegrity (PORT-03-T3)', () => {
   it('verifies SQLite headers, asset SHA-256 digests, and manifest consistency together', () => {
-    const sqliteBytes = Buffer.concat([Buffer.from('SQLite format 3\0', 'ascii'), Buffer.from('project')]);
-    const anchorBytes = Buffer.concat([Buffer.from('SQLite format 3\0', 'ascii'), Buffer.from('anchor')]);
+    const sqliteBytes = Buffer.concat([
+      Buffer.from('SQLite format 3\0', 'ascii'),
+      Buffer.from('project'),
+    ]);
+    const anchorBytes = Buffer.concat([
+      Buffer.from('SQLite format 3\0', 'ascii'),
+      Buffer.from('anchor'),
+    ]);
     const mediaBytes = Buffer.from('asset-payload-1');
     const mediaSha = sha256Hex(mediaBytes);
     const entries = [
@@ -87,17 +93,9 @@ describe('verifyProjectArchiveSnapshotIntegrity (PORT-03-T3)', () => {
     expect(verifyProjectArchiveSnapshotIntegrity(entries, manifest, integrity).ok).toBe(true);
 
     const brokenSqlite = verifyProjectArchiveSnapshotIntegrity(
-      [
-        { name: 'project.sqlite', bytes: Buffer.from('NOT_SQLITE') },
-        entries[1]!,
-        entries[2]!,
-      ],
+      [{ name: 'project.sqlite', bytes: Buffer.from('NOT_SQLITE') }, entries[1]!, entries[2]!],
       buildManifest(
-        [
-          { name: 'project.sqlite', bytes: Buffer.from('NOT_SQLITE') },
-          entries[1]!,
-          entries[2]!,
-        ],
+        [{ name: 'project.sqlite', bytes: Buffer.from('NOT_SQLITE') }, entries[1]!, entries[2]!],
         () => 'T0',
       ),
       {

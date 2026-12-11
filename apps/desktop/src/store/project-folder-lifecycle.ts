@@ -143,7 +143,10 @@ function resolveConfinedCoverPath(
           if (!isWithinCanonicalRoot(canonicalRoot, parentCanonical)) {
             return null;
           }
-          return { canonicalFilePath: join(parentCanonical, seg), normalizedRelativePath: normalizedRel };
+          return {
+            canonicalFilePath: join(parentCanonical, seg),
+            normalizedRelativePath: normalizedRel,
+          };
         }
         return null;
       }
@@ -259,9 +262,10 @@ export interface TrashReceipt {
   readonly resourceInventory: readonly TrashResourceEntry[];
 }
 
-function computeFolderInventory(
-  folderRoot: string,
-): LifecycleResult<{ readonly inventory: readonly TrashResourceEntry[]; readonly manifestSha256: string }> {
+function computeFolderInventory(folderRoot: string): LifecycleResult<{
+  readonly inventory: readonly TrashResourceEntry[];
+  readonly manifestSha256: string;
+}> {
   const treeCheck = assertCanonicalSubtreeSafe(folderRoot);
   if (!treeCheck.ok) return fail(treeCheck.code as LifecycleErrorCode, treeCheck.message);
   const canonicalRoot = realpathSync.native(folderRoot);
@@ -279,7 +283,8 @@ function computeFolderInventory(
       const relNative = relative(canonicalRoot, full);
       const relPosix = relNative.split(sep).join('/');
       if (relPosix === 'cache' || relPosix.startsWith('cache/')) continue;
-      if (relPosix.endsWith('-wal') || relPosix.endsWith('-shm') || relPosix.endsWith('-journal')) continue;
+      if (relPosix.endsWith('-wal') || relPosix.endsWith('-shm') || relPosix.endsWith('-journal'))
+        continue;
       if (stat.isDirectory()) {
         walk(full);
       } else if (stat.isFile()) {
@@ -293,7 +298,9 @@ function computeFolderInventory(
   } catch (error) {
     return fail('unsafe-path', error instanceof Error ? error.message : 'Folder inventory failed');
   }
-  inventory.sort((a, b) => (a.relativePath < b.relativePath ? -1 : a.relativePath > b.relativePath ? 1 : 0));
+  inventory.sort((a, b) =>
+    a.relativePath < b.relativePath ? -1 : a.relativePath > b.relativePath ? 1 : 0,
+  );
   const canonicalManifestText = inventory
     .map((item) => `${item.relativePath}:${item.sha256}:${item.bytes}`)
     .join('\n');
@@ -304,7 +311,11 @@ function computeFolderInventory(
 function verifyTrashFolderDatabase(
   folderRoot: string,
   expectedProjectId?: string,
-): LifecycleResult<{ readonly projectId: string; readonly title: string; readonly revision: string | null }> {
+): LifecycleResult<{
+  readonly projectId: string;
+  readonly title: string;
+  readonly revision: string | null;
+}> {
   const dbPath = join(folderRoot, 'project.sqlite');
   const anchorPath = join(folderRoot, 'assets', '.anchor.sqlite');
   if (!existsNoFollow(dbPath) || !existsNoFollow(anchorPath)) {
@@ -316,7 +327,8 @@ function verifyTrashFolderDatabase(
     }
     const anchor = new DatabaseSync(immutableFileUrl(anchorPath), { readOnly: true });
     try {
-      const anchorCheck = anchor.prepare('PRAGMA quick_check').get() as { readonly quick_check?: string } | undefined;
+      const anchorCheck = anchor.prepare('PRAGMA quick_check').get() as
+        { readonly quick_check?: string } | undefined;
       if (anchorCheck?.quick_check !== 'ok') {
         return fail('damaged', 'Project anchor database failed integrity check');
       }
@@ -325,14 +337,19 @@ function verifyTrashFolderDatabase(
     }
     const db = new DatabaseSync(immutableFileUrl(dbPath), { readOnly: true });
     try {
-      const check = db.prepare('PRAGMA quick_check').get() as { readonly quick_check?: string } | undefined;
+      const check = db.prepare('PRAGMA quick_check').get() as
+        { readonly quick_check?: string } | undefined;
       if (check?.quick_check !== 'ok') {
         return fail('damaged', 'Project database failed integrity check');
       }
       const metaRows = db
         .prepare('SELECT version, project_id FROM joy_folder_metadata')
         .all() as Array<{ readonly version: number; readonly project_id: string }>;
-      if (metaRows.length !== 1 || metaRows[0]?.version !== 1 || typeof metaRows[0]?.project_id !== 'string') {
+      if (
+        metaRows.length !== 1 ||
+        metaRows[0]?.version !== 1 ||
+        typeof metaRows[0]?.project_id !== 'string'
+      ) {
         return fail('damaged', 'Invalid project folder metadata');
       }
       const projectId = metaRows[0].project_id;
@@ -342,7 +359,9 @@ function verifyTrashFolderDatabase(
       let title = basename(folderRoot, '.joyproj');
       let revision: string | null = null;
       const hasHeads =
-        db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'project_heads'").get() !== undefined;
+        db
+          .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'project_heads'")
+          .get() !== undefined;
       if (hasHeads) {
         const lifecycle = readSavedProjectLifecycleFromDatabase(db, projectId);
         if (lifecycle.kind === 'found') {
@@ -370,7 +389,9 @@ function transitionFolderSqliteLifecycle(
     db.exec('PRAGMA busy_timeout = 5000');
     db.exec('PRAGMA foreign_keys = ON');
     const hasHeads =
-      db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'project_heads'").get() !== undefined;
+      db
+        .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'project_heads'")
+        .get() !== undefined;
     if (!hasHeads) return { ok: true, value: undefined };
     const lifecycle = readSavedProjectLifecycleFromDatabase(db, projectId);
     if (lifecycle.kind !== 'found') return { ok: true, value: undefined };
@@ -394,7 +415,9 @@ function transitionFolderSqliteLifecycle(
         requestKey: `folder-${action}-${randomUUID()}`,
         expectedRevision: lifecycle.head.revision,
         expectedGeneration: lifecycle.generation,
-        policyDigest: createHash('sha256').update(`joy-folder-soft-${action}-v1`, 'utf8').digest('hex'),
+        policyDigest: createHash('sha256')
+          .update(`joy-folder-soft-${action}-v1`, 'utf8')
+          .digest('hex'),
         operationDigest: createHash('sha256')
           .update(JSON.stringify({ action, projectId, revision: lifecycle.head.revision }), 'utf8')
           .digest('hex'),
@@ -422,7 +445,10 @@ function resolveValidatedProjectsRoot(projectsRoot: string): LifecycleResult<str
   return { ok: true, value: check.value.canonicalPath };
 }
 
-function ensureTrashRootSafe(canonicalProjectsRoot: string, createIfMissing: boolean): LifecycleResult<string> {
+function ensureTrashRootSafe(
+  canonicalProjectsRoot: string,
+  createIfMissing: boolean,
+): LifecycleResult<string> {
   const trashRoot = join(canonicalProjectsRoot, TRASH_DIR_NAME);
   if (!existsNoFollow(trashRoot)) {
     if (!createIfMissing) return fail('missing', 'Trash directory does not exist');
@@ -500,16 +526,24 @@ export async function softTrashProjectFolder(options: {
   if (!rootRes.ok) return rootRes;
   const canonicalProjectsRoot = rootRes.value;
 
-  const folderBoundary = validateProjectFolderBoundaryPath(options.projectFolder, canonicalProjectsRoot, {
-    requireExists: true,
-    requireNoNestedSymlinks: true,
-    requireJoyprojSuffix: true,
-  });
-  if (!folderBoundary.ok) return fail(folderBoundary.code as LifecycleErrorCode, folderBoundary.message);
+  const folderBoundary = validateProjectFolderBoundaryPath(
+    options.projectFolder,
+    canonicalProjectsRoot,
+    {
+      requireExists: true,
+      requireNoNestedSymlinks: true,
+      requireJoyprojSuffix: true,
+    },
+  );
+  if (!folderBoundary.ok)
+    return fail(folderBoundary.code as LifecycleErrorCode, folderBoundary.message);
   const canonicalFolder = folderBoundary.value.canonicalPath;
   const trashRootCandidate = join(canonicalProjectsRoot, TRASH_DIR_NAME);
   const relTrash = relative(comparablePath(trashRootCandidate), comparablePath(canonicalFolder));
-  if (relTrash === '' || (!isAbsolute(relTrash) && relTrash !== '..' && !relTrash.startsWith('..' + sep))) {
+  if (
+    relTrash === '' ||
+    (!isAbsolute(relTrash) && relTrash !== '..' && !relTrash.startsWith('..' + sep))
+  ) {
     return fail('unsafe-path', 'Project folder is already inside the trash directory');
   }
 
@@ -522,7 +556,9 @@ export async function softTrashProjectFolder(options: {
     projectId = opened.value.projectId;
     const inspected = await withProjectFolderOperation(opened.value, projectId, false, (db) => {
       const hasHeads =
-        db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'project_heads'").get() !== undefined;
+        db
+          .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'project_heads'")
+          .get() !== undefined;
       if (hasHeads) {
         const lifecycle = readSavedProjectLifecycleFromDatabase(db, projectId);
         if (lifecycle.kind === 'found') {
@@ -706,7 +742,8 @@ export async function restoreTrashedProjectFolder(options: {
     requireNoNestedSymlinks: true,
     requireJoyprojSuffix: false,
   });
-  if (!entryBoundary.ok) return fail(entryBoundary.code as LifecycleErrorCode, entryBoundary.message);
+  if (!entryBoundary.ok)
+    return fail(entryBoundary.code as LifecycleErrorCode, entryBoundary.message);
 
   const receiptPath = join(entryBoundary.value.canonicalPath, 'trash-receipt.json');
   if (!existsNoFollow(receiptPath) || lstatSync(receiptPath).isSymbolicLink()) {
@@ -737,16 +774,25 @@ export async function restoreTrashedProjectFolder(options: {
     requireExists: false,
     requireJoyprojSuffix: true,
   });
-  if (!targetBoundary.ok) return fail(targetBoundary.code as LifecycleErrorCode, targetBoundary.message);
+  if (!targetBoundary.ok)
+    return fail(targetBoundary.code as LifecycleErrorCode, targetBoundary.message);
   let destination = targetBoundary.value.canonicalPath;
   const relInsideTrash = relative(comparablePath(trashRoot), comparablePath(destination));
-  if (relInsideTrash === '' || (!isAbsolute(relInsideTrash) && relInsideTrash !== '..' && !relInsideTrash.startsWith('..' + sep))) {
+  if (
+    relInsideTrash === '' ||
+    (!isAbsolute(relInsideTrash) &&
+      relInsideTrash !== '..' &&
+      !relInsideTrash.startsWith('..' + sep))
+  ) {
     return fail('unsafe-path', 'Cannot restore project folder inside trash directory');
   }
 
   if (existsNoFollow(destination)) {
     if (options.onCollision !== 'rename') {
-      return fail('exists', 'Restore destination already exists; refusing to clobber existing project folder');
+      return fail(
+        'exists',
+        'Restore destination already exists; refusing to clobber existing project folder',
+      );
     }
     const baseStem = basename(destination, '.joyproj');
     const parentDir = dirname(destination);
@@ -794,8 +840,11 @@ export async function restoreTrashedProjectFolder(options: {
       return fail(captured.code as LifecycleErrorCode, captured.message);
     }
     binding = captured.value;
-    const indexRes = await withProjectFolderOperation(reopened.value, receipt.projectId, false, (db) =>
-      extractLibraryIndexFromOpenDb(destination, receipt.projectId, db, binding),
+    const indexRes = await withProjectFolderOperation(
+      reopened.value,
+      receipt.projectId,
+      false,
+      (db) => extractLibraryIndexFromOpenDb(destination, receipt.projectId, db, binding),
     );
     if (indexRes.ok) extractedIndex = indexRes.value;
   } finally {
@@ -820,7 +869,10 @@ export async function restoreTrashedProjectFolder(options: {
     } catch {
       transitionFolderSqliteLifecycle(destination, receipt.projectId, 'trash');
       renameSync(destination, trashedFolderPath);
-      return fail('changed', 'Catalog registration conflicted during restore; folder returned to trash');
+      return fail(
+        'changed',
+        'Catalog registration conflicted during restore; folder returned to trash',
+      );
     }
   }
 
@@ -850,7 +902,11 @@ export function permanentlyDeleteTrashedProjectFolder(options: {
   readonly catalogPath?: string;
   readonly expectedProjectId?: string;
   readonly expectedManifestSha256?: string;
-}): LifecycleResult<{ readonly deletedTrashId: string; readonly projectId: string; readonly manifestSha256: string }> {
+}): LifecycleResult<{
+  readonly deletedTrashId: string;
+  readonly projectId: string;
+  readonly manifestSha256: string;
+}> {
   if (!TRASH_ID_PATTERN.test(options.trashId)) {
     return fail('invalid-input', 'Invalid trash ID');
   }
@@ -907,7 +963,10 @@ export function permanentlyDeleteTrashedProjectFolder(options: {
     !topEntries.includes('trash-receipt.json') ||
     !topEntries.includes(receipt.originalFolderName)
   ) {
-    return fail('damaged', 'Trashed directory contains unexpected or unverified entries; refusing deletion');
+    return fail(
+      'damaged',
+      'Trashed directory contains unexpected or unverified entries; refusing deletion',
+    );
   }
 
   const folderInsideTrash = join(expectedEntryDir, receipt.originalFolderName);
@@ -917,7 +976,10 @@ export function permanentlyDeleteTrashedProjectFolder(options: {
   const inventoryCheck = computeFolderInventory(folderInsideTrash);
   if (!inventoryCheck.ok) return inventoryCheck;
   if (inventoryCheck.value.manifestSha256 !== receipt.manifestSha256) {
-    return fail('damaged', 'Trashed project contents failed manifest SHA-256 verification; refusing deletion');
+    return fail(
+      'damaged',
+      'Trashed project contents failed manifest SHA-256 verification; refusing deletion',
+    );
   }
 
   rmSync(expectedEntryDir, { recursive: true, force: true });
@@ -958,11 +1020,13 @@ function resolveCoverMetadata(
   readonly coverRelativePath: string | null;
 } {
   const hasProfile =
-    db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'joy_folder_profile'").get() !== undefined;
+    db
+      .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'joy_folder_profile'")
+      .get() !== undefined;
   if (hasProfile) {
-    const cols = (db.prepare('PRAGMA table_info(joy_folder_profile)').all() as Array<{ name: string }>).map(
-      (c) => c.name,
-    );
+    const cols = (
+      db.prepare('PRAGMA table_info(joy_folder_profile)').all() as Array<{ name: string }>
+    ).map((c) => c.name);
     if (cols.includes('cover_sha256')) {
       const row = db
         .prepare(
@@ -979,7 +1043,8 @@ function resolveCoverMetadata(
         const safeRel =
           row.cover_relative_path === null
             ? null
-            : resolveConfinedCoverPath(folderRoot, row.cover_relative_path)?.normalizedRelativePath ?? null;
+            : (resolveConfinedCoverPath(folderRoot, row.cover_relative_path)
+                ?.normalizedRelativePath ?? null);
         return {
           coverAssetId: row.cover_asset_id,
           coverSha256: row.cover_sha256,
@@ -991,22 +1056,31 @@ function resolveCoverMetadata(
 
   if (visual) {
     const pluginData =
-      typeof visual['pluginData'] === 'object' && visual['pluginData'] !== null && !Array.isArray(visual['pluginData'])
+      typeof visual['pluginData'] === 'object' &&
+      visual['pluginData'] !== null &&
+      !Array.isArray(visual['pluginData'])
         ? (visual['pluginData'] as Record<string, unknown>)
         : undefined;
     const assets =
-      typeof visual['assets'] === 'object' && visual['assets'] !== null && !Array.isArray(visual['assets'])
+      typeof visual['assets'] === 'object' &&
+      visual['assets'] !== null &&
+      !Array.isArray(visual['assets'])
         ? (visual['assets'] as Record<string, Record<string, unknown>>)
         : undefined;
     const coverMeta = pluginData?.['joy.cover'] ?? pluginData?.['joy.poster'];
     if (typeof coverMeta === 'object' && coverMeta !== null && !Array.isArray(coverMeta)) {
       const rec = coverMeta as Record<string, unknown>;
       const assetId = typeof rec['assetId'] === 'string' ? rec['assetId'] : null;
-      let coverSha = typeof rec['sha256'] === 'string' && HASH_HEX.test(rec['sha256']) ? rec['sha256'] : null;
+      let coverSha =
+        typeof rec['sha256'] === 'string' && HASH_HEX.test(rec['sha256']) ? rec['sha256'] : null;
       const rawCoverRel = typeof rec['relativePath'] === 'string' ? rec['relativePath'] : null;
       if (assetId && assets && Object.hasOwn(assets, assetId)) {
         const asset = assets[assetId]!;
-        if (coverSha === null && typeof asset['sha256'] === 'string' && HASH_HEX.test(asset['sha256'])) {
+        if (
+          coverSha === null &&
+          typeof asset['sha256'] === 'string' &&
+          HASH_HEX.test(asset['sha256'])
+        ) {
           coverSha = asset['sha256'];
         }
       }
@@ -1030,12 +1104,11 @@ function resolveCoverMetadata(
     if (assets) {
       for (const [assetId, asset] of Object.entries(assets)) {
         const name = typeof asset['displayName'] === 'string' ? asset['displayName'] : '';
-        if (
-          assetId === 'cover' ||
-          assetId === 'poster' ||
-          /^(cover|poster)\./iu.test(name)
-        ) {
-          const assetSha = typeof asset['sha256'] === 'string' && HASH_HEX.test(asset['sha256']) ? asset['sha256'] : null;
+        if (assetId === 'cover' || assetId === 'poster' || /^(cover|poster)\./iu.test(name)) {
+          const assetSha =
+            typeof asset['sha256'] === 'string' && HASH_HEX.test(asset['sha256'])
+              ? asset['sha256']
+              : null;
           return {
             coverAssetId: assetId,
             coverSha256: assetSha,
@@ -1047,7 +1120,9 @@ function resolveCoverMetadata(
   }
 
   const hasVersions =
-    db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'joy_saved_versions'").get() !== undefined;
+    db
+      .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'joy_saved_versions'")
+      .get() !== undefined;
   if (hasVersions) {
     const latest = db
       .prepare(
@@ -1083,7 +1158,9 @@ function extractLibraryIndexFromOpenDb(
   let visualObj: Record<string, unknown> | undefined;
 
   const hasHeads =
-    db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'project_heads'").get() !== undefined;
+    db
+      .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'project_heads'")
+      .get() !== undefined;
   if (hasHeads) {
     const lifecycle = readSavedProjectLifecycleFromDatabase(db, projectId);
     if (lifecycle.kind === 'found') {
@@ -1100,7 +1177,9 @@ function extractLibraryIndexFromOpenDb(
     }
   }
   const hasProfile =
-    db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'joy_folder_profile'").get() !== undefined;
+    db
+      .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'joy_folder_profile'")
+      .get() !== undefined;
   if (hasProfile && revision === null) {
     const row = db
       .prepare('SELECT display_name, updated_at FROM joy_folder_profile WHERE project_id = ?')
@@ -1136,7 +1215,10 @@ export async function setProjectFolderCoverReference(options: {
   if (normalizedCoverRel !== null) {
     const confined = resolveConfinedCoverPath(options.projectFolder, normalizedCoverRel);
     if (confined === null) {
-      return fail('unsafe-path', 'Cover relative path must stay strictly inside the project folder without symlinks');
+      return fail(
+        'unsafe-path',
+        'Cover relative path must stay strictly inside the project folder without symlinks',
+      );
     }
     normalizedCoverRel = confined.normalizedRelativePath;
   }
@@ -1146,38 +1228,60 @@ export async function setProjectFolderCoverReference(options: {
   try {
     const binding = captureProjectFolderBinding(opened.value);
     if (!binding.ok) return fail(binding.code as LifecycleErrorCode, binding.message);
-    const res = await withProjectFolderOperation(opened.value, opened.value.projectId, true, (db) => {
-      db.exec(
-        'CREATE TABLE IF NOT EXISTS joy_folder_profile (project_id TEXT PRIMARY KEY NOT NULL, display_name TEXT NOT NULL, updated_at TEXT NOT NULL, cover_asset_id TEXT, cover_sha256 TEXT, cover_relative_path TEXT)',
-      );
-      const cols = (db.prepare('PRAGMA table_info(joy_folder_profile)').all() as Array<{ name: string }>).map(
-        (c) => c.name,
-      );
-      if (!cols.includes('cover_asset_id')) db.exec('ALTER TABLE joy_folder_profile ADD COLUMN cover_asset_id TEXT');
-      if (!cols.includes('cover_sha256')) db.exec('ALTER TABLE joy_folder_profile ADD COLUMN cover_sha256 TEXT');
-      if (!cols.includes('cover_relative_path')) db.exec('ALTER TABLE joy_folder_profile ADD COLUMN cover_relative_path TEXT');
+    const res = await withProjectFolderOperation(
+      opened.value,
+      opened.value.projectId,
+      true,
+      (db) => {
+        db.exec(
+          'CREATE TABLE IF NOT EXISTS joy_folder_profile (project_id TEXT PRIMARY KEY NOT NULL, display_name TEXT NOT NULL, updated_at TEXT NOT NULL, cover_asset_id TEXT, cover_sha256 TEXT, cover_relative_path TEXT)',
+        );
+        const cols = (
+          db.prepare('PRAGMA table_info(joy_folder_profile)').all() as Array<{ name: string }>
+        ).map((c) => c.name);
+        if (!cols.includes('cover_asset_id'))
+          db.exec('ALTER TABLE joy_folder_profile ADD COLUMN cover_asset_id TEXT');
+        if (!cols.includes('cover_sha256'))
+          db.exec('ALTER TABLE joy_folder_profile ADD COLUMN cover_sha256 TEXT');
+        if (!cols.includes('cover_relative_path'))
+          db.exec('ALTER TABLE joy_folder_profile ADD COLUMN cover_relative_path TEXT');
 
-      const currentIndex = extractLibraryIndexFromOpenDb(opened.value.root, opened.value.projectId, db, binding.value);
-      db.prepare(
-        `INSERT INTO joy_folder_profile (project_id, display_name, updated_at, cover_asset_id, cover_sha256, cover_relative_path)
+        const currentIndex = extractLibraryIndexFromOpenDb(
+          opened.value.root,
+          opened.value.projectId,
+          db,
+          binding.value,
+        );
+        db.prepare(
+          `INSERT INTO joy_folder_profile (project_id, display_name, updated_at, cover_asset_id, cover_sha256, cover_relative_path)
          VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT(project_id) DO UPDATE SET
            cover_asset_id = excluded.cover_asset_id,
            cover_sha256 = excluded.cover_sha256,
            cover_relative_path = excluded.cover_relative_path,
            updated_at = excluded.updated_at`,
-      ).run(
-        opened.value.projectId,
-        currentIndex.title,
-        new Date().toISOString(),
-        options.coverAssetId ?? null,
-        options.coverSha256 ?? null,
-        normalizedCoverRel,
+        ).run(
+          opened.value.projectId,
+          currentIndex.title,
+          new Date().toISOString(),
+          options.coverAssetId ?? null,
+          options.coverSha256 ?? null,
+          normalizedCoverRel,
+        );
+        db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+        record = extractLibraryIndexFromOpenDb(
+          opened.value.root,
+          opened.value.projectId,
+          db,
+          binding.value,
+        );
+      },
+    );
+    if (!res.ok || !record)
+      return fail(
+        res.ok ? 'io' : (res.code as LifecycleErrorCode),
+        res.ok ? 'Failed' : res.message,
       );
-      db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
-      record = extractLibraryIndexFromOpenDb(opened.value.root, opened.value.projectId, db, binding.value);
-    });
-    if (!res.ok || !record) return fail(res.ok ? 'io' : (res.code as LifecycleErrorCode), res.ok ? 'Failed' : res.message);
   } finally {
     await opened.value.close();
   }
@@ -1202,10 +1306,14 @@ function quarantineCorruptCatalogDatabase(catalogPath: string): string | undefin
     } else {
       const db = new DatabaseSync(immutableFileUrl(catalogPath), { readOnly: true });
       try {
-        const check = db.prepare('PRAGMA quick_check').get() as { readonly quick_check?: string } | undefined;
+        const check = db.prepare('PRAGMA quick_check').get() as
+          { readonly quick_check?: string } | undefined;
         const hasCatalog =
-          db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'project_folder_catalog'").get() !==
-          undefined;
+          db
+            .prepare(
+              "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'project_folder_catalog'",
+            )
+            .get() !== undefined;
         if (check?.quick_check !== 'ok' || !hasCatalog) {
           corrupt = true;
         }
@@ -1251,7 +1359,10 @@ export async function rebuildProjectLibraryIndex(options: {
   if (!catalogParentCheck.ok) {
     return fail(catalogParentCheck.code as LifecycleErrorCode, catalogParentCheck.message);
   }
-  const canonicalCatalogPath = join(catalogParentCheck.value.canonicalPath, basename(options.catalogPath));
+  const canonicalCatalogPath = join(
+    catalogParentCheck.value.canonicalPath,
+    basename(options.catalogPath),
+  );
   if (existsNoFollow(canonicalCatalogPath) && lstatSync(canonicalCatalogPath).isSymbolicLink()) {
     return fail('unsafe-path', 'Catalog database path is a symlink');
   }
@@ -1295,8 +1406,17 @@ export async function rebuildProjectLibraryIndex(options: {
         skippedFolders.push(entry.name);
         continue;
       }
-      const extracted = await withProjectFolderOperation(opened.value, opened.value.projectId, false, (db) =>
-        extractLibraryIndexFromOpenDb(opened.value.root, opened.value.projectId, db, binding.value),
+      const extracted = await withProjectFolderOperation(
+        opened.value,
+        opened.value.projectId,
+        false,
+        (db) =>
+          extractLibraryIndexFromOpenDb(
+            opened.value.root,
+            opened.value.projectId,
+            db,
+            binding.value,
+          ),
       );
       if (!extracted.ok || seenIds.has(extracted.value.projectId)) {
         skippedFolders.push(entry.name);
@@ -1309,7 +1429,9 @@ export async function rebuildProjectLibraryIndex(options: {
     }
   }
 
-  rebuiltEntries.sort((a, b) => (a.projectId < b.projectId ? -1 : a.projectId > b.projectId ? 1 : 0));
+  rebuiltEntries.sort((a, b) =>
+    a.projectId < b.projectId ? -1 : a.projectId > b.projectId ? 1 : 0,
+  );
   const catalog = new SqliteProjectFolderCatalog(canonicalCatalogPath);
   try {
     catalog.setProjectsRoot(canonicalProjectsRoot);
@@ -1363,59 +1485,46 @@ export async function inspectProjectMissingMedia(projectFolder: string): Promise
   const opened = await openProjectFolderDiscover(projectFolder, 'read-only');
   if (!opened.ok) return fail(opened.code as LifecycleErrorCode, opened.message);
   try {
-    const res = await withProjectFolderOperation(opened.value, opened.value.projectId, false, (db) => {
-      const lifecycle = readSavedProjectLifecycleFromDatabase(db, opened.value.projectId);
-      const revision = lifecycle.kind === 'found' ? lifecycle.head.revision : null;
-      const missingAssets: MissingProjectMediaItem[] = [];
-      const healthyAssetIds: string[] = [];
+    const res = await withProjectFolderOperation(
+      opened.value,
+      opened.value.projectId,
+      false,
+      (db) => {
+        const lifecycle = readSavedProjectLifecycleFromDatabase(db, opened.value.projectId);
+        const revision = lifecycle.kind === 'found' ? lifecycle.head.revision : null;
+        const missingAssets: MissingProjectMediaItem[] = [];
+        const healthyAssetIds: string[] = [];
 
-      const visualAssets = lifecycle.kind === 'found' ? lifecycle.head.bundle.visual.assets : {};
-      for (const asset of Object.values(visualAssets)) {
-        if (asset.originalIdentity?.state === 'unresolved-import' && (!asset.sha256 || !asset.bytes)) {
-          missingAssets.push({
-            assetId: asset.id,
-            kind: asset.kind,
-            displayName: asset.displayName,
-            status: 'unresolved',
-          });
-          continue;
-        }
-        if (typeof asset.sha256 !== 'string' || !HASH_HEX.test(asset.sha256) || typeof asset.bytes !== 'number') {
-          missingAssets.push({
-            assetId: asset.id,
-            kind: asset.kind,
-            displayName: asset.displayName,
-            status: 'unresolved',
-          });
-          continue;
-        }
-        const mime = asset.descriptor?.mimeType;
-        const targetPath = join(opened.value.root, 'assets', `${asset.sha256}.bin`);
-        if (!existsNoFollow(targetPath)) {
-          missingAssets.push({
-            assetId: asset.id,
-            kind: asset.kind,
-            displayName: asset.displayName,
-            expectedSha256: asset.sha256,
-            expectedBytes: asset.bytes,
-            ...(typeof mime === 'string' ? { mimeType: mime } : {}),
-            status: 'missing',
-          });
-          continue;
-        }
-        try {
-          const actual = sha256File(targetPath);
-          if (actual.bytes !== asset.bytes || actual.sha256 !== asset.sha256) {
+        const visualAssets = lifecycle.kind === 'found' ? lifecycle.head.bundle.visual.assets : {};
+        for (const asset of Object.values(visualAssets)) {
+          if (
+            asset.originalIdentity?.state === 'unresolved-import' &&
+            (!asset.sha256 || !asset.bytes)
+          ) {
             missingAssets.push({
               assetId: asset.id,
               kind: asset.kind,
               displayName: asset.displayName,
-              expectedSha256: asset.sha256,
-              expectedBytes: asset.bytes,
-              ...(typeof mime === 'string' ? { mimeType: mime } : {}),
-              status: 'corrupted',
+              status: 'unresolved',
             });
-          } else if (asset.originalIdentity?.state === 'unresolved-import') {
+            continue;
+          }
+          if (
+            typeof asset.sha256 !== 'string' ||
+            !HASH_HEX.test(asset.sha256) ||
+            typeof asset.bytes !== 'number'
+          ) {
+            missingAssets.push({
+              assetId: asset.id,
+              kind: asset.kind,
+              displayName: asset.displayName,
+              status: 'unresolved',
+            });
+            continue;
+          }
+          const mime = asset.descriptor?.mimeType;
+          const targetPath = join(opened.value.root, 'assets', `${asset.sha256}.bin`);
+          if (!existsNoFollow(targetPath)) {
             missingAssets.push({
               assetId: asset.id,
               kind: asset.kind,
@@ -1425,23 +1534,48 @@ export async function inspectProjectMissingMedia(projectFolder: string): Promise
               ...(typeof mime === 'string' ? { mimeType: mime } : {}),
               status: 'missing',
             });
-          } else {
-            healthyAssetIds.push(asset.id);
+            continue;
           }
-        } catch {
-          missingAssets.push({
-            assetId: asset.id,
-            kind: asset.kind,
-            displayName: asset.displayName,
-            expectedSha256: asset.sha256,
-            expectedBytes: asset.bytes,
-            ...(typeof mime === 'string' ? { mimeType: mime } : {}),
-            status: 'corrupted',
-          });
+          try {
+            const actual = sha256File(targetPath);
+            if (actual.bytes !== asset.bytes || actual.sha256 !== asset.sha256) {
+              missingAssets.push({
+                assetId: asset.id,
+                kind: asset.kind,
+                displayName: asset.displayName,
+                expectedSha256: asset.sha256,
+                expectedBytes: asset.bytes,
+                ...(typeof mime === 'string' ? { mimeType: mime } : {}),
+                status: 'corrupted',
+              });
+            } else if (asset.originalIdentity?.state === 'unresolved-import') {
+              missingAssets.push({
+                assetId: asset.id,
+                kind: asset.kind,
+                displayName: asset.displayName,
+                expectedSha256: asset.sha256,
+                expectedBytes: asset.bytes,
+                ...(typeof mime === 'string' ? { mimeType: mime } : {}),
+                status: 'missing',
+              });
+            } else {
+              healthyAssetIds.push(asset.id);
+            }
+          } catch {
+            missingAssets.push({
+              assetId: asset.id,
+              kind: asset.kind,
+              displayName: asset.displayName,
+              expectedSha256: asset.sha256,
+              expectedBytes: asset.bytes,
+              ...(typeof mime === 'string' ? { mimeType: mime } : {}),
+              status: 'corrupted',
+            });
+          }
         }
-      }
-      return { projectId: opened.value.projectId, revision, missingAssets, healthyAssetIds };
-    });
+        return { projectId: opened.value.projectId, revision, missingAssets, healthyAssetIds };
+      },
+    );
     if (!res.ok) return fail(res.code as LifecycleErrorCode, res.message);
     return { ok: true, value: res.value };
   } finally {
@@ -1462,7 +1596,11 @@ function collectSafeCandidateFiles(
     seen.add(key);
     try {
       const st = lstatSync(abs);
-      if (st.isSymbolicLink() || !st.isFile() || comparablePath(realpathSync.native(abs)) !== comparablePath(abs)) {
+      if (
+        st.isSymbolicLink() ||
+        !st.isFile() ||
+        comparablePath(realpathSync.native(abs)) !== comparablePath(abs)
+      ) {
         out.push({ path: abs, safe: false });
         return;
       }
@@ -1513,7 +1651,10 @@ export function scanCandidateMediaByFingerprint(options: {
   readonly matchedPath?: string;
   readonly decisions: readonly RelinkCandidateDecision[];
 } {
-  const candidates = collectSafeCandidateFiles(options.searchDirectories ?? [], options.candidateFiles ?? []);
+  const candidates = collectSafeCandidateFiles(
+    options.searchDirectories ?? [],
+    options.candidateFiles ?? [],
+  );
   const decisions: RelinkCandidateDecision[] = [];
   let matchedPath: string | undefined;
 
@@ -1591,9 +1732,10 @@ export async function relinkMissingMediaByFingerprint(options: {
     return fail('stale', 'Project revision changed before relink');
   }
 
-  const targets = options.assetId === undefined
-    ? missingReport.value.missingAssets
-    : missingReport.value.missingAssets.filter((item) => item.assetId === options.assetId);
+  const targets =
+    options.assetId === undefined
+      ? missingReport.value.missingAssets
+      : missingReport.value.missingAssets.filter((item) => item.assetId === options.assetId);
 
   if (targets.length === 0) {
     return options.assetId === undefined
@@ -1609,7 +1751,10 @@ export async function relinkMissingMediaByFingerprint(options: {
             verifiedExportReady: true,
           },
         }
-      : fail('missing', `Requested missing asset "${options.assetId}" is not missing or has no fingerprint`);
+      : fail(
+          'missing',
+          `Requested missing asset "${options.assetId}" is not missing or has no fingerprint`,
+        );
   }
 
   const opened = await openProjectFolderDiscover(options.projectFolder, 'write');
@@ -1619,21 +1764,29 @@ export async function relinkMissingMediaByFingerprint(options: {
   const scratchDir = mkdtempSync(join(scratchParent, 'joy-relink-verify-'));
   try {
     let lockedRevision = missingReport.value.revision;
-    const lockedRevisionCheck = await withProjectFolderOperation(opened.value, opened.value.projectId, false, (db) => {
-      const lifecycle = readSavedProjectLifecycleFromDatabase(db, opened.value.projectId);
-      if (lifecycle.kind === 'found') {
-        if (lifecycle.state !== 'active') {
-          return fail('wrong-project', 'Cannot relink media on an inactive or trashed project');
+    const lockedRevisionCheck = await withProjectFolderOperation(
+      opened.value,
+      opened.value.projectId,
+      false,
+      (db) => {
+        const lifecycle = readSavedProjectLifecycleFromDatabase(db, opened.value.projectId);
+        if (lifecycle.kind === 'found') {
+          if (lifecycle.state !== 'active') {
+            return fail('wrong-project', 'Cannot relink media on an inactive or trashed project');
+          }
+          lockedRevision = lifecycle.head.revision;
+          if (
+            options.expectedRevision !== undefined &&
+            lifecycle.head.revision !== options.expectedRevision
+          ) {
+            return fail('stale', 'Project revision changed before relink');
+          }
+        } else if (options.expectedRevision !== undefined) {
+          return fail('stale', 'Project revision does not match expected revision');
         }
-        lockedRevision = lifecycle.head.revision;
-        if (options.expectedRevision !== undefined && lifecycle.head.revision !== options.expectedRevision) {
-          return fail('stale', 'Project revision changed before relink');
-        }
-      } else if (options.expectedRevision !== undefined) {
-        return fail('stale', 'Project revision does not match expected revision');
-      }
-      return { ok: true as const, value: true as const };
-    });
+        return { ok: true as const, value: true as const };
+      },
+    );
     if (!lockedRevisionCheck.ok) {
       return fail(lockedRevisionCheck.code as LifecycleErrorCode, lockedRevisionCheck.message);
     }
@@ -1649,12 +1802,17 @@ export async function relinkMissingMediaByFingerprint(options: {
     for (let targetIdx = 0; targetIdx < targets.length; targetIdx += 1) {
       const target = targets[targetIdx]!;
       if (!target.expectedSha256 || !target.expectedBytes) {
-        return fail('no-matching-candidate', `Missing asset "${target.assetId}" has no recorded cryptographic fingerprint`);
+        return fail(
+          'no-matching-candidate',
+          `Missing asset "${target.assetId}" has no recorded cryptographic fingerprint`,
+        );
       }
       const scan = scanCandidateMediaByFingerprint({
         expectedSha256: target.expectedSha256,
         expectedBytes: target.expectedBytes,
-        ...(options.searchDirectories === undefined ? {} : { searchDirectories: options.searchDirectories }),
+        ...(options.searchDirectories === undefined
+          ? {}
+          : { searchDirectories: options.searchDirectories }),
         ...(options.candidateFiles === undefined ? {} : { candidateFiles: options.candidateFiles }),
       });
       decisionsByAsset[target.assetId] = scan.decisions;
@@ -1669,28 +1827,37 @@ export async function relinkMissingMediaByFingerprint(options: {
       const destAssetPath = join(opened.value.root, 'assets', `${target.expectedSha256}.bin`);
       if (existsNoFollow(destAssetPath)) {
         const destDigest = sha256File(destAssetPath);
-        if (destDigest.bytes !== target.expectedBytes || destDigest.sha256 !== target.expectedSha256) {
+        if (
+          destDigest.bytes !== target.expectedBytes ||
+          destDigest.sha256 !== target.expectedSha256
+        ) {
           rmSync(destAssetPath, { force: true });
         }
       }
 
       let existingMimeType: string | undefined;
       let existingAssetRow = false;
-      const rowCheck = await withProjectFolderOperation(opened.value, opened.value.projectId, false, (db) => {
-        const cols = (db.prepare('PRAGMA table_info(joy_folder_assets)').all() as Array<{ name: string }>).map(
-          (c) => c.name,
-        );
-        const hasMime = cols.includes('mime_type');
-        const row = db
-          .prepare(
-            `SELECT display_name${hasMime ? ', mime_type' : ''} FROM joy_folder_assets WHERE asset_id = ?`,
-          )
-          .get(target.assetId) as { readonly display_name: string; readonly mime_type?: string | null } | undefined;
-        if (row !== undefined) {
-          existingAssetRow = true;
-          if (typeof row.mime_type === 'string') existingMimeType = row.mime_type;
-        }
-      });
+      const rowCheck = await withProjectFolderOperation(
+        opened.value,
+        opened.value.projectId,
+        false,
+        (db) => {
+          const cols = (
+            db.prepare('PRAGMA table_info(joy_folder_assets)').all() as Array<{ name: string }>
+          ).map((c) => c.name);
+          const hasMime = cols.includes('mime_type');
+          const row = db
+            .prepare(
+              `SELECT display_name${hasMime ? ', mime_type' : ''} FROM joy_folder_assets WHERE asset_id = ?`,
+            )
+            .get(target.assetId) as
+            { readonly display_name: string; readonly mime_type?: string | null } | undefined;
+          if (row !== undefined) {
+            existingAssetRow = true;
+            if (typeof row.mime_type === 'string') existingMimeType = row.mime_type;
+          }
+        },
+      );
       if (!rowCheck.ok) {
         return fail(rowCheck.code as LifecycleErrorCode, rowCheck.message);
       }
@@ -1718,57 +1885,68 @@ export async function relinkMissingMediaByFingerprint(options: {
           : currentRevision;
 
       // Clear unresolved-import marker on the asset in project_heads if present, enforcing CAS inside write lock.
-      const clearStateRes = await withProjectFolderOperation(opened.value, opened.value.projectId, true, (db) => {
-        const lifecycle = readSavedProjectLifecycleFromDatabase(db, opened.value.projectId);
-        if (lifecycle.kind !== 'found') {
-          if (expectedRevisionForCommit !== null) {
+      const clearStateRes = await withProjectFolderOperation(
+        opened.value,
+        opened.value.projectId,
+        true,
+        (db) => {
+          const lifecycle = readSavedProjectLifecycleFromDatabase(db, opened.value.projectId);
+          if (lifecycle.kind !== 'found') {
+            if (expectedRevisionForCommit !== null) {
+              return fail('stale', 'Project revision changed before relink commit');
+            }
+            return { ok: true as const, value: true as const };
+          }
+          if (lifecycle.state !== 'active') {
+            return fail('wrong-project', 'Cannot relink media on an inactive or trashed project');
+          }
+          if (
+            expectedRevisionForCommit !== null &&
+            lifecycle.head.revision !== expectedRevisionForCommit
+          ) {
             return fail('stale', 'Project revision changed before relink commit');
           }
-          return { ok: true as const, value: true as const };
-        }
-        if (lifecycle.state !== 'active') {
-          return fail('wrong-project', 'Cannot relink media on an inactive or trashed project');
-        }
-        if (expectedRevisionForCommit !== null && lifecycle.head.revision !== expectedRevisionForCommit) {
-          return fail('stale', 'Project revision changed before relink commit');
-        }
-        const assetRecord = lifecycle.head.bundle.visual.assets[target.assetId];
-        if (assetRecord?.originalIdentity?.state === 'unresolved-import') {
-          const { originalIdentity: _removed, ...cleanAsset } = assetRecord;
-          const nextBundle = {
-            ...lifecycle.head.bundle,
-            visual: {
-              ...lifecycle.head.bundle.visual,
-              assets: {
-                ...lifecycle.head.bundle.visual.assets,
-                [target.assetId]: cleanAsset,
+          const assetRecord = lifecycle.head.bundle.visual.assets[target.assetId];
+          if (assetRecord?.originalIdentity?.state === 'unresolved-import') {
+            const { originalIdentity: _removed, ...cleanAsset } = assetRecord;
+            const nextBundle = {
+              ...lifecycle.head.bundle,
+              visual: {
+                ...lifecycle.head.bundle.visual,
+                assets: {
+                  ...lifecycle.head.bundle.visual.assets,
+                  [target.assetId]: cleanAsset,
+                },
               },
-            },
-          };
-          const headStore = new SqliteProjectHeadStore({ database: db });
-          try {
-            const receipt = headStore.commitWithUndo({
-              projectId: opened.value.projectId,
-              requestKey: `relink-clear-${target.assetId}-${randomUUID()}`,
-              expectedRevision: expectedRevisionForCommit ?? lifecycle.head.revision,
-              policyDigest: 'joy-relink-fingerprint-v1',
-              operationDigest: createHash('sha256')
-                .update(JSON.stringify({ assetId: target.assetId, sha256: target.expectedSha256 }), 'utf8')
-                .digest('hex'),
-              bundle: nextBundle,
-            });
-            currentRevision = receipt.resultingRevision;
-          } catch (error) {
-            if (error instanceof StaleProjectHeadError) {
-              return fail('stale', error.message);
+            };
+            const headStore = new SqliteProjectHeadStore({ database: db });
+            try {
+              const receipt = headStore.commitWithUndo({
+                projectId: opened.value.projectId,
+                requestKey: `relink-clear-${target.assetId}-${randomUUID()}`,
+                expectedRevision: expectedRevisionForCommit ?? lifecycle.head.revision,
+                policyDigest: 'joy-relink-fingerprint-v1',
+                operationDigest: createHash('sha256')
+                  .update(
+                    JSON.stringify({ assetId: target.assetId, sha256: target.expectedSha256 }),
+                    'utf8',
+                  )
+                  .digest('hex'),
+                bundle: nextBundle,
+              });
+              currentRevision = receipt.resultingRevision;
+            } catch (error) {
+              if (error instanceof StaleProjectHeadError) {
+                return fail('stale', error.message);
+              }
+              throw error;
+            } finally {
+              headStore.close();
             }
-            throw error;
-          } finally {
-            headStore.close();
           }
-        }
-        return { ok: true as const, value: true as const };
-      });
+          return { ok: true as const, value: true as const };
+        },
+      );
       if (!clearStateRes.ok) {
         return fail(clearStateRes.code as LifecycleErrorCode, clearStateRes.message);
       }
@@ -1792,21 +1970,34 @@ export async function relinkMissingMediaByFingerprint(options: {
       }
       try {
         const verifiedCopy = sha256File(materialized.value.path);
-        if (verifiedCopy.bytes !== target.expectedBytes || verifiedCopy.sha256 !== target.expectedSha256) {
-          return fail('damaged', 'Materialized relinked asset failed SHA-256 readback verification');
+        if (
+          verifiedCopy.bytes !== target.expectedBytes ||
+          verifiedCopy.sha256 !== target.expectedSha256
+        ) {
+          return fail(
+            'damaged',
+            'Materialized relinked asset failed SHA-256 readback verification',
+          );
         }
       } finally {
         await materialized.value.dispose();
       }
 
-      const previewReady = await withProjectFolderOperation(opened.value, opened.value.projectId, false, (db) =>
-        readFolderPreview(
-          opened.value,
-          db,
-          { assetId: target.assetId, mode: target.expectedBytes! <= 32 * 1024 * 1024 ? 'probe' : 'probe-recovery' },
-          undefined,
-          scratchDir,
-        ),
+      const previewReady = await withProjectFolderOperation(
+        opened.value,
+        opened.value.projectId,
+        false,
+        (db) =>
+          readFolderPreview(
+            opened.value,
+            db,
+            {
+              assetId: target.assetId,
+              mode: target.expectedBytes! <= 32 * 1024 * 1024 ? 'probe' : 'probe-recovery',
+            },
+            undefined,
+            scratchDir,
+          ),
       );
       if (!previewReady.ok || previewReady.value.kind !== 'available') {
         return fail('damaged', 'Relinked asset is not playback-ready');
@@ -1954,7 +2145,12 @@ export async function createSavedVersion(options: {
     readonly expiredVersions: readonly ExpiredSavedVersionRecord[];
   }>
 > {
-  if (!options.label || typeof options.label !== 'string' || options.label.trim().length === 0 || options.label.length > 255) {
+  if (
+    !options.label ||
+    typeof options.label !== 'string' ||
+    options.label.trim().length === 0 ||
+    options.label.length > 255
+  ) {
     return fail('invalid-input', 'Version label must be a non-empty string up to 255 chars');
   }
   const maxVersions = options.maxVersions ?? 10;
@@ -1966,7 +2162,10 @@ export async function createSavedVersion(options: {
   let pendingPreviewBytes: Uint8Array | null = null;
   let pendingPreviewMime: string | null = null;
   if (options.previewFrame !== undefined) {
-    if (!(options.previewFrame.bytes instanceof Uint8Array) || options.previewFrame.bytes.byteLength < 1) {
+    if (
+      !(options.previewFrame.bytes instanceof Uint8Array) ||
+      options.previewFrame.bytes.byteLength < 1
+    ) {
       return fail('invalid-input', 'Preview frame bytes must be non-empty');
     }
     const extRaw = (options.previewFrame.extension ?? 'png').replace(/^\./, '').toLowerCase();
@@ -1986,176 +2185,194 @@ export async function createSavedVersion(options: {
     const now = options.now ?? (() => new Date().toISOString());
     const versionId = `ver-${randomUUID()}`;
 
-    const op = await withProjectFolderOperation(opened.value, opened.value.projectId, true, (db) => {
-      const lifecycle = readSavedProjectLifecycleFromDatabase(db, opened.value.projectId);
-      if (lifecycle.kind !== 'found' || lifecycle.state !== 'active') {
-        return fail('wrong-project', 'Saved versions require an active saved project head');
-      }
-      if (options.expectedRevision !== undefined && lifecycle.head.revision !== options.expectedRevision) {
-        return fail('stale', 'Project revision changed before creating saved version');
-      }
-
-      ensureSavedVersionSchema(db);
-      if (options.pinned !== true) {
-        const pinnedCountRow = db
-          .prepare(
-            "SELECT COUNT(*) AS cnt FROM joy_saved_versions WHERE project_id = ? AND kind = 'manual' AND pinned = 1",
-          )
-          .get(opened.value.projectId) as { readonly cnt: number };
-        if (pinnedCountRow.cnt >= maxVersions) {
-          return fail(
-            'invalid-input',
-            `Cannot save unpinned version: ${pinnedCountRow.cnt} pinned version(s) already meet retention cap ${maxVersions}`,
-          );
+    const op = await withProjectFolderOperation(
+      opened.value,
+      opened.value.projectId,
+      true,
+      (db) => {
+        const lifecycle = readSavedProjectLifecycleFromDatabase(db, opened.value.projectId);
+        if (lifecycle.kind !== 'found' || lifecycle.state !== 'active') {
+          return fail('wrong-project', 'Saved versions require an active saved project head');
         }
-      }
+        if (
+          options.expectedRevision !== undefined &&
+          lifecycle.head.revision !== options.expectedRevision
+        ) {
+          return fail('stale', 'Project revision changed before creating saved version');
+        }
 
-      let previewRelPath: string | null = null;
-      let previewSha256 = '';
-      let previewBytes: number | null = null;
-      let previewMimeType: string | null = null;
-      let writtenPreviewAbs: string | null = null;
+        ensureSavedVersionSchema(db);
+        if (options.pinned !== true) {
+          const pinnedCountRow = db
+            .prepare(
+              "SELECT COUNT(*) AS cnt FROM joy_saved_versions WHERE project_id = ? AND kind = 'manual' AND pinned = 1",
+            )
+            .get(opened.value.projectId) as { readonly cnt: number };
+          if (pinnedCountRow.cnt >= maxVersions) {
+            return fail(
+              'invalid-input',
+              `Cannot save unpinned version: ${pinnedCountRow.cnt} pinned version(s) already meet retention cap ${maxVersions}`,
+            );
+          }
+        }
 
-      if (pendingPreviewBytes !== null && pendingPreviewExt !== null) {
-        const versionsDir = join(opened.value.root, 'versions');
-        const previewsDir = join(versionsDir, 'previews');
-        mkdirSync(previewsDir, { recursive: true });
-        const checkTree = assertCanonicalSubtreeSafe(versionsDir);
-        if (!checkTree.ok) return fail(checkTree.code as LifecycleErrorCode, checkTree.message);
-        previewRelPath = `versions/previews/${versionId}.${pendingPreviewExt}`;
-        const absPreview = join(opened.value.root, previewRelPath);
-        writeAtomicFileSync(absPreview, pendingPreviewBytes);
-        writtenPreviewAbs = absPreview;
-        previewSha256 = createHash('sha256').update(pendingPreviewBytes).digest('hex');
-        previewBytes = pendingPreviewBytes.byteLength;
-        previewMimeType = pendingPreviewMime;
-      }
+        let previewRelPath: string | null = null;
+        let previewSha256 = '';
+        let previewBytes: number | null = null;
+        let previewMimeType: string | null = null;
+        let writtenPreviewAbs: string | null = null;
 
-      const bundleJson = JSON.stringify(lifecycle.head.bundle);
-      const snapshotSha256 = createHash('sha256').update(bundleJson, 'utf8').digest('hex');
-      if (!previewSha256) {
-        previewSha256 = snapshotSha256;
-      }
+        if (pendingPreviewBytes !== null && pendingPreviewExt !== null) {
+          const versionsDir = join(opened.value.root, 'versions');
+          const previewsDir = join(versionsDir, 'previews');
+          mkdirSync(previewsDir, { recursive: true });
+          const checkTree = assertCanonicalSubtreeSafe(versionsDir);
+          if (!checkTree.ok) return fail(checkTree.code as LifecycleErrorCode, checkTree.message);
+          previewRelPath = `versions/previews/${versionId}.${pendingPreviewExt}`;
+          const absPreview = join(opened.value.root, previewRelPath);
+          writeAtomicFileSync(absPreview, pendingPreviewBytes);
+          writtenPreviewAbs = absPreview;
+          previewSha256 = createHash('sha256').update(pendingPreviewBytes).digest('hex');
+          previewBytes = pendingPreviewBytes.byteLength;
+          previewMimeType = pendingPreviewMime;
+        }
 
-      const seqRow = db
-        .prepare('SELECT COALESCE(MAX(sequence_number), 0) AS max_seq FROM joy_saved_versions WHERE project_id = ?')
-        .get(opened.value.projectId) as { readonly max_seq: number };
-      const expSeqRow = db
-        .prepare(
-          'SELECT COALESCE(MAX(sequence_number), 0) AS max_seq FROM joy_saved_version_expirations WHERE project_id = ?',
-        )
-        .get(opened.value.projectId) as { readonly max_seq: number };
-      const sequenceNumber = Math.max(seqRow.max_seq, expSeqRow.max_seq) + 1;
-      const createdAt = now();
+        const bundleJson = JSON.stringify(lifecycle.head.bundle);
+        const snapshotSha256 = createHash('sha256').update(bundleJson, 'utf8').digest('hex');
+        if (!previewSha256) {
+          previewSha256 = snapshotSha256;
+        }
 
-      const newlyExpired: ExpiredSavedVersionRecord[] = [];
-      db.exec('BEGIN IMMEDIATE');
-      try {
-        db.prepare(
-          `INSERT INTO joy_saved_versions
+        const seqRow = db
+          .prepare(
+            'SELECT COALESCE(MAX(sequence_number), 0) AS max_seq FROM joy_saved_versions WHERE project_id = ?',
+          )
+          .get(opened.value.projectId) as { readonly max_seq: number };
+        const expSeqRow = db
+          .prepare(
+            'SELECT COALESCE(MAX(sequence_number), 0) AS max_seq FROM joy_saved_version_expirations WHERE project_id = ?',
+          )
+          .get(opened.value.projectId) as { readonly max_seq: number };
+        const sequenceNumber = Math.max(seqRow.max_seq, expSeqRow.max_seq) + 1;
+        const createdAt = now();
+
+        const newlyExpired: ExpiredSavedVersionRecord[] = [];
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          db.prepare(
+            `INSERT INTO joy_saved_versions
              (version_id, project_id, sequence_number, source_revision, label, pinned, kind, created_at, snapshot_sha256, bundle_json, preview_relative_path, preview_sha256, preview_bytes, preview_mime_type)
            VALUES (?, ?, ?, ?, ?, ?, 'manual', ?, ?, ?, ?, ?, ?, ?)`,
-        ).run(
-          versionId,
-          opened.value.projectId,
-          sequenceNumber,
-          lifecycle.head.revision,
-          options.label.trim(),
-          options.pinned === true ? 1 : 0,
-          createdAt,
-          snapshotSha256,
-          bundleJson,
-          previewRelPath,
-          previewSha256,
-          previewBytes,
-          previewMimeType,
-        );
+          ).run(
+            versionId,
+            opened.value.projectId,
+            sequenceNumber,
+            lifecycle.head.revision,
+            options.label.trim(),
+            options.pinned === true ? 1 : 0,
+            createdAt,
+            snapshotSha256,
+            bundleJson,
+            previewRelPath,
+            previewSha256,
+            previewBytes,
+            previewMimeType,
+          );
 
-        for (;;) {
-          const countRow = db
-            .prepare("SELECT COUNT(*) AS cnt FROM joy_saved_versions WHERE project_id = ? AND kind = 'manual'")
-            .get(opened.value.projectId) as { readonly cnt: number };
-          if (countRow.cnt <= maxVersions) break;
-          const victim = db
-            .prepare(
-              `SELECT version_id, project_id, sequence_number, source_revision, label, created_at, preview_relative_path
+          for (;;) {
+            const countRow = db
+              .prepare(
+                "SELECT COUNT(*) AS cnt FROM joy_saved_versions WHERE project_id = ? AND kind = 'manual'",
+              )
+              .get(opened.value.projectId) as { readonly cnt: number };
+            if (countRow.cnt <= maxVersions) break;
+            const victim = db
+              .prepare(
+                `SELECT version_id, project_id, sequence_number, source_revision, label, created_at, preview_relative_path
                FROM joy_saved_versions
                WHERE project_id = ? AND kind = 'manual' AND pinned = 0 AND version_id != ?
                ORDER BY sequence_number ASC
                LIMIT 1`,
-            )
-            .get(opened.value.projectId, versionId) as
-            | {
-                readonly version_id: string;
-                readonly project_id: string;
-                readonly sequence_number: number;
-                readonly source_revision: string;
-                readonly label: string;
-                readonly created_at: string;
-                readonly preview_relative_path: string | null;
-              }
-            | undefined;
-          if (victim === undefined) break;
-          const expiredAt = now();
-          db.prepare(
-            `INSERT INTO joy_saved_version_expirations
+              )
+              .get(opened.value.projectId, versionId) as
+              | {
+                  readonly version_id: string;
+                  readonly project_id: string;
+                  readonly sequence_number: number;
+                  readonly source_revision: string;
+                  readonly label: string;
+                  readonly created_at: string;
+                  readonly preview_relative_path: string | null;
+                }
+              | undefined;
+            if (victim === undefined) break;
+            const expiredAt = now();
+            db.prepare(
+              `INSERT INTO joy_saved_version_expirations
                (version_id, project_id, sequence_number, source_revision, label, created_at, expired_at, reason)
              VALUES (?, ?, ?, ?, ?, ?, ?, 'retention-cap')`,
-          ).run(
-            victim.version_id,
-            victim.project_id,
-            victim.sequence_number,
-            victim.source_revision,
-            victim.label,
-            victim.created_at,
-            expiredAt,
-          );
-          db.prepare('DELETE FROM joy_saved_versions WHERE version_id = ?').run(victim.version_id);
-          if (victim.preview_relative_path) previewsToUnlink.push(victim.preview_relative_path);
-          newlyExpired.push({
-            versionId: victim.version_id,
-            projectId: victim.project_id,
-            sequenceNumber: victim.sequence_number,
-            sourceRevision: victim.source_revision,
-            label: victim.label,
-            createdAt: victim.created_at,
-            expiredAt,
-            reason: 'retention-cap',
-          });
+            ).run(
+              victim.version_id,
+              victim.project_id,
+              victim.sequence_number,
+              victim.source_revision,
+              victim.label,
+              victim.created_at,
+              expiredAt,
+            );
+            db.prepare('DELETE FROM joy_saved_versions WHERE version_id = ?').run(
+              victim.version_id,
+            );
+            if (victim.preview_relative_path) previewsToUnlink.push(victim.preview_relative_path);
+            newlyExpired.push({
+              versionId: victim.version_id,
+              projectId: victim.project_id,
+              sequenceNumber: victim.sequence_number,
+              sourceRevision: victim.source_revision,
+              label: victim.label,
+              createdAt: victim.created_at,
+              expiredAt,
+              reason: 'retention-cap',
+            });
+          }
+          db.exec('COMMIT');
+        } catch (error) {
+          if (db.isTransaction) db.exec('ROLLBACK');
+          if (writtenPreviewAbs !== null && existsNoFollow(writtenPreviewAbs)) {
+            rmSync(writtenPreviewAbs, { force: true });
+          }
+          throw error;
         }
-        db.exec('COMMIT');
-      } catch (error) {
-        if (db.isTransaction) db.exec('ROLLBACK');
-        if (writtenPreviewAbs !== null && existsNoFollow(writtenPreviewAbs)) {
-          rmSync(writtenPreviewAbs, { force: true });
-        }
-        throw error;
-      }
 
-      db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
-      const retainedRows = db
-        .prepare('SELECT * FROM joy_saved_versions WHERE project_id = ? ORDER BY sequence_number ASC')
-        .all(opened.value.projectId) as Record<string, unknown>[];
-      const expiredRows = db
-        .prepare('SELECT * FROM joy_saved_version_expirations WHERE project_id = ? ORDER BY sequence_number ASC')
-        .all(opened.value.projectId) as Record<string, unknown>[];
-      const createdRow = retainedRows.find((row) => row['version_id'] === versionId);
-      if (!createdRow) {
-        if (writtenPreviewAbs !== null && existsNoFollow(writtenPreviewAbs)) {
-          rmSync(writtenPreviewAbs, { force: true });
+        db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+        const retainedRows = db
+          .prepare(
+            'SELECT * FROM joy_saved_versions WHERE project_id = ? ORDER BY sequence_number ASC',
+          )
+          .all(opened.value.projectId) as Record<string, unknown>[];
+        const expiredRows = db
+          .prepare(
+            'SELECT * FROM joy_saved_version_expirations WHERE project_id = ? ORDER BY sequence_number ASC',
+          )
+          .all(opened.value.projectId) as Record<string, unknown>[];
+        const createdRow = retainedRows.find((row) => row['version_id'] === versionId);
+        if (!createdRow) {
+          if (writtenPreviewAbs !== null && existsNoFollow(writtenPreviewAbs)) {
+            rmSync(writtenPreviewAbs, { force: true });
+          }
+          return fail('io', 'Created version was unexpectedly evicted');
         }
-        return fail('io', 'Created version was unexpectedly evicted');
-      }
-      return {
-        ok: true as const,
-        value: {
-          version: rowToSavedVersion(createdRow),
-          retainedVersions: retainedRows.map(rowToSavedVersion),
-          newlyExpiredVersions: newlyExpired,
-          expiredVersions: expiredRows.map(rowToExpiredVersion),
-        },
-      };
-    });
+        return {
+          ok: true as const,
+          value: {
+            version: rowToSavedVersion(createdRow),
+            retainedVersions: retainedRows.map(rowToSavedVersion),
+            newlyExpiredVersions: newlyExpired,
+            expiredVersions: expiredRows.map(rowToExpiredVersion),
+          },
+        };
+      },
+    );
     if (!op.ok) return fail(op.code as LifecycleErrorCode, op.message);
     if (!op.value.ok) return op.value;
 
@@ -2182,30 +2399,45 @@ export async function listSavedVersions(projectFolder: string): Promise<
   const opened = await openProjectFolderDiscover(projectFolder, 'read-only');
   if (!opened.ok) return fail(opened.code as LifecycleErrorCode, opened.message);
   try {
-    const res = await withProjectFolderOperation(opened.value, opened.value.projectId, false, (db) => {
-      const hasVersions =
-        db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'joy_saved_versions'").get() !==
-        undefined;
-      if (!hasVersions) {
-        return { projectId: opened.value.projectId, versions: [], expiredVersions: [] };
-      }
-      const retainedRows = db
-        .prepare('SELECT * FROM joy_saved_versions WHERE project_id = ? ORDER BY sequence_number ASC')
-        .all(opened.value.projectId) as Record<string, unknown>[];
-      const hasExpired =
-        db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'joy_saved_version_expirations'").get() !==
-        undefined;
-      const expiredRows = hasExpired
-        ? (db
-            .prepare('SELECT * FROM joy_saved_version_expirations WHERE project_id = ? ORDER BY sequence_number ASC')
-            .all(opened.value.projectId) as Record<string, unknown>[])
-        : [];
-      return {
-        projectId: opened.value.projectId,
-        versions: retainedRows.map(rowToSavedVersion),
-        expiredVersions: expiredRows.map(rowToExpiredVersion),
-      };
-    });
+    const res = await withProjectFolderOperation(
+      opened.value,
+      opened.value.projectId,
+      false,
+      (db) => {
+        const hasVersions =
+          db
+            .prepare(
+              "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'joy_saved_versions'",
+            )
+            .get() !== undefined;
+        if (!hasVersions) {
+          return { projectId: opened.value.projectId, versions: [], expiredVersions: [] };
+        }
+        const retainedRows = db
+          .prepare(
+            'SELECT * FROM joy_saved_versions WHERE project_id = ? ORDER BY sequence_number ASC',
+          )
+          .all(opened.value.projectId) as Record<string, unknown>[];
+        const hasExpired =
+          db
+            .prepare(
+              "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'joy_saved_version_expirations'",
+            )
+            .get() !== undefined;
+        const expiredRows = hasExpired
+          ? (db
+              .prepare(
+                'SELECT * FROM joy_saved_version_expirations WHERE project_id = ? ORDER BY sequence_number ASC',
+              )
+              .all(opened.value.projectId) as Record<string, unknown>[])
+          : [];
+        return {
+          projectId: opened.value.projectId,
+          versions: retainedRows.map(rowToSavedVersion),
+          expiredVersions: expiredRows.map(rowToExpiredVersion),
+        };
+      },
+    );
     if (!res.ok) return fail(res.code as LifecycleErrorCode, res.message);
     return { ok: true, value: res.value };
   } finally {
@@ -2235,144 +2467,185 @@ export async function restoreSavedVersion(options: {
 
   try {
     const now = options.now ?? (() => new Date().toISOString());
-    const op = await withProjectFolderOperation(opened.value, opened.value.projectId, true, (db) => {
-      const lifecycle = readSavedProjectLifecycleFromDatabase(db, opened.value.projectId);
-      if (lifecycle.kind !== 'found' || lifecycle.state !== 'active') {
-        return fail('wrong-project', 'Cannot restore saved version on an inactive or trashed project');
-      }
-      if (options.expectedRevision !== undefined && lifecycle.head.revision !== options.expectedRevision) {
-        return fail('stale', 'Project revision changed before version restore');
-      }
+    const op = await withProjectFolderOperation(
+      opened.value,
+      opened.value.projectId,
+      true,
+      (db) => {
+        const lifecycle = readSavedProjectLifecycleFromDatabase(db, opened.value.projectId);
+        if (lifecycle.kind !== 'found' || lifecycle.state !== 'active') {
+          return fail(
+            'wrong-project',
+            'Cannot restore saved version on an inactive or trashed project',
+          );
+        }
+        if (
+          options.expectedRevision !== undefined &&
+          lifecycle.head.revision !== options.expectedRevision
+        ) {
+          return fail('stale', 'Project revision changed before version restore');
+        }
 
-      ensureSavedVersionSchema(db);
-      const targetRow = db
-        .prepare('SELECT * FROM joy_saved_versions WHERE project_id = ? AND version_id = ?')
-        .get(opened.value.projectId, options.versionId) as Record<string, unknown> | undefined;
-      if (targetRow === undefined) {
-        return fail('missing', `Saved version "${options.versionId}" not found`);
-      }
+        ensureSavedVersionSchema(db);
+        const targetRow = db
+          .prepare('SELECT * FROM joy_saved_versions WHERE project_id = ? AND version_id = ?')
+          .get(opened.value.projectId, options.versionId) as Record<string, unknown> | undefined;
+        if (targetRow === undefined) {
+          return fail('missing', `Saved version "${options.versionId}" not found`);
+        }
 
-      const targetBundleJson = targetRow['bundle_json'] as string;
-      const expectedSnapshotSha = targetRow['snapshot_sha256'] as string;
-      if (createHash('sha256').update(targetBundleJson, 'utf8').digest('hex') !== expectedSnapshotSha) {
-        return fail('damaged', 'Saved version snapshot checksum verification failed');
-      }
-      const targetBundleRaw: unknown = JSON.parse(targetBundleJson);
-      const targetRecord =
-        typeof targetBundleRaw === 'object' && targetBundleRaw !== null && !Array.isArray(targetBundleRaw)
-          ? (targetBundleRaw as Record<string, unknown>)
-          : undefined;
-      if (targetRecord === undefined) {
-        return fail('damaged', 'Saved version snapshot bundle is not an object');
-      }
-      const targetTimeline =
-        typeof targetRecord['timeline'] === 'object' &&
-        targetRecord['timeline'] !== null &&
-        !Array.isArray(targetRecord['timeline'])
-          ? (targetRecord['timeline'] as Record<string, unknown>)
-          : undefined;
-      const targetVisual =
-        typeof targetRecord['visual'] === 'object' &&
-        targetRecord['visual'] !== null &&
-        !Array.isArray(targetRecord['visual'])
-          ? (targetRecord['visual'] as Record<string, unknown>)
-          : undefined;
-      const targetLooks =
-        typeof targetRecord['lookInstances'] === 'object' &&
-        targetRecord['lookInstances'] !== null &&
-        !Array.isArray(targetRecord['lookInstances'])
-          ? (targetRecord['lookInstances'] as Record<string, unknown>)
-          : undefined;
+        const targetBundleJson = targetRow['bundle_json'] as string;
+        const expectedSnapshotSha = targetRow['snapshot_sha256'] as string;
+        if (
+          createHash('sha256').update(targetBundleJson, 'utf8').digest('hex') !==
+          expectedSnapshotSha
+        ) {
+          return fail('damaged', 'Saved version snapshot checksum verification failed');
+        }
+        const targetBundleRaw: unknown = JSON.parse(targetBundleJson);
+        const targetRecord =
+          typeof targetBundleRaw === 'object' &&
+          targetBundleRaw !== null &&
+          !Array.isArray(targetBundleRaw)
+            ? (targetBundleRaw as Record<string, unknown>)
+            : undefined;
+        if (targetRecord === undefined) {
+          return fail('damaged', 'Saved version snapshot bundle is not an object');
+        }
+        const targetTimeline =
+          typeof targetRecord['timeline'] === 'object' &&
+          targetRecord['timeline'] !== null &&
+          !Array.isArray(targetRecord['timeline'])
+            ? (targetRecord['timeline'] as Record<string, unknown>)
+            : undefined;
+        const targetVisual =
+          typeof targetRecord['visual'] === 'object' &&
+          targetRecord['visual'] !== null &&
+          !Array.isArray(targetRecord['visual'])
+            ? (targetRecord['visual'] as Record<string, unknown>)
+            : undefined;
+        const targetLooks =
+          typeof targetRecord['lookInstances'] === 'object' &&
+          targetRecord['lookInstances'] !== null &&
+          !Array.isArray(targetRecord['lookInstances'])
+            ? (targetRecord['lookInstances'] as Record<string, unknown>)
+            : undefined;
 
-      // Capture and preserve the current pre-restore edit BEFORE applying the restore.
-      const preRestoreId = `ver-prerestore-${randomUUID()}`;
-      const preRestoreJson = JSON.stringify(lifecycle.head.bundle);
-      const preRestoreSha = createHash('sha256').update(preRestoreJson, 'utf8').digest('hex');
-      const seqRow = db
-        .prepare('SELECT COALESCE(MAX(sequence_number), 0) AS max_seq FROM joy_saved_versions WHERE project_id = ?')
-        .get(opened.value.projectId) as { readonly max_seq: number };
-      const expSeqRow = db
-        .prepare(
-          'SELECT COALESCE(MAX(sequence_number), 0) AS max_seq FROM joy_saved_version_expirations WHERE project_id = ?',
-        )
-        .get(opened.value.projectId) as { readonly max_seq: number };
-      const nextSeq = Math.max(seqRow.max_seq, expSeqRow.max_seq) + 1;
-      const createdAt = now();
-      const preserveLabel = options.preserveLabel ?? `Pre-restore (${String(targetRow['label'])})`;
+        // Capture and preserve the current pre-restore edit BEFORE applying the restore.
+        const preRestoreId = `ver-prerestore-${randomUUID()}`;
+        const preRestoreJson = JSON.stringify(lifecycle.head.bundle);
+        const preRestoreSha = createHash('sha256').update(preRestoreJson, 'utf8').digest('hex');
+        const seqRow = db
+          .prepare(
+            'SELECT COALESCE(MAX(sequence_number), 0) AS max_seq FROM joy_saved_versions WHERE project_id = ?',
+          )
+          .get(opened.value.projectId) as { readonly max_seq: number };
+        const expSeqRow = db
+          .prepare(
+            'SELECT COALESCE(MAX(sequence_number), 0) AS max_seq FROM joy_saved_version_expirations WHERE project_id = ?',
+          )
+          .get(opened.value.projectId) as { readonly max_seq: number };
+        const nextSeq = Math.max(seqRow.max_seq, expSeqRow.max_seq) + 1;
+        const createdAt = now();
+        const preserveLabel =
+          options.preserveLabel ?? `Pre-restore (${String(targetRow['label'])})`;
 
-      const prevUpdatedMs = Date.parse(lifecycle.head.bundle.visual.updatedAt);
-      const targetUpdatedAt = typeof targetVisual?.['updatedAt'] === 'string' ? targetVisual['updatedAt'] : '';
-      const targetUpdatedMs = Date.parse(targetUpdatedAt);
-      const nowMs = Date.now();
-      const safeUpdatedAt = new Date(
-        Math.max(nowMs, Number.isFinite(prevUpdatedMs) ? prevUpdatedMs + 1 : 0, Number.isFinite(targetUpdatedMs) ? targetUpdatedMs + 1 : 0),
-      ).toISOString();
-      const restoredBundle = {
-        ...targetRecord,
-        ...(targetTimeline === undefined ? {} : { timeline: { ...targetTimeline, id: opened.value.projectId } }),
-        ...(targetVisual === undefined ? {} : { visual: { ...targetVisual, id: opened.value.projectId, updatedAt: safeUpdatedAt } }),
-        ...(targetLooks === undefined ? {} : { lookInstances: { ...targetLooks, id: opened.value.projectId } }),
-      } as unknown as typeof lifecycle.head.bundle;
+        const prevUpdatedMs = Date.parse(lifecycle.head.bundle.visual.updatedAt);
+        const targetUpdatedAt =
+          typeof targetVisual?.['updatedAt'] === 'string' ? targetVisual['updatedAt'] : '';
+        const targetUpdatedMs = Date.parse(targetUpdatedAt);
+        const nowMs = Date.now();
+        const safeUpdatedAt = new Date(
+          Math.max(
+            nowMs,
+            Number.isFinite(prevUpdatedMs) ? prevUpdatedMs + 1 : 0,
+            Number.isFinite(targetUpdatedMs) ? targetUpdatedMs + 1 : 0,
+          ),
+        ).toISOString();
+        const restoredBundle = {
+          ...targetRecord,
+          ...(targetTimeline === undefined
+            ? {}
+            : { timeline: { ...targetTimeline, id: opened.value.projectId } }),
+          ...(targetVisual === undefined
+            ? {}
+            : {
+                visual: { ...targetVisual, id: opened.value.projectId, updatedAt: safeUpdatedAt },
+              }),
+          ...(targetLooks === undefined
+            ? {}
+            : { lookInstances: { ...targetLooks, id: opened.value.projectId } }),
+        } as unknown as typeof lifecycle.head.bundle;
 
-      const headStore = new SqliteProjectHeadStore({ database: db });
-      let resultingRevision: string;
-      try {
-        const receipt = headStore.commitWithUndo(
-          {
-            projectId: opened.value.projectId,
-            requestKey: `restore-version-${options.versionId}-${randomUUID()}`,
-            expectedRevision: lifecycle.head.revision,
-            policyDigest: 'joy-saved-version-restore-v1',
-            operationDigest: createHash('sha256')
-              .update(JSON.stringify({ versionId: options.versionId, snapshotSha256: expectedSnapshotSha }), 'utf8')
-              .digest('hex'),
-            bundle: restoredBundle,
-          },
-          undefined,
-          undefined,
-          (txDb) => {
-            txDb
-              .prepare(
-                `INSERT INTO joy_saved_versions
+        const headStore = new SqliteProjectHeadStore({ database: db });
+        let resultingRevision: string;
+        try {
+          const receipt = headStore.commitWithUndo(
+            {
+              projectId: opened.value.projectId,
+              requestKey: `restore-version-${options.versionId}-${randomUUID()}`,
+              expectedRevision: lifecycle.head.revision,
+              policyDigest: 'joy-saved-version-restore-v1',
+              operationDigest: createHash('sha256')
+                .update(
+                  JSON.stringify({
+                    versionId: options.versionId,
+                    snapshotSha256: expectedSnapshotSha,
+                  }),
+                  'utf8',
+                )
+                .digest('hex'),
+              bundle: restoredBundle,
+            },
+            undefined,
+            undefined,
+            (txDb) => {
+              txDb
+                .prepare(
+                  `INSERT INTO joy_saved_versions
                    (version_id, project_id, sequence_number, source_revision, label, pinned, kind, created_at, snapshot_sha256, bundle_json, preview_relative_path, preview_sha256, preview_bytes, preview_mime_type)
                  VALUES (?, ?, ?, ?, ?, 1, 'pre-restore-auto', ?, ?, ?, NULL, ?, NULL, NULL)`,
-              )
-              .run(
-                preRestoreId,
-                opened.value.projectId,
-                nextSeq,
-                lifecycle.head.revision,
-                preserveLabel,
-                createdAt,
-                preRestoreSha,
-                preRestoreJson,
-                preRestoreSha,
-              );
-          },
-        );
-        resultingRevision = receipt.resultingRevision;
-      } catch (error) {
-        if (error instanceof StaleProjectHeadError) {
-          return fail('stale', error.message);
+                )
+                .run(
+                  preRestoreId,
+                  opened.value.projectId,
+                  nextSeq,
+                  lifecycle.head.revision,
+                  preserveLabel,
+                  createdAt,
+                  preRestoreSha,
+                  preRestoreJson,
+                  preRestoreSha,
+                );
+            },
+          );
+          resultingRevision = receipt.resultingRevision;
+        } catch (error) {
+          if (error instanceof StaleProjectHeadError) {
+            return fail('stale', error.message);
+          }
+          return fail(
+            'damaged',
+            error instanceof Error ? error.message : 'Failed to commit restored version',
+          );
+        } finally {
+          headStore.close();
         }
-        return fail('damaged', error instanceof Error ? error.message : 'Failed to commit restored version');
-      } finally {
-        headStore.close();
-      }
-      db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
-      const preservedRow = db
-        .prepare('SELECT * FROM joy_saved_versions WHERE version_id = ?')
-        .get(preRestoreId) as Record<string, unknown>;
-      return {
-        ok: true as const,
-        value: {
-          projectId: opened.value.projectId,
-          restoredVersionId: options.versionId,
-          resultingRevision,
-          preservedCurrentVersion: rowToSavedVersion(preservedRow),
-        },
-      };
-    });
+        db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+        const preservedRow = db
+          .prepare('SELECT * FROM joy_saved_versions WHERE version_id = ?')
+          .get(preRestoreId) as Record<string, unknown>;
+        return {
+          ok: true as const,
+          value: {
+            projectId: opened.value.projectId,
+            restoredVersionId: options.versionId,
+            resultingRevision,
+            preservedCurrentVersion: rowToSavedVersion(preservedRow),
+          },
+        };
+      },
+    );
     if (!op.ok) return fail(op.code as LifecycleErrorCode, op.message);
     return op.value;
   } finally {

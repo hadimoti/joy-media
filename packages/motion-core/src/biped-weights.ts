@@ -18,8 +18,12 @@ export function setBipedVertexWeights(
   const joints = new Set(rig.joints.map((joint) => joint.id));
   const seen = new Set<string>();
   for (const influence of influences) {
-    if (!joints.has(influence.jointId) || seen.has(influence.jointId) ||
-        !Number.isFinite(influence.weight) || influence.weight <= 0) {
+    if (
+      !joints.has(influence.jointId) ||
+      seen.has(influence.jointId) ||
+      !Number.isFinite(influence.weight) ||
+      influence.weight <= 0
+    ) {
       throw new RangeError('Invalid joint influence');
     }
     seen.add(influence.jointId);

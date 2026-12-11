@@ -335,7 +335,12 @@ export class ProjectLockManager {
 }
 
 function snapshot<P>(project: P, revision: number, schemaVersion: number): StoredSnapshot<P> {
-  return { payload: project, checksum: legacyPersistenceChecksum(project), revision, schemaVersion };
+  return {
+    payload: project,
+    checksum: legacyPersistenceChecksum(project),
+    revision,
+    schemaVersion,
+  };
 }
 
 /** @internal Legacy FNV-1a over JSON.stringify UTF-16 code units, not a cryptographic digest. */

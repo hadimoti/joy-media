@@ -31,7 +31,11 @@ import {
   SqliteProjectHeadStore,
   StaleProjectHeadError,
 } from '@joy-media/project-persistence/desktop';
-import type { ProjectHead, ProjectHeadReceipt, ProjectFolderHandle } from '@joy-media/project-persistence/desktop';
+import type {
+  ProjectHead,
+  ProjectHeadReceipt,
+  ProjectFolderHandle,
+} from '@joy-media/project-persistence/desktop';
 import type { AssetRecordV1 } from '@joy-media/project-schema';
 import type { CliFlags } from '../cli.js';
 import { logSuccess, logStep } from '../utils/logger.js';
@@ -826,10 +830,17 @@ async function restoreNativeOriginal(
 }
 
 async function importFolderMedia(
-  folder: ProjectFolderHandle, projectId: string, source: string, targetAssetId: string | undefined, flags: CliFlags,
+  folder: ProjectFolderHandle,
+  projectId: string,
+  source: string,
+  targetAssetId: string | undefined,
+  flags: CliFlags,
 ): Promise<number> {
-  const first = await withProjectFolderOperation(folder, projectId, false, db => readSavedProjectHeadFromDatabase(db, projectId));
-  if (!first.ok) throw failure('PROJECT_FOLDER_' + first.code.toUpperCase().replaceAll('-', '_'), first.message);
+  const first = await withProjectFolderOperation(folder, projectId, false, (db) =>
+    readSavedProjectHeadFromDatabase(db, projectId),
+  );
+  if (!first.ok)
+    throw failure('PROJECT_FOLDER_' + first.code.toUpperCase().replaceAll('-', '_'), first.message);
   const head = first.value;
   if (!head) throw failure('PROJECT_HEAD_NOT_FOUND', 'The saved project was not found.');
   if (flags.expectedRevision !== undefined && flags.expectedRevision !== head.revision)
@@ -837,47 +848,109 @@ async function importFolderMedia(
   const directory = await mkdtemp(join(tmpdir(), 'joy-cli-folder-import-'));
   try {
     const path = resolve(source);
-    const staged = join(directory, extname(path).toLowerCase() === '.mp4' ? 'input.mp4' : 'input.bin');
+    const staged = join(
+      directory,
+      extname(path).toLowerCase() === '.mp4' ? 'input.mp4' : 'input.bin',
+    );
     const copied = await copyAndHashSource(path, staged, flags.machine?.signal);
     const assetId = `joylib-${copied.sha256}`;
     const previous = head.bundle.visual.assets[assetId];
     if (targetAssetId !== undefined) {
       const intended = head.bundle.visual.assets[targetAssetId];
-      if (targetAssetId !== assetId || intended?.kind !== copied.kind ||
-          intended.sha256 !== copied.sha256 || intended.bytes !== copied.bytes)
-        throw failure('ASSET_RELINK_MISMATCH', 'The selected file does not match the saved original.');
+      if (
+        targetAssetId !== assetId ||
+        intended?.kind !== copied.kind ||
+        intended.sha256 !== copied.sha256 ||
+        intended.bytes !== copied.bytes
+      )
+        throw failure(
+          'ASSET_RELINK_MISMATCH',
+          'The selected file does not match the saved original.',
+        );
     }
-    if (previous && (previous.kind !== copied.kind || previous.sha256 !== copied.sha256 || previous.bytes !== copied.bytes))
-      throw failure('ASSET_ID_CONFLICT', 'This project already has conflicting metadata for this content ID.');
-    const displayName = targetAssetId ? head.bundle.visual.assets[targetAssetId]!.displayName : basename(path).slice(0, 255) || 'Media file';
-    const imported = await importProjectFolderAsset(folder, { id:assetId, kind:copied.kind, displayName, path:staged,
-      expectedSha256:copied.sha256, expectedBytes:copied.bytes });
+    if (
+      previous &&
+      (previous.kind !== copied.kind ||
+        previous.sha256 !== copied.sha256 ||
+        previous.bytes !== copied.bytes)
+    )
+      throw failure(
+        'ASSET_ID_CONFLICT',
+        'This project already has conflicting metadata for this content ID.',
+      );
+    const displayName = targetAssetId
+      ? head.bundle.visual.assets[targetAssetId]!.displayName
+      : basename(path).slice(0, 255) || 'Media file';
+    const imported = await importProjectFolderAsset(folder, {
+      id: assetId,
+      kind: copied.kind,
+      displayName,
+      path: staged,
+      expectedSha256: copied.sha256,
+      expectedBytes: copied.bytes,
+    });
     if (!imported.ok)
-      throw failure('PROJECT_FOLDER_' + imported.code.toUpperCase().replaceAll('-', '_'), imported.message);
-    const asset: AssetRecordV1 = {id:assetId, kind:copied.kind, displayName, sha256:copied.sha256,
-      bytes:copied.bytes, descriptor:copied.descriptor};
-    const result = await withProjectFolderOperation(folder, projectId, true, db => {
-      const store = new SqliteProjectHeadStore({database:db});
+      throw failure(
+        'PROJECT_FOLDER_' + imported.code.toUpperCase().replaceAll('-', '_'),
+        imported.message,
+      );
+    const asset: AssetRecordV1 = {
+      id: assetId,
+      kind: copied.kind,
+      displayName,
+      sha256: copied.sha256,
+      bytes: copied.bytes,
+      descriptor: copied.descriptor,
+    };
+    const result = await withProjectFolderOperation(folder, projectId, true, (db) => {
+      const store = new SqliteProjectHeadStore({ database: db });
       try {
         const current = store.readHead(projectId);
-        if (!current || current.revision !== head.revision) throw new StaleProjectHeadError(current?.revision ?? null);
+        if (!current || current.revision !== head.revision)
+          throw new StaleProjectHeadError(current?.revision ?? null);
         if (targetAssetId || (previous && JSON.stringify(previous) === JSON.stringify(asset)))
-          return {revision:head.revision, deduplicated:true};
-        const operation = {projectId, baseRevision:head.revision, asset, policy:IMPORT_POLICY};
-        const receipt = store.commitWithUndo({projectId, expectedRevision:head.revision, requestKey:flags.idempotencyKey ?? randomUUID(),
-          policyDigest:IMPORT_POLICY, operationDigest:createHash('sha256').update(JSON.stringify(operation)).digest('hex'),
-          bundle:changedBundle(head, asset)});
-        return {revision:receipt.resultingRevision, deduplicated:false};
-      } finally { store.close(); }
+          return { revision: head.revision, deduplicated: true };
+        const operation = { projectId, baseRevision: head.revision, asset, policy: IMPORT_POLICY };
+        const receipt = store.commitWithUndo({
+          projectId,
+          expectedRevision: head.revision,
+          requestKey: flags.idempotencyKey ?? randomUUID(),
+          policyDigest: IMPORT_POLICY,
+          operationDigest: createHash('sha256').update(JSON.stringify(operation)).digest('hex'),
+          bundle: changedBundle(head, asset),
+        });
+        return { revision: receipt.resultingRevision, deduplicated: false };
+      } finally {
+        store.close();
+      }
     });
-    if (!result.ok) throw failure('PROJECT_FOLDER_' + result.code.toUpperCase().replaceAll('-', '_'), result.message);
-    const response = {version:1, kind:targetAssetId ? 'asset-relinked' : 'asset-imported', projectId, assetId,
-      mediaKind:copied.kind, displayName, sha256:copied.sha256, bytes:copied.bytes, descriptor:copied.descriptor,
-      revision:result.value.revision, deduplicated:result.value.deduplicated};
+    if (!result.ok)
+      throw failure(
+        'PROJECT_FOLDER_' + result.code.toUpperCase().replaceAll('-', '_'),
+        result.message,
+      );
+    const response = {
+      version: 1,
+      kind: targetAssetId ? 'asset-relinked' : 'asset-imported',
+      projectId,
+      assetId,
+      mediaKind: copied.kind,
+      displayName,
+      sha256: copied.sha256,
+      bytes: copied.bytes,
+      descriptor: copied.descriptor,
+      revision: result.value.revision,
+      deduplicated: result.value.deduplicated,
+    };
     if (flags.json) emitJson(response);
-    else { logSuccess(`Imported ${displayName} into ${projectId} as ${assetId}.`); logStep('Saved revision', response.revision); }
+    else {
+      logSuccess(`Imported ${displayName} into ${projectId} as ${assetId}.`);
+      logStep('Saved revision', response.revision);
+    }
     return 0;
-  } finally { await rm(directory, {recursive:true, force:true}); }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 }
 
 export async function handleAssetsImport(args: string[], flags: CliFlags): Promise<number> {
@@ -907,10 +980,17 @@ export async function handleAssetsImport(args: string[], flags: CliFlags): Promi
       );
     }
     const projectId = flags.project.trim();
-    const folder = await openLocatedFolder(folderProfile(flags.sqlitePath).catalogPath, projectId, 'write');
+    const folder = await openLocatedFolder(
+      folderProfile(flags.sqlitePath).catalogPath,
+      projectId,
+      'write',
+    );
     if (folder) {
-      try { return await importFolderMedia(folder, projectId, source, targetAssetId, flags); }
-      finally { await folder.close(); }
+      try {
+        return await importFolderMedia(folder, projectId, source, targetAssetId, flags);
+      } finally {
+        await folder.close();
+      }
     }
     let databasePath: string;
     try {

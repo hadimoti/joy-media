@@ -636,7 +636,9 @@ describe('JOY Media CLI (@joy-media/cli)', () => {
       createdRoots.push(workspace);
       const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
       try {
-        expect(await runCli(['skills', 'install', '--local', '--dir', workspace, '--json'])).toBe(0);
+        expect(await runCli(['skills', 'install', '--local', '--dir', workspace, '--json'])).toBe(
+          0,
+        );
         const first = JSON.parse(String(log.mock.calls.at(-1)?.[0])) as {
           ok: boolean;
           local: boolean;
@@ -655,12 +657,36 @@ describe('JOY Media CLI (@joy-media/cli)', () => {
           'joy-film-craft',
         ]);
 
-        const desktopSkillPath = join(workspace, '.agents', 'skills', 'joy-media-desktop', 'SKILL.md');
-        const desktopToolsPath = join(workspace, '.agents', 'skills', 'joy-media-desktop', 'TOOLS.md');
+        const desktopSkillPath = join(
+          workspace,
+          '.agents',
+          'skills',
+          'joy-media-desktop',
+          'SKILL.md',
+        );
+        const desktopToolsPath = join(
+          workspace,
+          '.agents',
+          'skills',
+          'joy-media-desktop',
+          'TOOLS.md',
+        );
         const cliSkillPath = join(workspace, '.agents', 'skills', 'joy-media-cli', 'SKILL.md');
         const cliRecipesPath = join(workspace, '.agents', 'skills', 'joy-media-cli', 'RECIPES.md');
-        const filmCraftSkillPath = join(workspace, '.agents', 'skills', 'joy-film-craft', 'SKILL.md');
-        const filmCraftNoticePath = join(workspace, '.agents', 'skills', 'joy-film-craft', 'NOTICE.md');
+        const filmCraftSkillPath = join(
+          workspace,
+          '.agents',
+          'skills',
+          'joy-film-craft',
+          'SKILL.md',
+        );
+        const filmCraftNoticePath = join(
+          workspace,
+          '.agents',
+          'skills',
+          'joy-film-craft',
+          'NOTICE.md',
+        );
         expect(existsSync(desktopSkillPath)).toBe(true);
         expect(existsSync(desktopToolsPath)).toBe(true);
         expect(existsSync(cliSkillPath)).toBe(true);
@@ -704,7 +730,16 @@ describe('JOY Media CLI (@joy-media/cli)', () => {
         });
 
         expect(
-          await runCli(['skills', 'install', '--local', '--dir', workspace, '--skill', '../escape', '--json']),
+          await runCli([
+            'skills',
+            'install',
+            '--local',
+            '--dir',
+            workspace,
+            '--skill',
+            '../escape',
+            '--json',
+          ]),
         ).toBe(2);
         expect(JSON.parse(String(log.mock.calls.at(-1)?.[0]))).toMatchObject({
           ok: false,
@@ -751,7 +786,9 @@ describe('JOY Media CLI (@joy-media/cli)', () => {
           symlinkCreated = false;
         }
         if (symlinkCreated) {
-          expect(await runCli(['skills', 'install', '--local', '--dir', workspace, '--json'])).toBe(1);
+          expect(await runCli(['skills', 'install', '--local', '--dir', workspace, '--json'])).toBe(
+            1,
+          );
           expect(JSON.parse(String(log.mock.calls.at(-1)?.[0]))).toMatchObject({
             ok: false,
             code: 'SYMLINK_NOT_ALLOWED',

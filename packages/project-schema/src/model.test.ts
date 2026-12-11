@@ -236,19 +236,61 @@ describe('validateSpikeProject', () => {
 describe('biped scene rig validation', () => {
   function fixture() {
     const hierarchy: [string, string | null][] = [
-      ['hips', null], ['spine', 'hips'], ['head', 'spine'],
-      ['leftUpperArm', 'spine'], ['leftLowerArm', 'leftUpperArm'], ['leftHand', 'leftLowerArm'],
-      ['rightUpperArm', 'spine'], ['rightLowerArm', 'rightUpperArm'], ['rightHand', 'rightLowerArm'],
-      ['leftUpperLeg', 'hips'], ['leftLowerLeg', 'leftUpperLeg'], ['leftFoot', 'leftLowerLeg'],
-      ['rightUpperLeg', 'hips'], ['rightLowerLeg', 'rightUpperLeg'], ['rightFoot', 'rightLowerLeg'],
+      ['hips', null],
+      ['spine', 'hips'],
+      ['head', 'spine'],
+      ['leftUpperArm', 'spine'],
+      ['leftLowerArm', 'leftUpperArm'],
+      ['leftHand', 'leftLowerArm'],
+      ['rightUpperArm', 'spine'],
+      ['rightLowerArm', 'rightUpperArm'],
+      ['rightHand', 'rightLowerArm'],
+      ['leftUpperLeg', 'hips'],
+      ['leftLowerLeg', 'leftUpperLeg'],
+      ['leftFoot', 'leftLowerLeg'],
+      ['rightUpperLeg', 'hips'],
+      ['rightLowerLeg', 'rightUpperLeg'],
+      ['rightFoot', 'rightLowerLeg'],
     ];
     const joints = hierarchy.map(([id, parentId]) => ({
-      id, parentId, role: id, translation: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1], future: 'kept',
+      id,
+      parentId,
+      role: id,
+      translation: [0, 0, 0],
+      rotation: [0, 0, 0],
+      scale: [1, 1, 1],
+      future: 'kept',
     }));
     return {
-      version: 1, id: 'scene', future: { kept: true }, materials: {},
-      nodes: { mesh: { id: 'mesh', parentId: null, name: 'Mesh', model: 'mesh.glb', translation: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] } },
-      rigs: [{ version: 1, meshNodeId: 'mesh', joints, weights: [[{ jointId: 'hips', weight: 0.4 }, { jointId: 'spine', weight: 0.6 }]], future: 42 }],
+      version: 1,
+      id: 'scene',
+      future: { kept: true },
+      materials: {},
+      nodes: {
+        mesh: {
+          id: 'mesh',
+          parentId: null,
+          name: 'Mesh',
+          model: 'mesh.glb',
+          translation: [0, 0, 0],
+          rotation: [0, 0, 0],
+          scale: [1, 1, 1],
+        },
+      },
+      rigs: [
+        {
+          version: 1,
+          meshNodeId: 'mesh',
+          joints,
+          weights: [
+            [
+              { jointId: 'hips', weight: 0.4 },
+              { jointId: 'spine', weight: 0.6 },
+            ],
+          ],
+          future: 42,
+        },
+      ],
     };
   }
 
@@ -262,10 +304,22 @@ describe('biped scene rig validation', () => {
 
   it('rejects invalid weights, influences and mesh references', () => {
     for (const weights of [
-      [[]], [[{ jointId: 'hips', weight: 0.5 }]], [[{ jointId: 'hips', weight: NaN }]],
-      [[{ jointId: 'hips', weight: -1 }, { jointId: 'spine', weight: 2 }]],
+      [[]],
+      [[{ jointId: 'hips', weight: 0.5 }]],
+      [[{ jointId: 'hips', weight: NaN }]],
+      [
+        [
+          { jointId: 'hips', weight: -1 },
+          { jointId: 'spine', weight: 2 },
+        ],
+      ],
       [[{ jointId: 'unknown', weight: 1 }]],
-      [[{ jointId: 'hips', weight: 0.5 }, { jointId: 'hips', weight: 0.5 }]],
+      [
+        [
+          { jointId: 'hips', weight: 0.5 },
+          { jointId: 'hips', weight: 0.5 },
+        ],
+      ],
       [Array.from({ length: 5 }, () => ({ jointId: 'hips', weight: 0.2 }))],
     ]) {
       const scene = fixture();
@@ -279,14 +333,30 @@ describe('biped scene rig validation', () => {
 
   it('rejects malformed, disconnected, cyclic and anatomically misparented skeletons', () => {
     for (const mutate of [
-      (s: ReturnType<typeof fixture>) => { s.rigs[0]!.joints[0]!.parentId = 'head'; },
-      (s: ReturnType<typeof fixture>) => { s.rigs[0]!.joints[1]!.parentId = 'head'; },
-      (s: ReturnType<typeof fixture>) => { s.rigs[0]!.joints[1]!.parentId = 'missing'; },
-      (s: ReturnType<typeof fixture>) => { s.rigs[0]!.joints[2]!.parentId = null; },
-      (s: ReturnType<typeof fixture>) => { s.rigs[0]!.joints[3]!.parentId = 'leftFoot'; },
-      (s: ReturnType<typeof fixture>) => { s.rigs[0]!.joints[2]!.role = 'hips'; },
-      (s: ReturnType<typeof fixture>) => { s.rigs[0]!.joints[2]!.rotation[0] = Infinity; },
-      (s: ReturnType<typeof fixture>) => { s.rigs[0]!.joints[2]!.id = 'hips'; },
+      (s: ReturnType<typeof fixture>) => {
+        s.rigs[0]!.joints[0]!.parentId = 'head';
+      },
+      (s: ReturnType<typeof fixture>) => {
+        s.rigs[0]!.joints[1]!.parentId = 'head';
+      },
+      (s: ReturnType<typeof fixture>) => {
+        s.rigs[0]!.joints[1]!.parentId = 'missing';
+      },
+      (s: ReturnType<typeof fixture>) => {
+        s.rigs[0]!.joints[2]!.parentId = null;
+      },
+      (s: ReturnType<typeof fixture>) => {
+        s.rigs[0]!.joints[3]!.parentId = 'leftFoot';
+      },
+      (s: ReturnType<typeof fixture>) => {
+        s.rigs[0]!.joints[2]!.role = 'hips';
+      },
+      (s: ReturnType<typeof fixture>) => {
+        s.rigs[0]!.joints[2]!.rotation[0] = Infinity;
+      },
+      (s: ReturnType<typeof fixture>) => {
+        s.rigs[0]!.joints[2]!.id = 'hips';
+      },
     ]) {
       const scene = fixture();
       mutate(scene);
@@ -297,14 +367,32 @@ describe('biped scene rig validation', () => {
   it('bounds rigs, joints and total vertex weights before walking them', () => {
     const scene = fixture();
     const rig = scene.rigs[0]!;
-    expect(validateSceneDocumentV1({ ...scene, rigs: Array(MAX_BIPED_RIGS + 1).fill(rig) })).toBe(false);
-    expect(validateSceneDocumentV1({ ...scene, rigs: [{ ...rig, joints: Array(MAX_BIPED_JOINTS + 1).fill(rig.joints[0]) }] })).toBe(false);
-    expect(validateSceneDocumentV1({ ...scene, rigs: [{ ...rig, weights: Array(MAX_BIPED_VERTICES + 1).fill(rig.weights[0]) }] })).toBe(false);
+    expect(validateSceneDocumentV1({ ...scene, rigs: Array(MAX_BIPED_RIGS + 1).fill(rig) })).toBe(
+      false,
+    );
+    expect(
+      validateSceneDocumentV1({
+        ...scene,
+        rigs: [{ ...rig, joints: Array(MAX_BIPED_JOINTS + 1).fill(rig.joints[0]) }],
+      }),
+    ).toBe(false);
+    expect(
+      validateSceneDocumentV1({
+        ...scene,
+        rigs: [{ ...rig, weights: Array(MAX_BIPED_VERTICES + 1).fill(rig.weights[0]) }],
+      }),
+    ).toBe(false);
     const other = { ...scene.nodes.mesh, id: 'other' };
-    expect(validateSceneDocumentV1({ ...scene, nodes: { ...scene.nodes, other }, rigs: [
-      { ...rig, weights: Array(MAX_BIPED_VERTICES).fill(rig.weights[0]) },
-      { ...rig, meshNodeId: 'other' },
-    ] })).toBe(false);
+    expect(
+      validateSceneDocumentV1({
+        ...scene,
+        nodes: { ...scene.nodes, other },
+        rigs: [
+          { ...rig, weights: Array(MAX_BIPED_VERTICES).fill(rig.weights[0]) },
+          { ...rig, meshNodeId: 'other' },
+        ],
+      }),
+    ).toBe(false);
   });
 
   it('builds an offline 16-bone consented humanoid rig from PNG RGBA with artist review labels and GLB round-trip', () => {
@@ -330,7 +418,9 @@ describe('biped scene rig validation', () => {
         sourceAssetId: 'char-1',
         consent: { imageConsentGranted: false, consentScope: 'local-offline-character-rig' },
       }),
-    ).toThrow(expect.objectContaining({ code: 'HUMANOID_CONSENT_REQUIRED', cloudFallbackAttempted: false }));
+    ).toThrow(
+      expect.objectContaining({ code: 'HUMANOID_CONSENT_REQUIRED', cloudFallbackAttempted: false }),
+    );
 
     const result = buildConsentedHumanoidRigFromRgba({
       width,
@@ -339,7 +429,11 @@ describe('biped scene rig validation', () => {
       alphaThreshold: 128,
       sourceAssetId: 'char-1',
       sceneId: 'hero-char',
-      consent: { imageConsentGranted: true, consentScope: 'local-offline-character-rig', consentActor: 'artist-local' },
+      consent: {
+        imageConsentGranted: true,
+        consentScope: 'local-offline-character-rig',
+        consentActor: 'artist-local',
+      },
       seed: 101,
     });
     expect(result.boneIds).toEqual(BIPED_HUMANOID_BONE_IDS);
@@ -357,7 +451,9 @@ describe('biped scene rig validation', () => {
     };
     expect(validateSceneDocumentV1(withExtra)).toBe(true);
     const reimported = importGlbToSceneDocument(exportSceneDocumentToGlb(withExtra));
-    expect(reimported.scene.rigs?.[0]?.joints.map((j) => j.id)).toEqual([...BIPED_HUMANOID_BONE_IDS]);
+    expect(reimported.scene.rigs?.[0]?.joints.map((j) => j.id)).toEqual([
+      ...BIPED_HUMANOID_BONE_IDS,
+    ]);
   });
 
   it('enforces 16 GB RTX 5070 Ti class preflight budgets without cloud model fallback', () => {

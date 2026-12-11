@@ -676,7 +676,9 @@ export function parseMentionTimecodeToUs(raw: string): number | undefined {
   return undefined;
 }
 
-function parseRangeInterval(raw: string): { readonly startUs: number; readonly endUs: number } | undefined {
+function parseRangeInterval(
+  raw: string,
+): { readonly startUs: number; readonly endUs: number } | undefined {
   const parts = raw.split(/[-–]/);
   if (parts.length !== 2) return undefined;
   const startUs = parseMentionTimecodeToUs(parts[0]!);
@@ -745,7 +747,7 @@ function collectClipEntries(source: JoyAgentConversationEntitySource): readonly 
         const rawLabel =
           'label' in clip && typeof clip.label === 'string' && clip.label.trim().length > 0
             ? clip.label
-            : assetName ?? clip.id;
+            : (assetName ?? clip.id);
         byId.set(clip.id, {
           id: clip.id,
           trackId: track.id,
@@ -877,7 +879,10 @@ export function buildJoyAgentMentionCandidates(input: {
   const compDurationUs = Math.max(0, Math.round(rootComp?.durationUs ?? 0));
   if (compDurationUs > 0) {
     if (input.playheadUs !== undefined && Number.isFinite(input.playheadUs)) {
-      const startUs = Math.min(Math.max(0, Math.round(input.playheadUs)), Math.max(0, compDurationUs - 1));
+      const startUs = Math.min(
+        Math.max(0, Math.round(input.playheadUs)),
+        Math.max(0, compDurationUs - 1),
+      );
       const endUs = Math.min(compDurationUs, startUs + 5_000_000);
       if (endUs > startUs) addRange(startUs, endUs, 'From playhead');
     }
@@ -894,7 +899,8 @@ export function filterJoyAgentMentionCandidates(
   if (query === undefined) return [];
   return candidates
     .filter((candidate) => {
-      if (query.kindFilter !== undefined && candidate.mentionKind !== query.kindFilter) return false;
+      if (query.kindFilter !== undefined && candidate.mentionKind !== query.kindFilter)
+        return false;
       if (query.searchQuery.length === 0) return true;
       return candidate.searchText.includes(query.searchQuery);
     })
@@ -972,8 +978,7 @@ export function parseAndResolveJoyAgentPromptMentions(
   const ambiguous: JoyAgentAmbiguousMention[] = [];
   const unresolved: JoyAgentUnresolvedMention[] = [];
 
-  const tokenRegex =
-    /@(asset|clip|range)(?:\[([^\]]{1,256})\]|:([^\s,.;!?،()[\]]{1,128}))/giu;
+  const tokenRegex = /@(asset|clip|range)(?:\[([^\]]{1,256})\]|:([^\s,.;!?،()[\]]{1,128}))/giu;
   for (const match of prompt.matchAll(tokenRegex)) {
     const rawToken = match[0];
     const kind = match[1]!.toLowerCase() as JoyAgentMentionKind;
@@ -1060,9 +1065,7 @@ export function parseAndResolveJoyAgentPromptMentions(
         : bracketBody;
       const hashIndex = withoutInterval.lastIndexOf('#');
       clipQuery =
-        hashIndex !== -1
-          ? withoutInterval.slice(hashIndex + 1).trim()
-          : withoutInterval.trim();
+        hashIndex !== -1 ? withoutInterval.slice(hashIndex + 1).trim() : withoutInterval.trim();
       const exact = isSafeOpaqueId(clipQuery) ? clipById.get(clipQuery) : undefined;
       if (exact !== undefined) {
         mentions.push({

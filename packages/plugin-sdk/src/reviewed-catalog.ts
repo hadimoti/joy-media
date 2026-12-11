@@ -20,7 +20,8 @@ export class StaticCatalogAuthorization implements CatalogAuthorization {
     return this.grants[actorId]?.includes(permission) === true;
   }
 }
-export type CatalogReleaseState = 'pending' | 'approved' | 'rejected' | 'revoked' | 'quarantined' | 'unverified';
+export type CatalogReleaseState =
+  'pending' | 'approved' | 'rejected' | 'revoked' | 'quarantined' | 'unverified';
 export interface ReviewedRelease {
   readonly publisherId: string;
   readonly pluginId: string;
@@ -62,8 +63,11 @@ export class ReviewedCatalog {
     for (const release of snapshot?.releases ?? []) {
       const key = releaseKey(release);
       // Snapshots contain no signed package bytes, so verification cannot be replayed.
-      this.#releases.set(key, { ...clone(release), state: 'unverified',
-        unverifiedOriginalState: release.unverifiedOriginalState ?? release.state });
+      this.#releases.set(key, {
+        ...clone(release),
+        state: 'unverified',
+        unverifiedOriginalState: release.unverifiedOriginalState ?? release.state,
+      });
     }
     this.#audit.push(...(snapshot?.audit ?? []).map(clone));
   }

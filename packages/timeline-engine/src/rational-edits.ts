@@ -166,7 +166,11 @@ function reframeCommands(
 }
 
 /** Shift whole clips by a frame count, recomputing both boundaries on the grid. */
-function shiftByFrames(context: EditContext, clips: readonly Clip[], deltaFrames: number): SpikeCommand[] {
+function shiftByFrames(
+  context: EditContext,
+  clips: readonly Clip[],
+  deltaFrames: number,
+): SpikeCommand[] {
   const ordered = sortedByStart(clips);
   if (deltaFrames > 0) ordered.reverse();
   return ordered.flatMap((clip) =>
@@ -180,7 +184,11 @@ function shiftByFrames(context: EditContext, clips: readonly Clip[], deltaFrames
   );
 }
 
-function commit(project: SpikeProject, label: string, commands: readonly SpikeCommand[]): TransactionResult {
+function commit(
+  project: SpikeProject,
+  label: string,
+  commands: readonly SpikeCommand[],
+): TransactionResult {
   if (commands.length === 0) throw new RangeError(`${label} would not change the timeline`);
   return applyTransaction(project, { label, commands });
 }
@@ -209,7 +217,11 @@ export function applyRippleTrim(
     const delta = frameIndex - endFrame;
     const own = reframeCommands(target, clip, clip.startUs, context.frame(frameIndex), 0);
     const downstream = shiftByFrames(context, later, delta);
-    return commit(project, 'Ripple trim', delta < 0 ? [...own, ...downstream] : [...downstream, ...own]);
+    return commit(
+      project,
+      'Ripple trim',
+      delta < 0 ? [...own, ...downstream] : [...downstream, ...own],
+    );
   }
   assertSourceEditable(clip);
   if (frameIndex >= endFrame) throw new RangeError('ripple trim must leave at least one frame');
@@ -222,7 +234,11 @@ export function applyRippleTrim(
     context.frame(frameIndex) - clip.startUs,
   );
   const downstream = shiftByFrames(context, later, delta);
-  return commit(project, 'Ripple trim', delta < 0 ? [...own, ...downstream] : [...downstream, ...own]);
+  return commit(
+    project,
+    'Ripple trim',
+    delta < 0 ? [...own, ...downstream] : [...downstream, ...own],
+  );
 }
 
 /** Move the cut between two adjacent clips to `frameIndex`; total duration is unchanged. */
@@ -251,7 +267,9 @@ export function applyRollEdit(
   return commit(
     project,
     'Roll edit',
-    cutUs > right.startUs ? [...rightCommands, ...leftCommands] : [...leftCommands, ...rightCommands],
+    cutUs > right.startUs
+      ? [...rightCommands, ...leftCommands]
+      : [...leftCommands, ...rightCommands],
   );
 }
 
@@ -436,7 +454,12 @@ export function applyRationalFreezeFrame(
     ...reframeCommands(target, rightHalf, holdEndUs, context.frame(endFrame + holdFrames), 0),
     {
       type: 'timeline.insertClip',
-      payload: { compositionId: target.compositionId, trackId: target.trackId, clip: freeze, requireUnlocked: true },
+      payload: {
+        compositionId: target.compositionId,
+        trackId: target.trackId,
+        clip: freeze,
+        requireUnlocked: true,
+      },
     },
   ]);
 }
@@ -455,7 +478,8 @@ export function validateMulticamGroup(project: SpikeProject, group: MulticamGrou
   const issues: string[] = [];
   const ids = group.angleCompositionIds;
   if (ids.length < 2) issues.push(`multicam group "${group.id}" needs at least two angles`);
-  if (new Set(ids).size !== ids.length) issues.push(`multicam group "${group.id}" repeats an angle`);
+  if (new Set(ids).size !== ids.length)
+    issues.push(`multicam group "${group.id}" repeats an angle`);
   const first = project.compositions[ids[0] ?? ''];
   for (const id of ids) {
     const angle = project.compositions[id];
@@ -463,7 +487,8 @@ export function validateMulticamGroup(project: SpikeProject, group: MulticamGrou
       issues.push(`multicam angle "${id}" is not a composition`);
       continue;
     }
-    if (id === project.rootCompositionId) issues.push(`multicam angle "${id}" is the root timeline`);
+    if (id === project.rootCompositionId)
+      issues.push(`multicam angle "${id}" is the root timeline`);
     if (first === undefined) continue;
     if (angle.frameRate.num * first.frameRate.den !== first.frameRate.num * angle.frameRate.den) {
       issues.push(`multicam angle "${id}" has a different frame rate`);
@@ -481,7 +506,9 @@ export function multicamAngleAt(
   target: RationalEditTarget,
   group: MulticamGroup,
   timeUs: number,
-): { readonly clipId: string; readonly angleCompositionId: string; readonly childTimeUs: number } | undefined {
+):
+  | { readonly clipId: string; readonly angleCompositionId: string; readonly childTimeUs: number }
+  | undefined {
   const track = project.compositions[target.compositionId]?.tracks.find(
     (item) => item.id === target.trackId,
   );
@@ -530,7 +557,8 @@ export function applyMulticamAngleSwitch(
   assertTimingEditable(context, [clip]);
   const atUs = context.frame(frameIndex);
   const endUs = clip.startUs + clip.durationUs;
-  if (atUs < clip.startUs || atUs >= endUs) throw new RangeError('angle cut must be inside the clip');
+  if (atUs < clip.startUs || atUs >= endUs)
+    throw new RangeError('angle cut must be inside the clip');
   const trackTarget = { compositionId: target.compositionId, trackId: target.trackId };
   const commands: SpikeCommand[] = [];
   let tail: Clip = clip;
@@ -541,17 +569,24 @@ export function applyMulticamAngleSwitch(
       payload: { ...clipCommandBase(target, clip.id), atUs, newClipId },
     };
     const probed = applyTransaction(project, { label: 'Switch multicam angle', commands: [split] });
-    tail = probed.project.compositions[target.compositionId]!.tracks
-      .find((track) => track.id === target.trackId)!
-      .clips.find((item) => item.id === newClipId)!;
+    tail = probed.project.compositions[target.compositionId]!.tracks.find(
+      (track) => track.id === target.trackId,
+    )!.clips.find((item) => item.id === newClipId)!;
     commands.push(split);
   }
   if (tail.kind !== 'composition') throw new RangeError('multicam tail must stay a compound clip');
   commands.push(
-    { type: 'timeline.removeClip', payload: { ...trackTarget, clipId: tail.id, expectedClip: tail } },
+    {
+      type: 'timeline.removeClip',
+      payload: { ...trackTarget, clipId: tail.id, expectedClip: tail },
+    },
     {
       type: 'timeline.insertClip',
-      payload: { ...trackTarget, clip: { ...tail, compositionId: angleCompositionId }, requireUnlocked: true },
+      payload: {
+        ...trackTarget,
+        clip: { ...tail, compositionId: angleCompositionId },
+        requireUnlocked: true,
+      },
     },
   );
   return commit(project, 'Switch multicam angle', commands);

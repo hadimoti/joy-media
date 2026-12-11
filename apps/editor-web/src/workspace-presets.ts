@@ -42,30 +42,46 @@ export function compactWorkspaceKeys(mode: EditorViewMode, preset: WorkspacePres
   return { backup: `${prefix}.full`, saved: `${prefix}.layout` };
 }
 
-export function isCompactWorkspace(storage: ViewModeStorage, preset: WorkspacePresetId, mode: EditorViewMode): boolean {
+export function isCompactWorkspace(
+  storage: ViewModeStorage,
+  preset: WorkspacePresetId,
+  mode: EditorViewMode,
+): boolean {
   return storage.getItem(compactWorkspaceKeys(mode, preset).backup) !== null;
 }
 
 export function enterCompactWorkspace(
-  storage: ViewModeStorage, preset: WorkspacePresetId, mode: EditorViewMode,
-  currentLayout: unknown, railVisible: boolean,
+  storage: ViewModeStorage,
+  preset: WorkspacePresetId,
+  mode: EditorViewMode,
+  currentLayout: unknown,
+  railVisible: boolean,
 ): void {
   const keys = compactWorkspaceKeys(mode, preset);
   if (storage.getItem(keys.backup) !== null) return;
   const original = serializeDockLayout(currentLayout);
   const compact = storage.getItem(keys.saved);
   const activeTool =
-    preset === 'enhance' ? 'effects' :
-    preset === 'audio-captions' ? 'audio' :
-    preset === 'automate' ? 'workflows' : 'media';
+    preset === 'enhance'
+      ? 'effects'
+      : preset === 'audio-captions'
+        ? 'audio'
+        : preset === 'automate'
+          ? 'workflows'
+          : 'media';
   const seed = compactDockLayout(mode, activeTool, preset === 'automate');
   storage.setItem(keys.backup, original);
-  storage.setItem(workspacePresetLayoutKey(mode, preset),
-    compact ?? serializeDockLayout(railVisible ? seed : collapseJoyCodeGroup(seed)));
+  storage.setItem(
+    workspacePresetLayoutKey(mode, preset),
+    compact ?? serializeDockLayout(railVisible ? seed : collapseJoyCodeGroup(seed)),
+  );
 }
 
 export function leaveCompactWorkspace(
-  storage: ViewModeStorage, preset: WorkspacePresetId, mode: EditorViewMode, currentLayout: unknown,
+  storage: ViewModeStorage,
+  preset: WorkspacePresetId,
+  mode: EditorViewMode,
+  currentLayout: unknown,
 ): boolean {
   const keys = compactWorkspaceKeys(mode, preset);
   const original = storage.getItem(keys.backup);
@@ -78,7 +94,9 @@ export function leaveCompactWorkspace(
 
 /** A closed rail's last measured width is retained for reopening. */
 export function joyCodeWidthKey(
-  mode: EditorViewMode, preset: WorkspacePresetId, compact = false,
+  mode: EditorViewMode,
+  preset: WorkspacePresetId,
+  compact = false,
 ): string {
   return `joy-media.joy-code-width.${preset}.${mode}.v1${compact ? '.compact' : ''}`;
 }
@@ -106,9 +124,11 @@ function resetSnapshotKeys(): string[] {
     VIEW_MODE_KEY,
     ...(['vertical', 'widescreen'] as const).flatMap((mode) =>
       WORKSPACE_PRESETS.flatMap((preset) => [
-        workspacePresetLayoutKey(mode, preset.id), joyCodeWidthKey(mode, preset.id),
+        workspacePresetLayoutKey(mode, preset.id),
+        joyCodeWidthKey(mode, preset.id),
         joyCodeWidthKey(mode, preset.id, true),
-        compactWorkspaceKeys(mode, preset.id).backup, compactWorkspaceKeys(mode, preset.id).saved,
+        compactWorkspaceKeys(mode, preset.id).backup,
+        compactWorkspaceKeys(mode, preset.id).saved,
       ]),
     ),
   ];
@@ -148,12 +168,14 @@ export function resetWorkspaceStorage(storage: ViewModeStorage): {
   // from Reset Workspace's deliberate widescreen/Edit target. This direct write
   // must succeed before any geometry is removed, including on a malformed profile.
   const previousSnapshot = storage.getItem(WORKSPACE_RESET_SNAPSHOT_KEY);
-  const snapshot = Object.fromEntries(resetSnapshotKeys().map((key) => [
-    key,
-    key === EDITOR_UI_PREFERENCES_KEY && storage.peekItem !== undefined
-      ? storage.peekItem(key)
-      : storage.getItem(key),
-  ]));
+  const snapshot = Object.fromEntries(
+    resetSnapshotKeys().map((key) => [
+      key,
+      key === EDITOR_UI_PREFERENCES_KEY && storage.peekItem !== undefined
+        ? storage.peekItem(key)
+        : storage.getItem(key),
+    ]),
+  );
   storage.setItem(WORKSPACE_RESET_SNAPSHOT_KEY, JSON.stringify(snapshot));
   try {
     storage.setItem(EDITOR_UI_PREFERENCES_KEY, JSON.stringify(DEFAULT_EDITOR_UI_PREFERENCES));
@@ -277,14 +299,21 @@ function jsonObject(value: unknown): value is JsonObject {
 }
 function sameJson(a: unknown, b: unknown): boolean {
   if (Array.isArray(a) || Array.isArray(b)) {
-    return Array.isArray(a) && Array.isArray(b) && a.length === b.length &&
-      a.every((value, index) => sameJson(value, b[index]));
+    return (
+      Array.isArray(a) &&
+      Array.isArray(b) &&
+      a.length === b.length &&
+      a.every((value, index) => sameJson(value, b[index]))
+    );
   }
   if (jsonObject(a) || jsonObject(b)) {
     if (!jsonObject(a) || !jsonObject(b)) return false;
     const ak = Object.keys(a).sort();
     const bk = Object.keys(b).sort();
-    return ak.length === bk.length && ak.every((key, index) => key === bk[index] && sameJson(a[key], b[key]));
+    return (
+      ak.length === bk.length &&
+      ak.every((key, index) => key === bk[index] && sameJson(a[key], b[key]))
+    );
   }
   return a === b;
 }
@@ -294,42 +323,87 @@ function sameJson(a: unknown, b: unknown): boolean {
  * Runtime dimensions are generated by Dockview's per-sibling rounding and
  * final residual distribution. Constraint-clamped or unknown states fail closed.
  */
-export function matchesSerializedLegacyFactory(saved: unknown, seed: unknown, preset: WorkspacePresetId, mode: EditorViewMode): boolean {
+export function matchesSerializedLegacyFactory(
+  saved: unknown,
+  seed: unknown,
+  preset: WorkspacePresetId,
+  mode: EditorViewMode,
+): boolean {
   const expected = dockLayoutForReuse(migrateDockLayout(seed));
-  if (!jsonObject(saved) || !jsonObject(expected) ||
-      !jsonObject(saved.grid) || !jsonObject(expected.grid) ||
-      !jsonObject(saved.panels) || !jsonObject(expected.panels)) return false;
-  const savedTop = { ...saved }; const expectedTop = { ...expected };
-  delete savedTop.grid; delete savedTop.panels;
-  delete expectedTop.grid; delete expectedTop.panels;
+  if (
+    !jsonObject(saved) ||
+    !jsonObject(expected) ||
+    !jsonObject(saved.grid) ||
+    !jsonObject(expected.grid) ||
+    !jsonObject(saved.panels) ||
+    !jsonObject(expected.panels)
+  )
+    return false;
+  const savedTop = { ...saved };
+  const expectedTop = { ...expected };
+  delete savedTop.grid;
+  delete savedTop.panels;
+  delete expectedTop.grid;
+  delete expectedTop.panels;
   if (!sameJson(savedTop, expectedTop) || !sameJson(saved.panels, expected.panels)) return false;
   const gridKeys = Object.keys(saved.grid).sort();
   if (!sameJson(gridKeys, Object.keys(expected.grid).sort())) return false;
-  const width = saved.grid.width; const height = saved.grid.height;
+  const width = saved.grid.width;
+  const height = saved.grid.height;
   const orientation = saved.grid.orientation;
-  if (orientation !== expected.grid.orientation ||
-      (orientation !== 'HORIZONTAL' && orientation !== 'VERTICAL') ||
-      typeof width !== 'number' || !Number.isSafeInteger(width) || width < 256 ||
-      typeof height !== 'number' || !Number.isSafeInteger(height) || height < 216) return false;
-  const actualRoot = saved.grid.root; const expectedRoot = expected.grid.root;
-  if (!jsonObject(actualRoot) || !jsonObject(expectedRoot) ||
-      actualRoot.size !== (orientation === 'HORIZONTAL' ? height : width)) return false;
+  if (
+    orientation !== expected.grid.orientation ||
+    (orientation !== 'HORIZONTAL' && orientation !== 'VERTICAL') ||
+    typeof width !== 'number' ||
+    !Number.isSafeInteger(width) ||
+    width < 256 ||
+    typeof height !== 'number' ||
+    !Number.isSafeInteger(height) ||
+    height < 216
+  )
+    return false;
+  const actualRoot = saved.grid.root;
+  const expectedRoot = expected.grid.root;
+  if (
+    !jsonObject(actualRoot) ||
+    !jsonObject(expectedRoot) ||
+    actualRoot.size !== (orientation === 'HORIZONTAL' ? height : width)
+  )
+    return false;
 
   // Dockview 4.13.1 Splitview.layout uses saved proportions, Math.round and
   // last-sibling residual distribution. Reopening a factory save can therefore
   // differ from a direct factory seed by a pixel. Replay only exact,
   // characterized factory resize origins; do not accept a general tolerance.
-  const scaleNode = (reference: unknown, w: number, h: number, horizontal: boolean): JsonObject | undefined => {
-    if (!jsonObject(reference) || !Number.isSafeInteger(w) || !Number.isSafeInteger(h) || w <= 0 || h <= 0) return undefined;
+  const scaleNode = (
+    reference: unknown,
+    w: number,
+    h: number,
+    horizontal: boolean,
+  ): JsonObject | undefined => {
+    if (
+      !jsonObject(reference) ||
+      !Number.isSafeInteger(w) ||
+      !Number.isSafeInteger(h) ||
+      w <= 0 ||
+      h <= 0
+    )
+      return undefined;
     const size = horizontal ? h : w;
     if (reference.type === 'leaf') return { ...reference, size };
-    if (reference.type !== 'branch' || !Array.isArray(reference.data) || reference.data.length === 0) return undefined;
+    if (
+      reference.type !== 'branch' ||
+      !Array.isArray(reference.data) ||
+      reference.data.length === 0
+    )
+      return undefined;
     const dimension = horizontal ? w : h;
     const children = reference.data;
-    const sizes = children.map((child) => jsonObject(child) ? child.size : undefined);
-    if (!sizes.every((value) => typeof value === 'number' && Number.isFinite(value) && value > 0)) return undefined;
+    const sizes = children.map((child) => (jsonObject(child) ? child.size : undefined));
+    if (!sizes.every((value) => typeof value === 'number' && Number.isFinite(value) && value > 0))
+      return undefined;
     const total = (sizes as number[]).reduce((sum, value) => sum + value, 0);
-    const rounded = (sizes as number[]).map((value) => Math.round(value * dimension / total));
+    const rounded = (sizes as number[]).map((value) => Math.round((value * dimension) / total));
     const last = rounded.length - 1;
     rounded[last] = rounded[last]! + dimension - rounded.reduce((sum, value) => sum + value, 0);
     const scaled: JsonObject[] = [];
@@ -354,8 +428,10 @@ export function matchesSerializedLegacyFactory(saved: unknown, seed: unknown, pr
   // distinguished. Keep the exact original in the recovery slot and do not
   // widen recognition beyond these characterized signatures.
   const characterizedOrigins: readonly (readonly [number, number])[] =
-    mode === 'vertical' && width === 1332 && height === 704 &&
-      (preset === 'edit' || preset === 'enhance' || preset === 'audio-captions')
+    mode === 'vertical' &&
+    width === 1332 &&
+    height === 704 &&
+    (preset === 'edit' || preset === 'enhance' || preset === 'audio-captions')
       ? [[1506, 762]]
       : mode === 'widescreen' && preset === 'automate' && width === 1518 && height === 774
         ? [[1332, 704]]
@@ -383,7 +459,8 @@ export function planWorkspaceLayout(
 ): WorkspaceLayoutPlan {
   const key = workspacePresetLayoutKey(mode, preset);
   const saved = storage.getItem(key);
-  if (saved === null) return { key, layout: firstRunWorkspaceLayout(preset, mode), restored: false };
+  if (saved === null)
+    return { key, layout: firstRunWorkspaceLayout(preset, mode), restored: false };
 
   let parsed: unknown;
   try {

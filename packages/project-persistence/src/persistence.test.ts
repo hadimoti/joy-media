@@ -426,11 +426,15 @@ function makeFixtureIndexInconsistent(dbPath: string): void {
   const db = new DatabaseSync(dbPath, { readOnly: true });
   let rootPage: number;
   try {
-    expect(db.prepare('SELECT id, value FROM backup_items NOT INDEXED ORDER BY id').all())
-      .toEqual([{ id: 1, value: 10 }, { id: 2, value: 20 }]);
-    const row = db.prepare(
-      "SELECT rootpage FROM sqlite_schema WHERE type = 'index' AND name = 'backup_items_value_idx'",
-    ).get();
+    expect(db.prepare('SELECT id, value FROM backup_items NOT INDEXED ORDER BY id').all()).toEqual([
+      { id: 1, value: 10 },
+      { id: 2, value: 20 },
+    ]);
+    const row = db
+      .prepare(
+        "SELECT rootpage FROM sqlite_schema WHERE type = 'index' AND name = 'backup_items_value_idx'",
+      )
+      .get();
     expect(typeof row?.['rootpage']).toBe('number');
     rootPage = row!['rootpage'] as number;
   } finally {
@@ -459,14 +463,19 @@ function makeFixtureIndexInconsistent(dbPath: string): void {
 function expectFixtureIndexGap(dbPath: string): void {
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
-    expect(db.prepare('SELECT id, value FROM backup_items NOT INDEXED ORDER BY id').all())
-      .toEqual([{ id: 1, value: 10 }, { id: 2, value: 20 }]);
+    expect(db.prepare('SELECT id, value FROM backup_items NOT INDEXED ORDER BY id').all()).toEqual([
+      { id: 1, value: 10 },
+      { id: 2, value: 20 },
+    ]);
     expect(db.prepare('PRAGMA quick_check').get()?.['quick_check']).toBe('ok');
     const problems = db.prepare('PRAGMA integrity_check').all();
-    expect(problems.some((row) =>
-      typeof row['integrity_check'] === 'string' &&
-      row['integrity_check'].includes('missing from index backup_items_value_idx'),
-    )).toBe(true);
+    expect(
+      problems.some(
+        (row) =>
+          typeof row['integrity_check'] === 'string' &&
+          row['integrity_check'].includes('missing from index backup_items_value_idx'),
+      ),
+    ).toBe(true);
   } finally {
     db.close();
   }
@@ -518,7 +527,9 @@ describe('pre-migration SQLite/WAL backup snapshotter (PORT-02-T1)', () => {
       expect(backupResult.manifest.source.hadWalFile).toBe(true);
       expect(backupResult.manifest.source.walBytes).toBe(statSync(sourceWalPath).size);
       expect(backupResult.manifest.artifacts).toHaveLength(1);
-      expect(backupResult.manifest.artifacts[0]?.relativePath).toBe(PRE_MIGRATION_BACKUP_DB_FILENAME);
+      expect(backupResult.manifest.artifacts[0]?.relativePath).toBe(
+        PRE_MIGRATION_BACKUP_DB_FILENAME,
+      );
 
       // Source DB and WAL bytes must be preserved untouched (no checkpoint or truncation).
       expect(existsSync(sourceWalPath)).toBe(true);
@@ -586,7 +597,9 @@ describe('pre-migration SQLite/WAL backup snapshotter (PORT-02-T1)', () => {
   });
 
   it('refuses to publish a WAL snapshot with missing index entries', async () => {
-    const root = mkdtempSync(join(process.platform === 'win32' ? 'C:\\jgp' : tmpdir(), 'joy-media-backup-index-wal-'));
+    const root = mkdtempSync(
+      join(process.platform === 'win32' ? 'C:\\jgp' : tmpdir(), 'joy-media-backup-index-wal-'),
+    );
     const sourceDbPath = join(root, 'source.sqlite3');
     const backupDir = join(root, 'backup');
     let source: DatabaseSync | undefined;
@@ -611,8 +624,9 @@ describe('pre-migration SQLite/WAL backup snapshotter (PORT-02-T1)', () => {
       const sourceHash = sha256File(sourceDbPath);
       const walHash = sha256File(`${sourceDbPath}-wal`);
 
-      await expect(createPreMigrationSqliteBackup({ sourceDbPath, backupDir }))
-        .rejects.toMatchObject({ code: 'BACKUP_INTEGRITY_FAILED' });
+      await expect(
+        createPreMigrationSqliteBackup({ sourceDbPath, backupDir }),
+      ).rejects.toMatchObject({ code: 'BACKUP_INTEGRITY_FAILED' });
 
       expect(sha256File(sourceDbPath)).toBe(sourceHash);
       expect(sha256File(`${sourceDbPath}-wal`)).toBe(walHash);
@@ -624,7 +638,9 @@ describe('pre-migration SQLite/WAL backup snapshotter (PORT-02-T1)', () => {
   });
 
   it('refuses a checksum-matching backup with missing index entries', async () => {
-    const root = mkdtempSync(join(process.platform === 'win32' ? 'C:\\jgp' : tmpdir(), 'joy-media-backup-index-verify-'));
+    const root = mkdtempSync(
+      join(process.platform === 'win32' ? 'C:\\jgp' : tmpdir(), 'joy-media-backup-index-verify-'),
+    );
     const sourceDbPath = join(root, 'source.sqlite3');
     try {
       const source = new DatabaseSync(sourceDbPath);
@@ -652,8 +668,9 @@ describe('pre-migration SQLite/WAL backup snapshotter (PORT-02-T1)', () => {
       writeFileSync(created.manifestPath, JSON.stringify(manifest, null, 2) + '\n');
       const expectedManifestSha256 = sha256File(created.manifestPath);
 
-      expect(() => verifyPreMigrationSqliteBackup(created.backupDir, { expectedManifestSha256 }))
-        .toThrowError(expect.objectContaining({ code: 'BACKUP_INTEGRITY_FAILED' }));
+      expect(() =>
+        verifyPreMigrationSqliteBackup(created.backupDir, { expectedManifestSha256 }),
+      ).toThrowError(expect.objectContaining({ code: 'BACKUP_INTEGRITY_FAILED' }));
       expect(sha256File(sourceDbPath)).toBe(sourceHash);
     } finally {
       // Retain the synthetic fixture for inspection.
@@ -1084,15 +1101,19 @@ describe('pre-migration SQLite/WAL backup snapshotter (PORT-02-T1)', () => {
       );
 
       const snapshotRaceDir = join(root, 'race-snapshot-only');
-      await expect(createPreMigrationSqliteBackup({
-        sourceDbPath,
-        backupDir: snapshotRaceDir,
-        afterSnapshotPublish: ({ snapshotDbPath }) => {
-          unlinkSync(snapshotDbPath);
-          writeFileSync(snapshotDbPath, externalSnapBytes);
-        },
-      })).rejects.toMatchObject({ code: 'BACKUP_TARGET_BUSY' });
-      expect(readFileSync(join(snapshotRaceDir, PRE_MIGRATION_BACKUP_DB_FILENAME))).toEqual(externalSnapBytes);
+      await expect(
+        createPreMigrationSqliteBackup({
+          sourceDbPath,
+          backupDir: snapshotRaceDir,
+          afterSnapshotPublish: ({ snapshotDbPath }) => {
+            unlinkSync(snapshotDbPath);
+            writeFileSync(snapshotDbPath, externalSnapBytes);
+          },
+        }),
+      ).rejects.toMatchObject({ code: 'BACKUP_TARGET_BUSY' });
+      expect(readFileSync(join(snapshotRaceDir, PRE_MIGRATION_BACKUP_DB_FILENAME))).toEqual(
+        externalSnapBytes,
+      );
       expect(existsSync(join(snapshotRaceDir, PRE_MIGRATION_BACKUP_MANIFEST_FILENAME))).toBe(false);
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -1110,20 +1131,27 @@ describe('pre-migration SQLite/WAL backup snapshotter (PORT-02-T1)', () => {
       const original = await createPreMigrationSqliteBackup({ sourceDbPath, backupDir });
       const dbBytes = readFileSync(original.snapshotDbPath);
       const manifestBytes = readFileSync(original.manifestPath);
-      await expect(createPreMigrationSqliteBackup({ sourceDbPath, backupDir, overwrite: true }))
-        .rejects.toMatchObject({ code: 'BACKUP_TARGET_EXISTS' });
+      await expect(
+        createPreMigrationSqliteBackup({ sourceDbPath, backupDir, overwrite: true }),
+      ).rejects.toMatchObject({ code: 'BACKUP_TARGET_EXISTS' });
       expect(readFileSync(original.snapshotDbPath)).toEqual(dbBytes);
       expect(readFileSync(original.manifestPath)).toEqual(manifestBytes);
-      verifyPreMigrationSqliteBackup(backupDir, { expectedManifestSha256: original.manifestSha256 });
+      verifyPreMigrationSqliteBackup(backupDir, {
+        expectedManifestSha256: original.manifestSha256,
+      });
 
-      for (const fileName of [PRE_MIGRATION_BACKUP_DB_FILENAME, PRE_MIGRATION_BACKUP_MANIFEST_FILENAME]) {
+      for (const fileName of [
+        PRE_MIGRATION_BACKUP_DB_FILENAME,
+        PRE_MIGRATION_BACKUP_MANIFEST_FILENAME,
+      ]) {
         const partialDir = join(root, `partial-${fileName}`);
         mkdirSync(partialDir);
         const partialPath = join(partialDir, fileName);
         const partialBytes = Buffer.from(`existing ${fileName}`);
         writeFileSync(partialPath, partialBytes);
-        await expect(createPreMigrationSqliteBackup({ sourceDbPath, backupDir: partialDir, overwrite: true }))
-          .rejects.toMatchObject({ code: 'BACKUP_TARGET_EXISTS' });
+        await expect(
+          createPreMigrationSqliteBackup({ sourceDbPath, backupDir: partialDir, overwrite: true }),
+        ).rejects.toMatchObject({ code: 'BACKUP_TARGET_EXISTS' });
         expect(readFileSync(partialPath)).toEqual(partialBytes);
       }
     } finally {
@@ -1149,8 +1177,9 @@ describe('pre-migration SQLite/WAL backup snapshotter (PORT-02-T1)', () => {
       expect(() => verifyPreMigrationSqliteBackup(backupDir)).toThrowError(
         expect.objectContaining({ code: 'BACKUP_INCOMPLETE' }),
       );
-      await expect(createPreMigrationSqliteBackup({ sourceDbPath, backupDir, overwrite: true }))
-        .rejects.toMatchObject({ code: 'BACKUP_TARGET_BUSY' });
+      await expect(
+        createPreMigrationSqliteBackup({ sourceDbPath, backupDir, overwrite: true }),
+      ).rejects.toMatchObject({ code: 'BACKUP_TARGET_BUSY' });
       expect(readFileSync(lockPath)).toEqual(lockBytes);
       expect(readFileSync(snapshotPath)).toEqual(partial);
     } finally {
@@ -1160,19 +1189,29 @@ describe('pre-migration SQLite/WAL backup snapshotter (PORT-02-T1)', () => {
 
   it('syncs verified backup directories on fixed NTFS and classifies write/volume errors fail-closed', async () => {
     expect(isBackupWriteCapacityOrIoError({ code: 'ENOSPC', message: 'no space left' })).toBe(true);
-    expect(isBackupWriteCapacityOrIoError({ errcode: 13, message: 'database or disk is full' })).toBe(true);
+    expect(
+      isBackupWriteCapacityOrIoError({ errcode: 13, message: 'database or disk is full' }),
+    ).toBe(true);
     expect(isBackupWriteCapacityOrIoError({ errcode: 522, message: 'disk I/O error' })).toBe(true);
-    expect(isBackupWriteCapacityOrIoError({ code: 'SQLITE_CORRUPT', message: 'database disk image is malformed' })).toBe(false);
+    expect(
+      isBackupWriteCapacityOrIoError({
+        code: 'SQLITE_CORRUPT',
+        message: 'database disk image is malformed',
+      }),
+    ).toBe(false);
 
     if (process.platform === 'win32') {
       const refuse = (reason: string): never => {
         throw new SqliteBackupError('BACKUP_DURABILITY_UNSUPPORTED', reason);
       };
-      expect(() => requireQualifiedWindowsNtfsVolume('\\\\unc-host\\share\\backup', refuse)).toThrowError(
-        expect.objectContaining({ code: 'BACKUP_DURABILITY_UNSUPPORTED' }),
-      );
       expect(() =>
-        requireQualifiedWindowsNtfsVolume('D:\\backup', refuse, () => ({ FileSystem: 'FAT32', DriveType: 2 })),
+        requireQualifiedWindowsNtfsVolume('\\\\unc-host\\share\\backup', refuse),
+      ).toThrowError(expect.objectContaining({ code: 'BACKUP_DURABILITY_UNSUPPORTED' }));
+      expect(() =>
+        requireQualifiedWindowsNtfsVolume('D:\\backup', refuse, () => ({
+          FileSystem: 'FAT32',
+          DriveType: 2,
+        })),
       ).toThrowError(expect.objectContaining({ code: 'BACKUP_DURABILITY_UNSUPPORTED' }));
 
       const root = mkdtempSync(join(tmpdir(), 'joy-backup-ntfs-sync-'));
@@ -1183,7 +1222,9 @@ describe('pre-migration SQLite/WAL backup snapshotter (PORT-02-T1)', () => {
         store.close();
         const backupDir = join(root, 'backup');
         const created = await createPreMigrationSqliteBackup({ sourceDbPath, backupDir });
-        const verified = verifyPreMigrationSqliteBackup(backupDir, { expectedManifestSha256: created.manifestSha256 });
+        const verified = verifyPreMigrationSqliteBackup(backupDir, {
+          expectedManifestSha256: created.manifestSha256,
+        });
         syncVerifiedPreMigrationBackupForFence(verified);
         expect(verified.manifestSha256).toBe(created.manifestSha256);
       } finally {

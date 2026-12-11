@@ -13,11 +13,20 @@ export async function prepareSavedRemappedAudio(options: {
   readonly signal: AbortSignal;
   readonly assertCurrent: (signal: AbortSignal) => Promise<void>;
 }): Promise<readonly Float32Array[]> {
-  const { clip, source, revision, replacementAssetId, outputSampleRate, signal, assertCurrent } = options;
+  const { clip, source, revision, replacementAssetId, outputSampleRate, signal, assertCurrent } =
+    options;
   signal.throwIfAborted();
-  if (clip.timeRemap === undefined || replacementAssetId !== undefined || revision === undefined ||
-      source.provenance !== 'project-folder-original' || source.savedRevision !== revision || source.source !== 'desktop')
-    throw new Error('Time-remapped audio requires a saved folder original without replacement audio');
+  if (
+    clip.timeRemap === undefined ||
+    replacementAssetId !== undefined ||
+    revision === undefined ||
+    source.provenance !== 'project-folder-original' ||
+    source.savedRevision !== revision ||
+    source.source !== 'desktop'
+  )
+    throw new Error(
+      'Time-remapped audio requires a saved folder original without replacement audio',
+    );
   await assertCurrent(signal);
   signal.throwIfAborted();
   const response = await fetch(source.url, { signal, cache: 'no-store' });
@@ -25,12 +34,22 @@ export async function prepareSavedRemappedAudio(options: {
   const blob = await response.blob();
   signal.throwIfAborted();
   const decoded = await decodeStrictExportAudioWindow({
-    blob, signal, label: clip.assetId,
+    blob,
+    signal,
+    label: clip.assetId,
     sourceWindow: (rate) => remappedAudioSourceWindow(clip, rate, outputSampleRate),
   });
   signal.throwIfAborted();
-  if (decoded.status !== 'complete') throw new Error('Time-remapped audio has missing decoded coverage');
-  const channels = await renderRemappedAudio(decoded.channels, decoded.sampleRate, outputSampleRate, clip, decoded.firstSample, signal);
+  if (decoded.status !== 'complete')
+    throw new Error('Time-remapped audio has missing decoded coverage');
+  const channels = await renderRemappedAudio(
+    decoded.channels,
+    decoded.sampleRate,
+    outputSampleRate,
+    clip,
+    decoded.firstSample,
+    signal,
+  );
   await assertCurrent(signal);
   signal.throwIfAborted();
   return channels;

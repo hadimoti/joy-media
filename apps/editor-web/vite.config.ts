@@ -45,7 +45,8 @@ function editorChunk(id: string): string | undefined {
   // making every editor-shell release invalidate the main entry chunk.
   if (moduleId.includes('/apps/editor-web/src/TimelinePanel')) return 'joy-timeline';
   // Original and preview media resolution is shared by the shell and monitor.
-  if (moduleId.endsWith('/apps/editor-web/src/project-media-resolver.ts')) return 'joy-media-resolver';
+  if (moduleId.endsWith('/apps/editor-web/src/project-media-resolver.ts'))
+    return 'joy-media-resolver';
   // Font readiness is a project-schema leaf; keep the export gate out of the shell entry.
   if (moduleId.endsWith('/apps/editor-web/src/font-readiness.ts')) return 'joy-font-readiness';
 
@@ -103,7 +104,10 @@ function editorChunk(id: string): string | undefined {
   if (packageName === undefined) return undefined;
   // This shared leaf calls timeline commands. Keep it with editing so the
   // platform/schema chunk does not acquire a cycle back into command code.
-  if (packageName === 'project-persistence' && /\/project-command-projection\.[cm]?[jt]s(?:\?|$)/.test(moduleId))
+  if (
+    packageName === 'project-persistence' &&
+    /\/project-command-projection\.[cm]?[jt]s(?:\?|$)/.test(moduleId)
+  )
     return 'joy-editing';
   // Render IR is consumed by both playback/editing and the renderers. Keeping
   // it in the renderer chunk creates a rendering -> editing -> rendering

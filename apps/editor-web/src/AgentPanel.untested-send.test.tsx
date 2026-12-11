@@ -27,7 +27,10 @@ import type { JoyAgentEngineClient, JoyAgentRunHost } from './joy-agent/engine-c
 import type { HostRpcHandlerContext, HostRpcMethod } from './joy-agent/host-rpc.js';
 import type { ByokSessionStatus } from './joy-agent/protocol.js';
 import type { JoyAgentGenerationToolAdapter } from './joy-agent/tool-bridge.js';
-import { AGENT_RUN_USAGE_LEDGER_KEY, type UsageLedgerEntry } from './joy-agent/transfer-controls.js';
+import {
+  AGENT_RUN_USAGE_LEDGER_KEY,
+  type UsageLedgerEntry,
+} from './joy-agent/transfer-controls.js';
 import type { ProjectCatalogEntry } from './project-catalog.js';
 import type { ProjectHeadReadResult } from './project-head-client.js';
 import type { ProjectWriterHandle, ProjectWriterStorage } from './project-writer.js';
@@ -638,8 +641,7 @@ describe('AgentPanel: local-only privacy', () => {
         const iterator = (async function* () {
           await Promise.resolve();
           const validate = host?.methods.validate_proposal as
-            | HostRpcMethod<Record<string, unknown>, Record<string, unknown>>
-            | undefined;
+            HostRpcMethod<Record<string, unknown>, Record<string, unknown>> | undefined;
           if (validate === undefined) throw new Error('validate_proposal missing');
           const rpcContext: HostRpcHandlerContext = {
             run: { runId: request.runId, epoch: 1 },
@@ -930,8 +932,7 @@ describe('AgentPanel: local-only privacy', () => {
       const iterator = (async function* () {
         await Promise.resolve();
         const gen = host?.methods.generate_media as
-          | HostRpcMethod<Record<string, unknown>, Record<string, unknown>>
-          | undefined;
+          HostRpcMethod<Record<string, unknown>, Record<string, unknown>> | undefined;
         if (gen === undefined) throw new Error('generate_media missing');
         const rpcContext: HostRpcHandlerContext = {
           run: { runId: request.runId, epoch: 1 },
@@ -1003,7 +1004,9 @@ describe('AgentPanel: local-only privacy', () => {
     renderPanelGen({ ...DEFAULT_AGENT_POLICY, privacyMode: 'local-only' });
     renderPanelGen(DEFAULT_AGENT_POLICY);
 
-    const allowBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Allow generation"]');
+    const allowBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Allow generation"]',
+    );
     expect(allowBtn).not.toBeNull();
     await act(async () => {
       allowBtn?.click();

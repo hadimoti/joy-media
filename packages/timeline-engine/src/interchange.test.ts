@@ -57,8 +57,16 @@ describe('OTIO general Clip.1/Clip.2 adapter edge cases (OF-108)', () => {
                     name: 'Sync',
                     marked_range: {
                       OTIO_SCHEMA: 'TimeRange.1',
-                      start_time: { OTIO_SCHEMA: 'RationalTime.1', value: 30, rate: 29.97002997002997 },
-                      duration: { OTIO_SCHEMA: 'RationalTime.1', value: 0, rate: 29.97002997002997 },
+                      start_time: {
+                        OTIO_SCHEMA: 'RationalTime.1',
+                        value: 30,
+                        rate: 29.97002997002997,
+                      },
+                      duration: {
+                        OTIO_SCHEMA: 'RationalTime.1',
+                        value: 0,
+                        rate: 29.97002997002997,
+                      },
                     },
                   },
                 ],
@@ -115,7 +123,11 @@ describe('OTIO general Clip.1/Clip.2 adapter edge cases (OF-108)', () => {
               {
                 OTIO_SCHEMA: 'Clip.1',
                 name: 'S1',
-                media_reference: { OTIO_SCHEMA: 'ExternalReference.1', name: 'escape', target_url: './media/../Info.otio' },
+                media_reference: {
+                  OTIO_SCHEMA: 'ExternalReference.1',
+                  name: 'escape',
+                  target_url: './media/../Info.otio',
+                },
                 source_range: {
                   OTIO_SCHEMA: 'TimeRange.1',
                   start_time: { OTIO_SCHEMA: 'RationalTime.1', value: 0, rate: 30 },
@@ -125,7 +137,11 @@ describe('OTIO general Clip.1/Clip.2 adapter edge cases (OF-108)', () => {
               {
                 OTIO_SCHEMA: 'Clip.1',
                 name: 'S2',
-                media_reference: { OTIO_SCHEMA: 'ExternalReference.1', name: 'dotdot', target_url: './media/..' },
+                media_reference: {
+                  OTIO_SCHEMA: 'ExternalReference.1',
+                  name: 'dotdot',
+                  target_url: './media/..',
+                },
                 source_range: {
                   OTIO_SCHEMA: 'TimeRange.1',
                   start_time: { OTIO_SCHEMA: 'RationalTime.1', value: 0, rate: 30 },
@@ -200,7 +216,12 @@ describe('CapCut & Jianying draft adapters (OF-108, OF-109)', () => {
               material_id: 'v-mat-1',
               target_timerange: { start: 0, duration: 1_000_000 },
               source_timerange: { start: 250_000, duration: 1_000_000 },
-              clip: { transform: { x: 0.5, y: -0.25 }, scale: { x: 1.2, y: 1.2 }, rotation: 30, alpha: 0.75 },
+              clip: {
+                transform: { x: 0.5, y: -0.25 },
+                scale: { x: 1.2, y: 1.2 },
+                rotation: 30,
+                alpha: 0.75,
+              },
               volume: 1.5,
               extra_material_refs: ['fx-1'],
             },
@@ -250,7 +271,9 @@ describe('CapCut & Jianying draft adapters (OF-108, OF-109)', () => {
 
     expect(imported.variant).toBe('jianying');
     expect(imported.document.frameRate).toEqual({ numerator: 30000, denominator: 1001 });
-    expect(imported.document.assets[0]?.relativePath).toBe('./media/پوشهٔ_اول/ویدیؤ_عمودی_测试.mp4');
+    expect(imported.document.assets[0]?.relativePath).toBe(
+      './media/پوشهٔ_اول/ویدیؤ_عمودی_测试.mp4',
+    );
     expect(imported.document.assets[1]?.relinkHint).toBe('C:\\کاربر\\فایل‌های_من\\خارجی_素材.mp4');
     expect(imported.document.tracks[0]?.locked).toBe(true);
     expect(imported.document.tracks[0]?.clips[0]?.transform).toMatchObject({
@@ -293,12 +316,25 @@ describe('CapCut & Jianying draft adapters (OF-108, OF-109)', () => {
     // JSON-escaped lone surrogates inside material name, text content, track name, and marker label after JSON.parse
     const badMatJson = JSON.stringify({
       name: 'OK',
-      tracks: [{
-        id: 't1',
-        type: 'video',
-        segments: [{ id: 's1', material_id: 'm1', target_timerange: { start: 0, duration: 1_000_000 } }],
-      }],
-      materials: { videos: [{ id: 'm1', type: 'video', material_name: 'bad_PLACEHOLDER_name', path: './media/ok.mp4' }] },
+      tracks: [
+        {
+          id: 't1',
+          type: 'video',
+          segments: [
+            { id: 's1', material_id: 'm1', target_timerange: { start: 0, duration: 1_000_000 } },
+          ],
+        },
+      ],
+      materials: {
+        videos: [
+          {
+            id: 'm1',
+            type: 'video',
+            material_name: 'bad_PLACEHOLDER_name',
+            path: './media/ok.mp4',
+          },
+        ],
+      },
     }).replace('bad_PLACEHOLDER_name', 'bad\\ud800name');
     const badMatRes = importCapcutDraft(badMatJson);
     expect(badMatRes.ok).toBe(false);
@@ -307,11 +343,15 @@ describe('CapCut & Jianying draft adapters (OF-108, OF-109)', () => {
 
     const badTextJson = JSON.stringify({
       name: 'OK',
-      tracks: [{
-        id: 't1',
-        type: 'text',
-        segments: [{ id: 's1', material_id: 'tm1', target_timerange: { start: 0, duration: 1_000_000 } }],
-      }],
+      tracks: [
+        {
+          id: 't1',
+          type: 'text',
+          segments: [
+            { id: 's1', material_id: 'tm1', target_timerange: { start: 0, duration: 1_000_000 } },
+          ],
+        },
+      ],
       materials: { texts: [{ id: 'tm1', type: 'text', content: 'bad_TEXT_surrogate' }] },
     }).replace('bad_TEXT_surrogate', 'bad\\ud800text');
     const badTextRes = importCapcutDraft(badTextJson);
@@ -350,8 +390,16 @@ describe('CapCut & Jianying draft adapters (OF-108, OF-109)', () => {
           id: 't1',
           type: 'video',
           segments: [
-            { id: 's1', material_id: 'm-non-media', target_timerange: { start: 0, duration: 500_000 } },
-            { id: 's2', material_id: 'm-trav', target_timerange: { start: 500_000, duration: 500_000 } },
+            {
+              id: 's1',
+              material_id: 'm-non-media',
+              target_timerange: { start: 0, duration: 500_000 },
+            },
+            {
+              id: 's2',
+              material_id: 'm-trav',
+              target_timerange: { start: 500_000, duration: 500_000 },
+            },
           ],
         },
       ],
@@ -363,8 +411,14 @@ describe('CapCut & Jianying draft adapters (OF-108, OF-109)', () => {
     expect(jyRes.losses.filter((l) => l.code === 'media-unresolved')).toHaveLength(2);
     expect(jyRes.losses).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ code: 'media-unresolved', relinkHint: '##_draftpath_placeholder_12345_##/Resources/ext.mp4' }),
-        expect.objectContaining({ code: 'media-unresolved', relinkHint: '##_draftpath_placeholder_12345_##/media/../draft_content.json' }),
+        expect.objectContaining({
+          code: 'media-unresolved',
+          relinkHint: '##_draftpath_placeholder_12345_##/Resources/ext.mp4',
+        }),
+        expect.objectContaining({
+          code: 'media-unresolved',
+          relinkHint: '##_draftpath_placeholder_12345_##/media/../draft_content.json',
+        }),
       ]),
     );
   });

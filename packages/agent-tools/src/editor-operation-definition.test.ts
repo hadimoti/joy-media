@@ -134,7 +134,6 @@ describe('JOY editor operation definitions', () => {
   });
 });
 
-
 describe('KIT-01-T2 CAS-guarded joy_edit, joy_undo, joy_render, joy_job_cancel', () => {
   function makeStatefulAdapter() {
     let revisionSeq = 1;
@@ -146,7 +145,12 @@ describe('KIT-01-T2 CAS-guarded joy_edit, joy_undo, joy_render, joy_job_cancel',
     const renderReceipts = new Map<string, { digest: string; receipt: any }>();
     const activeJobs = new Map<
       string,
-      { controller: AbortController; outputPath: string; status: 'running' | 'completed' | 'canceled'; finish: () => void }
+      {
+        controller: AbortController;
+        outputPath: string;
+        status: 'running' | 'completed' | 'canceled';
+        finish: () => void;
+      }
     >();
     const publishedFiles = new Map<string, string>();
 
@@ -218,9 +222,12 @@ describe('KIT-01-T2 CAS-guarded joy_edit, joy_undo, joy_render, joy_job_cancel',
         const existing = editReceipts.get(key);
         if (existing !== undefined) {
           if (existing.digest !== digest) {
-            throw Object.assign(new Error('Idempotency key reused with different operation payload'), {
-              code: JOY_MCP_ERROR_CODES.IDEMPOTENCY_CONFLICT,
-            });
+            throw Object.assign(
+              new Error('Idempotency key reused with different operation payload'),
+              {
+                code: JOY_MCP_ERROR_CODES.IDEMPOTENCY_CONFLICT,
+              },
+            );
           }
           return { ...existing.receipt, replayed: true };
         }
@@ -281,7 +288,11 @@ describe('KIT-01-T2 CAS-guarded joy_edit, joy_undo, joy_render, joy_job_cancel',
         const prior = history.pop();
         if (prior === undefined) {
           const { JoyMcpError } = await import('./mcp-server.js');
-          throw new JoyMcpError(JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED, 'Nothing to undo', 'tool');
+          throw new JoyMcpError(
+            JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+            'Nothing to undo',
+            'tool',
+          );
         }
         currentContent = prior.content;
         revisionSeq += 1;
@@ -300,14 +311,26 @@ describe('KIT-01-T2 CAS-guarded joy_edit, joy_undo, joy_render, joy_job_cancel',
         undoReceipts.set(key, { digest, receipt });
         return receipt;
       },
-      renderProject: async ({ projectId, expectedRevision, idempotencyKey, preset, format, outputPath, async: asyncMode }) => {
+      renderProject: async ({
+        projectId,
+        expectedRevision,
+        idempotencyKey,
+        preset,
+        format,
+        outputPath,
+        async: asyncMode,
+      }) => {
         const key = `${projectId}:${idempotencyKey}`;
         const digest = JSON.stringify({ expectedRevision, preset, format, outputPath });
         const existing = renderReceipts.get(key);
         if (existing !== undefined) {
           if (existing.digest !== digest) {
             const { JoyMcpError } = await import('./mcp-server.js');
-            throw new JoyMcpError(JOY_MCP_ERROR_CODES.IDEMPOTENCY_CONFLICT, 'Render key conflict', 'tool');
+            throw new JoyMcpError(
+              JOY_MCP_ERROR_CODES.IDEMPOTENCY_CONFLICT,
+              'Render key conflict',
+              'tool',
+            );
           }
           return { ...existing.receipt, replayed: true };
         }
@@ -380,7 +403,11 @@ describe('KIT-01-T2 CAS-guarded joy_edit, joy_undo, joy_render, joy_job_cancel',
         }
         if (job.status === 'completed') {
           const { JoyMcpError } = await import('./mcp-server.js');
-          throw new JoyMcpError(JOY_MCP_ERROR_CODES.JOB_NOT_CANCELLABLE, 'Job already completed', 'tool');
+          throw new JoyMcpError(
+            JOY_MCP_ERROR_CODES.JOB_NOT_CANCELLABLE,
+            'Job already completed',
+            'tool',
+          );
         }
         job.controller.abort();
         job.finish();
@@ -396,7 +423,12 @@ describe('KIT-01-T2 CAS-guarded joy_edit, joy_undo, joy_render, joy_job_cancel',
     return { adapter, publishedFiles, getContent: () => currentContent };
   }
 
-  async function callTool(server: ReturnType<typeof createJoyMcpServer>, id: number, name: string, args: unknown) {
+  async function callTool(
+    server: ReturnType<typeof createJoyMcpServer>,
+    id: number,
+    name: string,
+    args: unknown,
+  ) {
     return await server.handleRequest({
       jsonrpc: '2.0',
       id,
@@ -535,7 +567,11 @@ describe('KIT-01-T2 CAS-guarded joy_edit, joy_undo, joy_render, joy_job_cancel',
     );
     expect(staleRender).toMatchObject({
       isError: true,
-      body: { ok: false, code: JOY_MCP_ERROR_CODES.REVISION_CONFLICT, actualRevision: 'revision-2' },
+      body: {
+        ok: false,
+        code: JOY_MCP_ERROR_CODES.REVISION_CONFLICT,
+        actualRevision: 'revision-2',
+      },
     });
 
     // Escaping output root fails closed
@@ -626,7 +662,9 @@ describe('KIT-01-T2 CAS-guarded joy_edit, joy_undo, joy_render, joy_job_cancel',
 
     // Secret scrubbing verification
     expect(
-      scrubMcpSecrets('Failed with Bearer abcdef123456 and sk-secret12345678 and apiKey=mySecretValue'),
+      scrubMcpSecrets(
+        'Failed with Bearer abcdef123456 and sk-secret12345678 and apiKey=mySecretValue',
+      ),
     ).toBe('Failed with Bearer ***REDACTED*** and ***REDACTED*** and apiKey=***REDACTED***');
   });
 });

@@ -263,7 +263,11 @@ export function createJoyAgentPresenceBridge(
     return monotonic;
   };
 
-  const begin = (revision: number, at = new Date().toISOString(), stepLabel = 'Starting Joy Code run') => {
+  const begin = (
+    revision: number,
+    at = new Date().toISOString(),
+    stepLabel = 'Starting Joy Code run',
+  ) => {
     begun = true;
     terminalDispatched = false;
     lastDispatchedSeq = -1;
@@ -297,8 +301,7 @@ export function createJoyAgentPresenceBridge(
               : input.phase === 'previewing'
                 ? 'preview'
                 : 'activity');
-    const isTerminal =
-      kind === 'completed' || kind === 'cancelled' || kind === 'failed';
+    const isTerminal = kind === 'completed' || kind === 'cancelled' || kind === 'failed';
     if (isTerminal) terminalDispatched = true;
 
     const canStop = isTerminal ? false : (input.canStop ?? true);
@@ -363,7 +366,8 @@ export function createJoyAgentPresenceBridge(
     for (const step of resolution.steps) {
       if (!step.verified) {
         const seq = Math.max(1, nextSeq());
-        const reason = step.diagnosticReason ?? `${step.target.panelId} target could not be verified.`;
+        const reason =
+          step.diagnosticReason ?? `${step.target.panelId} target could not be verified.`;
         const code = step.diagnosticCode ?? 'unverified-target';
         store?.dispatch({
           protocolVersion: 1,

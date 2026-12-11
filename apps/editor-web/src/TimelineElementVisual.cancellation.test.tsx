@@ -181,7 +181,9 @@ it.each(['audio', 'video'] as const)(
       await pending.promise;
       for (let index = 0; index < 4; index += 1) await Promise.resolve();
     });
-    expect(await loadTimelineAssetBlob(scope, 'replacement', async () => undefined)).toBe(freshBlob);
+    expect(await loadTimelineAssetBlob(scope, 'replacement', async () => undefined)).toBe(
+      freshBlob,
+    );
     await act(async () => root.unmount());
     vi.unstubAllGlobals();
   },

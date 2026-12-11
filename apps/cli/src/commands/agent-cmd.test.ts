@@ -1,14 +1,30 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createEmptyEditorProject, DEFAULT_TEXT_STYLE_V1, emptyLookInstancesDocument } from '@joy-media/project-schema';
-import { createProjectFolder, SqliteProjectHeadStore } from '@joy-media/project-persistence/desktop';
+import {
+  createEmptyEditorProject,
+  DEFAULT_TEXT_STYLE_V1,
+  emptyLookInstancesDocument,
+} from '@joy-media/project-schema';
+import {
+  createProjectFolder,
+  SqliteProjectHeadStore,
+} from '@joy-media/project-persistence/desktop';
 import { runCli } from '../cli.js';
 import { resolveAgentConfig } from '../agent/provider.js';
 import { oauthProfileLockPath } from '../agent/oauth-runtime.js';
@@ -1331,7 +1347,10 @@ describe('KIT-01-T3 real joy-media mcp stdio child process', () => {
       });
       expect(await clientA.receive()).toMatchObject({
         id: 3,
-        result: { protocolVersion: '2025-03-26', serverInfo: { name: 'joy-media', version: '1.1.4' } },
+        result: {
+          protocolVersion: '2025-03-26',
+          serverInfo: { name: 'joy-media', version: '1.1.4' },
+        },
       });
       clientA.send({ jsonrpc: '2.0', method: 'notifications/initialized' });
 
@@ -1347,7 +1366,10 @@ describe('KIT-01-T3 real joy-media mcp stdio child process', () => {
       });
       expect(await clientB.receive()).toMatchObject({
         id: 100,
-        result: { protocolVersion: '2024-11-05', serverInfo: { name: 'joy-media', version: '1.1.4' } },
+        result: {
+          protocolVersion: '2024-11-05',
+          serverInfo: { name: 'joy-media', version: '1.1.4' },
+        },
       });
       clientB.send({ jsonrpc: '2.0', method: 'notifications/initialized' });
 

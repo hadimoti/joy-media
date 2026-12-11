@@ -80,12 +80,11 @@ export function includeOwnedAsset(
   const existing = items.findIndex(
     (item) => item.source === undefined && item.asset.id === asset.id,
   );
-  const nextItems =
-    catalogContainsId
-      ? items
-      : existing === -1
-        ? [...items, { asset, derivatives: [] }]
-        : items.map((item, index) => (index === existing ? { ...item, asset } : item));
+  const nextItems = catalogContainsId
+    ? items
+    : existing === -1
+      ? [...items, { asset, derivatives: [] }]
+      : items.map((item, index) => (index === existing ? { ...item, asset } : item));
   return {
     items: nextItems,
     ownedAssetIds: new Set([...ownedAssetIds, asset.id]),
@@ -196,16 +195,22 @@ export function filterAssetLibrary(
   availability: AssetAvailability,
   sort: AssetSort,
 ): readonly AssetLibraryItem[] {
-  const searchTerms = query.normalize('NFC').trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  const searchTerms = query
+    .normalize('NFC')
+    .trim()
+    .toLocaleLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
   return [...items]
     .filter(({ asset }) => category === 'all' || asset.kind === category)
     .filter(({ asset }) => collection === 'browse' || assetCollectionId(asset) === collection)
     .filter(({ asset }) => {
       if (searchTerms.length === 0) return true;
       const tags = (asset.tags ?? []).join(' ');
-      const searchable = `${asset.displayName ?? ''} ${asset.sortName ?? ''} ${asset.id} ${asset.kind} ${asset.descriptor.mimeType} ${tags}`
-        .normalize('NFC')
-        .toLocaleLowerCase();
+      const searchable =
+        `${asset.displayName ?? ''} ${asset.sortName ?? ''} ${asset.id} ${asset.kind} ${asset.descriptor.mimeType} ${tags}`
+          .normalize('NFC')
+          .toLocaleLowerCase();
       return searchTerms.every((term) => searchable.includes(term));
     })
     .filter(({ derivatives }) => {

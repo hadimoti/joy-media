@@ -59,9 +59,7 @@ export interface SpeechGenerationPanelProps {
   /** Registered audio assets from the current project, never filesystem paths. */
   readonly referenceAssets: readonly SpeechReferenceAsset[];
   readonly onLoadConfiguredProfiles?: () => Promise<readonly DesktopProviderProfile[]>;
-  readonly onGenerate: (
-    request: SpeechGenerationRequest,
-  ) => Promise<SpeechGenerationResult>;
+  readonly onGenerate: (request: SpeechGenerationRequest) => Promise<SpeechGenerationResult>;
   readonly onAddCaptions?: (timing: SpeechSynthesisTiming) => void;
   readonly onLoadLibraryReferences?: () => Promise<readonly SpeechLibraryReference[]>;
   readonly onImportLibraryReference?: (
@@ -211,7 +209,7 @@ export function SpeechGenerationPanel({
   );
   const selectedEngine =
     route === 'local'
-      ? engineChoices.find(
+      ? (engineChoices.find(
           (engine) =>
             engine === engineChoice &&
             modelStatus.find((model) => model.modelId === engine)?.state === 'preflight-ready',
@@ -220,7 +218,7 @@ export function SpeechGenerationPanel({
           (engine) =>
             modelStatus.find((model) => model.modelId === engine)?.state === 'preflight-ready',
         ) ??
-        engineChoices[0]
+        engineChoices[0])
       : undefined;
   const selectedEngineStatus = modelStatus.find((model) => model.modelId === selectedEngine);
   const purpose: SpeechConsentRequest['purpose'] =
@@ -498,7 +496,8 @@ export function SpeechGenerationPanel({
             </div>
             {activeProviderProfiles.length === 0 && !providerProfilesLoading && (
               <p className="speech-setup-hint" role="status">
-                No active bound OpenAI-compatible profile is available. Configure and confirm one in Settings.
+                No active bound OpenAI-compatible profile is available. Configure and confirm one in
+                Settings.
               </p>
             )}
             <div className="speech-field-row">
@@ -523,152 +522,164 @@ export function SpeechGenerationPanel({
               </select>
             </div>
             <p className="speech-setup-hint">
-              Only this text, the profile’s saved model and the selected stock voice are sent. Reference audio is never sent.
+              Only this text, the profile’s saved model and the selected stock voice are sent.
+              Reference audio is never sent.
             </p>
           </>
         )}
 
         {route === 'local' && (
           <>
-        <div className="speech-field-row">
-          <label htmlFor={engineId}>Speech engine</label>
-          <select
-            id={engineId}
-            name="engine"
-            value={selectedEngine ?? ''}
-            disabled={busy}
-            onChange={(event) => {
-              const next = event.currentTarget.value as SpeechModelId;
-              setEngineChoice(next);
-              setConsent(false);
-              if (next === 'kokoro-82m') {
-                setReferenceAssetId('');
-              }
-            }}
-          >
-            {engineChoices.map((engine) => {
-              const state =
-                modelStatus.find((model) => model.modelId === engine)?.state ?? 'setup-required';
-              return (
-                <option key={engine} value={engine} disabled={state !== 'preflight-ready'}>
-                  {ENGINE_LABEL[engine]} · {statusText(state)}
-                </option>
-              );
-            })}
-          </select>
-        </div>
-        {selectedEngine === 'chatterbox-fa' && (
-          <p className="speech-license-notice">
-            Chatterbox Persian Expressive by Ramin Mahmoodi - CC-BY-NC-4.0 - for non-commercial use
-            only
-          </p>
-        )}
-        {selectedEngineStatus?.state !== 'preflight-ready' && (
-          <p className="speech-setup-hint" role="status">
-            {selectedEngineStatus?.state === 'unavailable'
-              ? 'The local Worker is unavailable. Start it to check this engine.'
-              : selectedEngineStatus?.state === 'last-observed'
-                ? `Last observed ${selectedEngineStatus.lastObservedState} at ${selectedEngineStatus.lastObservedAt}; current Worker readiness is unconfirmed.`
-                : 'This engine needs local setup. Install it from Local assets and restart JOY Media.'}
-          </p>
-        )}
-
-        <div className="speech-field-row">
-          <label htmlFor={referenceId}>
-            {referenceRequired ? 'Persian reference required' : 'Optional English reference'}
-          </label>
-          <select
-            id={referenceId}
-            name="referenceAssetId"
-            value={referenceAssetId}
-            disabled={busy || selectedEngine === 'kokoro-82m'}
-            required={referenceRequired}
-            onChange={(event) => {
-              setReferenceAssetId(event.currentTarget.value);
-              setConsent(false);
-            }}
-          >
-            <option value="">{referenceRequired ? 'Choose project audio' : 'No reference'}</option>
-            {referenceAssets.map((asset) => (
-              <option value={asset.id} key={asset.id}>
-                {asset.label}
-              </option>
-            ))}
-          </select>
-        </div>
-        {selectedEngine !== 'kokoro-82m' &&
-          onImportLibraryReference !== undefined &&
-          onLoadLibraryReferences !== undefined && (
             <div className="speech-field-row">
-              <label htmlFor={`${referenceId}-library`}>Choose WAV audio from media library</label>
+              <label htmlFor={engineId}>Speech engine</label>
               <select
-                id={`${referenceId}-library`}
-                name="libraryReference"
-                value={librarySelection}
+                id={engineId}
+                name="engine"
+                value={selectedEngine ?? ''}
                 disabled={busy}
                 onChange={(event) => {
-                  setLibrarySelection(event.currentTarget.value);
+                  const next = event.currentTarget.value as SpeechModelId;
+                  setEngineChoice(next);
+                  setConsent(false);
+                  if (next === 'kokoro-82m') {
+                    setReferenceAssetId('');
+                  }
+                }}
+              >
+                {engineChoices.map((engine) => {
+                  const state =
+                    modelStatus.find((model) => model.modelId === engine)?.state ??
+                    'setup-required';
+                  return (
+                    <option key={engine} value={engine} disabled={state !== 'preflight-ready'}>
+                      {ENGINE_LABEL[engine]} · {statusText(state)}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+            {selectedEngine === 'chatterbox-fa' && (
+              <p className="speech-license-notice">
+                Chatterbox Persian Expressive by Ramin Mahmoodi - CC-BY-NC-4.0 - for non-commercial
+                use only
+              </p>
+            )}
+            {selectedEngineStatus?.state !== 'preflight-ready' && (
+              <p className="speech-setup-hint" role="status">
+                {selectedEngineStatus?.state === 'unavailable'
+                  ? 'The local Worker is unavailable. Start it to check this engine.'
+                  : selectedEngineStatus?.state === 'last-observed'
+                    ? `Last observed ${selectedEngineStatus.lastObservedState} at ${selectedEngineStatus.lastObservedAt}; current Worker readiness is unconfirmed.`
+                    : 'This engine needs local setup. Install it from Local assets and restart JOY Media.'}
+              </p>
+            )}
+
+            <div className="speech-field-row">
+              <label htmlFor={referenceId}>
+                {referenceRequired ? 'Persian reference required' : 'Optional English reference'}
+              </label>
+              <select
+                id={referenceId}
+                name="referenceAssetId"
+                value={referenceAssetId}
+                disabled={busy || selectedEngine === 'kokoro-82m'}
+                required={referenceRequired}
+                onChange={(event) => {
+                  setReferenceAssetId(event.currentTarget.value);
                   setConsent(false);
                 }}
               >
-                <option value="">Choose library WAV</option>
-                {libraryReferences.map((item) => (
-                  <option value={item.id} key={item.id}>
-                    {item.label}
+                <option value="">
+                  {referenceRequired ? 'Choose project audio' : 'No reference'}
+                </option>
+                {referenceAssets.map((asset) => (
+                  <option value={asset.id} key={asset.id}>
+                    {asset.label}
                   </option>
                 ))}
               </select>
-              <button
-                type="button"
-                disabled={busy || !libraryReferences.some((item) => item.id === librarySelection)}
-                onClick={() => {
-                  const selected = libraryReferences.find((item) => item.id === librarySelection);
-                  if (selected === undefined) return;
-                  const request = ++libraryRequest.current;
-                  libraryImport.current?.abort();
-                  const controller = new AbortController();
-                  libraryImport.current = controller;
-                  setConsent(false);
-                  setError(undefined);
-                  setLibraryPending(true);
-                  setStatus('Importing the selected reference into this project.');
-                  void onImportLibraryReference(selected, controller.signal)
-                    .then((asset) => {
-                      if (request !== libraryRequest.current) return;
-                      setReferenceAssetId(asset.id);
-                      setConsent(false);
-                      setStatus('Reference imported. Confirm permission before generating speech.');
-                    })
-                    .catch((caught: unknown) => {
-                      if (request !== libraryRequest.current) return;
-                      const message =
-                        caught instanceof Error
-                          ? caught.message
-                          : 'Could not import library audio.';
-                      setError(message);
-                      setStatus(message);
-                    })
-                    .finally(() => {
-                      if (request === libraryRequest.current) {
-                        libraryImport.current = undefined;
-                        setLibraryPending(false);
-                      }
-                    });
-                }}
-              >
-                Import reference
-              </button>
             </div>
-          )}
-        {selectedEngine !== 'kokoro-82m' && (
-          <p className="speech-setup-hint" role="status">
-            {referenceAssets.length === 0
-              ? `${referenceRequired ? 'Persian needs a reference voice: ' : 'To clone a voice: '}import a short, clean recording from the media library or add it to the project, then choose it here. `
-              : ''}
-            A clean recording of 5 to 10 seconds works best; a much longer clip can make the cloned
-            speech less clear.
-          </p>
-        )}
+            {selectedEngine !== 'kokoro-82m' &&
+              onImportLibraryReference !== undefined &&
+              onLoadLibraryReferences !== undefined && (
+                <div className="speech-field-row">
+                  <label htmlFor={`${referenceId}-library`}>
+                    Choose WAV audio from media library
+                  </label>
+                  <select
+                    id={`${referenceId}-library`}
+                    name="libraryReference"
+                    value={librarySelection}
+                    disabled={busy}
+                    onChange={(event) => {
+                      setLibrarySelection(event.currentTarget.value);
+                      setConsent(false);
+                    }}
+                  >
+                    <option value="">Choose library WAV</option>
+                    {libraryReferences.map((item) => (
+                      <option value={item.id} key={item.id}>
+                        {item.label}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={
+                      busy || !libraryReferences.some((item) => item.id === librarySelection)
+                    }
+                    onClick={() => {
+                      const selected = libraryReferences.find(
+                        (item) => item.id === librarySelection,
+                      );
+                      if (selected === undefined) return;
+                      const request = ++libraryRequest.current;
+                      libraryImport.current?.abort();
+                      const controller = new AbortController();
+                      libraryImport.current = controller;
+                      setConsent(false);
+                      setError(undefined);
+                      setLibraryPending(true);
+                      setStatus('Importing the selected reference into this project.');
+                      void onImportLibraryReference(selected, controller.signal)
+                        .then((asset) => {
+                          if (request !== libraryRequest.current) return;
+                          setReferenceAssetId(asset.id);
+                          setConsent(false);
+                          setStatus(
+                            'Reference imported. Confirm permission before generating speech.',
+                          );
+                        })
+                        .catch((caught: unknown) => {
+                          if (request !== libraryRequest.current) return;
+                          const message =
+                            caught instanceof Error
+                              ? caught.message
+                              : 'Could not import library audio.';
+                          setError(message);
+                          setStatus(message);
+                        })
+                        .finally(() => {
+                          if (request === libraryRequest.current) {
+                            libraryImport.current = undefined;
+                            setLibraryPending(false);
+                          }
+                        });
+                    }}
+                  >
+                    Import reference
+                  </button>
+                </div>
+              )}
+            {selectedEngine !== 'kokoro-82m' && (
+              <p className="speech-setup-hint" role="status">
+                {referenceAssets.length === 0
+                  ? `${referenceRequired ? 'Persian needs a reference voice: ' : 'To clone a voice: '}import a short, clean recording from the media library or add it to the project, then choose it here. `
+                  : ''}
+                A clean recording of 5 to 10 seconds works best; a much longer clip can make the
+                cloned speech less clear.
+              </p>
+            )}
           </>
         )}
 

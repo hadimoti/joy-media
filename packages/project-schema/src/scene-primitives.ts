@@ -75,7 +75,9 @@ function assertNonNegativeFinite(value: number, label: string): number {
 
 function assertSegmentCount(value: number, min: number, max: number, label: string): number {
   if (!Number.isSafeInteger(value) || value < min || value > max) {
-    throw new RangeError(`${label} must be an integer between ${min} and ${max} (got ${String(value)}).`);
+    throw new RangeError(
+      `${label} must be an integer between ${min} and ${max} (got ${String(value)}).`,
+    );
   }
   return value;
 }
@@ -539,7 +541,9 @@ export function computeSceneWorldMatrices(
       const node = chain[i]!;
       const localMatrix = trsToColumnMajorMat4(node.translation, node.rotation, node.scale);
       const worldMatrix =
-        node.parentId === null ? localMatrix : mulColumnMajorMat4(result[node.parentId]!.worldMatrix, localMatrix);
+        node.parentId === null
+          ? localMatrix
+          : mulColumnMajorMat4(result[node.parentId]!.worldMatrix, localMatrix);
       result[node.id] = {
         localMatrix,
         worldMatrix,
@@ -765,7 +769,11 @@ export function addPrimitiveNodeToScene(
   return { scene: nextScene, nodeId, meshId, materialId };
 }
 
-export function renameSceneNode(scene: SceneDocumentV1, nodeId: string, name: string): SceneDocumentV1 {
+export function renameSceneNode(
+  scene: SceneDocumentV1,
+  nodeId: string,
+  name: string,
+): SceneDocumentV1 {
   const node = scene.nodes[nodeId];
   if (node === undefined) throw new RangeError(`Unknown scene node "${nodeId}".`);
   const trimmed = name.trim();
@@ -804,7 +812,9 @@ export function reparentSceneNode(
     const visited = new Set<string>();
     while (cursor !== null) {
       if (cursor === nodeId) {
-        throw new RangeError(`Cannot parent "${nodeId}" under descendant "${parentId}" (cycle rejected).`);
+        throw new RangeError(
+          `Cannot parent "${nodeId}" under descendant "${parentId}" (cycle rejected).`,
+        );
       }
       if (visited.has(cursor)) {
         throw new RangeError('Existing scene hierarchy contains a cycle.');
@@ -858,7 +868,19 @@ export function updateSceneNodeTransform(
 export function updateSceneMaterial(
   scene: SceneDocumentV1,
   materialId: string,
-  patch: Partial<Pick<SceneMaterialV1, 'name' | 'color' | 'alpha' | 'alphaMode' | 'metallicFactor' | 'roughnessFactor' | 'emissiveFactor' | 'doubleSided'>>,
+  patch: Partial<
+    Pick<
+      SceneMaterialV1,
+      | 'name'
+      | 'color'
+      | 'alpha'
+      | 'alphaMode'
+      | 'metallicFactor'
+      | 'roughnessFactor'
+      | 'emissiveFactor'
+      | 'doubleSided'
+    >
+  >,
 ): SceneDocumentV1 {
   const mat = scene.materials[materialId];
   if (mat === undefined) throw new RangeError(`Unknown scene material "${materialId}".`);
@@ -870,7 +892,9 @@ export function updateSceneMaterial(
         ...mat,
         ...patch,
         ...(patch.color === undefined ? {} : { color: [...patch.color] }),
-        ...(patch.emissiveFactor === undefined ? {} : { emissiveFactor: [...patch.emissiveFactor] }),
+        ...(patch.emissiveFactor === undefined
+          ? {}
+          : { emissiveFactor: [...patch.emissiveFactor] }),
       },
     },
   };
@@ -1060,7 +1084,13 @@ export function buildBuiltinMitPresetGeometryScene(
       roughnessFactor: 0.85,
     });
     const plinth = addPrimitiveNodeToScene(stageFloor.scene, {
-      spec: { kind: 'cylinder', radiusTop: 0.85, radiusBottom: 0.9, height: 0.18, radialSegments: 32 },
+      spec: {
+        kind: 'cylinder',
+        radiusTop: 0.85,
+        radiusBottom: 0.9,
+        height: 0.18,
+        radialSegments: 32,
+      },
       nodeId: 'plinth',
       meshId: 'plinth-mesh',
       materialId: 'plinth-mat',
@@ -1086,7 +1116,13 @@ export function buildBuiltinMitPresetGeometryScene(
     heroNodeId = hero.nodeId;
   } else if (presetId === 'wayfinder-beacon') {
     const basePlinth = addPrimitiveNodeToScene(base, {
-      spec: { kind: 'cylinder', radiusTop: 0.72, radiusBottom: 0.88, height: 0.24, radialSegments: 24 },
+      spec: {
+        kind: 'cylinder',
+        radiusTop: 0.72,
+        radiusBottom: 0.88,
+        height: 0.24,
+        radialSegments: 24,
+      },
       nodeId: 'beacon-base',
       meshId: 'beacon-base-mesh',
       materialId: 'beacon-slate-mat',
@@ -1097,7 +1133,13 @@ export function buildBuiltinMitPresetGeometryScene(
       roughnessFactor: 0.55,
     });
     const mast = addPrimitiveNodeToScene(basePlinth.scene, {
-      spec: { kind: 'cylinder', radiusTop: 0.16, radiusBottom: 0.22, height: 1.15, radialSegments: 20 },
+      spec: {
+        kind: 'cylinder',
+        radiusTop: 0.16,
+        radiusBottom: 0.22,
+        height: 1.15,
+        radialSegments: 20,
+      },
       nodeId: 'beacon-mast',
       meshId: 'beacon-mast-mesh',
       materialId: 'beacon-alloy-mat',
@@ -1133,7 +1175,13 @@ export function buildBuiltinMitPresetGeometryScene(
       roughnessFactor: 0.22,
     });
     const fin = addPrimitiveNodeToScene(core.scene, {
-      spec: { kind: 'cylinder', radiusTop: 0.08, radiusBottom: 0.28, height: 0.22, radialSegments: 16 },
+      spec: {
+        kind: 'cylinder',
+        radiusTop: 0.08,
+        radiusBottom: 0.28,
+        height: 0.22,
+        radialSegments: 16,
+      },
       nodeId: 'beacon-cap',
       meshId: 'beacon-cap-mesh',
       materialId: 'beacon-collar-mat',
@@ -1168,7 +1216,13 @@ export function buildBuiltinMitPresetGeometryScene(
       roughnessFactor: 0.72,
     });
     const leftPillar = addPrimitiveNodeToScene(backdrop.scene, {
-      spec: { kind: 'cylinder', radiusTop: 0.18, radiusBottom: 0.2, height: 1.55, radialSegments: 18 },
+      spec: {
+        kind: 'cylinder',
+        radiusTop: 0.18,
+        radiusBottom: 0.2,
+        height: 1.55,
+        radialSegments: 18,
+      },
       nodeId: 'stage-pillar-left',
       meshId: 'stage-pillar-left-mesh',
       materialId: 'stage-pillar-mat',
@@ -1180,7 +1234,13 @@ export function buildBuiltinMitPresetGeometryScene(
       roughnessFactor: 0.42,
     });
     const rightPillar = addPrimitiveNodeToScene(leftPillar.scene, {
-      spec: { kind: 'cylinder', radiusTop: 0.18, radiusBottom: 0.2, height: 1.55, radialSegments: 18 },
+      spec: {
+        kind: 'cylinder',
+        radiusTop: 0.18,
+        radiusBottom: 0.2,
+        height: 1.55,
+        radialSegments: 18,
+      },
       nodeId: 'stage-pillar-right',
       meshId: 'stage-pillar-right-mesh',
       materialId: 'stage-pillar-mat',
@@ -1189,7 +1249,13 @@ export function buildBuiltinMitPresetGeometryScene(
       translation: [1.45, 0.855, -0.55],
     });
     const disc = addPrimitiveNodeToScene(rightPillar.scene, {
-      spec: { kind: 'cylinder', radiusTop: 0.82, radiusBottom: 0.88, height: 0.16, radialSegments: 28 },
+      spec: {
+        kind: 'cylinder',
+        radiusTop: 0.82,
+        radiusBottom: 0.88,
+        height: 0.16,
+        radialSegments: 28,
+      },
       nodeId: 'stage-turntable',
       meshId: 'stage-turntable-mesh',
       materialId: 'stage-brass-mat',

@@ -15,8 +15,15 @@ describe('saved timeline CLI queries', () => {
   it('lists both editor rows before the first edit on a native project', async () => {
     const database = sandbox.path('unedited native project.sqlite3');
     const flags = ['--sqlite-path', database, '--format=json'];
-    const created = await sandbox.run(['project', 'create', 'Empty editor', '--native',
-      '--idempotency-key', 'synthetic-empty-editor', ...flags]);
+    const created = await sandbox.run([
+      'project',
+      'create',
+      'Empty editor',
+      '--native',
+      '--idempotency-key',
+      'synthetic-empty-editor',
+      ...flags,
+    ]);
     expect(created.code, created.all).toBe(0);
     const { projectId, revision } = created.json<{
       result: { projectId: string; revision: string };

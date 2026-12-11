@@ -74,7 +74,10 @@ function isPromotableVisualAsset(
   if (assetId === undefined || !Object.hasOwn(visual.assets, assetId)) return false;
   const asset = visual.assets[assetId]!;
   if (asset.kind !== 'image' && asset.kind !== 'video') return false;
-  if (isUnresolvedImportAssetId(asset.id) || asset.originalIdentity?.state === 'unresolved-import') {
+  if (
+    isUnresolvedImportAssetId(asset.id) ||
+    asset.originalIdentity?.state === 'unresolved-import'
+  ) {
     return false;
   }
   return true;
@@ -100,7 +103,12 @@ function defaultTargetTrack(tracks: readonly Track[], requestedTrackId?: string)
   return candidate;
 }
 
-function rangesOverlap(aStart: number, aDuration: number, bStart: number, bDuration: number): boolean {
+function rangesOverlap(
+  aStart: number,
+  aDuration: number,
+  bStart: number,
+  bDuration: number,
+): boolean {
   return aStart < bStart + bDuration && bStart < aStart + aDuration;
 }
 
@@ -163,7 +171,9 @@ export function promoteStoryboardToTimeline(
   }
 
   if (cardsToPromote.length === 0) {
-    throw new RangeError('No storyboard cards with available visual assets were selected for promotion.');
+    throw new RangeError(
+      'No storyboard cards with available visual assets were selected for promotion.',
+    );
   }
 
   const previouslyLinkedIds = new Set(
@@ -188,7 +198,10 @@ export function promoteStoryboardToTimeline(
     );
     baseStartUs = fitsAtEarliest
       ? earliest
-      : unrelatedClips.reduce((maxEnd, clip) => Math.max(maxEnd, clip.startUs + clip.durationUs), 0);
+      : unrelatedClips.reduce(
+          (maxEnd, clip) => Math.max(maxEnd, clip.startUs + clip.durationUs),
+          0,
+        );
   } else {
     baseStartUs = unrelatedClips.reduce(
       (maxEnd, clip) => Math.max(maxEnd, clip.startUs + clip.durationUs),
@@ -206,7 +219,9 @@ export function promoteStoryboardToTimeline(
 
   const existingCompClipIds = new Set(
     composition.tracks.flatMap((t) =>
-      t.clips.filter((clip) => !(t.id === targetTrack.id && previouslyLinkedIds.has(clip.id))).map((c) => c.id),
+      t.clips
+        .filter((clip) => !(t.id === targetTrack.id && previouslyLinkedIds.has(clip.id)))
+        .map((c) => c.id),
     ),
   );
 
@@ -263,7 +278,9 @@ export function promoteStoryboardToTimeline(
     for (const canvasBoard of visualProject.spatialCanvas.boards) {
       for (const node of canvasBoard.nodes) {
         const linked =
-          node.storyboardCardId !== undefined ? promotedByCardId.get(node.storyboardCardId) : undefined;
+          node.storyboardCardId !== undefined
+            ? promotedByCardId.get(node.storyboardCardId)
+            : undefined;
         if (linked === undefined) continue;
         const sourceCard = cardsToPromote.find((c) => c.id === linked.cardId);
         const nextNode: SpatialCanvasNodeV1 = {
@@ -371,12 +388,7 @@ export function syncTimelineToStoryboard(
     const match = clipById.get(card.linkedClipId);
     if (match === undefined) {
       if (!unlinkMissing) return card;
-      const {
-        linkedClipId: _c,
-        linkedTrackId: _t,
-        linkedCompositionId: _comp,
-        ...unlinked
-      } = card;
+      const { linkedClipId: _c, linkedTrackId: _t, linkedCompositionId: _comp, ...unlinked } = card;
       void _c;
       void _t;
       void _comp;

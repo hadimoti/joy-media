@@ -172,7 +172,9 @@ export async function transcribeReferenceCaption(
     readonly allowUnverifiedFallback?: boolean;
     readonly signal?: AbortSignal;
     readonly onProgress?: (percent: number) => void;
-    readonly onWorkerSource?: (source: NonNullable<CaptionTranscriptSourceV1['workerSource']>) => void;
+    readonly onWorkerSource?: (
+      source: NonNullable<CaptionTranscriptSourceV1['workerSource']>,
+    ) => void;
   } = {},
 ): Promise<CaptionDocumentV1> {
   if (options.allowUnverifiedFallback === false && options.workerRequest === undefined)

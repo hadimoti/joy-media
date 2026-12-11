@@ -1,4 +1,8 @@
-type LimiterSetting = { readonly enabled: boolean; readonly ceiling: number; readonly releaseUs: number };
+type LimiterSetting = {
+  readonly enabled: boolean;
+  readonly ceiling: number;
+  readonly releaseUs: number;
+};
 export type PreviewLimiterStatus = 'disabled' | 'loading' | 'active' | 'error';
 type SeekGate = {
   ready: Promise<void>;
@@ -29,8 +33,11 @@ export class PreviewMasterLimiter {
     private readonly input: AudioNode,
     private readonly url: string,
     private readonly report: (status: PreviewLimiterStatus) => void,
-    private readonly createNode: (context: AudioContext, options: AudioWorkletNodeOptions) => AudioWorkletNode =
-      (context, options) => new AudioWorkletNode(context, 'joy-master-limiter', options),
+    private readonly createNode: (
+      context: AudioContext,
+      options: AudioWorkletNodeOptions,
+    ) => AudioWorkletNode = (context, options) =>
+      new AudioWorkletNode(context, 'joy-master-limiter', options),
     private readonly output: AudioNode = context.destination,
   ) {
     this.context.addEventListener('statechange', this.onContextStateChange);
@@ -39,14 +46,23 @@ export class PreviewMasterLimiter {
   private clear(): void {
     const gate = this.seekGate;
     if (gate?.timer !== undefined) clearTimeout(gate.timer);
-    if (gate !== undefined) { gate.timer = undefined; gate.requestId = undefined; gate.acknowledged = false; gate.resuming = false; }
+    if (gate !== undefined) {
+      gate.timer = undefined;
+      gate.requestId = undefined;
+      gate.acknowledged = false;
+      gate.resuming = false;
+    }
     this.input.disconnect();
     const node = this.node;
     this.node = undefined;
     if (node !== undefined) {
       node.onprocessorerror = null;
       node.port.onmessage = null;
-      try { node.port.postMessage({ type: 'dispose' }); } catch { /* already closed */ }
+      try {
+        node.port.postMessage({ type: 'dispose' });
+      } catch {
+        /* already closed */
+      }
       node.disconnect();
       node.port.close();
     }
@@ -62,8 +78,13 @@ export class PreviewMasterLimiter {
   set(setting: LimiterSetting | undefined): void {
     if (this.disposed) return;
     const enabled = setting?.enabled === true;
-    if (enabled && this.setting?.enabled === true &&
-        setting.ceiling === this.setting.ceiling && setting.releaseUs === this.setting.releaseUs) return;
+    if (
+      enabled &&
+      this.setting?.enabled === true &&
+      setting.ceiling === this.setting.ceiling &&
+      setting.releaseUs === this.setting.releaseUs
+    )
+      return;
     const revision = ++this.revision;
     this.setting = enabled ? { ...setting } : undefined;
     this.clear();
@@ -75,32 +96,59 @@ export class PreviewMasterLimiter {
       return;
     }
     this.report('loading');
-    if (!Number.isFinite(setting.ceiling) || setting.ceiling < -120 || setting.ceiling > 0 ||
-        !Number.isSafeInteger(setting.releaseUs) || setting.releaseUs < 0 || this.context.state === 'closed') {
+    if (
+      !Number.isFinite(setting.ceiling) ||
+      setting.ceiling < -120 ||
+      setting.ceiling > 0 ||
+      !Number.isSafeInteger(setting.releaseUs) ||
+      setting.releaseUs < 0 ||
+      this.context.state === 'closed'
+    ) {
       this.fail(revision);
       return;
     }
     const attach = () => {
       if (this.disposed || revision !== this.revision) return;
-      if (this.context.state === 'closed') { this.fail(revision); return; }
+      if (this.context.state === 'closed') {
+        this.fail(revision);
+        return;
+      }
       try {
         const node = this.createNode(this.context, {
-          numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2],
-          channelCount: 2, channelCountMode: 'explicit', channelInterpretation: 'speakers',
+          numberOfInputs: 1,
+          numberOfOutputs: 1,
+          outputChannelCount: [2],
+          channelCount: 2,
+          channelCountMode: 'explicit',
+          channelInterpretation: 'speakers',
           processorOptions: { setting: { ...setting } },
         });
         this.node = node;
         node.onprocessorerror = () => this.fail(revision);
         node.port.onmessage = (event: MessageEvent<unknown>) => {
-          if (this.node !== node || revision !== this.revision || typeof event.data !== 'object' || event.data === null) return;
+          if (
+            this.node !== node ||
+            revision !== this.revision ||
+            typeof event.data !== 'object' ||
+            event.data === null
+          )
+            return;
           const message = event.data as { type?: unknown; id?: unknown };
-          if (message.type === 'error') { this.fail(revision); return; }
+          if (message.type === 'error') {
+            this.fail(revision);
+            return;
+          }
           const gate = this.seekGate;
           if (gate === undefined || message.id !== gate.requestId) return;
           if (message.type === 'resume-ack' && gate.resuming) {
             if (gate.timer !== undefined) clearTimeout(gate.timer);
             this.seekGate = undefined;
-            try { this.input.connect(node); this.report('active'); } catch { this.fail(revision); }
+            try {
+              this.input.connect(node);
+              this.report('active');
+            } catch {
+              this.fail(revision);
+            }
             return;
           }
           if (message.type !== 'reset-ack' || gate.resuming || gate.acknowledged) return;
@@ -112,14 +160,30 @@ export class PreviewMasterLimiter {
         };
         node.connect(this.output);
         if (this.seekGate !== undefined) this.requestReset(this.seekGate, node, revision);
-        else { this.input.connect(node); this.report('active'); }
-      } catch { this.fail(revision); }
+        else {
+          this.input.connect(node);
+          this.report('active');
+        }
+      } catch {
+        this.fail(revision);
+      }
     };
-    if (this.loaded) { attach(); return; }
+    if (this.loaded) {
+      attach();
+      return;
+    }
     try {
-      this.module ??= this.context.audioWorklet.addModule(this.url).then(() => { this.loaded = true; });
-      void this.module.then(attach, () => { this.module = undefined; this.fail(revision); });
-    } catch { this.module = undefined; this.fail(revision); }
+      this.module ??= this.context.audioWorklet.addModule(this.url).then(() => {
+        this.loaded = true;
+      });
+      void this.module.then(attach, () => {
+        this.module = undefined;
+        this.fail(revision);
+      });
+    } catch {
+      this.module = undefined;
+      this.fail(revision);
+    }
   }
 
   private requestReset(gate: SeekGate, node: AudioWorkletNode, revision: number): void {
@@ -131,14 +195,21 @@ export class PreviewMasterLimiter {
     gate.timer = setTimeout(() => {
       if (this.seekGate === gate && gate.requestId === id) this.fail(revision);
     }, 1000);
-    try { node.port.postMessage({ type: 'reset', id }); } catch { this.fail(revision); }
+    try {
+      node.port.postMessage({ type: 'reset', id });
+    } catch {
+      this.fail(revision);
+    }
   }
 
   private finishSeek(gate: SeekGate): void {
     if (this.seekGate !== gate || !gate.finished) return;
     const node = this.node;
     if (node !== undefined && !gate.acknowledged) return;
-    if (node === undefined) { this.seekGate = undefined; return; }
+    if (node === undefined) {
+      this.seekGate = undefined;
+      return;
+    }
     if (gate.resuming) return;
     gate.resuming = true;
     const revision = this.revision;
@@ -147,7 +218,9 @@ export class PreviewMasterLimiter {
     }, 1000);
     try {
       node.port.postMessage({ type: 'resume', id: gate.requestId });
-    } catch { this.fail(revision); }
+    } catch {
+      this.fail(revision);
+    }
   }
 
   /** Gate audio before media synchronization; release only after it completes. */
@@ -158,16 +231,31 @@ export class PreviewMasterLimiter {
       old.resolve();
     }
     let resolve!: () => void;
-    const ready = new Promise<void>((done) => { resolve = done; });
-    const gate: SeekGate = { ready, resolve, finished: false, requestId: undefined,
-      acknowledged: false, resuming: false, timer: undefined };
+    const ready = new Promise<void>((done) => {
+      resolve = done;
+    });
+    const gate: SeekGate = {
+      ready,
+      resolve,
+      finished: false,
+      requestId: undefined,
+      acknowledged: false,
+      resuming: false,
+      timer: undefined,
+    };
     this.seekGate = gate;
     if (this.disposed || this.node === undefined) resolve();
     else {
       this.input.disconnect();
       this.requestReset(gate, this.node, this.revision);
     }
-    return { ready, finish: () => { gate.finished = true; this.finishSeek(gate); } };
+    return {
+      ready,
+      finish: () => {
+        gate.finished = true;
+        this.finishSeek(gate);
+      },
+    };
   }
 
   /** Invalidate asynchronous work immediately, including during React's deferred graph teardown. */

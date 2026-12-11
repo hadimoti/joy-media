@@ -369,11 +369,20 @@ export async function runSpeechJob(options: SpeechRunnerOptions): Promise<Speech
   if (options.cancelled()) throw new SpeechWorkerError('CANCELED', 'Speech job canceled');
   // A partial held-source claim must never fall through to a pathname or download.
   // This only selects the checked descriptor route; it does not attest a project revision.
-  if (options.sourceFd !== undefined || options.sourceBytes !== undefined || options.sourceSha256 !== undefined) {
-    if (!Number.isSafeInteger(options.sourceFd) || options.sourceFd! < 0 ||
-        !Number.isSafeInteger(options.sourceBytes) || options.sourceBytes! < 1 ||
-        options.sourceBytes! > 128 * 1024 * 1024 ||
-        typeof options.sourceSha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(options.sourceSha256))
+  if (
+    options.sourceFd !== undefined ||
+    options.sourceBytes !== undefined ||
+    options.sourceSha256 !== undefined
+  ) {
+    if (
+      !Number.isSafeInteger(options.sourceFd) ||
+      options.sourceFd! < 0 ||
+      !Number.isSafeInteger(options.sourceBytes) ||
+      options.sourceBytes! < 1 ||
+      options.sourceBytes! > 128 * 1024 * 1024 ||
+      typeof options.sourceSha256 !== 'string' ||
+      !/^[a-f0-9]{64}$/u.test(options.sourceSha256)
+    )
       throw new SpeechWorkerError('SOURCE_UNAVAILABLE', 'Speech source is unavailable');
   }
   const purpose = synthesize?.purpose ?? 'general';
@@ -394,7 +403,9 @@ export async function runSpeechJob(options: SpeechRunnerOptions): Promise<Speech
       'Chatterbox Fa is restricted to personal noncommercial use',
     );
   const hasReferenceSource =
-    options.assetId !== undefined || options.sourcePath !== undefined || options.sourceFd !== undefined;
+    options.assetId !== undefined ||
+    options.sourcePath !== undefined ||
+    options.sourceFd !== undefined;
   if (synthesize !== undefined) {
     normalizeSpeechInputText(synthesize.text);
     validateSpeechRequestCompatibility({
@@ -490,12 +501,16 @@ export async function runSpeechJob(options: SpeechRunnerOptions): Promise<Speech
       if (transcribe !== undefined && sourcePath === undefined)
         throw new SpeechWorkerError('SOURCE_UNAVAILABLE', 'Speech source is unavailable');
       const sourceInput =
-        sourcePath !== undefined && (transcribe !== undefined || options.cloningConsent !== undefined)
+        sourcePath !== undefined &&
+        (transcribe !== undefined || options.cloningConsent !== undefined)
           ? await hashSpeechSource(sourcePath, options.cancelled)
           : undefined;
       if (synthesize !== undefined && options.cloningConsent !== undefined) {
         if (sourceInput === undefined) {
-          throw new SpeechWorkerError('SOURCE_UNAVAILABLE', 'Speech cloning reference audio is unavailable');
+          throw new SpeechWorkerError(
+            'SOURCE_UNAVAILABLE',
+            'Speech cloning reference audio is unavailable',
+          );
         }
         if (
           options.cloningConsent.referenceSha256 !== undefined &&
@@ -561,17 +576,30 @@ export async function runSpeechJob(options: SpeechRunnerOptions): Promise<Speech
           throw new SpeechWorkerError('SOURCE_UNAVAILABLE', 'Speech source is unavailable');
         const after = await hashSpeechSource(sourcePath, options.cancelled);
         if (after.sha256 !== sourceInput.sha256 || after.bytes !== sourceInput.bytes)
-          throw new SpeechWorkerError('SOURCE_UNAVAILABLE', 'Speech source changed during transcription');
+          throw new SpeechWorkerError(
+            'SOURCE_UNAVAILABLE',
+            'Speech source changed during transcription',
+          );
         if (options.cancelled()) throw new SpeechWorkerError('CANCELED', 'Speech job canceled');
         // The runner's own receipt is discarded; oversized results remain compatible but unbound.
-        const receipt = { version: 1, ...sourceInput, jobId: options.jobId,
-          ...(options.assetId === undefined ? {} : { assetId: options.assetId }) };
+        const receipt = {
+          version: 1,
+          ...sourceInput,
+          jobId: options.jobId,
+          ...(options.assetId === undefined ? {} : { assetId: options.assetId }),
+        };
         // Explicitly whitelist the validated fields, even if the parser later retains extras.
-        const canonical = { language: parsed.language, words: parsed.words,
-          speakers: parsed.speakers, provenance: parsed.provenance };
+        const canonical = {
+          language: parsed.language,
+          words: parsed.words,
+          speakers: parsed.speakers,
+          provenance: parsed.provenance,
+        };
         const withReceipt = Buffer.from(JSON.stringify({ ...canonical, sourceInput: receipt }));
-        const published = withReceipt.byteLength <= SPEECH_TRANSCRIPT_MAX_BYTES
-          ? withReceipt : Buffer.from(JSON.stringify(canonical));
+        const published =
+          withReceipt.byteLength <= SPEECH_TRANSCRIPT_MAX_BYTES
+            ? withReceipt
+            : Buffer.from(JSON.stringify(canonical));
         if (published.byteLength > SPEECH_TRANSCRIPT_MAX_BYTES)
           throw new Error('speech runner output exceeds its byte limit');
         const tempPath = join(outputDir, 'transcript-published.tmp');

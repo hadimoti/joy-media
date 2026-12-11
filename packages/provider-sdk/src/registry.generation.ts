@@ -31,9 +31,7 @@ export type VisualGenerationModeSupport =
       readonly supported: false;
       readonly mode: VisualGenerationMode;
       readonly reasonCode:
-        | 'MODE_UNSUPPORTED_BY_PROVIDER'
-        | 'PROVIDER_UNCONFIGURED'
-        | 'REMOVED_JOY_ACCOUNT';
+        'MODE_UNSUPPORTED_BY_PROVIDER' | 'PROVIDER_UNCONFIGURED' | 'REMOVED_JOY_ACCOUNT';
       readonly reason: string;
     };
 
@@ -260,8 +258,20 @@ interface NodeFsSyncModule {
   mkdirSync(path: string, options?: { readonly recursive?: boolean }): void;
   openSync(path: string, flags: number, mode?: number): number;
   fstatSync(fd: number): { isFile(): boolean; size: number };
-  writeSync(fd: number, buffer: Uint8Array, offset?: number, length?: number, position?: number): number;
-  readSync(fd: number, buffer: Uint8Array, offset: number, length: number, position: number): number;
+  writeSync(
+    fd: number,
+    buffer: Uint8Array,
+    offset?: number,
+    length?: number,
+    position?: number,
+  ): number;
+  readSync(
+    fd: number,
+    buffer: Uint8Array,
+    offset: number,
+    length: number,
+    position: number,
+  ): number;
   fsyncSync(fd: number): void;
   closeSync(fd: number): void;
   renameSync(oldPath: string, newPath: string): void;
@@ -299,7 +309,9 @@ export async function sha256HexBytes(bytes: Uint8Array): Promise<string> {
     const view = new Uint8Array(bytes.byteLength);
     view.set(bytes);
     const digest = await subtle.digest('SHA-256', view.buffer);
-    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join(
+      '',
+    );
   }
   const nodeCrypto = getNodeModule<NodeCryptoHashModule>('node:crypto');
   if (nodeCrypto !== undefined) {
@@ -409,7 +421,9 @@ export function getVisualGenerationCapabilities(
           {
             supported: true,
             mode,
-            routeLabel: localOnly ? `Local engine (${providerId})` : `Custom endpoint (${providerId})`,
+            routeLabel: localOnly
+              ? `Local engine (${providerId})`
+              : `Custom endpoint (${providerId})`,
             modelId: options.customModelIds?.[mode] ?? `${providerId}-${mode}`,
             localOnly,
             billable: !localOnly,
@@ -521,7 +535,9 @@ export function enforceOutsideMaskPreservation(
       rgba[base + 3] = candidateRgba[base + 3] ?? 0;
     } else {
       const weight = alpha / 255;
-      rgba[base] = Math.round((sourceRgba[base] ?? 0) * (1 - weight) + (candidateRgba[base] ?? 0) * weight);
+      rgba[base] = Math.round(
+        (sourceRgba[base] ?? 0) * (1 - weight) + (candidateRgba[base] ?? 0) * weight,
+      );
       rgba[base + 1] = Math.round(
         (sourceRgba[base + 1] ?? 0) * (1 - weight) + (candidateRgba[base + 1] ?? 0) * weight,
       );
@@ -657,7 +673,9 @@ export function createAtomicNodeProjectMediaSink(projectRoot: string): ProjectMe
             throw new Error(`Refusing symbolic link path '${safeRel}'.`);
           }
           if (!allowRegularFile || !leafStat.isFile()) {
-            throw new Error(`Storage confinement refused unexpected existing entry for '${safeRel}'.`);
+            throw new Error(
+              `Storage confinement refused unexpected existing entry for '${safeRel}'.`,
+            );
           }
         } catch (error) {
           if ((error as { readonly code?: string }).code !== 'ENOENT') throw error;
@@ -676,7 +694,9 @@ export function createAtomicNodeProjectMediaSink(projectRoot: string): ProjectMe
         );
         try {
           if (!fs.fstatSync(writeFd).isFile()) {
-            throw new Error(`Storage confinement refused non-regular staging descriptor for '${safeRel}'.`);
+            throw new Error(
+              `Storage confinement refused non-regular staging descriptor for '${safeRel}'.`,
+            );
           }
           let offset = 0;
           while (offset < input.bytes.byteLength) {
@@ -706,7 +726,9 @@ export function createAtomicNodeProjectMediaSink(projectRoot: string): ProjectMe
         try {
           const readStat = fs.fstatSync(readFd);
           if (!readStat.isFile()) {
-            throw new Error(`Storage confinement refused non-regular destination descriptor for '${safeRel}'.`);
+            throw new Error(
+              `Storage confinement refused non-regular destination descriptor for '${safeRel}'.`,
+            );
           }
           const chunk = new Uint8Array(65_536);
           if (nodeCrypto !== undefined) {
@@ -936,10 +958,7 @@ export async function executeVisualGeneration(options: {
         );
       }
       if (ref.bytes.byteLength === 0) {
-        return failPreflight(
-          'INVALID_GENERATION_INPUT',
-          `Reference image '${ref.id}' is empty.`,
-        );
+        return failPreflight('INVALID_GENERATION_INPUT', `Reference image '${ref.id}' is empty.`);
       }
       referenceImageSha256s.push(await sha256HexBytes(ref.bytes));
       referenceSubjectKinds.push(ref.subjectKind);

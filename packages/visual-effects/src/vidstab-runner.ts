@@ -53,7 +53,10 @@ function isRelativeWithin(base: string, target: string): boolean {
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
 
-function isWithinAllowedRoots(candidate: string, allowedRoots: readonly string[] | undefined): boolean {
+function isWithinAllowedRoots(
+  candidate: string,
+  allowedRoots: readonly string[] | undefined,
+): boolean {
   if (!allowedRoots || allowedRoots.length === 0) return true;
   const resolvedCandidate = resolve(candidate);
   return allowedRoots.some((root) => {
@@ -83,7 +86,10 @@ function matchingAllowedRootBase(
 
 function assertCleanPathString(value: string, label: string): void {
   if (!value || value.includes('\0') || /[\r\n]/.test(value)) {
-    throw new PathRejectionError('INVALID_PATH', `${label} path is empty or contains illegal characters`);
+    throw new PathRejectionError(
+      'INVALID_PATH',
+      `${label} path is empty or contains illegal characters`,
+    );
   }
 }
 
@@ -97,10 +103,7 @@ class PathRejectionError extends Error {
   }
 }
 
-function assertNoSymlinkParentComponents(
-  parentDir: string,
-  baseDir: string | undefined,
-): void {
+function assertNoSymlinkParentComponents(parentDir: string, baseDir: string | undefined): void {
   if (baseDir === undefined) {
     let parentLstat: ReturnType<typeof lstatSync>;
     try {
@@ -109,13 +112,19 @@ function assertNoSymlinkParentComponents(
       throw new PathRejectionError('INVALID_PATH', `Parent directory does not exist: ${parentDir}`);
     }
     if (parentLstat.isSymbolicLink() || !parentLstat.isDirectory()) {
-      throw new PathRejectionError('SYMLINK_REJECTED', `Parent directory must not be a symlink: ${parentDir}`);
+      throw new PathRejectionError(
+        'SYMLINK_REJECTED',
+        `Parent directory must not be a symlink: ${parentDir}`,
+      );
     }
     return;
   }
   const rel = relative(baseDir, parentDir);
   if (rel.startsWith('..') || isAbsolute(rel)) {
-    throw new PathRejectionError('INVALID_PATH', `Parent directory is outside allowed roots: ${parentDir}`);
+    throw new PathRejectionError(
+      'INVALID_PATH',
+      `Parent directory is outside allowed roots: ${parentDir}`,
+    );
   }
   if (rel === '') return;
   let cursor = baseDir;
@@ -125,13 +134,22 @@ function assertNoSymlinkParentComponents(
     try {
       segStat = lstatSync(cursor);
     } catch {
-      throw new PathRejectionError('INVALID_PATH', `Parent directory component does not exist: ${cursor}`);
+      throw new PathRejectionError(
+        'INVALID_PATH',
+        `Parent directory component does not exist: ${cursor}`,
+      );
     }
     if (segStat.isSymbolicLink()) {
-      throw new PathRejectionError('SYMLINK_REJECTED', `Parent directory must not be a symlink: ${cursor}`);
+      throw new PathRejectionError(
+        'SYMLINK_REJECTED',
+        `Parent directory must not be a symlink: ${cursor}`,
+      );
     }
     if (!segStat.isDirectory()) {
-      throw new PathRejectionError('INVALID_PATH', `Parent path component is not a directory: ${cursor}`);
+      throw new PathRejectionError(
+        'INVALID_PATH',
+        `Parent path component is not a directory: ${cursor}`,
+      );
     }
   }
 }
@@ -144,7 +162,10 @@ function verifyConfinedRegularInput(
   const resolved = resolve(inputPath);
   const rootMatch = matchingAllowedRootBase(resolved, allowedRoots);
   if (allowedRoots && allowedRoots.length > 0 && rootMatch === undefined) {
-    throw new PathRejectionError('INVALID_PATH', `Input path is outside allowed roots: ${resolved}`);
+    throw new PathRejectionError(
+      'INVALID_PATH',
+      `Input path is outside allowed roots: ${resolved}`,
+    );
   }
   assertNoSymlinkParentComponents(dirname(resolved), rootMatch?.baseDir);
   let statBefore: ReturnType<typeof lstatSync>;
@@ -154,14 +175,20 @@ function verifyConfinedRegularInput(
     throw new PathRejectionError('INVALID_PATH', `Input clip does not exist: ${resolved}`);
   }
   if (statBefore.isSymbolicLink()) {
-    throw new PathRejectionError('SYMLINK_REJECTED', `Input clip must not be a symlink: ${resolved}`);
+    throw new PathRejectionError(
+      'SYMLINK_REJECTED',
+      `Input clip must not be a symlink: ${resolved}`,
+    );
   }
   if (!statBefore.isFile()) {
     throw new PathRejectionError('INVALID_PATH', `Input clip is not a regular file: ${resolved}`);
   }
   const canonical = realpathSync(resolved);
   if (!isWithinAllowedRoots(canonical, allowedRoots)) {
-    throw new PathRejectionError('SYMLINK_REJECTED', `Input path resolves outside allowed roots: ${canonical}`);
+    throw new PathRejectionError(
+      'SYMLINK_REJECTED',
+      `Input path resolves outside allowed roots: ${canonical}`,
+    );
   }
   // Open with O_NOFOLLOW and verify descriptor-level fstat identity matches pre-open lstat.
   const noFollow = (constants as { readonly O_NOFOLLOW?: number }).O_NOFOLLOW ?? 0;
@@ -170,7 +197,10 @@ function verifyConfinedRegularInput(
     fd = openSync(canonical, constants.O_RDONLY | noFollow);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ELOOP') {
-      throw new PathRejectionError('SYMLINK_REJECTED', `Input clip must not be a symlink: ${canonical}`);
+      throw new PathRejectionError(
+        'SYMLINK_REJECTED',
+        `Input clip must not be a symlink: ${canonical}`,
+      );
     }
     throw new PathRejectionError('INVALID_PATH', `Cannot open input clip: ${canonical}`);
   }
@@ -183,7 +213,10 @@ function verifyConfinedRegularInput(
       opened.size !== statBefore.size ||
       opened.mtimeNs !== statBefore.mtimeNs
     ) {
-      throw new PathRejectionError('SYMLINK_REJECTED', 'Input file identity changed during verification');
+      throw new PathRejectionError(
+        'SYMLINK_REJECTED',
+        'Input file identity changed during verification',
+      );
     }
   } finally {
     closeSync(fd);
@@ -199,7 +232,10 @@ function verifyConfinedOutputPath(
   const resolved = resolve(outputPath);
   const rootMatch = matchingAllowedRootBase(resolved, allowedRoots);
   if (allowedRoots && allowedRoots.length > 0 && rootMatch === undefined) {
-    throw new PathRejectionError('INVALID_PATH', `Output path is outside allowed roots: ${resolved}`);
+    throw new PathRejectionError(
+      'INVALID_PATH',
+      `Output path is outside allowed roots: ${resolved}`,
+    );
   }
   const parent = dirname(resolved);
   assertNoSymlinkParentComponents(parent, rootMatch?.baseDir);
@@ -209,25 +245,40 @@ function verifyConfinedOutputPath(
     try {
       parentLstat = lstatSync(parent);
     } catch {
-      throw new PathRejectionError('INVALID_PATH', `Output parent directory does not exist: ${parent}`);
+      throw new PathRejectionError(
+        'INVALID_PATH',
+        `Output parent directory does not exist: ${parent}`,
+      );
     }
     if (parentLstat.isSymbolicLink() || !parentLstat.isDirectory()) {
-      throw new PathRejectionError('SYMLINK_REJECTED', `Output parent must be a real non-symlink directory: ${parent}`);
+      throw new PathRejectionError(
+        'SYMLINK_REJECTED',
+        `Output parent must be a real non-symlink directory: ${parent}`,
+      );
     }
   }
   let canonicalParent: string;
   try {
     canonicalParent = realpathSync(parent);
   } catch {
-    throw new PathRejectionError('INVALID_PATH', `Output parent directory does not exist: ${parent}`);
+    throw new PathRejectionError(
+      'INVALID_PATH',
+      `Output parent directory does not exist: ${parent}`,
+    );
   }
   if (!isWithinAllowedRoots(canonicalParent, allowedRoots)) {
-    throw new PathRejectionError('SYMLINK_REJECTED', `Output parent traverses outside allowed roots: ${canonicalParent}`);
+    throw new PathRejectionError(
+      'SYMLINK_REJECTED',
+      `Output parent traverses outside allowed roots: ${canonicalParent}`,
+    );
   }
   try {
     const existing = lstatSync(resolved);
     if (existing.isSymbolicLink()) {
-      throw new PathRejectionError('SYMLINK_REJECTED', `Output target must not be a symlink: ${resolved}`);
+      throw new PathRejectionError(
+        'SYMLINK_REJECTED',
+        `Output target must not be a symlink: ${resolved}`,
+      );
     }
   } catch (error) {
     if (error instanceof PathRejectionError) throw error;
@@ -238,7 +289,10 @@ function verifyConfinedOutputPath(
   return join(canonicalParent, basename(resolved));
 }
 
-function probeFfmpegFilters(ffmpegBin: string, timeoutMs: number): AvailableFfmpegFilters | undefined {
+function probeFfmpegFilters(
+  ffmpegBin: string,
+  timeoutMs: number,
+): AvailableFfmpegFilters | undefined {
   const res = spawnSync(ffmpegBin, ['-hide_banner', '-filters'], {
     windowsHide: true,
     timeout: timeoutMs,
@@ -260,7 +314,9 @@ function probeFfmpegFilters(ffmpegBin: string, timeoutMs: number): AvailableFfmp
  * confined disposable `.trf` -> `vidstabtransform` + optional `unsharp`).
  * Always cleans up its disposable temp directory.
  */
-export async function stabilizeClipWithVidstab(params: StabilizeClipParams): Promise<VidstabResult> {
+export async function stabilizeClipWithVidstab(
+  params: StabilizeClipParams,
+): Promise<VidstabResult> {
   const ffmpegBin = params.ffmpegBin ?? 'ffmpeg';
   const timeoutMs = params.timeoutMs ?? 60_000;
   const options = normalizeVidstabOptions(params.options);
@@ -310,7 +366,10 @@ export async function stabilizeClipWithVidstab(params: StabilizeClipParams): Pro
   const tempBase = params.tempParentDir ?? tmpdir();
   mkdirSync(tempBase, { recursive: true });
   const tempDir = mkdtempSync(join(tempBase, 'joy-vidstab-'));
-  const stagedOutput = join(dirname(verifiedOutput), `.joy-stab-${process.pid}-${Date.now()}-${basename(verifiedOutput)}`);
+  const stagedOutput = join(
+    dirname(verifiedOutput),
+    `.joy-stab-${process.pid}-${Date.now()}-${basename(verifiedOutput)}`,
+  );
 
   // Pass relative transforms filename with cwd=tempDir so Windows drive colons never enter filtergraph args.
   const detectFilter = buildVidstabDetectFilter(TRANSFORMS_FILENAME, options);
@@ -325,8 +384,27 @@ export async function stabilizeClipWithVidstab(params: StabilizeClipParams): Pro
   try {
     const pass1 = spawnSync(
       ffmpegBin,
-      ['-hide_banner', '-loglevel', 'error', '-y', '-i', verifiedInput, '-vf', detectFilter, '-f', 'null', '-'],
-      { cwd: tempDir, windowsHide: true, timeout: timeoutMs, encoding: 'utf8', shell: false, maxBuffer: 4 * 1024 * 1024 },
+      [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-y',
+        '-i',
+        verifiedInput,
+        '-vf',
+        detectFilter,
+        '-f',
+        'null',
+        '-',
+      ],
+      {
+        cwd: tempDir,
+        windowsHide: true,
+        timeout: timeoutMs,
+        encoding: 'utf8',
+        shell: false,
+        maxBuffer: 4 * 1024 * 1024,
+      },
     );
     if (pass1.error || pass1.status !== 0) {
       return {
@@ -339,7 +417,16 @@ export async function stabilizeClipWithVidstab(params: StabilizeClipParams): Pro
       };
     }
 
-    const codecArgs = params.codecArgs ?? ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '18', '-c:a', 'copy'];
+    const codecArgs = params.codecArgs ?? [
+      '-c:v',
+      'libx264',
+      '-pix_fmt',
+      'yuv420p',
+      '-crf',
+      '18',
+      '-c:a',
+      'copy',
+    ];
     const pass2 = spawnSync(
       ffmpegBin,
       [
@@ -354,7 +441,14 @@ export async function stabilizeClipWithVidstab(params: StabilizeClipParams): Pro
         ...codecArgs,
         stagedOutput,
       ],
-      { cwd: tempDir, windowsHide: true, timeout: timeoutMs, encoding: 'utf8', shell: false, maxBuffer: 4 * 1024 * 1024 },
+      {
+        cwd: tempDir,
+        windowsHide: true,
+        timeout: timeoutMs,
+        encoding: 'utf8',
+        shell: false,
+        maxBuffer: 4 * 1024 * 1024,
+      },
     );
     if (pass2.error || pass2.status !== 0) {
       return {

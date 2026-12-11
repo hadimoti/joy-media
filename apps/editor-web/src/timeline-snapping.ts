@@ -1,4 +1,9 @@
-import { frameIndexAtUs, frameStartUs, rational, type Composition } from '@joy-media/project-schema';
+import {
+  frameIndexAtUs,
+  frameStartUs,
+  rational,
+  type Composition,
+} from '@joy-media/project-schema';
 
 /** Default screen tolerance in pixels for snapping to timeline anchors. */
 export const DEFAULT_SNAP_THRESHOLD_PX = 8;
@@ -17,7 +22,10 @@ export interface TimelineSnapOptions {
 }
 
 /** Nearest exact frame start; a time halfway between two frames picks the earlier one. */
-function nearestFrameStartUs(timeUs: number, frameRate: { readonly num: number; readonly den: number }): number {
+function nearestFrameStartUs(
+  timeUs: number,
+  frameRate: { readonly num: number; readonly den: number },
+): number {
   const rate = rational(frameRate.num, frameRate.den);
   const index = frameIndexAtUs(Math.max(0, Math.floor(timeUs)), rate);
   const lower = frameStartUs(index, rate);

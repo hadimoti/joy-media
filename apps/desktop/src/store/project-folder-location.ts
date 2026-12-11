@@ -10,7 +10,12 @@ export interface DesktopProjectFolderLocationInput {
   readonly homeDirectory: () => string;
 }
 function readOr(read: () => string, fallback: () => string): string {
-  try { const value = read(); if (value.trim()) return value; } catch { /* use OS fallback */ }
+  try {
+    const value = read();
+    if (value.trim()) return value;
+  } catch {
+    /* use OS fallback */
+  }
   return fallback();
 }
 export function desktopProjectFoldersDirectory(input: DesktopProjectFolderLocationInput): string {
@@ -20,10 +25,14 @@ export function desktopProjectFoldersDirectory(input: DesktopProjectFolderLocati
     ...(input.configuredRoot === undefined ? {} : { configuredRoot: input.configuredRoot }),
     isPackaged: input.isPackaged,
     ...(!input.isPackaged && input.environment['JOY_PROJECTS_DIR'] !== undefined
-      ? { developmentOverride: input.environment['JOY_PROJECTS_DIR'] } : {}),
+      ? { developmentOverride: input.environment['JOY_PROJECTS_DIR'] }
+      : {}),
     documentsDirectory: readOr(input.documentsDirectory, () => join(home(), 'Documents')),
     homeDirectory: home(),
-    oneDriveRoots: [input.environment['OneDrive'], input.environment['OneDriveConsumer'],
-      input.environment['OneDriveCommercial']].filter((value): value is string => typeof value === 'string'),
+    oneDriveRoots: [
+      input.environment['OneDrive'],
+      input.environment['OneDriveConsumer'],
+      input.environment['OneDriveCommercial'],
+    ].filter((value): value is string => typeof value === 'string'),
   });
 }

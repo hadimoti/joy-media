@@ -109,7 +109,8 @@ function snapshot(row: JobRow) {
   // Older cancelled rows erased cleanup errors and cannot prove cancellation.
   const unconfirmedCancellation = row.state === 'cancelled' && row.cancellation_confirmed !== 1;
   const interrupted =
-    unconfirmedCancellation || workerExited ||
+    unconfirmedCancellation ||
+    workerExited ||
     (active && row.worker_pid == null && Date.now() - row.updated_at > INTERRUPTED_AFTER_MS);
   return {
     version: 1,
@@ -117,13 +118,14 @@ function snapshot(row: JobRow) {
     jobId: row.id,
     projectId: row.project_id,
     baseRevision: row.revision,
-    state: cancellationError !== null
-      ? ('failed' as const)
-      : interrupted
-        ? ('interrupted' as const)
-        : row.state === 'running' && row.publication_claimed === 1
-          ? ('publishing' as const)
-          : row.state,
+    state:
+      cancellationError !== null
+        ? ('failed' as const)
+        : interrupted
+          ? ('interrupted' as const)
+          : row.state === 'running' && row.publication_claimed === 1
+            ? ('publishing' as const)
+            : row.state,
     createdAt: new Date(row.created_at).toISOString(),
     updatedAt: new Date(row.updated_at).toISOString(),
     output: row.output,
@@ -276,7 +278,9 @@ async function enqueueRender(
     flags.replace ||
     flags.apply
   )
-    throw usageFailure('Use job start --project <id> --output <file.mp4> --idempotency-key <key> [--start <seconds> --end <seconds>].');
+    throw usageFailure(
+      'Use job start --project <id> --output <file.mp4> --idempotency-key <key> [--start <seconds> --end <seconds>].',
+    );
   if (resolveWindowsRenderRuntime(import.meta.url) === undefined)
     throw new CommandFailure(
       'ENCODER_UNAVAILABLE',
@@ -310,7 +314,19 @@ async function enqueueRender(
       WHERE EXISTS (SELECT 1 FROM project_heads WHERE project_id = ?)
       ON CONFLICT(project_id, request_key) DO NOTHING
     `,
-    ).run(id, projectId, key, head.revision, preset, output, flags.start ?? null, flags.end ?? null, now, now, projectId);
+    ).run(
+      id,
+      projectId,
+      key,
+      head.revision,
+      preset,
+      output,
+      flags.start ?? null,
+      flags.end ?? null,
+      now,
+      now,
+      projectId,
+    );
     row = selectByKey();
     if (row === undefined)
       throw new CommandFailure('PROJECT_HEAD_NOT_FOUND', 'The saved project was not found.');
@@ -389,7 +405,9 @@ async function runWorker(
       }
     } catch {
       controlFailure = true;
-      controller.abort(new CommandFailure('JOB_STATE_UNAVAILABLE', 'The render job state is unavailable.'));
+      controller.abort(
+        new CommandFailure('JOB_STATE_UNAVAILABLE', 'The render job state is unavailable.'),
+      );
     }
   };
   const claimPublication = () => {

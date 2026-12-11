@@ -15,10 +15,7 @@ import type {
 } from './scene-validators.js';
 import { validateSceneDocumentV1, type SceneDocumentV1 } from './v1.js';
 
-export const HUMANOID_ARCHETYPE_IDS = [
-  'proportioned-human',
-  'stylized-character',
-] as const;
+export const HUMANOID_ARCHETYPE_IDS = ['proportioned-human', 'stylized-character'] as const;
 
 export type HumanoidArchetypeId = (typeof HUMANOID_ARCHETYPE_IDS)[number];
 
@@ -148,7 +145,7 @@ const ARCHETYPE_PROFILES: Readonly<Record<HumanoidArchetypeId, ArchetypeProfile>
     headScaleZ: 1.26,
     noseProjection: 0.044,
     browProjection: 0.018,
-    chinProjection: 0.020,
+    chinProjection: 0.02,
     shoulderWidthScale: 1.12,
     waistWidthScale: 0.91,
     chestDepthScale: 1.08,
@@ -200,10 +197,7 @@ function blendWeights(
   ]);
 }
 
-function buildArchetypeJoints(
-  profile: ArchetypeProfile,
-  widthScale = 1,
-): BipedJointV1[] {
+function buildArchetypeJoints(profile: ArchetypeProfile, widthScale = 1): BipedJointV1[] {
   const wx = Math.max(0.7, Math.min(1.35, widthScale));
   const kneeLocalY = profile.kneeY - (profile.pelvisY + profile.hipLocalY);
   const ankleLocalY = profile.ankleY - profile.kneeY;
@@ -214,10 +208,28 @@ function buildArchetypeJoints(
     readonly role?: BipedJointRole;
     readonly translation: SceneVector3;
   }[] = [
-    { id: 'hips', parentId: null, name: 'Hips', role: 'hips', translation: [0, profile.pelvisY, 0] },
-    { id: 'spine', parentId: 'hips', name: 'Spine', role: 'spine', translation: [0, profile.spineLocalY, 0] },
+    {
+      id: 'hips',
+      parentId: null,
+      name: 'Hips',
+      role: 'hips',
+      translation: [0, profile.pelvisY, 0],
+    },
+    {
+      id: 'spine',
+      parentId: 'hips',
+      name: 'Spine',
+      role: 'spine',
+      translation: [0, profile.spineLocalY, 0],
+    },
     { id: 'neck', parentId: 'spine', name: 'Neck', translation: [0, profile.neckLocalY, 0.008] },
-    { id: 'head', parentId: 'neck', name: 'Head', role: 'head', translation: [0, profile.headLocalY, 0.008] },
+    {
+      id: 'head',
+      parentId: 'neck',
+      name: 'Head',
+      role: 'head',
+      translation: [0, profile.headLocalY, 0.008],
+    },
     {
       id: 'leftShoulder',
       parentId: 'spine',
@@ -267,8 +279,20 @@ function buildArchetypeJoints(
       role: 'leftUpperLeg',
       translation: [profile.hipX * wx, profile.hipLocalY, 0],
     },
-    { id: 'leftKnee', parentId: 'leftHip', name: 'Left Knee', role: 'leftLowerLeg', translation: [0, kneeLocalY, 0.006] },
-    { id: 'leftAnkle', parentId: 'leftKnee', name: 'Left Ankle', role: 'leftFoot', translation: [0, ankleLocalY, -0.006] },
+    {
+      id: 'leftKnee',
+      parentId: 'leftHip',
+      name: 'Left Knee',
+      role: 'leftLowerLeg',
+      translation: [0, kneeLocalY, 0.006],
+    },
+    {
+      id: 'leftAnkle',
+      parentId: 'leftKnee',
+      name: 'Left Ankle',
+      role: 'leftFoot',
+      translation: [0, ankleLocalY, -0.006],
+    },
     {
       id: 'rightHip',
       parentId: 'hips',
@@ -276,8 +300,20 @@ function buildArchetypeJoints(
       role: 'rightUpperLeg',
       translation: [-profile.hipX * wx, profile.hipLocalY, 0],
     },
-    { id: 'rightKnee', parentId: 'rightHip', name: 'Right Knee', role: 'rightLowerLeg', translation: [0, kneeLocalY, 0.006] },
-    { id: 'rightAnkle', parentId: 'rightKnee', name: 'Right Ankle', role: 'rightFoot', translation: [0, ankleLocalY, -0.006] },
+    {
+      id: 'rightKnee',
+      parentId: 'rightHip',
+      name: 'Right Knee',
+      role: 'rightLowerLeg',
+      translation: [0, kneeLocalY, 0.006],
+    },
+    {
+      id: 'rightAnkle',
+      parentId: 'rightKnee',
+      name: 'Right Ankle',
+      role: 'rightFoot',
+      translation: [0, ankleLocalY, -0.006],
+    },
   ];
 
   const raw: BipedJointV1[] = specs.map((spec) => ({
@@ -347,7 +383,9 @@ export function buildHumanoidArchetypeScene(
     ...baseProfile.palette,
     ...(options.overrideColors?.head === undefined ? {} : { skin: options.overrideColors.head }),
     ...(options.overrideColors?.torso === undefined ? {} : { top: options.overrideColors.torso }),
-    ...(options.overrideColors?.limb === undefined ? {} : { trousers: options.overrideColors.limb }),
+    ...(options.overrideColors?.limb === undefined
+      ? {}
+      : { trousers: options.overrideColors.limb }),
   };
 
   const joints = buildArchetypeJoints(baseProfile, wx);
@@ -430,7 +468,12 @@ export function buildHumanoidArchetypeScene(
   }
 
   const p = baseProfile;
-  const hY = (frac: number): number => p.pelvisY + p.spineLocalY + p.neckLocalY + p.headLocalY + frac * (p.totalHeight - (p.pelvisY + p.spineLocalY + p.neckLocalY + p.headLocalY));
+  const hY = (frac: number): number =>
+    p.pelvisY +
+    p.spineLocalY +
+    p.neckLocalY +
+    p.headLocalY +
+    frac * (p.totalHeight - (p.pelvisY + p.spineLocalY + p.neckLocalY + p.headLocalY));
   const armBottomY = p.pelvisY + p.spineLocalY + p.shoulderLocalY - 0.135;
   const armTopY = p.pelvisY + p.spineLocalY + p.shoulderLocalY + 0.045;
   const trunkW = (spineW: number, neckW = 0, headW = 0): readonly SkinWeight[] => [
@@ -666,9 +709,14 @@ export function buildHumanoidArchetypeScene(
   for (let r = 0; r < trunkSpecs.length; r += 1) {
     const spec = trunkSpecs[r]!;
     const ring: number[] = [];
-    const angles = spec.kind === 'nose' || spec.kind === 'brow' || spec.kind === 'mouth' || spec.kind === 'jaw' || spec.kind === 'cranium'
-      ? trunkAngles(isStd ? 0.26 : 0.14)
-      : baseAngles;
+    const angles =
+      spec.kind === 'nose' ||
+      spec.kind === 'brow' ||
+      spec.kind === 'mouth' ||
+      spec.kind === 'jaw' ||
+      spec.kind === 'cranium'
+        ? trunkAngles(isStd ? 0.26 : 0.14)
+        : baseAngles;
 
     for (let k = 0; k < nTorso; k += 1) {
       const a = angles[k]!;
@@ -682,7 +730,10 @@ export function buildHumanoidArchetypeScene(
       // Sculpted anatomical/stylized landmarks
       if (spec.kind === 'chest' && cosA > 0.35) {
         // Subtle pectoral plane & centerline contour
-        z += 0.012 * Math.sin(Math.min(1, cosA) * Math.PI * 0.5) * (1 - 0.3 * Math.exp(-Math.pow(sinA / 0.18, 2)));
+        z +=
+          0.012 *
+          Math.sin(Math.min(1, cosA) * Math.PI * 0.5) *
+          (1 - 0.3 * Math.exp(-Math.pow(sinA / 0.18, 2)));
       }
       if (spec.kind === 'pelvis' && cosA < -0.25) {
         // Posterior glute curve
@@ -699,7 +750,8 @@ export function buildHumanoidArchetypeScene(
       if (spec.kind === 'nose') {
         // Unmistakable nose bridge/tip projection at front center + recessed eye/cheek hollows flanking it
         const noseBand = Math.exp(-Math.pow(sinA / 0.18, 2)) * Math.max(0, cosA);
-        const eyeSocket = Math.exp(-Math.pow((Math.abs(sinA) - 0.38) / 0.16, 2)) * Math.max(0, cosA);
+        const eyeSocket =
+          Math.exp(-Math.pow((Math.abs(sinA) - 0.38) / 0.16, 2)) * Math.max(0, cosA);
         z += p.noseProjection * Math.pow(noseBand, 1.5) - 0.007 * eyeSocket;
         if (cosA < -0.08) col = palette.hair;
       }
@@ -729,11 +781,17 @@ export function buildHumanoidArchetypeScene(
         const midWeight = Math.sin(tRow * Math.PI) * 0.45 + 0.18;
         if (k >= leftStart && k <= leftEnd) {
           const edgeDist = Math.min(k - leftStart, leftEnd - k);
-          const shW = edgeDist === 0 && (r === armRowStartIdx || r === armRowStartIdx + armSpanRows) ? 0.22 : midWeight;
+          const shW =
+            edgeDist === 0 && (r === armRowStartIdx || r === armRowStartIdx + armSpanRows)
+              ? 0.22
+              : midWeight;
           vWeights = blendWeights(spec.weights, [{ jointId: 'leftShoulder', weight: 1 }], shW);
         } else if (k >= rightStart && k <= rightEnd) {
           const edgeDist = Math.min(k - rightStart, rightEnd - k);
-          const shW = edgeDist === 0 && (r === armRowStartIdx || r === armRowStartIdx + armSpanRows) ? 0.22 : midWeight;
+          const shW =
+            edgeDist === 0 && (r === armRowStartIdx || r === armRowStartIdx + armSpanRows)
+              ? 0.22
+              : midWeight;
           vWeights = blendWeights(spec.weights, [{ jointId: 'rightShoulder', weight: 1 }], shW);
         }
       }
@@ -764,16 +822,16 @@ export function buildHumanoidArchetypeScene(
       emitQuad(r0[k]!, r0[kNext]!, r1[kNext]!, r1[k]!);
     }
   }
-  const crownApex = pushVertex(
-    [0, p.totalHeight, 0.0],
-    [0.5, 1],
-    palette.hair,
-    [{ jointId: 'head', weight: 1 }],
-  );
+  const crownApex = pushVertex([0, p.totalHeight, 0.0], [0.5, 1], palette.hair, [
+    { jointId: 'head', weight: 1 },
+  ]);
   emitCap(trunkRings[trunkRings.length - 1]!, crownApex, false);
 
   // Extract boundary loop around omitted armhole window (exact 1-to-1 twin edges!)
-  const extractArmLoop = (colStart: number, colEnd: number): {
+  const extractArmLoop = (
+    colStart: number,
+    colEnd: number,
+  ): {
     readonly loopIndices: readonly number[];
     readonly boundaryDirections: readonly { readonly f: number; readonly u: number }[];
   } => {
@@ -782,11 +840,13 @@ export function buildHumanoidArchetypeScene(
     // Bottom: r = armRowStartIdx, colStart -> colEnd
     for (let c = colStart; c <= colEnd; c += 1) loopIndices.push(trunkRings[armRowStartIdx]![c]!);
     // Back/right edge: c = colEnd, r = armRowStartIdx+1 .. armRowEndIdx
-    for (let r = armRowStartIdx + 1; r <= armRowEndIdx; r += 1) loopIndices.push(trunkRings[r]![colEnd]!);
+    for (let r = armRowStartIdx + 1; r <= armRowEndIdx; r += 1)
+      loopIndices.push(trunkRings[r]![colEnd]!);
     // Top: r = armRowEndIdx, colEnd-1 .. colStart
     for (let c = colEnd - 1; c >= colStart; c -= 1) loopIndices.push(trunkRings[armRowEndIdx]![c]!);
     // Front/left edge: c = colStart, r = armRowEndIdx-1 .. armRowStartIdx+1
-    for (let r = armRowEndIdx - 1; r >= armRowStartIdx + 1; r -= 1) loopIndices.push(trunkRings[r]![colStart]!);
+    for (let r = armRowEndIdx - 1; r >= armRowStartIdx + 1; r -= 1)
+      loopIndices.push(trunkRings[r]![colStart]!);
 
     // Compute exact normalized (forward +Z, up +Y) unit circle direction per loop vertex
     let sumY = 0;
@@ -823,24 +883,19 @@ export function buildHumanoidArchetypeScene(
     const colEnd = side === 'left' ? leftArmColEnd : rightArmColEnd;
     const { loopIndices: socketLoop, boundaryDirections: dirs } = extractArmLoop(colStart, colEnd);
 
-    const makeFrame = (tangent: SceneVector3): { readonly fwd: SceneVector3; readonly up: SceneVector3 } => {
+    const makeFrame = (
+      tangent: SceneVector3,
+    ): { readonly fwd: SceneVector3; readonly up: SceneVector3 } => {
       // Tangent points out along arm; keep forward (+Z) & up perpendicular without spin
       const fwdRaw = crossVec3([0, 1, 0], tangent);
-      const fwd =
-        side === 'left'
-          ? normalizeVec3([0, 0, 1])
-          : normalizeVec3([0, 0, 1]);
+      const fwd = side === 'left' ? normalizeVec3([0, 0, 1]) : normalizeVec3([0, 0, 1]);
       // Orthogonalize forward against tangent
       const dotFT = fwd[0] * tangent[0] + fwd[1] * tangent[1] + fwd[2] * tangent[2];
-      const fOrth = normalizeVec3([
-        fwd[0] - dotFT * tangent[0],
-        fwd[1] - dotFT * tangent[1],
-        fwd[2] - dotFT * tangent[2],
-      ], normalizeVec3(fwdRaw, [0, 0, 1]));
-      const upRaw =
-        side === 'left'
-          ? crossVec3(fOrth, tangent)
-          : crossVec3(tangent, fOrth);
+      const fOrth = normalizeVec3(
+        [fwd[0] - dotFT * tangent[0], fwd[1] - dotFT * tangent[1], fwd[2] - dotFT * tangent[2]],
+        normalizeVec3(fwdRaw, [0, 0, 1]),
+      );
+      const upRaw = side === 'left' ? crossVec3(fOrth, tangent) : crossVec3(tangent, fOrth);
       return { fwd: fOrth, up: normalizeVec3(upRaw, [0, 1, 0]) };
     };
 
@@ -866,7 +921,10 @@ export function buildHumanoidArchetypeScene(
         rf: 0.072,
         ru: 0.074,
         col: palette.top,
-        w: [{ jointId: shId, weight: 0.85 }, { jointId: 'spine', weight: 0.15 }],
+        w: [
+          { jointId: shId, weight: 0.85 },
+          { jointId: 'spine', weight: 0.15 },
+        ],
       },
       // Upper arm mid
       {
@@ -884,7 +942,10 @@ export function buildHumanoidArchetypeScene(
         rf: 0.048,
         ru: 0.05,
         col: palette.top,
-        w: [{ jointId: shId, weight: 0.84 }, { jointId: elId, weight: 0.16 }],
+        w: [
+          { jointId: shId, weight: 0.84 },
+          { jointId: elId, weight: 0.16 },
+        ],
       },
       {
         center: elPos,
@@ -892,7 +953,10 @@ export function buildHumanoidArchetypeScene(
         rf: 0.046,
         ru: 0.047,
         col: palette.top,
-        w: [{ jointId: shId, weight: 0.5 }, { jointId: elId, weight: 0.5 }],
+        w: [
+          { jointId: shId, weight: 0.5 },
+          { jointId: elId, weight: 0.5 },
+        ],
       },
       {
         center: elbowPost,
@@ -900,7 +964,10 @@ export function buildHumanoidArchetypeScene(
         rf: 0.048,
         ru: 0.051,
         col: palette.top,
-        w: [{ jointId: shId, weight: 0.16 }, { jointId: elId, weight: 0.84 }],
+        w: [
+          { jointId: shId, weight: 0.16 },
+          { jointId: elId, weight: 0.84 },
+        ],
       },
       // Forearm muscular taper
       ...(isStd
@@ -922,7 +989,10 @@ export function buildHumanoidArchetypeScene(
         rf: 0.042 + p.collarFlare * 0.4,
         ru: 0.041 + p.collarFlare * 0.4,
         col: palette.trim,
-        w: [{ jointId: elId, weight: 0.9 }, { jointId: wrId, weight: 0.1 }],
+        w: [
+          { jointId: elId, weight: 0.9 },
+          { jointId: wrId, weight: 0.1 },
+        ],
       },
       {
         center: addVec3(lerpVec3(elPos, wrPos, 0.83), scaleVec3(foreDir, 0.004)),
@@ -930,7 +1000,10 @@ export function buildHumanoidArchetypeScene(
         rf: 0.036,
         ru: 0.032,
         col: palette.skin,
-        w: [{ jointId: elId, weight: 0.75 }, { jointId: wrId, weight: 0.25 }],
+        w: [
+          { jointId: elId, weight: 0.75 },
+          { jointId: wrId, weight: 0.25 },
+        ],
       },
       // Wrist
       {
@@ -939,7 +1012,10 @@ export function buildHumanoidArchetypeScene(
         rf: 0.034 * p.handWidthScale,
         ru: 0.024 * p.handWidthScale,
         col: palette.skin,
-        w: [{ jointId: elId, weight: 0.3 }, { jointId: wrId, weight: 0.7 }],
+        w: [
+          { jointId: elId, weight: 0.3 },
+          { jointId: wrId, weight: 0.7 },
+        ],
       },
       // Palm base + thumb knuckle flare
       {
@@ -997,7 +1073,12 @@ export function buildHumanoidArchetypeScene(
         }
         const pos = addVec3(spec.center, addVec3(scaleVec3(fwd, fOff), scaleVec3(up, uOff)));
         ring.push(
-          pushVertex(pos, [k / dirs.length, 0.2 + (idx / armRingsSpec.length) * 0.6], spec.col, spec.w),
+          pushVertex(
+            pos,
+            [k / dirs.length, 0.2 + (idx / armRingsSpec.length) * 0.6],
+            spec.col,
+            spec.w,
+          ),
         );
       }
       emitStrip(prevRing, ring);
@@ -1058,9 +1139,10 @@ export function buildHumanoidArchetypeScene(
     });
     const uniformAngles: number[] = [];
     for (let k = 0; k < topLoop.length; k += 1) {
-      const frac = k <= halfTorso
-        ? (k / halfTorso) * Math.PI
-        : Math.PI + ((k - halfTorso) / (topLoop.length - halfTorso)) * Math.PI;
+      const frac =
+        k <= halfTorso
+          ? (k / halfTorso) * Math.PI
+          : Math.PI + ((k - halfTorso) / (topLoop.length - halfTorso)) * Math.PI;
       uniformAngles.push(frac);
     }
 
@@ -1117,7 +1199,10 @@ export function buildHumanoidArchetypeScene(
         rzF: 0.084,
         rzB: 0.088,
         col: palette.trousers,
-        w: [{ jointId: hipId, weight: 0.82 }, { jointId: 'hips', weight: 0.18 }],
+        w: [
+          { jointId: hipId, weight: 0.82 },
+          { jointId: 'hips', weight: 0.18 },
+        ],
         blend: 0.65,
         vCoord: 0.42,
       },
@@ -1143,7 +1228,10 @@ export function buildHumanoidArchetypeScene(
         rzF: 0.06,
         rzB: 0.056,
         col: palette.trousers,
-        w: [{ jointId: hipId, weight: 0.84 }, { jointId: kneeId, weight: 0.16 }],
+        w: [
+          { jointId: hipId, weight: 0.84 },
+          { jointId: kneeId, weight: 0.16 },
+        ],
         blend: 1.0,
         vCoord: 0.31,
       },
@@ -1155,7 +1243,10 @@ export function buildHumanoidArchetypeScene(
         rzF: 0.057,
         rzB: 0.052,
         col: palette.trousers,
-        w: [{ jointId: hipId, weight: 0.5 }, { jointId: kneeId, weight: 0.5 }],
+        w: [
+          { jointId: hipId, weight: 0.5 },
+          { jointId: kneeId, weight: 0.5 },
+        ],
         blend: 1.0,
         vCoord: 0.29,
       },
@@ -1167,7 +1258,10 @@ export function buildHumanoidArchetypeScene(
         rzF: 0.054,
         rzB: 0.056,
         col: palette.trousers,
-        w: [{ jointId: hipId, weight: 0.16 }, { jointId: kneeId, weight: 0.84 }],
+        w: [
+          { jointId: hipId, weight: 0.16 },
+          { jointId: kneeId, weight: 0.84 },
+        ],
         blend: 1.0,
         vCoord: 0.27,
       },
@@ -1193,7 +1287,10 @@ export function buildHumanoidArchetypeScene(
         rzF: 0.043,
         rzB: 0.044,
         col: palette.trousers,
-        w: [{ jointId: kneeId, weight: 0.86 }, { jointId: ankleId, weight: 0.14 }],
+        w: [
+          { jointId: kneeId, weight: 0.86 },
+          { jointId: ankleId, weight: 0.14 },
+        ],
         blend: 1.0,
         vCoord: 0.16,
       },
@@ -1205,7 +1302,10 @@ export function buildHumanoidArchetypeScene(
         rzF: 0.045 + p.bootCuffFlare,
         rzB: 0.045 + p.bootCuffFlare,
         col: palette.footwear,
-        w: [{ jointId: kneeId, weight: 0.78 }, { jointId: ankleId, weight: 0.22 }],
+        w: [
+          { jointId: kneeId, weight: 0.78 },
+          { jointId: ankleId, weight: 0.22 },
+        ],
         blend: 1.0,
         vCoord: 0.14,
       },
@@ -1218,7 +1318,10 @@ export function buildHumanoidArchetypeScene(
         rzF: 0.046,
         rzB: 0.046,
         col: palette.footwear,
-        w: [{ jointId: kneeId, weight: 0.32 }, { jointId: ankleId, weight: 0.68 }],
+        w: [
+          { jointId: kneeId, weight: 0.32 },
+          { jointId: ankleId, weight: 0.68 },
+        ],
         blend: 1.0,
         vCoord: 0.11,
       },
@@ -1283,12 +1386,9 @@ export function buildHumanoidArchetypeScene(
     }
 
     // Clamp entire foot sole flat at y >= 0 and close sole cleanly
-    const soleCenter = pushVertex(
-      [anklePos[0], 0.0, 0.065],
-      [0.5, 0],
-      palette.sole,
-      [{ jointId: ankleId, weight: 1 }],
-    );
+    const soleCenter = pushVertex([anklePos[0], 0.0, 0.065], [0.5, 0], palette.sole, [
+      { jointId: ankleId, weight: 1 },
+    ]);
     emitCap(rings[rings.length - 1]!, soleCenter, false);
   };
 
@@ -1309,7 +1409,11 @@ export function buildHumanoidArchetypeScene(
     if (mapped < 0) {
       mapped = nextCompact++;
       remap[oldIdx] = mapped;
-      cPositions.push(positions[oldIdx * 3]!, positions[oldIdx * 3 + 1]!, positions[oldIdx * 3 + 2]!);
+      cPositions.push(
+        positions[oldIdx * 3]!,
+        positions[oldIdx * 3 + 1]!,
+        positions[oldIdx * 3 + 2]!,
+      );
       cUvs.push(uvs[oldIdx * 2]!, uvs[oldIdx * 2 + 1]!);
       cColors.push(colors[oldIdx * 3]!, colors[oldIdx * 3 + 1]!, colors[oldIdx * 3 + 2]!);
       cWeights.push(weights[oldIdx]!);
@@ -1431,7 +1535,9 @@ export function buildHumanoidArchetypeScene(
   };
 
   if (!validateSceneDocumentV1(scene)) {
-    throw new RangeError(`Built humanoid archetype scene "${archetypeId}" failed SceneDocumentV1 validation.`);
+    throw new RangeError(
+      `Built humanoid archetype scene "${archetypeId}" failed SceneDocumentV1 validation.`,
+    );
   }
   return scene;
 }
@@ -1445,9 +1551,15 @@ export function computeSmoothAreaWeightedNormals(
     const i0 = indices[t]! * 3;
     const i1 = indices[t + 1]! * 3;
     const i2 = indices[t + 2]! * 3;
-    const ax = positions[i0]!, ay = positions[i0 + 1]!, az = positions[i0 + 2]!;
-    const e1x = positions[i1]! - ax, e1y = positions[i1 + 1]! - ay, e1z = positions[i1 + 2]! - az;
-    const e2x = positions[i2]! - ax, e2y = positions[i2 + 1]! - ay, e2z = positions[i2 + 2]! - az;
+    const ax = positions[i0]!,
+      ay = positions[i0 + 1]!,
+      az = positions[i0 + 2]!;
+    const e1x = positions[i1]! - ax,
+      e1y = positions[i1 + 1]! - ay,
+      e1z = positions[i1 + 2]! - az;
+    const e2x = positions[i2]! - ax,
+      e2y = positions[i2 + 1]! - ay,
+      e2z = positions[i2 + 2]! - az;
     const nx = e1y * e2z - e1z * e2y;
     const ny = e1z * e2x - e1x * e2z;
     const nz = e1x * e2y - e1y * e2x;
@@ -1476,7 +1588,11 @@ export function computeSmoothAreaWeightedNormals(
   return normals;
 }
 
-function resolveJointIdForRole(rig: BipedRigV1 | undefined, idOrRole: string, fallbackRole?: string): string | undefined {
+function resolveJointIdForRole(
+  rig: BipedRigV1 | undefined,
+  idOrRole: string,
+  fallbackRole?: string,
+): string | undefined {
   if (rig === undefined) return idOrRole;
   const byId = rig.joints.find((j) => j.id === idOrRole);
   if (byId !== undefined) return byId.id;
@@ -1501,7 +1617,8 @@ export function buildCanonicalBipedMotionClip(
     readonly rig?: BipedRigV1;
   } = {},
 ): SceneAnimationClipV1 {
-  const durationSec = options.durationSec ?? (kind === 'idle' ? 2.4 : kind === 'gesture' ? 1.8 : 1.6);
+  const durationSec =
+    options.durationSec ?? (kind === 'idle' ? 2.4 : kind === 'gesture' ? 1.8 : 1.6);
   if (!Number.isFinite(durationSec) || durationSec <= 0) {
     throw new RangeError(`Invalid motion clip durationSec ${durationSec}`);
   }
@@ -1536,8 +1653,8 @@ export function buildCanonicalBipedMotionClip(
   };
 
   if (kind === 'walk') {
-    const timesSec = [0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1].map(
-      (f) => Number((f * durationSec).toFixed(6)),
+    const timesSec = [0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1].map((f) =>
+      Number((f * durationSec).toFixed(6)),
     );
     const hipsId = resolveJointIdForRole(options.rig, 'hips', 'hips');
     if (hipsId !== undefined) {
@@ -1862,14 +1979,16 @@ export function buildCanonicalBipedMotionClip(
  * Used strictly for backwards compatibility with older fixtures and the S6
  * same-camera legacy-vs-new silhouette comparison witness.
  */
-export function buildLegacyTubeMannequinScene(options: {
-  readonly sceneId?: string;
-  readonly widthScale?: number;
-  readonly headColor?: SceneVector3;
-  readonly torsoColor?: SceneVector3;
-  readonly limbColor?: SceneVector3;
-  readonly seed?: number;
-} = {}): {
+export function buildLegacyTubeMannequinScene(
+  options: {
+    readonly sceneId?: string;
+    readonly widthScale?: number;
+    readonly headColor?: SceneVector3;
+    readonly torsoColor?: SceneVector3;
+    readonly limbColor?: SceneVector3;
+    readonly seed?: number;
+  } = {},
+): {
   readonly scene: SceneDocumentV1;
   readonly meshId: string;
   readonly meshNodeId: string;
@@ -1889,18 +2008,90 @@ export function buildLegacyTubeMannequinScene(options: {
     { id: 'spine', parentId: 'hips', name: 'Spine', role: 'spine', translation: [0, 0.22, 0] },
     { id: 'neck', parentId: 'spine', name: 'Neck', translation: [0, 0.28, 0] },
     { id: 'head', parentId: 'neck', name: 'Head', role: 'head', translation: [0, 0.14, 0] },
-    { id: 'leftShoulder', parentId: 'spine', name: 'Left Shoulder', role: 'leftUpperArm', translation: [0.22 * wx, 0.22, 0] },
-    { id: 'leftElbow', parentId: 'leftShoulder', name: 'Left Elbow', role: 'leftLowerArm', translation: [0.24, -0.04, 0] },
-    { id: 'leftWrist', parentId: 'leftElbow', name: 'Left Wrist', role: 'leftHand', translation: [0.22, -0.04, 0] },
-    { id: 'rightShoulder', parentId: 'spine', name: 'Right Shoulder', role: 'rightUpperArm', translation: [-0.22 * wx, 0.22, 0] },
-    { id: 'rightElbow', parentId: 'rightShoulder', name: 'Right Elbow', role: 'rightLowerArm', translation: [-0.24, -0.04, 0] },
-    { id: 'rightWrist', parentId: 'rightElbow', name: 'Right Wrist', role: 'rightHand', translation: [-0.22, -0.04, 0] },
-    { id: 'leftHip', parentId: 'hips', name: 'Left Hip', role: 'leftUpperLeg', translation: [0.11 * wx, -0.04, 0] },
-    { id: 'leftKnee', parentId: 'leftHip', name: 'Left Knee', role: 'leftLowerLeg', translation: [0, -0.42, 0] },
-    { id: 'leftAnkle', parentId: 'leftKnee', name: 'Left Ankle', role: 'leftFoot', translation: [0, -0.4, 0] },
-    { id: 'rightHip', parentId: 'hips', name: 'Right Hip', role: 'rightUpperLeg', translation: [-0.11 * wx, -0.04, 0] },
-    { id: 'rightKnee', parentId: 'rightHip', name: 'Right Knee', role: 'rightLowerLeg', translation: [0, -0.42, 0] },
-    { id: 'rightAnkle', parentId: 'rightKnee', name: 'Right Ankle', role: 'rightFoot', translation: [0, -0.4, 0] },
+    {
+      id: 'leftShoulder',
+      parentId: 'spine',
+      name: 'Left Shoulder',
+      role: 'leftUpperArm',
+      translation: [0.22 * wx, 0.22, 0],
+    },
+    {
+      id: 'leftElbow',
+      parentId: 'leftShoulder',
+      name: 'Left Elbow',
+      role: 'leftLowerArm',
+      translation: [0.24, -0.04, 0],
+    },
+    {
+      id: 'leftWrist',
+      parentId: 'leftElbow',
+      name: 'Left Wrist',
+      role: 'leftHand',
+      translation: [0.22, -0.04, 0],
+    },
+    {
+      id: 'rightShoulder',
+      parentId: 'spine',
+      name: 'Right Shoulder',
+      role: 'rightUpperArm',
+      translation: [-0.22 * wx, 0.22, 0],
+    },
+    {
+      id: 'rightElbow',
+      parentId: 'rightShoulder',
+      name: 'Right Elbow',
+      role: 'rightLowerArm',
+      translation: [-0.24, -0.04, 0],
+    },
+    {
+      id: 'rightWrist',
+      parentId: 'rightElbow',
+      name: 'Right Wrist',
+      role: 'rightHand',
+      translation: [-0.22, -0.04, 0],
+    },
+    {
+      id: 'leftHip',
+      parentId: 'hips',
+      name: 'Left Hip',
+      role: 'leftUpperLeg',
+      translation: [0.11 * wx, -0.04, 0],
+    },
+    {
+      id: 'leftKnee',
+      parentId: 'leftHip',
+      name: 'Left Knee',
+      role: 'leftLowerLeg',
+      translation: [0, -0.42, 0],
+    },
+    {
+      id: 'leftAnkle',
+      parentId: 'leftKnee',
+      name: 'Left Ankle',
+      role: 'leftFoot',
+      translation: [0, -0.4, 0],
+    },
+    {
+      id: 'rightHip',
+      parentId: 'hips',
+      name: 'Right Hip',
+      role: 'rightUpperLeg',
+      translation: [-0.11 * wx, -0.04, 0],
+    },
+    {
+      id: 'rightKnee',
+      parentId: 'rightHip',
+      name: 'Right Knee',
+      role: 'rightLowerLeg',
+      translation: [0, -0.42, 0],
+    },
+    {
+      id: 'rightAnkle',
+      parentId: 'rightKnee',
+      name: 'Right Ankle',
+      role: 'rightFoot',
+      translation: [0, -0.4, 0],
+    },
   ];
   const rawJoints: BipedJointV1[] = rawSpecs.map((s) => ({
     ...s,
@@ -1908,7 +2099,10 @@ export function buildLegacyTubeMannequinScene(options: {
     scale: [1, 1, 1] as const,
   }));
   const ibms = computeBipedInverseBindMatrices(rawJoints);
-  const joints: BipedJointV1[] = rawJoints.map((j) => ({ ...j, inverseBindMatrix: ibms.get(j.id)! }));
+  const joints: BipedJointV1[] = rawJoints.map((j) => ({
+    ...j,
+    inverseBindMatrix: ibms.get(j.id)!,
+  }));
   const worldMats = computeBipedJointWorldMatrices(joints);
   const worldPos = (jId: BipedHumanoidBoneId): SceneVector3 => {
     const m = worldMats.get(jId)!;
@@ -1953,7 +2147,9 @@ export function buildLegacyTubeMannequinScene(options: {
     wEnd: readonly SkinWeight[],
     sides = 8,
   ): void => {
-    const dx = end[0] - start[0], dy = end[1] - start[1], dz = end[2] - start[2];
+    const dx = end[0] - start[0],
+      dy = end[1] - start[1],
+      dz = end[2] - start[2];
     const len = Math.hypot(dx, dy, dz) || 1;
     const axis: SceneVector3 = [dx / len, dy / len, dz / len];
     const ref: SceneVector3 = Math.abs(axis[1]) < 0.9 ? [0, 1, 0] : [0, 0, 1];
@@ -1972,11 +2168,20 @@ export function buildLegacyTubeMannequinScene(options: {
       const ring: number[] = [];
       for (let s = 0; s < sides; s += 1) {
         const a = (s / sides) * Math.PI * 2;
-        const ca = Math.cos(a), sa = Math.sin(a);
+        const ca = Math.cos(a),
+          sa = Math.sin(a);
         const nx = uAxis[0] * ca + vAxis[0] * sa;
         const ny = uAxis[1] * ca + vAxis[1] * sa;
         const nz = uAxis[2] * ca + vAxis[2] * sa;
-        ring.push(pushVert([cx + nx * rd.r, cy + ny * rd.r, cz + nz * rd.r], [nx, ny, nz], [s / sides, rd.t], col, rd.w));
+        ring.push(
+          pushVert(
+            [cx + nx * rd.r, cy + ny * rd.r, cz + nz * rd.r],
+            [nx, ny, nz],
+            [s / sides, rd.t],
+            col,
+            rd.w,
+          ),
+        );
       }
       rings.push(ring);
     }
@@ -2003,9 +2208,18 @@ export function buildLegacyTubeMannequinScene(options: {
     0.16 * wx,
     0.17 * wx,
     torsoRgb,
-    [{ jointId: 'hips', weight: 0.85 }, { jointId: 'spine', weight: 0.15 }],
-    [{ jointId: 'hips', weight: 0.45 }, { jointId: 'spine', weight: 0.55 }],
-    [{ jointId: 'spine', weight: 0.9 }, { jointId: 'hips', weight: 0.1 }],
+    [
+      { jointId: 'hips', weight: 0.85 },
+      { jointId: 'spine', weight: 0.15 },
+    ],
+    [
+      { jointId: 'hips', weight: 0.45 },
+      { jointId: 'spine', weight: 0.55 },
+    ],
+    [
+      { jointId: 'spine', weight: 0.9 },
+      { jointId: 'hips', weight: 0.1 },
+    ],
   );
   addLimbSegment(
     worldPos('spine'),
@@ -2013,9 +2227,18 @@ export function buildLegacyTubeMannequinScene(options: {
     0.17 * wx,
     0.08 * wx,
     torsoRgb,
-    [{ jointId: 'spine', weight: 0.9 }, { jointId: 'neck', weight: 0.1 }],
-    [{ jointId: 'spine', weight: 0.7 }, { jointId: 'neck', weight: 0.3 }],
-    [{ jointId: 'neck', weight: 0.75 }, { jointId: 'spine', weight: 0.25 }],
+    [
+      { jointId: 'spine', weight: 0.9 },
+      { jointId: 'neck', weight: 0.1 },
+    ],
+    [
+      { jointId: 'spine', weight: 0.7 },
+      { jointId: 'neck', weight: 0.3 },
+    ],
+    [
+      { jointId: 'neck', weight: 0.75 },
+      { jointId: 'spine', weight: 0.25 },
+    ],
   );
   addLimbSegment(
     worldPos('neck'),
@@ -2023,8 +2246,14 @@ export function buildLegacyTubeMannequinScene(options: {
     0.075,
     0.115,
     headRgb,
-    [{ jointId: 'neck', weight: 0.6 }, { jointId: 'head', weight: 0.4 }],
-    [{ jointId: 'head', weight: 0.9 }, { jointId: 'neck', weight: 0.1 }],
+    [
+      { jointId: 'neck', weight: 0.6 },
+      { jointId: 'head', weight: 0.4 },
+    ],
+    [
+      { jointId: 'head', weight: 0.9 },
+      { jointId: 'neck', weight: 0.1 },
+    ],
     [{ jointId: 'head', weight: 1 }],
   );
   for (const side of ['left', 'right'] as const) {
@@ -2038,9 +2267,18 @@ export function buildLegacyTubeMannequinScene(options: {
       0.068,
       0.056,
       torsoRgb,
-      [{ jointId: sh, weight: 0.8 }, { jointId: 'spine', weight: 0.2 }],
-      [{ jointId: sh, weight: 0.75 }, { jointId: el, weight: 0.25 }],
-      [{ jointId: sh, weight: 0.45 }, { jointId: el, weight: 0.55 }],
+      [
+        { jointId: sh, weight: 0.8 },
+        { jointId: 'spine', weight: 0.2 },
+      ],
+      [
+        { jointId: sh, weight: 0.75 },
+        { jointId: el, weight: 0.25 },
+      ],
+      [
+        { jointId: sh, weight: 0.45 },
+        { jointId: el, weight: 0.55 },
+      ],
     );
     addLimbSegment(
       worldPos(el),
@@ -2048,9 +2286,18 @@ export function buildLegacyTubeMannequinScene(options: {
       0.055,
       0.045,
       headRgb,
-      [{ jointId: el, weight: 0.8 }, { jointId: sh, weight: 0.2 }],
-      [{ jointId: el, weight: 0.85 }, { jointId: wr, weight: 0.15 }],
-      [{ jointId: el, weight: 0.5 }, { jointId: wr, weight: 0.5 }],
+      [
+        { jointId: el, weight: 0.8 },
+        { jointId: sh, weight: 0.2 },
+      ],
+      [
+        { jointId: el, weight: 0.85 },
+        { jointId: wr, weight: 0.15 },
+      ],
+      [
+        { jointId: el, weight: 0.5 },
+        { jointId: wr, weight: 0.5 },
+      ],
     );
     const wPos = worldPos(wr);
     addLimbSegment(
@@ -2059,7 +2306,10 @@ export function buildLegacyTubeMannequinScene(options: {
       0.045,
       0.032,
       headRgb,
-      [{ jointId: wr, weight: 0.85 }, { jointId: el, weight: 0.15 }],
+      [
+        { jointId: wr, weight: 0.85 },
+        { jointId: el, weight: 0.15 },
+      ],
       [{ jointId: wr, weight: 1 }],
       [{ jointId: wr, weight: 1 }],
     );
@@ -2072,9 +2322,18 @@ export function buildLegacyTubeMannequinScene(options: {
       0.085,
       0.066,
       limbRgb,
-      [{ jointId: hp, weight: 0.8 }, { jointId: 'hips', weight: 0.2 }],
-      [{ jointId: hp, weight: 0.78 }, { jointId: kn, weight: 0.22 }],
-      [{ jointId: hp, weight: 0.45 }, { jointId: kn, weight: 0.55 }],
+      [
+        { jointId: hp, weight: 0.8 },
+        { jointId: 'hips', weight: 0.2 },
+      ],
+      [
+        { jointId: hp, weight: 0.78 },
+        { jointId: kn, weight: 0.22 },
+      ],
+      [
+        { jointId: hp, weight: 0.45 },
+        { jointId: kn, weight: 0.55 },
+      ],
     );
     addLimbSegment(
       worldPos(kn),
@@ -2082,9 +2341,18 @@ export function buildLegacyTubeMannequinScene(options: {
       0.064,
       0.048,
       limbRgb,
-      [{ jointId: kn, weight: 0.8 }, { jointId: hp, weight: 0.2 }],
-      [{ jointId: kn, weight: 0.85 }, { jointId: an, weight: 0.15 }],
-      [{ jointId: kn, weight: 0.5 }, { jointId: an, weight: 0.5 }],
+      [
+        { jointId: kn, weight: 0.8 },
+        { jointId: hp, weight: 0.2 },
+      ],
+      [
+        { jointId: kn, weight: 0.85 },
+        { jointId: an, weight: 0.15 },
+      ],
+      [
+        { jointId: kn, weight: 0.5 },
+        { jointId: an, weight: 0.5 },
+      ],
     );
     const aPos = worldPos(an);
     addLimbSegment(
@@ -2093,7 +2361,10 @@ export function buildLegacyTubeMannequinScene(options: {
       0.052,
       0.042,
       limbRgb,
-      [{ jointId: an, weight: 0.85 }, { jointId: kn, weight: 0.15 }],
+      [
+        { jointId: an, weight: 0.85 },
+        { jointId: kn, weight: 0.15 },
+      ],
       [{ jointId: an, weight: 1 }],
       [{ jointId: an, weight: 1 }],
     );
@@ -2114,7 +2385,13 @@ export function buildLegacyTubeMannequinScene(options: {
         translation: [0, 0.95, 3.2],
         rotation: [0, 0, 0],
         scale: [1, 1, 1],
-        camera: { projection: 'perspective', verticalFovDeg: 40, near: 0.05, far: 100, target: [0, 0.9, 0] },
+        camera: {
+          projection: 'perspective',
+          verticalFovDeg: 40,
+          near: 0.05,
+          far: 100,
+          target: [0, 0.9, 0],
+        },
       },
       'ambient-light': {
         id: 'ambient-light',

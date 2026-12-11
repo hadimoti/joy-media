@@ -65,7 +65,11 @@ describe('AssetLibraryPanel bulk deletion', () => {
       channels: [],
       invoke: vi.fn(async (channel: string) => {
         if (channel === 'desktop.asset-library.get-catalog') {
-          return { assets: catalog, libraryRoot: 'fixture-root', libraryWitness: 'fixture-witness' };
+          return {
+            assets: catalog,
+            libraryRoot: 'fixture-root',
+            libraryWitness: 'fixture-witness',
+          };
         }
         if (channel === 'desktop.asset-library.remove-entry') return removeEntry();
         return undefined;
@@ -142,7 +146,10 @@ describe('AssetLibraryPanel bulk deletion', () => {
     const removeEntry = vi.fn(async (id: string) => {
       const directory = currentRoot;
       await remove(id);
-      catalogs.set(directory, (catalogs.get(directory) ?? []).filter((entry) => entry.id !== id));
+      catalogs.set(
+        directory,
+        (catalogs.get(directory) ?? []).filter((entry) => entry.id !== id),
+      );
       return { removed: true };
     });
     const priorBridge = Object.getOwnPropertyDescriptor(window, 'joyDesktop');
@@ -158,7 +165,9 @@ describe('AssetLibraryPanel bulk deletion', () => {
           assets: catalog,
           ...(options.exposeRoot === false ? {} : { libraryRoot: directory }),
           ...(options.exposeWitness === false ? {} : { libraryWitness: witness }),
-          ...(options.identityError === undefined ? {} : { libraryIdentityError: options.identityError }),
+          ...(options.identityError === undefined
+            ? {}
+            : { libraryIdentityError: options.identityError }),
         };
       }
       if (channel === 'desktop.asset-library.get-settings') return { directory: currentRoot };
@@ -214,7 +223,9 @@ describe('AssetLibraryPanel bulk deletion', () => {
         currentWitness = `witness:${directory}`;
         catalogs.set(directory, [...entries]);
       },
-      replaceRoot: () => { currentWitness = 'witness:replacement'; },
+      replaceRoot: () => {
+        currentWitness = 'witness:replacement';
+      },
       catalog: (directory: string) => catalogs.get(directory),
       holdNextCatalog: () => {
         let release!: () => void;
@@ -250,12 +261,15 @@ describe('AssetLibraryPanel bulk deletion', () => {
     await act(async () => {
       window.dispatchEvent(new Event(ASSET_LIBRARY_CHANGED_EVENT));
       [...(dialog?.querySelectorAll<HTMLButtonElement>('button') ?? [])]
-        .find((button) => button.textContent === 'Delete')!.click();
+        .find((button) => button.textContent === 'Delete')!
+        .click();
       await Promise.resolve();
     });
     expect(fixture.removeEntry).not.toHaveBeenCalled();
     expect(
-      fixture.invoke.mock.calls.filter(([channel]) => channel === 'desktop.asset-library.remove-entry'),
+      fixture.invoke.mock.calls.filter(
+        ([channel]) => channel === 'desktop.asset-library.remove-entry',
+      ),
     ).toHaveLength(0);
     await act(async () => {
       release();
@@ -282,7 +296,8 @@ describe('AssetLibraryPanel bulk deletion', () => {
     const dialog = fixture.rendered.querySelector('[role="alertdialog"]');
     await act(async () => {
       [...(dialog?.querySelectorAll<HTMLButtonElement>('button') ?? [])]
-        .find((button) => button.textContent === 'Delete')!.click();
+        .find((button) => button.textContent === 'Delete')!
+        .click();
       await Promise.resolve();
       await Promise.resolve();
     });
@@ -359,17 +374,21 @@ describe('AssetLibraryPanel bulk deletion', () => {
   it('refuses a same-path replacement made while confirmation is open', async () => {
     const fixture = await mountSyntheticCatalog([asset]);
     await act(async () =>
-      fixture.rendered.querySelector<HTMLButtonElement>(`button[aria-label="Delete ${asset.displayName}"]`)!.click(),
+      fixture.rendered
+        .querySelector<HTMLButtonElement>(`button[aria-label="Delete ${asset.displayName}"]`)!
+        .click(),
     );
     fixture.replaceRoot();
     const dialog = fixture.rendered.querySelector('[role="alertdialog"]');
     await act(async () => {
       [...(dialog?.querySelectorAll<HTMLButtonElement>('button') ?? [])]
-        .find((button) => button.textContent === 'Delete')!.click();
+        .find((button) => button.textContent === 'Delete')!
+        .click();
       await Promise.resolve();
     });
     expect(fixture.invoke).toHaveBeenCalledWith('desktop.asset-library.remove-entry', {
-      id: asset.id, witness: 'witness:fixture-root',
+      id: asset.id,
+      witness: 'witness:fixture-root',
     });
     expect(fixture.removeEntry).not.toHaveBeenCalled();
     expect(fixture.catalog('fixture-root')).toEqual([asset]);
@@ -378,10 +397,13 @@ describe('AssetLibraryPanel bulk deletion', () => {
   it('explains when the filesystem cannot supply a supported identity', async () => {
     const fixture = await mountSyntheticCatalog([asset], undefined, {
       exposeWitness: false,
-      identityError: 'This filesystem does not provide a supported asset library identity. Catalog deletion is unavailable.',
+      identityError:
+        'This filesystem does not provide a supported asset library identity. Catalog deletion is unavailable.',
     });
     await act(async () =>
-      fixture.rendered.querySelector<HTMLButtonElement>(`button[aria-label="Delete ${asset.displayName}"]`)!.click(),
+      fixture.rendered
+        .querySelector<HTMLButtonElement>(`button[aria-label="Delete ${asset.displayName}"]`)!
+        .click(),
     );
     expect(fixture.rendered.textContent).toContain('filesystem does not provide a supported');
     expect(fixture.removeEntry).not.toHaveBeenCalled();
@@ -390,15 +412,20 @@ describe('AssetLibraryPanel bulk deletion', () => {
   it('clears the selection when a refresh observes a replacement at the same path', async () => {
     const fixture = await mountSyntheticCatalog([asset]);
     await act(async () =>
-      fixture.rendered.querySelector<HTMLInputElement>(`input[aria-label="Select ${asset.displayName}"]`)!.click(),
+      fixture.rendered
+        .querySelector<HTMLInputElement>(`input[aria-label="Select ${asset.displayName}"]`)!
+        .click(),
     );
     fixture.replaceRoot();
     await act(async () => {
       window.dispatchEvent(new Event(ASSET_LIBRARY_CHANGED_EVENT));
       await Promise.resolve();
     });
-    expect(fixture.rendered.querySelector<HTMLInputElement>(`input[aria-label="Select ${asset.displayName}"]`)?.checked)
-      .toBe(false);
+    expect(
+      fixture.rendered.querySelector<HTMLInputElement>(
+        `input[aria-label="Select ${asset.displayName}"]`,
+      )?.checked,
+    ).toBe(false);
   });
 
   it('retains the selection when the same library reloads', async () => {
@@ -413,8 +440,9 @@ describe('AssetLibraryPanel bulk deletion', () => {
       await Promise.resolve();
     });
     expect(
-      fixture.rendered.querySelector<HTMLInputElement>(`input[aria-label="Select ${asset.displayName}"]`)
-        ?.checked,
+      fixture.rendered.querySelector<HTMLInputElement>(
+        `input[aria-label="Select ${asset.displayName}"]`,
+      )?.checked,
     ).toBe(true);
   });
 
@@ -437,7 +465,8 @@ describe('AssetLibraryPanel bulk deletion', () => {
     });
     await act(async () => {
       [...(dialog?.querySelectorAll<HTMLButtonElement>('button') ?? [])]
-        .find((button) => button.textContent === 'Delete')!.click();
+        .find((button) => button.textContent === 'Delete')!
+        .click();
       await Promise.resolve();
     });
     expect(fixture.removeEntry).not.toHaveBeenCalled();
@@ -471,7 +500,8 @@ describe('AssetLibraryPanel bulk deletion', () => {
     const dialog = fixture.rendered.querySelector('[role="alertdialog"]');
     await act(async () => {
       [...(dialog?.querySelectorAll<HTMLButtonElement>('button') ?? [])]
-        .find((button) => button.textContent === 'Delete')!.click();
+        .find((button) => button.textContent === 'Delete')!
+        .click();
       await firstStarted;
     });
     fixture.setRoot('other-root');
@@ -491,8 +521,9 @@ describe('AssetLibraryPanel bulk deletion', () => {
     expect(fixture.removeEntry).toHaveBeenCalledTimes(1);
     expect(fixture.catalog('other-root')).toEqual([asset, video]);
     expect(
-      fixture.rendered.querySelector<HTMLInputElement>(`input[aria-label="Select ${asset.displayName}"]`)
-        ?.checked,
+      fixture.rendered.querySelector<HTMLInputElement>(
+        `input[aria-label="Select ${asset.displayName}"]`,
+      )?.checked,
     ).toBe(true);
   });
 
@@ -515,13 +546,16 @@ describe('AssetLibraryPanel bulk deletion', () => {
     const dialog = fixture.rendered.querySelector('[role="alertdialog"]');
     await act(async () => {
       [...(dialog?.querySelectorAll<HTMLButtonElement>('button') ?? [])]
-        .find((button) => button.textContent === 'Delete')!.click();
+        .find((button) => button.textContent === 'Delete')!
+        .click();
       await Promise.resolve();
       await Promise.resolve();
     });
     expect(fixture.removeEntry).toHaveBeenCalledTimes(1);
     expect(
-      fixture.invoke.mock.calls.filter(([channel]) => channel === 'desktop.asset-library.remove-entry'),
+      fixture.invoke.mock.calls.filter(
+        ([channel]) => channel === 'desktop.asset-library.remove-entry',
+      ),
     ).toHaveLength(2);
     expect(fixture.catalog('other-root')).toEqual([asset, video]);
     expect(fixture.rendered.textContent).toContain('asset library folder changed');
@@ -542,7 +576,8 @@ describe('AssetLibraryPanel bulk deletion', () => {
     });
     await act(async () => {
       [...(dialog?.querySelectorAll<HTMLButtonElement>('button') ?? [])]
-        .find((button) => button.textContent === 'Delete')!.click();
+        .find((button) => button.textContent === 'Delete')!
+        .click();
       await Promise.resolve();
     });
     expect(fixture.removeEntry).not.toHaveBeenCalled();
@@ -576,7 +611,9 @@ describe('AssetLibraryPanel bulk deletion', () => {
     await setQuery('unused');
     expect(rendered.querySelector('.asset-bulk-count')?.textContent).toBe('1');
     await act(async () =>
-      rendered.querySelector<HTMLButtonElement>('button[aria-label="Edit selected with AI"]')!.click(),
+      rendered
+        .querySelector<HTMLButtonElement>('button[aria-label="Edit selected with AI"]')!
+        .click(),
     );
     expect(onEditWithAi).toHaveBeenCalledOnce();
     expect(onEditWithAi).toHaveBeenCalledWith({
@@ -590,10 +627,12 @@ describe('AssetLibraryPanel bulk deletion', () => {
       '2 outside current results',
     );
     expect(
-      rendered.querySelector<HTMLButtonElement>('button[aria-label="Delete selected assets"]')?.disabled,
+      rendered.querySelector<HTMLButtonElement>('button[aria-label="Delete selected assets"]')
+        ?.disabled,
     ).toBe(true);
     expect(
-      rendered.querySelector<HTMLButtonElement>('button[aria-label="Edit selected with AI"]')?.disabled,
+      rendered.querySelector<HTMLButtonElement>('button[aria-label="Edit selected with AI"]')
+        ?.disabled,
     ).toBe(true);
     await setQuery('');
     expect(rendered.querySelector('.asset-bulk-count')?.textContent).toBe('2');
@@ -605,7 +644,9 @@ describe('AssetLibraryPanel bulk deletion', () => {
       '1 outside current results',
     );
     await act(async () =>
-      rendered.querySelector<HTMLButtonElement>('button[aria-label="Clear all selections"]')!.click(),
+      rendered
+        .querySelector<HTMLButtonElement>('button[aria-label="Clear all selections"]')!
+        .click(),
     );
     expect(rendered.querySelector('[aria-label="Bulk asset actions"]')).toBeNull();
     await act(async () =>
@@ -640,7 +681,9 @@ describe('AssetLibraryPanel bulk deletion', () => {
     );
     expect(rendered.querySelector('.asset-bulk-count')?.textContent).toBe('1');
     await act(async () =>
-      rendered.querySelector<HTMLInputElement>('input[aria-label="Clear visible selection"]')!.click(),
+      rendered
+        .querySelector<HTMLInputElement>('input[aria-label="Clear visible selection"]')!
+        .click(),
     );
     expect(rendered.querySelector('.asset-bulk-count')?.textContent).toBe('0');
     expect(rendered.querySelector('[aria-label="Bulk asset actions"]')?.textContent).toContain(
@@ -650,13 +693,16 @@ describe('AssetLibraryPanel bulk deletion', () => {
       rendered.querySelector<HTMLInputElement>('input[aria-label="Select all visible"]')!.click(),
     );
     await act(async () =>
-      rendered.querySelector<HTMLButtonElement>('button[aria-label="Delete selected assets"]')!.click(),
+      rendered
+        .querySelector<HTMLButtonElement>('button[aria-label="Delete selected assets"]')!
+        .click(),
     );
     const dialog = rendered.querySelector('[role="alertdialog"]');
     expect(dialog?.textContent).toContain('Delete 1 selected media item(s) from the catalog?');
     await act(async () => {
       [...(dialog?.querySelectorAll<HTMLButtonElement>('button') ?? [])]
-        .find((button) => button.textContent === 'Delete')!.click();
+        .find((button) => button.textContent === 'Delete')!
+        .click();
       await Promise.resolve();
       await Promise.resolve();
     });
@@ -697,13 +743,16 @@ describe('AssetLibraryPanel bulk deletion', () => {
     });
     expect(rendered.querySelector('.asset-bulk-count')?.textContent).toBe('2');
     await act(async () =>
-      rendered.querySelector<HTMLButtonElement>('button[aria-label="Delete selected assets"]')!.click(),
+      rendered
+        .querySelector<HTMLButtonElement>('button[aria-label="Delete selected assets"]')!
+        .click(),
     );
     const dialog = rendered.querySelector('[role="alertdialog"]');
     expect(dialog?.textContent).toContain('Delete 2 selected media item(s) from the catalog?');
     await act(async () => {
       [...(dialog?.querySelectorAll<HTMLButtonElement>('button') ?? [])]
-        .find((button) => button.textContent === 'Delete')!.click();
+        .find((button) => button.textContent === 'Delete')!
+        .click();
       await Promise.resolve();
       await Promise.resolve();
     });

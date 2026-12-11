@@ -166,8 +166,7 @@ async function preflightSources<T, C extends ExportClipSourcePreflight>(
   const keys = new Set<string>();
   for (const clip of clips) {
     const key = keyFor(clip);
-    if (keys.has(key))
-      throw new Error(`Ambiguous export occurrences for clip "${clip.clipId}".`);
+    if (keys.has(key)) throw new Error(`Ambiguous export occurrences for clip "${clip.clipId}".`);
     keys.add(key);
   }
   const prepared = new Map<string, ExportClipPreflightSources<T>>();

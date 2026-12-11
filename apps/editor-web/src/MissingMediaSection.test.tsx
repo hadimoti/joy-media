@@ -197,11 +197,19 @@ describe('MissingMediaSection review dialog', () => {
     ).not.toBeNull();
   });
   it('explains an unavailable folder preview without claiming a stored file exists', async () => {
-    const entry: MissingMediaEntry = { ...entriesOf(1)[0]!, state: 'unverified', reason: 'folder-unavailable' };
+    const entry: MissingMediaEntry = {
+      ...entriesOf(1)[0]!,
+      state: 'unverified',
+      reason: 'folder-unavailable',
+    };
     const mounted = await mount(hostWith([entry]));
     await act(async () => buttonNamed(mounted, 'Review')?.click());
-    const dialog = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Missing media"]')!;
-    expect(dialog.textContent).toContain('The saved folder original is missing, could not be verified, or exceeds the supported limits (32 MiB preview, 16 MiB exact restore).');
+    const dialog = document.querySelector<HTMLElement>(
+      '[role="dialog"][aria-label="Missing media"]',
+    )!;
+    expect(dialog.textContent).toContain(
+      'The saved folder original is missing, could not be verified, or exceeds the supported limits (32 MiB preview, 16 MiB exact restore).',
+    );
     expect(dialog.textContent).not.toContain('A stored file exists');
     expect(dialog.textContent).toContain('Folder recovery is not available in this preview route.');
     expect(dialog.querySelector('input[aria-label^="Relink "]')).toBeNull();
@@ -210,11 +218,18 @@ describe('MissingMediaSection review dialog', () => {
   });
 
   it('offers only exact original restore for a restorable saved folder row', async () => {
-    const entry: MissingMediaEntry = { ...entriesOf(1)[0]!, state: 'unverified', reason: 'folder-unavailable',
-      folderRecoveryUnavailable: true, folderExactRestoreRevision: 'r1' };
+    const entry: MissingMediaEntry = {
+      ...entriesOf(1)[0]!,
+      state: 'unverified',
+      reason: 'folder-unavailable',
+      folderRecoveryUnavailable: true,
+      folderExactRestoreRevision: 'r1',
+    };
     const mounted = await mount(hostWith([entry]));
     await act(async () => buttonNamed(mounted, 'Review')?.click());
-    const dialog = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Missing media"]')!;
+    const dialog = document.querySelector<HTMLElement>(
+      '[role="dialog"][aria-label="Missing media"]',
+    )!;
     expect(dialog.textContent).toContain('Restore exact original');
     expect(dialog.querySelector('input[aria-label^="Relink "]')).not.toBeNull();
     expect(dialog.querySelector('input[aria-label^="Use a different file"]')).toBeNull();
@@ -222,12 +237,19 @@ describe('MissingMediaSection review dialog', () => {
   });
 
   it('shows a refused exact-folder restore warning without exposing legacy replacement actions', async () => {
-    const entry: MissingMediaEntry = { ...entriesOf(1)[0]!, state: 'unverified', reason: 'folder-unavailable',
-      folderRecoveryUnavailable: true, folderExactRestoreRevision: 'r1' };
+    const entry: MissingMediaEntry = {
+      ...entriesOf(1)[0]!,
+      state: 'unverified',
+      reason: 'folder-unavailable',
+      folderRecoveryUnavailable: true,
+      folderExactRestoreRevision: 'r1',
+    };
     const relink = vi.fn(async () => ({ ok: false as const, reason: 'hash-mismatch' as const }));
     const mounted = await mount({ ...hostWith([entry]), relink, isEntryCurrent: () => true });
     await act(async () => buttonNamed(mounted, 'Review')?.click());
-    const dialog = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Missing media"]')!;
+    const dialog = document.querySelector<HTMLElement>(
+      '[role="dialog"][aria-label="Missing media"]',
+    )!;
     const input = dialog.querySelector<HTMLInputElement>('input[aria-label^="Relink "]')!;
     const file = new File(['wrong'], 'wrong.wav', { type: 'audio/wav' });
     Object.defineProperty(input, 'files', { configurable: true, value: [file] });
@@ -239,11 +261,17 @@ describe('MissingMediaSection review dialog', () => {
   });
 
   it('does not offer batch or cache recovery for a catalog-unchecked folder row', async () => {
-    const entries = entriesOf(2).map(entry => ({ ...entry, state: 'unverified' as const,
-      reason: 'catalog-unchecked' as const, folderRecoveryUnavailable: true as const }));
+    const entries = entriesOf(2).map((entry) => ({
+      ...entry,
+      state: 'unverified' as const,
+      reason: 'catalog-unchecked' as const,
+      folderRecoveryUnavailable: true as const,
+    }));
     const mounted = await mount(hostWith(entries));
     await act(async () => buttonNamed(mounted, 'Review')?.click());
-    const dialog = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Missing media"]')!;
+    const dialog = document.querySelector<HTMLElement>(
+      '[role="dialog"][aria-label="Missing media"]',
+    )!;
     expect(dialog.textContent).toContain('catalog did not answer');
     expect(dialog.querySelector('input[aria-label^="Relink "]')).toBeNull();
     expect(dialog.querySelector('input[aria-label="Match files to missing media"]')).toBeNull();
@@ -321,93 +349,168 @@ describe('MissingMediaSection review dialog', () => {
   it.each(['stale-kept', 'folder-restore-unconfirmed'] as const)(
     'retains the single-file %s outcome when refresh removes its folder row',
     async (reason) => {
-      const entry: MissingMediaEntry = { ...entriesOf(1)[0]!, state: 'unverified',
-        reason: 'folder-unavailable', folderRecoveryUnavailable: true, folderExactRestoreRevision: 'r1' };
-      const list = vi.fn<MissingMediaHost['list']>().mockResolvedValueOnce([entry]).mockResolvedValue([]);
+      const entry: MissingMediaEntry = {
+        ...entriesOf(1)[0]!,
+        state: 'unverified',
+        reason: 'folder-unavailable',
+        folderRecoveryUnavailable: true,
+        folderExactRestoreRevision: 'r1',
+      };
+      const list = vi
+        .fn<MissingMediaHost['list']>()
+        .mockResolvedValueOnce([entry])
+        .mockResolvedValue([]);
       const relink = vi.fn(async () => ({ ok: false as const, reason }));
-      const mounted = await mount({ ...hostWith([entry]), list, relink, isEntryCurrent: () => true });
+      const mounted = await mount({
+        ...hostWith([entry]),
+        list,
+        relink,
+        isEntryCurrent: () => true,
+      });
       await act(async () => buttonNamed(mounted, 'Review')?.click());
       const input = document.querySelector<HTMLInputElement>('input[aria-label^="Relink "]')!;
-      Object.defineProperty(input, 'files', { configurable: true, value: [new File(['original'], 'clip.mp4')] });
+      Object.defineProperty(input, 'files', {
+        configurable: true,
+        value: [new File(['original'], 'clip.mp4')],
+      });
       await act(async () => input.dispatchEvent(new Event('change', { bubbles: true })));
       expect(relink).toHaveBeenCalledTimes(1);
       expect(list).toHaveBeenCalledTimes(2);
       expect(document.querySelector('input[aria-label^="Relink "]')).toBeNull();
       const text = document.body.textContent!;
-      expect(text).toContain(reason === 'stale-kept' ? 'The file was stored, but the project changed' : 'Folder restoration could not be confirmed.');
+      expect(text).toContain(
+        reason === 'stale-kept'
+          ? 'The file was stored, but the project changed'
+          : 'Folder restoration could not be confirmed.',
+      );
       expect(text).not.toContain('The original is unchanged.');
     },
   );
 
   it('enables batch controls for a large match absent from the displayed entries and retains earlier confirmed restores on cancel', async () => {
-    vi.spyOn(folderPreview,'supportsFolderStreamRecovery').mockReturnValue(true);
-    const displayed=entriesOf(2);
-    const files=[new File(['large'],'fresh.wav'),new File(['small'],'small.wav')];
-    Object.defineProperty(files[0]!,'size',{value:17*1024*1024});
-    const actual=displayed.map((entry,index):MissingMediaEntry=>({
-      ...entry,assetId:'fresh-'+index,
-      record:{...entry.record,id:'fresh-'+index,bytes:files[index]!.size},
-      reason:'folder-unavailable',folderExactRestoreRevision:'r1',folderRecoveryUnavailable:true,
+    vi.spyOn(folderPreview, 'supportsFolderStreamRecovery').mockReturnValue(true);
+    const displayed = entriesOf(2);
+    const files = [new File(['large'], 'fresh.wav'), new File(['small'], 'small.wav')];
+    Object.defineProperty(files[0]!, 'size', { value: 17 * 1024 * 1024 });
+    const actual = displayed.map((entry, index): MissingMediaEntry => ({
+      ...entry,
+      assetId: 'fresh-' + index,
+      record: { ...entry.record, id: 'fresh-' + index, bytes: files[index]!.size },
+      reason: 'folder-unavailable',
+      folderExactRestoreRevision: 'r1',
+      folderRecoveryUnavailable: true,
     }));
-    let resolveSmall!: (value:{ok:false;reason:'cancelled'})=>void;
-    const pendingSmall=new Promise<{ok:false;reason:'cancelled'}>(resolve=>{resolveSmall=resolve;});
-    const relink=vi.fn<MissingMediaHost['relink']>(async(entry,_file,controls)=>{
+    let resolveSmall!: (value: { ok: false; reason: 'cancelled' }) => void;
+    const pendingSmall = new Promise<{ ok: false; reason: 'cancelled' }>((resolve) => {
+      resolveSmall = resolve;
+    });
+    const relink = vi.fn<MissingMediaHost['relink']>(async (entry, _file, controls) => {
       expect(controls?.signal).toBeDefined();
-      if(entry.assetId===actual[0]!.assetId){
-        controls?.onProgress?.('uploading',4*1024*1024,files[0]!.size);
-        return {ok:true,cleanupWarning:true};
+      if (entry.assetId === actual[0]!.assetId) {
+        controls?.onProgress?.('uploading', 4 * 1024 * 1024, files[0]!.size);
+        return { ok: true, cleanupWarning: true };
       }
-      controls?.signal?.addEventListener('abort',()=>resolveSmall({ok:false,reason:'cancelled'}),{once:true});
+      controls?.signal?.addEventListener(
+        'abort',
+        () => resolveSmall({ ok: false, reason: 'cancelled' }),
+        { once: true },
+      );
       return pendingSmall;
     });
-    const matchFiles=vi.fn<MissingMediaHost['matchFiles']>(async(_files,signal)=>{
+    const matchFiles = vi.fn<MissingMediaHost['matchFiles']>(async (_files, signal) => {
       expect(signal).toBeDefined();
-      return {matches:actual.map((entry,index)=>({entry,assetId:entry.assetId,file:files[index]!,fileName:files[index]!.name})),unmatchedFileNames:[],unresolvedAssetIds:[]};
+      return {
+        matches: actual.map((entry, index) => ({
+          entry,
+          assetId: entry.assetId,
+          file: files[index]!,
+          fileName: files[index]!.name,
+        })),
+        unmatchedFileNames: [],
+        unresolvedAssetIds: [],
+      };
     });
-    const host={...hostWith(displayed),matchFiles,relink};
-    const mounted=await mount(host);
-    await act(async()=>buttonNamed(mounted,'Review')?.click());
+    const host = { ...hostWith(displayed), matchFiles, relink };
+    const mounted = await mount(host);
+    await act(async () => buttonNamed(mounted, 'Review')?.click());
     await chooseFiles(files);
     expect(relink).toHaveBeenCalledTimes(2);
-    const cancel=buttonNamed(document,'Cancel restore');expect(cancel).toBeDefined();
-    await act(async()=>cancel?.click());
-    const text=document.body.textContent!;
+    const cancel = buttonNamed(document, 'Cancel restore');
+    expect(cancel).toBeDefined();
+    await act(async () => cancel?.click());
+    const text = document.body.textContent!;
     expect(text).toContain('Relinked 1 of 2 matched file(s).');
     expect(text).toContain('Batch recovery cancelled. Confirmed originals are retained.');
-    expect(text).toContain('Temporary upload cleanup could not be confirmed for 1 restored file(s).');
+    expect(text).toContain(
+      'Temporary upload cleanup could not be confirmed for 1 restored file(s).',
+    );
     expect(text).not.toContain('not relinked because the project changed');
   });
   it('reports cancellation even when the last selected match has a confirmed receipt', async () => {
-    vi.spyOn(folderPreview,'supportsFolderStreamRecovery').mockReturnValue(true);
-    const displayed=entriesOf(2),file=new File(['large'],'large.wav');
-    Object.defineProperty(file,'size',{value:17*1024*1024});
-    let complete!: (value:{ok:true})=>void;
-    const pending=new Promise<{ok:true}>(resolve=>{complete=resolve;});
-    const relink=vi.fn<MissingMediaHost['relink']>(async(_entry,_file,controls)=>{
-      controls?.signal?.addEventListener('abort',()=>complete({ok:true}),{once:true});
+    vi.spyOn(folderPreview, 'supportsFolderStreamRecovery').mockReturnValue(true);
+    const displayed = entriesOf(2),
+      file = new File(['large'], 'large.wav');
+    Object.defineProperty(file, 'size', { value: 17 * 1024 * 1024 });
+    let complete!: (value: { ok: true }) => void;
+    const pending = new Promise<{ ok: true }>((resolve) => {
+      complete = resolve;
+    });
+    const relink = vi.fn<MissingMediaHost['relink']>(async (_entry, _file, controls) => {
+      controls?.signal?.addEventListener('abort', () => complete({ ok: true }), { once: true });
       return pending;
     });
-    const host={...hostWith(displayed),matchFiles:async()=>({matches:[{entry:displayed[0]!,assetId:displayed[0]!.assetId,file,fileName:file.name}],unmatchedFileNames:[],unresolvedAssetIds:[]}),relink};
-    const mounted=await mount(host);
-    await act(async()=>buttonNamed(mounted,'Review')?.click());
+    const host = {
+      ...hostWith(displayed),
+      matchFiles: async () => ({
+        matches: [
+          { entry: displayed[0]!, assetId: displayed[0]!.assetId, file, fileName: file.name },
+        ],
+        unmatchedFileNames: [],
+        unresolvedAssetIds: [],
+      }),
+      relink,
+    };
+    const mounted = await mount(host);
+    await act(async () => buttonNamed(mounted, 'Review')?.click());
     await chooseFiles([file]);
-    await act(async()=>buttonNamed(document,'Cancel restore')?.click());
+    await act(async () => buttonNamed(document, 'Cancel restore')?.click());
     expect(document.body.textContent).toContain('Relinked 1 of 1 matched file(s).');
-    expect(document.body.textContent).toContain('Batch recovery cancelled. Confirmed originals are retained.');
+    expect(document.body.textContent).toContain(
+      'Batch recovery cancelled. Confirmed originals are retained.',
+    );
   });
   it('reports batch unconfirmed and kept outcomes after rows disappear on refresh', async () => {
-    const entries: MissingMediaEntry[] = entriesOf(3).map(entry => ({ ...entry, state: 'unverified',
-      reason: 'folder-unavailable', folderRecoveryUnavailable: true, folderExactRestoreRevision: 'r1' }));
-    const files = entries.map(entry => new File(['original'], entry.record.displayName));
-    const list = vi.fn<MissingMediaHost['list']>().mockResolvedValueOnce(entries).mockResolvedValue([]);
+    const entries: MissingMediaEntry[] = entriesOf(3).map((entry) => ({
+      ...entry,
+      state: 'unverified',
+      reason: 'folder-unavailable',
+      folderRecoveryUnavailable: true,
+      folderExactRestoreRevision: 'r1',
+    }));
+    const files = entries.map((entry) => new File(['original'], entry.record.displayName));
+    const list = vi
+      .fn<MissingMediaHost['list']>()
+      .mockResolvedValueOnce(entries)
+      .mockResolvedValue([]);
     const host = {
       list,
-      matchFiles: async () => ({ matches: entries.map((entry, index) => ({ assetId: entry.assetId, entry,
-        file: files[index]!, fileName: files[index]!.name })), unmatchedFileNames: [], unresolvedAssetIds: [] }),
-      relink: vi.fn(async (entry: MissingMediaEntry) => entry.assetId === entries[0]!.assetId
-        ? { ok: false as const, reason: 'folder-restore-unconfirmed' as const }
-        : entry.assetId === entries[1]!.assetId ? { ok: false as const, reason: 'stale-kept' as const }
-        : { ok: true as const }),
+      matchFiles: async () => ({
+        matches: entries.map((entry, index) => ({
+          assetId: entry.assetId,
+          entry,
+          file: files[index]!,
+          fileName: files[index]!.name,
+        })),
+        unmatchedFileNames: [],
+        unresolvedAssetIds: [],
+      }),
+      relink: vi.fn(async (entry: MissingMediaEntry) =>
+        entry.assetId === entries[0]!.assetId
+          ? { ok: false as const, reason: 'folder-restore-unconfirmed' as const }
+          : entry.assetId === entries[1]!.assetId
+            ? { ok: false as const, reason: 'stale-kept' as const }
+            : { ok: true as const },
+      ),
     } as unknown as MissingMediaHost;
     const mounted = await mount(host);
     await act(async () => buttonNamed(mounted, 'Review')?.click());
@@ -417,7 +520,9 @@ describe('MissingMediaSection review dialog', () => {
     const text = document.body.textContent!;
     expect(text).toContain('Relinked 1 of 3 matched file(s).');
     expect(text).toContain('1 stored and kept, but the project changed');
-    expect(text).toContain('1 folder restoration(s) could not be confirmed. Refresh the missing-media list and retry the same original if needed.');
+    expect(text).toContain(
+      '1 folder restoration(s) could not be confirmed. Refresh the missing-media list and retry the same original if needed.',
+    );
   });
 
   it('continues a batch when one matched file becomes unreadable during relink', async () => {

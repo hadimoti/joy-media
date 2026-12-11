@@ -94,7 +94,12 @@ function estimateBorderBackground(
   return count > 0 ? [sumR / count, sumG / count, sumB / count] : [0, 0, 0];
 }
 
-function boxBlurScalar(src: Float32Array, width: number, height: number, radius: number): Float32Array<ArrayBuffer> {
+function boxBlurScalar(
+  src: Float32Array,
+  width: number,
+  height: number,
+  radius: number,
+): Float32Array<ArrayBuffer> {
   if (radius <= 0) return new Float32Array(src);
   const r = Math.max(1, Math.round(radius));
   const tmp = new Float32Array(src.length);
@@ -129,7 +134,12 @@ function boxBlurScalar(src: Float32Array, width: number, height: number, radius:
   return out;
 }
 
-function morphScalar(src: Float32Array, width: number, height: number, expansionPx: number): Float32Array<ArrayBuffer> {
+function morphScalar(
+  src: Float32Array,
+  width: number,
+  height: number,
+  expansionPx: number,
+): Float32Array<ArrayBuffer> {
   const radius = Math.round(Math.abs(expansionPx));
   if (radius === 0) return new Float32Array(src);
   const dilate = expansionPx > 0;
@@ -280,13 +290,16 @@ export function segmentPortraitFrame(
           if (denom > 16) {
             const proj = ((ir - bg[0]) * dr + (ig - bg[1]) * dg + (ib - bg[2]) * db) / denom;
             const colorLineAlpha = clamp01(proj);
-            refined[p] = tier === 'quality'
-              ? colorLineAlpha * (0.75 + 0.25 * detail) + alphaF[p]! * (0.25 * (1 - detail))
-              : colorLineAlpha * 0.55 + alphaF[p]! * 0.45;
+            refined[p] =
+              tier === 'quality'
+                ? colorLineAlpha * (0.75 + 0.25 * detail) + alphaF[p]! * (0.25 * (1 - detail))
+                : colorLineAlpha * 0.55 + alphaF[p]! * 0.45;
           }
         } else if (tier === 'quality') {
           // Thin isolated hair strand recovery when no definite FG is within searchR
-          const gradRatio = clamp01((bgDist[p]! - lowThresh) / Math.max(12, highThresh * 0.45 - lowThresh));
+          const gradRatio = clamp01(
+            (bgDist[p]! - lowThresh) / Math.max(12, highThresh * 0.45 - lowThresh),
+          );
           refined[p] = gradRatio;
         }
       }
@@ -561,13 +574,15 @@ function deterministicHash(a: number, b: number, c: number): number {
  * Generates a deterministic synthetic portrait sequence with anti-aliased
  * wispy hair strands over a known background and mild sensor noise.
  */
-export function createHairEdgePortraitFixture(options: {
-  readonly width?: number;
-  readonly height?: number;
-  readonly frameCount?: number;
-  readonly backgroundColor?: readonly [number, number, number];
-  readonly sensorNoise?: number;
-} = {}): HairEdgePortraitFixture {
+export function createHairEdgePortraitFixture(
+  options: {
+    readonly width?: number;
+    readonly height?: number;
+    readonly frameCount?: number;
+    readonly backgroundColor?: readonly [number, number, number];
+    readonly sensorNoise?: number;
+  } = {},
+): HairEdgePortraitFixture {
   const width = options.width ?? 96;
   const height = options.height ?? 96;
   const frameCount = Math.max(1, options.frameCount ?? 5);
@@ -601,7 +616,10 @@ export function createHairEdgePortraitFixture(options: {
         let alpha = clamp01(1 - (headNorm - 0.96) / 0.08);
 
         // Shoulders silhouette
-        const shNorm = Math.hypot((px - headCx) / (width * 0.34), (py - height * 0.88) / (height * 0.28));
+        const shNorm = Math.hypot(
+          (px - headCx) / (width * 0.34),
+          (py - height * 0.88) / (height * 0.28),
+        );
         alpha = Math.max(alpha, clamp01(1 - (shNorm - 0.96) / 0.08));
 
         // Fine 1-1.5px wispy hair strands radiating around upper crown/sides
@@ -612,7 +630,9 @@ export function createHairEdgePortraitFixture(options: {
         let isHair = headNorm < 1.05 && dy < headRy * 0.35;
         if (dy < headRy * 0.55 && radius >= headRx * 0.85 && radius <= headRx * 1.48) {
           const strandWave = Math.abs(Math.sin(angle * 16 + radius * 0.18 + swayX * 0.25));
-          const strandAlpha = clamp01((strandWave - 0.72) / 0.28) * clamp01(1 - (radius - headRx * 0.95) / (headRx * 0.55));
+          const strandAlpha =
+            clamp01((strandWave - 0.72) / 0.28) *
+            clamp01(1 - (radius - headRx * 0.95) / (headRx * 0.55));
           if (strandAlpha > 0.05) {
             isHair = true;
             alpha = Math.max(alpha, strandAlpha * 0.85);
@@ -627,7 +647,10 @@ export function createHairEdgePortraitFixture(options: {
           fgR = 165;
           fgG = 52;
           fgB = 72;
-        } else if (isHair && (dy < -headRy * 0.25 || Math.abs(dx) > headRx * 0.78 || headNorm > 0.92)) {
+        } else if (
+          isHair &&
+          (dy < -headRy * 0.25 || Math.abs(dx) > headRx * 0.78 || headNorm > 0.92)
+        ) {
           // Dark chestnut hair
           fgR = 48;
           fgG = 34;

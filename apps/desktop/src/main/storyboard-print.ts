@@ -1,12 +1,5 @@
 import { createHash } from 'node:crypto';
-import {
-  constants,
-  closeSync,
-  fstatSync,
-  lstatSync,
-  openSync,
-  readSync,
-} from 'node:fs';
+import { constants, closeSync, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { BrowserWindow, session } from 'electron';
@@ -23,7 +16,10 @@ export interface StoryboardPdfRequest {
 }
 
 /** Print one already-generated, self-contained review document in an isolated hidden Chromium window. */
-export async function printStoryboardHtmlToPdf(request: StoryboardPdfRequest, workDirectory: string): Promise<Buffer> {
+export async function printStoryboardHtmlToPdf(
+  request: StoryboardPdfRequest,
+  workDirectory: string,
+): Promise<Buffer> {
   const directory = resolve(workDirectory);
   const htmlPath = resolve(request.htmlPath);
   if (
@@ -37,8 +33,12 @@ export async function printStoryboardHtmlToPdf(request: StoryboardPdfRequest, wo
 
   const html = readVerifiedHtml(htmlPath, request.htmlBytes, request.htmlSha256);
   const url = pathToFileURL(htmlPath).href;
-  const isolatedSession = session.fromPartition(`joy-storyboard-print-${process.pid}`, { cache: false });
-  isolatedSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  const isolatedSession = session.fromPartition(`joy-storyboard-print-${process.pid}`, {
+    cache: false,
+  });
+  isolatedSession.setPermissionRequestHandler((_contents, _permission, callback) =>
+    callback(false),
+  );
   isolatedSession.setPermissionCheckHandler(() => false);
   isolatedSession.webRequest.onBeforeRequest((details, callback) => {
     const allowed = details.url === url || details.url.startsWith('data:image/png;base64,');
@@ -100,8 +100,11 @@ function readVerifiedHtml(path: string, expectedBytes: number, expectedSha256: s
   try {
     const before = fstatSync(descriptor);
     if (
-      !before.isFile() || before.nlink !== 1 || before.size !== expectedBytes ||
-      before.dev !== pathBefore.dev || before.ino !== pathBefore.ino
+      !before.isFile() ||
+      before.nlink !== 1 ||
+      before.size !== expectedBytes ||
+      before.dev !== pathBefore.dev ||
+      before.ino !== pathBefore.ino
     )
       throw new Error('The storyboard HTML changed before printing.');
     const bytes = Buffer.alloc(expectedBytes);
@@ -113,8 +116,12 @@ function readVerifiedHtml(path: string, expectedBytes: number, expectedSha256: s
     }
     const after = fstatSync(descriptor);
     if (
-      before.dev !== after.dev || before.ino !== after.ino || before.nlink !== after.nlink ||
-      before.size !== after.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs ||
+      before.dev !== after.dev ||
+      before.ino !== after.ino ||
+      before.nlink !== after.nlink ||
+      before.size !== after.size ||
+      before.mtimeMs !== after.mtimeMs ||
+      before.ctimeMs !== after.ctimeMs ||
       createHash('sha256').update(bytes).digest('hex') !== expectedSha256
     )
       throw new Error('The storyboard HTML changed while it was read.');
@@ -124,7 +131,13 @@ function readVerifiedHtml(path: string, expectedBytes: number, expectedSha256: s
   }
 }
 
-function assertHtmlUnchanged(path: string, expectedBytes: number, expectedSha256: string, original: Buffer): void {
+function assertHtmlUnchanged(
+  path: string,
+  expectedBytes: number,
+  expectedSha256: string,
+  original: Buffer,
+): void {
   const current = readVerifiedHtml(path, expectedBytes, expectedSha256);
-  if (!current.equals(original)) throw new Error('The storyboard HTML changed while it was printed.');
+  if (!current.equals(original))
+    throw new Error('The storyboard HTML changed while it was printed.');
 }

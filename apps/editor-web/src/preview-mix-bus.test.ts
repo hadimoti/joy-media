@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createPreviewMixBus, connectPreviewMixSource, createPreviewMeteredOutput } from './preview-mix-bus.js';
+import {
+  createPreviewMixBus,
+  connectPreviewMixSource,
+  createPreviewMeteredOutput,
+} from './preview-mix-bus.js';
 
 describe('preview mix bus', () => {
   it('mixes video and replacement branches into one unity bus', () => {

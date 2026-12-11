@@ -304,7 +304,9 @@ describe('SCENE-03-T1 offline alpha-contour/holes logo bevel and extrusion (OF-1
       origPt[1] + 0.06,
     ]);
     const editedScene = updateLogoContourAndRebuildScene(baseScene, editedContour);
-    expect((editedScene as unknown as Record<string, unknown>).futureLogoField).toEqual({ kept: true });
+    expect((editedScene as unknown as Record<string, unknown>).futureLogoField).toEqual({
+      kept: true,
+    });
     expect(editedScene.meshes!['logo-mesh']!.positions).not.toEqual(
       baseScene.meshes!['logo-mesh']!.positions,
     );
@@ -327,7 +329,9 @@ describe('SCENE-03-T1 offline alpha-contour/holes logo bevel and extrusion (OF-1
       relitScene.meshes!['logo-mesh']!.indices!.length,
     );
     expect(reimported.scene.nodes['key-light']!.light!.intensity).toBeCloseTo(2.6, 5);
-    expect((reimported.scene as unknown as Record<string, unknown>).reconstructionMetadata).toBeDefined();
+    expect(
+      (reimported.scene as unknown as Record<string, unknown>).reconstructionMetadata,
+    ).toBeDefined();
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 

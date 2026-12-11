@@ -280,8 +280,9 @@ export function applyClipGradesToTransitionBitmaps(
     const bitmap = bitmaps.get(clipId);
     if (clip === undefined || bitmap === undefined) continue;
     const grade = colorGradeForClipAtTime(project, clip, timeUs);
-    const log100 = effectInstancesForTimelineClip(project, timeline, clipId, timeUs)
-      .some(effect => effect.enabled && effect.effectId === 'log100-input');
+    const log100 = effectInstancesForTimelineClip(project, timeline, clipId, timeUs).some(
+      (effect) => effect.enabled && effect.effectId === 'log100-input',
+    );
     if (!log100 && grade === undefined) continue;
     const data = new Uint8ClampedArray(bitmap.data);
     if (log100) applyLog100ToRgba(data);

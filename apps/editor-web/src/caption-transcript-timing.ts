@@ -22,7 +22,8 @@ export function selectTranscriptSource<T extends { readonly id: string }>(
     if (selected.root === false) throw new Error('Transcription does not support nested clips.');
     return selected.clip;
   }
-  if (selectedCandidates.length > 0) throw new Error('The selected media track is muted or disabled.');
+  if (selectedCandidates.length > 0)
+    throw new Error('The selected media track is muted or disabled.');
   return activeVideo ?? activeAudio;
 }
 
@@ -33,7 +34,8 @@ export function assertTranscriptTarget(
   language: string,
 ): asserts existing is CaptionDocumentV1 {
   if (existing === undefined) throw new Error('The caption document no longer exists.');
-  if (existing.id !== documentId) throw new Error('The caption document does not match the target.');
+  if (existing.id !== documentId)
+    throw new Error('The caption document does not match the target.');
   if (
     existing.segments.length > 0 ||
     Object.keys(existing.words).length > 0 ||
@@ -41,11 +43,19 @@ export function assertTranscriptTarget(
     existing.provenance !== undefined ||
     existing.transcriptSource !== undefined
   ) {
-    throw new Error('Choose an empty caption track for transcription; existing captions were not changed.');
+    throw new Error(
+      'Choose an empty caption track for transcription; existing captions were not changed.',
+    );
   }
   const expectedDirection = language === 'fa-IR' ? 'rtl' : language === 'en-US' ? 'ltr' : undefined;
-  if (expectedDirection !== undefined && existing.direction !== 'auto' && existing.direction !== expectedDirection) {
-    throw new Error(`This track has ${existing.direction.toUpperCase()} direction, which conflicts with ${language} transcription. Choose a matching caption track.`);
+  if (
+    expectedDirection !== undefined &&
+    existing.direction !== 'auto' &&
+    existing.direction !== expectedDirection
+  ) {
+    throw new Error(
+      `This track has ${existing.direction.toUpperCase()} direction, which conflicts with ${language} transcription. Choose a matching caption track.`,
+    );
   }
 }
 
@@ -62,7 +72,9 @@ export function prepareTranscriptInsertion(
     words: transcript.words,
     segments: transcript.segments,
     ...(transcript.provenance === undefined ? {} : { provenance: transcript.provenance }),
-    ...(transcript.transcriptSource === undefined ? {} : { transcriptSource: transcript.transcriptSource }),
+    ...(transcript.transcriptSource === undefined
+      ? {}
+      : { transcriptSource: transcript.transcriptSource }),
   };
 }
 
@@ -114,65 +126,125 @@ export function captureTranscriptSource(input: TranscriptSourceInput): CapturedT
   const { timeline, visual, documentId, media } = input;
   const root = timeline.compositions[timeline.rootCompositionId];
   const visualRoot = visual.compositions[visual.rootCompositionId];
-  if (!input.projectId || !input.controlPlaneProjectId || !root || !visualRoot || root.id !== visualRoot.id ||
-      timeline.rootCompositionId !== visual.rootCompositionId)
+  if (
+    !input.projectId ||
+    !input.controlPlaneProjectId ||
+    !root ||
+    !visualRoot ||
+    root.id !== visualRoot.id ||
+    timeline.rootCompositionId !== visual.rootCompositionId
+  )
     throw new Error('The transcription project or main composition is unavailable.');
-  if (media.compositionPath !== undefined && (media.compositionPath.length !== 1 || media.compositionPath[0] !== media.id))
+  if (
+    media.compositionPath !== undefined &&
+    (media.compositionPath.length !== 1 || media.compositionPath[0] !== media.id)
+  )
     throw new Error('Transcription source association does not support nested clips.');
 
   const mediaMatches = Object.values(timeline.compositions).flatMap((composition) =>
-    composition.tracks.flatMap((track) => track.clips
-      .filter((clip) => clip.id === media.id)
-      .map((clip) => ({ composition, track, clip }))),
+    composition.tracks.flatMap((track) =>
+      track.clips
+        .filter((clip) => clip.id === media.id)
+        .map((clip) => ({ composition, track, clip })),
+    ),
   );
   const match = mediaMatches[0];
-  if (mediaMatches.length !== 1 || !match || match.composition.id !== root.id || match.clip.kind !== 'video')
+  if (
+    mediaMatches.length !== 1 ||
+    !match ||
+    match.composition.id !== root.id ||
+    match.clip.kind !== 'video'
+  )
     throw new Error('The transcription media clip is missing or ambiguous.');
   const clip = match.clip;
   const rate = clip.playbackRate ?? 1;
-  const selectedMatches = clip.id === media.id && clip.assetId === media.assetId &&
-    clip.startUs === media.startUs && clip.durationUs === media.durationUs &&
-    clip.sourceInUs === media.sourceInUs && (media.playbackRate ?? 1) === rate &&
+  const selectedMatches =
+    clip.id === media.id &&
+    clip.assetId === media.assetId &&
+    clip.startUs === media.startUs &&
+    clip.durationUs === media.durationUs &&
+    clip.sourceInUs === media.sourceInUs &&
+    (media.playbackRate ?? 1) === rate &&
     (media.reversed ?? false) === (clip.reversed ?? false) &&
     sameSnapshot(media.timeRemap, clip.timeRemap);
   const sourceEndUs = Math.round(clip.sourceInUs + clip.durationUs * rate);
-  if (!selectedMatches || clip.reversed === true || clip.timeRemap !== undefined ||
-      !isValidPlaybackRate(rate) || rate === 0 || !Number.isSafeInteger(clip.startUs) || clip.startUs < 0 ||
-      !Number.isSafeInteger(clip.durationUs) || clip.durationUs <= 0 ||
-      !Number.isSafeInteger(clip.startUs + clip.durationUs) ||
-      !Number.isSafeInteger(clip.sourceInUs) || clip.sourceInUs < 0 ||
-      !Number.isSafeInteger(sourceEndUs) || sourceEndUs <= clip.sourceInUs)
-    throw new Error('Transcription requires a forward media clip with a valid linear source range.');
+  if (
+    !selectedMatches ||
+    clip.reversed === true ||
+    clip.timeRemap !== undefined ||
+    !isValidPlaybackRate(rate) ||
+    rate === 0 ||
+    !Number.isSafeInteger(clip.startUs) ||
+    clip.startUs < 0 ||
+    !Number.isSafeInteger(clip.durationUs) ||
+    clip.durationUs <= 0 ||
+    !Number.isSafeInteger(clip.startUs + clip.durationUs) ||
+    !Number.isSafeInteger(clip.sourceInUs) ||
+    clip.sourceInUs < 0 ||
+    !Number.isSafeInteger(sourceEndUs) ||
+    sourceEndUs <= clip.sourceInUs
+  )
+    throw new Error(
+      'Transcription requires a forward media clip with a valid linear source range.',
+    );
   const asset = visual.assets[clip.assetId];
   if (!asset || asset.id !== clip.assetId || (asset.kind !== 'video' && asset.kind !== 'audio'))
     throw new Error('The transcription source asset is unavailable.');
 
   const captions = Object.values(visual.compositions).flatMap((composition) =>
-    composition.tracks.flatMap((track) => track.clips
-      .filter((candidate) => candidate.kind === 'caption' && candidate.captionDocumentId === documentId)
-      .map((candidate) => ({ composition, track, clip: candidate }))),
+    composition.tracks.flatMap((track) =>
+      track.clips
+        .filter(
+          (candidate) => candidate.kind === 'caption' && candidate.captionDocumentId === documentId,
+        )
+        .map((candidate) => ({ composition, track, clip: candidate })),
+    ),
   );
   const caption = captions[0];
-  if (captions.length !== 1 || !caption || caption.composition.id !== visualRoot.id || caption.clip.kind !== 'caption')
+  if (
+    captions.length !== 1 ||
+    !caption ||
+    caption.composition.id !== visualRoot.id ||
+    caption.clip.kind !== 'caption'
+  )
     throw new Error('The caption document needs one unambiguous main-timeline placement.');
-  const visualClipCount = Object.values(visual.compositions).reduce((count, composition) =>
-    count + composition.tracks.reduce((total, track) =>
-      total + track.clips.filter((candidate) => candidate.id === caption.clip.id).length, 0), 0);
-  if (visualClipCount !== 1)
-    throw new Error('The caption clip identity is ambiguous.');
+  const visualClipCount = Object.values(visual.compositions).reduce(
+    (count, composition) =>
+      count +
+      composition.tracks.reduce(
+        (total, track) =>
+          total + track.clips.filter((candidate) => candidate.id === caption.clip.id).length,
+        0,
+      ),
+    0,
+  );
+  if (visualClipCount !== 1) throw new Error('The caption clip identity is ambiguous.');
   const captionMatches = Object.values(timeline.compositions).flatMap((composition) =>
-    composition.tracks.flatMap((track) => track.clips
-      .filter((candidate) => candidate.id === caption.clip.id)
-      .map((candidate) => ({ composition, track, clip: candidate }))),
+    composition.tracks.flatMap((track) =>
+      track.clips
+        .filter((candidate) => candidate.id === caption.clip.id)
+        .map((candidate) => ({ composition, track, clip: candidate })),
+    ),
   );
   const classic = captionMatches[0];
-  if (captionMatches.length !== 1 || !classic || classic.composition.id !== root.id || classic.clip.kind !== 'video' ||
-      classic.clip.assetId !== 'joy-caption-layer' || classic.clip.sourceInUs !== 0 ||
-      (classic.clip.playbackRate ?? 1) !== 1 || classic.clip.reversed === true || classic.clip.timeRemap !== undefined ||
-      classic.clip.startUs !== caption.clip.startUs || classic.clip.durationUs !== caption.clip.durationUs ||
-      !Number.isSafeInteger(caption.clip.startUs) || caption.clip.startUs < 0 ||
-      !Number.isSafeInteger(caption.clip.durationUs) || caption.clip.durationUs <= 0 ||
-      !Number.isSafeInteger(caption.clip.startUs + caption.clip.durationUs))
+  if (
+    captionMatches.length !== 1 ||
+    !classic ||
+    classic.composition.id !== root.id ||
+    classic.clip.kind !== 'video' ||
+    classic.clip.assetId !== 'joy-caption-layer' ||
+    classic.clip.sourceInUs !== 0 ||
+    (classic.clip.playbackRate ?? 1) !== 1 ||
+    classic.clip.reversed === true ||
+    classic.clip.timeRemap !== undefined ||
+    classic.clip.startUs !== caption.clip.startUs ||
+    classic.clip.durationUs !== caption.clip.durationUs ||
+    !Number.isSafeInteger(caption.clip.startUs) ||
+    caption.clip.startUs < 0 ||
+    !Number.isSafeInteger(caption.clip.durationUs) ||
+    caption.clip.durationUs <= 0 ||
+    !Number.isSafeInteger(caption.clip.startUs + caption.clip.durationUs)
+  )
     throw new Error('The caption placement is missing, ambiguous, or out of sync.');
 
   return {
@@ -187,39 +259,84 @@ export function captureTranscriptSource(input: TranscriptSourceInput): CapturedT
       clip,
       sourceEndUs,
       asset: {
-        id: asset.id, kind: asset.kind,
+        id: asset.id,
+        kind: asset.kind,
         ...(asset.sha256 === undefined ? {} : { sha256: asset.sha256 }),
         ...(asset.bytes === undefined ? {} : { bytes: asset.bytes }),
-        ...(asset.originalIdentity === undefined ? {} : { originalIdentity: asset.originalIdentity }),
+        ...(asset.originalIdentity === undefined
+          ? {}
+          : { originalIdentity: asset.originalIdentity }),
       },
     }),
-    caption: copyJson({ visualTrackId: caption.track.id, timelineTrackId: classic.track.id, visualClip: caption.clip, timelineClip: classic.clip }),
-    placement: { offsetUs: clip.startUs - caption.clip.startUs, sourceInUs: clip.sourceInUs, durationUs: clip.durationUs, playbackRate: rate },
+    caption: copyJson({
+      visualTrackId: caption.track.id,
+      timelineTrackId: classic.track.id,
+      visualClip: caption.clip,
+      timelineClip: classic.clip,
+    }),
+    placement: {
+      offsetUs: clip.startUs - caption.clip.startUs,
+      sourceInUs: clip.sourceInUs,
+      durationUs: clip.durationUs,
+      playbackRate: rate,
+    },
   };
 }
 
 /** Expand only an exact two-clip, contiguous 1x run of the selected root source. */
-export function captureContiguousTranscriptSource(input: TranscriptSourceInput): CapturedTranscriptSource {
+export function captureContiguousTranscriptSource(
+  input: TranscriptSourceInput,
+): CapturedTranscriptSource {
   const selected = captureTranscriptSource(input);
-  const track = input.timeline.compositions[selected.compositionId]?.tracks.find((item) => item.id === selected.media.trackId);
+  const track = input.timeline.compositions[selected.compositionId]?.tracks.find(
+    (item) => item.id === selected.media.trackId,
+  );
   if (!track || track.clips.length !== 2) return selected;
   const [left, right] = track.clips;
-  if (!left || !right || left.kind !== 'video' || right.kind !== 'video' ||
-      left.assetId !== right.assetId || left.assetId !== input.media.assetId ||
-      left.startUs + left.durationUs !== right.startUs || left.sourceInUs + left.durationUs !== right.sourceInUs ||
-      (left.playbackRate ?? 1) !== 1 || (right.playbackRate ?? 1) !== 1 || left.reversed === true || right.reversed === true ||
-      left.timeRemap !== undefined || right.timeRemap !== undefined || track.locked === true ||
-      (input.timeline.linkGroups?.length ?? 0) > 0 || (input.visual.linkGroups?.length ?? 0) > 0) return selected;
+  if (
+    !left ||
+    !right ||
+    left.kind !== 'video' ||
+    right.kind !== 'video' ||
+    left.assetId !== right.assetId ||
+    left.assetId !== input.media.assetId ||
+    left.startUs + left.durationUs !== right.startUs ||
+    left.sourceInUs + left.durationUs !== right.sourceInUs ||
+    (left.playbackRate ?? 1) !== 1 ||
+    (right.playbackRate ?? 1) !== 1 ||
+    left.reversed === true ||
+    right.reversed === true ||
+    left.timeRemap !== undefined ||
+    right.timeRemap !== undefined ||
+    track.locked === true ||
+    (input.timeline.linkGroups?.length ?? 0) > 0 ||
+    (input.visual.linkGroups?.length ?? 0) > 0
+  )
+    return selected;
   const first = captureTranscriptSource({ ...input, media: left });
   const second = captureTranscriptSource({ ...input, media: right });
-  if (first.media.trackId !== second.media.trackId || !sameSnapshot(first.caption, second.caption) ||
-      !sameSnapshot(first.media.asset, second.media.asset)) throw new Error('The contiguous transcript source changed.');
+  if (
+    first.media.trackId !== second.media.trackId ||
+    !sameSnapshot(first.caption, second.caption) ||
+    !sameSnapshot(first.media.asset, second.media.asset)
+  )
+    throw new Error('The contiguous transcript source changed.');
   const durationUs = left.durationUs + right.durationUs;
-  if (!Number.isSafeInteger(durationUs) || !Number.isSafeInteger(right.sourceInUs + right.durationUs))
+  if (
+    !Number.isSafeInteger(durationUs) ||
+    !Number.isSafeInteger(right.sourceInUs + right.durationUs)
+  )
     throw new Error('The contiguous transcript source is invalid.');
-  return { ...first,
-    media: { ...first.media, clip: { ...left, durationUs }, sourceEndUs: right.sourceInUs + right.durationUs },
-    placement: { ...first.placement, durationUs }, fragments: copyJson([left, right]) };
+  return {
+    ...first,
+    media: {
+      ...first.media,
+      clip: { ...left, durationUs },
+      sourceEndUs: right.sourceInUs + right.durationUs,
+    },
+    placement: { ...first.placement, durationUs },
+    fragments: copyJson([left, right]),
+  };
 }
 
 /** Bind retained source-time words to the actual placed caption words and cues. */
@@ -229,18 +346,33 @@ export function createTranscriptSourceAssociation(
   placed: CaptionDocumentV1,
   workerSource?: CaptionTranscriptSourceV1['workerSource'],
 ): CaptionTranscriptSourceV1 {
-  if (original.id !== source.documentId || placed.id !== source.documentId || original.language !== placed.language)
+  if (
+    original.id !== source.documentId ||
+    placed.id !== source.documentId ||
+    original.language !== placed.language
+  )
     throw new Error('The transcript does not match its caption document.');
-  const sourceWords = Object.fromEntries(Object.keys(placed.words).map((id) => [id, original.words[id]]));
+  const sourceWords = Object.fromEntries(
+    Object.keys(placed.words).map((id) => [id, original.words[id]]),
+  );
   const result = copyJson({
-    version: source.fragments === undefined ? 1 as const : 2 as const, sourceBytes: 'unverified' as const,
+    version: source.fragments === undefined ? (1 as const) : (2 as const),
+    sourceBytes: 'unverified' as const,
     ...(source.fragments === undefined ? {} : { fragments: source.fragments }),
     ...(workerSource === undefined ? {} : { workerSource }),
-    editorProjectId: source.editorProjectId, timelineProjectId: source.timelineProjectId,
-    visualProjectId: source.visualProjectId, controlPlaneProjectId: source.controlPlaneProjectId,
-    compositionId: source.compositionId, documentId: source.documentId,
-    media: source.media, caption: source.caption, language: placed.language, speakers: placed.speakers,
-    sourceWords, placedWords: placed.words, placedSegments: placed.segments,
+    editorProjectId: source.editorProjectId,
+    timelineProjectId: source.timelineProjectId,
+    visualProjectId: source.visualProjectId,
+    controlPlaneProjectId: source.controlPlaneProjectId,
+    compositionId: source.compositionId,
+    documentId: source.documentId,
+    media: source.media,
+    caption: source.caption,
+    language: placed.language,
+    speakers: placed.speakers,
+    sourceWords,
+    placedWords: placed.words,
+    placedSegments: placed.segments,
   });
   if (!isCaptionTranscriptSourceV1(result))
     throw new Error('The transcript words do not fit the source and caption placement.');
@@ -248,7 +380,9 @@ export function createTranscriptSourceAssociation(
 }
 
 /** Matching metadata cannot prove worker input bytes; there is deliberately no safe/ready result. */
-export function transcriptSourceStatus(input: Omit<TranscriptSourceInput, 'media'>): 'missing' | 'stale' | 'source-unverified' {
+export function transcriptSourceStatus(
+  input: Omit<TranscriptSourceInput, 'media'>,
+): 'missing' | 'stale' | 'source-unverified' {
   const document = input.visual.captionDocuments[input.documentId];
   if (document?.transcriptSource === undefined) return 'missing';
   if (document.id !== input.documentId) return 'stale';
@@ -258,21 +392,37 @@ export function transcriptSourceStatus(input: Omit<TranscriptSourceInput, 'media
     const fragments = association.version === 2 ? association.fragments : [association.media.clip];
     if (fragments === undefined || fragments.length === 0) return 'stale';
     const current = captureTranscriptSource({ ...input, media: fragments[0]! });
-    if (association.editorProjectId !== current.editorProjectId || association.timelineProjectId !== current.timelineProjectId ||
-        association.visualProjectId !== current.visualProjectId || association.controlPlaneProjectId !== current.controlPlaneProjectId ||
-        association.compositionId !== current.compositionId || association.documentId !== current.documentId ||
-        association.media.trackId !== current.media.trackId || !sameSnapshot(association.media.asset, current.media.asset) ||
-        (association.version === 1 && !sameSnapshot(association.media, current.media)) ||
-        !sameSnapshot(association.caption, current.caption) || association.language !== document.language ||
-        !sameSnapshot(association.speakers, document.speakers) || !sameSnapshot(association.placedWords, document.words) ||
-        !sameSnapshot(association.placedSegments, document.segments)) return 'stale';
+    if (
+      association.editorProjectId !== current.editorProjectId ||
+      association.timelineProjectId !== current.timelineProjectId ||
+      association.visualProjectId !== current.visualProjectId ||
+      association.controlPlaneProjectId !== current.controlPlaneProjectId ||
+      association.compositionId !== current.compositionId ||
+      association.documentId !== current.documentId ||
+      association.media.trackId !== current.media.trackId ||
+      !sameSnapshot(association.media.asset, current.media.asset) ||
+      (association.version === 1 && !sameSnapshot(association.media, current.media)) ||
+      !sameSnapshot(association.caption, current.caption) ||
+      association.language !== document.language ||
+      !sameSnapshot(association.speakers, document.speakers) ||
+      !sameSnapshot(association.placedWords, document.words) ||
+      !sameSnapshot(association.placedSegments, document.segments)
+    )
+      return 'stale';
     if (association.version === 2) {
-      const track = input.timeline.compositions[current.compositionId]?.tracks.find((item) => item.id === association.media.trackId);
+      const track = input.timeline.compositions[current.compositionId]?.tracks.find(
+        (item) => item.id === association.media.trackId,
+      );
       if (!track || !sameSnapshot(track.clips, fragments)) return 'stale';
       for (const fragment of fragments) {
         const bound = captureTranscriptSource({ ...input, media: fragment });
-        if (bound.media.trackId !== association.media.trackId || !sameSnapshot(bound.media.clip, fragment) ||
-            !sameSnapshot(bound.media.asset, association.media.asset) || !sameSnapshot(bound.caption, association.caption)) return 'stale';
+        if (
+          bound.media.trackId !== association.media.trackId ||
+          !sameSnapshot(bound.media.clip, fragment) ||
+          !sameSnapshot(bound.media.asset, association.media.asset) ||
+          !sameSnapshot(bound.caption, association.caption)
+        )
+          return 'stale';
       }
     }
     return 'source-unverified';
@@ -290,7 +440,11 @@ function sameSnapshot(left: unknown, right: unknown): boolean {
     if (Array.isArray(value)) return value.map(canonical);
     if (value !== null && typeof value === 'object') {
       const record = value as Record<string, unknown>;
-      return Object.fromEntries(Object.keys(record).sort().map((key) => [key, canonical(record[key])]));
+      return Object.fromEntries(
+        Object.keys(record)
+          .sort()
+          .map((key) => [key, canonical(record[key])]),
+      );
     }
     return value;
   };

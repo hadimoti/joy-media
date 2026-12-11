@@ -72,9 +72,9 @@ test.describe('WP-32 responsive workflow checkpoints', () => {
     const firstMenuitem = menu.getByRole('menuitem').first();
     await expect(firstMenuitem).toBeVisible();
     await expect(firstMenuitem).toBeFocused();
-    // The File menu opens focused on its first entry. That first entry is
-    // "Projects Library…", so "Export" needs an exact-name match after three
-    // ArrowDown presses.
+    // The File menu opens focused on its first entry ("Projects Library…"),
+    // followed by Import/Export Editable Project, Apply CLI edit plan, Saved
+    // project title, and Export after five ArrowDown presses.
     await expect(
       page.getByRole('menuitem', { name: 'Projects Library…', exact: true }),
     ).toBeFocused();
@@ -85,6 +85,14 @@ test.describe('WP-32 responsive workflow checkpoints', () => {
     await page.keyboard.press('ArrowDown');
     await expect(
       page.getByRole('menuitem', { name: 'Export Editable Project…', exact: true }),
+    ).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(
+      page.getByRole('menuitem', { name: 'Apply CLI edit plan…', exact: true }),
+    ).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(
+      page.getByRole('menuitem', { name: 'Saved project title…', exact: true }),
     ).toBeFocused();
     await page.keyboard.press('ArrowDown');
     await expect(page.getByRole('menuitem', { name: 'Export', exact: true })).toBeFocused();

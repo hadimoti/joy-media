@@ -63,14 +63,21 @@ describe('transcribeReferenceCaption (live + fixture fallback)', () => {
         runLocalTranscription: vi.fn().mockRejectedValue(failure),
         transcribeSpeech,
       } as unknown as BrowserControlPlaneClient;
-      await expect(transcribeReferenceCaption('caption', 'en-US', client, {
-        workerRequest: {
-          projectId: 'project', assetId: 'asset',
-          request: { schemaVersion: 1, language: 'en-US', modelId: 'faster-whisper-large-v3-turbo' },
-        },
-        allowUnverifiedFallback: false,
-        loadMedia,
-      })).rejects.toBe(failure);
+      await expect(
+        transcribeReferenceCaption('caption', 'en-US', client, {
+          workerRequest: {
+            projectId: 'project',
+            assetId: 'asset',
+            request: {
+              schemaVersion: 1,
+              language: 'en-US',
+              modelId: 'faster-whisper-large-v3-turbo',
+            },
+          },
+          allowUnverifiedFallback: false,
+          loadMedia,
+        }),
+      ).rejects.toBe(failure);
       expect(loadMedia).not.toHaveBeenCalled();
       expect(transcribeSpeech).not.toHaveBeenCalled();
     },
@@ -79,10 +86,12 @@ describe('transcribeReferenceCaption (live + fixture fallback)', () => {
   it('requires a worker request when fallback is disabled', async () => {
     const transcribeSpeech = vi.fn();
     const client = { transcribeSpeech } as unknown as BrowserControlPlaneClient;
-    await expect(transcribeReferenceCaption('caption', 'en-US', client, {
-      allowUnverifiedFallback: false,
-      media: new Blob(['synthetic']),
-    })).rejects.toThrow('worker transcription request is required');
+    await expect(
+      transcribeReferenceCaption('caption', 'en-US', client, {
+        allowUnverifiedFallback: false,
+        media: new Blob(['synthetic']),
+      }),
+    ).rejects.toThrow('worker transcription request is required');
     expect(transcribeSpeech).not.toHaveBeenCalled();
   });
 
@@ -314,7 +323,13 @@ describe('transcribeReferenceCaption (live + fixture fallback)', () => {
     const client = {
       async runLocalTranscription() {
         return {
-          sourceInput: { version: 1, jobId: 'job-1', assetId: 'asset-1', sha256: 'a'.repeat(64), bytes: 10 },
+          sourceInput: {
+            version: 1,
+            jobId: 'job-1',
+            assetId: 'asset-1',
+            sha256: 'a'.repeat(64),
+            bytes: 10,
+          },
           language: 'fa-IR',
           words: [{ text: 'Worker', startUs: 0, endUs: 400_000 }],
           speakers: [],
@@ -340,7 +355,9 @@ describe('transcribeReferenceCaption (live + fixture fallback)', () => {
 
     expect(Object.values(document.words).map((word) => word.text)).toEqual(['Worker']);
     expect(loadMedia).not.toHaveBeenCalled();
-    expect(onWorkerSource).toHaveBeenCalledWith(expect.objectContaining({ jobId: 'job-1', assetId: 'asset-1' }));
+    expect(onWorkerSource).toHaveBeenCalledWith(
+      expect.objectContaining({ jobId: 'job-1', assetId: 'asset-1' }),
+    );
   });
 
   it('loads media once only when first-party setup is missing', async () => {

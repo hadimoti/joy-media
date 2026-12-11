@@ -2,7 +2,19 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { homedir } from 'node:os';
-import { accessSync, closeSync, constants, existsSync, fsyncSync, linkSync, mkdirSync, openSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import {
+  accessSync,
+  closeSync,
+  constants,
+  existsSync,
+  fsyncSync,
+  linkSync,
+  mkdirSync,
+  openSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { dirname, join, resolve } from 'node:path';
 import { mkdtemp, rm, statfs } from 'node:fs/promises';
@@ -42,13 +54,23 @@ import {
   discoverGeometrySidecar,
   toMcpGeometrySidecarCapability,
 } from '../scene-sidecar/discovery.js';
-import { exportFcpxmlCutList, exportResolvedFcpxmlCutList, type FcpxmlCutList } from '@joy-media/export-core';
+import {
+  exportFcpxmlCutList,
+  exportResolvedFcpxmlCutList,
+  type FcpxmlCutList,
+} from '@joy-media/export-core';
 import { exportOtioCuts, importOtioCuts } from '@joy-media/timeline-engine';
 import type { TrackV1 } from '@joy-media/project-schema';
 import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
 import type { CliFlags } from '../cli.js';
 import { FlagValidationError, NUMERIC_RANGES } from '../utils/flags.js';
-import { folderProfile, listFolderLocations, locateFolderProject, openLocatedFolder, openSelectedFolder } from '../utils/project-folder-route.js';
+import {
+  folderProfile,
+  listFolderLocations,
+  locateFolderProject,
+  openLocatedFolder,
+  openSelectedFolder,
+} from '../utils/project-folder-route.js';
 import {
   c,
   logError,
@@ -85,19 +107,43 @@ import {
   runNewInterchangeImport,
 } from './interchange-formats.js';
 import { readInterchangeInput } from './project-interchange-input.js';
-import { createOtiozBundle, MAX_OTIOZ_ASSETS, MAX_OTIOZ_MEDIA_BYTES, otiozOutsideProject, probeOtiozMedia, type OtiozOwnedMedia } from './otioz-bundle.js';
+import {
+  createOtiozBundle,
+  MAX_OTIOZ_ASSETS,
+  MAX_OTIOZ_MEDIA_BYTES,
+  otiozOutsideProject,
+  probeOtiozMedia,
+  type OtiozOwnedMedia,
+} from './otioz-bundle.js';
 import { readOtiozPreview } from './otioz-preview.js';
 import { importOtiozBundleFile, ProjectInterchangeImportError } from './otioz-import.js';
-import { FcpxmlOutputUnsafeError, probeFcpxmlMedia, publishFcpxmlDirectory, type FcpxmlVerifiedMedia } from './fcpxml-bundle.js';
+import {
+  FcpxmlOutputUnsafeError,
+  probeFcpxmlMedia,
+  publishFcpxmlDirectory,
+  type FcpxmlVerifiedMedia,
+} from './fcpxml-bundle.js';
 import { runProjectMigrate, runProjectMigrateRollback } from './project-folder-migration.js';
-import { tryDuplicateFolderProject, FolderDuplicateCleanupFailure, FOLDER_DUPLICATE_CLEANUP_WARNING } from './project-folder-duplicate.js';
+import {
+  tryDuplicateFolderProject,
+  FolderDuplicateCleanupFailure,
+  FOLDER_DUPLICATE_CLEANUP_WARNING,
+} from './project-folder-duplicate.js';
 import { FOLDER_CREATION_CLEANUP_WARNING } from '../utils/folder-cleanup-warning.js';
-import { packFolderProjectPackage, packSavedProjectPackage, ProjectPackagePackError } from './project-package-pack.js';
+import {
+  packFolderProjectPackage,
+  packSavedProjectPackage,
+  ProjectPackagePackError,
+} from './project-package-pack.js';
 import {
   inspectProjectPackageFile,
   ProjectPackageInspectionError,
 } from './project-package-inspect.js';
-import { ProjectPackageUnpackError, unpackProjectPackageFile, unpackFolderProjectPackageFile } from './project-package-unpack.js';
+import {
+  ProjectPackageUnpackError,
+  unpackProjectPackageFile,
+  unpackFolderProjectPackageFile,
+} from './project-package-unpack.js';
 import {
   runProjectArchiveInspect,
   runProjectArchivePack,
@@ -153,24 +199,75 @@ export async function handleProjectCommand(args: string[], flags: CliFlags): Pro
     const sub = args[0] ?? 'list';
     // Never silently ignore an explicit folder destination or selector while
     // the shared creation and independent-open paths are being connected.
-    const interchangeImports = new Set(['otio-import', 'fcpxml-import', 'xmeml-import', 'capcut-import', 'jianying-import']);
-    const interchangeExports = new Set(['otio-export', 'fcpxml-export', 'xmeml-export', 'capcut-export', 'jianying-export']);
-    const folderImport = flags.projectsRoot !== undefined &&
-      ((sub === 'package' && args[1] === 'unpack') || (sub === 'interchange' && interchangeImports.has(args[1] ?? '')) || sub === 'archive-unpack');
-    if (flags.projectsRoot !== undefined && sub !== 'create' && sub !== 'duplicate' && sub !== 'migrate' && sub !== 'archive-pack' && sub !== 'show' && sub !== 'inspect' && !folderImport)
-      throw usageFailure('--projects-root is only valid for project create, duplicate, migrate, package unpack, archive-pack, archive-unpack, show, inspect or interchange import.');
+    const interchangeImports = new Set([
+      'otio-import',
+      'fcpxml-import',
+      'xmeml-import',
+      'capcut-import',
+      'jianying-import',
+    ]);
+    const interchangeExports = new Set([
+      'otio-export',
+      'fcpxml-export',
+      'xmeml-export',
+      'capcut-export',
+      'jianying-export',
+    ]);
+    const folderImport =
+      flags.projectsRoot !== undefined &&
+      ((sub === 'package' && args[1] === 'unpack') ||
+        (sub === 'interchange' && interchangeImports.has(args[1] ?? '')) ||
+        sub === 'archive-unpack');
+    if (
+      flags.projectsRoot !== undefined &&
+      sub !== 'create' &&
+      sub !== 'duplicate' &&
+      sub !== 'migrate' &&
+      sub !== 'archive-pack' &&
+      sub !== 'show' &&
+      sub !== 'inspect' &&
+      !folderImport
+    )
+      throw usageFailure(
+        '--projects-root is only valid for project create, duplicate, migrate, package unpack, archive-pack, archive-unpack, show, inspect or interchange import.',
+      );
     if (folderImport && flags.native)
       throw usageFailure('--projects-root cannot be combined with --native.');
-    if (flags.projectFolder !== undefined && sub !== 'open' && sub !== 'show' && sub !== 'inspect' && sub !== 'duplicate' && sub !== 'status' &&
-        sub !== 'trash' && sub !== 'restore' && sub !== 'migrate-rollback' && sub !== 'archive-pack' && !(sub === 'package' && args[1] === 'pack') && !(sub === 'interchange' && interchangeExports.has(args[1] ?? '')))
-      throw usageFailure('--project-folder is only valid for project open, show, inspect, duplicate, status, trash, restore, migrate-rollback, archive-pack, package pack or saved interchange export.');
+    if (
+      flags.projectFolder !== undefined &&
+      sub !== 'open' &&
+      sub !== 'show' &&
+      sub !== 'inspect' &&
+      sub !== 'duplicate' &&
+      sub !== 'status' &&
+      sub !== 'trash' &&
+      sub !== 'restore' &&
+      sub !== 'migrate-rollback' &&
+      sub !== 'archive-pack' &&
+      !(sub === 'package' && args[1] === 'pack') &&
+      !(sub === 'interchange' && interchangeExports.has(args[1] ?? ''))
+    )
+      throw usageFailure(
+        '--project-folder is only valid for project open, show, inspect, duplicate, status, trash, restore, migrate-rollback, archive-pack, package pack or saved interchange export.',
+      );
     // Until these operations use the folder binding, never operate on a legacy
     // project that happens to share a registered folder project ID.
-    const folderTarget = sub === 'package' ? (args[1] === 'pack' || folderImport ? undefined : flags.project)
-      : sub === 'export' ? (args[1] ?? flags.project)
-      : undefined;
-    if (folderTarget && locateFolderProject(folderProfile(flags.sqlitePath).catalogPath, folderTarget))
-      throw new CommandFailure('PROJECT_FOLDER_UNSUPPORTED', 'This operation is not yet available for folder projects.');
+    const folderTarget =
+      sub === 'package'
+        ? args[1] === 'pack' || folderImport
+          ? undefined
+          : flags.project
+        : sub === 'export'
+          ? (args[1] ?? flags.project)
+          : undefined;
+    if (
+      folderTarget &&
+      locateFolderProject(folderProfile(flags.sqlitePath).catalogPath, folderTarget)
+    )
+      throw new CommandFailure(
+        'PROJECT_FOLDER_UNSUPPORTED',
+        'This operation is not yet available for folder projects.',
+      );
     switch (sub) {
       case 'list':
         return await runList(flags, json);
@@ -178,7 +275,12 @@ export async function handleProjectCommand(args: string[], flags: CliFlags): Pro
         return await runCreate(args, flags, json);
       case 'show':
       case 'inspect':
-        return await runShow(args, flags, json, sub === 'inspect' || flags.withCapabilities === true);
+        return await runShow(
+          args,
+          flags,
+          json,
+          sub === 'inspect' || flags.withCapabilities === true,
+        );
       case 'export':
         return runExport(args, flags, json);
       case 'package':
@@ -219,18 +321,42 @@ export async function handleProjectCommand(args: string[], flags: CliFlags): Pro
       logWarn(FOLDER_DUPLICATE_CLEANUP_WARNING);
       if (flags.machine?.signal.aborted === true) {
         // The machine envelope preserves its own cancellation reason and this warning.
-        emitJson({ type: 'error', code: 'PROJECT_FOLDER_RECOVERY', cleanupWarning: true, warnings: [FOLDER_DUPLICATE_CLEANUP_WARNING] });
+        emitJson({
+          type: 'error',
+          code: 'PROJECT_FOLDER_RECOVERY',
+          cleanupWarning: true,
+          warnings: [FOLDER_DUPLICATE_CLEANUP_WARNING],
+        });
         return 1;
       }
       if (primary instanceof StaleProjectHeadError) {
-        if (json) emitJson({ type: 'error', code: primary.code, currentRevision: primary.currentRevision, cleanupWarning: true, warnings: [FOLDER_DUPLICATE_CLEANUP_WARNING] });
+        if (json)
+          emitJson({
+            type: 'error',
+            code: primary.code,
+            currentRevision: primary.currentRevision,
+            cleanupWarning: true,
+            warnings: [FOLDER_DUPLICATE_CLEANUP_WARNING],
+          });
         else logError(primary.message);
         return 1;
       }
-      const failure = primary instanceof CommandFailure ? primary :
-        new CommandFailure('PROJECT_FOLDER_RECOVERY', 'Folder duplication could not be confirmed. Retain the source and any destination and retry the original request.');
+      const failure =
+        primary instanceof CommandFailure
+          ? primary
+          : new CommandFailure(
+              'PROJECT_FOLDER_RECOVERY',
+              'Folder duplication could not be confirmed. Retain the source and any destination and retry the original request.',
+            );
       logError(failure.message);
-      if (json) emitJson({ type: 'error', code: failure.code, message: failure.message, cleanupWarning: true, warnings: [FOLDER_DUPLICATE_CLEANUP_WARNING] });
+      if (json)
+        emitJson({
+          type: 'error',
+          code: failure.code,
+          message: failure.message,
+          cleanupWarning: true,
+          warnings: [FOLDER_DUPLICATE_CLEANUP_WARNING],
+        });
       return failure.exitCode;
     }
     if (flags.machine?.signal.aborted === true) throw flags.machine.signal.reason;
@@ -245,19 +371,30 @@ export async function handleProjectCommand(args: string[], flags: CliFlags): Pro
 /** Read-only preview of the adapter's explicit cut-list contract; never writes an export. */
 async function runInterchange(args: string[], flags: CliFlags, json: boolean): Promise<number> {
   if (args[1] === 'fcpxml-export') {
-    if (flags.project !== undefined && flags.track !== undefined && flags.output && /\.fcpxmld$/iu.test(flags.output)) {
+    if (
+      flags.project !== undefined &&
+      flags.track !== undefined &&
+      flags.output &&
+      /\.fcpxmld$/iu.test(flags.output)
+    ) {
       return await runSavedOtio(args, flags, json);
     }
     return await runNewInterchangeExport('fcpxml', args, flags, json);
   }
-  if (args[1] === 'fcpxml-import') return await runNewInterchangeImport('fcpxml', args, flags, json);
+  if (args[1] === 'fcpxml-import')
+    return await runNewInterchangeImport('fcpxml', args, flags, json);
   if (args[1] === 'xmeml-export') return await runNewInterchangeExport('xmeml', args, flags, json);
   if (args[1] === 'xmeml-import') return await runNewInterchangeImport('xmeml', args, flags, json);
-  if (args[1] === 'capcut-export') return await runNewInterchangeExport('capcut', args, flags, json);
-  if (args[1] === 'capcut-import') return await runNewInterchangeImport('capcut', args, flags, json);
-  if (args[1] === 'jianying-export') return await runNewInterchangeExport('jianying', args, flags, json);
-  if (args[1] === 'jianying-import') return await runNewInterchangeImport('jianying', args, flags, json);
-  if (args[1] === 'otio-export' || args[1] === 'otio-preview') return await runOtio(args, flags, json);
+  if (args[1] === 'capcut-export')
+    return await runNewInterchangeExport('capcut', args, flags, json);
+  if (args[1] === 'capcut-import')
+    return await runNewInterchangeImport('capcut', args, flags, json);
+  if (args[1] === 'jianying-export')
+    return await runNewInterchangeExport('jianying', args, flags, json);
+  if (args[1] === 'jianying-import')
+    return await runNewInterchangeImport('jianying', args, flags, json);
+  if (args[1] === 'otio-export' || args[1] === 'otio-preview')
+    return await runOtio(args, flags, json);
   if (args[1] === 'otio-import') {
     if (args.length === 3 && args[2]!.toLowerCase().endsWith('.otio')) {
       return await runNewInterchangeImport('otio', args, flags, json);
@@ -319,15 +456,45 @@ async function runOtio(args: string[], flags: CliFlags, json: boolean): Promise<
     if (flags.track === undefined) return await runNewInterchangeExport('otio', args, flags, json);
     return await runSavedOtio(args, flags, json);
   }
-  if (args.length !== 3 || !json || flags.project !== undefined || flags.projectFolder !== undefined ||
-      flags.sqlitePath !== undefined || flags.projectsRoot !== undefined || flags.apply || flags.replace ||
-      (exporting ? !flags.output || !flags.output.toLowerCase().endsWith('.otio') : flags.output !== undefined))
-    throw usageFailure('Usage: joy-media project interchange otio-export <track.json> --output <new.otio> --json | otio-preview <file.otio|file.otioz> --json.');
+  if (
+    args.length !== 3 ||
+    !json ||
+    flags.project !== undefined ||
+    flags.projectFolder !== undefined ||
+    flags.sqlitePath !== undefined ||
+    flags.projectsRoot !== undefined ||
+    flags.apply ||
+    flags.replace ||
+    (exporting
+      ? !flags.output || !flags.output.toLowerCase().endsWith('.otio')
+      : flags.output !== undefined)
+  )
+    throw usageFailure(
+      'Usage: joy-media project interchange otio-export <track.json> --output <new.otio> --json | otio-preview <file.otio|file.otioz> --json.',
+    );
   const bundled = !exporting && args[2]!.toLowerCase().endsWith('.otioz');
   let input: unknown;
-  try { input = bundled ? readOtiozPreview(args[2]!) : JSON.parse(readInterchangeInput(args[2]!)) as unknown; }
-  catch (error) { throw new CommandFailure('PROJECT_INTERCHANGE_INPUT_INVALID', bundled ? 'The OTIOZ input is invalid or exceeds supported limits.' : error instanceof Error ? error.message : 'Could not read input.'); }
-  if (exporting && input && typeof input === 'object' && !Array.isArray(input) && Array.isArray((input as { tracks?: unknown }).tracks)) {
+  try {
+    input = bundled
+      ? readOtiozPreview(args[2]!)
+      : (JSON.parse(readInterchangeInput(args[2]!)) as unknown);
+  } catch (error) {
+    throw new CommandFailure(
+      'PROJECT_INTERCHANGE_INPUT_INVALID',
+      bundled
+        ? 'The OTIOZ input is invalid or exceeds supported limits.'
+        : error instanceof Error
+          ? error.message
+          : 'Could not read input.',
+    );
+  }
+  if (
+    exporting &&
+    input &&
+    typeof input === 'object' &&
+    !Array.isArray(input) &&
+    Array.isArray((input as { tracks?: unknown }).tracks)
+  ) {
     return await runNewInterchangeExport('otio', args, flags, json);
   }
   if (!exporting && !bundled) {
@@ -339,19 +506,68 @@ async function runOtio(args: string[], flags: CliFlags, json: boolean): Promise<
   }
   const result = exporting ? exportOtioCuts(input as TrackV1) : importOtioCuts(input);
   if (!result.ok) {
-    emitJson({ kind: 'project-interchange-preview', format: bundled ? 'otioz' : 'otio', ok: false, losses: result.losses });
+    emitJson({
+      kind: 'project-interchange-preview',
+      format: bundled ? 'otioz' : 'otio',
+      ok: false,
+      losses: result.losses,
+    });
     return 1;
   }
   if (exporting) {
     if (flags.report && existsSync(resolve(flags.report))) {
-      throw new CommandFailure('PROJECT_INTERCHANGE_OUTPUT_EXISTS', `Report destination already exists: ${resolve(flags.report)}`);
+      throw new CommandFailure(
+        'PROJECT_INTERCHANGE_OUTPUT_EXISTS',
+        `Report destination already exists: ${resolve(flags.report)}`,
+      );
     }
-    const output = publishOtio(flags.output!, result.value, () => flags.machine?.signal.throwIfAborted(), flags.machine?.signal);
-    const reportPath = flags.report ? publishSingleSidecar(flags.report, { format: 'otio', direction: 'export', lossless: result.losses.length === 0, losses: result.losses }, () => flags.machine?.signal.throwIfAborted(), flags.machine?.signal) : undefined;
-    emitJson({ kind: 'project-interchange-export', format: 'otio', ok: true, outputPath: output, ...(reportPath ? { reportPath } : {}), inputKind: 'explicit-track', projectFidelity: 'not-assessed', losses: result.losses });
+    const output = publishOtio(
+      flags.output!,
+      result.value,
+      () => flags.machine?.signal.throwIfAborted(),
+      flags.machine?.signal,
+    );
+    const reportPath = flags.report
+      ? publishSingleSidecar(
+          flags.report,
+          {
+            format: 'otio',
+            direction: 'export',
+            lossless: result.losses.length === 0,
+            losses: result.losses,
+          },
+          () => flags.machine?.signal.throwIfAborted(),
+          flags.machine?.signal,
+        )
+      : undefined;
+    emitJson({
+      kind: 'project-interchange-export',
+      format: 'otio',
+      ok: true,
+      outputPath: output,
+      ...(reportPath ? { reportPath } : {}),
+      inputKind: 'explicit-track',
+      projectFidelity: 'not-assessed',
+      losses: result.losses,
+    });
   } else {
-    emitJson({ kind: 'project-interchange-preview', format: bundled ? 'otioz' : 'otio', ok: true, writesFiles: false, clips: result.value,
-      losses: bundled ? [...result.losses, { code: 'embedded-media-not-imported', path: '$', message: 'Embedded media was not imported; relink explicitly before use.' }] : result.losses });
+    emitJson({
+      kind: 'project-interchange-preview',
+      format: bundled ? 'otioz' : 'otio',
+      ok: true,
+      writesFiles: false,
+      clips: result.value,
+      losses: bundled
+        ? [
+            ...result.losses,
+            {
+              code: 'embedded-media-not-imported',
+              path: '$',
+              message: 'Embedded media was not imported; relink explicitly before use.',
+            },
+          ]
+        : result.losses,
+    });
   }
   return 0;
 }
@@ -387,9 +603,17 @@ async function runOtiozImport(args: string[], flags: CliFlags, json: boolean): P
       databasePath: flags.sqlitePath ?? getDefaultSqlitePath({ provision: false }),
       title: flags.name,
     });
-    if (json) emitJson(result.cleanupWarning === true ? { ...result, warnings: [FOLDER_CREATION_CLEANUP_WARNING] } : result);
+    if (json)
+      emitJson(
+        result.cleanupWarning === true
+          ? { ...result, warnings: [FOLDER_CREATION_CLEANUP_WARNING] }
+          : result,
+      );
     else if (result.kind === 'project-interchange-import-prepared') {
-      logStep('OTIOZ import', `Ready to create new project ${result.projectId} (${result.media.length} owned originals, ${result.cuts.length} cuts).`);
+      logStep(
+        'OTIOZ import',
+        `Ready to create new project ${result.projectId} (${result.media.length} owned originals, ${result.cuts.length} cuts).`,
+      );
       logWarn('Review the import, then pass --apply to save it. No project data was changed.');
       logStep('Reviewed archive digest', result.archiveDigest);
       for (const loss of result.losses) logWarn(loss.message);
@@ -404,9 +628,15 @@ async function runOtiozImport(args: string[], flags: CliFlags, json: boolean): P
     if (error instanceof ProjectInterchangeImportError) {
       if (error.cleanupWarning === true) logWarn(FOLDER_CREATION_CLEANUP_WARNING);
       if (json) {
-        emitJson({ type: 'error', code: error.code, message: error.message,
+        emitJson({
+          type: 'error',
+          code: error.code,
+          message: error.message,
           ...(error.losses === undefined ? {} : { losses: error.losses }),
-          ...(error.cleanupWarning === true ? { cleanupWarning: true, warnings: [FOLDER_CREATION_CLEANUP_WARNING] } : {}) });
+          ...(error.cleanupWarning === true
+            ? { cleanupWarning: true, warnings: [FOLDER_CREATION_CLEANUP_WARNING] }
+            : {}),
+        });
         return 1;
       }
       throw new CommandFailure(error.code, error.message);
@@ -415,24 +645,47 @@ async function runOtiozImport(args: string[], flags: CliFlags, json: boolean): P
   }
 }
 
-function publishOtio(destination: string, value: unknown, assertCurrent?: () => void, signal?: AbortSignal): string {
+function publishOtio(
+  destination: string,
+  value: unknown,
+  assertCurrent?: () => void,
+  signal?: AbortSignal,
+): string {
   const output = resolve(destination);
   const stage = `${output}.${process.pid}.${randomUUID()}.tmp`;
   let fd: number | undefined;
   let owned = false;
   try {
-    fd = openSync(stage, 'wx', 0o600); owned = true;
+    fd = openSync(stage, 'wx', 0o600);
+    owned = true;
     writeFileSync(fd, JSON.stringify(value, null, 2), 'utf8');
-    fsyncSync(fd); closeSync(fd); fd = undefined;
+    fsyncSync(fd);
+    closeSync(fd);
+    fd = undefined;
     assertCurrent?.();
     linkSync(stage, output);
   } catch (error) {
-    if (fd !== undefined) try { closeSync(fd); } catch { /* Preserve original failure. */ }
+    if (fd !== undefined)
+      try {
+        closeSync(fd);
+      } catch {
+        /* Preserve original failure. */
+      }
     if (signal?.aborted) throw signal.reason;
     if (error instanceof CommandFailure || error instanceof StaleProjectHeadError) throw error;
-    throw new CommandFailure((error as NodeJS.ErrnoException).code === 'EEXIST' ? 'PROJECT_INTERCHANGE_OUTPUT_EXISTS' : 'PROJECT_INTERCHANGE_WRITE_FAILED', 'Could not publish the OTIO file. Choose a new writable destination.');
+    throw new CommandFailure(
+      (error as NodeJS.ErrnoException).code === 'EEXIST'
+        ? 'PROJECT_INTERCHANGE_OUTPUT_EXISTS'
+        : 'PROJECT_INTERCHANGE_WRITE_FAILED',
+      'Could not publish the OTIO file. Choose a new writable destination.',
+    );
   } finally {
-    if (owned) try { unlinkSync(stage); } catch { /* Preserve the publication outcome. */ }
+    if (owned)
+      try {
+        unlinkSync(stage);
+      } catch {
+        /* Preserve the publication outcome. */
+      }
   }
   return output;
 }
@@ -442,299 +695,730 @@ function savedOtioTrack(bundle: ProjectDocumentBundle, trackId: string): TrackV1
   const timeline = bundle.timeline;
   const rootId = visual.rootCompositionId;
   const root = timeline.compositions[timeline.rootCompositionId];
-  const refuse = (message: string): never => { throw new CommandFailure('PROJECT_INTERCHANGE_UNSUPPORTED', message); };
+  const refuse = (message: string): never => {
+    throw new CommandFailure('PROJECT_INTERCHANGE_UNSUPPORTED', message);
+  };
   if (rootId !== timeline.rootCompositionId || !root || !visual.compositions[rootId])
     return refuse('The saved root composition bindings do not match.');
-  const tracks = root.tracks.filter(track => track.id === trackId);
+  const tracks = root.tracks.filter((track) => track.id === trackId);
   if (tracks.length !== 1 || !tracks[0] || !tracks[0].enabled || tracks[0].family === 'audio')
     return refuse('Select one enabled root visual track.');
   const track = tracks[0];
-  if (root.tracks.some(item => item.solo === true)) return refuse('Solo track state is not supported by this cut export.');
-  if (visual.transitions?.some(transition => transition.trackId === trackId))
+  if (root.tracks.some((item) => item.solo === true))
+    return refuse('Solo track state is not supported by this cut export.');
+  if (visual.transitions?.some((transition) => transition.trackId === trackId))
     return refuse('The selected track has transitions that OTIO cut export cannot represent.');
   // Some older saved Desktop heads have a persisted universal document and an
   // explicitly empty deck. Its paired root timeline is the track authority.
   // Never synthesize over a populated deck, which may contain real edits.
-  const emptyDeck = visual.timelineTrackDeck?.rows.length === 0 && visual.universalTimeline !== undefined;
-  const projectedVisual = emptyDeck ? { ...visual, timelineTrackDeck: { schemaVersion: 1 as const,
-    rows: root.tracks.map(item => ({ compositionId: rootId, trackId: item.id,
-      family: item.family ?? 'visual' as const, name: item.name ?? 'Track', order: item.order,
-      enabled: item.enabled, locked: item.locked ?? false, ...(item.solo === undefined ? {} : { solo: item.solo }) })) } } : visual;
+  const emptyDeck =
+    visual.timelineTrackDeck?.rows.length === 0 && visual.universalTimeline !== undefined;
+  const projectedVisual = emptyDeck
+    ? {
+        ...visual,
+        timelineTrackDeck: {
+          schemaVersion: 1 as const,
+          rows: root.tracks.map((item) => ({
+            compositionId: rootId,
+            trackId: item.id,
+            family: item.family ?? ('visual' as const),
+            name: item.name ?? 'Track',
+            order: item.order,
+            enabled: item.enabled,
+            locked: item.locked ?? false,
+            ...(item.solo === undefined ? {} : { solo: item.solo }),
+          })),
+        },
+      }
+    : visual;
   if (!emptyDeck && visual.timelineTrackDeck !== undefined) {
-    const rows = visual.timelineTrackDeck.rows.filter(row => row.compositionId === rootId && row.trackId === trackId);
-    if (rows.length !== 1 || rows[0]!.family !== (track.family ?? 'visual') || rows[0]!.enabled !== track.enabled ||
-        visual.timelineTrackDeck.rows.some(row => row.compositionId === rootId && row.solo === true))
+    const rows = visual.timelineTrackDeck.rows.filter(
+      (row) => row.compositionId === rootId && row.trackId === trackId,
+    );
+    if (
+      rows.length !== 1 ||
+      rows[0]!.family !== (track.family ?? 'visual') ||
+      rows[0]!.enabled !== track.enabled ||
+      visual.timelineTrackDeck.rows.some((row) => row.compositionId === rootId && row.solo === true)
+    )
       return refuse('The saved track deck contradicts the timeline track.');
   }
   const projection = normalizeUniversalTimeline(projectedVisual);
-  if (projection.diagnostics.length) return refuse('The saved universal timeline has unresolved bindings.');
-  const items = projection.items.filter(item => item.compositionId === rootId && item.trackId === trackId);
+  if (projection.diagnostics.length)
+    return refuse('The saved universal timeline has unresolved bindings.');
+  const items = projection.items.filter(
+    (item) => item.compositionId === rootId && item.trackId === trackId,
+  );
   const auxiliary = new Set<string>();
   if (projection.usedLegacyFallback) {
-    for (const item of items) if (item.id.includes(':object:') && item.source.kind === 'object') {
-      const sourceClip = track.clips.find(clip => item.id === `${clip.id}:object:${item.source.id}`)?.id;
-      const binding = visual.pluginData['joy.clipObjects'];
-      if (sourceClip && binding && typeof binding === 'object' && !Array.isArray(binding) && (binding as Record<string, unknown>)[sourceClip] === item.source.id)
-        auxiliary.add(item.id);
-    }
+    for (const item of items)
+      if (item.id.includes(':object:') && item.source.kind === 'object') {
+        const sourceClip = track.clips.find(
+          (clip) => item.id === `${clip.id}:object:${item.source.id}`,
+        )?.id;
+        const binding = visual.pluginData['joy.clipObjects'];
+        if (
+          sourceClip &&
+          binding &&
+          typeof binding === 'object' &&
+          !Array.isArray(binding) &&
+          (binding as Record<string, unknown>)[sourceClip] === item.source.id
+        )
+          auxiliary.add(item.id);
+      }
   }
-  const cuts = items.filter(item => !auxiliary.has(item.id));
-  if (!cuts.length || cuts.length !== track.clips.length) return refuse('The saved visual and timeline track contents differ.');
+  const cuts = items.filter((item) => !auxiliary.has(item.id));
+  if (!cuts.length || cuts.length !== track.clips.length)
+    return refuse('The saved visual and timeline track contents differ.');
   const bindings = visual.pluginData['joy.clipObjects'];
-  const clips = cuts.map(item => {
-    if (item.elementKind !== 'video' || item.source.kind !== 'asset' || !item.trackEnabled || visual.assets[item.source.id]?.kind !== 'video')
-      return refuse('The selected track contains an unsupported or unavailable video binding.');
-    const matches = track.clips.filter(candidate => candidate.id === item.id);
-    const clip = matches[0];
-    if (matches.length !== 1 || !clip || clip.kind !== 'video' || clip.assetId !== item.source.id ||
-        clip.startUs !== item.startUs || clip.durationUs !== item.durationUs || clip.sourceInUs !== (item.sourceInUs ?? 0) ||
-        (clip.playbackRate !== undefined && clip.playbackRate !== 1) || clip.reversed === true || clip.timeRemap !== undefined)
-      return refuse('A selected clip has mismatched timing or unsupported speed, reverse, or remapping.');
-    const objectId = bindings && typeof bindings === 'object' && !Array.isArray(bindings) ? (bindings as Record<string, unknown>)[item.id] : undefined;
-    if (objectId !== undefined && (typeof objectId !== 'string' || !visual.visualObjects[objectId]))
-      return refuse('A selected clip has an unresolved visual object.');
-    if (typeof objectId === 'string' && visual.visualObjects[objectId]?.effects?.some(effect => effect.enabled))
-      return refuse('The selected clip has effects that OTIO cut export cannot represent.');
-    if (visual.clipColorGrades?.[item.id]) return refuse('The selected clip has a color grade that OTIO cut export cannot represent.');
-    const object = typeof objectId === 'string' ? visual.visualObjects[objectId] : undefined;
-    if ((object?.animations && Object.keys(object.animations).length > 0) ||
-        (object?.expressions && Object.keys(object.expressions).length > 0) || object?.spatialPath ||
-        Object.values(visual.propertyAnimations ?? {}).some(animation =>
-          animation.binding.ownerId === item.id || (objectId !== undefined && animation.binding.ownerId === objectId)))
-      return refuse('The selected clip has animation that OTIO cut export cannot represent.');
-    return { id: clip.id, kind: 'video' as const, assetId: clip.assetId, startUs: clip.startUs,
-      durationUs: clip.durationUs, sourceInUs: clip.sourceInUs };
-  }).sort((a, b) => a.startUs - b.startUs || a.id.localeCompare(b.id));
-  return { id: track.id, kind: 'video', name: track.name ?? 'Video', order: track.order,
-    enabled: true, locked: track.locked ?? false, clips };
+  const clips = cuts
+    .map((item) => {
+      if (
+        item.elementKind !== 'video' ||
+        item.source.kind !== 'asset' ||
+        !item.trackEnabled ||
+        visual.assets[item.source.id]?.kind !== 'video'
+      )
+        return refuse('The selected track contains an unsupported or unavailable video binding.');
+      const matches = track.clips.filter((candidate) => candidate.id === item.id);
+      const clip = matches[0];
+      if (
+        matches.length !== 1 ||
+        !clip ||
+        clip.kind !== 'video' ||
+        clip.assetId !== item.source.id ||
+        clip.startUs !== item.startUs ||
+        clip.durationUs !== item.durationUs ||
+        clip.sourceInUs !== (item.sourceInUs ?? 0) ||
+        (clip.playbackRate !== undefined && clip.playbackRate !== 1) ||
+        clip.reversed === true ||
+        clip.timeRemap !== undefined
+      )
+        return refuse(
+          'A selected clip has mismatched timing or unsupported speed, reverse, or remapping.',
+        );
+      const objectId =
+        bindings && typeof bindings === 'object' && !Array.isArray(bindings)
+          ? (bindings as Record<string, unknown>)[item.id]
+          : undefined;
+      if (
+        objectId !== undefined &&
+        (typeof objectId !== 'string' || !visual.visualObjects[objectId])
+      )
+        return refuse('A selected clip has an unresolved visual object.');
+      if (
+        typeof objectId === 'string' &&
+        visual.visualObjects[objectId]?.effects?.some((effect) => effect.enabled)
+      )
+        return refuse('The selected clip has effects that OTIO cut export cannot represent.');
+      if (visual.clipColorGrades?.[item.id])
+        return refuse('The selected clip has a color grade that OTIO cut export cannot represent.');
+      const object = typeof objectId === 'string' ? visual.visualObjects[objectId] : undefined;
+      if (
+        (object?.animations && Object.keys(object.animations).length > 0) ||
+        (object?.expressions && Object.keys(object.expressions).length > 0) ||
+        object?.spatialPath ||
+        Object.values(visual.propertyAnimations ?? {}).some(
+          (animation) =>
+            animation.binding.ownerId === item.id ||
+            (objectId !== undefined && animation.binding.ownerId === objectId),
+        )
+      )
+        return refuse('The selected clip has animation that OTIO cut export cannot represent.');
+      return {
+        id: clip.id,
+        kind: 'video' as const,
+        assetId: clip.assetId,
+        startUs: clip.startUs,
+        durationUs: clip.durationUs,
+        sourceInUs: clip.sourceInUs,
+      };
+    })
+    .sort((a, b) => a.startUs - b.startUs || a.id.localeCompare(b.id));
+  return {
+    id: track.id,
+    kind: 'video',
+    name: track.name ?? 'Video',
+    order: track.order,
+    enabled: true,
+    locked: track.locked ?? false,
+    clips,
+  };
 }
 
 async function runSavedOtio(args: string[], flags: CliFlags, json: boolean): Promise<number> {
   const fcpxml = args[1] === 'fcpxml-export';
-  if (args.length !== 2 || !flags.project || !flags.track || !flags.output ||
-      !(fcpxml ? /\.fcpxmld$/iu : /\.otioz?$/iu).test(flags.output) || flags.apply || flags.replace || flags.projectsRoot !== undefined)
-    throw usageFailure('Use interchange otio-export or fcpxml-export with --project <id>, --track <id> and a new matching output.');
+  if (
+    args.length !== 2 ||
+    !flags.project ||
+    !flags.track ||
+    !flags.output ||
+    !(fcpxml ? /\.fcpxmld$/iu : /\.otioz?$/iu).test(flags.output) ||
+    flags.apply ||
+    flags.replace ||
+    flags.projectsRoot !== undefined
+  )
+    throw usageFailure(
+      'Use interchange otio-export or fcpxml-export with --project <id>, --track <id> and a new matching output.',
+    );
   const projectId = flags.project;
   const database = resolve(flags.sqlitePath ?? getDefaultSqlitePath({ provision: false }));
-  const folder = await openSelectedFolder(folderProfile(flags.sqlitePath).catalogPath, projectId, flags.projectFolder, 'read-only');
+  const folder = await openSelectedFolder(
+    folderProfile(flags.sqlitePath).catalogPath,
+    projectId,
+    flags.projectFolder,
+    'read-only',
+  );
   const controller = flags.machine === undefined ? new AbortController() : undefined;
   const signal = flags.machine?.signal ?? controller?.signal;
   let interrupted: NodeJS.Signals | undefined;
-  const stop = (received: NodeJS.Signals) => { interrupted = received; controller?.abort(new Error('The interchange export was cancelled.')); };
+  const stop = (received: NodeJS.Signals) => {
+    interrupted = received;
+    controller?.abort(new Error('The interchange export was cancelled.'));
+  };
   const onInterrupt = () => stop('SIGINT');
   const onTerminate = () => stop('SIGTERM');
-  if (controller) { process.on('SIGINT', onInterrupt); process.on('SIGTERM', onTerminate); }
-  const exportHead = async (lifecycle: ReturnType<typeof readSavedProjectLifecycle>, current: () => ReturnType<typeof readSavedProjectLifecycle>): Promise<number> => {
-    if (lifecycle.kind !== 'found') throw new CommandFailure('PROJECT_HEAD_NOT_FOUND', 'No saved native project matches that ID.');
-    if (lifecycle.state !== 'active') throw new CommandFailure('PROJECT_INTERCHANGE_UNAVAILABLE', 'The saved project is not active.');
+  if (controller) {
+    process.on('SIGINT', onInterrupt);
+    process.on('SIGTERM', onTerminate);
+  }
+  const exportHead = async (
+    lifecycle: ReturnType<typeof readSavedProjectLifecycle>,
+    current: () => ReturnType<typeof readSavedProjectLifecycle>,
+  ): Promise<number> => {
+    if (lifecycle.kind !== 'found')
+      throw new CommandFailure(
+        'PROJECT_HEAD_NOT_FOUND',
+        'No saved native project matches that ID.',
+      );
+    if (lifecycle.state !== 'active')
+      throw new CommandFailure(
+        'PROJECT_INTERCHANGE_UNAVAILABLE',
+        'The saved project is not active.',
+      );
     const head = lifecycle.head;
-    if (flags.expectedRevision !== undefined && head.revision !== flags.expectedRevision) throw new StaleProjectHeadError(head.revision);
+    if (flags.expectedRevision !== undefined && head.revision !== flags.expectedRevision)
+      throw new StaleProjectHeadError(head.revision);
     const savedTrack = savedOtioTrack(head.bundle, flags.track!);
     const result = exportOtioCuts(savedTrack);
     if (!result.ok) {
-      if (json) emitJson({ kind: 'project-interchange-preview', format: 'otio', ok: false, losses: result.losses });
+      if (json)
+        emitJson({
+          kind: 'project-interchange-preview',
+          format: 'otio',
+          ok: false,
+          losses: result.losses,
+        });
       else for (const loss of result.losses) logError(`${loss.path}: ${loss.message}`);
       return 1;
     }
     const assertCurrent = () => {
       signal?.throwIfAborted();
       const latest = current();
-      if (latest.kind !== 'found' || latest.state !== 'active' || latest.head.revision !== head.revision ||
-          latest.generation !== lifecycle.generation || latest.lifecycleRevision !== lifecycle.lifecycleRevision)
-        throw new CommandFailure('PROJECT_INTERCHANGE_STALE', 'The saved project changed before publication.');
+      if (
+        latest.kind !== 'found' ||
+        latest.state !== 'active' ||
+        latest.head.revision !== head.revision ||
+        latest.generation !== lifecycle.generation ||
+        latest.lifecycleRevision !== lifecycle.lifecycleRevision
+      )
+        throw new CommandFailure(
+          'PROJECT_INTERCHANGE_STALE',
+          'The saved project changed before publication.',
+        );
     };
     const bundle = flags.output!.toLowerCase().endsWith('.otioz');
-    if (fcpxml && !folder) throw new CommandFailure('PROJECT_INTERCHANGE_FOLDER_REQUIRED', 'FCPXML requires a verified saved project folder.');
-    if (bundle && !folder) throw new CommandFailure('PROJECT_INTERCHANGE_FOLDER_REQUIRED', 'OTIOZ requires a verified saved project folder.');
+    if (fcpxml && !folder)
+      throw new CommandFailure(
+        'PROJECT_INTERCHANGE_FOLDER_REQUIRED',
+        'FCPXML requires a verified saved project folder.',
+      );
+    if (bundle && !folder)
+      throw new CommandFailure(
+        'PROJECT_INTERCHANGE_FOLDER_REQUIRED',
+        'OTIOZ requires a verified saved project folder.',
+      );
     if (flags.report) {
       if (folder) {
-        try { await otiozOutsideProject(folder.root, resolve(flags.report)); }
-        catch { throw new CommandFailure('PROJECT_INTERCHANGE_OUTPUT_UNSAFE', 'Choose a report destination outside the saved project folder.'); }
+        try {
+          await otiozOutsideProject(folder.root, resolve(flags.report));
+        } catch {
+          throw new CommandFailure(
+            'PROJECT_INTERCHANGE_OUTPUT_UNSAFE',
+            'Choose a report destination outside the saved project folder.',
+          );
+        }
       }
       if (existsSync(resolve(flags.report))) {
-        throw new CommandFailure('PROJECT_INTERCHANGE_OUTPUT_EXISTS', `Report destination already exists: ${resolve(flags.report)}`);
+        throw new CommandFailure(
+          'PROJECT_INTERCHANGE_OUTPUT_EXISTS',
+          `Report destination already exists: ${resolve(flags.report)}`,
+        );
       }
     }
     const published = fcpxml
-      ? await publishSavedFcpxml(flags.output!, savedTrack, head.bundle, folder!, assertCurrent, signal)
+      ? await publishSavedFcpxml(
+          flags.output!,
+          savedTrack,
+          head.bundle,
+          folder!,
+          assertCurrent,
+          signal,
+        )
       : bundle
-      ? await publishSavedOtioz(flags.output!, result.value, savedTrack, head.bundle, folder!, assertCurrent, signal)
-      : { output: publishOtio(flags.output!, result.value, assertCurrent, signal), cleanupWarning: false };
+        ? await publishSavedOtioz(
+            flags.output!,
+            result.value,
+            savedTrack,
+            head.bundle,
+            folder!,
+            assertCurrent,
+            signal,
+          )
+        : {
+            output: publishOtio(flags.output!, result.value, assertCurrent, signal),
+            cleanupWarning: false,
+          };
     const output = published.output;
-    const report = { kind: 'project-interchange-export', format: fcpxml ? 'fcpxml-1.10' : bundle ? 'otioz' : 'otio', ok: true, outputPath: output,
-      inputKind: 'saved-project-track', projectId, revision: head.revision, trackId: flags.track,
-      sourceFrameRate: head.bundle.timeline.compositions[head.bundle.timeline.rootCompositionId]!.frameRate,
-      ...(published.cleanupWarning ? { warnings: ['A private interchange staging folder could not be fully removed.'] } : {}),
-      projectFidelity: 'cut-only', losses: [...result.losses.filter(loss => !(bundle || fcpxml) || loss.code !== 'media-unresolved'), { code: 'other-project-edits-omitted', path: '$',
-        message: fcpxml ? 'Other tracks, audio, color interpretation, project grades, transforms, animations and markers are not exported.' :
-          'Other tracks, audio, project grades, transforms, animations, markers, and project frame rate are not exported; cut timing uses integer microseconds.' }] };
+    const report = {
+      kind: 'project-interchange-export',
+      format: fcpxml ? 'fcpxml-1.10' : bundle ? 'otioz' : 'otio',
+      ok: true,
+      outputPath: output,
+      inputKind: 'saved-project-track',
+      projectId,
+      revision: head.revision,
+      trackId: flags.track,
+      sourceFrameRate:
+        head.bundle.timeline.compositions[head.bundle.timeline.rootCompositionId]!.frameRate,
+      ...(published.cleanupWarning
+        ? { warnings: ['A private interchange staging folder could not be fully removed.'] }
+        : {}),
+      projectFidelity: 'cut-only',
+      losses: [
+        ...result.losses.filter((loss) => !(bundle || fcpxml) || loss.code !== 'media-unresolved'),
+        {
+          code: 'other-project-edits-omitted',
+          path: '$',
+          message: fcpxml
+            ? 'Other tracks, audio, color interpretation, project grades, transforms, animations and markers are not exported.'
+            : 'Other tracks, audio, project grades, transforms, animations, markers, and project frame rate are not exported; cut timing uses integer microseconds.',
+        },
+      ],
+    };
     if (flags.report) {
       const reportPath = publishSingleSidecar(flags.report, report, assertCurrent, signal);
       Object.assign(report, { reportPath });
     }
     if (json) emitJson(report);
-    else { logSuccess(`Exported saved track to ${output} (${head.revision}).`); for (const loss of report.losses) logWarn(loss.message); }
+    else {
+      logSuccess(`Exported saved track to ${output} (${head.revision}).`);
+      for (const loss of report.losses) logWarn(loss.message);
+    }
     return 0;
   };
   try {
     if (folder) {
-      const result = await withProjectFolderOperation(folder, projectId, false, db =>
-        exportHead(readSavedProjectLifecycleFromDatabase(db, projectId), () => readSavedProjectLifecycleFromDatabase(db, projectId)));
-      if (!result.ok) throw new CommandFailure('PROJECT_FOLDER_' + result.code.toUpperCase().replaceAll('-', '_'), result.message);
+      const result = await withProjectFolderOperation(folder, projectId, false, (db) =>
+        exportHead(readSavedProjectLifecycleFromDatabase(db, projectId), () =>
+          readSavedProjectLifecycleFromDatabase(db, projectId),
+        ),
+      );
+      if (!result.ok)
+        throw new CommandFailure(
+          'PROJECT_FOLDER_' + result.code.toUpperCase().replaceAll('-', '_'),
+          result.message,
+        );
       return result.value;
     }
-    return await exportHead(readSavedProjectLifecycle(database, projectId), () => readSavedProjectLifecycle(database, projectId));
+    return await exportHead(readSavedProjectLifecycle(database, projectId), () =>
+      readSavedProjectLifecycle(database, projectId),
+    );
   } catch (error) {
-    if (interrupted) { logError('The interchange export was cancelled.'); return interrupted === 'SIGTERM' ? 143 : 130; }
+    if (interrupted) {
+      logError('The interchange export was cancelled.');
+      return interrupted === 'SIGTERM' ? 143 : 130;
+    }
     throw error;
   } finally {
-    if (controller) { process.off('SIGINT', onInterrupt); process.off('SIGTERM', onTerminate); }
+    if (controller) {
+      process.off('SIGINT', onInterrupt);
+      process.off('SIGTERM', onTerminate);
+    }
     if (folder) await folder.close();
   }
 }
 
-async function publishSavedFcpxml(destination: string, track: TrackV1, bundle: ProjectDocumentBundle,
-  folder: ProjectFolderHandle, assertCurrent: () => void, signal?: AbortSignal): Promise<{ output: string; cleanupWarning: boolean }> {
+async function publishSavedFcpxml(
+  destination: string,
+  track: TrackV1,
+  bundle: ProjectDocumentBundle,
+  folder: ProjectFolderHandle,
+  assertCurrent: () => void,
+  signal?: AbortSignal,
+): Promise<{ output: string; cleanupWarning: boolean }> {
   const safeDestination = async (path: string): Promise<string> => {
-    try { return await otiozOutsideProject(folder.root, path); }
-    catch { signal?.throwIfAborted(); throw new CommandFailure('PROJECT_INTERCHANGE_OUTPUT_UNSAFE', 'Choose an FCPXML destination outside the saved project folder.'); }
+    try {
+      return await otiozOutsideProject(folder.root, path);
+    } catch {
+      signal?.throwIfAborted();
+      throw new CommandFailure(
+        'PROJECT_INTERCHANGE_OUTPUT_UNSAFE',
+        'Choose an FCPXML destination outside the saved project folder.',
+      );
+    }
   };
   const output = await safeDestination(destination);
   const root = bundle.timeline.compositions[bundle.timeline.rootCompositionId];
   const visual = bundle.visual.compositions[bundle.visual.rootCompositionId];
-  if (!root || !visual || root.width !== visual.width || root.height !== visual.height ||
-      root.frameRate.num * visual.frameRate.den !== visual.frameRate.num * root.frameRate.den)
-    throw new CommandFailure('PROJECT_INTERCHANGE_UNSUPPORTED', 'The saved sequence format bindings do not match.');
-  const ids = [...new Set(track.clips.map(clip => clip.kind === 'video' ? clip.assetId : ''))];
+  if (
+    !root ||
+    !visual ||
+    root.width !== visual.width ||
+    root.height !== visual.height ||
+    root.frameRate.num * visual.frameRate.den !== visual.frameRate.num * root.frameRate.den
+  )
+    throw new CommandFailure(
+      'PROJECT_INTERCHANGE_UNSUPPORTED',
+      'The saved sequence format bindings do not match.',
+    );
+  const ids = [...new Set(track.clips.map((clip) => (clip.kind === 'video' ? clip.assetId : '')))];
   if (!ids.length || ids.length > MAX_OTIOZ_ASSETS || ids.includes(''))
-    throw new CommandFailure('PROJECT_INTERCHANGE_LIMIT', 'The FCPXML selection exceeds its media count limit.');
+    throw new CommandFailure(
+      'PROJECT_INTERCHANGE_LIMIT',
+      'The FCPXML selection exceeds its media count limit.',
+    );
   let total = 0;
   for (const id of ids) {
     const asset = bundle.visual.assets[id];
-    if (!asset || asset.kind !== 'video' || !asset.sha256 || !/^[a-f0-9]{64}$/u.test(asset.sha256) ||
-        !Number.isSafeInteger(asset.bytes) || !asset.bytes || asset.bytes < 1)
-      throw new CommandFailure('PROJECT_INTERCHANGE_MEDIA_UNAVAILABLE', 'A selected original has no verified media identity.');
+    if (
+      !asset ||
+      asset.kind !== 'video' ||
+      !asset.sha256 ||
+      !/^[a-f0-9]{64}$/u.test(asset.sha256) ||
+      !Number.isSafeInteger(asset.bytes) ||
+      !asset.bytes ||
+      asset.bytes < 1
+    )
+      throw new CommandFailure(
+        'PROJECT_INTERCHANGE_MEDIA_UNAVAILABLE',
+        'A selected original has no verified media identity.',
+      );
     total += asset.bytes;
-    if (total > MAX_OTIOZ_MEDIA_BYTES) throw new CommandFailure('PROJECT_INTERCHANGE_LIMIT', 'Selected originals exceed the 2 GiB FCPXML limit.');
+    if (total > MAX_OTIOZ_MEDIA_BYTES)
+      throw new CommandFailure(
+        'PROJECT_INTERCHANGE_LIMIT',
+        'Selected originals exceed the 2 GiB FCPXML limit.',
+      );
   }
   signal?.throwIfAborted();
   let space: Awaited<ReturnType<typeof statfs>>;
-  try { space = await statfs(dirname(output), { bigint: true }); }
-  catch { signal?.throwIfAborted(); throw new CommandFailure('PROJECT_INTERCHANGE_SPACE', 'The destination volume space could not be checked.'); }
+  try {
+    space = await statfs(dirname(output), { bigint: true });
+  } catch {
+    signal?.throwIfAborted();
+    throw new CommandFailure(
+      'PROJECT_INTERCHANGE_SPACE',
+      'The destination volume space could not be checked.',
+    );
+  }
   if (space.bavail * space.bsize < BigInt(total) * 2n + 32n * 1024n * 1024n)
-    throw new CommandFailure('PROJECT_INTERCHANGE_SPACE', 'The destination volume lacks space for verified originals and the FCPXML folder.');
+    throw new CommandFailure(
+      'PROJECT_INTERCHANGE_SPACE',
+      'The destination volume lacks space for verified originals and the FCPXML folder.',
+    );
   let scratch: string;
-  try { scratch = await mkdtemp(join(dirname(output), '.joy-fcpxml-')); }
-  catch { signal?.throwIfAborted(); throw new CommandFailure('PROJECT_INTERCHANGE_WRITE_FAILED', 'The FCPXML staging directory could not be created.'); }
+  try {
+    scratch = await mkdtemp(join(dirname(output), '.joy-fcpxml-'));
+  } catch {
+    signal?.throwIfAborted();
+    throw new CommandFailure(
+      'PROJECT_INTERCHANGE_WRITE_FAILED',
+      'The FCPXML staging directory could not be created.',
+    );
+  }
   const disposers: Array<() => Promise<void>> = [];
   let cleanupWarning = false;
   let published = false;
   try {
     if (dirname(await safeDestination(join(scratch, 'stage'))) !== scratch)
-      throw new CommandFailure('PROJECT_INTERCHANGE_OUTPUT_UNSAFE', 'The FCPXML staging directory changed.');
+      throw new CommandFailure(
+        'PROJECT_INTERCHANGE_OUTPUT_UNSAFE',
+        'The FCPXML staging directory changed.',
+      );
     const media: FcpxmlVerifiedMedia[] = [];
     for (const id of ids) {
       signal?.throwIfAborted();
       const asset = bundle.visual.assets[id]!;
-      const result = await materializeProjectFolderAsset(folder, { id, kind: 'video', sha256: asset.sha256!, bytes: asset.bytes! }, scratch, signal);
-      if (!result.ok) { signal?.throwIfAborted(); throw new CommandFailure('PROJECT_INTERCHANGE_MEDIA_UNAVAILABLE', 'A selected owned original could not be verified.'); }
+      const result = await materializeProjectFolderAsset(
+        folder,
+        { id, kind: 'video', sha256: asset.sha256!, bytes: asset.bytes! },
+        scratch,
+        signal,
+      );
+      if (!result.ok) {
+        signal?.throwIfAborted();
+        throw new CommandFailure(
+          'PROJECT_INTERCHANGE_MEDIA_UNAVAILABLE',
+          'A selected owned original could not be verified.',
+        );
+      }
       disposers.push(() => result.value.dispose());
-      try { media.push(await probeFcpxmlMedia(id, result.value.path, asset.sha256!, asset.bytes!, signal)); }
-      catch { signal?.throwIfAborted(); throw new CommandFailure('PROJECT_INTERCHANGE_MEDIA_TYPE', 'A selected original does not have a supported verified constant frame cadence.'); }
+      try {
+        media.push(
+          await probeFcpxmlMedia(id, result.value.path, asset.sha256!, asset.bytes!, signal),
+        );
+      } catch {
+        signal?.throwIfAborted();
+        throw new CommandFailure(
+          'PROJECT_INTERCHANGE_MEDIA_TYPE',
+          'A selected original does not have a supported verified constant frame cadence.',
+        );
+      }
     }
-    const result = exportResolvedFcpxmlCutList({ name: bundle.visual.title, width: root.width, height: root.height,
+    const result = exportResolvedFcpxmlCutList({
+      name: bundle.visual.title,
+      width: root.width,
+      height: root.height,
       frameRate: { numerator: root.frameRate.num, denominator: root.frameRate.den },
-      clips: track.clips.map(clip => {
-        if (clip.kind !== 'video') throw new CommandFailure('PROJECT_INTERCHANGE_UNSUPPORTED', 'The selected track is not a video cut list.');
-        return { id: clip.id, assetId: clip.assetId, startUs: clip.startUs, durationUs: clip.durationUs, sourceInUs: clip.sourceInUs };
-      }), media: media.map(item => ({ assetId: item.assetId, relativePath: item.relativePath, width: item.width,
-        height: item.height, frameRate: item.frameRate, startUs: item.startUs, constantFrameRate: item.constantFrameRate, durationUs: item.durationUs })) });
-    if (!result.ok) throw new CommandFailure('PROJECT_INTERCHANGE_UNSUPPORTED', 'The selected cuts do not fit the verified source frame grid.');
-    try { cleanupWarning = await publishFcpxmlDirectory(output, folder.root, result.xml, media, assertCurrent, signal); }
-    catch (error) {
+      clips: track.clips.map((clip) => {
+        if (clip.kind !== 'video')
+          throw new CommandFailure(
+            'PROJECT_INTERCHANGE_UNSUPPORTED',
+            'The selected track is not a video cut list.',
+          );
+        return {
+          id: clip.id,
+          assetId: clip.assetId,
+          startUs: clip.startUs,
+          durationUs: clip.durationUs,
+          sourceInUs: clip.sourceInUs,
+        };
+      }),
+      media: media.map((item) => ({
+        assetId: item.assetId,
+        relativePath: item.relativePath,
+        width: item.width,
+        height: item.height,
+        frameRate: item.frameRate,
+        startUs: item.startUs,
+        constantFrameRate: item.constantFrameRate,
+        durationUs: item.durationUs,
+      })),
+    });
+    if (!result.ok)
+      throw new CommandFailure(
+        'PROJECT_INTERCHANGE_UNSUPPORTED',
+        'The selected cuts do not fit the verified source frame grid.',
+      );
+    try {
+      cleanupWarning = await publishFcpxmlDirectory(
+        output,
+        folder.root,
+        result.xml,
+        media,
+        assertCurrent,
+        signal,
+      );
+    } catch (error) {
       signal?.throwIfAborted();
       if (error instanceof CommandFailure || error instanceof StaleProjectHeadError) throw error;
-      if (error instanceof FcpxmlOutputUnsafeError) throw new CommandFailure('PROJECT_INTERCHANGE_OUTPUT_UNSAFE', 'The FCPXML destination changed or is inside the saved project.');
-      throw new CommandFailure((error as NodeJS.ErrnoException).code === 'EEXIST' ? 'PROJECT_INTERCHANGE_OUTPUT_EXISTS' : 'PROJECT_INTERCHANGE_WRITE_FAILED',
-        'The FCPXML folder could not be published. Choose a new writable destination.');
+      if (error instanceof FcpxmlOutputUnsafeError)
+        throw new CommandFailure(
+          'PROJECT_INTERCHANGE_OUTPUT_UNSAFE',
+          'The FCPXML destination changed or is inside the saved project.',
+        );
+      throw new CommandFailure(
+        (error as NodeJS.ErrnoException).code === 'EEXIST'
+          ? 'PROJECT_INTERCHANGE_OUTPUT_EXISTS'
+          : 'PROJECT_INTERCHANGE_WRITE_FAILED',
+        'The FCPXML folder could not be published. Choose a new writable destination.',
+      );
     }
     published = true;
   } finally {
-    for (const dispose of disposers.reverse()) try { await dispose(); } catch { cleanupWarning = true; }
-    try { await rm(scratch, { recursive: true, force: true }); } catch { cleanupWarning = true; }
-    if (cleanupWarning && !published) logWarn('A private FCPXML staging folder could not be fully removed.');
+    for (const dispose of disposers.reverse())
+      try {
+        await dispose();
+      } catch {
+        cleanupWarning = true;
+      }
+    try {
+      await rm(scratch, { recursive: true, force: true });
+    } catch {
+      cleanupWarning = true;
+    }
+    if (cleanupWarning && !published)
+      logWarn('A private FCPXML staging folder could not be fully removed.');
   }
   return { output, cleanupWarning };
 }
 
 async function publishSavedOtioz(
-  destination: string, timeline: Record<string, unknown>, track: TrackV1, bundle: ProjectDocumentBundle,
-  folder: ProjectFolderHandle, assertCurrent: () => void, signal?: AbortSignal,
+  destination: string,
+  timeline: Record<string, unknown>,
+  track: TrackV1,
+  bundle: ProjectDocumentBundle,
+  folder: ProjectFolderHandle,
+  assertCurrent: () => void,
+  signal?: AbortSignal,
 ): Promise<{ output: string; cleanupWarning: boolean }> {
   const safeDestination = async (path: string): Promise<string> => {
-    try { return await otiozOutsideProject(folder.root, path); }
-    catch { signal?.throwIfAborted(); throw new CommandFailure('PROJECT_INTERCHANGE_OUTPUT_UNSAFE', 'Choose an OTIOZ destination outside the saved project folder.'); }
+    try {
+      return await otiozOutsideProject(folder.root, path);
+    } catch {
+      signal?.throwIfAborted();
+      throw new CommandFailure(
+        'PROJECT_INTERCHANGE_OUTPUT_UNSAFE',
+        'Choose an OTIOZ destination outside the saved project folder.',
+      );
+    }
   };
   const output = await safeDestination(destination);
-  const ids = [...new Set(track.clips.map(clip => clip.kind === 'video' ? clip.assetId : ''))];
+  const ids = [...new Set(track.clips.map((clip) => (clip.kind === 'video' ? clip.assetId : '')))];
   if (!ids.length || ids.length > MAX_OTIOZ_ASSETS || ids.includes(''))
-    throw new CommandFailure('PROJECT_INTERCHANGE_LIMIT', 'The OTIOZ selection exceeds its media count limit.');
+    throw new CommandFailure(
+      'PROJECT_INTERCHANGE_LIMIT',
+      'The OTIOZ selection exceeds its media count limit.',
+    );
   let total = 0;
   for (const id of ids) {
     const asset = bundle.visual.assets[id];
-    if (!asset || asset.kind !== 'video' || !asset.sha256 || !/^[a-f0-9]{64}$/u.test(asset.sha256) ||
-        !Number.isSafeInteger(asset.bytes) || !asset.bytes || asset.bytes < 1)
-      throw new CommandFailure('PROJECT_INTERCHANGE_MEDIA_UNAVAILABLE', 'A selected original has no verified media identity.');
+    if (
+      !asset ||
+      asset.kind !== 'video' ||
+      !asset.sha256 ||
+      !/^[a-f0-9]{64}$/u.test(asset.sha256) ||
+      !Number.isSafeInteger(asset.bytes) ||
+      !asset.bytes ||
+      asset.bytes < 1
+    )
+      throw new CommandFailure(
+        'PROJECT_INTERCHANGE_MEDIA_UNAVAILABLE',
+        'A selected original has no verified media identity.',
+      );
     total += asset.bytes;
-    if (total > MAX_OTIOZ_MEDIA_BYTES) throw new CommandFailure('PROJECT_INTERCHANGE_LIMIT', 'Selected originals exceed the 2 GiB OTIOZ limit.');
+    if (total > MAX_OTIOZ_MEDIA_BYTES)
+      throw new CommandFailure(
+        'PROJECT_INTERCHANGE_LIMIT',
+        'Selected originals exceed the 2 GiB OTIOZ limit.',
+      );
   }
   signal?.throwIfAborted();
   let space: Awaited<ReturnType<typeof statfs>>;
-  try { space = await statfs(dirname(output), { bigint: true }); }
-  catch { signal?.throwIfAborted(); throw new CommandFailure('PROJECT_INTERCHANGE_SPACE', 'The destination volume space could not be checked.'); }
+  try {
+    space = await statfs(dirname(output), { bigint: true });
+  } catch {
+    signal?.throwIfAborted();
+    throw new CommandFailure(
+      'PROJECT_INTERCHANGE_SPACE',
+      'The destination volume space could not be checked.',
+    );
+  }
   if (space.bavail * space.bsize < BigInt(total) * 2n + 32n * 1024n * 1024n)
-    throw new CommandFailure('PROJECT_INTERCHANGE_SPACE', 'The destination volume lacks space for the verified originals and OTIOZ stage.');
+    throw new CommandFailure(
+      'PROJECT_INTERCHANGE_SPACE',
+      'The destination volume lacks space for the verified originals and OTIOZ stage.',
+    );
   let directory: string;
-  try { directory = await mkdtemp(join(dirname(output), '.joy-otioz-')); }
-  catch { signal?.throwIfAborted(); throw new CommandFailure('PROJECT_INTERCHANGE_WRITE_FAILED', 'The OTIOZ staging directory could not be created.'); }
+  try {
+    directory = await mkdtemp(join(dirname(output), '.joy-otioz-'));
+  } catch {
+    signal?.throwIfAborted();
+    throw new CommandFailure(
+      'PROJECT_INTERCHANGE_WRITE_FAILED',
+      'The OTIOZ staging directory could not be created.',
+    );
+  }
   const disposers: Array<() => Promise<void>> = [];
   let published = false;
   let cleanupWarning = false;
   try {
     if (dirname(await safeDestination(join(directory, 'bundle.otioz'))) !== directory)
-      throw new CommandFailure('PROJECT_INTERCHANGE_OUTPUT_UNSAFE', 'The OTIOZ staging directory changed.');
+      throw new CommandFailure(
+        'PROJECT_INTERCHANGE_OUTPUT_UNSAFE',
+        'The OTIOZ staging directory changed.',
+      );
     const media: OtiozOwnedMedia[] = [];
     for (const id of ids) {
       signal?.throwIfAborted();
       const asset = bundle.visual.assets[id]!;
-      const materialized = await materializeProjectFolderAsset(folder, { id, kind: 'video', sha256: asset.sha256!, bytes: asset.bytes! }, directory, signal);
+      const materialized = await materializeProjectFolderAsset(
+        folder,
+        { id, kind: 'video', sha256: asset.sha256!, bytes: asset.bytes! },
+        directory,
+        signal,
+      );
       if (!materialized.ok) {
         signal?.throwIfAborted();
-        throw new CommandFailure('PROJECT_INTERCHANGE_MEDIA_UNAVAILABLE', 'A selected owned original could not be verified.');
+        throw new CommandFailure(
+          'PROJECT_INTERCHANGE_MEDIA_UNAVAILABLE',
+          'A selected owned original could not be verified.',
+        );
       }
       disposers.push(() => materialized.value.dispose());
       let extension: OtiozOwnedMedia['extension'];
-      try { extension = await probeOtiozMedia(materialized.value.path, signal); }
-      catch { signal?.throwIfAborted(); throw new CommandFailure('PROJECT_INTERCHANGE_MEDIA_TYPE', 'A selected original is not a supported verified MP4 or QuickTime video.'); }
-      media.push({ assetId: id, path: materialized.value.path, sha256: asset.sha256!, bytes: asset.bytes!, extension });
+      try {
+        extension = await probeOtiozMedia(materialized.value.path, signal);
+      } catch {
+        signal?.throwIfAborted();
+        throw new CommandFailure(
+          'PROJECT_INTERCHANGE_MEDIA_TYPE',
+          'A selected original is not a supported verified MP4 or QuickTime video.',
+        );
+      }
+      media.push({
+        assetId: id,
+        path: materialized.value.path,
+        sha256: asset.sha256!,
+        bytes: asset.bytes!,
+        extension,
+      });
     }
     const stage = join(directory, 'bundle.otioz');
-    try { await createOtiozBundle(stage, timeline, media, signal); }
-    catch { signal?.throwIfAborted(); throw new CommandFailure('PROJECT_INTERCHANGE_WRITE_FAILED', 'The OTIOZ stage or selected original could not be verified.'); }
-    if (await safeDestination(destination) !== output ||
-        dirname(await safeDestination(stage)) !== directory)
-      throw new CommandFailure('PROJECT_INTERCHANGE_OUTPUT_UNSAFE', 'The OTIOZ destination changed before publication.');
+    try {
+      await createOtiozBundle(stage, timeline, media, signal);
+    } catch {
+      signal?.throwIfAborted();
+      throw new CommandFailure(
+        'PROJECT_INTERCHANGE_WRITE_FAILED',
+        'The OTIOZ stage or selected original could not be verified.',
+      );
+    }
+    if (
+      (await safeDestination(destination)) !== output ||
+      dirname(await safeDestination(stage)) !== directory
+    )
+      throw new CommandFailure(
+        'PROJECT_INTERCHANGE_OUTPUT_UNSAFE',
+        'The OTIOZ destination changed before publication.',
+      );
     assertCurrent();
-    try { linkSync(stage, output); }
-    catch (error) {
-      throw new CommandFailure((error as NodeJS.ErrnoException).code === 'EEXIST' ? 'PROJECT_INTERCHANGE_OUTPUT_EXISTS' : 'PROJECT_INTERCHANGE_WRITE_FAILED',
-        'Could not publish the OTIOZ file. Choose a new writable destination.');
+    try {
+      linkSync(stage, output);
+    } catch (error) {
+      throw new CommandFailure(
+        (error as NodeJS.ErrnoException).code === 'EEXIST'
+          ? 'PROJECT_INTERCHANGE_OUTPUT_EXISTS'
+          : 'PROJECT_INTERCHANGE_WRITE_FAILED',
+        'Could not publish the OTIOZ file. Choose a new writable destination.',
+      );
     }
     published = true;
   } finally {
-    for (const dispose of disposers.reverse()) try { await dispose(); } catch { cleanupWarning = true; }
-    try { await rm(directory, { recursive: true, force: true }); } catch { cleanupWarning = true; }
-    if (cleanupWarning && !published) logWarn('A private OTIOZ staging folder could not be fully removed.');
+    for (const dispose of disposers.reverse())
+      try {
+        await dispose();
+      } catch {
+        cleanupWarning = true;
+      }
+    try {
+      await rm(directory, { recursive: true, force: true });
+    } catch {
+      cleanupWarning = true;
+    }
+    if (cleanupWarning && !published)
+      logWarn('A private OTIOZ staging folder could not be fully removed.');
   }
   return { output, cleanupWarning };
 }
@@ -792,7 +1476,10 @@ async function runPackage(args: string[], flags: CliFlags, json: boolean): Promi
     }
     const databasePath = flags.sqlitePath ?? getDefaultSqlitePath({ provision: false });
     const folder = await openSelectedFolder(
-      folderProfile(flags.sqlitePath).catalogPath, args[2]!, flags.projectFolder, 'read-only',
+      folderProfile(flags.sqlitePath).catalogPath,
+      args[2]!,
+      flags.projectFolder,
+      'read-only',
     );
     const result = folder
       ? await packFolderProjectPackage(folder, flags.output, flags.expectedRevision)
@@ -839,10 +1526,16 @@ async function runPackageUnpack(args: string[], flags: CliFlags, json: boolean):
       expectedPackageDigest: flags.expectedPackageDigest,
       databasePath: flags.sqlitePath ?? getDefaultSqlitePath({ provision: false }),
     };
-    const result = flags.projectsRoot !== undefined
-      ? await unpackFolderProjectPackageFile({ ...options, projectsRoot: flags.projectsRoot })
-      : unpackProjectPackageFile(options);
-    if (json) emitJson(result.cleanupWarning === true ? { ...result, warnings: [FOLDER_CREATION_CLEANUP_WARNING] } : result);
+    const result =
+      flags.projectsRoot !== undefined
+        ? await unpackFolderProjectPackageFile({ ...options, projectsRoot: flags.projectsRoot })
+        : unpackProjectPackageFile(options);
+    if (json)
+      emitJson(
+        result.cleanupWarning === true
+          ? { ...result, warnings: [FOLDER_CREATION_CLEANUP_WARNING] }
+          : result,
+      );
     else if (result.kind === 'project-package-unpack-prepared') {
       logStep(
         'Package import',
@@ -866,8 +1559,14 @@ async function runPackageUnpack(args: string[], flags: CliFlags, json: boolean):
       if (error.cleanupWarning === true) {
         logWarn(FOLDER_CREATION_CLEANUP_WARNING);
         logError(error.message);
-        if (json) emitJson({ type: 'error', code: error.code, message: error.message,
-          cleanupWarning: true, warnings: [FOLDER_CREATION_CLEANUP_WARNING] });
+        if (json)
+          emitJson({
+            type: 'error',
+            code: error.code,
+            message: error.message,
+            cleanupWarning: true,
+            warnings: [FOLDER_CREATION_CLEANUP_WARNING],
+          });
         return 1;
       }
       throw new CommandFailure(error.code, error.message);
@@ -878,7 +1577,11 @@ async function runPackageUnpack(args: string[], flags: CliFlags, json: boolean):
   }
 }
 
-async function runProjectLifecycleStatus(args: string[], flags: CliFlags, json: boolean): Promise<number> {
+async function runProjectLifecycleStatus(
+  args: string[],
+  flags: CliFlags,
+  json: boolean,
+): Promise<number> {
   const projectId = args[1];
   if (
     args.length !== 2 ||
@@ -900,15 +1603,21 @@ async function runProjectLifecycleStatus(args: string[], flags: CliFlags, json: 
 
   let lifecycle: ReturnType<typeof readSavedProjectLifecycle>;
   const folder = await openSelectedFolder(
-    folderProfile(flags.sqlitePath).catalogPath, projectId, flags.projectFolder, 'read-only',
+    folderProfile(flags.sqlitePath).catalogPath,
+    projectId,
+    flags.projectFolder,
+    'read-only',
   );
   try {
     if (folder) {
-      const result = await withProjectFolderOperation(folder, projectId, false, db =>
+      const result = await withProjectFolderOperation(folder, projectId, false, (db) =>
         readSavedProjectLifecycleFromDatabase(db, projectId),
       );
       if (!result.ok)
-        throw new CommandFailure('PROJECT_FOLDER_' + result.code.toUpperCase().replaceAll('-', '_'), result.message);
+        throw new CommandFailure(
+          'PROJECT_FOLDER_' + result.code.toUpperCase().replaceAll('-', '_'),
+          result.message,
+        );
       lifecycle = result.value;
     } else lifecycle = readSavedProjectLifecycle(databasePath, projectId);
   } catch (error) {
@@ -955,12 +1664,18 @@ async function runProjectLifecycleStatus(args: string[], flags: CliFlags, json: 
   }
 
   let status: 'missing' | 'purged' | 'legacy' = lifecycle.kind;
-  if (flags.projectFolder === undefined && status === 'missing' && hasLegacyProjectSnapshot(databasePath, projectId))
+  if (
+    flags.projectFolder === undefined &&
+    status === 'missing' &&
+    hasLegacyProjectSnapshot(databasePath, projectId)
+  )
     status = 'legacy';
   const result = projectLifecycleStatus(
     projectId,
     status,
-    status === 'legacy' ? flags.projectFolder !== undefined : folder !== undefined || flags.projectFolder !== undefined,
+    status === 'legacy'
+      ? flags.projectFolder !== undefined
+      : folder !== undefined || flags.projectFolder !== undefined,
   );
   if (json) emitJson(result);
   else logStep('Project status', status);
@@ -1059,7 +1774,10 @@ async function runProjectLifecycleTransition(
         try {
           const observed = readSavedProjectLifecycleFromDatabase(db, projectId);
           if (observed.kind !== 'found')
-            throw new CommandFailure('PROJECT_HEAD_NOT_FOUND', 'No saved native project matches that ID.');
+            throw new CommandFailure(
+              'PROJECT_HEAD_NOT_FOUND',
+              'No saved native project matches that ID.',
+            );
           const receipt = store.transitionProjectLifecycle({
             action,
             projectId,
@@ -1072,8 +1790,7 @@ async function runProjectLifecycleTransition(
           return {
             version: 1 as const,
             kind: (action === 'trash' ? 'project-trashed' : 'project-restored') as
-              | 'project-trashed'
-              | 'project-restored',
+              'project-trashed' | 'project-restored',
             projectId,
             baseRevision: receipt.baseRevision,
             resultingRevision: receipt.resultingRevision,
@@ -1250,16 +1967,36 @@ async function runDuplicateNative(args: string[], flags: CliFlags, json: boolean
   const databasePath = resolve(flags.sqlitePath ?? getDefaultSqlitePath({ provision: false }));
   const duplicatedProjectId = deterministicDuplicateProjectId(sourceProjectId, requestKey);
   const folderResult = await tryDuplicateFolderProject({
-    catalogPath: databasePath, sourceProjectId, expectedSourceRevision, projectId: duplicatedProjectId,
-    requestKey, title, explicitFolder: flags.projectFolder, projectsRoot: flags.projectsRoot,
-    native: flags.native, signal: flags.machine?.signal,
+    catalogPath: databasePath,
+    sourceProjectId,
+    expectedSourceRevision,
+    projectId: duplicatedProjectId,
+    requestKey,
+    title,
+    explicitFolder: flags.projectFolder,
+    projectsRoot: flags.projectsRoot,
+    native: flags.native,
+    signal: flags.machine?.signal,
   });
   if (folderResult !== undefined) {
-    const response = duplicateResponse(sourceProjectId, expectedSourceRevision, duplicatedProjectId,
-      title, folderResult.resultingRevision, folderResult.replayed);
-    if (json) emitJson(folderResult.cleanupWarning === true ? { ...response, cleanupWarning: true, warnings: [FOLDER_DUPLICATE_CLEANUP_WARNING] } : response);
+    const response = duplicateResponse(
+      sourceProjectId,
+      expectedSourceRevision,
+      duplicatedProjectId,
+      title,
+      folderResult.resultingRevision,
+      folderResult.replayed,
+    );
+    if (json)
+      emitJson(
+        folderResult.cleanupWarning === true
+          ? { ...response, cleanupWarning: true, warnings: [FOLDER_DUPLICATE_CLEANUP_WARNING] }
+          : response,
+      );
     else {
-      logSuccess(`Duplicated saved folder project as ${c(title, 'bold')} (${duplicatedProjectId}).`);
+      logSuccess(
+        `Duplicated saved folder project as ${c(title, 'bold')} (${duplicatedProjectId}).`,
+      );
       if (folderResult.cleanupWarning === true) logWarn(FOLDER_DUPLICATE_CLEANUP_WARNING);
     }
     return 0;
@@ -1454,7 +2191,10 @@ function hasLegacyProjectSnapshot(databasePath: string, projectId: string): bool
   }
 }
 
-function parseRename(args: string[], flags: CliFlags): { projectId: string; title: string; expectedRevision: string; requestKey: string } {
+function parseRename(
+  args: string[],
+  flags: CliFlags,
+): { projectId: string; title: string; expectedRevision: string; requestKey: string } {
   const projectId = args[1];
   const title = args.slice(2).join(' ').trim();
   const expectedRevision = flags.expectedRevision;
@@ -1482,65 +2222,114 @@ function parseRename(args: string[], flags: CliFlags): { projectId: string; titl
   return { projectId, title, expectedRevision, requestKey };
 }
 
-async function runRenameFolderAware(args: string[], flags: CliFlags, json: boolean): Promise<number> {
+async function runRenameFolderAware(
+  args: string[],
+  flags: CliFlags,
+  json: boolean,
+): Promise<number> {
   const { projectId, title, expectedRevision, requestKey } = parseRename(args, flags);
-  const folder = await openLocatedFolder(folderProfile(flags.sqlitePath).catalogPath, projectId, 'write');
+  const folder = await openLocatedFolder(
+    folderProfile(flags.sqlitePath).catalogPath,
+    projectId,
+    'write',
+  );
   if (!folder) return runRenameNative(args, flags, json);
 
-  let response: { version: 1; kind: 'project-renamed'; projectId: string; title: string;
-    baseRevision: string | null; resultingRevision: string; replayed: boolean };
+  let response: {
+    version: 1;
+    kind: 'project-renamed';
+    projectId: string;
+    title: string;
+    baseRevision: string | null;
+    resultingRevision: string;
+    replayed: boolean;
+  };
   let operationFailed = false;
   let closeFailed = false;
   try {
-    const result = await withProjectFolderOperation(folder, projectId, true, db => {
+    const result = await withProjectFolderOperation(folder, projectId, true, (db) => {
       const head = readSavedProjectHeadFromDatabase(db, projectId);
       if (head === undefined)
-        throw new CommandFailure('PROJECT_HEAD_NOT_FOUND', 'No saved native project matches that ID.');
+        throw new CommandFailure(
+          'PROJECT_HEAD_NOT_FOUND',
+          'No saved native project matches that ID.',
+        );
       const policyDigest = createHash('sha256')
-        .update('joy-media-cli-native-project-rename-v1').digest('hex');
+        .update('joy-media-cli-native-project-rename-v1')
+        .digest('hex');
       const operationDigest = createHash('sha256')
-        .update(JSON.stringify({ operation: 'project.rename', projectId, title })).digest('hex');
+        .update(JSON.stringify({ operation: 'project.rename', projectId, title }))
+        .digest('hex');
       const identity = { projectId, requestKey, expectedRevision, policyDigest, operationDigest };
       const store = new SqliteProjectHeadStore({ database: db });
       try {
         const prior = store.readOperationReceipt(identity);
-        if (prior !== undefined) return { version: 1 as const, kind: 'project-renamed' as const,
-          projectId, title, baseRevision: prior.baseRevision, resultingRevision: prior.resultingRevision, replayed: true };
+        if (prior !== undefined)
+          return {
+            version: 1 as const,
+            kind: 'project-renamed' as const,
+            projectId,
+            title,
+            baseRevision: prior.baseRevision,
+            resultingRevision: prior.resultingRevision,
+            replayed: true,
+          };
         if (head.revision !== expectedRevision) throw new StaleProjectHeadError(head.revision);
         const updatedAt = nextStableProjectUpdateTime(head.bundle.visual.updatedAt);
         const bundle = { ...head.bundle, visual: { ...head.bundle.visual, title, updatedAt } };
         flags.machine?.signal.throwIfAborted();
         const receipt = store.commitWithUndo({ ...identity, bundle });
-        return { version: 1 as const, kind: 'project-renamed' as const, projectId, title,
-          baseRevision: receipt.baseRevision, resultingRevision: receipt.resultingRevision, replayed: false };
-      } finally { store.close(); }
+        return {
+          version: 1 as const,
+          kind: 'project-renamed' as const,
+          projectId,
+          title,
+          baseRevision: receipt.baseRevision,
+          resultingRevision: receipt.resultingRevision,
+          replayed: false,
+        };
+      } finally {
+        store.close();
+      }
     });
     if (!result.ok)
-      throw new CommandFailure('PROJECT_FOLDER_' + result.code.toUpperCase().replaceAll('-', '_'), result.message);
+      throw new CommandFailure(
+        'PROJECT_FOLDER_' + result.code.toUpperCase().replaceAll('-', '_'),
+        result.message,
+      );
     response = result.value;
   } catch (error) {
     operationFailed = true;
     if (error instanceof InvalidProjectHeadInputError)
       throw usageFailure('The project ID or request key is not valid for the native store.');
     if (error instanceof ProjectHeadRequestConflictError)
-      throw new CommandFailure('PROJECT_HEAD_REQUEST_CONFLICT', 'That idempotency key is already bound to a different rename request.');
+      throw new CommandFailure(
+        'PROJECT_HEAD_REQUEST_CONFLICT',
+        'That idempotency key is already bound to a different rename request.',
+      );
     if (error instanceof ProjectHeadRequestRetiredError)
       throw new CommandFailure('PROJECT_HEAD_REQUEST_RETIRED', 'That rename request was retired.');
     if (error instanceof ProjectHeadTrashedError)
       throw new CommandFailure('PROJECT_TRASHED', 'Restore the saved project before editing it.');
     if (error instanceof ProjectHeadPublicationInProgressError)
-      throw new CommandFailure('PROJECT_HEAD_BUSY', 'A saved project operation is in progress. Retry after it finishes.');
+      throw new CommandFailure(
+        'PROJECT_HEAD_BUSY',
+        'A saved project operation is in progress. Retry after it finishes.',
+      );
     throw error;
   } finally {
-    try { await folder.close(); }
-    catch {
+    try {
+      await folder.close();
+    } catch {
       if (!operationFailed) closeFailed = true;
     }
   }
   if (closeFailed) {
-    throw new CommandFailure('PROJECT_RENAME_OUTCOME_UNKNOWN',
+    throw new CommandFailure(
+      'PROJECT_RENAME_OUTCOME_UNKNOWN',
       'The rename may have completed, but the project folder did not close cleanly. ' +
-      'Inspect the saved project. Retry only the exact original rename request, including its expected revision and idempotency key.');
+        'Inspect the saved project. Retry only the exact original rename request, including its expected revision and idempotency key.',
+    );
   }
   if (json) emitJson(response);
   else logSuccess(`Renamed saved project to ${c(title, 'bold')} (${projectId}).`);
@@ -1648,6 +2437,20 @@ function nextStableProjectUpdateTime(previous: string): string {
   return new Date(parsed + 1).toISOString();
 }
 
+function isWellFormedUnicode(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(index + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return false;
+      index += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function hasControlCharacter(value: string): boolean {
   return [...value].some((character) => {
     const codePoint = character.codePointAt(0)!;
@@ -1663,17 +2466,25 @@ async function runOpen(args: string[], flags: CliFlags, json: boolean): Promise<
     );
   }
   const databasePath = flags.sqlitePath ?? getDefaultSqlitePath({ provision: false });
-  const folder = await openSelectedFolder(folderProfile(flags.sqlitePath).catalogPath, projectId, flags.projectFolder, 'read-only');
+  const folder = await openSelectedFolder(
+    folderProfile(flags.sqlitePath).catalogPath,
+    projectId,
+    flags.projectFolder,
+    'read-only',
+  );
   projectId = folder?.projectId ?? projectId;
   if (projectId === undefined) throw usageFailure('A project ID or folder is required.');
   let lifecycle: ReturnType<typeof readSavedProjectLifecycle>;
   try {
     if (folder) {
-      const result = await withProjectFolderOperation(folder, projectId, false, db =>
+      const result = await withProjectFolderOperation(folder, projectId, false, (db) =>
         readSavedProjectLifecycleFromDatabase(db, projectId),
       );
       if (!result.ok)
-        throw new CommandFailure('PROJECT_FOLDER_' + result.code.toUpperCase().replaceAll('-', '_'), result.message);
+        throw new CommandFailure(
+          'PROJECT_FOLDER_' + result.code.toUpperCase().replaceAll('-', '_'),
+          result.message,
+        );
       lifecycle = result.value;
     } else lifecycle = readSavedProjectLifecycle(databasePath, projectId);
   } catch (error) {
@@ -1782,32 +2593,60 @@ async function runList(flags: CliFlags, json: boolean): Promise<number> {
   const legacy = listProjects(flags.sqlitePath, (id, why) =>
     logError(`Skipped project "${id}": its stored data is unreadable (${why}).`),
   );
-  const projects: Array<{ id:string; title:string; revision:string|number; trackCount:number; clipCount:number;
-    durationSeconds:number; updatedAt:string; path?:string; status?:string }> = [...legacy];
+  const projects: Array<{
+    id: string;
+    title: string;
+    revision: string | number;
+    trackCount: number;
+    clipCount: number;
+    durationSeconds: number;
+    updatedAt: string;
+    path?: string;
+    status?: string;
+  }> = [...legacy];
   const catalogPath = folderProfile(flags.sqlitePath).catalogPath;
   for (const location of listFolderLocations(catalogPath)) {
     let folder;
     try {
       folder = await openLocatedFolder(catalogPath, location.projectId, 'read-only');
       if (!folder) throw new Error('Folder locator was removed');
-      const result = await withProjectFolderOperation(folder, location.projectId, false, db =>
+      const result = await withProjectFolderOperation(folder, location.projectId, false, (db) =>
         readSavedProjectLifecycleFromDatabase(db, location.projectId),
       );
-      if (!result.ok || result.value.kind !== 'found') throw new Error('Folder project cannot be read');
+      if (!result.ok || result.value.kind !== 'found')
+        throw new Error('Folder project cannot be read');
       const { head, state } = result.value;
       const visual = head.bundle.visual;
       const root = visual.compositions[visual.rootCompositionId];
       const tracks = root?.tracks ?? [];
-      const index = projects.findIndex(project => project.id === location.projectId);
+      const index = projects.findIndex((project) => project.id === location.projectId);
       if (index >= 0) projects.splice(index, 1);
-      projects.push({ id:location.projectId, title:visual.title, revision:head.revision, trackCount:tracks.length,
-        clipCount:tracks.reduce((count, track) => count + track.clips.length, 0),
-        durationSeconds:Math.round((root?.durationUs ?? 0) / 1_000_000), updatedAt:visual.updatedAt,
-        path:folder.root, status:state });
+      projects.push({
+        id: location.projectId,
+        title: visual.title,
+        revision: head.revision,
+        trackCount: tracks.length,
+        clipCount: tracks.reduce((count, track) => count + track.clips.length, 0),
+        durationSeconds: Math.round((root?.durationUs ?? 0) / 1_000_000),
+        updatedAt: visual.updatedAt,
+        path: folder.root,
+        status: state,
+      });
     } catch {
-      projects.push({ id:location.projectId, title:location.projectId, revision:'', trackCount:0, clipCount:0,
-        durationSeconds:0, updatedAt:'', path:location.root, status:'unavailable' });
-    } finally { if (folder) await folder.close(); }
+      projects.push({
+        id: location.projectId,
+        title: location.projectId,
+        revision: '',
+        trackCount: 0,
+        clipCount: 0,
+        durationSeconds: 0,
+        updatedAt: '',
+        path: location.root,
+        status: 'unavailable',
+      });
+    } finally {
+      if (folder) await folder.close();
+    }
   }
   if (json) {
     emitJson(projects);
@@ -1824,7 +2663,17 @@ async function runList(flags: CliFlags, json: boolean): Promise<number> {
   printBanner();
   console.log(`  ${c(`Local Projects (${projects.length}):`, 'bold')}\n`);
 
-  const headers = ['ID', 'Title', 'Rev', 'Tracks', 'Clips', 'Duration', 'Updated', 'Status', 'Path'];
+  const headers = [
+    'ID',
+    'Title',
+    'Rev',
+    'Tracks',
+    'Clips',
+    'Duration',
+    'Updated',
+    'Status',
+    'Path',
+  ];
   const rows = projects.map((p) => [
     p.id,
     p.title,
@@ -1855,14 +2704,20 @@ async function runCreate(args: string[], flags: CliFlags, json: boolean): Promis
     );
   }
   const title = named ?? positional ?? 'Untitled Project';
-  if (flags.output !== undefined) throw usageFailure('--output is not supported for project create; use project export.');
+  if (flags.output !== undefined)
+    throw usageFailure('--output is not supported for project create; use project export.');
   if (flags.native && flags.projectsRoot !== undefined)
     throw usageFailure('--projects-root cannot be combined with legacy --native creation.');
   if (flags.machine !== undefined) {
-    if (flags.project !== undefined) throw usageFailure('--project is not supported for project create.');
+    if (flags.project !== undefined)
+      throw usageFailure('--project is not supported for project create.');
     const key = flags.idempotencyKey;
-    if (key === undefined || !key.trim() || key.length > 256 || Buffer.from(key, 'utf8').toString('utf8') !== key)
-      throw new CommandFailure('PROJECT_CREATE_KEY_REQUIRED', 'Versioned project create requires a valid --idempotency-key.', 2);
+    if (key === undefined || !key.trim() || key.length > 256 || !isWellFormedUnicode(key))
+      throw new CommandFailure(
+        'PROJECT_CREATE_KEY_REQUIRED',
+        'Versioned project create requires a valid --idempotency-key.',
+        2,
+      );
   }
   if (flags.native) return runCreateNative(title, flags, json);
   return await runCreateFolder(title, flags, json);
@@ -1870,15 +2725,26 @@ async function runCreate(args: string[], flags: CliFlags, json: boolean): Promis
 
 async function runCreateFolder(title: string, flags: CliFlags, json: boolean): Promise<number> {
   if (flags.sqlitePath !== undefined && !flags.projectsRoot)
-    throw usageFailure('Folder project creation with --sqlite-path requires --projects-root <directory>.');
+    throw usageFailure(
+      'Folder project creation with --sqlite-path requires --projects-root <directory>.',
+    );
   validateRange(flags.duration, NUMERIC_RANGES.duration, 'duration');
-  if (title.length > 255 || hasControlCharacter(title)) throw usageFailure('The project title is invalid.');
+  if (title.length > 255 || hasControlCharacter(title))
+    throw usageFailure('The project title is invalid.');
   const requestKey = flags.idempotencyKey ?? randomUUID();
-  if (!requestKey.trim() || requestKey.length > 256 || Buffer.from(requestKey, 'utf8').toString('utf8') !== requestKey)
+  if (!requestKey.trim() || requestKey.length > 256 || !isWellFormedUnicode(requestKey))
     throw usageFailure('The idempotency key is invalid.');
-  const projectId = 'project-' + createHash('sha256').update('joy-cli-folder-create-v1\0').update(requestKey).digest('hex').slice(0, 32);
+  const projectId =
+    'project-' +
+    createHash('sha256')
+      .update('joy-cli-folder-create-v1\0')
+      .update(requestKey)
+      .digest('hex')
+      .slice(0, 32);
   const catalogPath = resolve(flags.sqlitePath ?? getDefaultSqlitePath());
-  const width = flags.width ?? 1920, height = flags.height ?? 1080, fps = flags.fps ?? 30;
+  const width = flags.width ?? 1920,
+    height = flags.height ?? 1080,
+    fps = flags.fps ?? 30;
   const durationUs = flags.duration === undefined ? null : Math.round(flags.duration * 1_000_000);
   const requestKeyDigest = createHash('sha256').update(requestKey).digest('hex');
   let cleanupWarning = false;
@@ -1899,17 +2765,36 @@ async function runCreateFolder(title: string, flags: CliFlags, json: boolean): P
       if (flags.projectsRoot) projectsRoot = resolve(flags.projectsRoot);
       else {
         const home = homedir();
-        const documents = process.platform === 'win32'
-          ? execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-            "[Environment]::GetFolderPath('MyDocuments')"], { encoding: 'utf8', timeout: 10000 }).trim()
-          : join(home, 'Documents');
+        let resolvedDocuments = '';
+        if (process.platform === 'win32') {
+          try {
+            resolvedDocuments = execFileSync(
+              'powershell.exe',
+              [
+                '-NoProfile',
+                '-NonInteractive',
+                '-Command',
+                "[Environment]::GetFolderPath('MyDocuments')",
+              ],
+              { encoding: 'utf8', timeout: 10000 },
+            ).trim();
+          } catch {
+            resolvedDocuments = '';
+          }
+        }
+        const documents = resolvedDocuments || join(home, 'Documents');
         const configuredRoot = catalog.getProjectsRoot();
         projectsRoot = selectProjectFoldersDirectory({
           platform: process.platform === 'win32' ? 'win32' : 'posix',
-          ...(configuredRoot === undefined ? {} : { configuredRoot }), isPackaged: true,
-          documentsDirectory: documents, homeDirectory: home,
-          oneDriveRoots: [process.env.OneDrive, process.env.OneDriveCommercial, process.env.OneDriveConsumer]
-            .filter((root): root is string => Boolean(root)),
+          ...(configuredRoot === undefined ? {} : { configuredRoot }),
+          isPackaged: true,
+          documentsDirectory: documents,
+          homeDirectory: home,
+          oneDriveRoots: [
+            process.env.OneDrive,
+            process.env.OneDriveCommercial,
+            process.env.OneDriveConsumer,
+          ].filter((root): root is string => Boolean(root)),
         });
       }
       try {
@@ -1922,39 +2807,108 @@ async function runCreateFolder(title: string, flags: CliFlags, json: boolean): P
           `The project folder root is not accessible: ${projectsRoot}`,
         );
       }
-      inputDigest = createHash('sha256').update(JSON.stringify({version:1, title, projectsRoot, width, height, fps, durationUs})).digest('hex');
+      inputDigest = createHash('sha256')
+        .update(JSON.stringify({ version: 1, title, projectsRoot, width, height, fps, durationUs }))
+        .digest('hex');
       reservationAttempted = true;
       seed = catalog.reserveCreateSeed(projectId, requestKeyDigest, inputDigest);
-    } finally { catalog.close(); }
-    if (seed.kind === 'conflict') return refuse('PROJECT_CREATE_CONFLICT', 'The requested project identity conflicts with an existing project or create request.');
-    const { timeline, visual } = createEmptyEditorProject({ projectId, title, now:seed.createdAt, width, height, fps,
-      durationUs: durationUs === null ? undefined : durationUs, exportPreset:'custom' });
-    const result = await createFolderProject({ catalogPath, projectsRoot, title, commit: {
-      projectId, requestKey, expectedRevision:null, policyDigest:'cli-folder-create-v1', operationDigest:inputDigest,
-      bundle:{ timeline, visual, lookInstances:emptyLookInstancesDocument(projectId) },
-    }});
+    } finally {
+      catalog.close();
+    }
+    if (seed.kind === 'conflict')
+      return refuse(
+        'PROJECT_CREATE_CONFLICT',
+        'The requested project identity conflicts with an existing project or create request.',
+      );
+    const { timeline, visual } = createEmptyEditorProject({
+      projectId,
+      title,
+      now: seed.createdAt,
+      width,
+      height,
+      fps,
+      durationUs: durationUs === null ? undefined : durationUs,
+      exportPreset: 'custom',
+    });
+    const result = await createFolderProject({
+      catalogPath,
+      projectsRoot,
+      title,
+      commit: {
+        projectId,
+        requestKey,
+        expectedRevision: null,
+        policyDigest: 'cli-folder-create-v1',
+        operationDigest: inputDigest,
+        bundle: { timeline, visual, lookInstances: emptyLookInstancesDocument(projectId) },
+      },
+    });
     cleanupWarning = result.cleanupWarning === true;
-    if (!result.ok) return refuse('PROJECT_FOLDER_' + result.code.toUpperCase().replaceAll('-', '_'), result.message);
-    const tracks = timeline.compositions[timeline.rootCompositionId]?.tracks.map(({ id, name, family }) => ({ id, name, family }));
-    if (json) emitJson({version:1, kind:'project-created', projectId, title, revision:result.value.revision, width, height, fps, tracks, requestKey, replayed:result.value.replayed,
-      ...(cleanupWarning ? { cleanupWarning: true, warnings: [FOLDER_CREATION_CLEANUP_WARNING] } : {})});
-    else { logSuccess(`Created saved project ${title} (${projectId}).`); logStep('Recovery key', requestKey); if (cleanupWarning) logWarn(FOLDER_CREATION_CLEANUP_WARNING); }
+    if (!result.ok)
+      return refuse(
+        'PROJECT_FOLDER_' + result.code.toUpperCase().replaceAll('-', '_'),
+        result.message,
+      );
+    const tracks = timeline.compositions[timeline.rootCompositionId]?.tracks.map(
+      ({ id, name, family }) => ({ id, name, family }),
+    );
+    if (json)
+      emitJson({
+        version: 1,
+        kind: 'project-created',
+        projectId,
+        title,
+        revision: result.value.revision,
+        width,
+        height,
+        fps,
+        tracks,
+        requestKey,
+        replayed: result.value.replayed,
+        ...(cleanupWarning
+          ? { cleanupWarning: true, warnings: [FOLDER_CREATION_CLEANUP_WARNING] }
+          : {}),
+      });
+    else {
+      logSuccess(`Created saved project ${title} (${projectId}).`);
+      logStep('Recovery key', requestKey);
+      if (cleanupWarning) logWarn(FOLDER_CREATION_CLEANUP_WARNING);
+    }
     return 0;
   } catch (error) {
     const known = error instanceof CommandFailure && knownRefusals.has(error) ? error : undefined;
-    const code = known ? known.code : reservationAttempted ? 'PROJECT_CREATE_OUTCOME_UNKNOWN' : 'PROJECT_CREATE_FAILED';
-    const message = known ? known.message : reservationAttempted
-      ? 'Creation did not complete. Retry with the same recovery key to reconcile it.'
-      : 'Project creation could not start. Check the catalog and project folder settings.';
-    if (json) emitJson({type:'error', code, message, projectId, requestKey,
-      ...(cleanupWarning ? { cleanupWarning: true, warnings: [FOLDER_CREATION_CLEANUP_WARNING] } : {})});
-    else { logError(message); logStep('Project ID', projectId); logStep('Recovery key', requestKey); if (cleanupWarning) logWarn(FOLDER_CREATION_CLEANUP_WARNING); }
+    const code = known
+      ? known.code
+      : reservationAttempted
+        ? 'PROJECT_CREATE_OUTCOME_UNKNOWN'
+        : 'PROJECT_CREATE_FAILED';
+    const message = known
+      ? known.message
+      : reservationAttempted
+        ? 'Creation did not complete. Retry with the same recovery key to reconcile it.'
+        : 'Project creation could not start. Check the catalog and project folder settings.';
+    if (json)
+      emitJson({
+        type: 'error',
+        code,
+        message,
+        projectId,
+        requestKey,
+        ...(cleanupWarning
+          ? { cleanupWarning: true, warnings: [FOLDER_CREATION_CLEANUP_WARNING] }
+          : {}),
+      });
+    else {
+      logError(message);
+      logStep('Project ID', projectId);
+      logStep('Recovery key', requestKey);
+      if (cleanupWarning) logWarn(FOLDER_CREATION_CLEANUP_WARNING);
+    }
     return 1;
   }
 }
 
 function _runCreateLegacy(title: string, flags: CliFlags, json: boolean): number {
-
   const project = createDefaultProject(title, {
     width: flags.width,
     height: flags.height,
@@ -1986,8 +2940,15 @@ function _runCreateLegacy(title: string, flags: CliFlags, json: boolean): number
 function runCreateNative(title: string, flags: CliFlags, json: boolean): number {
   validateRange(flags.duration, NUMERIC_RANGES.duration, 'duration');
   const requestKey = flags.machine === undefined ? undefined : flags.idempotencyKey!;
-  const projectId = requestKey === undefined ? randomUUID() :
-    'project-' + createHash('sha256').update('joy-cli-native-create-v1\0').update(requestKey).digest('hex').slice(0, 32);
+  const projectId =
+    requestKey === undefined
+      ? randomUUID()
+      : 'project-' +
+        createHash('sha256')
+          .update('joy-cli-native-create-v1\0')
+          .update(requestKey)
+          .digest('hex')
+          .slice(0, 32);
   const width = flags.width ?? 1920;
   const height = flags.height ?? 1080;
   const fps = flags.fps ?? 30;
@@ -2008,14 +2969,22 @@ function runCreateNative(title: string, flags: CliFlags, json: boolean): number 
     projectId,
     requestKey: requestKey ?? projectId,
     expectedRevision: null,
-    policyDigest: requestKey === undefined ? 'cli-native-project-create-v1' : 'cli-native-project-create-keyed-v1',
-    operationDigest: requestKey === undefined ? 'project.create-native' : createHash('sha256')
-      .update(JSON.stringify({ version: 1, title, width, height, fps, durationUs })).digest('hex'),
+    policyDigest:
+      requestKey === undefined
+        ? 'cli-native-project-create-v1'
+        : 'cli-native-project-create-keyed-v1',
+    operationDigest:
+      requestKey === undefined
+        ? 'project.create-native'
+        : createHash('sha256')
+            .update(JSON.stringify({ version: 1, title, width, height, fps, durationUs }))
+            .digest('hex'),
   };
   let attempted = false;
   try {
     try {
-      const previous = requestKey === undefined ? undefined : store.readGuardedOperationReceipt(identity);
+      const previous =
+        requestKey === undefined ? undefined : store.readGuardedOperationReceipt(identity);
       let receipt = previous;
       if (receipt === undefined) {
         flags.machine?.signal.throwIfAborted();
@@ -2057,9 +3026,15 @@ function runCreateNative(title: string, flags: CliFlags, json: boolean): number 
   } catch (error) {
     if (requestKey === undefined) throw error;
     if (error instanceof ProjectHeadRequestConflictError)
-      throw new CommandFailure('PROJECT_HEAD_REQUEST_CONFLICT', 'That idempotency key is already bound to a different native create request.');
+      throw new CommandFailure(
+        'PROJECT_HEAD_REQUEST_CONFLICT',
+        'That idempotency key is already bound to a different native create request.',
+      );
     if (error instanceof ProjectHeadRequestRetiredError)
-      throw new CommandFailure('PROJECT_HEAD_REQUEST_RETIRED', 'That native create request was retired.');
+      throw new CommandFailure(
+        'PROJECT_HEAD_REQUEST_RETIRED',
+        'That native create request was retired.',
+      );
     if (error instanceof InvalidProjectHeadInputError)
       throw usageFailure('The native create request or idempotency key is invalid.');
     if (!attempted) throw error;
@@ -2086,32 +3061,58 @@ function projectArgument(args: string[], flags: CliFlags, usage: string): string
   return id;
 }
 
-async function runShow(args: string[], flags: CliFlags, json: boolean, withCapabilities = false): Promise<number> {
-  let id = flags.projectFolder !== undefined && args.length === 1 && flags.project === undefined
-    ? undefined : projectArgument(args, flags, 'Usage: joy-media project show <projectId|file.json>');
-  const folder = await openSelectedFolder(folderProfile(flags.sqlitePath).catalogPath, id, flags.projectFolder, 'read-only');
+async function runShow(
+  args: string[],
+  flags: CliFlags,
+  json: boolean,
+  withCapabilities = false,
+): Promise<number> {
+  let id =
+    flags.projectFolder !== undefined && args.length === 1 && flags.project === undefined
+      ? undefined
+      : projectArgument(args, flags, 'Usage: joy-media project show <projectId|file.json>');
+  const folder = await openSelectedFolder(
+    folderProfile(flags.sqlitePath).catalogPath,
+    id,
+    flags.projectFolder,
+    'read-only',
+  );
   id = folder?.projectId ?? id;
   if (id === undefined) throw usageFailure('A project ID or folder is required.');
   let res;
   let canonicalTimeline: ProjectDocumentBundle['timeline'] | undefined;
   if (folder) {
     try {
-      const result = await withProjectFolderOperation(folder, id, false, db =>
+      const result = await withProjectFolderOperation(folder, id, false, (db) =>
         readSavedProjectLifecycleFromDatabase(db, id),
       );
       if (!result.ok)
-        throw new CommandFailure('PROJECT_FOLDER_' + result.code.toUpperCase().replaceAll('-', '_'), result.message);
+        throw new CommandFailure(
+          'PROJECT_FOLDER_' + result.code.toUpperCase().replaceAll('-', '_'),
+          result.message,
+        );
       if (result.value.kind !== 'found')
-        throw new CommandFailure('PROJECT_HEAD_NOT_FOUND', 'No saved project matches that catalog ID.');
+        throw new CommandFailure(
+          'PROJECT_HEAD_NOT_FOUND',
+          'No saved project matches that catalog ID.',
+        );
       if (result.value.state === 'unsupported')
         throw new CommandFailure(
           'PROJECT_LIFECYCLE_UNSUPPORTED',
           'The saved project lifecycle schema is newer than this CLI supports.',
         );
       if (result.value.state !== 'active')
-        throw new CommandFailure('PROJECT_TRASHED', 'Restore or repair this project before opening it.');
+        throw new CommandFailure(
+          'PROJECT_TRASHED',
+          'Restore or repair this project before opening it.',
+        );
       canonicalTimeline = result.value.head.bundle.timeline;
-      res = { project: result.value.head.bundle.visual, revision: result.value.head.revision, source: 'folder', path: folder.root };
+      res = {
+        project: result.value.head.bundle.visual,
+        revision: result.value.head.revision,
+        source: 'folder',
+        path: folder.root,
+      };
     } finally {
       await folder.close();
     }
@@ -2137,7 +3138,10 @@ async function runShow(args: string[], flags: CliFlags, json: boolean, withCapab
       }
     }
     if (native?.kind === 'purged')
-      throw new CommandFailure('PROJECT_HEAD_NOT_FOUND', 'No saved project matches that catalog ID.');
+      throw new CommandFailure(
+        'PROJECT_HEAD_NOT_FOUND',
+        'No saved project matches that catalog ID.',
+      );
     if (native?.kind === 'found') {
       if (native.state === 'unsupported')
         throw new CommandFailure(
@@ -2145,7 +3149,10 @@ async function runShow(args: string[], flags: CliFlags, json: boolean, withCapab
           'The saved project lifecycle schema is newer than this CLI supports.',
         );
       if (native.state !== 'active')
-        throw new CommandFailure('PROJECT_TRASHED', 'Restore this saved project before showing it.');
+        throw new CommandFailure(
+          'PROJECT_TRASHED',
+          'Restore this saved project before showing it.',
+        );
       canonicalTimeline = native.head.bundle.timeline;
       res = {
         project: native.head.bundle.visual,
@@ -2163,9 +3170,10 @@ async function runShow(args: string[], flags: CliFlags, json: boolean, withCapab
   // Populated visual-only rows remain visible; empty visual placeholders are
   // not additional editable tracks. Legacy documents retain their own rows.
   const visualRoot = res.project.compositions[res.project.rootCompositionId];
-  const root = canonicalTimeline === undefined
-    ? visualRoot
-    : canonicalTimeline.compositions[canonicalTimeline.rootCompositionId];
+  const root =
+    canonicalTimeline === undefined
+      ? visualRoot
+      : canonicalTimeline.compositions[canonicalTimeline.rootCompositionId];
   const summarizeTrack = (track: NonNullable<typeof root>['tracks'][number]) => ({
     id: track.id,
     name: track.name ?? track.id,
@@ -2184,9 +3192,17 @@ async function runShow(args: string[], flags: CliFlags, json: boolean, withCapab
   if (canonicalTimeline !== undefined) {
     type SummaryClip = NonNullable<typeof root>['tracks'][number]['clips'][number];
     const mirrorKey = (compositionId: string, trackId: string, clip: SummaryClip): string =>
-      JSON.stringify([compositionId, trackId, clip.id, clip.kind,
-        clip.kind === 'video' ? clip.assetId
-          : clip.kind === 'composition' ? clip.compositionId : clip.captionDocumentId]);
+      JSON.stringify([
+        compositionId,
+        trackId,
+        clip.id,
+        clip.kind,
+        clip.kind === 'video'
+          ? clip.assetId
+          : clip.kind === 'composition'
+            ? clip.compositionId
+            : clip.captionDocumentId,
+      ]);
     const editableMirrors = new Map<string, number>();
     // Consume only matching editable occurrences. Distinct visual-only clips
     // never suppress one another, even when their IDs happen to coincide.
@@ -2261,7 +3277,10 @@ async function runShow(args: string[], flags: CliFlags, json: boolean, withCapab
       displayName: asset.displayName,
     }));
     const fonts = CONTENT_FONT_CATALOG.map((font) => ({
-      id: font.family.toLowerCase().replace(/[^a-z0-9]+/gu, '-').replace(/^-|-$/gu, ''),
+      id: font.family
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/gu, '-')
+        .replace(/^-|-$/gu, ''),
       family: font.family,
       label: font.label,
       rtlCapable: font.scripts.includes('Persian') || font.scripts.includes('Arabic'),

@@ -279,7 +279,10 @@ describe('ordinary native saved-folder duplicate', () => {
           bundleSha256: 'b'.repeat(64),
         },
       );
-      expect(outcomeTargetTrashed).toMatchObject({ kind: 'pending', code: 'DUPLICATE_DESTINATION_CONFLICT' });
+      expect(outcomeTargetTrashed).toMatchObject({
+        kind: 'pending',
+        code: 'DUPLICATE_DESTINATION_CONFLICT',
+      });
       expect(openBound).not.toHaveBeenCalled();
       expect(readdirSync(scratch)).toEqual([]);
 
@@ -295,7 +298,10 @@ describe('ordinary native saved-folder duplicate', () => {
           bundleSha256: 'b'.repeat(64),
         },
       );
-      expect(outcomeSourceTrashed).toMatchObject({ kind: 'refused', code: 'DUPLICATE_SOURCE_UNAVAILABLE' });
+      expect(outcomeSourceTrashed).toMatchObject({
+        kind: 'refused',
+        code: 'DUPLICATE_SOURCE_UNAVAILABLE',
+      });
       expect(openBound).not.toHaveBeenCalled();
       expect(readdirSync(scratch)).toEqual([]);
     } finally {
@@ -330,17 +336,26 @@ describe('ordinary native saved-folder duplicate', () => {
         ...baseBundle.timeline,
         projectId: sourceId,
         compositions: Object.fromEntries(
-          Object.entries(baseBundle.timeline.compositions).map(([k, v]) => [k, { ...v, projectId: sourceId }]),
+          Object.entries(baseBundle.timeline.compositions).map(([k, v]) => [
+            k,
+            { ...v, projectId: sourceId },
+          ]),
         ),
       },
       visual: {
         ...baseBundle.visual,
         projectId: sourceId,
         compositions: Object.fromEntries(
-          Object.entries(baseBundle.visual.compositions).map(([k, v]) => [k, { ...v, projectId: sourceId }]),
+          Object.entries(baseBundle.visual.compositions).map(([k, v]) => [
+            k,
+            { ...v, projectId: sourceId },
+          ]),
         ),
         assets: Object.fromEntries(
-          Object.entries(baseBundle.visual.assets).map(([k, v]) => [k, { ...v, projectId: sourceId }]),
+          Object.entries(baseBundle.visual.assets).map(([k, v]) => [
+            k,
+            { ...v, projectId: sourceId },
+          ]),
         ),
         captionDocuments: {
           'cap-1': {
@@ -363,15 +378,35 @@ describe('ordinary native saved-folder duplicate', () => {
               documentId: 'cap-1',
               media: {
                 trackId: 'track-0',
-                clip: { id: 'v1', kind: 'video' as const, assetId: Object.keys(baseBundle.visual.assets)[0]!, startUs: 0, durationUs: 500_000, sourceInUs: 0 },
+                clip: {
+                  id: 'v1',
+                  kind: 'video' as const,
+                  assetId: Object.keys(baseBundle.visual.assets)[0]!,
+                  startUs: 0,
+                  durationUs: 500_000,
+                  sourceInUs: 0,
+                },
                 sourceEndUs: 500_000,
                 asset: Object.values(baseBundle.visual.assets)[0]!,
               },
               caption: {
                 visualTrackId: 'caption-track',
                 timelineTrackId: 'track-0',
-                visualClip: { id: 'c1', kind: 'caption' as const, captionDocumentId: 'cap-1', startUs: 0, durationUs: 500_000 },
-                timelineClip: { id: 'c1', kind: 'video' as const, assetId: 'joy-caption-layer', startUs: 0, durationUs: 500_000, sourceInUs: 0 },
+                visualClip: {
+                  id: 'c1',
+                  kind: 'caption' as const,
+                  captionDocumentId: 'cap-1',
+                  startUs: 0,
+                  durationUs: 500_000,
+                },
+                timelineClip: {
+                  id: 'c1',
+                  kind: 'video' as const,
+                  assetId: 'joy-caption-layer',
+                  startUs: 0,
+                  durationUs: 500_000,
+                  sourceInUs: 0,
+                },
               },
               language: 'en',
               speakers: [{ id: 's1', name: 'Host' }],
@@ -386,7 +421,19 @@ describe('ordinary native saved-folder duplicate', () => {
       graph: {
         schemaVersion: 1,
         projectId: sourceId,
-        nodes: [{ id: 'trim-a', projectId: sourceId, type: 'transform.trim', schemaVersion: 1, label: 'Trim', inputs: [], outputs: [], config: {}, executionPolicy: { requiredCapabilities: [], requiresApproval: false } }],
+        nodes: [
+          {
+            id: 'trim-a',
+            projectId: sourceId,
+            type: 'transform.trim',
+            schemaVersion: 1,
+            label: 'Trim',
+            inputs: [],
+            outputs: [],
+            config: {},
+            executionPolicy: { requiredCapabilities: [], requiresApproval: false },
+          },
+        ],
         edges: [],
         groups: [{ id: 'g1', label: 'Grp', nodeIds: ['trim-a'], projectId: sourceId }],
       },
@@ -401,7 +448,12 @@ describe('ordinary native saved-folder duplicate', () => {
             label: 'Art',
             contentRef: { type: 'inline', value: 'x' },
             binding: { type: 'none' },
-            provenance: { sourceArtifactIds: [], inputHashes: [], createdBy: { type: 'human', id: 'u1' }, projectId: sourceId },
+            provenance: {
+              sourceArtifactIds: [],
+              inputHashes: [],
+              createdBy: { type: 'human', id: 'u1' },
+              projectId: sourceId,
+            },
             createdAt: '2026-12-09T00:00:00.000Z',
             updatedAt: '2026-12-09T00:00:00.000Z',
             projectId: sourceId,
@@ -414,7 +466,12 @@ describe('ordinary native saved-folder duplicate', () => {
               artifactId: 'a1',
               revision: 1,
               contentRef: { type: 'inline', value: 'x' },
-              provenance: { sourceArtifactIds: [], inputHashes: [], createdBy: { type: 'human', id: 'u1' }, projectId: sourceId },
+              provenance: {
+                sourceArtifactIds: [],
+                inputHashes: [],
+                createdBy: { type: 'human', id: 'u1' },
+                projectId: sourceId,
+              },
               createdAt: '2026-12-09T00:00:00.000Z',
               projectId: sourceId,
             },
@@ -441,7 +498,10 @@ describe('ordinary native saved-folder duplicate', () => {
       title: 'Copy Rich',
     };
     const expected = deriveFolderDuplicateBundle(richBundle, reqBase);
-    expect(verifyCanonicalProjectIdPositions(expected, 'copy-rich-dup')).toEqual({ ok: true, value: true });
+    expect(verifyCanonicalProjectIdPositions(expected, 'copy-rich-dup')).toEqual({
+      ok: true,
+      value: true,
+    });
 
     const req: FolderDuplicateRequest = {
       ...reqBase,
@@ -450,25 +510,55 @@ describe('ordinary native saved-folder duplicate', () => {
     const catalog = new SqliteProjectFolderCatalog(catalogPath);
     try {
       const catRec = catalog.get(sourceId)!;
-      const opened = await openProjectFolder(catRec.root, sourceId, 'read-only', undefined, catRec.binding);
+      const opened = await openProjectFolder(
+        catRec.root,
+        sourceId,
+        'read-only',
+        undefined,
+        catRec.binding,
+      );
       if (!opened.ok) throw new Error(opened.message);
       try {
         const outcome = await duplicateSavedFolder(
-          { catalog, catalogPath, projectsRoot, scratchRoot: scratch, openBound: async () => opened.value },
+          {
+            catalog,
+            catalogPath,
+            projectsRoot,
+            scratchRoot: scratch,
+            openBound: async () => opened.value,
+          },
           req,
         );
-        expect(outcome).toMatchObject({ kind: 'created', projectId: 'copy-rich-dup', replayed: false });
+        expect(outcome).toMatchObject({
+          kind: 'created',
+          projectId: 'copy-rich-dup',
+          replayed: false,
+        });
       } finally {
         await opened.value.close();
       }
       const copyRec = catalog.get('copy-rich-dup')!;
-      const openedCopy = await openProjectFolder(copyRec.root, 'copy-rich-dup', 'read-only', undefined, copyRec.binding);
+      const openedCopy = await openProjectFolder(
+        copyRec.root,
+        'copy-rich-dup',
+        'read-only',
+        undefined,
+        copyRec.binding,
+      );
       if (!openedCopy.ok) throw new Error(openedCopy.message);
       try {
-        const check = await withProjectFolderOperation(openedCopy.value, 'copy-rich-dup', false, (db) => {
-          const head = readSavedProjectHeadFromDatabase(db, 'copy-rich-dup')!;
-          expect(verifyCanonicalProjectIdPositions(head.bundle, 'copy-rich-dup')).toEqual({ ok: true, value: true });
-        });
+        const check = await withProjectFolderOperation(
+          openedCopy.value,
+          'copy-rich-dup',
+          false,
+          (db) => {
+            const head = readSavedProjectHeadFromDatabase(db, 'copy-rich-dup')!;
+            expect(verifyCanonicalProjectIdPositions(head.bundle, 'copy-rich-dup')).toEqual({
+              ok: true,
+              value: true,
+            });
+          },
+        );
         expect(check.ok).toBe(true);
       } finally {
         await openedCopy.value.close();

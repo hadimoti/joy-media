@@ -80,7 +80,10 @@ describe('BrowserControlPlaneClient on the local desktop channels', () => {
       removed: false,
     });
     expect(calls).toEqual([
-      { channel: 'desktop.asset-library.remove-entry', payload: { id, witness: 'fixture-witness' } },
+      {
+        channel: 'desktop.asset-library.remove-entry',
+        payload: { id, witness: 'fixture-witness' },
+      },
     ]);
   });
 

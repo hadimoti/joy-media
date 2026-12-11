@@ -29,9 +29,10 @@ export function useAssetsWithAudio(
     readonly known: ReadonlyMap<string, { readonly key: string; readonly hasAudio: boolean }>;
   }>(() => ({ scope: cacheScope, known: new Map() }));
   const idsKey = useMemo(() => [...new Set(assetIds)].sort().join('\n'), [assetIds]);
-  const readVersions = () => JSON.stringify(
-    idsKey === '' ? [] : idsKey.split('\n').map((id) => [id, cacheScope.assetKey(id)]),
-  );
+  const readVersions = () =>
+    JSON.stringify(
+      idsKey === '' ? [] : idsKey.split('\n').map((id) => [id, cacheScope.assetKey(id)]),
+    );
   const versionKey = useSyncExternalStore(cacheScope.subscribe, readVersions, readVersions);
 
   useEffect(() => {
@@ -78,7 +79,10 @@ export function useAssetsWithAudio(
     const observed = new Map<string, string>(JSON.parse(versionKey) as [string, string][]);
     if (state.scope === cacheScope)
       for (const [id, value] of state.known)
-        if (value.key === cacheScope.assetKey(id) && (!observed.has(id) || observed.get(id) === value.key))
+        if (
+          value.key === cacheScope.assetKey(id) &&
+          (!observed.has(id) || observed.get(id) === value.key)
+        )
           known.set(id, value.hasAudio);
     return known;
   }, [cacheScope, state, versionKey]);

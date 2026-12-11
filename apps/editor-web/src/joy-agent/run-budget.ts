@@ -532,7 +532,10 @@ export function createJoyAgentRunBudgetLedger(
     effectiveStageDeadlineMs(stageLimitMs: number): number {
       return computeEffectiveStageDeadlineMs(current, stageLimitMs, monotonicAt());
     },
-    reserveToolSlots(count = 1, stageLimitMs?: number): { readonly remainingMs: number; readonly stageDeadlineMs: number } {
+    reserveToolSlots(
+      count = 1,
+      stageLimitMs?: number,
+    ): { readonly remainingMs: number; readonly stageDeadlineMs: number } {
       const atMs = monotonicAt();
       const decision = reserveJoyAgentRunBudgetToolSlots(current, count, atMs);
       current = decision.state;

@@ -997,7 +997,8 @@ describe('KIT-03-T2 headless CLI recipe smoke test', () => {
         'json',
       ]),
     );
-    const { projectId } = created.json<{ result: { projectId: string; revision: string } }>().result;
+    const { projectId } = created.json<{ result: { projectId: string; revision: string } }>()
+      .result;
 
     const imported = expectOk(
       await sb.run([
@@ -1072,8 +1073,9 @@ describe('KIT-03-T2 headless CLI recipe smoke test', () => {
         'json',
       ]),
     );
-    const revAfterInsert = insertApplied.json<{ result: { receipt: { resultingRevision: string } } }>()
-      .result.receipt.resultingRevision;
+    const revAfterInsert = insertApplied.json<{
+      result: { receipt: { resultingRevision: string } };
+    }>().result.receipt.resultingRevision;
 
     // Verify insert changed rendered frame + MP4 export, then undo restores exact baseline PNG
     const editedPng = join(outDir, 'edited.png');
@@ -1147,8 +1149,9 @@ describe('KIT-03-T2 headless CLI recipe smoke test', () => {
         'json',
       ]),
     );
-    const revAfterUndoInsert = insertUndone.json<{ result: { receipt: { resultingRevision: string } } }>()
-      .result.receipt.resultingRevision;
+    const revAfterUndoInsert = insertUndone.json<{
+      result: { receipt: { resultingRevision: string } };
+    }>().result.receipt.resultingRevision;
 
     const restoredInsertPng = join(outDir, 'restored-insert.png');
     expectOk(
@@ -1207,8 +1210,9 @@ describe('KIT-03-T2 headless CLI recipe smoke test', () => {
         'json',
       ]),
     );
-    const revAfterTitle = titleApplied.json<{ result: { receipt: { resultingRevision: string } } }>()
-      .result.receipt.resultingRevision;
+    const revAfterTitle = titleApplied.json<{
+      result: { receipt: { resultingRevision: string } };
+    }>().result.receipt.resultingRevision;
     const shown = expectOk(
       await sb.run(['project', 'show', projectId, '--sqlite-path', dbPath, '--format', 'json']),
     );
@@ -1270,7 +1274,16 @@ describe('KIT-03-T2 headless CLI recipe smoke test', () => {
       ]),
     );
     const queryAfterUndo = expectOk(
-      await sb.run(['timeline', 'query', '--project', projectId, '--sqlite-path', dbPath, '--format', 'json']),
+      await sb.run([
+        'timeline',
+        'query',
+        '--project',
+        projectId,
+        '--sqlite-path',
+        dbPath,
+        '--format',
+        'json',
+      ]),
     );
     expect(queryAfterUndo.json<{ result: { items: unknown[] } }>().result.items).toEqual([]);
 

@@ -31,7 +31,11 @@ export async function runPairedTitleCommand(args: string[]): Promise<number> {
       verb?: unknown;
       operation?: { kind?: unknown };
       plan?: { projectId?: unknown; operation?: { kind?: unknown } };
-      expectedRevision?: unknown; requestId?: unknown; compositionId?: unknown; trackId?: unknown; color?: unknown;
+      expectedRevision?: unknown;
+      requestId?: unknown;
+      compositionId?: unknown;
+      trackId?: unknown;
+      color?: unknown;
     } | null;
     if (frame?.version !== 1 || frame.projectId !== projectId) throw new Error(PAIRED_EDIT_REFUSAL);
     const title = frame.verb === 'prepare' && frame.operation?.kind === 'text.insertTemplate';
@@ -39,8 +43,12 @@ export async function runPairedTitleCommand(args: string[]): Promise<number> {
       (frame.verb === 'apply' || frame.verb === 'undo') &&
       frame.plan?.projectId === projectId &&
       frame.plan.operation?.kind === 'text.insertTemplate';
-    const trackColor = frame.verb === 'track-color' && Object.keys(frame).length === 8 &&
-      ['expectedRevision', 'requestId', 'compositionId', 'trackId', 'color'].every(key => typeof (frame as Record<string, unknown>)[key] === 'string');
+    const trackColor =
+      frame.verb === 'track-color' &&
+      Object.keys(frame).length === 8 &&
+      ['expectedRevision', 'requestId', 'compositionId', 'trackId', 'color'].every(
+        (key) => typeof (frame as Record<string, unknown>)[key] === 'string',
+      );
     if (!title && !preparedTitle && !trackColor) throw new Error(PAIRED_EDIT_REFUSAL);
     const response = await requestPairedTitleFromStdin(projectId, request, {
       input: Readable.from([input.subarray(0, newline + 1)]),

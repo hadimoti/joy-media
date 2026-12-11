@@ -59,10 +59,7 @@ function assertClosedOrientedManifold(mesh: SceneMeshGeometryV1): {
       cy = pos[i2 * 3 + 1]!,
       cz = pos[i2 * 3 + 2]!;
     signedVolume +=
-      (ax * (by * cz - bz * cy) +
-        ay * (bz * cx - bx * cz) +
-        az * (bx * cy - by * cx)) /
-      6;
+      (ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx)) / 6;
   }
 
   let badHalfEdges = 0;
@@ -121,12 +118,23 @@ function jointCentroidInMesh(
       count += 1;
     }
   }
-  return count > 0 ? { x: sx / count, y: sy / count, z: sz / count, count } : { x: 0, y: 0, z: 0, count: 0 };
+  return count > 0
+    ? { x: sx / count, y: sy / count, z: sz / count, count }
+    : { x: 0, y: 0, z: 0, count: 0 };
 }
 
-function evalClipLbs(scene: SceneDocumentV1, meshId: string, rig: BipedRigV1, animId: string, tSec: number) {
+function evalClipLbs(
+  scene: SceneDocumentV1,
+  meshId: string,
+  rig: BipedRigV1,
+  animId: string,
+  tSec: number,
+) {
   const anim = scene.animations!.find((a) => a.id === animId)!;
-  const edits: Record<string, { translation?: [number, number, number]; rotation?: [number, number, number] }> = {};
+  const edits: Record<
+    string,
+    { translation?: [number, number, number]; rotation?: [number, number, number] }
+  > = {};
 
   for (const track of anim.tracks) {
     if (track.targetKind !== 'joint') continue;
@@ -156,7 +164,11 @@ function evalClipLbs(scene: SceneDocumentV1, meshId: string, rig: BipedRigV1, an
     if (track.property === 'rotation') cur.rotation = interp;
   }
 
-  return deformBipedMeshLbs(scene.meshes![meshId]!, rig, computePosedBipedWorldMatrices(rig, edits));
+  return deformBipedMeshLbs(
+    scene.meshes![meshId]!,
+    rig,
+    computePosedBipedWorldMatrices(rig, edits),
+  );
 }
 
 describe('S6 MIT First-Party Anatomical & Stylized Rigged Humanoids', () => {
@@ -240,9 +252,13 @@ describe('S6 MIT First-Party Anatomical & Stylized Rigged Humanoids', () => {
 
       // Survives GLB export -> import round-trip preserving all 16 bones, weights, vertex colors, and all 3 takes
       const glbBytes = exportSceneDocumentToGlb(scene);
-      const reopened = importGlbToSceneDocument(glbBytes, { sceneId: `rt-${archetypeId}-${detailTier}` });
+      const reopened = importGlbToSceneDocument(glbBytes, {
+        sceneId: `rt-${archetypeId}-${detailTier}`,
+      });
       expect(validateSceneDocumentV1(reopened.scene)).toBe(true);
-      expect(reopened.scene.rigs![0]!.joints.map((j) => j.id)).toEqual([...BIPED_HUMANOID_BONE_IDS]);
+      expect(reopened.scene.rigs![0]!.joints.map((j) => j.id)).toEqual([
+        ...BIPED_HUMANOID_BONE_IDS,
+      ]);
       expect(reopened.scene.meshes![meshId]!.positions.length).toBe(mesh.positions.length);
       expect(reopened.scene.animations?.map((a) => a.id)).toEqual(['idle', 'walk', 'gesture']);
     },
@@ -252,8 +268,10 @@ describe('S6 MIT First-Party Anatomical & Stylized Rigged Humanoids', () => {
     const human = buildHumanoidArchetypeScene('proportioned-human');
     const stylized = buildHumanoidArchetypeScene('stylized-character');
     const legacy = buildLegacyTubeMannequinScene();
-    const hMesh = human.meshes![Object.values(human.nodes).find((n) => n.meshId !== undefined)!.meshId!]!;
-    const sMesh = stylized.meshes![Object.values(stylized.nodes).find((n) => n.meshId !== undefined)!.meshId!]!;
+    const hMesh =
+      human.meshes![Object.values(human.nodes).find((n) => n.meshId !== undefined)!.meshId!]!;
+    const sMesh =
+      stylized.meshes![Object.values(stylized.nodes).find((n) => n.meshId !== undefined)!.meshId!]!;
 
     const humanBounds = vertexBounds(hMesh.positions);
     const stylizedBounds = vertexBounds(sMesh.positions);
@@ -329,7 +347,9 @@ describe('S6 MIT First-Party Anatomical & Stylized Rigged Humanoids', () => {
       consent: { imageConsentGranted: true, consentScope: 'local-offline-character-rig' },
     });
     expect(built.preflight.ok).toBe(true);
-    expect(built.preflight.estimatedRamMiB).toBeLessThan(OFFLINE_3D_16GB_PROFILE.hostRamWorkingSetLimitMiB);
+    expect(built.preflight.estimatedRamMiB).toBeLessThan(
+      OFFLINE_3D_16GB_PROFILE.hostRamWorkingSetLimitMiB,
+    );
     expect(built.scene.reconstructionMetadata.estimatedUnseenSurfaces).toBe(true);
     expect(built.scene.reconstructionMetadata.artistReviewRequired).toBe(true);
     expect(built.scene.animations?.map((a) => a.id)).toEqual(['idle', 'walk', 'gesture']);
@@ -346,7 +366,10 @@ describe('S6 MIT First-Party Anatomical & Stylized Rigged Humanoids', () => {
     expect(check.estimatedRamMiB).toBeGreaterThan(0);
 
     // Custom canonical clip builds directly for both archetypes
-    const walkCustom = buildBipedMotionClip('walk', { rig: built.scene.rigs![0]!, interpolation: 'catmull-rom' });
+    const walkCustom = buildBipedMotionClip('walk', {
+      rig: built.scene.rigs![0]!,
+      interpolation: 'catmull-rom',
+    });
     expect(walkCustom.tracks.every((t) => t.interpolation === 'catmull-rom')).toBe(true);
   });
 });

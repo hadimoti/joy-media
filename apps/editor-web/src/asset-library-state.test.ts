@@ -203,9 +203,7 @@ describe('asset library state', () => {
       { source: { root: 'a:b', witness: 'first' }, assets: [{ ...asset, id: 'c' }] },
       { source: { root: 'a', witness: 'second' }, assets: [{ ...asset, id: 'b:c' }] },
     ]);
-    const unbound = indexAssetLibraryCatalogs([
-      { source: {}, assets: [{ ...asset, id: 'c' }] },
-    ]);
+    const unbound = indexAssetLibraryCatalogs([{ source: {}, assets: [{ ...asset, id: 'c' }] }]);
 
     expect(new Set([...indexed, ...unbound].map(assetLibraryItemKey)).size).toBe(3);
     expect(unbound[0]?.source?.witness).toBeUndefined();
@@ -213,14 +211,18 @@ describe('asset library state', () => {
 
   it('rejects multiple snapshots when any root is unknown or repeated', () => {
     const asset = items[0]!.asset;
-    expect(() => indexAssetLibraryCatalogs([
-      { source: { root: 'fixture-root', witness: 'first' }, assets: [asset] },
-      { source: {}, assets: [asset] },
-    ])).toThrow('Multiple asset catalogs require distinct, known roots.');
-    expect(() => indexAssetLibraryCatalogs([
-      { source: { root: 'fixture-root', witness: 'first' }, assets: [asset] },
-      { source: { root: 'fixture-root', witness: 'second' }, assets: [asset] },
-    ])).toThrow('Multiple asset catalogs require distinct, known roots.');
+    expect(() =>
+      indexAssetLibraryCatalogs([
+        { source: { root: 'fixture-root', witness: 'first' }, assets: [asset] },
+        { source: {}, assets: [asset] },
+      ]),
+    ).toThrow('Multiple asset catalogs require distinct, known roots.');
+    expect(() =>
+      indexAssetLibraryCatalogs([
+        { source: { root: 'fixture-root', witness: 'first' }, assets: [asset] },
+        { source: { root: 'fixture-root', witness: 'second' }, assets: [asset] },
+      ]),
+    ).toThrow('Multiple asset catalogs require distinct, known roots.');
   });
 
   it('finds the declared media kind even when the MIME type is generic', () => {
@@ -248,7 +250,9 @@ describe('asset library state', () => {
     expect(filterAssetLibrary(catalog, 'all', 'browse', 'launch VIDEO', 'all', 'name')).toEqual([
       video,
     ]);
-    expect(filterAssetLibrary(catalog, 'image', 'browse', 'launch video', 'all', 'name')).toEqual([]);
+    expect(filterAssetLibrary(catalog, 'image', 'browse', 'launch video', 'all', 'name')).toEqual(
+      [],
+    );
     expect(catalog).toEqual([video, image]);
   });
 

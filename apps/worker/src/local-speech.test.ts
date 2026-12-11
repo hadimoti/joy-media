@@ -22,11 +22,7 @@ import { EventEmitter } from 'node:events';
 import { createServer } from 'node:http';
 import { PassThrough } from 'node:stream';
 import { DatabaseSync } from 'node:sqlite';
-import {
-  emptyLookInstancesDocument,
-  frameStartUs,
-  rational,
-} from '@joy-media/project-schema';
+import { emptyLookInstancesDocument, frameStartUs, rational } from '@joy-media/project-schema';
 import {
   ProjectHeadRequestConflictError,
   readSavedProjectHead,
@@ -140,19 +136,21 @@ describe('local speech worker runner', () => {
   ])('rejects partial or invalid held-source claims without falling back: %o', async (claim) => {
     const downloadJobAsset = vi.fn(async () => undefined);
     const progress = vi.fn(async () => undefined);
-    await expect(runSpeechJob({
-      jobId: 'synthetic-source-claim',
-      jobType: 'speech.transcribe',
-      payload: { schemaVersion: 1, language: 'en-US', modelId: 'faster-whisper-large-v3-turbo' },
-      availability: { transcribe: modelRunner(fixtureRunner(''), 'synthetic'), synthesis: {} },
-      derivativeDirectory: 'unused',
-      assetId: 'synthetic-asset',
-      sourcePath: 'unused',
-      downloadJobAsset,
-      cancelled: noCancel,
-      progress,
-      ...claim,
-    })).rejects.toMatchObject({ code: 'SOURCE_UNAVAILABLE' });
+    await expect(
+      runSpeechJob({
+        jobId: 'synthetic-source-claim',
+        jobType: 'speech.transcribe',
+        payload: { schemaVersion: 1, language: 'en-US', modelId: 'faster-whisper-large-v3-turbo' },
+        availability: { transcribe: modelRunner(fixtureRunner(''), 'synthetic'), synthesis: {} },
+        derivativeDirectory: 'unused',
+        assetId: 'synthetic-asset',
+        sourcePath: 'unused',
+        downloadJobAsset,
+        cancelled: noCancel,
+        progress,
+        ...claim,
+      }),
+    ).rejects.toMatchObject({ code: 'SOURCE_UNAVAILABLE' });
     expect(downloadJobAsset).not.toHaveBeenCalled();
     expect(progress).not.toHaveBeenCalled();
   });
@@ -635,31 +633,56 @@ describe('local speech worker runner', () => {
     try {
       const runtime = new WorkerRuntime(
         { workerId: 'stt-worker', createdAt: '2026-11-22T00:00:00.000Z' },
-        { ffmpeg: false, ffprobe: false, comfy: false, mlDenoise: false, aiBroker: false, speech: config },
-        { derivativeDirectory: derivatives, downloadJobAsset: async (id, lease, path) => {
-          expect(id).toBe('stt-job');
-          expect(lease).toBe('test-lease');
-          writeFileSync(path, readFileSync(staged));
-        } },
+        {
+          ffmpeg: false,
+          ffprobe: false,
+          comfy: false,
+          mlDenoise: false,
+          aiBroker: false,
+          speech: config,
+        },
+        {
+          derivativeDirectory: derivatives,
+          downloadJobAsset: async (id, lease, path) => {
+            expect(id).toBe('stt-job');
+            expect(lease).toBe('test-lease');
+            writeFileSync(path, readFileSync(staged));
+          },
+        },
       );
-      const completed = await runtime.run({
-        id: 'stt-job', type: 'speech.transcribe', assetId: 'audio-1', leaseToken: 'test-lease',
-        payload: { schemaVersion: 1, language: 'en-US', modelId: 'faster-whisper-large-v3-turbo' },
-      }, { cancelled: noCancel, progress: noProgress });
+      const completed = await runtime.run(
+        {
+          id: 'stt-job',
+          type: 'speech.transcribe',
+          assetId: 'audio-1',
+          leaseToken: 'test-lease',
+          payload: {
+            schemaVersion: 1,
+            language: 'en-US',
+            modelId: 'faster-whisper-large-v3-turbo',
+          },
+        },
+        { cancelled: noCancel, progress: noProgress },
+      );
       expect(completed.state).toBe('completed');
-      if (completed.state !== 'completed' || completed.result.kind !== 'speech.transcribe') throw new Error('unexpected result');
+      if (completed.state !== 'completed' || completed.result.kind !== 'speech.transcribe')
+        throw new Error('unexpected result');
       const result = completed.result;
       expect(result.descriptor).toEqual({ mimeType: 'application/json' });
       const published = runtime.readDerivative(result);
       expect(published.byteLength).toBe(result.bytes);
       expect(JSON.parse(Buffer.from(published).toString('utf8')).sourceInput).toEqual({
-        version: 1, jobId: 'stt-job', assetId: 'audio-1',
+        version: 1,
+        jobId: 'stt-job',
+        assetId: 'audio-1',
         sha256: createHash('sha256').update(readFileSync(staged)).digest('hex'),
         bytes: readFileSync(staged).byteLength,
       });
       const inventory = readdirSync(derivatives);
       expect(inventory.filter((name) => name === `${result.localRef}.json`)).toHaveLength(1);
-      expect(inventory.filter((name) => !name.startsWith('.joy-speech-stage-'))).toEqual([`${result.localRef}.json`]);
+      expect(inventory.filter((name) => !name.startsWith('.joy-speech-stage-'))).toEqual([
+        `${result.localRef}.json`,
+      ]);
       expect(JSON.stringify(result)).not.toContain(staged);
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -668,27 +691,50 @@ describe('local speech worker runner', () => {
 
   it('does not publish forged source metadata when a near-limit transcript cannot fit the receipt', async () => {
     const root = mkdtempSync(join(tmpdir(), 'joy-speech-boundary-'));
-    const runner = fixtureRunner([
-      "const fs=require('node:fs');const a=process.argv;",
-      "const r=JSON.parse(fs.readFileSync(a[a.indexOf('--request')+1],'utf8'));const o=a[a.indexOf('--output-dir')+1];",
-      "const obj={language:r.language,words:[],speakers:[],provenance:{providerId:'local',modelId:r.modelId,createdAt:'2026-01-01T00:00:00.000Z'}};",
-      "for(let i=0;i<100000;i++) obj.words.push({text:'xxxxxxxxxx',startUs:i,endUs:i+1});",
-      "let n=obj.words.length;let base=Buffer.byteLength(JSON.stringify(obj));",
-      "while(base<8388500){const w={text:'x',startUs:n,endUs:n+1};const size=Buffer.byteLength(JSON.stringify(w))+1;if(base+size>8388500)break;obj.words.push(w);base+=size;n++;}",
-      "obj.words[obj.words.length-1].text+='x'.repeat(8388500-base);",
-      "obj.sourceInput={sha256:'forged',bytes:1};fs.writeFileSync(o+'/transcript.json',JSON.stringify(obj));",
-    ].join(''));
+    const runner = fixtureRunner(
+      [
+        "const fs=require('node:fs');const a=process.argv;",
+        "const r=JSON.parse(fs.readFileSync(a[a.indexOf('--request')+1],'utf8'));const o=a[a.indexOf('--output-dir')+1];",
+        "const obj={language:r.language,words:[],speakers:[],provenance:{providerId:'local',modelId:r.modelId,createdAt:'2026-01-01T00:00:00.000Z'}};",
+        "for(let i=0;i<100000;i++) obj.words.push({text:'xxxxxxxxxx',startUs:i,endUs:i+1});",
+        'let n=obj.words.length;let base=Buffer.byteLength(JSON.stringify(obj));',
+        "while(base<8388500){const w={text:'x',startUs:n,endUs:n+1};const size=Buffer.byteLength(JSON.stringify(w))+1;if(base+size>8388500)break;obj.words.push(w);base+=size;n++;}",
+        "obj.words[obj.words.length-1].text+='x'.repeat(8388500-base);",
+        "obj.sourceInput={sha256:'forged',bytes:1};fs.writeFileSync(o+'/transcript.json',JSON.stringify(obj));",
+      ].join(''),
+    );
     const runtime = new WorkerRuntime(
       { workerId: 'stt-worker', createdAt: '2026-11-22T00:00:00.000Z' },
-      { ffmpeg: false, ffprobe: false, comfy: false, mlDenoise: false, aiBroker: false,
-        speech: availability({ transcribe: modelRunner(runner, root), synthesis: {} }) },
-      { derivativeDirectory: join(root, 'derivatives'), downloadJobAsset: async (_id, _lease, path) => writeFileSync(path, wavBytes()) },
+      {
+        ffmpeg: false,
+        ffprobe: false,
+        comfy: false,
+        mlDenoise: false,
+        aiBroker: false,
+        speech: availability({ transcribe: modelRunner(runner, root), synthesis: {} }),
+      },
+      {
+        derivativeDirectory: join(root, 'derivatives'),
+        downloadJobAsset: async (_id, _lease, path) => writeFileSync(path, wavBytes()),
+      },
     );
     try {
-      const completed = await runtime.run({ id: 'boundary-job', type: 'speech.transcribe', assetId: 'audio-1', leaseToken: 'lease',
-        payload: { schemaVersion: 1, language: 'en-US', modelId: 'faster-whisper-large-v3-turbo' } },
-      { cancelled: noCancel, progress: noProgress });
-      if (completed.state !== 'completed' || completed.result.kind !== 'speech.transcribe') throw new Error('unexpected result');
+      const completed = await runtime.run(
+        {
+          id: 'boundary-job',
+          type: 'speech.transcribe',
+          assetId: 'audio-1',
+          leaseToken: 'lease',
+          payload: {
+            schemaVersion: 1,
+            language: 'en-US',
+            modelId: 'faster-whisper-large-v3-turbo',
+          },
+        },
+        { cancelled: noCancel, progress: noProgress },
+      );
+      if (completed.state !== 'completed' || completed.result.kind !== 'speech.transcribe')
+        throw new Error('unexpected result');
       const output = runtime.readDerivative(completed.result);
       expect(output.byteLength).toBeGreaterThan(8 * 1024 * 1024 - 200);
       expect(JSON.parse(Buffer.from(output).toString('utf8'))).not.toHaveProperty('sourceInput');
@@ -697,31 +743,61 @@ describe('local speech worker runner', () => {
     }
   }, 120_000);
 
-  it.each(['change', 'delete'])('refuses publication when the transcription runner does %s to its staged input', async (mode) => {
-    const root = mkdtempSync(join(tmpdir(), 'joy-speech-input-change-'));
-    const runner = fixtureRunner([
-      "const fs=require('node:fs');const a=process.argv;",
-      "const r=JSON.parse(fs.readFileSync(a[a.indexOf('--request')+1],'utf8'));const o=a[a.indexOf('--output-dir')+1];",
-      mode === 'change' ? "fs.writeFileSync(r.sourcePath,Buffer.from('changed'));" : "fs.unlinkSync(r.sourcePath);",
-      "fs.writeFileSync(o+'/transcript.json',JSON.stringify({language:r.language,words:[],speakers:[],provenance:{providerId:'local',modelId:r.modelId,createdAt:new Date().toISOString()}}));",
-    ].join(''));
-    const runtime = new WorkerRuntime(
-      { workerId: 'stt-worker', createdAt: '2026-11-22T00:00:00.000Z' },
-      { ffmpeg: false, ffprobe: false, comfy: false, mlDenoise: false, aiBroker: false,
-        speech: availability({ transcribe: modelRunner(runner, root), synthesis: {} }) },
-      { derivativeDirectory: join(root, 'derivatives'), downloadJobAsset: async (_id, _lease, path) => writeFileSync(path, wavBytes()) },
-    );
-    try {
-      await expect(runtime.run({ id: 'stt-change', type: 'speech.transcribe', assetId: 'audio-1', leaseToken: 'lease',
-        payload: { schemaVersion: 1, language: 'en-US', modelId: 'faster-whisper-large-v3-turbo' } },
-      { cancelled: noCancel, progress: noProgress })).rejects.toMatchObject({
-        code: 'SOURCE_UNAVAILABLE', message: expect.not.stringContaining(root),
-      });
-      expect(existsSync(join(root, 'derivatives'))).toBe(false);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
+  it.each(['change', 'delete'])(
+    'refuses publication when the transcription runner does %s to its staged input',
+    async (mode) => {
+      const root = mkdtempSync(join(tmpdir(), 'joy-speech-input-change-'));
+      const runner = fixtureRunner(
+        [
+          "const fs=require('node:fs');const a=process.argv;",
+          "const r=JSON.parse(fs.readFileSync(a[a.indexOf('--request')+1],'utf8'));const o=a[a.indexOf('--output-dir')+1];",
+          mode === 'change'
+            ? "fs.writeFileSync(r.sourcePath,Buffer.from('changed'));"
+            : 'fs.unlinkSync(r.sourcePath);',
+          "fs.writeFileSync(o+'/transcript.json',JSON.stringify({language:r.language,words:[],speakers:[],provenance:{providerId:'local',modelId:r.modelId,createdAt:new Date().toISOString()}}));",
+        ].join(''),
+      );
+      const runtime = new WorkerRuntime(
+        { workerId: 'stt-worker', createdAt: '2026-11-22T00:00:00.000Z' },
+        {
+          ffmpeg: false,
+          ffprobe: false,
+          comfy: false,
+          mlDenoise: false,
+          aiBroker: false,
+          speech: availability({ transcribe: modelRunner(runner, root), synthesis: {} }),
+        },
+        {
+          derivativeDirectory: join(root, 'derivatives'),
+          downloadJobAsset: async (_id, _lease, path) => writeFileSync(path, wavBytes()),
+        },
+      );
+      try {
+        await expect(
+          runtime.run(
+            {
+              id: 'stt-change',
+              type: 'speech.transcribe',
+              assetId: 'audio-1',
+              leaseToken: 'lease',
+              payload: {
+                schemaVersion: 1,
+                language: 'en-US',
+                modelId: 'faster-whisper-large-v3-turbo',
+              },
+            },
+            { cancelled: noCancel, progress: noProgress },
+          ),
+        ).rejects.toMatchObject({
+          code: 'SOURCE_UNAVAILABLE',
+          message: expect.not.stringContaining(root),
+        });
+        expect(existsSync(join(root, 'derivatives'))).toBe(false);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('synthesizes built-in voice without staging or reading a source', async () => {
     const root = mkdtempSync(join(tmpdir(), 'joy-speech-tts-'));
@@ -1181,13 +1257,17 @@ describe('SOUND-02-T2 configured API TTS, WAV validation, cloning consent & rati
         "fs.writeFileSync(o+'/timings.json',JSON.stringify({durationUs:100000,timingSource:'native',words:[{text:'می‌روم',startUs:0,endUs:50000}]}));",
       ].join(''),
     );
-    const kokoroNoRun = fixtureRunner("process.exit(99);");
+    const kokoroNoRun = fixtureRunner('process.exit(99);');
     const previous = process.env.FIXTURE_WAV;
     process.env.FIXTURE_WAV = wavBytes(100).toString('base64');
     const config = availability({
       synthesis: {
         'kokoro-82m': modelRunner(kokoroNoRun, join(root, 'kokoro'), 'synthesize_kokoro.py'),
-        'chatterbox-fa': modelRunner(runner, join(root, 'chatterbox-fa'), 'synthesize_chatterbox.py'),
+        'chatterbox-fa': modelRunner(
+          runner,
+          join(root, 'chatterbox-fa'),
+          'synthesize_chatterbox.py',
+        ),
       },
     });
     try {
@@ -1589,7 +1669,9 @@ describe('SOUND-02-T2 configured API TTS, WAV validation, cloning consent & rati
 
       const db = new DatabaseSync(databasePath, { readOnly: true });
       try {
-        const rows = db.prepare('SELECT asset_id, sha256, internal FROM local_assets').all() as Array<{
+        const rows = db
+          .prepare('SELECT asset_id, sha256, internal FROM local_assets')
+          .all() as Array<{
           asset_id: string;
           sha256: string;
           internal: number;
@@ -1907,7 +1989,9 @@ describe('SOUND-02-T2 configured API TTS, WAV validation, cloning consent & rati
       });
       expect(commitOverlap.trackId).toBe('Audio-2');
       const afterOverlap = readSavedProjectHead(databasePath, projectId);
-      const deckTrackIds = afterOverlap?.bundle.visual.timelineTrackDeck?.rows.map((r) => r.trackId);
+      const deckTrackIds = afterOverlap?.bundle.visual.timelineTrackDeck?.rows.map(
+        (r) => r.trackId,
+      );
       expect(deckTrackIds).toEqual(expect.arrayContaining(['Visual-1', 'Audio-1', 'Audio-2']));
 
       // 5. Trashed project trigger rejects commitWithUndo -> compensating cleanup leaves zero orphan .bin / local_assets

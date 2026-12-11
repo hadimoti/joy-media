@@ -52,14 +52,22 @@ function clipSampleOffset(clip: AudioClipRenderSpec, config: OfflineRenderConfig
     return Math.floor(((clip.startUs - config.startUs) * config.sampleRate) / 1_000_000);
 
   const { firstFrame, sampleRate } = clip.rootFrame;
-  if (!Number.isSafeInteger(firstFrame) || firstFrame < 0 ||
-      !Number.isSafeInteger(firstFrame + clip.samples.length) ||
-      !Number.isSafeInteger(sampleRate) || sampleRate <= 0 || sampleRate !== config.sampleRate ||
-      !Number.isSafeInteger(config.startUs))
+  if (
+    !Number.isSafeInteger(firstFrame) ||
+    firstFrame < 0 ||
+    !Number.isSafeInteger(firstFrame + clip.samples.length) ||
+    !Number.isSafeInteger(sampleRate) ||
+    sampleRate <= 0 ||
+    sampleRate !== config.sampleRate ||
+    !Number.isSafeInteger(config.startUs)
+  )
     throw new RangeError('Invalid root frame audio placement');
-  if (clip.channelData !== undefined &&
-      (clip.channelData.length < 1 || clip.channelData.length > 2 ||
-       clip.channelData.some((channel) => channel.length !== clip.samples.length)))
+  if (
+    clip.channelData !== undefined &&
+    (clip.channelData.length < 1 ||
+      clip.channelData.length > 2 ||
+      clip.channelData.some((channel) => channel.length !== clip.samples.length))
+  )
     throw new RangeError('Root frame audio channels must be aligned');
 
   const product = BigInt(config.startUs) * BigInt(sampleRate);
@@ -154,9 +162,16 @@ function applyChannelEffects(
 ): Float32Array[] {
   let processed = [...channels];
   for (const effect of effects) {
-    processed = effect.kind === 'limiter' && processed.length === 2
-      ? applyStereoLimiter(processed[0]!, processed[1]!, effect.ceiling, effect.releaseUs, sampleRate)
-      : processed.map((samples) => applyEffect(samples, effect, sampleRate));
+    processed =
+      effect.kind === 'limiter' && processed.length === 2
+        ? applyStereoLimiter(
+            processed[0]!,
+            processed[1]!,
+            effect.ceiling,
+            effect.releaseUs,
+            sampleRate,
+          )
+        : processed.map((samples) => applyEffect(samples, effect, sampleRate));
   }
   return processed;
 }
@@ -214,7 +229,8 @@ export function renderOfflineAudio(
   }
   const anySolo = clips.some((clip) => clip.config.solo);
   const anyBusSolo = buses.some((bus) => bus.solo);
-  const master = buses.find((bus) => bus.id === 'master') ?? buses.find((bus) => bus.track === undefined);
+  const master =
+    buses.find((bus) => bus.id === 'master') ?? buses.find((bus) => bus.track === undefined);
   const blockSize = config.automation?.blockSize ?? 256;
   if (!Number.isSafeInteger(blockSize) || blockSize < 1)
     throw new RangeError('automation blockSize must be a positive safe integer');
@@ -265,7 +281,11 @@ export function renderOfflineAudio(
   for (const bus of buses) {
     const buffer = busBuffers.get(bus.id);
     if (!buffer || (config.automation?.busAt === undefined && bus.mute)) continue;
-    const processedBus = applyChannelEffects([buffer], config.busEffects?.get(bus.id) ?? [], config.sampleRate)[0]!;
+    const processedBus = applyChannelEffects(
+      [buffer],
+      config.busEffects?.get(bus.id) ?? [],
+      config.sampleRate,
+    )[0]!;
 
     let blockIndex = -1;
     let startBus = bus;
@@ -290,19 +310,21 @@ export function renderOfflineAudio(
       const blockStart = blockIndex * blockSize;
       const blockEnd = Math.min(totalSamples, blockStart + blockSize);
       const fraction = blockEnd === blockStart ? 0 : (i - blockStart) / (blockEnd - blockStart);
-      let contribution = processedBus[i]! *
+      let contribution =
+        processedBus[i]! *
         interpolate(startBus.gain, endBus.gain, fraction) *
         monoPanGain(interpolate(startBus.pan, endBus.pan, fraction));
       if (bus.track !== undefined && startMaster !== undefined && endMaster !== undefined) {
         if (startMaster.mute) continue;
-        contribution *= interpolate(startMaster.gain, endMaster.gain, fraction) *
+        contribution *=
+          interpolate(startMaster.gain, endMaster.gain, fraction) *
           monoPanGain(interpolate(startMaster.pan, endMaster.pan, fraction));
       }
       output[i]! += contribution;
     }
   }
 
-  const masterEffects = master === undefined ? [] : config.busEffects?.get(master.id) ?? [];
+  const masterEffects = master === undefined ? [] : (config.busEffects?.get(master.id) ?? []);
   if (masterEffects.length > 0)
     output.set(applyChannelEffects([output], masterEffects, config.sampleRate)[0]!);
 
@@ -350,10 +372,12 @@ function renderStereoAudio(
     throw new RangeError('automation blockSize must be a positive safe integer');
   const anySolo = clips.some((clip) => clip.config.solo);
   const anyBusSolo = buses.some((bus) => bus.solo);
-  const master = buses.find((bus) => bus.id === 'master') ?? buses.find((bus) => bus.track === undefined);
+  const master =
+    buses.find((bus) => bus.id === 'master') ?? buses.find((bus) => bus.track === undefined);
   const trackBuffers = new Map<string, [Float32Array, Float32Array]>();
-  for (const bus of buses) if (bus.track !== undefined)
-    trackBuffers.set(bus.id, [new Float32Array(length), new Float32Array(length)]);
+  for (const bus of buses)
+    if (bus.track !== undefined)
+      trackBuffers.set(bus.id, [new Float32Array(length), new Float32Array(length)]);
   for (const clip of clips) {
     if (anySolo && !clip.config.solo) continue;
     const bus = buses.find((candidate) => candidate.inputs.includes(clip.clipId)) ?? master;
@@ -362,7 +386,9 @@ function renderStereoAudio(
     if (channels.length < 1 || channels.length > 2)
       throw new RangeError('offline audio supports mono or stereo sources');
     let processed = applyChannelEffects(channels, clip.effects, config.sampleRate);
-    processed = processed.map((samples) => applyClipConfig(samples, clip.config, config.sampleRate));
+    processed = processed.map((samples) =>
+      applyClipConfig(samples, clip.config, config.sampleRate),
+    );
     const offset = clipSampleOffset(clip, config);
     const first = Math.max(0, offset);
     const end = Math.min(length, offset + Math.max(...processed.map((channel) => channel.length)));
@@ -373,7 +399,8 @@ function renderStereoAudio(
       const from = config.automation?.clipAt?.(clip.clipId, startUs, clip.config) ?? clip.config;
       const to = config.automation?.clipAt?.(clip.clipId, endUs, clip.config) ?? clip.config;
       const clipBus = bus?.track === undefined ? bus : undefined;
-      const busFrom = clipBus && (config.automation?.busAt?.(clipBus.id, startUs, clipBus) ?? clipBus);
+      const busFrom =
+        clipBus && (config.automation?.busAt?.(clipBus.id, startUs, clipBus) ?? clipBus);
       const busTo = clipBus && (config.automation?.busAt?.(clipBus.id, endUs, clipBus) ?? clipBus);
       if (from.mute || busFrom?.mute) continue;
       for (let i = Math.max(first, block); i < Math.min(end, blockEnd); i++) {
@@ -413,22 +440,39 @@ function renderStereoAudio(
       const endUs = config.startUs + Math.floor((end * 1_000_000) / config.sampleRate);
       const from = config.automation?.busAt?.(bus.id, startUs, bus) ?? bus;
       const to = config.automation?.busAt?.(bus.id, endUs, bus) ?? bus;
-      const masterFrom = master && (config.automation?.busAt?.(master.id, startUs, master) ?? master);
+      const masterFrom =
+        master && (config.automation?.busAt?.(master.id, startUs, master) ?? master);
       const masterTo = master && (config.automation?.busAt?.(master.id, endUs, master) ?? master);
       if (from.mute || masterFrom?.mute) continue;
       for (let i = block; i < end; i++) {
         const fraction = (i - block) / (end - block);
-        const [trackLeft, trackRight] = stereoPan(trackBufferLeft![i]!, trackBufferRight![i]!, interpolate(from.pan, to.pan, fraction), false);
-        const [outLeft, outRight] = stereoPan(trackLeft, trackRight, interpolate(masterFrom?.pan ?? 0, masterTo?.pan ?? 0, fraction), false);
-        const gain = interpolate(from.gain, to.gain, fraction) * interpolate(masterFrom?.gain ?? 1, masterTo?.gain ?? 1, fraction);
+        const [trackLeft, trackRight] = stereoPan(
+          trackBufferLeft![i]!,
+          trackBufferRight![i]!,
+          interpolate(from.pan, to.pan, fraction),
+          false,
+        );
+        const [outLeft, outRight] = stereoPan(
+          trackLeft,
+          trackRight,
+          interpolate(masterFrom?.pan ?? 0, masterTo?.pan ?? 0, fraction),
+          false,
+        );
+        const gain =
+          interpolate(from.gain, to.gain, fraction) *
+          interpolate(masterFrom?.gain ?? 1, masterTo?.gain ?? 1, fraction);
         left[i]! += outLeft * gain;
         right[i]! += outRight * gain;
       }
     }
   }
-  const masterEffects = master === undefined ? [] : config.busEffects?.get(master.id) ?? [];
+  const masterEffects = master === undefined ? [] : (config.busEffects?.get(master.id) ?? []);
   if (masterEffects.length > 0) {
-    const [masterLeft, masterRight] = applyChannelEffects([left, right], masterEffects, config.sampleRate);
+    const [masterLeft, masterRight] = applyChannelEffects(
+      [left, right],
+      masterEffects,
+      config.sampleRate,
+    );
     left.set(masterLeft!);
     right.set(masterRight!);
   }

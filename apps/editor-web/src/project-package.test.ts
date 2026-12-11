@@ -65,15 +65,25 @@ describe('portable project packages', () => {
     const storage = memoryStorage();
     const entry = createEntry(storage);
     const bundle = readProjectBundle(storage, entry);
-    const lut = { id: 'cube', kind: 'lut' as const, displayName: 'cube.cube',
+    const lut = {
+      id: 'cube',
+      kind: 'lut' as const,
+      displayName: 'cube.cube',
       sha256: 'ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb',
-      bytes: 1, descriptor: { mimeType: 'application/x-cube' } };
+      bytes: 1,
+      descriptor: { mimeType: 'application/x-cube' },
+    };
     const withLut = { ...bundle, visual: { ...bundle.visual, assets: { cube: lut } } };
-    await expect(createProjectPackageFromBundle(entry, withLut)).rejects.toThrow(/could not be included/);
-    const embedded = await createProjectPackageFromBundle(entry, withLut,
-      { assetBlobLoader: async () => new Blob(['a'], { type: 'application/x-cube' }) });
+    await expect(createProjectPackageFromBundle(entry, withLut)).rejects.toThrow(
+      /could not be included/,
+    );
+    const embedded = await createProjectPackageFromBundle(entry, withLut, {
+      assetBlobLoader: async () => new Blob(['a'], { type: 'application/x-cube' }),
+    });
     expect(embedded.media[0]).toMatchObject({ status: 'embedded' });
-    await expect(importProjectPackage(storage, { ...embedded, media: [] })).rejects.toThrow(/cannot be restored/);
+    await expect(importProjectPackage(storage, { ...embedded, media: [] })).rejects.toThrow(
+      /cannot be restored/,
+    );
     const { bytes: _bytes, ...legacy } = lut;
     const metadataOnly = { ...bundle, visual: { ...bundle.visual, assets: { cube: legacy } } };
     await expect(createProjectPackageFromBundle(entry, metadataOnly)).resolves.toBeDefined();

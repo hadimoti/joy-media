@@ -47,14 +47,21 @@ export function createThreeDSceneStepper(root: Object3D, animations: readonly An
     seek(clip: VideoClip, frameIndex: number, frameRate: Rational): boolean {
       rational(frameRate.num, frameRate.den);
       for (const [label, value] of Object.entries({
-        frameIndex, startUs: clip.startUs, durationUs: clip.durationUs, sourceInUs: clip.sourceInUs,
+        frameIndex,
+        startUs: clip.startUs,
+        durationUs: clip.durationUs,
+        sourceInUs: clip.sourceInUs,
       })) {
         if (!Number.isSafeInteger(value) || value < 0) throw new RangeError(`Invalid ${label}`);
       }
       if (clip.durationUs === 0 || !Number.isSafeInteger(clip.startUs + clip.durationUs)) {
         throw new RangeError('Invalid clip range');
       }
-      if ((clip.playbackRate !== undefined && clip.playbackRate !== 1) || clip.reversed || clip.timeRemap !== undefined) {
+      if (
+        (clip.playbackRate !== undefined && clip.playbackRate !== 1) ||
+        clip.reversed ||
+        clip.timeRemap !== undefined
+      ) {
         throw new RangeError('Scene stepping supports only forward 1x clips');
       }
       // Compare exact rational sequence time with the end-exclusive clip range.
@@ -236,8 +243,7 @@ function assertThreeDRenderLayerAvailable({
   const sceneId = asset.scene?.sceneId ?? `scene-${token}`;
   if (
     !isSceneId(sceneId) ||
-    (asset.scene !== undefined &&
-      !isThreeDSceneState(asset.scene as unknown as JsonValue, sceneId))
+    (asset.scene !== undefined && !isThreeDSceneState(asset.scene as unknown as JsonValue, sceneId))
   ) {
     throw new Error('The 3D scene data is invalid. Import the model again.');
   }
@@ -363,7 +369,8 @@ function threeDRenderSaveTarget(
     : undefined;
   const matches = Object.values(timeline.compositions).flatMap((composition) =>
     composition.tracks.flatMap((track) =>
-      track.clips.filter((clip) => clip.id === clipId)
+      track.clips
+        .filter((clip) => clip.id === clipId)
         .map((clip) => ({ composition, track, clip })),
     ),
   );
@@ -372,10 +379,15 @@ function threeDRenderSaveTarget(
     throw new Error('The selected 3D layer has no unique timeline clip.');
   if (
     match.track.locked === true ||
-    project.timelineTrackDeck?.rows.some((row) => row.compositionId === match.composition.id &&
-      row.trackId === match.track.id && row.locked) ||
-    match.clip.kind !== 'video' || object?.kind !== 'image' || object.id !== objectId ||
-    typeof object.assetId !== 'string' || match.clip.assetId !== object.assetId ||
+    project.timelineTrackDeck?.rows.some(
+      (row) =>
+        row.compositionId === match.composition.id && row.trackId === match.track.id && row.locked,
+    ) ||
+    match.clip.kind !== 'video' ||
+    object?.kind !== 'image' ||
+    object.id !== objectId ||
+    typeof object.assetId !== 'string' ||
+    match.clip.assetId !== object.assetId ||
     project.assets[object.assetId]?.kind !== 'image'
   ) {
     throw new Error('The selected 3D layer is locked or its image binding is inconsistent.');
@@ -388,12 +400,12 @@ function threeDRenderSaveTarget(
   }
   if (
     Object.entries(sceneBindings).some(([id, value]) => id !== clipId && value === scene.sceneId) ||
-    Object.entries(scenes).some(([id, value]) => id !== scene.sceneId &&
-      pluginRecord(value).sceneId === scene.sceneId) ||
+    Object.entries(scenes).some(
+      ([id, value]) => id !== scene.sceneId && pluginRecord(value).sceneId === scene.sceneId,
+    ) ||
     // Read raw entries too: the compatibility reader can filter special keys.
     Object.entries(objectBindings).some(([id, value]) => id !== clipId && value === objectId) ||
-    Object.entries(clipObjects).some(([id, objects]) =>
-      id !== clipId && objects.includes(objectId))
+    Object.entries(clipObjects).some(([id, objects]) => id !== clipId && objects.includes(objectId))
   ) {
     throw new Error('This 3D scene or image object is shared with another layer.');
   }
@@ -402,20 +414,30 @@ function threeDRenderSaveTarget(
     throw new Error('The selected 3D layer has no supported timeline binding.');
   const item = universal.items.find((entry) => entry.id === clipId);
   if (
-    item === undefined || item.compositionId !== match.composition.id ||
-    item.trackId !== match.track.id || item.elementKind !== 'image' ||
-    item.source.kind !== 'object' || item.source.id !== objectId
+    item === undefined ||
+    item.compositionId !== match.composition.id ||
+    item.trackId !== match.track.id ||
+    item.elementKind !== 'image' ||
+    item.source.kind !== 'object' ||
+    item.source.id !== objectId
   ) {
     throw new Error('The selected 3D layer has an inconsistent timeline binding.');
   }
-  if (universal.items.some((entry) => entry.id !== clipId &&
-    entry.source.kind === 'object' && entry.source.id === objectId)) {
+  if (
+    universal.items.some(
+      (entry) =>
+        entry.id !== clipId && entry.source.kind === 'object' && entry.source.id === objectId,
+    )
+  ) {
     throw new Error('This 3D image object is shared with another layer.');
   }
   // This prerequisite updates the Spike clip and object-backed universal item.
   // A second authored clip projection needs its own coordinated update first.
-  if (Object.values(project.compositions).some((composition) => composition.tracks.some((track) =>
-    track.clips.some((clip) => clip.id === clipId)))) {
+  if (
+    Object.values(project.compositions).some((composition) =>
+      composition.tracks.some((track) => track.clips.some((clip) => clip.id === clipId)),
+    )
+  ) {
     throw new Error('The selected 3D layer has an additional clip projection.');
   }
   return { clipId, objectId, scene, compositionId: match.composition.id, trackId: match.track.id };
@@ -425,7 +447,7 @@ function threeDRenderSaveTarget(
 function assertNoMatteOrLutAssetReference(project: JoyProjectV1, id: string): void {
   const record = (value: unknown): Record<string, unknown> | undefined =>
     value !== null && typeof value === 'object' && !Array.isArray(value)
-      ? value as Record<string, unknown>
+      ? (value as Record<string, unknown>)
       : undefined;
   const unsupported = (): never => {
     throw new Error('The project has unsupported matte or LUT references.');
@@ -492,12 +514,20 @@ function assertFreshThreeDAssetId(timeline: SpikeProject, project: JoyProjectV1,
   if (
     Object.hasOwn(project.assets, id) ||
     Object.values(project.visualObjects).some((object) => object.assetId === id) ||
-    Object.values(timeline.compositions).some((composition) => composition.tracks.some((track) =>
-      track.clips.some((clip) => clip.kind === 'video' && clip.assetId === id))) ||
-    Object.values(project.compositions).some((composition) => composition.tracks.some((track) =>
-      track.clips.some((clip) => clip.kind === 'video' && clip.assetId === id))) ||
+    Object.values(timeline.compositions).some((composition) =>
+      composition.tracks.some((track) =>
+        track.clips.some((clip) => clip.kind === 'video' && clip.assetId === id),
+      ),
+    ) ||
+    Object.values(project.compositions).some((composition) =>
+      composition.tracks.some((track) =>
+        track.clips.some((clip) => clip.kind === 'video' && clip.assetId === id),
+      ),
+    ) ||
     Object.values(project.audio?.clips ?? {}).some((clip) => clip.sourceAssetId === id) ||
-    project.universalTimeline?.items.some((item) => item.source.kind === 'asset' && item.source.id === id)
+    project.universalTimeline?.items.some(
+      (item) => item.source.kind === 'asset' && item.source.id === id,
+    )
   ) {
     throw new Error('This 3D render media ID already exists. Try saving again.');
   }
@@ -532,28 +562,46 @@ export function prepareThreeDRenderLayerSave({
   const revision = session.projectRevisionId;
   const visualSnapshot = JSON.stringify(session.visualProject);
   const timelineSnapshot = JSON.stringify(session.timelineProject);
-  const target = threeDRenderSaveTarget(session.timelineProject, session.visualProject, selectedClipIds());
+  const target = threeDRenderSaveTarget(
+    session.timelineProject,
+    session.visualProject,
+    selectedClipIds(),
+  );
 
   const assertCurrent = () => {
     if (
-      !ownerIsCurrent() || session.projectRevisionId !== revision ||
+      !ownerIsCurrent() ||
+      session.projectRevisionId !== revision ||
       JSON.stringify(session.visualProject) !== visualSnapshot ||
       JSON.stringify(session.timelineProject) !== timelineSnapshot
-    ) throw new Error('The project changed while saving the 3D render.');
-    const current = threeDRenderSaveTarget(session.timelineProject, session.visualProject, selectedClipIds());
+    )
+      throw new Error('The project changed while saving the 3D render.');
+    const current = threeDRenderSaveTarget(
+      session.timelineProject,
+      session.visualProject,
+      selectedClipIds(),
+    );
     if (
-      current.clipId !== target.clipId || current.objectId !== target.objectId ||
-      current.scene.sceneId !== target.scene.sceneId || current.compositionId !== target.compositionId ||
+      current.clipId !== target.clipId ||
+      current.objectId !== target.objectId ||
+      current.scene.sceneId !== target.scene.sceneId ||
+      current.compositionId !== target.compositionId ||
       current.trackId !== target.trackId
-    ) throw new Error('The selected 3D layer changed while saving.');
+    )
+      throw new Error('The selected 3D layer changed while saving.');
   };
 
   return {
     async save({ asset, cache, imageCache }) {
       assertCurrent();
       const { assetId, displayName, blob } = asset;
-      if (blob.size < 1 || blob.type !== 'image/png' || !displayName.trim() ||
-          displayName.length > 255 || /[\\/]/.test(displayName)) {
+      if (
+        blob.size < 1 ||
+        blob.type !== 'image/png' ||
+        !displayName.trim() ||
+        displayName.length > 255 ||
+        /[\\/]/.test(displayName)
+      ) {
         throw new Error('The new 3D render is invalid.');
       }
       if (!isThreeDSceneState(asset.scene as unknown as JsonValue, target.scene.sceneId))
@@ -564,7 +612,9 @@ export function prepareThreeDRenderLayerSave({
         throw new Error('The edited scene source identity changed; import it as a new scene.');
       // A changed flat palette cannot yet be bound to durable material identities.
       // Keep refusing differences until that mapping is verified for saving.
-      if (JSON.stringify(editedScene.material.colors) !== JSON.stringify(target.scene.material.colors))
+      if (
+        JSON.stringify(editedScene.material.colors) !== JSON.stringify(target.scene.material.colors)
+      )
         throw new Error('Saving changed 3D material colors is not available yet.');
       assertFreshThreeDAssetId(session.timelineProject, session.visualProject, assetId);
       if (imageCache.hasBlob(assetId))
@@ -574,9 +624,16 @@ export function prepareThreeDRenderLayerSave({
       assertFreshThreeDAssetId(session.timelineProject, session.visualProject, assetId);
       if (imageCache.hasBlob(assetId))
         throw new Error('This 3D render media ID already exists. Try saving again.');
-      await writeThreeDRenderOriginal(cache, {
-        assetId, sha256, bytes: blob.size, mimeType: 'image/png',
-      }, blob);
+      await writeThreeDRenderOriginal(
+        cache,
+        {
+          assetId,
+          sha256,
+          bytes: blob.size,
+          mimeType: 'image/png',
+        },
+        blob,
+      );
 
       let dispatchStarted = false;
       try {
@@ -586,12 +643,22 @@ export function prepareThreeDRenderLayerSave({
         const originalScene = target.scene;
         const nextScene = {
           ...originalScene,
-          camera: { ...originalScene.camera, position: editedScene.camera.position,
-            target: editedScene.camera.target },
-          model: { ...originalScene.model, position: editedScene.model.position,
-            rotation: editedScene.model.rotation, scale: editedScene.model.scale },
-          light: { ...originalScene.light, intensity: editedScene.light.intensity,
-            color: editedScene.light.color },
+          camera: {
+            ...originalScene.camera,
+            position: editedScene.camera.position,
+            target: editedScene.camera.target,
+          },
+          model: {
+            ...originalScene.model,
+            position: editedScene.model.position,
+            rotation: editedScene.model.rotation,
+            scale: editedScene.model.scale,
+          },
+          light: {
+            ...originalScene.light,
+            intensity: editedScene.light.intensity,
+            color: editedScene.light.color,
+          },
           material: { ...originalScene.material, colors: editedScene.material.colors },
           // The source allocation and scene identity are not replaceable by an edit.
           sceneId: originalScene.sceneId,
@@ -602,15 +669,25 @@ export function prepareThreeDRenderLayerSave({
         const nextProject: JoyProjectV1 = {
           ...project,
           updatedAt: new Date().toISOString(),
-          assets: { ...project.assets, [assetId]: {
-            id: assetId, kind: 'image', displayName, sha256, bytes: blob.size,
-            descriptor: { mimeType: 'image/png' },
-          } },
+          assets: {
+            ...project.assets,
+            [assetId]: {
+              id: assetId,
+              kind: 'image',
+              displayName,
+              sha256,
+              bytes: blob.size,
+              descriptor: { mimeType: 'image/png' },
+            },
+          },
           visualObjects: { ...project.visualObjects, [target.objectId]: { ...object, assetId } },
-          pluginData: { ...project.pluginData, [THREE_D_PLUGIN_KEY]: {
-            ...pluginRecord(project.pluginData[THREE_D_PLUGIN_KEY]),
-            [target.scene.sceneId]: nextScene as unknown as JsonValue,
-          } },
+          pluginData: {
+            ...project.pluginData,
+            [THREE_D_PLUGIN_KEY]: {
+              ...pluginRecord(project.pluginData[THREE_D_PLUGIN_KEY]),
+              [target.scene.sceneId]: nextScene as unknown as JsonValue,
+            },
+          },
         };
         const label = `Save 3D scene ${displayName}`;
         claimThreeDRenderMemory(imageCache, assetId, blob);
@@ -618,16 +695,28 @@ export function prepareThreeDRenderLayerSave({
         session.dispatchCompound(label, {
           expectedVisualProject: JSON.parse(visualSnapshot) as JoyProjectV1,
           document: nextProject,
-          timeline: { label, commands: [{ type: 'timeline.setClipAsset', payload: {
-            compositionId: target.compositionId, trackId: target.trackId,
-            clipId: target.clipId, assetId,
-          } }] },
+          timeline: {
+            label,
+            commands: [
+              {
+                type: 'timeline.setClipAsset',
+                payload: {
+                  compositionId: target.compositionId,
+                  trackId: target.trackId,
+                  clipId: target.clipId,
+                  assetId,
+                },
+              },
+            ],
+          },
         });
       } catch (reason) {
         const detail = reason instanceof Error ? reason.message : String(reason);
-        throw new Error(dispatchStarted
-          ? `${detail} Render ${assetId} retained; check project recovery before retrying.`
-          : `${detail} Render ${assetId} retained unattached.`);
+        throw new Error(
+          dispatchStarted
+            ? `${detail} Render ${assetId} retained; check project recovery before retrying.`
+            : `${detail} Render ${assetId} retained unattached.`,
+        );
       }
     },
   };
@@ -775,12 +864,16 @@ export function buildThreeDRenderLayerInsertion({
     durationUs,
     source: { kind: 'object', id: objectId },
   });
-  const nextProject = project.universalTimeline === undefined
-    ? placed
-    : {
-        ...placed,
-        universalTimeline: { ...project.universalTimeline, items: placed.universalTimeline!.items },
-      };
+  const nextProject =
+    project.universalTimeline === undefined
+      ? placed
+      : {
+          ...placed,
+          universalTimeline: {
+            ...project.universalTimeline,
+            items: placed.universalTimeline!.items,
+          },
+        };
   const label = `Add 3D render ${asset.displayName}`;
 
   return {

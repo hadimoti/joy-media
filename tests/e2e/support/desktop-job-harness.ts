@@ -16,7 +16,13 @@ import { startLocalJobApi } from '../../../apps/desktop/src/jobs/local-job-api.j
 import { localWorkerEnv } from '../../../apps/desktop/src/jobs/worker-env.js';
 import { createLocalOriginalWriter } from '../../../apps/desktop/src/main/local-originals.js';
 import { createMediaChannelHandlers } from '../../../apps/desktop/src/main/media-channel.js';
-import { createAssetLibrary } from '../../../apps/desktop/src/store/asset-library.js';
+import {
+  ASSET_LIBRARY_IDENTITY_UNAVAILABLE,
+  ASSET_LIBRARY_IDENTITY_UNSUPPORTED,
+  ASSET_LIBRARY_ROOT_CHANGED,
+  createAssetLibrary,
+  createAssetLibraryCatalogWitnesses,
+} from '../../../apps/desktop/src/store/asset-library.js';
 import { LocalDatabase } from '../../../apps/desktop/src/store/local-database.js';
 import { UNHANDLED, type ChannelHandler } from './joy-desktop-bridge.js';
 
@@ -148,6 +154,9 @@ export async function startDesktopJobHarness(
     resources.database = database;
     // The library folder stays inside the temporary directory, so a test never reads the real one.
     database.setAssetLibraryDirectory(assetLibraryDirectory);
+    const assetLibraryWitnesses = createAssetLibraryCatalogWitnesses(() =>
+      database.getAssetLibraryDirectory(),
+    );
     const orchestrator = createJobOrchestrator({ store: database.jobDispatch });
     const originals = createLocalOriginalWriter({
       directory: originalsDirectory,
@@ -159,6 +168,7 @@ export async function startDesktopJobHarness(
       projectDocuments: database.projectDocuments,
       assets: database.localAssets,
       originals,
+      assetLibraryWitnesses,
       library: createAssetLibrary({
         directory: () => database.getAssetLibraryDirectory(),
         registrations: database.localAssets,
@@ -256,12 +266,42 @@ export async function startDesktopJobHarness(
         // The desktop's own reader: a missing catalog is an empty library, not an error.
         const libraryRoot = database.getAssetLibraryDirectory();
         const catalogPath = join(libraryRoot, 'catalog.json');
+        let read: Awaited<ReturnType<typeof assetLibraryWitnesses.beginRead>> | undefined;
+        let identityError: string | undefined;
+        try {
+          read = await assetLibraryWitnesses.beginRead(libraryRoot);
+        } catch (error) {
+          if (error instanceof Error && error.message === ASSET_LIBRARY_ROOT_CHANGED) throw error;
+          identityError =
+            error instanceof Error && error.message === ASSET_LIBRARY_IDENTITY_UNSUPPORTED
+              ? ASSET_LIBRARY_IDENTITY_UNSUPPORTED
+              : ASSET_LIBRARY_IDENTITY_UNAVAILABLE;
+        }
+        const withIdentity = async (
+          record: Record<string, unknown>,
+        ): Promise<Record<string, unknown>> => {
+          const safe = { ...record };
+          delete safe['libraryWitness'];
+          delete safe['libraryIdentityError'];
+          safe['libraryRoot'] = libraryRoot;
+          if (read !== undefined) {
+            safe['libraryWitness'] = await assetLibraryWitnesses.finishRead(read);
+          } else if (identityError !== undefined) {
+            safe['libraryIdentityError'] = identityError;
+          }
+          return safe;
+        };
         if (!existsSync(catalogPath)) {
-          return { version: 1, counts: { total: 0, audio: 0, image: 0 }, assets: [], libraryRoot };
+          return withIdentity({
+            version: 1,
+            counts: { total: 0, audio: 0, image: 0 },
+            assets: [],
+          });
         }
         const catalog: unknown = JSON.parse(readFileSync(catalogPath, 'utf8'));
-        if (typeof catalog !== 'object' || catalog === null || Array.isArray(catalog)) return catalog;
-        return { ...catalog, libraryRoot };
+        if (typeof catalog !== 'object' || catalog === null || Array.isArray(catalog))
+          return catalog;
+        return withIdentity(catalog as Record<string, unknown>);
       }
       if (channel === 'desktop.asset-library.get-settings') {
         return database.getAssetLibraryInfo();

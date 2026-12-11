@@ -9,7 +9,11 @@ export async function importLibraryFolderAssetToProject(
   options: DroppedMediaImportOptions,
   target: FolderMediaImportTarget,
   source: { readonly witness: string; readonly asset: BrowserAsset },
-): Promise<{ readonly kind: 'imported'; readonly asset: BrowserAsset; readonly cleanupWarning?: true }> {
+): Promise<{
+  readonly kind: 'imported';
+  readonly asset: BrowserAsset;
+  readonly cleanupWarning?: true;
+}> {
   const imported = await importLibraryFolderMedia(options, target, source);
   const receipt = imported.folderReceipts?.[0];
   if (receipt === undefined)

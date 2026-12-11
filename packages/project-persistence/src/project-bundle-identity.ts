@@ -5,10 +5,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function rewriteCompositionsProjectId(
-  compositions: unknown,
-  newProjectId: string,
-): unknown {
+function rewriteCompositionsProjectId(compositions: unknown, newProjectId: string): unknown {
   if (!isPlainObject(compositions)) return compositions;
   const next: Record<string, unknown> = {};
   for (const [compId, compVal] of Object.entries(compositions)) {
@@ -30,7 +27,9 @@ function rewriteDocSection(
     ...doc,
     id: newProjectId,
     ...('projectId' in doc && doc['projectId'] !== undefined ? { projectId: newProjectId } : {}),
-    ...('compositions' in doc ? { compositions: rewriteCompositionsProjectId(doc['compositions'], newProjectId) } : {}),
+    ...('compositions' in doc
+      ? { compositions: rewriteCompositionsProjectId(doc['compositions'], newProjectId) }
+      : {}),
     ...(extra ?? {}),
   };
   return next;
@@ -59,7 +58,9 @@ function rewriteCaptionDocumentsMap(captionDocuments: unknown, newProjectId: str
     }
     const updatedDoc: Record<string, unknown> = {
       ...docVal,
-      ...('projectId' in docVal && docVal['projectId'] !== undefined ? { projectId: newProjectId } : {}),
+      ...('projectId' in docVal && docVal['projectId'] !== undefined
+        ? { projectId: newProjectId }
+        : {}),
     };
     if (isPlainObject(docVal['transcriptSource'])) {
       const ts = { ...docVal['transcriptSource'] };
@@ -85,7 +86,9 @@ function rewriteGraphSection(graph: unknown, newProjectId: string): unknown {
   if (!isPlainObject(graph)) return graph;
   const next: Record<string, unknown> = {
     ...graph,
-    ...('projectId' in graph && graph['projectId'] !== undefined ? { projectId: newProjectId } : {}),
+    ...('projectId' in graph && graph['projectId'] !== undefined
+      ? { projectId: newProjectId }
+      : {}),
   };
   for (const listKey of ['nodes', 'edges', 'groups'] as const) {
     const items = graph[listKey];
@@ -104,13 +107,17 @@ function rewriteProvenanceHolder(value: unknown, newProjectId: string): unknown 
   if (!isPlainObject(value)) return value;
   const next: Record<string, unknown> = {
     ...value,
-    ...('projectId' in value && value['projectId'] !== undefined ? { projectId: newProjectId } : {}),
+    ...('projectId' in value && value['projectId'] !== undefined
+      ? { projectId: newProjectId }
+      : {}),
   };
   if (isPlainObject(value['provenance'])) {
     const prov = value['provenance'];
     next['provenance'] = {
       ...prov,
-      ...('projectId' in prov && prov['projectId'] !== undefined ? { projectId: newProjectId } : {}),
+      ...('projectId' in prov && prov['projectId'] !== undefined
+        ? { projectId: newProjectId }
+        : {}),
     };
   }
   return next;
@@ -120,7 +127,9 @@ function rewriteArtifactsSection(artifacts: unknown, newProjectId: string): unkn
   if (!isPlainObject(artifacts)) return artifacts;
   const next: Record<string, unknown> = {
     ...artifacts,
-    ...('projectId' in artifacts && artifacts['projectId'] !== undefined ? { projectId: newProjectId } : {}),
+    ...('projectId' in artifacts && artifacts['projectId'] !== undefined
+      ? { projectId: newProjectId }
+      : {}),
   };
   if (isPlainObject(artifacts['artifacts'])) {
     const mapNext: Record<string, unknown> = {};
@@ -147,7 +156,11 @@ export function checkProjectIdField(
   pathLabel: string,
 ): FolderResult<true> {
   if (!isPlainObject(value)) return { ok: true, value: true };
-  if ('projectId' in value && value['projectId'] !== undefined && value['projectId'] !== expectedProjectId) {
+  if (
+    'projectId' in value &&
+    value['projectId'] !== undefined &&
+    value['projectId'] !== expectedProjectId
+  ) {
     return folderError('wrong-project', `${pathLabel}.projectId conflicts with canonical UUID.`);
   }
   return { ok: true, value: true };
@@ -161,19 +174,33 @@ export function verifyCanonicalProjectIdPositions(
   projectId: string,
 ): FolderResult<true> {
   const bundleRecord = bundle as unknown as Record<string, unknown>;
-  if ('projectId' in bundleRecord && bundleRecord['projectId'] !== undefined && bundleRecord['projectId'] !== projectId) {
-    return folderError('wrong-project', 'Bundle top-level projectId position disagrees with canonical UUID.');
+  if (
+    'projectId' in bundleRecord &&
+    bundleRecord['projectId'] !== undefined &&
+    bundleRecord['projectId'] !== projectId
+  ) {
+    return folderError(
+      'wrong-project',
+      'Bundle top-level projectId position disagrees with canonical UUID.',
+    );
   }
   const checkDocRecord = (doc: unknown, label: string): FolderResult<true> => {
     if (!isPlainObject(doc)) return folderError('damaged', `${label} must be an object.`);
     if (doc['id'] !== projectId) {
-      return folderError('wrong-project', `${label}.id does not match canonical project UUID "${projectId}".`);
+      return folderError(
+        'wrong-project',
+        `${label}.id does not match canonical project UUID "${projectId}".`,
+      );
     }
     const docIdCheck = checkProjectIdField(doc, projectId, label);
     if (!docIdCheck.ok) return docIdCheck;
     if (isPlainObject(doc['compositions'])) {
       for (const [compId, compValue] of Object.entries(doc['compositions'])) {
-        const compCheck = checkProjectIdField(compValue, projectId, `${label}.compositions["${compId}"]`);
+        const compCheck = checkProjectIdField(
+          compValue,
+          projectId,
+          `${label}.compositions["${compId}"]`,
+        );
         if (!compCheck.ok) return compCheck;
       }
     }
@@ -202,7 +229,11 @@ export function verifyCanonicalProjectIdPositions(
   const captionDocs = visualRecord['captionDocuments'];
   if (isPlainObject(captionDocs)) {
     for (const [docKey, docVal] of Object.entries(captionDocs)) {
-      const capCheck = checkProjectIdField(docVal, projectId, `visual.captionDocuments["${docKey}"]`);
+      const capCheck = checkProjectIdField(
+        docVal,
+        projectId,
+        `visual.captionDocuments["${docKey}"]`,
+      );
       if (!capCheck.ok) return capCheck;
       if (isPlainObject(docVal) && isPlainObject(docVal['transcriptSource'])) {
         const ts = docVal['transcriptSource'];
@@ -262,7 +293,11 @@ export function verifyCanonicalProjectIdPositions(
         if (Array.isArray(listVal)) {
           for (let idx = 0; idx < listVal.length; idx += 1) {
             const verVal = listVal[idx];
-            const verCheck = checkProjectIdField(verVal, projectId, `artifacts.versions["${artKey}"][${idx}]`);
+            const verCheck = checkProjectIdField(
+              verVal,
+              projectId,
+              `artifacts.versions["${artKey}"][${idx}]`,
+            );
             if (!verCheck.ok) return verCheck;
             if (isPlainObject(verVal)) {
               const provCheck = checkProjectIdField(
@@ -297,7 +332,9 @@ export function rewriteProjectBundleIdentity(
 ): Record<string, unknown> {
   const result: Record<string, unknown> = {
     ...bundle,
-    ...('projectId' in bundle && bundle['projectId'] !== undefined ? { projectId: newProjectId } : {}),
+    ...('projectId' in bundle && bundle['projectId'] !== undefined
+      ? { projectId: newProjectId }
+      : {}),
   };
 
   if (isPlainObject(result['timeline'])) {
@@ -401,6 +438,7 @@ export function rewriteProjectDocumentRowIdentity(
     }
   }
 
-  const updatedLook = lookInstancesObj === null ? null : rewriteDocSection(lookInstancesObj, newProjectId);
+  const updatedLook =
+    lookInstancesObj === null ? null : rewriteDocSection(lookInstancesObj, newProjectId);
   return { document: updatedDoc, lookInstances: updatedLook };
 }

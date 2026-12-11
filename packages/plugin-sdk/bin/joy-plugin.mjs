@@ -60,7 +60,11 @@ function assertSafePathSyntax(rawPath, label) {
     throw new BundleCliError('INVALID_TARGET_DIR', `${label} must be a non-empty path.`, 2);
   }
   if (rawPath.includes('\0') || /[\r\n]/u.test(rawPath)) {
-    throw new BundleCliError('INVALID_TARGET_DIR', `${label} contains forbidden control characters.`, 2);
+    throw new BundleCliError(
+      'INVALID_TARGET_DIR',
+      `${label} contains forbidden control characters.`,
+      2,
+    );
   }
   if (
     rawPath.startsWith('\\\\') ||
@@ -68,19 +72,35 @@ function assertSafePathSyntax(rawPath, label) {
     /^\\\\[?.][\\/]/u.test(rawPath) ||
     /^\/\/[?.]\//u.test(rawPath)
   ) {
-    throw new BundleCliError('INVALID_TARGET_DIR', `UNC and device paths are not permitted for ${label}.`, 2);
+    throw new BundleCliError(
+      'INVALID_TARGET_DIR',
+      `UNC and device paths are not permitted for ${label}.`,
+      2,
+    );
   }
   if (/^[A-Za-z]:(?![\\/])/u.test(rawPath)) {
-    throw new BundleCliError('INVALID_TARGET_DIR', `Drive-relative paths are not permitted for ${label}.`, 2);
+    throw new BundleCliError(
+      'INVALID_TARGET_DIR',
+      `Drive-relative paths are not permitted for ${label}.`,
+      2,
+    );
   }
   if (
     URL_SCHEME_RE.test(rawPath) ||
     (/^[A-Za-z][A-Za-z0-9+.-]{1,}:/u.test(rawPath) && !/^[A-Za-z]:[\\/]/u.test(rawPath))
   ) {
-    throw new BundleCliError('LOCAL_ONLY_REQUIRED', 'Remote or URI paths are rejected; local paths only.', 2);
+    throw new BundleCliError(
+      'LOCAL_ONLY_REQUIRED',
+      'Remote or URI paths are rejected; local paths only.',
+      2,
+    );
   }
   if (rawPath.split(/[\\/]+/u).some((segment) => segment === '..')) {
-    throw new BundleCliError('PATH_TRAVERSAL_REJECTED', `Path traversal ("..") is not permitted in ${label}.`, 2);
+    throw new BundleCliError(
+      'PATH_TRAVERSAL_REJECTED',
+      `Path traversal ("..") is not permitted in ${label}.`,
+      2,
+    );
   }
 }
 
@@ -172,7 +192,11 @@ function readRegularFileChecked(filePath) {
   }
   const st = lstatSync(filePath);
   if (st.isSymbolicLink() || !st.isFile()) {
-    throw new BundleCliError('SYMLINK_NOT_ALLOWED', `Expected regular non-symlink file at "${filePath}".`, 1);
+    throw new BundleCliError(
+      'SYMLINK_NOT_ALLOWED',
+      `Expected regular non-symlink file at "${filePath}".`,
+      1,
+    );
   }
   return readFileSync(filePath);
 }
@@ -200,7 +224,11 @@ function writeAtomicConfinedFile(destPath, bytes) {
   /** @type {number | undefined} */
   let fd;
   try {
-    fd = openSync(tempPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | noFollow, 0o644);
+    fd = openSync(
+      tempPath,
+      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | noFollow,
+      0o644,
+    );
     let offset = 0;
     while (offset < bytes.length) {
       offset += writeSync(fd, bytes, offset, bytes.length - offset);
@@ -290,7 +318,9 @@ function parseBundleArgs(argv, usageText) {
   }
 
   assertSafePathSyntax(targetDir, '<targetDir>');
-  const resolvedTarget = isAbsolute(targetDir) ? resolve(targetDir) : resolve(process.cwd(), targetDir);
+  const resolvedTarget = isAbsolute(targetDir)
+    ? resolve(targetDir)
+    : resolve(process.cwd(), targetDir);
   return { targetDir: resolvedTarget, clients: [...new Set(clients)] };
 }
 
@@ -319,7 +349,11 @@ function buildMergedMcpPayload(mcpPath, serverSpec) {
     const existingBytes = readRegularFileChecked(mcpPath);
     const parsed = JSON.parse(existingBytes.toString('utf8'));
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw new BundleCliError('INVALID_MCP_CONFIG', `Existing "${mcpPath}" is not a JSON object.`, 1);
+      throw new BundleCliError(
+        'INVALID_MCP_CONFIG',
+        `Existing "${mcpPath}" is not a JSON object.`,
+        1,
+      );
     }
     doc = { ...parsed };
   }
@@ -328,7 +362,10 @@ function buildMergedMcpPayload(mcpPath, serverSpec) {
       ? { .../** @type {Record<string, unknown>} */ (doc.mcpServers) }
       : {};
   existingServers['joy-media-local'] = serverSpec;
-  return Buffer.from(`${JSON.stringify({ ...doc, mcpServers: existingServers }, null, 2)}\n`, 'utf8');
+  return Buffer.from(
+    `${JSON.stringify({ ...doc, mcpServers: existingServers }, null, 2)}\n`,
+    'utf8',
+  );
 }
 
 /**
@@ -342,7 +379,11 @@ function uninstallMcpEntry(mcpPath, relPath, removedFiles, updatedFiles) {
   const existingBytes = readRegularFileChecked(mcpPath);
   const parsed = JSON.parse(existingBytes.toString('utf8'));
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new BundleCliError('INVALID_MCP_CONFIG', `Existing "${mcpPath}" is not a JSON object.`, 1);
+    throw new BundleCliError(
+      'INVALID_MCP_CONFIG',
+      `Existing "${mcpPath}" is not a JSON object.`,
+      1,
+    );
   }
   const servers =
     parsed.mcpServers !== null &&
@@ -377,7 +418,11 @@ function removeEmptyDirs(targetRoot, relDirs, removedDirs) {
     assertNoSymlinksAlongPath(absDir);
     const st = lstatSync(absDir);
     if (st.isSymbolicLink() || !st.isDirectory()) {
-      throw new BundleCliError('SYMLINK_NOT_ALLOWED', `Refusing non-regular directory "${absDir}".`, 1);
+      throw new BundleCliError(
+        'SYMLINK_NOT_ALLOWED',
+        `Refusing non-regular directory "${absDir}".`,
+        1,
+      );
     }
     if (readdirSync(absDir).length === 0) {
       rmdirSync(absDir);

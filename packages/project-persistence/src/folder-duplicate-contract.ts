@@ -1,4 +1,7 @@
-import { rewriteProjectBundleIdentity, verifyCanonicalProjectIdPositions } from './project-bundle-identity.js';
+import {
+  rewriteProjectBundleIdentity,
+  verifyCanonicalProjectIdPositions,
+} from './project-bundle-identity.js';
 import type { ProjectDocumentBundle } from './project-package.js';
 
 export const FOLDER_DUPLICATE_POLICY = 'desktop-folder-duplicate-v1';

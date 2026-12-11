@@ -109,11 +109,13 @@ describe('timeline media project session boundary', () => {
     expect((await resultA2).size).toBe(0);
     pendingA.resolve(new Map([[0, 'late-A']]));
     await pendingA.promise;
-    expect((await getCachedFilmstripFrames(b, 'same-asset', [0], async () => new Map())).get(0)).toBe(
-      'frame-B',
-    );
     expect(
-      (await getCachedFilmstripFrames(a, 'same-asset', [0], async () => new Map([[0, 'fresh-A']]))).get(0),
+      (await getCachedFilmstripFrames(b, 'same-asset', [0], async () => new Map())).get(0),
+    ).toBe('frame-B');
+    expect(
+      (
+        await getCachedFilmstripFrames(a, 'same-asset', [0], async () => new Map([[0, 'fresh-A']]))
+      ).get(0),
     ).toBe('fresh-A');
     expect(loadA).toHaveBeenCalledOnce();
   });
@@ -158,7 +160,12 @@ describe('timeline media project session boundary', () => {
       },
       first.signal,
     );
-    const secondPeaks = getCachedWaveformPeaks(scope, 'same-asset', unusedPeaksLoader, second.signal);
+    const secondPeaks = getCachedWaveformPeaks(
+      scope,
+      'same-asset',
+      unusedPeaksLoader,
+      second.signal,
+    );
     await Promise.resolve();
     first.abort();
     expect(await firstBlob).toBeUndefined();

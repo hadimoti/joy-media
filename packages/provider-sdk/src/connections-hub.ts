@@ -26,11 +26,7 @@ export type HubModalityCapability = (typeof HUB_MODALITY_CAPABILITIES)[number];
 export type ConnectionCategory = 'api-key' | 'subscription-oauth' | 'local-endpoint';
 
 export type ConnectionRouteKind =
-  | 'api-key'
-  | 'oauth'
-  | 'cli-session'
-  | 'local-loopback'
-  | 'local-worker';
+  'api-key' | 'oauth' | 'cli-session' | 'local-loopback' | 'local-worker';
 
 export type EffortTier = 'auto' | 'low' | 'medium' | 'high';
 
@@ -180,7 +176,12 @@ export interface HubConnectionInput {
   readonly acknowledgedPublicEndpoint?: boolean;
   readonly advertisedCapabilities?: readonly HubModalityCapability[];
   readonly unavailableReasons?: Readonly<
-    Partial<Record<HubModalityCapability, { readonly code: ModalityUnavailableCode; readonly reason: string }>>
+    Partial<
+      Record<
+        HubModalityCapability,
+        { readonly code: ModalityUnavailableCode; readonly reason: string }
+      >
+    >
   >;
 }
 
@@ -288,7 +289,7 @@ export function createConnectionDescriptor(input: HubConnectionInput): HubConnec
       input.termsEvidence?.riskNotice ??
       (input.routeKind === 'oauth' || input.routeKind === 'cli-session'
         ? 'Sign-in uses a third-party app/session route and the provider may change or revoke it at any time. An API key is the dependable fallback when explicitly chosen.'
-        : registryRow?.auth.note ?? CUSTOM_PROVIDER_AUTH.note),
+        : (registryRow?.auth.note ?? CUSTOM_PROVIDER_AUTH.note)),
     permitted: input.termsEvidence?.permitted ?? true,
   };
 
@@ -539,10 +540,7 @@ export function classifyConnectionError(
       retryable: true,
     };
   }
-  if (
-    code === 'SESSION_REVOKED' ||
-    code === 'SESSION_LOGGED_OUT'
-  ) {
+  if (code === 'SESSION_REVOKED' || code === 'SESSION_LOGGED_OUT') {
     return {
       code: 'SESSION_LOGGED_OUT',
       authState: 'logged-out',
@@ -591,7 +589,12 @@ export function classifyConnectionError(
       retryable: true,
     };
   }
-  if (input.httpStatus === 401 || input.httpStatus === 403 || code === 'AUTH_FAILED' || code === 'INVALID_KEY') {
+  if (
+    input.httpStatus === 401 ||
+    input.httpStatus === 403 ||
+    code === 'AUTH_FAILED' ||
+    code === 'INVALID_KEY'
+  ) {
     return {
       code: 'INVALID_KEY',
       authState: 'invalid-key',
@@ -730,7 +733,10 @@ export function routeModalityCapability(
   request: ModalityRouteRequest,
 ): ModalityRouteResolution {
   const paidCandidates = connections
-    .filter((c) => c.billable && c.authState === 'connected' && c.capabilities[request.capability].supported)
+    .filter(
+      (c) =>
+        c.billable && c.authState === 'connected' && c.capabilities[request.capability].supported,
+    )
     .map((c) => c.id);
 
   if (request.preferredConnectionId !== undefined) {
@@ -917,16 +923,23 @@ export function loadConnectionsHubSnapshot(storage: ConnectionsHubStorage): Conn
         version: 1,
         selections: {},
         corrupted: true,
-        diagnostic: 'Corrupted Connections Hub snapshot root value; failing closed to empty selection.',
+        diagnostic:
+          'Corrupted Connections Hub snapshot root value; failing closed to empty selection.',
       };
     }
     const obj = parsed as Partial<ConnectionsHubSnapshot>;
-    if (obj.version !== 1 || typeof obj.selections !== 'object' || obj.selections === null || Array.isArray(obj.selections)) {
+    if (
+      obj.version !== 1 ||
+      typeof obj.selections !== 'object' ||
+      obj.selections === null ||
+      Array.isArray(obj.selections)
+    ) {
       return {
         version: 1,
         selections: {},
         corrupted: true,
-        diagnostic: 'Corrupted Connections Hub snapshot version or selections map; failing closed to empty selection.',
+        diagnostic:
+          'Corrupted Connections Hub snapshot version or selections map; failing closed to empty selection.',
       };
     }
     const selections: Record<string, PersistedConnectionSelection> = {};
@@ -999,7 +1012,8 @@ export async function reopenConnectionsHub(input: {
   for (const base of input.connections) {
     const saved = snapshot.selections[base.id];
     let authState: ConnectionAuthState = base.authState ?? saved?.authState ?? 'connected';
-    let failureReason: ConnectionFailureDetail | undefined = base.failureReason ?? saved?.failureReason;
+    let failureReason: ConnectionFailureDetail | undefined =
+      base.failureReason ?? saved?.failureReason;
 
     if (input.credentialManager && base.category !== 'local-endpoint') {
       const check = await input.credentialManager.acquireCredential(base.id);
@@ -1013,7 +1027,10 @@ export async function reopenConnectionsHub(input: {
         } else if (check.code === 'TOKEN_EXPIRED') {
           authState = 'expired';
           failureReason = { code: 'TOKEN_EXPIRED', message: check.message, retryable: true };
-        } else if (check.code === 'CREDENTIAL_NOT_FOUND' || check.code === 'CREDENTIAL_UNAVAILABLE') {
+        } else if (
+          check.code === 'CREDENTIAL_NOT_FOUND' ||
+          check.code === 'CREDENTIAL_UNAVAILABLE'
+        ) {
           authState = 'unconfigured';
           failureReason = { code: 'NOT_CONFIGURED', message: check.message, retryable: false };
         }

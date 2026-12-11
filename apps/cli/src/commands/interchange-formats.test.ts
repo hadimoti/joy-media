@@ -1,5 +1,13 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -21,7 +29,12 @@ afterEach(() => {
 async function execCli(args: string[]) {
   let payload: unknown;
   const exitCode = await withStructuredCliOutput(
-    { emit: (value) => { payload = value; }, diagnostics: false },
+    {
+      emit: (value) => {
+        payload = value;
+      },
+      diagnostics: false,
+    },
     () => runCli(args),
   );
   return { exitCode, payload: payload as Record<string, any> };
@@ -49,7 +62,14 @@ describe('CLI project interchange multi-format round-trip & safety (XCHG-01-T3)'
       fps: 30,
       durationUs: 2_000_000,
     });
-    const clip = { id: 'clip-1', kind: 'video' as const, assetId, startUs: 0, durationUs: 1_000_000, sourceInUs: 0 };
+    const clip = {
+      id: 'clip-1',
+      kind: 'video' as const,
+      assetId,
+      startUs: 0,
+      durationUs: 1_000_000,
+      sourceInUs: 0,
+    };
     const timeline = {
       ...empty.timeline,
       compositions: {
@@ -89,7 +109,11 @@ describe('CLI project interchange multi-format round-trip & safety (XCHG-01-T3)'
         },
       },
       pluginData: { 'joy.clipObjects': { 'clip-1': 'obj-clip-1' } },
-      audio: { clips: { 'clip-1': { gain: 0.5, pan: 0, mute: false, solo: false } }, buses: [], effects: [] },
+      audio: {
+        clips: { 'clip-1': { gain: 0.5, pan: 0, mute: false, solo: false } },
+        buses: [],
+        effects: [],
+      },
       markers: [{ id: 'm1', timeUs: 500_000, label: 'نشانگر_اصلی' }],
     };
     const commit: ProjectHeadCommitRequest = {
@@ -116,21 +140,40 @@ describe('CLI project interchange multi-format round-trip & safety (XCHG-01-T3)'
     // 1. Refuse exporting inside the saved project folder
     const insideTarget = join(folderRecord.root, 'escaped.xml');
     const unsafe = await execCli([
-      'project', 'interchange', 'xmeml-export',
-      '--project', sourceId, '--sqlite-path', database,
-      '--output', insideTarget, '--json',
+      'project',
+      'interchange',
+      'xmeml-export',
+      '--project',
+      sourceId,
+      '--sqlite-path',
+      database,
+      '--output',
+      insideTarget,
+      '--json',
     ]);
     expect(unsafe.exitCode).toBe(1);
-    expect(unsafe.payload).toMatchObject({ type: 'error', code: 'PROJECT_INTERCHANGE_OUTPUT_UNSAFE' });
+    expect(unsafe.payload).toMatchObject({
+      type: 'error',
+      code: 'PROJECT_INTERCHANGE_OUTPUT_UNSAFE',
+    });
     expect(existsSync(insideTarget)).toBe(false);
 
     // 2. Full-project FCPXML 1.10+ export (without --track) + custom --report sidecar + fcpxml-import round-trip
     const fcpxmlFile = join(root, 'full-project.fcpxml');
     const customReport = join(root, 'custom-fcpxml-report.json');
     const fcpExport = await execCli([
-      'project', 'interchange', 'fcpxml-export',
-      '--project', sourceId, '--sqlite-path', database,
-      '--output', fcpxmlFile, '--report', customReport, '--json',
+      'project',
+      'interchange',
+      'fcpxml-export',
+      '--project',
+      sourceId,
+      '--sqlite-path',
+      database,
+      '--output',
+      fcpxmlFile,
+      '--report',
+      customReport,
+      '--json',
     ]);
     expect(fcpExport.exitCode).toBe(0);
     expect(existsSync(fcpxmlFile)).toBe(true);
@@ -141,28 +184,63 @@ describe('CLI project interchange multi-format round-trip & safety (XCHG-01-T3)'
     });
 
     const fcpImport = await execCli([
-      'project', 'interchange', 'fcpxml-import', fcpxmlFile,
-      '--project', 'fcp-imported', '--idempotency-key', 'fcp-k1',
-      '--projects-root', projectsRoot, '--sqlite-path', database, '--json',
+      'project',
+      'interchange',
+      'fcpxml-import',
+      fcpxmlFile,
+      '--project',
+      'fcp-imported',
+      '--idempotency-key',
+      'fcp-k1',
+      '--projects-root',
+      projectsRoot,
+      '--sqlite-path',
+      database,
+      '--json',
     ]);
     expect(fcpImport.exitCode).toBe(0);
-    expect(fcpImport.payload).toMatchObject({ kind: 'project-interchange-import-prepared', writesFiles: false });
+    expect(fcpImport.payload).toMatchObject({
+      kind: 'project-interchange-import-prepared',
+      writesFiles: false,
+    });
 
     const fcpApply = await execCli([
-      'project', 'interchange', 'fcpxml-import', fcpxmlFile,
-      '--project', 'fcp-imported', '--idempotency-key', 'fcp-k1',
-      '--projects-root', projectsRoot, '--sqlite-path', database,
-      '--apply', '--expected-archive-digest', fcpImport.payload.archiveDigest, '--json',
+      'project',
+      'interchange',
+      'fcpxml-import',
+      fcpxmlFile,
+      '--project',
+      'fcp-imported',
+      '--idempotency-key',
+      'fcp-k1',
+      '--projects-root',
+      projectsRoot,
+      '--sqlite-path',
+      database,
+      '--apply',
+      '--expected-archive-digest',
+      fcpImport.payload.archiveDigest,
+      '--json',
     ]);
     expect(fcpApply.exitCode).toBe(0);
-    expect(fcpApply.payload).toMatchObject({ kind: 'project-interchange-imported', projectId: 'fcp-imported' });
+    expect(fcpApply.payload).toMatchObject({
+      kind: 'project-interchange-imported',
+      projectId: 'fcp-imported',
+    });
 
     // 3. CapCut draft directory export with bundled media + capcut-import owning the verified bytes
     const capcutDir = join(root, 'capcut-draft');
     const ccExport = await execCli([
-      'project', 'interchange', 'capcut-export',
-      '--project', sourceId, '--sqlite-path', database,
-      '--output', capcutDir, '--json',
+      'project',
+      'interchange',
+      'capcut-export',
+      '--project',
+      sourceId,
+      '--sqlite-path',
+      database,
+      '--output',
+      capcutDir,
+      '--json',
     ]);
     expect(ccExport.exitCode).toBe(0);
     expect(existsSync(join(capcutDir, 'draft_content.json'))).toBe(true);
@@ -170,16 +248,38 @@ describe('CLI project interchange multi-format round-trip & safety (XCHG-01-T3)'
     expect(existsSync(`${capcutDir}.fidelity.json`)).toBe(true);
 
     const ccPrepare = await execCli([
-      'project', 'interchange', 'capcut-import', capcutDir,
-      '--project', 'cc-imported', '--idempotency-key', 'cc-k1',
-      '--projects-root', projectsRoot, '--sqlite-path', database, '--json',
+      'project',
+      'interchange',
+      'capcut-import',
+      capcutDir,
+      '--project',
+      'cc-imported',
+      '--idempotency-key',
+      'cc-k1',
+      '--projects-root',
+      projectsRoot,
+      '--sqlite-path',
+      database,
+      '--json',
     ]);
     expect(ccPrepare.exitCode).toBe(0);
     const ccApply = await execCli([
-      'project', 'interchange', 'capcut-import', capcutDir,
-      '--project', 'cc-imported', '--idempotency-key', 'cc-k1',
-      '--projects-root', projectsRoot, '--sqlite-path', database,
-      '--apply', '--expected-archive-digest', ccPrepare.payload.archiveDigest, '--json',
+      'project',
+      'interchange',
+      'capcut-import',
+      capcutDir,
+      '--project',
+      'cc-imported',
+      '--idempotency-key',
+      'cc-k1',
+      '--projects-root',
+      projectsRoot,
+      '--sqlite-path',
+      database,
+      '--apply',
+      '--expected-archive-digest',
+      ccPrepare.payload.archiveDigest,
+      '--json',
     ]);
     expect(ccApply.exitCode).toBe(0);
     const ccCatalog = new SqliteProjectFolderCatalog(database, { readOnly: true });
@@ -202,20 +302,56 @@ describe('CLI project interchange multi-format round-trip & safety (XCHG-01-T3)'
         duration: 1_000_000,
         canvas_config: { width: 1280, height: 720 },
         materials: {
-          videos: [{ id: 'm1', type: 'video', material_name: 'link.mp4', path: './media/link.mp4', width: 1280, height: 720, duration: 1_000_000 }],
+          videos: [
+            {
+              id: 'm1',
+              type: 'video',
+              material_name: 'link.mp4',
+              path: './media/link.mp4',
+              width: 1280,
+              height: 720,
+              duration: 1_000_000,
+            },
+          ],
           audios: [],
           texts: [],
         },
-        tracks: [{ id: 't1', type: 'video', segments: [{ id: 's1', material_id: 'm1', target_timerange: { start: 0, duration: 1_000_000 }, source_timerange: { start: 0, duration: 1_000_000 } }] }],
+        tracks: [
+          {
+            id: 't1',
+            type: 'video',
+            segments: [
+              {
+                id: 's1',
+                material_id: 'm1',
+                target_timerange: { start: 0, duration: 1_000_000 },
+                source_timerange: { start: 0, duration: 1_000_000 },
+              },
+            ],
+          },
+        ],
       }),
     );
     const evilRes = await execCli([
-      'project', 'interchange', 'capcut-import', evilDraft,
-      '--project', 'evil-proj', '--idempotency-key', 'evil-k1',
-      '--projects-root', projectsRoot, '--sqlite-path', database, '--json',
+      'project',
+      'interchange',
+      'capcut-import',
+      evilDraft,
+      '--project',
+      'evil-proj',
+      '--idempotency-key',
+      'evil-k1',
+      '--projects-root',
+      projectsRoot,
+      '--sqlite-path',
+      database,
+      '--json',
     ]);
     expect(evilRes.exitCode).toBe(1);
-    expect(evilRes.payload).toMatchObject({ type: 'error', code: 'PROJECT_INTERCHANGE_MEDIA_INVALID' });
+    expect(evilRes.payload).toMatchObject({
+      type: 'error',
+      code: 'PROJECT_INTERCHANGE_MEDIA_INVALID',
+    });
 
     // 5. Plain .otio Clip.1/Clip.2 import parity
     const otioFile = join(root, 'clip1-import.otio');
@@ -235,7 +371,11 @@ describe('CLI project interchange multi-format round-trip & safety (XCHG-01-T3)'
                 {
                   OTIO_SCHEMA: 'Clip.1',
                   name: 'Shot1',
-                  media_reference: { OTIO_SCHEMA: 'ExternalReference.1', name: 'shot1.mov', target_url: 'file:///ext/shot1.mov' },
+                  media_reference: {
+                    OTIO_SCHEMA: 'ExternalReference.1',
+                    name: 'shot1.mov',
+                    target_url: 'file:///ext/shot1.mov',
+                  },
                   source_range: {
                     OTIO_SCHEMA: 'TimeRange.1',
                     start_time: { OTIO_SCHEMA: 'RationalTime.1', value: 0, rate: 24 },
@@ -250,26 +390,58 @@ describe('CLI project interchange multi-format round-trip & safety (XCHG-01-T3)'
       }),
     );
     const otioPrep = await execCli([
-      'project', 'interchange', 'otio-import', otioFile,
-      '--project', 'otio-plain-proj', '--idempotency-key', 'otio-k1',
-      '--projects-root', projectsRoot, '--sqlite-path', database, '--json',
+      'project',
+      'interchange',
+      'otio-import',
+      otioFile,
+      '--project',
+      'otio-plain-proj',
+      '--idempotency-key',
+      'otio-k1',
+      '--projects-root',
+      projectsRoot,
+      '--sqlite-path',
+      database,
+      '--json',
     ]);
     expect(otioPrep.exitCode).toBe(0);
     const otioApply = await execCli([
-      'project', 'interchange', 'otio-import', otioFile,
-      '--project', 'otio-plain-proj', '--idempotency-key', 'otio-k1',
-      '--projects-root', projectsRoot, '--sqlite-path', database,
-      '--apply', '--expected-archive-digest', otioPrep.payload.archiveDigest, '--json',
+      'project',
+      'interchange',
+      'otio-import',
+      otioFile,
+      '--project',
+      'otio-plain-proj',
+      '--idempotency-key',
+      'otio-k1',
+      '--projects-root',
+      projectsRoot,
+      '--sqlite-path',
+      database,
+      '--apply',
+      '--expected-archive-digest',
+      otioPrep.payload.archiveDigest,
+      '--json',
     ]);
     expect(otioApply.exitCode).toBe(0);
-    expect(otioApply.payload).toMatchObject({ kind: 'project-interchange-imported', projectId: 'otio-plain-proj' });
+    expect(otioApply.payload).toMatchObject({
+      kind: 'project-interchange-imported',
+      projectId: 'otio-plain-proj',
+    });
 
     // 6. Premiere/Resolve XMEML export + fidelity sidecar + EEXIST refusal + xmeml-import
     const xmemlFile = join(root, 'sequence.xmeml.xml');
     const xmExport = await execCli([
-      'project', 'interchange', 'xmeml-export',
-      '--project', sourceId, '--sqlite-path', database,
-      '--output', xmemlFile, '--json',
+      'project',
+      'interchange',
+      'xmeml-export',
+      '--project',
+      sourceId,
+      '--sqlite-path',
+      database,
+      '--output',
+      xmemlFile,
+      '--json',
     ]);
     expect(xmExport.exitCode).toBe(0);
     expect(existsSync(xmemlFile)).toBe(true);
@@ -280,34 +452,76 @@ describe('CLI project interchange multi-format round-trip & safety (XCHG-01-T3)'
     });
 
     const xmExists = await execCli([
-      'project', 'interchange', 'xmeml-export',
-      '--project', sourceId, '--sqlite-path', database,
-      '--output', xmemlFile, '--json',
+      'project',
+      'interchange',
+      'xmeml-export',
+      '--project',
+      sourceId,
+      '--sqlite-path',
+      database,
+      '--output',
+      xmemlFile,
+      '--json',
     ]);
     expect(xmExists.exitCode).toBe(1);
-    expect(xmExists.payload).toMatchObject({ type: 'error', code: 'PROJECT_INTERCHANGE_OUTPUT_EXISTS' });
+    expect(xmExists.payload).toMatchObject({
+      type: 'error',
+      code: 'PROJECT_INTERCHANGE_OUTPUT_EXISTS',
+    });
 
     const xmPrep = await execCli([
-      'project', 'interchange', 'xmeml-import', xmemlFile,
-      '--project', 'xmeml-imported', '--idempotency-key', 'xm-k1',
-      '--projects-root', projectsRoot, '--sqlite-path', database, '--json',
+      'project',
+      'interchange',
+      'xmeml-import',
+      xmemlFile,
+      '--project',
+      'xmeml-imported',
+      '--idempotency-key',
+      'xm-k1',
+      '--projects-root',
+      projectsRoot,
+      '--sqlite-path',
+      database,
+      '--json',
     ]);
     expect(xmPrep.exitCode).toBe(0);
     const xmApply = await execCli([
-      'project', 'interchange', 'xmeml-import', xmemlFile,
-      '--project', 'xmeml-imported', '--idempotency-key', 'xm-k1',
-      '--projects-root', projectsRoot, '--sqlite-path', database,
-      '--apply', '--expected-archive-digest', xmPrep.payload.archiveDigest, '--json',
+      'project',
+      'interchange',
+      'xmeml-import',
+      xmemlFile,
+      '--project',
+      'xmeml-imported',
+      '--idempotency-key',
+      'xm-k1',
+      '--projects-root',
+      projectsRoot,
+      '--sqlite-path',
+      database,
+      '--apply',
+      '--expected-archive-digest',
+      xmPrep.payload.archiveDigest,
+      '--json',
     ]);
     expect(xmApply.exitCode).toBe(0);
-    expect(xmApply.payload).toMatchObject({ kind: 'project-interchange-imported', projectId: 'xmeml-imported' });
+    expect(xmApply.payload).toMatchObject({
+      kind: 'project-interchange-imported',
+      projectId: 'xmeml-imported',
+    });
 
     // 7. Jianying Pro draft export + bundled media + EEXIST refusal + jianying-import
     const jianyingDir = join(root, 'jianying-draft');
     const jyExport = await execCli([
-      'project', 'interchange', 'jianying-export',
-      '--project', sourceId, '--sqlite-path', database,
-      '--output', jianyingDir, '--json',
+      'project',
+      'interchange',
+      'jianying-export',
+      '--project',
+      sourceId,
+      '--sqlite-path',
+      database,
+      '--output',
+      jianyingDir,
+      '--json',
     ]);
     expect(jyExport.exitCode).toBe(0);
     expect(existsSync(join(jianyingDir, 'draft_content.json'))).toBe(true);
@@ -320,27 +534,62 @@ describe('CLI project interchange multi-format round-trip & safety (XCHG-01-T3)'
     });
 
     const jyExists = await execCli([
-      'project', 'interchange', 'jianying-export',
-      '--project', sourceId, '--sqlite-path', database,
-      '--output', jianyingDir, '--json',
+      'project',
+      'interchange',
+      'jianying-export',
+      '--project',
+      sourceId,
+      '--sqlite-path',
+      database,
+      '--output',
+      jianyingDir,
+      '--json',
     ]);
     expect(jyExists.exitCode).toBe(1);
-    expect(jyExists.payload).toMatchObject({ type: 'error', code: 'PROJECT_INTERCHANGE_OUTPUT_EXISTS' });
+    expect(jyExists.payload).toMatchObject({
+      type: 'error',
+      code: 'PROJECT_INTERCHANGE_OUTPUT_EXISTS',
+    });
 
     const jyPrep = await execCli([
-      'project', 'interchange', 'jianying-import', jianyingDir,
-      '--project', 'jy-imported', '--idempotency-key', 'jy-k1',
-      '--projects-root', projectsRoot, '--sqlite-path', database, '--json',
+      'project',
+      'interchange',
+      'jianying-import',
+      jianyingDir,
+      '--project',
+      'jy-imported',
+      '--idempotency-key',
+      'jy-k1',
+      '--projects-root',
+      projectsRoot,
+      '--sqlite-path',
+      database,
+      '--json',
     ]);
     expect(jyPrep.exitCode).toBe(0);
     const jyApply = await execCli([
-      'project', 'interchange', 'jianying-import', jianyingDir,
-      '--project', 'jy-imported', '--idempotency-key', 'jy-k1',
-      '--projects-root', projectsRoot, '--sqlite-path', database,
-      '--apply', '--expected-archive-digest', jyPrep.payload.archiveDigest, '--json',
+      'project',
+      'interchange',
+      'jianying-import',
+      jianyingDir,
+      '--project',
+      'jy-imported',
+      '--idempotency-key',
+      'jy-k1',
+      '--projects-root',
+      projectsRoot,
+      '--sqlite-path',
+      database,
+      '--apply',
+      '--expected-archive-digest',
+      jyPrep.payload.archiveDigest,
+      '--json',
     ]);
     expect(jyApply.exitCode).toBe(0);
-    expect(jyApply.payload).toMatchObject({ kind: 'project-interchange-imported', projectId: 'jy-imported' });
+    expect(jyApply.payload).toMatchObject({
+      kind: 'project-interchange-imported',
+      projectId: 'jy-imported',
+    });
     const jyCatalog = new SqliteProjectFolderCatalog(database, { readOnly: true });
     const jyRecord = jyCatalog.get('jy-imported')!;
     jyCatalog.close();
@@ -348,20 +597,40 @@ describe('CLI project interchange multi-format round-trip & safety (XCHG-01-T3)'
 
     // 8. Existing-destination EEXIST refusal for CapCut & full-project FCPXML exports
     const ccExists = await execCli([
-      'project', 'interchange', 'capcut-export',
-      '--project', sourceId, '--sqlite-path', database,
-      '--output', capcutDir, '--json',
+      'project',
+      'interchange',
+      'capcut-export',
+      '--project',
+      sourceId,
+      '--sqlite-path',
+      database,
+      '--output',
+      capcutDir,
+      '--json',
     ]);
     expect(ccExists.exitCode).toBe(1);
-    expect(ccExists.payload).toMatchObject({ type: 'error', code: 'PROJECT_INTERCHANGE_OUTPUT_EXISTS' });
+    expect(ccExists.payload).toMatchObject({
+      type: 'error',
+      code: 'PROJECT_INTERCHANGE_OUTPUT_EXISTS',
+    });
 
     const fcpExists = await execCli([
-      'project', 'interchange', 'fcpxml-export',
-      '--project', sourceId, '--sqlite-path', database,
-      '--output', fcpxmlFile, '--json',
+      'project',
+      'interchange',
+      'fcpxml-export',
+      '--project',
+      sourceId,
+      '--sqlite-path',
+      database,
+      '--output',
+      fcpxmlFile,
+      '--json',
     ]);
     expect(fcpExists.exitCode).toBe(1);
-    expect(fcpExists.payload).toMatchObject({ type: 'error', code: 'PROJECT_INTERCHANGE_OUTPUT_EXISTS' });
+    expect(fcpExists.payload).toMatchObject({
+      type: 'error',
+      code: 'PROJECT_INTERCHANGE_OUTPUT_EXISTS',
+    });
 
     // 9. Reject intra-draft ./media/../ sibling path escape & emit media-unresolved loss when referenced ./media/ file is missing on disk
     const travDraft = join(root, 'trav-capcut');
@@ -376,8 +645,24 @@ describe('CLI project interchange multi-format round-trip & safety (XCHG-01-T3)'
         canvas_config: { width: 1280, height: 720 },
         materials: {
           videos: [
-            { id: 'm-esc', type: 'video', material_name: 'esc', path: './media/../draft_content.json', width: 1280, height: 720, duration: 1_000_000 },
-            { id: 'm-miss', type: 'video', material_name: 'missing.mp4', path: './media/missing.mp4', width: 1280, height: 720, duration: 1_000_000 },
+            {
+              id: 'm-esc',
+              type: 'video',
+              material_name: 'esc',
+              path: './media/../draft_content.json',
+              width: 1280,
+              height: 720,
+              duration: 1_000_000,
+            },
+            {
+              id: 'm-miss',
+              type: 'video',
+              material_name: 'missing.mp4',
+              path: './media/missing.mp4',
+              width: 1280,
+              height: 720,
+              duration: 1_000_000,
+            },
           ],
           audios: [],
           texts: [],
@@ -388,19 +673,38 @@ describe('CLI project interchange multi-format round-trip & safety (XCHG-01-T3)'
             type: 'video',
             segments: [
               { id: 's1', material_id: 'm-esc', target_timerange: { start: 0, duration: 500_000 } },
-              { id: 's2', material_id: 'm-miss', target_timerange: { start: 500_000, duration: 500_000 } },
+              {
+                id: 's2',
+                material_id: 'm-miss',
+                target_timerange: { start: 500_000, duration: 500_000 },
+              },
             ],
           },
         ],
       }),
     );
     const travPrep = await execCli([
-      'project', 'interchange', 'capcut-import', travDraft,
-      '--project', 'trav-miss-proj', '--idempotency-key', 'trav-k1',
-      '--projects-root', projectsRoot, '--sqlite-path', database, '--json',
+      'project',
+      'interchange',
+      'capcut-import',
+      travDraft,
+      '--project',
+      'trav-miss-proj',
+      '--idempotency-key',
+      'trav-k1',
+      '--projects-root',
+      projectsRoot,
+      '--sqlite-path',
+      database,
+      '--json',
     ]);
     expect(travPrep.exitCode).toBe(0);
-    expect(travPrep.payload.timeline.assets.every((a: Record<string, unknown>) => a.relativePath === undefined || a.relativePath === './media/missing.mp4')).toBe(true);
+    expect(
+      travPrep.payload.timeline.assets.every(
+        (a: Record<string, unknown>) =>
+          a.relativePath === undefined || a.relativePath === './media/missing.mp4',
+      ),
+    ).toBe(true);
     expect(travPrep.payload.fidelityReport.lossless).toBe(false);
     expect(travPrep.payload.fidelityReport.counts.unresolvedMedia).toBeGreaterThanOrEqual(2);
     expect(travPrep.payload.losses).toEqual(
@@ -426,20 +730,51 @@ describe('CLI project interchange multi-format round-trip & safety (XCHG-01-T3)'
         duration: 1_000_000,
         canvas_config: { width: 1280, height: 720 },
         materials: {
-          videos: [{ id: 'm1', type: 'video', material_name: 'ext.mp4', path: './media/ext.mp4', width: 1280, height: 720, duration: 1_000_000 }],
+          videos: [
+            {
+              id: 'm1',
+              type: 'video',
+              material_name: 'ext.mp4',
+              path: './media/ext.mp4',
+              width: 1280,
+              height: 720,
+              duration: 1_000_000,
+            },
+          ],
           audios: [],
           texts: [],
         },
-        tracks: [{ id: 't1', type: 'video', segments: [{ id: 's1', material_id: 'm1', target_timerange: { start: 0, duration: 1_000_000 } }] }],
+        tracks: [
+          {
+            id: 't1',
+            type: 'video',
+            segments: [
+              { id: 's1', material_id: 'm1', target_timerange: { start: 0, duration: 1_000_000 } },
+            ],
+          },
+        ],
       }),
     );
     const symDirRes = await execCli([
-      'project', 'interchange', 'capcut-import', symMediaDraft,
-      '--project', 'symdir-proj', '--idempotency-key', 'symdir-k1',
-      '--projects-root', projectsRoot, '--sqlite-path', database, '--json',
+      'project',
+      'interchange',
+      'capcut-import',
+      symMediaDraft,
+      '--project',
+      'symdir-proj',
+      '--idempotency-key',
+      'symdir-k1',
+      '--projects-root',
+      projectsRoot,
+      '--sqlite-path',
+      database,
+      '--json',
     ]);
     expect(symDirRes.exitCode).toBe(1);
-    expect(symDirRes.payload).toMatchObject({ type: 'error', code: 'PROJECT_INTERCHANGE_MEDIA_INVALID' });
+    expect(symDirRes.payload).toMatchObject({
+      type: 'error',
+      code: 'PROJECT_INTERCHANGE_MEDIA_INVALID',
+    });
 
     // Standalone single-file import (!draftBaseDir) referencing ./media/clip.mp4 must emit media-unresolved and lossless: false
     const standaloneXmeml = join(root, 'standalone-media.xml');
@@ -457,16 +792,30 @@ describe('CLI project interchange multi-format round-trip & safety (XCHG-01-T3)'
 </xmeml>`,
     );
     const singleFilePrep = await execCli([
-      'project', 'interchange', 'xmeml-import', standaloneXmeml,
-      '--project', 'standalone-rel-proj', '--idempotency-key', 'single-rel-k1',
-      '--projects-root', projectsRoot, '--sqlite-path', database, '--json',
+      'project',
+      'interchange',
+      'xmeml-import',
+      standaloneXmeml,
+      '--project',
+      'standalone-rel-proj',
+      '--idempotency-key',
+      'single-rel-k1',
+      '--projects-root',
+      projectsRoot,
+      '--sqlite-path',
+      database,
+      '--json',
     ]);
     expect(singleFilePrep.exitCode).toBe(0);
     expect(singleFilePrep.payload.fidelityReport.lossless).toBe(false);
     expect(singleFilePrep.payload.fidelityReport.counts.unresolvedMedia).toBeGreaterThanOrEqual(1);
     expect(singleFilePrep.payload.losses).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ code: 'media-unresolved', assetId: 'f1', relinkHint: './media/clip.mp4' }),
+        expect.objectContaining({
+          code: 'media-unresolved',
+          assetId: 'f1',
+          relinkHint: './media/clip.mp4',
+        }),
       ]),
     );
   });

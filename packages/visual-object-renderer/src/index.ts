@@ -182,7 +182,8 @@ export function visualObjectToRenderNode(
     const text = document === undefined ? (object.text ?? '') : textDocumentText(document);
     const fill = style?.fill === undefined ? undefined : textFillToIR(style.fill);
     const color = fill?.kind === 'solid' ? fill.color : (fill?.stops[0]?.color ?? WHITE);
-    const spans = document === undefined ? undefined : textDocumentSpans(document, style, projectFontFamilies);
+    const spans =
+      document === undefined ? undefined : textDocumentSpans(document, style, projectFontFamilies);
     return {
       kind: 'text',
       id: object.id,
@@ -552,8 +553,10 @@ export function evaluateEffectInstances(
     id: e.id,
     kind: e.effectId as EffectInstanceIR['kind'],
     enabled: e.enabled,
-    params: { ...mapParamsToNumbers(sampleEffectParams(e, timeUs, propertyAnimations)),
-      ...(e.effectId === 'chroma-key' ? { screen: e.params.screen === 'blue' ? 1 : 0 } : {}) },
+    params: {
+      ...mapParamsToNumbers(sampleEffectParams(e, timeUs, propertyAnimations)),
+      ...(e.effectId === 'chroma-key' ? { screen: e.params.screen === 'blue' ? 1 : 0 } : {}),
+    },
   }));
 }
 

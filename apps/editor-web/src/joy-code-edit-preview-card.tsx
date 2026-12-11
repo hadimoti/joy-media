@@ -97,14 +97,8 @@ export function buildJoyCodeEditBeforeAfterDetails(input: {
     } else if (group.kind === 'caption' && targetId !== undefined) {
       const beforeDoc = input.beforeVisual.captionDocuments[targetId];
       const afterDoc = input.afterVisual.captionDocuments[targetId];
-      before =
-        beforeDoc === undefined
-          ? 'no captions'
-          : `${beforeDoc.segments.length} segment(s)`;
-      after =
-        afterDoc === undefined
-          ? 'removed'
-          : `${afterDoc.segments.length} segment(s)`;
+      before = beforeDoc === undefined ? 'no captions' : `${beforeDoc.segments.length} segment(s)`;
+      after = afterDoc === undefined ? 'removed' : `${afterDoc.segments.length} segment(s)`;
     }
     details.push({
       id: group.operationId,

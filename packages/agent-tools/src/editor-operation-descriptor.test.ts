@@ -401,7 +401,6 @@ describe('JOY editor operation discovery descriptor', () => {
   });
 });
 
-
 describe('KIT-01-T1 pure MCP server handshake & read-only project/target tools', () => {
   function makeReadOnlyAdapter(overrides: Partial<JoyMcpHostAdapter> = {}): JoyMcpHostAdapter {
     const allowedProjectRoot = '/confined/projects';
@@ -449,12 +448,40 @@ describe('KIT-01-T1 pure MCP server handshake & read-only project/target tools',
         },
         composition: { id: 'root', width: 640, height: 360, fps: 30, durationUs: 10_000_000 },
         tracks: [
-          { id: 'track-v1', name: 'Video 1', family: 'visual', enabled: true, locked: false, clipCount: 1 },
-          { id: 'track-c1', name: 'Captions', family: 'visual', enabled: true, locked: false, clipCount: 1 },
+          {
+            id: 'track-v1',
+            name: 'Video 1',
+            family: 'visual',
+            enabled: true,
+            locked: false,
+            clipCount: 1,
+          },
+          {
+            id: 'track-c1',
+            name: 'Captions',
+            family: 'visual',
+            enabled: true,
+            locked: false,
+            clipCount: 1,
+          },
         ],
         clips: [
-          { id: 'clip-1', compositionId: 'root', trackId: 'track-v1', kind: 'video', startUs: 0, durationUs: 5_000_000 },
-          { id: 'cap-clip-1', compositionId: 'root', trackId: 'track-c1', kind: 'caption', startUs: 0, durationUs: 4_000_000 },
+          {
+            id: 'clip-1',
+            compositionId: 'root',
+            trackId: 'track-v1',
+            kind: 'video',
+            startUs: 0,
+            durationUs: 5_000_000,
+          },
+          {
+            id: 'cap-clip-1',
+            compositionId: 'root',
+            trackId: 'track-c1',
+            kind: 'caption',
+            startUs: 0,
+            durationUs: 4_000_000,
+          },
         ],
         visualObjects: [{ id: 'title-1', kind: 'text', text: 'عنوان اولیه' }],
         captions: [{ documentId: 'doc-cap-1', clipId: 'cap-clip-1', segmentCount: 1 }],
@@ -467,8 +494,26 @@ describe('KIT-01-T1 pure MCP server handshake & read-only project/target tools',
         kind,
         offset,
         limit,
-        tracks: [{ id: 'track-v1', compositionId: 'root', name: 'Video 1', family: 'visual', enabled: true, locked: false }],
-        clips: [{ id: 'clip-1', compositionId: 'root', trackId: 'track-v1', kind: 'video', startUs: 0, durationUs: 5_000_000 }],
+        tracks: [
+          {
+            id: 'track-v1',
+            compositionId: 'root',
+            name: 'Video 1',
+            family: 'visual',
+            enabled: true,
+            locked: false,
+          },
+        ],
+        clips: [
+          {
+            id: 'clip-1',
+            compositionId: 'root',
+            trackId: 'track-v1',
+            kind: 'video',
+            startUs: 0,
+            durationUs: 5_000_000,
+          },
+        ],
         objects: [{ id: 'title-1', kind: 'text', text: 'عنوان اولیه' }],
         markers: [{ id: 'marker-1', label: 'Intro', timeUs: 1_000_000 }],
         captions: [
@@ -501,7 +546,10 @@ describe('KIT-01-T1 pure MCP server handshake & read-only project/target tools',
     };
   }
 
-  async function initServer(server: ReturnType<typeof createJoyMcpServer>, protocolVersion = '2025-03-26') {
+  async function initServer(
+    server: ReturnType<typeof createJoyMcpServer>,
+    protocolVersion = '2025-03-26',
+  ) {
     const res = await server.handleRequest({
       jsonrpc: '2.0',
       id: 1,
@@ -516,14 +564,19 @@ describe('KIT-01-T1 pure MCP server handshake & read-only project/target tools',
       protocolVersion,
       serverInfo: { name: 'joy-media', version: JOY_MCP_HOST_VERSION },
     });
-    const notify = await server.handleRequest({ jsonrpc: '2.0', method: 'notifications/initialized' });
+    const notify = await server.handleRequest({
+      jsonrpc: '2.0',
+      method: 'notifications/initialized',
+    });
     expect(notify).toBeNull();
     expect(server.getState()).toBe('ready');
   }
 
   it('fails closed before initialization and rejects unsupported protocol or incompatible/unavailable host', async () => {
     const server = createJoyMcpServer(makeReadOnlyAdapter());
-    expect(await server.handleRequest({ jsonrpc: '2.0', id: 10, method: 'tools/list' })).toMatchObject({
+    expect(
+      await server.handleRequest({ jsonrpc: '2.0', id: 10, method: 'tools/list' }),
+    ).toMatchObject({
       error: { code: -32002, data: { code: JOY_MCP_ERROR_CODES.MCP_NOT_INITIALIZED } },
     });
     expect(
@@ -649,7 +702,9 @@ describe('KIT-01-T1 pure MCP server handshake & read-only project/target tools',
     await initServer(server, '2024-11-05');
 
     const listed = await server.handleRequest({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
-    const toolNames = ((listed?.result as { tools: Array<{ name: string }> }).tools).map((t) => t.name);
+    const toolNames = (listed?.result as { tools: Array<{ name: string }> }).tools.map(
+      (t) => t.name,
+    );
     expect(toolNames).toEqual(
       expect.arrayContaining([
         'joy_capabilities',
@@ -669,7 +724,9 @@ describe('KIT-01-T1 pure MCP server handshake & read-only project/target tools',
       method: 'tools/call',
       params: { name: 'joy_capabilities', arguments: {} },
     });
-    const caps = JSON.parse(((capsCall?.result as { content: Array<{ text: string }> }).content[0]!).text);
+    const caps = JSON.parse(
+      (capsCall?.result as { content: Array<{ text: string }> }).content[0]!.text,
+    );
     expect(caps).toMatchObject({
       ok: true,
       joyVersion: JOY_MCP_HOST_VERSION,
@@ -684,9 +741,14 @@ describe('KIT-01-T1 pure MCP server handshake & read-only project/target tools',
       jsonrpc: '2.0',
       id: 4,
       method: 'tools/call',
-      params: { name: 'joy_project_open', arguments: { projectPath: '/confined/projects/demo.joyproj' } },
+      params: {
+        name: 'joy_project_open',
+        arguments: { projectPath: '/confined/projects/demo.joyproj' },
+      },
     });
-    const opened = JSON.parse(((openedCall?.result as { content: Array<{ text: string }> }).content[0]!).text);
+    const opened = JSON.parse(
+      (openedCall?.result as { content: Array<{ text: string }> }).content[0]!.text,
+    );
     expect(opened).toMatchObject({
       ok: true,
       projectId: 'proj-confined-1',
@@ -700,7 +762,9 @@ describe('KIT-01-T1 pure MCP server handshake & read-only project/target tools',
       method: 'tools/call',
       params: { name: 'joy_project_inspect', arguments: { projectId: 'proj-confined-1' } },
     });
-    const inspected = JSON.parse(((inspectCall?.result as { content: Array<{ text: string }> }).content[0]!).text);
+    const inspected = JSON.parse(
+      (inspectCall?.result as { content: Array<{ text: string }> }).content[0]!.text,
+    );
     expect(inspected).toMatchObject({
       ok: true,
       title: 'طرح آزمایشی فارسی',
@@ -713,15 +777,25 @@ describe('KIT-01-T1 pure MCP server handshake & read-only project/target tools',
       jsonrpc: '2.0',
       id: 6,
       method: 'tools/call',
-      params: { name: 'joy_targets_discover', arguments: { projectId: 'proj-confined-1', kind: 'all', limit: 25 } },
+      params: {
+        name: 'joy_targets_discover',
+        arguments: { projectId: 'proj-confined-1', kind: 'all', limit: 25 },
+      },
     });
-    const discovered = JSON.parse(((targetsCall?.result as { content: Array<{ text: string }> }).content[0]!).text);
+    const discovered = JSON.parse(
+      (targetsCall?.result as { content: Array<{ text: string }> }).content[0]!.text,
+    );
     expect(discovered).toMatchObject({
       ok: true,
       clips: [expect.objectContaining({ id: 'clip-1' })],
       markers: [expect.objectContaining({ id: 'marker-1' })],
       captions: [expect.objectContaining({ documentId: 'doc-cap-1' })],
-      scenes: [expect.objectContaining({ sceneId: 'scene-1', nodes: [expect.objectContaining({ id: 'node-cube' })] })],
+      scenes: [
+        expect.objectContaining({
+          sceneId: 'scene-1',
+          nodes: [expect.objectContaining({ id: 'node-cube' })],
+        }),
+      ],
     });
   });
 
@@ -740,7 +814,9 @@ describe('KIT-01-T1 pure MCP server handshake & read-only project/target tools',
         jsonrpc: '2.0',
         id: 20,
         method: 'tools/call',
-        params: JSON.parse('{"name":"joy_project_open","arguments":{"projectId":"p1","__proto__":{"polluted":true}}}'),
+        params: JSON.parse(
+          '{"name":"joy_project_open","arguments":{"projectId":"p1","__proto__":{"polluted":true}}}',
+        ),
       }),
     );
     expect(protoRes).toMatchObject({

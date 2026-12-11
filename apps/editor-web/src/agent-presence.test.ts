@@ -379,10 +379,8 @@ describe('AgentPresenceOverlay live flight & workspace fidelity (AI-03-T2)', () 
       });
     });
 
-    const overlay = () =>
-      fixture.container.querySelector<HTMLElement>('.joy-presence-overlay');
-    const logoImg = () =>
-      fixture.container.querySelector<HTMLImageElement>('.joy-moving-logo-img');
+    const overlay = () => fixture.container.querySelector<HTMLElement>('.joy-presence-overlay');
+    const logoImg = () => fixture.container.querySelector<HTMLImageElement>('.joy-moving-logo-img');
 
     expect(overlay()).not.toBeNull();
     expect(overlay()!.style.pointerEvents).toBe('none');
@@ -610,8 +608,7 @@ describe('AgentPresenceOverlay live flight & workspace fidelity (AI-03-T2)', () 
       vi.advanceTimersByTime(310);
     });
 
-    const overlay = () =>
-      fixture.container.querySelector<HTMLElement>('.joy-presence-overlay');
+    const overlay = () => fixture.container.querySelector<HTMLElement>('.joy-presence-overlay');
     const monitorAnchor = anchorPointForSurface(fixture.rects.monitor, 'monitor');
     expect(Number(overlay()!.dataset.presenceX)).toBeCloseTo(monitorAnchor.x, -1);
 
@@ -715,7 +712,9 @@ describe('AgentPresenceOverlay live flight & workspace fidelity (AI-03-T2)', () 
         toJSON: () => r,
       });
     }
-    const captionsBtn = container.querySelector<HTMLElement>('button[data-feature-tool="captions"]')!;
+    const captionsBtn = container.querySelector<HTMLElement>(
+      'button[data-feature-tool="captions"]',
+    )!;
     const captionsScrollSpy = vi.fn();
     captionsBtn.scrollIntoView = captionsScrollSpy;
     captionsBtn.getBoundingClientRect = () => ({

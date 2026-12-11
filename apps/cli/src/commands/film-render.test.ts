@@ -597,8 +597,8 @@ describe('S4 film workprint, master & anti-stall qualification', () => {
       params: {},
     });
     const toolNames = (
-      (toolsList as { result: { tools: Array<{ name: string }> } }).result.tools
-    ).map((t) => t.name);
+      toolsList as { result: { tools: Array<{ name: string }> } }
+    ).result.tools.map((t) => t.name);
     expect(toolNames).toEqual([...JOY_MCP_TOOL_NAMES]);
     expect(toolNames).toHaveLength(9);
 
@@ -669,7 +669,10 @@ describe('S4 film workprint, master & anti-stall qualification', () => {
       fpsNum: 24,
       fpsDen: 1,
     });
-    const plan = planFilmProgramAndRange(bundle as never, { preset: 'workprint', quality: 'standard' });
+    const plan = planFilmProgramAndRange(bundle as never, {
+      preset: 'workprint',
+      quality: 'standard',
+    });
     const events = extractTextOverlayEvents(bundle as never, plan);
     const capEvent = events.find((e) => e.id.startsWith('caption:'));
     expect(capEvent).toBeDefined();
@@ -678,7 +681,9 @@ describe('S4 film workprint, master & anti-stall qualification', () => {
 
     const predecoded = await predecodeMediaAssetsAndAudio(bundle as never, undefined);
     // Strip 3D scene clip & background shape so pixel probe measures caption backing rect purely over [0,0,0].
-    const visualRecord = bundle.visual as unknown as { readonly visualObjects: Record<string, unknown> };
+    const visualRecord = bundle.visual as unknown as {
+      readonly visualObjects: Record<string, unknown>;
+    };
     const cleanCanvasBundle = {
       ...bundle,
       visual: {
@@ -687,8 +692,20 @@ describe('S4 film workprint, master & anti-stall qualification', () => {
         visualObjects: { 'title-en': visualRecord.visualObjects['title-en'] },
       },
     };
-    const frame89 = composeFilmFrameAtIndex(cleanCanvasBundle as never, plan, predecoded, events, 89);
-    const frame90 = composeFilmFrameAtIndex(cleanCanvasBundle as never, plan, predecoded, events, 90);
+    const frame89 = composeFilmFrameAtIndex(
+      cleanCanvasBundle as never,
+      plan,
+      predecoded,
+      events,
+      89,
+    );
+    const frame90 = composeFilmFrameAtIndex(
+      cleanCanvasBundle as never,
+      plan,
+      predecoded,
+      events,
+      90,
+    );
     const cx = Math.round(capEvent!.xCenterPx);
     const cy = Math.round(capEvent!.yCenterPx);
     const off = (cy * plan.dimensions.width + cx) * 4;
@@ -704,7 +721,10 @@ describe('S4 film workprint, master & anti-stall qualification', () => {
       fpsNum: 24,
       fpsDen: 1,
     });
-    const plan = planFilmProgramAndRange(bundle as never, { preset: 'workprint', quality: 'standard' });
+    const plan = planFilmProgramAndRange(bundle as never, {
+      preset: 'workprint',
+      quality: 'standard',
+    });
     const script = buildAssSubtitleScript(plan, [
       {
         id: 'cap-subcs',
@@ -745,7 +765,13 @@ describe('S4 film workprint, master & anti-stall qualification', () => {
     });
     store.close();
 
-    const cliBin = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'joy-media.mjs');
+    const cliBin = resolve(
+      dirname(fileURLToPath(import.meta.url)),
+      '..',
+      '..',
+      'bin',
+      'joy-media.mjs',
+    );
     const timeoutOut = join(outRoot, 'wp-timeout.mp4');
     mkdirSync(join(sandbox, 'temp'), { recursive: true });
     let stdout = '';
@@ -790,7 +816,12 @@ describe('S4 film workprint, master & anti-stall qualification', () => {
     }
 
     expect(exitCode).toBe(1);
-    const payload = JSON.parse(stdout) as { ok: boolean; code?: string; errorCode?: string; partialFilePresent?: boolean };
+    const payload = JSON.parse(stdout) as {
+      ok: boolean;
+      code?: string;
+      errorCode?: string;
+      partialFilePresent?: boolean;
+    };
     expect(payload.ok).toBe(false);
     expect(payload.code).toBe('RENDER_TIMEOUT');
     expect(payload.errorCode).toBe('RENDER_TIMEOUT');
@@ -817,15 +848,23 @@ describe('S4 film workprint, master & anti-stall qualification', () => {
       idempotencyKey: 'replay-cancelled-key',
     });
     // Wait briefly or cancel cleanly, then force terminal states in SQLite to test exact replay mapping.
-    await deliverOrStatusFilmJob({ sqlitePath, jobId: subFail.jobId, cancel: true }).catch(() => {});
-    await deliverOrStatusFilmJob({ sqlitePath, jobId: subCancel.jobId, cancel: true }).catch(() => {});
+    await deliverOrStatusFilmJob({ sqlitePath, jobId: subFail.jobId, cancel: true }).catch(
+      () => {},
+    );
+    await deliverOrStatusFilmJob({ sqlitePath, jobId: subCancel.jobId, cancel: true }).catch(
+      () => {},
+    );
     const rawDb = new DatabaseSync(sqlitePath);
     try {
       rawDb
-        .prepare("UPDATE local_film_jobs SET status = 'failed', error_code = 'ENOSPC', error_message = 'Disk full' WHERE job_id = ?")
+        .prepare(
+          "UPDATE local_film_jobs SET status = 'failed', error_code = 'ENOSPC', error_message = 'Disk full' WHERE job_id = ?",
+        )
         .run(subFail.jobId);
       rawDb
-        .prepare("UPDATE local_film_jobs SET status = 'cancelled', error_code = 'JOB_CANCELED', error_message = 'User cancelled' WHERE job_id = ?")
+        .prepare(
+          "UPDATE local_film_jobs SET status = 'cancelled', error_code = 'JOB_CANCELED', error_message = 'User cancelled' WHERE job_id = ?",
+        )
         .run(subCancel.jobId);
     } finally {
       rawDb.close();
@@ -953,8 +992,20 @@ describe('S4 film workprint, master & anti-stall qualification', () => {
 
     const walkBundle = makeBundle('walk');
     const gestureBundle = makeBundle('gesture');
-    const planWalk = planFilmProgramAndRange(walkBundle, { preset: 'workprint', startSec: 0, endSec: 2, width: 320, height: 180 });
-    const planGest = planFilmProgramAndRange(gestureBundle, { preset: 'workprint', startSec: 0, endSec: 2, width: 320, height: 180 });
+    const planWalk = planFilmProgramAndRange(walkBundle, {
+      preset: 'workprint',
+      startSec: 0,
+      endSec: 2,
+      width: 320,
+      height: 180,
+    });
+    const planGest = planFilmProgramAndRange(gestureBundle, {
+      preset: 'workprint',
+      startSec: 0,
+      endSec: 2,
+      width: 320,
+      height: 180,
+    });
     const emptyPredecoded = {
       images: new Map(),
       audioStereo: new Map(),

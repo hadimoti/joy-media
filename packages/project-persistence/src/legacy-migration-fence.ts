@@ -2,7 +2,10 @@ import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
-import { syncVerifiedPreMigrationBackupForFence, verifyPreMigrationSqliteBackup } from './sqlite-backup.js';
+import {
+  syncVerifiedPreMigrationBackupForFence,
+  verifyPreMigrationSqliteBackup,
+} from './sqlite-backup.js';
 
 /**
  * Low-level source fence. The caller must hold a write transaction, derive every
@@ -379,9 +382,11 @@ export function installLegacyMigrationFence(
       ) {
         throw new Error('Legacy project already has a different owner or fence.');
       }
-      syncVerifiedPreMigrationBackupForFence(verifyPreMigrationSqliteBackup(input.backupDir, {
-        expectedManifestSha256: input.expectedManifestSha256,
-      }));
+      syncVerifiedPreMigrationBackupForFence(
+        verifyPreMigrationSqliteBackup(input.backupDir, {
+          expectedManifestSha256: input.expectedManifestSha256,
+        }),
+      );
       db.exec('RELEASE joy_legacy_fence_install');
       return { replayed: true };
     }
@@ -392,9 +397,11 @@ export function installLegacyMigrationFence(
     );
     const insertAsset = db.prepare(`INSERT INTO ${ASSETS} VALUES (?, ?)`);
     for (const assetId of sortedAssets) insertAsset.run(input.projectId, assetId);
-    syncVerifiedPreMigrationBackupForFence(verifyPreMigrationSqliteBackup(input.backupDir, {
-      expectedManifestSha256: input.expectedManifestSha256,
-    }));
+    syncVerifiedPreMigrationBackupForFence(
+      verifyPreMigrationSqliteBackup(input.backupDir, {
+        expectedManifestSha256: input.expectedManifestSha256,
+      }),
+    );
     db.exec('RELEASE joy_legacy_fence_install');
     return { replayed: false };
   } catch (error) {
@@ -501,11 +508,14 @@ function buildFenceTriggerSpec(table: (typeof FENCE_PROTECTED_TABLES)[number]) {
 }
 
 function tableColumnsLower(db: DatabaseSync, table: string): readonly string[] {
-  return (db.prepare(`PRAGMA table_xinfo(${quoteIdentifier(table)})`).all() as Array<{ name: string }>)
-    .map((col) => col.name.toLowerCase());
+  return (
+    db.prepare(`PRAGMA table_xinfo(${quoteIdentifier(table)})`).all() as Array<{ name: string }>
+  ).map((col) => col.name.toLowerCase());
 }
 
-function presentFenceProtectedTables(db: DatabaseSync): Array<(typeof FENCE_PROTECTED_TABLES)[number]> {
+function presentFenceProtectedTables(
+  db: DatabaseSync,
+): Array<(typeof FENCE_PROTECTED_TABLES)[number]> {
   const present: Array<(typeof FENCE_PROTECTED_TABLES)[number]> = [];
   for (const table of FENCE_PROTECTED_TABLES) {
     const sql = schemaSql(db, 'table', table);
@@ -522,10 +532,15 @@ function presentFenceProtectedTables(db: DatabaseSync): Array<(typeof FENCE_PROT
   return present;
 }
 
-function validateFenceSafetyOnDatabase(db: DatabaseSync): Array<(typeof FENCE_PROTECTED_TABLES)[number]> {
+function validateFenceSafetyOnDatabase(
+  db: DatabaseSync,
+): Array<(typeof FENCE_PROTECTED_TABLES)[number]> {
   const present = presentFenceProtectedTables(db);
   if (present.length === 0) {
-    throw new LegacyMigrationFenceError('UNSAFE_SCHEMA', 'Legacy database has no supported project tables.');
+    throw new LegacyMigrationFenceError(
+      'UNSAFE_SCHEMA',
+      'Legacy database has no supported project tables.',
+    );
   }
   const sourceTables = db
     .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
@@ -574,10 +589,14 @@ export function computeLegacyProjectFenceDigest(
     const schema = schemaSql(db, 'table', table);
     let rows: unknown[] = [];
     if (table === 'local_assets') {
-      const stmt = db.prepare(`SELECT * FROM ${quoteIdentifier(table)} WHERE asset_id = ? ORDER BY rowid`);
+      const stmt = db.prepare(
+        `SELECT * FROM ${quoteIdentifier(table)} WHERE asset_id = ? ORDER BY rowid`,
+      );
       rows = sortedAssets.map((assetId) => ({ assetId, rows: stmt.all(assetId) }));
     } else {
-      rows = db.prepare(`SELECT * FROM ${quoteIdentifier(table)} WHERE project_id = ? ORDER BY rowid`).all(projectId);
+      rows = db
+        .prepare(`SELECT * FROM ${quoteIdentifier(table)} WHERE project_id = ? ORDER BY rowid`)
+        .all(projectId);
     }
     tableData.push({ table, schema, rows });
   }
@@ -588,7 +607,9 @@ export function computeLegacyProjectFenceDigest(
       : undefined;
   const fenceAssets =
     schemaSql(db, 'table', ASSETS) !== undefined
-      ? db.prepare(`SELECT asset_id FROM ${ASSETS} WHERE project_id = ? ORDER BY asset_id`).all(projectId)
+      ? db
+          .prepare(`SELECT asset_id FROM ${ASSETS} WHERE project_id = ? ORDER BY asset_id`)
+          .all(projectId)
       : [];
   const triggers = db
     .prepare(
@@ -599,7 +620,10 @@ export function computeLegacyProjectFenceDigest(
     .all(...present);
 
   return createHash('sha256')
-    .update(JSON.stringify({ projectId, sortedAssets, tableData, fenceRow, fenceAssets, triggers }), 'utf8')
+    .update(
+      JSON.stringify({ projectId, sortedAssets, tableData, fenceRow, fenceAssets, triggers }),
+      'utf8',
+    )
     .digest('hex');
 }
 
@@ -673,7 +697,10 @@ export function installLegacyProjectSourceFence(
   input: LegacyProjectFenceInput,
 ): { readonly replayed: boolean; readonly metadata: LegacyProjectFenceMetadata } {
   if (!db.isTransaction) {
-    throw new LegacyMigrationFenceError('TX_REQUIRED', 'Legacy migration fence requires an active write transaction.');
+    throw new LegacyMigrationFenceError(
+      'TX_REQUIRED',
+      'Legacy migration fence requires an active write transaction.',
+    );
   }
   const sync = db.prepare('PRAGMA synchronous').get()?.['synchronous'];
   const journalMode = db.prepare('PRAGMA journal_mode').get()?.['journal_mode'];
@@ -690,7 +717,10 @@ export function installLegacyProjectSourceFence(
     !/^[a-f0-9]{64}$/u.test(input.expectedManifestSha256) ||
     !/^[a-f0-9]{64}$/u.test(input.preFenceSourceSha256)
   ) {
-    throw new LegacyMigrationFenceError('INVALID_INPUT', 'Invalid legacy project fence parameters.');
+    throw new LegacyMigrationFenceError(
+      'INVALID_INPUT',
+      'Invalid legacy project fence parameters.',
+    );
   }
 
   let backup;
@@ -722,7 +752,8 @@ export function installLegacyProjectSourceFence(
     const existingMetadata = readLegacyProjectFenceMetadataRow(db, input.projectId);
     const hasPriorFenceRow =
       schemaSql(db, 'table', PROJECTS) !== undefined &&
-      db.prepare(`SELECT 1 FROM ${PROJECTS} WHERE project_id = ?`).get(input.projectId) !== undefined;
+      db.prepare(`SELECT 1 FROM ${PROJECTS} WHERE project_id = ?`).get(input.projectId) !==
+        undefined;
 
     if (hasPriorFenceRow || existingMetadata !== undefined) {
       if (
@@ -752,7 +783,11 @@ export function installLegacyProjectSourceFence(
 
     const existingTriggers = db
       .prepare("SELECT name, tbl_name, sql FROM sqlite_schema WHERE type = 'trigger'")
-      .all() as Array<{ readonly name: unknown; readonly tbl_name: unknown; readonly sql: unknown }>;
+      .all() as Array<{
+      readonly name: unknown;
+      readonly tbl_name: unknown;
+      readonly sql: unknown;
+    }>;
 
     const snapshot = new DatabaseSync(`${pathToFileURL(backup.snapshotDbPath).href}?immutable=1`, {
       readOnly: true,
@@ -823,17 +858,26 @@ export function installLegacyProjectSourceFence(
     if (existingProjectsSchema === undefined) {
       db.exec(projectTableSql);
     } else if (existingProjectsSchema !== projectTableSql) {
-      throw new LegacyMigrationFenceError('UNSAFE_SCHEMA', 'Incompatible legacy fence table schema.');
+      throw new LegacyMigrationFenceError(
+        'UNSAFE_SCHEMA',
+        'Incompatible legacy fence table schema.',
+      );
     }
     if (existingAssetsSchema === undefined) {
       db.exec(assetTableSql);
     } else if (existingAssetsSchema !== assetTableSql) {
-      throw new LegacyMigrationFenceError('UNSAFE_SCHEMA', 'Incompatible legacy fence assets schema.');
+      throw new LegacyMigrationFenceError(
+        'UNSAFE_SCHEMA',
+        'Incompatible legacy fence assets schema.',
+      );
     }
     if (existingMetadataSchema === undefined) {
       db.exec(fenceMetadataTableSql);
     } else if (existingMetadataSchema !== fenceMetadataTableSql) {
-      throw new LegacyMigrationFenceError('UNSAFE_SCHEMA', 'Incompatible legacy fence metadata schema.');
+      throw new LegacyMigrationFenceError(
+        'UNSAFE_SCHEMA',
+        'Incompatible legacy fence metadata schema.',
+      );
     }
 
     for (const spec of expectedTriggerSpecs) {
@@ -842,12 +886,12 @@ export function installLegacyProjectSourceFence(
       }
     }
 
-    db.prepare(`INSERT INTO ${PROJECTS} (project_id, owner_token, backup_manifest_sha256) VALUES (?, ?, ?)`).run(
-      input.projectId,
-      input.ownerToken,
-      input.expectedManifestSha256,
+    db.prepare(
+      `INSERT INTO ${PROJECTS} (project_id, owner_token, backup_manifest_sha256) VALUES (?, ?, ?)`,
+    ).run(input.projectId, input.ownerToken, input.expectedManifestSha256);
+    const insertAsset = db.prepare(
+      `INSERT OR IGNORE INTO ${ASSETS} (project_id, asset_id) VALUES (?, ?)`,
     );
-    const insertAsset = db.prepare(`INSERT OR IGNORE INTO ${ASSETS} (project_id, asset_id) VALUES (?, ?)`);
     for (const assetId of sortedAssets) {
       insertAsset.run(input.projectId, assetId);
     }
@@ -954,9 +998,12 @@ export function verifyLegacyProjectFenceIntegrity(
     const present = presentFenceProtectedTables(db);
     const fenceRow =
       schemaSql(db, 'table', PROJECTS) !== undefined
-        ? (db.prepare(`SELECT owner_token, backup_manifest_sha256 FROM ${PROJECTS} WHERE project_id = ?`).get(expected.projectId) as
-            | { readonly owner_token: unknown; readonly backup_manifest_sha256: unknown }
-            | undefined)
+        ? (db
+            .prepare(
+              `SELECT owner_token, backup_manifest_sha256 FROM ${PROJECTS} WHERE project_id = ?`,
+            )
+            .get(expected.projectId) as
+            { readonly owner_token: unknown; readonly backup_manifest_sha256: unknown } | undefined)
         : undefined;
     const metadata = readLegacyProjectFenceMetadataRow(db, expected.projectId);
     if (fenceRow === undefined || metadata === undefined) {
@@ -969,7 +1016,8 @@ export function verifyLegacyProjectFenceIntegrity(
       fenceRow.backup_manifest_sha256 !== expected.expectedManifestSha256 ||
       metadata.backupManifestSha256 !== expected.expectedManifestSha256 ||
       (expected.ownerToken !== undefined &&
-        (fenceRow.owner_token !== expected.ownerToken || metadata.ownerToken !== expected.ownerToken))
+        (fenceRow.owner_token !== expected.ownerToken ||
+          metadata.ownerToken !== expected.ownerToken))
     ) {
       return {
         ok: false,
@@ -986,7 +1034,11 @@ export function verifyLegacyProjectFenceIntegrity(
         }
       }
     }
-    const currentDigest = computeLegacyProjectFenceDigest(db, expected.projectId, expected.expectedAssetIds);
+    const currentDigest = computeLegacyProjectFenceDigest(
+      db,
+      expected.projectId,
+      expected.expectedAssetIds,
+    );
     if (
       currentDigest !== metadata.postFenceDigest ||
       (expected.expectedPostFenceDigest !== undefined &&
@@ -1024,7 +1076,10 @@ export function updateLegacyProjectFenceState(
   },
 ): boolean {
   if (!db.isTransaction) {
-    throw new LegacyMigrationFenceError('TX_REQUIRED', 'Fence state update requires an active write transaction.');
+    throw new LegacyMigrationFenceError(
+      'TX_REQUIRED',
+      'Fence state update requires an active write transaction.',
+    );
   }
   const existing = readLegacyProjectFenceMetadataRow(db, input.projectId);
   if (
@@ -1041,6 +1096,12 @@ export function updateLegacyProjectFenceState(
           SET migration_state = ?, updated_at = ?
         WHERE project_id = ? AND owner_token = ? AND post_fence_digest = ?`,
     )
-    .run(input.migrationState, updatedAt, input.projectId, input.ownerToken, input.expectedPostFenceDigest);
+    .run(
+      input.migrationState,
+      updatedAt,
+      input.projectId,
+      input.ownerToken,
+      input.expectedPostFenceDigest,
+    );
   return result.changes === 1;
 }

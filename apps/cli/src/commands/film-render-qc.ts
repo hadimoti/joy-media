@@ -8,13 +8,7 @@ export const DEFAULT_MAX_WORKPRINT_SEAM_FRAMES = 12;
 export const DEFAULT_MAX_WORKPRINT_TEXT_CROPS = 2;
 
 export type WorkprintSeamReason =
-  | 'first'
-  | 'last'
-  | 'cut-out'
-  | 'cut-in'
-  | 'proof'
-  | 'fastest-motion'
-  | 'smallest-text';
+  'first' | 'last' | 'cut-out' | 'cut-in' | 'proof' | 'fastest-motion' | 'smallest-text';
 
 export interface WorkprintSeamEntry {
   readonly frameIndex: number;
@@ -174,11 +168,15 @@ export function selectWorkprintSeamFrames(
   }
 
   const anchorIndices = new Set<number>([0, frameCount - 1, proofFrameIndex]);
-  const anchors = allCandidates.filter((entry) => anchorIndices.has(entry.frameIndex)).slice(0, cap);
+  const anchors = allCandidates
+    .filter((entry) => anchorIndices.has(entry.frameIndex))
+    .slice(0, cap);
   const kept = new Set<number>(anchors.map((a) => a.frameIndex));
   const remainingPool = allCandidates
     .filter((entry) => !kept.has(entry.frameIndex))
-    .sort((a, b) => SEAM_PRIORITY[a.reason] - SEAM_PRIORITY[b.reason] || a.frameIndex - b.frameIndex);
+    .sort(
+      (a, b) => SEAM_PRIORITY[a.reason] - SEAM_PRIORITY[b.reason] || a.frameIndex - b.frameIndex,
+    );
 
   const slotsLeft = Math.max(0, cap - anchors.length);
   for (const candidate of remainingPool.slice(0, slotsLeft)) {
@@ -442,10 +440,13 @@ async function runToolCollectStdout(
   } else {
     abortSignal?.addEventListener('abort', onAbort, { once: true });
   }
-  const deadlineTimer = setTimeout(() => {
-    aborted = true;
-    void managed.terminate({ graceMs: 500 });
-  }, Math.max(500, timeoutMs));
+  const deadlineTimer = setTimeout(
+    () => {
+      aborted = true;
+      void managed.terminate({ graceMs: 500 });
+    },
+    Math.max(500, timeoutMs),
+  );
   deadlineTimer.unref?.();
 
   managed.child.stdout?.on('data', (chunk: Buffer) => {
@@ -462,9 +463,7 @@ async function runToolCollectStdout(
       throw new Error(`TOOL_ABORTED_OR_TIMEOUT: ${executable} aborted (${stderrText.trim()})`);
     }
     if (outcome.code !== 0) {
-      throw new Error(
-        `TOOL_FAILED (${outcome.code}): ${executable} failed: ${stderrText.trim()}`,
-      );
+      throw new Error(`TOOL_FAILED (${outcome.code}): ${executable} failed: ${stderrText.trim()}`);
     }
     return Buffer.concat(chunks);
   } finally {
@@ -482,7 +481,10 @@ async function runToolCollectStdout(
   }
 }
 
-function parseRationalFraction(raw: string | undefined): { readonly num: number; readonly den: number } {
+function parseRationalFraction(raw: string | undefined): {
+  readonly num: number;
+  readonly den: number;
+} {
   if (!raw) return { num: 24, den: 1 };
   const parts = raw.split('/');
   const num = Number(parts[0]);
@@ -563,7 +565,8 @@ export async function probeAndDecodeClosedMp4(input: {
       : Math.round(Number(vStream.start_time ?? '0') * 1_000_000);
   const videoEndPtsUs =
     typeof vStream.duration_ts === 'number'
-      ? videoFirstPtsUs + Math.round((vStream.duration_ts * 1_000_000 * timeBase.num) / timeBase.den)
+      ? videoFirstPtsUs +
+        Math.round((vStream.duration_ts * 1_000_000 * timeBase.num) / timeBase.den)
       : Math.round(Number(vStream.duration ?? '0') * 1_000_000);
 
   const audioChannels = aStream?.channels ?? 0;
@@ -581,7 +584,20 @@ export async function probeAndDecodeClosedMp4(input: {
   if (aStream !== undefined) {
     const pcmOut = await runToolCollectStdout(
       'ffmpeg',
-      ['-v', 'error', '-i', input.mp4Path, '-vn', '-f', 'f32le', '-ac', '2', '-ar', String(audioSampleRate), 'pipe:1'],
+      [
+        '-v',
+        'error',
+        '-i',
+        input.mp4Path,
+        '-vn',
+        '-f',
+        'f32le',
+        '-ac',
+        '2',
+        '-ar',
+        String(audioSampleRate),
+        'pipe:1',
+      ],
       remaining(),
       input.abortSignal,
     );
@@ -643,7 +659,10 @@ export async function probeAndDecodeClosedMp4(input: {
         proofFramePath = seamPath;
       }
     } else if (frameIndex === seamSelection.proofFrameIndex) {
-      const proofPath = join(input.artifactDir, `${input.prefix}proof-${String(frameIndex).padStart(4, '0')}.png`);
+      const proofPath = join(
+        input.artifactDir,
+        `${input.prefix}proof-${String(frameIndex).padStart(4, '0')}.png`,
+      );
       writeAtomicBuffer(proofPath, encodeRgbaToPng(width, height, frameRgba));
       proofFramePath = proofPath;
     }
@@ -669,7 +688,19 @@ export async function probeAndDecodeClosedMp4(input: {
   await new Promise<void>((resolveDecode, rejectDecode) => {
     const managed = spawnManagedTreeProcess(
       'ffmpeg',
-      ['-v', 'error', '-i', input.mp4Path, '-map', '0:v:0', '-f', 'rawvideo', '-pix_fmt', 'rgba', 'pipe:1'],
+      [
+        '-v',
+        'error',
+        '-i',
+        input.mp4Path,
+        '-map',
+        '0:v:0',
+        '-f',
+        'rawvideo',
+        '-pix_fmt',
+        'rgba',
+        'pipe:1',
+      ],
       { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true },
     );
     let stderrText = '';
@@ -705,7 +736,8 @@ export async function probeAndDecodeClosedMp4(input: {
         actualDecodedFrames += 1;
         offset += frameByteSize;
       }
-      leftover = offset < combined.length ? Buffer.from(combined.subarray(offset)) : Buffer.alloc(0);
+      leftover =
+        offset < combined.length ? Buffer.from(combined.subarray(offset)) : Buffer.alloc(0);
     });
 
     void managed.exitPromise.then((outcome) => {

@@ -17,28 +17,40 @@ const {
 const IPC_ENDPOINT = 'joy-desktop-ipc';
 const DROP_AUTH_WINDOW_MS = 2000;
 const TEST_API_BASE_ARGUMENT = '--joy-media-test-api-base-url=';
-const enabledChannels = Object.freeze(IPC_CHANNELS.filter(
-  (channel) => channel !== 'desktop.media.project.folder.paired-title' ||
-    process.argv.includes('--joy-media-paired-title'),
-));
+const enabledChannels = Object.freeze(
+  IPC_CHANNELS.filter(
+    (channel) =>
+      channel !== 'desktop.media.project.folder.paired-title' ||
+      process.argv.includes('--joy-media-paired-title'),
+  ),
+);
 let authorizedDrop;
 let voiceoverClick = false;
 let voiceoverClickSerial = 0;
 
 // Only a real activation of the recorder button can arm the synchronous bridge.
 // Clear the marker at the end of the event turn, even if the renderer never uses it.
-window.addEventListener('click', (event) => {
-  voiceoverClick = false;
-  const serial = ++voiceoverClickSerial;
-  if (process.isMainFrame !== true || event.isTrusted !== true ||
-      !event.target || typeof event.target.closest !== 'function') return;
-  const button = event.target.closest('button[data-joy-voiceover-record="true"]');
-  if (!button || button.disabled) return;
-  voiceoverClick = true;
-  setTimeout(() => {
-    if (voiceoverClickSerial === serial) voiceoverClick = false;
-  }, 0);
-}, true);
+window.addEventListener(
+  'click',
+  (event) => {
+    voiceoverClick = false;
+    const serial = ++voiceoverClickSerial;
+    if (
+      process.isMainFrame !== true ||
+      event.isTrusted !== true ||
+      !event.target ||
+      typeof event.target.closest !== 'function'
+    )
+      return;
+    const button = event.target.closest('button[data-joy-voiceover-record="true"]');
+    if (!button || button.disabled) return;
+    voiceoverClick = true;
+    setTimeout(() => {
+      if (voiceoverClickSerial === serial) voiceoverClick = false;
+    }, 0);
+  },
+  true,
+);
 
 /** @param {unknown} file */
 function droppedFileEntry(file) {
@@ -171,11 +183,19 @@ contextBridge.exposeInMainWorld('joyDesktop', {
     if (process.isMainFrame !== true) return false;
     let state = 'unknown';
     try {
-      state = window.localStorage.getItem('joy-media.agent-policy.v2') === null &&
-        window.localStorage.getItem('joy-media.agent-settings.v1') === null ? 'absent' : 'existing';
-    } catch { /* An unreadable policy is never fresh authority. */ }
-    try { return ipcRenderer.sendSync('joy-desktop-fresh-agent-policy', state) === true; }
-    catch { return false; }
+      state =
+        window.localStorage.getItem('joy-media.agent-policy.v2') === null &&
+        window.localStorage.getItem('joy-media.agent-settings.v1') === null
+          ? 'absent'
+          : 'existing';
+    } catch {
+      /* An unreadable policy is never fresh authority. */
+    }
+    try {
+      return ipcRenderer.sendSync('joy-desktop-fresh-agent-policy', state) === true;
+    } catch {
+      return false;
+    }
   },
   async importDroppedFiles(files) {
     if (!Array.isArray(files) || files.length > 512) {

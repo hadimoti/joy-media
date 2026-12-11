@@ -122,7 +122,10 @@ function assertNoExternalOrUnsafeResourceRefs(scene: SceneDocumentV1): void {
   }
 }
 
-function transformPointColMat4(m: readonly number[], p: readonly [number, number, number]): [number, number, number] {
+function transformPointColMat4(
+  m: readonly number[],
+  p: readonly [number, number, number],
+): [number, number, number] {
   return [
     m[0]! * p[0] + m[4]! * p[1] + m[8]! * p[2] + m[12]!,
     m[1]! * p[0] + m[5]! * p[1] + m[9]! * p[2] + m[13]!,
@@ -131,9 +134,15 @@ function transformPointColMat4(m: readonly number[], p: readonly [number, number
 }
 
 function normalMatrix3x3FromWorldMat4(m: readonly number[]): readonly number[] {
-  const a00 = m[0]!, a01 = m[1]!, a02 = m[2]!;
-  const a10 = m[4]!, a11 = m[5]!, a12 = m[6]!;
-  const a20 = m[8]!, a21 = m[9]!, a22 = m[10]!;
+  const a00 = m[0]!,
+    a01 = m[1]!,
+    a02 = m[2]!;
+  const a10 = m[4]!,
+    a11 = m[5]!,
+    a12 = m[6]!;
+  const a20 = m[8]!,
+    a21 = m[9]!,
+    a22 = m[10]!;
   const c00 = a11 * a22 - a12 * a21;
   const c01 = -(a10 * a22 - a12 * a20);
   const c02 = a10 * a21 - a11 * a20;
@@ -150,13 +159,22 @@ function normalMatrix3x3FromWorldMat4(m: readonly number[]): readonly number[] {
   const invDet = 1 / det;
   // Transpose of cofactor / det -> columns of inverse-transpose:
   return [
-    c00 * invDet, c10 * invDet, c20 * invDet,
-    c01 * invDet, c11 * invDet, c21 * invDet,
-    c02 * invDet, c12 * invDet, c22 * invDet,
+    c00 * invDet,
+    c10 * invDet,
+    c20 * invDet,
+    c01 * invDet,
+    c11 * invDet,
+    c21 * invDet,
+    c02 * invDet,
+    c12 * invDet,
+    c22 * invDet,
   ];
 }
 
-function transformNormal3x3(nMat: readonly number[], n: readonly [number, number, number]): [number, number, number] {
+function transformNormal3x3(
+  nMat: readonly number[],
+  n: readonly [number, number, number],
+): [number, number, number] {
   const x = nMat[0]! * n[0] + nMat[3]! * n[1] + nMat[6]! * n[2];
   const y = nMat[1]! * n[0] + nMat[4]! * n[1] + nMat[7]! * n[2];
   const z = nMat[2]! * n[0] + nMat[5]! * n[1] + nMat[8]! * n[2];
@@ -164,7 +182,10 @@ function transformNormal3x3(nMat: readonly number[], n: readonly [number, number
   return [x / len, y / len, z / len];
 }
 
-function clipPointMat4(m: readonly number[], p: readonly [number, number, number]): [number, number, number, number] {
+function clipPointMat4(
+  m: readonly number[],
+  p: readonly [number, number, number],
+): [number, number, number, number] {
   return [
     m[0]! * p[0] + m[4]! * p[1] + m[8]! * p[2] + m[12]!,
     m[1]! * p[0] + m[5]! * p[1] + m[9]! * p[2] + m[13]!,
@@ -282,9 +303,18 @@ function sampleTextureBilinear(
   const w11 = tx * ty;
   return [
     tex.rgba[o00]! * w00 + tex.rgba[o10]! * w10 + tex.rgba[o01]! * w01 + tex.rgba[o11]! * w11,
-    tex.rgba[o00 + 1]! * w00 + tex.rgba[o10 + 1]! * w10 + tex.rgba[o01 + 1]! * w01 + tex.rgba[o11 + 1]! * w11,
-    tex.rgba[o00 + 2]! * w00 + tex.rgba[o10 + 2]! * w10 + tex.rgba[o01 + 2]! * w01 + tex.rgba[o11 + 2]! * w11,
-    tex.rgba[o00 + 3]! * w00 + tex.rgba[o10 + 3]! * w10 + tex.rgba[o01 + 3]! * w01 + tex.rgba[o11 + 3]! * w11,
+    tex.rgba[o00 + 1]! * w00 +
+      tex.rgba[o10 + 1]! * w10 +
+      tex.rgba[o01 + 1]! * w01 +
+      tex.rgba[o11 + 1]! * w11,
+    tex.rgba[o00 + 2]! * w00 +
+      tex.rgba[o10 + 2]! * w10 +
+      tex.rgba[o01 + 2]! * w01 +
+      tex.rgba[o11 + 2]! * w11,
+    tex.rgba[o00 + 3]! * w00 +
+      tex.rgba[o10 + 3]! * w10 +
+      tex.rgba[o01 + 3]! * w01 +
+      tex.rgba[o11 + 3]! * w11,
   ];
 }
 
@@ -337,15 +367,15 @@ function evaluateSceneAndCamera(options: RenderHeadlessScene3DOptions): {
             : { activeCameraNodeId: resolvedActiveCameraNodeId }),
         },
       );
-      const cameraRig = clipEval.timing.active
-        ? rawCameraRig
-        : { ...rawCameraRig, active: false };
+      const cameraRig = clipEval.timing.active ? rawCameraRig : { ...rawCameraRig, active: false };
       if (clipEval.evaluated === null) {
         const fallback = evaluateSceneDocumentAtSeconds(
           effectiveScene,
           clipEval.timing.sourceTimeSec,
           resolvedActiveCameraNodeId ?? effectiveScene.activeCameraNodeId,
-          options.clip.take === undefined ? undefined : { animationId: options.clip.take.animationId },
+          options.clip.take === undefined
+            ? undefined
+            : { animationId: options.clip.take.animationId },
         );
         return { evaluated: fallback, cameraRig };
       }
@@ -482,8 +512,12 @@ function deformMeshNodeWorldGeometry(
 
     if (skinMats !== undefined && skin !== undefined) {
       const infs = skin.weights[v]!;
-      let sx = 0, sy = 0, sz = 0;
-      let snx = 0, sny = 0, snz = 0;
+      let sx = 0,
+        sy = 0,
+        sz = 0;
+      let snx = 0,
+        sny = 0,
+        snz = 0;
       for (const inf of infs) {
         const m = skinMats.get(inf.jointId);
         if (m === undefined) continue;
@@ -513,11 +547,14 @@ function deformMeshNodeWorldGeometry(
     sumX += wp[0];
     sumY += wp[1];
     sumZ += wp[2];
-    worldNormals[v] = geom.normals !== undefined ? transformNormal3x3(nMat, [lnx, lny, lnz]) : [0, 1, 0];
+    worldNormals[v] =
+      geom.normals !== undefined ? transformNormal3x3(nMat, [lnx, lny, lnz]) : [0, 1, 0];
   }
 
   const worldCentroid: SceneVector3 =
-    vertexCount > 0 ? [sumX / vertexCount, sumY / vertexCount, sumZ / vertexCount] : evalNode.worldPosition;
+    vertexCount > 0
+      ? [sumX / vertexCount, sumY / vertexCount, sumZ / vertexCount]
+      : evalNode.worldPosition;
   return { worldPositions, worldNormals, worldCentroid };
 }
 
@@ -567,7 +604,12 @@ export function evaluateSceneWorldGeometry(
   const meshes: Record<string, EvaluatedMeshNodeWorldGeometry> = {};
   for (const node of Object.values(effectiveScene.nodes)) {
     if (node.meshId === undefined || effectiveScene.meshes?.[node.meshId] === undefined) continue;
-    const deformed = deformMeshNodeWorldGeometry(effectiveScene, evaluated, node.id, skinsByMeshNodeId);
+    const deformed = deformMeshNodeWorldGeometry(
+      effectiveScene,
+      evaluated,
+      node.id,
+      skinsByMeshNodeId,
+    );
     const vertexCount = deformed.worldPositions.length;
     const worldPositions = new Float64Array(vertexCount * 3);
     const worldNormals = new Float64Array(vertexCount * 3);
@@ -604,7 +646,12 @@ export function evaluateSceneWorldGeometry(
 export function renderHeadlessScene3D(
   options: RenderHeadlessScene3DOptions,
 ): HeadlessScene3DRenderResult {
-  if (!Number.isSafeInteger(options.width) || options.width <= 0 || !Number.isSafeInteger(options.height) || options.height <= 0) {
+  if (
+    !Number.isSafeInteger(options.width) ||
+    options.width <= 0 ||
+    !Number.isSafeInteger(options.height) ||
+    options.height <= 0
+  ) {
     throw new RangeError(`Invalid headless render dimensions ${options.width}x${options.height}.`);
   }
   assertNoExternalOrUnsafeResourceRefs(options.scene);
@@ -632,8 +679,16 @@ export function renderHeadlessScene3D(
   let ambientR = 0;
   let ambientG = 0;
   let ambientB = 0;
-  const directionalLights: { readonly dir: [number, number, number]; readonly color: SceneVector3; readonly intensity: number }[] = [];
-  const pointLights: { readonly pos: SceneVector3; readonly color: SceneVector3; readonly intensity: number }[] = [];
+  const directionalLights: {
+    readonly dir: [number, number, number];
+    readonly color: SceneVector3;
+    readonly intensity: number;
+  }[] = [];
+  const pointLights: {
+    readonly pos: SceneVector3;
+    readonly color: SceneVector3;
+    readonly intensity: number;
+  }[] = [];
 
   for (const light of evaluated.lights) {
     if (light.kind === 'ambient') {
@@ -648,7 +703,11 @@ export function renderHeadlessScene3D(
       const dir: [number, number, number] = len > 1e-6 ? [lx / len, ly / len, lz / len] : [0, 1, 0];
       directionalLights.push({ dir, color: light.color, intensity: light.intensity });
     } else {
-      pointLights.push({ pos: light.worldPosition, color: light.color, intensity: light.intensity });
+      pointLights.push({
+        pos: light.worldPosition,
+        color: light.color,
+        intensity: light.intensity,
+      });
     }
   }
 
@@ -665,7 +724,8 @@ export function renderHeadlessScene3D(
   );
   const isNodeBlended = (node: (typeof rawMeshNodes)[number]): boolean => {
     const mat =
-      (node.materialId !== undefined ? scene.materials[node.materialId] : undefined) ?? defaultMaterial;
+      (node.materialId !== undefined ? scene.materials[node.materialId] : undefined) ??
+      defaultMaterial;
     const matAlpha = clamp01(mat.alpha ?? 1);
     return (
       mat.alphaMode === 'blend' ||
@@ -707,7 +767,9 @@ export function renderHeadlessScene3D(
   meshNodes.forEach((node, nodeSlot) => {
     const geom = scene.meshes![node.meshId!]!;
     const evalNode = evaluated.nodes[node.id]!;
-    const mat = (node.materialId !== undefined ? scene.materials[node.materialId] : undefined) ?? defaultMaterial;
+    const mat =
+      (node.materialId !== undefined ? scene.materials[node.materialId] : undefined) ??
+      defaultMaterial;
     const matAlpha = clamp01(mat.alpha ?? 1);
     const isBlendedNode = isNodeBlended(node);
     const metallic = clamp01(mat.metallicFactor ?? 0);
@@ -718,7 +780,9 @@ export function renderHeadlessScene3D(
     const baseTexPath = mat.baseColorTexture ?? mat.texture;
     const baseTex = baseTexPath !== undefined ? resolvedTextures.get(baseTexPath) : undefined;
     const mrTex =
-      mat.metallicRoughnessTexture !== undefined ? resolvedTextures.get(mat.metallicRoughnessTexture) : undefined;
+      mat.metallicRoughnessTexture !== undefined
+        ? resolvedTextures.get(mat.metallicRoughnessTexture)
+        : undefined;
     const hasUvs = geom.uvs !== undefined;
     const hasColors = geom.colors !== undefined && geom.colors.length === geom.positions.length;
 
@@ -747,7 +811,8 @@ export function renderHeadlessScene3D(
     };
     nodeMeta.push(metaEntry);
 
-    const triCount = geom.indices !== undefined ? geom.indices.length / 3 : Math.floor(vertexCount / 3);
+    const triCount =
+      geom.indices !== undefined ? geom.indices.length / 3 : Math.floor(vertexCount / 3);
     for (let t = 0; t < triCount; t += 1) {
       const i0 = geom.indices !== undefined ? geom.indices[t * 3]! : t * 3;
       const i1 = geom.indices !== undefined ? geom.indices[t * 3 + 1]! : t * 3 + 1;
@@ -758,9 +823,15 @@ export function renderHeadlessScene3D(
       const c2 = clipPositions[i2]!;
       if (c0[3] <= 1e-5 || c1[3] <= 1e-5 || c2[3] <= 1e-5) continue;
 
-      const ndcX0 = c0[0] / c0[3], ndcY0 = c0[1] / c0[3], ndcZ0 = c0[2] / c0[3];
-      const ndcX1 = c1[0] / c1[3], ndcY1 = c1[1] / c1[3], ndcZ1 = c1[2] / c1[3];
-      const ndcX2 = c2[0] / c2[3], ndcY2 = c2[1] / c2[3], ndcZ2 = c2[2] / c2[3];
+      const ndcX0 = c0[0] / c0[3],
+        ndcY0 = c0[1] / c0[3],
+        ndcZ0 = c0[2] / c0[3];
+      const ndcX1 = c1[0] / c1[3],
+        ndcY1 = c1[1] / c1[3],
+        ndcZ1 = c1[2] / c1[3];
+      const ndcX2 = c2[0] / c2[3],
+        ndcY2 = c2[1] / c2[3],
+        ndcZ2 = c2[2] / c2[3];
 
       const ndcArea = (ndcX1 - ndcX0) * (ndcY2 - ndcY0) - (ndcY1 - ndcY0) * (ndcX2 - ndcX0);
       if (Math.abs(ndcArea) < 1e-9) continue;
@@ -785,8 +856,12 @@ export function renderHeadlessScene3D(
       const wp2 = worldPositions[i2]!;
       let faceNormal: [number, number, number] | undefined;
       if (geom.normals === undefined) {
-        const ex1 = wp1[0] - wp0[0], ey1 = wp1[1] - wp0[1], ez1 = wp1[2] - wp0[2];
-        const ex2 = wp2[0] - wp0[0], ey2 = wp2[1] - wp0[1], ez2 = wp2[2] - wp0[2];
+        const ex1 = wp1[0] - wp0[0],
+          ey1 = wp1[1] - wp0[1],
+          ez1 = wp1[2] - wp0[2];
+        const ex2 = wp2[0] - wp0[0],
+          ey2 = wp2[1] - wp0[1],
+          ez2 = wp2[2] - wp0[2];
         const fx = ey1 * ez2 - ez1 * ey2;
         const fy = ez1 * ex2 - ex1 * ez2;
         const fz = ex1 * ey2 - ey1 * ex2;
@@ -806,8 +881,10 @@ export function renderHeadlessScene3D(
         const ndcPy = 1 - ((py + 0.5) / height) * 2;
         for (let px = minPx; px <= maxPx; px += 1) {
           const ndcPx = ((px + 0.5) / width) * 2 - 1;
-          const b0 = ((ndcX1 - ndcPx) * (ndcY2 - ndcPy) - (ndcY1 - ndcPy) * (ndcX2 - ndcPx)) / ndcArea;
-          const b1 = ((ndcX2 - ndcPx) * (ndcY0 - ndcPy) - (ndcY2 - ndcPy) * (ndcX0 - ndcPx)) / ndcArea;
+          const b0 =
+            ((ndcX1 - ndcPx) * (ndcY2 - ndcPy) - (ndcY1 - ndcPy) * (ndcX2 - ndcPx)) / ndcArea;
+          const b1 =
+            ((ndcX2 - ndcPx) * (ndcY0 - ndcPy) - (ndcY2 - ndcPy) * (ndcX0 - ndcPx)) / ndcArea;
           const b2 = 1 - b0 - b1;
           if (b0 < -1e-5 || b1 < -1e-5 || b2 < -1e-5) continue;
 
@@ -827,8 +904,7 @@ export function renderHeadlessScene3D(
           let sampledBaseTex: readonly [number, number, number, number] | undefined;
           let texAlpha = 1;
           if (hasUvs && (baseTex !== undefined || mrTex !== undefined)) {
-            uvU =
-              pw0 * geom.uvs![i0 * 2]! + pw1 * geom.uvs![i1 * 2]! + pw2 * geom.uvs![i2 * 2]!;
+            uvU = pw0 * geom.uvs![i0 * 2]! + pw1 * geom.uvs![i1 * 2]! + pw2 * geom.uvs![i2 * 2]!;
             uvV =
               pw0 * geom.uvs![i0 * 2 + 1]! +
               pw1 * geom.uvs![i1 * 2 + 1]! +
@@ -838,8 +914,7 @@ export function renderHeadlessScene3D(
               texAlpha = sampledBaseTex[3] / 255;
             }
           }
-          const rawFragAlpha =
-            mat.alphaMode === 'opaque' ? matAlpha : clamp01(matAlpha * texAlpha);
+          const rawFragAlpha = mat.alphaMode === 'opaque' ? matAlpha : clamp01(matAlpha * texAlpha);
           if (mat.alphaMode === 'mask' && rawFragAlpha < 0.5) continue;
           const fragAlpha = mat.alphaMode === 'mask' ? 1 : rawFragAlpha;
           if (fragAlpha <= 1e-4) continue;
@@ -900,8 +975,7 @@ export function renderHeadlessScene3D(
             const c0o = i0 * 3;
             const c1o = i1 * 3;
             const c2o = i2 * 3;
-            baseR *=
-              pw0 * geom.colors![c0o]! + pw1 * geom.colors![c1o]! + pw2 * geom.colors![c2o]!;
+            baseR *= pw0 * geom.colors![c0o]! + pw1 * geom.colors![c1o]! + pw2 * geom.colors![c2o]!;
             baseG *=
               pw0 * geom.colors![c0o + 1]! +
               pw1 * geom.colors![c1o + 1]! +
@@ -932,7 +1006,8 @@ export function renderHeadlessScene3D(
             hx /= hLen;
             hy /= hLen;
             hz /= hLen;
-            const spec = Math.pow(Math.max(0, nx * hx + ny * hy + nz * hz), localShininess) * specNorm;
+            const spec =
+              Math.pow(Math.max(0, nx * hx + ny * hy + nz * hz), localShininess) * specNorm;
             outR += (baseR * diffuseTint * ndotl + specBaseR * spec) * dl.color[0] * dl.intensity;
             outG += (baseG * diffuseTint * ndotl + specBaseG * spec) * dl.color[1] * dl.intensity;
             outB += (baseB * diffuseTint * ndotl + specBaseB * spec) * dl.color[2] * dl.intensity;
@@ -956,10 +1031,14 @@ export function renderHeadlessScene3D(
             hx /= hLen;
             hy /= hLen;
             hz /= hLen;
-            const spec = Math.pow(Math.max(0, nx * hx + ny * hy + nz * hz), localShininess) * specNorm;
-            outR += (baseR * diffuseTint * ndotl + specBaseR * spec) * pl.color[0] * pl.intensity * atten;
-            outG += (baseG * diffuseTint * ndotl + specBaseG * spec) * pl.color[1] * pl.intensity * atten;
-            outB += (baseB * diffuseTint * ndotl + specBaseB * spec) * pl.color[2] * pl.intensity * atten;
+            const spec =
+              Math.pow(Math.max(0, nx * hx + ny * hy + nz * hz), localShininess) * specNorm;
+            outR +=
+              (baseR * diffuseTint * ndotl + specBaseR * spec) * pl.color[0] * pl.intensity * atten;
+            outG +=
+              (baseG * diffuseTint * ndotl + specBaseG * spec) * pl.color[1] * pl.intensity * atten;
+            outB +=
+              (baseB * diffuseTint * ndotl + specBaseB * spec) * pl.color[2] * pl.intensity * atten;
           }
 
           const sr = linearToSrgbByte(outR);
@@ -983,8 +1062,12 @@ export function renderHeadlessScene3D(
             } else {
               const dstWeight = dstA * (1 - fragAlpha);
               pixels[pOff] = Math.round((sr * fragAlpha + pixels[pOff]! * dstWeight) / outA);
-              pixels[pOff + 1] = Math.round((sg * fragAlpha + pixels[pOff + 1]! * dstWeight) / outA);
-              pixels[pOff + 2] = Math.round((sb * fragAlpha + pixels[pOff + 2]! * dstWeight) / outA);
+              pixels[pOff + 1] = Math.round(
+                (sg * fragAlpha + pixels[pOff + 1]! * dstWeight) / outA,
+              );
+              pixels[pOff + 2] = Math.round(
+                (sb * fragAlpha + pixels[pOff + 2]! * dstWeight) / outA,
+              );
               pixels[pOff + 3] = Math.round(outA * 255);
             }
           }

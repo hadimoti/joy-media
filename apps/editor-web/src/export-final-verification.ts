@@ -133,7 +133,9 @@ export function createFinalEncodedExportExpectation(
       // browser decoder exposes packet microseconds by truncating the MP4
       // time-base value, so use that same identity conversion rather than
       // rounding to a nearby, but different, PTS.
-      frozen.frameRateRational === undefined ? Math.trunc(index * frameDurationUs) : exportFramePtsUs(index, frozen.frameRateRational),
+      frozen.frameRateRational === undefined
+        ? Math.trunc(index * frameDurationUs)
+        : exportFramePtsUs(index, frozen.frameRateRational),
     ),
   );
 
@@ -144,7 +146,8 @@ export function createFinalEncodedExportExpectation(
     durationUs: frozen.durationUs,
     expectedVideoPtsUs,
     // Mediabunny names H.264 `avc`, and uses `hevc` and `vp9` directly.
-    videoCodec: frozen.videoCodec === 'hevc' || frozen.videoCodec === 'vp9' ? frozen.videoCodec : 'avc',
+    videoCodec:
+      frozen.videoCodec === 'hevc' || frozen.videoCodec === 'vp9' ? frozen.videoCodec : 'avc',
     audioCodec: 'aac',
     videoStreamCount: 1,
     audioStreamCount: 1,
@@ -282,15 +285,19 @@ function normalizeManifest(
     input.frameRate > 120 ||
     !isPositiveSafeInteger(input.durationUs) ||
     !isPositiveSafeInteger(input.frameCount) ||
-    (input.videoCodec !== undefined && input.videoCodec !== 'h264' && input.videoCodec !== 'hevc' && input.videoCodec !== 'vp9') ||
+    (input.videoCodec !== undefined &&
+      input.videoCodec !== 'h264' &&
+      input.videoCodec !== 'hevc' &&
+      input.videoCodec !== 'vp9') ||
     input.frameCount > MAX_EXPECTED_PRESENTATION_PTS
   )
     throw new RangeError('Final export verification manifest is outside the bounded contract.');
-  if (input.frameRateRational !== undefined) exportFrameRate(input.frameRateRational, input.frameRate);
-  const expectedFrameCount = input.frameRateRational === undefined ? Math.max(
-    1,
-    Math.round((input.durationUs / 1_000_000) * input.frameRate),
-  ) : exportFrameCount(input.durationUs, input.frameRateRational);
+  if (input.frameRateRational !== undefined)
+    exportFrameRate(input.frameRateRational, input.frameRate);
+  const expectedFrameCount =
+    input.frameRateRational === undefined
+      ? Math.max(1, Math.round((input.durationUs / 1_000_000) * input.frameRate))
+      : exportFrameCount(input.durationUs, input.frameRateRational);
   if (input.frameCount !== expectedFrameCount)
     throw new RangeError('Final export verification frame count differs from its manifest.');
   return Object.freeze({ ...input });

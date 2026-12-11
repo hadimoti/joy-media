@@ -271,7 +271,10 @@ export const COMMAND_REGISTRY: Readonly<
   'timeline.moveClip': { description: 'Move a clip within its track.' },
   'timeline.moveElement': { description: 'Move an element between neutral tracks.' },
   'timeline.moveElements': { description: 'Move a selected clip group atomically.' },
-  'timeline.moveLinkedGroup': { description: 'Move an identity-bound linked group atomically.', internalOnly: true },
+  'timeline.moveLinkedGroup': {
+    description: 'Move an identity-bound linked group atomically.',
+    internalOnly: true,
+  },
   'timeline.trimClipStart': { description: 'Trim a clip start and shift its source offset.' },
   'timeline.trimClipEnd': { description: 'Trim a clip end.' },
   'timeline.splitClip': { description: 'Split a clip into source-continuous halves.' },
@@ -367,8 +370,10 @@ export function validateCommandEnvelope(envelope: CommandEnvelope): void {
 // serialized history. Until issuance and history provenance are durable, none
 // of the generic command APIs can authorize these operations.
 function assertLinkAuthorityAvailable(command: SpikeCommand): void {
-  if (command.type === 'timeline.moveLinkedGroup' ||
-      (command.type === 'timeline.insertClip' && command.payload.restoreLinkGroup !== undefined)) {
+  if (
+    command.type === 'timeline.moveLinkedGroup' ||
+    (command.type === 'timeline.insertClip' && command.payload.restoreLinkGroup !== undefined)
+  ) {
     throw new CommandError(
       'COMMAND_CONFLICT_LINK_AUTHORITY_UNAVAILABLE',
       'linked group operation requires trusted identity provenance',
@@ -407,7 +412,9 @@ function isCommandPayload(command: SpikeCommand): boolean {
     case 'timeline.trimClipEnd':
       return hasClip && isNonNegativeSafeInteger(payload.newEndUs);
     case 'timeline.splitClip':
-      return hasClip && isNonNegativeSafeInteger(payload.atUs) && typeof payload.newClipId === 'string';
+      return (
+        hasClip && isNonNegativeSafeInteger(payload.atUs) && typeof payload.newClipId === 'string'
+      );
     case 'timeline.joinClips':
       return (
         hasTrack &&
@@ -496,7 +503,9 @@ function isCommandPayload(command: SpikeCommand): boolean {
           (payload.restoreExplicitFalse === true && payload.solo === false))
       );
     case 'timeline.setTrackLabelColor':
-      return hasTrack && (payload.labelColor === undefined || typeof payload.labelColor === 'string');
+      return (
+        hasTrack && (payload.labelColor === undefined || typeof payload.labelColor === 'string')
+      );
     case 'property.setTrackEnabled':
       return hasTrack && typeof payload.enabled === 'boolean';
     default:
@@ -553,16 +562,26 @@ function isMoveElement(value: unknown): boolean {
 }
 
 function isMoveLinkedGroupPayload(value: unknown): value is MoveLinkedGroupPayload {
-  return isRecord(value) && isBoundedText(value.compositionId) &&
-    isRecord(value.expectedGroup) && isBoundedText(value.expectedGroup.id) &&
+  return (
+    isRecord(value) &&
+    isBoundedText(value.compositionId) &&
+    isRecord(value.expectedGroup) &&
+    isBoundedText(value.expectedGroup.id) &&
     isBoundedText(value.expectedGroup.compositionId) &&
     isArrayOf(value.expectedGroup.clipIds, isBoundedText) &&
     value.expectedGroup.identityVersion === 1 &&
-    isArrayOf(value.expectedGroup.memberIdentities, (member) => isRecord(member) &&
-      isBoundedText(member.clipId) && isBoundedText(member.identity)) &&
-    isArrayOf(value.expectedMembers, (member) => isRecord(member) &&
-      isBoundedText(member.trackId) && isClipPayload(member.clip)) &&
-    typeof value.deltaUs === 'number' && Number.isSafeInteger(value.deltaUs);
+    isArrayOf(
+      value.expectedGroup.memberIdentities,
+      (member) =>
+        isRecord(member) && isBoundedText(member.clipId) && isBoundedText(member.identity),
+    ) &&
+    isArrayOf(
+      value.expectedMembers,
+      (member) => isRecord(member) && isBoundedText(member.trackId) && isClipPayload(member.clip),
+    ) &&
+    typeof value.deltaUs === 'number' &&
+    Number.isSafeInteger(value.deltaUs)
+  );
 }
 
 function isTimeRemapPayload(value: unknown): boolean {
@@ -588,7 +607,8 @@ function isClipPayload(value: unknown): boolean {
     !isNonNegativeSafeInteger(value.startUs) ||
     !isNonNegativeSafeInteger(value.durationUs) ||
     value.durationUs === 0
-  ) return false;
+  )
+    return false;
   if (value.kind === 'composition') {
     return typeof value.compositionId === 'string' && isNonNegativeSafeInteger(value.childOffsetUs);
   }
@@ -638,7 +658,10 @@ function isBoundedText(value: unknown): value is string {
  * Apply the command locally after metadata validation. This pure function does
  * not compare revisions; durable writes must use a revision-checked store.
  */
-export function applyCommandEnvelope(project: SpikeProject, envelope: CommandEnvelope): ApplyResult {
+export function applyCommandEnvelope(
+  project: SpikeProject,
+  envelope: CommandEnvelope,
+): ApplyResult {
   validateCommandEnvelope(envelope);
   return applyCommand(project, envelope.command);
 }
@@ -646,8 +669,14 @@ export function applyCommandEnvelope(project: SpikeProject, envelope: CommandEnv
 /** Applies one command, returning the next project and its inverse. Throws CommandError; never mutates. */
 export function applyCommand(project: SpikeProject, command: SpikeCommand): ApplyResult {
   assertLinkAuthorityAvailable(command);
-  if (command.type === 'timeline.removeClip' && project.linkGroups?.some((group) =>
-    group.compositionId === command.payload.compositionId && group.clipIds.includes(command.payload.clipId))) {
+  if (
+    command.type === 'timeline.removeClip' &&
+    project.linkGroups?.some(
+      (group) =>
+        group.compositionId === command.payload.compositionId &&
+        group.clipIds.includes(command.payload.clipId),
+    )
+  ) {
     // An inverse would need a trusted membership restore, which is unavailable.
     throw new CommandError(
       'COMMAND_CONFLICT_LINK_AUTHORITY_UNAVAILABLE',
@@ -664,11 +693,16 @@ export function applyCommand(project: SpikeProject, command: SpikeCommand): Appl
     );
     if (retained === undefined) continue;
     const members = (state: SpikeProject, id: string) =>
-      (state.compositions[group.compositionId]?.tracks.flatMap((track) =>
-        track.clips.filter((clip) => clip.id === id).map((clip) => ({ trackId: track.id, clip })),
-      ) ?? []).sort((a, b) => a.trackId.localeCompare(b.trackId));
+      (
+        state.compositions[group.compositionId]?.tracks.flatMap((track) =>
+          track.clips.filter((clip) => clip.id === id).map((clip) => ({ trackId: track.id, clip })),
+        ) ?? []
+      ).sort((a, b) => a.trackId.localeCompare(b.trackId));
     for (const id of group.clipIds) {
-      if (retained.clipIds.includes(id) && !sameClipState(members(project, id), members(result.project, id))) {
+      if (
+        retained.clipIds.includes(id) &&
+        !sameClipState(members(project, id), members(result.project, id))
+      ) {
         throw new CommandError(
           'COMMAND_CONFLICT_LINK_MEMBER_LIFECYCLE',
           `link group member "${id}" would acquire or lose a clip or change its track or state`,
@@ -976,24 +1010,41 @@ function applyRemoveClip(project: SpikeProject, payload: RemoveClipPayload): App
       `removeClip: clip "${payload.clipId}" changed since insertion`,
     );
   }
-  const groupIndex = project.linkGroups?.findIndex(
-    (group) => group.compositionId === payload.compositionId && group.clipIds.includes(payload.clipId),
-  ) ?? -1;
+  const groupIndex =
+    project.linkGroups?.findIndex(
+      (group) =>
+        group.compositionId === payload.compositionId && group.clipIds.includes(payload.clipId),
+    ) ?? -1;
   const group = groupIndex < 0 ? undefined : project.linkGroups![groupIndex];
   if (group !== undefined) {
-    const related = project.linkGroups!.filter((item) => item.compositionId === payload.compositionId);
-    if (related.filter((item) => item.id === group.id).length !== 1 ||
-        related.filter((item) => item.clipIds.includes(payload.clipId)).length !== 1) {
-      throw new CommandError('COMMAND_CONFLICT_LINK_MEMBER_LIFECYCLE', 'link group membership is ambiguous');
+    const related = project.linkGroups!.filter(
+      (item) => item.compositionId === payload.compositionId,
+    );
+    if (
+      related.filter((item) => item.id === group.id).length !== 1 ||
+      related.filter((item) => item.clipIds.includes(payload.clipId)).length !== 1
+    ) {
+      throw new CommandError(
+        'COMMAND_CONFLICT_LINK_MEMBER_LIFECYCLE',
+        'link group membership is ambiguous',
+      );
     }
     const matches = project.compositions[payload.compositionId]!.tracks.reduce(
-      (total, item) => total + item.clips.filter((itemClip) => itemClip.id === payload.clipId).length, 0,
+      (total, item) =>
+        total + item.clips.filter((itemClip) => itemClip.id === payload.clipId).length,
+      0,
     );
     if (matches !== 1) {
-      throw new CommandError('COMMAND_CONFLICT_LINK_MEMBER_LIFECYCLE', 'link member clip id is ambiguous');
+      throw new CommandError(
+        'COMMAND_CONFLICT_LINK_MEMBER_LIFECYCLE',
+        'link member clip id is ambiguous',
+      );
     }
     if (group.clipIds.length === 2) {
-      throw new CommandError('COMMAND_CONFLICT_LINK_GROUP_METADATA', 'removing the clip would discard link group metadata');
+      throw new CommandError(
+        'COMMAND_CONFLICT_LINK_GROUP_METADATA',
+        'removing the clip would discard link group metadata',
+      );
     }
   }
   let next = withTrackClips(
@@ -1108,13 +1159,16 @@ function applyMoveLinkedGroup(project: SpikeProject, payload: MoveLinkedGroupPay
   const conflict = (message: string): never => {
     throw new CommandError('COMMAND_CONFLICT_LINK_GROUP_IDENTITY', `moveLinkedGroup: ${message}`);
   };
-  if (!isMoveLinkedGroupPayload(payload)) return conflict('group identity bindings and member snapshots are required');
+  if (!isMoveLinkedGroupPayload(payload))
+    return conflict('group identity bindings and member snapshots are required');
   const composition = project.compositions[payload.compositionId];
   if (composition === undefined || payload.expectedGroup.compositionId !== payload.compositionId) {
     return conflict('composition does not match');
   }
-  const groups = (project.linkGroups ?? []).filter((group) =>
-    group.compositionId === payload.compositionId && group.id === payload.expectedGroup.id);
+  const groups = (project.linkGroups ?? []).filter(
+    (group) =>
+      group.compositionId === payload.compositionId && group.id === payload.expectedGroup.id,
+  );
   if (groups.length !== 1 || !sameClipState(groups[0], payload.expectedGroup)) {
     return conflict('group changed or is ambiguous');
   }
@@ -1122,32 +1176,53 @@ function applyMoveLinkedGroup(project: SpikeProject, payload: MoveLinkedGroupPay
   const identities = group.memberIdentities!;
   const ids = new Set(group.clipIds);
   const tokens = new Set(identities.map((entry) => entry.identity));
-  if (ids.size < 2 || ids.size !== group.clipIds.length || identities.length !== ids.size ||
-      tokens.size !== ids.size || new Set(identities.map((entry) => entry.clipId)).size !== ids.size ||
-      identities.some((entry) => !ids.has(entry.clipId)) || payload.expectedMembers.length !== ids.size ||
-      new Set(payload.expectedMembers.map((entry) => entry.clip.id)).size !== ids.size ||
-      payload.expectedMembers.some((entry) => !ids.has(entry.clip.id))) {
+  if (
+    ids.size < 2 ||
+    ids.size !== group.clipIds.length ||
+    identities.length !== ids.size ||
+    tokens.size !== ids.size ||
+    new Set(identities.map((entry) => entry.clipId)).size !== ids.size ||
+    identities.some((entry) => !ids.has(entry.clipId)) ||
+    payload.expectedMembers.length !== ids.size ||
+    new Set(payload.expectedMembers.map((entry) => entry.clip.id)).size !== ids.size ||
+    payload.expectedMembers.some((entry) => !ids.has(entry.clip.id))
+  ) {
     return conflict('membership or identity bindings are incomplete or ambiguous');
   }
-  if ((project.linkGroups ?? []).some((other) => other !== group &&
-      other.compositionId === payload.compositionId && other.clipIds.some((id) => ids.has(id)))) {
+  if (
+    (project.linkGroups ?? []).some(
+      (other) =>
+        other !== group &&
+        other.compositionId === payload.compositionId &&
+        other.clipIds.some((id) => ids.has(id)),
+    )
+  ) {
     return conflict('member belongs to another group');
   }
   if (new Set(composition.tracks.map((track) => track.id)).size !== composition.tracks.length) {
     return conflict('track identity is ambiguous');
   }
-  const allClips = composition.tracks.flatMap((track) => track.clips.map((clip) => ({ track, clip })));
+  const allClips = composition.tracks.flatMap((track) =>
+    track.clips.map((clip) => ({ track, clip })),
+  );
   const prepared = payload.expectedMembers.map(({ trackId, clip: expected }) => {
     const matches = allClips.filter(({ clip }) => clip.id === expected.id);
     const binding = identities.find((entry) => entry.clipId === expected.id)!;
-    if (matches.length !== 1 || matches[0]!.track.id !== trackId ||
-        !sameClipState(matches[0]!.clip, expected) || expected.linkIdentity !== binding.identity ||
-        allClips.filter(({ clip }) => clip.linkIdentity === binding.identity).length !== 1) {
+    if (
+      matches.length !== 1 ||
+      matches[0]!.track.id !== trackId ||
+      !sameClipState(matches[0]!.clip, expected) ||
+      expected.linkIdentity !== binding.identity ||
+      allClips.filter(({ clip }) => clip.linkIdentity === binding.identity).length !== 1
+    ) {
       return conflict(`member "${expected.id}" changed or has unverifiable identity`);
     }
     const { track, clip } = matches[0]!;
     if (track.locked !== undefined && track.locked !== false) {
-      throw new CommandError('COMMAND_CONFLICT_TRACK_LOCKED', `moveLinkedGroup: track "${track.id}" is locked or invalid`);
+      throw new CommandError(
+        'COMMAND_CONFLICT_TRACK_LOCKED',
+        `moveLinkedGroup: track "${track.id}" is locked or invalid`,
+      );
     }
     const startUs = clip.startUs + payload.deltaUs;
     assertClipRange(startUs, clip.durationUs, 'moveLinkedGroup');
@@ -1163,21 +1238,34 @@ function applyMoveLinkedGroup(project: SpikeProject, payload: MoveLinkedGroupPay
       const previous = ordered[index - 1]!;
       const current = ordered[index]!;
       if (current.startUs < previous.startUs + previous.durationUs) {
-        throw new CommandError('COMMAND_VALIDATION_OVERLAP',
-          `moveLinkedGroup: clip "${current.id}" overlaps "${previous.id}" on track "${track.id}"`);
+        throw new CommandError(
+          'COMMAND_VALIDATION_OVERLAP',
+          `moveLinkedGroup: clip "${current.id}" overlaps "${previous.id}" on track "${track.id}"`,
+        );
       }
     }
     return { ...track, clips };
   });
   return {
-    project: { ...project, compositions: { ...project.compositions,
-      [payload.compositionId]: { ...composition, tracks } } },
-    inverse: { type: 'timeline.moveLinkedGroup', payload: {
-      compositionId: payload.compositionId,
-      expectedGroup: structuredClone(group),
-      expectedMembers: prepared.map(({ trackId, moved }) => ({ trackId, clip: structuredClone(moved) })),
-      deltaUs: -payload.deltaUs,
-    } },
+    project: {
+      ...project,
+      compositions: {
+        ...project.compositions,
+        [payload.compositionId]: { ...composition, tracks },
+      },
+    },
+    inverse: {
+      type: 'timeline.moveLinkedGroup',
+      payload: {
+        compositionId: payload.compositionId,
+        expectedGroup: structuredClone(group),
+        expectedMembers: prepared.map(({ trackId, moved }) => ({
+          trackId,
+          clip: structuredClone(moved),
+        })),
+        deltaUs: -payload.deltaUs,
+      },
+    },
   };
 }
 

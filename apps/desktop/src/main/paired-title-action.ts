@@ -11,7 +11,14 @@ import {
 import { validatePairedEditRequest } from '../store/paired-edit-guard.js';
 import type { ProjectFolderWorkerClient } from '../store/project-folder-service.js';
 
-export type PairedTrackColorActionRequest = { verb: 'track-color'; expectedRevision: string; requestId: string; compositionId: string; trackId: string; color: string };
+export type PairedTrackColorActionRequest = {
+  verb: 'track-color';
+  expectedRevision: string;
+  requestId: string;
+  compositionId: string;
+  trackId: string;
+  color: string;
+};
 
 export type PairedTitleActionRequest =
   | { verb: 'prepare'; operation: TextInsertTemplateOperation }
@@ -62,7 +69,12 @@ export async function runPairedTitleAction(
   const timeout = AbortSignal.timeout(PAIRED_EDIT_DEADLINE_MS);
   const signal = cancellation === undefined ? timeout : AbortSignal.any([timeout, cancellation]);
   const frame = JSON.stringify({ ...request, version: 1, projectId });
-  const operation = request.verb === 'track-color' ? undefined : request.verb === 'prepare' ? request.operation : request.plan.operation;
+  const operation =
+    request.verb === 'track-color'
+      ? undefined
+      : request.verb === 'prepare'
+        ? request.operation
+        : request.plan.operation;
   if (
     signal.aborted ||
     (request.verb !== 'track-color' && operation?.kind !== 'text.insertTemplate') ||
@@ -74,10 +86,16 @@ export async function runPairedTitleAction(
   )
     throw new PairedEditTransportError();
 
-  const offer = await client.offerPairedTitle(projectId, expectedRevision, signal, {
-    retainPlans: true,
-  }, request.verb === 'track-color' ? 'human-color' : 'prepared-title',
-  request.verb === 'track-color' ? frame : undefined);
+  const offer = await client.offerPairedTitle(
+    projectId,
+    expectedRevision,
+    signal,
+    {
+      retainPlans: true,
+    },
+    request.verb === 'track-color' ? 'human-color' : 'prepared-title',
+    request.verb === 'track-color' ? frame : undefined,
+  );
   let sent = false;
   try {
     if (signal.aborted) throw new PairedEditTransportError();

@@ -1,4 +1,6 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createDefaultProject } from '../utils/project-loader.js';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { emptyLookInstancesDocument, createEmptyEditorProject } from '@joy-media/project-schema';
 import { SqliteProjectHeadStore } from '@joy-media/project-persistence/desktop';
@@ -228,9 +230,16 @@ it('renames a native project with approval, CAS and exact replay while preservin
 it('refuses a legacy-only project without creating native tables in the database', async () => {
   const database = sandbox.path('legacy-only.sqlite3');
   const flags = ['--sqlite-path', database];
-  const created = await sandbox.run(['project', 'create', 'Legacy fixture', ...flags, '--json']);
-  expect(created.code, created.all).toBe(0);
-  const { id } = created.json() as { id: string };
+  const seedFile = join(sandbox.home, '.seed-legacy-rename.json');
+  writeFileSync(seedFile, JSON.stringify(createDefaultProject('Legacy fixture')), 'utf8');
+  let id: string;
+  try {
+    const created = await sandbox.run(['project', 'import', seedFile, ...flags, '--json']);
+    expect(created.code, created.all).toBe(0);
+    ({ id } = created.json() as { id: string });
+  } finally {
+    if (existsSync(seedFile)) unlinkSync(seedFile);
+  }
   const initial = readFileSync(database);
   const rename = await sandbox.run([
     'project',
@@ -265,15 +274,19 @@ it('publishes project rename syntax in command help', async () => {
         'list',
         'create',
         'show',
+        'inspect',
         'open',
         'rename',
         'duplicate',
         'trash',
         'restore',
         'status',
+        'migrate',
+        'migrate-rollback',
         'export',
         'import',
         'package',
+        'interchange',
       ],
       notes: [
         'Rename changes the native saved bundle and listing. Reopen the verified project in Desktop to refresh its library title.',

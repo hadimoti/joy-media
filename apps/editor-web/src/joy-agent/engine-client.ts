@@ -351,7 +351,10 @@ export function createSingleWorkerEngineClient(
   };
   const runWatchdogs = new Map<
     string,
-    { readonly wallTimer: ReturnType<typeof setTimeout>; graceTimer?: ReturnType<typeof setTimeout> }
+    {
+      readonly wallTimer: ReturnType<typeof setTimeout>;
+      graceTimer?: ReturnType<typeof setTimeout>;
+    }
   >();
   const pendingWorkerGraceTimers = new Set<ReturnType<typeof setTimeout>>();
   const clearRunWatchdog = (queueKey: string): void => {
@@ -1119,15 +1122,18 @@ export function createSingleWorkerEngineClient(
           // Ignore worker postMessage errors before hard termination.
         }
         failQueue(queue, new Error('JOY_AGENT_TIMEOUT: Worker run deadline exceeded'));
-        const graceTimer = setTimeout(() => {
-          pendingWorkerGraceTimers.delete(graceTimer);
-          if (generation === genAtTimeout && worker === ownerAtTimeout && worker !== undefined) {
-            generation += 1;
-            terminateWorker();
-            worker = undefined;
-            configured = false;
-          }
-        }, Math.max(0, abortGraceMs));
+        const graceTimer = setTimeout(
+          () => {
+            pendingWorkerGraceTimers.delete(graceTimer);
+            if (generation === genAtTimeout && worker === ownerAtTimeout && worker !== undefined) {
+              generation += 1;
+              terminateWorker();
+              worker = undefined;
+              configured = false;
+            }
+          },
+          Math.max(0, abortGraceMs),
+        );
         graceTimer.unref?.();
         pendingWorkerGraceTimers.add(graceTimer);
       }, runDeadlineMs);

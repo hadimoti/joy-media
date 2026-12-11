@@ -37,7 +37,7 @@ describe('CLI folder project open', () => {
       fps: 30,
       exportPreset: 'custom',
     });
-    const saved = await withProjectFolderOperation(handle, id, true, db => {
+    const saved = await withProjectFolderOperation(handle, id, true, (db) => {
       const store = new SqliteProjectHeadStore({ database: db });
       try {
         return store.commit({
@@ -55,24 +55,68 @@ describe('CLI folder project open', () => {
     expect(saved.ok).toBe(true);
     const binding = captureProjectFolderBinding(handle);
     expect(binding.ok).toBe(true);
-    if (!binding.ok) { await handle.close(); return; }
+    if (!binding.ok) {
+      await handle.close();
+      return;
+    }
     await handle.close();
     const directOutput = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
-    expect(await runCli(['project', 'open', '--project-folder', handle.root, '--sqlite-path', profile, '--json'])).toBe(0);
-    expect(JSON.parse(String(directOutput.mock.calls[0]?.[0]))).toMatchObject({ projectId:id, title:'نمونه' });
+    expect(
+      await runCli([
+        'project',
+        'open',
+        '--project-folder',
+        handle.root,
+        '--sqlite-path',
+        profile,
+        '--json',
+      ]),
+    ).toBe(0);
+    expect(JSON.parse(String(directOutput.mock.calls[0]?.[0]))).toMatchObject({
+      projectId: id,
+      title: 'نمونه',
+    });
     expect(existsSync(profile)).toBe(false);
     directOutput.mockClear();
-    expect(await runCli(['timeline', 'query', '--project-folder', handle.root, '--sqlite-path', profile, '--json'])).toBe(0);
-    expect(JSON.parse(String(directOutput.mock.calls[0]?.[0]))).toMatchObject({ kind:'timeline-query', projectId:id });
+    expect(
+      await runCli([
+        'timeline',
+        'query',
+        '--project-folder',
+        handle.root,
+        '--sqlite-path',
+        profile,
+        '--json',
+      ]),
+    ).toBe(0);
+    expect(JSON.parse(String(directOutput.mock.calls[0]?.[0]))).toMatchObject({
+      kind: 'timeline-query',
+      projectId: id,
+    });
     expect(existsSync(profile)).toBe(false);
     directOutput.mockClear();
-    expect(await runCli(['project', 'open', 'wrong-id', '--project-folder', handle.root, '--sqlite-path', profile, '--json'])).toBe(1);
-    expect(JSON.parse(String(directOutput.mock.calls[0]?.[0]))).toMatchObject({ code:'PROJECT_FOLDER_WRONG_PROJECT' });
+    expect(
+      await runCli([
+        'project',
+        'open',
+        'wrong-id',
+        '--project-folder',
+        handle.root,
+        '--sqlite-path',
+        profile,
+        '--json',
+      ]),
+    ).toBe(1);
+    expect(JSON.parse(String(directOutput.mock.calls[0]?.[0]))).toMatchObject({
+      code: 'PROJECT_FOLDER_WRONG_PROJECT',
+    });
     expect(existsSync(profile)).toBe(false);
     directOutput.mockRestore();
     const catalog = new SqliteProjectFolderCatalog(profile);
     try {
-      expect(catalog.register({ projectId: id, root: handle.root, binding: binding.value }).kind).toBe('registered');
+      expect(
+        catalog.register({ projectId: id, root: handle.root, binding: binding.value }).kind,
+      ).toBe('registered');
     } finally {
       catalog.close();
     }
@@ -90,7 +134,10 @@ describe('CLI folder project open', () => {
       title: 'نمونه',
       source: 'folder',
       path: handle.root,
-      tracks: [{ id: 'track-0', family: 'visual' }, { id: 'track-1', family: 'audio' }],
+      tracks: [
+        { id: 'track-0', family: 'visual' },
+        { id: 'track-1', family: 'audio' },
+      ],
     });
     output.mockClear();
     expect(await runCli(['project', 'list', '--sqlite-path', profile, '--json'])).toBe(0);
@@ -99,7 +146,10 @@ describe('CLI folder project open', () => {
     ]);
     output.mockClear();
     expect(await runCli(['project', 'status', id, '--sqlite-path', profile, '--json'])).toBe(0);
-    expect(JSON.parse(String(output.mock.calls[0]?.[0]))).toMatchObject({ projectId:id, status:'found' });
+    expect(JSON.parse(String(output.mock.calls[0]?.[0]))).toMatchObject({
+      projectId: id,
+      status: 'found',
+    });
     rmSync(handle.root, { recursive: true, force: true });
     output.mockClear();
     expect(await runCli(['project', 'list', '--sqlite-path', profile, '--json'])).toBe(0);

@@ -30,7 +30,11 @@ import { buildManifest, sha256Hex, verifyManifest } from './manifest.js';
 import type { ArchiveEntry, ArchiveManifest } from './manifest.js';
 import { decryptArchive } from './encryption.js';
 import type { EncryptedPayload } from './encryption.js';
-import type { ArchiveBundle, ArchiveBundleEntry, ProjectArchiveEnvelope } from './archive-export.js';
+import type {
+  ArchiveBundle,
+  ArchiveBundleEntry,
+  ProjectArchiveEnvelope,
+} from './archive-export.js';
 import {
   ArchiveEntryNames,
   isPortableArchiveEntryName,
@@ -149,7 +153,10 @@ function ensureStagedParentDirs(stagingRoot: string, targetFilePath: string): vo
     return;
   }
   if (relDir.startsWith('..') || path.isAbsolute(relDir)) {
-    throw new ArchiveImportError('ARCHIVE_ENTRY_NAME_INVALID', 'Extracted parent path escaped staging root');
+    throw new ArchiveImportError(
+      'ARCHIVE_ENTRY_NAME_INVALID',
+      'Extracted parent path escaped staging root',
+    );
   }
   let current = stagingRoot;
   for (const segment of relDir.split(path.sep).filter((item) => item.length > 0)) {
@@ -347,7 +354,10 @@ function loadAndVerifyArchiveEnvelope(
     try {
       inner = JSON.parse(plaintext.toString('utf8'));
     } catch {
-      throw new ArchiveImportError('ARCHIVE_PAYLOAD_INVALID', 'Decrypted archive payload is not valid JSON');
+      throw new ArchiveImportError(
+        'ARCHIVE_PAYLOAD_INVALID',
+        'Decrypted archive payload is not valid JSON',
+      );
     }
     if (
       !isRecord(inner) ||
@@ -390,10 +400,7 @@ function loadAndVerifyArchiveEnvelope(
       ),
     );
     if (expectedPayloadDigest !== envelope.payloadDigestSha256.toLowerCase()) {
-      throw new ArchiveImportError(
-        'ARCHIVE_CHECKSUM_MISMATCH',
-        'Archive payload digest mismatch',
-      );
+      throw new ArchiveImportError('ARCHIVE_CHECKSUM_MISMATCH', 'Archive payload digest mismatch');
     }
     rawEntriesInput = rawPayload.entries as readonly ArchiveBundleEntry[];
     decrypted = true;
@@ -639,7 +646,8 @@ export async function unpackProjectFolderArchive(
   }
   const targetTitle = rawTitle;
 
-  const destFolderName = options.targetFolderName ?? projectFolderName(targetTitle, targetProjectId);
+  const destFolderName =
+    options.targetFolderName ?? projectFolderName(targetTitle, targetProjectId);
   if (!validateProjectFolderSegment(destFolderName) || !destFolderName.endsWith('.joyproj')) {
     throw new ArchiveImportError(
       'ARCHIVE_ENTRY_NAME_INVALID',
@@ -708,10 +716,12 @@ export async function unpackProjectFolderArchive(
       const db = openImmutableSqliteReadOnly(dbPath);
       try {
         const check = db.prepare('PRAGMA quick_check').get() as
-          | { readonly quick_check?: string }
-          | undefined;
+          { readonly quick_check?: string } | undefined;
         if (check?.quick_check !== 'ok') {
-          throw new ArchiveImportError('ARCHIVE_PAYLOAD_INVALID', `Staged SQLite integrity check failed: ${dbPath}`);
+          throw new ArchiveImportError(
+            'ARCHIVE_PAYLOAD_INVALID',
+            `Staged SQLite integrity check failed: ${dbPath}`,
+          );
         }
       } finally {
         db.close();
@@ -743,14 +753,20 @@ export async function unpackProjectFolderArchive(
           `Unpacked project UUID (${reopened.value.projectId}) does not match expected target UUID (${targetProjectId})`,
         );
       }
-      const headCheck = await withProjectFolderOperation(reopened.value, targetProjectId, false, (db) =>
-        readSavedProjectHeadFromDatabase(db, targetProjectId),
+      const headCheck = await withProjectFolderOperation(
+        reopened.value,
+        targetProjectId,
+        false,
+        (db) => readSavedProjectHeadFromDatabase(db, targetProjectId),
       );
       if (!headCheck.ok) {
         throw new ArchiveImportError('ARCHIVE_PAYLOAD_INVALID', headCheck.message);
       }
       if (headCheck.value !== undefined) {
-        const canonicalIdCheck = verifyCanonicalProjectIdPositions(headCheck.value.bundle, targetProjectId);
+        const canonicalIdCheck = verifyCanonicalProjectIdPositions(
+          headCheck.value.bundle,
+          targetProjectId,
+        );
         if (!canonicalIdCheck.ok) {
           throw new ArchiveImportError('ARCHIVE_IDENTITY_INVALID', canonicalIdCheck.message);
         }
@@ -831,4 +847,3 @@ function isSnapshotIntegrityShape(value: Record<string, unknown>): boolean {
     )
   );
 }
-

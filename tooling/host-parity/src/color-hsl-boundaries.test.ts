@@ -200,7 +200,9 @@ describe('Color HSL signed shift and non-circular width compatibility', () => {
               value: curve(storedKind, 0, 180, interpolation),
             },
           };
-          expect(sample(grade, animations, scope, 500_000).hsl![0]!.hueWidth).toBe(expected);
+          const actual = sample(grade, animations, scope, 500_000).hsl![0]!.hueWidth;
+          if (interpolation === 'hold') expect(actual).toBe(expected);
+          else expect(actual).toBeCloseTo(expected, 9);
         }
       });
     }

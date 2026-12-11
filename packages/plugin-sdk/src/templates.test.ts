@@ -1,5 +1,13 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -114,15 +122,15 @@ describe('local personal library packs', () => {
 
   it('rejects traversal, non-library roots, duplicate paths, and altered content', () => {
     const bytes = new Uint8Array([1, 2, 3]);
-    expect(() => exportPersonalLibraryPack([{ path: 'templates/../../secret.txt', bytes }])).toThrow(
-      /invalid personal library path/,
-    );
+    expect(() =>
+      exportPersonalLibraryPack([{ path: 'templates/../../secret.txt', bytes }]),
+    ).toThrow(/invalid personal library path/);
     expect(() => exportPersonalLibraryPack([{ path: 'plugins/demo.js', bytes }])).toThrow(
       /invalid personal library path/,
     );
-    expect(() => exportPersonalLibraryPack([{ path: 'presets/preview.png:secret', bytes }])).toThrow(
-      /invalid personal library path/,
-    );
+    expect(() =>
+      exportPersonalLibraryPack([{ path: 'presets/preview.png:secret', bytes }]),
+    ).toThrow(/invalid personal library path/);
     expect(() => exportPersonalLibraryPack([{ path: 'sfx/CON.wav', bytes }])).toThrow(
       /invalid personal library path/,
     );
@@ -133,9 +141,9 @@ describe('local personal library packs', () => {
       ]),
     ).toThrow(/duplicate personal library path/);
 
-    const pack = JSON.parse(
-      exportPersonalLibraryPack([{ path: 'presets/a.json', bytes }]),
-    ) as { entries: { contentBase64: string }[] };
+    const pack = JSON.parse(exportPersonalLibraryPack([{ path: 'presets/a.json', bytes }])) as {
+      entries: { contentBase64: string }[];
+    };
     pack.entries[0]!.contentBase64 = Buffer.from([9, 9, 9]).toString('base64');
     expect(() => importPersonalLibraryPack(JSON.stringify(pack))).toThrow(/SHA-256 check/);
   });
@@ -166,43 +174,75 @@ describe('local personal library packs', () => {
         /duplicate|file\/directory conflict/,
       );
       const entry = pack.entries[0]!;
-      expect(() => importPersonalLibraryPack(JSON.stringify({
-        ...pack, entries: names.map((path) => ({ ...entry, path })),
-      }))).toThrow(/duplicate|file\/directory conflict/);
+      expect(() =>
+        importPersonalLibraryPack(
+          JSON.stringify({
+            ...pack,
+            entries: names.map((path) => ({ ...entry, path })),
+          }),
+        ),
+      ).toThrow(/duplicate|file\/directory conflict/);
     }
     for (const path of ['sfx/\ud800.wav', 'sfx/\udc00.wav', 'sfx/COM¹.txt']) {
-      expect(() => exportPersonalLibraryPack([{ path, bytes }])).toThrow(/invalid personal library path/);
-      expect(() => importPersonalLibraryPack(JSON.stringify({
-        ...pack, entries: [{ ...pack.entries[0]!, path }],
-      }))).toThrow(/invalid personal library path/);
+      expect(() => exportPersonalLibraryPack([{ path, bytes }])).toThrow(
+        /invalid personal library path/,
+      );
+      expect(() =>
+        importPersonalLibraryPack(
+          JSON.stringify({
+            ...pack,
+            entries: [{ ...pack.entries[0]!, path }],
+          }),
+        ),
+      ).toThrow(/invalid personal library path/);
     }
-    expect(importPersonalLibraryPack(exportPersonalLibraryPack([
-      { path: 'sfx/🎵.wav', bytes },
-    ])).assets[0]?.path).toBe('sfx/🎵.wav');
+    expect(
+      importPersonalLibraryPack(exportPersonalLibraryPack([{ path: 'sfx/🎵.wav', bytes }]))
+        .assets[0]?.path,
+    ).toBe('sfx/🎵.wav');
   });
 
   it('bounds entries, paths, encoded input and decoded asset bytes before allocation', () => {
     const bytes = new Uint8Array(0);
-    expect(() => exportPersonalLibraryPack(Array.from({ length: 1001 }, (_, i) => ({
-      path: `sfx/${i}`, bytes,
-    })))).toThrow(/entry limit/);
-    expect(() => exportPersonalLibraryPack([{ path: `sfx/${'a'.repeat(256)}`, bytes }]))
-      .toThrow(/invalid personal library path/);
-    expect(() => exportPersonalLibraryPack([{ path: 'sfx/a', bytes: new Uint8Array(16 * 1024 * 1024 + 1) }]))
-      .toThrow(/byte limit/);
+    expect(() =>
+      exportPersonalLibraryPack(
+        Array.from({ length: 1001 }, (_, i) => ({
+          path: `sfx/${i}`,
+          bytes,
+        })),
+      ),
+    ).toThrow(/entry limit/);
+    expect(() => exportPersonalLibraryPack([{ path: `sfx/${'a'.repeat(256)}`, bytes }])).toThrow(
+      /invalid personal library path/,
+    );
+    expect(() =>
+      exportPersonalLibraryPack([{ path: 'sfx/a', bytes: new Uint8Array(16 * 1024 * 1024 + 1) }]),
+    ).toThrow(/byte limit/);
     const fullAsset = new Uint8Array(16 * 1024 * 1024);
-    expect(() => exportPersonalLibraryPack(Array.from({ length: 5 }, (_, i) => ({
-      path: `sfx/${i}`, bytes: fullAsset,
-    })))).toThrow(/byte limit/);
+    expect(() =>
+      exportPersonalLibraryPack(
+        Array.from({ length: 5 }, (_, i) => ({
+          path: `sfx/${i}`,
+          bytes: fullAsset,
+        })),
+      ),
+    ).toThrow(/byte limit/);
     const pack = JSON.parse(exportPersonalLibraryPack([{ path: 'sfx/a', bytes }])) as {
       entries: { contentBase64: string }[];
     };
-    expect(() => importPersonalLibraryPack(JSON.stringify({
-      ...pack, entries: Array.from({ length: 1001 }, () => pack.entries[0]),
-    }))).toThrow(/entry limit/);
+    expect(() =>
+      importPersonalLibraryPack(
+        JSON.stringify({
+          ...pack,
+          entries: Array.from({ length: 1001 }, () => pack.entries[0]),
+        }),
+      ),
+    ).toThrow(/entry limit/);
     pack.entries[0]!.contentBase64 = 'A'.repeat(4 * Math.ceil((16 * 1024 * 1024 + 1) / 3));
     expect(() => importPersonalLibraryPack(JSON.stringify(pack))).toThrow(/byte limit/);
-    expect(() => importPersonalLibraryPack(' '.repeat(96 * 1024 * 1024 + 1))).toThrow(/pack size limit/);
+    expect(() => importPersonalLibraryPack(' '.repeat(96 * 1024 * 1024 + 1))).toThrow(
+      /pack size limit/,
+    );
   });
 
   it('matches node:crypto SHA-256 bit-for-bit in browser-safe mode and enforces 8-category FS confinement', () => {
@@ -225,7 +265,9 @@ describe('local personal library packs', () => {
 
     // Reject zip-slip encoded traversal and bidi overrides.
     expect(() =>
-      exportPersonalLibraryPack([{ path: 'effects/%2e%2e/secret.json', bytes: new Uint8Array([1]) }]),
+      exportPersonalLibraryPack([
+        { path: 'effects/%2e%2e/secret.json', bytes: new Uint8Array([1]) },
+      ]),
     ).toThrow(/invalid personal library path/);
     expect(() =>
       exportPersonalLibraryPack([{ path: 'effects/bad\u202E.json', bytes: new Uint8Array([1]) }]),
@@ -259,9 +301,7 @@ describe('local personal library packs', () => {
     const extractOutside = join(root, 'extract-outside-missing');
     mkdirSync(join(extractDir, 'effects'), { recursive: true });
     symlinkSync(extractOutside, join(extractDir, 'effects', 'sample'), 'junction');
-    expect(() => materializePersonalLibraryPack(nodePack, extractDir)).toThrow(
-      /symlink|escape/i,
-    );
+    expect(() => materializePersonalLibraryPack(nodePack, extractDir)).toThrow(/symlink|escape/i);
     expect(existsSync(extractOutside)).toBe(false);
 
     const extractLeafOutside = join(outsideDir, 'dangling-pack-leaf.json');
@@ -407,12 +447,21 @@ describe('local personal library packs', () => {
     // Mutate remix1 without touching original example or remix2.
     (remix1.bundle.visual as { title: string }).title = 'Edited Remix One';
     const tracks = (remix1.bundle.timeline as { tracks: { clips: unknown[] }[] }).tracks;
-    tracks[0]!.clips.push({ id: 'extra-clip', assetId: 'asset-hero', startUs: 3000000, durationUs: 1000000 });
+    tracks[0]!.clips.push({
+      id: 'extra-clip',
+      assetId: 'asset-hero',
+      startUs: 3000000,
+      durationUs: 1000000,
+    });
 
     expect(hashCuratedExampleBundle(example.bundle)).toBe(originalDigestBefore);
     expect((example.bundle.visual as { title: string }).title).toBe(example.title);
-    expect((example.bundle.timeline as { tracks: { clips: unknown[] }[] }).tracks[0]!.clips).toHaveLength(1);
+    expect(
+      (example.bundle.timeline as { tracks: { clips: unknown[] }[] }).tracks[0]!.clips,
+    ).toHaveLength(1);
     expect((remix2.bundle.visual as { title: string }).title).toBe('Second Remix');
-    expect((remix2.bundle.timeline as { tracks: { clips: unknown[] }[] }).tracks[0]!.clips).toHaveLength(1);
+    expect(
+      (remix2.bundle.timeline as { tracks: { clips: unknown[] }[] }).tracks[0]!.clips,
+    ).toHaveLength(1);
   });
 });

@@ -20,7 +20,11 @@ import {
 } from './index.js';
 import { verifyLocalVisionModelInventory } from './model-inventory-node.js';
 
-function createTrackedFrames(count: number, width = 96, height = 96): {
+function createTrackedFrames(
+  count: number,
+  width = 96,
+  height = 96,
+): {
   readonly frames: readonly TrackerFrame[];
   readonly expectedCenters: readonly { readonly x: number; readonly y: number }[];
   readonly expectedRotationsDeg: readonly number[];
@@ -136,7 +140,9 @@ describe('LOOK-02-T2 vision, tracking, matte tiers, and model inventory', () => 
       patchRadiusPx: 5,
       searchRadiusPx: 12,
     });
-    expect(oobTracked.keyframes.some((k) => k.outOfFrame && k.status === 'out-of-frame')).toBe(true);
+    expect(oobTracked.keyframes.some((k) => k.outOfFrame && k.status === 'out-of-frame')).toBe(
+      true,
+    );
 
     // Cancellation mid-run stops immediately
     const controller = new AbortController();
@@ -395,7 +401,11 @@ describe('LOOK-02-T2 vision, tracking, matte tiers, and model inventory', () => 
           userRequested: false,
           consentConfirmed: false,
         }),
-      ).toMatchObject({ allowed: false, reason: 'explicit-user-consent-required', backgroundPaidGeneration: false });
+      ).toMatchObject({
+        allowed: false,
+        reason: 'explicit-user-consent-required',
+        backgroundPaidGeneration: false,
+      });
       expect(
         evaluateOptionalModelDownload(catalog[2]!, {
           userRequested: true,
@@ -407,7 +417,11 @@ describe('LOOK-02-T2 vision, tracking, matte tiers, and model inventory', () => 
           userRequested: true,
           consentConfirmed: true,
         }),
-      ).toMatchObject({ allowed: true, reason: 'user-approved-optional-download', requiresSha256Verification: true });
+      ).toMatchObject({
+        allowed: true,
+        reason: 'user-approved-optional-download',
+        requiresSha256Verification: true,
+      });
 
       // Default unpinned catalog has no fake placeholder digests or SAM2 misattribution on SAM3,
       // and fails closed on local disk weights when catalog expectedSha256 is omitted.

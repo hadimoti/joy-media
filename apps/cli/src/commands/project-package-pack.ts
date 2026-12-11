@@ -168,19 +168,23 @@ export function packSavedProjectPackage(
   }
 
   return publishPackage(
-    makePackage(head, projectId, media), head.revision, output, warnings, warningsOmitted,
+    makePackage(head, projectId, media),
+    head.revision,
+    output,
+    warnings,
+    warningsOmitted,
     () => {
-        const current = readLifecycle(database, projectId);
-        if (
-          current.kind !== 'found' ||
-          current.state !== 'active' ||
-          current.head.revision !== head.revision
-        ) {
-          throw new ProjectPackagePackError(
-            'PROJECT_PACKAGE_STALE',
-            'The saved project changed while the package was being prepared. Retry from the current revision.',
-          );
-        }
+      const current = readLifecycle(database, projectId);
+      if (
+        current.kind !== 'found' ||
+        current.state !== 'active' ||
+        current.head.revision !== head.revision
+      ) {
+        throw new ProjectPackagePackError(
+          'PROJECT_PACKAGE_STALE',
+          'The saved project changed while the package was being prepared. Retry from the current revision.',
+        );
+      }
     },
   );
 }
@@ -326,6 +330,7 @@ export async function packFolderProjectPackage(
   const media: PortableMediaEntry[] = [];
   let scratch: string | undefined;
   let failed = false;
+  let folderCleanupError: unknown;
   try {
     output = validatePackageOutput(resolve(folder.databasePath), outputPath);
     // A package is an external deliverable, not a new member of a live folder.
@@ -345,7 +350,8 @@ export async function packFolderProjectPackage(
     }
     if (expectedRevision !== undefined && expectedRevision !== head.revision) {
       throw new ProjectPackagePackError(
-        'PROJECT_PACKAGE_STALE', 'The saved project revision changed. Refresh it and retry.',
+        'PROJECT_PACKAGE_STALE',
+        'The saved project revision changed. Refresh it and retry.',
       );
     }
     let includedBytes = 0;
@@ -363,7 +369,8 @@ export async function packFolderProjectPackage(
       };
       if (
         (asset.kind !== 'audio' && asset.kind !== 'image' && asset.kind !== 'video') ||
-        asset.sha256 === undefined || asset.bytes === undefined
+        asset.sha256 === undefined ||
+        asset.bytes === undefined
       ) {
         // Folder originals require the saved content identity before copying.
         unavailable('PROJECT_PACKAGE_MEDIA_UNREGISTERED', 'unavailable');
@@ -374,9 +381,16 @@ export async function packFolderProjectPackage(
         continue;
       }
       scratch ??= await mkdtemp(join(tmpdir(), 'joy-cli-folder-package-'));
-      const materialized = await materializeProjectFolderAsset(folder, {
-        id: asset.id, kind: asset.kind, sha256: asset.sha256, bytes: asset.bytes,
-      }, scratch);
+      const materialized = await materializeProjectFolderAsset(
+        folder,
+        {
+          id: asset.id,
+          kind: asset.kind,
+          sha256: asset.sha256,
+          bytes: asset.bytes,
+        },
+        scratch,
+      );
       if (!materialized.ok) {
         if (materialized.code === 'missing') {
           unavailable('PROJECT_PACKAGE_MEDIA_MISSING', 'unavailable');
@@ -393,31 +407,40 @@ export async function packFolderProjectPackage(
         continue;
       }
       let mediaFailed = false;
+      let disposeError: unknown;
       try {
         const verified = materialized.value;
         // The service owns this private copy until dispose. Confirm the bytes
         // actually embedded match the saved asset identity and package budget.
-        if (verified.asset.sha256 !== asset.sha256 || verified.asset.bytes !== asset.bytes ||
-            statSync(verified.path).size !== asset.bytes) {
+        if (
+          verified.asset.sha256 !== asset.sha256 ||
+          verified.asset.bytes !== asset.bytes ||
+          statSync(verified.path).size !== asset.bytes
+        ) {
           unavailable('PROJECT_PACKAGE_MEDIA_CHANGED', 'integrity-mismatch');
-          continue;
+        } else {
+          const bytes = readFileSync(verified.path);
+          if (
+            bytes.length !== asset.bytes ||
+            createHash('sha256').update(bytes).digest('hex') !== asset.sha256
+          ) {
+            unavailable('PROJECT_PACKAGE_MEDIA_CHANGED', 'integrity-mismatch');
+          } else {
+            includedBytes += bytes.length;
+            media.push({ asset, status: 'embedded', dataBase64: bytes.toString('base64') });
+          }
         }
-        const bytes = readFileSync(verified.path);
-        if (bytes.length !== asset.bytes ||
-            createHash('sha256').update(bytes).digest('hex') !== asset.sha256) {
-          unavailable('PROJECT_PACKAGE_MEDIA_CHANGED', 'integrity-mismatch');
-          continue;
-        }
-        includedBytes += bytes.length;
-        media.push({ asset, status: 'embedded', dataBase64: bytes.toString('base64') });
       } catch (error) {
         mediaFailed = true;
         throw error;
       } finally {
-        try { await materialized.value.dispose(); } catch (error) {
-          if (!mediaFailed) throw error;
+        try {
+          await materialized.value.dispose();
+        } catch (error) {
+          disposeError = error;
         }
       }
+      if (!mediaFailed && disposeError !== undefined) throw disposeError;
     }
     const current = await readFolderPackageHead(folder);
     if (current.revision !== head.revision) {
@@ -431,17 +454,24 @@ export async function packFolderProjectPackage(
     failed = true;
     throw error;
   } finally {
-    let cleanupError: unknown;
     if (scratch !== undefined) {
-      try { await rm(scratch, { recursive: true, force: true }); } catch (error) { cleanupError = error; }
+      try {
+        await rm(scratch, { recursive: true, force: true });
+      } catch (error) {
+        folderCleanupError = error;
+      }
     }
-    try { await folder.close(); } catch (error) { cleanupError ??= error; }
-    if (!failed && cleanupError !== undefined) {
-      throw new ProjectPackagePackError(
-        'PROJECT_PACKAGE_SCOPE_INVALID',
-        'The verified folder snapshot could not be closed cleanly; no package was published.',
-      );
+    try {
+      await folder.close();
+    } catch (error) {
+      folderCleanupError ??= error;
     }
+  }
+  if (!failed && folderCleanupError !== undefined) {
+    throw new ProjectPackagePackError(
+      'PROJECT_PACKAGE_SCOPE_INVALID',
+      'The verified folder snapshot could not be closed cleanly; no package was published.',
+    );
   }
   // The revision in this receipt is the closed verified snapshot. Later edits
   // cannot change its documents or the already copied and verified media.
@@ -454,14 +484,21 @@ async function readFolderPackageHead(folder: ProjectFolderHandle): Promise<Packa
   );
   if (!result.ok) {
     throw new CommandFailure(
-      'PROJECT_FOLDER_' + result.code.toUpperCase().replaceAll('-', '_'), result.message,
+      'PROJECT_FOLDER_' + result.code.toUpperCase().replaceAll('-', '_'),
+      result.message,
     );
   }
   if (result.value.kind !== 'found') {
-    throw new ProjectPackagePackError('PROJECT_PACKAGE_PROJECT_NOT_FOUND', 'The saved folder project was not found.');
+    throw new ProjectPackagePackError(
+      'PROJECT_PACKAGE_PROJECT_NOT_FOUND',
+      'The saved folder project was not found.',
+    );
   }
   if (result.value.state !== 'active') {
-    throw new ProjectPackagePackError('PROJECT_PACKAGE_SCOPE_INVALID', 'Only an active, supported saved folder project can be packaged.');
+    throw new ProjectPackagePackError(
+      'PROJECT_PACKAGE_SCOPE_INVALID',
+      'Only an active, supported saved folder project can be packaged.',
+    );
   }
   return result.value.head;
 }

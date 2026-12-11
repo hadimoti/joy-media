@@ -1,7 +1,20 @@
 import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  existsSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -14,15 +27,34 @@ import {
   rollbackLegacyProjectMigration,
 } from './project-folder-migration.js';
 import { readLegacyProjectFenceMetadata } from './legacy-migration-fence.js';
-import { importProjectFolderAsset, materializeProjectFolderAsset } from './project-folder-resolver.js';
-import { createProjectFolder, resumeProjectFolder, captureProjectFolderBinding, openProjectFolder, openProjectFolderDiscover, inspectProjectFolder, projectFolderName, withProjectFolderOperation, type ProjectFolderBinding } from './project-folder-store.js';
+import {
+  importProjectFolderAsset,
+  materializeProjectFolderAsset,
+} from './project-folder-resolver.js';
+import {
+  createProjectFolder,
+  resumeProjectFolder,
+  captureProjectFolderBinding,
+  openProjectFolder,
+  openProjectFolderDiscover,
+  inspectProjectFolder,
+  projectFolderName,
+  withProjectFolderOperation,
+  type ProjectFolderBinding,
+} from './project-folder-store.js';
 import { readSavedProjectHeadFromDatabase, SqliteProjectHeadStore } from './project-head-store.js';
 import { createPreMigrationSqliteBackup, verifyPreMigrationSqliteBackup } from './sqlite-backup.js';
 import * as backupModule from './sqlite-backup.js';
 
 const dirs: string[] = [];
-function fixture(): string { const path = mkdtempSync(join(tmpdir(), 'joy-folder-')); dirs.push(path); return path; }
-afterEach(() => { for (const path of dirs.splice(0)) rmSync(path, {recursive:true, force:true}); });
+function fixture(): string {
+  const path = mkdtempSync(join(tmpdir(), 'joy-folder-'));
+  dirs.push(path);
+  return path;
+}
+afterEach(() => {
+  for (const path of dirs.splice(0)) rmSync(path, { recursive: true, force: true });
+});
 
 describe('project folder identity', () => {
   it('creates a Unicode folder, refuses another writer, and reopens closed folder', async () => {
@@ -33,100 +65,155 @@ describe('project folder identity', () => {
     expect(created.value.root).toContain('پروژه-');
     expect(created.value.root.endsWith('.joyproj')).toBe(true);
     const busy = await openProjectFolder(created.value.root, 'project-1', 'write');
-    expect(busy).toMatchObject({ok:false,code:'busy'});
+    expect(busy).toMatchObject({ ok: false, code: 'busy' });
     const readWhileWriting = await openProjectFolder(created.value.root, 'other', 'read-only');
-    expect(readWhileWriting).toMatchObject({ok:false,code:'busy'});
+    expect(readWhileWriting).toMatchObject({ ok: false, code: 'busy' });
     await created.value.close();
     const wrong = await openProjectFolder(created.value.root, 'other', 'read-only');
-    expect(wrong).toMatchObject({ok:false,code:'wrong-project'});
+    expect(wrong).toMatchObject({ ok: false, code: 'wrong-project' });
     const opened = await openProjectFolder(created.value.root, 'project-1', 'write');
     expect(opened.ok).toBe(true);
     if (opened.ok) await opened.value.close();
   });
 
   it('keeps v1 folders readable and refuses creation identity adoption', async () => {
-    const parent=fixture();
-    expect(projectFolderName('Same','one')).not.toBe(projectFolderName('Same','two'));
-    const created=await createProjectFolder(parent,'Same','one',{token:'token',operationDigest:'digest'});
-    if(!created.ok) throw new Error(created.message);
-    const root=created.value.root;
-    const dropped=await withProjectFolderOperation(created.value,'one',true,db=>db.exec('DROP TABLE joy_folder_creation'));
+    const parent = fixture();
+    expect(projectFolderName('Same', 'one')).not.toBe(projectFolderName('Same', 'two'));
+    const created = await createProjectFolder(parent, 'Same', 'one', {
+      token: 'token',
+      operationDigest: 'digest',
+    });
+    if (!created.ok) throw new Error(created.message);
+    const root = created.value.root;
+    const dropped = await withProjectFolderOperation(created.value, 'one', true, (db) =>
+      db.exec('DROP TABLE joy_folder_creation'),
+    );
     expect(dropped.ok).toBe(true);
     await created.value.close();
-    const normal=await openProjectFolder(root,'one','read-only');
+    const normal = await openProjectFolder(root, 'one', 'read-only');
     expect(normal.ok).toBe(true);
-    if(normal.ok) await normal.value.close();
-    const adopt=await openProjectFolder(root,'one','read-only',{token:'token',operationDigest:'digest'});
-    expect(adopt).toMatchObject({ok:false,code:'wrong-project'});
+    if (normal.ok) await normal.value.close();
+    const adopt = await openProjectFolder(root, 'one', 'read-only', {
+      token: 'token',
+      operationDigest: 'digest',
+    });
+    expect(adopt).toMatchObject({ ok: false, code: 'wrong-project' });
   });
 
   it('resumes only a matching reserved skeleton and preserves unmarked partials', async () => {
-    const parent=fixture(), creation={token:'request',operationDigest:'digest'};
-    let reserved:ProjectFolderBinding|undefined;
-    const interrupted=await createProjectFolder(parent,'Interrupted','p',creation,binding=>{reserved=binding;throw new Error('stop before marker');});
-    expect(interrupted).toMatchObject({ok:false,code:'recovery',recovery:{projectId:'p',operationId:'request'}});
-    if(interrupted.ok || !reserved || !interrupted.recovery) throw new Error('missing recovery details');
-    const incomplete=interrupted.recovery.path;
-    const inventory=()=>Object.fromEntries(readdirSync(incomplete,{recursive:true,withFileTypes:true})
-      .filter(x=>x.isFile()).map(x=>{const file=join(x.parentPath,x.name);
-        return [file.slice(incomplete.length),createHash('sha256').update(readFileSync(file)).digest('hex')];}));
-    const before=inventory();
-    expect(await resumeProjectFolder(incomplete,'p',creation,reserved)).toMatchObject({ok:false,code:'recovery'});
+    const parent = fixture(),
+      creation = { token: 'request', operationDigest: 'digest' };
+    let reserved: ProjectFolderBinding | undefined;
+    const interrupted = await createProjectFolder(
+      parent,
+      'Interrupted',
+      'p',
+      creation,
+      (binding) => {
+        reserved = binding;
+        throw new Error('stop before marker');
+      },
+    );
+    expect(interrupted).toMatchObject({
+      ok: false,
+      code: 'recovery',
+      recovery: { projectId: 'p', operationId: 'request' },
+    });
+    if (interrupted.ok || !reserved || !interrupted.recovery)
+      throw new Error('missing recovery details');
+    const incomplete = interrupted.recovery.path;
+    const inventory = () =>
+      Object.fromEntries(
+        readdirSync(incomplete, { recursive: true, withFileTypes: true })
+          .filter((x) => x.isFile())
+          .map((x) => {
+            const file = join(x.parentPath, x.name);
+            return [
+              file.slice(incomplete.length),
+              createHash('sha256').update(readFileSync(file)).digest('hex'),
+            ];
+          }),
+      );
+    const before = inventory();
+    expect(await resumeProjectFolder(incomplete, 'p', creation, reserved)).toMatchObject({
+      ok: false,
+      code: 'recovery',
+    });
     expect(inventory()).toEqual(before);
-    writeFileSync(join(incomplete,'project.sqlite-wal'),'uncheckpointed');
-    const pending=inventory();
-    expect(await resumeProjectFolder(incomplete,'p',creation,reserved)).toMatchObject({ok:false,code:'recovery'});
+    writeFileSync(join(incomplete, 'project.sqlite-wal'), 'uncheckpointed');
+    const pending = inventory();
+    expect(await resumeProjectFolder(incomplete, 'p', creation, reserved)).toMatchObject({
+      ok: false,
+      code: 'recovery',
+    });
     expect(inventory()).toEqual(pending);
 
-    const created=await createProjectFolder(parent,'Recoverable','q',creation);
-    if(!created.ok) throw new Error(created.message);
-    const root=created.value.root;
-    const binding=captureProjectFolderBinding(created.value);
-    if(!binding.ok) throw new Error(binding.message);
+    const created = await createProjectFolder(parent, 'Recoverable', 'q', creation);
+    if (!created.ok) throw new Error(created.message);
+    const root = created.value.root;
+    const binding = captureProjectFolderBinding(created.value);
+    if (!binding.ok) throw new Error(binding.message);
     try {
-      const drop=await withProjectFolderOperation(created.value,'q',true,db=>db.exec('DROP TABLE joy_folder_metadata'));
+      const drop = await withProjectFolderOperation(created.value, 'q', true, (db) =>
+        db.exec('DROP TABLE joy_folder_metadata'),
+      );
       expect(drop.ok).toBe(true);
-    } finally { await created.value.close(); }
-    const copy=join(parent,'copy.joyproj'); cpSync(root,copy,{recursive:true});
-    expect(await resumeProjectFolder(copy,'q',creation,binding.value)).toMatchObject({ok:false,code:'changed'});
-    const resumed=await resumeProjectFolder(root,'q',creation,binding.value);
-    if(!resumed.ok) throw new Error(resumed.message);
+    } finally {
+      await created.value.close();
+    }
+    const copy = join(parent, 'copy.joyproj');
+    cpSync(root, copy, { recursive: true });
+    expect(await resumeProjectFolder(copy, 'q', creation, binding.value)).toMatchObject({
+      ok: false,
+      code: 'changed',
+    });
+    const resumed = await resumeProjectFolder(root, 'q', creation, binding.value);
+    if (!resumed.ok) throw new Error(resumed.message);
     await resumed.value.close();
   });
 
   it('releases its writer guard even when the canonical database close fails', async () => {
-    const parent=fixture();
-    const opened=await createProjectFolder(parent,'Close failure','p');
-    if(!opened.ok) throw new Error(opened.message);
-    const root=opened.value.root;
-    await withProjectFolderOperation(opened.value,'p',true,db=>db.close());
+    const parent = fixture();
+    const opened = await createProjectFolder(parent, 'Close failure', 'p');
+    if (!opened.ok) throw new Error(opened.message);
+    const root = opened.value.root;
+    await withProjectFolderOperation(opened.value, 'p', true, (db) => db.close());
     await expect(opened.value.close()).rejects.toThrow();
-    const retried=await openProjectFolder(root,'p','write');
-    if(!retried.ok) throw new Error(retried.message);
+    const retried = await openProjectFolder(root, 'p', 'write');
+    if (!retried.ok) throw new Error(retried.message);
     await retried.value.close();
   });
 
   it('inspects a closed folder without changing its inventory or bytes', async () => {
-    const parent=fixture();
-    const created=await createProjectFolder(parent,'Inspect','p');
-    if(!created.ok) throw new Error(created.message);
-    const root=created.value.root;
+    const parent = fixture();
+    const created = await createProjectFolder(parent, 'Inspect', 'p');
+    if (!created.ok) throw new Error(created.message);
+    const root = created.value.root;
     await created.value.close();
-    const inventory=()=>Object.fromEntries(readdirSync(root,{recursive:true,withFileTypes:true})
-      .filter(x=>x.isFile()).map(x=>{const file=join(x.parentPath,x.name);
-        return [file.slice(root.length),createHash('sha256').update(readFileSync(file)).digest('hex')];}));
-    const before=inventory();
-    const inspected=await inspectProjectFolder(root);
-    expect(inspected).toMatchObject({ok:true,value:{projectId:'p'}});
+    const inventory = () =>
+      Object.fromEntries(
+        readdirSync(root, { recursive: true, withFileTypes: true })
+          .filter((x) => x.isFile())
+          .map((x) => {
+            const file = join(x.parentPath, x.name);
+            return [
+              file.slice(root.length),
+              createHash('sha256').update(readFileSync(file)).digest('hex'),
+            ];
+          }),
+      );
+    const before = inventory();
+    const inspected = await inspectProjectFolder(root);
+    expect(inspected).toMatchObject({ ok: true, value: { projectId: 'p' } });
     expect(inventory()).toEqual(before);
-    const discovered=await openProjectFolderDiscover(root,'read-only');
-    if(!discovered.ok) throw new Error(discovered.message);
+    const discovered = await openProjectFolderDiscover(root, 'read-only');
+    if (!discovered.ok) throw new Error(discovered.message);
     expect(discovered.value.projectId).toBe('p');
     await discovered.value.close();
     expect(inventory()).toEqual(before);
-    writeFileSync(join(root,'project.sqlite-wal'),'pending');
-    const withJournal=inventory();
-    expect(await inspectProjectFolder(root)).toMatchObject({ok:false,code:'busy'});
+    writeFileSync(join(root, 'project.sqlite-wal'), 'pending');
+    const withJournal = inventory();
+    expect(await inspectProjectFolder(root)).toMatchObject({ ok: false, code: 'busy' });
     expect(inventory()).toEqual(withJournal);
   });
 
@@ -135,11 +222,14 @@ describe('project folder identity', () => {
     const created = await createProjectFolder(parent, 'Project', 'p');
     expect(created.ok).toBe(true);
     if (!created.ok) return;
-    const {root,databasePath} = created.value;
+    const { root, databasePath } = created.value;
     await created.value.close();
     writeFileSync(databasePath, 'broken');
     const before = readFileSync(databasePath);
-    expect(await openProjectFolder(root, 'p', 'read-only')).toMatchObject({ok:false,code:'damaged'});
+    expect(await openProjectFolder(root, 'p', 'read-only')).toMatchObject({
+      ok: false,
+      code: 'damaged',
+    });
     expect(readFileSync(databasePath)).toEqual(before);
   });
 });
@@ -165,7 +255,8 @@ function externalLegacyWrite(dbPath: string, projectId: string, value: string): 
     } finally { db?.close(); }
   `;
   const child = spawnSync(process.execPath, ['-e', script, dbPath, projectId, value], {
-    encoding: 'utf8', timeout: 10_000,
+    encoding: 'utf8',
+    timeout: 10_000,
   });
   if (child.error || child.status !== 0) {
     throw new Error(`External SQLite writer failed: ${child.error?.message ?? child.stderr}`);
@@ -292,48 +383,86 @@ async function rollbackFixture() {
   writeFileSync(mediaPath, 'original fixture media');
   mkdirSync(projectsRoot);
   const legacy = createLegacyV112Database({
-    dbPath: sourceDbPath, projectId, title: 'Rollback', mediaPath,
-    unknownNested: { retained: 'yes' }, pinUncheckpointedWal: true,
+    dbPath: sourceDbPath,
+    projectId,
+    title: 'Rollback',
+    mediaPath,
+    unknownNested: { retained: 'yes' },
+    pinUncheckpointedWal: true,
   });
   try {
     const backup = await createPreMigrationSqliteBackup({ sourceDbPath, backupDir });
-    const snapshot = verifyPreMigrationSqliteBackup(backupDir, { expectedManifestSha256: backup.manifestSha256 });
-    const artifact = snapshot.manifest.artifacts.find(item => item.role === 'sqlite-database');
+    const snapshot = verifyPreMigrationSqliteBackup(backupDir, {
+      expectedManifestSha256: backup.manifestSha256,
+    });
+    const artifact = snapshot.manifest.artifacts.find((item) => item.role === 'sqlite-database');
     if (artifact === undefined) throw new Error('Fixture snapshot artifact missing');
-    const sourceDb = new DatabaseSync(`${pathToFileURL(snapshot.snapshotDbPath).href}?immutable=1`, { readOnly: true });
+    const sourceDb = new DatabaseSync(
+      `${pathToFileURL(snapshot.snapshotDbPath).href}?immutable=1`,
+      { readOnly: true },
+    );
     let saved;
-    try { saved = readSavedProjectHeadFromDatabase(sourceDb, projectId); }
-    finally { sourceDb.close(); }
+    try {
+      saved = readSavedProjectHeadFromDatabase(sourceDb, projectId);
+    } finally {
+      sourceDb.close();
+    }
     if (saved === undefined) throw new Error('Fixture project head missing');
 
     const created = await createProjectFolder(projectsRoot, 'Rollback', projectId);
     if (!created.ok) throw new Error(created.message);
     const folderRoot = created.value.root;
     const sourceSha256 = sha256OfFile(sourceDbPath);
-    const migrationDigest = createHash('sha256').update(JSON.stringify({
-      version: 1, projectId, sourceFormat: 'project_heads', sourceSha256,
-      backupManifestSha256: backup.manifestSha256, snapshotSha256: artifact.sha256,
-    })).digest('hex');
+    const migrationDigest = createHash('sha256')
+      .update(
+        JSON.stringify({
+          version: 1,
+          projectId,
+          sourceFormat: 'project_heads',
+          sourceSha256,
+          backupManifestSha256: backup.manifestSha256,
+          snapshotSha256: artifact.sha256,
+        }),
+      )
+      .digest('hex');
     let binding;
     try {
       const imported = await importProjectFolderAsset(created.value, {
-        id: legacy.assetId, kind: 'video', displayName: 'legacy-sample.mp4', path: mediaPath,
-        expectedSha256: legacy.mediaSha256, expectedBytes: legacy.mediaBytes, mimeType: 'video/mp4',
+        id: legacy.assetId,
+        kind: 'video',
+        displayName: 'legacy-sample.mp4',
+        path: mediaPath,
+        expectedSha256: legacy.mediaSha256,
+        expectedBytes: legacy.mediaBytes,
+        mimeType: 'video/mp4',
       });
       if (!imported.ok) throw new Error(imported.message);
-      const committed = await withProjectFolderOperation(created.value, projectId, true, db => {
+      const committed = await withProjectFolderOperation(created.value, projectId, true, (db) => {
         const store = new SqliteProjectHeadStore({ database: db });
         try {
-          store.commit({ projectId, requestKey: `legacy-migration-${migrationDigest}`, expectedRevision: null,
-            bundle: saved!.bundle, policyDigest: 'legacy-project-folder-migration-v1', operationDigest: migrationDigest });
-        } finally { store.close(); }
+          store.commit({
+            projectId,
+            requestKey: `legacy-migration-${migrationDigest}`,
+            expectedRevision: null,
+            bundle: saved!.bundle,
+            policyDigest: 'legacy-project-folder-migration-v1',
+            operationDigest: migrationDigest,
+          });
+        } finally {
+          store.close();
+        }
         db.exec(`CREATE TABLE joy_folder_migration (
           project_id TEXT PRIMARY KEY NOT NULL, source_format TEXT NOT NULL, source_file_name TEXT NOT NULL,
           source_sha256 TEXT NOT NULL, backup_manifest_sha256 TEXT NOT NULL, snapshot_sha256 TEXT NOT NULL,
           migrated_at TEXT NOT NULL
         )`);
         db.prepare('INSERT INTO joy_folder_migration VALUES (?, ?, ?, ?, ?, ?, ?)').run(
-          projectId, 'project_heads', 'legacy.sqlite', sourceSha256, backup.manifestSha256, artifact.sha256,
+          projectId,
+          'project_heads',
+          'legacy.sqlite',
+          sourceSha256,
+          backup.manifestSha256,
+          artifact.sha256,
           '2026-01-15T10:00:00.000Z',
         );
       });
@@ -341,19 +470,43 @@ async function rollbackFixture() {
       const captured = captureProjectFolderBinding(created.value);
       if (!captured.ok) throw new Error(captured.message);
       binding = captured.value;
-    } finally { await created.value.close(); }
+    } finally {
+      await created.value.close();
+    }
     const catalog = new SqliteProjectFolderCatalog(catalogPath);
     try {
       if (catalog.register({ projectId, root: folderRoot, binding }).kind !== 'registered') {
         throw new Error('Fixture catalog registration failed');
       }
-    } finally { catalog.close(); }
-    const protectedPaths = [sourceDbPath, `${sourceDbPath}-wal`, `${sourceDbPath}-shm`, mediaPath,
-      snapshot.snapshotDbPath, snapshot.manifestPath, catalogPath, join(folderRoot, 'project.sqlite'),
-      join(folderRoot, 'assets', `${legacy.mediaSha256}.bin`)];
-    if (!existsSync(`${sourceDbPath}-wal`)) throw new Error('Fixture must retain an uncheckpointed WAL');
-    const inventory = () => protectedPaths.map(path => existsSync(path) ? readFileSync(path) : null);
-    return { root, projectId, backupDir, backup, snapshot, catalogPath, folderRoot, legacy, inventory };
+    } finally {
+      catalog.close();
+    }
+    const protectedPaths = [
+      sourceDbPath,
+      `${sourceDbPath}-wal`,
+      `${sourceDbPath}-shm`,
+      mediaPath,
+      snapshot.snapshotDbPath,
+      snapshot.manifestPath,
+      catalogPath,
+      join(folderRoot, 'project.sqlite'),
+      join(folderRoot, 'assets', `${legacy.mediaSha256}.bin`),
+    ];
+    if (!existsSync(`${sourceDbPath}-wal`))
+      throw new Error('Fixture must retain an uncheckpointed WAL');
+    const inventory = () =>
+      protectedPaths.map((path) => (existsSync(path) ? readFileSync(path) : null));
+    return {
+      root,
+      projectId,
+      backupDir,
+      backup,
+      snapshot,
+      catalogPath,
+      folderRoot,
+      legacy,
+      inventory,
+    };
   } catch (error) {
     legacy.walPin?.close();
     throw error;
@@ -375,19 +528,37 @@ function attemptGuardedFolderWrite(f: Awaited<ReturnType<typeof rollbackFixture>
       lease.exec('ROLLBACK');
     } finally { lease.close(); }
   `;
-  const env = { ...process.env, JOY_TEST_GUARD_FILE: join(f.folderRoot, 'assets', '.anchor.sqlite'),
-    JOY_TEST_DB_FILE: join(f.folderRoot, 'project.sqlite'), JOY_TEST_PROJECT_ID: f.projectId,
-    JOY_TEST_NODE: process.execPath, JOY_TEST_WRITER: writer };
-  const child = process.platform === 'win32'
-    ? spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
+  const env = {
+    ...process.env,
+    JOY_TEST_GUARD_FILE: join(f.folderRoot, 'assets', '.anchor.sqlite'),
+    JOY_TEST_DB_FILE: join(f.folderRoot, 'project.sqlite'),
+    JOY_TEST_PROJECT_ID: f.projectId,
+    JOY_TEST_NODE: process.execPath,
+    JOY_TEST_WRITER: writer,
+  };
+  const child =
+    process.platform === 'win32'
+      ? spawnSync(
+          'powershell.exe',
+          [
+            '-NoProfile',
+            '-NonInteractive',
+            '-Command',
+            `
         try { $guard = [IO.File]::Open($env:JOY_TEST_GUARD_FILE, 'Open', 'ReadWrite', 'ReadWrite') }
         catch { exit 32 }
         try { & $env:JOY_TEST_NODE -e $env:JOY_TEST_WRITER; $status = $LASTEXITCODE }
         finally { $guard.Dispose() }
         exit $status
-      `], { env, encoding: 'utf8', timeout: 10_000 })
-    : spawnSync('flock', ['-n', '-x', env.JOY_TEST_GUARD_FILE, process.execPath, '-e', writer],
-        { env, encoding: 'utf8', timeout: 10_000 });
+      `,
+          ],
+          { env, encoding: 'utf8', timeout: 10_000 },
+        )
+      : spawnSync('flock', ['-n', '-x', env.JOY_TEST_GUARD_FILE, process.execPath, '-e', writer], {
+          env,
+          encoding: 'utf8',
+          timeout: 10_000,
+        });
   if (child.error) throw child.error;
   return child.status;
 }
@@ -398,24 +569,38 @@ describe('PORT-02 rollback publication from a direct backup fixture', () => {
     const verifyBackup = backupModule.verifyPreMigrationSqliteBackup;
     let checks = 0;
     let writerStatus: number | null | undefined;
-    const spy = vi.spyOn(backupModule, 'verifyPreMigrationSqliteBackup').mockImplementation((...args) => {
-      const verified = verifyBackup(...args);
-      checks += 1;
-      if (checks === 2) writerStatus = attemptGuardedFolderWrite(f);
-      return verified;
-    });
+    const spy = vi
+      .spyOn(backupModule, 'verifyPreMigrationSqliteBackup')
+      .mockImplementation((...args) => {
+        const verified = verifyBackup(...args);
+        checks += 1;
+        if (checks === 2) writerStatus = attemptGuardedFolderWrite(f);
+        return verified;
+      });
     try {
       const result = await rollbackLegacyProjectMigration({
-        projectId: f.projectId, backupDir: f.backupDir, expectedBackupManifestSha256: f.backup.manifestSha256, folderRoot: f.folderRoot,
+        projectId: f.projectId,
+        backupDir: f.backupDir,
+        expectedBackupManifestSha256: f.backup.manifestSha256,
+        folderRoot: f.folderRoot,
       });
       expect(result.ok, result.ok ? '' : result.message).toBe(true);
       expect(checks).toBe(2);
       expect(writerStatus).toBe(process.platform === 'win32' ? 32 : 1);
       const catalog = new SqliteProjectFolderCatalog(f.catalogPath, { readOnly: true });
-      try { expect(catalog.get(f.projectId)?.root).toBe(f.folderRoot); } finally { catalog.close(); }
+      try {
+        expect(catalog.get(f.projectId)?.root).toBe(f.folderRoot);
+      } finally {
+        catalog.close();
+      }
       const db = new DatabaseSync(join(f.folderRoot, 'project.sqlite'), { readOnly: true });
-      try { expect(readSavedProjectHeadFromDatabase(db, f.projectId)?.revision).not.toBe('competing-revision'); }
-      finally { db.close(); }
+      try {
+        expect(readSavedProjectHeadFromDatabase(db, f.projectId)?.revision).not.toBe(
+          'competing-revision',
+        );
+      } finally {
+        db.close();
+      }
     } finally {
       spy.mockRestore();
       f.legacy.walPin?.close();
@@ -430,16 +615,30 @@ describe('PORT-02 rollback publication from a direct backup fixture', () => {
         const record = catalog.get(f.projectId);
         expect(record?.binding).toBeDefined();
         const expected = record!.binding!;
-        const replacement = { ...expected, root: { ...expected.root, ino: (BigInt(expected.root.ino) + 1n).toString() } };
+        const replacement = {
+          ...expected,
+          root: { ...expected.root, ino: (BigInt(expected.root.ino) + 1n).toString() },
+        };
         const other = new DatabaseSync(f.catalogPath);
-        try { other.prepare('UPDATE project_folder_catalog SET binding_json = ? WHERE project_id = ?')
-          .run(JSON.stringify(replacement), f.projectId); } finally { other.close(); }
+        try {
+          other
+            .prepare('UPDATE project_folder_catalog SET binding_json = ? WHERE project_id = ?')
+            .run(JSON.stringify(replacement), f.projectId);
+        } finally {
+          other.close();
+        }
         const outcome = catalog.unregister(f.projectId, f.folderRoot, expected);
         expect(outcome.kind).toBe('conflict');
         expect(catalog.get(f.projectId)?.binding).toEqual(replacement);
-        expect(catalog.unregister(f.projectId, f.folderRoot, replacement).kind).toBe('unregistered');
-      } finally { catalog.close(); }
-    } finally { f.legacy.walPin?.close(); }
+        expect(catalog.unregister(f.projectId, f.folderRoot, replacement).kind).toBe(
+          'unregistered',
+        );
+      } finally {
+        catalog.close();
+      }
+    } finally {
+      f.legacy.walPin?.close();
+    }
   });
 
   it('preserves a competing committed edit and refuses later folder verification', async () => {
@@ -450,40 +649,69 @@ describe('PORT-02 rollback publication from a direct backup fixture', () => {
       if (!opened.ok) return;
       let editedRevision = '';
       try {
-        const committed = await withProjectFolderOperation(opened.value, f.projectId, true, db => {
-          const store = new SqliteProjectHeadStore({ database: db });
-          try {
-            const current = store.readHead(f.projectId)!;
-            return store.commitWithUndo({
-              projectId: f.projectId, requestKey: 'competing-edit', expectedRevision: current.revision,
-              bundle: { ...current.bundle, visual: { ...current.bundle.visual, title: 'Competing edit' } },
-              policyDigest: 'competing-edit', operationDigest: 'b'.repeat(64),
-            });
-          } finally { store.close(); }
-        });
+        const committed = await withProjectFolderOperation(
+          opened.value,
+          f.projectId,
+          true,
+          (db) => {
+            const store = new SqliteProjectHeadStore({ database: db });
+            try {
+              const current = store.readHead(f.projectId)!;
+              return store.commitWithUndo({
+                projectId: f.projectId,
+                requestKey: 'competing-edit',
+                expectedRevision: current.revision,
+                bundle: {
+                  ...current.bundle,
+                  visual: { ...current.bundle.visual, title: 'Competing edit' },
+                },
+                policyDigest: 'competing-edit',
+                operationDigest: 'b'.repeat(64),
+              });
+            } finally {
+              store.close();
+            }
+          },
+        );
         expect(committed.ok).toBe(true);
         if (!committed.ok) return;
         editedRevision = committed.value.resultingRevision;
         const busy = await rollbackLegacyProjectMigration({
-          projectId: f.projectId, backupDir: f.backupDir, expectedBackupManifestSha256: f.backup.manifestSha256, catalogPath: f.catalogPath,
+          projectId: f.projectId,
+          backupDir: f.backupDir,
+          expectedBackupManifestSha256: f.backup.manifestSha256,
+          catalogPath: f.catalogPath,
           restoreDbPath: join(f.root, 'contended-restore', 'legacy.sqlite'),
         });
         expect(busy).toMatchObject({ ok: false, code: 'busy' });
-      } finally { await opened.value.close(); }
+      } finally {
+        await opened.value.close();
+      }
       const refused = await rollbackLegacyProjectMigration({
-        projectId: f.projectId, backupDir: f.backupDir, expectedBackupManifestSha256: f.backup.manifestSha256, catalogPath: f.catalogPath,
+        projectId: f.projectId,
+        backupDir: f.backupDir,
+        expectedBackupManifestSha256: f.backup.manifestSha256,
+        catalogPath: f.catalogPath,
         restoreDbPath: join(f.root, 'contended-restore', 'legacy.sqlite'),
       });
       expect(refused).toMatchObject({ ok: false, code: 'changed' });
       const catalog = new SqliteProjectFolderCatalog(f.catalogPath, { readOnly: true });
-      try { expect(catalog.get(f.projectId)?.root).toBe(f.folderRoot); } finally { catalog.close(); }
+      try {
+        expect(catalog.get(f.projectId)?.root).toBe(f.folderRoot);
+      } finally {
+        catalog.close();
+      }
       const db = new DatabaseSync(join(f.folderRoot, 'project.sqlite'), { readOnly: true });
       try {
         const head = readSavedProjectHeadFromDatabase(db, f.projectId);
         expect(head?.revision).toBe(editedRevision);
         expect(head?.bundle.visual.title).toBe('Competing edit');
-      } finally { db.close(); }
-    } finally { f.legacy.walPin?.close(); }
+      } finally {
+        db.close();
+      }
+    } finally {
+      f.legacy.walPin?.close();
+    }
   });
 
   it('keeps a previously located writer visible when rollback is refused', async () => {
@@ -491,63 +719,113 @@ describe('PORT-02 rollback publication from a direct backup fixture', () => {
     try {
       const catalog = new SqliteProjectFolderCatalog(f.catalogPath, { readOnly: true });
       let located;
-      try { located = catalog.get(f.projectId); } finally { catalog.close(); }
+      try {
+        located = catalog.get(f.projectId);
+      } finally {
+        catalog.close();
+      }
       expect(located?.binding).toBeDefined();
       const staleRestoreDir = join(f.root, 'stale-locator-restore');
       mkdirSync(staleRestoreDir, { recursive: true });
       const conflictingRestoreTarget = join(staleRestoreDir, 'legacy.sqlite');
       writeFileSync(conflictingRestoreTarget, 'existing-conflicting-db');
       const refused = await rollbackLegacyProjectMigration({
-        projectId: f.projectId, backupDir: f.backupDir, expectedBackupManifestSha256: f.backup.manifestSha256, catalogPath: f.catalogPath,
+        projectId: f.projectId,
+        backupDir: f.backupDir,
+        expectedBackupManifestSha256: f.backup.manifestSha256,
+        catalogPath: f.catalogPath,
         restoreDbPath: conflictingRestoreTarget,
       });
       expect(refused).toMatchObject({ ok: false, code: 'exists' });
       expect(readFileSync(conflictingRestoreTarget, 'utf8')).toBe('existing-conflicting-db');
-      const opened = await openProjectFolder(located!.root, f.projectId, 'write', undefined, located!.binding);
+      const opened = await openProjectFolder(
+        located!.root,
+        f.projectId,
+        'write',
+        undefined,
+        located!.binding,
+      );
       expect(opened.ok).toBe(true);
       if (!opened.ok) return;
       let revision = '';
       try {
-        const committed = await withProjectFolderOperation(opened.value, f.projectId, true, db => {
-          const store = new SqliteProjectHeadStore({ database: db });
-          try {
-            const current = store.readHead(f.projectId)!;
-            return store.commitWithUndo({
-              projectId: f.projectId, requestKey: 'previously-located-writer', expectedRevision: current.revision,
-              bundle: { ...current.bundle, visual: { ...current.bundle.visual, title: 'Still visible' } },
-              policyDigest: 'previously-located-writer', operationDigest: 'c'.repeat(64),
-            });
-          } finally { store.close(); }
-        });
+        const committed = await withProjectFolderOperation(
+          opened.value,
+          f.projectId,
+          true,
+          (db) => {
+            const store = new SqliteProjectHeadStore({ database: db });
+            try {
+              const current = store.readHead(f.projectId)!;
+              return store.commitWithUndo({
+                projectId: f.projectId,
+                requestKey: 'previously-located-writer',
+                expectedRevision: current.revision,
+                bundle: {
+                  ...current.bundle,
+                  visual: { ...current.bundle.visual, title: 'Still visible' },
+                },
+                policyDigest: 'previously-located-writer',
+                operationDigest: 'c'.repeat(64),
+              });
+            } finally {
+              store.close();
+            }
+          },
+        );
         expect(committed.ok).toBe(true);
         if (!committed.ok) return;
         revision = committed.value.resultingRevision;
-      } finally { await opened.value.close(); }
+      } finally {
+        await opened.value.close();
+      }
       const after = new SqliteProjectFolderCatalog(f.catalogPath, { readOnly: true });
-      try { expect(after.get(f.projectId)).toEqual(located); } finally { after.close(); }
+      try {
+        expect(after.get(f.projectId)).toEqual(located);
+      } finally {
+        after.close();
+      }
       const db = new DatabaseSync(join(f.folderRoot, 'project.sqlite'), { readOnly: true });
       try {
         const head = readSavedProjectHeadFromDatabase(db, f.projectId);
         expect(head?.revision).toBe(revision);
         expect(head?.bundle.visual.title).toBe('Still visible');
-      } finally { db.close(); }
-    } finally { f.legacy.walPin?.close(); }
+      } finally {
+        db.close();
+      }
+    } finally {
+      f.legacy.walPin?.close();
+    }
   });
 
   it('refuses a bound folder whose catalog has lost its exact binding', async () => {
     const f = await rollbackFixture();
     try {
       const db = new DatabaseSync(f.catalogPath);
-      try { db.prepare('UPDATE project_folder_catalog SET binding_json = NULL WHERE project_id = ?').run(f.projectId); }
-      finally { db.close(); }
+      try {
+        db.prepare(
+          'UPDATE project_folder_catalog SET binding_json = NULL WHERE project_id = ?',
+        ).run(f.projectId);
+      } finally {
+        db.close();
+      }
       const refused = await rollbackLegacyProjectMigration({
-        projectId: f.projectId, backupDir: f.backupDir, expectedBackupManifestSha256: f.backup.manifestSha256, catalogPath: f.catalogPath,
+        projectId: f.projectId,
+        backupDir: f.backupDir,
+        expectedBackupManifestSha256: f.backup.manifestSha256,
+        catalogPath: f.catalogPath,
         restoreDbPath: join(f.root, 'unbound-restore', 'legacy.sqlite'),
       });
       expect(refused).toMatchObject({ ok: false, code: 'changed' });
       const catalog = new SqliteProjectFolderCatalog(f.catalogPath, { readOnly: true });
-      try { expect(catalog.get(f.projectId)?.root).toBe(f.folderRoot); } finally { catalog.close(); }
-    } finally { f.legacy.walPin?.close(); }
+      try {
+        expect(catalog.get(f.projectId)?.root).toBe(f.folderRoot);
+      } finally {
+        catalog.close();
+      }
+    } finally {
+      f.legacy.walPin?.close();
+    }
   });
 
   // This stays an ordinary failing test until real restore publication and the
@@ -556,15 +834,18 @@ describe('PORT-02 rollback publication from a direct backup fixture', () => {
     const f = await rollbackFixture();
     const unregister = SqliteProjectFolderCatalog.prototype.unregister;
     let writerStatus: number | null | undefined;
-    const spy = vi.spyOn(SqliteProjectFolderCatalog.prototype, 'unregister').mockImplementation(function (
-      this: SqliteProjectFolderCatalog, ...args
-    ) {
-      writerStatus = attemptGuardedFolderWrite(f);
-      return unregister.apply(this, args);
-    });
+    const spy = vi
+      .spyOn(SqliteProjectFolderCatalog.prototype, 'unregister')
+      .mockImplementation(function (this: SqliteProjectFolderCatalog, ...args) {
+        writerStatus = attemptGuardedFolderWrite(f);
+        return unregister.apply(this, args);
+      });
     try {
       const result = await rollbackLegacyProjectMigration({
-        projectId: f.projectId, backupDir: f.backupDir, expectedBackupManifestSha256: f.backup.manifestSha256, catalogPath: f.catalogPath,
+        projectId: f.projectId,
+        backupDir: f.backupDir,
+        expectedBackupManifestSha256: f.backup.manifestSha256,
+        catalogPath: f.catalogPath,
         restoreDbPath: join(f.root, 'in-flight-restore', 'legacy.sqlite'),
       });
       expect(result.ok, result.ok ? '' : result.message).toBe(true);
@@ -572,10 +853,19 @@ describe('PORT-02 rollback publication from a direct backup fixture', () => {
       if (!result.ok) return;
       expect(result.value.catalogUnregistered).toBe(true);
       const catalog = new SqliteProjectFolderCatalog(f.catalogPath, { readOnly: true });
-      try { expect(catalog.get(f.projectId)).toBeUndefined(); } finally { catalog.close(); }
+      try {
+        expect(catalog.get(f.projectId)).toBeUndefined();
+      } finally {
+        catalog.close();
+      }
       const db = new DatabaseSync(join(f.folderRoot, 'project.sqlite'), { readOnly: true });
-      try { expect(readSavedProjectHeadFromDatabase(db, f.projectId)?.revision).not.toBe('competing-revision'); }
-      finally { db.close(); }
+      try {
+        expect(readSavedProjectHeadFromDatabase(db, f.projectId)?.revision).not.toBe(
+          'competing-revision',
+        );
+      } finally {
+        db.close();
+      }
     } finally {
       spy.mockRestore();
       f.legacy.walPin?.close();
@@ -586,16 +876,32 @@ describe('PORT-02 rollback publication from a direct backup fixture', () => {
     const f = await rollbackFixture();
     try {
       const before = f.inventory();
-      const result = await rollbackLegacyProjectMigration({ projectId: f.projectId, backupDir: f.backupDir, expectedBackupManifestSha256: f.backup.manifestSha256 });
-      expect(result).toMatchObject({ ok: true, value: { projectId: f.projectId, catalogUnregistered: false } });
+      const result = await rollbackLegacyProjectMigration({
+        projectId: f.projectId,
+        backupDir: f.backupDir,
+        expectedBackupManifestSha256: f.backup.manifestSha256,
+      });
+      expect(result).toMatchObject({
+        ok: true,
+        value: { projectId: f.projectId, catalogUnregistered: false },
+      });
       expect(f.inventory()).toEqual(before);
-      const recovered = new DatabaseSync(`${pathToFileURL(f.snapshot.snapshotDbPath).href}?immutable=1`, { readOnly: true });
+      const recovered = new DatabaseSync(
+        `${pathToFileURL(f.snapshot.snapshotDbPath).href}?immutable=1`,
+        { readOnly: true },
+      );
       try {
         const head = readSavedProjectHeadFromDatabase(recovered, f.projectId);
-        expect((head?.bundle.visual as unknown as Record<string, unknown>)['legacyUnknownRoot']).toEqual({ retained: 'yes' });
-      } finally { recovered.close(); }
+        expect(
+          (head?.bundle.visual as unknown as Record<string, unknown>)['legacyUnknownRoot'],
+        ).toEqual({ retained: 'yes' });
+      } finally {
+        recovered.close();
+      }
       expect(f.inventory()).toEqual(before);
-    } finally { f.legacy.walPin?.close(); }
+    } finally {
+      f.legacy.walPin?.close();
+    }
   });
 
   it('restores a verified backup into a fresh private directory before unregistering the catalog', async () => {
@@ -604,31 +910,51 @@ describe('PORT-02 rollback publication from a direct backup fixture', () => {
       const before = f.inventory();
       const restoreDbPath = join(f.root, 'fresh-restore', 'legacy.sqlite');
       const result = await rollbackLegacyProjectMigration({
-        projectId: f.projectId, backupDir: f.backupDir,
-        expectedBackupManifestSha256: f.backup.manifestSha256, catalogPath: f.catalogPath, restoreDbPath,
+        projectId: f.projectId,
+        backupDir: f.backupDir,
+        expectedBackupManifestSha256: f.backup.manifestSha256,
+        catalogPath: f.catalogPath,
+        restoreDbPath,
       });
       if (!result.ok) {
         expect(existsSync(join(f.root, 'fresh-restore'))).toBe(false);
         expect(f.inventory()).toEqual(before);
         const catalog = new SqliteProjectFolderCatalog(f.catalogPath, { readOnly: true });
-        try { expect(catalog.get(f.projectId)?.root).toBe(f.folderRoot); } finally { catalog.close(); }
+        try {
+          expect(catalog.get(f.projectId)?.root).toBe(f.folderRoot);
+        } finally {
+          catalog.close();
+        }
       }
       expect(result.ok, result.ok ? '' : result.message).toBe(true);
       if (!result.ok) return;
-      expect(result.value).toMatchObject({ restoredDbPath: restoreDbPath, catalogUnregistered: true });
+      expect(result.value).toMatchObject({
+        restoredDbPath: restoreDbPath,
+        catalogUnregistered: true,
+      });
       expect(readFileSync(restoreDbPath)).toEqual(readFileSync(f.snapshot.snapshotDbPath));
       const recovered = new DatabaseSync(restoreDbPath, { readOnly: true });
       try {
         const head = readSavedProjectHeadFromDatabase(recovered, f.projectId);
-        expect((head?.bundle.visual as unknown as Record<string, unknown>)['legacyUnknownRoot']).toEqual({ retained: 'yes' });
-      } finally { recovered.close(); }
+        expect(
+          (head?.bundle.visual as unknown as Record<string, unknown>)['legacyUnknownRoot'],
+        ).toEqual({ retained: 'yes' });
+      } finally {
+        recovered.close();
+      }
       const after = f.inventory();
       for (let i = 0; i < before.length; i += 1) {
         if (i !== 6) expect(after[i]).toEqual(before[i]); // The catalog is the only intended mutation.
       }
       const catalog = new SqliteProjectFolderCatalog(f.catalogPath, { readOnly: true });
-      try { expect(catalog.get(f.projectId)).toBeUndefined(); } finally { catalog.close(); }
-    } finally { f.legacy.walPin?.close(); }
+      try {
+        expect(catalog.get(f.projectId)).toBeUndefined();
+      } finally {
+        catalog.close();
+      }
+    } finally {
+      f.legacy.walPin?.close();
+    }
   });
 
   it('does not unregister a catalog entry when no restored database was published', async () => {
@@ -636,13 +962,22 @@ describe('PORT-02 rollback publication from a direct backup fixture', () => {
     try {
       const before = f.inventory();
       const result = await rollbackLegacyProjectMigration({
-        projectId: f.projectId, backupDir: f.backupDir, expectedBackupManifestSha256: f.backup.manifestSha256, catalogPath: f.catalogPath,
+        projectId: f.projectId,
+        backupDir: f.backupDir,
+        expectedBackupManifestSha256: f.backup.manifestSha256,
+        catalogPath: f.catalogPath,
       });
       expect(result).toMatchObject({ ok: false, code: 'invalid-input' });
       expect(f.inventory()).toEqual(before);
       const catalog = new SqliteProjectFolderCatalog(f.catalogPath, { readOnly: true });
-      try { expect(catalog.get(f.projectId)?.root).toBe(f.folderRoot); } finally { catalog.close(); }
-    } finally { f.legacy.walPin?.close(); }
+      try {
+        expect(catalog.get(f.projectId)?.root).toBe(f.folderRoot);
+      } finally {
+        catalog.close();
+      }
+    } finally {
+      f.legacy.walPin?.close();
+    }
   });
 
   it('refuses a parent directory created by another process even without SQLite sidecars', async () => {
@@ -650,24 +985,39 @@ describe('PORT-02 rollback publication from a direct backup fixture', () => {
     const privateDir = join(f.root, 'other-process-restore');
     const marker = join(privateDir, 'other-process-file');
     const restoreDbPath = join(privateDir, 'legacy.sqlite');
-    const child = spawn(process.execPath, ['-e', `
+    const child = spawn(
+      process.execPath,
+      [
+        '-e',
+        `
       const fs = require('node:fs');
       fs.mkdirSync(process.argv[1], { mode: 0o700 });
       fs.writeFileSync(process.argv[2], 'foreign marker', { flag: 'wx' });
       process.stdout.write('ready');
       process.stdin.resume();
       process.stdin.on('end', () => process.exit(0));
-    `, privateDir, marker], { stdio: ['pipe', 'pipe', 'pipe'] });
+    `,
+        privateDir,
+        marker,
+      ],
+      { stdio: ['pipe', 'pipe', 'pipe'] },
+    );
     const exit = once(child, 'exit');
     try {
       const [ready] = await Promise.race([
         once(child.stdout, 'data'),
-        exit.then(([code]) => { throw new Error(`Contending process exited before readiness: ${code}`); }),
+        exit.then(([code]) => {
+          throw new Error(`Contending process exited before readiness: ${code}`);
+        }),
       ]);
       expect(String(ready)).toBe('ready');
       const before = f.inventory();
       const result = await rollbackLegacyProjectMigration({
-        projectId: f.projectId, backupDir: f.backupDir, expectedBackupManifestSha256: f.backup.manifestSha256, catalogPath: f.catalogPath, restoreDbPath,
+        projectId: f.projectId,
+        backupDir: f.backupDir,
+        expectedBackupManifestSha256: f.backup.manifestSha256,
+        catalogPath: f.catalogPath,
+        restoreDbPath,
       });
       expect(result.ok).toBe(false);
       if (!result.ok) expect(['busy', 'exists']).toContain(result.code);
@@ -681,15 +1031,21 @@ describe('PORT-02 rollback publication from a direct backup fixture', () => {
     }
   }, 15_000);
 
-  it.each(['', '-wal', '-shm', '-journal'])('preserves a live second process\'s destination%s and other files', async suffix => {
-    const f = await rollbackFixture();
-    const privateDir = join(f.root, 'restore-owned');
-    mkdirSync(privateDir, { mode: 0o700 });
-    const restoreDbPath = join(privateDir, 'legacy.sqlite');
-    const foreignPath = `${restoreDbPath}${suffix}`;
-    const marker = join(privateDir, 'other-process-file');
-    expect(existsSync(foreignPath)).toBe(false);
-    const child = spawn(process.execPath, ['-e', `
+  it.each(['', '-wal', '-shm', '-journal'])(
+    "preserves a live second process's destination%s and other files",
+    async (suffix) => {
+      const f = await rollbackFixture();
+      const privateDir = join(f.root, 'restore-owned');
+      mkdirSync(privateDir, { mode: 0o700 });
+      const restoreDbPath = join(privateDir, 'legacy.sqlite');
+      const foreignPath = `${restoreDbPath}${suffix}`;
+      const marker = join(privateDir, 'other-process-file');
+      expect(existsSync(foreignPath)).toBe(false);
+      const child = spawn(
+        process.execPath,
+        [
+          '-e',
+          `
       const fs = require('node:fs');
       const fd = fs.openSync(process.argv[1], 'wx');
       fs.writeFileSync(fd, 'foreign SQLite state');
@@ -697,58 +1053,94 @@ describe('PORT-02 rollback publication from a direct backup fixture', () => {
       process.stdout.write('ready');
       process.stdin.resume();
       process.stdin.on('end', () => { fs.closeSync(fd); process.exit(0); });
-    `, foreignPath, marker], { stdio: ['pipe', 'pipe', 'pipe'] });
-    const exit = once(child, 'exit');
-    try {
-      const [ready] = await Promise.race([
-        once(child.stdout, 'data'),
-        exit.then(([code]) => { throw new Error(`Contending process exited before readiness: ${code}`); }),
-      ]);
-      expect(String(ready)).toBe('ready');
-      const before = f.inventory();
-      const result = await rollbackLegacyProjectMigration({
-        projectId: f.projectId, backupDir: f.backupDir, expectedBackupManifestSha256: f.backup.manifestSha256, catalogPath: f.catalogPath, restoreDbPath,
-        overwriteRestoreDb: true,
-      });
-      expect(result).toMatchObject({ ok: false, code: suffix === '' ? 'exists' : 'busy' });
-      expect(child.exitCode).toBeNull();
-      expect(readFileSync(foreignPath, 'utf8')).toBe('foreign SQLite state');
-      expect(readFileSync(marker, 'utf8')).toBe('foreign marker');
-      expect(f.inventory()).toEqual(before);
-      const catalog = new SqliteProjectFolderCatalog(f.catalogPath, { readOnly: true });
-      try { expect(catalog.get(f.projectId)?.root).toBe(f.folderRoot); } finally { catalog.close(); }
-    } finally {
-      child.stdin.end();
-      await exit;
-      f.legacy.walPin?.close();
-    }
-  }, 15_000);
+    `,
+          foreignPath,
+          marker,
+        ],
+        { stdio: ['pipe', 'pipe', 'pipe'] },
+      );
+      const exit = once(child, 'exit');
+      try {
+        const [ready] = await Promise.race([
+          once(child.stdout, 'data'),
+          exit.then(([code]) => {
+            throw new Error(`Contending process exited before readiness: ${code}`);
+          }),
+        ]);
+        expect(String(ready)).toBe('ready');
+        const before = f.inventory();
+        const result = await rollbackLegacyProjectMigration({
+          projectId: f.projectId,
+          backupDir: f.backupDir,
+          expectedBackupManifestSha256: f.backup.manifestSha256,
+          catalogPath: f.catalogPath,
+          restoreDbPath,
+          overwriteRestoreDb: true,
+        });
+        expect(result).toMatchObject({ ok: false, code: suffix === '' ? 'exists' : 'busy' });
+        expect(child.exitCode).toBeNull();
+        expect(readFileSync(foreignPath, 'utf8')).toBe('foreign SQLite state');
+        expect(readFileSync(marker, 'utf8')).toBe('foreign marker');
+        expect(f.inventory()).toEqual(before);
+        const catalog = new SqliteProjectFolderCatalog(f.catalogPath, { readOnly: true });
+        try {
+          expect(catalog.get(f.projectId)?.root).toBe(f.folderRoot);
+        } finally {
+          catalog.close();
+        }
+      } finally {
+        child.stdin.end();
+        await exit;
+        f.legacy.walPin?.close();
+      }
+    },
+    15_000,
+  );
 });
 
 describe('rollback restore replacement safety without migration', () => {
-  it.each([false, true])('refuses existing files, even identical bytes, with replace=%s', async (overwriteRestoreDb) => {
-    const root = fixture();
-    const sourceDbPath = join(root, 'legacy.sqlite');
-    const mediaPath = join(root, 'media.bin');
-    const projectId = '550e8400-e29b-41d4-a716-446655440000';
-    writeFileSync(mediaPath, 'fixture media');
-    const legacy = createLegacyV112Database({ dbPath: sourceDbPath, projectId, title: 'Legacy', mediaPath, unknownNested: {} });
-    try {
-      const backupDir = join(root, 'backup');
-      const backup = await createPreMigrationSqliteBackup({ sourceDbPath, backupDir });
-      const snapshot = verifyPreMigrationSqliteBackup(backupDir, { expectedManifestSha256: backup.manifestSha256 });
-      const snapshotBytes = readFileSync(snapshot.snapshotDbPath);
-      for (const bytes of [Buffer.from('concurrent edit'), snapshotBytes]) {
-        const restoreDbPath = join(root, `existing-${bytes.length}.sqlite`);
-        writeFileSync(restoreDbPath, bytes);
-        const result = await rollbackLegacyProjectMigration({ projectId, backupDir, expectedBackupManifestSha256: backup.manifestSha256, restoreDbPath, overwriteRestoreDb });
-        expect(result.ok).toBe(false);
-        if (!result.ok) expect(result.code).toBe('exists');
-        expect(readFileSync(restoreDbPath)).toEqual(bytes);
-        expect(readFileSync(snapshot.snapshotDbPath)).toEqual(snapshotBytes);
+  it.each([false, true])(
+    'refuses existing files, even identical bytes, with replace=%s',
+    async (overwriteRestoreDb) => {
+      const root = fixture();
+      const sourceDbPath = join(root, 'legacy.sqlite');
+      const mediaPath = join(root, 'media.bin');
+      const projectId = '550e8400-e29b-41d4-a716-446655440000';
+      writeFileSync(mediaPath, 'fixture media');
+      const legacy = createLegacyV112Database({
+        dbPath: sourceDbPath,
+        projectId,
+        title: 'Legacy',
+        mediaPath,
+        unknownNested: {},
+      });
+      try {
+        const backupDir = join(root, 'backup');
+        const backup = await createPreMigrationSqliteBackup({ sourceDbPath, backupDir });
+        const snapshot = verifyPreMigrationSqliteBackup(backupDir, {
+          expectedManifestSha256: backup.manifestSha256,
+        });
+        const snapshotBytes = readFileSync(snapshot.snapshotDbPath);
+        for (const bytes of [Buffer.from('concurrent edit'), snapshotBytes]) {
+          const restoreDbPath = join(root, `existing-${bytes.length}.sqlite`);
+          writeFileSync(restoreDbPath, bytes);
+          const result = await rollbackLegacyProjectMigration({
+            projectId,
+            backupDir,
+            expectedBackupManifestSha256: backup.manifestSha256,
+            restoreDbPath,
+            overwriteRestoreDb,
+          });
+          expect(result.ok).toBe(false);
+          if (!result.ok) expect(result.code).toBe('exists');
+          expect(readFileSync(restoreDbPath)).toEqual(bytes);
+          expect(readFileSync(snapshot.snapshotDbPath)).toEqual(snapshotBytes);
+        }
+      } finally {
+        legacy.walPin?.close();
       }
-    } finally { legacy.walPin?.close(); }
-  });
+    },
+  );
 
   it.each(['-wal', '-shm', '-journal'])('preserves an existing %s sidecar', async (suffix) => {
     const root = fixture();
@@ -756,18 +1148,32 @@ describe('rollback restore replacement safety without migration', () => {
     const mediaPath = join(root, 'media.bin');
     const projectId = '550e8400-e29b-41d4-a716-446655440000';
     writeFileSync(mediaPath, 'fixture media');
-    const legacy = createLegacyV112Database({ dbPath: sourceDbPath, projectId, title: 'Legacy', mediaPath, unknownNested: {} });
+    const legacy = createLegacyV112Database({
+      dbPath: sourceDbPath,
+      projectId,
+      title: 'Legacy',
+      mediaPath,
+      unknownNested: {},
+    });
     try {
       const backupDir = join(root, 'backup');
       const backup = await createPreMigrationSqliteBackup({ sourceDbPath, backupDir });
       const restoreDbPath = join(root, 'restore.sqlite');
       const sidecar = `${restoreDbPath}${suffix}`;
       writeFileSync(sidecar, 'contending sidecar');
-      const result = await rollbackLegacyProjectMigration({ projectId, backupDir, expectedBackupManifestSha256: backup.manifestSha256, restoreDbPath, overwriteRestoreDb: true });
+      const result = await rollbackLegacyProjectMigration({
+        projectId,
+        backupDir,
+        expectedBackupManifestSha256: backup.manifestSha256,
+        restoreDbPath,
+        overwriteRestoreDb: true,
+      });
       expect(result.ok).toBe(false);
       expect(readFileSync(sidecar, 'utf8')).toBe('contending sidecar');
       expect(existsSync(restoreDbPath)).toBe(false);
-    } finally { legacy.walPin?.close(); }
+    } finally {
+      legacy.walPin?.close();
+    }
   });
 
   it('refuses a non-isolated pre-existing parent directory and restores cleanly into a fresh isolated directory', async () => {
@@ -776,119 +1182,215 @@ describe('rollback restore replacement safety without migration', () => {
     const mediaPath = join(root, 'media.bin');
     const projectId = '550e8400-e29b-41d4-a716-446655440000';
     writeFileSync(mediaPath, 'fixture media');
-    const legacy = createLegacyV112Database({ dbPath: sourceDbPath, projectId, title: 'Legacy', mediaPath, unknownNested: {} });
+    const legacy = createLegacyV112Database({
+      dbPath: sourceDbPath,
+      projectId,
+      title: 'Legacy',
+      mediaPath,
+      unknownNested: {},
+    });
     try {
       const backupDir = join(root, 'backup');
       const backup = await createPreMigrationSqliteBackup({ sourceDbPath, backupDir });
       const restoreDbPath = join(root, 'restore.sqlite');
-      const result = await rollbackLegacyProjectMigration({ projectId, backupDir, expectedBackupManifestSha256: backup.manifestSha256, restoreDbPath, overwriteRestoreDb: true });
+      const result = await rollbackLegacyProjectMigration({
+        projectId,
+        backupDir,
+        expectedBackupManifestSha256: backup.manifestSha256,
+        restoreDbPath,
+        overwriteRestoreDb: true,
+      });
       expect(result).toMatchObject({ ok: false, code: 'busy' });
       if (!result.ok) expect(result.message).toContain('already contains files');
       expect(existsSync(restoreDbPath)).toBe(false);
-      for (const suffix of ['-wal', '-shm', '-journal']) expect(existsSync(`${restoreDbPath}${suffix}`)).toBe(false);
+      for (const suffix of ['-wal', '-shm', '-journal'])
+        expect(existsSync(`${restoreDbPath}${suffix}`)).toBe(false);
 
       const isolatedRestoreDbPath = join(root, 'fresh-isolated-restore', 'restore.sqlite');
       const okRestore = await rollbackLegacyProjectMigration({
-        projectId, backupDir, expectedBackupManifestSha256: backup.manifestSha256, restoreDbPath: isolatedRestoreDbPath,
+        projectId,
+        backupDir,
+        expectedBackupManifestSha256: backup.manifestSha256,
+        restoreDbPath: isolatedRestoreDbPath,
       });
       expect(okRestore.ok, okRestore.ok ? '' : okRestore.message).toBe(true);
       expect(existsSync(isolatedRestoreDbPath)).toBe(true);
-    } finally { legacy.walPin?.close(); }
+    } finally {
+      legacy.walPin?.close();
+    }
   });
 });
 
 describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => {
-  it.each(['DELETE', 'WAL'] as const)('includes a previously committed %s edit rather than an older snapshot', async (mode) => {
-    const root = fixture();
-    const sourceDbPath = join(root, 'legacy.sqlite');
-    const mediaPath = join(root, 'media.bin');
-    const backupDir = join(root, 'snapshot');
-    const catalogPath = join(root, 'catalog.sqlite');
-    const projectId = '550e8400-e29b-41d4-a716-446655440000';
-    writeFileSync(mediaPath, 'disposable media');
-    const legacy = createLegacyV112Database({ dbPath: sourceDbPath, projectId, title: 'Legacy', mediaPath, unknownNested: {}, pinUncheckpointedWal: mode === 'WAL' });
-    const writer = new DatabaseSync(sourceDbPath);
-    try {
-      if (mode === 'DELETE') writer.exec('PRAGMA journal_mode = DELETE');
-      const backup = await createPreMigrationSqliteBackup({ sourceDbPath, backupDir });
-      const snapshot = verifyPreMigrationSqliteBackup(backupDir, { expectedManifestSha256: backup.manifestSha256 });
-      const snapshotBytes = readFileSync(snapshot.snapshotDbPath);
-      writer.prepare("UPDATE project_heads SET bundle_json = json_set(bundle_json, '$.lateEdit', 'accepted') WHERE project_id = ?").run(projectId);
-      const result = await migrateLegacyProjectToFolder({ sourceDbPath, projectId, backupDir: join(root, 'migration-backup'), projectsRoot: join(root, 'projects'), catalogPath });
-      expect(result.ok, result.ok ? '' : result.message).toBe(true);
-      if (!result.ok) return;
-      // Verified backup snapshot was taken BEFORE installing the post-backup durable fence.
-      expect(readFileSync(snapshot.snapshotDbPath)).toEqual(snapshotBytes);
-      expect(existsSync(catalogPath)).toBe(true);
-      const fenceMeta = readLegacyProjectFenceMetadata(sourceDbPath, projectId);
-      expect(fenceMeta).toMatchObject({ projectId, migrationState: 'migrated', backupManifestSha256: result.value.backupManifestSha256 });
-      const row = writer.prepare('SELECT project_id, bundle_json FROM project_heads WHERE project_id = ?').get(projectId) as { project_id: string; bundle_json: string };
-      expect(row.project_id).toBe(projectId);
-      expect(JSON.parse(row.bundle_json).lateEdit).toBe('accepted');
-      const saved = new DatabaseSync(snapshot.snapshotDbPath, { readOnly: true });
-      try {
-        const old = saved.prepare('SELECT project_id, bundle_json FROM project_heads WHERE project_id = ?').get(projectId) as { project_id: string; bundle_json: string };
-        expect(old.project_id).toBe(projectId);
-        expect(JSON.parse(old.bundle_json).lateEdit).toBeUndefined();
-      } finally { saved.close(); }
-      const current = verifyPreMigrationSqliteBackup(result.value.backupDir, { expectedManifestSha256: result.value.backupManifestSha256 });
-      const currentDb = new DatabaseSync(current.snapshotDbPath, { readOnly: true });
-      try {
-        const latest = currentDb.prepare('SELECT bundle_json FROM project_heads WHERE project_id = ?').get(projectId) as { bundle_json: string };
-        expect(JSON.parse(latest.bundle_json).lateEdit).toBe('accepted');
-      } finally { currentDb.close(); }
-      const opened = await openProjectFolder(result.value.folderRoot, projectId, 'read-only');
-      if (!opened.ok) throw new Error(opened.message);
-      try {
-        const head = await withProjectFolderOperation(opened.value, projectId, false, db => readSavedProjectHeadFromDatabase(db, projectId));
-        expect(head.ok).toBe(true);
-        if (head.ok) expect((head.value?.bundle as unknown as Record<string, unknown>)['lateEdit']).toBe('accepted');
-      } finally { await opened.value.close(); }
-    } finally {
-      writer.close();
-      legacy.walPin?.close();
-    }
-  });
-
-  it.each(['DELETE', 'WAL'] as const)('blocks an independent %s writer during and after catalog cutover', async (mode) => {
-    const root = fixture();
-    const sourceDbPath = join(root, 'legacy.sqlite');
-    const mediaPath = join(root, 'media.bin');
-    const projectId = '550e8400-e29b-41d4-a716-446655440000';
-    writeFileSync(mediaPath, 'disposable media');
-    const legacy = createLegacyV112Database({ dbPath: sourceDbPath, projectId, title: 'Legacy', mediaPath, unknownNested: {}, pinUncheckpointedWal: mode === 'WAL' });
-    try {
-      if (mode === 'DELETE') {
-        const db = new DatabaseSync(sourceDbPath);
-        try { db.exec('PRAGMA journal_mode = DELETE'); } finally { db.close(); }
-      }
-      expect(externalLegacyWrite(sourceDbPath, projectId, 'before')).toBe('accepted');
-      let attempted = false;
-      const result = await migrateLegacyProjectToFolder({
-        sourceDbPath, projectId, backupDir: join(root, 'backup'), projectsRoot: join(root, 'projects'), catalogPath: join(root, 'catalog.sqlite'),
-        beforeCatalogCutover: () => {
-          attempted = true;
-          expect(['busy', 'fenced']).toContain(externalLegacyWrite(sourceDbPath, projectId, 'during'));
-        },
+  it.each(['DELETE', 'WAL'] as const)(
+    'includes a previously committed %s edit rather than an older snapshot',
+    async (mode) => {
+      const root = fixture();
+      const sourceDbPath = join(root, 'legacy.sqlite');
+      const mediaPath = join(root, 'media.bin');
+      const backupDir = join(root, 'snapshot');
+      const catalogPath = join(root, 'catalog.sqlite');
+      const projectId = '550e8400-e29b-41d4-a716-446655440000';
+      writeFileSync(mediaPath, 'disposable media');
+      const legacy = createLegacyV112Database({
+        dbPath: sourceDbPath,
+        projectId,
+        title: 'Legacy',
+        mediaPath,
+        unknownNested: {},
+        pinUncheckpointedWal: mode === 'WAL',
       });
-      expect(result.ok, result.ok ? '' : result.message).toBe(true);
-      if (!result.ok) return;
-      expect(attempted).toBe(true);
-      expect(externalLegacyWrite(sourceDbPath, projectId, 'after')).toBe('fenced');
-      const opened = await openProjectFolder(result.value.folderRoot, projectId, 'read-only');
-      if (!opened.ok) throw new Error(opened.message);
+      const writer = new DatabaseSync(sourceDbPath);
       try {
-        const head = await withProjectFolderOperation(opened.value, projectId, false, db => readSavedProjectHeadFromDatabase(db, projectId));
-        expect(head.ok).toBe(true);
-        if (head.ok) expect((head.value?.bundle as unknown as Record<string, unknown>)['externalWrite']).toBe('before');
-      } finally { await opened.value.close(); }
-      const source = new DatabaseSync(sourceDbPath, { readOnly: true });
+        if (mode === 'DELETE') writer.exec('PRAGMA journal_mode = DELETE');
+        const backup = await createPreMigrationSqliteBackup({ sourceDbPath, backupDir });
+        const snapshot = verifyPreMigrationSqliteBackup(backupDir, {
+          expectedManifestSha256: backup.manifestSha256,
+        });
+        const snapshotBytes = readFileSync(snapshot.snapshotDbPath);
+        writer
+          .prepare(
+            "UPDATE project_heads SET bundle_json = json_set(bundle_json, '$.lateEdit', 'accepted') WHERE project_id = ?",
+          )
+          .run(projectId);
+        const result = await migrateLegacyProjectToFolder({
+          sourceDbPath,
+          projectId,
+          backupDir: join(root, 'migration-backup'),
+          projectsRoot: join(root, 'projects'),
+          catalogPath,
+        });
+        expect(result.ok, result.ok ? '' : result.message).toBe(true);
+        if (!result.ok) return;
+        // Verified backup snapshot was taken BEFORE installing the post-backup durable fence.
+        expect(readFileSync(snapshot.snapshotDbPath)).toEqual(snapshotBytes);
+        expect(existsSync(catalogPath)).toBe(true);
+        const fenceMeta = readLegacyProjectFenceMetadata(sourceDbPath, projectId);
+        expect(fenceMeta).toMatchObject({
+          projectId,
+          migrationState: 'migrated',
+          backupManifestSha256: result.value.backupManifestSha256,
+        });
+        const row = writer
+          .prepare('SELECT project_id, bundle_json FROM project_heads WHERE project_id = ?')
+          .get(projectId) as { project_id: string; bundle_json: string };
+        expect(row.project_id).toBe(projectId);
+        expect(JSON.parse(row.bundle_json).lateEdit).toBe('accepted');
+        const saved = new DatabaseSync(snapshot.snapshotDbPath, { readOnly: true });
+        try {
+          const old = saved
+            .prepare('SELECT project_id, bundle_json FROM project_heads WHERE project_id = ?')
+            .get(projectId) as { project_id: string; bundle_json: string };
+          expect(old.project_id).toBe(projectId);
+          expect(JSON.parse(old.bundle_json).lateEdit).toBeUndefined();
+        } finally {
+          saved.close();
+        }
+        const current = verifyPreMigrationSqliteBackup(result.value.backupDir, {
+          expectedManifestSha256: result.value.backupManifestSha256,
+        });
+        const currentDb = new DatabaseSync(current.snapshotDbPath, { readOnly: true });
+        try {
+          const latest = currentDb
+            .prepare('SELECT bundle_json FROM project_heads WHERE project_id = ?')
+            .get(projectId) as { bundle_json: string };
+          expect(JSON.parse(latest.bundle_json).lateEdit).toBe('accepted');
+        } finally {
+          currentDb.close();
+        }
+        const opened = await openProjectFolder(result.value.folderRoot, projectId, 'read-only');
+        if (!opened.ok) throw new Error(opened.message);
+        try {
+          const head = await withProjectFolderOperation(opened.value, projectId, false, (db) =>
+            readSavedProjectHeadFromDatabase(db, projectId),
+          );
+          expect(head.ok).toBe(true);
+          if (head.ok)
+            expect((head.value?.bundle as unknown as Record<string, unknown>)['lateEdit']).toBe(
+              'accepted',
+            );
+        } finally {
+          await opened.value.close();
+        }
+      } finally {
+        writer.close();
+        legacy.walPin?.close();
+      }
+    },
+  );
+
+  it.each(['DELETE', 'WAL'] as const)(
+    'blocks an independent %s writer during and after catalog cutover',
+    async (mode) => {
+      const root = fixture();
+      const sourceDbPath = join(root, 'legacy.sqlite');
+      const mediaPath = join(root, 'media.bin');
+      const projectId = '550e8400-e29b-41d4-a716-446655440000';
+      writeFileSync(mediaPath, 'disposable media');
+      const legacy = createLegacyV112Database({
+        dbPath: sourceDbPath,
+        projectId,
+        title: 'Legacy',
+        mediaPath,
+        unknownNested: {},
+        pinUncheckpointedWal: mode === 'WAL',
+      });
       try {
-        const row = source.prepare('SELECT bundle_json FROM project_heads WHERE project_id = ?').get(projectId) as { bundle_json: string };
-        expect(JSON.parse(row.bundle_json).externalWrite).toBe('before');
-      } finally { source.close(); }
-    } finally { legacy.walPin?.close(); }
-  });
+        if (mode === 'DELETE') {
+          const db = new DatabaseSync(sourceDbPath);
+          try {
+            db.exec('PRAGMA journal_mode = DELETE');
+          } finally {
+            db.close();
+          }
+        }
+        expect(externalLegacyWrite(sourceDbPath, projectId, 'before')).toBe('accepted');
+        let attempted = false;
+        const result = await migrateLegacyProjectToFolder({
+          sourceDbPath,
+          projectId,
+          backupDir: join(root, 'backup'),
+          projectsRoot: join(root, 'projects'),
+          catalogPath: join(root, 'catalog.sqlite'),
+          beforeCatalogCutover: () => {
+            attempted = true;
+            expect(['busy', 'fenced']).toContain(
+              externalLegacyWrite(sourceDbPath, projectId, 'during'),
+            );
+          },
+        });
+        expect(result.ok, result.ok ? '' : result.message).toBe(true);
+        if (!result.ok) return;
+        expect(attempted).toBe(true);
+        expect(externalLegacyWrite(sourceDbPath, projectId, 'after')).toBe('fenced');
+        const opened = await openProjectFolder(result.value.folderRoot, projectId, 'read-only');
+        if (!opened.ok) throw new Error(opened.message);
+        try {
+          const head = await withProjectFolderOperation(opened.value, projectId, false, (db) =>
+            readSavedProjectHeadFromDatabase(db, projectId),
+          );
+          expect(head.ok).toBe(true);
+          if (head.ok)
+            expect(
+              (head.value?.bundle as unknown as Record<string, unknown>)['externalWrite'],
+            ).toBe('before');
+        } finally {
+          await opened.value.close();
+        }
+        const source = new DatabaseSync(sourceDbPath, { readOnly: true });
+        try {
+          const row = source
+            .prepare('SELECT bundle_json FROM project_heads WHERE project_id = ?')
+            .get(projectId) as { bundle_json: string };
+          expect(JSON.parse(row.bundle_json).externalWrite).toBe('before');
+        } finally {
+          source.close();
+        }
+      } finally {
+        legacy.walPin?.close();
+      }
+    },
+  );
 
   it('refuses an unpaired WAL without -shm non-destructively and captures crash-leftover WAL+SHM edits cleanly', async () => {
     const root = fixture();
@@ -899,41 +1401,79 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
     writeFileSync(mediaPath, 'disposable media');
 
     // 1. Unpaired WAL without -shm MUST refuse cleanly without touching DB or WAL bytes.
-    createLegacyV112Database({ dbPath: unpairedDbPath, projectId, title: 'Unpaired', mediaPath, unknownNested: {} });
-    const walOnlyChild = spawnSync(process.execPath, ['-e', `
+    createLegacyV112Database({
+      dbPath: unpairedDbPath,
+      projectId,
+      title: 'Unpaired',
+      mediaPath,
+      unknownNested: {},
+    });
+    const walOnlyChild = spawnSync(
+      process.execPath,
+      [
+        '-e',
+        `
       const { DatabaseSync } = require('node:sqlite');
       const db = new DatabaseSync(process.argv[1]);
       db.exec('PRAGMA wal_autocheckpoint=0');
       db.prepare("UPDATE project_heads SET bundle_json = json_set(bundle_json, '$.orphanEdit', 'unrecovered') WHERE project_id = ?").run(process.argv[2]);
       process.exit(0);
-    `, unpairedDbPath, projectId], { encoding: 'utf8', timeout: 10_000 });
+    `,
+        unpairedDbPath,
+        projectId,
+      ],
+      { encoding: 'utf8', timeout: 10_000 },
+    );
     expect(walOnlyChild.status).toBe(0);
     unlinkSync(`${unpairedDbPath}-shm`);
-    const unpairedBefore = [unpairedDbPath, `${unpairedDbPath}-wal`].map(p => readFileSync(p));
+    const unpairedBefore = [unpairedDbPath, `${unpairedDbPath}-wal`].map((p) => readFileSync(p));
     const unpairedResult = await migrateLegacyProjectToFolder({
-      sourceDbPath: unpairedDbPath, projectId, backupDir: join(root, 'backup-unpaired'),
-      projectsRoot: join(root, 'projects-unpaired'), catalogPath: join(root, 'catalog-unpaired.sqlite'),
+      sourceDbPath: unpairedDbPath,
+      projectId,
+      backupDir: join(root, 'backup-unpaired'),
+      projectsRoot: join(root, 'projects-unpaired'),
+      catalogPath: join(root, 'catalog-unpaired.sqlite'),
     });
     expect(unpairedResult).toMatchObject({ ok: false, code: 'backup-failed' });
-    expect([unpairedDbPath, `${unpairedDbPath}-wal`].map(p => readFileSync(p))).toEqual(unpairedBefore);
+    expect([unpairedDbPath, `${unpairedDbPath}-wal`].map((p) => readFileSync(p))).toEqual(
+      unpairedBefore,
+    );
     expect(existsSync(join(root, 'catalog-unpaired.sqlite'))).toBe(false);
 
     // 2. Crash-leftover WAL+SHM captures committed WAL edit faithfully into verified backup and migrated folder BEFORE fencing.
-    createLegacyV112Database({ dbPath: sourceDbPath, projectId, title: 'Legacy', mediaPath, unknownNested: {} });
-    const child = spawnSync(process.execPath, ['-e', `
+    createLegacyV112Database({
+      dbPath: sourceDbPath,
+      projectId,
+      title: 'Legacy',
+      mediaPath,
+      unknownNested: {},
+    });
+    const child = spawnSync(
+      process.execPath,
+      [
+        '-e',
+        `
       const { DatabaseSync } = require('node:sqlite');
       const db = new DatabaseSync(process.argv[1]);
       db.exec('PRAGMA wal_autocheckpoint=0');
       db.prepare("UPDATE project_heads SET bundle_json = json_set(bundle_json, '$.orphanEdit', 'uncheckpointed') WHERE project_id = ?").run(process.argv[2]);
       process.exit(0);
-    `, sourceDbPath, projectId], { encoding: 'utf8', timeout: 10_000 });
+    `,
+        sourceDbPath,
+        projectId,
+      ],
+      { encoding: 'utf8', timeout: 10_000 },
+    );
     expect(child.error).toBeUndefined();
     expect(child.status, child.stderr).toBe(0);
     expect(existsSync(`${sourceDbPath}-wal`)).toBe(true);
     expect(existsSync(`${sourceDbPath}-shm`)).toBe(true);
     const result = await migrateLegacyProjectToFolder({
-      sourceDbPath, projectId, backupDir: join(root, 'backup'),
-      projectsRoot: join(root, 'projects'), catalogPath: join(root, 'catalog.sqlite'),
+      sourceDbPath,
+      projectId,
+      backupDir: join(root, 'backup'),
+      projectsRoot: join(root, 'projects'),
+      catalogPath: join(root, 'catalog.sqlite'),
     });
     expect(result.ok, result.ok ? '' : result.message).toBe(true);
     if (!result.ok) return;
@@ -941,9 +1481,15 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
     expect(reopened.ok).toBe(true);
     if (reopened.ok) {
       try {
-        const head = await withProjectFolderOperation(reopened.value, projectId, false, db => readSavedProjectHeadFromDatabase(db, projectId));
-        expect(head.ok && (head.value?.bundle as unknown as Record<string, unknown>)['orphanEdit']).toBe('uncheckpointed');
-      } finally { await reopened.value.close(); }
+        const head = await withProjectFolderOperation(reopened.value, projectId, false, (db) =>
+          readSavedProjectHeadFromDatabase(db, projectId),
+        );
+        expect(
+          head.ok && (head.value?.bundle as unknown as Record<string, unknown>)['orphanEdit'],
+        ).toBe('uncheckpointed');
+      } finally {
+        await reopened.value.close();
+      }
     }
   });
   it('migrates preserving canonical UUID, nested unknown JSON fields, media bindings, legacy source hash, and verified T1 backup', async () => {
@@ -1019,12 +1565,19 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
       const inspected = await inspectProjectFolder(migrated.value.folderRoot);
       expect(inspected).toEqual({ ok: true, value: { projectId: canonicalUuid } });
 
-      const reopened = await openProjectFolder(migrated.value.folderRoot, canonicalUuid, 'read-only');
+      const reopened = await openProjectFolder(
+        migrated.value.folderRoot,
+        canonicalUuid,
+        'read-only',
+      );
       expect(reopened.ok).toBe(true);
       if (!reopened.ok) return;
       try {
-        const readHead = await withProjectFolderOperation(reopened.value, canonicalUuid, false, (db) =>
-          readSavedProjectHeadFromDatabase(db, canonicalUuid),
+        const readHead = await withProjectFolderOperation(
+          reopened.value,
+          canonicalUuid,
+          false,
+          (db) => readSavedProjectHeadFromDatabase(db, canonicalUuid),
         );
         expect(readHead.ok).toBe(true);
         if (!readHead.ok) return;
@@ -1037,7 +1590,11 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
         const visualRecord = readHead.value?.bundle.visual as unknown as Record<string, unknown>;
         const bundleRecord = readHead.value?.bundle as unknown as Record<string, unknown>;
         expect(visualRecord['legacyUnknownRoot']).toEqual(unknownNested);
-        expect((visualRecord['assets'] as Record<string, Record<string, unknown>>)[legacy.assetId]?.['customAssetTag']).toEqual({
+        expect(
+          (visualRecord['assets'] as Record<string, Record<string, unknown>>)[legacy.assetId]?.[
+            'customAssetTag'
+          ],
+        ).toEqual({
           preserved: true,
           layer: 'asset-level',
         });
@@ -1050,7 +1607,12 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
         rmSync(mediaPath);
         const materialized = await materializeProjectFolderAsset(
           reopened.value,
-          { id: legacy.assetId, kind: 'video', sha256: legacy.mediaSha256, bytes: legacy.mediaBytes },
+          {
+            id: legacy.assetId,
+            kind: 'video',
+            sha256: legacy.mediaSha256,
+            bytes: legacy.mediaBytes,
+          },
           root,
         );
         expect(materialized.ok).toBe(true);
@@ -1224,8 +1786,11 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
     const partialOpen = await openProjectFolder(partialRoot, legacyUuid, 'read-only');
     expect(partialOpen.ok).toBe(true);
     if (partialOpen.ok) {
-      const partialHead = await withProjectFolderOperation(partialOpen.value, legacyUuid, false, (db) =>
-        readSavedProjectHeadFromDatabase(db, legacyUuid),
+      const partialHead = await withProjectFolderOperation(
+        partialOpen.value,
+        legacyUuid,
+        false,
+        (db) => readSavedProjectHeadFromDatabase(db, legacyUuid),
       );
       expect(partialHead).toEqual({ ok: true, value: undefined });
       await partialOpen.value.close();
@@ -1239,7 +1804,9 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
       projectsRoot,
       catalogPath,
     });
-    expect(resumedAfterPartial.ok, resumedAfterPartial.ok ? '' : resumedAfterPartial.message).toBe(true);
+    expect(resumedAfterPartial.ok, resumedAfterPartial.ok ? '' : resumedAfterPartial.message).toBe(
+      true,
+    );
     if (resumedAfterPartial.ok) {
       expect(resumedAfterPartial.value.resumed).toBe(true);
       expect(resumedAfterPartial.value.folderRoot).toBe(partialRoot);
@@ -1271,7 +1838,9 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
     if (cutoverFailure.ok) return;
     expect(cutoverFailure.code).toBe('recovery');
 
-    const catalogAfterCutoverFailure = new SqliteProjectFolderCatalog(catalogPath, { readOnly: true });
+    const catalogAfterCutoverFailure = new SqliteProjectFolderCatalog(catalogPath, {
+      readOnly: true,
+    });
     try {
       expect(catalogAfterCutoverFailure.get(existingId)?.root).toBe(existingFolder.value.root);
       expect(catalogAfterCutoverFailure.get(cutoverUuid)).toBeUndefined();
@@ -1324,8 +1893,14 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
     const corruptJsonDb = join(root, 'corrupt-json.sqlite');
     {
       const db = new DatabaseSync(corruptJsonDb);
-      db.exec('CREATE TABLE project_heads (project_id TEXT PRIMARY KEY, revision TEXT NOT NULL, bundle_json TEXT NOT NULL)');
-      db.prepare('INSERT INTO project_heads VALUES (?, ?, ?)').run(targetId, 'rev-1', '{not-valid-json');
+      db.exec(
+        'CREATE TABLE project_heads (project_id TEXT PRIMARY KEY, revision TEXT NOT NULL, bundle_json TEXT NOT NULL)',
+      );
+      db.prepare('INSERT INTO project_heads VALUES (?, ?, ?)').run(
+        targetId,
+        'rev-1',
+        '{not-valid-json',
+      );
       db.close();
     }
     const corruptJsonHashBefore = sha256OfFile(corruptJsonDb);
@@ -1353,7 +1928,9 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
         fps: 30,
       });
       const db = new DatabaseSync(mismatchDb);
-      db.exec('CREATE TABLE project_heads (project_id TEXT PRIMARY KEY, revision TEXT NOT NULL, bundle_json TEXT NOT NULL)');
+      db.exec(
+        'CREATE TABLE project_heads (project_id TEXT PRIMARY KEY, revision TEXT NOT NULL, bundle_json TEXT NOT NULL)',
+      );
       db.prepare('INSERT INTO project_heads VALUES (?, ?, ?)').run(
         targetId,
         'rev-1',
@@ -1481,7 +2058,12 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
                   displayName: 'unbacked-clip.mp4',
                   sha256: missingSha,
                   bytes: missingBytes.byteLength,
-                  descriptor: { mimeType: 'video/mp4', durationUs: 1_000_000, width: 1280, height: 720 },
+                  descriptor: {
+                    mimeType: 'video/mp4',
+                    durationUs: 1_000_000,
+                    width: 1280,
+                    height: 720,
+                  },
                 },
               },
             },
@@ -1741,7 +2323,10 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
     // Tampered backup must be refused BEFORE modifying catalog or creating restoreDbPath.
     const tamperedBackupDir = join(root, 'backup-tampered');
     cpSync(backupDir, tamperedBackupDir, { recursive: true });
-    writeFileSync(join(tamperedBackupDir, 'snapshot.sqlite'), Buffer.from('tampered-snapshot-bytes'));
+    writeFileSync(
+      join(tamperedBackupDir, 'snapshot.sqlite'),
+      Buffer.from('tampered-snapshot-bytes'),
+    );
     const tamperedRollback = await rollbackLegacyProjectMigration({
       projectId: canonicalUuid,
       backupDir: tamperedBackupDir,
@@ -1795,7 +2380,12 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
       try {
         const materialized = await materializeProjectFolderAsset(
           reopened.value,
-          { id: legacy.assetId, kind: 'video', sha256: legacy.mediaSha256, bytes: legacy.mediaBytes },
+          {
+            id: legacy.assetId,
+            kind: 'video',
+            sha256: legacy.mediaSha256,
+            bytes: legacy.mediaBytes,
+          },
           root,
         );
         expect(materialized.ok).toBe(true);
@@ -1909,7 +2499,9 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
     mkdirSync(join(root, 'live-wal'), { recursive: true });
     {
       const liveDb = new DatabaseSync(liveWalDb);
-      liveDb.exec('PRAGMA journal_mode = WAL; CREATE TABLE live_work (id INTEGER PRIMARY KEY, note TEXT);');
+      liveDb.exec(
+        'PRAGMA journal_mode = WAL; CREATE TABLE live_work (id INTEGER PRIMARY KEY, note TEXT);',
+      );
       liveDb.prepare('INSERT INTO live_work VALUES (1, ?)').run('uncheckpointed-concurrent-data');
       // Leave WAL/SHM uncheckpointed on disk before closing or keep sidecar bytes intact.
       liveDb.close();
@@ -1949,7 +2541,9 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
     expect(orphanRefused.ok).toBe(false);
     if (!orphanRefused.ok) expect(orphanRefused.code).toBe('busy');
     expect(existsSync(orphanWalBase)).toBe(false);
-    expect(readFileSync(`${orphanWalBase}-journal`)).toEqual(Buffer.from('active-rollback-journal-bytes'));
+    expect(readFileSync(`${orphanWalBase}-journal`)).toEqual(
+      Buffer.from('active-rollback-journal-bytes'),
+    );
 
     // Verify all protected project/backup/catalog files remain untouched and bound.
     expect(sha256OfFile(ownedOriginalPath)).toBe(originalMediaHashBefore);
@@ -2082,7 +2676,12 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
         expect(readHead.ok && readHead.value?.bundle.visual.title).toBe('Edited After Migration');
         const materialized = await materializeProjectFolderAsset(
           reopened.value,
-          { id: legacy.assetId, kind: 'video', sha256: legacy.mediaSha256, bytes: legacy.mediaBytes },
+          {
+            id: legacy.assetId,
+            kind: 'video',
+            sha256: legacy.mediaSha256,
+            bytes: legacy.mediaBytes,
+          },
           root,
         );
         expect(materialized.ok).toBe(true);
@@ -2107,14 +2706,22 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
       unknownNested: { active: true },
     });
 
-    const lockHolder = spawn(process.execPath, ['-e', `
+    const lockHolder = spawn(
+      process.execPath,
+      [
+        '-e',
+        `
       const { DatabaseSync } = require('node:sqlite');
       const db = new DatabaseSync(process.argv[1]);
       db.exec('BEGIN IMMEDIATE');
       process.stdout.write('locked\\n');
       process.stdin.resume();
       process.stdin.on('end', () => { try { db.exec('ROLLBACK'); } catch {} db.close(); process.exit(0); });
-    `, sourceDbPath], { stdio: ['pipe', 'pipe', 'pipe'] });
+    `,
+        sourceDbPath,
+      ],
+      { stdio: ['pipe', 'pipe', 'pipe'] },
+    );
     const exit = once(lockHolder, 'exit');
     try {
       const [ready] = await once(lockHolder.stdout, 'data');
@@ -2181,7 +2788,9 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
         try {
           rogueDb.exec('DROP TRIGGER joy_legacy_fence_project_heads_update');
           rogueDb
-            .prepare("UPDATE project_heads SET bundle_json = json_set(bundle_json, '$.rogueEdit', 'bypassed-fence') WHERE project_id = ?")
+            .prepare(
+              "UPDATE project_heads SET bundle_json = json_set(bundle_json, '$.rogueEdit', 'bypassed-fence') WHERE project_id = ?",
+            )
             .run(projectId);
         } finally {
           rogueDb.close();
@@ -2207,15 +2816,22 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
     }
     const rogueRead = new DatabaseSync(sourceDbPath, { readOnly: true });
     try {
-      const row = rogueRead.prepare('SELECT bundle_json FROM project_heads WHERE project_id = ?').get(projectId) as { bundle_json: string };
+      const row = rogueRead
+        .prepare('SELECT bundle_json FROM project_heads WHERE project_id = ?')
+        .get(projectId) as { bundle_json: string };
       expect(JSON.parse(row.bundle_json).rogueEdit).toBe('bypassed-fence');
     } finally {
       rogueRead.close();
     }
     const backupVerified = verifyPreMigrationSqliteBackup(backupDir);
-    const snapshotDb = new DatabaseSync(`${pathToFileURL(backupVerified.snapshotDbPath).href}?immutable=1`, { readOnly: true });
+    const snapshotDb = new DatabaseSync(
+      `${pathToFileURL(backupVerified.snapshotDbPath).href}?immutable=1`,
+      { readOnly: true },
+    );
     try {
-      const orig = snapshotDb.prepare('SELECT bundle_json FROM project_heads WHERE project_id = ?').get(projectId) as { bundle_json: string };
+      const orig = snapshotDb
+        .prepare('SELECT bundle_json FROM project_heads WHERE project_id = ?')
+        .get(projectId) as { bundle_json: string };
       expect(JSON.parse(orig.bundle_json).rogueEdit).toBeUndefined();
     } finally {
       snapshotDb.close();
@@ -2239,8 +2855,20 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
     const altPrimaryDb = join(root, 'alt-primary.sqlite');
     const altFallbackDb = join(root, 'alt-fallback.sqlite');
     const altId = '66778899-aaaa-4bbb-8ccc-ddddeeee0001';
-    createLegacyV112Database({ dbPath: altPrimaryDb, projectId: altId, title: 'Primary', mediaPath, unknownNested: {} });
-    createLegacyV112Database({ dbPath: altFallbackDb, projectId: altId, title: 'Fallback', mediaPath, unknownNested: { fallback: true } });
+    createLegacyV112Database({
+      dbPath: altPrimaryDb,
+      projectId: altId,
+      title: 'Primary',
+      mediaPath,
+      unknownNested: {},
+    });
+    createLegacyV112Database({
+      dbPath: altFallbackDb,
+      projectId: altId,
+      title: 'Fallback',
+      mediaPath,
+      unknownNested: { fallback: true },
+    });
     const altDiverged = await migrateLegacyProjectToFolder({
       sourceDbPath: altPrimaryDb,
       alternateSourceDbPaths: [altFallbackDb],
@@ -2252,7 +2880,10 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
     expect(altDiverged).toMatchObject({
       ok: false,
       code: 'changed',
-      preservedGenerations: { legacyDbPath: altPrimaryDb, legacyBackupDir: join(root, 'backup-alt') },
+      preservedGenerations: {
+        legacyDbPath: altPrimaryDb,
+        legacyBackupDir: join(root, 'backup-alt'),
+      },
     });
     expect(existsSync(join(root, 'catalog-alt.sqlite'))).toBe(false);
   });
@@ -2276,8 +2907,9 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
     });
     {
       const db = new DatabaseSync(badDbPath);
-      db.prepare("UPDATE project_heads SET bundle_json = json_set(bundle_json, '$.visual.projectId', 'foreign-project-uuid') WHERE project_id = ?")
-        .run(projectId);
+      db.prepare(
+        "UPDATE project_heads SET bundle_json = json_set(bundle_json, '$.visual.projectId', 'foreign-project-uuid') WHERE project_id = ?",
+      ).run(projectId);
       db.close();
     }
     const rejectedClaim = await migrateLegacyProjectToFolder({
@@ -2301,8 +2933,9 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
     });
     {
       const db = new DatabaseSync(goodDbPath);
-      db.prepare("UPDATE project_heads SET bundle_json = json_set(bundle_json, '$.unknownBundleClaim', json('{\"opaque\":true,\"tag\":\"سلام\"}')) WHERE project_id = ?")
-        .run(projectId);
+      db.prepare(
+        'UPDATE project_heads SET bundle_json = json_set(bundle_json, \'$.unknownBundleClaim\', json(\'{"opaque":true,"tag":"سلام"}\')) WHERE project_id = ?',
+      ).run(projectId);
       db.close();
     }
     const goodMigrated = await migrateLegacyProjectToFolder({
@@ -2318,15 +2951,23 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
     expect(reopened.ok).toBe(true);
     if (reopened.ok) {
       try {
-        const head = await withProjectFolderOperation(reopened.value, projectId, false, db => readSavedProjectHeadFromDatabase(db, projectId));
+        const head = await withProjectFolderOperation(reopened.value, projectId, false, (db) =>
+          readSavedProjectHeadFromDatabase(db, projectId),
+        );
         expect(head.ok).toBe(true);
         if (head.ok && head.value) {
-          expect((head.value.bundle as unknown as Record<string, unknown>)['unknownBundleClaim']).toEqual({ opaque: true, tag: 'سلام' });
-          expect((head.value.bundle.visual as unknown as Record<string, unknown>)['legacyUnknownRoot']).toEqual({
+          expect(
+            (head.value.bundle as unknown as Record<string, unknown>)['unknownBundleClaim'],
+          ).toEqual({ opaque: true, tag: 'سلام' });
+          expect(
+            (head.value.bundle.visual as unknown as Record<string, unknown>)['legacyUnknownRoot'],
+          ).toEqual({
             customClaim: { tier: 'v1.1.2-experimental', list: [10, 'rtl-برچسب'] },
           });
         }
-      } finally { await reopened.value.close(); }
+      } finally {
+        await reopened.value.close();
+      }
     }
   });
 
@@ -2354,14 +2995,22 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
       expect(existsSync(`${sourceDbPath}-shm`)).toBe(true);
 
       // 1. Active WAL writer holding BEGIN IMMEDIATE refuses 'busy' BEFORE creating backupDir and touches zero bytes across DB/WAL/SHM.
-      const writer = spawn(process.execPath, ['-e', `
+      const writer = spawn(
+        process.execPath,
+        [
+          '-e',
+          `
         const { DatabaseSync } = require('node:sqlite');
         const db = new DatabaseSync(process.argv[1]);
         db.exec('PRAGMA wal_autocheckpoint = 0; BEGIN IMMEDIATE');
         process.stdout.write('locked\\n');
         process.stdin.resume();
         process.stdin.on('end', () => { try { db.exec('ROLLBACK'); } catch {} db.close(); process.exit(0); });
-      `, sourceDbPath], { stdio: ['pipe', 'pipe', 'pipe'] });
+      `,
+          sourceDbPath,
+        ],
+        { stdio: ['pipe', 'pipe', 'pipe'] },
+      );
       const writerExit = once(writer, 'exit');
       try {
         await once(writer.stdout, 'data');
@@ -2393,7 +3042,11 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
       const linkParent = join(root, 'real-projects');
       const symlinkProjectsRoot = join(root, 'linked-projects');
       mkdirSync(linkParent, { recursive: true });
-      symlinkSync(linkParent, symlinkProjectsRoot, process.platform === 'win32' ? 'junction' : 'dir');
+      symlinkSync(
+        linkParent,
+        symlinkProjectsRoot,
+        process.platform === 'win32' ? 'junction' : 'dir',
+      );
       const idleDbBefore = sha256OfFile(sourceDbPath);
       const idleWalBefore = sha256OfFile(`${sourceDbPath}-wal`);
       const idleShmBefore = sha256OfFile(`${sourceDbPath}-shm`);
@@ -2487,7 +3140,12 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
         },
       },
       projectFonts: {
-        brand: { assetId: fontAssetId, sha256: fontSha, fallbackFamily: 'Vazirmatn', unknownClaim: { weight: 700 } },
+        brand: {
+          assetId: fontAssetId,
+          sha256: fontSha,
+          fallbackFamily: 'Vazirmatn',
+          unknownClaim: { weight: 700 },
+        },
       },
       captionDocuments: {
         'cap-doc-1': {
@@ -2510,15 +3168,40 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
             documentId: 'cap-doc-1',
             media: {
               trackId: 'v-track',
-              clip: { id: 'v1', kind: 'video', assetId: videoAssetId, startUs: 0, durationUs: 2_000_000, sourceInUs: 0 },
+              clip: {
+                id: 'v1',
+                kind: 'video',
+                assetId: videoAssetId,
+                startUs: 0,
+                durationUs: 2_000_000,
+                sourceInUs: 0,
+              },
               sourceEndUs: 2_000_000,
-              asset: { id: videoAssetId, kind: 'video', sha256: videoSha, bytes: videoBytes.byteLength },
+              asset: {
+                id: videoAssetId,
+                kind: 'video',
+                sha256: videoSha,
+                bytes: videoBytes.byteLength,
+              },
             },
             caption: {
               visualTrackId: 'c-track',
               timelineTrackId: 'c-track',
-              visualClip: { id: 'c1', kind: 'caption', captionDocumentId: 'cap-doc-1', startUs: 0, durationUs: 2_000_000 },
-              timelineClip: { id: 'c1', kind: 'video', assetId: 'joy-caption-layer', startUs: 0, durationUs: 2_000_000, sourceInUs: 0 },
+              visualClip: {
+                id: 'c1',
+                kind: 'caption',
+                captionDocumentId: 'cap-doc-1',
+                startUs: 0,
+                durationUs: 2_000_000,
+              },
+              timelineClip: {
+                id: 'c1',
+                kind: 'video',
+                assetId: 'joy-caption-layer',
+                startUs: 0,
+                durationUs: 2_000_000,
+                sourceInUs: 0,
+              },
             },
             language: 'fa-IR',
             speakers: [{ id: 'spk-1', name: 'گوینده' }],
@@ -2530,7 +3213,14 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
       },
       linkGroups: [{ id: 'lg-1', compositionId: 'root', clipIds: ['v1', 'a1'] }],
       transitions: [
-        { id: 'tr-1', trackId: 'v-track', leftClipId: 'v1', rightClipId: 'v2', type: 'crossfade', durationUs: 250_000 },
+        {
+          id: 'tr-1',
+          trackId: 'v-track',
+          leftClipId: 'v1',
+          rightClipId: 'v2',
+          type: 'crossfade',
+          durationUs: 250_000,
+        },
       ],
       compositions: {
         root: {
@@ -2552,9 +3242,32 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
               enabled: true,
               locked: false,
               clips: [
-                { id: 'v1', kind: 'video', assetId: videoAssetId, startUs: 0, durationUs: 2_000_000, sourceInUs: 500_000, playbackRate: 1.5 },
-                { id: 'v2', kind: 'video', assetId: videoAssetId, startUs: 2_000_000, durationUs: 2_000_000, sourceInUs: 2_500_000, reversed: true },
-                { id: 'comp-clip-1', kind: 'composition', compositionId: 'subcomp-1', startUs: 4_000_000, durationUs: 2_000_000, childOffsetUs: 100_000 },
+                {
+                  id: 'v1',
+                  kind: 'video',
+                  assetId: videoAssetId,
+                  startUs: 0,
+                  durationUs: 2_000_000,
+                  sourceInUs: 500_000,
+                  playbackRate: 1.5,
+                },
+                {
+                  id: 'v2',
+                  kind: 'video',
+                  assetId: videoAssetId,
+                  startUs: 2_000_000,
+                  durationUs: 2_000_000,
+                  sourceInUs: 2_500_000,
+                  reversed: true,
+                },
+                {
+                  id: 'comp-clip-1',
+                  kind: 'composition',
+                  compositionId: 'subcomp-1',
+                  startUs: 4_000_000,
+                  durationUs: 2_000_000,
+                  childOffsetUs: 100_000,
+                },
               ],
             },
             {
@@ -2567,7 +3280,14 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
               locked: false,
               solo: true,
               clips: [
-                { id: 'a1', kind: 'video', assetId: audioAssetId, startUs: 0, durationUs: 2_000_000, sourceInUs: 0 },
+                {
+                  id: 'a1',
+                  kind: 'video',
+                  assetId: audioAssetId,
+                  startUs: 0,
+                  durationUs: 2_000_000,
+                  sourceInUs: 0,
+                },
               ],
             },
             {
@@ -2578,7 +3298,13 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
               enabled: true,
               locked: false,
               clips: [
-                { id: 'c1', kind: 'caption', captionDocumentId: 'cap-doc-1', startUs: 0, durationUs: 2_000_000 },
+                {
+                  id: 'c1',
+                  kind: 'caption',
+                  captionDocumentId: 'cap-doc-1',
+                  startUs: 0,
+                  durationUs: 2_000_000,
+                },
               ],
             },
           ],
@@ -2602,7 +3328,14 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
               enabled: true,
               locked: false,
               clips: [
-                { id: 'sv1', kind: 'video', assetId: videoAssetId, startUs: 0, durationUs: 3_000_000, sourceInUs: 0 },
+                {
+                  id: 'sv1',
+                  kind: 'video',
+                  assetId: videoAssetId,
+                  startUs: 0,
+                  durationUs: 3_000_000,
+                  sourceInUs: 0,
+                },
               ],
             },
           ],
@@ -2622,17 +3355,38 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
         sha256 TEXT NOT NULL, bytes INTEGER NOT NULL, stored_path TEXT, descriptor_json TEXT
       )`);
       db.prepare('INSERT INTO project_documents VALUES (?, ?, ?, ?, ?)').run(
-        projectId, 'rev-populated-1', JSON.stringify(populatedVisual),
-        JSON.stringify(emptyLookInstancesDocument(projectId)), '2026-02-01T10:00:00.000Z',
+        projectId,
+        'rev-populated-1',
+        JSON.stringify(populatedVisual),
+        JSON.stringify(emptyLookInstancesDocument(projectId)),
+        '2026-02-01T10:00:00.000Z',
       );
       db.prepare('INSERT INTO local_assets VALUES (?, ?, ?, ?, ?, ?, ?)').run(
-        videoAssetId, 'video', 'clip.mp4', videoSha, videoBytes.byteLength, videoPath, JSON.stringify({ mimeType: 'video/mp4' }),
+        videoAssetId,
+        'video',
+        'clip.mp4',
+        videoSha,
+        videoBytes.byteLength,
+        videoPath,
+        JSON.stringify({ mimeType: 'video/mp4' }),
       );
       db.prepare('INSERT INTO local_assets VALUES (?, ?, ?, ?, ?, ?, ?)').run(
-        audioAssetId, 'audio', 'voice.wav', audioSha, audioBytes.byteLength, audioPath, JSON.stringify({ mimeType: 'audio/wav' }),
+        audioAssetId,
+        'audio',
+        'voice.wav',
+        audioSha,
+        audioBytes.byteLength,
+        audioPath,
+        JSON.stringify({ mimeType: 'audio/wav' }),
       );
       db.prepare('INSERT INTO local_assets VALUES (?, ?, ?, ?, ?, ?, ?)').run(
-        fontAssetId, 'other', 'brand.woff2', fontSha, fontBytes.byteLength, fontPath, JSON.stringify({ mimeType: 'font/woff2' }),
+        fontAssetId,
+        'other',
+        'brand.woff2',
+        fontSha,
+        fontBytes.byteLength,
+        fontPath,
+        JSON.stringify({ mimeType: 'font/woff2' }),
       );
       db.close();
     }
@@ -2652,44 +3406,111 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
     expect(reopened.ok).toBe(true);
     if (reopened.ok) {
       try {
-        const head = await withProjectFolderOperation(reopened.value, projectId, false, db => readSavedProjectHeadFromDatabase(db, projectId));
+        const head = await withProjectFolderOperation(reopened.value, projectId, false, (db) =>
+          readSavedProjectHeadFromDatabase(db, projectId),
+        );
         expect(head.ok).toBe(true);
         if (head.ok && head.value) {
           const tl = head.value.bundle.timeline;
           const vis = head.value.bundle.visual;
           expect(Object.keys(tl.compositions).sort()).toEqual(['root', 'subcomp-1']);
           expect(tl.compositions['root']!.frameRate).toEqual({ num: 24000, den: 1001 });
-          expect(tl.compositions['root']!.tracks.map(t => [t.id, t.family, t.clips.length])).toEqual([
+          expect(
+            tl.compositions['root']!.tracks.map((t) => [t.id, t.family, t.clips.length]),
+          ).toEqual([
             ['v-track', 'visual', 3],
             ['a-track', 'audio', 1],
             ['c-track', 'visual', 1],
           ]);
-          expect(tl.compositions['root']!.tracks[0]!.clips[0]).toMatchObject({ id: 'v1', playbackRate: 1.5, sourceInUs: 500_000 });
-          expect(tl.compositions['root']!.tracks[0]!.clips[1]).toMatchObject({ id: 'v2', reversed: true, sourceInUs: 2_500_000 });
-          expect(tl.compositions['root']!.tracks[0]!.clips[2]).toMatchObject({ id: 'comp-clip-1', kind: 'composition', compositionId: 'subcomp-1' });
-          expect(tl.compositions['root']!.tracks[2]!.clips[0]).toMatchObject({ id: 'c1', kind: 'video', assetId: 'joy-caption-layer' });
+          expect(tl.compositions['root']!.tracks[0]!.clips[0]).toMatchObject({
+            id: 'v1',
+            playbackRate: 1.5,
+            sourceInUs: 500_000,
+          });
+          expect(tl.compositions['root']!.tracks[0]!.clips[1]).toMatchObject({
+            id: 'v2',
+            reversed: true,
+            sourceInUs: 2_500_000,
+          });
+          expect(tl.compositions['root']!.tracks[0]!.clips[2]).toMatchObject({
+            id: 'comp-clip-1',
+            kind: 'composition',
+            compositionId: 'subcomp-1',
+          });
+          expect(tl.compositions['root']!.tracks[2]!.clips[0]).toMatchObject({
+            id: 'c1',
+            kind: 'video',
+            assetId: 'joy-caption-layer',
+          });
           expect(tl.linkGroups).toEqual(populatedVisual.linkGroups);
           expect(vis.transitions).toEqual(populatedVisual.transitions);
-          expect(vis.projectFonts?.['brand']).toMatchObject({ assetId: fontAssetId, sha256: fontSha, fallbackFamily: 'Vazirmatn', unknownClaim: { weight: 700 } });
-          expect(vis.assets[unresolvedAssetId]?.originalIdentity).toEqual({ state: 'unresolved-import', futureOrigin: 'v1.1.2-cloud-stub' });
+          expect(vis.projectFonts?.['brand']).toMatchObject({
+            assetId: fontAssetId,
+            sha256: fontSha,
+            fallbackFamily: 'Vazirmatn',
+            unknownClaim: { weight: 700 },
+          });
+          expect(vis.assets[unresolvedAssetId]?.originalIdentity).toEqual({
+            state: 'unresolved-import',
+            futureOrigin: 'v1.1.2-cloud-stub',
+          });
         }
-      } finally { await reopened.value.close(); }
+      } finally {
+        await reopened.value.close();
+      }
     }
 
     // Mismatched transcriptSource.timelineProjectId in captionDocuments must fail closed with 'wrong-project'.
     const badTranscriptDb = join(legacyDir, 'bad-transcript-id.sqlite');
     const badTranscriptVisual = structuredClone(populatedVisual);
-    badTranscriptVisual.captionDocuments['cap-doc-1'].transcriptSource.timelineProjectId = 'foreign-timeline-uuid';
+    badTranscriptVisual.captionDocuments['cap-doc-1'].transcriptSource.timelineProjectId =
+      'foreign-timeline-uuid';
     {
       const db = new DatabaseSync(badTranscriptDb);
       try {
-        db.exec(`CREATE TABLE project_documents (project_id TEXT PRIMARY KEY, revision_id TEXT NOT NULL, document_json TEXT NOT NULL, look_instances_json TEXT, updated_at TEXT NOT NULL)`);
-        db.exec(`CREATE TABLE local_assets (asset_id TEXT PRIMARY KEY, kind TEXT NOT NULL, display_name TEXT NOT NULL, sha256 TEXT NOT NULL, bytes INTEGER NOT NULL, stored_path TEXT, descriptor_json TEXT)`);
-        db.prepare('INSERT INTO project_documents VALUES (?, ?, ?, ?, ?)').run(projectId, 'rev-bad-ts', JSON.stringify(badTranscriptVisual), null, '2026-02-01T10:00:00.000Z');
-        db.prepare('INSERT INTO local_assets VALUES (?, ?, ?, ?, ?, ?, ?)').run(videoAssetId, 'video', 'clip.mp4', videoSha, videoBytes.byteLength, videoPath, JSON.stringify({ mimeType: 'video/mp4' }));
-        db.prepare('INSERT INTO local_assets VALUES (?, ?, ?, ?, ?, ?, ?)').run(audioAssetId, 'audio', 'voice.wav', audioSha, audioBytes.byteLength, audioPath, JSON.stringify({ mimeType: 'audio/wav' }));
-        db.prepare('INSERT INTO local_assets VALUES (?, ?, ?, ?, ?, ?, ?)').run(fontAssetId, 'other', 'brand.woff2', fontSha, fontBytes.byteLength, fontPath, JSON.stringify({ mimeType: 'font/woff2' }));
-      } finally { db.close(); }
+        db.exec(
+          `CREATE TABLE project_documents (project_id TEXT PRIMARY KEY, revision_id TEXT NOT NULL, document_json TEXT NOT NULL, look_instances_json TEXT, updated_at TEXT NOT NULL)`,
+        );
+        db.exec(
+          `CREATE TABLE local_assets (asset_id TEXT PRIMARY KEY, kind TEXT NOT NULL, display_name TEXT NOT NULL, sha256 TEXT NOT NULL, bytes INTEGER NOT NULL, stored_path TEXT, descriptor_json TEXT)`,
+        );
+        db.prepare('INSERT INTO project_documents VALUES (?, ?, ?, ?, ?)').run(
+          projectId,
+          'rev-bad-ts',
+          JSON.stringify(badTranscriptVisual),
+          null,
+          '2026-02-01T10:00:00.000Z',
+        );
+        db.prepare('INSERT INTO local_assets VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+          videoAssetId,
+          'video',
+          'clip.mp4',
+          videoSha,
+          videoBytes.byteLength,
+          videoPath,
+          JSON.stringify({ mimeType: 'video/mp4' }),
+        );
+        db.prepare('INSERT INTO local_assets VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+          audioAssetId,
+          'audio',
+          'voice.wav',
+          audioSha,
+          audioBytes.byteLength,
+          audioPath,
+          JSON.stringify({ mimeType: 'audio/wav' }),
+        );
+        db.prepare('INSERT INTO local_assets VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+          fontAssetId,
+          'other',
+          'brand.woff2',
+          fontSha,
+          fontBytes.byteLength,
+          fontPath,
+          JSON.stringify({ mimeType: 'font/woff2' }),
+        );
+      } finally {
+        db.close();
+      }
     }
     const badTsRes = await migrateLegacyProjectToFolder({
       sourceDbPath: badTranscriptDb,
@@ -2704,14 +3525,30 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
     const unsupportedTrackDb = join(legacyDir, 'unsupported-object-track.sqlite');
     const unsupportedVisual = structuredClone(populatedVisual);
     (unsupportedVisual.compositions.root.tracks as unknown[]).push({
-      id: 'obj-track', kind: 'object', name: 'Objects', order: 3, enabled: true, locked: false, clips: [],
+      id: 'obj-track',
+      kind: 'object',
+      name: 'Objects',
+      order: 3,
+      enabled: true,
+      locked: false,
+      clips: [],
     });
     {
       const db = new DatabaseSync(unsupportedTrackDb);
       try {
-        db.exec(`CREATE TABLE project_documents (project_id TEXT PRIMARY KEY, revision_id TEXT NOT NULL, document_json TEXT NOT NULL, look_instances_json TEXT, updated_at TEXT NOT NULL)`);
-        db.prepare('INSERT INTO project_documents VALUES (?, ?, ?, ?, ?)').run(projectId, 'rev-unsup', JSON.stringify(unsupportedVisual), null, '2026-02-01T10:00:00.000Z');
-      } finally { db.close(); }
+        db.exec(
+          `CREATE TABLE project_documents (project_id TEXT PRIMARY KEY, revision_id TEXT NOT NULL, document_json TEXT NOT NULL, look_instances_json TEXT, updated_at TEXT NOT NULL)`,
+        );
+        db.prepare('INSERT INTO project_documents VALUES (?, ?, ?, ?, ?)').run(
+          projectId,
+          'rev-unsup',
+          JSON.stringify(unsupportedVisual),
+          null,
+          '2026-02-01T10:00:00.000Z',
+        );
+      } finally {
+        db.close();
+      }
     }
     const unsupRes = await migrateLegacyProjectToFolder({
       sourceDbPath: unsupportedTrackDb,
@@ -2748,11 +3585,25 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
       try {
         db.prepare(
           'INSERT INTO project_head_retired_requests (project_id, request_key_digest, base_revision, input_digest, policy_digest_hash, operation_digest_hash) VALUES (?, ?, ?, ?, ?, ?)',
-        ).run(projectId, 'd'.repeat(64), 'rev-base-1', 'a'.repeat(64), 'b'.repeat(64), 'c'.repeat(64));
+        ).run(
+          projectId,
+          'd'.repeat(64),
+          'rev-base-1',
+          'a'.repeat(64),
+          'b'.repeat(64),
+          'c'.repeat(64),
+        );
         db.prepare(
           'INSERT INTO project_head_command_history (project_id, position, command_json, inverse_json, applied, head_revision) VALUES (?, 0, ?, ?, 1, ?)',
-        ).run(projectId, JSON.stringify({ cmd: 'init' }), JSON.stringify({ cmd: 'undo' }), 'rev-base-1');
-      } finally { db.close(); }
+        ).run(
+          projectId,
+          JSON.stringify({ cmd: 'init' }),
+          JSON.stringify({ cmd: 'undo' }),
+          'rev-base-1',
+        );
+      } finally {
+        db.close();
+      }
     }
 
     const migrated = await migrateLegacyProjectToFolder({
@@ -2769,8 +3620,12 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
     const rogue = new DatabaseSync(sourceDbPath);
     try {
       rogue.exec('DROP TRIGGER IF EXISTS joy_legacy_fence_project_head_retired_requests_update');
-      rogue.prepare("UPDATE project_head_retired_requests SET input_digest = ? WHERE project_id = ?").run('f'.repeat(64), projectId);
-    } finally { rogue.close(); }
+      rogue
+        .prepare('UPDATE project_head_retired_requests SET input_digest = ? WHERE project_id = ?')
+        .run('f'.repeat(64), projectId);
+    } finally {
+      rogue.close();
+    }
 
     // Calling rollback WITHOUT passing sourceDbPath must STILL resolve catalog source_identity and refuse 'changed'!
     const restoreAttempt = join(root, 'restored-omitted', 'legacy.sqlite');
@@ -2791,11 +3646,21 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
     });
     expect(existsSync(restoreAttempt)).toBe(false);
     const catCheck = new SqliteProjectFolderCatalog(catalogPath, { readOnly: true });
-    try { expect(catCheck.get(projectId)?.root).toBe(migrated.value.folderRoot); } finally { catCheck.close(); }
+    try {
+      expect(catCheck.get(projectId)?.root).toBe(migrated.value.folderRoot);
+    } finally {
+      catCheck.close();
+    }
 
     // Passing a mismatched explicit sourceDbPath refuses 'wrong-project'.
     const otherDb = join(legacyDir, 'other-legacy.sqlite');
-    createLegacyV112Database({ dbPath: otherDb, projectId, title: 'Other Legacy', mediaPath, unknownNested: {} });
+    createLegacyV112Database({
+      dbPath: otherDb,
+      projectId,
+      title: 'Other Legacy',
+      mediaPath,
+      unknownNested: {},
+    });
     const refusedMismatch = await rollbackLegacyProjectMigration({
       projectId,
       backupDir,

@@ -169,16 +169,28 @@ describe('browser text direction', () => {
       const template = TEXT_TEMPLATES.find((item) => item.id === 'rtl-editorial-title');
       if (template === undefined) throw new Error('expected the RTL title template');
       const transform = {
-        x: 540, y: 200, scaleX: 1, scaleY: 1, rotationDeg: 0, opacity: 1,
+        x: 540,
+        y: 200,
+        scaleX: 1,
+        scaleY: 1,
+        rotationDeg: 0,
+        opacity: 1,
         crop: { left: 0, top: 0, right: 0, bottom: 0 },
       };
       const draft = '\u200fمی\u200cخواهم JOY ۱۲۳\u200e';
-      const object = textObjectWithDraftText({
-        id: 'direction-input', kind: 'text', transform,
-        textDocument: template.document,
-        textStyle: { ...template.style, direction },
-      }, draft);
-      const markup = renderToStaticMarkup(createElement(TextEditor, { object, onChange: () => {} }));
+      const object = textObjectWithDraftText(
+        {
+          id: 'direction-input',
+          kind: 'text',
+          transform,
+          textDocument: template.document,
+          textStyle: { ...template.style, direction },
+        },
+        draft,
+      );
+      const markup = renderToStaticMarkup(
+        createElement(TextEditor, { object, onChange: () => {} }),
+      );
       const textarea = markup.match(/<textarea\b[^>]*>[\s\S]*?<\/textarea>/)?.[0];
       expect(textarea).toBeDefined();
       expect(textarea).toContain(`dir="${direction}"`);

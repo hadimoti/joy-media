@@ -10,7 +10,10 @@ import { PassThrough, Readable } from 'node:stream';
 import { connect } from 'node:tls';
 import { fileURLToPath } from 'node:url';
 import type { Worker } from 'node:worker_threads';
-import { runPairedTitleAction, type PairedTitleActionRequest } from '../main/paired-title-action.js';
+import {
+  runPairedTitleAction,
+  type PairedTitleActionRequest,
+} from '../main/paired-title-action.js';
 import {
   openProjectFolder,
   connectPairedEdit,
@@ -40,34 +43,72 @@ const request = JSON.stringify({
 
 const titleRequest = {
   verb: 'prepare',
-  operation: { kind: 'text.insertTemplate', templateId: 'clean-title', content: 'Synthetic opening title',
-    startUs: 0, durationUs: 1_000_000, placementPreset: 'center' },
+  operation: {
+    kind: 'text.insertTemplate',
+    templateId: 'clean-title',
+    content: 'Synthetic opening title',
+    startUs: 0,
+    durationUs: 1_000_000,
+    placementPreset: 'center',
+  },
 } as const satisfies PairedTitleActionRequest;
 
-async function withCli<T>(run: (cli: { command: string; entry: string }) => Promise<T>): Promise<T> {
+async function withCli<T>(
+  run: (cli: { command: string; entry: string }) => Promise<T>,
+): Promise<T> {
   const root = await mkdtemp(join(await realpath(tmpdir()), 'joy-paired-cli-'));
   try {
     const require = createRequire(import.meta.url);
-    const esbuild = require(require.resolve('esbuild', { paths: [dirname(require.resolve('vitest/node'))] })) as {
+    const esbuild = require(
+      require.resolve('esbuild', { paths: [dirname(require.resolve('vitest/node'))] }),
+    ) as {
       build(options: object): Promise<unknown>;
     };
     await esbuild.build({
       entryPoints: [fileURLToPath(new URL('../../../cli/src/bin.ts', import.meta.url))],
-      alias: { '@joy-media/export-core': fileURLToPath(new URL('../../../../packages/export-core/src/index.ts', import.meta.url)),
-        '@joy-media/project-persistence/desktop': fileURLToPath(new URL('../../../../packages/project-persistence/src/desktop.ts', import.meta.url)) },
-      outfile: join(root, 'cli.mjs'), bundle: true, platform: 'node', format: 'esm', logLevel: 'silent',
-      banner: { js: 'import { createRequire as __createRequire } from "node:module"; const require = __createRequire(import.meta.url);' },
+      alias: {
+        '@joy-media/export-core': fileURLToPath(
+          new URL('../../../../packages/export-core/src/index.ts', import.meta.url),
+        ),
+        '@joy-media/project-persistence/desktop': fileURLToPath(
+          new URL('../../../../packages/project-persistence/src/desktop.ts', import.meta.url),
+        ),
+      },
+      outfile: join(root, 'cli.mjs'),
+      bundle: true,
+      platform: 'node',
+      format: 'esm',
+      logLevel: 'silent',
+      banner: {
+        js: 'import { createRequire as __createRequire } from "node:module"; const require = __createRequire(import.meta.url);',
+      },
     });
     const entry = join(root, 'launch.mjs');
-    await writeFile(entry, `
+    await writeFile(
+      entry,
+      `
       if (process.argv.length !== 4 || process.argv[2] !== 'paired-title' ||
           process.argv[3] !== ${JSON.stringify(scope.projectId)} ||
-          Object.keys(process.env).some(key => !${JSON.stringify(process.platform === 'win32' ? [
-            'homedrive', 'homepath', 'logonserver', 'path', 'systemdrive', 'systemroot', 'temp',
-            'userdomain', 'username', 'userprofile', 'windir',
-          ] : [])}.includes(key.toLowerCase()))) process.exit(87);
+          Object.keys(process.env).some(key => !${JSON.stringify(
+            process.platform === 'win32'
+              ? [
+                  'homedrive',
+                  'homepath',
+                  'logonserver',
+                  'path',
+                  'systemdrive',
+                  'systemroot',
+                  'temp',
+                  'userdomain',
+                  'username',
+                  'userprofile',
+                  'windir',
+                ]
+              : [],
+          )}.includes(key.toLowerCase()))) process.exit(87);
       await import('./cli.mjs');
-    `);
+    `,
+    );
     return await run({ command: process.execPath, entry });
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -86,11 +127,16 @@ async function connectFromChild(
   const esbuild = require(esbuildPath) as {
     build(options: object): Promise<{ outputFiles: Array<{ text: string }> }>;
   };
-  const entry = fileURLToPath(new URL('../../../cli/src/utils/paired-title-stdin.ts', import.meta.url));
+  const entry = fileURLToPath(
+    new URL('../../../cli/src/utils/paired-title-stdin.ts', import.meta.url),
+  );
   const { outputFiles } = await esbuild.build({
     alias: {
       '@joy-media/project-persistence/desktop': fileURLToPath(
-        new URL('../../../../packages/project-persistence/src/paired-edit-wire.ts', import.meta.url),
+        new URL(
+          '../../../../packages/project-persistence/src/paired-edit-wire.ts',
+          import.meta.url,
+        ),
       ),
     },
     stdin: {
@@ -131,40 +177,65 @@ async function connectFromChild(
 
 describe('paired TLS transport', () => {
   it('keeps a wrong pin and foreign handoff off the wire in the actual CLI subprocess', async () => {
-    await withCli(async cli => {
+    await withCli(async (cli) => {
       const grants = new PairedEditGrantStore();
       const dispatch = vi.fn(async () => '{"kind":"synthetic-reply"}');
       const server = await listenPairedEdit({ ...certificate(), scope, grants, dispatch });
       const grant = grants.issue(scope);
-      const handoff: PairedEditHandoff = { version: 1, port: server.port, fingerprint: server.fingerprint,
-        sessionId: randomUUID(), projectId: scope.projectId, grant };
+      const handoff: PairedEditHandoff = {
+        version: 1,
+        port: server.port,
+        fingerprint: server.fingerprint,
+        sessionId: randomUUID(),
+        projectId: scope.projectId,
+        grant,
+      };
       const send = async (pairing: PairedEditHandoff) => {
         const child = spawn(cli.command, [cli.entry, 'paired-title', scope.projectId], {
           env: process.platform === 'win32' ? { SystemRoot: process.env['SystemRoot'] } : {},
-          stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
+          stdio: ['pipe', 'pipe', 'pipe'],
+          windowsHide: true,
         });
         let output = '';
         let error = '';
-        child.stdout.setEncoding('utf8').on('data', chunk => { output += chunk; });
-        child.stderr.setEncoding('utf8').on('data', chunk => { error += chunk; });
+        child.stdout.setEncoding('utf8').on('data', (chunk) => {
+          output += chunk;
+        });
+        child.stderr.setEncoding('utf8').on('data', (chunk) => {
+          error += chunk;
+        });
         const exited = new Promise<number | null>((resolve, reject) => {
           child.once('error', reject);
           child.once('close', resolve);
           child.stdin.on('error', reject);
         });
-        child.stdin.end(JSON.stringify(pairing) + '\n' + JSON.stringify({ version: 1, projectId: scope.projectId, ...titleRequest }));
+        child.stdin.end(
+          JSON.stringify(pairing) +
+            '\n' +
+            JSON.stringify({ version: 1, projectId: scope.projectId, ...titleRequest }),
+        );
         const code = await exited;
-        expect([output, error].every(value => !value.includes(grant) && !value.includes(server.fingerprint))).toBe(true);
+        expect(
+          [output, error].every(
+            (value) => !value.includes(grant) && !value.includes(server.fingerprint),
+          ),
+        ).toBe(true);
         return { code, output, error };
       };
       try {
         for (const invalid of [{ projectId: 'foreign' }, { fingerprint: '0'.repeat(64) }]) {
           await expect(send({ ...handoff, ...invalid })).resolves.toEqual({
-            code: 1, output: '', error: 'Paired transport refused\n',
+            code: 1,
+            output: '',
+            error: 'Paired transport refused\n',
           });
         }
         expect(dispatch).not.toHaveBeenCalled();
-        await expect(send(handoff)).resolves.toEqual({ code: 0, output: '{"kind":"synthetic-reply"}\n', error: '' });
+        await expect(send(handoff)).resolves.toEqual({
+          code: 0,
+          output: '{"kind":"synthetic-reply"}\n',
+          error: '',
+        });
         expect(dispatch).toHaveBeenCalledOnce();
       } finally {
         await server.close();
@@ -172,41 +243,77 @@ describe('paired TLS transport', () => {
     });
   });
 
-  it.each(['prepare', 'apply'] as const)('cancels and drains a launched CLI %s without retrying', async verb => {
-    await withCli(async cli => {
-      const grants = new PairedEditGrantStore();
-      const controller = new AbortController();
-      let disconnected = false;
-      const dispatch = vi.fn(async (_request: string, signal: AbortSignal) => {
-        controller.abort();
-        await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
-        disconnected = true;
-        return '{}';
+  it.each(['prepare', 'apply'] as const)(
+    'cancels and drains a launched CLI %s without retrying',
+    async (verb) => {
+      await withCli(async (cli) => {
+        const grants = new PairedEditGrantStore();
+        const controller = new AbortController();
+        let disconnected = false;
+        const dispatch = vi.fn(async (_request: string, signal: AbortSignal) => {
+          controller.abort();
+          await new Promise<void>((resolve) =>
+            signal.addEventListener('abort', () => resolve(), { once: true }),
+          );
+          disconnected = true;
+          return '{}';
+        });
+        const server = await listenPairedEdit({ ...certificate(), scope, grants, dispatch });
+        const grant = grants.issue(scope);
+        const revoke = vi.fn(server.close);
+        const takeStdinLine = vi.fn(
+          () =>
+            JSON.stringify({
+              version: 1,
+              projectId: scope.projectId,
+              sessionId: randomUUID(),
+              port: server.port,
+              fingerprint: server.fingerprint,
+              grant,
+            }) + '\n',
+        );
+        const offerPairedTitle = vi.fn(async () => ({ revoke, takeStdinLine }));
+        const revision = 'revision-1';
+        const action =
+          verb === 'prepare'
+            ? titleRequest
+            : {
+                verb,
+                plan: createPreparedEditPlan(
+                  scope.projectId,
+                  revision,
+                  randomUUID(),
+                  titleRequest.operation,
+                  PREPARED_EDIT_POLICY,
+                ),
+              };
+        try {
+          await expect(
+            runPairedTitleAction(
+              { offerPairedTitle },
+              cli,
+              scope.projectId,
+              revision,
+              action,
+              controller.signal,
+            ),
+          ).rejects.toMatchObject({
+            code: verb === 'prepare' ? 'PAIRED_EDIT_UNAVAILABLE' : 'PAIRED_TITLE_OUTCOME_UNKNOWN',
+          });
+          expect(offerPairedTitle).toHaveBeenCalledOnce();
+          expect(takeStdinLine).toHaveBeenCalledOnce();
+          expect(dispatch).toHaveBeenCalledOnce();
+          expect(revoke).toHaveBeenCalledOnce();
+          expect(disconnected).toBe(true);
+          await expect(connectPairedEdit({ ...server, grant, request })).rejects.toThrow(
+            'Paired transport refused',
+          );
+        } finally {
+          await server.close();
+        }
       });
-      const server = await listenPairedEdit({ ...certificate(), scope, grants, dispatch });
-      const grant = grants.issue(scope);
-      const revoke = vi.fn(server.close);
-      const takeStdinLine = vi.fn(() => JSON.stringify({ version: 1, projectId: scope.projectId,
-        sessionId: randomUUID(), port: server.port, fingerprint: server.fingerprint, grant }) + '\n');
-      const offerPairedTitle = vi.fn(async () => ({ revoke, takeStdinLine }));
-      const revision = 'revision-1';
-      const action = verb === 'prepare' ? titleRequest : { verb, plan: createPreparedEditPlan(
-        scope.projectId, revision, randomUUID(), titleRequest.operation, PREPARED_EDIT_POLICY,
-      ) };
-      try {
-        await expect(runPairedTitleAction({ offerPairedTitle }, cli, scope.projectId, revision, action, controller.signal))
-          .rejects.toMatchObject({ code: verb === 'prepare' ? 'PAIRED_EDIT_UNAVAILABLE' : 'PAIRED_TITLE_OUTCOME_UNKNOWN' });
-        expect(offerPairedTitle).toHaveBeenCalledOnce();
-        expect(takeStdinLine).toHaveBeenCalledOnce();
-        expect(dispatch).toHaveBeenCalledOnce();
-        expect(revoke).toHaveBeenCalledOnce();
-        expect(disconnected).toBe(true);
-        await expect(connectPairedEdit({ ...server, grant, request })).rejects.toThrow('Paired transport refused');
-      } finally {
-        await server.close();
-      }
-    });
-  });
+    },
+  );
 
   it('issues a fresh, short-lived loopback leaf and key in memory', () => {
     const first = certificate();
@@ -237,11 +344,14 @@ describe('paired TLS transport', () => {
     input.write('{"version":1,');
     controller.abort();
     await expect(pending).rejects.toMatchObject({ code: 'PAIRED_EDIT_UNAVAILABLE' });
-    for (const event of ['data', 'end', 'close', 'error']) expect(input.listenerCount(event)).toBe(0);
-    await expect(readPairedEditHandoff(Readable.from([Buffer.alloc(513)]), projectId))
-      .rejects.toThrow('Paired transport refused');
-    await expect(readPairedEditHandoff(Readable.from([Buffer.from('{}')]), projectId))
-      .rejects.toThrow('Paired transport refused');
+    for (const event of ['data', 'end', 'close', 'error'])
+      expect(input.listenerCount(event)).toBe(0);
+    await expect(
+      readPairedEditHandoff(Readable.from([Buffer.alloc(513)]), projectId),
+    ).rejects.toThrow('Paired transport refused');
+    await expect(
+      readPairedEditHandoff(Readable.from([Buffer.from('{}')]), projectId),
+    ).rejects.toThrow('Paired transport refused');
     const tty = Object.assign(new PassThrough(), { isTTY: true });
     await expect(readPairedEditHandoff(tty, projectId)).rejects.toThrow('Paired transport refused');
     expect(tty.listenerCount('data')).toBe(0);
@@ -389,11 +499,17 @@ describe('paired TLS transport', () => {
     const grants = new PairedEditGrantStore();
     const controller = new AbortController();
     let onStarted!: () => void;
-    const started = new Promise<void>(resolve => { onStarted = resolve; });
+    const started = new Promise<void>((resolve) => {
+      onStarted = resolve;
+    });
     let onDisconnected!: () => void;
-    const disconnected = new Promise<void>(resolve => { onDisconnected = resolve; });
+    const disconnected = new Promise<void>((resolve) => {
+      onDisconnected = resolve;
+    });
     const server = await listenPairedEdit({
-      ...certificate(), scope, grants,
+      ...certificate(),
+      scope,
+      grants,
       dispatch: async (_request, signal) => {
         signal.addEventListener('abort', onDisconnected, { once: true });
         onStarted();
@@ -403,8 +519,11 @@ describe('paired TLS transport', () => {
     });
     try {
       const peer = connectPairedEdit({
-        port: server.port, fingerprint: server.fingerprint, request,
-        grant: grants.issue(scope), signal: controller.signal,
+        port: server.port,
+        fingerprint: server.fingerprint,
+        request,
+        grant: grants.issue(scope),
+        signal: controller.signal,
       }).catch(() => 'refused');
       await started;
       controller.abort();
@@ -427,10 +546,7 @@ async function pairedFolderFixture(
     catalogPath: string;
     commit: ProjectHeadCommitRequest;
     client: ProjectFolderWorkerClient;
-    offer: (
-      expectedRevision: string,
-      mode?: 'prepared-title',
-    ) => Promise<PairedEditHandoff>;
+    offer: (expectedRevision: string, mode?: 'prepared-title') => Promise<PairedEditHandoff>;
     currentRevision: () => Promise<string>;
   }) => Promise<void>,
 ) {
@@ -443,7 +559,7 @@ async function pairedFolderFixture(
   const projectId = scope.projectId;
   const parentChannel = Object.assign(new EventEmitter(), {
     postMessage(message: unknown) {
-      void runtime.dispatch(message).then(reply => parentChannel.emit('message', reply));
+      void runtime.dispatch(message).then((reply) => parentChannel.emit('message', reply));
     },
   });
   const client = new ProjectFolderWorkerClient(parentChannel as unknown as Worker);
@@ -497,7 +613,12 @@ async function pairedFolderFixture(
       const value = result.value as { kind: 'offer'; handoff: PairedEditHandoff };
       expect(value).toMatchObject({ kind: 'offer', handoff: { version: 1, projectId, sessionId } });
       expect(Object.keys(value.handoff).sort()).toEqual([
-        'fingerprint', 'grant', 'port', 'projectId', 'sessionId', 'version',
+        'fingerprint',
+        'grant',
+        'port',
+        'projectId',
+        'sessionId',
+        'version',
       ]);
       return value.handoff;
     };
@@ -516,25 +637,64 @@ describe.skipIf(process.platform !== 'win32')('paired TLS folder worker admissio
   it('binds each one-use color grant to the complete approved frame and session', async () => {
     await pairedFolderFixture(async ({ client, currentRevision, dispatch }) => {
       const revision = await currentRevision();
-      const approved = { version: 1, projectId: scope.projectId, verb: 'track-color',
-        expectedRevision: revision, requestId: randomUUID(), compositionId: 'root', trackId: 'track-0', color: 'forest' };
+      const approved = {
+        version: 1,
+        projectId: scope.projectId,
+        verb: 'track-color',
+        expectedRevision: revision,
+        requestId: randomUUID(),
+        compositionId: 'root',
+        trackId: 'track-0',
+        color: 'forest',
+      };
       const frame = JSON.stringify(approved);
-      for (const change of [{ requestId: randomUUID() }, { trackId: 'track-1' }, { color: 'rose' }]) {
-        const offer = await client.offerPairedTitle(scope.projectId, revision, undefined, { retainPlans: true }, 'human-color', frame);
+      for (const change of [
+        { requestId: randomUUID() },
+        { trackId: 'track-1' },
+        { color: 'rose' },
+      ]) {
+        const offer = await client.offerPairedTitle(
+          scope.projectId,
+          revision,
+          undefined,
+          { retainPlans: true },
+          'human-color',
+          frame,
+        );
         const handoff = JSON.parse(offer.takeStdinLine()) as PairedEditHandoff;
-        await expect(connectFromChild({ ...handoff, request: JSON.stringify({ ...approved, ...change }) }))
-          .rejects.toThrow('Synthetic TLS peer refused');
+        await expect(
+          connectFromChild({ ...handoff, request: JSON.stringify({ ...approved, ...change }) }),
+        ).rejects.toThrow('Synthetic TLS peer refused');
         await offer.revoke();
         expect(await currentRevision()).toBe(revision);
       }
-      const old = await client.offerPairedTitle(scope.projectId, revision, undefined, { retainPlans: true }, 'human-color', frame);
+      const old = await client.offerPairedTitle(
+        scope.projectId,
+        revision,
+        undefined,
+        { retainPlans: true },
+        'human-color',
+        frame,
+      );
       const oldHandoff = JSON.parse(old.takeStdinLine()) as PairedEditHandoff;
       const nextFrame = JSON.stringify({ ...approved, requestId: randomUUID() });
-      const next = await client.offerPairedTitle(scope.projectId, revision, undefined, { retainPlans: true }, 'human-color', nextFrame);
+      const next = await client.offerPairedTitle(
+        scope.projectId,
+        revision,
+        undefined,
+        { retainPlans: true },
+        'human-color',
+        nextFrame,
+      );
       const nextHandoff = JSON.parse(next.takeStdinLine()) as PairedEditHandoff;
-      await expect(connectFromChild({ ...oldHandoff, request: frame })).rejects.toThrow('Synthetic TLS peer refused');
-      await expect(connectFromChild({ ...nextHandoff, request: frame })).rejects.toThrow('Synthetic TLS peer refused');
-      await old.revoke(); await next.revoke();
+      await expect(connectFromChild({ ...oldHandoff, request: frame })).rejects.toThrow(
+        'Synthetic TLS peer refused',
+      );
+      await expect(connectFromChild({ ...nextHandoff, request: frame })).rejects.toThrow(
+        'Synthetic TLS peer refused',
+      );
+      await old.revoke();
+      await next.revoke();
       expect(await currentRevision()).toBe(revision);
       expect(await dispatch('head.read')).toMatchObject({ ok: true, value: { kind: 'bound' } });
     });
@@ -544,19 +704,45 @@ describe.skipIf(process.platform !== 'win32')('paired TLS folder worker admissio
     await pairedFolderFixture(async ({ dispatch, client, currentRevision }) => {
       // Read-only open matches a clean project reopened in Desktop.
       const revision = await currentRevision();
-      await withCli(async cli => {
-        const input = { verb: 'track-color' as const, expectedRevision: revision, requestId: randomUUID(),
-          compositionId: 'root', trackId: 'track-0', color: 'forest' };
+      await withCli(async (cli) => {
+        const input = {
+          verb: 'track-color' as const,
+          expectedRevision: revision,
+          requestId: randomUUID(),
+          compositionId: 'root',
+          trackId: 'track-0',
+          color: 'forest',
+        };
         const result = await runPairedTitleAction(client, cli, scope.projectId, revision, input);
-        expect(result).toMatchObject({ ok: true, value: { kind: 'bound', value: { projectId: scope.projectId, baseRevision: revision } } });
+        expect(result).toMatchObject({
+          ok: true,
+          value: { kind: 'bound', value: { projectId: scope.projectId, baseRevision: revision } },
+        });
         const changed = await currentRevision();
         expect(changed).not.toBe(revision);
-        expect(await dispatch('head.read')).toMatchObject({ ok: true, value: { kind: 'bound', value: {
-          bundle: { timeline: { compositions: { root: { tracks: expect.arrayContaining([expect.objectContaining({ id: 'track-0', labelColor: 'forest' })]) } } } },
-        } } });
+        expect(await dispatch('head.read')).toMatchObject({
+          ok: true,
+          value: {
+            kind: 'bound',
+            value: {
+              bundle: {
+                timeline: {
+                  compositions: {
+                    root: {
+                      tracks: expect.arrayContaining([
+                        expect.objectContaining({ id: 'track-0', labelColor: 'forest' }),
+                      ]),
+                    },
+                  },
+                },
+              },
+            },
+          },
+        });
         // A fresh offer is revision-bound; it cannot silently retry an uncertain old action.
-        await expect(runPairedTitleAction(client, cli, scope.projectId, revision, input))
-          .rejects.toMatchObject({ currentRevision: changed });
+        await expect(
+          runPairedTitleAction(client, cli, scope.projectId, revision, input),
+        ).rejects.toMatchObject({ currentRevision: changed });
       });
     });
   });
@@ -564,24 +750,35 @@ describe.skipIf(process.platform !== 'win32')('paired TLS folder worker admissio
   it('returns typed stale when the head changes after the color offer but before CLI dispatch', async () => {
     await pairedFolderFixture(async ({ dispatch, client, commit, currentRevision }) => {
       const revision = await currentRevision();
-      await withCli(async cli => {
+      await withCli(async (cli) => {
         const issue = client.offerPairedTitle.bind(client);
         let advancedRevision = '';
         vi.spyOn(client, 'offerPairedTitle').mockImplementationOnce(async (...args) => {
           const offer = await issue(...args);
           const changed = await dispatch('head.commit', {
-            ...commit, expectedRevision: revision, requestKey: 'after-color-offer',
+            ...commit,
+            expectedRevision: revision,
+            requestKey: 'after-color-offer',
           });
           expect(changed).toMatchObject({ ok: true });
           advancedRevision = await currentRevision();
           return offer;
         });
-        const input = { verb: 'track-color' as const, expectedRevision: revision, requestId: randomUUID(),
-          compositionId: 'root', trackId: 'track-0', color: 'forest' };
+        const input = {
+          verb: 'track-color' as const,
+          expectedRevision: revision,
+          requestId: randomUUID(),
+          compositionId: 'root',
+          trackId: 'track-0',
+          color: 'forest',
+        };
         const result = await runPairedTitleAction(client, cli, scope.projectId, revision, input);
         expect(result).toEqual({ ok: false, code: 'stale', currentRevision: advancedRevision });
         expect(await currentRevision()).toBe(advancedRevision);
-        expect(await dispatch('head.read')).toMatchObject({ ok: true, value: { kind: 'bound', value: { bundle: commit.bundle } } });
+        expect(await dispatch('head.read')).toMatchObject({
+          ok: true,
+          value: { kind: 'bound', value: { bundle: commit.bundle } },
+        });
       });
     });
   });
@@ -590,28 +787,43 @@ describe.skipIf(process.platform !== 'win32')('paired TLS folder worker admissio
     await pairedFolderFixture(async ({ dispatch, root, client, commit, currentRevision }) => {
       const projectId = scope.projectId;
       const initial = await currentRevision();
-      await expect(dispatch('head.commit', { ...commit, expectedRevision: initial, requestKey: 'open-writer' }))
-        .resolves.toMatchObject({ ok: true });
+      await expect(
+        dispatch('head.commit', {
+          ...commit,
+          expectedRevision: initial,
+          requestKey: 'open-writer',
+        }),
+      ).resolves.toMatchObject({ ok: true });
       const revision = await currentRevision();
-      await withCli(async cli => {
+      await withCli(async (cli) => {
         const handoffs: PairedEditHandoff[] = [];
         const issue = client.offerPairedTitle.bind(client);
         vi.spyOn(client, 'offerPairedTitle').mockImplementation(async (...args) => {
           const offer = await issue(...args);
-          return { ...offer, takeStdinLine: () => {
-            const line = offer.takeStdinLine();
-            handoffs.push(JSON.parse(line) as PairedEditHandoff);
-            return line;
-          } };
+          return {
+            ...offer,
+            takeStdinLine: () => {
+              const line = offer.takeStdinLine();
+              handoffs.push(JSON.parse(line) as PairedEditHandoff);
+              return line;
+            },
+          };
         });
         const run = (expectedRevision: string, request: PairedTitleActionRequest) =>
           runPairedTitleAction(client, cli, projectId, expectedRevision, request);
-        await expect(run(initial, titleRequest)).rejects.toMatchObject({ currentRevision: revision });
+        await expect(run(initial, titleRequest)).rejects.toMatchObject({
+          currentRevision: revision,
+        });
         const prepared = await run(revision, titleRequest);
-        expect(prepared).toMatchObject({ kind: 'prepared-edit', baseRevision: revision, operation: titleRequest.operation });
+        expect(prepared).toMatchObject({
+          kind: 'prepared-edit',
+          baseRevision: revision,
+          operation: titleRequest.operation,
+        });
         const plan = prepared as Extract<PairedTitleActionRequest, { plan: object }>['plan'];
-        await expect(run(revision, { verb: 'apply', plan: { ...plan, projectId: 'foreign' } }))
-          .rejects.toMatchObject({ code: 'PAIRED_EDIT_UNAVAILABLE' });
+        await expect(
+          run(revision, { verb: 'apply', plan: { ...plan, projectId: 'foreign' } }),
+        ).rejects.toMatchObject({ code: 'PAIRED_EDIT_UNAVAILABLE' });
         expect(await currentRevision()).toBe(revision);
         const applied = await run(revision, { verb: 'apply', plan });
         expect(applied).toMatchObject({ kind: 'edit-receipt' });
@@ -623,22 +835,29 @@ describe.skipIf(process.platform !== 'win32')('paired TLS folder worker admissio
         const restored = await currentRevision();
         await expect(run(restored, { verb: 'undo', plan })).resolves.toEqual(undone);
         await expect(dispatch('head.read')).resolves.toMatchObject({
-          ok: true, value: { kind: 'bound', value: { bundle: commit.bundle } },
+          ok: true,
+          value: { kind: 'bound', value: { bundle: commit.bundle } },
         });
-        const nextPlan = await run(restored, titleRequest) as typeof plan;
-        await expect(dispatch('head.commit', {
-          ...commit, expectedRevision: restored, requestKey: 'desktop-save',
-        })).resolves.toMatchObject({ ok: true });
+        const nextPlan = (await run(restored, titleRequest)) as typeof plan;
+        await expect(
+          dispatch('head.commit', {
+            ...commit,
+            expectedRevision: restored,
+            requestKey: 'desktop-save',
+          }),
+        ).resolves.toMatchObject({ ok: true });
         const desktopRevision = await currentRevision();
-        await expect(run(desktopRevision, { verb: 'apply', plan: nextPlan }))
-          .resolves.toEqual({ kind: 'stale', currentRevision: desktopRevision });
+        await expect(run(desktopRevision, { verb: 'apply', plan: nextPlan })).resolves.toEqual({
+          kind: 'stale',
+          currentRevision: desktopRevision,
+        });
         expect(await currentRevision()).toBe(desktopRevision);
         expect(handoffs).toHaveLength(7);
-        expect(new Set(handoffs.map(handoff => handoff.sessionId)).size).toBe(handoffs.length);
+        expect(new Set(handoffs.map((handoff) => handoff.sessionId)).size).toBe(handoffs.length);
         for (const { port } of handoffs) {
           await new Promise<void>((resolve, reject) => {
             const socket = createConnection({ host: '127.0.0.1', port });
-            socket.once('error', error => {
+            socket.once('error', (error) => {
               if ((error as NodeJS.ErrnoException).code === 'ECONNREFUSED') resolve();
               else reject(error);
             });
@@ -648,12 +867,22 @@ describe.skipIf(process.platform !== 'win32')('paired TLS folder worker admissio
             });
           });
         }
-        await expect(dispatch('shutdown', {}, 'worker-control')).resolves.toMatchObject({ ok: true });
-        const files = (await readdir(root, { recursive: true, withFileTypes: true })).filter(entry => entry.isFile());
-        const stored = await Promise.all(files.map(entry => readFile(join(entry.parentPath, entry.name))));
+        await expect(dispatch('shutdown', {}, 'worker-control')).resolves.toMatchObject({
+          ok: true,
+        });
+        const files = (await readdir(root, { recursive: true, withFileTypes: true })).filter(
+          (entry) => entry.isFile(),
+        );
+        const stored = await Promise.all(
+          files.map((entry) => readFile(join(entry.parentPath, entry.name))),
+        );
         const returned = Buffer.from(JSON.stringify({ prepared, applied, undone, nextPlan }));
         for (const { grant, fingerprint } of handoffs) {
-          expect([returned, ...stored].some(bytes => bytes.includes(grant) || bytes.includes(fingerprint))).toBe(false);
+          expect(
+            [returned, ...stored].some(
+              (bytes) => bytes.includes(grant) || bytes.includes(fingerprint),
+            ),
+          ).toBe(false);
         }
       });
     });
@@ -662,9 +891,13 @@ describe.skipIf(process.platform !== 'win32')('paired TLS folder worker admissio
   it('hands off only to stdin and scopes cancellation to the matching offer', async () => {
     await pairedFolderFixture(async ({ dispatch, client, commit, currentRevision }) => {
       const projectId = scope.projectId;
-      await expect(dispatch('head.commit', {
-        ...commit, expectedRevision: await currentRevision(), requestKey: 'open-writer',
-      })).resolves.toMatchObject({ ok: true });
+      await expect(
+        dispatch('head.commit', {
+          ...commit,
+          expectedRevision: await currentRevision(),
+          requestKey: 'open-writer',
+        }),
+      ).resolves.toMatchObject({ ok: true });
       const revision = await currentRevision();
       const old = await client.offerPairedTitle(projectId, revision);
       const oldPairing = JSON.parse(old.takeStdinLine()) as PairedEditHandoff;
@@ -676,18 +909,21 @@ describe.skipIf(process.platform !== 'win32')('paired TLS folder worker admissio
       expect(pairing.fingerprint).not.toBe(oldPairing.fingerprint);
       expect(() => current.takeStdinLine()).toThrow('paired-edit-unavailable');
       await old.revoke();
-      await expect(connectFromChild({ ...pairing, projectId: 'foreign', request }, line))
-        .rejects.toThrow('Synthetic TLS peer refused');
+      await expect(
+        connectFromChild({ ...pairing, projectId: 'foreign', request }, line),
+      ).rejects.toThrow('Synthetic TLS peer refused');
       // The refused client never sent the grant. The correct client can still use it.
-      await expect(connectFromChild({ ...pairing, request }, line))
-        .resolves.toBe('{"kind":"unsupported-operation"}');
+      await expect(connectFromChild({ ...pairing, request }, line)).resolves.toBe(
+        '{"kind":"unsupported-operation"}',
+      );
       const controller = new AbortController();
       const cancelled = await client.offerPairedTitle(projectId, revision, controller.signal);
       const cancelledPairing = JSON.parse(cancelled.takeStdinLine()) as PairedEditHandoff;
       controller.abort();
       await cancelled.revoke();
-      await expect(connectPairedEdit({ ...cancelledPairing, request }))
-        .rejects.toThrow('Paired transport refused');
+      await expect(connectPairedEdit({ ...cancelledPairing, request })).rejects.toThrow(
+        'Paired transport refused',
+      );
     });
   });
 
@@ -821,8 +1057,13 @@ describe.skipIf(process.platform !== 'win32')('paired TLS folder worker admissio
       expect((await readHead()).visual.title).toBe('Human revision');
 
       const revokedHandoff = await offer(humanRevision, mode);
-      const revokedPlan = await send({ verb: 'prepare', operation }, Promise.resolve(revokedHandoff));
-      await expect(dispatch('paired-edit.revoke', { offerId: revokedHandoff.sessionId })).resolves.toMatchObject({ ok: true });
+      const revokedPlan = await send(
+        { verb: 'prepare', operation },
+        Promise.resolve(revokedHandoff),
+      );
+      await expect(
+        dispatch('paired-edit.revoke', { offerId: revokedHandoff.sessionId }),
+      ).resolves.toMatchObject({ ok: true });
       await expect(
         send({ verb: 'apply', plan: revokedPlan }, offer(humanRevision, mode)),
       ).resolves.toEqual({ kind: 'invalid-plan' });
@@ -831,117 +1072,117 @@ describe.skipIf(process.platform !== 'win32')('paired TLS folder worker admissio
   }, 30000);
 
   it('checks the saved revision under the existing lease and revokes offers across close', async () => {
-    await pairedFolderFixture(
-      async ({ dispatch, catalogPath, commit, offer, currentRevision }) => {
-        const projectId = scope.projectId;
-        await expect(
-          dispatch('paired-edit.offer', { offerId: randomUUID(), expectedRevision: 'unopened' }),
-        ).resolves.toMatchObject({ ok: false, code: 'paired-edit-unavailable' });
-        const base = await currentRevision();
-        await expect(
-          dispatch('head.commit', { ...commit, expectedRevision: base, requestKey: 'open-writer' }),
-        ).resolves.toMatchObject({ ok: true });
-        const revision = await currentRevision();
-        await expect(
-          dispatch('paired-edit.offer', { offerId: randomUUID(), expectedRevision: 'old' }),
-        ).resolves.toMatchObject({ ok: false, code: 'stale', currentRevision: revision });
-        const usable = await offer(revision);
-        await expect(connectFromChild({ ...usable, request })).resolves.toBe(
-          JSON.stringify({ kind: 'revision-verified', revision }),
-        );
-        expect(await currentRevision()).toBe(revision);
-        await expect(connectPairedEdit({ ...usable, request })).rejects.toThrow(
-          'Paired transport refused',
-        );
+    await pairedFolderFixture(async ({ dispatch, catalogPath, commit, offer, currentRevision }) => {
+      const projectId = scope.projectId;
+      await expect(
+        dispatch('paired-edit.offer', { offerId: randomUUID(), expectedRevision: 'unopened' }),
+      ).resolves.toMatchObject({ ok: false, code: 'paired-edit-unavailable' });
+      const base = await currentRevision();
+      await expect(
+        dispatch('head.commit', { ...commit, expectedRevision: base, requestKey: 'open-writer' }),
+      ).resolves.toMatchObject({ ok: true });
+      const revision = await currentRevision();
+      await expect(
+        dispatch('paired-edit.offer', { offerId: randomUUID(), expectedRevision: 'old' }),
+      ).resolves.toMatchObject({ ok: false, code: 'stale', currentRevision: revision });
+      const usable = await offer(revision);
+      await expect(connectFromChild({ ...usable, request })).resolves.toBe(
+        JSON.stringify({ kind: 'revision-verified', revision }),
+      );
+      expect(await currentRevision()).toBe(revision);
+      await expect(connectPairedEdit({ ...usable, request })).rejects.toThrow(
+        'Paired transport refused',
+      );
 
-        const catalog = new SqliteProjectFolderCatalog(catalogPath);
-        try {
-          const binding = catalog.projectDisposition(projectId);
-          if (binding.kind !== 'bound' || !binding.record.binding)
-            throw new Error('Synthetic binding unavailable');
-          const contender = await openProjectFolder(
-            binding.record.root,
-            projectId,
-            'write',
-            undefined,
-            binding.record.binding,
-          );
-          if (contender.ok) await contender.value.close();
-          expect(contender).toMatchObject({ ok: false, code: 'busy' });
-        } finally {
-          catalog.close();
-        }
-
-        const stale = await offer(revision);
-        await expect(
-          dispatch('head.commit', {
-            ...commit,
-            expectedRevision: revision,
-            requestKey: 'human-save',
-          }),
-        ).resolves.toMatchObject({ ok: true });
-        const next = await currentRevision();
-        expect(next).not.toBe(revision);
-        await expect(connectPairedEdit({ ...stale, request })).resolves.toBe(
-          JSON.stringify({ kind: 'stale', currentRevision: next }),
-        );
-
-        const lifecycleOffer = await offer(next);
-        const trash = {
+      const catalog = new SqliteProjectFolderCatalog(catalogPath);
+      try {
+        const binding = catalog.projectDisposition(projectId);
+        if (binding.kind !== 'bound' || !binding.record.binding)
+          throw new Error('Synthetic binding unavailable');
+        const contender = await openProjectFolder(
+          binding.record.root,
           projectId,
-          expectedRevision: next,
-          expectedGeneration: 0,
-          requestKey: 'trash',
-          policyDigest: 'fixture',
-          operationDigest: 'trash',
-          action: 'trash',
-        };
-        await expect(dispatch('lifecycle.transition', trash)).resolves.toMatchObject({ ok: true });
-        await expect(connectPairedEdit({ ...lifecycleOffer, request })).rejects.toThrow(
-          'Paired transport refused',
+          'write',
+          undefined,
+          binding.record.binding,
         );
-        await expect(
-          dispatch('paired-edit.offer', { offerId: randomUUID(), expectedRevision: next }),
-        ).resolves.toMatchObject({ ok: false, code: 'paired-edit-unavailable' });
-        await expect(
-          dispatch('lifecycle.transition', {
-            ...trash,
-            expectedGeneration: 1,
-            requestKey: 'restore',
-            operationDigest: 'restore',
-            action: 'restore',
-          }),
-        ).resolves.toMatchObject({ ok: true });
-        expect(await currentRevision()).toBe(next);
+        if (contender.ok) await contender.value.close();
+        expect(contender).toMatchObject({ ok: false, code: 'busy' });
+      } finally {
+        catalog.close();
+      }
 
-        const revoked = await offer(next);
-        await expect(dispatch('paired-edit.revoke', { offerId: revoked.sessionId })).resolves.toMatchObject({ ok: true });
-        await expect(connectPairedEdit({ ...revoked, request })).rejects.toThrow(
-          'Paired transport refused',
-        );
-        const replaced = await offer(next);
-        const closed = await offer(next);
-        await expect(connectPairedEdit({ ...replaced, request })).rejects.toThrow(
-          'Paired transport refused',
-        );
-        await expect(dispatch('close')).resolves.toMatchObject({
-          ok: true,
-          value: { kind: 'closed' },
-        });
-        expect(await currentRevision()).toBe(next);
-        await expect(connectPairedEdit({ ...closed, request })).rejects.toThrow(
-          'Paired transport refused',
-        );
-        const shutdown = await offer(next);
-        await expect(dispatch('shutdown', {}, 'worker-control')).resolves.toMatchObject({
-          ok: true,
-          value: { kind: 'closed' },
-        });
-        await expect(connectPairedEdit({ ...shutdown, request })).rejects.toThrow(
-          'Paired transport refused',
-        );
-      },
-    );
+      const stale = await offer(revision);
+      await expect(
+        dispatch('head.commit', {
+          ...commit,
+          expectedRevision: revision,
+          requestKey: 'human-save',
+        }),
+      ).resolves.toMatchObject({ ok: true });
+      const next = await currentRevision();
+      expect(next).not.toBe(revision);
+      await expect(connectPairedEdit({ ...stale, request })).resolves.toBe(
+        JSON.stringify({ kind: 'stale', currentRevision: next }),
+      );
+
+      const lifecycleOffer = await offer(next);
+      const trash = {
+        projectId,
+        expectedRevision: next,
+        expectedGeneration: 0,
+        requestKey: 'trash',
+        policyDigest: 'fixture',
+        operationDigest: 'trash',
+        action: 'trash',
+      };
+      await expect(dispatch('lifecycle.transition', trash)).resolves.toMatchObject({ ok: true });
+      await expect(connectPairedEdit({ ...lifecycleOffer, request })).rejects.toThrow(
+        'Paired transport refused',
+      );
+      await expect(
+        dispatch('paired-edit.offer', { offerId: randomUUID(), expectedRevision: next }),
+      ).resolves.toMatchObject({ ok: false, code: 'paired-edit-unavailable' });
+      await expect(
+        dispatch('lifecycle.transition', {
+          ...trash,
+          expectedGeneration: 1,
+          requestKey: 'restore',
+          operationDigest: 'restore',
+          action: 'restore',
+        }),
+      ).resolves.toMatchObject({ ok: true });
+      expect(await currentRevision()).toBe(next);
+
+      const revoked = await offer(next);
+      await expect(
+        dispatch('paired-edit.revoke', { offerId: revoked.sessionId }),
+      ).resolves.toMatchObject({ ok: true });
+      await expect(connectPairedEdit({ ...revoked, request })).rejects.toThrow(
+        'Paired transport refused',
+      );
+      const replaced = await offer(next);
+      const closed = await offer(next);
+      await expect(connectPairedEdit({ ...replaced, request })).rejects.toThrow(
+        'Paired transport refused',
+      );
+      await expect(dispatch('close')).resolves.toMatchObject({
+        ok: true,
+        value: { kind: 'closed' },
+      });
+      expect(await currentRevision()).toBe(next);
+      await expect(connectPairedEdit({ ...closed, request })).rejects.toThrow(
+        'Paired transport refused',
+      );
+      const shutdown = await offer(next);
+      await expect(dispatch('shutdown', {}, 'worker-control')).resolves.toMatchObject({
+        ok: true,
+        value: { kind: 'closed' },
+      });
+      await expect(connectPairedEdit({ ...shutdown, request })).rejects.toThrow(
+        'Paired transport refused',
+      );
+    });
   }, 20000);
 
   it('refuses a foreign project, write verbs and a folder whose catalog entry became pending', async () => {

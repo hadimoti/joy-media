@@ -283,8 +283,7 @@ export function createCreativeSkillHostAdapter(
         });
         const failing = result.report.checks.filter((check) => check.status === 'failed');
         const fd = result.filmDelivery;
-        const staleRevision =
-          fd?.revision !== undefined && fd.revision !== input.scope.revision;
+        const staleRevision = fd?.revision !== undefined && fd.revision !== input.scope.revision;
         const excerptBlocked = fd?.preset === 'workprint' || fd?.excerptOnly === true;
         const partialRange =
           fd?.requestedRangeUs !== undefined &&
@@ -318,7 +317,9 @@ export function createCreativeSkillHostAdapter(
           uncertaintyParts.push('Open findings remain in the delivery receipt.');
         }
         if (fd !== undefined && (fd.audioChannels ?? 0) > 0 && fd.listened !== true) {
-          uncertaintyParts.push('Audio peak was measured from decoded PCM; human listening was not performed.');
+          uncertaintyParts.push(
+            'Audio peak was measured from decoded PCM; human listening was not performed.',
+          );
         }
         if (!canCertifyVerifiedMaster && uncertaintyParts.length === 0) {
           uncertaintyParts.push(

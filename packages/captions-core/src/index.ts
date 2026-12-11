@@ -199,8 +199,7 @@ export function captionCuesAt(
         animations === undefined
           ? undefined
           : resolveCaptionClipAnimationStyleAtTime(clip.id, documentTimeUs, animations);
-      const hasAnimatedStyle =
-        animatedStyle !== undefined && Object.keys(animatedStyle).length > 0;
+      const hasAnimatedStyle = animatedStyle !== undefined && Object.keys(animatedStyle).length > 0;
       const style =
         clip.style === undefined && !hasAnimatedStyle
           ? undefined

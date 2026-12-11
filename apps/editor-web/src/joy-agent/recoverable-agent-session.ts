@@ -6,12 +6,7 @@ export const RECOVERABLE_AGENT_SESSION_VERSION = 1 as const;
 const STORAGE_PREFIX = 'joy-media.recoverable-agent-session.v1';
 
 export type RecoverableFailureClassification = 'transient' | 'terminal' | 'cancelled';
-export type RecoverableRunStatus =
-  | 'running'
-  | 'interrupted'
-  | 'completed'
-  | 'failed'
-  | 'cancelled';
+export type RecoverableRunStatus = 'running' | 'interrupted' | 'completed' | 'failed' | 'cancelled';
 
 export interface ActiveExternalOrInternalAgent {
   readonly agentId: string;
@@ -71,7 +66,8 @@ export interface RecoverableStepRecord {
 
 export interface SanitizedStageLog {
   readonly stage: 'dispatch' | 'stream' | 'apply' | 'handoff' | 'retry' | 'cancel' | 'finalize';
-  readonly status: 'ok' | 'retrying' | 'interrupted' | 'failed' | 'cancelled' | 'skipped-idempotent';
+  readonly status:
+    'ok' | 'retrying' | 'interrupted' | 'failed' | 'cancelled' | 'skipped-idempotent';
   readonly attempt: number;
   readonly classification?: RecoverableFailureClassification;
   readonly diagnosticCode?: string;
@@ -425,23 +421,27 @@ export class RecoverableAgentSession {
       ? this.#state.conversation.map((msg) => (msg.id === assistantMsgId ? updatedAssistant : msg))
       : [...this.#state.conversation, updatedAssistant];
 
-    this.#updateRun(runId, {
-      ...run,
-      streamChunks: nextChunks,
-      partialOutput,
-      partial: true,
-      lastStreamSeq: seq,
-      stageTelemetry: [
-        ...run.stageTelemetry,
-        {
-          stage: 'stream',
-          status: 'ok',
-          attempt: run.retryCount + 1,
-          message: `Streamed chunk seq ${seq}.`,
-          at,
-        },
-      ],
-    }, conversation);
+    this.#updateRun(
+      runId,
+      {
+        ...run,
+        streamChunks: nextChunks,
+        partialOutput,
+        partial: true,
+        lastStreamSeq: seq,
+        stageTelemetry: [
+          ...run.stageTelemetry,
+          {
+            stage: 'stream',
+            status: 'ok',
+            attempt: run.retryCount + 1,
+            message: `Streamed chunk seq ${seq}.`,
+            at,
+          },
+        ],
+      },
+      conversation,
+    );
   }
 
   /** Marks an active run interrupted (stop/disconnect/restart) without losing receipts or partial text. */
@@ -457,9 +457,7 @@ export class RecoverableAgentSession {
     const safeReason = sanitizeAgentDiagnostic(reason, extraSecrets, secretStore);
     const assistantMsgId = `msg-assistant-${runId}`;
     const conversation = this.#state.conversation.map((msg) =>
-      msg.id === assistantMsgId
-        ? { ...msg, partial: true, interrupted: true }
-        : msg,
+      msg.id === assistantMsgId ? { ...msg, partial: true, interrupted: true } : msg,
     );
     const updated: RecoverableRunRecord = {
       ...run,
@@ -541,7 +539,10 @@ export class RecoverableAgentSession {
   cancelRun(
     runId: string,
     reason = 'Run cancelled by user.',
-    options: Pick<ExecuteRecoverableRunOptions, 'extraSecrets' | 'secretStore' | 'now' | 'currentRevision'> = {},
+    options: Pick<
+      ExecuteRecoverableRunOptions,
+      'extraSecrets' | 'secretStore' | 'now' | 'currentRevision'
+    > = {},
   ): RecoverableRunRecord {
     const run = this.#requireRun(runId);
     if (run.terminalRecord !== undefined) return run;
@@ -603,10 +604,7 @@ export class RecoverableAgentSession {
       run = this.#requireRun(runId);
       if (run.terminalRecord !== undefined) break;
 
-      if (
-        step.status === 'committed' ||
-        this.#idempotency.hasExecuted(step.idempotencyKey)
-      ) {
+      if (step.status === 'committed' || this.#idempotency.hasExecuted(step.idempotencyKey)) {
         skippedIdempotentStepIds.push(step.stepId);
         run = this.#appendStageLog(runId, {
           stage: 'apply',
@@ -801,7 +799,10 @@ export class RecoverableAgentSession {
         }
 
         const latestRun = this.#requireRun(runId);
-        if (classified.classification === 'transient' && latestRun.retryCount < latestRun.maxRetries) {
+        if (
+          classified.classification === 'transient' &&
+          latestRun.retryCount < latestRun.maxRetries
+        ) {
           const nextRetryCount = latestRun.retryCount + 1;
           this.#updateRun(runId, {
             ...latestRun,
@@ -882,7 +883,9 @@ export class RecoverableAgentSession {
       status: input.outcome,
       partial: input.outcome !== 'completed' && run.partialOutput.length > 0,
       interrupted: false,
-      ...(input.classification === undefined ? {} : { failureClassification: input.classification }),
+      ...(input.classification === undefined
+        ? {}
+        : { failureClassification: input.classification }),
       stageTelemetry: [...run.stageTelemetry, input.stageLog],
       terminalRecord,
     };

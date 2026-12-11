@@ -211,25 +211,37 @@ export async function handleSpeechCommand(
     }
 
     if (action === 'captions') {
-      return await handleSpeechCaptions(flags, services, signal, (ws) => {
-        workspace = ws;
-      }, (held) => {
-        heldSource = held;
-      });
+      return await handleSpeechCaptions(
+        flags,
+        services,
+        signal,
+        (ws) => {
+          workspace = ws;
+        },
+        (held) => {
+          heldSource = held;
+        },
+      );
     }
 
     if (typeof flags.output !== 'string' || flags.output.trim().length === 0)
       usage('Use speech transcribe or synthesize with a language and a new output file.');
 
-    const hasConfiguredApi =
-      typeof flags.baseUrl === 'string' && flags.baseUrl.trim().length > 0;
+    const hasConfiguredApi = typeof flags.baseUrl === 'string' && flags.baseUrl.trim().length > 0;
     const synthesis = action === 'synthesize';
     if (
       flags.libraryReference === true &&
       (!synthesis || flags.project === undefined || flags.asset === undefined)
     )
       usage('--library-reference requires synthesis with an explicit project and audio asset.');
-    if (!hasConfiguredApi && (flags.apiKey !== undefined || flags.input !== undefined || flags.track !== undefined || flags.clip !== undefined || flags.idempotencyKey !== undefined))
+    if (
+      !hasConfiguredApi &&
+      (flags.apiKey !== undefined ||
+        flags.input !== undefined ||
+        flags.track !== undefined ||
+        flags.clip !== undefined ||
+        flags.idempotencyKey !== undefined)
+    )
       usage('Unsupported option for local speech dispatch.');
 
     const modelId =
@@ -306,9 +318,7 @@ export async function handleSpeechCommand(
           flags.input !== undefined ||
           flags.report !== undefined
         ) {
-          usage(
-            'Configured API synthesis does not support reference cloning or input/clip flags.',
-          );
+          usage('Configured API synthesis does not support reference cloning or input/clip flags.');
         }
         if (
           flags.project === undefined &&
@@ -376,9 +386,7 @@ export async function handleSpeechCommand(
                   ? {}
                   : { expectedRevision: flags.expectedRevision }),
                 ...(flags.track === undefined ? {} : { targetTrackId: flags.track }),
-                ...(flags.idempotencyKey === undefined
-                  ? {}
-                  : { requestKey: flags.idempotencyKey }),
+                ...(flags.idempotencyKey === undefined ? {} : { requestKey: flags.idempotencyKey }),
               });
         const out = {
           schemaVersion: 1,
@@ -619,10 +627,7 @@ export async function handleSpeechCommand(
     else logLine('Saved local speech output: ' + workspace.output);
     return 0;
   } catch (error) {
-    if (
-      error instanceof StaleProjectHeadError &&
-      flags.json
-    ) {
+    if (error instanceof StaleProjectHeadError && flags.json) {
       printJson({
         schemaVersion: 1,
         kind: 'speech-job-error',
@@ -692,8 +697,7 @@ async function handleSpeechCaptions(
   }
   const language = flags.language as 'en-US' | 'fa-IR';
   const database = flags.sqlitePath ?? getDefaultSqlitePath({ provision: false });
-  const hasConfiguredApi =
-    typeof flags.baseUrl === 'string' && flags.baseUrl.trim().length > 0;
+  const hasConfiguredApi = typeof flags.baseUrl === 'string' && flags.baseUrl.trim().length > 0;
   const inputFile =
     typeof flags.bundle === 'string' && flags.bundle.trim().length > 0
       ? flags.bundle
@@ -703,7 +707,8 @@ async function handleSpeechCaptions(
 
   let transcript;
   let providerId = 'joy-local-speech';
-  let modelId = flags.speechModel ?? (hasConfiguredApi ? 'whisper-1' : 'faster-whisper-large-v3-turbo');
+  let modelId =
+    flags.speechModel ?? (hasConfiguredApi ? 'whisper-1' : 'faster-whisper-large-v3-turbo');
 
   if (inputFile !== undefined) {
     const rawBytes = readBoundedRegularFile(inputFile, 8 * 1024 * 1024, 'Transcript input file');
@@ -711,7 +716,10 @@ async function handleSpeechCaptions(
     try {
       raw = JSON.parse(rawBytes.toString('utf8')) as unknown;
     } catch {
-      throw new SpeechCommandError('INVALID_OUTPUT', 'Transcript input file must be valid UTF-8 JSON.');
+      throw new SpeechCommandError(
+        'INVALID_OUTPUT',
+        'Transcript input file must be valid UTF-8 JSON.',
+      );
     }
     const parsed = parseSpeechTranscript(raw);
     if (parsed === undefined || parsed.language !== language) {
@@ -745,7 +753,9 @@ async function handleSpeechCaptions(
           'Acknowledge audio transfer with --consent before calling a configured speech API.',
         );
       }
-      const ws = createSpeechWorkspace(join(dirname(resolve(database)), `.joy-speech-captions-${randomUUID()}.json`));
+      const ws = createSpeechWorkspace(
+        join(dirname(resolve(database)), `.joy-speech-captions-${randomUUID()}.json`),
+      );
       setWorkspace(ws);
       const held = await retainSpeechSource(binding.source, ws.directory, signal);
       setHeldSource(held);
@@ -765,7 +775,9 @@ async function handleSpeechCaptions(
       transcript = stt.transcript;
       providerId = 'openai-compatible-speech';
     } else {
-      const availability = (services.availability ?? speechAvailabilityFromEnvironment)(process.env);
+      const availability = (services.availability ?? speechAvailabilityFromEnvironment)(
+        process.env,
+      );
       const ready = availability.transcribe;
       if (ready === undefined) {
         const diag = await buildUnavailableRuntimeDiagnostic({
@@ -779,7 +791,10 @@ async function handleSpeechCaptions(
         );
       }
       const ws = createSpeechWorkspace(
-        join(resolve(flags.sqlitePath ?? getDefaultSqlitePath({ provision: false }), '..'), `.joy-speech-captions-out-${randomUUID()}.json`),
+        join(
+          resolve(flags.sqlitePath ?? getDefaultSqlitePath({ provision: false }), '..'),
+          `.joy-speech-captions-out-${randomUUID()}.json`,
+        ),
         ready.runner.supervisorPython ?? ready.runner.command,
       );
       setWorkspace(ws);
@@ -855,7 +870,10 @@ async function handleSpeechCaptions(
     ...committed,
   };
   if (flags.json) printJson(result);
-  else logLine(`Committed ${committed.cueCount} ${committed.direction.toUpperCase()} caption cues at revision ${committed.resultingRevision}.`);
+  else
+    logLine(
+      `Committed ${committed.cueCount} ${committed.direction.toUpperCase()} caption cues at revision ${committed.resultingRevision}.`,
+    );
   return 0;
 }
 
@@ -873,8 +891,7 @@ async function handleSpeechEvaluate(
     (typeof flags.baseUrl === 'string' && flags.baseUrl.trim().length > 0
       ? 'whisper-1'
       : 'faster-whisper-large-v3-turbo');
-  const hasConfiguredApi =
-    typeof flags.baseUrl === 'string' && flags.baseUrl.trim().length > 0;
+  const hasConfiguredApi = typeof flags.baseUrl === 'string' && flags.baseUrl.trim().length > 0;
 
   const evalInputPath =
     typeof flags.bundle === 'string' && flags.bundle.trim().length > 0
@@ -914,11 +931,7 @@ async function handleSpeechEvaluate(
     }
     const audioBytes =
       loaded.audioPath !== undefined
-        ? readBoundedRegularFile(
-            loaded.audioPath,
-            SPEECH_WAV_MAX_BYTES,
-            'Evaluation audio file',
-          )
+        ? readBoundedRegularFile(loaded.audioPath, SPEECH_WAV_MAX_BYTES, 'Evaluation audio file')
         : buildEvaluationReferenceWav(evalFixture);
     const stt = await transcribeWithConfiguredApi({
       audioWavBytes: audioBytes,
@@ -972,11 +985,7 @@ async function handleSpeechEvaluate(
     } else {
       const wavBuffer =
         loaded.audioPath !== undefined
-          ? readBoundedRegularFile(
-              loaded.audioPath,
-              SPEECH_WAV_MAX_BYTES,
-              'Evaluation audio file',
-            )
+          ? readBoundedRegularFile(loaded.audioPath, SPEECH_WAV_MAX_BYTES, 'Evaluation audio file')
           : buildEvaluationReferenceWav(evalFixture);
       try {
         inspectWavPcmFraming(wavBuffer);
@@ -1022,7 +1031,10 @@ async function handleSpeechEvaluate(
         rmSync(tempWavDir, { recursive: true, force: true });
       }
       if (parsed === undefined) {
-        throw new SpeechWorkerError('INVALID_OUTPUT', 'Local speech evaluation returned invalid transcript');
+        throw new SpeechWorkerError(
+          'INVALID_OUTPUT',
+          'Local speech evaluation returned invalid transcript',
+        );
       }
       const cpuDelta = process.cpuUsage(startCpu);
       report = evaluateTranscriptionAgainstReference({
@@ -1041,7 +1053,10 @@ async function handleSpeechEvaluate(
         ws.publish(bytes, sha256, signal);
       }
       if (flags.json) printJson(report);
-      else logLine(`Speech evaluation ${report.language}: passed=${String(report.passed)} WER=${String(report.metrics?.wer)}`);
+      else
+        logLine(
+          `Speech evaluation ${report.language}: passed=${String(report.passed)} WER=${String(report.metrics?.wer)}`,
+        );
       return report.passed ? 0 : 1;
     }
   }
@@ -1054,7 +1069,10 @@ async function handleSpeechEvaluate(
     ws.publish(bytes, sha256, signal);
   }
   if (flags.json) printJson(report);
-  else logLine(`Speech evaluation ${report.language}: status=${report.status} passed=${String(report.passed)}`);
+  else
+    logLine(
+      `Speech evaluation ${report.language}: status=${report.status} passed=${String(report.passed)}`,
+    );
   return report.passed ? 0 : 1;
 }
 
@@ -1067,7 +1085,10 @@ function readHeldSourceWavBytes(fd: number, expectedBytes: number): Buffer {
     byteLength !== expectedBytes ||
     byteLength > SPEECH_WAV_MAX_BYTES
   ) {
-    throw new SpeechWorkerError('SOURCE_UNAVAILABLE', 'Speech source file size changed or exceeds bounds');
+    throw new SpeechWorkerError(
+      'SOURCE_UNAVAILABLE',
+      'Speech source file size changed or exceeds bounds',
+    );
   }
   const buffer = Buffer.allocUnsafe(byteLength);
   let offset = 0;
@@ -1077,7 +1098,10 @@ function readHeldSourceWavBytes(fd: number, expectedBytes: number): Buffer {
     offset += read;
   }
   if (offset !== byteLength) {
-    throw new SpeechWorkerError('SOURCE_UNAVAILABLE', 'Could not read complete speech source audio');
+    throw new SpeechWorkerError(
+      'SOURCE_UNAVAILABLE',
+      'Could not read complete speech source audio',
+    );
   }
   return buffer;
 }

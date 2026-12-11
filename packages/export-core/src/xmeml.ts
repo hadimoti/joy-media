@@ -76,7 +76,9 @@ export function xmemlRateToRational(timebase: number, ntsc: boolean): Interchang
   if (!Number.isSafeInteger(timebase) || timebase <= 0) {
     throw new RangeError(`Invalid XMEML timebase "${timebase}".`);
   }
-  return ntsc ? { numerator: timebase * 1000, denominator: 1001 } : { numerator: timebase, denominator: 1 };
+  return ntsc
+    ? { numerator: timebase * 1000, denominator: 1001 }
+    : { numerator: timebase, denominator: 1 };
 }
 
 function encodePathUrl(rawPath: string): string {
@@ -98,7 +100,10 @@ function decodePathUrl(rawUrl: string): string {
   }
 }
 
-function renderRateXml(rate: { readonly timebase: number; readonly ntsc: boolean }, indent: string): string {
+function renderRateXml(
+  rate: { readonly timebase: number; readonly ntsc: boolean },
+  indent: string,
+): string {
   return [
     `${indent}<rate>`,
     `${indent}  <timebase>${rate.timebase}</timebase>`,
@@ -140,7 +145,9 @@ function renderMarkerXml(
     `${indent}  <comment>${escapeXmlBody(marker.note ?? '')}</comment>`,
     `${indent}  <in>${inTick.frames}</in>`,
     `${indent}  <out>${outTick}</out>`,
-    ...(marker.color && isValidXmlText(marker.color) ? [`${indent}  <color>${escapeXmlBody(marker.color)}</color>`] : []),
+    ...(marker.color && isValidXmlText(marker.color)
+      ? [`${indent}  <color>${escapeXmlBody(marker.color)}</color>`]
+      : []),
     `${indent}</marker>`,
   ];
 }
@@ -246,13 +253,30 @@ export function exportXmemlTimeline(
   doc: InterchangeTimelineDocument,
   options: { readonly version?: 4 | 5 } = {},
 ): XmemlExportResult {
-  if (!isRecord(doc) || !isValidXmlText(doc.name) || !Number.isSafeInteger(doc.width) || doc.width < 1 ||
-      !Number.isSafeInteger(doc.height) || doc.height < 1 || !isValidRationalRate(doc.frameRate) ||
-      !Number.isSafeInteger(doc.durationUs) || doc.durationUs < 0 ||
-      !Array.isArray(doc.assets) || !Array.isArray(doc.tracks) || !Array.isArray(doc.markers)) {
+  if (
+    !isRecord(doc) ||
+    !isValidXmlText(doc.name) ||
+    !Number.isSafeInteger(doc.width) ||
+    doc.width < 1 ||
+    !Number.isSafeInteger(doc.height) ||
+    doc.height < 1 ||
+    !isValidRationalRate(doc.frameRate) ||
+    !Number.isSafeInteger(doc.durationUs) ||
+    doc.durationUs < 0 ||
+    !Array.isArray(doc.assets) ||
+    !Array.isArray(doc.tracks) ||
+    !Array.isArray(doc.markers)
+  ) {
     return {
       ok: false,
-      losses: [{ code: 'invalid-input', path: '$', severity: 'error', message: 'Expected a valid interchange timeline document.' }],
+      losses: [
+        {
+          code: 'invalid-input',
+          path: '$',
+          severity: 'error',
+          message: 'Expected a valid interchange timeline document.',
+        },
+      ],
     };
   }
 
@@ -270,7 +294,11 @@ export function exportXmemlTimeline(
   const assetById = new Map(doc.assets.map((asset) => [asset.id, asset] as const));
   const emittedFiles = new Set<string>();
 
-  const renderFileElement = (assetId: string, minDurationFrames: number, indent: string): string[] => {
+  const renderFileElement = (
+    assetId: string,
+    minDurationFrames: number,
+    indent: string,
+  ): string[] => {
     const fileId = `file-${assetId}`;
     if (emittedFiles.has(fileId)) {
       return [`${indent}<file id="${escapeXml(fileId)}"/>`];
@@ -284,7 +312,9 @@ export function exportXmemlTimeline(
         assetId,
         message: `Clip references missing asset metadata "${assetId}".`,
       });
-      return [`${indent}<file id="${escapeXml(fileId)}"><name>${escapeXmlBody(assetId)}</name></file>`];
+      return [
+        `${indent}<file id="${escapeXml(fileId)}"><name>${escapeXmlBody(assetId)}</name></file>`,
+      ];
     }
     const assetRate = asset.frameRate ? rationalToXmemlRate(asset.frameRate) : xRate;
     const assetEffRate = xmemlRateToRational(assetRate.timebase, assetRate.ntsc);
@@ -306,7 +336,9 @@ export function exportXmemlTimeline(
     return [
       `${indent}<file id="${escapeXml(fileId)}">`,
       `${indent}  <name>${escapeXmlBody(asset.name)}</name>`,
-      ...(pathRef ? [`${indent}  <pathurl>${escapeXmlBody(encodePathUrl(pathRef))}</pathurl>`] : []),
+      ...(pathRef
+        ? [`${indent}  <pathurl>${escapeXmlBody(encodePathUrl(pathRef))}</pathurl>`]
+        : []),
       renderRateXml(assetRate, `${indent}  `),
       `${indent}  <duration>${durationFrames}</duration>`,
       `${indent}  <media>`,
@@ -337,13 +369,19 @@ export function exportXmemlTimeline(
     ];
   };
 
-  const renderTrack = (track: InterchangeTimelineTrack, ti: number, mediaKind: 'video' | 'audio'): string[] => {
+  const renderTrack = (
+    track: InterchangeTimelineTrack,
+    ti: number,
+    mediaKind: 'video' | 'audio',
+  ): string[] => {
     const lines: string[] = [
       `        <track>`,
       `          <enabled>${track.enabled ? 'TRUE' : 'FALSE'}</enabled>`,
       `          <locked>${track.locked ? 'TRUE' : 'FALSE'}</locked>`,
     ];
-    const clips = [...track.clips].sort((a, b) => a.startUs - b.startUs || a.id.localeCompare(b.id));
+    const clips = [...track.clips].sort(
+      (a, b) => a.startUs - b.startUs || a.id.localeCompare(b.id),
+    );
     for (let ci = 0; ci < clips.length; ci++) {
       const clip = clips[ci]!;
       const path = `$.tracks[${ti}].clips[${ci}]`;
@@ -426,7 +464,9 @@ export function exportXmemlTimeline(
               ]
             : []),
           `            </effect>`,
-          ...(clip.transform ? renderBasicMotionFilter(clip.transform, doc.width, doc.height, '            ') : []),
+          ...(clip.transform
+            ? renderBasicMotionFilter(clip.transform, doc.width, doc.height, '            ')
+            : []),
           ...(clip.markers ?? []).flatMap((m, mi) =>
             renderMarkerXml(
               { ...m, timeUs: clip.startUs + m.timeUs },
@@ -501,10 +541,14 @@ export function exportXmemlTimeline(
   }
 
   const maxClipEndUs = doc.tracks.reduce(
-    (max, track) => Math.max(max, ...track.clips.map((c: InterchangeTimelineClip) => c.startUs + c.durationUs)),
+    (max, track) =>
+      Math.max(max, ...track.clips.map((c: InterchangeTimelineClip) => c.startUs + c.durationUs)),
     0,
   );
-  const seqDurationFrames = Math.max(1, usToFrames(Math.max(doc.durationUs, maxClipEndUs), effectiveRate).frames);
+  const seqDurationFrames = Math.max(
+    1,
+    usToFrames(Math.max(doc.durationUs, maxClipEndUs), effectiveRate).frames,
+  );
   const videoTracks = doc.tracks
     .map((track, index) => ({ track, index }))
     .filter(({ track }) => track.kind === 'video' || track.kind === 'title');
@@ -548,7 +592,9 @@ export function exportXmemlTimeline(
     ...audioTracks.flatMap(({ track, index }) => renderTrack(track, index, 'audio')),
     `      </audio>`,
     `    </media>`,
-    ...doc.markers.flatMap((m, mi) => renderMarkerXml(m, effectiveRate, '    ', losses, `$.markers[${mi}]`)),
+    ...doc.markers.flatMap((m, mi) =>
+      renderMarkerXml(m, effectiveRate, '    ', losses, `$.markers[${mi}]`),
+    ),
     `  </sequence>`,
     `</xmeml>`,
     '',
@@ -561,7 +607,10 @@ export function exportXmemlTimeline(
   return { ok: true, xml, fidelityReport, losses };
 }
 
-function parseXmlRate(rateEl: XmlElement | undefined, fallback: InterchangeRational): InterchangeRational {
+function parseXmlRate(
+  rateEl: XmlElement | undefined,
+  fallback: InterchangeRational,
+): InterchangeRational {
   if (!rateEl) return fallback;
   const tbRaw = xmlChild(rateEl, 'timebase')?.text.trim();
   const ntscRaw = xmlChild(rateEl, 'ntsc')?.text.trim().toUpperCase();
@@ -572,7 +621,11 @@ function parseXmlRate(rateEl: XmlElement | undefined, fallback: InterchangeRatio
 }
 
 function collectFiles(el: XmlElement, files: Map<string, XmlElement>): void {
-  if (el.tag === 'file' && el.attributes.id && (el.children.length > 0 || !files.has(el.attributes.id))) {
+  if (
+    el.tag === 'file' &&
+    el.attributes.id &&
+    (el.children.length > 0 || !files.has(el.attributes.id))
+  ) {
     const existing = files.get(el.attributes.id);
     if (!existing || el.children.length > existing.children.length) {
       files.set(el.attributes.id, el);
@@ -591,7 +644,11 @@ class XmemlImportTimeError extends Error {
   }
 }
 
-function safeFramesToUs(frames: number, rate: InterchangeRational, path: string): ReturnType<typeof framesToUs> {
+function safeFramesToUs(
+  frames: number,
+  rate: InterchangeRational,
+  path: string,
+): ReturnType<typeof framesToUs> {
   try {
     return framesToUs(frames, rate);
   } catch (error) {
@@ -599,7 +656,10 @@ function safeFramesToUs(frames: number, rate: InterchangeRational, path: string)
       code: 'invalid-time',
       path,
       severity: 'error',
-      message: error instanceof Error ? error.message : `Invalid XMEML frame count "${frames}" at ${path}.`,
+      message:
+        error instanceof Error
+          ? error.message
+          : `Invalid XMEML frame count "${frames}" at ${path}.`,
     });
   }
 }
@@ -620,10 +680,15 @@ function parseXmemlMarkers(
     const inVal = Number.parseInt(xmlChild(m, 'in')?.text.trim() ?? '0', 10);
     const outVal = Number.parseInt(xmlChild(m, 'out')?.text.trim() ?? '-1', 10);
     const inFrames = Number.isSafeInteger(inVal) && inVal >= 0 ? inVal : 0;
-    const relativeFrames = clipStartFrames === null ? inFrames : Math.max(0, inFrames - clipStartFrames);
+    const relativeFrames =
+      clipStartFrames === null ? inFrames : Math.max(0, inFrames - clipStartFrames);
     const relativeTime = safeFramesToUs(relativeFrames, rate, `${path}.in`);
     if (relativeTime.rounded) {
-      losses.push({ code: 'time-quantized', path, message: `Marker "${label}" frame ${inFrames} rounded to integer microseconds.` });
+      losses.push({
+        code: 'time-quantized',
+        path,
+        message: `Marker "${label}" frame ${inFrames} rounded to integer microseconds.`,
+      });
     }
     const durationUs =
       Number.isSafeInteger(outVal) && outVal > inFrames
@@ -663,368 +728,455 @@ export function importXmemlTimeline(xml: string): XmemlImportResult {
   if (root.tag !== 'xmeml') {
     return {
       ok: false,
-      losses: [{ code: 'invalid-root', path: '$', severity: 'error', message: `Expected <xmeml> root, got <${root.tag}>.` }],
+      losses: [
+        {
+          code: 'invalid-root',
+          path: '$',
+          severity: 'error',
+          message: `Expected <xmeml> root, got <${root.tag}>.`,
+        },
+      ],
     };
   }
 
   const losses: InterchangeIssue[] = [];
   try {
-  const versionRaw = root.attributes.version;
-  const formatId = versionRaw === '4' ? 'xmeml-4' : 'xmeml-5';
-  if (versionRaw !== '4' && versionRaw !== '5') {
-    losses.push({
-      code: 'xmeml-version-warning',
-      path: '$.xmeml.@version',
-      message: `XMEML version "${versionRaw ?? 'unspecified'}" is outside v4/v5; parsed using XMEML v5 rules.`,
-    });
-  }
-
-  const findSequence = (el: XmlElement): XmlElement | undefined => {
-    if (el.tag === 'sequence') return el;
-    for (const child of el.children) {
-      const found = findSequence(child);
-      if (found) return found;
-    }
-    return undefined;
-  };
-  const sequence = findSequence(root);
-  if (!sequence) {
-    return {
-      ok: false,
-      losses: [{ code: 'missing-sequence', path: '$', severity: 'error', message: 'XMEML contains no <sequence> element.' }],
-    };
-  }
-
-  const fileDefs = new Map<string, XmlElement>();
-  collectFiles(root, fileDefs);
-
-  const seqRate = parseXmlRate(xmlChild(sequence, 'rate'), { numerator: 30, denominator: 1 });
-  const seqName = xmlChild(sequence, 'name')?.text || 'Imported XMEML Sequence';
-  const seqDurationFramesRaw = Number.parseInt(xmlChild(sequence, 'duration')?.text.trim() ?? '0', 10);
-  const seqDurationFrames = Number.isSafeInteger(seqDurationFramesRaw) && seqDurationFramesRaw >= 0 ? seqDurationFramesRaw : 0;
-  const timecodeEl = xmlChild(sequence, 'timecode');
-  const tcFrameRaw = Number.parseInt(xmlChild(timecodeEl ?? sequence, 'frame')?.text.trim() ?? '0', 10);
-  const tcStartUs = Number.isSafeInteger(tcFrameRaw) && tcFrameRaw > 0 ? safeFramesToUs(tcFrameRaw, seqRate, '$.sequence.timecode.frame').us : 0;
-  const dropFrame = xmlChild(timecodeEl ?? sequence, 'displayformat')?.text.trim().toUpperCase() === 'DF';
-
-  const mediaEl = xmlChild(sequence, 'media');
-  const videoEl = mediaEl ? xmlChild(mediaEl, 'video') : undefined;
-  const audioEl = mediaEl ? xmlChild(mediaEl, 'audio') : undefined;
-
-  const videoSample = videoEl ? xmlChild(xmlChild(videoEl, 'format') ?? videoEl, 'samplecharacteristics') : undefined;
-  const widthParsed = Number.parseInt(xmlChild(videoSample ?? sequence, 'width')?.text.trim() ?? '1920', 10);
-  const heightParsed = Number.parseInt(xmlChild(videoSample ?? sequence, 'height')?.text.trim() ?? '1080', 10);
-  const width = Number.isSafeInteger(widthParsed) && widthParsed > 0 ? widthParsed : 1920;
-  const height = Number.isSafeInteger(heightParsed) && heightParsed > 0 ? heightParsed : 1080;
-
-  const assets = new Map<string, InterchangeMediaAsset>();
-  const markerCounter = { value: 0 };
-
-  const resolveAsset = (fileEl: XmlElement | undefined, kind: 'video' | 'audio'): string | undefined => {
-    if (!fileEl) return undefined;
-    const rawFileId = fileEl.attributes.id;
-    const resolvedEl = rawFileId ? (fileDefs.get(rawFileId) ?? fileEl) : fileEl;
-    const assetId = rawFileId ?? `file-${assets.size + 1}`;
-    if (!assets.has(assetId)) {
-      const name = xmlChild(resolvedEl, 'name')?.text || assetId;
-      const rawPathUrl = xmlChild(resolvedEl, 'pathurl')?.text.trim();
-      const decodedHint = rawPathUrl ? decodePathUrl(rawPathUrl) : undefined;
-      const portableRel = decodedHint !== undefined ? normalizeBundledMediaPath(decodedHint) : undefined;
-      const fileRate = parseXmlRate(xmlChild(resolvedEl, 'rate'), seqRate);
-      const fileDurFramesRaw = Number.parseInt(xmlChild(resolvedEl, 'duration')?.text.trim() ?? '0', 10);
-      const fileDurUs =
-        Number.isSafeInteger(fileDurFramesRaw) && fileDurFramesRaw > 0
-          ? safeFramesToUs(fileDurFramesRaw, fileRate, `$.assets.${assetId}.duration`).us
-          : undefined;
-      const fileMedia = xmlChild(resolvedEl, 'media');
-      const fileVideo = fileMedia ? xmlChild(fileMedia, 'video') : undefined;
-      const fileVideoSc = fileVideo ? xmlChild(fileVideo, 'samplecharacteristics') : undefined;
-      const fW = Number.parseInt(xmlChild(fileVideoSc ?? resolvedEl, 'width')?.text.trim() ?? '', 10);
-      const fH = Number.parseInt(xmlChild(fileVideoSc ?? resolvedEl, 'height')?.text.trim() ?? '', 10);
-      assets.set(assetId, {
-        id: assetId,
-        kind,
-        name,
-        ...(portableRel ? { relativePath: portableRel } : decodedHint ? { relinkHint: decodedHint } : {}),
-        ...(Number.isSafeInteger(fW) && fW > 0 ? { width: fW } : {}),
-        ...(Number.isSafeInteger(fH) && fH > 0 ? { height: fH } : {}),
-        ...(fileDurUs !== undefined ? { durationUs: fileDurUs } : {}),
-        frameRate: fileRate,
-        hasVideo: kind === 'video' || Boolean(fileVideo),
-        hasAudio: kind === 'audio' || Boolean(fileMedia && xmlChild(fileMedia, 'audio')),
+    const versionRaw = root.attributes.version;
+    const formatId = versionRaw === '4' ? 'xmeml-4' : 'xmeml-5';
+    if (versionRaw !== '4' && versionRaw !== '5') {
+      losses.push({
+        code: 'xmeml-version-warning',
+        path: '$.xmeml.@version',
+        message: `XMEML version "${versionRaw ?? 'unspecified'}" is outside v4/v5; parsed using XMEML v5 rules.`,
       });
-      if (!portableRel) {
-        losses.push({
-          code: 'media-unresolved',
-          path: `$.assets.${assetId}`,
-          assetId,
-          referenceName: name,
-          ...(decodedHint ? { relinkHint: decodedHint } : {}),
-          message: decodedHint
-            ? `XMEML file "${name}" is external and retained only as an untrusted relink hint.`
-            : `XMEML file "${name}" has no <pathurl> and requires explicit relinking.`,
-        });
-      }
     }
-    return assetId;
-  };
 
-  const tracks: InterchangeTimelineTrack[] = [];
-  let trackOrder = 0;
+    const findSequence = (el: XmlElement): XmlElement | undefined => {
+      if (el.tag === 'sequence') return el;
+      for (const child of el.children) {
+        const found = findSequence(child);
+        if (found) return found;
+      }
+      return undefined;
+    };
+    const sequence = findSequence(root);
+    if (!sequence) {
+      return {
+        ok: false,
+        losses: [
+          {
+            code: 'missing-sequence',
+            path: '$',
+            severity: 'error',
+            message: 'XMEML contains no <sequence> element.',
+          },
+        ],
+      };
+    }
 
-  const parseTracks = (container: XmlElement | undefined, kind: 'video' | 'audio'): void => {
-    if (!container) return;
-    const trackElements = xmlChildren(container, 'track');
-    for (let ti = 0; ti < trackElements.length; ti++) {
-      const trackEl = trackElements[ti]!;
-      const enabled = xmlChild(trackEl, 'enabled')?.text.trim().toUpperCase() !== 'FALSE';
-      const locked = xmlChild(trackEl, 'locked')?.text.trim().toUpperCase() === 'TRUE';
-      const clips: InterchangeTimelineClip[] = [];
+    const fileDefs = new Map<string, XmlElement>();
+    collectFiles(root, fileDefs);
 
-      for (let ci = 0; ci < trackEl.children.length; ci++) {
-        const item = trackEl.children[ci]!;
-        const path = `$.media.${kind}.track[${ti}].children[${ci}]`;
-        if (item.tag === 'transitionitem') {
-          const effName = xmlChild(xmlChild(item, 'effect') ?? item, 'name')?.text ?? 'transition';
+    const seqRate = parseXmlRate(xmlChild(sequence, 'rate'), { numerator: 30, denominator: 1 });
+    const seqName = xmlChild(sequence, 'name')?.text || 'Imported XMEML Sequence';
+    const seqDurationFramesRaw = Number.parseInt(
+      xmlChild(sequence, 'duration')?.text.trim() ?? '0',
+      10,
+    );
+    const seqDurationFrames =
+      Number.isSafeInteger(seqDurationFramesRaw) && seqDurationFramesRaw >= 0
+        ? seqDurationFramesRaw
+        : 0;
+    const timecodeEl = xmlChild(sequence, 'timecode');
+    const tcFrameRaw = Number.parseInt(
+      xmlChild(timecodeEl ?? sequence, 'frame')?.text.trim() ?? '0',
+      10,
+    );
+    const tcStartUs =
+      Number.isSafeInteger(tcFrameRaw) && tcFrameRaw > 0
+        ? safeFramesToUs(tcFrameRaw, seqRate, '$.sequence.timecode.frame').us
+        : 0;
+    const dropFrame =
+      xmlChild(timecodeEl ?? sequence, 'displayformat')
+        ?.text.trim()
+        .toUpperCase() === 'DF';
+
+    const mediaEl = xmlChild(sequence, 'media');
+    const videoEl = mediaEl ? xmlChild(mediaEl, 'video') : undefined;
+    const audioEl = mediaEl ? xmlChild(mediaEl, 'audio') : undefined;
+
+    const videoSample = videoEl
+      ? xmlChild(xmlChild(videoEl, 'format') ?? videoEl, 'samplecharacteristics')
+      : undefined;
+    const widthParsed = Number.parseInt(
+      xmlChild(videoSample ?? sequence, 'width')?.text.trim() ?? '1920',
+      10,
+    );
+    const heightParsed = Number.parseInt(
+      xmlChild(videoSample ?? sequence, 'height')?.text.trim() ?? '1080',
+      10,
+    );
+    const width = Number.isSafeInteger(widthParsed) && widthParsed > 0 ? widthParsed : 1920;
+    const height = Number.isSafeInteger(heightParsed) && heightParsed > 0 ? heightParsed : 1080;
+
+    const assets = new Map<string, InterchangeMediaAsset>();
+    const markerCounter = { value: 0 };
+
+    const resolveAsset = (
+      fileEl: XmlElement | undefined,
+      kind: 'video' | 'audio',
+    ): string | undefined => {
+      if (!fileEl) return undefined;
+      const rawFileId = fileEl.attributes.id;
+      const resolvedEl = rawFileId ? (fileDefs.get(rawFileId) ?? fileEl) : fileEl;
+      const assetId = rawFileId ?? `file-${assets.size + 1}`;
+      if (!assets.has(assetId)) {
+        const name = xmlChild(resolvedEl, 'name')?.text || assetId;
+        const rawPathUrl = xmlChild(resolvedEl, 'pathurl')?.text.trim();
+        const decodedHint = rawPathUrl ? decodePathUrl(rawPathUrl) : undefined;
+        const portableRel =
+          decodedHint !== undefined ? normalizeBundledMediaPath(decodedHint) : undefined;
+        const fileRate = parseXmlRate(xmlChild(resolvedEl, 'rate'), seqRate);
+        const fileDurFramesRaw = Number.parseInt(
+          xmlChild(resolvedEl, 'duration')?.text.trim() ?? '0',
+          10,
+        );
+        const fileDurUs =
+          Number.isSafeInteger(fileDurFramesRaw) && fileDurFramesRaw > 0
+            ? safeFramesToUs(fileDurFramesRaw, fileRate, `$.assets.${assetId}.duration`).us
+            : undefined;
+        const fileMedia = xmlChild(resolvedEl, 'media');
+        const fileVideo = fileMedia ? xmlChild(fileMedia, 'video') : undefined;
+        const fileVideoSc = fileVideo ? xmlChild(fileVideo, 'samplecharacteristics') : undefined;
+        const fW = Number.parseInt(
+          xmlChild(fileVideoSc ?? resolvedEl, 'width')?.text.trim() ?? '',
+          10,
+        );
+        const fH = Number.parseInt(
+          xmlChild(fileVideoSc ?? resolvedEl, 'height')?.text.trim() ?? '',
+          10,
+        );
+        assets.set(assetId, {
+          id: assetId,
+          kind,
+          name,
+          ...(portableRel
+            ? { relativePath: portableRel }
+            : decodedHint
+              ? { relinkHint: decodedHint }
+              : {}),
+          ...(Number.isSafeInteger(fW) && fW > 0 ? { width: fW } : {}),
+          ...(Number.isSafeInteger(fH) && fH > 0 ? { height: fH } : {}),
+          ...(fileDurUs !== undefined ? { durationUs: fileDurUs } : {}),
+          frameRate: fileRate,
+          hasVideo: kind === 'video' || Boolean(fileVideo),
+          hasAudio: kind === 'audio' || Boolean(fileMedia && xmlChild(fileMedia, 'audio')),
+        });
+        if (!portableRel) {
           losses.push({
-            code: 'unsupported-effect',
-            path,
-            effectName: effName,
-            message: `XMEML transition "${effName}" is not imported as an active transition.`,
-          });
-          continue;
-        }
-        if (item.tag !== 'clipitem' && item.tag !== 'generatoritem') continue;
-
-        const clipRate = parseXmlRate(xmlChild(item, 'rate'), seqRate);
-        const startF = Number.parseInt(xmlChild(item, 'start')?.text.trim() ?? '-1', 10);
-        const endF = Number.parseInt(xmlChild(item, 'end')?.text.trim() ?? '-1', 10);
-        const inF = Number.parseInt(xmlChild(item, 'in')?.text.trim() ?? '0', 10);
-        const durF = Number.parseInt(xmlChild(item, 'duration')?.text.trim() ?? '0', 10);
-
-        if (!Number.isSafeInteger(startF) || startF < 0 || !Number.isSafeInteger(endF) || endF <= startF) {
-          losses.push({
-            code: 'invalid-clip-bounds',
-            path,
-            message: `XMEML <${item.tag}> "${item.attributes.id ?? ci}" has invalid or transition-linked start/end bounds (${startF}..${endF}) and was skipped.`,
-          });
-          continue;
-        }
-        const safeInF = Number.isSafeInteger(inF) && inF >= 0 ? inF : 0;
-        const startUsRes = safeFramesToUs(startF, clipRate, `${path}.start`);
-        const endUsRes = safeFramesToUs(endF, clipRate, `${path}.end`);
-        const inUsRes = safeFramesToUs(safeInF, clipRate, `${path}.in`);
-        if (startUsRes.rounded || endUsRes.rounded || inUsRes.rounded) {
-          losses.push({
-            code: 'time-quantized',
-            path,
-            message: `XMEML clip "${item.attributes.id ?? ci}" frame positions rounded to integer microseconds.`,
+            code: 'media-unresolved',
+            path: `$.assets.${assetId}`,
+            assetId,
+            referenceName: name,
+            ...(decodedHint ? { relinkHint: decodedHint } : {}),
+            message: decodedHint
+              ? `XMEML file "${name}" is external and retained only as an untrusted relink hint.`
+              : `XMEML file "${name}" has no <pathurl> and requires explicit relinking.`,
           });
         }
-        const durationUs = Math.max(1, endUsRes.us - startUsRes.us);
-        const clipId = item.attributes.id || `xmeml-${kind}-${ti}-${ci}`;
-        const clipName = xmlChild(item, 'name')?.text || clipId;
-        const clipEnabled = xmlChild(item, 'enabled')?.text.trim().toUpperCase() !== 'FALSE';
+      }
+      return assetId;
+    };
 
-        let transform: InterchangeTransform | undefined;
-        let gain: number | undefined;
-        let gainDb: number | undefined;
-        const unsupportedEffects: Array<{ readonly name: string; readonly effectId?: string; readonly category: string }> = [];
+    const tracks: InterchangeTimelineTrack[] = [];
+    let trackOrder = 0;
 
-        const applyMotionFilter = (effectEl: XmlElement): void => {
-          let x = 0;
-          let y = 0;
-          let scaleX = 1;
-          let scaleY = 1;
-          let aspect = 1;
-          let rotationDeg = 0;
-          let anchorX: number | undefined;
-          let anchorY: number | undefined;
-          for (const param of xmlChildren(effectEl, 'parameter')) {
-            const pid = xmlChild(param, 'parameterid')?.text.trim();
-            const valEl = xmlChild(param, 'value');
-            if (!pid || !valEl) continue;
-            if (pid === 'scale') {
-              const s = Number(valEl.text.trim()) / 100;
-              if (Number.isFinite(s) && s > 0) {
-                scaleX = s;
-                scaleY = s;
+    const parseTracks = (container: XmlElement | undefined, kind: 'video' | 'audio'): void => {
+      if (!container) return;
+      const trackElements = xmlChildren(container, 'track');
+      for (let ti = 0; ti < trackElements.length; ti++) {
+        const trackEl = trackElements[ti]!;
+        const enabled = xmlChild(trackEl, 'enabled')?.text.trim().toUpperCase() !== 'FALSE';
+        const locked = xmlChild(trackEl, 'locked')?.text.trim().toUpperCase() === 'TRUE';
+        const clips: InterchangeTimelineClip[] = [];
+
+        for (let ci = 0; ci < trackEl.children.length; ci++) {
+          const item = trackEl.children[ci]!;
+          const path = `$.media.${kind}.track[${ti}].children[${ci}]`;
+          if (item.tag === 'transitionitem') {
+            const effName =
+              xmlChild(xmlChild(item, 'effect') ?? item, 'name')?.text ?? 'transition';
+            losses.push({
+              code: 'unsupported-effect',
+              path,
+              effectName: effName,
+              message: `XMEML transition "${effName}" is not imported as an active transition.`,
+            });
+            continue;
+          }
+          if (item.tag !== 'clipitem' && item.tag !== 'generatoritem') continue;
+
+          const clipRate = parseXmlRate(xmlChild(item, 'rate'), seqRate);
+          const startF = Number.parseInt(xmlChild(item, 'start')?.text.trim() ?? '-1', 10);
+          const endF = Number.parseInt(xmlChild(item, 'end')?.text.trim() ?? '-1', 10);
+          const inF = Number.parseInt(xmlChild(item, 'in')?.text.trim() ?? '0', 10);
+          const durF = Number.parseInt(xmlChild(item, 'duration')?.text.trim() ?? '0', 10);
+
+          if (
+            !Number.isSafeInteger(startF) ||
+            startF < 0 ||
+            !Number.isSafeInteger(endF) ||
+            endF <= startF
+          ) {
+            losses.push({
+              code: 'invalid-clip-bounds',
+              path,
+              message: `XMEML <${item.tag}> "${item.attributes.id ?? ci}" has invalid or transition-linked start/end bounds (${startF}..${endF}) and was skipped.`,
+            });
+            continue;
+          }
+          const safeInF = Number.isSafeInteger(inF) && inF >= 0 ? inF : 0;
+          const startUsRes = safeFramesToUs(startF, clipRate, `${path}.start`);
+          const endUsRes = safeFramesToUs(endF, clipRate, `${path}.end`);
+          const inUsRes = safeFramesToUs(safeInF, clipRate, `${path}.in`);
+          if (startUsRes.rounded || endUsRes.rounded || inUsRes.rounded) {
+            losses.push({
+              code: 'time-quantized',
+              path,
+              message: `XMEML clip "${item.attributes.id ?? ci}" frame positions rounded to integer microseconds.`,
+            });
+          }
+          const durationUs = Math.max(1, endUsRes.us - startUsRes.us);
+          const clipId = item.attributes.id || `xmeml-${kind}-${ti}-${ci}`;
+          const clipName = xmlChild(item, 'name')?.text || clipId;
+          const clipEnabled = xmlChild(item, 'enabled')?.text.trim().toUpperCase() !== 'FALSE';
+
+          let transform: InterchangeTransform | undefined;
+          let gain: number | undefined;
+          let gainDb: number | undefined;
+          const unsupportedEffects: Array<{
+            readonly name: string;
+            readonly effectId?: string;
+            readonly category: string;
+          }> = [];
+
+          const applyMotionFilter = (effectEl: XmlElement): void => {
+            let x = 0;
+            let y = 0;
+            let scaleX = 1;
+            let scaleY = 1;
+            let aspect = 1;
+            let rotationDeg = 0;
+            let anchorX: number | undefined;
+            let anchorY: number | undefined;
+            for (const param of xmlChildren(effectEl, 'parameter')) {
+              const pid = xmlChild(param, 'parameterid')?.text.trim();
+              const valEl = xmlChild(param, 'value');
+              if (!pid || !valEl) continue;
+              if (pid === 'scale') {
+                const s = Number(valEl.text.trim()) / 100;
+                if (Number.isFinite(s) && s > 0) {
+                  scaleX = s;
+                  scaleY = s;
+                }
+              } else if (pid === 'aspect') {
+                const a = Number(valEl.text.trim());
+                if (Number.isFinite(a) && a > 0) aspect = a;
+              } else if (pid === 'rotation') {
+                const r = Number(valEl.text.trim());
+                if (Number.isFinite(r)) rotationDeg = r;
+              } else if (pid === 'center') {
+                const h = Number(xmlChild(valEl, 'horiz')?.text.trim() ?? '0');
+                const v = Number(xmlChild(valEl, 'vert')?.text.trim() ?? '0');
+                if (Number.isFinite(h)) x = h * width;
+                if (Number.isFinite(v)) y = v * height;
+              } else if (pid === 'centerOffset') {
+                const h = Number(xmlChild(valEl, 'horiz')?.text.trim() ?? '0');
+                const v = Number(xmlChild(valEl, 'vert')?.text.trim() ?? '0');
+                if (Number.isFinite(h)) anchorX = 0.5 + h;
+                if (Number.isFinite(v)) anchorY = 0.5 + v;
               }
-            } else if (pid === 'aspect') {
-              const a = Number(valEl.text.trim());
-              if (Number.isFinite(a) && a > 0) aspect = a;
-            } else if (pid === 'rotation') {
-              const r = Number(valEl.text.trim());
-              if (Number.isFinite(r)) rotationDeg = r;
-            } else if (pid === 'center') {
-              const h = Number(xmlChild(valEl, 'horiz')?.text.trim() ?? '0');
-              const v = Number(xmlChild(valEl, 'vert')?.text.trim() ?? '0');
-              if (Number.isFinite(h)) x = h * width;
-              if (Number.isFinite(v)) y = v * height;
-            } else if (pid === 'centerOffset') {
-              const h = Number(xmlChild(valEl, 'horiz')?.text.trim() ?? '0');
-              const v = Number(xmlChild(valEl, 'vert')?.text.trim() ?? '0');
-              if (Number.isFinite(h)) anchorX = 0.5 + h;
-              if (Number.isFinite(v)) anchorY = 0.5 + v;
             }
-          }
-          if (aspect !== 1) {
-            scaleX = scaleY * aspect;
-          }
-          transform = {
-            ...(transform ?? { x: 0, y: 0, scaleX: 1, scaleY: 1, rotationDeg: 0 }),
-            x,
-            y,
-            scaleX,
-            scaleY,
-            rotationDeg,
-            ...(anchorX !== undefined && anchorY !== undefined ? { anchorX, anchorY } : {}),
+            if (aspect !== 1) {
+              scaleX = scaleY * aspect;
+            }
+            transform = {
+              ...(transform ?? { x: 0, y: 0, scaleX: 1, scaleY: 1, rotationDeg: 0 }),
+              x,
+              y,
+              scaleX,
+              scaleY,
+              rotationDeg,
+              ...(anchorX !== undefined && anchorY !== undefined ? { anchorX, anchorY } : {}),
+            };
           };
-        };
 
-        for (const filter of xmlChildren(item, 'filter')) {
-          const effect = xmlChild(filter, 'effect');
-          if (!effect) continue;
-          const effectId = xmlChild(effect, 'effectid')?.text.trim().toLowerCase() ?? '';
-          const effectName = xmlChild(effect, 'name')?.text.trim() ?? effectId;
-          if (effectId === 'basic') {
-            applyMotionFilter(effect);
-          } else if (effectId === 'opacity') {
-            const valText = xmlChild(xmlChild(effect, 'parameter') ?? effect, 'value')?.text.trim();
-            const opVal = Number(valText ?? '100') / 100;
-            if (Number.isFinite(opVal)) {
-              transform = {
-                ...(transform ?? { x: 0, y: 0, scaleX: 1, scaleY: 1, rotationDeg: 0 }),
-                opacity: Math.min(1, Math.max(0, opVal)),
-              };
+          for (const filter of xmlChildren(item, 'filter')) {
+            const effect = xmlChild(filter, 'effect');
+            if (!effect) continue;
+            const effectId = xmlChild(effect, 'effectid')?.text.trim().toLowerCase() ?? '';
+            const effectName = xmlChild(effect, 'name')?.text.trim() ?? effectId;
+            if (effectId === 'basic') {
+              applyMotionFilter(effect);
+            } else if (effectId === 'opacity') {
+              const valText = xmlChild(
+                xmlChild(effect, 'parameter') ?? effect,
+                'value',
+              )?.text.trim();
+              const opVal = Number(valText ?? '100') / 100;
+              if (Number.isFinite(opVal)) {
+                transform = {
+                  ...(transform ?? { x: 0, y: 0, scaleX: 1, scaleY: 1, rotationDeg: 0 }),
+                  opacity: Math.min(1, Math.max(0, opVal)),
+                };
+              }
+            } else if (effectId === 'audiolevels') {
+              for (const param of xmlChildren(effect, 'parameter')) {
+                if (xmlChild(param, 'parameterid')?.text.trim() === 'level') {
+                  const lvl = Number(xmlChild(param, 'value')?.text.trim() ?? '1');
+                  if (Number.isFinite(lvl) && lvl >= 0) {
+                    gain = lvl;
+                    gainDb = linearGainToDb(lvl);
+                  }
+                }
+              }
+            } else {
+              unsupportedEffects.push({
+                name: effectName || 'unknown',
+                ...(effectId ? { effectId } : {}),
+                category: 'xmeml-filter',
+              });
+              losses.push({
+                code: 'unsupported-effect',
+                path: `${path}.filter`,
+                effectName: effectName || effectId,
+                message: `XMEML filter "${effectName || effectId}" is not natively supported and was recorded as a loss.`,
+              });
             }
-          } else if (effectId === 'audiolevels') {
-            for (const param of xmlChildren(effect, 'parameter')) {
-              if (xmlChild(param, 'parameterid')?.text.trim() === 'level') {
-                const lvl = Number(xmlChild(param, 'value')?.text.trim() ?? '1');
-                if (Number.isFinite(lvl) && lvl >= 0) {
-                  gain = lvl;
-                  gainDb = linearGainToDb(lvl);
+          }
+
+          const clipMarkers = parseXmemlMarkers(
+            item,
+            clipRate,
+            startF,
+            markerCounter,
+            losses,
+            `${path}.markers`,
+          );
+
+          if (item.tag === 'generatoritem') {
+            const effect = xmlChild(item, 'effect');
+            let text = clipName;
+            let fontFamily: string | undefined;
+            let fontSizePx: number | undefined;
+            if (effect) {
+              for (const param of xmlChildren(effect, 'parameter')) {
+                const pid = xmlChild(param, 'parameterid')?.text.trim();
+                const val = xmlChild(param, 'value')?.text;
+                if (pid === 'str' && val !== undefined) text = val;
+                else if (pid === 'fontname' && val) fontFamily = val;
+                else if (pid === 'fontsize' && val) {
+                  const sz = Number(val);
+                  if (Number.isFinite(sz) && sz > 0) fontSizePx = sz;
                 }
               }
             }
+            clips.push({
+              id: clipId,
+              kind: 'title',
+              name: clipName,
+              startUs: startUsRes.us,
+              durationUs,
+              sourceInUs: 0,
+              enabled: clipEnabled,
+              ...(transform ? { transform } : {}),
+              title: {
+                text,
+                ...(fontFamily ? { fontFamily } : {}),
+                ...(fontSizePx !== undefined ? { fontSizePx } : {}),
+              },
+              ...(clipMarkers.length > 0 ? { markers: clipMarkers } : {}),
+              ...(unsupportedEffects.length > 0 ? { unsupportedEffects } : {}),
+            });
           } else {
-            unsupportedEffects.push({ name: effectName || 'unknown', ...(effectId ? { effectId } : {}), category: 'xmeml-filter' });
-            losses.push({
-              code: 'unsupported-effect',
-              path: `${path}.filter`,
-              effectName: effectName || effectId,
-              message: `XMEML filter "${effectName || effectId}" is not natively supported and was recorded as a loss.`,
+            const assetId = resolveAsset(xmlChild(item, 'file'), kind);
+            if (durF > 0 && endF - startF > durF && !assetId) {
+              losses.push({
+                code: 'invalid-duration',
+                path,
+                message: `Clip "${clipName}" cut duration exceeds clip duration.`,
+              });
+            }
+            clips.push({
+              id: clipId,
+              kind,
+              name: clipName,
+              ...(assetId ? { assetId } : {}),
+              startUs: startUsRes.us,
+              durationUs,
+              sourceInUs: inUsRes.us,
+              ...(gain !== undefined ? { gain, ...(gainDb !== undefined ? { gainDb } : {}) } : {}),
+              enabled: clipEnabled,
+              ...(transform ? { transform } : {}),
+              ...(clipMarkers.length > 0 ? { markers: clipMarkers } : {}),
+              ...(unsupportedEffects.length > 0 ? { unsupportedEffects } : {}),
             });
           }
         }
 
-        const clipMarkers = parseXmemlMarkers(
-          item,
-          clipRate,
-          startF,
-          markerCounter,
-          losses,
-          `${path}.markers`,
-        );
-
-        if (item.tag === 'generatoritem') {
-          const effect = xmlChild(item, 'effect');
-          let text = clipName;
-          let fontFamily: string | undefined;
-          let fontSizePx: number | undefined;
-          if (effect) {
-            for (const param of xmlChildren(effect, 'parameter')) {
-              const pid = xmlChild(param, 'parameterid')?.text.trim();
-              const val = xmlChild(param, 'value')?.text;
-              if (pid === 'str' && val !== undefined) text = val;
-              else if (pid === 'fontname' && val) fontFamily = val;
-              else if (pid === 'fontsize' && val) {
-                const sz = Number(val);
-                if (Number.isFinite(sz) && sz > 0) fontSizePx = sz;
-              }
-            }
-          }
-          clips.push({
-            id: clipId,
-            kind: 'title',
-            name: clipName,
-            startUs: startUsRes.us,
-            durationUs,
-            sourceInUs: 0,
-            enabled: clipEnabled,
-            ...(transform ? { transform } : {}),
-            title: {
-              text,
-              ...(fontFamily ? { fontFamily } : {}),
-              ...(fontSizePx !== undefined ? { fontSizePx } : {}),
-            },
-            ...(clipMarkers.length > 0 ? { markers: clipMarkers } : {}),
-            ...(unsupportedEffects.length > 0 ? { unsupportedEffects } : {}),
-          });
-        } else {
-          const assetId = resolveAsset(xmlChild(item, 'file'), kind);
-          if (durF > 0 && endF - startF > durF && !assetId) {
-            losses.push({ code: 'invalid-duration', path, message: `Clip "${clipName}" cut duration exceeds clip duration.` });
-          }
-          clips.push({
-            id: clipId,
-            kind,
-            name: clipName,
-            ...(assetId ? { assetId } : {}),
-            startUs: startUsRes.us,
-            durationUs,
-            sourceInUs: inUsRes.us,
-            ...(gain !== undefined ? { gain, ...(gainDb !== undefined ? { gainDb } : {}) } : {}),
-            enabled: clipEnabled,
-            ...(transform ? { transform } : {}),
-            ...(clipMarkers.length > 0 ? { markers: clipMarkers } : {}),
-            ...(unsupportedEffects.length > 0 ? { unsupportedEffects } : {}),
-          });
-        }
+        const trackKind: InterchangeTimelineTrack['kind'] =
+          kind === 'video' && clips.length > 0 && clips.every((c) => c.kind === 'title')
+            ? 'title'
+            : kind;
+        tracks.push({
+          id: `xmeml-${kind}-${ti + 1}`,
+          kind: trackKind,
+          name: `${kind === 'video' ? 'V' : 'A'}${ti + 1}`,
+          order: trackOrder++,
+          enabled,
+          locked,
+          clips: clips.sort((a, b) => a.startUs - b.startUs || a.id.localeCompare(b.id)),
+        });
       }
+    };
 
-      const trackKind: InterchangeTimelineTrack['kind'] =
-        kind === 'video' && clips.length > 0 && clips.every((c) => c.kind === 'title') ? 'title' : kind;
-      tracks.push({
-        id: `xmeml-${kind}-${ti + 1}`,
-        kind: trackKind,
-        name: `${kind === 'video' ? 'V' : 'A'}${ti + 1}`,
-        order: trackOrder++,
-        enabled,
-        locked,
-        clips: clips.sort((a, b) => a.startUs - b.startUs || a.id.localeCompare(b.id)),
-      });
-    }
-  };
+    parseTracks(videoEl, 'video');
+    parseTracks(audioEl, 'audio');
 
-  parseTracks(videoEl, 'video');
-  parseTracks(audioEl, 'audio');
+    const markers = parseXmemlMarkers(
+      sequence,
+      seqRate,
+      null,
+      markerCounter,
+      losses,
+      '$.sequence.markers',
+    );
+    const maxClipEndUs = tracks.reduce(
+      (max, track) => Math.max(max, ...track.clips.map((c) => c.startUs + c.durationUs)),
+      0,
+    );
+    const seqDurUs =
+      seqDurationFrames > 0
+        ? safeFramesToUs(seqDurationFrames, seqRate, '$.sequence.duration').us
+        : 0;
 
-  const markers = parseXmemlMarkers(sequence, seqRate, null, markerCounter, losses, '$.sequence.markers');
-  const maxClipEndUs = tracks.reduce(
-    (max, track) => Math.max(max, ...track.clips.map((c) => c.startUs + c.durationUs)),
-    0,
-  );
-  const seqDurUs = seqDurationFrames > 0 ? safeFramesToUs(seqDurationFrames, seqRate, '$.sequence.duration').us : 0;
+    const document: InterchangeTimelineDocument = {
+      name: seqName,
+      width,
+      height,
+      frameRate: seqRate,
+      durationUs: Math.max(seqDurUs, maxClipEndUs),
+      ...(tcStartUs > 0 ? { tcStartUs } : {}),
+      ...(dropFrame ? { dropFrame: true } : {}),
+      assets: [...assets.values()],
+      tracks,
+      markers,
+    };
 
-  const document: InterchangeTimelineDocument = {
-    name: seqName,
-    width,
-    height,
-    frameRate: seqRate,
-    durationUs: Math.max(seqDurUs, maxClipEndUs),
-    ...(tcStartUs > 0 ? { tcStartUs } : {}),
-    ...(dropFrame ? { dropFrame: true } : {}),
-    assets: [...assets.values()],
-    tracks,
-    markers,
-  };
-
-  const fidelityReport = buildFidelityReport(formatId, 'import', document, losses, [
-    'Imported XMEML media paths are unresolved relink hints unless matched explicitly to verified project originals.',
-  ]);
-  return { ok: true, document, fidelityReport, losses };
+    const fidelityReport = buildFidelityReport(formatId, 'import', document, losses, [
+      'Imported XMEML media paths are unresolved relink hints unless matched explicitly to verified project originals.',
+    ]);
+    return { ok: true, document, fidelityReport, losses };
   } catch (error) {
     if (error instanceof XmemlImportTimeError) {
       return { ok: false, losses: [error.issue, ...losses] };

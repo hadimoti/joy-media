@@ -118,7 +118,8 @@ export function createNodeAes256GcmKeychainBackend(
   const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
 
   const resolveKey = (): Uint8Array | undefined => {
-    const candidate = typeof options.masterKey === 'function' ? options.masterKey() : options.masterKey;
+    const candidate =
+      typeof options.masterKey === 'function' ? options.masterKey() : options.masterKey;
     if (!(candidate instanceof Uint8Array) || candidate.byteLength !== 32) {
       return undefined;
     }
@@ -934,7 +935,10 @@ function isStoredCredentialMeta(value: unknown): value is StoredConnectionCreden
     r.providerId.length > 0 &&
     typeof r.handleId === 'string' &&
     r.handleId.length > 0 &&
-    (r.kind === 'api-key' || r.kind === 'oauth' || r.kind === 'cli-session' || r.kind === 'local') &&
+    (r.kind === 'api-key' ||
+      r.kind === 'oauth' ||
+      r.kind === 'cli-session' ||
+      r.kind === 'local') &&
     (r.status === 'active' ||
       r.status === 'expired' ||
       r.status === 'logged-out' ||
@@ -943,7 +947,9 @@ function isStoredCredentialMeta(value: unknown): value is StoredConnectionCreden
     Number.isSafeInteger(r.sessionEpoch) &&
     r.sessionEpoch >= 1 &&
     (r.expiresAtMs === undefined ||
-      (typeof r.expiresAtMs === 'number' && Number.isFinite(r.expiresAtMs) && r.expiresAtMs >= 0)) &&
+      (typeof r.expiresAtMs === 'number' &&
+        Number.isFinite(r.expiresAtMs) &&
+        r.expiresAtMs >= 0)) &&
     (r.revokedAt === undefined || (typeof r.revokedAt === 'string' && r.revokedAt.length > 0)) &&
     typeof r.updatedAt === 'string' &&
     r.updatedAt.length > 0
@@ -1034,9 +1040,7 @@ export function createConnectionCredentialManager(deps: {
         .readAll()
         .find((item) => item.connectionId === input.connectionId);
       const handleId =
-        input.handleId ??
-        existing?.handleId ??
-        `sec_${input.providerId}_${input.connectionId}`;
+        input.handleId ?? existing?.handleId ?? `sec_${input.providerId}_${input.connectionId}`;
       await deps.secretStore.set(handleId, input.secretValue);
       const next: StoredConnectionCredentialMeta = Object.freeze({
         connectionId: input.connectionId,

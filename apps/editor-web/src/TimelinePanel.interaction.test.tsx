@@ -35,7 +35,10 @@ describe('TimelinePanel clip interaction semantics', () => {
     expect(markup).toContain('data-trim-edge="start"');
     expect(markup).toContain('data-trim-edge="end"');
     expect(markup).toContain(
-      'aria-keyshortcuts="ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight"',
+      'aria-keyshortcuts="ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight Alt+ArrowRight"',
+    );
+    expect(markup).toContain(
+      'aria-keyshortcuts="ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight Alt+ArrowLeft"',
     );
     expect(markup).toContain('>V1</span>');
     expect(markup).toContain('>V2</span>');

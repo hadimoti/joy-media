@@ -5,7 +5,9 @@ export function log100ToSrgb(code: number): number {
   return linear <= 0.0031308 ? linear * 12.92 : 1.055 * linear ** (1 / 2.4) - 0.055;
 }
 
-const LOG100_BYTES = Uint8Array.from({ length: 256 }, (_, value) => Math.round(log100ToSrgb(value / 255) * 255));
+const LOG100_BYTES = Uint8Array.from({ length: 256 }, (_, value) =>
+  Math.round(log100ToSrgb(value / 255) * 255),
+);
 
 /** Transform straight RGBA bytes in place; alpha is unchanged. */
 export function applyLog100ToRgba(pixels: Uint8Array | Uint8ClampedArray): void {

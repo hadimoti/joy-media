@@ -37,12 +37,7 @@ export interface UnverifiedSurfaceAnchor {
 export type SurfaceAnchorResolution = ResolvedSurfaceAnchor | UnverifiedSurfaceAnchor;
 
 export type FlightMotionPhase =
-  | 'idle'
-  | 'flying'
-  | 'arrived-wiggle'
-  | 'returning'
-  | 'settled'
-  | 'reduced-stationary';
+  'idle' | 'flying' | 'arrived-wiggle' | 'returning' | 'settled' | 'reduced-stationary';
 
 export interface WiggleTransform {
   readonly dx: number;
@@ -397,9 +392,7 @@ export function shouldRevealPresenceTarget(state: AgentPresenceState): boolean {
 
 export function formatPresenceStatusLabel(state: AgentPresenceState): string {
   const surfaceLabel =
-    state.targetSurface !== undefined
-      ? semanticSurfaceSpec(state.targetSurface).label
-      : 'Joy Code';
+    state.targetSurface !== undefined ? semanticSurfaceSpec(state.targetSurface).label : 'Joy Code';
   if (state.stepLabel && state.stepLabel.trim().length > 0) {
     return `${state.stepLabel} (${surfaceLabel})`;
   }

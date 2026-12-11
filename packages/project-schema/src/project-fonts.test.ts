@@ -33,7 +33,9 @@ describe('project font identity declarations', () => {
     const document = {
       ...project,
       assets: { [asset.id]: asset },
-      projectFonts: { title: { ...declaration, fallbackFamily: 'Inter', futureClaim: { tier: 2 } } },
+      projectFonts: {
+        title: { ...declaration, fallbackFamily: 'Inter', futureClaim: { tier: 2 } },
+      },
     };
     expect(errors(document.assets, document.projectFonts)).toEqual([]);
     expect(validateJoyProjectV1(JSON.parse(JSON.stringify(document)))).toEqual([]);
@@ -84,40 +86,69 @@ it('accepts project font families only when the exact digest is declared by this
     projectFonts: { title: declaration },
     visualObjects: {
       title: {
-        id: 'title', kind: 'text', text: 'Synthetic',
+        id: 'title',
+        kind: 'text',
+        text: 'Synthetic',
         transform: { x: 0, y: 0, scaleX: 1, scaleY: 1, rotationDeg: 0, opacity: 1 },
         textStyle: { ...DEFAULT_TEXT_STYLE_V1, fontFamily: family },
       },
     },
   };
   expect(validateJoyProjectV1(document)).toEqual([]);
-  expect(validateJoyProjectV1({ ...document, projectFonts: {} })).toEqual(expect.arrayContaining([
-    expect.objectContaining({ code: 'PROJECT_SCHEMA_V1_TEXT' }),
-  ]));
-  expect(validateJoyProjectV1({ ...document, projectFonts: { title: { ...declaration, sha256: 'b'.repeat(64) } } })).not.toEqual([]);
+  expect(validateJoyProjectV1({ ...document, projectFonts: {} })).toEqual(
+    expect.arrayContaining([expect.objectContaining({ code: 'PROJECT_SCHEMA_V1_TEXT' })]),
+  );
+  expect(
+    validateJoyProjectV1({
+      ...document,
+      projectFonts: { title: { ...declaration, sha256: 'b'.repeat(64) } },
+    }),
+  ).not.toEqual([]);
 });
 
 it('refuses undeclared project font identities in rich text runs', () => {
   const family = `joy-project-${sha256}`;
   const document = {
-    ...project, assets: { [asset.id]: asset }, projectFonts: {},
-    visualObjects: { title: {
-      id: 'title', kind: 'text', text: 'Synthetic',
-      transform: { x: 0, y: 0, scaleX: 1, scaleY: 1, rotationDeg: 0, opacity: 1 },
-      textStyle: DEFAULT_TEXT_STYLE_V1,
-      textDocument: { version: 1, blocks: [{ id: 'b', runs: [{ text: 'Synthetic', style: { fontFamily: family } }] }] },
-    } },
+    ...project,
+    assets: { [asset.id]: asset },
+    projectFonts: {},
+    visualObjects: {
+      title: {
+        id: 'title',
+        kind: 'text',
+        text: 'Synthetic',
+        transform: { x: 0, y: 0, scaleX: 1, scaleY: 1, rotationDeg: 0, opacity: 1 },
+        textStyle: DEFAULT_TEXT_STYLE_V1,
+        textDocument: {
+          version: 1,
+          blocks: [{ id: 'b', runs: [{ text: 'Synthetic', style: { fontFamily: family } }] }],
+        },
+      },
+    },
   };
-  expect(validateJoyProjectV1(document)).toEqual(expect.arrayContaining([
-    expect.objectContaining({ code: 'PROJECT_SCHEMA_V1_TEXT' }),
-  ]));
+  expect(validateJoyProjectV1(document)).toEqual(
+    expect.arrayContaining([expect.objectContaining({ code: 'PROJECT_SCHEMA_V1_TEXT' })]),
+  );
   expect(validateJoyProjectV1({ ...document, projectFonts: { title: declaration } })).toEqual([]);
 });
 
 it('exposes only bounded declared font identities for this exact project', async () => {
   const { declaredProjectFontFamilies } = await import('./project-font-family.js');
-  expect([...declaredProjectFontFamilies({ ...project, assets: { [asset.id]: asset }, projectFonts: { title: declaration } })])
-    .toEqual([`joy-project-${sha256}`]);
-  expect([...declaredProjectFontFamilies({ ...project, assets: { [asset.id]: { ...asset, sha256: 'b'.repeat(64) } }, projectFonts: { title: declaration } })]).toEqual([]);
-  expect([...declaredProjectFontFamilies({ ...project, assets: { [asset.id]: asset }, projectFonts: {} })]).toEqual([]);
+  expect([
+    ...declaredProjectFontFamilies({
+      ...project,
+      assets: { [asset.id]: asset },
+      projectFonts: { title: declaration },
+    }),
+  ]).toEqual([`joy-project-${sha256}`]);
+  expect([
+    ...declaredProjectFontFamilies({
+      ...project,
+      assets: { [asset.id]: { ...asset, sha256: 'b'.repeat(64) } },
+      projectFonts: { title: declaration },
+    }),
+  ]).toEqual([]);
+  expect([
+    ...declaredProjectFontFamilies({ ...project, assets: { [asset.id]: asset }, projectFonts: {} }),
+  ]).toEqual([]);
 });

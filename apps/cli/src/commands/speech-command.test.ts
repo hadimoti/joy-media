@@ -14,7 +14,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SqliteProjectHeadStore, readSavedProjectHead } from '@joy-media/project-persistence/desktop';
+import {
+  SqliteProjectHeadStore,
+  readSavedProjectHead,
+} from '@joy-media/project-persistence/desktop';
 import { emptyLookInstancesDocument, rational } from '@joy-media/project-schema';
 import { parseStudioEditArguments } from '../cli.js';
 import { withStructuredCliOutput } from '../utils/logger.js';
@@ -316,7 +319,8 @@ describe('SOUND-02-T3 configured STT, bilingual SOUND-01 captions & WER/edge eva
           auth: req.headers.authorization,
           bodyPreview,
         });
-        const isPersian = bodyPreview.includes('\r\nfa\r\n') || bodyPreview.includes('name="language"\r\n\r\nfa');
+        const isPersian =
+          bodyPreview.includes('\r\nfa\r\n') || bodyPreview.includes('name="language"\r\n\r\nfa');
         const fixture = isPersian
           ? HUMAN_TIMED_SPEECH_EVAL_FIXTURES['fa-IR']
           : HUMAN_TIMED_SPEECH_EVAL_FIXTURES['en-US'];
@@ -457,8 +461,12 @@ describe('SOUND-02-T3 configured STT, bilingual SOUND-01 captions & WER/edge eva
 
       // Reopen project head & verify caption-cmd cues + SRT export work on both bilingual tracks
       const reopened = readSavedProjectHead(databasePath, 'proj-bilingual');
-      expect(reopened?.bundle.visual.captionDocuments[faCaptionResult.documentId]?.direction).toBe('rtl');
-      expect(reopened?.bundle.visual.captionDocuments[enCaptionResult.documentId]?.direction).toBe('ltr');
+      expect(reopened?.bundle.visual.captionDocuments[faCaptionResult.documentId]?.direction).toBe(
+        'rtl',
+      );
+      expect(reopened?.bundle.visual.captionDocuments[enCaptionResult.documentId]?.direction).toBe(
+        'ltr',
+      );
 
       const faSrtPath = join(root, 'fa-out.srt');
       const srtCode = await withStructuredCliOutput(
@@ -778,10 +786,7 @@ describe('SOUND-02-T3 configured STT, bilingual SOUND-01 captions & WER/edge eva
     const malformedAudio = join(root, 'not-a-wav.wav');
     writeFileSync(malformedAudio, 'THIS IS NOT RIFF WAVE DATA');
     const badEvalFixture = join(root, 'bad-eval-audio.json');
-    writeFileSync(
-      badEvalFixture,
-      JSON.stringify({ language: 'en-US', audioPath: malformedAudio }),
-    );
+    writeFileSync(badEvalFixture, JSON.stringify({ language: 'en-US', audioPath: malformedAudio }));
     const badWavEvalRecords: unknown[] = [];
     const badWavEvalCode = await withStructuredCliOutput(
       { diagnostics: false, emit: (r) => badWavEvalRecords.push(r) },

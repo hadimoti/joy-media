@@ -82,8 +82,17 @@ export interface ProjectFolderWorkerRequest {
 
 export type ProjectFolderWorkerResponse =
   | { readonly version: 1; readonly requestId: string; readonly ok: true; readonly value: unknown }
-  | { readonly version: 1; readonly requestId: string; readonly ok: false; readonly code: string; readonly currentRevision?: string | null;
-      readonly failures?: ReadonlyArray<{ readonly projectId?: string; readonly phase: 'head' | 'folder' | 'catalog' }> };
+  | {
+      readonly version: 1;
+      readonly requestId: string;
+      readonly ok: false;
+      readonly code: string;
+      readonly currentRevision?: string | null;
+      readonly failures?: ReadonlyArray<{
+        readonly projectId?: string;
+        readonly phase: 'head' | 'folder' | 'catalog';
+      }>;
+    };
 
 const MAX_ENVELOPE_BYTES = 32 * 1024 * 1024;
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/u;
@@ -94,15 +103,25 @@ export function isProjectFolderWorkerRequest(value: unknown): value is ProjectFo
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const record = value as Record<string, unknown>;
   const keys = Object.keys(record);
-  if (keys.length !== 5 ||
-      !['version', 'requestId', 'projectId', 'operation', 'payload'].every(key => keys.includes(key)) ||
-      record.version !== 1 ||
-      typeof record.requestId !== 'string' || !ID.test(record.requestId) ||
-      typeof record.projectId !== 'string' || !ID.test(record.projectId) ||
-      typeof record.operation !== 'string' || !OPERATIONS.has(record.operation)) return false;
+  if (
+    keys.length !== 5 ||
+    !['version', 'requestId', 'projectId', 'operation', 'payload'].every((key) =>
+      keys.includes(key),
+    ) ||
+    record.version !== 1 ||
+    typeof record.requestId !== 'string' ||
+    !ID.test(record.requestId) ||
+    typeof record.projectId !== 'string' ||
+    !ID.test(record.projectId) ||
+    typeof record.operation !== 'string' ||
+    !OPERATIONS.has(record.operation)
+  )
+    return false;
   try {
     const serialized = JSON.stringify(value);
-    return typeof serialized === 'string' && Buffer.byteLength(serialized, 'utf8') <= MAX_ENVELOPE_BYTES;
+    return (
+      typeof serialized === 'string' && Buffer.byteLength(serialized, 'utf8') <= MAX_ENVELOPE_BYTES
+    );
   } catch {
     return false;
   }

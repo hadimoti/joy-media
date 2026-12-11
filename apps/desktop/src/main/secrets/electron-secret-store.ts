@@ -1,8 +1,4 @@
-import {
-  redactDiagnosticText,
-  scrubProcessArgs,
-  type SecretStore,
-} from '@joy-media/provider-sdk';
+import { redactDiagnosticText, scrubProcessArgs, type SecretStore } from '@joy-media/provider-sdk';
 import type { LocalDatabase } from '../../store/local-database.js';
 
 /**
@@ -42,7 +38,9 @@ export interface ElectronSecretStore extends SecretStore {
   acquireOrReason(handleId: string): Promise<ElectronSecretAcquireResult>;
 }
 
-function readRevocationMap(database: LocalDatabase): Record<string, ElectronSecretRevocationRecord> {
+function readRevocationMap(
+  database: LocalDatabase,
+): Record<string, ElectronSecretRevocationRecord> {
   const raw = database.getSetting(ELECTRON_SECRET_REVOCATIONS_KEY);
   if (raw === undefined) return {};
   try {

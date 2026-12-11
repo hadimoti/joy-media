@@ -85,10 +85,17 @@ export function graphHandleDragCurve(
   y: number,
 ): AnimationCurveV1 | undefined {
   const key = curve.keyframes[index];
-  if (key === undefined || curve.keyframes[index + 1] === undefined || !Number.isFinite(x) || !Number.isFinite(y)) return undefined;
+  if (
+    key === undefined ||
+    curve.keyframes[index + 1] === undefined ||
+    !Number.isFinite(x) ||
+    !Number.isFinite(y)
+  )
+    return undefined;
   const bezier = key.bezier ?? defaultBezier();
   const nextX = Math.max(0, Math.min(1, x));
-  const nextBezier = which === 'out' ? { ...bezier, x1: nextX, y1: y } : { ...bezier, x2: nextX, y2: y };
+  const nextBezier =
+    which === 'out' ? { ...bezier, x1: nextX, y1: y } : { ...bezier, x2: nextX, y2: y };
   return setKeyframe(curve, {
     ...key,
     interpolation: 'bezier',
@@ -106,10 +113,15 @@ function graphSegment(curve: AnimationCurveV1, index: number, wrapped: boolean) 
   const delta = endValue - startValue;
   if (delta === 0 || (wrapped && Math.abs(delta) >= 180)) return undefined;
   const handles = left.bezier;
-  if (wrapped && handles && [handles.y1, handles.y2].some((v) => {
-    const value = startValue + delta * v;
-    return value < 0 || value >= 360;
-  })) return undefined;
+  if (
+    wrapped &&
+    handles &&
+    [handles.y1, handles.y2].some((v) => {
+      const value = startValue + delta * v;
+      return value < 0 || value >= 360;
+    })
+  )
+    return undefined;
   return { left, right, startValue, delta };
 }
 
@@ -263,8 +275,10 @@ export function GraphEditor({
     displayCurve.keyframes.forEach((key, index) => {
       const segment = graphSegment(displayCurve, index, wrappedAngle);
       if (key.interpolation === 'bezier' && key.bezier && segment) {
-        values.push(segment.startValue + segment.delta * key.bezier.y1,
-          segment.startValue + segment.delta * key.bezier.y2);
+        values.push(
+          segment.startValue + segment.delta * key.bezier.y1,
+          segment.startValue + segment.delta * key.bezier.y2,
+        );
       }
     });
     const min = Math.min(...values);
@@ -313,8 +327,7 @@ export function GraphEditor({
   const graphMin = activeHandle?.graphMin ?? metrics.min;
   const graphSpan = activeHandle?.graphSpan ?? metrics.span;
   const x = (t: number) => (Math.max(0, Math.min(duration, t)) / duration) * LANE_WIDTH;
-  const y = (v: number) =>
-    GRAPH_HEIGHT - 8 - ((v - graphMin) / graphSpan) * (GRAPH_HEIGHT - 16);
+  const y = (v: number) => GRAPH_HEIGHT - 8 - ((v - graphMin) / graphSpan) * (GRAPH_HEIGHT - 16);
   const fromX = (px: number) => (px / LANE_WIDTH) * duration;
   const fromY = (py: number) =>
     graphMin + ((GRAPH_HEIGHT - 8 - py) / (GRAPH_HEIGHT - 16)) * graphSpan;
@@ -385,8 +398,13 @@ export function GraphEditor({
     } else {
       const segment = graphSegment(drag.startCurve, drag.index, wrappedAngle);
       if (segment === undefined) return;
-      const nx = Math.max(0, Math.min(1, (fromX(localX) - segment.left.timeUs) /
-        (segment.right.timeUs - segment.left.timeUs)));
+      const nx = Math.max(
+        0,
+        Math.min(
+          1,
+          (fromX(localX) - segment.left.timeUs) / (segment.right.timeUs - segment.left.timeUs),
+        ),
+      );
       const rawValue = fromY(localY);
       const value = wrappedAngle ? Math.max(0, Math.min(360 - 1e-9, rawValue)) : rawValue;
       const ny = (value - segment.startValue) / segment.delta;
@@ -603,33 +621,61 @@ export function GraphEditor({
           const segment = graphSegment(displayCurve, index, wrappedAngle);
           return (
             <g key={`${keyframe.timeUs}-${index}`}>
-              {keyframe.interpolation === 'bezier' && bezier !== undefined && segment !== undefined && (
-                <>
-                  {(['out', 'in'] as const).map((which) => {
-                    const fractionX = which === 'out' ? bezier.x1 : bezier.x2;
-                    const fractionY = which === 'out' ? bezier.y1 : bezier.y2;
-                    const handleX = x(segment.left.timeUs + fractionX * (segment.right.timeUs - segment.left.timeUs));
-                    const handleY = y(segment.startValue + fractionY * segment.delta);
-                    const anchorX = which === 'out' ? cx : x(segment.right.timeUs);
-                    const anchorY = which === 'out' ? cy : y(segment.startValue + segment.delta);
-                    return <g key={which}>
-                      <line x1={anchorX} y1={anchorY} x2={handleX} y2={handleY}
-                        stroke={JOY_COLORS.borderHover} strokeWidth={1} />
-                      <circle cx={handleX} cy={handleY} r={4} fill={JOY_COLORS.borderHover}
-                        aria-label={`${channel} ${which} handle at ${keyframe.timeUs} microseconds`}
-                        onPointerDown={(event) => {
-                          if (ownerLockReason !== undefined) return;
-                          event.stopPropagation();
-                          (event.currentTarget.ownerSVGElement as SVGSVGElement).setPointerCapture(event.pointerId);
-                          dragRef.current = { kind: 'handle', objectId: object.id, channel,
-                            authority: resolution.resolved?.authority, index, which, startCurve: curve,
-                            graphMin, graphSpan };
-                          interaction.begin();
-                        }} />
-                    </g>;
-                  })}
-                </>
-              )}
+              {keyframe.interpolation === 'bezier' &&
+                bezier !== undefined &&
+                segment !== undefined && (
+                  <>
+                    {(['out', 'in'] as const).map((which) => {
+                      const fractionX = which === 'out' ? bezier.x1 : bezier.x2;
+                      const fractionY = which === 'out' ? bezier.y1 : bezier.y2;
+                      const handleX = x(
+                        segment.left.timeUs +
+                          fractionX * (segment.right.timeUs - segment.left.timeUs),
+                      );
+                      const handleY = y(segment.startValue + fractionY * segment.delta);
+                      const anchorX = which === 'out' ? cx : x(segment.right.timeUs);
+                      const anchorY = which === 'out' ? cy : y(segment.startValue + segment.delta);
+                      return (
+                        <g key={which}>
+                          <line
+                            x1={anchorX}
+                            y1={anchorY}
+                            x2={handleX}
+                            y2={handleY}
+                            stroke={JOY_COLORS.borderHover}
+                            strokeWidth={1}
+                          />
+                          <circle
+                            cx={handleX}
+                            cy={handleY}
+                            r={4}
+                            fill={JOY_COLORS.borderHover}
+                            aria-label={`${channel} ${which} handle at ${keyframe.timeUs} microseconds`}
+                            onPointerDown={(event) => {
+                              if (ownerLockReason !== undefined) return;
+                              event.stopPropagation();
+                              (
+                                event.currentTarget.ownerSVGElement as SVGSVGElement
+                              ).setPointerCapture(event.pointerId);
+                              dragRef.current = {
+                                kind: 'handle',
+                                objectId: object.id,
+                                channel,
+                                authority: resolution.resolved?.authority,
+                                index,
+                                which,
+                                startCurve: curve,
+                                graphMin,
+                                graphSpan,
+                              };
+                              interaction.begin();
+                            }}
+                          />
+                        </g>
+                      );
+                    })}
+                  </>
+                )}
               <rect
                 x={cx - 4}
                 y={cy - 4}

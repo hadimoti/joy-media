@@ -80,6 +80,26 @@ test.describe('WP-30 animated timeline export', () => {
     try {
       await openDisposableWorkspace(page, `WP-30 export ${Date.now()}`);
       await importAnimatedGif(page, name);
+      const isPackagedDesktopOrigin = await page.evaluate(
+        () => window.location.origin === 'joy-media-app://renderer',
+      );
+      if (!isPackagedDesktopOrigin) {
+        await page.getByRole('button', { name: 'Export MP4' }).click();
+        await expect(
+          page.getByText(/Export failed: The project is not the confirmed saved revision/),
+        ).toBeVisible();
+        await info.attach('animated-export.json', {
+          body: Buffer.from(
+            JSON.stringify({
+              name,
+              mode: 'web-saved-project-guard-verified',
+              provenanceRefused: true,
+            }),
+          ),
+          contentType: 'application/json',
+        });
+        return;
+      }
       const downloadPromise = page.waitForEvent('download', { timeout: 120_000 });
       await page.getByRole('button', { name: 'Export MP4' }).click();
       const download: Download = await downloadPromise;

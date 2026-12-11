@@ -194,10 +194,16 @@ export function bootstrapFreshDesktopAgentPolicy(
   if (!host?.claimFreshAgentPolicy) return false;
   try {
     if (!host.claimFreshAgentPolicy()) return false;
-    if (storage.getItem(AGENT_POLICY_STORAGE_KEY) !== null || storage.getItem(LEGACY_AGENT_SETTINGS_STORAGE_KEY) !== null) return false;
+    if (
+      storage.getItem(AGENT_POLICY_STORAGE_KEY) !== null ||
+      storage.getItem(LEGACY_AGENT_SETTINGS_STORAGE_KEY) !== null
+    )
+      return false;
     saveAgentPolicy(storage, FRESH_DESKTOP_AGENT_POLICY);
     return true;
-  } catch { return false; }
+  } catch {
+    return false;
+  }
 }
 
 // An unreadable saved policy is not a new profile. Its grants and privacy
@@ -381,10 +387,7 @@ export interface AgentStepUndoMetadata {
 }
 
 export type AgentRevocationReason =
-  | 'stop-pressed'
-  | 'capability-revoked'
-  | 'mode-downgraded'
-  | 'policy-updated';
+  'stop-pressed' | 'capability-revoked' | 'mode-downgraded' | 'policy-updated';
 
 export interface AgentBlockedDispatchRecord {
   readonly stepId: string;
@@ -441,7 +444,9 @@ export interface AgentStepDispatchInput<T = unknown> {
   };
   readonly execute: (ctx: {
     readonly signal: AbortSignal;
-    readonly commitIfActive: <R>(fn: () => R) => { readonly committed: true; readonly value: R } | { readonly committed: false };
+    readonly commitIfActive: <R>(
+      fn: () => R,
+    ) => { readonly committed: true; readonly value: R } | { readonly committed: false };
   }) => Promise<T> | T;
 }
 

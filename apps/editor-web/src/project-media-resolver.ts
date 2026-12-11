@@ -5,7 +5,10 @@ import { isDesktopHost, resolveDesktopAssetUrl } from './desktop-client.js';
 import { MediaUnavailableError } from './media-unavailable-error.js';
 import { folderMediaPreview } from './folder-media-preview.js';
 import { potentialSharpShowcase, sharpShowcasePreview } from './showcase-sharp-preview.js';
-import { openSavedFolderExportOriginal, type SavedFolderExportOriginal } from './saved-folder-export-original.js';
+import {
+  openSavedFolderExportOriginal,
+  type SavedFolderExportOriginal,
+} from './saved-folder-export-original.js';
 import {
   catalogIntegrityClaim,
   integrityClaims,
@@ -97,15 +100,22 @@ export class ProjectMediaResolver {
     originalCache: ProjectMediaResolverOptions['originalCache'] = this.#options.originalCache,
     savedExportRevision?: string,
   ): ProjectMediaResolver {
-    return new ProjectMediaResolver({ ...this.#options, project, originalCache, savedExportRevision });
+    return new ProjectMediaResolver({
+      ...this.#options,
+      project,
+      originalCache,
+      savedExportRevision,
+    });
   }
 
   /** Monitor-only sample upgrade; ordinary and export resolution use their own cache. */
   resolvePreview(assetId: string): Promise<ProjectMediaSource> {
     const project = this.#options.project;
     const own = project?.assets[assetId];
-    const proresCandidate = own?.kind === 'video' && own.descriptor?.mimeType?.toLowerCase() === 'video/quicktime';
-    if (!proresCandidate && !potentialSharpShowcase(this.#options.editorProjectId, project, own)) return this.resolve(assetId);
+    const proresCandidate =
+      own?.kind === 'video' && own.descriptor?.mimeType?.toLowerCase() === 'video/quicktime';
+    if (!proresCandidate && !potentialSharpShowcase(this.#options.editorProjectId, project, own))
+      return this.resolve(assetId);
     const existing = this.#previewSources.get(assetId);
     if (existing !== undefined) return Promise.resolve(existing);
     const pending = this.#previewPending.get(assetId);
@@ -126,40 +136,80 @@ export class ProjectMediaResolver {
     this.#assertEpoch(epoch);
     this.#assertResolvedIdentity(assetId);
     const claims = integrityClaims(own, descriptor);
-    if (own.kind === 'video' && own.descriptor?.mimeType?.toLowerCase() === 'video/quicktime' &&
-        claims.every(claim => !claim.malformed && (claim.sha256 === undefined || claim.sha256 === own.sha256) &&
-          (claim.bytes === undefined || claim.bytes === own.bytes))) {
+    if (
+      own.kind === 'video' &&
+      own.descriptor?.mimeType?.toLowerCase() === 'video/quicktime' &&
+      claims.every(
+        (claim) =>
+          !claim.malformed &&
+          (claim.sha256 === undefined || claim.sha256 === own.sha256) &&
+          (claim.bytes === undefined || claim.bytes === own.bytes),
+      )
+    ) {
       const { openProresPreview } = await import('./prores-preview.js');
       const preview = await openProresPreview(project.id, own);
-      if (preview) return this.#rememberPreview(assetId,
-        { url: preview.url, mimeType: preview.mimeType, source: 'desktop' }, epoch, preview.release);
+      if (preview)
+        return this.#rememberPreview(
+          assetId,
+          { url: preview.url, mimeType: preview.mimeType, source: 'desktop' },
+          epoch,
+          preview.release,
+        );
       this.#assertEpoch(epoch);
     }
     const sharp = sharpShowcasePreview(this.#options.editorProjectId, project, own, claims);
     if (!sharp) return this.resolve(assetId);
     const folder = await folderMediaPreview(project.id, own, claims, 'read');
     if (folder.kind === 'stream') {
-      return this.#rememberPreview(assetId, { url: folder.url, mimeType: folder.mimeType, source: 'desktop' }, epoch, folder.release);
+      return this.#rememberPreview(
+        assetId,
+        { url: folder.url, mimeType: folder.mimeType, source: 'desktop' },
+        epoch,
+        folder.release,
+      );
     }
     this.#assertEpoch(epoch);
     this.#assertResolvedIdentity(assetId);
     if (folder.kind === 'ready') {
-      return this.#rememberPreview(assetId, { url: URL.createObjectURL(folder.blob), mimeType: folder.blob.type, source: 'desktop' }, epoch);
+      return this.#rememberPreview(
+        assetId,
+        { url: URL.createObjectURL(folder.blob), mimeType: folder.blob.type, source: 'desktop' },
+        epoch,
+      );
     }
     if (folder.kind !== 'unbound' && folder.kind !== 'not-declared')
-      throw new MediaUnavailableError('The saved folder original is unavailable for local preview.');
-    return this.#rememberPreview(assetId, { url: sharp.url, mimeType: sharp.mimeType, source: 'reference' }, epoch);
+      throw new MediaUnavailableError(
+        'The saved folder original is unavailable for local preview.',
+      );
+    return this.#rememberPreview(
+      assetId,
+      { url: sharp.url, mimeType: sharp.mimeType, source: 'reference' },
+      epoch,
+    );
   }
 
-  #rememberPreview(assetId: string, source: ProjectMediaSource, epoch: number, release?: () => void): ProjectMediaSource {
+  #rememberPreview(
+    assetId: string,
+    source: ProjectMediaSource,
+    epoch: number,
+    release?: () => void,
+  ): ProjectMediaSource {
     const dispose = () => {
       if (release) release();
       else if (source.url.startsWith('blob:')) revokeDetachedObjectUrl(source.url);
     };
-    try { this.#assertEpoch(epoch); this.#assertResolvedIdentity(assetId); }
-    catch (error) { dispose(); throw error; }
+    try {
+      this.#assertEpoch(epoch);
+      this.#assertResolvedIdentity(assetId);
+    } catch (error) {
+      dispose();
+      throw error;
+    }
     const existing = this.#previewSources.get(assetId);
-    if (existing !== undefined) { dispose(); return existing; }
+    if (existing !== undefined) {
+      dispose();
+      return existing;
+    }
     this.#previewSources.set(assetId, source);
     if (release) this.#previewReleases.set(source.url, release);
     return source;
@@ -184,7 +234,7 @@ export class ProjectMediaResolver {
   resolveForExport(assetId: string): Promise<VerifiedExportMediaSource> {
     const existing = this.#exportRequests.get(assetId);
     if (existing !== undefined) return existing;
-    const request = this.#resolveForExport(assetId).catch(error => {
+    const request = this.#resolveForExport(assetId).catch((error) => {
       if (this.#exportRequests.get(assetId) === request) this.#exportRequests.delete(assetId);
       throw error;
     });
@@ -197,15 +247,24 @@ export class ProjectMediaResolver {
     this.#assertResolvedIdentity(assetId);
     const project = this.#options.project;
     const original = await openSavedFolderExportOriginal(
-      project?.id ?? this.#options.projectId, this.#options.savedExportRevision, assetId,
-      project !== undefined && Object.hasOwn(project.assets, assetId) ? project.assets[assetId] : undefined,
+      project?.id ?? this.#options.projectId,
+      this.#options.savedExportRevision,
+      assetId,
+      project !== undefined && Object.hasOwn(project.assets, assetId)
+        ? project.assets[assetId]
+        : undefined,
     );
     if (epoch !== this.#epoch) original?.release();
     this.#assertEpoch(epoch);
     if (original !== undefined) {
       this.#savedExportOriginals.set(assetId, original);
-      return { url: original.url, mimeType: original.mimeType, source: 'desktop',
-        provenance: 'project-folder-original', savedRevision: original.revision };
+      return {
+        url: original.url,
+        mimeType: original.mimeType,
+        source: 'desktop',
+        provenance: 'project-folder-original',
+        savedRevision: original.revision,
+      };
     }
     throw new Error(
       'Final export requires a verified original from a saved JOY Desktop project folder. Open and save the project there with its original media.',
@@ -220,7 +279,10 @@ export class ProjectMediaResolver {
     this.#assertEpoch(epoch);
     signal?.throwIfAborted();
     const response = await fetch(source.url, signal === undefined ? undefined : { signal });
-    if (!response.ok) throw new Error('The verified saved original could not be read for export. Start a new export.');
+    if (!response.ok)
+      throw new Error(
+        'The verified saved original could not be read for export. Start a new export.',
+      );
     const blob = await response.blob();
     this.#assertEpoch(epoch);
     signal?.throwIfAborted();
@@ -235,7 +297,8 @@ export class ProjectMediaResolver {
 
   async assertExportOriginalsCurrent(signal?: AbortSignal): Promise<void> {
     const epoch = this.#epoch;
-    for (const original of this.#savedExportOriginals.values()) await original.assertCurrent(signal);
+    for (const original of this.#savedExportOriginals.values())
+      await original.assertCurrent(signal);
     this.#assertEpoch(epoch);
   }
 
@@ -259,7 +322,8 @@ export class ProjectMediaResolver {
   ownsUrl(url: string | null | undefined): boolean {
     if (url === null || url === undefined || url === '') return false;
     for (const source of this.#previewSources.values()) {
-      if (source.url === url || (source.url.startsWith('/') && url.endsWith(source.url))) return true;
+      if (source.url === url || (source.url.startsWith('/') && url.endsWith(source.url)))
+        return true;
     }
     for (const source of this.#sources.values()) {
       if (source.url === url) return true;
@@ -328,18 +392,28 @@ export class ProjectMediaResolver {
     if (own !== undefined && project !== undefined && typeof project.id === 'string') {
       const folder = await folderMediaPreview(project.id, own, claims, 'read');
       if (folder.kind === 'stream') {
-        const source = this.#remember(assetId, { url: folder.url, mimeType: folder.mimeType, source: 'desktop' }, epoch, folder.release);
+        const source = this.#remember(
+          assetId,
+          { url: folder.url, mimeType: folder.mimeType, source: 'desktop' },
+          epoch,
+          folder.release,
+        );
         return source;
       }
       this.#assertEpoch(epoch);
       this.#assertResolvedIdentity(assetId);
       if (folder.kind === 'ready') {
-        const source = this.#remember(assetId, { url: URL.createObjectURL(folder.blob),
-          mimeType: folder.blob.type, source: 'desktop' }, epoch);
+        const source = this.#remember(
+          assetId,
+          { url: URL.createObjectURL(folder.blob), mimeType: folder.blob.type, source: 'desktop' },
+          epoch,
+        );
         return source;
       }
       if (folder.kind !== 'unbound' && folder.kind !== 'not-declared')
-        throw new MediaUnavailableError('The saved folder original is unavailable for local preview.');
+        throw new MediaUnavailableError(
+          'The saved folder original is unavailable for local preview.',
+        );
     }
     const local = await this.#options.originalCache.get(assetId);
     this.#assertEpoch(epoch);
@@ -444,7 +518,12 @@ export class ProjectMediaResolver {
     }
   }
 
-  #remember(assetId: string, source: ProjectMediaSource, epoch: number, release?: () => void): ProjectMediaSource {
+  #remember(
+    assetId: string,
+    source: ProjectMediaSource,
+    epoch: number,
+    release?: () => void,
+  ): ProjectMediaSource {
     const dispose = () => {
       if (release !== undefined) release();
       else if (source.url.startsWith('blob:')) revokeDetachedObjectUrl(source.url);
@@ -452,9 +531,15 @@ export class ProjectMediaResolver {
     try {
       this.#assertResolvedIdentity(assetId);
       this.#assertEpoch(epoch);
-    } catch (error) { dispose(); throw error; }
+    } catch (error) {
+      dispose();
+      throw error;
+    }
     const existing = this.#sources.get(assetId);
-    if (existing !== undefined) { dispose(); return existing; }
+    if (existing !== undefined) {
+      dispose();
+      return existing;
+    }
     this.#sources.set(assetId, source);
     if (release !== undefined) this.#streamReleases.set(source.url, release);
     return source;

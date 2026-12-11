@@ -1,5 +1,10 @@
 import { createHash } from 'node:crypto';
-import { readSavedProjectHead, readSavedProjectHeadFromDatabase, withProjectFolderOperation, type ProjectHead } from '@joy-media/project-persistence/desktop';
+import {
+  readSavedProjectHead,
+  readSavedProjectHeadFromDatabase,
+  withProjectFolderOperation,
+  type ProjectHead,
+} from '@joy-media/project-persistence/desktop';
 import { folderProfile, openSelectedFolder } from '../utils/project-folder-route.js';
 import { normalizeUniversalTimeline } from '@joy-media/project-schema';
 import type { CliFlags } from '../cli.js';
@@ -209,22 +214,38 @@ export function handleSavedTimelineQuery(
 
 /** Resolve folder heads under a retained binding; legacy studio callers stay synchronous. */
 export async function handleFolderAwareTimelineQuery(
-  kind: 'timeline' | 'track', args: readonly string[], flags: CliFlags,
+  kind: 'timeline' | 'track',
+  args: readonly string[],
+  flags: CliFlags,
 ): Promise<number> {
   try {
     const folder = await openSelectedFolder(
-      folderProfile(flags.sqlitePath).catalogPath, flags.project, flags.projectFolder, 'read-only',
+      folderProfile(flags.sqlitePath).catalogPath,
+      flags.project,
+      flags.projectFolder,
+      'read-only',
     );
     if (!folder) return handleSavedTimelineQuery(kind, args, flags);
     try {
-      const result = await withProjectFolderOperation(folder, folder.projectId, false, db =>
+      const result = await withProjectFolderOperation(folder, folder.projectId, false, (db) =>
         readSavedProjectHeadFromDatabase(db, folder.projectId),
       );
       if (!result.ok)
-        throw new CommandFailure('PROJECT_FOLDER_' + result.code.toUpperCase().replaceAll('-', '_'), result.message);
-      if (!result.value) throw new CommandFailure('PROJECT_HEAD_NOT_FOUND', 'The saved project was not found.');
-      return handleSavedTimelineQuery(kind, args, { ...flags, project:folder.projectId }, result.value);
-    } finally { await folder.close(); }
+        throw new CommandFailure(
+          'PROJECT_FOLDER_' + result.code.toUpperCase().replaceAll('-', '_'),
+          result.message,
+        );
+      if (!result.value)
+        throw new CommandFailure('PROJECT_HEAD_NOT_FOUND', 'The saved project was not found.');
+      return handleSavedTimelineQuery(
+        kind,
+        args,
+        { ...flags, project: folder.projectId },
+        result.value,
+      );
+    } finally {
+      await folder.close();
+    }
   } catch (error) {
     return reportFailure(error, flags.json, kind === 'track' ? 'track list' : 'timeline query');
   }

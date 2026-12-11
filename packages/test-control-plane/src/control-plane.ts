@@ -2041,10 +2041,10 @@ export function validateRenderExportPayload(
   }
   if (frozen.durationUs > 86_400_000_000)
     throw new ControlPlaneError('JOB_PAYLOAD_INVALID', 'render.export duration exceeds 24 hours');
-  const expectedFrameCount = frozen.frameRateRational === undefined ? Math.max(
-    1,
-    Math.round((frozen.durationUs / 1_000_000) * frozen.frameRate),
-  ) : exportFrameCount(frozen.durationUs, frozen.frameRateRational);
+  const expectedFrameCount =
+    frozen.frameRateRational === undefined
+      ? Math.max(1, Math.round((frozen.durationUs / 1_000_000) * frozen.frameRate))
+      : exportFrameCount(frozen.durationUs, frozen.frameRateRational);
   if (payload.frameCount !== expectedFrameCount)
     throw new ControlPlaneError(
       'JOB_PAYLOAD_INVALID',

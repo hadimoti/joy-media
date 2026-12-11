@@ -12,14 +12,18 @@ export function createExportOccurrenceAudioBindings(
   state: AudioState,
   timeline?: Pick<SpikeProject, 'compositions'>,
 ) {
-  const bindings = new Map<string, {
-    readonly clip: RootTimelineVideoClip;
-    readonly config: AudioClipConfig;
-    readonly effects: AudioState['effects'];
-  }>();
+  const bindings = new Map<
+    string,
+    {
+      readonly clip: RootTimelineVideoClip;
+      readonly config: AudioClipConfig;
+      readonly effects: AudioState['effects'];
+    }
+  >();
   for (const clip of clips) {
     const key = exportOccurrenceKey(clip.compositionPath, revision);
-    if (bindings.has(key)) throw new Error(`Ambiguous export audio occurrence for clip "${clip.id}".`);
+    if (bindings.has(key))
+      throw new Error(`Ambiguous export audio occurrence for clip "${clip.id}".`);
     const authored = state.clips[clip.id] ?? { gain: 1, pan: 0, mute: false, solo: false };
     bindings.set(key, {
       clip,
@@ -29,35 +33,60 @@ export function createExportOccurrenceAudioBindings(
   }
   const get = (key: string) => {
     const binding = bindings.get(key);
-    if (binding === undefined) throw new Error('Export audio occurrence is unavailable for this revision.');
+    if (binding === undefined)
+      throw new Error('Export audio occurrence is unavailable for this revision.');
     return binding;
   };
   // Explicit occurrence inputs take precedence; legacy leaf inputs retain their old routing.
-  const explicitlyRouted = new Set(state.buses.filter((bus) => bus.track === undefined).flatMap((bus) => bus.inputs.filter((id) => bindings.has(id))));
+  const explicitlyRouted = new Set(
+    state.buses
+      .filter((bus) => bus.track === undefined)
+      .flatMap((bus) => bus.inputs.filter((id) => bindings.has(id))),
+  );
   const legacyBuses = state.buses.map((bus) => ({
     ...bus,
-    inputs: bus.track !== undefined ? [] : [...bindings].flatMap(([key, binding]) =>
-      bus.inputs.includes(key) || (!explicitlyRouted.has(key) && bus.inputs.includes(binding.clip.id) &&
-        !(bus.id === 'master' && state.buses.some((candidate) => candidate.track !== undefined &&
-          candidate.track.compositionId === binding.clip.sourceTrack?.compositionId &&
-          candidate.track.trackId === binding.clip.sourceTrack?.trackId))) ? [key] : []),
+    inputs:
+      bus.track !== undefined
+        ? []
+        : [...bindings].flatMap(([key, binding]) =>
+            bus.inputs.includes(key) ||
+            (!explicitlyRouted.has(key) &&
+              bus.inputs.includes(binding.clip.id) &&
+              !(
+                bus.id === 'master' &&
+                state.buses.some(
+                  (candidate) =>
+                    candidate.track !== undefined &&
+                    candidate.track.compositionId === binding.clip.sourceTrack?.compositionId &&
+                    candidate.track.trackId === binding.clip.sourceTrack?.trackId,
+                )
+              ))
+              ? [key]
+              : [],
+          ),
   }));
   // Project occurrence keys, not leaf IDs: the same nested leaf can appear repeatedly.
-  const compositions: Record<string, { tracks: { id: string; clips: { id: string }[] }[] }> = Object.create(null);
+  const compositions: Record<string, { tracks: { id: string; clips: { id: string }[] }[] }> =
+    Object.create(null);
   for (const [id, composition] of Object.entries(timeline?.compositions ?? {}))
     compositions[id] = { tracks: composition.tracks.map((track) => ({ id: track.id, clips: [] })) };
   for (const [key, { clip }] of bindings) {
     if (clip.sourceTrack === undefined) continue;
     const { compositionId, trackId } = clip.sourceTrack;
-    const composition = compositions[compositionId] ??= { tracks: [] };
+    const composition = (compositions[compositionId] ??= { tracks: [] });
     let track = composition.tracks.find((item) => item.id === trackId);
-    if (track === undefined) { track = { id: trackId, clips: [] }; composition.tracks.push(track); }
+    if (track === undefined) {
+      track = { id: trackId, clips: [] };
+      composition.tracks.push(track);
+    }
     track.clips.push({ id: key });
   }
   const projection = projectTrackBusInputs(legacyBuses, compositions);
-  if (new Set(legacyBuses.map((bus) => bus.id)).size !== legacyBuses.length ||
-      legacyBuses.some((bus) => bus.track !== undefined && bus.id === 'master') ||
-      projection.some((item) => item.status === 'ambiguous'))
+  if (
+    new Set(legacyBuses.map((bus) => bus.id)).size !== legacyBuses.length ||
+    legacyBuses.some((bus) => bus.track !== undefined && bus.id === 'master') ||
+    projection.some((item) => item.status === 'ambiguous')
+  )
     throw new Error('Ambiguous track audio bus routing.');
   const buses = legacyBuses.flatMap((bus) => {
     if (bus.track === undefined) return [bus];

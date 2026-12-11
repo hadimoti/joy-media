@@ -1,6 +1,12 @@
 import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
-import { collapseJoyCodeGroup, DEFAULT_VIEW_MODE, dockLayoutKey, legacySeedDockLayout, verticalDockLayout } from './dock-layout.js';
+import {
+  collapseJoyCodeGroup,
+  DEFAULT_VIEW_MODE,
+  dockLayoutKey,
+  legacySeedDockLayout,
+  verticalDockLayout,
+} from './dock-layout.js';
 import {
   compactWorkspaceKeys,
   enterCompactWorkspace,
@@ -179,7 +185,11 @@ describe('workspace presets', () => {
       '.joy-panel-header .joy-panel-leading-actions',
       narrowQuery,
     );
-    const narrowActions = cssRuleBody(stylesheet, '.joy-panel-header .joy-panel-actions', narrowQuery);
+    const narrowActions = cssRuleBody(
+      stylesheet,
+      '.joy-panel-header .joy-panel-actions',
+      narrowQuery,
+    );
     expect(narrowHeader).toMatch(/grid-template-rows:\s*auto auto;/);
     expect(narrowTitle).toMatch(/grid-column:\s*1\s*\/\s*-1;/);
     expect(narrowLeadingActions).toMatch(/grid-row:\s*2;/);
@@ -362,26 +372,29 @@ describe('compact workspace recovery', () => {
     ['audio-captions', 'audio'],
     ['automate', 'workflows'],
     ['custom', 'media'],
-  ] as const)('keeps essential areas and grouped tools in %s across both modes', (preset, activeTool) => {
-    for (const mode of ['vertical', 'widescreen'] as const) {
-      const storage = memoryStorage();
-      enterCompactWorkspace(storage, preset, mode, firstRunWorkspaceLayout(preset, mode), true);
-      const layout = planWorkspaceLayout(storage, preset, mode).layout as {
-        grid: { orientation: string; root: { data: { type: string; data: unknown }[] } };
-      };
-      expect(layout.grid.orientation).toBe('HORIZONTAL');
-      const rail = layout.grid.root.data.at(-1);
-      expect(rail?.type).toBe('leaf');
-      expect(rail?.data).toMatchObject({ id: 'agent-col', views: ['agent'] });
-      expect(leafIds(layout)).toContain('timeline-row');
-      expect(leafViews(layout, 'context')).toEqual(expect.arrayContaining([
-        'media', 'effects', 'inspector', 'scene3d', 'audio', 'jobs',
-      ]));
-      expect(leafActiveView(layout, 'context')).toBe(activeTool);
-      if (preset === 'automate') expect(leafViews(layout, 'context')).toContain('workflows');
-      expect(leafIds(layout)).toContain(mode === 'vertical' ? 'monitor-col' : 'monitor-row');
-    }
-  });
+  ] as const)(
+    'keeps essential areas and grouped tools in %s across both modes',
+    (preset, activeTool) => {
+      for (const mode of ['vertical', 'widescreen'] as const) {
+        const storage = memoryStorage();
+        enterCompactWorkspace(storage, preset, mode, firstRunWorkspaceLayout(preset, mode), true);
+        const layout = planWorkspaceLayout(storage, preset, mode).layout as {
+          grid: { orientation: string; root: { data: { type: string; data: unknown }[] } };
+        };
+        expect(layout.grid.orientation).toBe('HORIZONTAL');
+        const rail = layout.grid.root.data.at(-1);
+        expect(rail?.type).toBe('leaf');
+        expect(rail?.data).toMatchObject({ id: 'agent-col', views: ['agent'] });
+        expect(leafIds(layout)).toContain('timeline-row');
+        expect(leafViews(layout, 'context')).toEqual(
+          expect.arrayContaining(['media', 'effects', 'inspector', 'scene3d', 'audio', 'jobs']),
+        );
+        expect(leafActiveView(layout, 'context')).toBe(activeTool);
+        if (preset === 'automate') expect(leafViews(layout, 'context')).toContain('workflows');
+        expect(leafIds(layout)).toContain(mode === 'vertical' ? 'monitor-col' : 'monitor-row');
+      }
+    },
+  );
 
   it('restores a custom floating layout and keeps compact changes separately across restart', () => {
     const storage = memoryStorage();
@@ -394,15 +407,24 @@ describe('compact workspace recovery', () => {
     expect(isCompactWorkspace(storage, 'custom', 'vertical')).toBe(true);
     const keys = compactWorkspaceKeys('vertical', 'custom');
     expect(storage.getItem(keys.backup)).not.toBeNull();
-    const compact = planWorkspaceLayout(storage, 'custom', 'vertical').layout as Record<string, unknown>;
+    const compact = planWorkspaceLayout(storage, 'custom', 'vertical').layout as Record<
+      string,
+      unknown
+    >;
     compact.compactMarker = 'changed';
     expect(leaveCompactWorkspace(storage, 'custom', 'vertical', compact)).toBe(true);
     expect(isCompactWorkspace(storage, 'custom', 'vertical')).toBe(false);
-    const restored = planWorkspaceLayout(storage, 'custom', 'vertical').layout as Record<string, unknown>;
+    const restored = planWorkspaceLayout(storage, 'custom', 'vertical').layout as Record<
+      string,
+      unknown
+    >;
     expect(restored.customMarker).toBe('retained');
     expect(restored.floatingGroups).toEqual(custom.floatingGroups);
     enterCompactWorkspace(storage, 'custom', 'vertical', restored, true);
-    expect((planWorkspaceLayout(storage, 'custom', 'vertical').layout as Record<string, unknown>).compactMarker).toBe('changed');
+    expect(
+      (planWorkspaceLayout(storage, 'custom', 'vertical').layout as Record<string, unknown>)
+        .compactMarker,
+    ).toBe('changed');
   });
 
   it('retains separate remembered widths for hidden full and compact rails', () => {
@@ -410,9 +432,22 @@ describe('compact workspace recovery', () => {
     const fullWidth = joyCodeWidthKey('vertical', 'edit');
     const compactWidth = joyCodeWidthKey('vertical', 'edit', true);
     storage.setItem(fullWidth, '340');
-    enterCompactWorkspace(storage, 'edit', 'vertical', collapseJoyCodeGroup(verticalDockLayout()), false);
+    enterCompactWorkspace(
+      storage,
+      'edit',
+      'vertical',
+      collapseJoyCodeGroup(verticalDockLayout()),
+      false,
+    );
     storage.setItem(compactWidth, '200');
-    expect(leaveCompactWorkspace(storage, 'edit', 'vertical', collapseJoyCodeGroup(verticalDockLayout()))).toBe(true);
+    expect(
+      leaveCompactWorkspace(
+        storage,
+        'edit',
+        'vertical',
+        collapseJoyCodeGroup(verticalDockLayout()),
+      ),
+    ).toBe(true);
     expect(storage.getItem(fullWidth)).toBe('340');
     expect(storage.getItem(compactWidth)).toBe('200');
   });
@@ -421,18 +456,29 @@ describe('compact workspace recovery', () => {
     const storage = memoryStorage();
     const hidden = collapseJoyCodeGroup(verticalDockLayout());
     enterCompactWorkspace(storage, 'edit', 'vertical', hidden, false);
-    expect(leafIds(planWorkspaceLayout(storage, 'edit', 'vertical').layout)).not.toContain('agent-col');
+    expect(leafIds(planWorkspaceLayout(storage, 'edit', 'vertical').layout)).not.toContain(
+      'agent-col',
+    );
     expect(isCompactWorkspace(storage, 'edit', 'widescreen')).toBe(false);
     expect(leaveCompactWorkspace(storage, 'edit', 'vertical', hidden)).toBe(true);
-    expect(leafIds(planWorkspaceLayout(storage, 'edit', 'vertical').layout)).not.toContain('agent-col');
+    expect(leafIds(planWorkspaceLayout(storage, 'edit', 'vertical').layout)).not.toContain(
+      'agent-col',
+    );
   });
 });
 
 describe('installed HOST factory fixtures', () => {
   it('migrates recognized installed factory layouts and characterized resize histories, retaining exact raw bytes and visibility', async () => {
-    const fixture = JSON.parse(await readFile(new URL('./__fixtures__/ui01-host-workspaces.json', import.meta.url), 'utf8')) as {
-      captures: { preset: 'edit' | 'enhance' | 'audio-captions' | 'automate' | 'custom';
-        mode: 'vertical' | 'widescreen'; layout_key: string; layout_raw: string; capture_set?: string }[];
+    const fixture = JSON.parse(
+      await readFile(new URL('./__fixtures__/ui01-host-workspaces.json', import.meta.url), 'utf8'),
+    ) as {
+      captures: {
+        preset: 'edit' | 'enhance' | 'audio-captions' | 'automate' | 'custom';
+        mode: 'vertical' | 'widescreen';
+        layout_key: string;
+        layout_raw: string;
+        capture_set?: string;
+      }[];
     };
     expect(fixture.captures).toHaveLength(21);
     const ambiguous: string[] = [];
@@ -450,7 +496,9 @@ describe('installed HOST factory fixtures', () => {
       } else {
         expect(storage.getItem(`${sample.layout_key}.pre-ui01`)).toBe(sample.layout_raw);
         expect(leafIds(plan.layout).includes('agent-col')).toBe(sample.preset === 'automate');
-        expect((plan.layout as { grid: { orientation: string } }).grid.orientation).toBe('HORIZONTAL');
+        expect((plan.layout as { grid: { orientation: string } }).grid.orientation).toBe(
+          'HORIZONTAL',
+        );
       }
       expect(storage.getItem(sample.layout_key)).toBe(sample.layout_raw);
     }
@@ -458,15 +506,20 @@ describe('installed HOST factory fixtures', () => {
   });
 
   it('migrates the real 1518 x 774 Automate reopen and preserves a different manual sash', async () => {
-    const fixture = JSON.parse(await readFile(new URL('./__fixtures__/ui01-host-workspaces.json', import.meta.url), 'utf8')) as {
+    const fixture = JSON.parse(
+      await readFile(new URL('./__fixtures__/ui01-host-workspaces.json', import.meta.url), 'utf8'),
+    ) as {
       captures: { capture_set?: string; layout_key: string; layout_raw: string }[];
     };
     const captured = fixture.captures.find((row) => row.capture_set === 'reopen-1518')!;
     const storage = memoryStorage({ [captured.layout_key]: captured.layout_raw });
     const migrated = planWorkspaceLayout(storage, 'automate', 'widescreen');
     expect(storage.getItem(captured.layout_key + '.pre-ui01')).toBe(captured.layout_raw);
-    expect((migrated.layout as { grid: { root: { data: unknown[] } } }).grid.root.data.at(-1)).toMatchObject({
-      type: 'leaf', data: { id: 'agent-col', views: ['agent'] },
+    expect(
+      (migrated.layout as { grid: { root: { data: unknown[] } } }).grid.root.data.at(-1),
+    ).toMatchObject({
+      type: 'leaf',
+      data: { id: 'agent-col', views: ['agent'] },
     });
     // Sol's exact unobserved-size collision: direct replay gives 420/343,
     // a 1px manual sash change gives 419/344, the other broad replay result.
@@ -495,12 +548,22 @@ describe('installed HOST factory fixtures', () => {
   });
 
   it('does not classify an exact minimum-size sash as an unconstrained factory layout', async () => {
-    const fixture = JSON.parse(await readFile(new URL('./__fixtures__/ui01-host-workspaces.json', import.meta.url), 'utf8')) as {
+    const fixture = JSON.parse(
+      await readFile(new URL('./__fixtures__/ui01-host-workspaces.json', import.meta.url), 'utf8'),
+    ) as {
       captures: { preset: string; mode: string; capture_set?: string; layout_raw: string }[];
     };
-    const sample = fixture.captures.find((row) => row.preset === 'edit' && row.mode === 'vertical' && !row.capture_set)!;
+    const sample = fixture.captures.find(
+      (row) => row.preset === 'edit' && row.mode === 'vertical' && !row.capture_set,
+    )!;
     const seed = collapseJoyCodeGroup(legacySeedDockLayout('vertical'));
-    const scaleWidth = (width: number, main: number, monitor: number, browser: number, context: number) => {
+    const scaleWidth = (
+      width: number,
+      main: number,
+      monitor: number,
+      browser: number,
+      context: number,
+    ) => {
       const x = JSON.parse(sample.layout_raw);
       x.grid.width = width;
       x.grid.height = 1000;
@@ -514,8 +577,12 @@ describe('installed HOST factory fixtures', () => {
       left.data[0].data[1].size = context;
       return x;
     };
-    expect(matchesSerializedLegacyFactory(scaleWidth(282, 218, 64, 109, 109), seed, 'edit', 'vertical')).toBe(false);
-    expect(matchesSerializedLegacyFactory(scaleWidth(284, 219, 65, 109, 110), seed, 'edit', 'vertical')).toBe(true);
+    expect(
+      matchesSerializedLegacyFactory(scaleWidth(282, 218, 64, 109, 109), seed, 'edit', 'vertical'),
+    ).toBe(false);
+    expect(
+      matchesSerializedLegacyFactory(scaleWidth(284, 219, 65, 109, 110), seed, 'edit', 'vertical'),
+    ).toBe(true);
 
     // Synthetic proportions exercise the otherwise unreachable 72px vertical
     // boundary at the minimum eligible overall grid height.
@@ -530,15 +597,23 @@ describe('installed HOST factory fixtures', () => {
       x.grid.root.data[0].data[1].size = bottom;
       return x;
     };
-    expect(matchesSerializedLegacyFactory(scaleHeight(216, 72, 144), splitSeed, 'edit', 'vertical')).toBe(false);
-    expect(matchesSerializedLegacyFactory(scaleHeight(219, 73, 146), splitSeed, 'edit', 'vertical')).toBe(true);
+    expect(
+      matchesSerializedLegacyFactory(scaleHeight(216, 72, 144), splitSeed, 'edit', 'vertical'),
+    ).toBe(false);
+    expect(
+      matchesSerializedLegacyFactory(scaleHeight(219, 73, 146), splitSeed, 'edit', 'vertical'),
+    ).toBe(true);
   });
 
   it('retains modified sash, active tab, metadata, and floating layouts as user-owned', async () => {
-    const fixture = JSON.parse(await readFile(new URL('./__fixtures__/ui01-host-workspaces.json', import.meta.url), 'utf8')) as {
+    const fixture = JSON.parse(
+      await readFile(new URL('./__fixtures__/ui01-host-workspaces.json', import.meta.url), 'utf8'),
+    ) as {
       captures: { preset: string; mode: string; layout_key: string; layout_raw: string }[];
     };
-    const sample = fixture.captures.find((row) => row.preset === 'edit' && row.mode === 'widescreen')!;
+    const sample = fixture.captures.find(
+      (row) => row.preset === 'edit' && row.mode === 'widescreen',
+    )!;
     const baseline = JSON.parse(sample.layout_raw);
     const variants: unknown[] = [];
     const sash = structuredClone(baseline);
@@ -565,21 +640,28 @@ describe('installed HOST factory fixtures', () => {
 });
 
 describe('legacy factory migration', () => {
-  it.each(['vertical', 'widescreen'] as const)('preserves an unproven raw %s seed as user-owned', (mode) => {
-    const old = JSON.stringify(collapseJoyCodeGroup(legacySeedDockLayout(mode)));
-    const key = workspacePresetLayoutKey(mode, 'edit');
-    const storage = memoryStorage({ [key]: old });
-    const plan = planWorkspaceLayout(storage, 'edit', mode);
-    expect(plan.restored).toBe(true);
-    expect(storage.getItem(key)).toBe(old);
-    expect(storage.getItem(`${key}.pre-ui01`)).toBeNull();
-  });
+  it.each(['vertical', 'widescreen'] as const)(
+    'preserves an unproven raw %s seed as user-owned',
+    (mode) => {
+      const old = JSON.stringify(collapseJoyCodeGroup(legacySeedDockLayout(mode)));
+      const key = workspacePresetLayoutKey(mode, 'edit');
+      const storage = memoryStorage({ [key]: old });
+      const plan = planWorkspaceLayout(storage, 'edit', mode);
+      expect(plan.restored).toBe(true);
+      expect(storage.getItem(key)).toBe(old);
+      expect(storage.getItem(`${key}.pre-ui01`)).toBeNull();
+    },
+  );
 
   it('does not remove the original when a migration backup is refused', async () => {
-    const fixture = JSON.parse(await readFile(new URL('./__fixtures__/ui01-host-workspaces.json', import.meta.url), 'utf8')) as {
+    const fixture = JSON.parse(
+      await readFile(new URL('./__fixtures__/ui01-host-workspaces.json', import.meta.url), 'utf8'),
+    ) as {
       captures: { preset: string; mode: string; layout_key: string; layout_raw: string }[];
     };
-    const sample = fixture.captures.find((row) => row.preset === 'edit' && row.mode === 'widescreen')!;
+    const sample = fixture.captures.find(
+      (row) => row.preset === 'edit' && row.mode === 'widescreen',
+    )!;
     const storage = memoryStorage({ [sample.layout_key]: sample.layout_raw });
     const originalSet = storage.setItem;
     storage.setItem = (name, value) => {
@@ -835,7 +917,9 @@ describe('workspace preset layout persistence', () => {
       mode: DEFAULT_EDITOR_UI_PREFERENCES.viewMode,
       preset: DEFAULT_EDITOR_UI_PREFERENCES.workspacePreset,
     });
-    expect(storage.getItem(EDITOR_UI_PREFERENCES_KEY)).toBe(JSON.stringify(DEFAULT_EDITOR_UI_PREFERENCES));
+    expect(storage.getItem(EDITOR_UI_PREFERENCES_KEY)).toBe(
+      JSON.stringify(DEFAULT_EDITOR_UI_PREFERENCES),
+    );
     expect(storage.getItem('joy-media.unrelated.v1')).toBe('preserve me');
     expect(storage.getItem(WORKSPACE_RESET_SNAPSHOT_KEY)).not.toBeNull();
     expect(restoreWorkspaceResetSnapshot(storage)).toBe(true);

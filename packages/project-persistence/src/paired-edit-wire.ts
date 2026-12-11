@@ -90,14 +90,23 @@ const FINGERPRINT = /^[a-f0-9]{64}$/u;
 const GRANT = /^[A-Za-z0-9_-]{43}$/u;
 
 export function isPairedEditHandoff(value: unknown): value is PairedEditHandoff {
-  return object(value) && Object.keys(value).length === 6 &&
+  return (
+    object(value) &&
+    Object.keys(value).length === 6 &&
     value.version === 1 &&
-    typeof value.projectId === 'string' && PROJECT_ID.test(value.projectId) &&
-    typeof value.sessionId === 'string' && PAIRED_EDIT_SESSION_ID.test(value.sessionId) &&
-    typeof value.port === 'number' && Number.isInteger(value.port) &&
-    value.port >= 1 && value.port <= 65535 &&
-    typeof value.fingerprint === 'string' && FINGERPRINT.test(value.fingerprint) &&
-    typeof value.grant === 'string' && GRANT.test(value.grant);
+    typeof value.projectId === 'string' &&
+    PROJECT_ID.test(value.projectId) &&
+    typeof value.sessionId === 'string' &&
+    PAIRED_EDIT_SESSION_ID.test(value.sessionId) &&
+    typeof value.port === 'number' &&
+    Number.isInteger(value.port) &&
+    value.port >= 1 &&
+    value.port <= 65535 &&
+    typeof value.fingerprint === 'string' &&
+    FINGERPRINT.test(value.fingerprint) &&
+    typeof value.grant === 'string' &&
+    GRANT.test(value.grant)
+  );
 }
 
 /** Read one bounded line from a private pipe. A terminal needs a separate no-echo adapter. */
@@ -106,8 +115,15 @@ export function readPairedEditHandoff(
   projectId: string,
   signal?: AbortSignal,
 ): Promise<PairedEditHandoff> {
-  if (input.isTTY || input.destroyed || input.readableEnded || input.readableEncoding ||
-      signal?.aborted || !PROJECT_ID.test(projectId)) return Promise.reject(fail());
+  if (
+    input.isTTY ||
+    input.destroyed ||
+    input.readableEnded ||
+    input.readableEncoding ||
+    signal?.aborted ||
+    !PROJECT_ID.test(projectId)
+  )
+    return Promise.reject(fail());
   return new Promise((resolve, reject) => {
     const buffer = Buffer.alloc(HANDOFF_LIMIT);
     let size = 0;

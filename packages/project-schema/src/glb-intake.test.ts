@@ -136,8 +136,7 @@ function makeSynthetic2x2Png(): Uint8Array {
 
   // Raw scanlines: 2 rows x (1 filter byte + 2*4 RGBA bytes) = 18 bytes
   const raw = new Uint8Array([
-    0, 235, 45, 45, 255, 35, 195, 70, 255,
-    0, 45, 110, 240, 255, 245, 210, 40, 255,
+    0, 235, 45, 45, 255, 35, 195, 70, 255, 0, 45, 110, 240, 255, 245, 210, 40, 255,
   ]);
   // Zlib stored block (header 78 01 + stored block 01 len nlen + raw + adler32)
   const zlib = new Uint8Array(2 + 5 + raw.byteLength + 4);
@@ -146,7 +145,7 @@ function makeSynthetic2x2Png(): Uint8Array {
   zlib[1] = 0x01;
   zlib[2] = 0x01;
   zView.setUint16(3, raw.byteLength, true);
-  zView.setUint16(5, (~raw.byteLength) & 0xffff, true);
+  zView.setUint16(5, ~raw.byteLength & 0xffff, true);
   zlib.set(raw, 7);
   zView.setUint32(7 + raw.byteLength, adler32(raw), false);
 
@@ -163,17 +162,31 @@ function makeSynthetic2x2Png(): Uint8Array {
 }
 
 function makeSyntheticJpegStub(): Uint8Array {
-  return new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0xff, 0xd9]);
+  return new Uint8Array([
+    0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0xff, 0xd9,
+  ]);
 }
 
 function columnMajorTrsMatrix(t: SceneVector3, rotYRad: number, s: SceneVector3): number[] {
   const c = Math.cos(rotYRad);
   const sn = Math.sin(rotYRad);
   return [
-    c * s[0], 0, -sn * s[0], 0,
-    0, s[1], 0, 0,
-    sn * s[2], 0, c * s[2], 0,
-    t[0], t[1], t[2], 1,
+    c * s[0],
+    0,
+    -sn * s[0],
+    0,
+    0,
+    s[1],
+    0,
+    0,
+    sn * s[2],
+    0,
+    c * s[2],
+    0,
+    t[0],
+    t[1],
+    t[2],
+    1,
   ];
 }
 
@@ -234,7 +247,12 @@ function buildIndependentMultiPrimitiveGlb(): {
   ): number => {
     const { byteOffset, byteLength } = packer.push(bytes);
     const bvIdx = bufferViews.length;
-    bufferViews.push({ buffer: 0, byteOffset, byteLength, ...(target === undefined ? {} : { target }) });
+    bufferViews.push({
+      buffer: 0,
+      byteOffset,
+      byteLength,
+      ...(target === undefined ? {} : { target }),
+    });
     const accIdx = accessors.length;
     accessors.push({
       bufferView: bvIdx,
@@ -249,32 +267,72 @@ function buildIndependentMultiPrimitiveGlb(): {
   };
 
   // Primitive 0 of Mesh 0: Base cube (1.6 x 1.2 x 1.6)
-  const baseCube = createCubePrimitiveGeometry('temp-cube', { width: 1.6, height: 1.2, depth: 1.6 });
-  const p0Pos = pushAcc(f32(baseCube.positions), 5126, 'VEC3', baseCube.positions.length / 3, 34962, [-0.8, -0.6, -0.8], [0.8, 0.6, 0.8]);
-  const p0Norm = pushAcc(f32(baseCube.normals!), 5126, 'VEC3', baseCube.positions.length / 3, 34962);
+  const baseCube = createCubePrimitiveGeometry('temp-cube', {
+    width: 1.6,
+    height: 1.2,
+    depth: 1.6,
+  });
+  const p0Pos = pushAcc(
+    f32(baseCube.positions),
+    5126,
+    'VEC3',
+    baseCube.positions.length / 3,
+    34962,
+    [-0.8, -0.6, -0.8],
+    [0.8, 0.6, 0.8],
+  );
+  const p0Norm = pushAcc(
+    f32(baseCube.normals!),
+    5126,
+    'VEC3',
+    baseCube.positions.length / 3,
+    34962,
+  );
   const p0Uv = pushAcc(f32(baseCube.uvs!), 5126, 'VEC2', baseCube.positions.length / 3, 34962);
   const p0Idx = pushAcc(u16(baseCube.indices!), 5123, 'SCALAR', baseCube.indices!.length, 34963);
 
   // Primitive 1 of Mesh 0: Cap pyramid atop base cube (Y in [0.6, 1.5])
   const capPosVals = [
-    -0.65, 0.6, 0.65,  0.65, 0.6, 0.65,  0.65, 0.6, -0.65,  -0.65, 0.6, -0.65,
-    0, 1.5, 0,
+    -0.65, 0.6, 0.65, 0.65, 0.6, 0.65, 0.65, 0.6, -0.65, -0.65, 0.6, -0.65, 0, 1.5, 0,
   ];
-  const capNormVals = [
-    -0.5, 0.6, 0.5,  0.5, 0.6, 0.5,  0.5, 0.6, -0.5,  -0.5, 0.6, -0.5,
-    0, 1, 0,
-  ];
+  const capNormVals = [-0.5, 0.6, 0.5, 0.5, 0.6, 0.5, 0.5, 0.6, -0.5, -0.5, 0.6, -0.5, 0, 1, 0];
   const capUvVals = [0, 0, 1, 0, 1, 1, 0, 1, 0.5, 0.5];
   const capIdxVals = [0, 1, 4, 1, 2, 4, 2, 3, 4, 3, 0, 4, 0, 2, 1, 0, 3, 2];
-  const p1Pos = pushAcc(f32(capPosVals), 5126, 'VEC3', 5, 34962, [-0.65, 0.6, -0.65], [0.65, 1.5, 0.65]);
+  const p1Pos = pushAcc(
+    f32(capPosVals),
+    5126,
+    'VEC3',
+    5,
+    34962,
+    [-0.65, 0.6, -0.65],
+    [0.65, 1.5, 0.65],
+  );
   const p1Norm = pushAcc(f32(capNormVals), 5126, 'VEC3', 5, 34962);
   const p1Uv = pushAcc(f32(capUvVals), 5126, 'VEC2', 5, 34962);
   const p1Idx = pushAcc(u16(capIdxVals), 5123, 'SCALAR', capIdxVals.length, 34963);
 
   // Mesh 1 (single primitive): Accent emblem box offset further
-  const badgeCube = createCubePrimitiveGeometry('temp-badge', { width: 0.6, height: 0.6, depth: 0.6 });
-  const m1Pos = pushAcc(f32(badgeCube.positions), 5126, 'VEC3', badgeCube.positions.length / 3, 34962, [-0.3, -0.3, -0.3], [0.3, 0.3, 0.3]);
-  const m1Norm = pushAcc(f32(badgeCube.normals!), 5126, 'VEC3', badgeCube.positions.length / 3, 34962);
+  const badgeCube = createCubePrimitiveGeometry('temp-badge', {
+    width: 0.6,
+    height: 0.6,
+    depth: 0.6,
+  });
+  const m1Pos = pushAcc(
+    f32(badgeCube.positions),
+    5126,
+    'VEC3',
+    badgeCube.positions.length / 3,
+    34962,
+    [-0.3, -0.3, -0.3],
+    [0.3, 0.3, 0.3],
+  );
+  const m1Norm = pushAcc(
+    f32(badgeCube.normals!),
+    5126,
+    'VEC3',
+    badgeCube.positions.length / 3,
+    34962,
+  );
   const m1Uv = pushAcc(f32(badgeCube.uvs!), 5126, 'VEC2', badgeCube.positions.length / 3, 34962);
   const m1Idx = pushAcc(u16(badgeCube.indices!), 5123, 'SCALAR', badgeCube.indices!.length, 34963);
 
@@ -395,7 +453,12 @@ function buildSkinnedMultiPrimitiveGlb(): Uint8Array {
   ): number => {
     const { byteOffset, byteLength } = packer.push(bytes);
     const bvIdx = bufferViews.length;
-    bufferViews.push({ buffer: 0, byteOffset, byteLength, ...(target === undefined ? {} : { target }) });
+    bufferViews.push({
+      buffer: 0,
+      byteOffset,
+      byteLength,
+      ...(target === undefined ? {} : { target }),
+    });
     const accIdx = accessors.length;
     accessors.push({ bufferView: bvIdx, byteOffset: 0, componentType, count, type });
     return accIdx;
@@ -404,22 +467,40 @@ function buildSkinnedMultiPrimitiveGlb(): Uint8Array {
   // Primitive 0: lower segment weighted mostly to bone 0
   const p0Pos = pushAcc(f32([0, 0, 0, 1, 0, 0, 0.5, 1, 0]), 5126, 'VEC3', 3, 34962);
   const p0Norm = pushAcc(f32([0, 0, 1, 0, 0, 1, 0, 0, 1]), 5126, 'VEC3', 3, 34962);
-  const p0Joints = pushAcc(new Uint8Array([0, 0, 0, 0,  0, 1, 0, 0,  0, 1, 0, 0]), 5121, 'VEC4', 3, 34962);
-  const p0Weights = pushAcc(f32([1, 0, 0, 0,  0.5, 0.5, 0, 0,  0.2, 0.8, 0, 0]), 5126, 'VEC4', 3, 34962);
+  const p0Joints = pushAcc(
+    new Uint8Array([0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0]),
+    5121,
+    'VEC4',
+    3,
+    34962,
+  );
+  const p0Weights = pushAcc(
+    f32([1, 0, 0, 0, 0.5, 0.5, 0, 0, 0.2, 0.8, 0, 0]),
+    5126,
+    'VEC4',
+    3,
+    34962,
+  );
   const p0Idx = pushAcc(u16([0, 1, 2]), 5123, 'SCALAR', 3, 34963);
 
   // Primitive 1: upper segment weighted mostly to bone 1
   const p1Pos = pushAcc(f32([0, 1, 0, 1, 1, 0, 0.5, 2, 0]), 5126, 'VEC3', 3, 34962);
   const p1Norm = pushAcc(f32([0, 0, 1, 0, 0, 1, 0, 0, 1]), 5126, 'VEC3', 3, 34962);
-  const p1Joints = pushAcc(new Uint8Array([0, 1, 0, 0,  1, 0, 0, 0,  1, 0, 0, 0]), 5121, 'VEC4', 3, 34962);
-  const p1Weights = pushAcc(f32([0.4, 0.6, 0, 0,  1, 0, 0, 0,  1, 0, 0, 0]), 5126, 'VEC4', 3, 34962);
+  const p1Joints = pushAcc(
+    new Uint8Array([0, 1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]),
+    5121,
+    'VEC4',
+    3,
+    34962,
+  );
+  const p1Weights = pushAcc(f32([0.4, 0.6, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]), 5126, 'VEC4', 3, 34962);
   const p1Idx = pushAcc(u16([0, 1, 2]), 5123, 'SCALAR', 3, 34963);
 
   // Inverse bind matrices for 2 bones (bone 0 at origin, bone 1 translated +1Y)
   const ibm = pushAcc(
     f32([
-      1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
-      1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, -1, 0, 1,
+      1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, -1, 0,
+      1,
     ]),
     5126,
     'MAT4',
@@ -432,10 +513,7 @@ function buildSkinnedMultiPrimitiveGlb(): Uint8Array {
   const q1 = eulerXyzToQuaternion([0, 0, Math.PI / 3]);
   const animRotVals = pushAcc(f32([...q0, ...q1]), 5126, 'VEC4', 2);
   const cubicTransVals = pushAcc(
-    f32([
-      0, 0, 0, 0, 0, 0, 0, 0, 0,
-      0, 0, 0, 2, 0, 0, 0, 0, 0,
-    ]),
+    f32([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0]),
     5126,
     'VEC3',
     6,
@@ -455,8 +533,26 @@ function buildSkinnedMultiPrimitiveGlb(): Uint8Array {
       {
         name: 'TwoPartArm',
         primitives: [
-          { attributes: { POSITION: p0Pos, NORMAL: p0Norm, JOINTS_0: p0Joints, WEIGHTS_0: p0Weights }, indices: p0Idx, material: 0 },
-          { attributes: { POSITION: p1Pos, NORMAL: p1Norm, JOINTS_0: p1Joints, WEIGHTS_0: p1Weights }, indices: p1Idx, material: 1 },
+          {
+            attributes: {
+              POSITION: p0Pos,
+              NORMAL: p0Norm,
+              JOINTS_0: p0Joints,
+              WEIGHTS_0: p0Weights,
+            },
+            indices: p0Idx,
+            material: 0,
+          },
+          {
+            attributes: {
+              POSITION: p1Pos,
+              NORMAL: p1Norm,
+              JOINTS_0: p1Joints,
+              WEIGHTS_0: p1Weights,
+            },
+            indices: p1Idx,
+            material: 1,
+          },
         ],
       },
     ],
@@ -613,7 +709,13 @@ describe('S1 standard multi-primitive, matrix, embedded texture & camera-less GL
   });
 
   it('fits tiny (0.02), off-origin, and tall (0.5x8x0.5) scenes cleanly and honors staging options', () => {
-    const makeCubeDoc = (id: string, w: number, h: number, d: number, translation: SceneVector3): SceneDocumentV1 => ({
+    const makeCubeDoc = (
+      id: string,
+      w: number,
+      h: number,
+      d: number,
+      translation: SceneVector3,
+    ): SceneDocumentV1 => ({
       version: 1,
       id,
       nodes: {
@@ -686,7 +788,9 @@ describe('S1 standard multi-primitive, matrix, embedded texture & camera-less GL
     const reImported = importGlbToSceneDocument(reExported);
     expect(validateSceneDocumentV1(reImported.scene)).toBe(true);
     expect(reImported.scene.skeletons).toHaveLength(2);
-    expect(reImported.scene.animations?.[0]?.tracks.some((t) => t.targetKind === 'joint')).toBe(true);
+    expect(reImported.scene.animations?.[0]?.tracks.some((t) => t.targetKind === 'joint')).toBe(
+      true,
+    );
 
     // Standalone glTF data:application/octet-stream;base64 round-trip stays intact
     const standalone = exportSceneDocumentToStandaloneGltf(imported.scene);
@@ -814,21 +918,35 @@ describe('S1 standard multi-primitive, matrix, embedded texture & camera-less GL
 
     // Hierarchy depth > 32
     const deepNodes = Array.from({ length: 33 }, (_, i) => (i < 32 ? { children: [i + 1] } : {}));
-    expect(() => preflightGlbIntake(packGlb({ asset: { version: '2.0' }, nodes: deepNodes }, new Uint8Array(0)))).toThrow(
-      /maxHierarchyDepth/i,
+    expect(() =>
+      preflightGlbIntake(
+        packGlb({ asset: { version: '2.0' }, nodes: deepNodes }, new Uint8Array(0)),
+      ),
+    ).toThrow(/maxHierarchyDepth/i);
+    const depth32Nodes = Array.from({ length: 32 }, (_, i) =>
+      i < 31 ? { children: [i + 1] } : {},
     );
-    const depth32Nodes = Array.from({ length: 32 }, (_, i) => (i < 31 ? { children: [i + 1] } : {}));
-    expect(preflightGlbIntake(packGlb({ asset: { version: '2.0' }, nodes: depth32Nodes }, new Uint8Array(0))).maxHierarchyDepth).toBe(32);
+    expect(
+      preflightGlbIntake(
+        packGlb({ asset: { version: '2.0' }, nodes: depth32Nodes }, new Uint8Array(0)),
+      ).maxHierarchyDepth,
+    ).toBe(32);
 
     // Singular / non-affine matrix & matrix+TRS conflict
-    expect(() => decomposeGltfMatrix4ToTrs([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1])).toThrow(/singular/i);
-    expect(() => decomposeGltfMatrix4ToTrs([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 1])).toThrow(/affine/i);
+    expect(() =>
+      decomposeGltfMatrix4ToTrs([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]),
+    ).toThrow(/singular/i);
+    expect(() =>
+      decomposeGltfMatrix4ToTrs([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 1]),
+    ).toThrow(/affine/i);
     expect(() =>
       preflightGlbIntake(
         packGlb(
           {
             asset: { version: '2.0' },
-            nodes: [{ matrix: columnMajorTrsMatrix([0, 0, 0], 0, [1, 1, 1]), translation: [1, 0, 0] }],
+            nodes: [
+              { matrix: columnMajorTrsMatrix([0, 0, 0], 0, [1, 1, 1]), translation: [1, 0, 0] },
+            ],
           },
           new Uint8Array(0),
         ),
@@ -858,15 +976,17 @@ describe('S1 standard multi-primitive, matrix, embedded texture & camera-less GL
       },
       pngBytes,
     );
-    expect(() => preflightGlbIntake(smallImgGlb, { intakeCaps: { maxEmbeddedImageBytes: 16 } })).toThrow(
-      /maxEmbeddedImageBytes/i,
-    );
+    expect(() =>
+      preflightGlbIntake(smallImgGlb, { intakeCaps: { maxEmbeddedImageBytes: 16 } }),
+    ).toThrow(/maxEmbeddedImageBytes/i);
 
     // Intake cap overrides cannot exceed offline-3d-budget.ts ceilings
     const capped = preflightGlbIntake(smallImgGlb, {
       intakeCaps: { maxAggregateVertices: 999_999_999, maxNodes: 999_999 },
     });
-    expect(capped.effectiveCaps.maxAggregateVertices).toBe(GLB_INTAKE_CEILINGS.maxAggregateVertices);
+    expect(capped.effectiveCaps.maxAggregateVertices).toBe(
+      GLB_INTAKE_CEILINGS.maxAggregateVertices,
+    );
     expect(capped.effectiveCaps.maxNodes).toBe(GLB_INTAKE_CEILINGS.maxNodes);
 
     // parseGlbBinary preserves validationIssues without OOM on oversized accessor counts

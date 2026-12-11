@@ -6,7 +6,14 @@ import type {
 } from '@joy-media/project-schema';
 import type { ArtifactStore, CommandTransaction } from '@joy-media/commands';
 import { withoutLibraryServedEntries } from './library-media-available.js';
-import { folderMediaPreview, restoreFolderMedia, importFolderReplacement, folderReplacementLimit, MAX_RESTORE_BYTES, type FolderRestoreControls } from './folder-media-preview.js';
+import {
+  folderMediaPreview,
+  restoreFolderMedia,
+  importFolderReplacement,
+  folderReplacementLimit,
+  MAX_RESTORE_BYTES,
+  type FolderRestoreControls,
+} from './folder-media-preview.js';
 import { SHIPPED_SAMPLES } from './shipped-samples.js';
 import {
   integrityClaims,
@@ -103,7 +110,7 @@ export type UseDifferentFileOutcome =
   | {
       readonly ok: true;
       readonly replacementId: string;
-      readonly cleanupWarning?:true;
+      readonly cleanupWarning?: true;
       readonly clipCount: number;
       /** Exactly the places that now name the new asset. */
       readonly repointed: readonly string[];
@@ -116,7 +123,7 @@ export type UseDifferentFileOutcome =
   | {
       readonly ok: false;
       readonly reason: UseDifferentFileRefusal;
-      readonly cleanupWarning?:true;
+      readonly cleanupWarning?: true;
       /** For `kind-conflict`: the uses that cannot show the asset. */
       readonly uses?: readonly string[];
     };
@@ -125,7 +132,11 @@ export interface MissingMediaHost {
   /** Missing assets that a timeline clip still references. */
   list(audioClipSources?: ExportAudioClipSources): Promise<readonly MissingMediaEntry[]>;
   /** Exact-match relink: the file must match the recorded hash (and length, when recorded). */
-  relink(entry: MissingMediaEntry, file: Blob, controls?: FolderRestoreControls): Promise<ReplacementVerdict>;
+  relink(
+    entry: MissingMediaEntry,
+    file: Blob,
+    controls?: FolderRestoreControls,
+  ): Promise<ReplacementVerdict>;
   /**
    * Explicit override: stores the file as a new asset with its own metadata and
    * repoints every clip that used the missing asset. The original record and
@@ -136,7 +147,11 @@ export interface MissingMediaHost {
    * If the session, project or entry changes while the file is hashed or stored, nothing is
    * dispatched and the new file is removed again (it was stored only under its new id).
    */
-  useDifferentFile(entry: MissingMediaEntry, file: Blob,controls?:FolderRestoreControls): Promise<UseDifferentFileOutcome>;
+  useDifferentFile(
+    entry: MissingMediaEntry,
+    file: Blob,
+    controls?: FolderRestoreControls,
+  ): Promise<UseDifferentFileOutcome>;
   /**
    * The same override with the shipped sample file of the entry's sample id, checked against the
    * file's known checksum and size first. Only the fixed sample ids have one.
@@ -150,7 +165,7 @@ export interface MissingMediaHost {
   /** Matches chosen files to the current missing list by content. Writes nothing. */
   matchFiles(
     files: readonly { readonly file: Blob; readonly fileName: string }[],
-    signal?:AbortSignal,
+    signal?: AbortSignal,
   ): Promise<BatchMatchResult>;
   /**
    * True while the project still has the record and uses the entry was listed with. The panel asks
@@ -446,7 +461,11 @@ export function createMissingMediaHost(
         catalogUnchecked: claims.catalogUnchecked,
         folderProbe: async (asset, integrity) => {
           const result = await folderMediaPreview(visual.id, asset, integrity, 'probe');
-          return result.kind === 'missing' ? result : result.kind === 'stream' ? 'unavailable' : result.kind;
+          return result.kind === 'missing'
+            ? result
+            : result.kind === 'stream'
+              ? 'unavailable'
+              : result.kind;
         },
       })
     ).map((entry) =>
@@ -517,13 +536,15 @@ export function createMissingMediaHost(
   const replaceWithFile = async (
     entry: MissingMediaEntry,
     file: Blob,
-    fence: RecoveryFence = fenceFor(entry), controls?:FolderRestoreControls,
+    fence: RecoveryFence = fenceFor(entry),
+    controls?: FolderRestoreControls,
   ): Promise<UseDifferentFileOutcome> => {
     if (!isEntryCurrent(entry)) return { ok: false, reason: 'stale-entry' };
     const folder = requiresFolderRecovery(entry);
     if (!canDifferentFile(entry)) return { ok: false, reason: 'folder-recovery-unavailable' };
-    if(controls?.signal?.aborted)return {ok:false,reason:'cancelled'};
-    if (folder && file.size > folderReplacementLimit()) return { ok: false, reason: 'folder-replacement-too-large' };
+    if (controls?.signal?.aborted) return { ok: false, reason: 'cancelled' };
+    if (folder && file.size > folderReplacementLimit())
+      return { ok: false, reason: 'folder-replacement-too-large' };
     if (!stillCurrent(fence, entry)) return { ok: false, reason: 'stale' };
     if (
       usesFor(entry.assetId).length === 0 &&
@@ -551,26 +572,35 @@ export function createMissingMediaHost(
     const replacementId = randomId(folder);
     let record: AssetRecordV1;
     try {
-      record = await buildReplacementAsset(entry.record, replacementId, file,controls?.signal);
+      record = await buildReplacementAsset(entry.record, replacementId, file, controls?.signal);
       // Different source bytes must not inherit the old source's dimensions, duration or animation.
       if (folder) record = { ...record, descriptor: { mimeType: record.descriptor!.mimeType } };
     } catch {
-      return { ok: false, reason: controls?.signal?.aborted?'cancelled':'read-failed' };
+      return { ok: false, reason: controls?.signal?.aborted ? 'cancelled' : 'read-failed' };
     }
-    if(controls?.signal?.aborted)return {ok:false,reason:'cancelled'};
+    if (controls?.signal?.aborted) return { ok: false, reason: 'cancelled' };
     // Fence 1: after hashing. Nothing has been written yet.
     if (!stillCurrent(fence, entry)) return { ok: false, reason: 'stale' };
     let store: RelinkCache | undefined;
-    let cleanupWarning=false;
+    let cleanupWarning = false;
     if (folder) {
-      if (record.sha256 === entry.record.sha256) return { ok: false, reason: 'folder-replacement-same-original' };
-      const result = await importFolderReplacement(session.visualProject.id, entry.assetId,
-        entry.folderExactRestoreRevision!, record, file, () => stillCurrent(fence, entry),controls,
-        typeof entry.record.bytes==='number'&&entry.record.bytes>MAX_RESTORE_BYTES);
-      if (result === 'stale'||result==='cancelled') return { ok: false, reason: result };
+      if (record.sha256 === entry.record.sha256)
+        return { ok: false, reason: 'folder-replacement-same-original' };
+      const result = await importFolderReplacement(
+        session.visualProject.id,
+        entry.assetId,
+        entry.folderExactRestoreRevision!,
+        record,
+        file,
+        () => stillCurrent(fence, entry),
+        controls,
+        typeof entry.record.bytes === 'number' && entry.record.bytes > MAX_RESTORE_BYTES,
+      );
+      if (result === 'stale' || result === 'cancelled') return { ok: false, reason: result };
       if (result === 'unconfirmed') return { ok: false, reason: 'folder-replacement-unconfirmed' };
-      if (result !== 'imported'&&result!=='imported-cleanup-pending') return { ok: false, reason: 'write-failed' };
-      cleanupWarning=result==='imported-cleanup-pending';
+      if (result !== 'imported' && result !== 'imported-cleanup-pending')
+        return { ok: false, reason: 'write-failed' };
+      cleanupWarning = result === 'imported-cleanup-pending';
     } else {
       try {
         store = await cache();
@@ -613,7 +643,11 @@ export function createMissingMediaHost(
     // refer to these later. Never delete durable originals as a renderer-side rollback.
     if (!stillCurrent(fence, entry)) {
       if (store !== undefined) await rollBack(store, replacementId);
-      return { ok: false, reason: folder ? 'folder-replacement-kept' : 'stale',...(cleanupWarning?{cleanupWarning:true as const}:{}) };
+      return {
+        ok: false,
+        reason: folder ? 'folder-replacement-kept' : 'stale',
+        ...(cleanupWarning ? { cleanupWarning: true as const } : {}),
+      };
     }
     const repointed = repointableUseLabels(
       session.timelineProject,
@@ -670,13 +704,18 @@ export function createMissingMediaHost(
       // The edit was not applied. This call created the file under a new id no document names,
       // so removing it cannot take bytes from any project.
       if (store !== undefined) await rollBack(store, replacementId);
-      if (folder) return { ok: false, reason: 'folder-replacement-kept',...(cleanupWarning?{cleanupWarning:true as const}:{}) };
+      if (folder)
+        return {
+          ok: false,
+          reason: 'folder-replacement-kept',
+          ...(cleanupWarning ? { cleanupWarning: true as const } : {}),
+        };
       throw error;
     }
     return {
       ok: true,
       replacementId,
-      ...(cleanupWarning?{cleanupWarning:true as const}:{}),
+      ...(cleanupWarning ? { cleanupWarning: true as const } : {}),
       clipCount: affectedClipIds.size,
       repointed,
       leftUnchanged,
@@ -691,40 +730,55 @@ export function createMissingMediaHost(
         options.onExactRelink?.();
         session.timelineMediaCacheScope?.invalidateAsset(entry.assetId);
       };
-      if (controls?.signal?.aborted) return { ok:false, reason:'cancelled' };
+      if (controls?.signal?.aborted) return { ok: false, reason: 'cancelled' };
       // A row listed before the project changed is refused before anything is read or written.
       if (!isEntryCurrent(entry)) return { ok: false, reason: 'stale-entry' };
       const fence = relinkFenceFor(entry);
-      const stillWanted = () => controls?.signal?.aborted!==true && fence();
+      const stillWanted = () => controls?.signal?.aborted !== true && fence();
       if (requiresFolderRecovery(entry)) {
         if (!canExactRelink(entry) || entry.folderExactRestoreRevision === undefined)
           return { ok: false, reason: 'folder-recovery-unavailable' };
         let checked: ReplacementVerdict;
-        try { checked = await verifyReplacementMedia(entry.record, file, controls?.signal); }
-        catch { return { ok: false, reason: controls?.signal?.aborted?'cancelled':'read-failed' }; }
+        try {
+          checked = await verifyReplacementMedia(entry.record, file, controls?.signal);
+        } catch {
+          return { ok: false, reason: controls?.signal?.aborted ? 'cancelled' : 'read-failed' };
+        }
         if (!checked.ok) return checked;
-        if (!stillWanted()) return { ok: false, reason: controls?.signal?.aborted?'cancelled':'stale' };
-        const result = await restoreFolderMedia(session.visualProject.id, entry.assetId,
-          entry.folderExactRestoreRevision, file, stillWanted, recordedIntegrity(entry.record)?.sha256, controls);
-        if (result === 'stale' || result==='cancelled') return { ok: false, reason: result };
+        if (!stillWanted())
+          return { ok: false, reason: controls?.signal?.aborted ? 'cancelled' : 'stale' };
+        const result = await restoreFolderMedia(
+          session.visualProject.id,
+          entry.assetId,
+          entry.folderExactRestoreRevision,
+          file,
+          stillWanted,
+          recordedIntegrity(entry.record)?.sha256,
+          controls,
+        );
+        if (result === 'stale' || result === 'cancelled') return { ok: false, reason: result };
         if (result === 'unconfirmed') {
           refreshRestoredSource();
           return { ok: false, reason: 'folder-restore-unconfirmed' };
         }
-        if (result !== 'restored' && result !== 'restored-cleanup-pending') return { ok: false, reason: 'folder-recovery-unavailable' };
+        if (result !== 'restored' && result !== 'restored-cleanup-pending')
+          return { ok: false, reason: 'folder-recovery-unavailable' };
         refreshRestoredSource();
         if (!fence()) return { ok: false, reason: 'stale-kept' };
-        return result==='restored-cleanup-pending'?{ok:true,cleanupWarning:true}:{ok:true};
+        return result === 'restored-cleanup-pending'
+          ? { ok: true, cleanupWarning: true }
+          : { ok: true };
       }
       if (options.restoreNative !== undefined) {
         let checked: ReplacementVerdict;
         try {
           checked = await verifyReplacementMedia(entry.record, file, controls?.signal);
         } catch {
-          return { ok: false, reason: controls?.signal?.aborted?'cancelled':'read-failed' };
+          return { ok: false, reason: controls?.signal?.aborted ? 'cancelled' : 'read-failed' };
         }
         if (!checked.ok) return checked;
-        if (!stillWanted()) return { ok: false, reason: controls?.signal?.aborted?'cancelled':'stale' };
+        if (!stillWanted())
+          return { ok: false, reason: controls?.signal?.aborted ? 'cancelled' : 'stale' };
         let native: ReplacementVerdict;
         try {
           native = await options.restoreNative(entry, file, stillWanted);
@@ -734,7 +788,10 @@ export function createMissingMediaHost(
         }
         // A failed or lost native response can leave publication unconfirmed.
         refreshRestoredSource();
-        if (!native.ok) return native.reason==='stale'&&controls?.signal?.aborted?{ok:false,reason:'cancelled'}:native;
+        if (!native.ok)
+          return native.reason === 'stale' && controls?.signal?.aborted
+            ? { ok: false, reason: 'cancelled' }
+            : native;
         if (!stillWanted()) return { ok: false, reason: 'stale-kept' };
       }
       let store: RelinkCache;
@@ -746,17 +803,22 @@ export function createMissingMediaHost(
       const verdict = await relinkMissingMedia(store, entry.record, file, { stillWanted });
       if (verdict.ok || verdict.reason === 'write-failed' || verdict.reason === 'read-failed')
         refreshRestoredSource();
-      if (!verdict.ok || stillWanted()) return !verdict.ok&&verdict.reason==='stale'&&controls?.signal?.aborted?{ok:false,reason:'cancelled'}:verdict;
+      if (!verdict.ok || stillWanted())
+        return !verdict.ok && verdict.reason === 'stale' && controls?.signal?.aborted
+          ? { ok: false, reason: 'cancelled' }
+          : verdict;
       // The project changed after the cache committed the write under its lock and released it.
       // The file is kept: removing the id now could delete a later writer's bytes.
       return { ok: false, reason: 'stale-kept' };
     },
 
-    useDifferentFile: (entry, file,controls) => replaceWithFile(entry, file,fenceFor(entry),controls),
+    useDifferentFile: (entry, file, controls) =>
+      replaceWithFile(entry, file, fenceFor(entry), controls),
 
     async useShippedSample(entry) {
       if (!isEntryCurrent(entry)) return { ok: false, reason: 'stale-entry' };
-      if (requiresFolderRecovery(entry)) return { ok: false, reason: 'folder-recovery-unavailable' };
+      if (requiresFolderRecovery(entry))
+        return { ok: false, reason: 'folder-recovery-unavailable' };
       const fence = fenceFor(entry);
       const sample = SHIPPED_SAMPLES.get(entry.assetId);
       if (sample === undefined) return { ok: false, reason: 'no-file' };
@@ -785,7 +847,8 @@ export function createMissingMediaHost(
 
     async useCachedFile(entry) {
       if (!isEntryCurrent(entry)) return { ok: false, reason: 'stale-entry' };
-      if (requiresFolderRecovery(entry)) return { ok: false, reason: 'folder-recovery-unavailable' };
+      if (requiresFolderRecovery(entry))
+        return { ok: false, reason: 'folder-recovery-unavailable' };
       if (isUnresolvedImportedOriginal(entry.assetId, entry.record))
         return { ok: false, reason: 'unresolved-import' };
       const fence = fenceFor(entry);
@@ -799,14 +862,18 @@ export function createMissingMediaHost(
       return replaceWithFile(entry, stored, fence);
     },
 
-    async matchFiles(files,signal) {
+    async matchFiles(files, signal) {
       signal?.throwIfAborted();
       const entries = await list();
       signal?.throwIfAborted();
-      const match = await matchReplacementFiles(entries.filter(canExactRelink), files,signal);
-      return { ...match, unresolvedAssetIds: [
-        ...match.unresolvedAssetIds, ...entries.filter(entry => !canExactRelink(entry)).map(entry => entry.assetId),
-      ] };
+      const match = await matchReplacementFiles(entries.filter(canExactRelink), files, signal);
+      return {
+        ...match,
+        unresolvedAssetIds: [
+          ...match.unresolvedAssetIds,
+          ...entries.filter((entry) => !canExactRelink(entry)).map((entry) => entry.assetId),
+        ],
+      };
     },
 
     isEntryCurrent,

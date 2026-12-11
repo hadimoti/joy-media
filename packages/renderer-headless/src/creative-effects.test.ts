@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { evaluateSceneClipAtRationalFrame, evaluateSceneDocumentAtSeconds, type EffectInstanceIR } from '@joy-media/render-ir';
+import {
+  evaluateSceneClipAtRationalFrame,
+  evaluateSceneDocumentAtSeconds,
+  type EffectInstanceIR,
+} from '@joy-media/render-ir';
 import {
   addPrimitiveNodeToScene,
   buildConsentedHumanoidRigFromRgba,
@@ -120,7 +124,9 @@ describe('creative pixel and black-and-white effects', () => {
       { instanceId: 'noise', effectId: 'noise', status: 'applied' },
     ]);
     applyHeadlessEffects(second, 32, 24, [effect]);
-    applyHeadlessEffects(otherSeed, 32, 24, [{ ...effect, params: { ...effect.params, seed: 18 } }]);
+    applyHeadlessEffects(otherSeed, 32, 24, [
+      { ...effect, params: { ...effect.params, seed: 18 } },
+    ]);
 
     expect(first).not.toEqual(original);
     expect(first).toEqual(second);
@@ -147,7 +153,13 @@ describe('SCENE-02-T3: GLB/glTF export & deterministic headless 3D shot renderin
     const cyl = addPrimitiveNodeToScene(doc, {
       nodeId: 'cyl-child',
       name: 'ChildCylinder',
-      spec: { kind: 'cylinder', radiusTop: 0.35, radiusBottom: 0.55, height: 1.5, radialSegments: 16 },
+      spec: {
+        kind: 'cylinder',
+        radiusTop: 0.35,
+        radiusBottom: 0.55,
+        height: 1.5,
+        radialSegments: 16,
+      },
       parentId: cube.nodeId,
       translation: [1.8, 0.4, 0],
       color: [0.2, 0.65, 0.95],
@@ -177,13 +189,17 @@ describe('SCENE-02-T3: GLB/glTF export & deterministic headless 3D shot renderin
 
     const reimportedGlb = importGlbToSceneDocument(glbBytes);
     expect(reimportedGlb.scene.nodes['cyl-child']?.parentId).toBe('cube-parent');
-    expect(reimportedGlb.scene.meshes?.[reimportedGlb.scene.nodes['cube-parent']!.meshId!]?.primitive).toEqual({
+    expect(
+      reimportedGlb.scene.meshes?.[reimportedGlb.scene.nodes['cube-parent']!.meshId!]?.primitive,
+    ).toEqual({
       kind: 'cube',
       width: 1.6,
       height: 1.2,
       depth: 1.6,
     });
-    expect(reimportedGlb.scene.meshes?.[reimportedGlb.scene.nodes['cyl-child']!.meshId!]?.primitive).toEqual({
+    expect(
+      reimportedGlb.scene.meshes?.[reimportedGlb.scene.nodes['cyl-child']!.meshId!]?.primitive,
+    ).toEqual({
       kind: 'cylinder',
       radiusTop: 0.35,
       radiusBottom: 0.55,
@@ -210,14 +226,56 @@ describe('SCENE-02-T3: GLB/glTF export & deterministic headless 3D shot renderin
     const clip = { id: 'clip-shot', startUs: 0, durationUs: 2_000_000, sourceInUs: 0 };
 
     try {
-      const f0 = renderHeadlessScene3D({ scene: doc, width: 160, height: 90, frameIndex: 0, frameRate: rate, clip });
-      const fMid = renderHeadlessScene3D({ scene: doc, width: 160, height: 90, frameIndex: 24, frameRate: rate, clip });
-      const fEnd = renderHeadlessScene3D({ scene: doc, width: 160, height: 90, frameIndex: 47, frameRate: rate, clip });
+      const f0 = renderHeadlessScene3D({
+        scene: doc,
+        width: 160,
+        height: 90,
+        frameIndex: 0,
+        frameRate: rate,
+        clip,
+      });
+      const fMid = renderHeadlessScene3D({
+        scene: doc,
+        width: 160,
+        height: 90,
+        frameIndex: 24,
+        frameRate: rate,
+        clip,
+      });
+      const fEnd = renderHeadlessScene3D({
+        scene: doc,
+        width: 160,
+        height: 90,
+        frameIndex: 47,
+        frameRate: rate,
+        clip,
+      });
 
       // Out-of-order re-render must be byte-identical
-      const fEndRepeat = renderHeadlessScene3D({ scene: doc, width: 160, height: 90, frameIndex: 47, frameRate: rate, clip });
-      const f0Repeat = renderHeadlessScene3D({ scene: doc, width: 160, height: 90, frameIndex: 0, frameRate: rate, clip });
-      const fMidRepeat = renderHeadlessScene3D({ scene: doc, width: 160, height: 90, frameIndex: 24, frameRate: rate, clip });
+      const fEndRepeat = renderHeadlessScene3D({
+        scene: doc,
+        width: 160,
+        height: 90,
+        frameIndex: 47,
+        frameRate: rate,
+        clip,
+      });
+      const f0Repeat = renderHeadlessScene3D({
+        scene: doc,
+        width: 160,
+        height: 90,
+        frameIndex: 0,
+        frameRate: rate,
+        clip,
+      });
+      const fMidRepeat = renderHeadlessScene3D({
+        scene: doc,
+        width: 160,
+        height: 90,
+        frameIndex: 24,
+        frameRate: rate,
+        clip,
+      });
 
       expect(fetchSpy).not.toHaveBeenCalled();
       expect(f0.networkRequestsAttempted).toBe(0);
@@ -232,8 +290,12 @@ describe('SCENE-02-T3: GLB/glTF export & deterministic headless 3D shot renderin
           expect(sample.visibleTriangles).toBeGreaterThan(0);
           expect(sample.renderedPixelCount).toBeGreaterThan(20);
           expect(sample.screenCentroid.visible).toBe(true);
-          expect(Math.abs(sample.screenCentroid.x - sample.renderedPixelCentroid!.x)).toBeLessThan(12);
-          expect(Math.abs(sample.screenCentroid.y - sample.renderedPixelCentroid!.y)).toBeLessThan(12);
+          expect(Math.abs(sample.screenCentroid.x - sample.renderedPixelCentroid!.x)).toBeLessThan(
+            12,
+          );
+          expect(Math.abs(sample.screenCentroid.y - sample.renderedPixelCentroid!.y)).toBeLessThan(
+            12,
+          );
         }
       }
 
@@ -247,7 +309,10 @@ describe('SCENE-02-T3: GLB/glTF export & deterministic headless 3D shot renderin
       expect(f0.pixels).not.toEqual(fEnd.pixels);
 
       // Light change produces measurable lit pixel difference while refusing external network URLs
-      const brighterScene = updateSceneLight(doc, 'directional-light', { intensity: 2.8, color: [1, 0.9, 0.7] });
+      const brighterScene = updateSceneLight(doc, 'directional-light', {
+        intensity: 2.8,
+        color: [1, 0.9, 0.7],
+      });
       const fMidBright = renderHeadlessScene3D({
         scene: brighterScene,
         width: 160,
@@ -265,7 +330,9 @@ describe('SCENE-02-T3: GLB/glTF export & deterministic headless 3D shot renderin
           'bad-mat': { color: [1, 1, 1] as const, texture: 'https://blocked.invalid/tex.png' },
         },
       };
-      expect(() => renderHeadlessScene3D({ scene: badUrlScene, width: 64, height: 64 })).toThrow(/network|external/i);
+      expect(() => renderHeadlessScene3D({ scene: badUrlScene, width: 64, height: 64 })).toThrow(
+        /network|external/i,
+      );
     } finally {
       vi.unstubAllGlobals();
     }
@@ -299,13 +366,9 @@ describe('SCENE-02-T3: GLB/glTF export & deterministic headless 3D shot renderin
     };
     // 2x2 RGBA albedo texture: top-left red, top-right blue, bottom-left green, bottom-right gold
     const albedo = new Uint8Array([
-      235, 30, 30, 255,   25, 90, 240, 255,
-      30, 210, 60, 255,   245, 200, 35, 255,
+      235, 30, 30, 255, 25, 90, 240, 255, 30, 210, 60, 255, 245, 200, 35, 255,
     ]);
-    const mr = new Uint8Array([
-      0, 65, 90, 255,     0, 65, 90, 255,
-      0, 170, 20, 255,    0, 170, 20, 255,
-    ]);
+    const mr = new Uint8Array([0, 65, 90, 255, 0, 65, 90, 255, 0, 170, 20, 255, 0, 170, 20, 255]);
     const textures = new Map([
       ['textures/test-albedo.png', { width: 2, height: 2, rgba: albedo }],
       ['textures/test-mr.png', { width: 2, height: 2, rgba: mr }],
@@ -387,10 +450,9 @@ describe('SCENE-02-T3: GLB/glTF export & deterministic headless 3D shot renderin
 
     const evalStep = evaluateSceneDocumentAtSeconds(docStep, 0.2);
     const evalCatmull = evaluateSceneDocumentAtSeconds(docCatmull, 0.2);
-    expect(evalCatmull.rigs[built.meshNodeId]!.joints['leftKnee']!.rotationEuler[0]).not.toBeCloseTo(
-      evalStep.rigs[built.meshNodeId]!.joints['leftKnee']!.rotationEuler[0]!,
-      2,
-    );
+    expect(
+      evalCatmull.rigs[built.meshNodeId]!.joints['leftKnee']!.rotationEuler[0],
+    ).not.toBeCloseTo(evalStep.rigs[built.meshNodeId]!.joints['leftKnee']!.rotationEuler[0]!, 2);
 
     const rate = { num: 24, den: 1 };
     const clipBase: SceneClipV1 = {
@@ -405,17 +467,54 @@ describe('SCENE-02-T3: GLB/glTF export & deterministic headless 3D shot renderin
       playbackMode: 'loop',
     };
     const clipFast: SceneClipV1 = { ...clipBase, playbackRate: 2.0 };
-    const renderRest = renderHeadlessScene3D({ scene: docCatmull, width: 120, height: 120, frameIndex: 0, frameRate: rate, clip: clipBase });
-    const renderMidBase = renderHeadlessScene3D({ scene: docCatmull, width: 120, height: 120, frameIndex: 6, frameRate: rate, clip: clipBase });
-    const renderMidFast = renderHeadlessScene3D({ scene: docCatmull, width: 120, height: 120, frameIndex: 6, frameRate: rate, clip: clipFast });
-    const renderMidStep = renderHeadlessScene3D({ scene: docStep, width: 120, height: 120, frameIndex: 5, frameRate: rate, clip: clipBase });
-    const renderMidCatmull = renderHeadlessScene3D({ scene: docCatmull, width: 120, height: 120, frameIndex: 5, frameRate: rate, clip: clipBase });
+    const renderRest = renderHeadlessScene3D({
+      scene: docCatmull,
+      width: 120,
+      height: 120,
+      frameIndex: 0,
+      frameRate: rate,
+      clip: clipBase,
+    });
+    const renderMidBase = renderHeadlessScene3D({
+      scene: docCatmull,
+      width: 120,
+      height: 120,
+      frameIndex: 6,
+      frameRate: rate,
+      clip: clipBase,
+    });
+    const renderMidFast = renderHeadlessScene3D({
+      scene: docCatmull,
+      width: 120,
+      height: 120,
+      frameIndex: 6,
+      frameRate: rate,
+      clip: clipFast,
+    });
+    const renderMidStep = renderHeadlessScene3D({
+      scene: docStep,
+      width: 120,
+      height: 120,
+      frameIndex: 5,
+      frameRate: rate,
+      clip: clipBase,
+    });
+    const renderMidCatmull = renderHeadlessScene3D({
+      scene: docCatmull,
+      width: 120,
+      height: 120,
+      frameIndex: 5,
+      frameRate: rate,
+      clip: clipBase,
+    });
 
     expect(renderRest.nodeSamples[built.meshNodeId]!.renderedPixelCount).toBeGreaterThan(200);
     expect(renderMidBase.pixels).not.toEqual(renderRest.pixels);
     expect(renderMidFast.pixels).not.toEqual(renderMidBase.pixels);
     expect(renderMidCatmull.pixels).not.toEqual(renderMidStep.pixels);
-    expect(evaluateSceneClipAtRationalFrame(docCatmull, clipFast, 6, rate).timing.sourceTimeSec).toBeCloseTo(0.5, 4);
+    expect(
+      evaluateSceneClipAtRationalFrame(docCatmull, clipFast, 6, rate).timing.sourceTimeSec,
+    ).toBeCloseTo(0.5, 4);
   });
 
   it('honors SceneClipV1.take isolation, camera override, and halo-free transparent RGBA compositing', () => {

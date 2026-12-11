@@ -46,10 +46,45 @@ if (!existsSync(standaloneExe)) {
     !stderr.includes('[joy-desktop] packaged renderer smoke failed');
 
   if (passed) {
-    console.log(
-      '[smoke-standalone] Native joy-media.exe standalone smoke test PASSED with exit code 0!',
+    const standaloneCli = resolve(
+      desktopRoot,
+      'dist',
+      'joy-media-win32-x64',
+      'bin',
+      'joy-media.cmd',
     );
-    process.exitCode = 0;
+    const skillsResult = spawnSync(
+      'cmd.exe',
+      ['/d', '/s', '/c', `"${standaloneCli}" skills list --json`],
+      {
+        cwd: resolve(desktopRoot, 'dist', 'joy-media-win32-x64'),
+        env: { ...process.env, NODE_ENV: 'production' },
+        encoding: 'utf8',
+        timeout: 15000,
+      },
+    );
+    let skillsPayload = null;
+    try {
+      skillsPayload = JSON.parse((skillsResult.stdout ?? '').trim());
+    } catch {
+      skillsPayload = null;
+    }
+    if (
+      skillsResult.status !== 0 ||
+      !skillsPayload?.ok ||
+      !Array.isArray(skillsPayload?.skills) ||
+      skillsPayload.skills.length !== 3
+    ) {
+      process.stderr.write(skillsResult.stderr ?? '');
+      fail(
+        `[smoke-standalone] Packaged CLI 'joy-media skills list --json' check FAILED (status: ${skillsResult.status}).`,
+      );
+    } else {
+      console.log(
+        '[smoke-standalone] Native joy-media.exe + packaged CLI skills smoke test PASSED with exit code 0!',
+      );
+      process.exitCode = 0;
+    }
   } else {
     process.stderr.write(stderr);
     fail(`[smoke-standalone] Standalone smoke test FAILED (status: ${result.status}).`);

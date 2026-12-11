@@ -127,17 +127,34 @@ describe('nested timeline playback projection', () => {
 
   it('refuses an end trim even when all remap keyframes fit inside the projected duration', () => {
     const base = emptySpikeProject({ durationUs: 10_000_000 });
-    const child = withClips({ ...base, rootCompositionId: 'child', compositions: {
-      child: { ...base.compositions.root!, id: 'child' },
-    } }, 'track-0', [makeVideoClip('end-after-keys', 0, 10_000_000, {
-      timeRemap: { version: 2, direction: 'forward', keyframes: [
-        { timeUs: 0, sourceTimeUs: 0, interpolation: 'hold' },
-        { timeUs: 1_000_000, sourceTimeUs: 1_000_000, interpolation: 'hold' },
-      ] },
-    })]).compositions.child!;
-    const root = withClips(base, 'track-0', [makeCompositionClip('compound', 0, 8_000_000, 'child')]);
-    expect(() => flattenRootTimelineVideoClips({ ...root, compositions: { ...root.compositions, child } }))
-      .toThrow(/clipped time remap.*end-after-keys/i);
+    const child = withClips(
+      {
+        ...base,
+        rootCompositionId: 'child',
+        compositions: {
+          child: { ...base.compositions.root!, id: 'child' },
+        },
+      },
+      'track-0',
+      [
+        makeVideoClip('end-after-keys', 0, 10_000_000, {
+          timeRemap: {
+            version: 2,
+            direction: 'forward',
+            keyframes: [
+              { timeUs: 0, sourceTimeUs: 0, interpolation: 'hold' },
+              { timeUs: 1_000_000, sourceTimeUs: 1_000_000, interpolation: 'hold' },
+            ],
+          },
+        }),
+      ],
+    ).compositions.child!;
+    const root = withClips(base, 'track-0', [
+      makeCompositionClip('compound', 0, 8_000_000, 'child'),
+    ]);
+    expect(() =>
+      flattenRootTimelineVideoClips({ ...root, compositions: { ...root.compositions, child } }),
+    ).toThrow(/clipped time remap.*end-after-keys/i);
   });
 
   it.each([
@@ -571,20 +588,50 @@ describe('nested timeline playback projection', () => {
 
 describe('EDIT-01-T2 rational nested, multicam, speed and marker snapping', () => {
   const target = { compositionId: 'root', trackId: 'track-0' };
-  for (const rate of [{ num: 24000, den: 1001 }, { num: 30000, den: 1001 }, { num: 25, den: 1 }]) {
+  for (const rate of [
+    { num: 24000, den: 1001 },
+    { num: 30000, den: 1001 },
+    { num: 25, den: 1 },
+  ]) {
     const { num, den } = rate;
     const frame = (n: number) => frameStartUs(n, rate);
     const onGrid = (timeUs: number) => frame(frameIndexAtUs(timeUs, rate)) === timeUs;
-    const composition = (id: string, durationUs: number, clips: SpikeProject['compositions'][string]['tracks'][number]['clips'], locked = false) => ({
-      id, name: id, width: 1920, height: 1080, frameRate: rate, durationUs,
-      tracks: [{ id: 'track-0', kind: 'video' as const, family: 'visual' as const, order: 0, enabled: true, ...(locked ? { locked: true } : {}), clips }],
+    const composition = (
+      id: string,
+      durationUs: number,
+      clips: SpikeProject['compositions'][string]['tracks'][number]['clips'],
+      locked = false,
+    ) => ({
+      id,
+      name: id,
+      width: 1920,
+      height: 1080,
+      frameRate: rate,
+      durationUs,
+      tracks: [
+        {
+          id: 'track-0',
+          kind: 'video' as const,
+          family: 'visual' as const,
+          order: 0,
+          enabled: true,
+          ...(locked ? { locked: true } : {}),
+          clips,
+        },
+      ],
     });
     const project = (compositions: SpikeProject['compositions']): SpikeProject => ({
-      schemaVersion: 0, id: 'synthetic-edit01-t2', rootCompositionId: 'root', compositions,
+      schemaVersion: 0,
+      id: 'synthetic-edit01-t2',
+      rootCompositionId: 'root',
+      compositions,
     });
     const rootClips = (value: SpikeProject) =>
       Object.fromEntries(value.compositions.root!.tracks[0]!.clips.map((clip) => [clip.id, clip]));
-    const assertUndoRedo = (before: SpikeProject, result: { project: SpikeProject; record: Parameters<typeof applyRecordedTransaction>[1] }) => {
+    const assertUndoRedo = (
+      before: SpikeProject,
+      result: { project: SpikeProject; record: Parameters<typeof applyRecordedTransaction>[1] },
+    ) => {
       const undone = applyRecordedTransaction(result.project, result.record, 'undo');
       expect(undone).toEqual(before);
       expect(applyRecordedTransaction(undone, result.record, 'redo')).toEqual(result.project);
@@ -596,13 +643,32 @@ describe('EDIT-01-T2 rational nested, multicam, speed and marker snapping', () =
 
     const angle = (id: string, durationUs = frame(300)) =>
       composition(id, durationUs, [
-        { kind: 'video', id: `${id}-take`, assetId: `${id}-asset`, startUs: 0, durationUs, sourceInUs: 0 },
+        {
+          kind: 'video',
+          id: `${id}-take`,
+          assetId: `${id}-asset`,
+          startUs: 0,
+          durationUs,
+          sourceInUs: 0,
+        },
       ]);
     const multicam = (locked = false) =>
       project({
-        root: composition('root', frame(400), [
-          { kind: 'composition', id: 'mc', compositionId: 'camA', startUs: frame(10), durationUs: frame(130) - frame(10), childOffsetUs: frame(20) },
-        ], locked),
+        root: composition(
+          'root',
+          frame(400),
+          [
+            {
+              kind: 'composition',
+              id: 'mc',
+              compositionId: 'camA',
+              startUs: frame(10),
+              durationUs: frame(130) - frame(10),
+              childOffsetUs: frame(20),
+            },
+          ],
+          locked,
+        ),
         camA: angle('camA'),
         camB: angle('camB'),
         camC: angle('camC'),
@@ -616,52 +682,129 @@ describe('EDIT-01-T2 rational nested, multicam, speed and marker snapping', () =
       expect(validateMulticamGroup(before, group)).toEqual([]);
       const cut = applyMulticamAngleSwitch(before, target, group, 'mc', 50, 'camB', 'mc-b');
       expect(cut.record.commands.map(({ type }) => type)).toEqual([
-        'timeline.splitClip', 'timeline.removeClip', 'timeline.insertClip',
+        'timeline.splitClip',
+        'timeline.removeClip',
+        'timeline.insertClip',
       ]);
       expect(rootClips(cut.project)).toMatchObject({
-        mc: { compositionId: 'camA', startUs: frame(10), durationUs: frame(50) - frame(10), childOffsetUs: frame(20) },
-        'mc-b': { compositionId: 'camB', startUs: frame(50), durationUs: frame(130) - frame(50), childOffsetUs: frame(20) + frame(50) - frame(10) },
+        mc: {
+          compositionId: 'camA',
+          startUs: frame(10),
+          durationUs: frame(50) - frame(10),
+          childOffsetUs: frame(20),
+        },
+        'mc-b': {
+          compositionId: 'camB',
+          startUs: frame(50),
+          durationUs: frame(130) - frame(50),
+          childOffsetUs: frame(20) + frame(50) - frame(10),
+        },
       });
       assertUndoRedo(before, cut);
       const lastA = multicamAngleAt(cut.project, target, group, frame(50) - 1)!;
       const firstB = multicamAngleAt(cut.project, target, group, frame(50))!;
       expect(lastA.angleCompositionId).toBe('camA');
-      expect(firstB).toEqual({ clipId: 'mc-b', angleCompositionId: 'camB', childTimeUs: frame(20) + frame(50) - frame(10) });
+      expect(firstB).toEqual({
+        clipId: 'mc-b',
+        angleCompositionId: 'camB',
+        childTimeUs: frame(20) + frame(50) - frame(10),
+      });
       expect(firstB.childTimeUs - lastA.childTimeUs).toBe(1);
 
       const leaves = flattenRootTimelineVideoClips(cut.project);
-      expect(leaves.map(({ id, assetId, startUs, durationUs }) => ({ id, assetId, startUs, durationUs }))).toEqual([
-        { id: 'camA-take', assetId: 'camA-asset', startUs: frame(10), durationUs: frame(50) - frame(10) },
-        { id: 'camB-take', assetId: 'camB-asset', startUs: frame(50), durationUs: frame(130) - frame(50) },
+      expect(
+        leaves.map(({ id, assetId, startUs, durationUs }) => ({
+          id,
+          assetId,
+          startUs,
+          durationUs,
+        })),
+      ).toEqual([
+        {
+          id: 'camA-take',
+          assetId: 'camA-asset',
+          startUs: frame(10),
+          durationUs: frame(50) - frame(10),
+        },
+        {
+          id: 'camB-take',
+          assetId: 'camB-asset',
+          startUs: frame(50),
+          durationUs: frame(130) - frame(50),
+        },
       ]);
-      expect(sourceTimeAtVideoClipTime(leaves[1]!, frame(50))).toBe(sourceTimeAtVideoClipTime(leaves[0]!, frame(50)));
+      expect(sourceTimeAtVideoClipTime(leaves[1]!, frame(50))).toBe(
+        sourceTimeAtVideoClipTime(leaves[0]!, frame(50)),
+      );
 
-      const whole = applyMulticamAngleSwitch(cut.project, target, group, 'mc-b', 50, 'camC', 'unused');
-      expect(whole.record.commands.map(({ type }) => type)).toEqual(['timeline.removeClip', 'timeline.insertClip']);
-      expect(rootClips(whole.project)['mc-b']).toMatchObject({ compositionId: 'camC', childOffsetUs: frame(20) + frame(50) - frame(10) });
+      const whole = applyMulticamAngleSwitch(
+        cut.project,
+        target,
+        group,
+        'mc-b',
+        50,
+        'camC',
+        'unused',
+      );
+      expect(whole.record.commands.map(({ type }) => type)).toEqual([
+        'timeline.removeClip',
+        'timeline.insertClip',
+      ]);
+      expect(rootClips(whole.project)['mc-b']).toMatchObject({
+        compositionId: 'camC',
+        childOffsetUs: frame(20) + frame(50) - frame(10),
+      });
       assertUndoRedo(cut.project, whole);
     });
 
     it(`refuses invalid multicam switches without mutating at ${num}/${den}`, () => {
       const before = multicam();
       const snapshot = structuredClone(before);
-      expect(() => applyMulticamAngleSwitch(before, target, group, 'mc', 50, 'camA', 'x')).toThrow(/already shows/);
-      expect(() => applyMulticamAngleSwitch(before, target, group, 'mc', 50, 'camShort', 'x')).toThrow(/not an angle/);
-      expect(() => applyMulticamAngleSwitch(before, target, group, 'mc', 130, 'camB', 'x')).toThrow(/inside the clip/);
-      expect(() => applyMulticamAngleSwitch(before, target, group, 'mc', 50, 'camB', 'mc')).toThrow(/already exists/);
+      expect(() => applyMulticamAngleSwitch(before, target, group, 'mc', 50, 'camA', 'x')).toThrow(
+        /already shows/,
+      );
+      expect(() =>
+        applyMulticamAngleSwitch(before, target, group, 'mc', 50, 'camShort', 'x'),
+      ).toThrow(/not an angle/);
+      expect(() => applyMulticamAngleSwitch(before, target, group, 'mc', 130, 'camB', 'x')).toThrow(
+        /inside the clip/,
+      );
+      expect(() => applyMulticamAngleSwitch(before, target, group, 'mc', 50, 'camB', 'mc')).toThrow(
+        /already exists/,
+      );
       const mixed = { id: 'mixed', angleCompositionIds: ['camA', 'camShort'] };
-      expect(validateMulticamGroup(before, mixed)).toEqual(['multicam angle "camShort" has a different duration']);
-      expect(() => applyMulticamAngleSwitch(before, target, mixed, 'mc', 50, 'camShort', 'x')).toThrow(/different duration/);
+      expect(validateMulticamGroup(before, mixed)).toEqual([
+        'multicam angle "camShort" has a different duration',
+      ]);
+      expect(() =>
+        applyMulticamAngleSwitch(before, target, mixed, 'mc', 50, 'camShort', 'x'),
+      ).toThrow(/different duration/);
       const locked = multicam(true);
-      expect(() => applyMulticamAngleSwitch(locked, target, group, 'mc', 50, 'camB', 'x')).toThrow(/locked/);
+      expect(() => applyMulticamAngleSwitch(locked, target, group, 'mc', 50, 'camB', 'x')).toThrow(
+        /locked/,
+      );
       expect(before).toEqual(snapshot);
     });
 
     const speedProject = () =>
       project({
         root: composition('root', frame(400), [
-          { kind: 'video', id: 'v', assetId: 'clip', startUs: 0, durationUs: frame(48), sourceInUs: frame(100) },
-          { kind: 'video', id: 'n', assetId: 'next', startUs: frame(100), durationUs: frame(130) - frame(100), sourceInUs: 0 },
+          {
+            kind: 'video',
+            id: 'v',
+            assetId: 'clip',
+            startUs: 0,
+            durationUs: frame(48),
+            sourceInUs: frame(100),
+          },
+          {
+            kind: 'video',
+            id: 'n',
+            assetId: 'next',
+            startUs: frame(100),
+            durationUs: frame(130) - frame(100),
+            sourceInUs: 0,
+          },
         ]),
       });
 
@@ -677,39 +820,94 @@ describe('EDIT-01-T2 rational nested, multicam, speed and marker snapping', () =
       expect(rootClips(slow.project).v!.durationUs).toBeLessThanOrEqual(frame(96));
       assertUndoRedo(before, slow);
 
-      const hold = applyRationalFreezeFrame(before, target, 'v', 12, 5, { freezeClipId: 'hold', rightClipId: 'v-tail' });
+      const hold = applyRationalFreezeFrame(before, target, 'v', 12, 5, {
+        freezeClipId: 'hold',
+        rightClipId: 'v-tail',
+      });
       expect(rootClips(hold.project)).toMatchObject({
         v: { startUs: 0, durationUs: frame(12), sourceInUs: frame(100) },
-        hold: { startUs: frame(12), durationUs: frame(17) - frame(12), sourceInUs: frame(100) + frame(12), playbackRate: 0 },
-        'v-tail': { startUs: frame(17), durationUs: frame(53) - frame(17), sourceInUs: frame(100) + frame(12) },
+        hold: {
+          startUs: frame(12),
+          durationUs: frame(17) - frame(12),
+          sourceInUs: frame(100) + frame(12),
+          playbackRate: 0,
+        },
+        'v-tail': {
+          startUs: frame(17),
+          durationUs: frame(53) - frame(17),
+          sourceInUs: frame(100) + frame(12),
+        },
         n: { startUs: frame(105), durationUs: frame(135) - frame(105) },
       });
       assertUndoRedo(before, hold);
 
-      const fastHold = applyRationalFreezeFrame(fast.project, target, 'v', 6, 3, { freezeClipId: 'hold', rightClipId: 'v-tail' });
-      expect(rootClips(fastHold.project).hold).toMatchObject({ sourceInUs: frame(100) + Math.round(frame(6) * 2), playbackRate: 0 });
+      const fastHold = applyRationalFreezeFrame(fast.project, target, 'v', 6, 3, {
+        freezeClipId: 'hold',
+        rightClipId: 'v-tail',
+      });
+      expect(rootClips(fastHold.project).hold).toMatchObject({
+        sourceInUs: frame(100) + Math.round(frame(6) * 2),
+        playbackRate: 0,
+      });
       assertUndoRedo(fast.project, fastHold);
 
       expect(() => applyRationalClipRate(hold.project, target, 'hold', 2)).toThrow(/freeze/);
-      expect(() => applyRationalFreezeFrame(before, target, 'v', 0, 5, { freezeClipId: 'h', rightClipId: 't' })).toThrow(/strictly inside/);
-      expect(() => applyRationalFreezeFrame(before, target, 'v', 12, 0, { freezeClipId: 'h', rightClipId: 't' })).toThrow(/positive whole frame/);
-      expect(() => applyRationalFreezeFrame(before, target, 'v', 12, 5, { freezeClipId: 'n', rightClipId: 't' })).toThrow(/already exists/);
+      expect(() =>
+        applyRationalFreezeFrame(before, target, 'v', 0, 5, {
+          freezeClipId: 'h',
+          rightClipId: 't',
+        }),
+      ).toThrow(/strictly inside/);
+      expect(() =>
+        applyRationalFreezeFrame(before, target, 'v', 12, 0, {
+          freezeClipId: 'h',
+          rightClipId: 't',
+        }),
+      ).toThrow(/positive whole frame/);
+      expect(() =>
+        applyRationalFreezeFrame(before, target, 'v', 12, 5, {
+          freezeClipId: 'n',
+          rightClipId: 't',
+        }),
+      ).toThrow(/already exists/);
       expect(before).toEqual(speedProject());
     });
 
     it(`projects speed, reverse and freeze leaves through a compound frame-exactly at ${num}/${den}`, () => {
-      const hold = applyRationalFreezeFrame(applyRationalClipRate(speedProject(), target, 'v', 2).project, target, 'v', 6, 3, {
-        freezeClipId: 'hold', rightClipId: 'v-tail',
-      }).project;
+      const hold = applyRationalFreezeFrame(
+        applyRationalClipRate(speedProject(), target, 'v', 2).project,
+        target,
+        'v',
+        6,
+        3,
+        {
+          freezeClipId: 'hold',
+          rightClipId: 'v-tail',
+        },
+      ).project;
       const child = hold.compositions.root!;
       const reversedChild = {
         ...child,
         id: 'child',
-        tracks: [{ ...child.tracks[0]!, clips: child.tracks[0]!.clips.map((clip) => (clip.id === 'n' ? { ...clip, reversed: true, sourceInUs: frame(60) } : clip)) }],
+        tracks: [
+          {
+            ...child.tracks[0]!,
+            clips: child.tracks[0]!.clips.map((clip) =>
+              clip.id === 'n' ? { ...clip, reversed: true, sourceInUs: frame(60) } : clip,
+            ),
+          },
+        ],
       };
       const nested = project({
         root: composition('root', frame(600), [
-          { kind: 'composition', id: 'compound', compositionId: 'child', startUs: frame(40), durationUs: frame(200), childOffsetUs: 0 },
+          {
+            kind: 'composition',
+            id: 'compound',
+            compositionId: 'child',
+            startUs: frame(40),
+            durationUs: frame(200),
+            childOffsetUs: 0,
+          },
         ]),
         child: reversedChild,
       });
@@ -721,12 +919,17 @@ describe('EDIT-01-T2 rational nested, multicam, speed and marker snapping', () =
         if (authored.kind !== 'video') throw new Error('expected video leaf');
         for (let index = 0; index < 400; index++) {
           const childUs = frame(index);
-          if (childUs < authored.startUs || childUs >= authored.startUs + authored.durationUs) continue;
-          expect(sourceTimeAtVideoClipTime(leaf, frame(40) + childUs)).toBe(sourceTimeAtVideoClipTime(authored, childUs));
+          if (childUs < authored.startUs || childUs >= authored.startUs + authored.durationUs)
+            continue;
+          expect(sourceTimeAtVideoClipTime(leaf, frame(40) + childUs)).toBe(
+            sourceTimeAtVideoClipTime(authored, childUs),
+          );
         }
       }
       const holdLeaf = leaves.find(({ id }) => id === 'hold')!;
-      expect(sourceTimeAtVideoClipTime(holdLeaf, holdLeaf.startUs + holdLeaf.durationUs - 1)).toBe(holdLeaf.sourceInUs);
+      expect(sourceTimeAtVideoClipTime(holdLeaf, holdLeaf.startUs + holdLeaf.durationUs - 1)).toBe(
+        holdLeaf.sourceInUs,
+      );
     });
 
     it(`snaps markers and free drags onto the ${num}/${den} grid deterministically`, () => {
@@ -736,7 +939,14 @@ describe('EDIT-01-T2 rational nested, multicam, speed and marker snapping', () =
       expect(reversedAnchors).toEqual(anchors);
       const frameUs = (1_000_000 * den) / num;
       const snap = (rawTimeUs: number, anchorsUs = anchors) =>
-        snapTimelineTimeUs({ rawTimeUs, snapping: true, anchorsUs, frameUs, toleranceUs: frameUs, frameRate: rate });
+        snapTimelineTimeUs({
+          rawTimeUs,
+          snapping: true,
+          anchorsUs,
+          frameUs,
+          toleranceUs: frameUs,
+          frameRate: rate,
+        });
       expect(snap(frame(30) + 100)).toBe(frame(30));
       expect(snap(frame(10) - 400)).toBe(frame(10));
       const tie = (frame(20) + frame(21)) / 2;
@@ -748,7 +958,9 @@ describe('EDIT-01-T2 rational nested, multicam, speed and marker snapping', () =
         expect(Math.abs(snapped - raw)).toBeLessThanOrEqual(frameUs / 2 + 1);
         expect(snap(raw, [])).toBe(snapped);
       }
-      expect(snapTimelineTimeUs({ rawTimeUs: 12_345.6, snapping: false, frameUs, frameRate: rate })).toBe(12_346);
+      expect(
+        snapTimelineTimeUs({ rawTimeUs: 12_345.6, snapping: false, frameUs, frameRate: rate }),
+      ).toBe(12_346);
     });
   }
 });

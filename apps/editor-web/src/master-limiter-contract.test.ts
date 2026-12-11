@@ -166,9 +166,9 @@ describe('master limiter project contract', () => {
         operationDigest: 'disable',
         bundle: { ...bundle, visual: disabledVisual },
       });
-      expect(readSavedProjectHeadFromDatabase(db, projectId)?.bundle.visual.audio?.buses[0]).toEqual(
-        disabledState.buses[0],
-      );
+      expect(
+        readSavedProjectHeadFromDatabase(db, projectId)?.bundle.visual.audio?.buses[0],
+      ).toEqual(disabledState.buses[0]);
 
       const invalidVisual = withProjectAudio(disabledVisual, {
         ...disabledState,

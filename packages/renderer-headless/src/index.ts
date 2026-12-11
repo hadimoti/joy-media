@@ -24,7 +24,15 @@ import {
 import { applyCreativeEffect, type PixelOrigin } from './creative-effects.js';
 import { applyGaussianBlur } from './blur-pixels.js';
 import { gaussianBlurPlan } from '@joy-media/visual-effects/blur-contract';
-import { applyLog100ToRgba, bezierMaskAlpha, bezierMaskGeometry, chromaKeyColor, chromaKeyParams, rectangleMaskAlpha, rectangleMaskGeometry } from '@joy-media/visual-effects';
+import {
+  applyLog100ToRgba,
+  bezierMaskAlpha,
+  bezierMaskGeometry,
+  chromaKeyColor,
+  chromaKeyParams,
+  rectangleMaskAlpha,
+  rectangleMaskGeometry,
+} from '@joy-media/visual-effects';
 
 export const PACKAGE_NAME = '@joy-media/renderer-headless' as const;
 export {
@@ -90,12 +98,19 @@ export function renderHeadlessFrame(frame: RenderFrameIR): HeadlessFrame {
     if (layerNode.kind === 'text')
       drawTextRaw(layerPixels, layerWidth, layerHeight, layerNode, padding > 0);
     else drawSurfaceRaw(layerPixels, layerWidth, layerHeight, layerNode, padding > 0);
-    applyHeadlessEffects(layerPixels, layerWidth, layerHeight, effects, {
-      x: -padding,
-      y: -padding,
-      frameWidth: width,
-      frameHeight: height,
-    }, node);
+    applyHeadlessEffects(
+      layerPixels,
+      layerWidth,
+      layerHeight,
+      effects,
+      {
+        x: -padding,
+        y: -padding,
+        frameWidth: width,
+        frameHeight: height,
+      },
+      node,
+    );
     const nodePixels =
       padding === 0 ? layerPixels : cropFilteredLayer(layerPixels, width, height, padding, node);
     compositeNode(pixels, nodePixels, width, height, node.opacity);
@@ -344,7 +359,7 @@ export function applyHeadlessEffects(
   if (!effects || effects.length === 0) return [];
   const diagnostics: EffectDiagnostic[] = [];
 
-  const input = effects.find(effect => effect.enabled && effect.kind === 'log100-input');
+  const input = effects.find((effect) => effect.enabled && effect.kind === 'log100-input');
   if (input !== undefined) applyLog100ToRgba(pixels);
   for (const effect of effects) {
     if (!effect.enabled) {
@@ -353,13 +368,24 @@ export function applyHeadlessEffects(
     }
     switch (effect.kind) {
       case 'log100-input':
-        diagnostics.push({ instanceId: effect.id, effectId: effect.kind, status: effect === input ? 'applied' : 'bypassed' });
+        diagnostics.push({
+          instanceId: effect.id,
+          effectId: effect.kind,
+          status: effect === input ? 'applied' : 'bypassed',
+        });
         break;
       case 'chroma-key': {
         const params = chromaKeyParams(effect.params);
         for (let i = 0; i < pixels.length; i += 4) {
-          const color = chromaKeyColor(pixels[i]!, pixels[i + 1]!, pixels[i + 2]!, pixels[i + 3]!, params);
-          for (let channel = 0; channel < 4; channel++) pixels[i + channel] = Math.round(color[channel]!);
+          const color = chromaKeyColor(
+            pixels[i]!,
+            pixels[i + 1]!,
+            pixels[i + 2]!,
+            pixels[i + 3]!,
+            params,
+          );
+          for (let channel = 0; channel < 4; channel++)
+            pixels[i + channel] = Math.round(color[channel]!);
         }
         diagnostics.push({ instanceId: effect.id, effectId: effect.kind, status: 'applied' });
         break;
@@ -370,21 +396,42 @@ export function applyHeadlessEffects(
           diagnostics.push({ instanceId: effect.id, effectId: effect.kind, status: 'unsupported' });
           break;
         }
-        const direction = node.kind === 'text'
-          ? resolveParagraphTextDirections(node.text, node.direction ?? 'auto')[0] ?? 'ltr' : 'ltr';
-        const fullBox = node.kind === 'text'
-          ? textPlateBounds(node.text.length * 4, 5, node.align, node.background === undefined ? 0 : 1, direction)
-          : { x: 0, y: 0, width: node.width, height: node.height };
+        const direction =
+          node.kind === 'text'
+            ? (resolveParagraphTextDirections(node.text, node.direction ?? 'auto')[0] ?? 'ltr')
+            : 'ltr';
+        const fullBox =
+          node.kind === 'text'
+            ? textPlateBounds(
+                node.text.length * 4,
+                5,
+                node.align,
+                node.background === undefined ? 0 : 1,
+                direction,
+              )
+            : { x: 0, y: 0, width: node.width, height: node.height };
         const box = cropNodeBox(fullBox, node.transform.crop);
-        const rectangle = effect.kind === 'rectangle-mask' ? rectangleMaskGeometry(effect.params, fullBox.width, fullBox.height) : undefined;
-        const bezier = effect.kind === 'bezier-mask' ? bezierMaskGeometry(effect.params, fullBox.width, fullBox.height) : undefined;
-        for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
-          const local = frameToLocalPoint(node.transform, box, { x: x + origin.x + 0.5, y: y + origin.y + 0.5 });
-          const index = (y * width + x) * 4 + 3;
-          const alpha = bezier === undefined ? rectangleMaskAlpha(rectangle!, local.x - fullBox.x, local.y - fullBox.y)
-            : bezierMaskAlpha(bezier, local.x - fullBox.x, local.y - fullBox.y);
-          pixels[index] = Math.round(pixels[index]! * alpha);
-        }
+        const rectangle =
+          effect.kind === 'rectangle-mask'
+            ? rectangleMaskGeometry(effect.params, fullBox.width, fullBox.height)
+            : undefined;
+        const bezier =
+          effect.kind === 'bezier-mask'
+            ? bezierMaskGeometry(effect.params, fullBox.width, fullBox.height)
+            : undefined;
+        for (let y = 0; y < height; y++)
+          for (let x = 0; x < width; x++) {
+            const local = frameToLocalPoint(node.transform, box, {
+              x: x + origin.x + 0.5,
+              y: y + origin.y + 0.5,
+            });
+            const index = (y * width + x) * 4 + 3;
+            const alpha =
+              bezier === undefined
+                ? rectangleMaskAlpha(rectangle!, local.x - fullBox.x, local.y - fullBox.y)
+                : bezierMaskAlpha(bezier, local.x - fullBox.x, local.y - fullBox.y);
+            pixels[index] = Math.round(pixels[index]! * alpha);
+          }
         diagnostics.push({ instanceId: effect.id, effectId: effect.kind, status: 'applied' });
         break;
       }

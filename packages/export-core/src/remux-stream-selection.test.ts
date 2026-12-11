@@ -5,8 +5,17 @@ import { browserRemuxArgs } from './index.js';
 describe('browser remux stream selection', () => {
   it('remuxes a video-only input without requiring an audio stream', () => {
     const fixture = spawnSync('ffmpeg', [
-      '-v', 'error', '-f', 'lavfi', '-i', 'color=red:s=64x36:r=5:d=1',
-      '-c:v', 'ffv1', '-f', 'matroska', 'pipe:1',
+      '-v',
+      'error',
+      '-f',
+      'lavfi',
+      '-i',
+      'color=red:s=64x36:r=5:d=1',
+      '-c:v',
+      'ffv1',
+      '-f',
+      'matroska',
+      'pipe:1',
     ]);
     expect(fixture.status, fixture.stderr?.toString()).toBe(0);
     const args = [...browserRemuxArgs('pipe:0', 'pipe:1', 5, 5, false)];

@@ -12,10 +12,7 @@ export type StockMediaKind = 'still' | 'footage';
 export type MediaOrientation = 'landscape' | 'portrait' | 'square' | 'any';
 
 export type MediaProvenanceSourceKind =
-  | 'project-owned'
-  | 'licensed-offline-audio'
-  | 'offline-stock'
-  | 'configured-stock-api';
+  'project-owned' | 'licensed-offline-audio' | 'offline-stock' | 'configured-stock-api';
 
 export interface MediaSearchProvenance {
   readonly sourceKind: MediaProvenanceSourceKind;
@@ -300,7 +297,9 @@ export function assetLibraryItemToSearchCandidate(item: AssetLibraryItem): Local
   };
 }
 
-function normalizeKindFilter(kind: MediaSearchKindFilter | undefined): 'video' | 'image' | 'audio' | 'all' {
+function normalizeKindFilter(
+  kind: MediaSearchKindFilter | undefined,
+): 'video' | 'image' | 'audio' | 'all' {
   if (kind === undefined || kind === 'all') return 'all';
   if (kind === 'still') return 'image';
   if (kind === 'footage') return 'video';
@@ -349,7 +348,9 @@ function scoreTokens(query: string, fields: readonly string[]): number {
     }
   }
   if (matched === 0) return 0;
-  const phraseBoost = normalizedJoined.includes(query.normalize('NFC').trim().toLowerCase()) ? 1.5 : 0;
+  const phraseBoost = normalizedJoined.includes(query.normalize('NFC').trim().toLowerCase())
+    ? 1.5
+    : 0;
   return matched / tokens.length + phraseBoost;
 }
 
@@ -463,7 +464,11 @@ export async function searchLocalFirstMedia(
   for (const item of request.localAssets) {
     if (kindFilter !== 'all' && item.kind !== kindFilter) continue;
     const orientation = inferMediaOrientation(item.width, item.height, item.kind);
-    if (orientationFilter !== 'any' && orientation !== 'audio' && orientation !== orientationFilter) {
+    if (
+      orientationFilter !== 'any' &&
+      orientation !== 'audio' &&
+      orientation !== orientationFilter
+    ) {
       continue;
     }
     const textScore = scoreTokens(request.query, [
@@ -502,7 +507,11 @@ export async function searchLocalFirstMedia(
   for (const item of offlinePools) {
     if (kindFilter !== 'all' && item.kind !== kindFilter) continue;
     const orientation = inferMediaOrientation(item.width, item.height, item.kind);
-    if (orientationFilter !== 'any' && orientation !== 'audio' && orientation !== orientationFilter) {
+    if (
+      orientationFilter !== 'any' &&
+      orientation !== 'audio' &&
+      orientation !== orientationFilter
+    ) {
       continue;
     }
     const textScore = scoreTokens(request.query, [item.assetId, item.title, ...item.tags]);
@@ -612,7 +621,8 @@ export async function searchLocalFirstMedia(
             title: item.title,
             orientation: item.orientation,
             tier: 3,
-            score: 1_000 + Math.max(0.1, scoreTokens(request.query, [item.title, item.sourceItemId])),
+            score:
+              1_000 + Math.max(0.1, scoreTokens(request.query, [item.title, item.sourceItemId])),
             downloadUrl: cleanUrl,
             width: item.width,
             height: item.height,
@@ -722,8 +732,7 @@ export function selectClipsByConcept(
       const matchedConcepts = interval.concepts.filter((concept) => {
         const conceptStems = new Set(tokenizeQuery(concept).map(stemToken));
         return queryTokens.some(
-          (token) =>
-            concept.toLowerCase().includes(token) || conceptStems.has(stemToken(token)),
+          (token) => concept.toLowerCase().includes(token) || conceptStems.has(stemToken(token)),
         );
       });
 
@@ -1012,8 +1021,7 @@ function extensionForStockMime(mimeType: string, mediaKind: StockMediaKind): str
 function matchesExpectedMediaSignature(bytes: Uint8Array, mediaKind: StockMediaKind): boolean {
   if (bytes.byteLength < 8) return false;
   if (mediaKind === 'still') {
-    const isPng =
-      bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
+    const isPng = bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
     const isJpeg = bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
     const isWebp =
       bytes.byteLength >= 12 &&
@@ -1027,7 +1035,12 @@ function matchesExpectedMediaSignature(bytes: Uint8Array, mediaKind: StockMediaK
       bytes[11] === 0x50;
     return isPng || isJpeg || isWebp;
   }
-  const isMp4 = bytes.byteLength >= 12 && bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70;
+  const isMp4 =
+    bytes.byteLength >= 12 &&
+    bytes[4] === 0x66 &&
+    bytes[5] === 0x74 &&
+    bytes[6] === 0x79 &&
+    bytes[7] === 0x70;
   const isWebm = bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3;
   return isMp4 || isWebm;
 }

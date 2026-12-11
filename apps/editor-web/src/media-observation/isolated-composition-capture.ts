@@ -1,5 +1,11 @@
 import { seedSceneVariables } from '../seed-scene-text.js';
-import type { ColorGradeIR, EffectInstanceIR, RenderFrameIR, RenderNode, VideoFrameNode } from '@joy-media/render-ir';
+import type {
+  ColorGradeIR,
+  EffectInstanceIR,
+  RenderFrameIR,
+  RenderNode,
+  VideoFrameNode,
+} from '@joy-media/render-ir';
 import { validateRenderFrameIR } from '@joy-media/render-ir';
 import { evaluateCameraExpressionTransform } from '@joy-media/evaluator';
 import {
@@ -402,7 +408,8 @@ export function createIsolatedCompositionCapture(
         occ.objectId === undefined
           ? undefined
           : rawFrame.nodes.find(
-              (node): node is VideoFrameNode => node.kind === 'video-frame' && node.id === occ.objectId,
+              (node): node is VideoFrameNode =>
+                node.kind === 'video-frame' && node.id === occ.objectId,
             );
       fullTargetSizedNodeIds.add(extraId);
       extraSceneNodes.push({
@@ -685,13 +692,7 @@ export function createIsolatedCompositionCapture(
           nodes.push(
             videoFrameNodeFromDecoded(
               {
-                ...videoClipSpecAt(
-                  visualProject,
-                  timelineProject,
-                  clip,
-                  timeUs,
-                  rootHeight,
-                ),
+                ...videoClipSpecAt(visualProject, timelineProject, clip, timeUs, rootHeight),
                 id: nodeId,
               },
               {
@@ -713,13 +714,7 @@ export function createIsolatedCompositionCapture(
           nodes.push(
             videoFrameNodeFromDecoded(
               {
-                ...videoClipSpecAt(
-                  visualProject,
-                  timelineProject,
-                  clip,
-                  timeUs,
-                  rootHeight,
-                ),
+                ...videoClipSpecAt(visualProject, timelineProject, clip, timeUs, rootHeight),
                 id: nodeId,
               },
               {
@@ -848,12 +843,21 @@ export function createIsolatedCompositionCapture(
     ]);
     assertOpen(signal);
     if (input.rejectExplicitHdr !== undefined && asset?.kind === 'video') {
-      const transfer = await runExportPreloadStage('checking source color',
-        stageSignal => explicitHdrTransfer(blob, stageSignal), signal, EXPORT_PRELOAD_TIMEOUT_MS);
+      const transfer = await runExportPreloadStage(
+        'checking source color',
+        (stageSignal) => explicitHdrTransfer(blob, stageSignal),
+        signal,
+        EXPORT_PRELOAD_TIMEOUT_MS,
+      );
       assertOpen(signal);
       if (transfer !== undefined) {
-        const target = input.rejectExplicitHdr === 'srgb' ? 'SDR BT.709 primaries with sRGB transfer' : 'SDR BT.709';
-        throw new Error(`This ${transfer.toUpperCase()} video cannot preserve HDR in the ${target} export. HDR conversion is not supported.`);
+        const target =
+          input.rejectExplicitHdr === 'srgb'
+            ? 'SDR BT.709 primaries with sRGB transfer'
+            : 'SDR BT.709';
+        throw new Error(
+          `This ${transfer.toUpperCase()} video cannot preserve HDR in the ${target} export. HDR conversion is not supported.`,
+        );
       }
     }
     // The detached route exposes the loaded media duration before a projected seek.

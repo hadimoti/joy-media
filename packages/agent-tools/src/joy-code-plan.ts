@@ -1175,9 +1175,16 @@ function readSceneCameraSpec(
   const pos = raw.position;
   const tgt = raw.target;
   const isVec3 = (v: unknown): v is readonly [number, number, number] =>
-    Array.isArray(v) && v.length === 3 && v.every((n) => typeof n === 'number' && Number.isFinite(n));
+    Array.isArray(v) &&
+    v.length === 3 &&
+    v.every((n) => typeof n === 'number' && Number.isFinite(n));
   if (!isVec3(pos) || !isVec3(tgt)) {
-    error(errors, 'invalid-camera', 'camera requires finite 3-tuples for position and target', path);
+    error(
+      errors,
+      'invalid-camera',
+      'camera requires finite 3-tuples for position and target',
+      path,
+    );
     return undefined;
   }
   if (Math.hypot(pos[0] - tgt[0], pos[1] - tgt[1], pos[2] - tgt[2]) <= 1e-5) {
@@ -1186,7 +1193,12 @@ function readSceneCameraSpec(
   }
   let fovDeg: number | undefined;
   if (raw.fovDeg !== undefined) {
-    if (typeof raw.fovDeg !== 'number' || !Number.isFinite(raw.fovDeg) || raw.fovDeg <= 0 || raw.fovDeg >= 180) {
+    if (
+      typeof raw.fovDeg !== 'number' ||
+      !Number.isFinite(raw.fovDeg) ||
+      raw.fovDeg <= 0 ||
+      raw.fovDeg >= 180
+    ) {
       error(errors, 'invalid-camera', 'camera fovDeg must be between 0 and 180', path + '.fovDeg');
       return undefined;
     }
@@ -1226,7 +1238,10 @@ function readSceneTakeSpec(
   if (raw.loopDurationUs !== undefined) {
     loopDurationUs = readPositiveInteger(raw, 'loopDurationUs', errors, path);
   }
-  if (animationId === undefined || (raw.loopDurationUs !== undefined && loopDurationUs === undefined)) {
+  if (
+    animationId === undefined ||
+    (raw.loopDurationUs !== undefined && loopDurationUs === undefined)
+  ) {
     return undefined;
   }
   return {
@@ -1263,7 +1278,14 @@ function parseScenePlacementOperation(
   ];
   const specificKeys =
     kind === 'scene.importAndPlace'
-      ? ['glbPath', 'scultaSource', 'scultaInlineSource', 'presetFallback', 'expectedSha256', 'sceneId']
+      ? [
+          'glbPath',
+          'scultaSource',
+          'scultaInlineSource',
+          'presetFallback',
+          'expectedSha256',
+          'sceneId',
+        ]
       : kind === 'scene.placeScene'
         ? ['sceneId', 'activeCameraNodeId']
         : ['presetId', 'sceneId'];
@@ -1275,16 +1297,27 @@ function parseScenePlacementOperation(
   const compositionId =
     value.compositionId === undefined ? undefined : readId(value, 'compositionId', errors, path);
   const sourceInUs =
-    value.sourceInUs === undefined ? undefined : readNonNegativeInteger(value, 'sourceInUs', errors, path);
+    value.sourceInUs === undefined
+      ? undefined
+      : readNonNegativeInteger(value, 'sourceInUs', errors, path);
   const camera = readSceneCameraSpec(value.camera, errors, path + '.camera');
   const lighting = readSceneLightingSpec(value.lighting, errors, path + '.lighting');
   const take = readSceneTakeSpec(value.take, errors, path + '.take');
   let playbackMode: 'clamp' | 'hold' | 'loop' | undefined;
   if (value.playbackMode !== undefined) {
-    if (value.playbackMode === 'clamp' || value.playbackMode === 'hold' || value.playbackMode === 'loop') {
+    if (
+      value.playbackMode === 'clamp' ||
+      value.playbackMode === 'hold' ||
+      value.playbackMode === 'loop'
+    ) {
       playbackMode = value.playbackMode;
     } else {
-      error(errors, 'invalid-playback-mode', 'playbackMode must be clamp, hold, or loop', path + '.playbackMode');
+      error(
+        errors,
+        'invalid-playback-mode',
+        'playbackMode must be clamp, hold, or loop',
+        path + '.playbackMode',
+      );
     }
   }
   const loopDurationUs =
@@ -1313,7 +1346,10 @@ function parseScenePlacementOperation(
   };
 
   if (kind === 'scene.importAndPlace') {
-    const glbPath = value.glbPath === undefined ? undefined : readNonEmptyString(value, 'glbPath', errors, path, 4096);
+    const glbPath =
+      value.glbPath === undefined
+        ? undefined
+        : readNonEmptyString(value, 'glbPath', errors, path, 4096);
     if (
       glbPath !== undefined &&
       (glbPath.includes('\0') ||
@@ -1331,7 +1367,9 @@ function parseScenePlacementOperation(
       );
     }
     const scultaSource =
-      value.scultaSource === undefined ? undefined : readNonEmptyString(value, 'scultaSource', errors, path, 4096);
+      value.scultaSource === undefined
+        ? undefined
+        : readNonEmptyString(value, 'scultaSource', errors, path, 4096);
     if (
       scultaSource !== undefined &&
       (scultaSource.includes('\0') ||
@@ -1388,13 +1426,22 @@ function parseScenePlacementOperation(
     }
     let expectedSha256: string | undefined;
     if (value.expectedSha256 !== undefined) {
-      if (typeof value.expectedSha256 !== 'string' || !/^[0-9a-f]{64}$/iu.test(value.expectedSha256)) {
-        error(errors, 'invalid-sha256', 'expectedSha256 must be a 64-character hex digest', path + '.expectedSha256');
+      if (
+        typeof value.expectedSha256 !== 'string' ||
+        !/^[0-9a-f]{64}$/iu.test(value.expectedSha256)
+      ) {
+        error(
+          errors,
+          'invalid-sha256',
+          'expectedSha256 must be a 64-character hex digest',
+          path + '.expectedSha256',
+        );
       } else {
         expectedSha256 = value.expectedSha256.toLowerCase();
       }
     }
-    const sceneId = value.sceneId === undefined ? undefined : readId(value, 'sceneId', errors, path);
+    const sceneId =
+      value.sceneId === undefined ? undefined : readId(value, 'sceneId', errors, path);
     if (
       targetTrack === undefined ||
       startUs === undefined ||

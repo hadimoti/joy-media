@@ -115,7 +115,8 @@ export function attachCharacterRefToStoryboardCards(
       if (!targets.has(card.id)) return card;
       const existing = card.characterRefs ?? [];
       const filtered = existing.filter(
-        (candidate) => !(candidate.characterId === ref.characterId && candidate.assetId === ref.assetId),
+        (candidate) =>
+          !(candidate.characterId === ref.characterId && candidate.assetId === ref.assetId),
       );
       return { ...card, characterRefs: [...filtered, ref] };
     }),
@@ -137,7 +138,8 @@ export function duplicateStoryboardAsTemplate(
 ): { readonly board: StoryboardV1; readonly cardIdMap: ReadonlyMap<string, string> } {
   const mintCardId =
     options.mintCardId ??
-    ((card: StoryboardCardV1, index: number) => `${options.newBoardId}-shot-${index + 1}-${card.id}`);
+    ((card: StoryboardCardV1, index: number) =>
+      `${options.newBoardId}-shot-${index + 1}-${card.id}`);
   const cardIdMap = new Map<string, string>();
   const cards = board.cards.map((card, index) => {
     const freshId = mintCardId(card, index);

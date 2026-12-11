@@ -94,13 +94,26 @@ describe('CanvasFormatPopover', () => {
 
   it('shows next-export options and explains an unavailable selected codec', () => {
     const markup = renderToStaticMarkup(
-      <CanvasFormatPopover popup={openPopup} width={1920} height={1080} presetId="youtube-1080"
-        onApplyCanvas={() => undefined} onApplyPreset={() => undefined}
-        exportOptions={{ exporting: true, normalizeAudio: true, videoFormat: 'vp9',
+      <CanvasFormatPopover
+        popup={openPopup}
+        width={1920}
+        height={1080}
+        presetId="youtube-1080"
+        onApplyCanvas={() => undefined}
+        onApplyPreset={() => undefined}
+        exportOptions={{
+          exporting: true,
+          normalizeAudio: true,
+          videoFormat: 'vp9',
           codecVerifierAvailable: { hevc: true, vp9: false },
-          onNormalizeAudioChange: () => undefined, onVideoFormatChange: () => undefined,
-          frameRateChoice: 'ntsc', onFrameRateChoiceChange: () => undefined,
-          selectedRanges: true, onSelectedRangesChange: () => undefined }} />,
+          onNormalizeAudioChange: () => undefined,
+          onVideoFormatChange: () => undefined,
+          frameRateChoice: 'ntsc',
+          onFrameRateChoiceChange: () => undefined,
+          selectedRanges: true,
+          onSelectedRangesChange: () => undefined,
+        }}
+      />,
     );
     expect(markup).toContain('>Export options</h3>');
     expect(markup).toContain('Retries keep their original settings.');
@@ -140,9 +153,17 @@ describe('the Format control replaces the old export preset menu', () => {
   });
 
   it('keeps the codec warning live even when the popover is closed', () => {
-    expect(appSource).toContain("exportVideoFormat !== 'h264' && !codecVerifierAvailable[exportVideoFormat]");
-    expect(appSource).toContain('<span className="sr-only" role="status">{codecWarning ?? \'\'}</span>');
-    expect(appSource.indexOf('role="status">{codecWarning')).toBeLessThan(appSource.indexOf('{formatMenu.open && ('));
+    expect(appSource).toContain(
+      "exportVideoFormat !== 'h264' && !codecVerifierAvailable[exportVideoFormat]",
+    );
+    expect(appSource).toMatch(
+      /<span className="sr-only" role="status">\s*\{codecWarning \?\? ''\}\s*<\/span>/,
+    );
+    const statusIndex = appSource.search(
+      /<span className="sr-only" role="status">\s*\{codecWarning/,
+    );
+    expect(statusIndex).toBeGreaterThanOrEqual(0);
+    expect(statusIndex).toBeLessThan(appSource.indexOf('{formatMenu.open && ('));
   });
 
   it('lists presets grouped by shape and keeps the header button and preset icons aligned', () => {

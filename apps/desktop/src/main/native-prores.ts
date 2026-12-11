@@ -4,12 +4,14 @@ import { dirname } from 'node:path';
 
 const MAX_PCM_DECODE_BYTES = 600 * 48_000 * 2 * 2;
 export const PRORES_FILE_LIMIT_BYTES = 32 * 1024 ** 3;
-export const PRORES_CLEANUP_UNCONFIRMED = 'The native ProRes process cleanup could not be confirmed.';
+export const PRORES_CLEANUP_UNCONFIRMED =
+  'The native ProRes process cleanup could not be confirmed.';
 const PRORES_DISK_RESERVE_BYTES = 1024n ** 3n;
 
 /** This is a free-space check, not a reservation against concurrent writers. */
 export function assertProresDiskHeadroom(directory: string, pendingBytes = 0): void {
-  if (!Number.isSafeInteger(pendingBytes) || pendingBytes < 0) throw new Error('Invalid ProRes staging size.');
+  if (!Number.isSafeInteger(pendingBytes) || pendingBytes < 0)
+    throw new Error('Invalid ProRes staging size.');
   let free: bigint;
   try {
     const info = statfsSync(directory, { bigint: true });
@@ -19,7 +21,9 @@ export function assertProresDiskHeadroom(directory: string, pendingBytes = 0): v
     throw new Error('Unable to check free space on the ProRes staging volume.', { cause: error });
   }
   if (free < PRORES_DISK_RESERVE_BYTES + BigInt(pendingBytes))
-    throw new Error('Not enough free space on the ProRes staging volume; keep at least 1 GiB free.');
+    throw new Error(
+      'Not enough free space on the ProRes staging volume; keep at least 1 GiB free.',
+    );
 }
 
 export interface ProresPlan {
@@ -32,34 +36,61 @@ export interface ProresPlan {
 }
 
 /** The arguments are fixed; all paths are private renderer-owned staging paths. */
-async function run(command: string, args: readonly string[], signal: AbortSignal,
-  checkSpace?: () => void): Promise<string> {
+async function run(
+  command: string,
+  args: readonly string[],
+  signal: AbortSignal,
+  checkSpace?: () => void,
+): Promise<string> {
   if (signal.aborted) throw new Error('The native ProRes export was stopped.');
   checkSpace?.();
-  const child = spawn(command, args, { shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(command, args, {
+    shell: false,
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
   let stdout = '';
   let stderr = '';
-  child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
-  child.stdout.on('data', (chunk: string) => { stdout = (stdout + chunk).slice(-1_000_000); });
-  child.stderr.on('data', (chunk: string) => { stderr = (stderr + chunk).slice(-8000); });
+  child.stdout.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
+  child.stdout.on('data', (chunk: string) => {
+    stdout = (stdout + chunk).slice(-1_000_000);
+  });
+  child.stderr.on('data', (chunk: string) => {
+    stderr = (stderr + chunk).slice(-8000);
+  });
   let cleanupTimer: ReturnType<typeof setTimeout> | undefined;
   let rejectUnconfirmed: (error: Error) => void = () => undefined;
-  const unconfirmed = new Promise<never>((_resolve, reject) => { rejectUnconfirmed = reject; });
+  const unconfirmed = new Promise<never>((_resolve, reject) => {
+    rejectUnconfirmed = reject;
+  });
   const stop = () => {
     child.kill();
-    cleanupTimer ??= setTimeout(() => rejectUnconfirmed(
-      new Error(PRORES_CLEANUP_UNCONFIRMED)), 3000);
+    cleanupTimer ??= setTimeout(
+      () => rejectUnconfirmed(new Error(PRORES_CLEANUP_UNCONFIRMED)),
+      3000,
+    );
   };
   let spaceError: unknown;
-  const spaceTimer = checkSpace === undefined ? undefined : setInterval(() => {
-    try { checkSpace(); } catch (error) { spaceError = error; stop(); }
-  }, 250);
+  const spaceTimer =
+    checkSpace === undefined
+      ? undefined
+      : setInterval(() => {
+          try {
+            checkSpace();
+          } catch (error) {
+            spaceError = error;
+            stop();
+          }
+        }, 250);
   signal.addEventListener('abort', stop, { once: true });
   if (signal.aborted) stop();
   let spawnError: Error | undefined;
   try {
     const closed = new Promise<number | null>((resolve) => {
-      child.once('error', (error) => { spawnError = error; });
+      child.once('error', (error) => {
+        spawnError = error;
+      });
       child.once('close', resolve);
     });
     const code = await Promise.race([closed, unconfirmed]);
@@ -77,46 +108,122 @@ async function run(command: string, args: readonly string[], signal: AbortSignal
 
 /** Encode alpha-bearing PNG frames with stereo float PCM and verify the complete MOV. */
 export async function encodeNativeProres(
-  frames: string, pcm: string, output: string, plan: ProresPlan, signal: AbortSignal,
+  frames: string,
+  pcm: string,
+  output: string,
+  plan: ProresPlan,
+  signal: AbortSignal,
 ): Promise<Record<string, unknown>> {
   const { width, height, frameCount, rate, audioFrames, durationUs } = plan;
-  if (![width, height, frameCount, rate.num, rate.den, audioFrames, durationUs].every((n) => Number.isSafeInteger(n) && n > 0) ||
-    width * height > 1920 * 1080 || frameCount > 72_000 || rate.num / rate.den > 120 || audioFrames > 600 * 48000 ||
-    Math.abs(audioFrames - Math.round(durationUs * 48000 / 1_000_000)) > 1 ||
-    Math.abs(durationUs - frameCount * rate.den * 1_000_000 / rate.num) > Math.ceil(rate.den * 1_000_000 / rate.num))
+  if (
+    ![width, height, frameCount, rate.num, rate.den, audioFrames, durationUs].every(
+      (n) => Number.isSafeInteger(n) && n > 0,
+    ) ||
+    width * height > 1920 * 1080 ||
+    frameCount > 72_000 ||
+    rate.num / rate.den > 120 ||
+    audioFrames > 600 * 48000 ||
+    Math.abs(audioFrames - Math.round((durationUs * 48000) / 1_000_000)) > 1 ||
+    Math.abs(durationUs - (frameCount * rate.den * 1_000_000) / rate.num) >
+      Math.ceil((rate.den * 1_000_000) / rate.num)
+  )
     throw new Error('Invalid ProRes render plan.');
   const sizeLimitError = 'The ProRes MOV exceeded its 32 GiB output limit.';
-  try { await run('ffmpeg', ['-nostdin', '-v', 'error', '-n', '-f', 'image2pipe', '-framerate', `${rate.num}/${rate.den}`,
-    '-c:v', 'png', '-i', frames, '-f', 'f32le', '-ar', '48000', '-ac', '2', '-i', pcm,
-    // Both finite staged inputs must reach EOF; -frames:v stops PCM muxing early.
-    '-map', '0:v:0', '-map', '1:a:0',
-    // Renderer PNGs contain sRGB values. Convert only the RGB-to-YUV matrix and
-    // range; retain the sRGB transfer rather than relabeling it as BT.709.
-    '-vf', 'scale=in_range=full:out_range=tv:out_color_matrix=bt709,setparams=range=limited:color_primaries=bt709:color_trc=iec61966-2-1:colorspace=bt709',
-    '-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709',
-    '-color_trc', 'iec61966-2-1', '-movflags', '+write_colr',
-    '-c:v', 'prores_ks', '-profile:v', '4', '-pix_fmt', 'yuva444p10le', '-alpha_bits', '16',
-    '-c:a', 'pcm_s24le', '-fs', String(PRORES_FILE_LIMIT_BYTES), '-f', 'mov', output], signal,
-    () => assertProresDiskHeadroom(dirname(output))); }
-  catch (error) {
-    if (error instanceof Error && (error.message === PRORES_CLEANUP_UNCONFIRMED ||
-      error.message === 'The native ProRes export was stopped.')) throw error;
+  try {
+    await run(
+      'ffmpeg',
+      [
+        '-nostdin',
+        '-v',
+        'error',
+        '-n',
+        '-f',
+        'image2pipe',
+        '-framerate',
+        `${rate.num}/${rate.den}`,
+        '-c:v',
+        'png',
+        '-i',
+        frames,
+        '-f',
+        'f32le',
+        '-ar',
+        '48000',
+        '-ac',
+        '2',
+        '-i',
+        pcm,
+        // Both finite staged inputs must reach EOF; -frames:v stops PCM muxing early.
+        '-map',
+        '0:v:0',
+        '-map',
+        '1:a:0',
+        // Renderer PNGs contain sRGB values. Convert only the RGB-to-YUV matrix and
+        // range; retain the sRGB transfer rather than relabeling it as BT.709.
+        '-vf',
+        'scale=in_range=full:out_range=tv:out_color_matrix=bt709,setparams=range=limited:color_primaries=bt709:color_trc=iec61966-2-1:colorspace=bt709',
+        '-color_range',
+        'tv',
+        '-colorspace',
+        'bt709',
+        '-color_primaries',
+        'bt709',
+        '-color_trc',
+        'iec61966-2-1',
+        '-movflags',
+        '+write_colr',
+        '-c:v',
+        'prores_ks',
+        '-profile:v',
+        '4',
+        '-pix_fmt',
+        'yuva444p10le',
+        '-alpha_bits',
+        '16',
+        '-c:a',
+        'pcm_s24le',
+        '-fs',
+        String(PRORES_FILE_LIMIT_BYTES),
+        '-f',
+        'mov',
+        output,
+      ],
+      signal,
+      () => assertProresDiskHeadroom(dirname(output)),
+    );
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message === PRORES_CLEANUP_UNCONFIRMED ||
+        error.message === 'The native ProRes export was stopped.')
+    )
+      throw error;
     let outputBytes = 0;
-    try { outputBytes = statSync(output, { throwIfNoEntry: false })?.size ?? 0; } catch { /* preserve the encoder error */ }
-    if (outputBytes >= PRORES_FILE_LIMIT_BYTES)
-      throw new Error(sizeLimitError, { cause: error });
+    try {
+      outputBytes = statSync(output, { throwIfNoEntry: false })?.size ?? 0;
+    } catch {
+      /* preserve the encoder error */
+    }
+    if (outputBytes >= PRORES_FILE_LIMIT_BYTES) throw new Error(sizeLimitError, { cause: error });
     if (error instanceof Error && /no space left on device|disk full|enospc/iu.test(error.message))
       throw new Error('The ProRes staging volume ran out of disk space.', { cause: error });
     throw error;
   }
   const outputBytes = statSync(output).size;
   if (outputBytes > PRORES_FILE_LIMIT_BYTES) throw new Error(sizeLimitError);
-  try { return (await verifyNativeProres(output, signal, plan)).artifact; }
-  catch (error) {
-    if (error instanceof Error && (error.message === PRORES_CLEANUP_UNCONFIRMED ||
-      error.message === 'The native ProRes export was stopped.')) throw error;
+  try {
+    return (await verifyNativeProres(output, signal, plan)).artifact;
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message === PRORES_CLEANUP_UNCONFIRMED ||
+        error.message === 'The native ProRes export was stopped.')
+    )
+      throw error;
     if (outputBytes >= PRORES_FILE_LIMIT_BYTES - 64 * 1024 * 1024)
-      throw new Error('The ProRes MOV could not be verified near its 32 GiB output limit.', { cause: error });
+      throw new Error('The ProRes MOV could not be verified near its 32 GiB output limit.', {
+        cause: error,
+      });
     throw error;
   }
 }
@@ -133,15 +240,35 @@ export async function verifyNativeProres(
   expected?: ProresPlan,
 ): Promise<NativeProresVerification> {
   const safeInput = [
-    '-protocol_whitelist', 'file', '-f', 'mov', '-enable_drefs', '0', '-use_absolute_path', '0',
+    '-protocol_whitelist',
+    'file',
+    '-f',
+    'mov',
+    '-enable_drefs',
+    '0',
+    '-use_absolute_path',
+    '0',
   ];
-  const json = await run('ffprobe', ['-v', 'error', '-count_frames', '-show_entries',
-    'stream=codec_type,codec_name,codec_tag_string,pix_fmt,width,height,nb_read_frames,r_frame_rate,avg_frame_rate,sample_rate,channels,duration_ts,time_base,color_range,color_space,color_transfer,color_primaries',
-    ...safeInput, '-of', 'json', input], signal);
+  const json = await run(
+    'ffprobe',
+    [
+      '-v',
+      'error',
+      '-count_frames',
+      '-show_entries',
+      'stream=codec_type,codec_name,codec_tag_string,pix_fmt,width,height,nb_read_frames,r_frame_rate,avg_frame_rate,sample_rate,channels,duration_ts,time_base,color_range,color_space,color_transfer,color_primaries',
+      ...safeInput,
+      '-of',
+      'json',
+      input,
+    ],
+    signal,
+  );
   const data = JSON.parse(json) as { streams?: Record<string, unknown>[] };
   const videos = data.streams?.filter((stream) => stream.codec_type === 'video') ?? [];
   const audios = data.streams?.filter((stream) => stream.codec_type === 'audio') ?? [];
-  const video = videos[0]; const audio = audios[0];
+  const video = videos[0];
+  const audio = audios[0];
   const matchesRate = (value: unknown, rate: ProresPlan['rate']) => {
     if (typeof value !== 'string' || !/^\d+\/\d+$/.test(value)) return false;
     const [num, den] = value.split('/').map(BigInt);
@@ -152,71 +279,165 @@ export async function verifyNativeProres(
   const frameCount = Number(video?.nb_read_frames);
   const frameRate = video?.r_frame_rate;
   const audioSamples = Number(audio?.duration_ts);
-  const rateParts = typeof frameRate === 'string' && /^\d+\/\d+$/.test(frameRate)
-    ? frameRate.split('/').map(Number) : [];
+  const rateParts =
+    typeof frameRate === 'string' && /^\d+\/\d+$/.test(frameRate)
+      ? frameRate.split('/').map(Number)
+      : [];
   const rate = { num: rateParts[0] ?? 0, den: rateParts[1] ?? 0 };
-  if (videos.length !== 1 || audios.length !== 1 || video?.codec_name !== 'prores' ||
-    video.codec_tag_string !== 'ap4h' || video.pix_fmt !== 'yuva444p12le' ||
-    !Number.isSafeInteger(width) || (width as number) < 1 ||
-    !Number.isSafeInteger(height) || (height as number) < 1 ||
+  if (
+    videos.length !== 1 ||
+    audios.length !== 1 ||
+    video?.codec_name !== 'prores' ||
+    video.codec_tag_string !== 'ap4h' ||
+    video.pix_fmt !== 'yuva444p12le' ||
+    !Number.isSafeInteger(width) ||
+    (width as number) < 1 ||
+    !Number.isSafeInteger(height) ||
+    (height as number) < 1 ||
     (width as number) * (height as number) > 1920 * 1080 ||
-    !Number.isSafeInteger(frameCount) || frameCount < 1 || frameCount > 72_000 ||
-    !Number.isSafeInteger(audioSamples) || audioSamples < 1 || audioSamples > 600 * 48_000 ||
-    !Number.isSafeInteger(rate.num) || rate.num < 1 || !Number.isSafeInteger(rate.den) || rate.den < 1 ||
-    rate.num / rate.den > 120 || !matchesRate(video.r_frame_rate, rate) || !matchesRate(video.avg_frame_rate, rate) ||
-    audio?.codec_name !== 'pcm_s24le' || Number(audio.sample_rate) !== 48000 || audio.channels !== 2 ||
-    audio.time_base !== '1/48000' || !Number.isSafeInteger(audio.duration_ts) ||
-    (expected !== undefined && (video.color_range !== 'tv' || video.color_space !== 'bt709' ||
-      video.color_transfer !== 'iec61966-2-1' || video.color_primaries !== 'bt709' ||
-      width !== expected.width || height !== expected.height ||
-      frameCount !== expected.frameCount || !matchesRate(video.r_frame_rate, expected.rate) ||
-      !matchesRate(video.avg_frame_rate, expected.rate) || Math.abs(audioSamples - expected.audioFrames) > 1)))
+    !Number.isSafeInteger(frameCount) ||
+    frameCount < 1 ||
+    frameCount > 72_000 ||
+    !Number.isSafeInteger(audioSamples) ||
+    audioSamples < 1 ||
+    audioSamples > 600 * 48_000 ||
+    !Number.isSafeInteger(rate.num) ||
+    rate.num < 1 ||
+    !Number.isSafeInteger(rate.den) ||
+    rate.den < 1 ||
+    rate.num / rate.den > 120 ||
+    !matchesRate(video.r_frame_rate, rate) ||
+    !matchesRate(video.avg_frame_rate, rate) ||
+    audio?.codec_name !== 'pcm_s24le' ||
+    Number(audio.sample_rate) !== 48000 ||
+    audio.channels !== 2 ||
+    audio.time_base !== '1/48000' ||
+    !Number.isSafeInteger(audio.duration_ts) ||
+    (expected !== undefined &&
+      (video.color_range !== 'tv' ||
+        video.color_space !== 'bt709' ||
+        video.color_transfer !== 'iec61966-2-1' ||
+        video.color_primaries !== 'bt709' ||
+        width !== expected.width ||
+        height !== expected.height ||
+        frameCount !== expected.frameCount ||
+        !matchesRate(video.r_frame_rate, expected.rate) ||
+        !matchesRate(video.avg_frame_rate, expected.rate) ||
+        Math.abs(audioSamples - expected.audioFrames) > 1))
+  )
     throw new Error('The ProRes output did not match the planned alpha and audio streams.');
 
-  const pcmBytes = await runDecodedProresPcm([
-    '-v', 'error', '-xerror', ...safeInput, '-i', input,
-    '-map', '0:v:0', '-f', 'null', '-',
-    '-map', '0:a:0', '-ar', '48000', '-ac', '2', '-c:a', 'pcm_s16le', '-f', 's16le', 'pipe:1',
-  ], signal);
+  const pcmBytes = await runDecodedProresPcm(
+    [
+      '-v',
+      'error',
+      '-xerror',
+      ...safeInput,
+      '-i',
+      input,
+      '-map',
+      '0:v:0',
+      '-f',
+      'null',
+      '-',
+      '-map',
+      '0:a:0',
+      '-ar',
+      '48000',
+      '-ac',
+      '2',
+      '-c:a',
+      'pcm_s16le',
+      '-f',
+      's16le',
+      'pipe:1',
+    ],
+    signal,
+  );
   if (pcmBytes === 0 || pcmBytes % 4 !== 0)
     throw new Error('The ProRes MOV did not decode any complete stereo PCM samples.');
   const decodedAudioSamples = pcmBytes / 4;
   if (Math.abs(decodedAudioSamples - audioSamples) > 1)
     throw new Error('The decoded PCM sample count did not match the ProRes MOV audio stream.');
-  await run('ffmpeg', ['-v', 'error', '-xerror', ...safeInput, '-i', input,
-    '-map', '0:v:0', '-vf', 'alphaextract', '-f', 'null', '-'], signal);
+  await run(
+    'ffmpeg',
+    [
+      '-v',
+      'error',
+      '-xerror',
+      ...safeInput,
+      '-i',
+      input,
+      '-map',
+      '0:v:0',
+      '-vf',
+      'alphaextract',
+      '-f',
+      'null',
+      '-',
+    ],
+    signal,
+  );
 
   const normalizedRate = rate.num / rate.den;
-  const durationUs = Math.round(frameCount * rate.den * 1_000_000 / rate.num);
+  const durationUs = Math.round((frameCount * rate.den * 1_000_000) / rate.num);
   const report = {
     container: 'mov',
     durationUs,
     videoTrackCount: 1,
     decodedVideoFrames: frameCount,
-    videoTracks: [{ codec: 'prores', codecTag: 'ap4h', pixelFormat: 'yuva444p12le',
-      alphaDecoded: true, width, height, decodedFrames: frameCount, frameRate: normalizedRate }],
+    videoTracks: [
+      {
+        codec: 'prores',
+        codecTag: 'ap4h',
+        pixelFormat: 'yuva444p12le',
+        alphaDecoded: true,
+        width,
+        height,
+        decodedFrames: frameCount,
+        frameRate: normalizedRate,
+      },
+    ],
     audioTrackCount: 1,
     decodedAudioFrames: decodedAudioSamples,
-    audioTracks: [{ codec: 'pcm_s24le', sampleRate: 48000, channels: 2, decodedFrames: decodedAudioSamples }],
+    audioTracks: [
+      { codec: 'pcm_s24le', sampleRate: 48000, channels: 2, decodedFrames: decodedAudioSamples },
+    ],
   };
   return {
-    artifact: { container: 'mov', videoCodec: 'prores', audioCodec: 'pcm_s24le', alpha: true,
-      width, height, frameRate: normalizedRate, decodedFrames: frameCount,
-      decodedAudioFrames: decodedAudioSamples, sampleRate: 48000, channels: 2 },
+    artifact: {
+      container: 'mov',
+      videoCodec: 'prores',
+      audioCodec: 'pcm_s24le',
+      alpha: true,
+      width,
+      height,
+      frameRate: normalizedRate,
+      decodedFrames: frameCount,
+      decodedAudioFrames: decodedAudioSamples,
+      sampleRate: 48000,
+      channels: 2,
+    },
     report,
   };
 }
 
 async function runDecodedProresPcm(args: readonly string[], signal: AbortSignal): Promise<number> {
   if (signal.aborted) throw new Error('The native ProRes export was stopped.');
-  const child = spawn('ffmpeg', args, { shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn('ffmpeg', args, {
+    shell: false,
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
   let pcmBytes = 0;
   let stderr = '';
   let outputError: Error | undefined;
   let spawnError: Error | undefined;
   let cleanupTimer: ReturnType<typeof setTimeout> | undefined;
   let rejectUnconfirmed: (error: Error) => void = () => undefined;
-  const unconfirmed = new Promise<never>((_resolve, reject) => { rejectUnconfirmed = reject; });
+  const unconfirmed = new Promise<never>((_resolve, reject) => {
+    rejectUnconfirmed = reject;
+  });
   child.stdout.on('data', (chunk: Buffer) => {
     pcmBytes += chunk.byteLength;
     if (pcmBytes > MAX_PCM_DECODE_BYTES) {
@@ -225,17 +446,23 @@ async function runDecodedProresPcm(args: readonly string[], signal: AbortSignal)
     }
   });
   child.stderr.setEncoding('utf8');
-  child.stderr.on('data', (chunk: string) => { stderr = (stderr + chunk).slice(-8000); });
+  child.stderr.on('data', (chunk: string) => {
+    stderr = (stderr + chunk).slice(-8000);
+  });
   const stop = () => {
     child.kill();
-    cleanupTimer ??= setTimeout(() => rejectUnconfirmed(
-      new Error(PRORES_CLEANUP_UNCONFIRMED)), 3000);
+    cleanupTimer ??= setTimeout(
+      () => rejectUnconfirmed(new Error(PRORES_CLEANUP_UNCONFIRMED)),
+      3000,
+    );
   };
   signal.addEventListener('abort', stop, { once: true });
   if (signal.aborted) stop();
   try {
     const closed = new Promise<number | null>((resolve) => {
-      child.once('error', (error) => { spawnError = error; });
+      child.once('error', (error) => {
+        spawnError = error;
+      });
       child.once('close', resolve);
     });
     const code = await Promise.race([closed, unconfirmed]);

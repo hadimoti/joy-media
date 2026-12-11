@@ -20,8 +20,13 @@ export async function verifyExportOriginalCandidate(
   candidate: ExportOriginalCandidate,
   catalogClaim?: IntegrityClaim,
 ): Promise<Blob | undefined> {
-  if (record === undefined || record.id !== assetId || candidate.assetId !== assetId ||
-      candidate.provenance !== 'project-original' || isUnresolvedImportedOriginal(assetId, record)) {
+  if (
+    record === undefined ||
+    record.id !== assetId ||
+    candidate.assetId !== assetId ||
+    candidate.provenance !== 'project-original' ||
+    isUnresolvedImportedOriginal(assetId, record)
+  ) {
     return undefined;
   }
   // Require the frozen project itself to identify the bytes; a catalog-only hash is insufficient.

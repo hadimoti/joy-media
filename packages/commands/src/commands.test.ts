@@ -132,8 +132,12 @@ describe('command envelope', () => {
     {
       type: 'timeline.freezeFrame',
       payload: {
-        ...TARGET, clipId: 'clip-a', atUs: 500000, holdUs: '1000000',
-        freezeClipId: 'freeze', rightClipId: 'right',
+        ...TARGET,
+        clipId: 'clip-a',
+        atUs: 500000,
+        holdUs: '1000000',
+        freezeClipId: 'freeze',
+        rightClipId: 'right',
       },
     },
     {
@@ -149,22 +153,32 @@ describe('command envelope', () => {
     {
       type: 'timeline.insertClip',
       payload: {
-        ...TARGET, clip: makeVideoClip('new', 2 * SECOND_US, SECOND_US), requireUnlocked: 'true',
+        ...TARGET,
+        clip: makeVideoClip('new', 2 * SECOND_US, SECOND_US),
+        requireUnlocked: 'true',
       },
     },
     {
       type: 'timeline.insertClip',
       payload: {
-        ...TARGET, clip: makeVideoClip('new', 2 * SECOND_US, SECOND_US), expectedFamily: 'video',
+        ...TARGET,
+        clip: makeVideoClip('new', 2 * SECOND_US, SECOND_US),
+        expectedFamily: 'video',
       },
     },
     {
       type: 'timeline.insertClip',
-      payload: { ...TARGET, clip: { ...makeVideoClip('new', 2 * SECOND_US, SECOND_US), assetId: null } },
+      payload: {
+        ...TARGET,
+        clip: { ...makeVideoClip('new', 2 * SECOND_US, SECOND_US), assetId: null },
+      },
     },
     {
       type: 'timeline.insertClip',
-      payload: { ...TARGET, clip: { ...makeVideoClip('new', 2 * SECOND_US, SECOND_US), sourceInUs: '0' } },
+      payload: {
+        ...TARGET,
+        clip: { ...makeVideoClip('new', 2 * SECOND_US, SECOND_US), sourceInUs: '0' },
+      },
     },
     { type: 'timeline.restoreTrackClips', payload: { ...TARGET, clips: [null] } },
     { type: 'timeline.moveElements', payload: { compositionId: 'root', moves: [null] } },
@@ -172,15 +186,22 @@ describe('command envelope', () => {
     { type: 'timeline.reorderTracks', payload: { compositionId: 'root', orders: [null] } },
     {
       type: 'timeline.createCompound',
-      payload: { ...TARGET, clipIds: 'clip-a', compoundCompositionId: 'child', compoundClipId: 'compound' },
+      payload: {
+        ...TARGET,
+        clipIds: 'clip-a',
+        compoundCompositionId: 'child',
+        compoundClipId: 'compound',
+      },
     },
     { type: 'timeline.setTimeRemap', payload: { ...TARGET, clipId: 'clip-a', timeRemap: null } },
     {
       type: 'timeline.setTimeRemap',
       payload: {
-        ...TARGET, clipId: 'clip-a',
+        ...TARGET,
+        clipId: 'clip-a',
         timeRemap: {
-          version: 2, direction: 'sideways',
+          version: 2,
+          direction: 'sideways',
           keyframes: [{ timeUs: 0, sourceTimeUs: 0, interpolation: 'linear' }],
         },
       },
@@ -188,9 +209,11 @@ describe('command envelope', () => {
     {
       type: 'timeline.setTimeRemap',
       payload: {
-        ...TARGET, clipId: 'clip-a',
+        ...TARGET,
+        clipId: 'clip-a',
         timeRemap: {
-          version: 2, direction: 'forward',
+          version: 2,
+          direction: 'forward',
           keyframes: [{ timeUs: 0, sourceTimeUs: 0, interpolation: 'cubic' }],
         },
       },
@@ -228,9 +251,11 @@ describe('command envelope', () => {
     {
       type: 'timeline.setTimeRemap',
       payload: {
-        ...TARGET, clipId: 'clip-a',
+        ...TARGET,
+        clipId: 'clip-a',
         timeRemap: {
-          version: 2, direction: 'forward',
+          version: 2,
+          direction: 'forward',
           keyframes: [{ timeUs: 0, sourceTimeUs: 0, interpolation: 'linear' }],
         },
       },
@@ -238,9 +263,11 @@ describe('command envelope', () => {
     {
       type: 'timeline.setTimeRemap',
       payload: {
-        ...TARGET, clipId: 'clip-a',
+        ...TARGET,
+        clipId: 'clip-a',
         timeRemap: {
-          version: 2, direction: 'reverse',
+          version: 2,
+          direction: 'reverse',
           keyframes: [{ timeUs: 0, sourceTimeUs: 0, interpolation: 'hold' }],
         },
       },
@@ -338,12 +365,18 @@ describe('command envelope', () => {
         compositionId: 'root',
         moves: [
           {
-            compositionId: 'root', sourceTrackId: 'track-0', targetTrackId: 'track-1',
-            clipId: 'clip-a', newStartUs: 0,
+            compositionId: 'root',
+            sourceTrackId: 'track-0',
+            targetTrackId: 'track-1',
+            clipId: 'clip-a',
+            newStartUs: 0,
           },
           {
-            compositionId: 'root', sourceTrackId: 'track-0', targetTrackId: 'track-1',
-            clipId: 'clip-b', newStartUs: 3 * SECOND_US,
+            compositionId: 'root',
+            sourceTrackId: 'track-0',
+            targetTrackId: 'track-1',
+            clipId: 'clip-b',
+            newStartUs: 3 * SECOND_US,
           },
         ],
       },
@@ -351,15 +384,21 @@ describe('command envelope', () => {
     {
       type: 'timeline.createCompound',
       payload: {
-        ...TARGET, clipIds: ['clip-a', 'clip-b'],
-        compoundCompositionId: 'child', compoundClipId: 'compound',
+        ...TARGET,
+        clipIds: ['clip-a', 'clip-b'],
+        compoundCompositionId: 'child',
+        compoundClipId: 'compound',
       },
     },
     {
       type: 'timeline.freezeFrame',
       payload: {
-        ...TARGET, clipId: 'clip-a', atUs: SECOND_US, holdUs: SECOND_US,
-        freezeClipId: 'freeze', rightClipId: 'right',
+        ...TARGET,
+        clipId: 'clip-a',
+        atUs: SECOND_US,
+        holdUs: SECOND_US,
+        freezeClipId: 'freeze',
+        rightClipId: 'right',
       },
     },
     {

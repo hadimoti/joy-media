@@ -25,13 +25,15 @@ describe('legacy render plan signals', () => {
       const source = JSON.stringify(
         projectDoc({
           id: 'signal-fixture',
-          tracks: [{
-            id: 'track',
-            clips: Array.from({ length: 8 }, (_, i) => ({
-              id: `clip-${i}`,
-              durationUs: 86_400_000_000,
-            })),
-          }],
+          tracks: [
+            {
+              id: 'track',
+              clips: Array.from({ length: 8 }, (_, i) => ({
+                id: `clip-${i}`,
+                durationUs: 86_400_000_000,
+              })),
+            },
+          ],
         }),
       );
       writeFileSync(projectPath, source);
@@ -59,7 +61,9 @@ describe('legacy render plan signals', () => {
       // Deliver the signal inside the spawned CLI after it announces an active plan.
       // This also exercises Node's Windows signal handler without killing the child externally.
       const bridge = join(dir, 'bridge.mjs');
-      writeFileSync(bridge, `const write = process.stdout.write.bind(process.stdout);
+      writeFileSync(
+        bridge,
+        `const write = process.stdout.write.bind(process.stdout);
 let sent = false;
 process.stdout.write = (chunk, ...args) => {
   const result = write(chunk, ...args);
@@ -72,7 +76,8 @@ process.stdout.write = (chunk, ...args) => {
   return result;
 };
 await import(${JSON.stringify(pathToFileURL(executable).href)});
-`);
+`,
+      );
 
       for (const [signal, exitCode, json] of [
         ['SIGINT', 130, false],
@@ -88,8 +93,16 @@ await import(${JSON.stringify(pathToFileURL(executable).href)});
         const child = spawn(
           process.execPath,
           [
-            bridge, 'render', 'plan', '--project', projectPath, '--out', out,
-            '--sqlite-path', sqlitePath, ...(json ? ['--json'] : []),
+            bridge,
+            'render',
+            'plan',
+            '--project',
+            projectPath,
+            '--out',
+            out,
+            '--sqlite-path',
+            sqlitePath,
+            ...(json ? ['--json'] : []),
           ],
           {
             cwd: dir,
@@ -146,7 +159,10 @@ await import(${JSON.stringify(pathToFileURL(executable).href)});
           error: undefined,
         });
         if (json) {
-          const events = stdout.trim().split('\n').map((line) => JSON.parse(line));
+          const events = stdout
+            .trim()
+            .split('\n')
+            .map((line) => JSON.parse(line));
           expect(events.at(-1)).toMatchObject({ type: 'error', code: 'cancelled' });
           expect(
             events.filter((event) => event.type === 'complete' || event.type === 'error'),

@@ -72,7 +72,8 @@ export function TextPanel({
   readonly onSelectClip: (clipIds: readonly string[]) => void;
   readonly onProjectChange: (project: JoyProjectV1) => void;
   readonly onProjectRevision: () => void;
-  readonly onImportProjectFont?: ((file: File, objectId: string, stillSelected: () => boolean) => Promise<void>) | undefined;
+  readonly onImportProjectFont?:
+    ((file: File, objectId: string, stillSelected: () => boolean) => Promise<void>) | undefined;
 }) {
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<TextCategory>('All');
@@ -197,13 +198,16 @@ export function TextPanel({
               ? [{ family, label: asset.displayName ?? 'Project font' }]
               : [];
           })}
-          onImportProjectFont={onImportProjectFont === undefined
-            ? undefined
-            : (file: File) => onImportProjectFont(
-                file,
-                selectedText.id,
-                projectFontSelection.capture(selectedText.id),
-              )}
+          onImportProjectFont={
+            onImportProjectFont === undefined
+              ? undefined
+              : (file: File) =>
+                  onImportProjectFont(
+                    file,
+                    selectedText.id,
+                    projectFontSelection.capture(selectedText.id),
+                  )
+          }
           onChange={(next) =>
             onProjectChange({
               ...project,
@@ -218,16 +222,20 @@ export function TextPanel({
 
 /** Apply a draft only when exactly one existing run can account for the change. */
 export function textObjectWithDraftText(object: VisualObjectV1, draftText: string): VisualObjectV1 {
-  const currentText = object.textDocument === undefined
-    ? (object.text ?? '')
-    : textDocumentToString(object.textDocument);
+  const currentText =
+    object.textDocument === undefined
+      ? (object.text ?? '')
+      : textDocumentToString(object.textDocument);
   if (draftText === currentText) return object;
-  const validUnicode = (text: string) => Array.from(text).every((character) => {
-    const code = character.charCodeAt(0);
-    return character.length > 1 || code < 0xd800 || code > 0xdfff;
-  });
+  const validUnicode = (text: string) =>
+    Array.from(text).every((character) => {
+      const code = character.charCodeAt(0);
+      return character.length > 1 || code < 0xd800 || code > 0xdfff;
+    });
   const reject = () => {
-    throw new Error('This edit crosses styled text boundaries or cannot be mapped safely. Your draft was not saved.');
+    throw new Error(
+      'This edit crosses styled text boundaries or cannot be mapped safely. Your draft was not saved.',
+    );
   };
   if (!validUnicode(draftText)) return reject();
   // Invisible direction controls must not disappear as a side effect of editing.
@@ -250,8 +258,11 @@ export function textObjectWithDraftText(object: VisualObjectV1, draftText: strin
         if (!validUnicode(run.text)) return reject();
         const prefix = currentText.slice(0, offset);
         const suffix = currentText.slice(offset + run.text.length);
-        if (draftText.length >= prefix.length + suffix.length &&
-            draftText.startsWith(prefix) && draftText.endsWith(suffix)) {
+        if (
+          draftText.length >= prefix.length + suffix.length &&
+          draftText.startsWith(prefix) &&
+          draftText.endsWith(suffix)
+        ) {
           const text = draftText.slice(prefix.length, draftText.length - suffix.length);
           if (validUnicode(text)) candidates.push({ block: blockIndex, run: runIndex, text });
         }
@@ -266,10 +277,16 @@ export function textObjectWithDraftText(object: VisualObjectV1, draftText: strin
       text: draftText,
       textDocument: {
         ...document,
-        blocks: document.blocks.map((block, blockIndex) => blockIndex !== edit.block ? block : {
-          ...block,
-          runs: block.runs.map((run, runIndex) => runIndex !== edit.run ? run : { ...run, text: edit.text }),
-        }),
+        blocks: document.blocks.map((block, blockIndex) =>
+          blockIndex !== edit.block
+            ? block
+            : {
+                ...block,
+                runs: block.runs.map((run, runIndex) =>
+                  runIndex !== edit.run ? run : { ...run, text: edit.text },
+                ),
+              },
+        ),
       },
     };
   }
@@ -455,8 +472,11 @@ export function TextEditor({
 
   const fill = style.fill;
   const solidColor = fill.kind === 'solid' ? fill.color : (fill.stops[0]?.color ?? '#ffffff');
-  const selectedRunColor = selectedRun?.run.style?.highlightColor ??
-    (selectedRun?.run.style?.fill?.kind === 'solid' ? selectedRun.run.style.fill.color : solidColor);
+  const selectedRunColor =
+    selectedRun?.run.style?.highlightColor ??
+    (selectedRun?.run.style?.fill?.kind === 'solid'
+      ? selectedRun.run.style.fill.color
+      : solidColor);
   const secondGradientColor =
     fill.kind === 'linear-gradient'
       ? (fill.stops[fill.stops.length - 1]?.color ?? '#f6c453')

@@ -29,7 +29,17 @@ beforeEach(() => {
   }
   vi.stubGlobal('ResizeObserver', ResizeObserverStub);
   Element.prototype.getBoundingClientRect = () =>
-    ({ left: -1000, right: 3000, top: -1000, bottom: 3000, width: 4000, height: 4000, x: -1000, y: -1000, toJSON: () => ({}) }) as DOMRect;
+    ({
+      left: -1000,
+      right: 3000,
+      top: -1000,
+      bottom: 3000,
+      width: 4000,
+      height: 4000,
+      x: -1000,
+      y: -1000,
+      toJSON: () => ({}),
+    }) as DOMRect;
   Element.prototype.setPointerCapture = vi.fn();
   Element.prototype.releasePointerCapture = vi.fn();
   Element.prototype.hasPointerCapture = vi.fn(() => false);
@@ -44,7 +54,10 @@ afterEach(async () => {
 });
 
 function fixture(): SpikeProject {
-  const base = { ...emptySpikeProject({ trackCount: 2, durationUs: frame(400), frameRate: RATE }), id: 'edit01-t4-ui' };
+  const base = {
+    ...emptySpikeProject({ trackCount: 2, durationUs: frame(400), frameRate: RATE }),
+    id: 'edit01-t4-ui',
+  };
   const video = withClips(base, 'track-0', [
     makeVideoClip('a', 0, frame(30)),
     makeVideoClip('b', frame(30), frame(60) - frame(30), { sourceInUs: frame(100) }),
@@ -57,7 +70,9 @@ function fixture(): SpikeProject {
     compositions: {
       root: {
         ...composition,
-        tracks: composition.tracks.map((track) => (track.id === 'track-1' ? { ...track, locked: true } : track)),
+        tracks: composition.tracks.map((track) =>
+          track.id === 'track-1' ? { ...track, locked: true } : track,
+        ),
       },
     },
   };
@@ -106,13 +121,29 @@ async function mount() {
   return { session, opened, toast, host: container };
 }
 
-function pointer(type: string, clientX: number, modifiers: { altKey?: boolean; shiftKey?: boolean } = {}): Event {
-  const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX, clientY: 0, button: 0, ...modifiers });
+function pointer(
+  type: string,
+  clientX: number,
+  modifiers: { altKey?: boolean; shiftKey?: boolean } = {},
+): Event {
+  const event = new MouseEvent(type, {
+    bubbles: true,
+    cancelable: true,
+    clientX,
+    clientY: 0,
+    button: 0,
+    ...modifiers,
+  });
   Object.defineProperty(event, 'pointerId', { value: 7 });
   return event;
 }
 
-async function drag(target: HTMLElement, surface: HTMLElement, distancePx: number, modifiers: { altKey?: boolean; shiftKey?: boolean }) {
+async function drag(
+  target: HTMLElement,
+  surface: HTMLElement,
+  distancePx: number,
+  modifiers: { altKey?: boolean; shiftKey?: boolean },
+) {
   await act(async () => target.dispatchEvent(pointer('pointerdown', 0, modifiers)));
   await act(async () => surface.dispatchEvent(pointer('pointermove', distancePx, modifiers)));
   await act(async () => surface.dispatchEvent(pointer('pointerup', distancePx, modifiers)));
@@ -134,7 +165,9 @@ describe('EDIT-01-T4 rational edits from timeline pointer gestures', () => {
       b: { startUs: frame(30), durationUs: frame(84) - frame(30), sourceInUs: frame(100) },
       c: { startUs: frame(84), durationUs: frame(114) - frame(84), sourceInUs: frame(200) },
     });
-    expect(session.timelineProject.compositions.root!.tracks[1]).toEqual(opened.compositions.root!.tracks[1]);
+    expect(session.timelineProject.compositions.root!.tracks[1]).toEqual(
+      opened.compositions.root!.tracks[1],
+    );
     session.undo();
     expect(session.timelineProject).toEqual(opened);
   });
@@ -145,18 +178,30 @@ describe('EDIT-01-T4 rational edits from timeline pointer gestures', () => {
     await drag(clipC, clipC, PX_PER_SECOND / 2, { altKey: true });
     expect(toast).not.toHaveBeenCalled();
     expect(session.historyEntries.map(({ label }) => label)).toEqual(['Document', 'Slip edit']);
-    expect(clips(session.timelineProject).c).toEqual({ ...clips(opened).c, sourceInUs: frame(212) });
+    expect(clips(session.timelineProject).c).toEqual({
+      ...clips(opened).c,
+      sourceInUs: frame(212),
+    });
     expect(clips(session.timelineProject).b).toEqual(clips(opened).b);
   });
 
   it('Alt-dragging a trim handle rolls the cut between neighbours', async () => {
     const { session, host } = await mount();
     const clipA = host.querySelector<HTMLElement>('[data-clip-id="a"]')!;
-    await drag(clipA.querySelector<HTMLElement>('[data-trim-edge="end"]')!, clipA, PX_PER_SECOND / 4, { altKey: true });
+    await drag(
+      clipA.querySelector<HTMLElement>('[data-trim-edge="end"]')!,
+      clipA,
+      PX_PER_SECOND / 4,
+      { altKey: true },
+    );
     expect(session.historyEntries.map(({ label }) => label)).toEqual(['Document', 'Roll edit']);
     expect(clips(session.timelineProject)).toMatchObject({
       a: { durationUs: frame(36) },
-      b: { startUs: frame(36), durationUs: frame(60) - frame(36), sourceInUs: frame(100) + frame(36) - frame(30) },
+      b: {
+        startUs: frame(36),
+        durationUs: frame(60) - frame(36),
+        sourceInUs: frame(100) + frame(36) - frame(30),
+      },
     });
   });
 
@@ -175,7 +220,12 @@ describe('EDIT-01-T4 rational edits from timeline pointer gestures', () => {
     await drag(clipA, clipA, PX_PER_SECOND / 2, { altKey: true, shiftKey: true });
     expect(toast).toHaveBeenLastCalledWith('slide requires adjacent clips on both sides', 'info');
     const clipC = host.querySelector<HTMLElement>('[data-clip-id="c"]')!;
-    await drag(clipC.querySelector<HTMLElement>('[data-trim-edge="end"]')!, clipC, PX_PER_SECOND / 4, { altKey: true });
+    await drag(
+      clipC.querySelector<HTMLElement>('[data-trim-edge="end"]')!,
+      clipC,
+      PX_PER_SECOND / 4,
+      { altKey: true },
+    );
     expect(toast).toHaveBeenLastCalledWith('Roll needs a clip directly next to this edge.', 'info');
     expect(session.timelineProject).toBe(opened);
     expect(session.historyEntries).toEqual(history);
@@ -184,29 +234,52 @@ describe('EDIT-01-T4 rational edits from timeline pointer gestures', () => {
 
   it('the toolbar Ripple and Slip tools make plain drags ripple and slip, one step each', async () => {
     const first = await mount();
-    const rippleTool = first.host.querySelector<HTMLButtonElement>('button[aria-label="Ripple edit tool"]')!;
+    const rippleTool = first.host.querySelector<HTMLButtonElement>(
+      'button[aria-label="Ripple edit tool"]',
+    )!;
     await act(async () => rippleTool.click());
     expect(rippleTool.getAttribute('aria-pressed')).toBe('true');
     const clipB = first.host.querySelector<HTMLElement>('[data-clip-id="b"]')!;
-    await drag(clipB.querySelector<HTMLElement>('[data-trim-edge="end"]')!, clipB, PX_PER_SECOND, {});
-    expect(first.session.historyEntries.map(({ label }) => label)).toEqual(['Document', 'Ripple trim']);
-    expect(clips(first.session.timelineProject).c).toMatchObject({ startUs: frame(84), sourceInUs: frame(200) });
+    await drag(
+      clipB.querySelector<HTMLElement>('[data-trim-edge="end"]')!,
+      clipB,
+      PX_PER_SECOND,
+      {},
+    );
+    expect(first.session.historyEntries.map(({ label }) => label)).toEqual([
+      'Document',
+      'Ripple trim',
+    ]);
+    expect(clips(first.session.timelineProject).c).toMatchObject({
+      startUs: frame(84),
+      sourceInUs: frame(200),
+    });
     await act(async () => root?.unmount());
     container?.remove();
     root = undefined;
 
     const second = await mount();
-    const slipTool = second.host.querySelector<HTMLButtonElement>('button[aria-label="Slip edit tool"]')!;
+    const slipTool = second.host.querySelector<HTMLButtonElement>(
+      'button[aria-label="Slip edit tool"]',
+    )!;
     await act(async () => slipTool.click());
     expect(slipTool.getAttribute('aria-pressed')).toBe('true');
-    expect(second.host.querySelector('button[aria-label="Select tool"]')!.getAttribute('aria-pressed')).toBe('false');
+    expect(
+      second.host.querySelector('button[aria-label="Select tool"]')!.getAttribute('aria-pressed'),
+    ).toBe('false');
     const music = second.host.querySelector<HTMLElement>('[data-clip-id="music"]')!;
     await drag(music, music, PX_PER_SECOND / 2, {});
     expect(second.session.timelineProject).toBe(second.opened);
     const clipC = second.host.querySelector<HTMLElement>('[data-clip-id="c"]')!;
     await drag(clipC, clipC, PX_PER_SECOND / 2, {});
     expect(second.toast).not.toHaveBeenCalled();
-    expect(second.session.historyEntries.map(({ label }) => label)).toEqual(['Document', 'Slip edit']);
-    expect(clips(second.session.timelineProject).c).toEqual({ ...clips(second.opened).c, sourceInUs: frame(212) });
+    expect(second.session.historyEntries.map(({ label }) => label)).toEqual([
+      'Document',
+      'Slip edit',
+    ]);
+    expect(clips(second.session.timelineProject).c).toEqual({
+      ...clips(second.opened).c,
+      sourceInUs: frame(212),
+    });
   });
 });

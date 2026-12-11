@@ -39,7 +39,9 @@ async function scratch() {
 }
 
 afterEach(async () => {
-  await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
+  await Promise.all(
+    directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })),
+  );
 });
 
 describe('saved-project PNG sequence ZIP', () => {
@@ -51,7 +53,11 @@ describe('saved-project PNG sequence ZIP', () => {
     const second = rgbaPng(0);
     await writeFile(source, Buffer.concat([first, second]), { flag: 'wx' });
 
-    const result = await createPngSequenceZip(source, output, { width: 1, height: 1, frameCount: 2 });
+    const result = await createPngSequenceZip(source, output, {
+      width: 1,
+      height: 1,
+      frameCount: 2,
+    });
     const contents = unzipSync(await readFile(output));
 
     expect(result).toMatchObject({
@@ -71,7 +77,8 @@ describe('saved-project PNG sequence ZIP', () => {
     const output = join(directory, 'frames.zip');
     await writeFile(source, rgbaPng(255), { flag: 'wx' });
 
-    await expect(createPngSequenceZip(source, output, { width: 1, height: 1, frameCount: 2 }))
-      .rejects.toThrow(/frame count/u);
+    await expect(
+      createPngSequenceZip(source, output, { width: 1, height: 1, frameCount: 2 }),
+    ).rejects.toThrow(/frame count/u);
   });
 });

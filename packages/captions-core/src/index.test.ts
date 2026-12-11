@@ -242,16 +242,24 @@ describe('timeline integration (caption clips → cues)', () => {
       captionCuesAt(captionComposition(), documents, 2_100_000, animations),
       layout,
     ) as readonly TextNode[];
-    expect(hidden.find((node) => node.id.startsWith('caption:clip-en:'))?.background).toBeUndefined();
+    expect(
+      hidden.find((node) => node.id.startsWith('caption:clip-en:'))?.background,
+    ).toBeUndefined();
     expect(hidden.find((node) => node.id.startsWith('caption:clip-fa:'))?.background).toEqual({
-      r: 10, g: 14, b: 26, a: 200,
+      r: 10,
+      g: 14,
+      b: 26,
+      a: 200,
     });
     const visible = layoutTemplatedCaptionNodes(
       captionCuesAt(captionComposition(), documents, 2_300_000, animations),
       layout,
     ) as readonly TextNode[];
     expect(visible.find((node) => node.id.startsWith('caption:clip-en:'))?.background).toEqual({
-      r: 10, g: 14, b: 26, a: 100,
+      r: 10,
+      g: 14,
+      b: 26,
+      a: 100,
     });
   });
   it('uses the animated template as the base for animated color overrides', () => {
@@ -281,7 +289,10 @@ describe('timeline integration (caption clips → cues)', () => {
     expect(persian.color).toEqual({ r: 18, g: 52, b: 86, a: 255 });
     expect(persian.background).toBeUndefined();
     expect(nodes.find((node) => node.id.startsWith('caption:clip-en:'))?.background).toEqual({
-      r: 10, g: 14, b: 26, a: 200,
+      r: 10,
+      g: 14,
+      b: 26,
+      a: 200,
     });
   });
   it('excludes disabled tracks, inactive clips, and missing documents without failing', () => {

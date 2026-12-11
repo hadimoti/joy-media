@@ -73,7 +73,16 @@ type CapabilityFilter = 'all' | AudioExecutionTarget;
 
 const DEFAULT_MASTER_LIMITER = { enabled: false, ceiling: -1, releaseUs: 100_000 };
 
-function LimiterNumber({ label, value, valid, help, min, max, step, onCommit }: {
+function LimiterNumber({
+  label,
+  value,
+  valid,
+  help,
+  min,
+  max,
+  step,
+  onCommit,
+}: {
   readonly label: string;
   readonly value: number;
   readonly valid: (value: number) => boolean;
@@ -86,7 +95,10 @@ function LimiterNumber({ label, value, valid, help, min, max, step, onCommit }: 
   const id = useId();
   const [draft, setDraft] = useState(String(value));
   const [invalid, setInvalid] = useState(false);
-  useEffect(() => { setDraft(String(value)); setInvalid(false); }, [value]);
+  useEffect(() => {
+    setDraft(String(value));
+    setInvalid(false);
+  }, [value]);
   return (
     <PropertyRow label={label} controlId={id} layout="inline">
       <input
@@ -99,15 +111,23 @@ function LimiterNumber({ label, value, valid, help, min, max, step, onCommit }: 
         aria-invalid={invalid}
         aria-describedby={`${id}-help`}
         value={draft}
-        onChange={(event) => { setDraft(event.currentTarget.value); setInvalid(false); }}
+        onChange={(event) => {
+          setDraft(event.currentTarget.value);
+          setInvalid(false);
+        }}
         onBlur={() => {
           const parsed = draft.trim() === '' ? NaN : Number(draft);
-          if (!valid(parsed)) { setInvalid(true); return; }
+          if (!valid(parsed)) {
+            setInvalid(true);
+            return;
+          }
           setInvalid(false);
           setDraft(String(parsed));
           if (parsed !== value) onCommit(parsed);
         }}
-        onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); }}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') event.currentTarget.blur();
+        }}
       />
       <span id={`${id}-help`} role={invalid ? 'alert' : undefined}>
         {invalid ? `Invalid value. ${help}` : help}
@@ -128,11 +148,32 @@ const CAPABILITY_FILTERS: readonly {
 
 interface AudioPanelProps {
   readonly clipIds: readonly string[];
-  readonly trackRows?: readonly { readonly compositionId: string; readonly trackId: string; readonly label: string; readonly available: boolean }[] | undefined;
-  readonly readTrackAnalyser?: ((compositionId: string, trackId: string) => { readonly left: AnalyserNode; readonly right: AnalyserNode } | null | undefined) | undefined;
+  readonly trackRows?:
+    | readonly {
+        readonly compositionId: string;
+        readonly trackId: string;
+        readonly label: string;
+        readonly available: boolean;
+      }[]
+    | undefined;
+  readonly readTrackAnalyser?:
+    | ((
+        compositionId: string,
+        trackId: string,
+      ) => { readonly left: AnalyserNode; readonly right: AnalyserNode } | null | undefined)
+    | undefined;
   readonly meterClipIds?: readonly string[] | undefined;
   readonly meterScope?: string | undefined;
-  readonly readClipAnalyser?: ((clipId: string) => { readonly left: AnalyserNode; readonly right: AnalyserNode; readonly position: 'pre-track' | 'post-master' } | null | undefined) | undefined;
+  readonly readClipAnalyser?:
+    | ((clipId: string) =>
+        | {
+            readonly left: AnalyserNode;
+            readonly right: AnalyserNode;
+            readonly position: 'pre-track' | 'post-master';
+          }
+        | null
+        | undefined)
+    | undefined;
   /** Clip names by clip id (media name without extension). Unnamed clips read "Audio N". */
   readonly clipLabels?: Readonly<Record<string, string>>;
   readonly enhanceScopes?: readonly AudioEnhanceScopeOption[];
@@ -305,27 +346,63 @@ function ModelRow({ model }: { readonly model: AudioModelSpec }) {
   );
 }
 
-function TrackMeter({ compositionId, trackId, read }: { readonly compositionId: string; readonly trackId: string; readonly read: AudioPanelProps['readTrackAnalyser'] }) {
+function TrackMeter({
+  compositionId,
+  trackId,
+  read,
+}: {
+  readonly compositionId: string;
+  readonly trackId: string;
+  readonly read: AudioPanelProps['readTrackAnalyser'];
+}) {
   const [level, setLevel] = useState<{ peak: number; rms: number } | undefined>();
   useEffect(() => {
     if (read === undefined) return;
     const sample = () => {
       if (document.visibilityState === 'hidden') return;
       const tap = read(compositionId, trackId);
-      if (tap === undefined) { setLevel(undefined); return; }
-      if (tap === null) { setLevel({ peak: 0, rms: 0 }); return; }
+      if (tap === undefined) {
+        setLevel(undefined);
+        return;
+      }
+      if (tap === null) {
+        setLevel({ peak: 0, rms: 0 });
+        return;
+      }
       try {
-        const left = new Float32Array(tap.left.fftSize), right = new Float32Array(tap.right.fftSize);
-        tap.left.getFloatTimeDomainData(left); tap.right.getFloatTimeDomainData(right);
-        const l = computeMeter(left), r = computeMeter(right);
-        setLevel({ peak: Math.round(meterFill(Math.max(l.peakDb, r.peakDb)) * 100), rms: Math.sqrt((l.rms ** 2 + r.rms ** 2) / 2) });
-      } catch { setLevel(undefined); }
+        const left = new Float32Array(tap.left.fftSize),
+          right = new Float32Array(tap.right.fftSize);
+        tap.left.getFloatTimeDomainData(left);
+        tap.right.getFloatTimeDomainData(right);
+        const l = computeMeter(left),
+          r = computeMeter(right);
+        setLevel({
+          peak: Math.round(meterFill(Math.max(l.peakDb, r.peakDb)) * 100),
+          rms: Math.sqrt((l.rms ** 2 + r.rms ** 2) / 2),
+        });
+      } catch {
+        setLevel(undefined);
+      }
     };
-    sample(); const timer = window.setInterval(sample, 100);
+    sample();
+    const timer = window.setInterval(sample, 100);
     return () => window.clearInterval(timer);
   }, [compositionId, trackId, read]);
   if (level === undefined) return <span>Meter unavailable until track playback</span>;
-  return <div role="meter" aria-label="Track preview peak" aria-valuemin={0} aria-valuemax={100} aria-valuenow={level.peak} aria-valuetext={`Peak ${level.peak}%, stereo RMS ${level.rms.toFixed(3)}`} title={`Stereo RMS ${level.rms.toFixed(3)}`}><span style={{ width: `${level.peak}%` }} />Peak {level.peak}% · RMS {level.rms.toFixed(3)}</div>;
+  return (
+    <div
+      role="meter"
+      aria-label="Track preview peak"
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={level.peak}
+      aria-valuetext={`Peak ${level.peak}%, stereo RMS ${level.rms.toFixed(3)}`}
+      title={`Stereo RMS ${level.rms.toFixed(3)}`}
+    >
+      <span style={{ width: `${level.peak}%` }} />
+      Peak {level.peak}% · RMS {level.rms.toFixed(3)}
+    </div>
+  );
 }
 
 export function AudioPanel({
@@ -348,25 +425,50 @@ export function AudioPanel({
 }: AudioPanelProps) {
   const [tab, setTab] = useState('enhance');
   const meterKey = JSON.stringify(meterClipIds ?? []);
-  const [meterState, setMeterState] = useState<{ scope: string | undefined; values: Readonly<Record<string, { readonly peak: number; readonly position: 'pre-track' | 'post-master' | 'silent' } | undefined>> }>({ scope: undefined, values: {} });
+  const [meterState, setMeterState] = useState<{
+    scope: string | undefined;
+    values: Readonly<
+      Record<
+        string,
+        | { readonly peak: number; readonly position: 'pre-track' | 'post-master' | 'silent' }
+        | undefined
+      >
+    >;
+  }>({ scope: undefined, values: {} });
   const clipMeters = meterState.scope === meterScope ? meterState.values : {};
   useEffect(() => {
     if (tab !== 'mix' || readClipAnalyser === undefined) return;
     const ids = JSON.parse(meterKey) as string[];
     const sample = () => {
       if (document.visibilityState === 'hidden') return;
-      const next: Record<string, { peak: number; position: 'pre-track' | 'post-master' | 'silent' } | undefined> = {};
+      const next: Record<
+        string,
+        { peak: number; position: 'pre-track' | 'post-master' | 'silent' } | undefined
+      > = {};
       for (const id of ids) {
         const meter = readClipAnalyser(id);
-        if (meter === undefined) { next[id] = undefined; continue; }
-        if (meter === null) { next[id] = { peak: 0, position: 'silent' }; continue; }
+        if (meter === undefined) {
+          next[id] = undefined;
+          continue;
+        }
+        if (meter === null) {
+          next[id] = { peak: 0, position: 'silent' };
+          continue;
+        }
         try {
           const left = new Float32Array(meter.left.fftSize);
           const right = new Float32Array(meter.right.fftSize);
           meter.left.getFloatTimeDomainData(left);
           meter.right.getFloatTimeDomainData(right);
-          next[id] = { peak: Math.round(meterFill(Math.max(computeMeter(left).peakDb, computeMeter(right).peakDb)) * 100), position: meter.position };
-        } catch { next[id] = undefined; }
+          next[id] = {
+            peak: Math.round(
+              meterFill(Math.max(computeMeter(left).peakDb, computeMeter(right).peakDb)) * 100,
+            ),
+            position: meter.position,
+          };
+        } catch {
+          next[id] = undefined;
+        }
       }
       setMeterState({ scope: meterScope, values: next });
     };
@@ -1229,15 +1331,27 @@ export function AudioPanel({
               {master.mute ? <MuteIcon /> : <SpeakerOnIcon />}
             </button>
           </PropertyRow>
-          <PropertyRow label="Master limiter" value={limiter.enabled ? 'On' : 'Off'} layout="inline">
+          <PropertyRow
+            label="Master limiter"
+            value={limiter.enabled ? 'On' : 'Off'}
+            layout="inline"
+          >
             <button
               type="button"
               aria-label="Enable master limiter"
               aria-pressed={limiter.enabled}
-              onClick={() => dispatch(
-                { type: 'audioBus.setMasterLimiter', payload: { busId: master.id, masterLimiter: { ...limiter, enabled: !limiter.enabled } } },
-                limiter.enabled ? 'Disable master limiter' : 'Enable master limiter',
-              )}
+              onClick={() =>
+                dispatch(
+                  {
+                    type: 'audioBus.setMasterLimiter',
+                    payload: {
+                      busId: master.id,
+                      masterLimiter: { ...limiter, enabled: !limiter.enabled },
+                    },
+                  },
+                  limiter.enabled ? 'Disable master limiter' : 'Enable master limiter',
+                )
+              }
             >
               {limiter.enabled ? 'On' : 'Off'}
             </button>
@@ -1251,10 +1365,15 @@ export function AudioPanel({
             step="any"
             valid={(value) => Number.isFinite(value) && value >= -120 && value <= 0}
             help="Sample-peak ceiling before encoding: -120 to 0 dBFS. Encoded audio may peak higher."
-            onCommit={(ceiling) => dispatch(
-              { type: 'audioBus.setMasterLimiter', payload: { busId: master.id, masterLimiter: { ...limiter, ceiling } } },
-              'Set limiter ceiling',
-            )}
+            onCommit={(ceiling) =>
+              dispatch(
+                {
+                  type: 'audioBus.setMasterLimiter',
+                  payload: { busId: master.id, masterLimiter: { ...limiter, ceiling } },
+                },
+                'Set limiter ceiling',
+              )
+            }
           />
           <LimiterNumber
             key={`release-${master.id}`}
@@ -1265,40 +1384,114 @@ export function AudioPanel({
             step={1}
             valid={(value) => Number.isSafeInteger(value) && value >= 0}
             help="Release: a whole number of microseconds from 0 to 9007199254740991."
-            onCommit={(releaseUs) => dispatch(
-              { type: 'audioBus.setMasterLimiter', payload: { busId: master.id, masterLimiter: { ...limiter, releaseUs } } },
-              'Set limiter release',
-            )}
+            onCommit={(releaseUs) =>
+              dispatch(
+                {
+                  type: 'audioBus.setMasterLimiter',
+                  payload: { busId: master.id, masterLimiter: { ...limiter, releaseUs } },
+                },
+                'Set limiter release',
+              )
+            }
           />
         </div>
       )}
-      {tab === 'mix' && trackRows?.map((row) => {
-        const bus = audioState.buses.find((item) => item.track?.compositionId === row.compositionId && item.track.trackId === row.trackId);
-        const edit = (property: 'gain' | 'pan' | 'mute', value: number | boolean) => {
-          if (!row.available) return;
-          if (bus === undefined) {
-            let id = `track-${crypto.randomUUID()}`;
-            while (audioState.buses.some((item) => item.id === id)) id = `track-${crypto.randomUUID()}`;
-            const payload = { id, name: row.label, track: { compositionId: row.compositionId, trackId: row.trackId }, [property]: value };
-            dispatch({ type: 'audioBus.create', payload }, `Set ${row.label} ${property}`);
-          } else if (property === 'mute') dispatch({ type: 'audioBus.setMute', payload: { busId: bus.id, mute: value as boolean } }, `Set ${row.label} mute`);
-          else if (property === 'gain') dispatch({ type: 'audioBus.setGain', payload: { busId: bus.id, gain: value as number } }, `Set ${row.label} gain`);
-          else dispatch({ type: 'audioBus.setPan', payload: { busId: bus.id, pan: value as number } }, `Set ${row.label} pan`);
-        };
-        return <div className="audio-strip" key={`${row.compositionId}:${row.trackId}`}>
-          <strong>{row.label} track</strong>
-          {!row.available ? <span>Track mixing and meter unavailable for this track</span> : <>
-            <PropertyRow label="Track gain" value={(bus?.gain ?? 1).toFixed(2)} layout="inline" {...(bus === undefined ? {} : keyframe(audioBusPropertyBinding(bus.id, 'gain'), bus.gain, 'Track gain'))}>
-              <input type="range" min={0} max={2} step={0.01} value={bus?.gain ?? 1} aria-label={`${row.label} track gain`} onChange={(event) => edit('gain', event.currentTarget.valueAsNumber)} />
-            </PropertyRow>
-            <PropertyRow label="Track pan" value={(bus?.pan ?? 0).toFixed(2)} layout="inline" {...(bus === undefined ? {} : keyframe(audioBusPropertyBinding(bus.id, 'pan'), bus.pan, 'Track pan'))}>
-              <input type="range" min={-1} max={1} step={0.01} value={bus?.pan ?? 0} aria-label={`${row.label} track pan`} onChange={(event) => edit('pan', event.currentTarget.valueAsNumber)} />
-            </PropertyRow>
-            <button type="button" aria-label={`Mute ${row.label} track`} aria-pressed={bus?.mute ?? false} onClick={() => edit('mute', !(bus?.mute ?? false))}>Mute</button>
-            <TrackMeter compositionId={row.compositionId} trackId={row.trackId} read={readTrackAnalyser} />
-          </>}
-        </div>;
-      })}
+      {tab === 'mix' &&
+        trackRows?.map((row) => {
+          const bus = audioState.buses.find(
+            (item) =>
+              item.track?.compositionId === row.compositionId && item.track.trackId === row.trackId,
+          );
+          const edit = (property: 'gain' | 'pan' | 'mute', value: number | boolean) => {
+            if (!row.available) return;
+            if (bus === undefined) {
+              let id = `track-${crypto.randomUUID()}`;
+              while (audioState.buses.some((item) => item.id === id))
+                id = `track-${crypto.randomUUID()}`;
+              const payload = {
+                id,
+                name: row.label,
+                track: { compositionId: row.compositionId, trackId: row.trackId },
+                [property]: value,
+              };
+              dispatch({ type: 'audioBus.create', payload }, `Set ${row.label} ${property}`);
+            } else if (property === 'mute')
+              dispatch(
+                { type: 'audioBus.setMute', payload: { busId: bus.id, mute: value as boolean } },
+                `Set ${row.label} mute`,
+              );
+            else if (property === 'gain')
+              dispatch(
+                { type: 'audioBus.setGain', payload: { busId: bus.id, gain: value as number } },
+                `Set ${row.label} gain`,
+              );
+            else
+              dispatch(
+                { type: 'audioBus.setPan', payload: { busId: bus.id, pan: value as number } },
+                `Set ${row.label} pan`,
+              );
+          };
+          return (
+            <div className="audio-strip" key={`${row.compositionId}:${row.trackId}`}>
+              <strong>{row.label} track</strong>
+              {!row.available ? (
+                <span>Track mixing and meter unavailable for this track</span>
+              ) : (
+                <>
+                  <PropertyRow
+                    label="Track gain"
+                    value={(bus?.gain ?? 1).toFixed(2)}
+                    layout="inline"
+                    {...(bus === undefined
+                      ? {}
+                      : keyframe(audioBusPropertyBinding(bus.id, 'gain'), bus.gain, 'Track gain'))}
+                  >
+                    <input
+                      type="range"
+                      min={0}
+                      max={2}
+                      step={0.01}
+                      value={bus?.gain ?? 1}
+                      aria-label={`${row.label} track gain`}
+                      onChange={(event) => edit('gain', event.currentTarget.valueAsNumber)}
+                    />
+                  </PropertyRow>
+                  <PropertyRow
+                    label="Track pan"
+                    value={(bus?.pan ?? 0).toFixed(2)}
+                    layout="inline"
+                    {...(bus === undefined
+                      ? {}
+                      : keyframe(audioBusPropertyBinding(bus.id, 'pan'), bus.pan, 'Track pan'))}
+                  >
+                    <input
+                      type="range"
+                      min={-1}
+                      max={1}
+                      step={0.01}
+                      value={bus?.pan ?? 0}
+                      aria-label={`${row.label} track pan`}
+                      onChange={(event) => edit('pan', event.currentTarget.valueAsNumber)}
+                    />
+                  </PropertyRow>
+                  <button
+                    type="button"
+                    aria-label={`Mute ${row.label} track`}
+                    aria-pressed={bus?.mute ?? false}
+                    onClick={() => edit('mute', !(bus?.mute ?? false))}
+                  >
+                    Mute
+                  </button>
+                  <TrackMeter
+                    compositionId={row.compositionId}
+                    trackId={row.trackId}
+                    read={readTrackAnalyser}
+                  />
+                </>
+              )}
+            </div>
+          );
+        })}
       {tab === 'mix' &&
         (noClips ? ['-'] : clipIds).map((clipId, index) => {
           // Names are shown and announced; the clip id only keys the commands.
@@ -1472,13 +1665,27 @@ export function AudioPanel({
                 </div>
               </PropertyRow>
               {meterClipIds?.includes(clipId) && clipMeters[clipId] !== undefined ? (
-                <div className="audio-meter" role="meter" aria-label={`Preview level ${clipName}`}
-                  aria-valuemin={0} aria-valuemax={100} aria-valuenow={clipMeters[clipId]!.peak}
+                <div
+                  className="audio-meter"
+                  role="meter"
+                  aria-label={`Preview level ${clipName}`}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={clipMeters[clipId]!.peak}
                   aria-valuetext={`${clipMeters[clipId]!.peak}% — ${clipMeters[clipId]!.position === 'pre-track' ? 'before track and master controls' : clipMeters[clipId]!.position === 'post-master' ? 'after master controls' : 'silent'}`}
-                  title={clipMeters[clipId]!.position === 'pre-track' ? 'Stereo preview peak before track and master controls' : clipMeters[clipId]!.position === 'post-master' ? 'Stereo preview peak after master controls' : 'Preview silent'}>
+                  title={
+                    clipMeters[clipId]!.position === 'pre-track'
+                      ? 'Stereo preview peak before track and master controls'
+                      : clipMeters[clipId]!.position === 'post-master'
+                        ? 'Stereo preview peak after master controls'
+                        : 'Preview silent'
+                  }
+                >
                   <span style={{ width: `${clipMeters[clipId]!.peak}%` }} />
                 </div>
-              ) : <div className="audio-meter-unavailable">Preview meter unavailable</div>}
+              ) : (
+                <div className="audio-meter-unavailable">Preview meter unavailable</div>
+              )}
             </div>
           );
         })}

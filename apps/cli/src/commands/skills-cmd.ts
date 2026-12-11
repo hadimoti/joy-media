@@ -63,7 +63,11 @@ function assertSafePathSyntax(rawPath: string, label: string): void {
     throw new SkillInstallerError('INVALID_WORKSPACE_DIR', `${label} must be a non-empty path.`, 2);
   }
   if (rawPath.includes('\0') || /[\r\n]/u.test(rawPath)) {
-    throw new SkillInstallerError('INVALID_WORKSPACE_DIR', `${label} contains forbidden control characters.`, 2);
+    throw new SkillInstallerError(
+      'INVALID_WORKSPACE_DIR',
+      `${label} contains forbidden control characters.`,
+      2,
+    );
   }
   if (
     rawPath.startsWith('\\\\') ||
@@ -71,16 +75,35 @@ function assertSafePathSyntax(rawPath: string, label: string): void {
     /^\\\\[?.][\\/]/u.test(rawPath) ||
     /^\/\/[?.]\//u.test(rawPath)
   ) {
-    throw new SkillInstallerError('INVALID_WORKSPACE_DIR', `UNC and device paths are not permitted for ${label}.`, 2);
+    throw new SkillInstallerError(
+      'INVALID_WORKSPACE_DIR',
+      `UNC and device paths are not permitted for ${label}.`,
+      2,
+    );
   }
   if (/^[A-Za-z]:(?![\\/])/u.test(rawPath)) {
-    throw new SkillInstallerError('INVALID_WORKSPACE_DIR', `Drive-relative paths are not permitted for ${label}.`, 2);
+    throw new SkillInstallerError(
+      'INVALID_WORKSPACE_DIR',
+      `Drive-relative paths are not permitted for ${label}.`,
+      2,
+    );
   }
-  if (URL_SCHEME_RE.test(rawPath) || (/^[A-Za-z][A-Za-z0-9+.-]{1,}:/u.test(rawPath) && !/^[A-Za-z]:[\\/]/u.test(rawPath))) {
-    throw new SkillInstallerError('LOCAL_ONLY_REQUIRED', `Remote or URI paths are rejected; offline local paths only.`, 2);
+  if (
+    URL_SCHEME_RE.test(rawPath) ||
+    (/^[A-Za-z][A-Za-z0-9+.-]{1,}:/u.test(rawPath) && !/^[A-Za-z]:[\\/]/u.test(rawPath))
+  ) {
+    throw new SkillInstallerError(
+      'LOCAL_ONLY_REQUIRED',
+      `Remote or URI paths are rejected; offline local paths only.`,
+      2,
+    );
   }
   if (rawPath.split(/[\\/]+/u).some((segment) => segment === '..')) {
-    throw new SkillInstallerError('PATH_TRAVERSAL_REJECTED', `Path traversal ("..") is not permitted in ${label}.`, 2);
+    throw new SkillInstallerError(
+      'PATH_TRAVERSAL_REJECTED',
+      `Path traversal ("..") is not permitted in ${label}.`,
+      2,
+    );
   }
 }
 
@@ -180,7 +203,11 @@ function writeAtomicConfinedFile(destPath: string, bytes: Buffer): void {
   const noFollow = typeof constants.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0;
   let fd: number | undefined;
   try {
-    fd = openSync(tempPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | noFollow, 0o644);
+    fd = openSync(
+      tempPath,
+      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | noFollow,
+      0o644,
+    );
     let offset = 0;
     while (offset < bytes.length) {
       offset += writeSync(fd, bytes, offset, bytes.length - offset);
@@ -228,7 +255,11 @@ function resolveSkillsSourceDir(): string {
 
   let cursor = dirname(fileURLToPath(import.meta.url));
   for (let depth = 0; depth < 6; depth += 1) {
-    for (const rel of ['skills', join('resources', 'skills'), join('resources', 'joy-code-skills')]) {
+    for (const rel of [
+      'skills',
+      join('resources', 'skills'),
+      join('resources', 'joy-code-skills'),
+    ]) {
       const candidate = resolve(cursor, rel);
       if (existsSync(join(candidate, 'joy-media-desktop', 'SKILL.md'))) {
         assertNoSymlinksAlongPath(candidate);
@@ -269,30 +300,51 @@ function resolveSelectedSkills(rawSkill: string | undefined): readonly ShippedSk
 function collectSkillMarkdownFiles(sourceRoot: string, skill: ShippedSkillName): readonly string[] {
   const skillDir = join(sourceRoot, skill);
   if (!existsSync(skillDir)) {
-    throw new SkillInstallerError('SKILLS_SOURCE_NOT_FOUND', `Missing shipped skill directory "${skill}".`, 1);
+    throw new SkillInstallerError(
+      'SKILLS_SOURCE_NOT_FOUND',
+      `Missing shipped skill directory "${skill}".`,
+      1,
+    );
   }
   const dirStat = lstatSync(skillDir);
   if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
-    throw new SkillInstallerError('SYMLINK_NOT_ALLOWED', `Shipped skill source "${skillDir}" is not a regular directory.`, 1);
+    throw new SkillInstallerError(
+      'SYMLINK_NOT_ALLOWED',
+      `Shipped skill source "${skillDir}" is not a regular directory.`,
+      1,
+    );
   }
   const entries = readdirSync(skillDir, { withFileTypes: true })
     .filter((entry) => entry.name.endsWith('.md'))
     .map((entry) => entry.name)
     .sort();
   if (!entries.includes('SKILL.md')) {
-    throw new SkillInstallerError('SKILLS_SOURCE_NOT_FOUND', `Shipped skill "${skill}" is missing SKILL.md.`, 1);
+    throw new SkillInstallerError(
+      'SKILLS_SOURCE_NOT_FOUND',
+      `Shipped skill "${skill}" is missing SKILL.md.`,
+      1,
+    );
   }
   for (const fileName of entries) {
     const filePath = join(skillDir, fileName);
     const st = lstatSync(filePath);
     if (st.isSymbolicLink() || !st.isFile()) {
-      throw new SkillInstallerError('SYMLINK_NOT_ALLOWED', `Shipped skill file "${filePath}" must be a regular file.`, 1);
+      throw new SkillInstallerError(
+        'SYMLINK_NOT_ALLOWED',
+        `Shipped skill file "${filePath}" must be a regular file.`,
+        1,
+      );
     }
   }
   return entries;
 }
 
-function emitOutput(json: boolean, payload: Record<string, unknown>, humanLines: readonly string[], isError = false): void {
+function emitOutput(
+  json: boolean,
+  payload: Record<string, unknown>,
+  humanLines: readonly string[],
+  isError = false,
+): void {
   if (json) {
     console.log(JSON.stringify(payload));
     return;
@@ -363,7 +415,9 @@ export async function handleSkillsCommand(
 
       const rawWorkspace = options.dir ?? process.cwd();
       assertSafePathSyntax(rawWorkspace, '--dir');
-      const workspaceDir = isAbsolute(rawWorkspace) ? resolve(rawWorkspace) : resolve(process.cwd(), rawWorkspace);
+      const workspaceDir = isAbsolute(rawWorkspace)
+        ? resolve(rawWorkspace)
+        : resolve(process.cwd(), rawWorkspace);
       ensureConfinedDirectory(workspaceDir);
 
       const destinationRoot = join(workspaceDir, '.agents', 'skills');

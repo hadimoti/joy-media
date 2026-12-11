@@ -90,7 +90,10 @@ export function joyProjectToInterchangeTimeline(
     readonly trackId?: string;
     readonly mediaPaths?: Readonly<Record<string, string>>;
   } = {},
-): { readonly document: InterchangeTimelineDocument; readonly losses: readonly InterchangeIssue[] } {
+): {
+  readonly document: InterchangeTimelineDocument;
+  readonly losses: readonly InterchangeIssue[];
+} {
   const { timeline, visual } = bundle;
   const rootId = timeline.rootCompositionId;
   const comp = timeline.compositions[rootId];
@@ -104,7 +107,11 @@ export function joyProjectToInterchangeTimeline(
   const elementKinds = stringMap(visual.pluginData['joy.timelineElementKinds']);
   const audioClips = visual.audio?.clips ?? {};
   const usedAssets = new Map<string, InterchangeMediaAsset>();
-  const unsupportedEffects: Array<{ readonly name: string; readonly path: string; readonly reason: string }> = [];
+  const unsupportedEffects: Array<{
+    readonly name: string;
+    readonly path: string;
+    readonly reason: string;
+  }> = [];
 
   if (visual.colorGrade !== undefined) {
     unsupportedEffects.push({
@@ -166,7 +173,9 @@ export function joyProjectToInterchangeTimeline(
     const isAudioTrack = track.family === 'audio';
     const clips: InterchangeTimelineClip[] = [];
 
-    for (const clip of [...track.clips].sort((a, b) => a.startUs - b.startUs || a.id.localeCompare(b.id))) {
+    for (const clip of [...track.clips].sort(
+      (a, b) => a.startUs - b.startUs || a.id.localeCompare(b.id),
+    )) {
       if (clip.kind === 'composition') {
         losses.push({
           code: 'compound-clip-omitted',
@@ -179,15 +188,24 @@ export function joyProjectToInterchangeTimeline(
       const objId = clipObjects[clip.id];
       const obj = objId ? visual.visualObjects[objId] : undefined;
       const explicitKind = elementKinds[clip.id];
-      const isText = explicitKind === 'text' || obj?.kind === 'text' || clip.assetId.startsWith('joy.text:');
+      const isText =
+        explicitKind === 'text' || obj?.kind === 'text' || clip.assetId.startsWith('joy.text:');
       const assetMeta = !isText ? registerAsset(clip.assetId) : undefined;
       const clipAudio = audioClips[clip.id];
-      const clipUnsupported: Array<{ readonly name: string; readonly effectId?: string; readonly category: string }> = [];
+      const clipUnsupported: Array<{
+        readonly name: string;
+        readonly effectId?: string;
+        readonly category: string;
+      }> = [];
 
       if (obj?.effects) {
         for (const eff of obj.effects) {
           if (eff.enabled) {
-            clipUnsupported.push({ name: eff.label ?? eff.effectId, effectId: eff.effectId, category: 'visual-effect' });
+            clipUnsupported.push({
+              name: eff.label ?? eff.effectId,
+              effectId: eff.effectId,
+              category: 'visual-effect',
+            });
           }
         }
       }
@@ -199,7 +217,9 @@ export function joyProjectToInterchangeTimeline(
         (obj?.expressions && Object.keys(obj.expressions).length > 0) ||
         obj?.spatialPath ||
         Object.values(visual.propertyAnimations ?? {}).some(
-          (anim) => anim.binding.ownerId === clip.id || (objId !== undefined && anim.binding.ownerId === objId),
+          (anim) =>
+            anim.binding.ownerId === clip.id ||
+            (objId !== undefined && anim.binding.ownerId === objId),
         )
       ) {
         clipUnsupported.push({ name: 'Property Animation', category: 'animation' });
@@ -240,7 +260,9 @@ export function joyProjectToInterchangeTimeline(
             text,
             ...(style?.fontFamily ? { fontFamily: style.fontFamily } : {}),
             ...(style?.fontSizePx ? { fontSizePx: style.fontSizePx } : {}),
-            ...(style?.direction ? { direction: style.direction } : { direction: inferTextDirection(text) }),
+            ...(style?.direction
+              ? { direction: style.direction }
+              : { direction: inferTextDirection(text) }),
             ...(style?.align ? { align: style.align } : {}),
             ...(style && style.fontWeight >= 700 ? { bold: true } : {}),
             ...(style?.italic ? { italic: true } : {}),
@@ -248,11 +270,12 @@ export function joyProjectToInterchangeTimeline(
           ...(clipUnsupported.length > 0 ? { unsupportedEffects: clipUnsupported } : {}),
         });
       } else {
-        const clipKind: InterchangeTimelineClip['kind'] = isAudioTrack || assetMeta?.kind === 'audio'
-          ? 'audio'
-          : assetMeta?.kind === 'image'
-            ? 'image'
-            : 'video';
+        const clipKind: InterchangeTimelineClip['kind'] =
+          isAudioTrack || assetMeta?.kind === 'audio'
+            ? 'audio'
+            : assetMeta?.kind === 'image'
+              ? 'image'
+              : 'video';
         clips.push({
           id: clip.id,
           kind: clipKind,
@@ -269,7 +292,9 @@ export function joyProjectToInterchangeTimeline(
                 mute: clipAudio.mute,
               }
             : {}),
-          ...(clip.playbackRate !== undefined && clip.playbackRate !== 1 ? { playbackRate: clip.playbackRate } : {}),
+          ...(clip.playbackRate !== undefined && clip.playbackRate !== 1
+            ? { playbackRate: clip.playbackRate }
+            : {}),
           ...(clip.reversed === true ? { reversed: true } : {}),
           ...(transform ? { transform } : {}),
           ...(clipUnsupported.length > 0 ? { unsupportedEffects: clipUnsupported } : {}),
@@ -309,9 +334,9 @@ export function joyProjectToInterchangeTimeline(
         const doc = visual.captionDocuments[clip.captionDocumentId];
         if (!doc) continue;
         const text = doc.segments
-          .map((seg) =>
-            seg.textOverride ??
-            seg.wordIds.map((wid) => doc.words[wid]?.text ?? '').join(' '),
+          .map(
+            (seg) =>
+              seg.textOverride ?? seg.wordIds.map((wid) => doc.words[wid]?.text ?? '').join(' '),
           )
           .filter(Boolean)
           .join('\n');
@@ -383,7 +408,10 @@ export function interchangeTimelineToJoyProject(
     0,
   );
   const durationUs = Math.max(doc.durationUs, maxClipEnd, 1_000_000);
-  const approxFps = Math.max(1, Math.min(240, Math.round(doc.frameRate.numerator / doc.frameRate.denominator)));
+  const approxFps = Math.max(
+    1,
+    Math.min(240, Math.round(doc.frameRate.numerator / doc.frameRate.denominator)),
+  );
 
   const empty = createEmptyEditorProject({
     projectId: options.projectId,
@@ -412,8 +440,14 @@ export function interchangeTimelineToJoyProject(
         descriptor: {
           mimeType:
             resolved.mimeType ??
-            (asset.kind === 'audio' ? 'audio/wav' : asset.kind === 'image' ? 'image/png' : 'video/mp4'),
-          ...(asset.durationUs !== undefined && asset.durationUs > 0 ? { durationUs: asset.durationUs } : {}),
+            (asset.kind === 'audio'
+              ? 'audio/wav'
+              : asset.kind === 'image'
+                ? 'image/png'
+                : 'video/mp4'),
+          ...(asset.durationUs !== undefined && asset.durationUs > 0
+            ? { durationUs: asset.durationUs }
+            : {}),
           ...(asset.width !== undefined && asset.width > 0 ? { width: asset.width } : {}),
           ...(asset.height !== undefined && asset.height > 0 ? { height: asset.height } : {}),
         },
@@ -429,8 +463,15 @@ export function interchangeTimelineToJoyProject(
         ...(asset.width || asset.height || asset.durationUs
           ? {
               descriptor: {
-                mimeType: asset.kind === 'audio' ? 'audio/wav' : asset.kind === 'image' ? 'image/png' : 'video/mp4',
-                ...(asset.durationUs !== undefined && asset.durationUs > 0 ? { durationUs: asset.durationUs } : {}),
+                mimeType:
+                  asset.kind === 'audio'
+                    ? 'audio/wav'
+                    : asset.kind === 'image'
+                      ? 'image/png'
+                      : 'video/mp4',
+                ...(asset.durationUs !== undefined && asset.durationUs > 0
+                  ? { durationUs: asset.durationUs }
+                  : {}),
                 ...(asset.width !== undefined && asset.width > 0 ? { width: asset.width } : {}),
                 ...(asset.height !== undefined && asset.height > 0 ? { height: asset.height } : {}),
               },
@@ -602,7 +643,12 @@ export function interchangeTimelineToJoyProject(
           id: clipId,
           compositionId: 'root',
           trackId,
-          elementKind: family === 'audio' || srcClip.kind === 'audio' ? 'audio' : srcClip.kind === 'image' ? 'image' : 'video',
+          elementKind:
+            family === 'audio' || srcClip.kind === 'audio'
+              ? 'audio'
+              : srcClip.kind === 'image'
+                ? 'image'
+                : 'video',
           startUs,
           durationUs: clipDurUs,
           sourceInUs,
@@ -669,7 +715,9 @@ export function interchangeTimelineToJoyProject(
     pluginData: {
       ...empty.visual.pluginData,
       ...(Object.keys(clipObjects).length > 0 ? { ['joy.clipObjects']: clipObjects } : {}),
-      ...(Object.keys(elementKinds).length > 0 ? { ['joy.timelineElementKinds']: elementKinds } : {}),
+      ...(Object.keys(elementKinds).length > 0
+        ? { ['joy.timelineElementKinds']: elementKinds }
+        : {}),
     },
     timelineTrackDeck: {
       schemaVersion: 1,

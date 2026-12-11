@@ -79,7 +79,9 @@ export default defineConfig({
       '@joy-media/worker/media-qc': pkg('./apps/worker/src/media-qc.ts'),
       '@joy-media/worker/speech-status': pkg('./apps/worker/src/speech-status.ts'),
       '@joy-media/worker/speech-dispatch': pkg('./apps/worker/src/speech-dispatch.ts'),
-      '@joy-media/worker/scene-reconstruction': pkg('./apps/worker/src/scene-reconstruction-runner.ts'),
+      '@joy-media/worker/scene-reconstruction': pkg(
+        './apps/worker/src/scene-reconstruction-runner.ts',
+      ),
       '@joy-media/worker/runtime': pkg('./apps/worker/src/runtime.ts'),
       '@joy-media/worker/png-rgba': pkg('./apps/worker/src/png-rgba.ts'),
       '@joy-media/worker': pkg('./apps/worker/src/index.ts'),

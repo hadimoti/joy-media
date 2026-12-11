@@ -9,18 +9,35 @@ import { panelLabel } from './panel-tab-icons.js';
 
 /** F6 cycles editor groups; modal dialogs and modified or IME keys own their input. */
 export function dockFocusCycleDirection(
-  event: { key: string; defaultPrevented: boolean; isComposing: boolean;
-    altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean },
+  event: {
+    key: string;
+    defaultPrevented: boolean;
+    isComposing: boolean;
+    altKey: boolean;
+    ctrlKey: boolean;
+    metaKey: boolean;
+    shiftKey: boolean;
+  },
   withinModal: boolean,
 ): 0 | 1 | -1 {
-  if (event.key !== 'F6' || event.defaultPrevented || event.isComposing ||
-      event.altKey || event.ctrlKey || event.metaKey || withinModal) return 0;
+  if (
+    event.key !== 'F6' ||
+    event.defaultPrevented ||
+    event.isComposing ||
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    withinModal
+  )
+    return 0;
   return event.shiftKey ? -1 : 1;
 }
 
 /** Select the next visible dock group without opening a closed panel. */
 export function nextVisibleDockPanel(
-  visibleIds: readonly string[], currentId: string | undefined, reverse: boolean,
+  visibleIds: readonly string[],
+  currentId: string | undefined,
+  reverse: boolean,
 ): string | undefined {
   if (visibleIds.length === 0) return undefined;
   const index = currentId === undefined ? -1 : visibleIds.indexOf(currentId);
@@ -252,15 +269,28 @@ export function dockLayoutForReuse(layout: unknown): unknown | undefined {
   const ids = new Set<string>();
   const groupIds = new Set<string>();
   const group = (data: unknown): boolean => {
-    if (!isRecord(data) || typeof data.id !== 'string' || groupIds.has(data.id) ||
-        !Array.isArray(data.views)) return false;
+    if (
+      !isRecord(data) ||
+      typeof data.id !== 'string' ||
+      groupIds.has(data.id) ||
+      !Array.isArray(data.views)
+    )
+      return false;
     groupIds.add(data.id);
     for (const id of data.views) {
-      if (typeof id !== 'string' || ids.has(id) || !isRecord(layout.panels) ||
-          !isRecord(layout.panels[id])) return false;
+      if (
+        typeof id !== 'string' ||
+        ids.has(id) ||
+        !isRecord(layout.panels) ||
+        !isRecord(layout.panels[id])
+      )
+        return false;
       ids.add(id);
     }
-    return data.activeView === undefined || (typeof data.activeView === 'string' && data.views.includes(data.activeView));
+    return (
+      data.activeView === undefined ||
+      (typeof data.activeView === 'string' && data.views.includes(data.activeView))
+    );
   };
   const node = (value: unknown): boolean => {
     if (!isRecord(value)) return false;
@@ -274,7 +304,9 @@ export function dockLayoutForReuse(layout: unknown): unknown | undefined {
     if (!Array.isArray(groups) || !groups.every((entry) => isRecord(entry) && group(entry.data)))
       return undefined;
   }
-  const panels = Object.fromEntries([...ids].map((id) => [id, (layout.panels as Record<string, unknown>)[id]]));
+  const panels = Object.fromEntries(
+    [...ids].map((id) => [id, (layout.panels as Record<string, unknown>)[id]]),
+  );
   return { ...layout, panels };
 }
 
@@ -413,19 +445,50 @@ export function compactDockLayout(
   const monitorGroup = mode === 'vertical' ? 'monitor-col' : 'monitor-row';
   return {
     grid: {
-      orientation: 'HORIZONTAL', width: 2200, height: 1000,
-      root: { type: 'branch', size: 1000, data: [
-        { type: 'branch', size: 1700, data: [
-          { type: 'branch', size: 550, data: [
-            { type: 'leaf', size: 500, data: { views: tools, activeView: activeTool, id: 'context' } },
-            { type: 'leaf', size: 1200, data: { views: ['monitor'], activeView: 'monitor', id: monitorGroup } },
-          ] },
-          { type: 'leaf', size: 450, data: { views: ['timeline', 'flow'], activeView: 'timeline', id: 'timeline-row' } },
-        ] },
-        { type: 'leaf', size: 500, data: { views: ['agent'], activeView: 'agent', id: 'agent-col' } },
-      ] },
+      orientation: 'HORIZONTAL',
+      width: 2200,
+      height: 1000,
+      root: {
+        type: 'branch',
+        size: 1000,
+        data: [
+          {
+            type: 'branch',
+            size: 1700,
+            data: [
+              {
+                type: 'branch',
+                size: 550,
+                data: [
+                  {
+                    type: 'leaf',
+                    size: 500,
+                    data: { views: tools, activeView: activeTool, id: 'context' },
+                  },
+                  {
+                    type: 'leaf',
+                    size: 1200,
+                    data: { views: ['monitor'], activeView: 'monitor', id: monitorGroup },
+                  },
+                ],
+              },
+              {
+                type: 'leaf',
+                size: 450,
+                data: { views: ['timeline', 'flow'], activeView: 'timeline', id: 'timeline-row' },
+              },
+            ],
+          },
+          {
+            type: 'leaf',
+            size: 500,
+            data: { views: ['agent'], activeView: 'agent', id: 'agent-col' },
+          },
+        ],
+      },
     },
-    panels: panelEntries(), activeGroup: monitorGroup,
+    panels: panelEntries(),
+    activeGroup: monitorGroup,
   };
 }
 
@@ -433,40 +496,110 @@ export function compactDockLayout(
 export function verticalDockLayout(): unknown {
   return {
     grid: {
-      orientation: 'HORIZONTAL', width: 2200, height: 1000,
-      root: { type: 'branch', size: 1000, data: [
-        { type: 'branch', size: 1200, data: [
-          { type: 'branch', size: 524, data: [
-            { type: 'leaf', size: 600, data: { views: [...BROWSER_GROUP], activeView: 'media', id: 'browser' } },
-            { type: 'leaf', size: 600, data: { views: [...CONTEXT_GROUP], activeView: 'inspector', id: 'context' } },
-          ] },
-          { type: 'leaf', size: 476, data: { views: ['timeline', 'flow'], activeView: 'timeline', id: 'timeline-row' } },
-        ] },
-        { type: 'leaf', size: 500, data: { views: ['monitor'], activeView: 'monitor', id: 'monitor-col' } },
-        { type: 'leaf', size: 500, data: { views: ['agent'], activeView: 'agent', id: 'agent-col' } },
-      ] },
+      orientation: 'HORIZONTAL',
+      width: 2200,
+      height: 1000,
+      root: {
+        type: 'branch',
+        size: 1000,
+        data: [
+          {
+            type: 'branch',
+            size: 1200,
+            data: [
+              {
+                type: 'branch',
+                size: 524,
+                data: [
+                  {
+                    type: 'leaf',
+                    size: 600,
+                    data: { views: [...BROWSER_GROUP], activeView: 'media', id: 'browser' },
+                  },
+                  {
+                    type: 'leaf',
+                    size: 600,
+                    data: { views: [...CONTEXT_GROUP], activeView: 'inspector', id: 'context' },
+                  },
+                ],
+              },
+              {
+                type: 'leaf',
+                size: 476,
+                data: { views: ['timeline', 'flow'], activeView: 'timeline', id: 'timeline-row' },
+              },
+            ],
+          },
+          {
+            type: 'leaf',
+            size: 500,
+            data: { views: ['monitor'], activeView: 'monitor', id: 'monitor-col' },
+          },
+          {
+            type: 'leaf',
+            size: 500,
+            data: { views: ['agent'], activeView: 'agent', id: 'agent-col' },
+          },
+        ],
+      },
     },
-    panels: panelEntries(), activeGroup: 'monitor-col',
+    panels: panelEntries(),
+    activeGroup: 'monitor-col',
   };
 }
 
 export function widescreenDockLayout(): unknown {
   return {
     grid: {
-      orientation: 'HORIZONTAL', width: 2200, height: 1000,
-      root: { type: 'branch', size: 1000, data: [
-        { type: 'branch', size: 1700, data: [
-          { type: 'branch', size: 550, data: [
-            { type: 'leaf', size: 476, data: { views: [...BROWSER_GROUP], activeView: 'media', id: 'browser' } },
-            { type: 'leaf', size: 748, data: { views: ['monitor'], activeView: 'monitor', id: 'monitor-row' } },
-            { type: 'leaf', size: 476, data: { views: [...CONTEXT_GROUP], activeView: 'inspector', id: 'context' } },
-          ] },
-          { type: 'leaf', size: 450, data: { views: ['timeline', 'flow'], activeView: 'timeline', id: 'timeline-row' } },
-        ] },
-        { type: 'leaf', size: 500, data: { views: ['agent'], activeView: 'agent', id: 'agent-col' } },
-      ] },
+      orientation: 'HORIZONTAL',
+      width: 2200,
+      height: 1000,
+      root: {
+        type: 'branch',
+        size: 1000,
+        data: [
+          {
+            type: 'branch',
+            size: 1700,
+            data: [
+              {
+                type: 'branch',
+                size: 550,
+                data: [
+                  {
+                    type: 'leaf',
+                    size: 476,
+                    data: { views: [...BROWSER_GROUP], activeView: 'media', id: 'browser' },
+                  },
+                  {
+                    type: 'leaf',
+                    size: 748,
+                    data: { views: ['monitor'], activeView: 'monitor', id: 'monitor-row' },
+                  },
+                  {
+                    type: 'leaf',
+                    size: 476,
+                    data: { views: [...CONTEXT_GROUP], activeView: 'inspector', id: 'context' },
+                  },
+                ],
+              },
+              {
+                type: 'leaf',
+                size: 450,
+                data: { views: ['timeline', 'flow'], activeView: 'timeline', id: 'timeline-row' },
+              },
+            ],
+          },
+          {
+            type: 'leaf',
+            size: 500,
+            data: { views: ['agent'], activeView: 'agent', id: 'agent-col' },
+          },
+        ],
+      },
     },
-    panels: panelEntries(), activeGroup: 'monitor-row',
+    panels: panelEntries(),
+    activeGroup: 'monitor-row',
   };
 }
 

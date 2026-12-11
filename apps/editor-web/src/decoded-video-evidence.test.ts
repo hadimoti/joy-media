@@ -18,7 +18,9 @@ describe('decoded video evidence', () => {
   });
 
   it('does not invent decoded dimensions for an empty stream', async () => {
-    async function* frames(): AsyncGenerator<never> { /* no decoded frames */ }
+    async function* frames(): AsyncGenerator<never> {
+      /* no decoded frames */
+    }
     expect(await collectDecodedVideoEvidence(frames(), new AbortController().signal)).toEqual({
       decodedFrames: 0,
     });
@@ -29,9 +31,9 @@ describe('decoded video evidence', () => {
     async function* frames() {
       yield { timestamp: 1, displayWidth: 16, displayHeight: 16, close };
     }
-    await expect(collectDecodedVideoEvidence(frames(), new AbortController().signal, 30)).rejects.toThrow(
-      'Decoded video cadence did not match the planned output.',
-    );
+    await expect(
+      collectDecodedVideoEvidence(frames(), new AbortController().signal, 30),
+    ).rejects.toThrow('Decoded video cadence did not match the planned output.');
     expect(close).toHaveBeenCalledOnce();
   });
 

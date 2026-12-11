@@ -11,21 +11,28 @@ test.describe('JOY Agent navigation', () => {
     await assertBrowserAudit(page, testInfo);
   });
 
-  test('keeps Joy Code out of the dock on the very first run', async ({ page }) => {
+  test('shows Joy Code on the very first run and keeps manual close/reopen durable', async ({
+    page,
+  }) => {
     await authenticate(page);
     await openReferenceWorkspace(page);
 
-    // Joy Code is optional: the first run does not reserve a column for it.
+    // UI-01: New workspaces begin with Joy Code visible.
+    const initialTab = page.locator('.panel-tab[aria-label="Joy Code"]').first();
+    await expect(initialTab).toBeVisible();
+
+    // Closing Joy Code hides its column until reopened from View.
+    await initialTab.getByRole('button', { name: 'Close Joy Code panel', exact: true }).click();
     await expect(page.locator('.panel-tab[aria-label="Joy Code"]')).toHaveCount(0);
 
-    // It opens on demand and gets a column of its own.
+    // It reopens on demand and gets a column of its own.
     await page
       .locator('.app-menubar button.app-menu-trigger')
       .getByText('View', { exact: true })
       .click();
     await page.getByRole('menuitem', { name: 'Joy Code', exact: true }).click();
-    const tab = page.locator('.panel-tab[aria-label="Joy Code"]').first();
-    await expect(tab).toBeVisible();
+    const reopenedTab = page.locator('.panel-tab[aria-label="Joy Code"]').first();
+    await expect(reopenedTab).toBeVisible();
   });
 
   test('removes the redundant capability heading', async ({ page }) => {
@@ -103,7 +110,7 @@ test.describe('JOY Agent navigation', () => {
     await openReferenceWorkspace(page);
     await openPanel(page, 'Joy Code');
 
-    const composer = page.getByRole('textbox', { name: 'Message Joy Code' });
+    const composer = page.getByLabel('Message Joy Code');
     await composer.fill('Make this edit more cinematic');
     await composer.press('Enter');
 
@@ -130,7 +137,7 @@ test.describe('JOY Agent navigation', () => {
     // Run controls remain visible for discovery, but the current UI disables
     // them until a model is connected.
     const recipeRuns = page.getByRole('button', { name: /^Run / });
-    await expect(recipeRuns).toHaveCount(8);
+    await expect(recipeRuns).toHaveCount(9);
     for (const run of await recipeRuns.all()) await expect(run).toBeDisabled();
 
     await readiness.getByRole('button', { name: 'Connect a model' }).click();

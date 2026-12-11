@@ -93,9 +93,7 @@ function sha256NodeUtf8(text: string): string {
 }
 
 /** Export deterministic, offline JSON pack data; callers choose the local destination. */
-export function exportPersonalLibraryPack(
-  assets: readonly PersonalLibraryAssetV1[],
-): string {
+export function exportPersonalLibraryPack(assets: readonly PersonalLibraryAssetV1[]): string {
   return exportPersonalLibraryPackData(assets, sha256NodeBytes, sha256NodeUtf8);
 }
 

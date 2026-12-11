@@ -2491,7 +2491,9 @@ h2 {
   font-size: var(--joy-type-xs);
   white-space: nowrap;
 }
-.monitor-proxy-toggle input { margin: 0; }
+.monitor-proxy-toggle input {
+  margin: 0;
+}
 .monitor-transport-end > .monitor-preview-control,
 .monitor-transport-end > .monitor-performance-readout,
 .monitor-transport-end > .monitor-view-root {
@@ -13265,6 +13267,7 @@ body:has(.joy-code-composer[data-agent-processing='true'])
 .joy-code-3d-toolbar {
   display: flex;
   flex: none;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1);
   min-width: 0;
@@ -13411,7 +13414,7 @@ body:has(.joy-code-composer[data-agent-processing='true'])
 }
 .joy-code-3d-kind {
   color: var(--joy-text-secondary);
-  font-size: 0.68rem;
+  font-size: var(--joy-type-xs);
 }
 .joy-code-3d-node-props {
   display: flex;
@@ -21415,7 +21418,9 @@ html[dir='rtl']
 
 .joy-presence-logo.is-arrived-wiggle {
   border-color: var(--joy-accent);
-  box-shadow: 0 0 0 2px rgba(232, 179, 57, 0.25), 0 8px 20px rgba(0, 0, 0, 0.52);
+  box-shadow:
+    0 0 0 2px rgba(232, 179, 57, 0.25),
+    0 8px 20px rgba(0, 0, 0, 0.52);
 }
 
 .joy-moving-logo-img {
@@ -21438,7 +21443,7 @@ html[dir='rtl']
   color: #f4f4f6;
   border: 1px solid rgba(255, 255, 255, 0.14);
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
-  font-size: 0.72rem;
+  font-size: var(--joy-type-xs);
   line-height: 1.2;
   white-space: nowrap;
   pointer-events: none;

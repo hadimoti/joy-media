@@ -79,7 +79,8 @@ async function mountPanel(initialTab?: 'plugins' | 'library') {
 }
 
 function setInputValue(el: HTMLInputElement | HTMLTextAreaElement, value: string) {
-  const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  const proto =
+    el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
   const setter = Object.getOwnPropertyDescriptor(proto, 'value')!.set!;
   setter.call(el, value);
   el.dispatchEvent(new Event('input', { bubbles: true }));
@@ -107,7 +108,9 @@ describe('EXT-01 PluginsPanel UI & offline personal library', () => {
       );
       btn?.click();
     });
-    const textarea = panel.querySelector<HTMLTextAreaElement>('textarea[aria-label="Plugin manifest JSON"]')!;
+    const textarea = panel.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Plugin manifest JSON"]',
+    )!;
     await act(async () => {
       setInputValue(
         textarea,
@@ -160,17 +163,25 @@ describe('EXT-01 PluginsPanel UI & offline personal library', () => {
         ?.click();
     });
     await act(async () => {
-      panel.querySelector<HTMLButtonElement>('button[aria-label="Enable Grade Workbench"]')?.click();
+      panel
+        .querySelector<HTMLButtonElement>('button[aria-label="Enable Grade Workbench"]')
+        ?.click();
     });
     expect(panel.textContent).toContain('Workbench active: grade.wb');
     expect(panel.textContent).toContain('Custom element mounted: <joy-grade-wheel>');
 
     // Expand grants and revoke ui.workbench -> accessible fallback appears immediately.
     await act(async () => {
-      panel.querySelector<HTMLButtonElement>('button[aria-label="Capabilities for Grade Workbench"]')?.click();
+      panel
+        .querySelector<HTMLButtonElement>('button[aria-label="Capabilities for Grade Workbench"]')
+        ?.click();
     });
     await act(async () => {
-      panel.querySelector<HTMLButtonElement>('button[aria-label="Revoke ui.workbench for Grade Workbench"]')?.click();
+      panel
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Revoke ui.workbench for Grade Workbench"]',
+        )
+        ?.click();
     });
     expect(panel.querySelector('.plugins-fallback-card')?.textContent).toContain('revoked');
 
@@ -179,7 +190,9 @@ describe('EXT-01 PluginsPanel UI & offline personal library', () => {
       throw new Error('render crash');
     });
     await rerender();
-    expect(panel.querySelector('.plugins-fallback-card.is-alert')?.textContent).toContain('render crash');
+    expect(panel.querySelector('.plugins-fallback-card.is-alert')?.textContent).toContain(
+      'render crash',
+    );
     expect(panel.querySelector('button[aria-label="Recover Grade Workbench"]')).not.toBeNull();
   });
 
@@ -192,37 +205,53 @@ describe('EXT-01 PluginsPanel UI & offline personal library', () => {
     }
 
     // Search with Persian ZWNJ query -> matches Persian teaser item.
-    const search = panel.querySelector<HTMLInputElement>('input[aria-label="Search Personal Library"]')!;
+    const search = panel.querySelector<HTMLInputElement>(
+      'input[aria-label="Search Personal Library"]',
+    )!;
     expect(search.getAttribute('dir')).toBe('auto');
     await act(async () => {
       setInputValue(search, 'تیزر\u200Cمعرفی');
     });
-    expect(panel.querySelector('[data-library-item-id="local.template.persian-teaser"]')).not.toBeNull();
+    expect(
+      panel.querySelector('[data-library-item-id="local.template.persian-teaser"]'),
+    ).not.toBeNull();
 
     // Preview & Install & Uninstall preserving attribution.
     await act(async () => {
-      panel.querySelector<HTMLButtonElement>('button[aria-label="Preview Vertical Promo Teaser"]')?.click();
+      panel
+        .querySelector<HTMLButtonElement>('button[aria-label="Preview Vertical Promo Teaser"]')
+        ?.click();
     });
-    expect(panel.querySelector('[aria-label="Asset preview"]')?.textContent).toContain('Niloofar Parsa');
+    expect(panel.querySelector('[aria-label="Asset preview"]')?.textContent).toContain(
+      'Niloofar Parsa',
+    );
     expect(panel.querySelector('[aria-label="Asset preview"]')?.textContent).toContain('CC-BY-4.0');
 
     await act(async () => {
-      panel.querySelector<HTMLButtonElement>('button[aria-label="Install Vertical Promo Teaser"]')?.click();
+      panel
+        .querySelector<HTMLButtonElement>('button[aria-label="Install Vertical Promo Teaser"]')
+        ?.click();
     });
     expect(pluginHost.listLibraryItems({ installedOnly: true })).toHaveLength(1);
 
     await act(async () => {
-      panel.querySelector<HTMLButtonElement>('button[aria-label="Uninstall Vertical Promo Teaser"]')?.click();
+      panel
+        .querySelector<HTMLButtonElement>('button[aria-label="Uninstall Vertical Promo Teaser"]')
+        ?.click();
     });
     expect(pluginHost.listLibraryItems({ installedOnly: true })).toHaveLength(0);
     expect(panel.textContent).toContain('Niloofar Parsa · CC-BY-4.0');
 
     // Double remix creates two distinct project IDs and edits one without touching original.
     await act(async () => {
-      panel.querySelector<HTMLButtonElement>('button[aria-label="Remix Bilingual Product Storyboard"]')?.click();
+      panel
+        .querySelector<HTMLButtonElement>('button[aria-label="Remix Bilingual Product Storyboard"]')
+        ?.click();
     });
     await act(async () => {
-      panel.querySelector<HTMLButtonElement>('button[aria-label="Remix Bilingual Product Storyboard"]')?.click();
+      panel
+        .querySelector<HTMLButtonElement>('button[aria-label="Remix Bilingual Product Storyboard"]')
+        ?.click();
     });
 
     const remixes = pluginHost.listRemixedProjects();
@@ -236,7 +265,11 @@ describe('EXT-01 PluginsPanel UI & offline personal library', () => {
       setInputValue(editInput, 'عنوان\u200Cجدید');
     });
     await act(async () => {
-      panel.querySelector<HTMLButtonElement>(`button[aria-label="Save remix ${remixes[0]!.projectId}"]`)?.click();
+      panel
+        .querySelector<HTMLButtonElement>(
+          `button[aria-label="Save remix ${remixes[0]!.projectId}"]`,
+        )
+        ?.click();
     });
 
     const updated = pluginHost.listRemixedProjects();

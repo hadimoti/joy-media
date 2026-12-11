@@ -7,13 +7,7 @@
  */
 
 export type InterchangeFormatId =
-  | 'fcpxml-1.10'
-  | 'xmeml-4'
-  | 'xmeml-5'
-  | 'otio'
-  | 'otioz'
-  | 'capcut'
-  | 'jianying';
+  'fcpxml-1.10' | 'xmeml-4' | 'xmeml-5' | 'otio' | 'otioz' | 'capcut' | 'jianying';
 
 export interface InterchangeRational {
   readonly numerator: number;
@@ -224,10 +218,7 @@ export function escapeXml(value: string): string {
 }
 
 export function escapeXmlBody(value: string): string {
-  return value.replace(
-    /[&<>]/g,
-    (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[char]!,
-  );
+  return value.replace(/[&<>]/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[char]!);
 }
 
 export function gcdBig(a: bigint, b: bigint): bigint {
@@ -278,7 +269,10 @@ export function exactFrameIndex(us: number, rate: InterchangeRational): bigint |
   return (frame * step + num / 2n) / num === BigInt(us) ? frame : undefined;
 }
 
-export function rationalToUs(numerator: bigint, denominator: bigint): {
+export function rationalToUs(
+  numerator: bigint,
+  denominator: bigint,
+): {
   readonly us: number;
   readonly rounded: boolean;
 } {
@@ -351,7 +345,10 @@ export function parseFcpxmlTime(raw: string): {
   throw new RangeError(`Unsupported FCPXML time string "${raw}".`);
 }
 
-export function usToFrames(us: number, rate: InterchangeRational): {
+export function usToFrames(
+  us: number,
+  rate: InterchangeRational,
+): {
   readonly frames: number;
   readonly rounded: boolean;
 } {
@@ -371,7 +368,10 @@ export function usToFrames(us: number, rate: InterchangeRational): {
   };
 }
 
-export function framesToUs(frames: number, rate: InterchangeRational): {
+export function framesToUs(
+  frames: number,
+  rate: InterchangeRational,
+): {
   readonly us: number;
   readonly rounded: boolean;
 } {
@@ -393,7 +393,9 @@ export function dbToLinearGain(db: number): number {
   return Math.round(linear * 1_000_000) / 1_000_000;
 }
 
-export function resolveEffectiveGain(clip: Pick<InterchangeTimelineClip, 'gain' | 'gainDb' | 'mute'>): {
+export function resolveEffectiveGain(
+  clip: Pick<InterchangeTimelineClip, 'gain' | 'gainDb' | 'mute'>,
+): {
   readonly linear: number;
   readonly db: number;
 } {
@@ -504,7 +506,10 @@ export function parseXmlDocument(xml: string, maxBytes = MAX_XML_BYTES): XmlElem
   let root: XmlElement | undefined;
 
   const skipWs = (): void => {
-    while (pos < len && (src[pos] === ' ' || src[pos] === '\t' || src[pos] === '\n' || src[pos] === '\r')) {
+    while (
+      pos < len &&
+      (src[pos] === ' ' || src[pos] === '\t' || src[pos] === '\n' || src[pos] === '\r')
+    ) {
       pos += 1;
     }
   };
@@ -525,7 +530,8 @@ export function parseXmlDocument(xml: string, maxBytes = MAX_XML_BYTES): XmlElem
     const lt = src.indexOf('<', pos);
     if (lt === -1) {
       const trailing = src.slice(pos).trim();
-      if (trailing.length > 0) throw new Error('Unexpected trailing text outside root XML element.');
+      if (trailing.length > 0)
+        throw new Error('Unexpected trailing text outside root XML element.');
       break;
     }
     if (lt > pos) {
@@ -627,7 +633,8 @@ export function parseXmlDocument(xml: string, maxBytes = MAX_XML_BYTES): XmlElem
       }
       const attrName = readName();
       skipWs();
-      if (src[pos] !== '=') throw new Error(`Expected '=' after attribute ${attrName} in <${tag}>.`);
+      if (src[pos] !== '=')
+        throw new Error(`Expected '=' after attribute ${attrName} in <${tag}>.`);
       pos += 1;
       skipWs();
       const quote = src[pos];
@@ -671,7 +678,9 @@ export function parseXmlDocument(xml: string, maxBytes = MAX_XML_BYTES): XmlElem
 }
 
 export function xmlChildren(element: XmlElement, tag?: string): readonly XmlElement[] {
-  return tag === undefined ? element.children : element.children.filter((child) => child.tag === tag);
+  return tag === undefined
+    ? element.children
+    : element.children.filter((child) => child.tag === tag);
 }
 
 export function xmlChild(element: XmlElement, tag: string): XmlElement | undefined {

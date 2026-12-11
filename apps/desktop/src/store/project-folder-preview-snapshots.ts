@@ -30,26 +30,53 @@ export class FolderPreviewSnapshots {
   private readonly snapshots = new Map<string, Snapshot>();
   private preparing = 0;
 
-  async prepare(projectId: string, assetId: string, identity: FolderPreviewIdentity,
-    materialized: MaterializedFolderAsset, scratchRoot: string, signal?: AbortSignal, verifiedDraft=false): Promise<string | undefined> {
-    if (signal?.aborted || this.snapshots.size + this.preparing >= FOLDER_PREVIEW_MAX_STREAMS) return undefined;
-    if (materialized.asset.id !== assetId || materialized.asset.sha256 !== identity.sha256 ||
-        materialized.asset.bytes !== identity.bytes) return undefined;
+  async prepare(
+    projectId: string,
+    assetId: string,
+    identity: FolderPreviewIdentity,
+    materialized: MaterializedFolderAsset,
+    scratchRoot: string,
+    signal?: AbortSignal,
+    verifiedDraft = false,
+  ): Promise<string | undefined> {
+    if (signal?.aborted || this.snapshots.size + this.preparing >= FOLDER_PREVIEW_MAX_STREAMS)
+      return undefined;
+    if (
+      materialized.asset.id !== assetId ||
+      materialized.asset.sha256 !== identity.sha256 ||
+      materialized.asset.bytes !== identity.bytes
+    )
+      return undefined;
     this.preparing++;
     let entry: Snapshot | undefined;
     let success = false;
     try {
       const token = randomBytes(24).toString('hex');
       const directory = await mkdtemp(join(scratchRoot, 'joy-folder-preview-'));
-      entry = { token, projectId, assetId, assetKind: materialized.asset.kind, verifiedDraft,
-        directory, path: join(directory, 'original.bin'), ...identity, released: true };
+      entry = {
+        token,
+        projectId,
+        assetId,
+        assetKind: materialized.asset.kind,
+        verifiedDraft,
+        directory,
+        path: join(directory, 'original.bin'),
+        ...identity,
+        released: true,
+      };
       // Copy only the already verified service-owned materialization, not the project folder.
-      await pipeline(createReadStream(materialized.path, { highWaterMark: 1024 * 1024 }),
-        createWriteStream(entry.path, { flags: 'wx', mode: 0o600 }), signal === undefined ? {} : { signal });
+      await pipeline(
+        createReadStream(materialized.path, { highWaterMark: 1024 * 1024 }),
+        createWriteStream(entry.path, { flags: 'wx', mode: 0o600 }),
+        signal === undefined ? {} : { signal },
+      );
       signal?.throwIfAborted();
       let bytes = 0;
       const hash = createHash('sha256');
-      for await (const data of createReadStream(entry.path, { highWaterMark: 1024 * 1024, ...(signal === undefined ? {} : { signal }) })) {
+      for await (const data of createReadStream(entry.path, {
+        highWaterMark: 1024 * 1024,
+        ...(signal === undefined ? {} : { signal }),
+      })) {
         const chunk = data as Buffer;
         bytes += chunk.length;
         if (bytes > identity.bytes) return undefined;
@@ -61,12 +88,16 @@ export class FolderPreviewSnapshots {
       this.snapshots.set(token, entry);
       success = true;
       return token;
-    } catch { return undefined; }
-    finally {
+    } catch {
+      return undefined;
+    } finally {
       this.preparing--;
       if (!success && entry !== undefined) {
-        try { await rm(entry.directory, { recursive: true, force: true }); }
-        catch { this.snapshots.set(entry.token, entry); }
+        try {
+          await rm(entry.directory, { recursive: true, force: true });
+        } catch {
+          this.snapshots.set(entry.token, entry);
+        }
       }
     }
   }
@@ -85,13 +116,16 @@ export class FolderPreviewSnapshots {
       await rm(entry.directory, { recursive: true, force: true });
       this.snapshots.delete(token);
       return true;
-    } catch { return false; }
+    } catch {
+      return false;
+    }
   }
 
   async releaseProject(projectId: string): Promise<boolean> {
     let ok = true;
     for (const entry of [...this.snapshots.values()]) {
-      if (entry.projectId === projectId && !await this.release(projectId, entry.token)) ok = false;
+      if (entry.projectId === projectId && !(await this.release(projectId, entry.token)))
+        ok = false;
     }
     return ok;
   }
@@ -99,7 +133,7 @@ export class FolderPreviewSnapshots {
   async releaseAll(): Promise<boolean> {
     let ok = true;
     for (const entry of [...this.snapshots.values()]) {
-      if (!await this.release(entry.projectId, entry.token)) ok = false;
+      if (!(await this.release(entry.projectId, entry.token))) ok = false;
     }
     return ok;
   }

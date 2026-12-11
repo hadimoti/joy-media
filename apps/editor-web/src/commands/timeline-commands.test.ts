@@ -191,10 +191,17 @@ describe('EDIT-01-T3 timeline gestures on the shared OPS-01 Undo stack', () => {
       setItem: (key: string, value: string) => void values.set(key, value),
     };
   };
-  for (const rate of [{ num: 24000, den: 1001 }, { num: 30000, den: 1001 }, { num: 30, den: 1 }]) {
+  for (const rate of [
+    { num: 24000, den: 1001 },
+    { num: 30000, den: 1001 },
+    { num: 30, den: 1 },
+  ]) {
     const frame = (n: number) => frameStartUs(n, rate);
     const fixture = () => {
-      const base = { ...emptySpikeProject({ trackCount: 2, durationUs: frame(400), frameRate: rate }), id: `edit01-t3-${rate.num}` };
+      const base = {
+        ...emptySpikeProject({ trackCount: 2, durationUs: frame(400), frameRate: rate }),
+        id: `edit01-t3-${rate.num}`,
+      };
       const withVideo = withClips(base, 'track-0', [
         makeVideoClip('a', 0, frame(30)),
         makeVideoClip('b', frame(30), frame(60) - frame(30), { sourceInUs: frame(100) }),
@@ -205,12 +212,19 @@ describe('EDIT-01-T3 timeline gestures on the shared OPS-01 Undo stack', () => {
       return {
         ...withMusic,
         compositions: {
-          root: { ...root, tracks: root.tracks.map((track) => (track.id === 'track-1' ? { ...track, locked: true } : track)) },
+          root: {
+            ...root,
+            tracks: root.tracks.map((track) =>
+              track.id === 'track-1' ? { ...track, locked: true } : track,
+            ),
+          },
         },
       };
     };
     const trackClips = (project: SpikeProject) =>
-      Object.fromEntries(project.compositions.root!.tracks[0]!.clips.map((clip) => [clip.id, clip]));
+      Object.fromEntries(
+        project.compositions.root!.tracks[0]!.clips.map((clip) => [clip.id, clip]),
+      );
 
     it(`records each rational gesture as one shared history step at ${rate.num}/${rate.den}`, () => {
       const storage = memoryStorage();
@@ -222,16 +236,34 @@ describe('EDIT-01-T3 timeline gestures on the shared OPS-01 Undo stack', () => {
         { kind: 'slip', trackId: 'track-0', clipId: 'c', deltaFrames: 3 },
         { kind: 'slide', trackId: 'track-0', clipId: 'b', deltaFrames: -2 },
         { kind: 'speed', trackId: 'track-0', clipId: 'c', playbackRate: 2 },
-        { kind: 'freeze', trackId: 'track-0', clipId: 'b', frameIndex: 40, holdFrames: 4, freezeClipId: 'hold', rightClipId: 'b-tail' },
+        {
+          kind: 'freeze',
+          trackId: 'track-0',
+          clipId: 'b',
+          frameIndex: 40,
+          holdFrames: 4,
+          freezeClipId: 'hold',
+          rightClipId: 'b-tail',
+        },
       ];
       const states: SpikeProject[] = [session.timelineProject];
       const revisions = [session.projectRevisionId];
       for (const gesture of gestures) {
         const expected = compileTimelineEditGesture(session.timelineProject, 'root', gesture);
-        const next = dispatchTimelineEditGesture(session, 'root', gesture, session.projectRevisionId);
+        const next = dispatchTimelineEditGesture(
+          session,
+          'root',
+          gesture,
+          session.projectRevisionId,
+        );
         expect(next).toBe(session.timelineProject);
         const tip = session.historyEntries.at(-1)!;
-        expect(tip).toMatchObject({ source: 'timeline', label: expected.label, commandCount: expected.commands.length, direction: 'current' });
+        expect(tip).toMatchObject({
+          source: 'timeline',
+          label: expected.label,
+          commandCount: expected.commands.length,
+          direction: 'current',
+        });
         expect(session.projectRevisionId).not.toBe(revisions.at(-1));
         states.push(next);
         revisions.push(session.projectRevisionId);
@@ -243,7 +275,13 @@ describe('EDIT-01-T3 timeline gestures on the shared OPS-01 Undo stack', () => {
         expect(next.compositions.root!.tracks[1]).toEqual(initial.compositions.root!.tracks[1]);
       }
       expect(session.historyEntries.map(({ label }) => label)).toEqual([
-        'Document', 'Roll edit', 'Ripple trim', 'Slip edit', 'Slide edit', 'Change speed', 'Freeze frame',
+        'Document',
+        'Roll edit',
+        'Ripple trim',
+        'Slip edit',
+        'Slide edit',
+        'Change speed',
+        'Freeze frame',
       ]);
       expect(trackClips(session.timelineProject)).toMatchObject({
         a: { durationUs: frame(33) },
@@ -271,13 +309,30 @@ describe('EDIT-01-T3 timeline gestures on the shared OPS-01 Undo stack', () => {
       const history = session.historyEntries;
       const revision = session.projectRevisionId;
       expect(() =>
-        dispatchTimelineEditGesture(session, 'root', { kind: 'slip', trackId: 'track-0', clipId: 'b', deltaFrames: 1 }, `${revision}-stale`),
+        dispatchTimelineEditGesture(
+          session,
+          'root',
+          { kind: 'slip', trackId: 'track-0', clipId: 'b', deltaFrames: 1 },
+          `${revision}-stale`,
+        ),
       ).toThrow(TimelineGestureConflictError);
       expect(() =>
-        dispatchTimelineEditGesture(session, 'root', { kind: 'rippleTrim', trackId: 'track-1', clipId: 'music', edge: 'end', frameIndex: 50 }),
+        dispatchTimelineEditGesture(session, 'root', {
+          kind: 'rippleTrim',
+          trackId: 'track-1',
+          clipId: 'music',
+          edge: 'end',
+          frameIndex: 50,
+        }),
       ).toThrow(/locked/);
       expect(() =>
-        dispatchTimelineEditGesture(session, 'root', { kind: 'roll', trackId: 'track-0', leftClipId: 'a', rightClipId: 'c', frameIndex: 40 }),
+        dispatchTimelineEditGesture(session, 'root', {
+          kind: 'roll',
+          trackId: 'track-0',
+          leftClipId: 'a',
+          rightClipId: 'c',
+          frameIndex: 40,
+        }),
       ).toThrow(/adjacent/);
       expect(session.timelineProject).toBe(before);
       expect(session.historyEntries).toEqual(history);
@@ -294,8 +349,16 @@ describe('EDIT-01-T3 timeline gestures on the shared OPS-01 Undo stack', () => {
       const wide = { startUs: frame(29), endUs: frame(61), trackIds: ['track-0', 'track-1'] };
       expect(marqueeSelectClipIds(composition, wide)).toEqual(['a', 'b', 'c', 'music']);
       expect(marqueeSelectClipIds(composition, marquee, ['a'], 'add')).toEqual(['a', 'b']);
-      expect(marqueeSelectClipIds(composition, wide, ['b', 'x'], 'toggle')).toEqual(['x', 'a', 'c', 'music']);
-      const lockedPlan = buildTimelineDeletePlan({ composition, selectedIds: marqueeSelectClipIds(composition, wide) });
+      expect(marqueeSelectClipIds(composition, wide, ['b', 'x'], 'toggle')).toEqual([
+        'x',
+        'a',
+        'c',
+        'music',
+      ]);
+      const lockedPlan = buildTimelineDeletePlan({
+        composition,
+        selectedIds: marqueeSelectClipIds(composition, wide),
+      });
       expect(lockedPlan.ok).toBe(false);
       const plan = buildTimelineDeletePlan({
         composition,

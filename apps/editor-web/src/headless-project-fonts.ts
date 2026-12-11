@@ -11,12 +11,16 @@ export async function registerHeadlessProjectFonts(
   const allowed = declaredProjectFontFamilies(project);
   const used = new Set(
     Object.values(project.visualObjects)
-      .flatMap((object) => object.kind !== 'text' ? [] : [
-        object.textStyle?.fontFamily ?? '',
-        ...(object.textDocument?.blocks ?? []).flatMap((block) =>
-          block.runs.map((run) => run.style?.fontFamily ?? ''),
-        ),
-      ])
+      .flatMap((object) =>
+        object.kind !== 'text'
+          ? []
+          : [
+              object.textStyle?.fontFamily ?? '',
+              ...(object.textDocument?.blocks ?? []).flatMap((block) =>
+                block.runs.map((run) => run.style?.fontFamily ?? ''),
+              ),
+            ],
+      )
       .filter((family) => family.startsWith('joy-project-')),
   );
   const faces: Array<{ dispose(): void }> = [];
@@ -31,13 +35,16 @@ export async function registerHeadlessProjectFonts(
       signal.throwIfAborted();
       if (!allowed.has(family)) throw new Error('A project font is missing or not declared.');
       const sha256 = family.slice('joy-project-'.length);
-      const declaration = Object.values(project.projectFonts ?? {}).find((font) => font.sha256 === sha256);
+      const declaration = Object.values(project.projectFonts ?? {}).find(
+        (font) => font.sha256 === sha256,
+      );
       const asset = declaration && project.assets[declaration.assetId];
       if (!declaration || !asset || !Number.isSafeInteger(asset.bytes))
         throw new Error('A project font could not be loaded.');
       const blob = await load(declaration.assetId, signal);
       signal.throwIfAborted();
-      if (!blob || blob.size !== asset.bytes) throw new Error('A project font could not be loaded.');
+      if (!blob || blob.size !== asset.bytes)
+        throw new Error('A project font could not be loaded.');
       const data = new Uint8Array(await blob.arrayBuffer());
       signal.throwIfAborted();
       const face = await registerProjectFont(data, sha256, platform);

@@ -55,7 +55,9 @@ export class Scene3DBindingError extends Error {
   constructor(clipId: string, sceneId: string | undefined, reason: string) {
     super(
       `3D scene clip "${clipId}" references ${
-        sceneId === undefined ? 'missing sceneId' : `missing or invalid SceneDocumentV1 "${sceneId}"`
+        sceneId === undefined
+          ? 'missing sceneId'
+          : `missing or invalid SceneDocumentV1 "${sceneId}"`
       } with no fallback baked image (${reason}).`,
     );
     this.name = 'Scene3DBindingError';
@@ -118,11 +120,14 @@ export function classifyScene3dClipBinding(
     ? project.pluginData['joy.3d.clipScenes.v1']
     : undefined;
   const rawObjectId = clipObjects?.[clip.id];
-  const objectId = typeof rawObjectId === 'string' && rawObjectId.length > 0 ? rawObjectId : undefined;
+  const objectId =
+    typeof rawObjectId === 'string' && rawObjectId.length > 0 ? rawObjectId : undefined;
   const visualObject = objectId === undefined ? undefined : project.visualObjects[objectId];
   const rawLegacySceneId = legacyClipScenes?.[clip.id];
   const legacySceneId =
-    typeof rawLegacySceneId === 'string' && rawLegacySceneId.length > 0 ? rawLegacySceneId : undefined;
+    typeof rawLegacySceneId === 'string' && rawLegacySceneId.length > 0
+      ? rawLegacySceneId
+      : undefined;
 
   const liveSceneClip = project.sceneClips?.[clip.id];
   const clipElementKind =
@@ -204,7 +209,12 @@ export function classifyScene3dClipBinding(
 export function assertScene3dBindingsValid(
   project: Pick<
     JoyProjectV1,
-    'assets' | 'visualObjects' | 'pluginData' | 'sceneClips' | 'sceneDocuments' | 'timelineTrackDeck'
+    | 'assets'
+    | 'visualObjects'
+    | 'pluginData'
+    | 'sceneClips'
+    | 'sceneDocuments'
+    | 'timelineTrackDeck'
   >,
   timeline: Pick<SpikeProject, 'compositions'>,
   flattenedClips: readonly Scene3dBindingClipRef[],

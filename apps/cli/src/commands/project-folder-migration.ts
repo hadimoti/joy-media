@@ -26,7 +26,9 @@ function safeMigrationFailureMessage(
     case 'catalog-conflict':
       return 'Project catalog holds a conflicting migration entry.';
     case 'recovery':
-      return operation === 'rollback' ? 'Migration rollback interrupted.' : 'Migration interrupted.';
+      return operation === 'rollback'
+        ? 'Migration rollback interrupted.'
+        : 'Migration interrupted.';
     case 'busy':
       return 'Legacy source database or destination is busy in another process.';
     case 'changed':
@@ -59,7 +61,12 @@ function safeMigrationFailureMessage(
 }
 
 function toMigrationCommandFailure(
-  result: { readonly code: ProjectMigrationErrorCode; readonly message: string; readonly recovery?: unknown; readonly backup?: unknown },
+  result: {
+    readonly code: ProjectMigrationErrorCode;
+    readonly message: string;
+    readonly recovery?: unknown;
+    readonly backup?: unknown;
+  },
   operation: 'migration' | 'rollback',
   redact: boolean,
 ): CommandFailure {
@@ -72,7 +79,12 @@ function toMigrationCommandFailure(
   if (code === 'catalog-conflict') {
     return new CommandFailure('PROJECT_MIGRATION_CATALOG_CONFLICT', safeMessage, 1, diagnostics);
   }
-  return new CommandFailure(`PROJECT_FOLDER_${code.toUpperCase().replaceAll('-', '_')}`, safeMessage, 1, diagnostics);
+  return new CommandFailure(
+    `PROJECT_FOLDER_${code.toUpperCase().replaceAll('-', '_')}`,
+    safeMessage,
+    1,
+    diagnostics,
+  );
 }
 
 export async function runProjectMigrate(

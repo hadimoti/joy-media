@@ -136,9 +136,7 @@ it('exports saved clip-relative Persian captions without replacing a file or mut
     ]);
     expect(ass.code, ass.all).toBe(0);
     const assText = readFileSync(assFile, 'utf8');
-    expect(assText).toContain(
-      'Dialogue: 0,0:00:00.40,0:00:01.24,Default,,0,0,0,,حالا می‌رویم',
-    );
+    expect(assText).toContain('Dialogue: 0,0:00:00.40,0:00:01.24,Default,,0,0,0,,حالا می‌رویم');
     expect(ass.json()).toMatchObject({
       result: {
         revision: before.resultingRevision,

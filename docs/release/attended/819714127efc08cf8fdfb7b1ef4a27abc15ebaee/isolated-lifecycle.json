@@ -2,9 +2,7 @@
   "schema": "joy-media.isolated-lifecycle-receipt/1",
   "candidateSha": "819714127efc08cf8fdfb7b1ef4a27abc15ebaee",
   "candidateVersion": "1.1.4",
-  "fromVersions": [
-    "1.1.2"
-  ],
+  "fromVersions": ["1.1.2"],
   "isolatedRootDisjoint": true,
   "cleanInstallPassed": true,
   "upgradeFrom112Passed": true,

@@ -814,7 +814,9 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
           headers: {
             'Content-Type': 'application/json',
             Accept: 'audio/wav',
-            ...(endpoint.apiKey === undefined ? {} : { Authorization: `Bearer ${endpoint.apiKey}` }),
+            ...(endpoint.apiKey === undefined
+              ? {}
+              : { Authorization: `Bearer ${endpoint.apiKey}` }),
           },
           body,
         };
@@ -847,7 +849,10 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
               .trim()
               .toLowerCase();
             if (!['audio/wav', 'audio/x-wav', 'audio/wave'].includes(mimeType)) {
-              throw new BrokerError('PROVIDER_INCOMPATIBLE', 'The provider did not return WAV audio.');
+              throw new BrokerError(
+                'PROVIDER_INCOMPATIBLE',
+                'The provider did not return WAV audio.',
+              );
             }
             const bytes = await readBoundedBytes(response, MAX_PROVIDER_SPEECH_WAV_BYTES);
             if (!isPcmWav(bytes)) {
@@ -1746,7 +1751,10 @@ function checkedSpeechText(value: unknown): string {
     new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(value),
   ).length;
   if (graphemes > 1000 || Buffer.byteLength(value, 'utf8') > 16 * 1024) {
-    throw new BrokerError('REQUEST_TOO_LARGE', 'Speech text must fit within 1,000 characters and 16 KiB.');
+    throw new BrokerError(
+      'REQUEST_TOO_LARGE',
+      'Speech text must fit within 1,000 characters and 16 KiB.',
+    );
   }
   return value;
 }
@@ -1788,13 +1796,26 @@ function isPcmWav(bytes: Uint8Array): boolean {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const ascii = (offset: number, size: number): string => {
     let value = '';
-    for (let index = 0; index < size; index += 1) value += String.fromCharCode(bytes[offset + index]!);
+    for (let index = 0; index < size; index += 1)
+      value += String.fromCharCode(bytes[offset + index]!);
     return value;
   };
-  if (ascii(0, 4) !== 'RIFF' || ascii(8, 4) !== 'WAVE' || view.getUint32(4, true) + 8 !== bytes.byteLength) {
+  if (
+    ascii(0, 4) !== 'RIFF' ||
+    ascii(8, 4) !== 'WAVE' ||
+    view.getUint32(4, true) + 8 !== bytes.byteLength
+  ) {
     return false;
   }
-  let format: { readonly channels: number; readonly sampleRate: number; readonly byteRate: number; readonly blockAlign: number; readonly bits: number } | undefined;
+  let format:
+    | {
+        readonly channels: number;
+        readonly sampleRate: number;
+        readonly byteRate: number;
+        readonly blockAlign: number;
+        readonly bits: number;
+      }
+    | undefined;
   let dataBytes: number | undefined;
   let offset = 12;
   while (offset + 8 <= bytes.byteLength) {
@@ -1804,7 +1825,8 @@ function isPcmWav(bytes: Uint8Array): boolean {
     const end = start + chunkBytes;
     if (end > bytes.byteLength) return false;
     if (name === 'fmt ') {
-      if (format !== undefined || chunkBytes < 16 || view.getUint16(start, true) !== 1) return false;
+      if (format !== undefined || chunkBytes < 16 || view.getUint16(start, true) !== 1)
+        return false;
       format = {
         channels: view.getUint16(start + 2, true),
         sampleRate: view.getUint32(start + 4, true),
@@ -1819,7 +1841,12 @@ function isPcmWav(bytes: Uint8Array): boolean {
     offset = end + (chunkBytes % 2);
     if (offset > bytes.byteLength) return false;
   }
-  if (offset !== bytes.byteLength || format === undefined || dataBytes === undefined || dataBytes === 0) {
+  if (
+    offset !== bytes.byteLength ||
+    format === undefined ||
+    dataBytes === undefined ||
+    dataBytes === 0
+  ) {
     return false;
   }
   const sampleBytes = format.bits / 8;

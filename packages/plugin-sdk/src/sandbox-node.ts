@@ -49,11 +49,7 @@ function hasLoneSurrogate(value: string): boolean {
   return false;
 }
 
-function lstatIfPresent(
-  targetPath: string,
-  principalId: string,
-  capability?: PluginPermission,
-) {
+function lstatIfPresent(targetPath: string, principalId: string, capability?: PluginPermission) {
   try {
     return lstatSync(targetPath);
   } catch (error) {
@@ -87,7 +83,11 @@ export function resolveConfinedPluginPath(
   relativePath: string,
   principalId: string,
   options: { readonly allowNonExistentLeaf?: boolean } = {},
-): { readonly canonicalRoot: string; readonly resolvedPath: string; readonly segments: readonly string[] } {
+): {
+  readonly canonicalRoot: string;
+  readonly resolvedPath: string;
+  readonly segments: readonly string[];
+} {
   if (
     typeof relativePath !== 'string' ||
     relativePath.length === 0 ||

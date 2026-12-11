@@ -79,7 +79,14 @@ export function adoptNativeEditorSessionDraft(
   if (options?.preservePrevious === true) {
     const keys = namespaceStorageKeys(entry.timelineProjectId);
     let attempts = 0;
-    while (keys.some(key => guardedBase.getItem(`${ADOPTED_NATIVE_DRAFT_DATA_PREFIX}${encodeURIComponent(entry.id)}:${generation}:${encodeURIComponent(key)}`) !== null)) {
+    while (
+      keys.some(
+        (key) =>
+          guardedBase.getItem(
+            `${ADOPTED_NATIVE_DRAFT_DATA_PREFIX}${encodeURIComponent(entry.id)}:${generation}:${encodeURIComponent(key)}`,
+          ) !== null,
+      )
+    ) {
       if (++attempts >= 64 || !Number.isSafeInteger(++generation))
         throw new Error('No unused Browser draft generation is available.');
     }

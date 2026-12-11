@@ -514,10 +514,10 @@ describe('agent compound atomic recovery', () => {
         async dispatchStep() {
           transientAttempts += 1;
           if (transientAttempts === 1) {
-            throw Object.assign(
-              new Error(`ECONNRESET upstream with ${secretA} and ${secretB}`),
-              { code: 'ECONNRESET', transient: true },
-            );
+            throw Object.assign(new Error(`ECONNRESET upstream with ${secretA} and ${secretB}`), {
+              code: 'ECONNRESET',
+              transient: true,
+            });
           }
           return { ok: true };
         },
@@ -553,10 +553,10 @@ describe('agent compound atomic recovery', () => {
       'run-terminal',
       {
         async dispatchStep() {
-          throw Object.assign(
-            new Error(`INVALID_KEY rejected key ${secretA}`),
-            { code: 'INVALID_KEY', terminal: true },
-          );
+          throw Object.assign(new Error(`INVALID_KEY rejected key ${secretA}`), {
+            code: 'INVALID_KEY',
+            terminal: true,
+          });
         },
         async applyStep() {
           return { executionId: 'never' };

@@ -17,7 +17,17 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, dirname, isAbsolute, join, normalize, parse, relative, resolve, sep } from 'node:path';
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  normalize,
+  parse,
+  relative,
+  resolve,
+  sep,
+} from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   applyScenePlacementToBundle,
@@ -178,10 +188,18 @@ function isInsideCanonicalRoot(candidatePath: string, canonicalRoot: string): bo
 
 function assertLexicallyConfinedFilePath(rawPath: string): void {
   if (rawPath.trim().length === 0 || rawPath.length > 4096) {
-    throw new CommandFailure('SCENE_PATH_UNSAFE', 'GLB path must be a non-empty path <= 4096 characters.', 2);
+    throw new CommandFailure(
+      'SCENE_PATH_UNSAFE',
+      'GLB path must be a non-empty path <= 4096 characters.',
+      2,
+    );
   }
   if (rawPath.includes('\0') || /[\r\n]/u.test(rawPath)) {
-    throw new CommandFailure('SCENE_PATH_UNSAFE', 'GLB path contains forbidden control characters.', 2);
+    throw new CommandFailure(
+      'SCENE_PATH_UNSAFE',
+      'GLB path contains forbidden control characters.',
+      2,
+    );
   }
   if (
     rawPath.startsWith('\\\\') ||
@@ -195,11 +213,19 @@ function assertLexicallyConfinedFilePath(rawPath: string): void {
     throw new CommandFailure('SCENE_PATH_UNSAFE', 'Drive-relative paths are not permitted.', 2);
   }
   if (URI_SCHEME_RE.test(rawPath) && !isWindowsDrivePrefix(rawPath)) {
-    throw new CommandFailure('SCENE_PATH_UNSAFE', 'Remote URLs and URI schemes are not permitted for GLB intake.', 2);
+    throw new CommandFailure(
+      'SCENE_PATH_UNSAFE',
+      'Remote URLs and URI schemes are not permitted for GLB intake.',
+      2,
+    );
   }
   const segments = rawPath.split(/[\\/]+/u);
   if (segments.some((segment) => segment === '..')) {
-    throw new CommandFailure('SCENE_PATH_UNSAFE', 'Path traversal ("..") is not permitted in GLB paths.', 2);
+    throw new CommandFailure(
+      'SCENE_PATH_UNSAFE',
+      'Path traversal ("..") is not permitted in GLB paths.',
+      2,
+    );
   }
 }
 
@@ -212,13 +238,21 @@ function assertNoSymlinksAlongPath(
   const canonicalRoot = realpathSync.native(baseRoot);
   const rel = relative(canonicalRoot, resolve(canonicalRoot, relative(baseRoot, targetPath)));
   if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
-    throw new CommandFailure('SCENE_PATH_CONFINEMENT_VIOLATION', `${label} path escapes allowed confinement root.`, 2);
+    throw new CommandFailure(
+      'SCENE_PATH_CONFINEMENT_VIOLATION',
+      `${label} path escapes allowed confinement root.`,
+      2,
+    );
   }
   const parts = rel === '' ? [] : rel.split(/[\\/]+/u).filter(Boolean);
   let cursor = canonicalRoot;
   for (const part of parts) {
     if (part === '.' || part === '..') {
-      throw new CommandFailure('SCENE_PATH_CONFINEMENT_VIOLATION', 'Traversal segments are forbidden.', 2);
+      throw new CommandFailure(
+        'SCENE_PATH_CONFINEMENT_VIOLATION',
+        'Traversal segments are forbidden.',
+        2,
+      );
     }
     cursor = join(cursor, part);
     let st;
@@ -233,12 +267,20 @@ function assertNoSymlinksAlongPath(
       );
     }
     if (st.isSymbolicLink()) {
-      throw new CommandFailure('SCENE_PATH_UNSAFE', `Symlinks and junctions are not permitted along ${label} paths.`, 2);
+      throw new CommandFailure(
+        'SCENE_PATH_UNSAFE',
+        `Symlinks and junctions are not permitted along ${label} paths.`,
+        2,
+      );
     }
   }
   const realLeaf = realpathSync.native(cursor);
   if (!isInsideCanonicalRoot(realLeaf, canonicalRoot)) {
-    throw new CommandFailure('SCENE_PATH_CONFINEMENT_VIOLATION', `Resolved ${label} path escapes allowed root.`, 2);
+    throw new CommandFailure(
+      'SCENE_PATH_CONFINEMENT_VIOLATION',
+      `Resolved ${label} path escapes allowed root.`,
+      2,
+    );
   }
   return realLeaf;
 }
@@ -266,7 +308,11 @@ function assertAncestorsNotSymlinks(
       );
     }
     if (st.isSymbolicLink()) {
-      throw new CommandFailure('SCENE_PATH_UNSAFE', `Symlinks and junctions are not permitted in ${label} intake.`, 2);
+      throw new CommandFailure(
+        'SCENE_PATH_UNSAFE',
+        `Symlinks and junctions are not permitted in ${label} intake.`,
+        2,
+      );
     }
   }
   return realpathSync.native(cursor);
@@ -297,7 +343,11 @@ function readConfinedRegularFile(
   let expectedDigest: string | undefined;
   if (options.expectedSha256 !== undefined) {
     if (!HEX_64_RE.test(options.expectedSha256)) {
-      throw new CommandFailure('SCENE_GLB_DIGEST_INVALID', 'expectedSha256 must be a 64-character hex digest.', 2);
+      throw new CommandFailure(
+        'SCENE_GLB_DIGEST_INVALID',
+        'expectedSha256 must be a 64-character hex digest.',
+        2,
+      );
     }
     expectedDigest = options.expectedSha256.toLowerCase();
   }
@@ -305,7 +355,11 @@ function readConfinedRegularFile(
   let canonicalPath: string;
   if (options.allowedRoots !== undefined) {
     if (options.allowedRoots.length === 0) {
-      throw new CommandFailure('SCENE_PATH_CONFINEMENT_VIOLATION', 'No allowed project roots are configured.', 2);
+      throw new CommandFailure(
+        'SCENE_PATH_CONFINEMENT_VIOLATION',
+        'No allowed project roots are configured.',
+        2,
+      );
     }
     let matched: string | undefined;
     for (const root of options.allowedRoots) {
@@ -317,7 +371,12 @@ function readConfinedRegularFile(
         ? normalize(rawFilePath)
         : resolve(canonicalRoot, rawFilePath);
       if (isInsideCanonicalRoot(candidate, canonicalRoot)) {
-        matched = assertNoSymlinksAlongPath(canonicalRoot, candidate, options.notFoundCode, options.label);
+        matched = assertNoSymlinksAlongPath(
+          canonicalRoot,
+          candidate,
+          options.notFoundCode,
+          options.label,
+        );
         break;
       }
     }
@@ -330,12 +389,20 @@ function readConfinedRegularFile(
     }
     canonicalPath = matched;
   } else {
-    canonicalPath = assertAncestorsNotSymlinks(resolve(rawFilePath), options.notFoundCode, options.label);
+    canonicalPath = assertAncestorsNotSymlinks(
+      resolve(rawFilePath),
+      options.notFoundCode,
+      options.label,
+    );
   }
 
   const preStat = lstatSync(canonicalPath);
   if (preStat.isSymbolicLink() || !preStat.isFile()) {
-    throw new CommandFailure(options.invalidCode, `${options.label} input must be a regular non-symlink file.`, 2);
+    throw new CommandFailure(
+      options.invalidCode,
+      `${options.label} input must be a regular non-symlink file.`,
+      2,
+    );
   }
   if (preStat.size <= 0 || preStat.size > maxBytes) {
     throw new CommandFailure(
@@ -357,7 +424,11 @@ function readConfinedRegularFile(
       postStat.size !== preStat.size ||
       postStat.mtimeMs !== preStat.mtimeMs
     ) {
-      throw new CommandFailure('SCENE_PATH_UNSAFE', `${options.label} source changed or redirected while opening.`, 2);
+      throw new CommandFailure(
+        'SCENE_PATH_UNSAFE',
+        `${options.label} source changed or redirected while opening.`,
+        2,
+      );
     }
     const buf = Buffer.allocUnsafe(postStat.size);
     let offset = 0;
@@ -367,7 +438,11 @@ function readConfinedRegularFile(
       offset += read;
     }
     if (offset !== postStat.size) {
-      throw new CommandFailure(options.invalidCode, `${options.label} read truncated before reaching expected file length.`, 2);
+      throw new CommandFailure(
+        options.invalidCode,
+        `${options.label} read truncated before reaching expected file length.`,
+        2,
+      );
     }
     bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
   } finally {
@@ -422,7 +497,12 @@ export function readConfinedTextFile(
     readonly allowedRoots?: readonly string[];
     readonly maxBytes?: number;
   } = {},
-): { readonly canonicalPath: string; readonly text: string; readonly sha256: string; readonly byteLength: number } {
+): {
+  readonly canonicalPath: string;
+  readonly text: string;
+  readonly sha256: string;
+  readonly byteLength: number;
+} {
   const res = readConfinedRegularFile(rawTextPath, {
     ...(options.allowedRoots === undefined ? {} : { allowedRoots: options.allowedRoots }),
     maxBytes: options.maxBytes ?? MAX_SCULTA_SOURCE_BYTES,
@@ -431,7 +511,9 @@ export function readConfinedTextFile(
     invalidCode: 'SIDECAR_INVALID_OUTPUT',
     tooLargeCode: 'SIDECAR_INVALID_OUTPUT',
   });
-  const text = Buffer.from(res.bytes.buffer, res.bytes.byteOffset, res.bytes.byteLength).toString('utf8');
+  const text = Buffer.from(res.bytes.buffer, res.bytes.byteOffset, res.bytes.byteLength).toString(
+    'utf8',
+  );
   return {
     canonicalPath: res.canonicalPath,
     text,
@@ -440,23 +522,38 @@ export function readConfinedTextFile(
   };
 }
 
-function writeCasBlobAtomically(targetPath: string, bytes: Uint8Array, expectedSha256: string, tempPaths: string[]): void {
+function writeCasBlobAtomically(
+  targetPath: string,
+  bytes: Uint8Array,
+  expectedSha256: string,
+  tempPaths: string[],
+): void {
   mkdirSync(dirname(targetPath), { recursive: true });
   if (existsSync(targetPath)) {
     const existingStat = lstatSync(targetPath);
     if (existingStat.isSymbolicLink() || !existingStat.isFile()) {
-      throw new CommandFailure('SCENE_CAS_CORRUPT', `CAS path "${basename(targetPath)}" is unsafe or not a file.`);
+      throw new CommandFailure(
+        'SCENE_CAS_CORRUPT',
+        `CAS path "${basename(targetPath)}" is unsafe or not a file.`,
+      );
     }
     const existingHash = sha256Hex(new Uint8Array(readFileSync(targetPath)));
     if (existingHash !== expectedSha256) {
-      throw new CommandFailure('SCENE_CAS_CORRUPT', `Existing CAS blob "${basename(targetPath)}" failed checksum.`);
+      throw new CommandFailure(
+        'SCENE_CAS_CORRUPT',
+        `Existing CAS blob "${basename(targetPath)}" failed checksum.`,
+      );
     }
     return;
   }
 
   const tmpPath = `${targetPath}.${process.pid}.${randomUUID()}${TEMP_STAGE_SUFFIX}`;
   tempPaths.push(tmpPath);
-  const fd = openSync(tmpPath, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY, 0o644);
+  const fd = openSync(
+    tmpPath,
+    fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY,
+    0o644,
+  );
   try {
     writeFileSync(fd, bytes);
     fsyncSync(fd);
@@ -479,11 +576,17 @@ function writeCasBlobAtomically(targetPath: string, bytes: Uint8Array, expectedS
     }
     const existingStat = lstatSync(targetPath);
     if (existingStat.isSymbolicLink() || !existingStat.isFile()) {
-      throw new CommandFailure('SCENE_CAS_CORRUPT', `CAS path "${basename(targetPath)}" is unsafe.`);
+      throw new CommandFailure(
+        'SCENE_CAS_CORRUPT',
+        `CAS path "${basename(targetPath)}" is unsafe.`,
+      );
     }
     const existingHash = sha256Hex(new Uint8Array(readFileSync(targetPath)));
     if (existingHash !== expectedSha256) {
-      throw new CommandFailure('SCENE_CAS_CORRUPT', `Existing CAS blob "${basename(targetPath)}" failed checksum.`);
+      throw new CommandFailure(
+        'SCENE_CAS_CORRUPT',
+        `Existing CAS blob "${basename(targetPath)}" failed checksum.`,
+      );
     }
   }
 }
@@ -539,7 +642,10 @@ export function stageSceneEmbeddedImagesToCas(
     for (const img of embeddedImages) {
       const actualDigest = sha256Hex(img.bytes);
       if (actualDigest !== img.sha256) {
-        throw new CommandFailure('SCENE_CAS_DIGEST_MISMATCH', 'Embedded GLB image digest verification failed.');
+        throw new CommandFailure(
+          'SCENE_CAS_DIGEST_MISMATCH',
+          'Embedded GLB image digest verification failed.',
+        );
       }
       const ext = img.mimeType === 'image/png' ? 'png' : 'jpg';
       const casPath = join(casDir, `${img.sha256}.${ext}`);
@@ -592,7 +698,9 @@ export function precheckScenePlacementReplayOrRevision(input: {
   readonly idempotencyKey: string;
   readonly expectedRevision: string;
   readonly operation: ScenePlacementOperationSpec;
-}): { readonly kind: 'replay'; readonly receipt: SceneIntakeCommitReceipt } | { readonly kind: 'proceed'; readonly requestDigest: string } {
+}):
+  | { readonly kind: 'replay'; readonly receipt: SceneIntakeCommitReceipt }
+  | { readonly kind: 'proceed'; readonly requestDigest: string } {
   const requestDigest = sha256Hex(
     stableJson({
       expectedRevision: input.expectedRevision,
@@ -601,7 +709,9 @@ export function precheckScenePlacementReplayOrRevision(input: {
   );
 
   const tableExists = input.headDb
-    .prepare(`SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'mcp_operation_receipts'`)
+    .prepare(
+      `SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'mcp_operation_receipts'`,
+    )
     .get() as { readonly ok: number } | undefined;
 
   if (tableExists !== undefined) {
@@ -611,8 +721,7 @@ export function precheckScenePlacementReplayOrRevision(input: {
          WHERE project_id = ? AND tool_name = ? AND idempotency_key = ?`,
       )
       .get(input.projectId, input.toolName, input.idempotencyKey) as
-      | { readonly request_digest: string; readonly receipt_json: string }
-      | undefined;
+      { readonly request_digest: string; readonly receipt_json: string } | undefined;
 
     if (existingRow !== undefined) {
       if (existingRow.request_digest !== requestDigest) {
@@ -672,7 +781,10 @@ export async function resolveScenePlacementIntakeOutsideTx(input: {
     );
   }
 
-  if (op.glbPath !== undefined && (op.scultaSource !== undefined || op.scultaInlineSource !== undefined)) {
+  if (
+    op.glbPath !== undefined &&
+    (op.scultaSource !== undefined || op.scultaInlineSource !== undefined)
+  ) {
     throw new CommandFailure(
       'SCENE_SOURCE_CONFLICT',
       'Specify either glbPath or scultaSource/scultaInlineSource, not both.',
@@ -694,7 +806,9 @@ export async function resolveScenePlacementIntakeOutsideTx(input: {
       ...(op.presetFallback === undefined ? {} : { presetFallback: op.presetFallback }),
       ...(input.explicitScultaBin === undefined ? {} : { explicitBin: input.explicitScultaBin }),
       ...(op.sceneId === undefined ? {} : { sceneId: op.sceneId }),
-      ...(input.remainingBudgetMs === undefined ? {} : { remainingBudgetMs: input.remainingBudgetMs }),
+      ...(input.remainingBudgetMs === undefined
+        ? {}
+        : { remainingBudgetMs: input.remainingBudgetMs }),
       ...(input.env === undefined ? {} : { env: input.env }),
       ...(input.projectRoots === undefined ? {} : { projectRoots: input.projectRoots }),
     });
@@ -823,8 +937,7 @@ export function executeScenePlacementWithIntakeStore(input: {
        WHERE project_id = ? AND tool_name = ? AND idempotency_key = ?`,
     )
     .get(input.projectId, input.toolName, input.idempotencyKey) as
-    | { readonly request_digest: string; readonly receipt_json: string }
-    | undefined;
+    { readonly request_digest: string; readonly receipt_json: string } | undefined;
 
   if (existingRow !== undefined) {
     if (existingRow.request_digest !== requestDigest) {
@@ -880,7 +993,11 @@ export function executeScenePlacementWithIntakeStore(input: {
       sourceSha256 = input.preloadedGlb.sha256;
     } else {
       if (op.glbPath === undefined) {
-        throw new CommandFailure('SCENE_GLB_REQUIRED', 'glbPath is required for scene.importAndPlace.', 2);
+        throw new CommandFailure(
+          'SCENE_GLB_REQUIRED',
+          'glbPath is required for scene.importAndPlace.',
+          2,
+        );
       }
       const readRes = readConfinedGlbFile(op.glbPath, {
         ...(input.allowedGlbRoots === undefined ? {} : { allowedRoots: input.allowedGlbRoots }),
@@ -901,7 +1018,9 @@ export function executeScenePlacementWithIntakeStore(input: {
     });
     if (importedGlb.embeddedImages.length > 0) {
       stageSceneEmbeddedImagesToCas(input.storageRoot, importedGlb.embeddedImages, {
-        ...(input.projectFolderRoot === undefined ? {} : { projectFolderRoot: input.projectFolderRoot }),
+        ...(input.projectFolderRoot === undefined
+          ? {}
+          : { projectFolderRoot: input.projectFolderRoot }),
       });
     } else {
       sweepAbandonedSceneStagingTemps(input.storageRoot);
@@ -917,7 +1036,11 @@ export function executeScenePlacementWithIntakeStore(input: {
     });
   } else {
     if (op.presetId === undefined) {
-      throw new CommandFailure('SCENE_PRESET_REQUIRED', 'presetId is required for scene.placePreset.', 2);
+      throw new CommandFailure(
+        'SCENE_PRESET_REQUIRED',
+        'presetId is required for scene.placePreset.',
+        2,
+      );
     }
     compilation = compileScenePlacePreset({
       ...commonArgs,

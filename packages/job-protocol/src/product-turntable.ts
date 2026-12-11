@@ -115,11 +115,21 @@ function recomputeRangeVertexNormals(
     const i0 = indices[t * 3]!;
     const i1 = indices[t * 3 + 1]!;
     const i2 = indices[t * 3 + 2]!;
-    const x0 = positions[i0 * 3]!, y0 = positions[i0 * 3 + 1]!, z0 = positions[i0 * 3 + 2]!;
-    const x1 = positions[i1 * 3]!, y1 = positions[i1 * 3 + 1]!, z1 = positions[i1 * 3 + 2]!;
-    const x2 = positions[i2 * 3]!, y2 = positions[i2 * 3 + 1]!, z2 = positions[i2 * 3 + 2]!;
-    const e1x = x1 - x0, e1y = y1 - y0, e1z = z1 - z0;
-    const e2x = x2 - x0, e2y = y2 - y0, e2z = z2 - z0;
+    const x0 = positions[i0 * 3]!,
+      y0 = positions[i0 * 3 + 1]!,
+      z0 = positions[i0 * 3 + 2]!;
+    const x1 = positions[i1 * 3]!,
+      y1 = positions[i1 * 3 + 1]!,
+      z1 = positions[i1 * 3 + 2]!;
+    const x2 = positions[i2 * 3]!,
+      y2 = positions[i2 * 3 + 1]!,
+      z2 = positions[i2 * 3 + 2]!;
+    const e1x = x1 - x0,
+      e1y = y1 - y0,
+      e1z = z1 - z0;
+    const e2x = x2 - x0,
+      e2y = y2 - y0,
+      e2z = z2 - z0;
     const fx = e1y * e2z - e1z * e2y;
     const fy = e1z * e2x - e1x * e2z;
     const fz = e1x * e2y - e1y * e2x;
@@ -131,7 +141,9 @@ function recomputeRangeVertexNormals(
   }
   for (let v = vertStart; v < vertStart + vertCount; v += 1) {
     const o = v * 3;
-    const nx = normals[o]!, ny = normals[o + 1]!, nz = normals[o + 2]!;
+    const nx = normals[o]!,
+      ny = normals[o + 1]!,
+      nz = normals[o + 2]!;
     const len = Math.hypot(nx, ny, nz);
     if (len > 1e-9) {
       normals[o] = nx / len;
@@ -159,7 +171,9 @@ export function buildProductTurntableReconstruction(
   }
   const totalPixels = width * height;
   if (!Number.isSafeInteger(maxInputPixels) || maxInputPixels < 1 || totalPixels > maxInputPixels) {
-    throw new RangeError(`Image pixel count ${totalPixels} exceeds maxInputPixels (${maxInputPixels}).`);
+    throw new RangeError(
+      `Image pixel count ${totalPixels} exceeds maxInputPixels (${maxInputPixels}).`,
+    );
   }
   if (rgba.byteLength < totalPixels * 4) {
     throw new RangeError('RGBA buffer is smaller than width * height * 4.');
@@ -395,11 +409,7 @@ export function buildProductTurntableReconstruction(
   // 2. Estimated Unseen Side Rim Wall vertices & faces
   const sideVertexStart = positions.length / 3;
   const sideTriStart = indices.length / 3;
-  const emitSideQuad = (
-    ga: number,
-    gb: number,
-    outNormal: SceneVector3,
-  ): void => {
+  const emitSideQuad = (ga: number, gb: number, outNormal: SceneVector3): void => {
     const a = gridPts[ga]!;
     const b = gridPts[gb]!;
     const vAf = pushVertex([a.nx, a.ny, a.zFront], outNormal, sideUv(a.uRaw, a.vRaw));
@@ -469,7 +479,9 @@ export function buildProductTurntableReconstruction(
   const fgG = new Uint8Array(fgWidth * fgHeight);
   const fgB = new Uint8Array(fgWidth * fgHeight);
   const fgMask = new Uint8Array(fgWidth * fgHeight);
-  let meanR = 0, meanG = 0, meanB = 0;
+  let meanR = 0,
+    meanG = 0,
+    meanB = 0;
   for (let y = 0; y < fgHeight; y += 1) {
     for (let x = 0; x < fgWidth; x += 1) {
       const srcIdx = (minY + y) * width + (minX + x);
@@ -497,7 +509,9 @@ export function buildProductTurntableReconstruction(
     for (let x = 0; x < fgWidth; x += 1) {
       const i = y * fgWidth + x;
       if (fgMask[i] === 1) continue;
-      let bestR = avgR, bestG = avgG, bestB = avgB;
+      let bestR = avgR,
+        bestG = avgG,
+        bestB = avgB;
       let bestDist = Infinity;
       for (let rad = 1; rad <= 6; rad += 1) {
         let found = false;
@@ -804,16 +818,18 @@ export function adjustProductSideProfile(
 ): SceneDocumentV1 {
   const nodeId = patch.nodeId ?? 'product-node';
   const node = scene.nodes[nodeId];
-  if (node === undefined || node.meshId === undefined || scene.meshes?.[node.meshId] === undefined) {
+  if (
+    node === undefined ||
+    node.meshId === undefined ||
+    scene.meshes?.[node.meshId] === undefined
+  ) {
     throw new RangeError(`Product mesh node "${nodeId}" not found.`);
   }
   const mesh = scene.meshes[node.meshId]!;
   const sceneMeta = (scene as unknown as Record<string, unknown>).reconstructionMetadata as
-    | Record<string, unknown>
-    | undefined;
+    Record<string, unknown> | undefined;
   const nodeMeta = (node as unknown as Record<string, unknown>).reconstructionMetadata as
-    | Record<string, unknown>
-    | undefined;
+    Record<string, unknown> | undefined;
   const meta = nodeMeta ?? sceneMeta;
   if (meta === undefined || typeof meta !== 'object') {
     throw new RangeError('Product reconstructionMetadata is missing.');
@@ -822,7 +838,9 @@ export function adjustProductSideProfile(
   const surfaceRegions = meta.surfaceRegions as Record<string, Record<string, number>> | undefined;
   const prevControls = meta.sideProfileControls as Record<string, number> | undefined;
   if (vertexRegions === undefined || surfaceRegions === undefined || prevControls === undefined) {
-    throw new RangeError('Product reconstructionMetadata lacks vertexRegions or sideProfileControls.');
+    throw new RangeError(
+      'Product reconstructionMetadata lacks vertexRegions or sideProfileControls.',
+    );
   }
 
   const prevDepth = prevControls.depthScale!;

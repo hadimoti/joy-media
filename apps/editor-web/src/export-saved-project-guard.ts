@@ -9,12 +9,21 @@ export async function assertSavedProjectExportCurrent(options: {
   readonly assertOriginalsCurrent: (signal: AbortSignal) => Promise<void>;
   readonly signal: AbortSignal;
 }): Promise<void> {
-  const { projectId, revision, isSessionCurrent, matchesSavedDraft, assertOriginalsCurrent, signal } =
-    options;
+  const {
+    projectId,
+    revision,
+    isSessionCurrent,
+    matchesSavedDraft,
+    assertOriginalsCurrent,
+    signal,
+  } = options;
   const stale = () =>
-    new Error('The project is not the confirmed saved revision. Save or reopen it and start a new export.');
+    new Error(
+      'The project is not the confirmed saved revision. Save or reopen it and start a new export.',
+    );
   signal.throwIfAborted();
-  if (revision === undefined || matchesSavedDraft === undefined || !isSessionCurrent()) throw stale();
+  if (revision === undefined || matchesSavedDraft === undefined || !isSessionCurrent())
+    throw stale();
   const matches = await matchesSavedDraft(revision);
   signal.throwIfAborted();
   if (!matches || !isSessionCurrent()) throw stale();

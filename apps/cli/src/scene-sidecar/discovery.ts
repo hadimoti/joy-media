@@ -1,5 +1,17 @@
 import { createHash } from 'node:crypto';
-import { constants as fsConstants, existsSync, lstatSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, rmSync, closeSync, type Stats } from 'node:fs';
+import {
+  constants as fsConstants,
+  existsSync,
+  lstatSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+  rmSync,
+  closeSync,
+  type Stats,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, extname, isAbsolute, normalize, parse, resolve, sep } from 'node:path';
 import type { JoyMcpGeometrySidecarCapability } from '@joy-media/agent-tools';
@@ -12,9 +24,7 @@ import {
 export type GeometrySidecarTier = 'unavailable' | 'supervised' | 'managed';
 
 export type GeometryNetworkIsolation =
-  | 'none'
-  | 'discouraged-flags-env'
-  | 'os-egress-policy-verified';
+  'none' | 'discouraged-flags-env' | 'os-egress-policy-verified';
 
 export type GeometrySidecarErrorCode =
   | 'SIDECAR_UNAVAILABLE'
@@ -235,7 +245,11 @@ function hasControlOrInvalidPathSyntax(rawPath: string): string | null {
 function collectForbiddenTempRoots(env: NodeJS.ProcessEnv): string[] {
   const roots = new Set<string>();
   for (const candidate of [tmpdir(), env['TEMP'], env['TMP'], env['TMPDIR']]) {
-    if (typeof candidate === 'string' && candidate.trim().length > 0 && isAbsolute(candidate.trim())) {
+    if (
+      typeof candidate === 'string' &&
+      candidate.trim().length > 0 &&
+      isAbsolute(candidate.trim())
+    ) {
       const resolved = resolve(candidate.trim());
       roots.add(resolved);
       try {
@@ -250,10 +264,16 @@ function collectForbiddenTempRoots(env: NodeJS.ProcessEnv): string[] {
   return [...roots];
 }
 
-function collectForbiddenProjectRoots(projectRoots: readonly (string | undefined)[] | undefined): string[] {
+function collectForbiddenProjectRoots(
+  projectRoots: readonly (string | undefined)[] | undefined,
+): string[] {
   const roots = new Set<string>();
   for (const candidate of projectRoots ?? []) {
-    if (typeof candidate === 'string' && candidate.trim().length > 0 && isAbsolute(candidate.trim())) {
+    if (
+      typeof candidate === 'string' &&
+      candidate.trim().length > 0 &&
+      isAbsolute(candidate.trim())
+    ) {
       const resolved = resolve(candidate.trim());
       roots.add(resolved);
       try {
@@ -283,7 +303,10 @@ function validateNoSymlinkChainAndResolve(
   try {
     const rootStat = lstatSync(current);
     if (rootStat.isSymbolicLink()) {
-      return { ok: false, reason: `Sidecar root "${current}" must not be a symlink or reparse point.` };
+      return {
+        ok: false,
+        reason: `Sidecar root "${current}" must not be a symlink or reparse point.`,
+      };
     }
   } catch (error) {
     return {
@@ -346,10 +369,16 @@ function validateNoSymlinkChainAndResolve(
   }
 
   if (expectedKind === 'file' && (!finalStat.isFile() || finalStat.isSymbolicLink())) {
-    return { ok: false, reason: `Canonical sidecar path "${canonicalPath}" is not a regular file.` };
+    return {
+      ok: false,
+      reason: `Canonical sidecar path "${canonicalPath}" is not a regular file.`,
+    };
   }
   if (expectedKind === 'dir' && (!finalStat.isDirectory() || finalStat.isSymbolicLink())) {
-    return { ok: false, reason: `Canonical allowlist directory "${canonicalPath}" is not a directory.` };
+    return {
+      ok: false,
+      reason: `Canonical allowlist directory "${canonicalPath}" is not a directory.`,
+    };
   }
 
   return { ok: true, canonicalPath, stat: finalStat };
@@ -424,8 +453,14 @@ function inspectExecutableFileHeaderAndHash(
         header[3] === 0x46;
       const isMachO =
         bytesRead >= 4 &&
-        ((header[0] === 0xfe && header[1] === 0xed && header[2] === 0xfa && (header[3] === 0xce || header[3] === 0xcf)) ||
-          ((header[0] === 0xce || header[0] === 0xcf) && header[1] === 0xfa && header[2] === 0xed && header[3] === 0xfe) ||
+        ((header[0] === 0xfe &&
+          header[1] === 0xed &&
+          header[2] === 0xfa &&
+          (header[3] === 0xce || header[3] === 0xcf)) ||
+          ((header[0] === 0xce || header[0] === 0xcf) &&
+            header[1] === 0xfa &&
+            header[2] === 0xed &&
+            header[3] === 0xfe) ||
           (header[0] === 0xca && header[1] === 0xfe && header[2] === 0xba && header[3] === 0xbe));
       if (!isElf && !isMachO) {
         return {
@@ -491,10 +526,16 @@ function validateCandidateFilePath(
   const resolved = resolve(rawPath);
   const ext = extname(resolved).toLowerCase();
   if (WRAPPER_EXTENSIONS.has(ext)) {
-    return { ok: false, reason: `Shell/script wrapper extension "${ext}" is forbidden for sidecar binaries.` };
+    return {
+      ok: false,
+      reason: `Shell/script wrapper extension "${ext}" is forbidden for sidecar binaries.`,
+    };
   }
   if (process.platform === 'win32' && ext !== '.exe') {
-    return { ok: false, reason: `Sidecar binary on Windows must use native .exe extension (got "${ext || '<none>'}").` };
+    return {
+      ok: false,
+      reason: `Sidecar binary on Windows must use native .exe extension (got "${ext || '<none>'}").`,
+    };
   }
 
   const earlyRootError = checkForbiddenRoots(
@@ -534,7 +575,12 @@ function resolveConfiguredBinaryCandidate(
 ):
   | { readonly configured: false }
   | { readonly configured: true; readonly ok: false; readonly reason: string }
-  | { readonly configured: true; readonly ok: true; readonly canonicalPath: string; readonly stat: Stats } {
+  | {
+      readonly configured: true;
+      readonly ok: true;
+      readonly canonicalPath: string;
+      readonly stat: Stats;
+    } {
   if (options.explicitBin !== undefined) {
     const trimmed = options.explicitBin.trim();
     const validation = validateCandidateFilePath(
@@ -544,7 +590,12 @@ function resolveConfiguredBinaryCandidate(
       allowTempDirForUnitTest,
     );
     return validation.ok
-      ? { configured: true, ok: true, canonicalPath: validation.canonicalPath, stat: validation.stat }
+      ? {
+          configured: true,
+          ok: true,
+          canonicalPath: validation.canonicalPath,
+          stat: validation.stat,
+        }
       : { configured: true, ok: false, reason: validation.reason };
   }
 
@@ -557,7 +608,12 @@ function resolveConfiguredBinaryCandidate(
       allowTempDirForUnitTest,
     );
     return validation.ok
-      ? { configured: true, ok: true, canonicalPath: validation.canonicalPath, stat: validation.stat }
+      ? {
+          configured: true,
+          ok: true,
+          canonicalPath: validation.canonicalPath,
+          stat: validation.stat,
+        }
       : { configured: true, ok: false, reason: validation.reason };
   }
 
@@ -940,7 +996,10 @@ export async function discoverGeometrySidecar(
   const allowTempDirForUnitTest = options.allowTempDirForUnitTest === true;
   const probeTimeoutMs = Math.max(
     50,
-    Math.min(DEFAULT_GEOMETRY_PROBE_TIMEOUT_MS, options.probeTimeoutMs ?? DEFAULT_GEOMETRY_PROBE_TIMEOUT_MS),
+    Math.min(
+      DEFAULT_GEOMETRY_PROBE_TIMEOUT_MS,
+      options.probeTimeoutMs ?? DEFAULT_GEOMETRY_PROBE_TIMEOUT_MS,
+    ),
   );
   const forbiddenProjectRoots = collectForbiddenProjectRoots(options.projectRoots);
   const forbiddenTempRoots = collectForbiddenTempRoots(env);

@@ -40,8 +40,8 @@ describe('AgentPanel durable execution boundary', () => {
 
 describe('run-scoped presence handoff', () => {
   it('does not let an older completion timer clear a newer completed run', () => {
-    expect(panelSource).toContain(
-      'window.setTimeout(() => agentPresenceStore?.completeHandoff(completedRunId), 1200);',
+    expect(panelSource).toMatch(
+      /window\.setTimeout\(\s*\(\)\s*=>\s*agentPresenceStore\?\.completeHandoff\(completedRunId\),\s*1200,?\s*\)/,
     );
     const store = createAgentPresenceStore();
     const completed = (runId: string): JoyAgentPresenceEvent => ({
@@ -241,7 +241,10 @@ function installMatchMediaMock(initialReduced: boolean) {
   return {
     setReduced(next: boolean) {
       reduced = next;
-      const event = { matches: next, media: '(prefers-reduced-motion: reduce)' } as MediaQueryListEvent;
+      const event = {
+        matches: next,
+        media: '(prefers-reduced-motion: reduce)',
+      } as MediaQueryListEvent;
       for (const listener of [...listeners]) {
         listener(event);
       }
@@ -402,7 +405,9 @@ describe('reduced-motion stationary presence & multi-run/project fencing (AI-03-
         phase: 'applying',
         revision: 1,
         at: '2026-12-10T11:00:02.000Z',
-        operations: [{ kind: 'motion.setKeyframe', binding: { ownerId: 'clip-1', propertyId: 'x' } }],
+        operations: [
+          { kind: 'motion.setKeyframe', binding: { ownerId: 'clip-1', propertyId: 'x' } },
+        ],
       });
     });
 
@@ -653,10 +658,7 @@ describe('reduced-motion stationary presence & multi-run/project fencing (AI-03-
       getStatus: () => status,
       getMediaCapabilities: () => undefined,
       cancel: vi.fn(async () => undefined),
-      startRun: (
-        request: { readonly runId?: string },
-        runHost?: JoyAgentRunHost,
-      ) => {
+      startRun: (request: { readonly runId?: string }, runHost?: JoyAgentRunHost) => {
         const runId = request.runId ?? 'run-real-panel-1';
         const iterator = (async function* () {
           await Promise.resolve();
@@ -672,8 +674,7 @@ describe('reduced-motion stationary presence & multi-run/project fencing (AI-03-
             await new Promise<void>(() => undefined);
           }
           const validate = runHost?.methods.validate_proposal as
-            | HostRpcMethod<Record<string, unknown>, Record<string, unknown>>
-            | undefined;
+            HostRpcMethod<Record<string, unknown>, Record<string, unknown>> | undefined;
           if (validate === undefined) throw new Error('validate_proposal missing');
           const rpcContext: HostRpcHandlerContext = {
             requestId: 'req-stage-1',
@@ -796,8 +797,8 @@ describe('reduced-motion stationary presence & multi-run/project fencing (AI-03-
       await Promise.resolve();
     });
 
-    const approveBtn = Array.from(mount.querySelectorAll<HTMLButtonElement>('button')).find(
-      (btn) => btn.textContent?.includes('Approve & apply'),
+    const approveBtn = Array.from(mount.querySelectorAll<HTMLButtonElement>('button')).find((btn) =>
+      btn.textContent?.includes('Approve & apply'),
     );
     expect(approveBtn).toBeDefined();
     expect(approveBtn!.disabled).toBe(false);

@@ -3,7 +3,10 @@ import type { CliFlags } from './cli.js';
 import { MAX_PLAN_BYTES, readBoundedEditPlanFile } from './commands/edit-cmd.js';
 import type { ParsedCommandLine } from './utils/flags.js';
 import { withStructuredCliOutput } from './utils/logger.js';
-import { FOLDER_DUPLICATE_CLEANUP_WARNING, FOLDER_CREATION_CLEANUP_WARNING } from './utils/folder-cleanup-warning.js';
+import {
+  FOLDER_DUPLICATE_CLEANUP_WARNING,
+  FOLDER_CREATION_CLEANUP_WARNING,
+} from './utils/folder-cleanup-warning.js';
 import { migrationDiagnostics, type MigrationDiagnostics } from './utils/migration-diagnostics.js';
 import { CommandFailure } from './utils/project-loader.js';
 
@@ -22,7 +25,8 @@ const OPTIONS = new Set([
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/u;
 const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 const REVISION = /^[A-Za-z0-9._:-]{1,256}$/u;
-const GENERATED_CREATE_KEY = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+const GENERATED_CREATE_KEY =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 const MAX_INPUT_BYTES = MAX_PLAN_BYTES + 2048;
 const INPUT_TIMEOUT_MS = 30_000;
 const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
@@ -75,7 +79,18 @@ export const MACHINE_COMMAND_ROUTES: Readonly<Record<string, readonly string[]>>
   monitor: ['frame'],
   schema: [''],
   job: ['start', 'list', 'show', 'wait', 'cancel'],
-  render: ['plan', 'encode', 'cover', 'gif', 'sequence', 'storyboard', 'bus', 'workprint', 'master', 'status'],
+  render: [
+    'plan',
+    'encode',
+    'cover',
+    'gif',
+    'sequence',
+    'storyboard',
+    'bus',
+    'workprint',
+    'master',
+    'status',
+  ],
   track: ['list'],
   timeline: ['query'],
   verify: ['export'],
@@ -170,15 +185,18 @@ const FAILURE_DETAILS: Readonly<Record<string, MachineError>> = {
   },
   project_lifecycle_outcome_unknown: {
     code: 'PROJECT_LIFECYCLE_OUTCOME_UNKNOWN',
-    message: 'The lifecycle change may have completed, but the project folder did not close cleanly.',
+    message:
+      'The lifecycle change may have completed, but the project folder did not close cleanly.',
     retryable: false,
-    remediation: 'Inspect the project. Retry only the exact original request with its expected revision, expected generation, and idempotency key.',
+    remediation:
+      'Inspect the project. Retry only the exact original request with its expected revision, expected generation, and idempotency key.',
   },
   project_create_outcome_unknown: {
     code: 'PROJECT_CREATE_OUTCOME_UNKNOWN',
     message: 'Project creation may have completed, but its outcome could not be confirmed.',
     retryable: false,
-    remediation: 'Inspect the project. Retry only the exact original create request with its original settings and recovery key passed as --idempotency-key.',
+    remediation:
+      'Inspect the project. Retry only the exact original create request with its original settings and recovery key passed as --idempotency-key.',
   },
   project_create_failed: {
     code: 'PROJECT_CREATE_FAILED',
@@ -202,7 +220,8 @@ const FAILURE_DETAILS: Readonly<Record<string, MachineError>> = {
     code: 'PROJECT_CREATE_KEY_REQUIRED',
     message: 'Versioned project creation requires one valid caller-supplied idempotency key.',
     retryable: false,
-    remediation: 'Choose and preserve a nonempty --idempotency-key of at most 256 characters before starting the create.',
+    remediation:
+      'Choose and preserve a nonempty --idempotency-key of at most 256 characters before starting the create.',
   },
   project_folder_required: {
     code: 'PROJECT_FOLDER_REQUIRED',
@@ -278,7 +297,8 @@ const FAILURE_DETAILS: Readonly<Record<string, MachineError>> = {
     code: 'PROJECT_RENAME_OUTCOME_UNKNOWN',
     message: 'The rename may have completed, but the project folder did not close cleanly.',
     retryable: false,
-    remediation: 'Inspect the saved project. Retry only the exact original rename request, including its expected revision and idempotency key.',
+    remediation:
+      'Inspect the saved project. Retry only the exact original rename request, including its expected revision and idempotency key.',
   },
   project_duplicate_media_limit: {
     code: 'PROJECT_DUPLICATE_MEDIA_LIMIT',
@@ -404,52 +424,76 @@ const FAILURE_DETAILS: Readonly<Record<string, MachineError>> = {
     remediation: 'Inspect the saved project revision before preparing a fresh edit.',
   },
   project_interchange_output_unsafe: {
-    code: 'PROJECT_INTERCHANGE_OUTPUT_UNSAFE', message: 'The interchange destination is inside the source project or could not be verified.',
-    retryable: false, remediation: 'Choose a new destination outside the saved project folder.',
+    code: 'PROJECT_INTERCHANGE_OUTPUT_UNSAFE',
+    message: 'The interchange destination is inside the source project or could not be verified.',
+    retryable: false,
+    remediation: 'Choose a new destination outside the saved project folder.',
   },
   project_interchange_output_exists: {
-    code: 'PROJECT_INTERCHANGE_OUTPUT_EXISTS', message: 'The interchange destination already exists.',
-    retryable: false, remediation: 'Choose a new destination; existing files are not replaced.',
+    code: 'PROJECT_INTERCHANGE_OUTPUT_EXISTS',
+    message: 'The interchange destination already exists.',
+    retryable: false,
+    remediation: 'Choose a new destination; existing files are not replaced.',
   },
   project_interchange_write_failed: {
-    code: 'PROJECT_INTERCHANGE_WRITE_FAILED', message: 'The interchange output could not be verified or published.',
-    retryable: false, remediation: 'Check the destination and verified originals, then choose a new output.',
+    code: 'PROJECT_INTERCHANGE_WRITE_FAILED',
+    message: 'The interchange output could not be verified or published.',
+    retryable: false,
+    remediation: 'Check the destination and verified originals, then choose a new output.',
   },
   project_interchange_folder_required: {
-    code: 'PROJECT_INTERCHANGE_FOLDER_REQUIRED', message: 'This bundle requires a verified saved project folder.',
-    retryable: false, remediation: 'Open a supported saved project folder and retry.',
+    code: 'PROJECT_INTERCHANGE_FOLDER_REQUIRED',
+    message: 'This bundle requires a verified saved project folder.',
+    retryable: false,
+    remediation: 'Open a supported saved project folder and retry.',
   },
   project_interchange_stale: {
-    code: 'PROJECT_INTERCHANGE_STALE', message: 'The saved project changed before publication.',
-    retryable: true, remediation: 'Review the current saved revision and start a new export.',
+    code: 'PROJECT_INTERCHANGE_STALE',
+    message: 'The saved project changed before publication.',
+    retryable: true,
+    remediation: 'Review the current saved revision and start a new export.',
   },
   project_interchange_media_unavailable: {
-    code: 'PROJECT_INTERCHANGE_MEDIA_UNAVAILABLE', message: 'A selected original could not be verified.',
-    retryable: false, remediation: 'Restore or relink the selected project original before exporting.',
+    code: 'PROJECT_INTERCHANGE_MEDIA_UNAVAILABLE',
+    message: 'A selected original could not be verified.',
+    retryable: false,
+    remediation: 'Restore or relink the selected project original before exporting.',
   },
   project_interchange_media_type: {
-    code: 'PROJECT_INTERCHANGE_MEDIA_TYPE', message: 'A selected original is not a supported verified video container.',
-    retryable: false, remediation: 'Use a supported MP4 or QuickTime video and ensure FFprobe is available.',
+    code: 'PROJECT_INTERCHANGE_MEDIA_TYPE',
+    message: 'A selected original is not a supported verified video container.',
+    retryable: false,
+    remediation: 'Use a supported MP4 or QuickTime video and ensure FFprobe is available.',
   },
   project_interchange_space: {
-    code: 'PROJECT_INTERCHANGE_SPACE', message: 'The destination volume lacks verified staging space.',
-    retryable: false, remediation: 'Choose a writable volume with enough free space for staging and the bundle.',
+    code: 'PROJECT_INTERCHANGE_SPACE',
+    message: 'The destination volume lacks verified staging space.',
+    retryable: false,
+    remediation: 'Choose a writable volume with enough free space for staging and the bundle.',
   },
   project_interchange_limit: {
-    code: 'PROJECT_INTERCHANGE_LIMIT', message: 'The interchange selection exceeds its supported media limits.',
-    retryable: false, remediation: 'Select fewer or smaller original files.',
+    code: 'PROJECT_INTERCHANGE_LIMIT',
+    message: 'The interchange selection exceeds its supported media limits.',
+    retryable: false,
+    remediation: 'Select fewer or smaller original files.',
   },
   project_interchange_input_invalid: {
-    code: 'PROJECT_INTERCHANGE_INPUT_INVALID', message: 'The interchange input could not be read or validated.',
-    retryable: false, remediation: 'Choose a supported, bounded interchange input.',
+    code: 'PROJECT_INTERCHANGE_INPUT_INVALID',
+    message: 'The interchange input could not be read or validated.',
+    retryable: false,
+    remediation: 'Choose a supported, bounded interchange input.',
   },
   project_interchange_unavailable: {
-    code: 'PROJECT_INTERCHANGE_UNAVAILABLE', message: 'The saved project is not active.',
-    retryable: false, remediation: 'Open or restore the saved project before exporting.',
+    code: 'PROJECT_INTERCHANGE_UNAVAILABLE',
+    message: 'The saved project is not active.',
+    retryable: false,
+    remediation: 'Open or restore the saved project before exporting.',
   },
   project_interchange_unsupported: {
-    code: 'PROJECT_INTERCHANGE_UNSUPPORTED', message: 'The selected saved edits cannot be represented by this interchange route.',
-    retryable: false, remediation: 'Choose a supported cut-only track and review its saved edits.',
+    code: 'PROJECT_INTERCHANGE_UNSUPPORTED',
+    message: 'The selected saved edits cannot be represented by this interchange route.',
+    retryable: false,
+    remediation: 'Choose a supported cut-only track and review its saved edits.',
   },
 };
 
@@ -796,14 +840,26 @@ function createRecovery(
   // Only forward the operation's generated or exact caller-supplied key, with
   // the project identity derived by the selected create path.
   const key = failed?.requestKey;
-  if (command !== 'project create' || failed?.type !== 'error' ||
-      failed.code !== 'PROJECT_CREATE_OUTCOME_UNKNOWN' || typeof key !== 'string' ||
-      !key.trim() || key.length > 256 ||
-      (suppliedKey === undefined ? !GENERATED_CREATE_KEY.test(key) : key !== suppliedKey)) return undefined;
-  const expectedProjectId = 'project-' + createHash('sha256')
-    .update(native ? 'joy-cli-native-create-v1\0' : 'joy-cli-folder-create-v1\0')
-    .update(key).digest('hex').slice(0, 32);
-  return failed.projectId === expectedProjectId ? { requestKey: key, projectId: expectedProjectId } : undefined;
+  if (
+    command !== 'project create' ||
+    failed?.type !== 'error' ||
+    failed.code !== 'PROJECT_CREATE_OUTCOME_UNKNOWN' ||
+    typeof key !== 'string' ||
+    !key.trim() ||
+    key.length > 256 ||
+    (suppliedKey === undefined ? !GENERATED_CREATE_KEY.test(key) : key !== suppliedKey)
+  )
+    return undefined;
+  const expectedProjectId =
+    'project-' +
+    createHash('sha256')
+      .update(native ? 'joy-cli-native-create-v1\0' : 'joy-cli-folder-create-v1\0')
+      .update(key)
+      .digest('hex')
+      .slice(0, 32);
+  return failed.projectId === expectedProjectId
+    ? { requestKey: key, projectId: expectedProjectId }
+    : undefined;
 }
 
 function errorDetail(value: unknown, code: number): MachineError {
@@ -820,10 +876,7 @@ function errorDetail(value: unknown, code: number): MachineError {
       ? { ...known, currentRevision: revision }
       : known;
   }
-  if (
-    key.startsWith('profile_') &&
-    PROFILE_FAILURE_CODES.includes(key.toUpperCase())
-  ) {
+  if (key.startsWith('profile_') && PROFILE_FAILURE_CODES.includes(key.toUpperCase())) {
     return {
       code: key.toUpperCase(),
       message:
@@ -973,11 +1026,19 @@ export async function runMachineCommand(
     }
   };
   const cleanupWarnings = (value: Record<string, unknown> | undefined): string[] =>
-    value?.cleanupWarning !== true ? [] :
-    command === 'project duplicate' ? [FOLDER_DUPLICATE_CLEANUP_WARNING] :
-    command === 'project create' || (command === 'project package' && positionals[2] === 'unpack')
-      ? [FOLDER_CREATION_CLEANUP_WARNING] : [];
-  const fail = ({ detail, exitCode }: MachineFailure, warnings: readonly string[] = [], failureProjectId = projectId): number => {
+    value?.cleanupWarning !== true
+      ? []
+      : command === 'project duplicate'
+        ? [FOLDER_DUPLICATE_CLEANUP_WARNING]
+        : command === 'project create' ||
+            (command === 'project package' && positionals[2] === 'unpack')
+          ? [FOLDER_CREATION_CLEANUP_WARNING]
+          : [];
+  const fail = (
+    { detail, exitCode }: MachineFailure,
+    warnings: readonly string[] = [],
+    failureProjectId = projectId,
+  ): number => {
     if (streaming && detail.code === 'APPROVAL_REQUIRED' && detail.review !== undefined) {
       stream('approval_required', { review: detail.review });
     }
@@ -1078,7 +1139,10 @@ export async function runMachineCommand(
     }
     if (
       values.input !== undefined &&
-      !((editCommit && positionals.length === 2) || (command === 'render cover' && positionals.length === 2))
+      !(
+        (editCommit && positionals.length === 2) ||
+        (command === 'render cover' && positionals.length === 2)
+      )
     ) {
       throw failure('usage');
     }
@@ -1095,7 +1159,10 @@ export async function runMachineCommand(
         command !== 'project rename' &&
         command !== 'project duplicate' &&
         command !== 'project package' &&
-        !(command === 'project interchange' && (positionals[2] === 'otio-export' || positionals[2] === 'fcpxml-export')) &&
+        !(
+          command === 'project interchange' &&
+          (positionals[2] === 'otio-export' || positionals[2] === 'fcpxml-export')
+        ) &&
         command !== 'project trash' &&
         command !== 'project restore' &&
         command !== 'monitor frame' &&
@@ -1199,16 +1266,31 @@ export async function runMachineCommand(
     if (exitCode !== 0 || showFailure) {
       const failed = record(result);
       const warnings = cleanupWarnings(failed);
-      const recovery = createRecovery(command, failed, values['idempotency-key'], values.native === true);
+      const recovery = createRecovery(
+        command,
+        failed,
+        values['idempotency-key'],
+        values.native === true,
+      );
       if (
         controller.signal.aborted &&
         !(failed?.kind === 'error' && failed.code === 'renderer_cleanup_unconfirmed')
       ) {
         if (recovery !== undefined && controller.signal.reason instanceof MachineFailure) {
           const reason = controller.signal.reason;
-          return fail(new MachineFailure({ ...reason.detail, retryable: false,
-            remediation: FAILURE_DETAILS.project_create_outcome_unknown!.remediation,
-            requestKey: recovery.requestKey }, reason.exitCode), warnings, recovery.projectId);
+          return fail(
+            new MachineFailure(
+              {
+                ...reason.detail,
+                retryable: false,
+                remediation: FAILURE_DETAILS.project_create_outcome_unknown!.remediation,
+                requestKey: recovery.requestKey,
+              },
+              reason.exitCode,
+            ),
+            warnings,
+            recovery.projectId,
+          );
         }
         if (warnings.length > 0 && controller.signal.reason instanceof MachineFailure)
           return fail(controller.signal.reason, warnings);
@@ -1251,9 +1333,14 @@ export async function runMachineCommand(
     return 0;
   } catch (error) {
     return fail(
-      error instanceof MachineFailure ? error : error instanceof CommandFailure
-        ? new MachineFailure(errorDetail({ ...error.diagnostics, code: error.code }, error.exitCode), error.exitCode)
-        : new MachineFailure(errorDetail(undefined, 1), 1),
+      error instanceof MachineFailure
+        ? error
+        : error instanceof CommandFailure
+          ? new MachineFailure(
+              errorDetail({ ...error.diagnostics, code: error.code }, error.exitCode),
+              error.exitCode,
+            )
+          : new MachineFailure(errorDetail(undefined, 1), 1),
     );
   } finally {
     clearTimeout(deadline);

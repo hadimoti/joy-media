@@ -70,7 +70,10 @@ export type AudioCommand =
     }
   | {
       readonly type: 'audioBus.setMasterLimiter';
-      readonly payload: { readonly busId: string; readonly masterLimiter: AudioBus['masterLimiter'] };
+      readonly payload: {
+        readonly busId: string;
+        readonly masterLimiter: AudioBus['masterLimiter'];
+      };
     }
   | {
       readonly type: 'audioEffect.add';
@@ -446,22 +449,39 @@ function applyBusSetMasterLimiter(
 ): AudioApplyResult {
   const bus = state.buses.find((candidate) => candidate.id === 'master') ?? state.buses[0];
   if (bus === undefined || bus.id !== payload.busId) {
-    throw new AudioCommandError('AUDIO_COMMAND_UNKNOWN_TARGET', `unknown master bus "${payload.busId}"`);
+    throw new AudioCommandError(
+      'AUDIO_COMMAND_UNKNOWN_TARGET',
+      `unknown master bus "${payload.busId}"`,
+    );
   }
   const setting = payload.masterLimiter;
-  if (setting !== undefined && (
-    setting === null || typeof setting !== 'object' || Array.isArray(setting) ||
-    typeof setting.enabled !== 'boolean' || typeof setting.ceiling !== 'number' ||
-    !Number.isFinite(setting.ceiling) || setting.ceiling < -120 || setting.ceiling > 0 ||
-    !Number.isSafeInteger(setting.releaseUs) || setting.releaseUs < 0
-  )) {
+  if (
+    setting !== undefined &&
+    (setting === null ||
+      typeof setting !== 'object' ||
+      Array.isArray(setting) ||
+      typeof setting.enabled !== 'boolean' ||
+      typeof setting.ceiling !== 'number' ||
+      !Number.isFinite(setting.ceiling) ||
+      setting.ceiling < -120 ||
+      setting.ceiling > 0 ||
+      !Number.isSafeInteger(setting.releaseUs) ||
+      setting.releaseUs < 0)
+  ) {
     throw new AudioCommandError('AUDIO_COMMAND_INVALID_VALUE', 'invalid master limiter setting');
   }
   const { masterLimiter: _previous, ...withoutLimiter } = bus;
-  const next = setting === undefined ? withoutLimiter : { ...withoutLimiter, masterLimiter: setting };
+  const next =
+    setting === undefined ? withoutLimiter : { ...withoutLimiter, masterLimiter: setting };
   return {
-    state: { ...state, buses: state.buses.map((candidate) => candidate === bus ? next : candidate) },
-    inverse: { type: 'audioBus.setMasterLimiter', payload: { busId: bus.id, masterLimiter: bus.masterLimiter } },
+    state: {
+      ...state,
+      buses: state.buses.map((candidate) => (candidate === bus ? next : candidate)),
+    },
+    inverse: {
+      type: 'audioBus.setMasterLimiter',
+      payload: { busId: bus.id, masterLimiter: bus.masterLimiter },
+    },
   };
 }
 

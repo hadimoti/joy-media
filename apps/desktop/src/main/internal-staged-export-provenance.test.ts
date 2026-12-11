@@ -28,11 +28,13 @@ afterEach(() => {
 });
 
 // Fixtures are synthetic and deliberately retained under C:\jgp for inspection.
-async function fixture(options: {
-  witnesses?: boolean;
-  switchDuringAdd?: boolean;
-  switchDuringCleanup?: boolean;
-} = {}) {
+async function fixture(
+  options: {
+    witnesses?: boolean;
+    switchDuringAdd?: boolean;
+    switchDuringCleanup?: boolean;
+  } = {},
+) {
   const root = await mkdtemp(path.join('C:\\jgp', 'joy-port04-stage-provenance-'));
   const first = path.join(root, 'first');
   const second = path.join(root, 'second');
@@ -195,15 +197,18 @@ describe.skipIf(process.platform !== 'win32')('staged export catalog provenance'
   it('keeps an existing public row when the staged bytes are identical', async () => {
     const f = await fixture();
     const userId = 'synthetic-user-asset';
-    expect(await f.handlers['desktop.media.asset.register']({
-      id: userId,
-      kind: 'video',
-      displayName: 'synthetic-user.mp4',
-      sha256: createHash('sha256').update(bytes).digest('hex'),
-      bytes: bytes.byteLength,
-    })).toEqual({ ok: true, data: { id: userId } });
-    expect(await f.handlers['desktop.media.asset.upload-original']({ assetId: userId, bytes }))
-      .toEqual({ ok: true, data: { assetId: userId } });
+    expect(
+      await f.handlers['desktop.media.asset.register']({
+        id: userId,
+        kind: 'video',
+        displayName: 'synthetic-user.mp4',
+        sha256: createHash('sha256').update(bytes).digest('hex'),
+        bytes: bytes.byteLength,
+      }),
+    ).toEqual({ ok: true, data: { id: userId } });
+    expect(
+      await f.handlers['desktop.media.asset.upload-original']({ assetId: userId, bytes }),
+    ).toEqual({ ok: true, data: { assetId: userId } });
     const before = await catalog(f.first);
     await registerAndUpload(f);
 
@@ -216,14 +221,17 @@ describe.skipIf(process.platform !== 'win32')('staged export catalog provenance'
 
   it('does not bind or delete when settings change during catalog registration', async () => {
     const f = await fixture({ switchDuringAdd: true });
-    const before = JSON.stringify({ version: 1, assets: [
-      { id: 'synthetic', kind: 'video', internal: true, internalAssetIds: [assetId] },
-    ] });
+    const before = JSON.stringify({
+      version: 1,
+      assets: [{ id: 'synthetic', kind: 'video', internal: true, internalAssetIds: [assetId] }],
+    });
     await writeFile(path.join(f.first, 'catalog.json'), before);
     await writeFile(path.join(f.second, 'catalog.json'), before);
     await registerAndUpload(f);
 
-    expect(await f.handlers['desktop.media.asset.remove-internal']({ assetId })).toMatchObject({ ok: false });
+    expect(await f.handlers['desktop.media.asset.remove-internal']({ assetId })).toMatchObject({
+      ok: false,
+    });
     expect(await catalog(f.first)).toBe(before);
     expect(await catalog(f.second)).toBe(before);
     expect((await readdir(f.second)).sort()).toEqual(['catalog.json']);
@@ -236,7 +244,9 @@ describe.skipIf(process.platform !== 'win32')('staged export catalog provenance'
     f.setRoot(f.second);
     f.setRoot(f.first);
 
-    expect(await f.handlers['desktop.media.asset.remove-internal']({ assetId })).toMatchObject({ ok: false });
+    expect(await f.handlers['desktop.media.asset.remove-internal']({ assetId })).toMatchObject({
+      ok: false,
+    });
     expect(await catalog(f.first)).toBe(before);
   });
 
@@ -248,17 +258,24 @@ describe.skipIf(process.platform !== 'win32')('staged export catalog provenance'
     const actualBase = await realpath('C:\\jgp');
     const actualRoot = await realpath(f.root);
     const rootRelative = path.relative(actualBase, actualRoot);
-    if (rootRelative === '' || rootRelative === '..' || rootRelative.startsWith(`..${path.sep}`) ||
-        path.isAbsolute(rootRelative) || await realpath(f.first) !== path.join(actualRoot, 'first') ||
-        await realpath(path.dirname(displaced)) !== actualRoot ||
-        path.resolve(displaced) !== path.join(actualRoot, 'displaced-first')) {
+    if (
+      rootRelative === '' ||
+      rootRelative === '..' ||
+      rootRelative.startsWith(`..${path.sep}`) ||
+      path.isAbsolute(rootRelative) ||
+      (await realpath(f.first)) !== path.join(actualRoot, 'first') ||
+      (await realpath(path.dirname(displaced))) !== actualRoot ||
+      path.resolve(displaced) !== path.join(actualRoot, 'displaced-first')
+    ) {
       throw new Error('Fixture move escapes the synthetic root');
     }
     await rename(f.first, displaced);
     await mkdir(f.first);
     await writeFile(path.join(f.first, 'catalog.json'), before);
 
-    expect(await f.handlers['desktop.media.asset.remove-internal']({ assetId })).toMatchObject({ ok: false });
+    expect(await f.handlers['desktop.media.asset.remove-internal']({ assetId })).toMatchObject({
+      ok: false,
+    });
     expect(await catalog(f.first)).toBe(before);
     expect(await catalog(displaced)).toBe(before);
     expect((await readdir(f.first)).sort()).toEqual(['catalog.json']);
@@ -269,7 +286,9 @@ describe.skipIf(process.platform !== 'win32')('staged export catalog provenance'
     await registerAndUpload(f);
     const before = await catalog(f.first);
 
-    expect(await f.restartHandlers()['desktop.media.asset.remove-internal']({ assetId })).toMatchObject({ ok: false });
+    expect(
+      await f.restartHandlers()['desktop.media.asset.remove-internal']({ assetId }),
+    ).toMatchObject({ ok: false });
     expect(await catalog(f.first)).toBe(before);
   });
 
@@ -278,20 +297,24 @@ describe.skipIf(process.platform !== 'win32')('staged export catalog provenance'
     await registerAndUpload(f);
     const before = await catalog(f.first);
 
-    await expect(f.library.removeInternalAsset(assetId, undefined as unknown as AssetLibraryRootBinding))
-      .rejects.toThrow(ASSET_LIBRARY_IDENTITY_UNAVAILABLE);
+    await expect(
+      f.library.removeInternalAsset(assetId, undefined as unknown as AssetLibraryRootBinding),
+    ).rejects.toThrow(ASSET_LIBRARY_IDENTITY_UNAVAILABLE);
     expect(await catalog(f.first)).toBe(before);
   });
 
   it('leaves a colliding catalog untouched when registration provenance is unavailable', async () => {
     const f = await fixture({ witnesses: false });
-    const before = JSON.stringify({ version: 1, assets: [
-      { id: 'synthetic', kind: 'video', internal: true, internalAssetIds: [assetId] },
-    ] });
+    const before = JSON.stringify({
+      version: 1,
+      assets: [{ id: 'synthetic', kind: 'video', internal: true, internalAssetIds: [assetId] }],
+    });
     await writeFile(path.join(f.first, 'catalog.json'), before);
     await registerAndUpload(f);
 
-    expect(await f.handlers['desktop.media.asset.remove-internal']({ assetId })).toMatchObject({ ok: false });
+    expect(await f.handlers['desktop.media.asset.remove-internal']({ assetId })).toMatchObject({
+      ok: false,
+    });
     expect(await catalog(f.first)).toBe(before);
   });
 
@@ -302,7 +325,9 @@ describe.skipIf(process.platform !== 'win32')('staged export catalog provenance'
     await writeFile(path.join(f.second, 'catalog.json'), before);
     const secondFiles = (await readdir(f.second)).sort();
 
-    expect(await f.handlers['desktop.media.asset.remove-internal']({ assetId })).toMatchObject({ ok: false });
+    expect(await f.handlers['desktop.media.asset.remove-internal']({ assetId })).toMatchObject({
+      ok: false,
+    });
     expect(await catalog(f.first)).toBe(before);
     expect(await catalog(f.second)).toBe(before);
     expect((await readdir(f.second)).sort()).toEqual(secondFiles);

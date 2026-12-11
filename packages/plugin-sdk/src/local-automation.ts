@@ -23,7 +23,12 @@ export interface LocalAutomationDryRun {
   readonly projectId: string;
   readonly operations: readonly (
     | { readonly type: 'ingest-candidate'; readonly sourcePath: string }
-    | { readonly type: 'notify-target'; readonly targetId: string; readonly kind: 'webhook' | 'script'; readonly exportId: string }
+    | {
+        readonly type: 'notify-target';
+        readonly targetId: string;
+        readonly kind: 'webhook' | 'script';
+        readonly exportId: string;
+      }
   )[];
 }
 
@@ -47,7 +52,12 @@ export function planLocalAutomation(
   if (config.enabled && event.type === 'post-export' && event.exportId.length > 0) {
     for (const target of config.postExportTargets ?? []) {
       if (target.id.length > 0)
-        operations.push({ type: 'notify-target', targetId: target.id, kind: target.kind, exportId: event.exportId });
+        operations.push({
+          type: 'notify-target',
+          targetId: target.id,
+          kind: target.kind,
+          exportId: event.exportId,
+        });
     }
   }
 
@@ -60,9 +70,15 @@ export function planLocalAutomation(
 }
 
 function normalizeSafeRelativePath(value: string): string | undefined {
-  if (value.length === 0 || value.includes('\0') || /^[\\/]/u.test(value) || /^[A-Za-z]:/u.test(value))
+  if (
+    value.length === 0 ||
+    value.includes('\0') ||
+    /^[\\/]/u.test(value) ||
+    /^[A-Za-z]:/u.test(value)
+  )
     return undefined;
   const segments = value.replace(/\\/gu, '/').split('/');
-  if (segments.some((segment) => segment.length === 0 || segment === '.' || segment === '..')) return undefined;
+  if (segments.some((segment) => segment.length === 0 || segment === '.' || segment === '..'))
+    return undefined;
   return segments.join('/');
 }

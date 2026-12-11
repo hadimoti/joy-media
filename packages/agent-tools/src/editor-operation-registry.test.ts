@@ -120,8 +120,9 @@ describe('JOY editor operation registry', () => {
       descriptor.nativeOnlyCli.find(({ id }) => id === 'timeline.setTrackLabelColor')?.preparedCli,
     ).toMatchObject({ terminalStudio: 'not-listed' });
     expect(studio.some(({ id }) => id === 'timeline.setTrackLabelColor')).toBe(false);
-    expect(descriptor.operations.find(({ id }) => id === 'caption.setTemplate')?.preparedCli)
-      .toBeUndefined();
+    expect(
+      descriptor.operations.find(({ id }) => id === 'caption.setTemplate')?.preparedCli,
+    ).toBeUndefined();
     expect(studio.some(({ id }) => id === 'caption.setTemplate')).toBe(false);
   });
   it('covers every operation accepted by the plan validator', () => {

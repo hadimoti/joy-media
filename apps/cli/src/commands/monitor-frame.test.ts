@@ -1,13 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import {
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -28,7 +21,9 @@ vi.mock('@joy-media/project-persistence/desktop', () => ({
 }));
 vi.mock('../utils/config.js', () => ({ getDefaultSqlitePath: vi.fn() }));
 vi.mock('../utils/project-folder-route.js', () => ({
-  folderProfile: (sqlitePath: string | undefined) => ({ catalogPath: sqlitePath ?? 'unused.sqlite3' }),
+  folderProfile: (sqlitePath: string | undefined) => ({
+    catalogPath: sqlitePath ?? 'unused.sqlite3',
+  }),
   openSelectedFolder: mocks.openFolder,
 }));
 vi.mock('../utils/logger.js', () => ({
@@ -53,8 +48,10 @@ afterEach(() => {
 
 function canRunFfmpeg(): boolean {
   try {
-    return spawnSync('ffmpeg', ['-version'], { shell: false, windowsHide: true, stdio: 'ignore' })
-      .status === 0;
+    return (
+      spawnSync('ffmpeg', ['-version'], { shell: false, windowsHide: true, stdio: 'ignore' })
+        .status === 0
+    );
   } catch {
     return false;
   }
@@ -209,9 +206,7 @@ describe.skipIf(!canRunFfmpeg())('monitor frame still formats', () => {
       prepareSuccessfulRenderer(source);
       const output = join(root, `sample${extension}`);
 
-      await expect(
-        handleMonitorFrameCommand(['frame'], stillFlags(root, output)),
-      ).resolves.toBe(0);
+      await expect(handleMonitorFrameCommand(['frame'], stillFlags(root, output))).resolves.toBe(0);
 
       const receipt = mocks.printJson.mock.calls[0]?.[0] as Record<string, unknown>;
       const finalBytes = readFileSync(output);

@@ -30,16 +30,20 @@ import type { LocalAsset } from './local-assets.js';
 const directories: string[] = [];
 
 async function temporaryDirectory(): Promise<string> {
-  const directory = await mkdtemp(path.join(process.platform === 'win32' ? 'C:\\jgp' : os.tmpdir(), 'joy-asset-library-'));
+  const directory = await mkdtemp(
+    path.join(process.platform === 'win32' ? 'C:\\jgp' : os.tmpdir(), 'joy-asset-library-'),
+  );
   directories.push(directory);
   return directory;
 }
 
 function verifySyntheticMove(root: string, source: string, destination: string): void {
-  const normalize = (value: string) => process.platform === 'win32' ? value.toLowerCase() : value;
+  const normalize = (value: string) => (process.platform === 'win32' ? value.toLowerCase() : value);
   const realRoot = realpathSync(root);
-  if (normalize(path.dirname(realpathSync(source))) !== normalize(realRoot) ||
-      normalize(path.dirname(path.resolve(destination))) !== normalize(realRoot)) {
+  if (
+    normalize(path.dirname(realpathSync(source))) !== normalize(realRoot) ||
+    normalize(path.dirname(path.resolve(destination))) !== normalize(realRoot)
+  ) {
     throw new Error('Synthetic move escaped its fixture');
   }
 }
@@ -206,9 +210,11 @@ describe('createAssetLibrary', () => {
     ).removeInternalAsset;
 
     expect(cleanup).toBeTypeOf('function');
-    await expect(cleanup!.call(library, `joylib-${internal.sha256}`, stagedRoot!)).resolves.toEqual({
-      removed: false,
-    });
+    await expect(cleanup!.call(library, `joylib-${internal.sha256}`, stagedRoot!)).resolves.toEqual(
+      {
+        removed: false,
+      },
+    );
     expect(
       JSON.parse(await readFile(path.join(directory, 'catalog.json'), 'utf8')).assets,
     ).toHaveLength(1);
@@ -391,7 +397,10 @@ describe('createAssetLibrary', () => {
     await rename(directory, moved);
     await mkdir(directory);
     await writeFile(path.join(directory, 'catalog.json'), catalog);
-    const library = createAssetLibrary({ directory: () => directory, registrations: { get: () => undefined } });
+    const library = createAssetLibrary({
+      directory: () => directory,
+      registrations: { get: () => undefined },
+    });
 
     await expect(library.removeEntry(id, binding)).rejects.toThrow(/asset library folder changed/i);
     expect(await readFile(path.join(directory, 'catalog.json'), 'utf8')).toBe(catalog);
@@ -405,14 +414,24 @@ describe('createAssetLibrary', () => {
     const id = `joylib-${'a'.repeat(64)}`;
     await mkdir(path.join(directory, 'images'), { recursive: true });
     await writeFile(path.join(directory, 'images', id), 'original media');
-    await writeFile(path.join(directory, 'catalog.json'), JSON.stringify({ version: 1, assets: [{ id }] }));
+    await writeFile(
+      path.join(directory, 'catalog.json'),
+      JSON.stringify({ version: 1, assets: [{ id }] }),
+    );
     const witnesses = createAssetLibraryCatalogWitnesses(() => directory);
     const token = await witnesses.finishRead(await witnesses.beginRead(directory));
     expect(await witnesses.finishRead(await witnesses.beginRead(directory))).toBe(token);
-    const library = createAssetLibrary({ directory: () => directory, registrations: { get: () => undefined } });
+    const library = createAssetLibrary({
+      directory: () => directory,
+      registrations: { get: () => undefined },
+    });
 
-    await expect(library.removeEntry(id, witnesses.resolve(token)!)).resolves.toEqual({ removed: true });
-    expect(JSON.parse(await readFile(path.join(directory, 'catalog.json'), 'utf8')).assets).toEqual([]);
+    await expect(library.removeEntry(id, witnesses.resolve(token)!)).resolves.toEqual({
+      removed: true,
+    });
+    expect(JSON.parse(await readFile(path.join(directory, 'catalog.json'), 'utf8')).assets).toEqual(
+      [],
+    );
     expect(await readFile(path.join(directory, 'images', id), 'utf8')).toBe('original media');
   });
 
@@ -449,10 +468,15 @@ describe('createAssetLibrary', () => {
     await rename(directory, replacement);
     verifySyntheticMove(root, original, directory);
     await rename(original, directory);
-    const library = createAssetLibrary({ directory: () => directory, registrations: { get: () => undefined } });
+    const library = createAssetLibrary({
+      directory: () => directory,
+      registrations: { get: () => undefined },
+    });
 
     await expect(library.removeEntry(id, binding)).resolves.toEqual({ removed: true });
-    expect(JSON.parse(await readFile(path.join(directory, 'catalog.json'), 'utf8')).assets).toEqual([]);
+    expect(JSON.parse(await readFile(path.join(directory, 'catalog.json'), 'utf8')).assets).toEqual(
+      [],
+    );
   });
 
   it('keeps a witness valid across sibling CRUD while mutating the same library root', async () => {
@@ -477,7 +501,9 @@ describe('createAssetLibrary', () => {
     await rm(sibling, { recursive: true });
 
     await expect(library.removeEntry(id, binding)).resolves.toEqual({ removed: true });
-    expect(JSON.parse(await readFile(path.join(directory, 'catalog.json'), 'utf8')).assets).toEqual([]);
+    expect(JSON.parse(await readFile(path.join(directory, 'catalog.json'), 'utf8')).assets).toEqual(
+      [],
+    );
   });
 
   it('rejects a library moved under a replacement parent even when its root directory is preserved', async () => {
@@ -486,7 +512,10 @@ describe('createAssetLibrary', () => {
     const movedParent = path.join(sandbox, 'moved-parent');
     const directory = path.join(parent, 'library');
     await mkdir(directory, { recursive: true });
-    await writeFile(path.join(directory, 'catalog.json'), JSON.stringify({ version: 1, assets: [] }));
+    await writeFile(
+      path.join(directory, 'catalog.json'),
+      JSON.stringify({ version: 1, assets: [] }),
+    );
     const witnesses = createAssetLibraryCatalogWitnesses(() => directory);
     const read = await witnesses.beginRead(directory);
     await witnesses.finishRead(read);
@@ -504,7 +533,10 @@ describe('createAssetLibrary', () => {
     const target = path.join(parent, 'target');
     const moved = path.join(parent, 'moved-library');
     await mkdir(directory);
-    await writeFile(path.join(directory, 'catalog.json'), JSON.stringify({ version: 1, assets: [] }));
+    await writeFile(
+      path.join(directory, 'catalog.json'),
+      JSON.stringify({ version: 1, assets: [] }),
+    );
     const witnesses = createAssetLibraryCatalogWitnesses(() => directory);
     const read = await witnesses.beginRead(directory);
     await witnesses.finishRead(read);
@@ -515,7 +547,9 @@ describe('createAssetLibrary', () => {
 
     await expect(witnesses.finishRead(read)).rejects.toThrow(/asset library folder changed/i);
     const linkedWitnesses = createAssetLibraryCatalogWitnesses(() => directory);
-    await expect(linkedWitnesses.beginRead(directory)).rejects.toThrow(/supported asset library identity/i);
+    await expect(linkedWitnesses.beginRead(directory)).rejects.toThrow(
+      /supported asset library identity/i,
+    );
   });
 
   it('rechecks witness invalidation after locking, including a settings A-B-A', async () => {
@@ -576,7 +610,9 @@ describe('createAssetLibrary', () => {
       },
     });
 
-    await expect(library.removeEntry(id, witnesses.resolve(token)!)).rejects.toThrow(/asset library folder changed/i);
+    await expect(library.removeEntry(id, witnesses.resolve(token)!)).rejects.toThrow(
+      /asset library folder changed/i,
+    );
     expect(await readFile(path.join(directory, 'catalog.json'), 'utf8')).toBe(catalog);
     expect(await readFile(path.join(moved, 'catalog.json'), 'utf8')).toBe(catalog);
     expect(await readdir(directory)).toEqual(['catalog.json']);
@@ -585,13 +621,19 @@ describe('createAssetLibrary', () => {
   it('explicitly rejects a filesystem that does not supply stable identity fields', async () => {
     const info = {
       isDirectory: () => true,
-      dev: 1n, ino: 0n, birthtimeNs: 1n, ctimeNs: 1n, mtimeNs: 1n,
+      dev: 1n,
+      ino: 0n,
+      birthtimeNs: 1n,
+      ctimeNs: 1n,
+      mtimeNs: 1n,
     };
-    await expect(captureAssetLibraryCatalogBinding(path.join('fixture', 'library'), async () => info))
-      .rejects.toThrow(ASSET_LIBRARY_IDENTITY_UNSUPPORTED);
+    await expect(
+      captureAssetLibraryCatalogBinding(path.join('fixture', 'library'), async () => info),
+    ).rejects.toThrow(ASSET_LIBRARY_IDENTITY_UNSUPPORTED);
     const missing = { ...info, ino: 1n, birthtimeNs: undefined } as unknown as typeof info;
-    await expect(captureAssetLibraryCatalogBinding(path.join('fixture', 'library'), async () => missing))
-      .rejects.toThrow(ASSET_LIBRARY_IDENTITY_UNSUPPORTED);
+    await expect(
+      captureAssetLibraryCatalogBinding(path.join('fixture', 'library'), async () => missing),
+    ).rejects.toThrow(ASSET_LIBRARY_IDENTITY_UNSUPPORTED);
   });
 
   it('rejects a mismatched expected root before creating or changing a catalog', async () => {
@@ -655,7 +697,9 @@ describe('createAssetLibrary', () => {
       },
     });
 
-    await expect(library.removeEntry(id, directory)).rejects.toThrow(/asset library folder changed/i);
+    await expect(library.removeEntry(id, directory)).rejects.toThrow(
+      /asset library folder changed/i,
+    );
     expect(await readFile(path.join(directory, 'catalog.json'), 'utf8')).toBe(original);
     expect(await readFile(path.join(moved, 'catalog.json'), 'utf8')).toBe(original);
   });
@@ -665,10 +709,17 @@ describe('createAssetLibrary', () => {
     const directory = path.join(root, 'library');
     const moved = path.join(root, 'moved-library');
     const asset = await writeOriginal(root, registration());
-    const library = createAssetLibrary({ directory: () => directory, registrations: { get: () => asset } });
+    const library = createAssetLibrary({
+      directory: () => directory,
+      registrations: { get: () => asset },
+    });
     const receipts: AssetLibraryRootBinding[] = [];
-    expect(await library.addAsset(asset.id, (binding) => receipts.push(binding))).toEqual({ ok: true });
-    expect(await library.addAsset(asset.id, (binding) => receipts.push(binding))).toEqual({ ok: true });
+    expect(await library.addAsset(asset.id, (binding) => receipts.push(binding))).toEqual({
+      ok: true,
+    });
+    expect(await library.addAsset(asset.id, (binding) => receipts.push(binding))).toEqual({
+      ok: true,
+    });
     expect(receipts).toHaveLength(1);
     const original = await readFile(path.join(directory, 'catalog.json'), 'utf8');
     verifySyntheticMove(root, directory, moved);
@@ -676,7 +727,9 @@ describe('createAssetLibrary', () => {
     await mkdir(directory);
     await writeFile(path.join(directory, 'catalog.json'), original);
 
-    await expect(library.removeEntry(`joylib-${asset.sha256}`, receipts[0])).rejects.toThrow(/asset library folder changed/i);
+    await expect(library.removeEntry(`joylib-${asset.sha256}`, receipts[0])).rejects.toThrow(
+      /asset library folder changed/i,
+    );
     expect(await readFile(path.join(directory, 'catalog.json'), 'utf8')).toBe(original);
     expect(await readFile(path.join(moved, 'catalog.json'), 'utf8')).toBe(original);
   });
@@ -685,12 +738,21 @@ describe('createAssetLibrary', () => {
     const root = await temporaryDirectory();
     const directory = path.join(root, 'library');
     const asset = await writeOriginal(root, registration());
-    const library = createAssetLibrary({ directory: () => directory, registrations: { get: () => asset } });
+    const library = createAssetLibrary({
+      directory: () => directory,
+      registrations: { get: () => asset },
+    });
     const receipts: AssetLibraryRootBinding[] = [];
-    expect(await library.addAsset(asset.id, (binding) => receipts.push(binding))).toEqual({ ok: true });
+    expect(await library.addAsset(asset.id, (binding) => receipts.push(binding))).toEqual({
+      ok: true,
+    });
     expect(receipts).toHaveLength(1);
-    await expect(library.removeEntry(`joylib-${asset.sha256}`, receipts[0]!)).resolves.toEqual({ removed: true });
-    expect(JSON.parse(await readFile(path.join(directory, 'catalog.json'), 'utf8')).assets).toEqual([]);
+    await expect(library.removeEntry(`joylib-${asset.sha256}`, receipts[0]!)).resolves.toEqual({
+      removed: true,
+    });
+    expect(JSON.parse(await readFile(path.join(directory, 'catalog.json'), 'utf8')).assets).toEqual(
+      [],
+    );
   });
 
   it('removes every catalog entry with the requested id', async () => {
@@ -1181,24 +1243,33 @@ describe('multi-root catalog witnesses and verified originals', () => {
     const sha256 = createHash('sha256').update(bytes).digest('hex');
     const id = `joylib-${sha256}`;
     await mkdir(imageDirectory, { recursive: true });
-    await writeFile(path.join(directory, 'catalog.json'), JSON.stringify({
-      version: 1,
-      assets: [{
-        id,
-        kind: 'image',
-        sha256,
-        bytes: bytes.byteLength,
-        displayName: 'cover.png',
-        descriptor: { mimeType: 'image/png' },
-      }],
-    }));
+    await writeFile(
+      path.join(directory, 'catalog.json'),
+      JSON.stringify({
+        version: 1,
+        assets: [
+          {
+            id,
+            kind: 'image',
+            sha256,
+            bytes: bytes.byteLength,
+            displayName: 'cover.png',
+            descriptor: { mimeType: 'image/png' },
+          },
+        ],
+      }),
+    );
     await writeFile(path.join(imageDirectory, id), bytes);
     const witnesses = createAssetLibraryCatalogWitnesses(() => [directory]);
     const token = await witnesses.finishRead(await witnesses.beginRead(directory));
     const binding = witnesses.resolve(token)!;
 
     await expect(readVerifiedAssetLibraryOriginal(binding, id)).resolves.toMatchObject({
-      data: new Uint8Array(bytes), sha256, kind: 'image', mimeType: 'image/png', displayName: 'cover.png',
+      data: new Uint8Array(bytes),
+      sha256,
+      kind: 'image',
+      mimeType: 'image/png',
+      displayName: 'cover.png',
     });
     await writeFile(path.join(imageDirectory, id), Buffer.from('modified original bytes'));
     await expect(readVerifiedAssetLibraryOriginal(binding, id)).rejects.toThrow(/changed/i);

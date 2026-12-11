@@ -20,7 +20,13 @@ import {
 } from '@joy-media/joy-agent-engine/node';
 import { getDefaultSqlitePath } from '../utils/config.js';
 import type { CliFlags } from '../cli.js';
-import { emitStructuredCliValue, logError, logStep, logSuccess, printJson } from '../utils/logger.js';
+import {
+  emitStructuredCliValue,
+  logError,
+  logStep,
+  logSuccess,
+  printJson,
+} from '../utils/logger.js';
 import { locateFolderProject } from '../utils/project-folder-route.js';
 import {
   FILM_MASTER_PIXEL_CEILING,
@@ -236,11 +242,8 @@ async function loadSavedBundle(options: {
     }
     try {
       const targetId = options.projectId ?? opened.value.projectId;
-      const folderHead = await withProjectFolderOperation(
-        opened.value,
-        targetId,
-        false,
-        (db) => readSavedProjectHeadFromDatabase(db, targetId),
+      const folderHead = await withProjectFolderOperation(opened.value, targetId, false, (db) =>
+        readSavedProjectHeadFromDatabase(db, targetId),
       );
       if (!folderHead.ok || folderHead.value === undefined) {
         throw new FilmRenderCommandError(
@@ -309,7 +312,10 @@ async function loadSavedBundle(options: {
   };
 }
 
-function buildArtifactDirAndPrefix(outputPath: string, digest: string): {
+function buildArtifactDirAndPrefix(
+  outputPath: string,
+  digest: string,
+): {
   readonly artifactsDir: string;
   readonly artifactPrefix: string;
 } {
@@ -448,13 +454,20 @@ async function runSpecInTerminableWorker(
       }
     };
 
-    const timer = setTimeout(() => {
-      void killAll(new FilmRenderCommandError('RENDER_TIMEOUT', 'Workprint render exceeded stage deadline.'));
-    }, Math.max(500, spec.deadlineMs));
+    const timer = setTimeout(
+      () => {
+        void killAll(
+          new FilmRenderCommandError('RENDER_TIMEOUT', 'Workprint render exceeded stage deadline.'),
+        );
+      },
+      Math.max(500, spec.deadlineMs),
+    );
     timer.unref?.();
 
     const onAbort = (): void => {
-      void killAll(new FilmRenderCommandError('RENDER_CANCELLED', 'Workprint render was cancelled.'));
+      void killAll(
+        new FilmRenderCommandError('RENDER_CANCELLED', 'Workprint render was cancelled.'),
+      );
     };
     if (abortSignal?.aborted === true) {
       onAbort();
@@ -650,7 +663,9 @@ export async function runWorkprintRender(input: {
     stageDir: join(dirname(outPath), `.joy-film-stage-${runId}`),
     artifactsDir,
     artifactPrefix,
-    ...(loaded.projectFolderRoot === undefined ? {} : { projectFolderRoot: loaded.projectFolderRoot }),
+    ...(loaded.projectFolderRoot === undefined
+      ? {}
+      : { projectFolderRoot: loaded.projectFolderRoot }),
     ...(input.startSec === undefined ? {} : { startSec: input.startSec }),
     ...(input.endSec === undefined ? {} : { endSec: input.endSec }),
     width: plan.dimensions.width,
@@ -791,7 +806,8 @@ export async function submitMasterRenderJob(input: {
         height: plan.dimensions.height,
         rate: plan.rateString,
         quality: 'high',
-        proofFrameIndex: input.proofFrameIndex ?? Math.min(plan.frameCount - 1, Math.floor(plan.frameCount / 2)),
+        proofFrameIndex:
+          input.proofFrameIndex ?? Math.min(plan.frameCount - 1, Math.floor(plan.frameCount / 2)),
         outputPath: outPath,
       }),
     )
@@ -848,7 +864,9 @@ export async function submitMasterRenderJob(input: {
           deadlineMs,
           partialFilePresent: existsSync(existingByKey.output_path),
           ...(existingByKey.error_code === null ? {} : { errorCode: existingByKey.error_code }),
-          ...(existingByKey.error_message === null ? {} : { errorMessage: existingByKey.error_message }),
+          ...(existingByKey.error_message === null
+            ? {}
+            : { errorMessage: existingByKey.error_message }),
         };
       }
     }
@@ -892,7 +910,9 @@ export async function submitMasterRenderJob(input: {
       stageDir: join(dirname(outPath), `.joy-film-stage-${jobId}`),
       artifactsDir,
       artifactPrefix,
-      ...(loaded.projectFolderRoot === undefined ? {} : { projectFolderRoot: loaded.projectFolderRoot }),
+      ...(loaded.projectFolderRoot === undefined
+        ? {}
+        : { projectFolderRoot: loaded.projectFolderRoot }),
       ...(input.startSec === undefined ? {} : { startSec: input.startSec }),
       ...(input.endSec === undefined ? {} : { endSec: input.endSec }),
       width: plan.dimensions.width,
@@ -939,11 +959,9 @@ export async function submitMasterRenderJob(input: {
     managed.child.unref?.();
 
     if (managed.pid !== undefined) {
-      db.prepare('UPDATE local_film_jobs SET worker_pid = ?, worker_spawned_at_ms = ? WHERE job_id = ?').run(
-        managed.pid,
-        managed.spawnedAtMs,
-        jobId,
-      );
+      db.prepare(
+        'UPDATE local_film_jobs SET worker_pid = ?, worker_spawned_at_ms = ? WHERE job_id = ?',
+      ).run(managed.pid, managed.spawnedAtMs, jobId);
     }
 
     return {
@@ -989,9 +1007,7 @@ export async function deliverOrStatusFilmJob(input: {
   const readRow = () => {
     const db = openFilmSqlite(sqlitePath);
     try {
-      return db
-        .prepare('SELECT * FROM local_film_jobs WHERE job_id = ?')
-        .get(input.jobId) as
+      return db.prepare('SELECT * FROM local_film_jobs WHERE job_id = ?').get(input.jobId) as
         | {
             readonly job_id: string;
             readonly project_id: string;
@@ -1018,7 +1034,11 @@ export async function deliverOrStatusFilmJob(input: {
 
   let row = readRow();
   if (row === undefined) {
-    throw new FilmRenderCommandError('JOB_NOT_FOUND', `Film render job "${input.jobId}" was not found.`, 1);
+    throw new FilmRenderCommandError(
+      'JOB_NOT_FOUND',
+      `Film render job "${input.jobId}" was not found.`,
+      1,
+    );
   }
   if (input.expectedRevision !== undefined && row.revision !== input.expectedRevision) {
     throw new FilmRenderCommandError(
@@ -1031,10 +1051,9 @@ export async function deliverOrStatusFilmJob(input: {
   if (input.cancel === true) {
     const db = openFilmSqlite(sqlitePath);
     try {
-      db.prepare("UPDATE local_film_jobs SET status = 'cancelled', updated_at = ? WHERE job_id = ? AND status IN ('queued','running','cancelling')").run(
-        Date.now(),
-        row.job_id,
-      );
+      db.prepare(
+        "UPDATE local_film_jobs SET status = 'cancelled', updated_at = ? WHERE job_id = ? AND status IN ('queued','running','cancelling')",
+      ).run(Date.now(), row.job_id);
     } finally {
       db.close();
     }
@@ -1087,7 +1106,11 @@ export async function deliverOrStatusFilmJob(input: {
   while (true) {
     row = readRow();
     if (row === undefined) {
-      throw new FilmRenderCommandError('JOB_NOT_FOUND', `Film render job "${input.jobId}" disappeared.`, 1);
+      throw new FilmRenderCommandError(
+        'JOB_NOT_FOUND',
+        `Film render job "${input.jobId}" disappeared.`,
+        1,
+      );
     }
     if (row.status === 'succeeded' && row.receipt_json !== null) {
       return JSON.parse(row.receipt_json) as MasterDeliveryReceipt;
@@ -1142,7 +1165,12 @@ export async function deliverOrStatusFilmJob(input: {
       // Wait one brief tick in case DB commit landed concurrently with process exit.
       await new Promise((r) => setTimeout(r, 40));
       const recheck = readRow();
-      if (recheck && (recheck.status === 'succeeded' || recheck.status === 'failed' || recheck.status === 'cancelled')) {
+      if (
+        recheck &&
+        (recheck.status === 'succeeded' ||
+          recheck.status === 'failed' ||
+          recheck.status === 'cancelled')
+      ) {
         continue;
       }
       rmSync(row.output_path, { force: true });
@@ -1182,9 +1210,15 @@ export async function runFilmWorkerSubcommand(args: string[], flags: CliFlags): 
       try {
         db.exec('BEGIN IMMEDIATE;');
         const self = db
-          .prepare('SELECT status, job_deadline_at, request_digest FROM local_film_jobs WHERE job_id = ?')
+          .prepare(
+            'SELECT status, job_deadline_at, request_digest FROM local_film_jobs WHERE job_id = ?',
+          )
           .get(spec.jobId) as
-          | { readonly status: string; readonly job_deadline_at: number; readonly request_digest: string }
+          | {
+              readonly status: string;
+              readonly job_deadline_at: number;
+              readonly request_digest: string;
+            }
           | undefined;
         if (self === undefined || self.status === 'cancelled' || self.status === 'cancelling') {
           db.exec('COMMIT;');
@@ -1258,7 +1292,8 @@ export async function runFilmWorkerSubcommand(args: string[], flags: CliFlags): 
       try {
         const row = db
           .prepare('SELECT status, job_deadline_at FROM local_film_jobs WHERE job_id = ?')
-          .get(spec.jobId) as { readonly status: string; readonly job_deadline_at: number } | undefined;
+          .get(spec.jobId) as
+          { readonly status: string; readonly job_deadline_at: number } | undefined;
         if (
           row === undefined ||
           row.status === 'cancelled' ||
@@ -1288,9 +1323,15 @@ export async function runFilmWorkerSubcommand(args: string[], flags: CliFlags): 
         const db = openFilmSqlite(dbPath);
         try {
           const row = db
-            .prepare('SELECT status, revision, job_deadline_at FROM local_film_jobs WHERE job_id = ?')
+            .prepare(
+              'SELECT status, revision, job_deadline_at FROM local_film_jobs WHERE job_id = ?',
+            )
             .get(spec.jobId) as
-            | { readonly status: string; readonly revision: string; readonly job_deadline_at: number }
+            | {
+                readonly status: string;
+                readonly revision: string;
+                readonly job_deadline_at: number;
+              }
             | undefined;
           return (
             row !== undefined &&
@@ -1309,7 +1350,8 @@ export async function runFilmWorkerSubcommand(args: string[], flags: CliFlags): 
     try {
       const row = db
         .prepare('SELECT request_digest, status FROM local_film_jobs WHERE job_id = ?')
-        .get(spec.jobId) as { readonly request_digest: string; readonly status: string } | undefined;
+        .get(spec.jobId) as
+        { readonly request_digest: string; readonly status: string } | undefined;
       if (row === undefined || row.status !== 'running') {
         rmSync(res.outputPath, { force: true });
         return 1;
@@ -1363,7 +1405,13 @@ export async function runFilmWorkerSubcommand(args: string[], flags: CliFlags): 
         `INSERT OR REPLACE INTO film_render_receipts
          (request_digest, project_id, revision, preset, receipt_json, created_at)
          VALUES (?, ?, ?, 'master', ?, ?)`,
-      ).run(requestDigest, res.projectId, res.revision, JSON.stringify(deliveryReceipt), Date.now());
+      ).run(
+        requestDigest,
+        res.projectId,
+        res.revision,
+        JSON.stringify(deliveryReceipt),
+        Date.now(),
+      );
       return 0;
     } finally {
       db.close();
@@ -1491,15 +1539,18 @@ export async function handleRenderWorkprintCommand(
   }
 }
 
-export async function handleRenderMasterCommand(
-  args: string[],
-  flags: CliFlags,
-): Promise<number> {
+export async function handleRenderMasterCommand(args: string[], flags: CliFlags): Promise<number> {
   const json = flags.json === true;
   if (args.length > 0) {
     const msg = `Unexpected positional argument "${args[0]}" for render master.`;
     if (json) {
-      emitFilmJson({ ok: false, code: 'USAGE', errorCode: 'USAGE', diagnostic: msg, networkRequestsAttempted: 0 });
+      emitFilmJson({
+        ok: false,
+        code: 'USAGE',
+        errorCode: 'USAGE',
+        diagnostic: msg,
+        networkRequestsAttempted: 0,
+      });
     } else {
       logError(msg);
     }
@@ -1509,7 +1560,13 @@ export async function handleRenderMasterCommand(
   if (!outRaw) {
     const msg = 'Use render master --project <id> --out <file.mp4>.';
     if (json) {
-      emitFilmJson({ ok: false, code: 'USAGE', errorCode: 'USAGE', diagnostic: msg, networkRequestsAttempted: 0 });
+      emitFilmJson({
+        ok: false,
+        code: 'USAGE',
+        errorCode: 'USAGE',
+        diagnostic: msg,
+        networkRequestsAttempted: 0,
+      });
     } else {
       logError(msg);
     }
@@ -1573,16 +1630,19 @@ export async function handleRenderMasterCommand(
   }
 }
 
-export async function handleRenderStatusCommand(
-  args: string[],
-  flags: CliFlags,
-): Promise<number> {
+export async function handleRenderStatusCommand(args: string[], flags: CliFlags): Promise<number> {
   const json = flags.json === true;
   const jobId = flags.job ?? args[0];
   if (!jobId) {
     const msg = 'Use render status --job <jobId> [--deliver] [--max-wait-ms <ms>].';
     if (json) {
-      emitFilmJson({ ok: false, code: 'USAGE', errorCode: 'USAGE', diagnostic: msg, networkRequestsAttempted: 0 });
+      emitFilmJson({
+        ok: false,
+        code: 'USAGE',
+        errorCode: 'USAGE',
+        diagnostic: msg,
+        networkRequestsAttempted: 0,
+      });
     } else {
       logError(msg);
     }

@@ -97,7 +97,8 @@ export interface NumericPropertyControlProps {
   readonly ariaLabel: string;
   readonly min?: number | undefined;
   readonly max?: number | undefined;
-  readonly step?: number | undefined;
+  readonly step?: number | 'any' | undefined;
+  readonly scrubStep?: number | undefined;
   readonly disabled?: boolean | undefined;
   readonly scrub?: boolean | undefined;
 }
@@ -110,15 +111,33 @@ export function NumericPropertyControl({
   min,
   max,
   step,
+  scrubStep,
   disabled = false,
   scrub = false,
 }: NumericPropertyControlProps) {
-  const scrubBindings = useNumberScrub({ value, adapter, min, max, step, disabled });
+  const scrubBindings = useNumberScrub({
+    value,
+    adapter,
+    min,
+    max,
+    step: scrubStep ?? (typeof step === 'number' ? step : 1),
+    disabled,
+  });
   const preview = (event: ChangeEvent<HTMLInputElement>) => {
     const next = event.currentTarget.valueAsNumber;
     if (!Number.isFinite(next)) return;
     adapter.begin();
     adapter.preview(next);
+  };
+  const commitOrCancelDraft = (input: HTMLInputElement) => {
+    const next = input.valueAsNumber;
+    const invalid =
+      !Number.isFinite(next) ||
+      (min !== undefined && next < min) ||
+      (max !== undefined && next > max) ||
+      input.validity.stepMismatch;
+    if (invalid) adapter.cancel();
+    else adapter.commit();
   };
   return (
     <input
@@ -133,17 +152,7 @@ export function NumericPropertyControl({
       disabled={disabled}
       style={{ cursor: scrub ? scrubBindings.cursorStyle : undefined }}
       onChange={preview}
-      onBlur={(event) => {
-        const input = event.currentTarget;
-        const next = input.valueAsNumber;
-        const invalid =
-          !Number.isFinite(next) ||
-          (min !== undefined && next < min) ||
-          (max !== undefined && next > max) ||
-          input.validity.stepMismatch;
-        if (invalid) adapter.cancel();
-        else adapter.commit();
-      }}
+      onBlur={(event) => commitOrCancelDraft(event.currentTarget)}
       onPointerDown={scrub ? scrubBindings.onPointerDown : undefined}
       onPointerMove={scrub ? scrubBindings.onPointerMove : undefined}
       onPointerUp={scrub ? scrubBindings.onPointerUp : undefined}
@@ -155,7 +164,11 @@ export function NumericPropertyControl({
         if (!handled) cancelOnEscape(event, adapter);
         if (event.key === 'Enter') {
           event.preventDefault();
-          event.currentTarget.blur();
+          if (document.activeElement === event.currentTarget) {
+            event.currentTarget.blur();
+          } else {
+            commitOrCancelDraft(event.currentTarget);
+          }
         }
       }}
     />

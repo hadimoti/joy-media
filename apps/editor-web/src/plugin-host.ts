@@ -160,7 +160,11 @@ export interface EditorPluginHost {
   verifyCuratedExampleSha256(exampleId: string): boolean;
   remixCuratedExample(
     exampleId: string,
-    options?: { readonly newProjectId?: string; readonly newTitle?: string; readonly timestamp?: string },
+    options?: {
+      readonly newProjectId?: string;
+      readonly newTitle?: string;
+      readonly timestamp?: string;
+    },
   ): RemixedProjectResult;
   listRemixedProjects(): readonly RemixedProjectResult[];
   updateRemixedProject(
@@ -292,7 +296,12 @@ export function createEditorPluginHost(
                 message: `Plugin "${manifest.name}" (${manifest.id}@${manifest.version}) safely disabled: ${compatMessage}`,
                 timestamp: new Date().toISOString(),
               };
-              pushDiagnostic('alert', 'plugin/startup-incompatible', startupFault.message, manifest.id);
+              pushDiagnostic(
+                'alert',
+                'plugin/startup-incompatible',
+                startupFault.message,
+                manifest.id,
+              );
             }
           }
         }
@@ -311,7 +320,9 @@ export function createEditorPluginHost(
 
         const declared = new Set<PluginPermission>(manifest.permissions);
         const rawActive = Array.isArray(rawEntry['activeGrants']) ? rawEntry['activeGrants'] : [];
-        const rawRevoked = Array.isArray(rawEntry['revokedGrants']) ? rawEntry['revokedGrants'] : [];
+        const rawRevoked = Array.isArray(rawEntry['revokedGrants'])
+          ? rawEntry['revokedGrants']
+          : [];
         const activeGrants: PluginPermission[] = [];
         const seenActive = new Set<PluginPermission>();
         let droppedUndeclared = false;
@@ -437,7 +448,12 @@ export function createEditorPluginHost(
   const registerDefaultContributionStubs = (manifest: PluginManifestV1): void => {
     const id = manifest.id;
     const principal = sandbox.getPrincipal(id);
-    if (principal === undefined || !principal.enabled || principal.safeDisabled || sandbox.isSafeMode()) {
+    if (
+      principal === undefined ||
+      !principal.enabled ||
+      principal.safeDisabled ||
+      sandbox.isSafeMode()
+    ) {
       return;
     }
     if (principal.grantedCapabilities.has('ui.workbench')) {
@@ -504,7 +520,10 @@ export function createEditorPluginHost(
       applyState();
       // An unreadable retained record stays disabled and intact. The editor
       // remains usable; writes cannot silently replace its private plugin data.
-      if (forWrite && !(error instanceof ProfileSettingsError && error.code === 'PROFILE_INVALID')) {
+      if (
+        forWrite &&
+        !(error instanceof ProfileSettingsError && error.code === 'PROFILE_INVALID')
+      ) {
         throw error;
       }
       return false;
@@ -610,7 +629,7 @@ export function createEditorPluginHost(
     const fpEntry = firstParty ? host.get(id) : undefined;
     const lastFault = localEntry?.lastFault ?? pRecord?.lastFault;
     const state: EditorPluginInspection['state'] =
-      lastFault !== undefined || (health?.safeDisabled === true)
+      lastFault !== undefined || health?.safeDisabled === true
         ? 'safe-disabled'
         : firstParty
           ? fpEntry?.state === 'enabled'
@@ -751,7 +770,11 @@ export function createEditorPluginHost(
         hostEngineVersion,
       });
       const health = graph.statuses[manifest.id];
-      if (health !== undefined && health.safeDisabled && installOpts.allowInstallDisabled !== true) {
+      if (
+        health !== undefined &&
+        health.safeDisabled &&
+        installOpts.allowInstallDisabled !== true
+      ) {
         const issues = health.issues.map((i) => `${i.code}: ${i.message}`);
         const reason = health.safeDisableReason ?? issues.join('; ');
         pushDiagnostic('alert', 'plugin/dependency-rejected', reason, manifest.id);
@@ -945,7 +968,11 @@ export function createEditorPluginHost(
       }
       const nextActive = [...new Set([...entry.activeGrants, capability])];
       const nextRevoked = entry.revokedGrants.filter((c) => c !== capability);
-      localPlugins.set(pluginId, { ...entry, activeGrants: nextActive, revokedGrants: nextRevoked });
+      localPlugins.set(pluginId, {
+        ...entry,
+        activeGrants: nextActive,
+        revokedGrants: nextRevoked,
+      });
       registerDefaultContributionStubs(entry.manifest);
       persistExtPlugins();
       return { ok: true };
@@ -974,7 +1001,11 @@ export function createEditorPluginHost(
       sandbox.revokeCapability(pluginId, capability);
       const nextActive = entry.activeGrants.filter((c) => c !== capability);
       const nextRevoked = [...new Set([...entry.revokedGrants, capability])];
-      localPlugins.set(pluginId, { ...entry, activeGrants: nextActive, revokedGrants: nextRevoked });
+      localPlugins.set(pluginId, {
+        ...entry,
+        activeGrants: nextActive,
+        revokedGrants: nextRevoked,
+      });
       persistExtPlugins();
       pushDiagnostic(
         'status',
@@ -1029,11 +1060,19 @@ export function createEditorPluginHost(
     },
     mountWorkbench<T = unknown>(workbenchId: string): ContributionMountResult<T> {
       const result = sandbox.mountWorkbench<T>(workbenchId);
-      if (!result.ok && result.reasonCode === 'plugin/execution-fault' && result.pluginId !== undefined) {
+      if (
+        !result.ok &&
+        result.reasonCode === 'plugin/execution-fault' &&
+        result.pluginId !== undefined
+      ) {
         const entry = localPlugins.get(result.pluginId);
         const principal = sandbox.getPrincipal(result.pluginId);
         if (entry !== undefined && principal?.lastFault !== undefined) {
-          localPlugins.set(result.pluginId, { ...entry, enabled: false, lastFault: principal.lastFault });
+          localPlugins.set(result.pluginId, {
+            ...entry,
+            enabled: false,
+            lastFault: principal.lastFault,
+          });
           persistExtPlugins();
         }
         pushDiagnostic('alert', result.reasonCode, result.fallbackMessage, result.pluginId);
@@ -1042,11 +1081,19 @@ export function createEditorPluginHost(
     },
     renderCustomElement<T = unknown>(tagName: string, props?: unknown): ContributionMountResult<T> {
       const result = sandbox.renderCustomElement<T>(tagName, props);
-      if (!result.ok && result.reasonCode === 'plugin/execution-fault' && result.pluginId !== undefined) {
+      if (
+        !result.ok &&
+        result.reasonCode === 'plugin/execution-fault' &&
+        result.pluginId !== undefined
+      ) {
         const entry = localPlugins.get(result.pluginId);
         const principal = sandbox.getPrincipal(result.pluginId);
         if (entry !== undefined && principal?.lastFault !== undefined) {
-          localPlugins.set(result.pluginId, { ...entry, enabled: false, lastFault: principal.lastFault });
+          localPlugins.set(result.pluginId, {
+            ...entry,
+            enabled: false,
+            lastFault: principal.lastFault,
+          });
           persistExtPlugins();
         }
         pushDiagnostic('alert', result.reasonCode, result.fallbackMessage, result.pluginId);
@@ -1067,7 +1114,11 @@ export function createEditorPluginHost(
           const entry = localPlugins.get(pluginId);
           const principal = sandbox.getPrincipal(pluginId);
           if (entry !== undefined && principal?.lastFault !== undefined) {
-            localPlugins.set(pluginId, { ...entry, enabled: false, lastFault: principal.lastFault });
+            localPlugins.set(pluginId, {
+              ...entry,
+              enabled: false,
+              lastFault: principal.lastFault,
+            });
             persistExtPlugins();
           }
           pushDiagnostic('alert', error.code, error.message, pluginId);
@@ -1177,11 +1228,13 @@ export function createEditorPluginHost(
       const index = remixedProjects.findIndex((entry) => entry.projectId === projectId);
       if (index < 0) return undefined;
       const current = remixedProjects[index]!;
-      const nextTitle = patch.title !== undefined && patch.title.trim().length > 0 ? patch.title : current.title;
+      const nextTitle =
+        patch.title !== undefined && patch.title.trim().length > 0 ? patch.title : current.title;
       const nextBundle = structuredClone(current.bundle);
       (nextBundle.visual as Record<string, unknown>).title = nextTitle;
       if (patch.note !== undefined) {
-        const pluginData = (nextBundle.visual as { pluginData?: Record<string, unknown> }).pluginData ?? {};
+        const pluginData =
+          (nextBundle.visual as { pluginData?: Record<string, unknown> }).pluginData ?? {};
         (nextBundle.visual as Record<string, unknown>).pluginData = {
           ...pluginData,
           'joy.remixNote': patch.note,

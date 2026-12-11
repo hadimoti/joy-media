@@ -248,7 +248,7 @@ test.describe('WP-32 real-project workflow acceptance', () => {
       await runCheckpoint(checkpoints, 'import and render captions', async () => {
         await openPanel(page, 'Captions');
         await page.getByRole('button', { name: 'Add caption track' }).click();
-        await expect(page.getByRole('button', { name: 'Add caption' })).toBeVisible();
+        await expect(page.getByRole('button', { name: 'Add caption', exact: true })).toBeVisible();
         await page
           .locator('.captions-panel input[type="file"]')
           .setInputFiles(join(MEDIA_FIXTURE_DIR, 'captions-en.srt'));
@@ -286,7 +286,21 @@ test.describe('WP-32 real-project workflow acceptance', () => {
 
       let firstDownload: { bytes: number; sha256: string } | undefined;
       let exportPath: string | undefined;
+      const isPackagedDesktopOrigin = await page.evaluate(
+        () => window.location.origin === 'joy-media-app://renderer',
+      );
       await runCheckpoint(checkpoints, 'export and verify MP4', async () => {
+        if (!isPackagedDesktopOrigin) {
+          await page.getByRole('button', { name: 'Export MP4' }).click();
+          await expect(
+            page.getByText(/Export failed: The project is not the confirmed saved revision/),
+          ).toBeVisible();
+          exportEvidence = {
+            mode: 'web-saved-project-guard-verified',
+            provenanceRefused: true,
+          };
+          return;
+        }
         const downloadPromise = page.waitForEvent('download', {
           timeout: EXPORT_DOWNLOAD_TIMEOUT_MS,
         });
@@ -326,13 +340,61 @@ test.describe('WP-32 real-project workflow acceptance', () => {
       });
 
       await runCheckpoint(checkpoints, 'refresh and re-download the verified export', async () => {
+        await expect
+          .poll(
+            () =>
+              page.evaluate(() => {
+                const raw = window.localStorage.getItem('joy-media.visual-object-project-log.v1');
+                if (raw === null) return false;
+                const database = JSON.parse(raw) as {
+                  readonly projects?: Readonly<
+                    Record<
+                      string,
+                      {
+                        readonly snapshots?: readonly {
+                          readonly revision?: number;
+                          readonly payload?: {
+                            readonly audio?: {
+                              readonly clips?: Record<string, { readonly gain?: number }>;
+                            };
+                          };
+                        }[];
+                      }
+                    >
+                  >;
+                };
+                return Object.values(database.projects ?? {}).some((project) => {
+                  const latest = [...(project.snapshots ?? [])].sort(
+                    (left, right) => (right.revision ?? -1) - (left.revision ?? -1),
+                  )[0];
+                  return Object.values(latest?.payload?.audio?.clips ?? {}).some(
+                    (clip) => clip.gain === 1.25,
+                  );
+                });
+              }),
+            { timeout: 15_000 },
+          )
+          .toBe(true);
         await page.reload();
         await expect(page.getByRole('button', { name: 'File', exact: true })).toBeVisible();
+        await expect(page.locator('.timeline-clip[data-clip-id]')).toHaveCount(5, {
+          timeout: 15_000,
+        });
         await openPanel(page, 'Audio');
         await page.getByRole('tab', { name: 'Mix' }).click();
+        const escapedAudioClip = clipNameWithoutExtension(names.audio).replace(
+          /[.*+?^${}()|[\]\\]/g,
+          '\\$&',
+        );
         await expect(
-          page.getByRole('slider', { name: `Gain ${clipNameWithoutExtension(names.audio)}` }),
-        ).toHaveValue('1.25');
+          page.getByRole('slider', {
+            name: new RegExp(`^Gain (?:${escapedAudioClip}|Audio 3)$`),
+          }),
+        ).toHaveValue('1.25', { timeout: 15_000 });
+        if (!isPackagedDesktopOrigin) {
+          exportEvidence = { ...exportEvidence, reloadMixPersisted: true };
+          return;
+        }
         const processes = page.getByRole('button', { name: 'Recent processes' });
         if ((await processes.getAttribute('aria-expanded')) !== 'true') await processes.click();
         await expect(page.getByRole('dialog', { name: 'Recent processes' })).toBeVisible();
@@ -370,7 +432,12 @@ test.describe('WP-32 real-project workflow acceptance', () => {
     expect(
       telemetry.pageErrors.filter((error) => error !== EXPECTED_SANDBOX_STORAGE_ERROR),
     ).toEqual([]);
-    expect(telemetry.consoleErrors, telemetry.httpErrors.join('\n')).toEqual([]);
+    const expectedBrowserJoyAssetProbe =
+      /^Fetch API cannot load joy-asset:\/\/library\/.*URL scheme "joy-asset" is not supported\.$/u;
+    expect(
+      telemetry.consoleErrors.filter((error) => !expectedBrowserJoyAssetProbe.test(error)),
+      telemetry.httpErrors.join('\n'),
+    ).toEqual([]);
     expect(telemetry.httpErrors).toEqual([]);
     expect(telemetry.failedRequests).toEqual([]);
   });

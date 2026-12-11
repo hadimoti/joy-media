@@ -78,12 +78,23 @@ function hasImportSensitiveMetadata(document: CaptionDocumentV1): boolean {
   const hasOtherKeys = (value: object, allowed: readonly string[]) =>
     Object.keys(value).some((key) => !allowed.includes(key));
   return (
-    hasOtherKeys(document, ['id', 'language', 'direction', 'speakers', 'words', 'segments', 'styleRef', 'animationRef']) ||
+    hasOtherKeys(document, [
+      'id',
+      'language',
+      'direction',
+      'speakers',
+      'words',
+      'segments',
+      'styleRef',
+      'animationRef',
+    ]) ||
     document.speakers.length > 0 ||
     Object.values(document.words).some((word) =>
-      hasOtherKeys(word, ['id', 'text', 'startUs', 'endUs'])) ||
+      hasOtherKeys(word, ['id', 'text', 'startUs', 'endUs']),
+    ) ||
     document.segments.some((segment) =>
-      hasOtherKeys(segment, ['id', 'startUs', 'endUs', 'wordIds', 'textOverride']))
+      hasOtherKeys(segment, ['id', 'startUs', 'endUs', 'wordIds', 'textOverride']),
+    )
   );
 }
 
@@ -146,9 +157,7 @@ export function CaptionsPanel({
   readonly onCreateCaptionTrack?: (language: 'en-US' | 'fa-IR') => void;
   readonly speechModelStatus?: readonly SpeechModelStatus[];
   readonly onLoadConfiguredSpeechProfiles?: () => Promise<readonly DesktopProviderProfile[]>;
-  readonly onGenerateSpeech?: (
-    request: SpeechGenerationRequest,
-  ) => Promise<{
+  readonly onGenerateSpeech?: (request: SpeechGenerationRequest) => Promise<{
     availability: 'ready' | 'setup-required';
     timing?: SpeechSynthesisTiming;
     insertionStartUs: number;
@@ -227,16 +236,23 @@ export function CaptionsPanel({
         <div className="caption-track-create">
           <label>
             New track language
-            <select aria-label="New caption track language" value={newTrackLanguage}
-              onChange={(event) => setNewTrackLanguage(event.target.value as 'en-US' | 'fa-IR')}>
+            <select
+              aria-label="New caption track language"
+              value={newTrackLanguage}
+              onChange={(event) => setNewTrackLanguage(event.target.value as 'en-US' | 'fa-IR')}
+            >
               <option value="en-US">English</option>
               <option value="fa-IR">Persian</option>
             </select>
           </label>
-          <button type="button" className="icon-button icon-button-labeled"
-            aria-label="Add caption track" title="Add caption track"
+          <button
+            type="button"
+            className="icon-button icon-button-labeled"
+            aria-label="Add caption track"
+            title="Add caption track"
             disabled={onCreateCaptionTrack === undefined}
-            onClick={() => onCreateCaptionTrack?.(newTrackLanguage)}>
+            onClick={() => onCreateCaptionTrack?.(newTrackLanguage)}
+          >
             <PlusIcon /> Add caption track
           </button>
         </div>
@@ -273,142 +289,148 @@ export function CaptionsPanel({
             speechModelStatus !== undefined &&
             onGenerateSpeech !== undefined &&
             onAddSpeechCaptions !== undefined && (
-              <Suspense fallback={<p className="speech-setup-hint" role="status">Loading speech controls…</p>}>
+              <Suspense
+                fallback={
+                  <p className="speech-setup-hint" role="status">
+                    Loading speech controls…
+                  </p>
+                }
+              >
                 <SpeechGenerationPanel
-                modelStatus={speechModelStatus}
-                {...(onLoadConfiguredSpeechProfiles === undefined
-                  ? {}
-                  : { onLoadConfiguredProfiles: onLoadConfiguredSpeechProfiles })}
-                {...(onLoadSpeechLibraryReferences === undefined
-                  ? {}
-                  : { onLoadLibraryReferences: onLoadSpeechLibraryReferences })}
-                {...(onImportSpeechLibraryReference === undefined
-                  ? {}
-                  : { onImportLibraryReference: onImportSpeechLibraryReference })}
-                referenceAssets={Object.values(project.assets)
-                  .filter((asset) => asset.kind === 'audio')
-                  .map((asset) => ({ id: asset.id, label: asset.displayName }))}
-                onGenerate={async (request) => {
-                  generatedSpeechStartUsRef.current = undefined;
-                  const result = await onGenerateSpeech(request);
-                  generatedSpeechStartUsRef.current = result.insertionStartUs;
-                  return result;
-                }}
-                {...(idle
-                  ? {}
-                  : {
-                      onAddCaptions: (timing: SpeechSynthesisTiming) => {
-                        const slot = slots[0];
-                        if (
-                          slot === undefined ||
-                          timing.timingSource === 'unavailable' ||
-                          timing.words.length === 0
-                        )
-                          return;
-                        const capturedStartUs = generatedSpeechStartUsRef.current;
-                        if (capturedStartUs === undefined) return;
-                        const placement = speechCaptionPlacement(
-                          slot.clip.startUs,
-                          slot.clip.durationUs,
-                          capturedStartUs,
-                          timing.durationUs,
-                        );
-                        const existingShiftUs = slot.clip.startUs - placement.clipStartUs;
-                        const documentIsShared = Object.values(project.compositions).some(
-                          (candidate) =>
-                            candidate.tracks.some((track) =>
-                              track.clips.some(
-                                (clip) =>
-                                  clip.kind === 'caption' &&
-                                  clip.id !== slot.clip.id &&
-                                  clip.captionDocumentId === slot.document.id,
-                              ),
-                            ),
-                        );
-                        const documentId =
-                          documentIsShared && existingShiftUs !== 0
-                            ? `captions-${
-                                typeof crypto !== 'undefined' &&
-                                typeof crypto.randomUUID === 'function'
-                                  ? crypto.randomUUID()
-                                  : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
-                              }`
-                            : slot.document.id;
-                        const existingDocument: CaptionDocumentV1 = {
-                          ...slot.document,
-                          id: documentId,
-                          words: Object.fromEntries(
-                            Object.entries(slot.document.words).map(([id, word]) => [
-                              id,
-                              {
-                                ...word,
-                                startUs: word.startUs + existingShiftUs,
-                                endUs: word.endUs + existingShiftUs,
-                              },
-                            ]),
-                          ),
-                          segments: slot.document.segments.map((segment) => ({
-                            ...segment,
-                            startUs: segment.startUs + existingShiftUs,
-                            endUs: segment.endUs + existingShiftUs,
-                          })),
-                        };
-                        const words: Record<string, CaptionWordV1> = {};
-                        const generationId =
-                          typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-                            ? crypto.randomUUID()
-                            : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-                        timing.words.forEach((word, index) => {
-                          const startUs = Math.max(
-                            0,
-                            Math.min(timing.durationUs - 1, word.startUs),
-                          );
-                          const endUs = Math.max(
-                            startUs + 1,
-                            Math.min(timing.durationUs, word.endUs),
-                          );
+                  modelStatus={speechModelStatus}
+                  {...(onLoadConfiguredSpeechProfiles === undefined
+                    ? {}
+                    : { onLoadConfiguredProfiles: onLoadConfiguredSpeechProfiles })}
+                  {...(onLoadSpeechLibraryReferences === undefined
+                    ? {}
+                    : { onLoadLibraryReferences: onLoadSpeechLibraryReferences })}
+                  {...(onImportSpeechLibraryReference === undefined
+                    ? {}
+                    : { onImportLibraryReference: onImportSpeechLibraryReference })}
+                  referenceAssets={Object.values(project.assets)
+                    .filter((asset) => asset.kind === 'audio')
+                    .map((asset) => ({ id: asset.id, label: asset.displayName }))}
+                  onGenerate={async (request) => {
+                    generatedSpeechStartUsRef.current = undefined;
+                    const result = await onGenerateSpeech(request);
+                    generatedSpeechStartUsRef.current = result.insertionStartUs;
+                    return result;
+                  }}
+                  {...(idle
+                    ? {}
+                    : {
+                        onAddCaptions: (timing: SpeechSynthesisTiming) => {
+                          const slot = slots[0];
                           if (
-                            word.endUs <= 0 ||
-                            word.startUs >= timing.durationUs ||
-                            endUs <= startUs
+                            slot === undefined ||
+                            timing.timingSource === 'unavailable' ||
+                            timing.words.length === 0
                           )
                             return;
-                          const id = `speech-word-${generationId}-${index + 1}`;
-                          words[id] = {
-                            id,
-                            text: word.text,
-                            startUs: placement.offsetUs + startUs,
-                            endUs: placement.offsetUs + endUs,
-                            ...(word.confidence === undefined
-                              ? {}
-                              : { confidence: word.confidence }),
+                          const capturedStartUs = generatedSpeechStartUsRef.current;
+                          if (capturedStartUs === undefined) return;
+                          const placement = speechCaptionPlacement(
+                            slot.clip.startUs,
+                            slot.clip.durationUs,
+                            capturedStartUs,
+                            timing.durationUs,
+                          );
+                          const existingShiftUs = slot.clip.startUs - placement.clipStartUs;
+                          const documentIsShared = Object.values(project.compositions).some(
+                            (candidate) =>
+                              candidate.tracks.some((track) =>
+                                track.clips.some(
+                                  (clip) =>
+                                    clip.kind === 'caption' &&
+                                    clip.id !== slot.clip.id &&
+                                    clip.captionDocumentId === slot.document.id,
+                                ),
+                              ),
+                          );
+                          const documentId =
+                            documentIsShared && existingShiftUs !== 0
+                              ? `captions-${
+                                  typeof crypto !== 'undefined' &&
+                                  typeof crypto.randomUUID === 'function'
+                                    ? crypto.randomUUID()
+                                    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
+                                }`
+                              : slot.document.id;
+                          const existingDocument: CaptionDocumentV1 = {
+                            ...slot.document,
+                            id: documentId,
+                            words: Object.fromEntries(
+                              Object.entries(slot.document.words).map(([id, word]) => [
+                                id,
+                                {
+                                  ...word,
+                                  startUs: word.startUs + existingShiftUs,
+                                  endUs: word.endUs + existingShiftUs,
+                                },
+                              ]),
+                            ),
+                            segments: slot.document.segments.map((segment) => ({
+                              ...segment,
+                              startUs: segment.startUs + existingShiftUs,
+                              endUs: segment.endUs + existingShiftUs,
+                            })),
                           };
-                        });
-                        const generatedDocument = buildSpeechCaptionCues({
-                          ...existingDocument,
-                          words,
-                          segments: [],
-                        });
-                        const document = {
-                          ...generatedDocument,
-                          words: { ...existingDocument.words, ...generatedDocument.words },
-                          segments: [
-                            ...existingDocument.segments,
-                            ...generatedDocument.segments,
-                          ].sort(
-                            (left, right) =>
-                              left.startUs - right.startUs || left.endUs - right.endUs,
-                          ),
-                        };
-                        onAddSpeechCaptions(
-                          documentId,
-                          document,
-                          slot.clip.id,
-                          placement.clipStartUs,
-                          placement.clipEndUs,
-                        );
-                      },
-                    })}
+                          const words: Record<string, CaptionWordV1> = {};
+                          const generationId =
+                            typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+                              ? crypto.randomUUID()
+                              : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+                          timing.words.forEach((word, index) => {
+                            const startUs = Math.max(
+                              0,
+                              Math.min(timing.durationUs - 1, word.startUs),
+                            );
+                            const endUs = Math.max(
+                              startUs + 1,
+                              Math.min(timing.durationUs, word.endUs),
+                            );
+                            if (
+                              word.endUs <= 0 ||
+                              word.startUs >= timing.durationUs ||
+                              endUs <= startUs
+                            )
+                              return;
+                            const id = `speech-word-${generationId}-${index + 1}`;
+                            words[id] = {
+                              id,
+                              text: word.text,
+                              startUs: placement.offsetUs + startUs,
+                              endUs: placement.offsetUs + endUs,
+                              ...(word.confidence === undefined
+                                ? {}
+                                : { confidence: word.confidence }),
+                            };
+                          });
+                          const generatedDocument = buildSpeechCaptionCues({
+                            ...existingDocument,
+                            words,
+                            segments: [],
+                          });
+                          const document = {
+                            ...generatedDocument,
+                            words: { ...existingDocument.words, ...generatedDocument.words },
+                            segments: [
+                              ...existingDocument.segments,
+                              ...generatedDocument.segments,
+                            ].sort(
+                              (left, right) =>
+                                left.startUs - right.startUs || left.endUs - right.endUs,
+                            ),
+                          };
+                          onAddSpeechCaptions(
+                            documentId,
+                            document,
+                            slot.clip.id,
+                            placement.clipStartUs,
+                            placement.clipEndUs,
+                          );
+                        },
+                      })}
                   onOpenLocalAssets={onOpenLocalAssets ?? (() => undefined)}
                 />
               </Suspense>
@@ -454,7 +476,10 @@ function CaptionSlotEditor({
   readonly getImportProject: (() => JoyProjectV1 | undefined) | undefined;
 }) {
   const { clip, document } = slot;
-  const eligibleWords = useMemo(() => canTrimWords ? eligibleCaptionWordIds(document) : new Set<string>(), [canTrimWords, document]);
+  const eligibleWords = useMemo(
+    () => (canTrimWords ? eligibleCaptionWordIds(document) : new Set<string>()),
+    [canTrimWords, document],
+  );
   const fileInput = useRef<HTMLInputElement | null>(null);
   const [importIssues, setImportIssues] = useState(0);
   const [importError, setImportError] = useState<string>();
@@ -470,7 +495,10 @@ function CaptionSlotEditor({
   });
   useLayoutEffect(() => {
     mounted.current = true;
-    return () => { mounted.current = false; importSequence.current += 1; };
+    return () => {
+      mounted.current = false;
+      importSequence.current += 1;
+    };
   }, []);
   const editorRefs = useRef(new Map<string, HTMLTextAreaElement>());
   const suppressedBlurIds = useRef(new Set<string>());
@@ -592,21 +620,31 @@ function CaptionSlotEditor({
     const capturedContent = JSON.stringify(document);
     const conflict = () => {
       const state = latest.current;
-      const current = state.getImportProject === undefined ? state.project : state.getImportProject();
+      const current =
+        state.getImportProject === undefined ? state.project : state.getImportProject();
       const composition = current?.compositions[current.rootCompositionId];
-      const currentSlot = composition === undefined || current === undefined ? undefined
-        : captionSlots(composition, current.captionDocuments).find((candidate) =>
-            candidate.trackId === slot.trackId && candidate.clip.id === clip.id);
-      return capturedProject === undefined || current === undefined ||
-        current.id !== capturedProject.id || current.rootCompositionId !== capturedProject.rootCompositionId ||
+      const currentSlot =
+        composition === undefined || current === undefined
+          ? undefined
+          : captionSlots(composition, current.captionDocuments).find(
+              (candidate) => candidate.trackId === slot.trackId && candidate.clip.id === clip.id,
+            );
+      return (
+        capturedProject === undefined ||
+        current === undefined ||
+        current.id !== capturedProject.id ||
+        current.rootCompositionId !== capturedProject.rootCompositionId ||
         currentSlot?.document.id !== document.id ||
         JSON.stringify(currentSlot?.document) !== capturedContent ||
         JSON.stringify(state.slot.document) !== capturedContent ||
-        Object.keys(state.drafts).length > 0;
+        Object.keys(state.drafts).length > 0
+      );
     };
     setImportError(undefined);
     if (conflict()) {
-      setImportError('Caption import conflict: the project or captions changed, or a draft is unsaved. Review and choose the file again.');
+      setImportError(
+        'Caption import conflict: the project or captions changed, or a draft is unsaved. Review and choose the file again.',
+      );
       return;
     }
     let text: string;
@@ -619,11 +657,15 @@ function CaptionSlotEditor({
     }
     if (!mounted.current || sequence !== importSequence.current) return;
     if (conflict()) {
-      setImportError('Caption import conflict: the project or captions changed, or a draft is unsaved. Review and choose the file again.');
+      setImportError(
+        'Caption import conflict: the project or captions changed, or a draft is unsaved. Review and choose the file again.',
+      );
       return;
     }
     if (hasImportSensitiveMetadata(document)) {
-      setImportError('This caption track contains metadata that cannot be safely related to the imported captions. Add a new empty caption track and import the file there.');
+      setImportError(
+        'This caption track contains metadata that cannot be safely related to the imported captions. Add a new empty caption track and import the file there.',
+      );
       return;
     }
     const parsed = file.name.toLowerCase().endsWith('.vtt')
@@ -865,10 +907,15 @@ function CaptionSlotEditor({
       {importError !== undefined && (
         <div className="caption-warning">
           <p role="alert">{importError}</p>
-          <button type="button" onClick={() => {
-            const file = fileInput.current?.files?.[0];
-            if (file !== undefined) void importFile(file);
-          }}>Retry selected file</button>
+          <button
+            type="button"
+            onClick={() => {
+              const file = fileInput.current?.files?.[0];
+              if (file !== undefined) void importFile(file);
+            }}
+          >
+            Retry selected file
+          </button>
         </div>
       )}
       {exportError !== undefined && (
@@ -952,20 +999,27 @@ function CaptionSlotEditor({
                     }}
                     onKeyDown={(event) => handleCueKeyDown(event, segment.id)}
                   />
-                  {onTrimWord !== undefined && segment.wordIds.some((id) => eligibleWords.has(id)) && (
-                    <details>
-                      <summary>Trim a word</summary>
-                      <div aria-label={`Trim words in caption ${cueNumber}`}>
-                      {segment.wordIds.map((wordId) => {
-                        const word = document.words[wordId];
-                        return word === undefined || !eligibleWords.has(wordId) ? null : <button key={wordId} type="button"
-                          aria-label={`Trim word ${word.text}`} onClick={() => void onTrimWord(document.id, wordId)}>
-                          {word.text} ×
-                        </button>;
-                      })}
-                      </div>
-                    </details>
-                  )}
+                  {onTrimWord !== undefined &&
+                    segment.wordIds.some((id) => eligibleWords.has(id)) && (
+                      <details>
+                        <summary>Trim a word</summary>
+                        <div aria-label={`Trim words in caption ${cueNumber}`}>
+                          {segment.wordIds.map((wordId) => {
+                            const word = document.words[wordId];
+                            return word === undefined || !eligibleWords.has(wordId) ? null : (
+                              <button
+                                key={wordId}
+                                type="button"
+                                aria-label={`Trim word ${word.text}`}
+                                onClick={() => void onTrimWord(document.id, wordId)}
+                              >
+                                {word.text} ×
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </details>
+                    )}
                   {segment.textOverride !== undefined && (
                     <button
                       className="icon-button caption-undo-btn"

@@ -340,8 +340,7 @@ function buildInspection(
     id: track.id,
     name: track.name ?? track.id,
     family: (track.family === 'audio' || track.kind === 'audio' ? 'audio' : 'visual') as
-      | 'visual'
-      | 'audio',
+      'visual' | 'audio',
     enabled: track.enabled,
     locked: track.locked === true,
     clipCount: track.clips.length,
@@ -390,7 +389,10 @@ function buildInspection(
   }));
 
   const fonts = CONTENT_FONT_CATALOG.map((font) => ({
-    id: font.family.toLowerCase().replace(/[^a-z0-9]+/gu, '-').replace(/^-|-$/gu, ''),
+    id: font.family
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/gu, '-')
+      .replace(/^-|-$/gu, ''),
     family: font.family,
     label: font.label,
     rtlCapable: font.scripts.includes('Persian') || font.scripts.includes('Arabic'),
@@ -438,7 +440,9 @@ function formatSceneReceiptForMcp(receipt: SceneIntakeCommitReceipt): JoyMcpEdit
     trackId: receipt.trackId,
     ...(receipt.sourceSha256 === undefined ? {} : { sourceSha256: receipt.sourceSha256 }),
     ...(receipt.mode === undefined ? {} : { mode: receipt.mode }),
-    ...(receipt.substitutedPreset === undefined ? {} : { substitutedPreset: receipt.substitutedPreset }),
+    ...(receipt.substitutedPreset === undefined
+      ? {}
+      : { substitutedPreset: receipt.substitutedPreset }),
     ...(receipt.fallbackReason === undefined ? {} : { fallbackReason: receipt.fallbackReason }),
     ...(receipt.probesAttempted === undefined ? {} : { probesAttempted: receipt.probesAttempted }),
     ...(receipt.capabilityTier === undefined ? {} : { capabilityTier: receipt.capabilityTier }),
@@ -477,8 +481,7 @@ function buildTargetsDiscovery(
         compositionId: compId,
         name: track.name ?? track.id,
         family: (track.family === 'audio' || track.kind === 'audio' ? 'audio' : 'visual') as
-          | 'visual'
-          | 'audio',
+          'visual' | 'audio',
         enabled: track.enabled,
         locked: track.locked === true,
       }))
@@ -991,8 +994,7 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
               op.scultaInlineSource !== undefined ||
               op.presetFallback !== undefined);
           let resolvedIntake:
-            | Awaited<ReturnType<typeof resolveScenePlacementIntakeOutsideTx>>
-            | undefined;
+            Awaited<ReturnType<typeof resolveScenePlacementIntakeOutsideTx>> | undefined;
           if (needsAsyncIntake) {
             const replayCheck = await withProjectStore(
               { projectId: input.projectId },
@@ -1059,8 +1061,7 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
                  WHERE project_id = ? AND tool_name = 'joy_edit' AND idempotency_key = ?`,
               )
               .get(projectId, input.idempotencyKey) as
-              | { readonly request_digest: string; readonly receipt_json: string }
-              | undefined;
+              { readonly request_digest: string; readonly receipt_json: string } | undefined;
             if (existingRow !== undefined) {
               if (existingRow.request_digest !== requestDigest) {
                 throw new JoyMcpError(
@@ -1093,7 +1094,11 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
               );
             }
 
-            const nextBundle = compileMcpEditorOperation(head, input.operation, input.idempotencyKey);
+            const nextBundle = compileMcpEditorOperation(
+              head,
+              input.operation,
+              input.idempotencyKey,
+            );
             const baseBundleJson = JSON.stringify(head.bundle);
             const operationDigest = sha256Hex(stableJson(input.operation));
             let receiptOut: JoyMcpEditReceipt | undefined;
@@ -1182,15 +1187,16 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
           { projectId: input.projectId },
           'write',
           ({ projectId, headDb, store }) => {
-            const requestDigest = sha256Hex(stableJson({ expectedRevision: input.expectedRevision }));
+            const requestDigest = sha256Hex(
+              stableJson({ expectedRevision: input.expectedRevision }),
+            );
             const existingRow = headDb
               .prepare(
                 `SELECT request_digest, receipt_json FROM mcp_operation_receipts
                  WHERE project_id = ? AND tool_name = 'joy_undo' AND idempotency_key = ?`,
               )
               .get(projectId, input.idempotencyKey) as
-              | { readonly request_digest: string; readonly receipt_json: string }
-              | undefined;
+              { readonly request_digest: string; readonly receipt_json: string } | undefined;
             if (existingRow !== undefined) {
               if (existingRow.request_digest !== requestDigest) {
                 throw new JoyMcpError(
@@ -1230,7 +1236,11 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
                  ORDER BY seq DESC LIMIT 1`,
               )
               .get(projectId, input.expectedRevision) as
-              | { readonly seq: number; readonly base_revision: string; readonly base_bundle_json: string }
+              | {
+                  readonly seq: number;
+                  readonly base_revision: string;
+                  readonly base_bundle_json: string;
+                }
               | undefined;
 
             let baseRevision: string | undefined = stackRow?.base_revision;
@@ -1338,26 +1348,30 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
     async renderProject(input): Promise<JoyMcpRenderReceipt> {
       try {
         if (input.deliver === true && input.jobId !== undefined) {
-          await withProjectStore({ projectId: input.projectId }, 'read-only', ({ projectId, store }) => {
-            const head = store.readHead(projectId);
-            if (head === undefined) {
-              throw new JoyMcpError(
-                JOY_MCP_ERROR_CODES.PROJECT_NOT_FOUND,
-                `Project "${projectId}" was not found.`,
-                'tool',
-                -32002,
-              );
-            }
-            if (head.revision !== input.expectedRevision) {
-              throw new JoyMcpError(
-                JOY_MCP_ERROR_CODES.REVISION_CONFLICT,
-                `Expected revision "${input.expectedRevision}", but current saved revision is "${head.revision}".`,
-                'tool',
-                -32002,
-                { expectedRevision: input.expectedRevision, actualRevision: head.revision },
-              );
-            }
-          });
+          await withProjectStore(
+            { projectId: input.projectId },
+            'read-only',
+            ({ projectId, store }) => {
+              const head = store.readHead(projectId);
+              if (head === undefined) {
+                throw new JoyMcpError(
+                  JOY_MCP_ERROR_CODES.PROJECT_NOT_FOUND,
+                  `Project "${projectId}" was not found.`,
+                  'tool',
+                  -32002,
+                );
+              }
+              if (head.revision !== input.expectedRevision) {
+                throw new JoyMcpError(
+                  JOY_MCP_ERROR_CODES.REVISION_CONFLICT,
+                  `Expected revision "${input.expectedRevision}", but current saved revision is "${head.revision}".`,
+                  'tool',
+                  -32002,
+                  { expectedRevision: input.expectedRevision, actualRevision: head.revision },
+                );
+              }
+            },
+          );
           const delivered = await deliverOrStatusFilmJob({
             sqlitePath,
             jobId: input.jobId,
@@ -1540,7 +1554,12 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
             }
 
             if (isFilmPreset) {
-              return { head, projectPath, jobId: '', initialReceipt: undefined as unknown as JoyMcpRenderReceipt };
+              return {
+                head,
+                projectPath,
+                jobId: '',
+                initialReceipt: undefined as unknown as JoyMcpRenderReceipt,
+              };
             }
 
             const jobId = `job-${randomUUID().replace(/-/g, '').slice(0, 16)}`;
@@ -1589,7 +1608,9 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
             ...(input.width === undefined ? {} : { width: input.width }),
             ...(input.height === undefined ? {} : { height: input.height }),
             ...(input.rate === undefined ? {} : { rateSpec: input.rate }),
-            ...(input.proofFrameIndex === undefined ? {} : { proofFrameIndex: input.proofFrameIndex }),
+            ...(input.proofFrameIndex === undefined
+              ? {}
+              : { proofFrameIndex: input.proofFrameIndex }),
             ...(input.strictRange === undefined ? {} : { strictRange: input.strictRange }),
             stageLimitMs: WORKPRINT_IN_APP_STAGE_LIMIT_MS,
           });
@@ -1667,7 +1688,9 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
             ...(input.width === undefined ? {} : { width: input.width }),
             ...(input.height === undefined ? {} : { height: input.height }),
             ...(input.rate === undefined ? {} : { rateSpec: input.rate }),
-            ...(input.proofFrameIndex === undefined ? {} : { proofFrameIndex: input.proofFrameIndex }),
+            ...(input.proofFrameIndex === undefined
+              ? {}
+              : { proofFrameIndex: input.proofFrameIndex }),
           });
           const masterReceipt: JoyMcpRenderReceipt = {
             jobId: submitted.jobId,
@@ -1680,7 +1703,9 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
             requestDigest: submitted.requestDigest,
             replayed: submitted.replayed,
             ...(submitted.errorCode === undefined ? {} : { errorCode: submitted.errorCode }),
-            ...(submitted.errorMessage === undefined ? {} : { errorMessage: submitted.errorMessage }),
+            ...(submitted.errorMessage === undefined
+              ? {}
+              : { errorMessage: submitted.errorMessage }),
           };
           const db = ensureHostSqlite(sqlitePath);
           try {
@@ -1729,13 +1754,7 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
               `UPDATE mcp_render_jobs
                SET status = ?, receipt_json = ?, error_code = ?, error_message = ?
                WHERE job_id = ?`,
-            ).run(
-              status,
-              JSON.stringify(receipt),
-              errorCode ?? null,
-              errorMessage ?? null,
-              jobId,
-            );
+            ).run(status, JSON.stringify(receipt), errorCode ?? null, errorMessage ?? null, jobId);
           } finally {
             db.close();
           }
@@ -1854,7 +1873,9 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
           if (active.isFilmJob === true) {
             const db = ensureHostSqlite(sqlitePath);
             try {
-              db.prepare("UPDATE mcp_render_jobs SET status = 'canceled' WHERE job_id = ?").run(jobId);
+              db.prepare("UPDATE mcp_render_jobs SET status = 'canceled' WHERE job_id = ?").run(
+                jobId,
+              );
             } finally {
               db.close();
             }
@@ -2085,7 +2106,11 @@ export async function serveStdioMcp(
           bodyText = decodeUtf8Strict(bodySlice);
         } catch {
           writeFrame(
-            JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }),
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: null,
+              error: { code: -32700, message: 'Parse error' },
+            }),
             'content-length',
           );
           continue;
@@ -2135,7 +2160,11 @@ export async function serveStdioMcp(
         decodedLine = decodeUtf8Strict(rawSlice);
       } catch {
         writeFrame(
-          JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }),
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: null,
+            error: { code: -32700, message: 'Parse error' },
+          }),
           'ndjson',
         );
         continue;
@@ -2180,7 +2209,11 @@ export async function serveStdioMcp(
             }
           } catch {
             writeFrame(
-              JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }),
+              JSON.stringify({
+                jsonrpc: '2.0',
+                id: null,
+                error: { code: -32700, message: 'Parse error' },
+              }),
               'ndjson',
             );
           }

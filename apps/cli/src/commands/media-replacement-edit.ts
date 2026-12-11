@@ -215,7 +215,12 @@ export function verifyMediaReplacementOriginal(
   database: string,
   head: ProjectHead,
   operation: MediaReplaceAssetOperation,
-  verifiedSource?: { readonly status:'ready'; readonly path:string; readonly sha256:string; readonly bytes:number },
+  verifiedSource?: {
+    readonly status: 'ready';
+    readonly path: string;
+    readonly sha256: string;
+    readonly bytes: number;
+  },
 ): void {
   const asset = head.bundle.visual.assets[operation.toAssetId];
   if (asset === undefined)

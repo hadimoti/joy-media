@@ -68,12 +68,14 @@ function startFixture(
   child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
     stderr += chunk;
   });
-  const finished = new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
-    child.once('error', (error) =>
-      resolve({ code: null, stdout, stderr: `${stderr}\n${error.message}` }),
-    );
-    child.once('close', (code) => resolve({ code, stdout, stderr }));
-  });
+  const finished = new Promise<{ code: number | null; stdout: string; stderr: string }>(
+    (resolve) => {
+      child.once('error', (error) =>
+        resolve({ code: null, stdout, stderr: `${stderr}\n${error.message}` }),
+      );
+      child.once('close', (code) => resolve({ code, stdout, stderr }));
+    },
+  );
   return { child, finished };
 }
 
@@ -115,7 +117,9 @@ it.skipIf(process.platform !== 'win32')(
     try {
       database.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = MEMORY');
       const store = new SqliteProjectHeadStore({ database });
-      expect(database.prepare('PRAGMA journal_mode').get()).toMatchObject({ journal_mode: 'memory' });
+      expect(database.prepare('PRAGMA journal_mode').get()).toMatchObject({
+        journal_mode: 'memory',
+      });
       const seed = store.commit({
         projectId: PROJECT_ID,
         expectedRevision: null,
@@ -183,7 +187,8 @@ it.skipIf(process.platform !== 'win32')(
       expect(outcomes.filter(({ kind }) => kind === 'stale')).toHaveLength(1);
       const winner = outcomes.find((outcome) => outcome.kind === 'committed');
       const loser = outcomes.find((outcome) => outcome.kind === 'stale');
-      if (winner?.kind !== 'committed' || loser?.kind !== 'stale') throw new Error('Missing outcome');
+      if (winner?.kind !== 'committed' || loser?.kind !== 'stale')
+        throw new Error('Missing outcome');
       expect(winner.receipt).toMatchObject({
         projectId: PROJECT_ID,
         baseRevision: seed.resultingRevision,
@@ -193,17 +198,22 @@ it.skipIf(process.platform !== 'win32')(
       expect(store.readReceipt(PROJECT_ID, winner.requestId)).toEqual(winner.receipt);
       expect(store.readReceipt(PROJECT_ID, loser.requestId)).toBeUndefined();
       expect(
-        database.prepare('SELECT COUNT(*) AS count FROM project_head_receipts WHERE project_id = ?')
+        database
+          .prepare('SELECT COUNT(*) AS count FROM project_head_receipts WHERE project_id = ?')
           .get(PROJECT_ID),
       ).toEqual({ count: 2 });
       expect(
-        database.prepare('SELECT COUNT(*) AS count FROM project_head_command_history WHERE project_id = ?')
+        database
+          .prepare(
+            'SELECT COUNT(*) AS count FROM project_head_command_history WHERE project_id = ?',
+          )
           .get(PROJECT_ID),
       ).toEqual({ count: 1 });
       const head = store.readHead(PROJECT_ID)!;
       expect(head.revision).toBe(winner.receipt.resultingRevision);
-      expect(head.bundle.timeline.compositions.root!.tracks[0]!.name)
-        .toBe(commands.find((command) => command.requestId === winner.requestId)!.actor.id);
+      expect(head.bundle.timeline.compositions.root!.tracks[0]!.name).toBe(
+        commands.find((command) => command.requestId === winner.requestId)!.actor.id,
+      );
       expect(store.readUndoHead(PROJECT_ID, head.revision)?.bundle).toEqual(initial.bundle);
     } finally {
       for (const { child } of children) {

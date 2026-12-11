@@ -166,7 +166,11 @@ function makePngChunk(type: string, data: Uint8Array): Buffer {
   return Buffer.concat([len, body, crc]);
 }
 
-function createSolidRgbaPng(width: number, height: number, rgba: readonly [number, number, number, number]): Buffer {
+function createSolidRgbaPng(
+  width: number,
+  height: number,
+  rgba: readonly [number, number, number, number],
+): Buffer {
   const stride = width * 4;
   const raw = Buffer.allocUnsafe((stride + 1) * height);
   for (let y = 0; y < height; y += 1) {
@@ -196,7 +200,11 @@ function createSolidRgbaPng(width: number, height: number, rgba: readonly [numbe
   ]);
 }
 
-function decodePngPixels(pngBytes: Buffer): { readonly width: number; readonly height: number; readonly raw: Buffer } {
+function decodePngPixels(pngBytes: Buffer): {
+  readonly width: number;
+  readonly height: number;
+  readonly raw: Buffer;
+} {
   expect(pngBytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))).toBe(true);
   let offset = 8;
   let width = 0;
@@ -245,7 +253,11 @@ describe('KIT-02-T2 Desktop MCP/IPC skill session coordinator & bilingual smoke 
     const browserWindow = Object.assign(new EventEmitter(), { webContents: new EventEmitter() });
 
     expect(() =>
-      coordinator.verifyTargetWindow({ windowId: 999, projectId: 'proj-1', requireWritable: false }),
+      coordinator.verifyTargetWindow({
+        windowId: 999,
+        projectId: 'proj-1',
+        requireWritable: false,
+      }),
     ).toThrow(expect.objectContaining({ code: 'WINDOW_NOT_IDENTIFIED' }));
 
     expect(() =>
@@ -267,7 +279,11 @@ describe('KIT-02-T2 Desktop MCP/IPC skill session coordinator & bilingual smoke 
     });
 
     expect(() =>
-      coordinator.verifyTargetWindow({ windowId: 10, projectId: 'other-proj', requireWritable: false }),
+      coordinator.verifyTargetWindow({
+        windowId: 10,
+        projectId: 'other-proj',
+        requireWritable: false,
+      }),
     ).toThrow(expect.objectContaining({ code: 'PROJECT_MISMATCH' }));
 
     expect(() =>
@@ -302,7 +318,10 @@ describe('KIT-02-T2 Desktop MCP/IPC skill session coordinator & bilingual smoke 
           new Promise((_resolve, reject) => {
             options?.signal?.addEventListener(
               'abort',
-              () => reject(new DesktopSkillSessionError('REQUEST_ABORTED', 'Aborted by window lifecycle.')),
+              () =>
+                reject(
+                  new DesktopSkillSessionError('REQUEST_ABORTED', 'Aborted by window lifecycle.'),
+                ),
               { once: true },
             );
           }),
@@ -327,313 +346,313 @@ describe('KIT-02-T2 Desktop MCP/IPC skill session coordinator & bilingual smoke 
         workspaceState: 'Unavailable',
       });
       expect(() =>
-        coordinator.verifyTargetWindow({ windowId: 77, projectId: 'proj-live', requireWritable: false }),
+        coordinator.verifyTargetWindow({
+          windowId: 77,
+          projectId: 'proj-live',
+          requireWritable: false,
+        }),
       ).toThrow(expect.objectContaining({ code: 'WINDOW_MISMATCH' }));
     },
   );
 
-  it(
-    'executes a bilingual EN/FA title edit via local MCP, renders & decodes output while preserving originals, and cleanly undoes',
-    async () => {
-      const cliBundle = fileURLToPath(
-        new URL('../../../../apps/cli/dist/joy-media-bundle.mjs', import.meta.url),
-      );
-      if (!existsSync(cliBundle)) {
-        throw new Error(`Built CLI bundle missing for Desktop MCP smoke test: ${cliBundle}`);
-      }
+  it('executes a bilingual EN/FA title edit via local MCP, renders & decodes output while preserving originals, and cleanly undoes', async () => {
+    const cliBundle = fileURLToPath(
+      new URL('../../../../apps/cli/dist/joy-media-bundle.mjs', import.meta.url),
+    );
+    if (!existsSync(cliBundle)) {
+      throw new Error(`Built CLI bundle missing for Desktop MCP smoke test: ${cliBundle}`);
+    }
 
-      const root = mkdtempSync(join(tmpdir(), 'joy-kit02-desktop-smoke-'));
-      tempRoots.push(root);
-      const envHome = join(root, 'env-home');
-      const projectsRoot = join(root, 'projects');
-      const outputRoot = join(root, 'outputs');
-      const sqlitePath = join(root, 'desktop-smoke.sqlite3');
-      mkdirSync(envHome, { recursive: true });
-      mkdirSync(projectsRoot, { recursive: true });
-      mkdirSync(outputRoot, { recursive: true });
+    const root = mkdtempSync(join(tmpdir(), 'joy-kit02-desktop-smoke-'));
+    tempRoots.push(root);
+    const envHome = join(root, 'env-home');
+    const projectsRoot = join(root, 'projects');
+    const outputRoot = join(root, 'outputs');
+    const sqlitePath = join(root, 'desktop-smoke.sqlite3');
+    mkdirSync(envHome, { recursive: true });
+    mkdirSync(projectsRoot, { recursive: true });
+    mkdirSync(outputRoot, { recursive: true });
 
-      const projectId = 'proj-kit02-bilingual';
-      const initialTitle = 'Initial Studio Title';
-      const bilingualTitle = 'JOY Studio — استودیو جوی';
-      const pair = createEmptyEditorProject({
-        projectId,
-        title: 'Desktop Bilingual Smoke',
-        now: '2026-12-10T00:00:00.000Z',
-        width: 320,
-        height: 180,
-        fps: 30,
-        durationUs: 4_000_000,
-      });
-      const visual = {
-        ...pair.visual,
-        visualObjects: {
-          ...pair.visual.visualObjects,
-          'title-1': {
-            id: 'title-1',
-            kind: 'text' as const,
-            transform: {
-              x: 160,
-              y: 90,
-              scaleX: 1,
-              scaleY: 1,
-              rotationDeg: 0,
-              opacity: 1,
-              anchorX: 0.5,
-              anchorY: 0.5,
-              crop: { left: 0, top: 0, right: 0, bottom: 0 },
-            },
-            text: initialTitle,
-            textStyle: {
-              ...DEFAULT_TEXT_STYLE_V1,
-              fontFamily: 'Vazirmatn',
-              fontSizePx: 24,
-              fill: { kind: 'solid' as const, color: '#ffffff' },
-            },
+    const projectId = 'proj-kit02-bilingual';
+    const initialTitle = 'Initial Studio Title';
+    const bilingualTitle = 'JOY Studio — استودیو جوی';
+    const pair = createEmptyEditorProject({
+      projectId,
+      title: 'Desktop Bilingual Smoke',
+      now: '2026-12-10T00:00:00.000Z',
+      width: 320,
+      height: 180,
+      fps: 30,
+      durationUs: 4_000_000,
+    });
+    const visual = {
+      ...pair.visual,
+      visualObjects: {
+        ...pair.visual.visualObjects,
+        'title-1': {
+          id: 'title-1',
+          kind: 'text' as const,
+          transform: {
+            x: 160,
+            y: 90,
+            scaleX: 1,
+            scaleY: 1,
+            rotationDeg: 0,
+            opacity: 1,
+            anchorX: 0.5,
+            anchorY: 0.5,
+            crop: { left: 0, top: 0, right: 0, bottom: 0 },
+          },
+          text: initialTitle,
+          textStyle: {
+            ...DEFAULT_TEXT_STYLE_V1,
+            fontFamily: 'Vazirmatn',
+            fontSizePx: 24,
+            fill: { kind: 'solid' as const, color: '#ffffff' },
           },
         },
-      };
+      },
+    };
 
-      const folderResult = await createProjectFolder(projectsRoot, 'Desktop Smoke', projectId);
-      if (!folderResult.ok) throw new Error(folderResult.message);
-      const folderRoot = folderResult.value.root;
-      const store = new SqliteProjectHeadStore(folderResult.value.databasePath);
-      let rev1 = '';
-      try {
-        rev1 = store.commit({
-          projectId,
-          requestKey: 'seed-kit02-smoke',
-          expectedRevision: null,
-          bundle: {
-            timeline: pair.timeline,
-            visual,
-            lookInstances: emptyLookInstancesDocument(projectId),
-          },
-          policyDigest: 'kit02-seed',
-          operationDigest: 'seed-1',
-        }).resultingRevision;
-      } finally {
-        store.close();
-        await folderResult.value.close();
-      }
+    const folderResult = await createProjectFolder(projectsRoot, 'Desktop Smoke', projectId);
+    if (!folderResult.ok) throw new Error(folderResult.message);
+    const folderRoot = folderResult.value.root;
+    const store = new SqliteProjectHeadStore(folderResult.value.databasePath);
+    let rev1 = '';
+    try {
+      rev1 = store.commit({
+        projectId,
+        requestKey: 'seed-kit02-smoke',
+        expectedRevision: null,
+        bundle: {
+          timeline: pair.timeline,
+          visual,
+          lookInstances: emptyLookInstancesDocument(projectId),
+        },
+        policyDigest: 'kit02-seed',
+        operationDigest: 'seed-1',
+      }).resultingRevision;
+    } finally {
+      store.close();
+      await folderResult.value.close();
+    }
 
-      const originalMediaPath = join(folderRoot, 'media', 'original-still.png');
-      mkdirSync(join(folderRoot, 'media'), { recursive: true });
-      const originalMediaBytes = createSolidRgbaPng(16, 16, [244, 183, 47, 255]);
-      writeFileSync(originalMediaPath, originalMediaBytes);
-      const originalMediaSha256 = sha256Of(originalMediaBytes);
+    const originalMediaPath = join(folderRoot, 'media', 'original-still.png');
+    mkdirSync(join(folderRoot, 'media'), { recursive: true });
+    const originalMediaBytes = createSolidRgbaPng(16, 16, [244, 183, 47, 255]);
+    writeFileSync(originalMediaPath, originalMediaBytes);
+    const originalMediaSha256 = sha256Of(originalMediaBytes);
 
-      const browserWindow = Object.assign(new EventEmitter(), { webContents: new EventEmitter() });
-      const coordinator = createDesktopSkillCoordinator();
-      coordinator.bindWindow({
+    const browserWindow = Object.assign(new EventEmitter(), { webContents: new EventEmitter() });
+    const coordinator = createDesktopSkillCoordinator();
+    coordinator.bindWindow({
+      windowId: 404,
+      title: 'JOY Media — Desktop Bilingual Smoke',
+      projectId,
+      projectFolder: folderRoot,
+      workspaceState: 'Writable',
+      browserWindow,
+    });
+
+    const client = createJoyMcpStdioClient({
+      command: process.execPath,
+      args: [
+        cliBundle,
+        'mcp',
+        '--projects-root',
+        projectsRoot,
+        '--output-root',
+        outputRoot,
+        '--sqlite-path',
+        sqlitePath,
+      ],
+      cwd: root,
+      env: {
+        ...process.env,
+        USERPROFILE: envHome,
+        HOME: envHome,
+        APPDATA: join(envHome, 'AppData', 'Roaming'),
+        LOCALAPPDATA: join(envHome, 'AppData', 'Local'),
+        JOY_MEDIA_HOME: join(envHome, '.joy-media'),
+        HTTP_PROXY: 'http://127.0.0.1:9',
+        HTTPS_PROXY: 'http://127.0.0.1:9',
+      },
+    });
+
+    try {
+      const init = await client.initialize({ name: 'joy-desktop-smoke', version: '1.1.4' });
+      expect(init).toMatchObject({
+        protocolVersion: '2025-03-26',
+        serverInfo: { name: 'joy-media', version: '1.1.4' },
+      });
+      const tools = await client.listTools();
+      expect(tools.map((t) => t.name)).toContain('joy_edit');
+
+      const opened = await coordinator.runWindowBoundMcpCall({
         windowId: 404,
-        title: 'JOY Media — Desktop Bilingual Smoke',
         projectId,
-        projectFolder: folderRoot,
-        workspaceState: 'Writable',
-        browserWindow,
+        requestId: 'open-1',
+        requireWritable: false,
+        client,
+        toolName: 'joy_project_open',
+        arguments: { projectPath: folderRoot },
       });
+      expect(opened).toMatchObject({ projectId, revision: rev1, sourceKind: 'joyproj-folder' });
 
-      const client = createJoyMcpStdioClient({
-        command: process.execPath,
-        args: [
-          cliBundle,
-          'mcp',
-          '--projects-root',
-          projectsRoot,
-          '--output-root',
-          outputRoot,
-          '--sqlite-path',
-          sqlitePath,
-        ],
-        cwd: root,
-        env: {
-          ...process.env,
-          USERPROFILE: envHome,
-          HOME: envHome,
-          APPDATA: join(envHome, 'AppData', 'Roaming'),
-          LOCALAPPDATA: join(envHome, 'AppData', 'Local'),
-          JOY_MEDIA_HOME: join(envHome, '.joy-media'),
-          HTTP_PROXY: 'http://127.0.0.1:9',
-          HTTPS_PROXY: 'http://127.0.0.1:9',
+      const prePngPath = join(outputRoot, 'pre-edit.png');
+      await coordinator.runWindowBoundMcpCall({
+        windowId: 404,
+        projectId,
+        requestId: 'render-pre',
+        requireWritable: false,
+        client,
+        toolName: 'joy_render',
+        arguments: {
+          projectId,
+          expectedRevision: rev1,
+          idempotencyKey: 'desktop-smoke-render-pre',
+          preset: 'png',
+          outputPath: prePngPath,
+          timeUs: 0,
         },
       });
+      const preDecoded = decodePngPixels(readFileSync(prePngPath));
 
-      try {
-        const init = await client.initialize({ name: 'joy-desktop-smoke', version: '1.1.4' });
-        expect(init).toMatchObject({
-          protocolVersion: '2025-03-26',
-          serverInfo: { name: 'joy-media', version: '1.1.4' },
-        });
-        const tools = await client.listTools();
-        expect(tools.map((t) => t.name)).toContain('joy_edit');
-
-        const opened = await coordinator.runWindowBoundMcpCall({
-          windowId: 404,
+      const editReceipt = await coordinator.runWindowBoundMcpCall<{ revision: string }>({
+        windowId: 404,
+        projectId,
+        requestId: 'edit-bilingual',
+        requireWritable: true,
+        client,
+        toolName: 'joy_edit',
+        arguments: {
           projectId,
-          requestId: 'open-1',
-          requireWritable: false,
-          client,
-          toolName: 'joy_project_open',
-          arguments: { projectPath: folderRoot },
-        });
-        expect(opened).toMatchObject({ projectId, revision: rev1, sourceKind: 'joyproj-folder' });
-
-        const prePngPath = join(outputRoot, 'pre-edit.png');
-        await coordinator.runWindowBoundMcpCall({
-          windowId: 404,
-          projectId,
-          requestId: 'render-pre',
-          requireWritable: false,
-          client,
-          toolName: 'joy_render',
-          arguments: {
-            projectId,
-            expectedRevision: rev1,
-            idempotencyKey: 'desktop-smoke-render-pre',
-            preset: 'png',
-            outputPath: prePngPath,
-            timeUs: 0,
+          expectedRevision: rev1,
+          idempotencyKey: 'desktop-smoke-bilingual-edit',
+          operation: {
+            kind: 'text.setContent',
+            objectId: 'title-1',
+            content: bilingualTitle,
           },
-        });
-        const preDecoded = decodePngPixels(readFileSync(prePngPath));
+        },
+      });
+      const rev2 = editReceipt.revision;
+      expect(rev2).not.toBe(rev1);
 
-        const editReceipt = await coordinator.runWindowBoundMcpCall<{ revision: string }>({
+      // Stale CAS revision transitions Desktop binding to Conflict and stops writes until re-observed
+      await expect(
+        coordinator.runWindowBoundMcpCall({
           windowId: 404,
           projectId,
-          requestId: 'edit-bilingual',
+          requestId: 'edit-stale',
           requireWritable: true,
           client,
           toolName: 'joy_edit',
           arguments: {
             projectId,
             expectedRevision: rev1,
-            idempotencyKey: 'desktop-smoke-bilingual-edit',
-            operation: {
-              kind: 'text.setContent',
-              objectId: 'title-1',
-              content: bilingualTitle,
-            },
+            idempotencyKey: 'desktop-smoke-stale',
+            operation: { kind: 'text.setContent', objectId: 'title-1', content: 'Stale write' },
           },
-        });
-        const rev2 = editReceipt.revision;
-        expect(rev2).not.toBe(rev1);
+        }),
+      ).rejects.toMatchObject({ code: 'REVISION_CONFLICT' });
+      expect(coordinator.getWindowBinding(404)?.workspaceState).toBe('Conflict');
 
-        // Stale CAS revision transitions Desktop binding to Conflict and stops writes until re-observed
-        await expect(
-          coordinator.runWindowBoundMcpCall({
-            windowId: 404,
-            projectId,
-            requestId: 'edit-stale',
-            requireWritable: true,
-            client,
-            toolName: 'joy_edit',
-            arguments: {
-              projectId,
-              expectedRevision: rev1,
-              idempotencyKey: 'desktop-smoke-stale',
-              operation: { kind: 'text.setContent', objectId: 'title-1', content: 'Stale write' },
-            },
-          }),
-        ).rejects.toMatchObject({ code: 'REVISION_CONFLICT' });
-        expect(coordinator.getWindowBinding(404)?.workspaceState).toBe('Conflict');
+      coordinator.setWorkspaceState(404, 'Writable');
+      const inspectedAfterEdit = await coordinator.runWindowBoundMcpCall<{
+        visualObjects: Array<{ id: string; text?: string }>;
+        revision: string;
+      }>({
+        windowId: 404,
+        projectId,
+        requestId: 'inspect-post-edit',
+        requireWritable: false,
+        client,
+        toolName: 'joy_project_inspect',
+        arguments: { projectId },
+      });
+      expect(inspectedAfterEdit.revision).toBe(rev2);
+      expect(inspectedAfterEdit.visualObjects.find((obj) => obj.id === 'title-1')?.text).toBe(
+        bilingualTitle,
+      );
 
-        coordinator.setWorkspaceState(404, 'Writable');
-        const inspectedAfterEdit = await coordinator.runWindowBoundMcpCall<{
-          visualObjects: Array<{ id: string; text?: string }>;
-          revision: string;
-        }>({
-          windowId: 404,
+      const postPngPath = join(outputRoot, 'post-edit.png');
+      await coordinator.runWindowBoundMcpCall({
+        windowId: 404,
+        projectId,
+        requestId: 'render-post',
+        requireWritable: false,
+        client,
+        toolName: 'joy_render',
+        arguments: {
           projectId,
-          requestId: 'inspect-post-edit',
-          requireWritable: false,
-          client,
-          toolName: 'joy_project_inspect',
-          arguments: { projectId },
-        });
-        expect(inspectedAfterEdit.revision).toBe(rev2);
-        expect(inspectedAfterEdit.visualObjects.find((obj) => obj.id === 'title-1')?.text).toBe(
-          bilingualTitle,
-        );
+          expectedRevision: rev2,
+          idempotencyKey: 'desktop-smoke-render-post',
+          preset: 'png',
+          outputPath: postPngPath,
+          timeUs: 0,
+        },
+      });
+      const postDecoded = decodePngPixels(readFileSync(postPngPath));
+      expect(postDecoded.width).toBe(preDecoded.width);
+      expect(postDecoded.height).toBe(preDecoded.height);
+      expect(postDecoded.raw.equals(preDecoded.raw)).toBe(false);
 
-        const postPngPath = join(outputRoot, 'post-edit.png');
-        await coordinator.runWindowBoundMcpCall({
-          windowId: 404,
+      const undoReceipt = await coordinator.runWindowBoundMcpCall<{
+        revision: string;
+        restoredRevision: string;
+      }>({
+        windowId: 404,
+        projectId,
+        requestId: 'undo-bilingual',
+        requireWritable: true,
+        client,
+        toolName: 'joy_undo',
+        arguments: {
           projectId,
-          requestId: 'render-post',
-          requireWritable: false,
-          client,
-          toolName: 'joy_render',
-          arguments: {
-            projectId,
-            expectedRevision: rev2,
-            idempotencyKey: 'desktop-smoke-render-post',
-            preset: 'png',
-            outputPath: postPngPath,
-            timeUs: 0,
-          },
-        });
-        const postDecoded = decodePngPixels(readFileSync(postPngPath));
-        expect(postDecoded.width).toBe(preDecoded.width);
-        expect(postDecoded.height).toBe(preDecoded.height);
-        expect(postDecoded.raw.equals(preDecoded.raw)).toBe(false);
+          expectedRevision: rev2,
+          idempotencyKey: 'desktop-smoke-bilingual-undo',
+        },
+      });
+      expect(undoReceipt.restoredRevision).toBe(rev1);
 
-        const undoReceipt = await coordinator.runWindowBoundMcpCall<{
-          revision: string;
-          restoredRevision: string;
-        }>({
-          windowId: 404,
-          projectId,
-          requestId: 'undo-bilingual',
-          requireWritable: true,
-          client,
-          toolName: 'joy_undo',
-          arguments: {
-            projectId,
-            expectedRevision: rev2,
-            idempotencyKey: 'desktop-smoke-bilingual-undo',
-          },
-        });
-        expect(undoReceipt.restoredRevision).toBe(rev1);
+      const inspectedAfterUndo = await coordinator.runWindowBoundMcpCall<{
+        visualObjects: Array<{ id: string; text?: string }>;
+      }>({
+        windowId: 404,
+        projectId,
+        requestId: 'inspect-post-undo',
+        requireWritable: false,
+        client,
+        toolName: 'joy_project_inspect',
+        arguments: { projectId },
+      });
+      expect(inspectedAfterUndo.visualObjects.find((obj) => obj.id === 'title-1')?.text).toBe(
+        initialTitle,
+      );
 
-        const inspectedAfterUndo = await coordinator.runWindowBoundMcpCall<{
-          visualObjects: Array<{ id: string; text?: string }>;
-        }>({
-          windowId: 404,
+      const undoPngPath = join(outputRoot, 'post-undo.png');
+      await coordinator.runWindowBoundMcpCall({
+        windowId: 404,
+        projectId,
+        requestId: 'render-undo',
+        requireWritable: false,
+        client,
+        toolName: 'joy_render',
+        arguments: {
           projectId,
-          requestId: 'inspect-post-undo',
-          requireWritable: false,
-          client,
-          toolName: 'joy_project_inspect',
-          arguments: { projectId },
-        });
-        expect(inspectedAfterUndo.visualObjects.find((obj) => obj.id === 'title-1')?.text).toBe(
-          initialTitle,
-        );
-
-        const undoPngPath = join(outputRoot, 'post-undo.png');
-        await coordinator.runWindowBoundMcpCall({
-          windowId: 404,
-          projectId,
-          requestId: 'render-undo',
-          requireWritable: false,
-          client,
-          toolName: 'joy_render',
-          arguments: {
-            projectId,
-            expectedRevision: undoReceipt.revision,
-            idempotencyKey: 'desktop-smoke-render-undo',
-            preset: 'png',
-            outputPath: undoPngPath,
-            timeUs: 0,
-          },
-        });
-        const undoDecoded = decodePngPixels(readFileSync(undoPngPath));
-        expect(undoDecoded.raw.equals(preDecoded.raw)).toBe(true);
-        expect(sha256Of(readFileSync(originalMediaPath))).toBe(originalMediaSha256);
-      } finally {
-        await client.close();
-      }
-    },
-    30_000,
-  );
+          expectedRevision: undoReceipt.revision,
+          idempotencyKey: 'desktop-smoke-render-undo',
+          preset: 'png',
+          outputPath: undoPngPath,
+          timeUs: 0,
+        },
+      });
+      const undoDecoded = decodePngPixels(readFileSync(undoPngPath));
+      expect(undoDecoded.raw.equals(preDecoded.raw)).toBe(true);
+      expect(sha256Of(readFileSync(originalMediaPath))).toBe(originalMediaSha256);
+    } finally {
+      await client.close();
+    }
+  }, 30_000);
 });

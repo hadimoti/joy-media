@@ -94,7 +94,9 @@ describe('generation route cost boundary', () => {
 
 describe('OF-140 user-configured visual generation modes, consent guard & mask preservation', () => {
   const pngHeader = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
-  const mp4Bytes = new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32]);
+  const mp4Bytes = new Uint8Array([
+    0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32,
+  ]);
 
   it('discloses honest capability matrices without faking mask or video support', () => {
     const minimax = getVisualGenerationCapabilities('minimax', { configured: true });
@@ -289,7 +291,9 @@ describe('OF-140 user-configured visual generation modes, consent guard & mask p
       if (!result.ok) throw new Error('expected ok');
       expect(result.outsideMaskMaxDiff).toBe(0);
       expect(result.rawOutsideMaskMaxDiff).toBeGreaterThan(0);
-      expect(result.storagePath).toMatch(/^media\/generated\/mask-aware-inpaint-[a-f0-9]{12}\.rgba$/);
+      expect(result.storagePath).toMatch(
+        /^media\/generated\/mask-aware-inpaint-[a-f0-9]{12}\.rgba$/,
+      );
 
       const stored = readFileSync(join(tempProjectRoot, result.storagePath));
       const check = verifyOutsideMaskPreservation(sourceRgba, stored, maskAlpha);
@@ -410,10 +414,7 @@ describe('OF-140 user-configured visual generation modes, consent guard & mask p
     const width = 2;
     const height = 2;
     const sourceRgba = new Uint8Array([
-      10, 20, 30, 255,
-      40, 50, 60, 255,
-      70, 80, 90, 255,
-      100, 110, 120, 255,
+      10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255,
     ]);
     const maskAlpha = new Uint8Array([0, 255, 0, 0]);
     const driftedRgba = new Uint8Array(sourceRgba);
@@ -494,7 +495,9 @@ describe('OF-140 user-configured visual generation modes, consent guard & mask p
     if (!clamped.ok) throw new Error('expected clamped ok');
     const saved = sink.files.get(clamped.storagePath)!;
     const decodedRgba = saved.bytes.subarray(encodedTag.byteLength);
-    expect(verifyOutsideMaskPreservation(sourceRgba, decodedRgba, maskAlpha).outsideMaskMaxDiff).toBe(0);
+    expect(
+      verifyOutsideMaskPreservation(sourceRgba, decodedRgba, maskAlpha).outsideMaskMaxDiff,
+    ).toBe(0);
   });
 
   it('blocks ancestor directory junction / symlink escape in createAtomicNodeProjectMediaSink', async () => {

@@ -234,7 +234,11 @@ describe('JOY Media Desktop skill documentation', () => {
     const filmCraftManifest = getCreativeSkill('film-craft');
     expect(filmCraftManifest?.budget.maxRepairProposals).toBe(1);
     expect(filmCraftManifest?.requiredOperationKinds).toEqual(
-      expect.arrayContaining(['scene.importAndPlace', 'scene.placePreset', 'caption.setSegmentText']),
+      expect.arrayContaining([
+        'scene.importAndPlace',
+        'scene.placePreset',
+        'caption.setSegmentText',
+      ]),
     );
   });
 });

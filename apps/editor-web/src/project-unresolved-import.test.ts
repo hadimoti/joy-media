@@ -57,17 +57,29 @@ function setup(id: string, marked: boolean, catalogId = id) {
 describe('unresolved imported media', () => {
   it('does not resolve an OTIO reference whose name collides with local media', async () => {
     const localId = 'colliding-id';
-    const exported = exportOtioCuts({ id: 'track', kind: 'video', name: 'Video', order: 0,
-      enabled: true, locked: false, clips: [{ id: 'clip', kind: 'video', assetId: localId,
-        startUs: 0, durationUs: 1, sourceInUs: 0 }] });
+    const exported = exportOtioCuts({
+      id: 'track',
+      kind: 'video',
+      name: 'Video',
+      order: 0,
+      enabled: true,
+      locked: false,
+      clips: [
+        { id: 'clip', kind: 'video', assetId: localId, startUs: 0, durationUs: 1, sourceInUs: 0 },
+      ],
+    });
     if (!exported.ok) throw new Error('export refused');
     const imported = importOtioCuts(exported.value);
     if (!imported.ok) throw new Error('import refused');
     const id = imported.value[0]!.assetId;
     expect(id).not.toBe(localId);
-    expect(imported.losses).toContainEqual(expect.objectContaining({
-      code: 'reference-identity-unverified', referenceName: localId, assetId: id,
-    }));
+    expect(imported.losses).toContainEqual(
+      expect.objectContaining({
+        code: 'reference-identity-unverified',
+        referenceName: localId,
+        assetId: id,
+      }),
+    );
     const { client, cache, resolver } = setup(id, false, localId);
     await expect(resolver.resolve(id)).rejects.toThrow('unavailable');
     expect(client.assets).not.toHaveBeenCalled();

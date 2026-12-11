@@ -162,9 +162,11 @@ describe('desktop.media channels', () => {
   it('mints library tickets only from a witnessed catalog and an explicit native project', async () => {
     const binding = { directory: 'fixture-root', dev: 1n, ino: 2n, birthtimeNs: 3n };
     const witnesses = {
-      beginRead: async () => { throw new Error('unused'); },
+      beginRead: async () => {
+        throw new Error('unused');
+      },
       finishRead: async () => '',
-      resolve: (token: string) => token === 'witness' ? binding : undefined,
+      resolve: (token: string) => (token === 'witness' ? binding : undefined),
       invalidate: () => undefined,
     };
     const ticket = {
@@ -204,57 +206,122 @@ describe('desktop.media channels', () => {
       expect(await invoke({ ...payload, projectId: '../wrong' })).toMatchObject({ ok: false });
       expect(prepareLibraryFolderSource).not.toHaveBeenCalled();
       expect(await invoke(payload)).toEqual({ ok: true, data: ticket });
-      expect(prepareLibraryFolderSource).toHaveBeenCalledWith(
-        binding,
-        payload.assetId,
+      expect(prepareLibraryFolderSource).toHaveBeenCalledWith(binding, payload.assetId, 'native');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('binds folder dropped tickets to the native project and revision without caller paths', async () => {
+    const restoreStream = vi.fn(async () => ({ kind: 'unavailable' }));
+    const cancelFolderImports = vi.fn();
+    const close = vi.fn(async () => ({ kind: 'closed' }));
+    const importTicket = vi.fn(
+      async (_id: string, _descriptor: unknown, scope?: FolderTicketTarget) => {
+        expect(scope?.projectId).toBe('native');
+        expect(scope?.expectedRevision).toBe('r1');
+        await scope?.request({ action: 'abort', token: 'a'.repeat(48) });
+        return { ok: false as const, error: 'Refused' };
+      },
+    );
+    const { handlers, db } = setup(undefined, undefined, {
+      folderProjects: { create: async () => ({ kind: 'pending' }), close, restoreStream },
+      droppedMediaImports: {
+        importTicket,
+        cancel: async () => ({ ok: false }),
+        revokeTickets: () => undefined,
+        cancelFolderImports,
+      },
+    });
+    const invoke = handlers['desktop.media.project.folder.import-dropped'];
+    const payload = {
+      version: 1,
+      projectId: 'native',
+      expectedRevision: 'r1',
+      ticketId: 'ticket-1',
+      descriptor: { mimeType: 'audio/wav' },
+    };
+    try {
+      expect(await invoke({ ...payload, path: 'ignored' })).toMatchObject({ ok: false });
+      expect(importTicket).not.toHaveBeenCalled();
+      expect(await invoke(payload)).toEqual({ ok: false, error: 'Refused' });
+      expect(restoreStream).toHaveBeenCalledWith(
         'native',
+        { action: 'abort', token: 'a'.repeat(48) },
+        'import',
+      );
+      expect(
+        await handlers['desktop.media.project.folder.close']({ version: 1, projectId: 'native' }),
+      ).toMatchObject({ ok: true, data: { kind: 'closed' } });
+      expect(cancelFolderImports).toHaveBeenCalledWith('native');
+      expect(cancelFolderImports.mock.invocationCallOrder[0]).toBeLessThan(
+        close.mock.invocationCallOrder[0]!,
       );
     } finally {
       db.close();
     }
   });
 
-  it('binds folder dropped tickets to the native project and revision without caller paths',async()=>{
-    const restoreStream=vi.fn(async()=>({kind:'unavailable'}));
-    const cancelFolderImports=vi.fn();
-    const close=vi.fn(async()=>({kind:'closed'}));
-    const importTicket=vi.fn(async(_id:string,_descriptor:unknown,scope?:FolderTicketTarget)=>{
-      expect(scope?.projectId).toBe('native');expect(scope?.expectedRevision).toBe('r1');
-      await scope?.request({action:'abort',token:'a'.repeat(48)});
-      return {ok:false as const,error:'Refused'};
+  it('uses a distinct folder import channel, strips host paths and preserves authoritative unbound', async () => {
+    const assetId = 'folder-import-' + 'a'.repeat(32),
+      token = 'a'.repeat(48),
+      sha256 = 'b'.repeat(64);
+    const begin = {
+      action: 'begin-import',
+      assetId,
+      expectedRevision: 'r1',
+      sha256,
+      bytes: 4,
+      mediaKind: 'audio',
+      displayName: 'Test.wav',
+      mimeType: 'audio/wav',
+    };
+    const inspectImport = vi.fn(async () => ({ kind: 'ready', revision: 'r1', path: 'private' }));
+    const restoreStream = vi.fn(async () => ({
+      kind: 'begun',
+      token,
+      assetId,
+      revision: 'r1',
+      sha256,
+      bytes: 4,
+      path: 'private',
+    }));
+    const { handlers, db } = setup(undefined, undefined, {
+      folderProjects: {
+        create: async () => ({ kind: 'pending' }),
+        close: async () => ({ kind: 'closed' }),
+        inspectImport,
+        restoreStream,
+      },
     });
-    const {handlers,db}=setup(undefined,undefined,{folderProjects:{create:async()=>({kind:'pending'}),close,restoreStream},
-      droppedMediaImports:{importTicket,cancel:async()=>({ok:false}),revokeTickets:()=>undefined,cancelFolderImports}});
-    const invoke=handlers['desktop.media.project.folder.import-dropped'];
-    const payload={version:1,projectId:'native',expectedRevision:'r1',ticketId:'ticket-1',descriptor:{mimeType:'audio/wav'}};
-    try{
-      expect(await invoke({...payload,path:'ignored'})).toMatchObject({ok:false});
-      expect(importTicket).not.toHaveBeenCalled();
-      expect(await invoke(payload)).toEqual({ok:false,error:'Refused'});
-      expect(restoreStream).toHaveBeenCalledWith('native',{action:'abort',token:'a'.repeat(48)},'import');
-      expect(await handlers['desktop.media.project.folder.close']({version:1,projectId:'native'})).toMatchObject({ok:true,data:{kind:'closed'}});
-      expect(cancelFolderImports).toHaveBeenCalledWith('native');
-      expect(cancelFolderImports.mock.invocationCallOrder[0]).toBeLessThan(close.mock.invocationCallOrder[0]!);
-    }finally{db.close();}
-  });
-
-  it('uses a distinct folder import channel, strips host paths and preserves authoritative unbound',async()=>{
-    const assetId='folder-import-'+'a'.repeat(32),token='a'.repeat(48),sha256='b'.repeat(64);
-    const begin={action:'begin-import',assetId,expectedRevision:'r1',sha256,bytes:4,mediaKind:'audio',displayName:'Test.wav',mimeType:'audio/wav'};
-    const inspectImport=vi.fn(async()=>({kind:'ready',revision:'r1',path:'private'}));
-    const restoreStream=vi.fn(async()=>({kind:'begun',token,assetId,revision:'r1',sha256,bytes:4,path:'private'}));
-    const {handlers,db}=setup(undefined,undefined,{folderProjects:{create:async()=>({kind:'pending'}),close:async()=>({kind:'closed'}),inspectImport,restoreStream}});
-    const invoke=handlers['desktop.media.project.folder.import-stream'];
-    try{
-      expect(await invoke({version:1,projectId:'p1',request:{action:'inspect'}})).toEqual({ok:true,data:{kind:'ready',revision:'r1'}});
-      inspectImport.mockResolvedValueOnce({kind:'unbound',revision:'ignored',path:'ignored'});
-      expect(await invoke({version:1,projectId:'p1',request:{action:'inspect'}})).toEqual({ok:true,data:{kind:'unbound'}});
-      const payload={version:1,projectId:'p1',request:begin};
-      expect(await handlers['desktop.media.project.folder.recovery'](payload)).toMatchObject({ok:false});
-      expect(await handlers['desktop.media.project.folder.replacement-stream'](payload)).toMatchObject({ok:false});
-      expect(await invoke(payload)).toEqual({ok:true,data:{kind:'begun',token,assetId,revision:'r1',sha256,bytes:4}});
-      expect(restoreStream).toHaveBeenCalledWith('p1',begin,'import');
-    }finally{db.close();}
+    const invoke = handlers['desktop.media.project.folder.import-stream'];
+    try {
+      expect(await invoke({ version: 1, projectId: 'p1', request: { action: 'inspect' } })).toEqual(
+        { ok: true, data: { kind: 'ready', revision: 'r1' } },
+      );
+      inspectImport.mockResolvedValueOnce({
+        kind: 'unbound',
+        revision: 'ignored',
+        path: 'ignored',
+      });
+      expect(await invoke({ version: 1, projectId: 'p1', request: { action: 'inspect' } })).toEqual(
+        { ok: true, data: { kind: 'unbound' } },
+      );
+      const payload = { version: 1, projectId: 'p1', request: begin };
+      expect(await handlers['desktop.media.project.folder.recovery'](payload)).toMatchObject({
+        ok: false,
+      });
+      expect(
+        await handlers['desktop.media.project.folder.replacement-stream'](payload),
+      ).toMatchObject({ ok: false });
+      expect(await invoke(payload)).toEqual({
+        ok: true,
+        data: { kind: 'begun', token, assetId, revision: 'r1', sha256, bytes: 4 },
+      });
+      expect(restoreStream).toHaveBeenCalledWith('p1', begin, 'import');
+    } finally {
+      db.close();
+    }
   });
 
   it('routes native package import exclusively through its explicit service', async () => {
@@ -264,12 +331,15 @@ describe('desktop.media channels', () => {
     const native = setup(undefined, undefined, { folderPackageImport: { invoke } });
     const unavailable = setup();
     try {
-      expect(await native.handlers['desktop.media.project.folder.package-import'](input))
-        .toEqual({ ok: true, data: reply });
+      expect(await native.handlers['desktop.media.project.folder.package-import'](input)).toEqual({
+        ok: true,
+        data: reply,
+      });
       expect(invoke).toHaveBeenCalledTimes(1);
       expect(invoke).toHaveBeenCalledWith(input);
-      expect(await unavailable.handlers['desktop.media.project.folder.package-import'](input))
-        .toMatchObject({ ok: false });
+      expect(
+        await unavailable.handlers['desktop.media.project.folder.package-import'](input),
+      ).toMatchObject({ ok: false });
     } finally {
       native.db.close();
       unavailable.db.close();
@@ -875,20 +945,44 @@ describe('desktop.media channels', () => {
 
   it('admits a saved folder transcription with a server-authored binding', async () => {
     const token = 'a'.repeat(48);
-    const openSavedOriginal = vi.fn(async (projectId: string, request: { assetId: string; revision: string }) => ({
-      kind: 'opened', projectId, ...request, token, sha256: 'b'.repeat(64), bytes: 123, mimeType: 'audio/wav',
-    }));
+    const openSavedOriginal = vi.fn(
+      async (projectId: string, request: { assetId: string; revision: string }) => ({
+        kind: 'opened',
+        projectId,
+        ...request,
+        token,
+        sha256: 'b'.repeat(64),
+        bytes: 123,
+        mimeType: 'audio/wav',
+      }),
+    );
     const releaseSavedOriginal = vi.fn(async () => undefined);
-    const { db, handlers } = setup(undefined, undefined, { folderProjects: {
-      create: async () => ({}), close: async () => ({}), openSavedOriginal, releaseSavedOriginal,
-    } });
-    db.jobDispatch.savePresence({ workerId: 'worker-1', capabilities: ['speech.transcribe'], lastHelloAt: 'T0' });
-    const result = await handlers['desktop.media.speech.run']({ jobType: 'speech.transcribe', refId: 'folder-asset',
+    const { db, handlers } = setup(undefined, undefined, {
+      folderProjects: {
+        create: async () => ({}),
+        close: async () => ({}),
+        openSavedOriginal,
+        releaseSavedOriginal,
+      },
+    });
+    db.jobDispatch.savePresence({
+      workerId: 'worker-1',
+      capabilities: ['speech.transcribe'],
+      lastHelloAt: 'T0',
+    });
+    const result = await handlers['desktop.media.speech.run']({
+      jobType: 'speech.transcribe',
+      refId: 'folder-asset',
       folderSource: { projectId: 'project-1', revision: 'rev-1' },
-      payload: { schemaVersion: 1, language: 'en-US', modelId: 'faster-whisper-large-v3-turbo' } });
+      payload: { schemaVersion: 1, language: 'en-US', modelId: 'faster-whisper-large-v3-turbo' },
+    });
     expect(result).toMatchObject({ ok: true, data: { jobId: 'job-1' } });
     expect(JSON.parse(db.jobDispatch.get('job-1')!.payloadJson!).folderSource).toEqual({
-      projectId: 'project-1', revision: 'rev-1', assetId: 'folder-asset', sha256: 'b'.repeat(64), bytes: 123,
+      projectId: 'project-1',
+      revision: 'rev-1',
+      assetId: 'folder-asset',
+      sha256: 'b'.repeat(64),
+      bytes: 123,
     });
     expect(releaseSavedOriginal).toHaveBeenCalledWith('project-1', token);
   });
@@ -1561,9 +1655,11 @@ describe('desktop.media channels', () => {
     };
     const binding = { directory: 'fixture-root', dev: 1n, ino: 2n, birthtimeNs: 3n };
     const witnesses = {
-      beginRead: async () => { throw new Error('not used'); },
+      beginRead: async () => {
+        throw new Error('not used');
+      },
       finishRead: async () => 'fixture-witness',
-      resolve: (token: string) => token === 'fixture-witness' ? binding : undefined,
+      resolve: (token: string) => (token === 'fixture-witness' ? binding : undefined),
       invalidate: () => undefined,
     };
     const { handlers } = setup(library, undefined, { assetLibraryWitnesses: witnesses });
@@ -1612,12 +1708,16 @@ describe('desktop.media channels', () => {
     };
     const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const binding = { directory: 'fixture-root', dev: 1n, ino: 2n, birthtimeNs: 3n };
-    const { handlers } = setup(library, undefined, { assetLibraryWitnesses: {
-      beginRead: async () => { throw new Error('not used'); },
-      finishRead: async () => 'fixture-witness',
-      resolve: () => binding,
-      invalidate: () => undefined,
-    } });
+    const { handlers } = setup(library, undefined, {
+      assetLibraryWitnesses: {
+        beginRead: async () => {
+          throw new Error('not used');
+        },
+        finishRead: async () => 'fixture-witness',
+        resolve: () => binding,
+        invalidate: () => undefined,
+      },
+    });
 
     await expect(
       handlers['desktop.asset-library.remove-entry']({
@@ -1639,12 +1739,16 @@ describe('desktop.media channels', () => {
       removeInternalEntries: async () => undefined,
     };
     const binding = { directory: 'fixture-root', dev: 1n, ino: 2n, birthtimeNs: 3n };
-    const { handlers } = setup(library, undefined, { assetLibraryWitnesses: {
-      beginRead: async () => { throw new Error('not used'); },
-      finishRead: async () => 'fixture-witness',
-      resolve: () => binding,
-      invalidate: () => undefined,
-    } });
+    const { handlers } = setup(library, undefined, {
+      assetLibraryWitnesses: {
+        beginRead: async () => {
+          throw new Error('not used');
+        },
+        finishRead: async () => 'fixture-witness',
+        resolve: () => binding,
+        invalidate: () => undefined,
+      },
+    });
     const id = `joylib-${'a'.repeat(64)}`;
     await expect(
       handlers['desktop.asset-library.remove-entry']({ id, witness: 'fixture-witness' }),
@@ -1959,11 +2063,20 @@ describe('desktop.media channels', () => {
 
   it('does not expose a transcription derivative before job completion', async () => {
     const { db, handlers } = setup();
-    const job = { ...finishedDerivativeJob('unfinished-transcript', 'unused', 3, 'a'.repeat(64)),
-      jobType: 'speech.transcribe', status: 'running' } as DispatchJob;
+    const job = {
+      ...finishedDerivativeJob('unfinished-transcript', 'unused', 3, 'a'.repeat(64)),
+      jobType: 'speech.transcribe',
+      status: 'running',
+    } as DispatchJob;
     db.jobDispatch.insert(job);
-    for (const channel of ['desktop.media.derivative.bytes', 'desktop.media.derivative.transfer.begin'] as const) {
-      expect(await handlers[channel]({ jobId: job.id })).toEqual({ ok: false, error: 'No derivative for this job' });
+    for (const channel of [
+      'desktop.media.derivative.bytes',
+      'desktop.media.derivative.transfer.begin',
+    ] as const) {
+      expect(await handlers[channel]({ jobId: job.id })).toEqual({
+        ok: false,
+        error: 'No derivative for this job',
+      });
     }
   });
 
@@ -2080,121 +2193,335 @@ describe('desktop.media channels', () => {
   });
 
   it('validates saved-folder duplicate identity and sanitizes the reply', async () => {
-    const request = { version: 1, sourceProjectId: 'source', sourceRevision: 'r1', projectId: 'copy', requestKey: 'req', title: 'Copy', bundleSha256: 'a'.repeat(64) };
-    const identity = { projectId: request.projectId, requestKey: request.requestKey, bundleSha256: request.bundleSha256 };
-    const duplicate = vi.fn(async (): Promise<unknown> => ({ kind: 'created', ...identity, revision: 'r2', replayed: false, privatePath: 'private' }));
-    const { handlers, db } = setup(undefined, undefined, { folderProjects: {
-      create: async () => ({ kind: 'pending' }), close: async () => ({ kind: 'closed' }), duplicate,
-    } });
+    const request = {
+      version: 1,
+      sourceProjectId: 'source',
+      sourceRevision: 'r1',
+      projectId: 'copy',
+      requestKey: 'req',
+      title: 'Copy',
+      bundleSha256: 'a'.repeat(64),
+    };
+    const identity = {
+      projectId: request.projectId,
+      requestKey: request.requestKey,
+      bundleSha256: request.bundleSha256,
+    };
+    const duplicate = vi.fn(async (): Promise<unknown> => ({
+      kind: 'created',
+      ...identity,
+      revision: 'r2',
+      replayed: false,
+      privatePath: 'private',
+    }));
+    const { handlers, db } = setup(undefined, undefined, {
+      folderProjects: {
+        create: async () => ({ kind: 'pending' }),
+        close: async () => ({ kind: 'closed' }),
+        duplicate,
+      },
+    });
     const invoke = handlers['desktop.media.project.folder.duplicate'];
     try {
-      expect(await invoke({ ...request, path: 'not-an-admitted-field' })).toMatchObject({ok:false});
-      expect(await invoke({ ...request, projectId: request.sourceProjectId })).toMatchObject({ok:false});
+      expect(await invoke({ ...request, path: 'not-an-admitted-field' })).toMatchObject({
+        ok: false,
+      });
+      expect(await invoke({ ...request, projectId: request.sourceProjectId })).toMatchObject({
+        ok: false,
+      });
       expect(duplicate).not.toHaveBeenCalled();
-      expect(await invoke(request)).toEqual({ok:true,data:{version:1,kind:'created',...identity,revision:'r2',replayed:false}});
+      expect(await invoke(request)).toEqual({
+        ok: true,
+        data: { version: 1, kind: 'created', ...identity, revision: 'r2', replayed: false },
+      });
       expect(duplicate).toHaveBeenCalledExactlyOnceWith(request);
-      duplicate.mockResolvedValueOnce({kind:'created',...identity,projectId:'foreign',revision:'r2',replayed:false});
-      expect(await invoke(request)).toEqual({ok:true,data:{version:1,kind:'pending',...identity,code:'DUPLICATE_UNCONFIRMED'}});
-    } finally { db.close(); }
+      duplicate.mockResolvedValueOnce({
+        kind: 'created',
+        ...identity,
+        projectId: 'foreign',
+        revision: 'r2',
+        replayed: false,
+      });
+      expect(await invoke(request)).toEqual({
+        ok: true,
+        data: { version: 1, kind: 'pending', ...identity, code: 'DUPLICATE_UNCONFIRMED' },
+      });
+    } finally {
+      db.close();
+    }
   });
 
   it('validates folder create bindings and never accepts renderer paths', async () => {
-    const create = vi.fn(async (): Promise<unknown> => ({ kind: 'created', projectId: 'p1', revision: 'r1', replayed: false }));
+    const create = vi.fn(async (): Promise<unknown> => ({
+      kind: 'created',
+      projectId: 'p1',
+      revision: 'r1',
+      replayed: false,
+    }));
     const close = vi.fn(async () => ({ kind: 'closed' }));
     const { handlers, db } = setup(undefined, undefined, { folderProjects: { create, close } });
     const request = {
-      version: 1 as const, projectId: 'p1', requestKey: 'request', expectedRevision: null,
-      policyDigest: 'policy', operationDigest: 'operation',
-      bundle: { timeline: { ...emptySpikeProject(), id: 'p1' },
+      version: 1 as const,
+      projectId: 'p1',
+      requestKey: 'request',
+      expectedRevision: null,
+      policyDigest: 'policy',
+      operationDigest: 'operation',
+      bundle: {
+        timeline: { ...emptySpikeProject(), id: 'p1' },
         visual: { ...createLegacyAnimationFixture(), id: 'p1', title: 'New' },
-        lookInstances: { id: 'p1', schemaVersion: 1, instances: {} } },
+        lookInstances: { id: 'p1', schemaVersion: 1, instances: {} },
+      },
     };
     try {
-      expect(await handlers['desktop.media.project.folder.create']({ version: 1, title: 'New', request }))
-        .toEqual({ ok: true, data: { version: 1, kind: 'created', projectId: 'p1', revision: 'r1', replayed: false } });
-      expect(await handlers['desktop.media.project.folder.create']({ version: 1, title: 'New', request, root: 'C:\\foreign' }))
-        .toMatchObject({ ok: false });
-      expect(await handlers['desktop.media.project.folder.create']({ version: 1, title: 'New',
-        request: { ...request, bundle: { ...request.bundle, visual: { ...request.bundle.visual, id: 'foreign' } } } }))
-        .toMatchObject({ ok: false });
+      expect(
+        await handlers['desktop.media.project.folder.create']({
+          version: 1,
+          title: 'New',
+          request,
+        }),
+      ).toEqual({
+        ok: true,
+        data: { version: 1, kind: 'created', projectId: 'p1', revision: 'r1', replayed: false },
+      });
+      expect(
+        await handlers['desktop.media.project.folder.create']({
+          version: 1,
+          title: 'New',
+          request,
+          root: 'C:\\foreign',
+        }),
+      ).toMatchObject({ ok: false });
+      expect(
+        await handlers['desktop.media.project.folder.create']({
+          version: 1,
+          title: 'New',
+          request: {
+            ...request,
+            bundle: { ...request.bundle, visual: { ...request.bundle.visual, id: 'foreign' } },
+          },
+        }),
+      ).toMatchObject({ ok: false });
       expect(create).toHaveBeenCalledOnce();
-      create.mockResolvedValueOnce({ kind: 'created', projectId: 'p1', revision: 'r1', replayed: true, cleanupWarning: true });
-      expect(await handlers['desktop.media.project.folder.create']({ version: 1, title: 'New', request }))
-        .toEqual({ ok: true, data: { version: 1, kind: 'created', projectId: 'p1', revision: 'r1', replayed: true, cleanupWarning: true } });
+      create.mockResolvedValueOnce({
+        kind: 'created',
+        projectId: 'p1',
+        revision: 'r1',
+        replayed: true,
+        cleanupWarning: true,
+      });
+      expect(
+        await handlers['desktop.media.project.folder.create']({
+          version: 1,
+          title: 'New',
+          request,
+        }),
+      ).toEqual({
+        ok: true,
+        data: {
+          version: 1,
+          kind: 'created',
+          projectId: 'p1',
+          revision: 'r1',
+          replayed: true,
+          cleanupWarning: true,
+        },
+      });
       create.mockResolvedValueOnce({ kind: 'error', code: 'changed', cleanupWarning: true });
-      expect(await handlers['desktop.media.project.folder.create']({ version: 1, title: 'New', request }))
-        .toEqual({ ok: true, data: { version: 1, kind: 'error', code: 'changed', cleanupWarning: true } });
-      expect(await handlers['desktop.media.project.folder.close']({ version: 1, projectId: 'p1' }))
-        .toEqual({ ok: true, data: { version: 1, kind: 'closed', projectId: 'p1' } });
-    } finally { db.close(); }
+      expect(
+        await handlers['desktop.media.project.folder.create']({
+          version: 1,
+          title: 'New',
+          request,
+        }),
+      ).toEqual({
+        ok: true,
+        data: { version: 1, kind: 'error', code: 'changed', cleanupWarning: true },
+      });
+      expect(
+        await handlers['desktop.media.project.folder.close']({ version: 1, projectId: 'p1' }),
+      ).toEqual({ ok: true, data: { version: 1, kind: 'closed', projectId: 'p1' } });
+    } finally {
+      db.close();
+    }
   });
 
   it('validates proxy IPC scope and bounds worker replies', async () => {
-    const proxy = vi.fn(async () => ({ kind: 'ready', data: new Uint8Array(8 * 1024 * 1024 + 1), sourceSha256: 'b'.repeat(64), mimeType: 'video/mp4', path: 'secret' }));
-    const { handlers, db } = setup(undefined, undefined, { folderProjects: {
-      create: async () => ({ kind: 'pending' }), close: async () => ({ kind: 'closed' }), proxy,
-    } });
+    const proxy = vi.fn(async () => ({
+      kind: 'ready',
+      data: new Uint8Array(8 * 1024 * 1024 + 1),
+      sourceSha256: 'b'.repeat(64),
+      mimeType: 'video/mp4',
+      path: 'secret',
+    }));
+    const { handlers, db } = setup(undefined, undefined, {
+      folderProjects: {
+        create: async () => ({ kind: 'pending' }),
+        close: async () => ({ kind: 'closed' }),
+        proxy,
+      },
+    });
     try {
       const invoke = handlers['desktop.media.project.folder.proxy'];
-      const status = { version: 1, projectId: 'p1', action: 'status', revision: 'r1', jobId: 'a'.repeat(32) };
+      const status = {
+        version: 1,
+        projectId: 'p1',
+        action: 'status',
+        revision: 'r1',
+        jobId: 'a'.repeat(32),
+      };
       expect(await invoke({ ...status, path: 'untrusted' })).toMatchObject({ ok: false });
       expect(await invoke({ ...status, jobId: '../unsafe' })).toMatchObject({ ok: false });
-      expect(await invoke({ version: 1, projectId: 'p1', action: 'start', revision: 'r1', assetId: '../unsafe', maxHeight: 360 })).toMatchObject({ ok: false });
+      expect(
+        await invoke({
+          version: 1,
+          projectId: 'p1',
+          action: 'start',
+          revision: 'r1',
+          assetId: '../unsafe',
+          maxHeight: 360,
+        }),
+      ).toMatchObject({ ok: false });
       expect(proxy).not.toHaveBeenCalled();
       expect(await invoke(status)).toEqual({ ok: true, data: { kind: 'unavailable' } });
-      proxy.mockResolvedValueOnce({ kind: 'ready', data: new Uint8Array([1]), sourceSha256: 'b'.repeat(64), mimeType: 'video/mp4', path: 'secret' });
-      expect(await invoke(status)).toEqual({ ok: true, data: { kind: 'ready', data: new Uint8Array([1]), sourceSha256: 'b'.repeat(64), mimeType: 'video/mp4' } });
-    } finally { db.close(); }
+      proxy.mockResolvedValueOnce({
+        kind: 'ready',
+        data: new Uint8Array([1]),
+        sourceSha256: 'b'.repeat(64),
+        mimeType: 'video/mp4',
+        path: 'secret',
+      });
+      expect(await invoke(status)).toEqual({
+        ok: true,
+        data: {
+          kind: 'ready',
+          data: new Uint8Array([1]),
+          sourceSha256: 'b'.repeat(64),
+          mimeType: 'video/mp4',
+        },
+      });
+    } finally {
+      db.close();
+    }
   });
 
   it('returns a bounded versioned saved-folder media preview through the native port', async () => {
     const data = new Uint8Array([1, 2, 3]);
-    const identity = { bytes: data.length, sha256: createHash('sha256').update(data).digest('hex'), mimeType: 'audio/wav' };
-    const preview = vi.fn(async (_projectId: string, request: { assetId: string; mode: 'probe' | 'read' }) =>
-      request.mode === 'probe' ? { kind: 'available', ...identity } : { kind: 'ready', ...identity, data });
-    const { handlers, db } = setup(undefined, undefined, { folderProjects: {
-      create: async () => ({ kind: 'pending' }), close: async () => ({ kind: 'closed' }), preview,
-    } });
+    const identity = {
+      bytes: data.length,
+      sha256: createHash('sha256').update(data).digest('hex'),
+      mimeType: 'audio/wav',
+    };
+    const preview = vi.fn(
+      async (_projectId: string, request: { assetId: string; mode: 'probe' | 'read' }) =>
+        request.mode === 'probe'
+          ? { kind: 'available', ...identity }
+          : { kind: 'ready', ...identity, data },
+    );
+    const { handlers, db } = setup(undefined, undefined, {
+      folderProjects: {
+        create: async () => ({ kind: 'pending' }),
+        close: async () => ({ kind: 'closed' }),
+        preview,
+      },
+    });
     const payload = { version: 1, projectId: 'p1', assetId: 'a1', mode: 'probe' };
     try {
-      expect(await handlers['desktop.media.project.folder.preview'](payload))
-        .toEqual({ ok: true, data: { kind: 'available', ...identity } });
-      expect(await handlers['desktop.media.project.folder.preview']({ ...payload, mode: 'read' }))
-        .toEqual({ ok: true, data: { kind: 'ready', ...identity, data } });
+      expect(await handlers['desktop.media.project.folder.preview'](payload)).toEqual({
+        ok: true,
+        data: { kind: 'available', ...identity },
+      });
+      expect(
+        await handlers['desktop.media.project.folder.preview']({ ...payload, mode: 'read' }),
+      ).toEqual({ ok: true, data: { kind: 'ready', ...identity, data } });
       expect(preview).toHaveBeenCalledWith('p1', { assetId: 'a1', mode: 'read' });
-    } finally { db.close(); }
+    } finally {
+      db.close();
+    }
   });
 
   it('limits ProRes preview IPC to a saved identity and strips private paths', async () => {
-    const token = 'a'.repeat(48), sha256 = 'b'.repeat(64);
-    const openProresPreview = vi.fn(async () => ({ kind: 'ready', token, sourceSha256: sha256,
-      sha256: 'c'.repeat(64), bytes: 10, mimeType: 'video/webm', path: 'private' }));
+    const token = 'a'.repeat(48),
+      sha256 = 'b'.repeat(64);
+    const openProresPreview = vi.fn(async () => ({
+      kind: 'ready',
+      token,
+      sourceSha256: sha256,
+      sha256: 'c'.repeat(64),
+      bytes: 10,
+      mimeType: 'video/webm',
+      path: 'private',
+    }));
     const releaseProresPreview = vi.fn(async () => undefined);
-    const { handlers, db } = setup(undefined, undefined, { folderProjects: {
-      create: async () => ({}), close: async () => ({}), openProresPreview, releaseProresPreview,
-    } });
+    const { handlers, db } = setup(undefined, undefined, {
+      folderProjects: {
+        create: async () => ({}),
+        close: async () => ({}),
+        openProresPreview,
+        releaseProresPreview,
+      },
+    });
     try {
       const invoke = handlers['desktop.media.project.folder.prores-preview'];
-      const request = { version: 1, action: 'open', projectId: 'p1', assetId: 'a1', revision: 'r1', sha256 };
+      const request = {
+        version: 1,
+        action: 'open',
+        projectId: 'p1',
+        assetId: 'a1',
+        revision: 'r1',
+        sha256,
+      };
       expect(await invoke({ ...request, path: 'private' })).toMatchObject({ ok: false });
       expect(openProresPreview).not.toHaveBeenCalled();
-      expect(await invoke(request)).toEqual({ ok: true, data: { kind: 'ready', token, sourceSha256: sha256,
-        sha256: 'c'.repeat(64), bytes: 10, mimeType: 'video/webm' } });
-      expect(await invoke({ version: 1, action: 'release', projectId: 'p1', token }))
-        .toEqual({ ok: true, data: { kind: 'released' } });
+      expect(await invoke(request)).toEqual({
+        ok: true,
+        data: {
+          kind: 'ready',
+          token,
+          sourceSha256: sha256,
+          sha256: 'c'.repeat(64),
+          bytes: 10,
+          mimeType: 'video/webm',
+        },
+      });
+      expect(await invoke({ version: 1, action: 'release', projectId: 'p1', token })).toEqual({
+        ok: true,
+        data: { kind: 'released' },
+      });
       expect(releaseProresPreview).toHaveBeenCalledWith('p1', token);
-    } finally { db.close(); }
+    } finally {
+      db.close();
+    }
   });
 
   it('admits only the saved export identity and exposes only an opaque handle', async () => {
-    const projectId = 'p1', assetId = 'asset', revision = 'r1', token = '1'.repeat(48);
-    const identity = { projectId, assetId, revision, token, bytes: 3, sha256: 'b'.repeat(64), mimeType: 'audio/wav' };
-    const openSavedOriginal = vi.fn(async () => ({ kind: 'opened', ...identity, path: 'private-path' }));
+    const projectId = 'p1',
+      assetId = 'asset',
+      revision = 'r1',
+      token = '1'.repeat(48);
+    const identity = {
+      projectId,
+      assetId,
+      revision,
+      token,
+      bytes: 3,
+      sha256: 'b'.repeat(64),
+      mimeType: 'audio/wav',
+    };
+    const openSavedOriginal = vi.fn(async () => ({
+      kind: 'opened',
+      ...identity,
+      path: 'private-path',
+    }));
     const releaseSavedOriginal = vi.fn(async () => undefined);
-    const { handlers, db } = setup(undefined, undefined, { folderProjects: {
-      create: async () => ({ kind: 'pending' }), close: async () => ({ kind: 'closed' }),
-      openSavedOriginal, releaseSavedOriginal,
-    } });
+    const { handlers, db } = setup(undefined, undefined, {
+      folderProjects: {
+        create: async () => ({ kind: 'pending' }),
+        close: async () => ({ kind: 'closed' }),
+        openSavedOriginal,
+        releaseSavedOriginal,
+      },
+    });
     try {
       const invoke = handlers['desktop.media.project.folder.export-original'];
       const request = { version: 1, action: 'open', projectId, assetId, revision };
@@ -2204,70 +2531,176 @@ describe('desktop.media channels', () => {
       expect(openSavedOriginal).not.toHaveBeenCalled();
       expect(await invoke(request)).toEqual({ ok: true, data: { kind: 'opened', ...identity } });
       expect(openSavedOriginal).toHaveBeenCalledWith(projectId, { assetId, revision });
-      openSavedOriginal.mockResolvedValueOnce({ kind: 'opened', ...identity, revision: 'r2', path: 'private' });
+      openSavedOriginal.mockResolvedValueOnce({
+        kind: 'opened',
+        ...identity,
+        revision: 'r2',
+        path: 'private',
+      });
       expect(await invoke(request)).toEqual({ ok: true, data: { kind: 'unavailable' } });
-      expect(await invoke({ version: 1, action: 'release', projectId, token }))
-        .toEqual({ ok: true, data: { kind: 'released' } });
+      expect(await invoke({ version: 1, action: 'release', projectId, token })).toEqual({
+        ok: true,
+        data: { kind: 'released' },
+      });
       expect(releaseSavedOriginal).toHaveBeenCalledWith(projectId, token);
-    } finally { db.close(); }
+    } finally {
+      db.close();
+    }
   });
 
   it('validates and sanitizes a streamed recovery receipt without accepting paths', async () => {
-    const begin={action:'begin',assetId:'original',expectedRevision:'r1',bytes:17*1024*1024,sha256:'1'.repeat(64)};
-    const token='a'.repeat(48);
-    const restoreStream=vi.fn(async()=>({kind:'begun',revision:'r1',sha256:begin.sha256,bytes:begin.bytes,token,path:'private-path'}));
-    const {handlers,db}=setup(undefined,undefined,{folderProjects:{
-      create:async()=>({kind:'pending'}),close:async()=>({kind:'closed'}),restoreStream,
-    }});
-    const invoke=handlers['desktop.media.project.folder.recovery'];
-    try{
-      expect(await invoke({version:1,projectId:'p1',request:begin})).toEqual({ok:true,data:{kind:'begun',revision:'r1',sha256:begin.sha256,bytes:begin.bytes,token}});
-      expect(await invoke({version:1,projectId:'p1',request:{...begin,path:'arbitrary'}})).toMatchObject({ok:false});
-      expect(await invoke({version:1,projectId:'p1',request:{...begin,bytes:5*1024**3+1}})).toMatchObject({ok:false});
+    const begin = {
+      action: 'begin',
+      assetId: 'original',
+      expectedRevision: 'r1',
+      bytes: 17 * 1024 * 1024,
+      sha256: '1'.repeat(64),
+    };
+    const token = 'a'.repeat(48);
+    const restoreStream = vi.fn(async () => ({
+      kind: 'begun',
+      revision: 'r1',
+      sha256: begin.sha256,
+      bytes: begin.bytes,
+      token,
+      path: 'private-path',
+    }));
+    const { handlers, db } = setup(undefined, undefined, {
+      folderProjects: {
+        create: async () => ({ kind: 'pending' }),
+        close: async () => ({ kind: 'closed' }),
+        restoreStream,
+      },
+    });
+    const invoke = handlers['desktop.media.project.folder.recovery'];
+    try {
+      expect(await invoke({ version: 1, projectId: 'p1', request: begin })).toEqual({
+        ok: true,
+        data: { kind: 'begun', revision: 'r1', sha256: begin.sha256, bytes: begin.bytes, token },
+      });
+      expect(
+        await invoke({ version: 1, projectId: 'p1', request: { ...begin, path: 'arbitrary' } }),
+      ).toMatchObject({ ok: false });
+      expect(
+        await invoke({
+          version: 1,
+          projectId: 'p1',
+          request: { ...begin, bytes: 5 * 1024 ** 3 + 1 },
+        }),
+      ).toMatchObject({ ok: false });
       expect(restoreStream).toHaveBeenCalledOnce();
-    }finally{db.close();}
+    } finally {
+      db.close();
+    }
   });
 
   it('distinguishes replacement-stream admissions from exact recovery and sanitizes receipts', async () => {
-    const begin={action:'begin-replacement',assetId:'old',replacementId:'folder-replacement-0123456789abcdef',expectedRevision:'r1',bytes:33*1024*1024,sha256:'1'.repeat(64),mimeType:'audio/wav'};
-    const token='a'.repeat(48);
-    const restoreStream=vi.fn(async()=>({kind:'begun',revision:'r1',sha256:begin.sha256,bytes:begin.bytes,token,replacementId:begin.replacementId,path:'private-path'}));
-    const {handlers,db}=setup(undefined,undefined,{folderProjects:{create:async()=>({kind:'pending'}),close:async()=>({kind:'closed'}),restoreStream}});
-    const payload={version:1,projectId:'p1',request:begin};
+    const begin = {
+      action: 'begin-replacement',
+      assetId: 'old',
+      replacementId: 'folder-replacement-0123456789abcdef',
+      expectedRevision: 'r1',
+      bytes: 33 * 1024 * 1024,
+      sha256: '1'.repeat(64),
+      mimeType: 'audio/wav',
+    };
+    const token = 'a'.repeat(48);
+    const restoreStream = vi.fn(async () => ({
+      kind: 'begun',
+      revision: 'r1',
+      sha256: begin.sha256,
+      bytes: begin.bytes,
+      token,
+      replacementId: begin.replacementId,
+      path: 'private-path',
+    }));
+    const { handlers, db } = setup(undefined, undefined, {
+      folderProjects: {
+        create: async () => ({ kind: 'pending' }),
+        close: async () => ({ kind: 'closed' }),
+        restoreStream,
+      },
+    });
+    const payload = { version: 1, projectId: 'p1', request: begin };
     try {
-      expect(await handlers['desktop.media.project.folder.recovery'](payload)).toMatchObject({ok:false});
-      expect(await handlers['desktop.media.project.folder.replacement-stream'](payload)).toEqual({ok:true,data:{kind:'begun',revision:'r1',sha256:begin.sha256,bytes:begin.bytes,token,replacementId:begin.replacementId}});
-      expect(restoreStream).toHaveBeenCalledWith('p1',begin,true);
-    }finally{db.close();}
+      expect(await handlers['desktop.media.project.folder.recovery'](payload)).toMatchObject({
+        ok: false,
+      });
+      expect(await handlers['desktop.media.project.folder.replacement-stream'](payload)).toEqual({
+        ok: true,
+        data: {
+          kind: 'begun',
+          revision: 'r1',
+          sha256: begin.sha256,
+          bytes: begin.bytes,
+          token,
+          replacementId: begin.replacementId,
+        },
+      });
+      expect(restoreStream).toHaveBeenCalledWith('p1', begin, true);
+    } finally {
+      db.close();
+    }
   });
 
   it('routes a bounded exact folder-original restore to the project port', async () => {
-    const restoreOriginal = vi.fn(async (_id: string, request: { expectedRevision: string }) =>
-      ({ kind: 'restored', revision: request.expectedRevision }));
-    const { handlers, db } = setup(undefined, undefined, { folderProjects: {
-      create: async () => ({ kind: 'pending' }), close: async () => ({ kind: 'closed' }), restoreOriginal,
-    } });
-    const payload = { version: 1, projectId: 'p1', assetId: '_voice', expectedRevision: 'r1', dataBase64: 'AQID' };
+    const restoreOriginal = vi.fn(async (_id: string, request: { expectedRevision: string }) => ({
+      kind: 'restored',
+      revision: request.expectedRevision,
+    }));
+    const { handlers, db } = setup(undefined, undefined, {
+      folderProjects: {
+        create: async () => ({ kind: 'pending' }),
+        close: async () => ({ kind: 'closed' }),
+        restoreOriginal,
+      },
+    });
+    const payload = {
+      version: 1,
+      projectId: 'p1',
+      assetId: '_voice',
+      expectedRevision: 'r1',
+      dataBase64: 'AQID',
+    };
     try {
-      expect(await handlers['desktop.media.project.folder.restore-original'](payload))
-        .toEqual({ ok: true, data: { kind: 'restored', revision: 'r1' } });
-      expect(restoreOriginal).toHaveBeenCalledWith('p1', {
-        assetId: '_voice', expectedRevision: 'r1', dataBase64: 'AQID',
+      expect(await handlers['desktop.media.project.folder.restore-original'](payload)).toEqual({
+        ok: true,
+        data: { kind: 'restored', revision: 'r1' },
       });
-    } finally { db.close(); }
+      expect(restoreOriginal).toHaveBeenCalledWith('p1', {
+        assetId: '_voice',
+        expectedRevision: 'r1',
+        dataBase64: 'AQID',
+      });
+    } finally {
+      db.close();
+    }
   });
 
   it('routes only a verified folder replacement receipt and refuses renderer paths', async () => {
     const sha256 = createHash('sha256').update(Buffer.from('replacement')).digest('hex');
     const dataBase64 = Buffer.from('replacement').toString('base64');
     const replacementId = 'folder-replacement-0123456789abcdef';
-    const payload = { version: 1, projectId: 'p1', assetId: 'old', expectedRevision: 'r1',
-      replacementId, sha256, bytes: 11, mimeType: 'audio/wav', dataBase64 };
+    const payload = {
+      version: 1,
+      projectId: 'p1',
+      assetId: 'old',
+      expectedRevision: 'r1',
+      replacementId,
+      sha256,
+      bytes: 11,
+      mimeType: 'audio/wav',
+      dataBase64,
+    };
     const result = { kind: 'imported', revision: 'r1', replacementId, sha256, bytes: 11 };
     const importReplacement = vi.fn(async () => result);
-    const { handlers, db } = setup(undefined, undefined, { folderProjects: {
-      create: async () => ({ kind: 'pending' }), close: async () => ({ kind: 'closed' }), importReplacement,
-    } });
+    const { handlers, db } = setup(undefined, undefined, {
+      folderProjects: {
+        create: async () => ({ kind: 'pending' }),
+        close: async () => ({ kind: 'closed' }),
+        importReplacement,
+      },
+    });
     const invoke = handlers['desktop.media.project.folder.import-replacement'];
     try {
       expect(await invoke(payload)).toEqual({ ok: true, data: result });
@@ -2276,12 +2709,16 @@ describe('desktop.media channels', () => {
       expect(importReplacement).toHaveBeenCalledOnce();
       importReplacement.mockResolvedValueOnce({ ...result, revision: 'other' });
       expect(await invoke(payload)).toEqual({ ok: true, data: { kind: 'unavailable' } });
-    } finally { db.close(); }
+    } finally {
+      db.close();
+    }
   });
 
   it('awaits asynchronous project ports and preserves their IPC results', async () => {
     let release!: () => void;
-    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     const get = vi.fn(async (projectId: string) => {
       await blocked;
       return { projectId, revisionId: 'rev-async', document: DOCUMENT };
@@ -2299,7 +2736,9 @@ describe('desktop.media channels', () => {
         ok: true,
         data: { projectId: 'proj-1', revisionId: 'rev-async', document: DOCUMENT },
       });
-    } finally { db.close(); }
+    } finally {
+      db.close();
+    }
   });
 
   it('stores a project document, refuses a stale base, and reports a missing project', async () => {
@@ -2348,7 +2787,10 @@ describe('desktop.media channels', () => {
     const unicodeRequestKey = '🔑'.repeat(128);
 
     expect(
-      await first.handlers['desktop.media.project.head.get']({ version: 1, projectId: maxProjectId }),
+      await first.handlers['desktop.media.project.head.get']({
+        version: 1,
+        projectId: maxProjectId,
+      }),
     ).toEqual({ ok: true, data: { version: 1, kind: 'missing', projectId: maxProjectId } });
     const invalidFirstWrite = await first.handlers['desktop.media.project.head.put']({
       version: 1,
@@ -2364,7 +2806,7 @@ describe('desktop.media channels', () => {
       data: { version: 1, kind: 'stale', currentRevision: null },
     });
 
-    const saved = await first.handlers['desktop.media.project.head.put']({
+    const saved = (await first.handlers['desktop.media.project.head.put']({
       version: 1,
       projectId: maxProjectId,
       requestKey: unicodeRequestKey,
@@ -2372,7 +2814,7 @@ describe('desktop.media channels', () => {
       policyDigest: 'policy-v1',
       operationDigest: 'operation-v1',
       bundle: projectBundle,
-    }) as { readonly data: { readonly receipt: { readonly resultingRevision: string } } };
+    })) as { readonly data: { readonly receipt: { readonly resultingRevision: string } } };
     expect(saved.data.receipt.resultingRevision).toMatch(/^revision-/);
     first.db.close();
 
@@ -2510,7 +2952,10 @@ describe('desktop.media channels', () => {
       data: { version: 1, projectId: maxProjectId, kind: 'purged' },
     });
     expect(
-      await reopened.handlers['desktop.media.project.head.get']({ version: 1, projectId: maxProjectId }),
+      await reopened.handlers['desktop.media.project.head.get']({
+        version: 1,
+        projectId: maxProjectId,
+      }),
     ).toEqual({
       ok: true,
       data: { version: 1, projectId: maxProjectId, kind: 'missing' },
@@ -2663,7 +3108,7 @@ describe('desktop.media channels', () => {
       visual: { ...createLegacyAnimationFixture(), id: 'visual-approved' },
       lookInstances: { id: 'looks-approved', schemaVersion: 1, instances: {} },
     } satisfies ProjectDocumentBundle;
-    const initial = await first.handlers['desktop.media.project.head.put']({
+    const initial = (await first.handlers['desktop.media.project.head.put']({
       version: 1,
       projectId,
       requestKey: 'initial-head',
@@ -2671,7 +3116,7 @@ describe('desktop.media channels', () => {
       policyDigest: 'policy-v1',
       operationDigest: 'seed-v1',
       bundle: originalBundle,
-    }) as { readonly data: { readonly receipt: { readonly resultingRevision: string } } };
+    })) as { readonly data: { readonly receipt: { readonly resultingRevision: string } } };
     const baseRevision = initial.data.receipt.resultingRevision;
     const approvedBundle = {
       ...originalBundle,
@@ -2687,7 +3132,8 @@ describe('desktop.media channels', () => {
       bundle: approvedBundle,
     };
 
-    const committed = await approvedHandlers['desktop.media.project.head.commit-approved']!(approved);
+    const committed =
+      await approvedHandlers['desktop.media.project.head.commit-approved']!(approved);
     expect(committed).toMatchObject({
       ok: true,
       data: { version: 1, kind: 'saved', receipt: { projectId, baseRevision } },
@@ -2788,14 +3234,16 @@ describe('desktop.media channels', () => {
       string,
       (payload: unknown) => unknown
     >;
-    expect(await reopenedApprovedHandlers['desktop.media.project.head.receipt']!(approved)).toEqual({
-      ok: true,
-      data: {
-        version: 1,
-        kind: 'found',
-        receipt: { projectId, baseRevision, resultingRevision: receipt.resultingRevision },
+    expect(await reopenedApprovedHandlers['desktop.media.project.head.receipt']!(approved)).toEqual(
+      {
+        ok: true,
+        data: {
+          version: 1,
+          kind: 'found',
+          receipt: { projectId, baseRevision, resultingRevision: receipt.resultingRevision },
+        },
       },
-    });
+    );
     expect(reopened.db.projectHeads.readHead(projectId)?.bundle).toEqual(laterBundle);
     reopened.db.close();
   });
@@ -2812,7 +3260,7 @@ describe('desktop.media channels', () => {
       visual: { ...createLegacyAnimationFixture(), id: 'visual-retirement' },
       lookInstances: { id: 'looks-retirement', schemaVersion: 1, instances: {} },
     } satisfies ProjectDocumentBundle;
-    const initial = await handlers['desktop.media.project.head.put']!({
+    const initial = (await handlers['desktop.media.project.head.put']!({
       version: 1,
       projectId,
       requestKey: 'seed',
@@ -2820,7 +3268,7 @@ describe('desktop.media channels', () => {
       policyDigest: 'policy',
       operationDigest: 'seed-op',
       bundle: initialBundle,
-    }) as { readonly data: { readonly receipt: { readonly resultingRevision: string } } };
+    })) as { readonly data: { readonly receipt: { readonly resultingRevision: string } } };
     const pending = {
       version: 1 as const,
       projectId,
@@ -2844,7 +3292,10 @@ describe('desktop.media channels', () => {
       data: { version: 1, kind: 'request-conflict' },
     });
     expect(
-      await handlers['desktop.media.project.head.receipt']!({ ...pending, operationDigest: 'changed' }),
+      await handlers['desktop.media.project.head.receipt']!({
+        ...pending,
+        operationDigest: 'changed',
+      }),
     ).toEqual({ ok: true, data: { version: 1, kind: 'request-conflict' } });
     expect(
       await handlers['desktop.media.project.head.retire-approved']!({
@@ -2898,7 +3349,10 @@ describe('desktop.media channels', () => {
       data: null,
     });
     expect(
-      await handlers['desktop.media.project.document.get']({ projectId: 'proj-1', revisionId: 'rev-0' }),
+      await handlers['desktop.media.project.document.get']({
+        projectId: 'proj-1',
+        revisionId: 'rev-0',
+      }),
     ).toEqual({ ok: true, data: null });
   });
 
@@ -3265,38 +3719,97 @@ describe('desktop.media channels', () => {
 });
 
 it('reports folder permanent deletion as unsupported rather than purged', async () => {
-  const purgeHead = vi.fn(async () => { throw new ProjectFolderServiceError('folder-purge-unsupported'); });
+  const purgeHead = vi.fn(async () => {
+    throw new ProjectFolderServiceError('folder-purge-unsupported');
+  });
   const { db, handlers } = setup(undefined, undefined, {
     asyncProjectHeads: { purgeHead } as unknown as AsyncProjectHeadPort,
   });
   try {
-    const request = { version: 1, projectId: 'folder', expectedRevision: 'r1', expectedLifecycleGeneration: 1 };
+    const request = {
+      version: 1,
+      projectId: 'folder',
+      expectedRevision: 'r1',
+      expectedLifecycleGeneration: 1,
+    };
     expect(await handlers['desktop.media.project.head.purge'](request)).toEqual({
-      ok: true, data: { version: 1, projectId: 'folder', kind: 'folder-purge-unsupported' },
+      ok: true,
+      data: { version: 1, projectId: 'folder', kind: 'folder-purge-unsupported' },
     });
     expect(purgeHead).toHaveBeenCalledExactlyOnceWith('folder', 'r1', 1);
-  } finally { db.close(); }
+  } finally {
+    db.close();
+  }
 });
 
 it('scopes font IPC to exact requests and verifies worker bytes and upload mode', async () => {
-  const bytes = new Uint8Array([0,1,0,0,0,0,0,0,0,0,0,0]);
+  const bytes = new Uint8Array([0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
   const sha256 = createHash('sha256').update(bytes).digest('hex');
-  const readFont = vi.fn(async () => ({ kind: 'ready', sha256, bytes: bytes.length, mimeType: 'font/ttf', data: bytes }));
+  const readFont = vi.fn(async () => ({
+    kind: 'ready',
+    sha256,
+    bytes: bytes.length,
+    mimeType: 'font/ttf',
+    data: bytes,
+  }));
   const restoreStream = vi.fn(async (_projectId: string, request: FolderRecoveryRequest) =>
-    request.action === 'begin-font-import' ? { kind: 'begun', token: 'a'.repeat(48), revision: request.expectedRevision,
-      sha256: request.sha256, bytes: request.bytes, assetId: request.assetId } : {kind:'unavailable'});
-  const { handlers, db } = setup(undefined, undefined, { folderProjects: { create: async()=>({}), close: async()=>({}), readFont, restoreStream } });
+    request.action === 'begin-font-import'
+      ? {
+          kind: 'begun',
+          token: 'a'.repeat(48),
+          revision: request.expectedRevision,
+          sha256: request.sha256,
+          bytes: request.bytes,
+          assetId: request.assetId,
+        }
+      : { kind: 'unavailable' },
+  );
+  const { handlers, db } = setup(undefined, undefined, {
+    folderProjects: { create: async () => ({}), close: async () => ({}), readFont, restoreStream },
+  });
   try {
     const read = handlers['desktop.media.project.folder.font-read'];
-    expect(await read({version:1,projectId:'project',fontId:'body',path:'C:/secret'})).toMatchObject({ok:false});
-    expect(await read({version:1,projectId:'project',fontId:'https://example.invalid/font'})).toMatchObject({ok:false});
+    expect(
+      await read({ version: 1, projectId: 'project', fontId: 'body', path: 'C:/secret' }),
+    ).toMatchObject({ ok: false });
+    expect(
+      await read({ version: 1, projectId: 'project', fontId: 'https://example.invalid/font' }),
+    ).toMatchObject({ ok: false });
     expect(readFont).not.toHaveBeenCalled();
-    expect(await read({version:1,projectId:'project',fontId:'body'})).toMatchObject({ok:true,data:{kind:'ready',sha256}});
-    bytes[0]=9;
-    expect(await read({version:1,projectId:'project',fontId:'body'})).toEqual({ok:true,data:{kind:'unavailable'}});
-    const request = {action:'begin-font-import',assetId:'folder-import-'+ 'b'.repeat(32),expectedRevision:'r1',sha256,bytes:12,displayName:'font.ttf',mimeType:'font/ttf'};
-    expect(await handlers['desktop.media.project.folder.import-stream']({version:1,projectId:'project',request})).toMatchObject({ok:false});
-    expect(await handlers['desktop.media.project.folder.font-import']({version:1,projectId:'project',request})).toMatchObject({ok:true,data:{kind:'begun',assetId:request.assetId}});
-    expect(restoreStream).toHaveBeenCalledWith('project',request,'font');
-  } finally { db.close(); }
+    expect(await read({ version: 1, projectId: 'project', fontId: 'body' })).toMatchObject({
+      ok: true,
+      data: { kind: 'ready', sha256 },
+    });
+    bytes[0] = 9;
+    expect(await read({ version: 1, projectId: 'project', fontId: 'body' })).toEqual({
+      ok: true,
+      data: { kind: 'unavailable' },
+    });
+    const request = {
+      action: 'begin-font-import',
+      assetId: 'folder-import-' + 'b'.repeat(32),
+      expectedRevision: 'r1',
+      sha256,
+      bytes: 12,
+      displayName: 'font.ttf',
+      mimeType: 'font/ttf',
+    };
+    expect(
+      await handlers['desktop.media.project.folder.import-stream']({
+        version: 1,
+        projectId: 'project',
+        request,
+      }),
+    ).toMatchObject({ ok: false });
+    expect(
+      await handlers['desktop.media.project.folder.font-import']({
+        version: 1,
+        projectId: 'project',
+        request,
+      }),
+    ).toMatchObject({ ok: true, data: { kind: 'begun', assetId: request.assetId } });
+    expect(restoreStream).toHaveBeenCalledWith('project', request, 'font');
+  } finally {
+    db.close();
+  }
 });

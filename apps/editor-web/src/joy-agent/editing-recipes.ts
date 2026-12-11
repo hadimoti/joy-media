@@ -526,8 +526,12 @@ export function assembleSilenceTrimmedRoughCut(
 
   const rate = rational(composition.frameRate.num, composition.frameRate.den);
   const thresholdDb = request.thresholdDb ?? -38;
-  const minSilenceSamples = Math.round(((request.minSilenceDurationMs ?? 300) / 1000) * request.sampleRate);
-  const minKeepSamples = Math.round(((request.minKeepDurationMs ?? 200) / 1000) * request.sampleRate);
+  const minSilenceSamples = Math.round(
+    ((request.minSilenceDurationMs ?? 300) / 1000) * request.sampleRate,
+  );
+  const minKeepSamples = Math.round(
+    ((request.minKeepDurationMs ?? 200) / 1000) * request.sampleRate,
+  );
   const padFrames = request.padFrames ?? 1;
 
   const silence = detectSilence(request.samples, thresholdDb);
@@ -535,7 +539,9 @@ export function assembleSilenceTrimmedRoughCut(
     (region) => region.end - region.start >= minSilenceSamples,
   );
 
-  const totalSourceDurationUs = Math.round((request.samples.length / request.sampleRate) * 1_000_000);
+  const totalSourceDurationUs = Math.round(
+    (request.samples.length / request.sampleRate) * 1_000_000,
+  );
   const maxSourceFrame = Math.max(1, frameIndexAtUs(totalSourceDurationUs, rate));
   const activeSampleIntervals: { readonly start: number; readonly end: number }[] = [];
   let cursor = 0;
@@ -719,7 +725,10 @@ export function assembleSourcedDocumentaryRecipe(
     }
 
     const inFrame = frameIndexAtUs(segment.sourceInUs, rate);
-    const outFrame = Math.max(inFrame + 1, frameIndexAtUs(segment.sourceInUs + segment.durationUs, rate));
+    const outFrame = Math.max(
+      inFrame + 1,
+      frameIndexAtUs(segment.sourceInUs + segment.durationUs, rate),
+    );
     const alignedSourceInUs = frameStartUs(inFrame, rate);
     const alignedSourceOutUs = frameStartUs(outFrame, rate);
     const durationFrames = outFrame - inFrame;

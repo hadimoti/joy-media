@@ -131,7 +131,10 @@ export function commitSynthesizedSpeechToProject(
   // Read project head strictly read-only BEFORE staging any .bin or local_assets rows.
   const head = readSavedProjectHead(databasePath, options.projectId);
   if (head === undefined) {
-    throw new SpeechWorkerError('SOURCE_UNAVAILABLE', `Project '${options.projectId}' was not found`);
+    throw new SpeechWorkerError(
+      'SOURCE_UNAVAILABLE',
+      `Project '${options.projectId}' was not found`,
+    );
   }
 
   const timelineComp = head.bundle.timeline.compositions[head.bundle.timeline.rootCompositionId];
@@ -156,8 +159,7 @@ export function commitSynthesizedSpeechToProject(
       throw new SpeechWorkerError('INCOMPATIBLE_REQUEST', 'startUs must be a non-negative integer');
     }
   }
-  const startUs =
-    options.snapToFrame === false ? rawStartUs : snapUsToFrame(rawStartUs, frameRate);
+  const startUs = options.snapToFrame === false ? rawStartUs : snapUsToFrame(rawStartUs, frameRate);
   const frameIndex = frameIndexAtUs(startUs, frameRate);
   const durationUs = wavInfo.durationUs;
 
@@ -515,7 +517,8 @@ function readStoredOperationReceipt(
         | undefined;
       if (retired !== undefined) {
         if (
-          (lookup.expectedRevision !== undefined && retired.base_revision !== lookup.expectedRevision) ||
+          (lookup.expectedRevision !== undefined &&
+            retired.base_revision !== lookup.expectedRevision) ||
           retired.policy_digest_hash !== policyHash ||
           retired.operation_digest_hash !== opHash
         ) {
@@ -572,7 +575,9 @@ function resolveReplayedTrackId(
     return take['trackId'];
   }
   const comp = visual.compositions[visual.rootCompositionId];
-  const track = comp?.tracks.find((candidate) => candidate.clips.some((clip) => clip.id === clipId));
+  const track = comp?.tracks.find((candidate) =>
+    candidate.clips.some((clip) => clip.id === clipId),
+  );
   return track?.id ?? fallbackTrackId ?? 'Audio-1';
 }
 
@@ -652,8 +657,7 @@ function registerSpeechLocalAsset(
     const existing = db
       .prepare('SELECT sha256, bytes, internal FROM local_assets WHERE asset_id = ?')
       .get(asset.assetId) as
-      | { readonly sha256: string; readonly bytes: number; readonly internal: number }
-      | undefined;
+      { readonly sha256: string; readonly bytes: number; readonly internal: number } | undefined;
     const descriptorJson = JSON.stringify({
       mimeType: 'audio/wav',
       durationUs: asset.durationUs,
@@ -713,10 +717,9 @@ function compensateStagedSpeechAsset(
       const db = new DatabaseSync(databasePath);
       try {
         db.exec('PRAGMA busy_timeout = 5000');
-        db.prepare('DELETE FROM local_assets WHERE asset_id = ? AND sha256 = ? AND internal = 0').run(
-          cleanup.assetId,
-          cleanup.sha256,
-        );
+        db.prepare(
+          'DELETE FROM local_assets WHERE asset_id = ? AND sha256 = ? AND internal = 0',
+        ).run(cleanup.assetId, cleanup.sha256);
       } finally {
         db.close();
       }
@@ -820,7 +823,9 @@ function selectOrCreateAudioTrack(
   const visualById = new Map(visualTracks.map((track) => [track.id, track]));
   const isAudioTrack = (classic: Track, visual: TrackV1 | undefined) =>
     classic.family === 'audio' || visual?.family === 'audio' || visual?.kind === 'audio';
-  const hasOverlap = (clips: readonly { readonly startUs: number; readonly durationUs: number }[]) =>
+  const hasOverlap = (
+    clips: readonly { readonly startUs: number; readonly durationUs: number }[],
+  ) =>
     clips.some(
       (clip) => startUs < clip.startUs + clip.durationUs && clip.startUs < startUs + durationUs,
     );
@@ -884,8 +889,7 @@ function selectOrCreateAudioTrack(
     ...visualTracks.map((t) => t.id),
     ...deckRows.map((row) => row.trackId),
   ]);
-  let audioIndex =
-    timelineTracks.filter((t) => isAudioTrack(t, visualById.get(t.id))).length + 1;
+  let audioIndex = timelineTracks.filter((t) => isAudioTrack(t, visualById.get(t.id))).length + 1;
   while (usedIds.has(`Audio-${audioIndex}`)) audioIndex += 1;
   const trackId = `Audio-${audioIndex}`;
   const trackName = `Audio ${audioIndex}`;

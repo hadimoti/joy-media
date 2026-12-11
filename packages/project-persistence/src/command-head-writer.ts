@@ -8,7 +8,11 @@ import {
 } from '@joy-media/commands';
 import type { CommandEnvelope, SpikeCommand } from '@joy-media/commands';
 import { projectCommandTimeline as projectTrackColor } from './project-command-projection.js';
-import { ProjectHeadRequestConflictError, StaleProjectHeadError, readSavedProjectOperationReceiptFromDatabase } from './project-head-store.js';
+import {
+  ProjectHeadRequestConflictError,
+  StaleProjectHeadError,
+  readSavedProjectOperationReceiptFromDatabase,
+} from './project-head-store.js';
 import type {
   ProjectHeadCommitRequest,
   ProjectHeadReceipt,
@@ -38,7 +42,10 @@ export function readExactSqliteProjectCommandReceipt(
   const metadata = snapshotMetadata(envelope);
   const command = JSON.parse(canonicalJson(envelope.command)) as SpikeCommand;
   validateCommandEnvelope({ ...metadata, command });
-  return readSavedProjectOperationReceiptFromDatabase(database, operationIdentity(metadata, { kind: 'apply', command }));
+  return readSavedProjectOperationReceiptFromDatabase(
+    database,
+    operationIdentity(metadata, { kind: 'apply', command }),
+  );
 }
 
 /** The caller must establish folder binding and admission before checking a receipt. */
@@ -51,8 +58,13 @@ export function readSqliteProjectCommandReceipt(
   const oldCommand = JSON.parse(canonicalJson(envelope.command, false)) as SpikeCommand;
   const command = JSON.parse(canonicalJson(oldCommand)) as SpikeCommand;
   validateCommandEnvelope({ ...request, command });
-  return resolveCommandReceipt(store, request, oldCommand, command,
-    operationIdentity(request, { kind: 'apply', command }));
+  return resolveCommandReceipt(
+    store,
+    request,
+    oldCommand,
+    command,
+    operationIdentity(request, { kind: 'apply', command }),
+  );
 }
 
 /** Apply a command once, recording its inverse and receipt with the SQLite head. */
@@ -90,8 +102,11 @@ export function executeSqliteProjectCommand(
   const undone = applyRecordedTransaction(applied.project, record, 'undo');
   const redone = applyRecordedTransaction(undone, record, 'redo');
   if (
-    canonicalJson(projectTrackColor(resultBundle, undone, inverse)) !== canonicalJson(head.bundle) ||
-    canonicalJson(projectTrackColor(projectTrackColor(resultBundle, undone, inverse), redone, command)) !== canonicalJson(resultBundle)
+    canonicalJson(projectTrackColor(resultBundle, undone, inverse)) !==
+      canonicalJson(head.bundle) ||
+    canonicalJson(
+      projectTrackColor(projectTrackColor(resultBundle, undone, inverse), redone, command),
+    ) !== canonicalJson(resultBundle)
   ) {
     throw new CommandError('COMMAND_HISTORY_INVERSE_MISMATCH', 'command cannot be undone exactly');
   }
@@ -255,7 +270,14 @@ function changeHistory(
     direction,
   );
   return store.commitWithUndo(
-    { ...identity, bundle: projectTrackColor(head.bundle, timeline, direction === 'undo' ? entry.inverse : entry.command) },
+    {
+      ...identity,
+      bundle: projectTrackColor(
+        head.bundle,
+        timeline,
+        direction === 'undo' ? entry.inverse : entry.command,
+      ),
+    },
     { kind: direction, position: entry.position },
   );
 }

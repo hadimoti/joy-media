@@ -37,8 +37,12 @@ export class PrivateFolderCommandCoordinator {
   private readonly attempts = new Map<string, Attempt>();
 
   constructor(config: { readonly catalogPath: string; readonly projectsRoot: string }) {
-    if (!isAbsolute(config.catalogPath) || normalize(config.catalogPath) !== config.catalogPath ||
-        !isAbsolute(config.projectsRoot) || normalize(config.projectsRoot) !== config.projectsRoot)
+    if (
+      !isAbsolute(config.catalogPath) ||
+      normalize(config.catalogPath) !== config.catalogPath ||
+      !isAbsolute(config.projectsRoot) ||
+      normalize(config.projectsRoot) !== config.projectsRoot
+    )
       throw new Error('Invalid private folder coordinator configuration');
     // Copy configuration so later caller mutation cannot redirect a worker.
     this.config = { catalogPath: config.catalogPath, projectsRoot: config.projectsRoot };
@@ -73,13 +77,19 @@ export class PrivateFolderCommandCoordinator {
   async dispatch(projectId: string, token: string): Promise<DispatchResult> {
     const record = this.pending.read(projectId);
     const previous = this.attempts.get(projectId);
-    if (record === undefined || record.state !== 'staged-unsent' || record.token !== token ||
-        (previous !== undefined && (previous.active || !previous.exited))) return { kind: 'blocked' };
+    if (
+      record === undefined ||
+      record.state !== 'staged-unsent' ||
+      record.token !== token ||
+      (previous !== undefined && (previous.active || !previous.exited))
+    )
+      return { kind: 'blocked' };
 
     // Nothing may be sent if this durable claim fails or has an ambiguous outcome.
     // A previous, completed record's witness must never authorize this record.
     this.attempts.delete(projectId);
-    if (!this.pending.beginDispatch(projectId, token, record.serializedRequest)) return { kind: 'blocked' };
+    if (!this.pending.beginDispatch(projectId, token, record.serializedRequest))
+      return { kind: 'blocked' };
     return this.startAttempt(record);
   }
 
@@ -89,8 +99,13 @@ export class PrivateFolderCommandCoordinator {
     if (previous === undefined || previous.token !== token || previous.active || !previous.exited)
       return { kind: 'blocked' };
     const record = this.pending.read(projectId);
-    if (record === undefined || record.state !== 'dispatch-uncertain' || record.token !== token ||
-        record.serializedRequest !== previous.serializedRequest) return { kind: 'blocked' };
+    if (
+      record === undefined ||
+      record.state !== 'dispatch-uncertain' ||
+      record.token !== token ||
+      record.serializedRequest !== previous.serializedRequest
+    )
+      return { kind: 'blocked' };
 
     // Consume this witness before starting the next attempt. If creating or
     // observing that worker fails, the older exit cannot authorize another try.
@@ -106,21 +121,28 @@ export class PrivateFolderCommandCoordinator {
     try {
       if (attempt.client === undefined) await attempt.worker.terminate();
       else await attempt.client.shutdown();
-    } catch { /* only an observed exit establishes that the worker stopped */ }
+    } catch {
+      /* only an observed exit establishes that the worker stopped */
+    }
     return attempt.exited;
   }
 
   /** Acknowledgement is separate and bound to the exact receipt the caller saw. */
   acknowledge(projectId: string, token: string, serializedResponse: string): boolean {
     const record = this.pending.read(projectId);
-    if (record === undefined || record.state !== 'confirmed' || record.token !== token ||
-        record.serializedResponse !== serializedResponse) return false;
+    if (
+      record === undefined ||
+      record.state !== 'confirmed' ||
+      record.token !== token ||
+      record.serializedResponse !== serializedResponse
+    )
+      return false;
     return this.pending.acknowledge(projectId, token, record.serializedRequest);
   }
 
   /** The host must explicitly stop workers before discarding their witnesses. */
   close(): void {
-    if ([...this.attempts.values()].some(attempt => attempt.active || !attempt.exited))
+    if ([...this.attempts.values()].some((attempt) => attempt.active || !attempt.exited))
       throw new Error('Project folder command workers have not exited');
     this.catalog.close();
   }
@@ -128,15 +150,21 @@ export class PrivateFolderCommandCoordinator {
   private startAttempt(record: PendingRecord): Promise<DispatchResult> {
     let worker: Worker;
     try {
-      worker = new Worker(new URL('./project-folder-worker.js', import.meta.url), { workerData: this.config });
+      worker = new Worker(new URL('./project-folder-worker.js', import.meta.url), {
+        workerData: this.config,
+      });
     } catch {
       // The committed claim remains uncertain; no worker identity can be inferred.
       return Promise.resolve({ kind: 'uncertain' });
     }
 
     const attempt: Attempt = {
-      projectId: record.projectId, token: record.token, serializedRequest: record.serializedRequest,
-      worker, active: true, exited: false,
+      projectId: record.projectId,
+      token: record.token,
+      serializedRequest: record.serializedRequest,
+      worker,
+      active: true,
+      exited: false,
     };
     // Retain even an unobservable worker so close cannot discard it as stopped.
     this.attempts.set(record.projectId, attempt);
@@ -146,11 +174,17 @@ export class PrivateFolderCommandCoordinator {
     } catch {
       // No command was sent. Without a witness, neither retry nor close is safe.
       attempt.active = false;
-      try { void worker.terminate().catch(() => undefined); } catch { /* no exit proof */ }
+      try {
+        void worker.terminate().catch(() => undefined);
+      } catch {
+        /* no exit proof */
+      }
       return Promise.resolve({ kind: 'uncertain' });
     }
     attempt.client = observed.client;
-    void observed.exited.then(() => { attempt.exited = true; });
+    void observed.exited.then(() => {
+      attempt.exited = true;
+    });
     return this.send(attempt, observed.client);
   }
 
@@ -160,12 +194,22 @@ export class PrivateFolderCommandCoordinator {
       const serializedResponse = JSON.stringify(response);
       // A worker message with undefined fields or other lossy JSON data must not
       // be normalized into a valid-looking receipt by serialization.
-      if (typeof serializedResponse !== 'string' || Buffer.byteLength(serializedResponse, 'utf8') > 8 * 1024 ||
-          !isDeepStrictEqual(JSON.parse(serializedResponse), response))
+      if (
+        typeof serializedResponse !== 'string' ||
+        Buffer.byteLength(serializedResponse, 'utf8') > 8 * 1024 ||
+        !isDeepStrictEqual(JSON.parse(serializedResponse), response)
+      )
         return { kind: 'uncertain' };
       // The catalog validates the transport ID, bound project and base revision,
       // receipt shape, and durable confirmation against this exact request.
-      if (!this.pending.confirm(attempt.projectId, attempt.token, attempt.serializedRequest, serializedResponse))
+      if (
+        !this.pending.confirm(
+          attempt.projectId,
+          attempt.token,
+          attempt.serializedRequest,
+          serializedResponse,
+        )
+      )
         return { kind: 'uncertain' };
       return { kind: 'confirmed', serializedResponse };
     } catch {

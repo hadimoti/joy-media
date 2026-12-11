@@ -89,7 +89,10 @@ describe('Worker-owned observation review transfer', () => {
     f.transfer.grantUserApprovedConsent(grant());
     expect(f.transfer.cancel('other-run')).toBe(false);
     expect(f.transfer.cancel('run-1')).toBe(true);
-    await expect(f.transfer.send(request())).resolves.toEqual({ ok: false, code: 'consent-denied' });
+    await expect(f.transfer.send(request())).resolves.toEqual({
+      ok: false,
+      code: 'consent-denied',
+    });
     expect(f.sendApprovedImageObservation).not.toHaveBeenCalled();
   });
 
@@ -100,9 +103,15 @@ describe('Worker-owned observation review transfer', () => {
     try {
       f.transfer.grantUserApprovedConsent(grant(now + 100));
       clock.mockReturnValue(now + 100);
-      await expect(f.transfer.send(request())).resolves.toEqual({ ok: false, code: 'consent-denied' });
+      await expect(f.transfer.send(request())).resolves.toEqual({
+        ok: false,
+        code: 'consent-denied',
+      });
       clock.mockReturnValue(now);
-      await expect(f.transfer.send(request())).resolves.toEqual({ ok: false, code: 'consent-denied' });
+      await expect(f.transfer.send(request())).resolves.toEqual({
+        ok: false,
+        code: 'consent-denied',
+      });
       expect(f.sendApprovedImageObservation).not.toHaveBeenCalled();
     } finally {
       clock.mockRestore();
@@ -112,21 +121,37 @@ describe('Worker-owned observation review transfer', () => {
   it('does not revive a grant after a failed replacement or aborted request', async () => {
     const f = fixture();
     f.transfer.grantUserApprovedConsent(grant());
-    expect(() => f.transfer.grantUserApprovedConsent({ ...grant(), modalities: ['video'] })).toThrow();
-    await expect(f.transfer.send(request())).resolves.toEqual({ ok: false, code: 'consent-denied' });
+    expect(() =>
+      f.transfer.grantUserApprovedConsent({ ...grant(), modalities: ['video'] }),
+    ).toThrow();
+    await expect(f.transfer.send(request())).resolves.toEqual({
+      ok: false,
+      code: 'consent-denied',
+    });
     f.transfer.grantUserApprovedConsent(grant());
     const controller = new AbortController();
     controller.abort();
-    await expect(f.transfer.send(request(controller.signal))).resolves.toEqual({ ok: false, code: 'cancelled' });
-    await expect(f.transfer.send(request())).resolves.toEqual({ ok: false, code: 'consent-denied' });
+    await expect(f.transfer.send(request(controller.signal))).resolves.toEqual({
+      ok: false,
+      code: 'cancelled',
+    });
+    await expect(f.transfer.send(request())).resolves.toEqual({
+      ok: false,
+      code: 'consent-denied',
+    });
     expect(f.sendApprovedImageObservation).not.toHaveBeenCalled();
   });
 
   it('aborts an in-flight Worker request and ignores its late success', async () => {
     const f = fixture();
-    let finish: ((value: Awaited<ReturnType<JoyAgentEngineClient['sendApprovedImageObservation']>>) => void) | undefined;
+    let finish:
+      | ((value: Awaited<ReturnType<JoyAgentEngineClient['sendApprovedImageObservation']>>) => void)
+      | undefined;
     f.sendApprovedImageObservation.mockImplementationOnce(
-      () => new Promise((resolve) => { finish = resolve; }),
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
     );
     f.transfer.grantUserApprovedConsent(grant());
     const pending = f.transfer.send(request());
@@ -134,7 +159,11 @@ describe('Worker-owned observation review transfer', () => {
     expect(workerRequest.signal?.aborted).toBe(false);
     expect(f.transfer.cancel('run-1')).toBe(true);
     expect(workerRequest.signal?.aborted).toBe(true);
-    finish?.({ ok: true, requestBytes: 1, analysis: { text: 'late', submittedEvidenceIds: ['frame-1'] } });
+    finish?.({
+      ok: true,
+      requestBytes: 1,
+      analysis: { text: 'late', submittedEvidenceIds: ['frame-1'] },
+    });
     await expect(pending).resolves.toEqual({ ok: false, code: 'cancelled' });
     expect(f.markReviewed).not.toHaveBeenCalled();
   });

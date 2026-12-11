@@ -3,8 +3,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createEmptyEditorProject, emptyLookInstancesDocument, type JoyProjectV1 } from '@joy-media/project-schema';
-import { createProjectFolder, SqliteProjectHeadStore, withProjectFolderOperation } from '@joy-media/project-persistence/desktop';
+import {
+  createEmptyEditorProject,
+  emptyLookInstancesDocument,
+  type JoyProjectV1,
+} from '@joy-media/project-schema';
+import {
+  createProjectFolder,
+  SqliteProjectHeadStore,
+  withProjectFolderOperation,
+} from '@joy-media/project-persistence/desktop';
 import { parseSrt } from '@joy-media/captions-core';
 import { runCli } from '../cli.js';
 import { createDefaultProject, saveProject } from '../utils/project-loader.js';
@@ -22,13 +30,21 @@ describe('project show native/legacy precedence', () => {
     const database = join(root, 'native profile.sqlite3');
     const id = 'native-package-import';
     const { timeline, visual } = createEmptyEditorProject({
-      projectId: id, title: 'Imported editable package', now: '2026-01-01T00:00:00.000Z',
-      width: 640, height: 360, fps: 30, exportPreset: 'custom',
+      projectId: id,
+      title: 'Imported editable package',
+      now: '2026-01-01T00:00:00.000Z',
+      width: 640,
+      height: 360,
+      fps: 30,
+      exportPreset: 'custom',
     });
     const store = new SqliteProjectHeadStore(database);
     const saved = store.commit({
-      projectId: id, requestKey: 'initial-native', expectedRevision: null,
-      policyDigest: 'test', operationDigest: 'test-native-show',
+      projectId: id,
+      requestKey: 'initial-native',
+      expectedRevision: null,
+      policyDigest: 'test',
+      operationDigest: 'test-native-show',
       bundle: { timeline, visual, lookInstances: emptyLookInstancesDocument(id) },
     });
     store.close();
@@ -37,9 +53,17 @@ describe('project show native/legacy precedence', () => {
     expect(await runCli(['project', 'show', id, '--sqlite-path', database, '--json'])).toBe(0);
     expect(output).toHaveBeenCalledTimes(1);
     expect(JSON.parse(String(output.mock.calls[0]?.[0]))).toMatchObject({
-      id, title: 'Imported editable package', revision: saved.resultingRevision,
-      source: 'native', width: 640, height: 360, assetCount: 0,
-      tracks: [{ id: 'track-0', family: 'visual' }, { id: 'track-1', family: 'audio' }],
+      id,
+      title: 'Imported editable package',
+      revision: saved.resultingRevision,
+      source: 'native',
+      width: 640,
+      height: 360,
+      assetCount: 0,
+      tracks: [
+        { id: 'track-0', family: 'visual' },
+        { id: 'track-1', family: 'audio' },
+      ],
     });
     expect(readFileSync(database)).toEqual(before);
   });
@@ -51,23 +75,34 @@ describe('project show native/legacy precedence', () => {
     const legacy = createDefaultProject('Legacy supported');
     saveProject(legacy, { source: 'sqlite', path: database, revision: 0 });
     const output = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
-    expect(await runCli(['project', 'show', legacy.id, '--sqlite-path', database, '--json'])).toBe(0);
+    expect(await runCli(['project', 'show', legacy.id, '--sqlite-path', database, '--json'])).toBe(
+      0,
+    );
     expect(JSON.parse(String(output.mock.calls.at(-1)?.[0]))).toMatchObject({
-      id: legacy.id, title: 'Legacy supported', source: 'sqlite',
+      id: legacy.id,
+      title: 'Legacy supported',
+      source: 'sqlite',
     });
     const cwd = process.cwd();
     try {
       process.chdir(root);
-      expect(await runCli(['project', 'show', legacy.id, '--sqlite-path', 'profile.sqlite3', '--json'])).toBe(0);
+      expect(
+        await runCli(['project', 'show', legacy.id, '--sqlite-path', 'profile.sqlite3', '--json']),
+      ).toBe(0);
       expect(JSON.parse(String(output.mock.calls.at(-1)?.[0]))).toMatchObject({
-        id: legacy.id, source: 'sqlite', path: 'profile.sqlite3',
+        id: legacy.id,
+        source: 'sqlite',
+        path: 'profile.sqlite3',
       });
-    } finally { process.chdir(cwd); }
+    } finally {
+      process.chdir(cwd);
+    }
     const file = join(root, 'standalone.json');
     writeFileSync(file, JSON.stringify(legacy));
     expect(await runCli(['project', 'show', file, '--sqlite-path', database, '--json'])).toBe(0);
     expect(JSON.parse(String(output.mock.calls.at(-1)?.[0]))).toMatchObject({
-      id: legacy.id, source: 'file',
+      id: legacy.id,
+      source: 'file',
     });
   });
 
@@ -80,16 +115,26 @@ describe('project show native/legacy precedence', () => {
     try {
       for (const id of [...files, 'missing.json']) {
         const { timeline, visual } = createEmptyEditorProject({
-          projectId: id, title: 'Native collision', now: '2026-01-01T00:00:00.000Z',
-          width: 640, height: 360, fps: 30, exportPreset: 'custom',
+          projectId: id,
+          title: 'Native collision',
+          now: '2026-01-01T00:00:00.000Z',
+          width: 640,
+          height: 360,
+          fps: 30,
+          exportPreset: 'custom',
         });
         store.commit({
-          projectId: id, requestKey: 'seed-' + id, expectedRevision: null,
-          policyDigest: 'test', operationDigest: 'seed',
+          projectId: id,
+          requestKey: 'seed-' + id,
+          expectedRevision: null,
+          policyDigest: 'test',
+          operationDigest: 'seed',
           bundle: { timeline, visual, lookInstances: emptyLookInstancesDocument(id) },
         });
       }
-    } finally { store.close(); }
+    } finally {
+      store.close();
+    }
     const standalone = createDefaultProject('Explicit file wins');
     for (const file of files) writeFileSync(join(root, file), JSON.stringify(standalone));
     const before = readFileSync(database);
@@ -99,14 +144,24 @@ describe('project show native/legacy precedence', () => {
     try {
       process.chdir(root);
       for (const file of files) {
-        expect(await runCli(['project', 'show', file, '--sqlite-path', database, '--json'])).toBe(0);
+        expect(await runCli(['project', 'show', file, '--sqlite-path', database, '--json'])).toBe(
+          0,
+        );
         expect(JSON.parse(String(output.mock.calls.at(-1)?.[0]))).toMatchObject({
-          id: standalone.id, title: 'Explicit file wins', source: 'file',
+          id: standalone.id,
+          title: 'Explicit file wins',
+          source: 'file',
         });
       }
-      expect(await runCli(['project', 'show', 'missing.json', '--sqlite-path', database, '--json'])).toBe(1);
-      expect(JSON.parse(String(output.mock.calls.at(-1)?.[0]))).toMatchObject({ code: 'PROJECT_NOT_FOUND' });
-    } finally { process.chdir(cwd); }
+      expect(
+        await runCli(['project', 'show', 'missing.json', '--sqlite-path', database, '--json']),
+      ).toBe(1);
+      expect(JSON.parse(String(output.mock.calls.at(-1)?.[0]))).toMatchObject({
+        code: 'PROJECT_NOT_FOUND',
+      });
+    } finally {
+      process.chdir(cwd);
+    }
     expect(readFileSync(database)).toEqual(before);
   });
 
@@ -118,12 +173,21 @@ describe('project show native/legacy precedence', () => {
       const database = join(root, 'profile.sqlite3');
       const id = 'paired-show-project';
       const { timeline, visual } = createEmptyEditorProject({
-        projectId: id, title: 'Paired documents', now: '2026-01-01T00:00:00.000Z',
-        width: 640, height: 360, fps: 30, exportPreset: 'custom',
+        projectId: id,
+        title: 'Paired documents',
+        now: '2026-01-01T00:00:00.000Z',
+        width: 640,
+        height: 360,
+        fps: 30,
+        exportPreset: 'custom',
       });
       const mirrored = {
-        id: 'editable-clip', kind: 'video' as const, assetId: 'test-media',
-        startUs: 100_000, durationUs: 500_000, sourceInUs: 0,
+        id: 'editable-clip',
+        kind: 'video' as const,
+        assetId: 'test-media',
+        startUs: 100_000,
+        durationUs: 500_000,
+        sourceInUs: 0,
       };
       // IDs are unique inside each document, but can name distinct clips
       // across the independently validated editable and visual documents.
@@ -138,12 +202,20 @@ describe('project show native/legacy precedence', () => {
           root: {
             ...timeline.compositions.root!,
             tracks: timeline.compositions.root!.tracks.map((track) =>
-              track.id === 'track-0' ? { ...track, clips: [mirrored, captionCollision, crossTrackCollision, sourceCollision] } : track),
+              track.id === 'track-0'
+                ? {
+                    ...track,
+                    clips: [mirrored, captionCollision, crossTrackCollision, sourceCollision],
+                  }
+                : track,
+            ),
           },
         },
       };
-      const caption = parseSrt('1\n00:00:00,000 --> 00:00:00,500\nCaption fixture\n',
-        { documentId: 'caption-doc', language: 'en' }).document;
+      const caption = parseSrt('1\n00:00:00,000 --> 00:00:00,500\nCaption fixture\n', {
+        documentId: 'caption-doc',
+        language: 'en',
+      }).document;
       const visualRoot = visual.compositions.root!;
       const extra = { ...mirrored, id: 'visual-only-clip', startUs: 2_000_000 };
       const onSharedTrack = { ...mirrored, id: 'visual-shared-track-clip', startUs: 3_000_000 };
@@ -161,26 +233,60 @@ describe('project show native/legacy precedence', () => {
             tracks: [
               ...visualRoot.tracks.map((track) => ({
                 ...track,
-                clips: [{
-                  id: 'caption-only-clip', kind: 'caption' as const,
-                  captionDocumentId: caption.id, startUs: 1_000_000, durationUs: 500_000,
-                }],
+                clips: [
+                  {
+                    id: 'caption-only-clip',
+                    kind: 'caption' as const,
+                    captionDocumentId: caption.id,
+                    startUs: 1_000_000,
+                    durationUs: 500_000,
+                  },
+                ],
               })),
-              { id: 'track-0', kind: 'video', name: 'Visual mirror', order: 1, enabled: true,
-                locked: false, clips: [{ ...mirrored, startUs: 900_000 }, onSharedTrack, differentSource] },
-              { id: 'visual-only-track', kind: 'video', name: 'Visual-only', order: 5,
-                enabled: true, locked: false, clips: [extra] },
-              { id: 'empty-placeholder', kind: 'video', name: 'Empty', order: 6,
-                enabled: true, locked: false, clips: [] },
+              {
+                id: 'track-0',
+                kind: 'video',
+                name: 'Visual mirror',
+                order: 1,
+                enabled: true,
+                locked: false,
+                clips: [{ ...mirrored, startUs: 900_000 }, onSharedTrack, differentSource],
+              },
+              {
+                id: 'visual-only-track',
+                kind: 'video',
+                name: 'Visual-only',
+                order: 5,
+                enabled: true,
+                locked: false,
+                clips: [extra],
+              },
+              {
+                id: 'empty-placeholder',
+                kind: 'video',
+                name: 'Empty',
+                order: 6,
+                enabled: true,
+                locked: false,
+                clips: [],
+              },
             ],
           },
         },
       };
-      const commit = (store: SqliteProjectHeadStore) => store.commit({
-        projectId: id, requestKey: 'paired', expectedRevision: null,
-        policyDigest: 'test', operationDigest: 'seed',
-        bundle: { timeline: editable, visual: visualDocument, lookInstances: emptyLookInstancesDocument(id) },
-      });
+      const commit = (store: SqliteProjectHeadStore) =>
+        store.commit({
+          projectId: id,
+          requestKey: 'paired',
+          expectedRevision: null,
+          policyDigest: 'test',
+          operationDigest: 'seed',
+          bundle: {
+            timeline: editable,
+            visual: visualDocument,
+            lookInstances: emptyLookInstancesDocument(id),
+          },
+        });
       let folderPath: string | undefined;
       let revision: string;
       if (mode === 'folder') {
@@ -191,24 +297,45 @@ describe('project show native/legacy precedence', () => {
         try {
           const result = await withProjectFolderOperation(created.value, id, true, (db) => {
             const store = new SqliteProjectHeadStore({ database: db });
-            try { return commit(store); } finally { store.close(); }
+            try {
+              return commit(store);
+            } finally {
+              store.close();
+            }
           });
           expect(result.ok).toBe(true);
           if (!result.ok) throw new Error(result.message);
           revision = result.value.resultingRevision;
-        } finally { await created.value.close(); }
+        } finally {
+          await created.value.close();
+        }
       } else {
         const store = new SqliteProjectHeadStore(database);
-        try { revision = commit(store).resultingRevision; } finally { store.close(); }
+        try {
+          revision = commit(store).resultingRevision;
+        } finally {
+          store.close();
+        }
       }
       const output = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
-      const args = ['project', 'show', id, '--sqlite-path', database, '--json',
-        ...(folderPath ? ['--project-folder', folderPath] : [])];
+      const args = [
+        'project',
+        'show',
+        id,
+        '--sqlite-path',
+        database,
+        '--json',
+        ...(folderPath ? ['--project-folder', folderPath] : []),
+      ];
       expect(await runCli(args)).toBe(0);
       const summary = JSON.parse(String(output.mock.calls.at(-1)?.[0]));
       expect(summary).toMatchObject({ id, revision, source: mode, assetCount: 2 });
-      expect(summary.tracks.map((track: { id: string }) => track.id)).toEqual(
-        ['track-0', 'track-1', 'caption-track', 'visual-only-track']);
+      expect(summary.tracks.map((track: { id: string }) => track.id)).toEqual([
+        'track-0',
+        'track-1',
+        'caption-track',
+        'visual-only-track',
+      ]);
       expect(summary.tracks[0].clips).toMatchObject([
         { id: mirrored.id, startUs: mirrored.startUs, durationUs: mirrored.durationUs },
         { id: captionCollision.id, assetId: 'test-media', startUs: captionCollision.startUs },
@@ -217,8 +344,12 @@ describe('project show native/legacy precedence', () => {
         { id: onSharedTrack.id, startUs: onSharedTrack.startUs },
         { id: differentSource.id, assetId: 'other-media', startUs: differentSource.startUs },
       ]);
-      expect(summary.tracks[2].clips).toMatchObject([{ id: 'caption-only-clip', assetId: null, startUs: 1_000_000 }]);
-      expect(summary.tracks[3].clips).toMatchObject([{ id: extra.id, assetId: 'test-media', startUs: extra.startUs }]);
+      expect(summary.tracks[2].clips).toMatchObject([
+        { id: 'caption-only-clip', assetId: null, startUs: 1_000_000 },
+      ]);
+      expect(summary.tracks[3].clips).toMatchObject([
+        { id: extra.id, assetId: 'test-media', startUs: extra.startUs },
+      ]);
       if (mode === 'folder') expect(existsSync(database)).toBe(false);
     },
   );
@@ -229,26 +360,39 @@ describe('project show native/legacy precedence', () => {
     const database = join(root, 'native.sqlite3');
     const id = 'native-lifecycle';
     const { timeline, visual } = createEmptyEditorProject({
-      projectId: id, title: 'Lifecycle project', now: '2026-01-01T00:00:00.000Z',
-      width: 800, height: 600, fps: 30, exportPreset: 'custom',
+      projectId: id,
+      title: 'Lifecycle project',
+      now: '2026-01-01T00:00:00.000Z',
+      width: 800,
+      height: 600,
+      fps: 30,
+      exportPreset: 'custom',
     });
     const store = new SqliteProjectHeadStore(database);
     const saved = store.commit({
-      projectId: id, requestKey: 'initial', expectedRevision: null,
-      policyDigest: 'test', operationDigest: 'seed',
+      projectId: id,
+      requestKey: 'initial',
+      expectedRevision: null,
+      policyDigest: 'test',
+      operationDigest: 'seed',
       bundle: { timeline, visual, lookInstances: emptyLookInstancesDocument(id) },
     });
     store.transitionProjectLifecycle({
-      action: 'trash', projectId: id, requestKey: 'trash',
-      expectedRevision: saved.resultingRevision, expectedGeneration: 0,
-      policyDigest: 'test', operationDigest: 'trash',
+      action: 'trash',
+      projectId: id,
+      requestKey: 'trash',
+      expectedRevision: saved.resultingRevision,
+      expectedGeneration: 0,
+      policyDigest: 'test',
+      operationDigest: 'trash',
     });
     store.close();
     const output = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
     vi.spyOn(process.stderr, 'write').mockReturnValue(true);
     expect(await runCli(['project', 'show', id, '--sqlite-path', database, '--json'])).toBe(1);
     expect(JSON.parse(String(output.mock.calls.at(-1)?.[0]))).toMatchObject({
-      type: 'error', code: 'PROJECT_TRASHED',
+      type: 'error',
+      code: 'PROJECT_TRASHED',
     });
     const db = new DatabaseSync(database);
     try {
@@ -258,7 +402,8 @@ describe('project show native/legacy precedence', () => {
     }
     expect(await runCli(['project', 'show', id, '--sqlite-path', database, '--json'])).toBe(1);
     expect(JSON.parse(String(output.mock.calls.at(-1)?.[0]))).toMatchObject({
-      type: 'error', code: 'PROJECT_LIFECYCLE_UNSUPPORTED',
+      type: 'error',
+      code: 'PROJECT_LIFECYCLE_UNSUPPORTED',
     });
   });
 
@@ -268,9 +413,12 @@ describe('project show native/legacy precedence', () => {
     const database = join(root, 'missing', 'profile.sqlite3');
     const output = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
     vi.spyOn(process.stderr, 'write').mockReturnValue(true);
-    expect(await runCli(['project', 'show', 'unknown-native', '--sqlite-path', database, '--json'])).toBe(1);
+    expect(
+      await runCli(['project', 'show', 'unknown-native', '--sqlite-path', database, '--json']),
+    ).toBe(1);
     expect(JSON.parse(String(output.mock.calls[0]?.[0]))).toMatchObject({
-      type: 'error', code: 'PROJECT_NOT_FOUND',
+      type: 'error',
+      code: 'PROJECT_NOT_FOUND',
     });
     expect(existsSync(database)).toBe(false);
   });

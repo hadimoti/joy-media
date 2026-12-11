@@ -204,10 +204,12 @@ describe('EXT-03-T1 connector consent, allowlists, revocation, and redaction', (
       allowed: false,
       code: 'connector/path-denied',
     });
-    expect(guard.evaluateUrl('https://api.dropboxapi.com/2/files/../account/delete')).toMatchObject({
-      allowed: false,
-      code: 'connector/path-denied',
-    });
+    expect(guard.evaluateUrl('https://api.dropboxapi.com/2/files/../account/delete')).toMatchObject(
+      {
+        allowed: false,
+        code: 'connector/path-denied',
+      },
+    );
     expect(guard.evaluateUrl('https://api.dropboxapi.com/2/files/%2e%2e/account')).toMatchObject({
       allowed: false,
       code: 'connector/path-denied',
@@ -249,10 +251,12 @@ describe('EXT-03-T1 connector consent, allowlists, revocation, and redaction', (
       expect(remoteGuard.evaluateUrl(badUrl).allowed, badUrl).toBe(false);
     }
 
-    expect(remoteGuard.evaluateUrl('https://user:secret@api.canva.com/v1/designs/1')).toMatchObject({
-      allowed: false,
-      code: 'connector/credential-url-denied',
-    });
+    expect(remoteGuard.evaluateUrl('https://user:secret@api.canva.com/v1/designs/1')).toMatchObject(
+      {
+        allowed: false,
+        code: 'connector/credential-url-denied',
+      },
+    );
 
     // Explicit allowLoopbackFixture permits ONLY literal 127.0.0.1 / [::1] while still refusing private/internal hosts.
     const loopbackAllowed = evaluateConnectorEndpoint('http://127.0.0.1:4100/v1/designs/1', {

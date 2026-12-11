@@ -3,7 +3,12 @@ import { PreviewOriginalLeases } from './preview-original-leases.js';
 describe('PreviewOriginalLeases', () => {
   it('deduplicates repeated seeks and revokes an in-flight lease on reset', async () => {
     let finish!: (v: { check(): Promise<void>; dispose(): void }) => void;
-    const open = vi.fn(() => new Promise<{ check(): Promise<void>; dispose(): void }>(resolve => { finish = resolve; }));
+    const open = vi.fn(
+      () =>
+        new Promise<{ check(): Promise<void>; dispose(): void }>((resolve) => {
+          finish = resolve;
+        }),
+    );
     const leases = new PreviewOriginalLeases();
     const first = leases.acquire('one', open);
     const second = leases.acquire('one', open);
@@ -19,16 +24,24 @@ describe('PreviewOriginalLeases', () => {
   it('skips evicted queued opens while waiting for a native admission', async () => {
     let finish!: (v: { check(): Promise<void>; dispose(): void }) => void;
     const leases = new PreviewOriginalLeases();
-    const first = leases.acquire('first', () => new Promise(resolve => { finish = resolve; }));
+    const first = leases.acquire(
+      'first',
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
     await Promise.resolve();
-    const opens = Array.from({ length: 6 }, () => vi.fn(async () => ({ check: async () => {}, dispose: () => {} })));
+    const opens = Array.from({ length: 6 }, () =>
+      vi.fn(async () => ({ check: async () => {}, dispose: () => {} })),
+    );
     const pending = opens.map((open, i) => {
       leases.cancelPendingExcept('queued' + i);
       return leases.acquire('queued' + i, open);
     });
     finish({ check: async () => {}, dispose: () => {} });
     await Promise.all([first, ...pending]);
-    expect(opens.slice(0, 5).every(open => open.mock.calls.length === 0)).toBe(true);
+    expect(opens.slice(0, 5).every((open) => open.mock.calls.length === 0)).toBe(true);
     expect(opens[5]).toHaveBeenCalledOnce();
     leases.clear();
   });

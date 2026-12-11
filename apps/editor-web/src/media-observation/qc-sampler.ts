@@ -812,13 +812,7 @@ export const DEFAULT_MAX_WORKPRINT_SEAM_FRAMES = 12;
 export const DEFAULT_MAX_WORKPRINT_TEXT_CROPS = 2;
 
 export type WorkprintSeamReason =
-  | 'first'
-  | 'last'
-  | 'cut-out'
-  | 'cut-in'
-  | 'proof'
-  | 'fastest-motion'
-  | 'smallest-text';
+  'first' | 'last' | 'cut-out' | 'cut-in' | 'proof' | 'fastest-motion' | 'smallest-text';
 
 export interface WorkprintSeamEntry {
   readonly frameIndex: number;
@@ -859,7 +853,13 @@ export function selectWorkprintSeamFrames(
   input: WorkprintSeamSelectionInput,
 ): WorkprintSeamSelectionResult {
   const frameCount = Math.max(1, Math.floor(input.frameCount));
-  const cap = Math.max(1, Math.min(DEFAULT_MAX_WORKPRINT_SEAM_FRAMES, input.maxSeamFrames ?? DEFAULT_MAX_WORKPRINT_SEAM_FRAMES));
+  const cap = Math.max(
+    1,
+    Math.min(
+      DEFAULT_MAX_WORKPRINT_SEAM_FRAMES,
+      input.maxSeamFrames ?? DEFAULT_MAX_WORKPRINT_SEAM_FRAMES,
+    ),
+  );
   const defaultProof = Math.min(frameCount - 1, Math.floor(frameCount / 2));
   const rawProof = input.proofFrameIndex;
   const proofFrameIndex =
@@ -910,7 +910,9 @@ export function selectWorkprintSeamFrames(
   const kept = new Set<number>(anchors.map((a) => a.frameIndex));
   const remainingPool = allCandidates
     .filter((entry) => !kept.has(entry.frameIndex))
-    .sort((a, b) => SEAM_PRIORITY[a.reason] - SEAM_PRIORITY[b.reason] || a.frameIndex - b.frameIndex);
+    .sort(
+      (a, b) => SEAM_PRIORITY[a.reason] - SEAM_PRIORITY[b.reason] || a.frameIndex - b.frameIndex,
+    );
 
   const slotsLeft = Math.max(0, cap - anchors.length);
   for (const candidate of remainingPool.slice(0, slotsLeft)) {

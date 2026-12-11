@@ -91,4 +91,3 @@ describe('saved project font lifecycle', () => {
     await vi.waitFor(() => expect(dispose).toHaveBeenCalledOnce());
   });
 });
-

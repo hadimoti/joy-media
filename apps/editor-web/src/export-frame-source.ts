@@ -72,9 +72,15 @@ interface DecodedSample extends CursorFrame {
 const decodeTimedOut = Symbol('decode timed out');
 
 /** Inspect only explicit video transfer metadata; absent or unreadable metadata remains unknown. */
-export async function explicitHdrTransfer(blob: Blob | Source, signal: AbortSignal): Promise<'pq' | 'hlg' | undefined> {
-  const input = new Input({ formats: ALL_FORMATS, source: blob instanceof Blob
-    ? new BlobSource(blob, { maxCacheSize: SOURCE_CACHE_BYTES }) : blob });
+export async function explicitHdrTransfer(
+  blob: Blob | Source,
+  signal: AbortSignal,
+): Promise<'pq' | 'hlg' | undefined> {
+  const input = new Input({
+    formats: ALL_FORMATS,
+    source:
+      blob instanceof Blob ? new BlobSource(blob, { maxCacheSize: SOURCE_CACHE_BYTES }) : blob,
+  });
   try {
     abortIfCancelled(signal);
     const track = await abortable(input.getPrimaryVideoTrack(), signal);
@@ -87,7 +93,9 @@ export async function explicitHdrTransfer(blob: Blob | Source, signal: AbortSign
     abortIfCancelled(signal);
     if (error instanceof DOMException && error.name === 'AbortError') throw error;
     return undefined;
-  } finally { input.dispose(); }
+  } finally {
+    input.dispose();
+  }
 }
 
 /**
@@ -145,29 +153,45 @@ export function createSdrSourceChecker(): (url: string, signal: AbortSignal) => 
     abortIfCancelled(signal);
     if (checked.has(url)) return;
     const source = await openExportSourceFromUrl(url, signal);
-    if (source === undefined) { checked.add(url); return; }
+    if (source === undefined) {
+      checked.add(url);
+      return;
+    }
     const transfer = await explicitHdrTransfer(source, signal);
     if (transfer !== undefined)
-      throw new Error(`This ${transfer.toUpperCase()} video cannot preserve HDR in the SDR BT.709 export. HDR conversion is not supported.`);
+      throw new Error(
+        `This ${transfer.toUpperCase()} video cannot preserve HDR in the SDR BT.709 export. HDR conversion is not supported.`,
+      );
     checked.add(url);
   };
 }
 
 /** Open a forward source with bounded fallback; dispose a late successful open. */
 export async function openForwardExportFrameSource(
-  sourceUrl: string, assetId: string, signal: AbortSignal,
+  sourceUrl: string,
+  assetId: string,
+  signal: AbortSignal,
 ): Promise<ExportFrameSource | undefined> {
   let opening: Promise<ExportFrameSource | undefined> | undefined;
   try {
-    return await runExportPreloadStage('loading detached video', stageSignal => {
-      opening = (async () => {
-        const source = await openExportSourceFromUrl(sourceUrl, stageSignal);
-        return source === undefined ? undefined : openExportFrameSource(source, assetId, { signal: stageSignal });
-      })();
-      return opening;
-    }, signal);
+    return await runExportPreloadStage(
+      'loading detached video',
+      (stageSignal) => {
+        opening = (async () => {
+          const source = await openExportSourceFromUrl(sourceUrl, stageSignal);
+          return source === undefined
+            ? undefined
+            : openExportFrameSource(source, assetId, { signal: stageSignal });
+        })();
+        return opening;
+      },
+      signal,
+    );
   } catch (error) {
-    void opening?.then(late => late?.close(), () => undefined);
+    void opening?.then(
+      (late) => late?.close(),
+      () => undefined,
+    );
     if (error instanceof DOMException && error.name === 'AbortError') throw error;
     return undefined;
   }

@@ -328,7 +328,7 @@ describe('generation against the fake MiniMax server: pictures', () => {
     });
   });
 
-  it('falls back to the legacy picture route only when the current one is missing', async () => {
+  it('does not fall back to the legacy picture route when the current one is missing', async () => {
     const made = await rig();
     made.server.reply('image', reply({ status: 404, json: { error: 'not found' } }));
     made.server.reply(
@@ -343,8 +343,12 @@ describe('generation against the fake MiniMax server: pictures', () => {
     });
     const job = await waitForJob(made, started.id, finished);
 
-    expect(job).toMatchObject({ state: 'completed', route: 'legacy', model: 'image-01' });
-    expect(labels(made)).toEqual(['image', 'image-legacy']);
+    expect(job).toMatchObject({
+      state: 'failed',
+      error: 'The route is not available on this account.',
+    });
+    expect(labels(made)).toEqual(['image']);
+    expect(made.server.pending('image-legacy')).toBe(1);
   });
 
   it('refuses a link-only picture reply and never fetches the link', async () => {
@@ -532,34 +536,50 @@ describe('generation against the fake MiniMax server: videos', () => {
     expect(keyed.every((request) => request.authorizationOk)).toBe(true);
   });
 
-  it('runs a legacy-route video when the current route is missing, and asks the legacy query', async () => {
+  it('does not fall back to legacy video creation when current is missing, while resumed legacy jobs still query legacy', async () => {
     const made = await rig();
     made.server.reply('video-create', reply({ status: 404, json: {} }));
     made.server.reply('video-create-legacy', reply({ json: { task_id: 'legacy-1' } }));
-    made.server.reply(
-      'video-query-legacy',
-      reply({ json: { status: 'running' } }),
-      reply({ json: { status: 'success', file_id: 'file-2' } }),
-    );
-    made.server.reply('download', reply({ body: VIDEO_BYTES }));
 
     const started = await made.manager.start({
       profileId: PROFILE.id,
       kind: 'video',
       prompt: 'a slow pan',
     });
-    const job = await waitForJob(made, started.id, finished);
+    const refused = await waitForJob(made, started.id, finished);
+
+    expect(refused).toMatchObject({
+      state: 'failed',
+      error: 'The route is not available on this account.',
+    });
+    expect(labels(made)).toEqual(['video-create']);
+    expect(made.server.pending('video-create-legacy')).toBe(1);
+
+    made.server.reply(
+      'video-query-legacy',
+      reply({ json: { status: 'running' } }),
+      reply({ json: { status: 'success', file_id: 'file-2' } }),
+    );
+    made.server.reply('download', reply({ body: VIDEO_BYTES }));
+    const persistedLegacy: GenerationJobRecord = {
+      id: 'legacy-job-1',
+      kind: 'video',
+      provider: 'minimax',
+      profileId: PROFILE.id,
+      model: 'MiniMax-Hailuo-02',
+      prompt: 'a slow pan',
+      state: 'queued',
+      route: 'legacy',
+      providerTaskId: 'legacy-1',
+      costNote: 'Provider pricing applies; JOY Media does not estimate the charge.',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    made.store.save(persistedLegacy);
+    made.manager.resume();
+    const job = await waitForJob(made, persistedLegacy.id, finished);
 
     expect(job).toMatchObject({ state: 'completed', route: 'legacy', model: 'MiniMax-Hailuo-02' });
-    expect(
-      made.server.requests.find((request) => request.label === 'video-create-legacy'),
-    ).toMatchObject({
-      method: 'POST',
-      path: '/v1/video_generation',
-      authorizationOk: true,
-      body: { model: 'MiniMax-Hailuo-02', prompt: 'a slow pan', resolution: '512P', duration: 6 },
-    });
-    expect(labels(made)).toContain('video-create-legacy');
     expect(labels(made)).toContain('video-query-legacy');
     expect(labels(made)).not.toContain('video-cancel');
   });
@@ -656,20 +676,29 @@ describe('generation against the fake MiniMax server: videos', () => {
   });
 
   it('abandons a legacy video locally and sends no cancel, because the legacy route has none', async () => {
-    const made = await rig();
-    made.server.reply('video-create', reply({ status: 404, json: {} }));
-    made.server.reply('video-create-legacy', reply({ json: { task_id: 'legacy-2' } }));
-    made.server.reply('video-query-legacy', reply({ json: { status: 'queued' } }));
-
-    const started = await made.manager.start({
-      profileId: PROFILE.id,
+    const made = await rig({ pollIntervalMs: 60_000 });
+    const legacyJob: GenerationJobRecord = {
+      id: 'legacy-cancel-1',
       kind: 'video',
+      provider: 'minimax',
+      profileId: PROFILE.id,
+      model: 'MiniMax-Hailuo-02',
       prompt: 'a slow pan',
-    });
-    await waitForJob(made, started.id, (job) => job.providerTaskId !== undefined);
-    const cancelled = await made.manager.cancel(started.id);
+      state: 'queued',
+      route: 'legacy',
+      providerTaskId: 'legacy-2',
+      costNote: 'Provider pricing applies; JOY Media does not estimate the charge.',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    made.store.save(legacyJob);
 
-    expect(cancelled?.state).toBe('abandoned-locally');
+    const cancelled = await made.manager.cancel(legacyJob.id);
+
+    expect(cancelled).toMatchObject({
+      state: 'abandoned-locally',
+      error: 'The local job was abandoned. Provider work may continue.',
+    });
     expect(labels(made)).not.toContain('video-cancel');
   });
 

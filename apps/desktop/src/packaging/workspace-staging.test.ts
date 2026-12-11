@@ -503,9 +503,9 @@ describe('HOST-02-T1 (OF-001): isolated Windows x64 install, upgrade, rollback, 
       mkdirSync(linkTarget, { recursive: true });
       const junctionPath = join(boundary, 'linked-install');
       symlinkSync(linkTarget, junctionPath, process.platform === 'win32' ? 'junction' : 'dir');
-      expect(() =>
-        assertIsolatedSandboxTarget(join(junctionPath, 'JOY Media'), boundary),
-      ).toThrow(/Symlink forbidden/);
+      expect(() => assertIsolatedSandboxTarget(join(junctionPath, 'JOY Media'), boundary)).toThrow(
+        /Symlink forbidden/,
+      );
 
       expect(() =>
         assertDisjointSandboxRoots(
@@ -533,7 +533,10 @@ describe('HOST-02-T1 (OF-001): isolated Windows x64 install, upgrade, rollback, 
       mkdirSync(join(projectsRoot, 'demo.joyproj', 'media', 'originals'), { recursive: true });
 
       // Disposable user SQLite + .joyproj + original media fixtures
-      writeFileSync(join(profileRoot, 'joy-media.sqlite3'), Buffer.from('SQLite format 3\0user-profile-db'));
+      writeFileSync(
+        join(profileRoot, 'joy-media.sqlite3'),
+        Buffer.from('SQLite format 3\0user-profile-db'),
+      );
       writeFileSync(
         join(projectsRoot, 'demo.joyproj', 'project.joy.sqlite3'),
         Buffer.from('SQLite format 3\0joyproj-v112'),
@@ -612,7 +615,8 @@ describe('HOST-02-T1 (OF-001): isolated Windows x64 install, upgrade, rollback, 
         userDataPreserved: true,
       });
       expect(
-        JSON.parse(readFileSync(join(installRoot, 'resources', 'app', 'package.json'), 'utf8')).version,
+        JSON.parse(readFileSync(join(installRoot, 'resources', 'app', 'package.json'), 'utf8'))
+          .version,
       ).toBe('1.1.4');
       expect(snapshotDirectoryDigests(profileRoot)).toEqual(expectedProfileDigests);
       expect(snapshotDirectoryDigests(projectsRoot)).toEqual(expectedProjectsDigests);

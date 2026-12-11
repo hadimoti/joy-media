@@ -19,24 +19,36 @@ describe('saved still export handoff', () => {
     release = vi.fn();
     download = vi.fn();
     assertCurrent = vi.fn(async () => undefined);
-    paintFrame = vi.fn(async () => ({ toBlob: (callback: (blob: Blob | null) => void, type: string) => {
-      expect(type).toBe('image/png');
-      callback(png);
-    } }));
+    paintFrame = vi.fn(async () => ({
+      toBlob: (callback: (blob: Blob | null) => void, type: string) => {
+        expect(type).toBe('image/png');
+        callback(png);
+      },
+    }));
     check = vi.fn(async () => ({ asset: 'ready', font: 'ready', scene: 'ready', shader: 'ready' }));
-    mocks.create.mockReturnValue({ composition: { snapshot: {}, readiness: { check } }, paintFrame, release });
+    mocks.create.mockReturnValue({
+      composition: { snapshot: {}, readiness: { check } },
+      paintFrame,
+      release,
+    });
   });
   function run(visualObjects: Record<string, unknown> = {}) {
     return exportSavedStillPng({
       visualProject: { visualObjects } as IsolatedCompositionCaptureInput['visualProject'],
       timelineProject: {} as IsolatedCompositionCaptureInput['timelineProject'],
       loadProjectAssetBlob: async () => undefined,
-      timeUs: 123, signal, assertCurrent, download, filename: 'still.png',
+      timeUs: 123,
+      signal,
+      assertCurrent,
+      download,
+      filename: 'still.png',
     });
   }
   it('renders the requested frame and downloads the encoded PNG after revalidation', async () => {
     await run();
-    expect(mocks.create).toHaveBeenLastCalledWith(expect.objectContaining({ requireCustomLuts: true }));
+    expect(mocks.create).toHaveBeenLastCalledWith(
+      expect.objectContaining({ requireCustomLuts: true }),
+    );
     expect(paintFrame).toHaveBeenCalledWith(123, signal);
     expect(assertCurrent).toHaveBeenCalledTimes(2);
     expect(download).toHaveBeenCalledWith(png, 'still.png');
@@ -51,7 +63,10 @@ describe('saved still export handoff', () => {
   });
   it('does not publish if the saved revision becomes stale', async () => {
     assertCurrent.mockRejectedValueOnce(undefined).mockRejectedValueOnce(new Error('stale'));
-    assertCurrent.mockReset().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('stale'));
+    assertCurrent
+      .mockReset()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('stale'));
     await expect(run()).rejects.toThrow('stale');
     expect(download).not.toHaveBeenCalled();
     expect(release).toHaveBeenCalledOnce();
@@ -67,10 +82,11 @@ describe('saved still export handoff', () => {
     expect(release).toHaveBeenCalledOnce();
   });
   it('fails if PNG encoding returns no data', async () => {
-    paintFrame.mockResolvedValue({ toBlob: (callback: (blob: Blob | null) => void) => callback(null) });
+    paintFrame.mockResolvedValue({
+      toBlob: (callback: (blob: Blob | null) => void) => callback(null),
+    });
     await expect(run()).rejects.toThrow('PNG encoding failed');
     expect(download).not.toHaveBeenCalled();
     expect(release).toHaveBeenCalledOnce();
   });
 });
-

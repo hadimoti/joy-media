@@ -131,7 +131,9 @@ function parseTextMaterialContent(raw: unknown): {
             : undefined;
         return {
           text: parsed.text,
-          ...(typeof firstStyle?.size === 'number' && firstStyle.size > 0 ? { fontSizePx: firstStyle.size } : {}),
+          ...(typeof firstStyle?.size === 'number' && firstStyle.size > 0
+            ? { fontSizePx: firstStyle.size }
+            : {}),
           ...(firstStyle?.bold === true ? { bold: true } : {}),
           ...(firstStyle?.italic === true ? { italic: true } : {}),
         };
@@ -204,7 +206,11 @@ function exportDraftInternal(
   const metaMaterials: Record<string, unknown>[] = [];
   const emittedMaterialIds = new Set<string>();
 
-  const ensureMediaMaterial = (assetId: string, preferredKind: 'video' | 'audio' | 'image', path: string): string => {
+  const ensureMediaMaterial = (
+    assetId: string,
+    preferredKind: 'video' | 'audio' | 'image',
+    path: string,
+  ): string => {
     const matId = `mat-${assetId}`;
     if (emittedMaterialIds.has(matId)) return matId;
     emittedMaterialIds.add(matId);
@@ -219,13 +225,31 @@ function exportDraftInternal(
       if (preferredKind === 'audio') {
         audios.push({ id: matId, type: 'music', name: assetId, path: '', duration: 0 });
       } else {
-        videos.push({ id: matId, type: preferredKind === 'image' ? 'photo' : 'video', material_name: assetId, path: '', width: doc.width, height: doc.height, duration: 0, has_audio: false });
+        videos.push({
+          id: matId,
+          type: preferredKind === 'image' ? 'photo' : 'video',
+          material_name: assetId,
+          path: '',
+          width: doc.width,
+          height: doc.height,
+          duration: 0,
+          has_audio: false,
+        });
       }
       return matId;
     }
 
-    if (hasMalformedSurrogates(asset.name) || (asset.relativePath && hasMalformedSurrogates(asset.relativePath)) || (asset.relinkHint && hasMalformedSurrogates(asset.relinkHint))) {
-      losses.push({ code: 'invalid-text', path: `$.assets.${asset.id}`, assetId: asset.id, message: 'Asset name or path contains malformed UTF-16 surrogates.' });
+    if (
+      hasMalformedSurrogates(asset.name) ||
+      (asset.relativePath && hasMalformedSurrogates(asset.relativePath)) ||
+      (asset.relinkHint && hasMalformedSurrogates(asset.relinkHint))
+    ) {
+      losses.push({
+        code: 'invalid-text',
+        path: `$.assets.${asset.id}`,
+        assetId: asset.id,
+        message: 'Asset name or path contains malformed UTF-16 surrogates.',
+      });
     }
 
     const materialPath = asset.relativePath ?? asset.relinkHint ?? '';
@@ -290,7 +314,8 @@ function exportDraftInternal(
     .sort((a, b) => a.order - b.order)
     .map((track, ti) => {
       const trackType = track.kind === 'title' ? 'text' : track.kind;
-      const attribute = (track.enabled === false || track.muted === true ? 1 : 0) | (track.locked ? 2 : 0);
+      const attribute =
+        (track.enabled === false || track.muted === true ? 1 : 0) | (track.locked ? 2 : 0);
       const segments = [...track.clips]
         .sort((a, b) => a.startUs - b.startUs || a.id.localeCompare(b.id))
         .map((clip, ci) => {
@@ -328,7 +353,8 @@ function exportDraftInternal(
               check_flag: 7,
             });
           } else {
-            const mediaKind = clip.kind === 'audio' ? 'audio' : clip.kind === 'image' ? 'image' : 'video';
+            const mediaKind =
+              clip.kind === 'audio' ? 'audio' : clip.kind === 'image' ? 'image' : 'video';
             materialId = clip.assetId
               ? ensureMediaMaterial(clip.assetId, mediaKind, path)
               : ensureMediaMaterial(clip.id, mediaKind, path);
@@ -341,7 +367,14 @@ function exportDraftInternal(
             extraMaterialRefs.push(speedId);
           }
 
-          const transform = clip.transform ?? { x: 0, y: 0, scaleX: 1, scaleY: 1, rotationDeg: 0, opacity: 1 };
+          const transform = clip.transform ?? {
+            x: 0,
+            y: 0,
+            scaleX: 1,
+            scaleY: 1,
+            rotationDeg: 0,
+            opacity: 1,
+          };
           const halfW = doc.width / 2;
           const halfH = doc.height / 2;
           const normX = transform.x / halfW;
@@ -352,7 +385,8 @@ function exportDraftInternal(
             id: clip.id,
             material_id: materialId,
             target_timerange: { start: clip.startUs, duration: clip.durationUs },
-            source_timerange: clip.kind === 'title' ? null : { start: clip.sourceInUs, duration: clip.durationUs },
+            source_timerange:
+              clip.kind === 'title' ? null : { start: clip.sourceInUs, duration: clip.durationUs },
             clip: {
               transform: { x: normX, y: normY === 0 ? 0 : normY },
               scale: { x: transform.scaleX, y: transform.scaleY },
@@ -397,11 +431,13 @@ function exportDraftInternal(
   }
 
   const maxClipEnd = doc.tracks.reduce(
-    (max, track) => Math.max(max, ...track.clips.map((c: InterchangeTimelineClip) => c.startUs + c.durationUs)),
+    (max, track) =>
+      Math.max(max, ...track.clips.map((c: InterchangeTimelineClip) => c.startUs + c.durationUs)),
     0,
   );
   const totalDurationUs = Math.max(doc.durationUs, maxClipEnd);
-  const numericFps = Math.round((doc.frameRate.numerator / doc.frameRate.denominator) * 1000) / 1000;
+  const numericFps =
+    Math.round((doc.frameRate.numerator / doc.frameRate.denominator) * 1000) / 1000;
 
   const draftContent: Record<string, unknown> = {
     id: draftId,
@@ -501,11 +537,19 @@ function importDraftInternal(
   const platform = isRecord(content.platform) ? content.platform : undefined;
   const detectedVariant: CapcutVariant =
     expectedVariant ??
-    (platform?.app_source === 'jianying' || metaInfo?.draft_materials !== undefined ? 'jianying' : 'capcut');
+    (platform?.app_source === 'jianying' || metaInfo?.draft_materials !== undefined
+      ? 'jianying'
+      : 'capcut');
 
   const canvas = isRecord(content.canvas_config) ? content.canvas_config : undefined;
-  const width = typeof canvas?.width === 'number' && Number.isSafeInteger(canvas.width) && canvas.width > 0 ? canvas.width : 1920;
-  const height = typeof canvas?.height === 'number' && Number.isSafeInteger(canvas.height) && canvas.height > 0 ? canvas.height : 1080;
+  const width =
+    typeof canvas?.width === 'number' && Number.isSafeInteger(canvas.width) && canvas.width > 0
+      ? canvas.width
+      : 1920;
+  const height =
+    typeof canvas?.height === 'number' && Number.isSafeInteger(canvas.height) && canvas.height > 0
+      ? canvas.height
+      : 1080;
   const frameRate = normalizeRationalFromCapcutFps(content.fps);
   const draftNameRaw =
     typeof content.name === 'string' && content.name.length > 0
@@ -516,345 +560,433 @@ function importDraftInternal(
 
   const losses: InterchangeIssue[] = [];
   try {
-  const draftName = cleanUtf8Text(draftNameRaw, '$.name');
+    const draftName = cleanUtf8Text(draftNameRaw, '$.name');
 
-  // Index draft_meta_info materials (used by Jianying Pro when draft_content omits or uses placeholder paths).
-  const metaMaterialById = new Map<string, { readonly filePath?: string; readonly extraInfo?: string; readonly width?: number; readonly height?: number; readonly duration?: number; readonly metetype?: string }>();
-  if (metaInfo && Array.isArray(metaInfo.draft_materials)) {
-    for (const group of metaInfo.draft_materials) {
-      if (!isRecord(group) || !Array.isArray(group.value)) continue;
-      for (const item of group.value) {
+    // Index draft_meta_info materials (used by Jianying Pro when draft_content omits or uses placeholder paths).
+    const metaMaterialById = new Map<
+      string,
+      {
+        readonly filePath?: string;
+        readonly extraInfo?: string;
+        readonly width?: number;
+        readonly height?: number;
+        readonly duration?: number;
+        readonly metetype?: string;
+      }
+    >();
+    if (metaInfo && Array.isArray(metaInfo.draft_materials)) {
+      for (const group of metaInfo.draft_materials) {
+        if (!isRecord(group) || !Array.isArray(group.value)) continue;
+        for (const item of group.value) {
+          if (!isRecord(item) || typeof item.id !== 'string') continue;
+          metaMaterialById.set(item.id, {
+            ...(typeof item.file_Path === 'string' ? { filePath: item.file_Path } : {}),
+            ...(typeof item.extra_info === 'string' ? { extraInfo: item.extra_info } : {}),
+            ...(typeof item.width === 'number' ? { width: item.width } : {}),
+            ...(typeof item.height === 'number' ? { height: item.height } : {}),
+            ...(typeof item.duration === 'number' ? { duration: item.duration } : {}),
+            ...(typeof item.metetype === 'string' ? { metetype: item.metetype } : {}),
+          });
+        }
+      }
+    }
+
+    const materials = isRecord(content.materials) ? content.materials : {};
+    const videoMatMap = new Map<string, Record<string, unknown>>();
+    const audioMatMap = new Map<string, Record<string, unknown>>();
+    const textMatMap = new Map<string, Record<string, unknown>>();
+    const speedMatMap = new Map<string, number>();
+    const unsupportedRefMap = new Map<
+      string,
+      { readonly name: string; readonly category: string }
+    >();
+
+    const indexMaterials = (raw: unknown, target: Map<string, Record<string, unknown>>): void => {
+      if (!Array.isArray(raw)) return;
+      for (const item of raw) {
+        if (isRecord(item) && typeof item.id === 'string') target.set(item.id, item);
+      }
+    };
+    indexMaterials(materials.videos, videoMatMap);
+    indexMaterials(materials.audios, audioMatMap);
+    indexMaterials(materials.texts, textMatMap);
+
+    if (Array.isArray(materials.speeds)) {
+      for (const s of materials.speeds) {
+        if (
+          isRecord(s) &&
+          typeof s.id === 'string' &&
+          typeof s.speed === 'number' &&
+          Number.isFinite(s.speed)
+        ) {
+          speedMatMap.set(s.id, s.speed);
+        }
+      }
+    }
+
+    const indexUnsupported = (raw: unknown, category: string): void => {
+      if (!Array.isArray(raw)) return;
+      for (const item of raw) {
         if (!isRecord(item) || typeof item.id !== 'string') continue;
-        metaMaterialById.set(item.id, {
-          ...(typeof item.file_Path === 'string' ? { filePath: item.file_Path } : {}),
-          ...(typeof item.extra_info === 'string' ? { extraInfo: item.extra_info } : {}),
-          ...(typeof item.width === 'number' ? { width: item.width } : {}),
-          ...(typeof item.height === 'number' ? { height: item.height } : {}),
-          ...(typeof item.duration === 'number' ? { duration: item.duration } : {}),
-          ...(typeof item.metetype === 'string' ? { metetype: item.metetype } : {}),
+        const rawName =
+          (typeof item.name === 'string' && item.name) ||
+          (typeof item.effect_id === 'string' && item.effect_id) ||
+          category;
+        const name = cleanUtf8Text(rawName, `$.materials.${category}[${item.id}]`);
+        unsupportedRefMap.set(item.id, { name, category });
+      }
+    };
+    indexUnsupported(materials.video_effects, 'video_effect');
+    indexUnsupported(materials.audio_effects, 'audio_effect');
+    indexUnsupported(materials.transitions, 'transition');
+    indexUnsupported(materials.material_animations, 'animation');
+
+    const assets = new Map<string, InterchangeMediaAsset>();
+    const registerAsset = (
+      matId: string,
+      kind: 'video' | 'audio' | 'image',
+      mat: Record<string, unknown> | undefined,
+      path: string,
+    ): string => {
+      if (assets.has(matId)) return matId;
+      const meta = metaMaterialById.get(matId);
+      const rawName =
+        (typeof mat?.material_name === 'string' && mat.material_name) ||
+        (typeof mat?.name === 'string' && mat.name) ||
+        meta?.extraInfo ||
+        matId;
+      const rawPath =
+        (typeof mat?.path === 'string' && mat.path.length > 0 ? mat.path : undefined) ??
+        (meta?.filePath && meta.filePath.length > 0 ? meta.filePath : undefined);
+      const name = cleanUtf8Text(rawName, `${path}.name`);
+      const cleanPath = rawPath !== undefined ? cleanUtf8Text(rawPath, `${path}.path`) : undefined;
+      const normalized = cleanPath !== undefined ? normalizeDraftPath(cleanPath) : undefined;
+
+      const matW = typeof mat?.width === 'number' && mat.width > 0 ? mat.width : meta?.width;
+      const matH = typeof mat?.height === 'number' && mat.height > 0 ? mat.height : meta?.height;
+      const matDur =
+        typeof mat?.duration === 'number' && mat.duration > 0 ? mat.duration : meta?.duration;
+      const resolvedKind: 'video' | 'audio' | 'image' =
+        mat?.type === 'photo' || meta?.metetype === 'photo' ? 'image' : kind;
+
+      assets.set(matId, {
+        id: matId,
+        kind: resolvedKind,
+        name,
+        ...(normalized?.isBundledRelative && normalized.relativePath
+          ? { relativePath: normalized.relativePath }
+          : normalized?.relinkHint
+            ? { relinkHint: normalized.relinkHint }
+            : {}),
+        ...(matW !== undefined && matW > 0 ? { width: matW } : {}),
+        ...(matH !== undefined && matH > 0 ? { height: matH } : {}),
+        ...(matDur !== undefined && matDur > 0 ? { durationUs: Math.round(matDur) } : {}),
+        hasVideo: resolvedKind !== 'audio',
+        hasAudio: resolvedKind === 'audio' || mat?.has_audio !== false,
+      });
+
+      if (!normalized?.isBundledRelative) {
+        losses.push({
+          code: 'media-unresolved',
+          path,
+          assetId: matId,
+          referenceName: name,
+          ...(normalized?.relinkHint ? { relinkHint: normalized.relinkHint } : {}),
+          message: normalized?.relinkHint
+            ? `Draft media "${name}" is not bundled inside the draft and is preserved strictly as an untrusted relink hint.`
+            : `Draft media "${name}" has no path and requires explicit relinking.`,
         });
       }
-    }
-  }
-
-  const materials = isRecord(content.materials) ? content.materials : {};
-  const videoMatMap = new Map<string, Record<string, unknown>>();
-  const audioMatMap = new Map<string, Record<string, unknown>>();
-  const textMatMap = new Map<string, Record<string, unknown>>();
-  const speedMatMap = new Map<string, number>();
-  const unsupportedRefMap = new Map<string, { readonly name: string; readonly category: string }>();
-
-  const indexMaterials = (raw: unknown, target: Map<string, Record<string, unknown>>): void => {
-    if (!Array.isArray(raw)) return;
-    for (const item of raw) {
-      if (isRecord(item) && typeof item.id === 'string') target.set(item.id, item);
-    }
-  };
-  indexMaterials(materials.videos, videoMatMap);
-  indexMaterials(materials.audios, audioMatMap);
-  indexMaterials(materials.texts, textMatMap);
-
-  if (Array.isArray(materials.speeds)) {
-    for (const s of materials.speeds) {
-      if (isRecord(s) && typeof s.id === 'string' && typeof s.speed === 'number' && Number.isFinite(s.speed)) {
-        speedMatMap.set(s.id, s.speed);
-      }
-    }
-  }
-
-  const indexUnsupported = (raw: unknown, category: string): void => {
-    if (!Array.isArray(raw)) return;
-    for (const item of raw) {
-      if (!isRecord(item) || typeof item.id !== 'string') continue;
-      const rawName =
-        (typeof item.name === 'string' && item.name) ||
-        (typeof item.effect_id === 'string' && item.effect_id) ||
-        category;
-      const name = cleanUtf8Text(rawName, `$.materials.${category}[${item.id}]`);
-      unsupportedRefMap.set(item.id, { name, category });
-    }
-  };
-  indexUnsupported(materials.video_effects, 'video_effect');
-  indexUnsupported(materials.audio_effects, 'audio_effect');
-  indexUnsupported(materials.transitions, 'transition');
-  indexUnsupported(materials.material_animations, 'animation');
-
-  const assets = new Map<string, InterchangeMediaAsset>();
-  const registerAsset = (
-    matId: string,
-    kind: 'video' | 'audio' | 'image',
-    mat: Record<string, unknown> | undefined,
-    path: string,
-  ): string => {
-    if (assets.has(matId)) return matId;
-    const meta = metaMaterialById.get(matId);
-    const rawName =
-      (typeof mat?.material_name === 'string' && mat.material_name) ||
-      (typeof mat?.name === 'string' && mat.name) ||
-      meta?.extraInfo ||
-      matId;
-    const rawPath =
-      (typeof mat?.path === 'string' && mat.path.length > 0 ? mat.path : undefined) ??
-      (meta?.filePath && meta.filePath.length > 0 ? meta.filePath : undefined);
-    const name = cleanUtf8Text(rawName, `${path}.name`);
-    const cleanPath = rawPath !== undefined ? cleanUtf8Text(rawPath, `${path}.path`) : undefined;
-    const normalized = cleanPath !== undefined ? normalizeDraftPath(cleanPath) : undefined;
-
-    const matW = typeof mat?.width === 'number' && mat.width > 0 ? mat.width : meta?.width;
-    const matH = typeof mat?.height === 'number' && mat.height > 0 ? mat.height : meta?.height;
-    const matDur = typeof mat?.duration === 'number' && mat.duration > 0 ? mat.duration : meta?.duration;
-    const resolvedKind: 'video' | 'audio' | 'image' =
-      mat?.type === 'photo' || meta?.metetype === 'photo' ? 'image' : kind;
-
-    assets.set(matId, {
-      id: matId,
-      kind: resolvedKind,
-      name,
-      ...(normalized?.isBundledRelative && normalized.relativePath
-        ? { relativePath: normalized.relativePath }
-        : normalized?.relinkHint
-          ? { relinkHint: normalized.relinkHint }
-          : {}),
-      ...(matW !== undefined && matW > 0 ? { width: matW } : {}),
-      ...(matH !== undefined && matH > 0 ? { height: matH } : {}),
-      ...(matDur !== undefined && matDur > 0 ? { durationUs: Math.round(matDur) } : {}),
-      hasVideo: resolvedKind !== 'audio',
-      hasAudio: resolvedKind === 'audio' || mat?.has_audio !== false,
-    });
-
-    if (!normalized?.isBundledRelative) {
-      losses.push({
-        code: 'media-unresolved',
-        path,
-        assetId: matId,
-        referenceName: name,
-        ...(normalized?.relinkHint ? { relinkHint: normalized.relinkHint } : {}),
-        message: normalized?.relinkHint
-          ? `Draft media "${name}" is not bundled inside the draft and is preserved strictly as an untrusted relink hint.`
-          : `Draft media "${name}" has no path and requires explicit relinking.`,
-      });
-    }
-    return matId;
-  };
-
-  if (!Array.isArray(content.tracks)) {
-    return {
-      ok: false,
-      losses: [{ code: 'invalid-tracks', path: '$.tracks', severity: 'error', message: 'CapCut/Jianying draft missing tracks array.' }],
+      return matId;
     };
-  }
 
-  const tracks: InterchangeTimelineTrack[] = [];
-  for (let ti = 0; ti < content.tracks.length; ti++) {
-    const rawTrack = content.tracks[ti];
-    const trackPath = `$.tracks[${ti}]`;
-    if (!isRecord(rawTrack) || !Array.isArray(rawTrack.segments)) continue;
-    const rawType = typeof rawTrack.type === 'string' ? rawTrack.type : 'video';
-    if (rawType !== 'video' && rawType !== 'audio' && rawType !== 'text') {
-      losses.push({
-        code: 'unsupported-track-type',
-        path: trackPath,
-        effectName: rawType,
-        message: `Unsupported ${detectedVariant} track type "${rawType}" skipped.`,
-      });
-      continue;
+    if (!Array.isArray(content.tracks)) {
+      return {
+        ok: false,
+        losses: [
+          {
+            code: 'invalid-tracks',
+            path: '$.tracks',
+            severity: 'error',
+            message: 'CapCut/Jianying draft missing tracks array.',
+          },
+        ],
+      };
     }
 
-    const attr = typeof rawTrack.attribute === 'number' ? rawTrack.attribute : 0;
-    const enabled = (attr & 1) === 0;
-    const locked = (attr & 2) !== 0;
-    const trackKind: InterchangeTimelineTrack['kind'] = rawType === 'text' ? 'title' : rawType;
-    const clips: InterchangeTimelineClip[] = [];
-
-    for (let ci = 0; ci < rawTrack.segments.length; ci++) {
-      const seg = rawTrack.segments[ci];
-      const segPath = `${trackPath}.segments[${ci}]`;
-      if (!isRecord(seg) || !isRecord(seg.target_timerange)) continue;
-      const startUs = Number(seg.target_timerange.start);
-      const durationUs = Number(seg.target_timerange.duration);
-      if (!Number.isSafeInteger(startUs) || startUs < 0 || !Number.isSafeInteger(durationUs) || durationUs <= 0) {
-        losses.push({ code: 'invalid-timerange', path: `${segPath}.target_timerange`, message: 'Skipped segment with invalid target_timerange.' });
+    const tracks: InterchangeTimelineTrack[] = [];
+    for (let ti = 0; ti < content.tracks.length; ti++) {
+      const rawTrack = content.tracks[ti];
+      const trackPath = `$.tracks[${ti}]`;
+      if (!isRecord(rawTrack) || !Array.isArray(rawTrack.segments)) continue;
+      const rawType = typeof rawTrack.type === 'string' ? rawTrack.type : 'video';
+      if (rawType !== 'video' && rawType !== 'audio' && rawType !== 'text') {
+        losses.push({
+          code: 'unsupported-track-type',
+          path: trackPath,
+          effectName: rawType,
+          message: `Unsupported ${detectedVariant} track type "${rawType}" skipped.`,
+        });
         continue;
       }
-      const sourceInUs =
-        isRecord(seg.source_timerange) && Number.isSafeInteger(seg.source_timerange.start) && Number(seg.source_timerange.start) >= 0
-          ? Number(seg.source_timerange.start)
-          : 0;
-      const segId = typeof seg.id === 'string' && seg.id.length > 0 ? seg.id : `${ti}-${ci}`;
-      const matId = typeof seg.material_id === 'string' ? seg.material_id : segId;
 
-      let speed = typeof seg.speed === 'number' && Number.isFinite(seg.speed) && seg.speed >= 0 ? seg.speed : 1;
-      const unsupportedEffects: Array<{ readonly name: string; readonly category: string }> = [];
-      if (Array.isArray(seg.extra_material_refs)) {
-        for (const refId of seg.extra_material_refs) {
-          if (typeof refId !== 'string') continue;
-          const sp = speedMatMap.get(refId);
-          if (sp !== undefined) {
-            speed = sp;
-            continue;
+      const attr = typeof rawTrack.attribute === 'number' ? rawTrack.attribute : 0;
+      const enabled = (attr & 1) === 0;
+      const locked = (attr & 2) !== 0;
+      const trackKind: InterchangeTimelineTrack['kind'] = rawType === 'text' ? 'title' : rawType;
+      const clips: InterchangeTimelineClip[] = [];
+
+      for (let ci = 0; ci < rawTrack.segments.length; ci++) {
+        const seg = rawTrack.segments[ci];
+        const segPath = `${trackPath}.segments[${ci}]`;
+        if (!isRecord(seg) || !isRecord(seg.target_timerange)) continue;
+        const startUs = Number(seg.target_timerange.start);
+        const durationUs = Number(seg.target_timerange.duration);
+        if (
+          !Number.isSafeInteger(startUs) ||
+          startUs < 0 ||
+          !Number.isSafeInteger(durationUs) ||
+          durationUs <= 0
+        ) {
+          losses.push({
+            code: 'invalid-timerange',
+            path: `${segPath}.target_timerange`,
+            message: 'Skipped segment with invalid target_timerange.',
+          });
+          continue;
+        }
+        const sourceInUs =
+          isRecord(seg.source_timerange) &&
+          Number.isSafeInteger(seg.source_timerange.start) &&
+          Number(seg.source_timerange.start) >= 0
+            ? Number(seg.source_timerange.start)
+            : 0;
+        const segId = typeof seg.id === 'string' && seg.id.length > 0 ? seg.id : `${ti}-${ci}`;
+        const matId = typeof seg.material_id === 'string' ? seg.material_id : segId;
+
+        let speed =
+          typeof seg.speed === 'number' && Number.isFinite(seg.speed) && seg.speed >= 0
+            ? seg.speed
+            : 1;
+        const unsupportedEffects: Array<{ readonly name: string; readonly category: string }> = [];
+        if (Array.isArray(seg.extra_material_refs)) {
+          for (const refId of seg.extra_material_refs) {
+            if (typeof refId !== 'string') continue;
+            const sp = speedMatMap.get(refId);
+            if (sp !== undefined) {
+              speed = sp;
+              continue;
+            }
+            const unsup = unsupportedRefMap.get(refId);
+            if (unsup) {
+              unsupportedEffects.push(unsup);
+              losses.push({
+                code: 'unsupported-effect',
+                path: `${segPath}.extra_material_refs`,
+                effectName: unsup.name,
+                message: `${detectedVariant} effect "${unsup.name}" (${unsup.category}) is not natively portable and was recorded as a loss.`,
+              });
+            }
           }
-          const unsup = unsupportedRefMap.get(refId);
-          if (unsup) {
-            unsupportedEffects.push(unsup);
-            losses.push({
-              code: 'unsupported-effect',
-              path: `${segPath}.extra_material_refs`,
-              effectName: unsup.name,
-              message: `${detectedVariant} effect "${unsup.name}" (${unsup.category}) is not natively portable and was recorded as a loss.`,
-            });
-          }
+        }
+
+        let transform: InterchangeTransform | undefined;
+        if (isRecord(seg.clip)) {
+          const tr = isRecord(seg.clip.transform) ? seg.clip.transform : undefined;
+          const sc = isRecord(seg.clip.scale) ? seg.clip.scale : undefined;
+          const x = typeof tr?.x === 'number' && Number.isFinite(tr.x) ? tr.x * (width / 2) : 0;
+          const y = typeof tr?.y === 'number' && Number.isFinite(tr.y) ? -tr.y * (height / 2) : 0;
+          const scaleX = typeof sc?.x === 'number' && sc.x > 0 ? sc.x : 1;
+          const scaleY = typeof sc?.y === 'number' && sc.y > 0 ? sc.y : 1;
+          const rotationDeg =
+            typeof seg.clip.rotation === 'number' && Number.isFinite(seg.clip.rotation)
+              ? seg.clip.rotation
+              : 0;
+          const alpha =
+            typeof seg.clip.alpha === 'number' && Number.isFinite(seg.clip.alpha)
+              ? Math.min(1, Math.max(0, seg.clip.alpha))
+              : 1;
+          transform = {
+            x,
+            y: y === 0 ? 0 : y,
+            scaleX,
+            scaleY,
+            rotationDeg,
+            ...(alpha !== 1 ? { opacity: alpha } : {}),
+          };
+        }
+
+        const segMarkers: InterchangeMarker[] = Array.isArray(seg.time_marks)
+          ? (seg.time_marks as unknown[]).filter(isRecord).map((m, mi) => ({
+              id:
+                typeof m.id === 'string'
+                  ? cleanUtf8Text(m.id, `${segPath}.time_marks[${mi}].id`)
+                  : `cc-m-${ti}-${ci}-${mi}`,
+              timeUs: typeof m.timeUs === 'number' && Number.isSafeInteger(m.timeUs) ? m.timeUs : 0,
+              label:
+                typeof m.label === 'string'
+                  ? cleanUtf8Text(m.label, `${segPath}.time_marks[${mi}].label`)
+                  : 'Marker',
+              ...(typeof m.note === 'string'
+                ? { note: cleanUtf8Text(m.note, `${segPath}.time_marks[${mi}].note`) }
+                : {}),
+            }))
+          : [];
+
+        if (rawType === 'text') {
+          const textMat = textMatMap.get(matId);
+          const parsedContent = parseTextMaterialContent(textMat?.content);
+          const textStr = cleanUtf8Text(parsedContent.text, `${segPath}.text`);
+          const fontName =
+            typeof textMat?.font_name === 'string' && textMat.font_name
+              ? cleanUtf8Text(textMat.font_name, `${segPath}.font_name`)
+              : undefined;
+          const fontSize =
+            parsedContent.fontSizePx ??
+            (typeof textMat?.font_size === 'number' ? textMat.font_size : undefined);
+          const alignNum = typeof textMat?.alignment === 'number' ? textMat.alignment : 1;
+          const align: 'start' | 'center' | 'end' =
+            alignNum === 0 ? 'start' : alignNum === 2 ? 'end' : 'center';
+          clips.push({
+            id: segId,
+            kind: 'title',
+            name: textStr.slice(0, 48) || segId,
+            startUs,
+            durationUs,
+            sourceInUs: 0,
+            enabled: seg.visible !== false,
+            ...(transform ? { transform } : {}),
+            title: {
+              text: textStr,
+              ...(fontName ? { fontFamily: fontName } : {}),
+              ...(fontSize !== undefined && fontSize > 0 ? { fontSizePx: fontSize } : {}),
+              direction: inferTextDirection(textStr),
+              align,
+              ...(parsedContent.bold ? { bold: true } : {}),
+              ...(parsedContent.italic ? { italic: true } : {}),
+            },
+            ...(segMarkers.length > 0 ? { markers: segMarkers } : {}),
+            ...(unsupportedEffects.length > 0 ? { unsupportedEffects } : {}),
+          });
+        } else {
+          const mat = rawType === 'audio' ? audioMatMap.get(matId) : videoMatMap.get(matId);
+          const assetKind: 'video' | 'audio' | 'image' =
+            rawType === 'audio' ? 'audio' : mat?.type === 'photo' ? 'image' : 'video';
+          const assetId = registerAsset(matId, assetKind, mat, `${segPath}.material`);
+          const volume =
+            typeof seg.volume === 'number' && Number.isFinite(seg.volume) && seg.volume >= 0
+              ? seg.volume
+              : 1;
+          clips.push({
+            id: segId,
+            kind: assetKind,
+            name: assets.get(assetId)?.name ?? segId,
+            assetId,
+            startUs,
+            durationUs,
+            sourceInUs,
+            gain: volume,
+            gainDb: linearGainToDb(volume),
+            ...(volume === 0 ? { mute: true } : {}),
+            ...(speed !== 1 ? { playbackRate: speed } : {}),
+            ...(seg.reverse === true ? { reversed: true } : {}),
+            enabled: seg.visible !== false,
+            ...(transform ? { transform } : {}),
+            ...(segMarkers.length > 0 ? { markers: segMarkers } : {}),
+            ...(unsupportedEffects.length > 0 ? { unsupportedEffects } : {}),
+          });
         }
       }
 
-      let transform: InterchangeTransform | undefined;
-      if (isRecord(seg.clip)) {
-        const tr = isRecord(seg.clip.transform) ? seg.clip.transform : undefined;
-        const sc = isRecord(seg.clip.scale) ? seg.clip.scale : undefined;
-        const x = typeof tr?.x === 'number' && Number.isFinite(tr.x) ? tr.x * (width / 2) : 0;
-        const y = typeof tr?.y === 'number' && Number.isFinite(tr.y) ? -tr.y * (height / 2) : 0;
-        const scaleX = typeof sc?.x === 'number' && sc.x > 0 ? sc.x : 1;
-        const scaleY = typeof sc?.y === 'number' && sc.y > 0 ? sc.y : 1;
-        const rotationDeg = typeof seg.clip.rotation === 'number' && Number.isFinite(seg.clip.rotation) ? seg.clip.rotation : 0;
-        const alpha = typeof seg.clip.alpha === 'number' && Number.isFinite(seg.clip.alpha) ? Math.min(1, Math.max(0, seg.clip.alpha)) : 1;
-        transform = {
-          x,
-          y: y === 0 ? 0 : y,
-          scaleX,
-          scaleY,
-          rotationDeg,
-          ...(alpha !== 1 ? { opacity: alpha } : {}),
-        };
-      }
-
-      const segMarkers: InterchangeMarker[] = Array.isArray(seg.time_marks)
-        ? (seg.time_marks as unknown[]).filter(isRecord).map((m, mi) => ({
-            id: typeof m.id === 'string' ? cleanUtf8Text(m.id, `${segPath}.time_marks[${mi}].id`) : `cc-m-${ti}-${ci}-${mi}`,
-            timeUs: typeof m.timeUs === 'number' && Number.isSafeInteger(m.timeUs) ? m.timeUs : 0,
-            label: typeof m.label === 'string' ? cleanUtf8Text(m.label, `${segPath}.time_marks[${mi}].label`) : 'Marker',
-            ...(typeof m.note === 'string' ? { note: cleanUtf8Text(m.note, `${segPath}.time_marks[${mi}].note`) } : {}),
-          }))
-        : [];
-
-      if (rawType === 'text') {
-        const textMat = textMatMap.get(matId);
-        const parsedContent = parseTextMaterialContent(textMat?.content);
-        const textStr = cleanUtf8Text(parsedContent.text, `${segPath}.text`);
-        const fontName = typeof textMat?.font_name === 'string' && textMat.font_name ? cleanUtf8Text(textMat.font_name, `${segPath}.font_name`) : undefined;
-        const fontSize = parsedContent.fontSizePx ?? (typeof textMat?.font_size === 'number' ? textMat.font_size : undefined);
-        const alignNum = typeof textMat?.alignment === 'number' ? textMat.alignment : 1;
-        const align: 'start' | 'center' | 'end' = alignNum === 0 ? 'start' : alignNum === 2 ? 'end' : 'center';
-        clips.push({
-          id: segId,
-          kind: 'title',
-          name: textStr.slice(0, 48) || segId,
-          startUs,
-          durationUs,
-          sourceInUs: 0,
-          enabled: seg.visible !== false,
-          ...(transform ? { transform } : {}),
-          title: {
-            text: textStr,
-            ...(fontName ? { fontFamily: fontName } : {}),
-            ...(fontSize !== undefined && fontSize > 0 ? { fontSizePx: fontSize } : {}),
-            direction: inferTextDirection(textStr),
-            align,
-            ...(parsedContent.bold ? { bold: true } : {}),
-            ...(parsedContent.italic ? { italic: true } : {}),
-          },
-          ...(segMarkers.length > 0 ? { markers: segMarkers } : {}),
-          ...(unsupportedEffects.length > 0 ? { unsupportedEffects } : {}),
-        });
-      } else {
-        const mat = rawType === 'audio' ? audioMatMap.get(matId) : videoMatMap.get(matId);
-        const assetKind: 'video' | 'audio' | 'image' =
-          rawType === 'audio' ? 'audio' : mat?.type === 'photo' ? 'image' : 'video';
-        const assetId = registerAsset(matId, assetKind, mat, `${segPath}.material`);
-        const volume = typeof seg.volume === 'number' && Number.isFinite(seg.volume) && seg.volume >= 0 ? seg.volume : 1;
-        clips.push({
-          id: segId,
-          kind: assetKind,
-          name: assets.get(assetId)?.name ?? segId,
-          assetId,
-          startUs,
-          durationUs,
-          sourceInUs,
-          gain: volume,
-          gainDb: linearGainToDb(volume),
-          ...(volume === 0 ? { mute: true } : {}),
-          ...(speed !== 1 ? { playbackRate: speed } : {}),
-          ...(seg.reverse === true ? { reversed: true } : {}),
-          enabled: seg.visible !== false,
-          ...(transform ? { transform } : {}),
-          ...(segMarkers.length > 0 ? { markers: segMarkers } : {}),
-          ...(unsupportedEffects.length > 0 ? { unsupportedEffects } : {}),
-        });
-      }
-    }
-
-    tracks.push({
-      id: typeof rawTrack.id === 'string' && rawTrack.id.length > 0 ? rawTrack.id : `${detectedVariant}-track-${ti + 1}`,
-      kind: trackKind,
-      name: typeof rawTrack.name === 'string' && rawTrack.name.length > 0 ? cleanUtf8Text(rawTrack.name, `${trackPath}.name`) : `${trackKind} ${ti + 1}`,
-      order: ti,
-      enabled,
-      locked,
-      ...(!enabled ? { muted: true } : {}),
-      clips: clips.sort((a, b) => a.startUs - b.startUs || a.id.localeCompare(b.id)),
-    });
-  }
-
-  // Record any unreferenced material effects/transitions as timeline losses.
-  for (const [id, eff] of unsupportedRefMap) {
-    const referenced = tracks.some((t) => t.clips.some((c) => c.unsupportedEffects?.some((u) => u.name === eff.name)));
-    if (!referenced) {
-      losses.push({
-        code: 'unsupported-effect',
-        path: `$.materials.${eff.category}[${id}]`,
-        effectName: eff.name,
-        message: `${detectedVariant} material "${eff.name}" (${eff.category}) is not supported and was skipped.`,
+      tracks.push({
+        id:
+          typeof rawTrack.id === 'string' && rawTrack.id.length > 0
+            ? rawTrack.id
+            : `${detectedVariant}-track-${ti + 1}`,
+        kind: trackKind,
+        name:
+          typeof rawTrack.name === 'string' && rawTrack.name.length > 0
+            ? cleanUtf8Text(rawTrack.name, `${trackPath}.name`)
+            : `${trackKind} ${ti + 1}`,
+        order: ti,
+        enabled,
+        locked,
+        ...(!enabled ? { muted: true } : {}),
+        clips: clips.sort((a, b) => a.startUs - b.startUs || a.id.localeCompare(b.id)),
       });
     }
-  }
 
-  const markers: InterchangeMarker[] = Array.isArray(content.time_marks)
-    ? (content.time_marks as unknown[]).filter(isRecord).map((m, mi) => ({
-        id: typeof m.id === 'string' ? cleanUtf8Text(m.id, `$.time_marks[${mi}].id`) : `cc-tl-m-${mi}`,
-        timeUs: typeof m.timeUs === 'number' && Number.isSafeInteger(m.timeUs) ? m.timeUs : 0,
-        ...(typeof m.durationUs === 'number' && Number.isSafeInteger(m.durationUs) && m.durationUs > 0
-          ? { durationUs: m.durationUs }
-          : {}),
-        label: typeof m.label === 'string' ? cleanUtf8Text(m.label, `$.time_marks[${mi}].label`) : 'Marker',
-        ...(typeof m.note === 'string' ? { note: cleanUtf8Text(m.note, `$.time_marks[${mi}].note`) } : {}),
-        ...(typeof m.kind === 'string' && (m.kind === 'marker' || m.kind === 'chapter') ? { kind: m.kind } : {}),
-      }))
-    : [];
+    // Record any unreferenced material effects/transitions as timeline losses.
+    for (const [id, eff] of unsupportedRefMap) {
+      const referenced = tracks.some((t) =>
+        t.clips.some((c) => c.unsupportedEffects?.some((u) => u.name === eff.name)),
+      );
+      if (!referenced) {
+        losses.push({
+          code: 'unsupported-effect',
+          path: `$.materials.${eff.category}[${id}]`,
+          effectName: eff.name,
+          message: `${detectedVariant} material "${eff.name}" (${eff.category}) is not supported and was skipped.`,
+        });
+      }
+    }
 
-  const maxClipEndUs = tracks.reduce(
-    (max, track) => Math.max(max, ...track.clips.map((c) => c.startUs + c.durationUs)),
-    0,
-  );
-  const declaredDur = typeof content.duration === 'number' && Number.isSafeInteger(content.duration) ? content.duration : 0;
+    const markers: InterchangeMarker[] = Array.isArray(content.time_marks)
+      ? (content.time_marks as unknown[]).filter(isRecord).map((m, mi) => ({
+          id:
+            typeof m.id === 'string'
+              ? cleanUtf8Text(m.id, `$.time_marks[${mi}].id`)
+              : `cc-tl-m-${mi}`,
+          timeUs: typeof m.timeUs === 'number' && Number.isSafeInteger(m.timeUs) ? m.timeUs : 0,
+          ...(typeof m.durationUs === 'number' &&
+          Number.isSafeInteger(m.durationUs) &&
+          m.durationUs > 0
+            ? { durationUs: m.durationUs }
+            : {}),
+          label:
+            typeof m.label === 'string'
+              ? cleanUtf8Text(m.label, `$.time_marks[${mi}].label`)
+              : 'Marker',
+          ...(typeof m.note === 'string'
+            ? { note: cleanUtf8Text(m.note, `$.time_marks[${mi}].note`) }
+            : {}),
+          ...(typeof m.kind === 'string' && (m.kind === 'marker' || m.kind === 'chapter')
+            ? { kind: m.kind }
+            : {}),
+        }))
+      : [];
 
-  const document: InterchangeTimelineDocument = {
-    name: draftName,
-    width,
-    height,
-    frameRate,
-    durationUs: Math.max(declaredDur, maxClipEndUs),
-    assets: [...assets.values()],
-    tracks,
-    markers,
-  };
+    const maxClipEndUs = tracks.reduce(
+      (max, track) => Math.max(max, ...track.clips.map((c) => c.startUs + c.durationUs)),
+      0,
+    );
+    const declaredDur =
+      typeof content.duration === 'number' && Number.isSafeInteger(content.duration)
+        ? content.duration
+        : 0;
 
-  const fidelityReport = buildFidelityReport(detectedVariant, 'import', document, losses, [
-    `${detectedVariant === 'jianying' ? 'Jianying Pro' : 'CapCut'} non-bundled paths are retained strictly as untrusted UTF-8 relink hints.`,
-  ]);
-  return { ok: true, variant: detectedVariant, document, fidelityReport, losses };
+    const document: InterchangeTimelineDocument = {
+      name: draftName,
+      width,
+      height,
+      frameRate,
+      durationUs: Math.max(declaredDur, maxClipEndUs),
+      assets: [...assets.values()],
+      tracks,
+      markers,
+    };
+
+    const fidelityReport = buildFidelityReport(detectedVariant, 'import', document, losses, [
+      `${detectedVariant === 'jianying' ? 'Jianying Pro' : 'CapCut'} non-bundled paths are retained strictly as untrusted UTF-8 relink hints.`,
+    ]);
+    return { ok: true, variant: detectedVariant, document, fidelityReport, losses };
   } catch (error) {
     if (error instanceof InvalidDraftTextError) {
       return {
         ok: false,
-        losses: [{ code: 'invalid-text', path: error.path, severity: 'error', message: error.message }],
+        losses: [
+          { code: 'invalid-text', path: error.path, severity: 'error', message: error.message },
+        ],
       };
     }
     throw error;

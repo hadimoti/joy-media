@@ -235,17 +235,29 @@ describe('LOOK-02-T3 Reinhard + CDL shot matching and asset persistence', () => 
   it('extracts RGBA stats ignoring transparent border pixels and aligns candidate shot toward reference', () => {
     // Reference: warm bright shot; Candidate: cool dim shot + transparent corner pixels
     const refRgba = new Uint8Array([
-      210, 170, 130, 255,
-      230, 185, 145, 255,
-      190, 150, 115, 255,
-      220, 175, 135, 255,
+      210, 170, 130, 255, 230, 185, 145, 255, 190, 150, 115, 255, 220, 175, 135, 255,
     ]);
     const candRgba = new Uint8Array([
-      80, 100, 135, 255,
-      95, 115, 155, 255,
-      70, 90, 120, 255,
-      105, 125, 165, 255,
-      0, 0, 0, 0, // transparent pixel ignored by default
+      80,
+      100,
+      135,
+      255,
+      95,
+      115,
+      155,
+      255,
+      70,
+      90,
+      120,
+      255,
+      105,
+      125,
+      165,
+      255,
+      0,
+      0,
+      0,
+      0, // transparent pixel ignored by default
     ]);
 
     const refStats = extractFrameColorStatsFromRgba(refRgba);
@@ -269,14 +281,8 @@ describe('LOOK-02-T3 Reinhard + CDL shot matching and asset persistence', () => 
   });
 
   it('blends strength [0,1], protects neutral grays and skin tones, and soft-clips highlights safely', () => {
-    const refStats = extractFrameColorStats([
-      pixel(0.9, 0.35, 0.25),
-      pixel(0.75, 0.25, 0.2),
-    ]);
-    const candStats = extractFrameColorStats([
-      pixel(0.25, 0.45, 0.8),
-      pixel(0.35, 0.55, 0.9),
-    ]);
+    const refStats = extractFrameColorStats([pixel(0.9, 0.35, 0.25), pixel(0.75, 0.25, 0.2)]);
+    const candStats = extractFrameColorStats([pixel(0.25, 0.45, 0.8), pixel(0.35, 0.55, 0.9)]);
 
     const zeroMatch = solveShotMatchTransform(refStats, candStats, { strength: 0 });
     expect(applyShotMatchToPixel(0.4, 0.5, 0.6, zeroMatch)).toEqual([0.4, 0.5, 0.6]);
@@ -333,7 +339,10 @@ describe('LOOK-02-T3 Reinhard + CDL shot matching and asset persistence', () => 
       .filter((line) => /^\d/.test(line));
     expect(dataLines).toHaveLength(9 * 9 * 9);
 
-    const cubeOnly = generateShotMatchCubeLut(bundle.record.transform, { size: 9, title: 'Verify' });
+    const cubeOnly = generateShotMatchCubeLut(bundle.record.transform, {
+      size: 9,
+      title: 'Verify',
+    });
     expect(cubeOnly).toContain('TITLE "Verify"');
 
     const baseProject = createEmptyEditorProject({
@@ -374,17 +383,25 @@ describe('LOOK-02-T3 Reinhard + CDL shot matching and asset persistence', () => 
     expect(bundle.record.parametricFallbackGrade?.adjust?.exposure).not.toBe(0);
 
     // Sampled .cube trilinear values match applyShotMatchToPixel directly without double transform
-    const cubeValues = dataLines.map((line) => line.split(' ').map(Number) as [number, number, number]);
+    const cubeValues = dataLines.map(
+      (line) => line.split(' ').map(Number) as [number, number, number],
+    );
     const lutSize = 9;
     const sampleCubeRedFastest = (r: number, g: number, b: number): [number, number, number] => {
       const x = r * (lutSize - 1);
       const y = g * (lutSize - 1);
       const z = b * (lutSize - 1);
-      const x0 = Math.floor(x), y0 = Math.floor(y), z0 = Math.floor(z);
-      const x1 = Math.min(lutSize - 1, x0 + 1), y1 = Math.min(lutSize - 1, y0 + 1), z1 = Math.min(lutSize - 1, z0 + 1);
-      const tx = x - x0, ty = y - y0, tz = z - z0;
+      const x0 = Math.floor(x),
+        y0 = Math.floor(y),
+        z0 = Math.floor(z);
+      const x1 = Math.min(lutSize - 1, x0 + 1),
+        y1 = Math.min(lutSize - 1, y0 + 1),
+        z1 = Math.min(lutSize - 1, z0 + 1);
+      const tx = x - x0,
+        ty = y - y0,
+        tz = z - z0;
       const at = (ix: number, iy: number, iz: number, c: number) =>
-        cubeValues[(iz * lutSize * lutSize + iy * lutSize + ix)]![c]!;
+        cubeValues[iz * lutSize * lutSize + iy * lutSize + ix]![c]!;
       return [0, 1, 2].map((c) => {
         const c00 = at(x0, y0, z0, c) * (1 - tx) + at(x1, y0, z0, c) * tx;
         const c10 = at(x0, y1, z0, c) * (1 - tx) + at(x1, y1, z0, c) * tx;
@@ -425,7 +442,9 @@ describe('LOOK-02-T3 Reinhard + CDL shot matching and asset persistence', () => 
         [bundle.assetRecord.id]: { ...bundle.assetRecord, sha256: '0'.repeat(64) },
       },
     };
-    expect(readShotMatchAssetFromProject(tamperedAssetSha, 'clip-shot-b')?.assetIntegrityOk).toBe(false);
+    expect(readShotMatchAssetFromProject(tamperedAssetSha, 'clip-shot-b')?.assetIntegrityOk).toBe(
+      false,
+    );
 
     // Tampered asset byte length fails integrity
     const tamperedBytesLen = {
@@ -435,7 +454,9 @@ describe('LOOK-02-T3 Reinhard + CDL shot matching and asset persistence', () => 
         [bundle.assetRecord.id]: { ...bundle.assetRecord, bytes: bundle.assetRecord.bytes! + 1 },
       },
     };
-    expect(readShotMatchAssetFromProject(tamperedBytesLen, 'clip-shot-b')?.assetIntegrityOk).toBe(false);
+    expect(readShotMatchAssetFromProject(tamperedBytesLen, 'clip-shot-b')?.assetIntegrityOk).toBe(
+      false,
+    );
 
     // Real .cube byte tampering inside persisted project LUT payload fails SHA-256 verification
     const existingStoredLuts = reopened.pluginData[SHOT_MATCH_LUT_PLUGIN_KEY] as Record<
@@ -455,7 +476,9 @@ describe('LOOK-02-T3 Reinhard + CDL shot matching and asset persistence', () => 
         } as unknown as JsonValue,
       },
     };
-    expect(readShotMatchAssetFromProject(tamperedCubePayload, 'clip-shot-b')?.assetIntegrityOk).toBe(false);
+    expect(
+      readShotMatchAssetFromProject(tamperedCubePayload, 'clip-shot-b')?.assetIntegrityOk,
+    ).toBe(false);
 
     // External cubeBytes tampering also fails verification
     expect(
@@ -472,7 +495,9 @@ describe('LOOK-02-T3 Reinhard + CDL shot matching and asset persistence', () => 
         [SHOT_MATCH_LUT_PLUGIN_KEY]: {},
       },
     };
-    expect(readShotMatchAssetFromProject(missingCubePayload, 'clip-shot-b')?.assetIntegrityOk).toBe(false);
+    expect(readShotMatchAssetFromProject(missingCubePayload, 'clip-shot-b')?.assetIntegrityOk).toBe(
+      false,
+    );
 
     // Grade tampering (disabled grade or changed LUT intensity) fails gradeMatches
     const disabledGrade = {
@@ -494,6 +519,8 @@ describe('LOOK-02-T3 Reinhard + CDL shot matching and asset persistence', () => 
         },
       },
     };
-    expect(readShotMatchAssetFromProject(intensityTamperedGrade, 'clip-shot-b')?.gradeMatches).toBe(false);
+    expect(readShotMatchAssetFromProject(intensityTamperedGrade, 'clip-shot-b')?.gradeMatches).toBe(
+      false,
+    );
   });
 });

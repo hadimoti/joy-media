@@ -1,7 +1,12 @@
 /// <reference lib="dom" />
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
-import { exportFcpxmlCutList, exportResolvedFcpxmlCutList, type FcpxmlCutList, type FcpxmlResolvedCutList } from './fcpxml.js';
+import {
+  exportFcpxmlCutList,
+  exportResolvedFcpxmlCutList,
+  type FcpxmlCutList,
+  type FcpxmlResolvedCutList,
+} from './fcpxml.js';
 
 const cuts: FcpxmlCutList = {
   name: `Edit & <"'\n`,
@@ -72,13 +77,24 @@ describe('FCPXML cut-list export', () => {
 
 describe('resolved FCPXML cut export', () => {
   const input: FcpxmlResolvedCutList = {
-    name: 'Saved sequence', width: 1920, height: 1080, frameRate: { numerator: 30, denominator: 1 },
+    name: 'Saved sequence',
+    width: 1920,
+    height: 1080,
+    frameRate: { numerator: 30, denominator: 1 },
     clips: [
       { id: 'a', assetId: 'asset-a', startUs: 0, durationUs: 33333, sourceInUs: 33333 },
       { id: 'b', assetId: 'asset-b', startUs: 33333, durationUs: 66667, sourceInUs: 0 },
     ],
-    media: ['a', 'b'].map(id => ({ assetId: `asset-${id}`, relativePath: `./media/${id.repeat(64)}.mp4`,
-      width: 64, height: 64, frameRate: { numerator: 30, denominator: 1 }, startUs: 0 as const, constantFrameRate: true as const, durationUs: 100000 })),
+    media: ['a', 'b'].map((id) => ({
+      assetId: `asset-${id}`,
+      relativePath: `./media/${id.repeat(64)}.mp4`,
+      width: 64,
+      height: 64,
+      frameRate: { numerator: 30, denominator: 1 },
+      startUs: 0 as const,
+      constantFrameRate: true as const,
+      durationUs: 100000,
+    })),
   };
   it('uses distinct actual source formats and rational frame boundaries for rounded saved cuts', () => {
     const result = exportResolvedFcpxmlCutList(input);
@@ -88,32 +104,77 @@ describe('resolved FCPXML cut export', () => {
     expect(doc.querySelector('parsererror')).toBeNull();
     expect(doc.querySelectorAll('format')).toHaveLength(3);
     const formats = Array.from(doc.querySelectorAll('format'));
-    expect(formats.map(format => format.getAttribute('width'))).toEqual(['1920', '64', '64']);
-    expect(Array.from(doc.querySelectorAll('media-rep')).map(rep => rep.getAttribute('src')))
-      .toEqual(input.media.map(media => media.relativePath));
-    expect(Array.from(doc.querySelectorAll('asset')).map(asset => asset.getAttribute('duration'))).toEqual(['1/10s', '1/10s']);
+    expect(formats.map((format) => format.getAttribute('width'))).toEqual(['1920', '64', '64']);
+    expect(
+      Array.from(doc.querySelectorAll('media-rep')).map((rep) => rep.getAttribute('src')),
+    ).toEqual(input.media.map((media) => media.relativePath));
+    expect(
+      Array.from(doc.querySelectorAll('asset')).map((asset) => asset.getAttribute('duration')),
+    ).toEqual(['1/10s', '1/10s']);
     const clips = Array.from(doc.querySelectorAll('asset-clip'));
-    expect(clips.map(clip => [clip.getAttribute('offset'), clip.getAttribute('start'), clip.getAttribute('duration')]))
-      .toEqual([['0/1s', '1/30s', '1/30s'], ['1/30s', '0/1s', '1/15s']]);
+    expect(
+      clips.map((clip) => [
+        clip.getAttribute('offset'),
+        clip.getAttribute('start'),
+        clip.getAttribute('duration'),
+      ]),
+    ).toEqual([
+      ['0/1s', '1/30s', '1/30s'],
+      ['1/30s', '0/1s', '1/15s'],
+    ]);
     expect(doc.querySelector('sequence')?.getAttribute('duration')).toBe('1/10s');
     expect(result.losses[0]?.code).toBe('cut-only');
   });
   it('handles fractional sequence cadence and refuses unaligned times, paths and source overruns', () => {
-    const fractional = { ...input, frameRate: { numerator: 30000, denominator: 1001 }, clips: [
-      { ...input.clips[0]!, startUs: 0, durationUs: 33367, sourceInUs: 0 },
-      { ...input.clips[1]!, startUs: 33367, durationUs: 33366, sourceInUs: 0 },
-    ] };
+    const fractional = {
+      ...input,
+      frameRate: { numerator: 30000, denominator: 1001 },
+      clips: [
+        { ...input.clips[0]!, startUs: 0, durationUs: 33367, sourceInUs: 0 },
+        { ...input.clips[1]!, startUs: 33367, durationUs: 33366, sourceInUs: 0 },
+      ],
+    };
     const result = exportResolvedFcpxmlCutList(fractional);
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.xml).toContain('duration="1001/30000s"');
-    const mixed = exportResolvedFcpxmlCutList({ ...input, clips: [{ ...input.clips[0]!, sourceInUs: 41667 }, input.clips[1]!],
-      media: [{ ...input.media[0]!, frameRate: { numerator: 24, denominator: 1 }, durationUs: 125000 }, input.media[1]!] });
+    const mixed = exportResolvedFcpxmlCutList({
+      ...input,
+      clips: [{ ...input.clips[0]!, sourceInUs: 41667 }, input.clips[1]!],
+      media: [
+        { ...input.media[0]!, frameRate: { numerator: 24, denominator: 1 }, durationUs: 125000 },
+        input.media[1]!,
+      ],
+    });
     expect(mixed.ok).toBe(true);
     if (mixed.ok) expect(mixed.xml).toContain('start="1/24s" duration="1/30s"');
-    expect(exportResolvedFcpxmlCutList({ ...input, clips: [{ ...input.clips[0]!, durationUs: 33332 }] }).ok).toBe(false);
-    expect(exportResolvedFcpxmlCutList({ ...input, media: [{ ...input.media[0]!, relativePath: '../secret.mp4' }] }).ok).toBe(false);
-    expect(exportResolvedFcpxmlCutList({ ...input, clips: [{ ...input.clips[0]!, sourceInUs: 100000 }] }).ok).toBe(false);
-    expect(exportResolvedFcpxmlCutList({ ...input, media: [{ ...input.media[0]!, constantFrameRate: false }, input.media[1]!] } as unknown as FcpxmlResolvedCutList).ok).toBe(false);
-    expect(exportResolvedFcpxmlCutList({ ...input, media: [input.media[0]!, { ...input.media[1]!, relativePath: input.media[0]!.relativePath, width: 32 }] }).ok).toBe(false);
+    expect(
+      exportResolvedFcpxmlCutList({ ...input, clips: [{ ...input.clips[0]!, durationUs: 33332 }] })
+        .ok,
+    ).toBe(false);
+    expect(
+      exportResolvedFcpxmlCutList({
+        ...input,
+        media: [{ ...input.media[0]!, relativePath: '../secret.mp4' }],
+      }).ok,
+    ).toBe(false);
+    expect(
+      exportResolvedFcpxmlCutList({ ...input, clips: [{ ...input.clips[0]!, sourceInUs: 100000 }] })
+        .ok,
+    ).toBe(false);
+    expect(
+      exportResolvedFcpxmlCutList({
+        ...input,
+        media: [{ ...input.media[0]!, constantFrameRate: false }, input.media[1]!],
+      } as unknown as FcpxmlResolvedCutList).ok,
+    ).toBe(false);
+    expect(
+      exportResolvedFcpxmlCutList({
+        ...input,
+        media: [
+          input.media[0]!,
+          { ...input.media[1]!, relativePath: input.media[0]!.relativePath, width: 32 },
+        ],
+      }).ok,
+    ).toBe(false);
   });
 });

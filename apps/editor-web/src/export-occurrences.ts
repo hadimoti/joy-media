@@ -1,5 +1,11 @@
 import type { RootTimelineVideoClip } from './timeline-nested-playback.js';
-import type { Clip, Composition, CompositionClip, SpikeProject, TransitionV1 } from '@joy-media/project-schema';
+import type {
+  Clip,
+  Composition,
+  CompositionClip,
+  SpikeProject,
+  TransitionV1,
+} from '@joy-media/project-schema';
 import { timelineEffectiveDurationUs } from './timeline-layout.js';
 
 /** Encode the entire occurrence path and the snapshot that owns it. */
@@ -66,7 +72,9 @@ export function exportTransitionOccurrenceAt(
   let visibleEndUs = timelineEffectiveDurationUs(composition);
   const visited = new Set([composition.id]);
   for (const id of parentPath) {
-    const matches: Clip[] = composition.tracks.flatMap((track) => track.clips.filter((clip) => clip.id === id));
+    const matches: Clip[] = composition.tracks.flatMap((track) =>
+      track.clips.filter((clip) => clip.id === id),
+    );
     if (matches.length !== 1 || matches[0]?.kind !== 'composition') return undefined;
     const parent: CompositionClip = matches[0];
     const child: Composition | undefined = timeline.compositions[parent.compositionId];
@@ -83,14 +91,29 @@ export function exportTransitionOccurrenceAt(
   if (tracks.length !== 1) return undefined;
   const leftAuthored = tracks[0]!.clips.filter((clip) => clip.id === transition.leftClipId);
   const rightAuthored = tracks[0]!.clips.filter((clip) => clip.id === transition.rightClipId);
-  if (leftAuthored.length !== 1 || rightAuthored.length !== 1 ||
-      leftAuthored[0]?.kind !== 'video' || rightAuthored[0]?.kind !== 'video') return undefined;
-  const left = occurrences.get(exportOccurrenceKey([...parentPath, transition.leftClipId], ownerRevision));
-  const right = occurrences.get(exportOccurrenceKey([...parentPath, transition.rightClipId], ownerRevision));
-  if (left === undefined || right === undefined || left.isTrackHidden || right.isTrackHidden) return undefined;
+  if (
+    leftAuthored.length !== 1 ||
+    rightAuthored.length !== 1 ||
+    leftAuthored[0]?.kind !== 'video' ||
+    rightAuthored[0]?.kind !== 'video'
+  )
+    return undefined;
+  const left = occurrences.get(
+    exportOccurrenceKey([...parentPath, transition.leftClipId], ownerRevision),
+  );
+  const right = occurrences.get(
+    exportOccurrenceKey([...parentPath, transition.rightClipId], ownerRevision),
+  );
+  if (left === undefined || right === undefined || left.isTrackHidden || right.isTrackHidden)
+    return undefined;
   const rightStartUs = baseUs + rightAuthored[0].startUs;
-  if (timeUs < visibleStartUs || timeUs >= visibleEndUs ||
-      timeUs < rightStartUs - transition.durationUs || timeUs >= rightStartUs) return undefined;
+  if (
+    timeUs < visibleStartUs ||
+    timeUs >= visibleEndUs ||
+    timeUs < rightStartUs - transition.durationUs ||
+    timeUs >= rightStartUs
+  )
+    return undefined;
   return { transition, parentPath, left, right, rightStartUs };
 }
 
@@ -104,7 +127,9 @@ export function assertLegacyExportOccurrencesUnambiguous(
   const ids = new Set<string>();
   for (const clip of occurrences.values()) {
     if (ids.has(clip.id))
-      throw new Error(`Ambiguous export occurrences for clip "${clip.id}". Reused nested clips cannot yet be exported.`);
+      throw new Error(
+        `Ambiguous export occurrences for clip "${clip.id}". Reused nested clips cannot yet be exported.`,
+      );
     ids.add(clip.id);
   }
 }

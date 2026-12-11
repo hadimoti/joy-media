@@ -1849,7 +1849,16 @@ describe('joy-media studio', () => {
       expect(topHelp).toContain('skills install --local | list');
       expect(topHelp).toContain('mcp [--projects-root <dir>]');
 
-      for (const cmd of ['studio', 'render', 'verify', 'scene', 'caption', 'skills', 'mcp', 'edit']) {
+      for (const cmd of [
+        'studio',
+        'render',
+        'verify',
+        'scene',
+        'caption',
+        'skills',
+        'mcp',
+        'edit',
+      ]) {
         captured.length = 0;
         expect(printCommandHelp(cmd)).toBe(true);
         const cmdHelp = captured.join('\n');

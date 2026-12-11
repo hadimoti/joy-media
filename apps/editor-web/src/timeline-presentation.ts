@@ -15,12 +15,14 @@ import {
   removeClipPropertyAnimations,
   restoreClipPropertyAnimations,
 } from '@joy-media/property-system';
+import { ensureClipAudio, withProjectAudio } from './audio-session.js';
 import { buildDerivedClipPresentation } from './speed-ramp.js';
 import { captureTimelineClipState, shiftTimelineClipState } from './timeline-clip-clipboard.js';
 import { readClipObjectMap, writeClipObjectMap } from './sticker-bindings.js';
 import {
   readTimelineElementKindMap,
   TIMELINE_ELEMENT_KIND_PLUGIN_KEY,
+  timelineElementKindForClip,
 } from './timeline-element-kind.js';
 import { canPlaceTimelineElement } from './timeline-track-family.js';
 import { updateUniversalTimelineForTransaction } from './universal-placement.js';
@@ -393,6 +395,29 @@ export function prepareTimelinePresentation(
         duplicatedTextClipId,
         duplicatedTextObjectId,
       );
+    }
+  }
+  if (
+    preparedProject !== project ||
+    transaction.commands.some((command) => command.type === 'timeline.insertClip')
+  ) {
+    // Keep newly inserted root audio/video/overlay clips (e.g. rational freeze hold clips)
+    // in the same compound snapshot so App's ensureClipAudio effect does not call
+    // synchronizeVisualProject afterwards and invalidate #snapshotUndo matching on Undo.
+    const kinds = readTimelineElementKindMap(preparedProject);
+    const rootClipIds =
+      scratchTimeline.compositions[scratchTimeline.rootCompositionId]?.tracks.flatMap((track) =>
+        track.clips
+          .filter((clip) => {
+            const kind = timelineElementKindForClip(clip, kinds);
+            return kind === 'video' || kind === 'overlay' || kind === 'audio';
+          })
+          .map((clip) => clip.id),
+      ) ?? [];
+    const syncedAudio = ensureClipAudio(preparedAudio, rootClipIds);
+    if (syncedAudio !== preparedAudio) {
+      preparedAudio = syncedAudio;
+      preparedProject = withProjectAudio(preparedProject, preparedAudio);
     }
   }
   return { project: preparedProject, audio: preparedAudio };

@@ -129,7 +129,10 @@ export function AssetLibrarySettingsDialog({
         onDirectoryChanged?.();
       }
     } catch (err: unknown) {
-      setNotice({ kind: 'error', message: err instanceof Error ? err.message : 'Could not add library folder.' });
+      setNotice({
+        kind: 'error',
+        message: err instanceof Error ? err.message : 'Could not add library folder.',
+      });
     } finally {
       setSaving(false);
     }
@@ -142,7 +145,10 @@ export function AssetLibrarySettingsDialog({
       setSettings(await removeDesktopAssetLibraryDirectory(directory));
       onDirectoryChanged?.();
     } catch (err: unknown) {
-      setNotice({ kind: 'error', message: err instanceof Error ? err.message : 'Could not remove library folder.' });
+      setNotice({
+        kind: 'error',
+        message: err instanceof Error ? err.message : 'Could not remove library folder.',
+      });
     } finally {
       setSaving(false);
     }
@@ -264,7 +270,10 @@ export function AssetLibrarySettingsDialog({
 
                 <section aria-label="Additional library folders">
                   <h3>Additional library folders</h3>
-                  <p>Search these folders alongside the primary library. Removing a folder does not delete its files.</p>
+                  <p>
+                    Search these folders alongside the primary library. Removing a folder does not
+                    delete its files.
+                  </p>
                   <ul>
                     {(settings?.additionalDirectories ?? []).map((directory) => (
                       <li key={directory}>
@@ -280,7 +289,11 @@ export function AssetLibrarySettingsDialog({
                       </li>
                     ))}
                   </ul>
-                  <button type="button" disabled={saving || loading} onClick={() => void handleAddLibrary()}>
+                  <button
+                    type="button"
+                    disabled={saving || loading}
+                    onClick={() => void handleAddLibrary()}
+                  >
                     Add library folder…
                   </button>
                 </section>

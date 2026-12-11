@@ -21,11 +21,7 @@ export interface PluginsPanelProps {
   readonly initialTab?: PluginsPanelTab;
 }
 
-export function PluginsPanel({
-  pluginHost,
-  onChange,
-  initialTab = 'plugins',
-}: PluginsPanelProps) {
+export function PluginsPanel({ pluginHost, onChange, initialTab = 'plugins' }: PluginsPanelProps) {
   const [activeTab, setActiveTab] = useState<PluginsPanelTab>(initialTab);
   const [expandedPluginId, setExpandedPluginId] = useState<string | null>(null);
   const [installDrawerOpen, setInstallDrawerOpen] = useState(false);
@@ -46,7 +42,8 @@ export function PluginsPanel({
 
   // Evaluate declared workbenches and custom elements before rendering plugin rows so
   // any render-time crash immediately surfaces as safe-disabled + Recover in one pass.
-  const declaredWorkbenches: { readonly plugin: EditorPluginInspection; readonly id: string }[] = [];
+  const declaredWorkbenches: { readonly plugin: EditorPluginInspection; readonly id: string }[] =
+    [];
   const declaredElements: { readonly plugin: EditorPluginInspection; readonly tag: string }[] = [];
   for (const insp of initialInspections) {
     for (const wb of insp.workbenches) declaredWorkbenches.push({ plugin: insp, id: wb });
@@ -62,7 +59,9 @@ export function PluginsPanel({
   }));
   const executionFaultTriggered =
     workbenchMounts.some((m) => !m.mount.ok && m.mount.reasonCode === 'plugin/execution-fault') ||
-    elementRenders.some((e) => !e.rendered.ok && e.rendered.reasonCode === 'plugin/execution-fault');
+    elementRenders.some(
+      (e) => !e.rendered.ok && e.rendered.reasonCode === 'plugin/execution-fault',
+    );
 
   useEffect(() => {
     if (executionFaultTriggered) {
@@ -99,7 +98,9 @@ export function PluginsPanel({
     }
     const result = pluginHost.installLocalPlugin(parsed);
     if (!result.ok) {
-      setInstallFeedback(result.safeDisableReason ?? (result.issues ?? ['Rejected manifest']).join(' '));
+      setInstallFeedback(
+        result.safeDisableReason ?? (result.issues ?? ['Rejected manifest']).join(' '),
+      );
     } else {
       setManifestJsonInput('');
       setInstallDrawerOpen(false);
@@ -155,7 +156,11 @@ export function PluginsPanel({
       }
     >
       <div className="plugins-panel-canvas" dir="ltr">
-        <div className="plugins-section-tabs" role="tablist" aria-label="Plugins and personal library">
+        <div
+          className="plugins-section-tabs"
+          role="tablist"
+          aria-label="Plugins and personal library"
+        >
           <button
             type="button"
             role="tab"
@@ -196,6 +201,7 @@ export function PluginsPanel({
                   type="button"
                   className="icon-button"
                   aria-label="Dismiss diagnostic"
+                  title="Dismiss diagnostic"
                   onClick={() => {
                     pluginHost.dismissDiagnostic(notice.id);
                     onChange();
@@ -370,12 +376,18 @@ export function PluginsPanel({
                             )}
                             {(insp.manifest.dependencies?.length ?? 0) > 0 && (
                               <span className="plugins-pill">
-                                Deps: {insp.manifest.dependencies!.map((d) => `${d.id} (${d.versionRange})`).join(', ')}
+                                Deps:{' '}
+                                {insp.manifest
+                                  .dependencies!.map((d) => `${d.id} (${d.versionRange})`)
+                                  .join(', ')}
                               </span>
                             )}
                           </div>
 
-                          <div className="plugins-cap-list" aria-label={`Capabilities of ${insp.manifest.name}`}>
+                          <div
+                            className="plugins-cap-list"
+                            aria-label={`Capabilities of ${insp.manifest.name}`}
+                          >
                             {insp.declaredCapabilities.map((cap) => {
                               const granted = insp.activeGrants.includes(cap);
                               return (
@@ -443,7 +455,8 @@ export function PluginsPanel({
                     <bdi>{String(pluginHost.sdk.supports('ui.panel'))}</bdi>
                   </p>
                   <p dir="ltr">
-                    Project data: {projectData === undefined ? '(empty)' : JSON.stringify(projectData)}
+                    Project data:{' '}
+                    {projectData === undefined ? '(empty)' : JSON.stringify(projectData)}
                   </p>
                   <button
                     type="button"
@@ -508,7 +521,12 @@ export function PluginsPanel({
                       );
                     }
                     return (
-                      <div key={`wb-${plugin.manifest.id}-${id}`} className="plugins-row-details" role="region" aria-label={`Workbench ${id}`}>
+                      <div
+                        key={`wb-${plugin.manifest.id}-${id}`}
+                        className="plugins-row-details"
+                        role="region"
+                        aria-label={`Workbench ${id}`}
+                      >
                         <strong>Workbench active: {id}</strong>
                         <span>
                           Owner: {mount.pluginId} ({mount.principalId}) · Grants:{' '}
@@ -533,7 +551,12 @@ export function PluginsPanel({
                       );
                     }
                     return (
-                      <div key={`el-${plugin.manifest.id}-${tag}`} className="plugins-row-details" role="region" aria-label={`Element ${tag}`}>
+                      <div
+                        key={`el-${plugin.manifest.id}-${tag}`}
+                        className="plugins-row-details"
+                        role="region"
+                        aria-label={`Element ${tag}`}
+                      >
                         <strong>Custom element mounted: &lt;{tag}&gt;</strong>
                         <span>Owner: {rendered.pluginId}</span>
                       </div>
@@ -609,7 +632,7 @@ export function PluginsPanel({
                     onChange={(event: ChangeEvent<HTMLTextAreaElement>) =>
                       setPackJsonInput(event.currentTarget.value)
                     }
-                    placeholder='Paste exported PersonalLibraryPackV1 JSON...'
+                    placeholder="Paste exported PersonalLibraryPackV1 JSON..."
                   />
                   {packStatusMessage !== null && (
                     <p role="status" className="plugins-diagnostic-banner is-status">
@@ -734,7 +757,8 @@ export function PluginsPanel({
                   )}
                   <div className="plugins-meta-line">
                     <span className="plugins-pill">
-                      Attribution: {previewResult.attribution.author} ({previewResult.attribution.license})
+                      Attribution: {previewResult.attribution.author} (
+                      {previewResult.attribution.license})
                     </span>
                     <span className="plugins-pill">
                       SHA-256: {previewResult.sha256.slice(0, 16)}
@@ -791,9 +815,7 @@ export function PluginsPanel({
                     return (
                       <div key={remix.projectId} className="plugins-library-item">
                         <div className="plugins-meta-line">
-                          <span className="plugins-pill is-ok">
-                            Project ID: {remix.projectId}
-                          </span>
+                          <span className="plugins-pill is-ok">Project ID: {remix.projectId}</span>
                           <span className="plugins-pill">
                             Credits: {remix.credits.author} ({remix.credits.license})
                           </span>

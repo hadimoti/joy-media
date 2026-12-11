@@ -6,19 +6,10 @@
  */
 
 export type VisionFeatureId =
-  | 'mask.image'
-  | 'mask.video'
-  | 'portrait.matte'
-  | 'track.points'
-  | 'track.planar';
+  'mask.image' | 'mask.video' | 'portrait.matte' | 'track.points' | 'track.planar';
 
 export type VisionModelVerificationState =
-  | 'ready'
-  | 'missing'
-  | 'digest-mismatch'
-  | 'revoked'
-  | 'symlink-rejected'
-  | 'unreadable';
+  'ready' | 'missing' | 'digest-mismatch' | 'revoked' | 'symlink-rejected' | 'unreadable';
 
 export type VisionFeatureHealthState = 'ready' | 'missing' | 'digest-mismatch' | 'revoked';
 

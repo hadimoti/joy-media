@@ -80,42 +80,75 @@ describe('verify export command', () => {
 
   it('accepts decoded first-frame dimensions and rejects malformed evidence', () => {
     const report = {
-      container: 'mp4', durationUs: 1_000_000,
-      videoTrackCount: 1, decodedVideoFrames: 1,
-      videoTracks: [{ codec: 'h264', width: 640, height: 360, decodedFrames: 1, frameRate: 1,
-        firstDecodedFrame: { width: 320, height: 180 } }],
-      audioTrackCount: 0, decodedAudioFrames: 0, audioTracks: [],
+      container: 'mp4',
+      durationUs: 1_000_000,
+      videoTrackCount: 1,
+      decodedVideoFrames: 1,
+      videoTracks: [
+        {
+          codec: 'h264',
+          width: 640,
+          height: 360,
+          decodedFrames: 1,
+          frameRate: 1,
+          firstDecodedFrame: { width: 320, height: 180 },
+        },
+      ],
+      audioTrackCount: 0,
+      decodedAudioFrames: 0,
+      audioTracks: [],
     };
     expect(isVerificationReport(report)).toBe(true);
-    expect(isVerificationReport({
-      ...report,
-      videoTracks: [{ ...report.videoTracks[0], firstDecodedFrame: { width: 0, height: 180 } }],
-    })).toBe(false);
-    expect(isVerificationReport({
-      ...report,
-      videoTracks: [{ codec: 'h264', width: 640, height: 360, decodedFrames: 1, frameRate: 1 }],
-    })).toBe(true);
+    expect(
+      isVerificationReport({
+        ...report,
+        videoTracks: [{ ...report.videoTracks[0], firstDecodedFrame: { width: 0, height: 180 } }],
+      }),
+    ).toBe(false);
+    expect(
+      isVerificationReport({
+        ...report,
+        videoTracks: [{ codec: 'h264', width: 640, height: 360, decodedFrames: 1, frameRate: 1 }],
+      }),
+    ).toBe(true);
   });
 
   it('accepts only a fully decoded alpha ProRes MOV with positive stereo PCM samples', () => {
     const report = {
-      container: 'mov', durationUs: 200_200,
-      videoTrackCount: 1, decodedVideoFrames: 6,
-      videoTracks: [{ codec: 'prores', codecTag: 'ap4h', pixelFormat: 'yuva444p12le',
-        alphaDecoded: true, width: 320, height: 180, decodedFrames: 6, frameRate: 30000 / 1001 }],
-      audioTrackCount: 1, decodedAudioFrames: 9610,
+      container: 'mov',
+      durationUs: 200_200,
+      videoTrackCount: 1,
+      decodedVideoFrames: 6,
+      videoTracks: [
+        {
+          codec: 'prores',
+          codecTag: 'ap4h',
+          pixelFormat: 'yuva444p12le',
+          alphaDecoded: true,
+          width: 320,
+          height: 180,
+          decodedFrames: 6,
+          frameRate: 30000 / 1001,
+        },
+      ],
+      audioTrackCount: 1,
+      decodedAudioFrames: 9610,
       audioTracks: [{ codec: 'pcm_s24le', sampleRate: 48000, channels: 2, decodedFrames: 9610 }],
     };
     expect(isVerificationReport(report)).toBe(true);
-    expect(isVerificationReport({
-      ...report,
-      videoTracks: [{ ...report.videoTracks[0], alphaDecoded: false }],
-    })).toBe(false);
-    expect(isVerificationReport({
-      ...report,
-      decodedAudioFrames: 0,
-      audioTracks: [{ ...report.audioTracks[0], decodedFrames: 0 }],
-    })).toBe(false);
+    expect(
+      isVerificationReport({
+        ...report,
+        videoTracks: [{ ...report.videoTracks[0], alphaDecoded: false }],
+      }),
+    ).toBe(false);
+    expect(
+      isVerificationReport({
+        ...report,
+        decodedAudioFrames: 0,
+        audioTracks: [{ ...report.audioTracks[0], decodedFrames: 0 }],
+      }),
+    ).toBe(false);
   });
 
   it('rejects a synthetic report with an audio track that decoded no samples', () => {

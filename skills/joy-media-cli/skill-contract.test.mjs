@@ -46,7 +46,10 @@ test('CLI skill examples, cross-platform recipes, and machine semantics stay tie
   assert.match(recipes, /joy-media verify export/);
   assert.match(recipes, /ffprobe -v error/);
   assert.match(recipes, /ffmpeg -v error/);
-  assert.match(recipes, /Offscreen MP4 encoding \(`render encode`\) currently refuses 3D scene objects/);
+  assert.match(
+    recipes,
+    /Offscreen MP4 encoding \(`render encode`\) currently refuses 3D scene objects/,
+  );
 
   assert.match(cliSource, /usage: 'joy-media operations \[--json\]'/);
   assert.match(cliSource, /usage: 'joy-media capabilities \[list\|show <capability-id>\]/);

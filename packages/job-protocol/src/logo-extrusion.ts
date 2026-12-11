@@ -137,7 +137,10 @@ function rdpOpenRange(
   }
 }
 
-function simplifyClosedLoop(points: readonly [number, number][], epsilon: number): [number, number][] {
+function simplifyClosedLoop(
+  points: readonly [number, number][],
+  epsilon: number,
+): [number, number][] {
   if (points.length <= 4 || epsilon <= 0) return points.slice();
   const n = points.length;
   // Anchor on two antipodal/extremal vertices so closed-loop simplification stays symmetric.
@@ -180,7 +183,10 @@ function normalizeClosedLoop(points: readonly Vec2[]): [number, number][] {
   }
   if (
     dedup.length > 1 &&
-    Math.hypot(dedup[0]![0] - dedup[dedup.length - 1]![0], dedup[0]![1] - dedup[dedup.length - 1]![1]) <= 1e-9
+    Math.hypot(
+      dedup[0]![0] - dedup[dedup.length - 1]![0],
+      dedup[0]![1] - dedup[dedup.length - 1]![1],
+    ) <= 1e-9
   ) {
     dedup.pop();
   }
@@ -207,7 +213,9 @@ export function extractLogoContoursFromRgba(input: {
   }
   const totalPixels = width * height;
   if (!Number.isSafeInteger(maxInputPixels) || maxInputPixels < 1 || totalPixels > maxInputPixels) {
-    throw new RangeError(`Image pixel count ${totalPixels} exceeds maxInputPixels (${maxInputPixels}).`);
+    throw new RangeError(
+      `Image pixel count ${totalPixels} exceeds maxInputPixels (${maxInputPixels}).`,
+    );
   }
   if (rgba.byteLength < totalPixels * 4) {
     throw new RangeError('RGBA buffer is smaller than width * height * 4.');
@@ -254,7 +262,10 @@ export function extractLogoContoursFromRgba(input: {
   const rawLoops: [number, number][][] = [];
   // Saddle resolution: at diagonal touch vertices, turn sharply left in Y-up (around foreground)
   // so every loop remains strictly simple without figure-8 crossings.
-  const pickNextEdge = (cur: DirectedGridEdge, candidates: readonly DirectedGridEdge[]): DirectedGridEdge | undefined => {
+  const pickNextEdge = (
+    cur: DirectedGridEdge,
+    candidates: readonly DirectedGridEdge[],
+  ): DirectedGridEdge | undefined => {
     const dx = cur.ex - cur.sx;
     const dy = cur.ey - cur.sy; // image space (Y down)
     // In image coords, "turn left around foreground" means prefer (dy, -dx) -> (-dx,-dy)?
@@ -494,8 +505,10 @@ export function logoContoursFromSvgPath(
       for (let s = 1; s <= curveSteps; s += 1) {
         const t = s / curveSteps;
         const omt = 1 - t;
-        const px = omt * omt * omt * cx + 3 * omt * omt * t * x1 + 3 * omt * t * t * x2 + t * t * t * x;
-        const py = omt * omt * omt * cy + 3 * omt * omt * t * y1 + 3 * omt * t * t * y2 + t * t * t * y;
+        const px =
+          omt * omt * omt * cx + 3 * omt * omt * t * x1 + 3 * omt * t * t * x2 + t * t * t * x;
+        const py =
+          omt * omt * omt * cy + 3 * omt * omt * t * y1 + 3 * omt * t * t * y2 + t * t * t * y;
         current.push([px, -py]);
       }
       cx = x;
@@ -535,7 +548,11 @@ export function logoContoursFromSvgPath(
     const myArea = absAreas[i]!;
     let depth = 0;
     for (let j = 0; j < normalizedPolys.length; j += 1) {
-      if (i !== j && absAreas[j]! > myArea && pointInPolygon2D(sample[0], sample[1], normalizedPolys[j]!)) {
+      if (
+        i !== j &&
+        absAreas[j]! > myArea &&
+        pointInPolygon2D(sample[0], sample[1], normalizedPolys[j]!)
+      ) {
         depth += 1;
       }
     }
@@ -574,7 +591,11 @@ export function updateLogoContourVertex(
   const loops = contour.loops.map((loop) => {
     if (loop.id !== loopId) return loop;
     found = true;
-    if (!Number.isSafeInteger(vertexIndex) || vertexIndex < 0 || vertexIndex >= loop.points.length) {
+    if (
+      !Number.isSafeInteger(vertexIndex) ||
+      vertexIndex < 0 ||
+      vertexIndex >= loop.points.length
+    ) {
       throw new RangeError(`Vertex index ${vertexIndex} out of range for loop "${loopId}".`);
     }
     const nextPoints = loop.points.map((pt, idx) =>
@@ -595,8 +616,10 @@ function segmentsIntersectProperly(a: Vec2, b: Vec2, c: Vec2, d: Vec2): boolean 
   const o2 = orient(a, b, d);
   const o3 = orient(c, d, a);
   const o4 = orient(c, d, b);
-  return ((o1 > 1e-11 && o2 < -1e-11) || (o1 < -1e-11 && o2 > 1e-11)) &&
-    ((o3 > 1e-11 && o4 < -1e-11) || (o3 < -1e-11 && o4 > 1e-11));
+  return (
+    ((o1 > 1e-11 && o2 < -1e-11) || (o1 < -1e-11 && o2 > 1e-11)) &&
+    ((o3 > 1e-11 && o4 < -1e-11) || (o3 < -1e-11 && o4 > 1e-11))
+  );
 }
 
 function pointInTri2D(p: Vec2, a: Vec2, b: Vec2, c: Vec2): boolean {
@@ -607,10 +630,7 @@ function pointInTri2D(p: Vec2, a: Vec2, b: Vec2, c: Vec2): boolean {
 }
 
 /** Merge CW holes into a CCW outer loop using mutually-visible horizontal ray bridges. */
-function bridgeHolesIntoOuter(
-  outer: readonly Vec2[],
-  holes: readonly (readonly Vec2[])[],
-): Vec2[] {
+function bridgeHolesIntoOuter(outer: readonly Vec2[], holes: readonly (readonly Vec2[])[]): Vec2[] {
   let merged = outer.slice();
   const sortedHoles = holes
     .slice()
@@ -659,8 +679,7 @@ function bridgeHolesIntoOuter(
         if (V[0] < M[0] - 1e-9) continue;
         // Check strictly inside triangle (M, I, P)
         const areaMip = (I[0] - M[0]) * (P[1] - M[1]) - (I[1] - M[1]) * (P[0] - M[0]);
-        const inside =
-          areaMip >= 0 ? pointInTri2D(V, M, I, P) : pointInTri2D(V, M, P, I);
+        const inside = areaMip >= 0 ? pointInTri2D(V, M, I, P) : pointInTri2D(V, M, P, I);
         if (inside && i !== pIdx) {
           const ang = Math.atan2(Math.abs(V[1] - M[1]), Math.max(1e-12, V[0] - M[0]));
           if (ang < minAngle) {
@@ -776,13 +795,18 @@ function triangulatePolygonCCW(vertices: readonly Vec2[]): [number, number, numb
     const c = vertices[active[2]!]!;
     const cross = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
     if (Math.abs(cross) > 1e-14) {
-      tris.push(cross > 0 ? [active[0]!, active[1]!, active[2]!] : [active[0]!, active[2]!, active[1]!]);
+      tris.push(
+        cross > 0 ? [active[0]!, active[1]!, active[2]!] : [active[0]!, active[2]!, active[1]!],
+      );
     }
   }
   return tris;
 }
 
-function computeInsetLoopPoints(loop: readonly Vec2[], inset: number): {
+function computeInsetLoopPoints(
+  loop: readonly Vec2[],
+  inset: number,
+): {
   readonly points: Vec2[];
   readonly valid: boolean;
 } {
@@ -926,8 +950,12 @@ export function buildExtrudedLogoMeshFromContours(
     uv3: Vec2,
   ): void => {
     // Outward normal for CCW quad (p0, p1, p2, p3)
-    const e1x = p1[0] - p0[0], e1y = p1[1] - p0[1], e1z = p1[2] - p0[2];
-    const e2x = p2[0] - p0[0], e2y = p2[1] - p0[1], e2z = p2[2] - p0[2];
+    const e1x = p1[0] - p0[0],
+      e1y = p1[1] - p0[1],
+      e1z = p1[2] - p0[2];
+    const e2x = p2[0] - p0[0],
+      e2y = p2[1] - p0[1],
+      e2z = p2[2] - p0[2];
     const nx = e1y * e2z - e1z * e2y;
     const ny = e1z * e2x - e1x * e2z;
     const nz = e1x * e2y - e1y * e2x;
@@ -1023,10 +1051,16 @@ export function buildExtrudedLogoMeshFromContours(
     }
   }
 
-  let minX = Infinity, minY = Infinity, minZ = Infinity;
-  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  let minX = Infinity,
+    minY = Infinity,
+    minZ = Infinity;
+  let maxX = -Infinity,
+    maxY = -Infinity,
+    maxZ = -Infinity;
   for (let i = 0; i < positions.length; i += 3) {
-    const x = positions[i]!, y = positions[i + 1]!, z = positions[i + 2]!;
+    const x = positions[i]!,
+      y = positions[i + 1]!,
+      z = positions[i + 2]!;
     if (x < minX) minX = x;
     if (x > maxX) maxX = x;
     if (y < minY) minY = y;

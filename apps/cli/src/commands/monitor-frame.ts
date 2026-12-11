@@ -143,15 +143,16 @@ export async function handleRenderCoverCommand(args: string[], flags: CliFlags):
   const controller = flags.machine === undefined ? new AbortController() : undefined;
   const onSignal = (signal: NodeJS.Signals) => {
     if (controller !== undefined && !controller.signal.aborted)
-      controller.abort(new MonitorFrameError(
-        'cancelled',
-        'The MP4 cover export was stopped before publication.',
-        signal === 'SIGTERM' ? 143 : 130,
-      ));
+      controller.abort(
+        new MonitorFrameError(
+          'cancelled',
+          'The MP4 cover export was stopped before publication.',
+          signal === 'SIGTERM' ? 143 : 130,
+        ),
+      );
   };
-  const unregisterLinuxSignal = process.platform === 'linux'
-    ? registerLinuxRenderSignalHandler(onSignal)
-    : undefined;
+  const unregisterLinuxSignal =
+    process.platform === 'linux' ? registerLinuxRenderSignalHandler(onSignal) : undefined;
   if (controller !== undefined) {
     process.on('SIGINT', onSignal);
     process.on('SIGTERM', onSignal);
@@ -160,21 +161,31 @@ export async function handleRenderCoverCommand(args: string[], flags: CliFlags):
   try {
     const receipt = await renderSavedFrameCover(args, flags, signal);
     if (flags.json) printJson(receipt);
-    else logSuccess(`Attached the saved frame at ${receipt.timeUs / 1_000_000}s to ${receipt.output}.`);
+    else
+      logSuccess(
+        `Attached the saved frame at ${receipt.timeUs / 1_000_000}s to ${receipt.output}.`,
+      );
     return 0;
   } catch (error) {
     if (flags.machine?.signal.aborted === true) throw flags.machine.signal.reason;
-    const cause = signal?.aborted && signal.reason instanceof MonitorFrameError ? signal.reason : error;
-    const failure = cause instanceof MonitorFrameError
-      ? cause
-      : new MonitorFrameError('cover_failed', 'The MP4 cover could not be verified or published.');
+    const cause =
+      signal?.aborted && signal.reason instanceof MonitorFrameError ? signal.reason : error;
+    const failure =
+      cause instanceof MonitorFrameError
+        ? cause
+        : new MonitorFrameError(
+            'cover_failed',
+            'The MP4 cover could not be verified or published.',
+          );
     if (flags.json)
       printJson({
         version: 1,
         kind: 'error',
         code: failure.code,
         message: failure.message,
-        ...(failure.currentRevision === undefined ? {} : { currentRevision: failure.currentRevision }),
+        ...(failure.currentRevision === undefined
+          ? {}
+          : { currentRevision: failure.currentRevision }),
       });
     else logError(failure.message);
     return failure.exitCode;
@@ -219,14 +230,19 @@ export async function sampleSavedProjectFrame(
       2,
     );
 
-  const databasePath = folderScope === undefined
-    ? await realpath(flags.sqlitePath ?? getDefaultSqlitePath({ provision: false })).catch(() => {
-        throw new MonitorFrameError('project_missing', 'The saved local project could not be found.');
-      })
-    : resolve(flags.sqlitePath ?? getDefaultSqlitePath({ provision: false }));
-  const head = folderScope === undefined
-    ? readSavedProjectHead(databasePath, flags.project)
-    : await readBoundFolderHead(folderScope, flags.project);
+  const databasePath =
+    folderScope === undefined
+      ? await realpath(flags.sqlitePath ?? getDefaultSqlitePath({ provision: false })).catch(() => {
+          throw new MonitorFrameError(
+            'project_missing',
+            'The saved local project could not be found.',
+          );
+        })
+      : resolve(flags.sqlitePath ?? getDefaultSqlitePath({ provision: false }));
+  const head =
+    folderScope === undefined
+      ? readSavedProjectHead(databasePath, flags.project)
+      : await readBoundFolderHead(folderScope, flags.project);
   if (head === undefined)
     throw new MonitorFrameError('project_missing', 'The saved local project was not found.');
   if (flags.expectedRevision !== undefined && flags.expectedRevision !== head.revision)
@@ -320,7 +336,10 @@ export async function sampleSavedProjectFrame(
     let publishPath = staged;
     let publishedReceipt: PublishedFrameReceipt = { ...result, output };
     if (format !== 'png') {
-      publishPath = join(work, format === 'webp' ? 'frame.webp' : format === 'tiff' ? 'frame.tiff' : 'frame.jpg');
+      publishPath = join(
+        work,
+        format === 'webp' ? 'frame.webp' : format === 'tiff' ? 'frame.tiff' : 'frame.jpg',
+      );
       const converted = await convertAndVerifyStill(staged, publishPath, result, format, signal);
       publishedReceipt = {
         ...result,
@@ -328,7 +347,8 @@ export async function sampleSavedProjectFrame(
         sha256: createHash('sha256').update(converted).digest('hex'),
         output,
         outputFormat: format,
-        mimeType: format === 'webp' ? 'image/webp' : format === 'tiff' ? 'image/tiff' : 'image/jpeg',
+        mimeType:
+          format === 'webp' ? 'image/webp' : format === 'tiff' ? 'image/tiff' : 'image/jpeg',
         ...(format === 'jpeg' ? {} : { alphaVerified: true as const }),
         sourcePng: { bytes: result.bytes, sha256: result.sha256 },
       };
@@ -356,18 +376,30 @@ async function readBoundFolderHead(
   folder: SavedFrameFolderScope,
   projectId: string,
 ): Promise<ReturnType<typeof readSavedProjectHead>> {
-  const opened = await openProjectFolder(folder.root, projectId, 'read-only', undefined, folder.binding);
+  const opened = await openProjectFolder(
+    folder.root,
+    projectId,
+    'read-only',
+    undefined,
+    folder.binding,
+  );
   if (!opened.ok)
     throw new MonitorFrameError('project_head_stale', 'The selected saved project folder changed.');
   try {
     const binding = captureProjectFolderBinding(opened.value);
     if (!binding.ok || !sameProjectFolderBinding(folder.binding, binding.value))
-      throw new MonitorFrameError('project_head_stale', 'The selected saved project folder changed.');
+      throw new MonitorFrameError(
+        'project_head_stale',
+        'The selected saved project folder changed.',
+      );
     const lifecycle = await withProjectFolderOperation(opened.value, projectId, false, (db) =>
       readSavedProjectLifecycleFromDatabase(db, projectId),
     );
     if (!lifecycle.ok || lifecycle.value.kind !== 'found' || lifecycle.value.state !== 'active')
-      throw new MonitorFrameError('project_head_stale', 'The selected saved project folder is unavailable.');
+      throw new MonitorFrameError(
+        'project_head_stale',
+        'The selected saved project folder is unavailable.',
+      );
     return lifecycle.value.head;
   } finally {
     await opened.value.close();
@@ -386,15 +418,30 @@ async function renderSavedFrameCover(
   const start = flags.start;
   if (
     (flags.input === undefined ? args.length !== 1 : args.length !== 0) ||
-    projectId === undefined || !PROJECT_ID.test(projectId) ||
-    inputName === undefined || inputName.length === 0 || inputName === '-' ||
-    outputName === undefined || extname(outputName).toLowerCase() !== '.mp4' ||
+    projectId === undefined ||
+    !PROJECT_ID.test(projectId) ||
+    inputName === undefined ||
+    inputName.length === 0 ||
+    inputName === '-' ||
+    outputName === undefined ||
+    extname(outputName).toLowerCase() !== '.mp4' ||
     (requestedRevision !== undefined && requestedRevision.length === 0) ||
-    start === undefined || !Number.isFinite(start) || start < 0 ||
-    flags.end !== undefined || flags.duration !== undefined || flags.at !== undefined ||
-    flags.moments !== undefined || flags.bus !== undefined || flags.clip !== undefined ||
-    flags.bundle !== undefined || flags.preset !== undefined || flags.out !== undefined ||
-    flags.concurrency !== undefined || flags.allowMissing || flags.replace || flags.apply ||
+    start === undefined ||
+    !Number.isFinite(start) ||
+    start < 0 ||
+    flags.end !== undefined ||
+    flags.duration !== undefined ||
+    flags.at !== undefined ||
+    flags.moments !== undefined ||
+    flags.bus !== undefined ||
+    flags.clip !== undefined ||
+    flags.bundle !== undefined ||
+    flags.preset !== undefined ||
+    flags.out !== undefined ||
+    flags.concurrency !== undefined ||
+    flags.allowMissing ||
+    flags.replace ||
+    flags.apply ||
     flags.idempotencyKey !== undefined
   )
     throw new MonitorFrameError(
@@ -404,15 +451,22 @@ async function renderSavedFrameCover(
     );
 
   const folderScope = await resolveSavedFrameFolderScope(flags);
-  const configuredDatabase = resolve(flags.sqlitePath ?? getDefaultSqlitePath({ provision: false }));
-  const databasePath = folderScope === undefined
-    ? await realpath(configuredDatabase).catch(() => {
-        throw new MonitorFrameError('project_missing', 'The saved local project could not be found.');
-      })
-    : configuredDatabase;
-  const head = folderScope === undefined
-    ? readSavedProjectHead(databasePath, projectId)
-    : await readBoundFolderHead(folderScope, projectId);
+  const configuredDatabase = resolve(
+    flags.sqlitePath ?? getDefaultSqlitePath({ provision: false }),
+  );
+  const databasePath =
+    folderScope === undefined
+      ? await realpath(configuredDatabase).catch(() => {
+          throw new MonitorFrameError(
+            'project_missing',
+            'The saved local project could not be found.',
+          );
+        })
+      : configuredDatabase;
+  const head =
+    folderScope === undefined
+      ? readSavedProjectHead(databasePath, projectId)
+      : await readBoundFolderHead(folderScope, projectId);
   if (head === undefined)
     throw new MonitorFrameError('project_missing', 'The saved project was not found.');
   if (requestedRevision !== undefined && head.revision !== requestedRevision)
@@ -426,7 +480,10 @@ async function renderSavedFrameCover(
   const root = head.bundle.timeline.compositions[head.bundle.timeline.rootCompositionId];
   const timeUs = Math.round(start * 1_000_000);
   if (root === undefined || !Number.isSafeInteger(timeUs) || timeUs >= root.durationUs)
-    throw new MonitorFrameError('frame_time_invalid', 'Choose a time inside the saved composition.');
+    throw new MonitorFrameError(
+      'frame_time_invalid',
+      'Choose a time inside the saved composition.',
+    );
 
   const requestedOutput = resolve(outputName);
   const outputDirectory = await realpath(dirname(requestedOutput)).catch(() => undefined);
@@ -436,7 +493,10 @@ async function renderSavedFrameCover(
   if (folderScope !== undefined) assertOutsideFolder(folderScope.root, outputDirectory);
   try {
     await lstat(output);
-    throw new MonitorFrameError('output_exists', 'Choose a new MP4 path; render cover never overwrites.');
+    throw new MonitorFrameError(
+      'output_exists',
+      'Choose a new MP4 path; render cover never overwrites.',
+    );
   } catch (error) {
     if (error instanceof MonitorFrameError) throw error;
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
@@ -448,7 +508,10 @@ async function renderSavedFrameCover(
     throw new MonitorFrameError('cover_input_invalid', 'Choose an existing H.264/AAC MP4 source.');
   const inputBefore = await stableFileDigest(inputPath, MAX_COVER_INPUT_BYTES, true, signal);
   if (inputBefore === undefined)
-    throw new MonitorFrameError('cover_input_invalid', 'The MP4 source is not a stable regular file within the size limit.');
+    throw new MonitorFrameError(
+      'cover_input_invalid',
+      'The MP4 source is not a stable regular file within the size limit.',
+    );
 
   const work = await mkdtemp(join(outputDirectory, '.joy-cover-'));
   try {
@@ -461,11 +524,22 @@ async function renderSavedFrameCover(
       );
     } catch {
       if (signal?.aborted) throw signal.reason;
-      throw new MonitorFrameError('input_snapshot_failed', 'The MP4 source could not be staged safely.');
+      throw new MonitorFrameError(
+        'input_snapshot_failed',
+        'The MP4 source could not be staged safely.',
+      );
     }
-    const snapshotDigest = await stableFileDigest(sourceSnapshot, MAX_COVER_INPUT_BYTES, true, signal);
+    const snapshotDigest = await stableFileDigest(
+      sourceSnapshot,
+      MAX_COVER_INPUT_BYTES,
+      true,
+      signal,
+    );
     if (snapshotDigest === undefined || !sameFileContent(inputBefore, snapshotDigest))
-      throw new MonitorFrameError('input_changed', 'The MP4 source changed while it was being staged.');
+      throw new MonitorFrameError(
+        'input_changed',
+        'The MP4 source changed while it was being staged.',
+      );
     const sourceProbe = await probeCoverMp4(sourceSnapshot, signal);
     const sourceStreams = supportedMp4Streams(sourceProbe);
 
@@ -477,25 +551,59 @@ async function renderSavedFrameCover(
       folderScope,
     );
     if (
-      posterReceipt.projectId !== projectId || posterReceipt.revision !== expectedRevision ||
-      posterReceipt.timeUs !== timeUs || posterReceipt.mimeType !== 'image/jpeg' ||
+      posterReceipt.projectId !== projectId ||
+      posterReceipt.revision !== expectedRevision ||
+      posterReceipt.timeUs !== timeUs ||
+      posterReceipt.mimeType !== 'image/jpeg' ||
       !SHA256.test(posterReceipt.sha256)
     )
-      throw new MonitorFrameError('cover_frame_invalid', 'The JPEG poster did not match the requested saved moment.');
+      throw new MonitorFrameError(
+        'cover_frame_invalid',
+        'The JPEG poster did not match the requested saved moment.',
+      );
     const posterDigest = await stableFileDigest(posterPath, MAX_STILL_OUTPUT_BYTES, false, signal);
-    if (posterDigest === undefined || posterDigest.bytes !== posterReceipt.bytes || posterDigest.sha256 !== posterReceipt.sha256)
-      throw new MonitorFrameError('cover_frame_invalid', 'The JPEG poster changed before MP4 muxing.');
+    if (
+      posterDigest === undefined ||
+      posterDigest.bytes !== posterReceipt.bytes ||
+      posterDigest.sha256 !== posterReceipt.sha256
+    )
+      throw new MonitorFrameError(
+        'cover_frame_invalid',
+        'The JPEG poster changed before MP4 muxing.',
+      );
 
     const stagedOutput = join(work, 'covered.mp4');
     try {
       await runMediaTool(
         'ffmpeg',
         [
-          '-hide_banner', '-loglevel', 'error', '-nostdin', '-n', '-copyts',
-          '-i', sourceSnapshot, '-i', posterPath,
-          '-map', '0', '-map', '1:v:0', '-c', 'copy', '-map_metadata', '0', '-map_chapters', '0',
-          '-disposition:v:1', 'attached_pic', '-avoid_negative_ts', 'disabled',
-          '-movflags', '+faststart', stagedOutput,
+          '-hide_banner',
+          '-loglevel',
+          'error',
+          '-nostdin',
+          '-n',
+          '-copyts',
+          '-i',
+          sourceSnapshot,
+          '-i',
+          posterPath,
+          '-map',
+          '0',
+          '-map',
+          '1:v:0',
+          '-c',
+          'copy',
+          '-map_metadata',
+          '0',
+          '-map_chapters',
+          '0',
+          '-disposition:v:1',
+          'attached_pic',
+          '-avoid_negative_ts',
+          'disabled',
+          '-movflags',
+          '+faststart',
+          stagedOutput,
         ],
         0,
         signal,
@@ -503,8 +611,14 @@ async function renderSavedFrameCover(
     } catch (error) {
       if (signal?.aborted) throw signal.reason;
       if (isRecord(error) && error.code === 'ENOENT')
-        throw new MonitorFrameError('encoder_unavailable', 'FFmpeg is required to attach an MP4 cover.');
-      throw new MonitorFrameError('cover_mux_failed', 'The MP4 streams could not be copied with the JPEG cover.');
+        throw new MonitorFrameError(
+          'encoder_unavailable',
+          'FFmpeg is required to attach an MP4 cover.',
+        );
+      throw new MonitorFrameError(
+        'cover_mux_failed',
+        'The MP4 streams could not be copied with the JPEG cover.',
+      );
     }
     const outputProbe = await probeCoverMp4(stagedOutput, signal);
     const preservedStreams = verifyAttachedCover(outputProbe, sourceStreams, posterReceipt);
@@ -515,23 +629,40 @@ async function renderSavedFrameCover(
       signal,
     );
     if (stagedDigest === undefined)
-      throw new MonitorFrameError('cover_invalid', 'The covered MP4 is not a stable, verified file.');
+      throw new MonitorFrameError(
+        'cover_invalid',
+        'The covered MP4 is not a stable, verified file.',
+      );
 
     const inputAfter = await stableFileDigest(inputPath, MAX_COVER_INPUT_BYTES, true, signal);
-    const snapshotAfter = await stableFileDigest(sourceSnapshot, MAX_COVER_INPUT_BYTES, true, signal);
+    const snapshotAfter = await stableFileDigest(
+      sourceSnapshot,
+      MAX_COVER_INPUT_BYTES,
+      true,
+      signal,
+    );
     const posterAfter = await stableFileDigest(posterPath, MAX_STILL_OUTPUT_BYTES, false, signal);
     if (!sameFileIdentity(inputBefore, inputAfter))
       throw new MonitorFrameError('input_changed', 'The MP4 source changed during cover export.');
     if (!sameFileContent(inputBefore, snapshotAfter) || !sameFileContent(posterDigest, posterAfter))
-      throw new MonitorFrameError('cover_invalid', 'A private MP4 or JPEG staging file changed during verification.');
+      throw new MonitorFrameError(
+        'cover_invalid',
+        'A private MP4 or JPEG staging file changed during verification.',
+      );
     await assertSavedFrameRevision(databasePath, projectId, expectedRevision, folderScope);
     signal?.throwIfAborted();
     try {
       linkSync(stagedOutput, output);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'EEXIST')
-        throw new MonitorFrameError('output_exists', 'A file appeared at the MP4 output path; nothing was replaced.');
-      throw new MonitorFrameError('publication_failed', 'The verified MP4 cover could not be published atomically.');
+        throw new MonitorFrameError(
+          'output_exists',
+          'A file appeared at the MP4 output path; nothing was replaced.',
+        );
+      throw new MonitorFrameError(
+        'publication_failed',
+        'The verified MP4 cover could not be published atomically.',
+      );
     }
     return {
       version: 1,
@@ -564,7 +695,9 @@ async function renderSavedFrameCover(
   }
 }
 
-async function resolveSavedFrameFolderScope(flags: CliFlags): Promise<SavedFrameFolderScope | undefined> {
+async function resolveSavedFrameFolderScope(
+  flags: CliFlags,
+): Promise<SavedFrameFolderScope | undefined> {
   if (flags.project === undefined) return undefined;
   const selected = await openSelectedFolder(
     folderProfile(flags.sqlitePath).catalogPath,
@@ -574,18 +707,27 @@ async function resolveSavedFrameFolderScope(flags: CliFlags): Promise<SavedFrame
   );
   if (selected === undefined) {
     if (flags.projectFolder !== undefined)
-      throw new MonitorFrameError('project_missing', 'The selected saved project folder was not found.');
+      throw new MonitorFrameError(
+        'project_missing',
+        'The selected saved project folder was not found.',
+      );
     return undefined;
   }
   try {
     const binding = captureProjectFolderBinding(selected);
     if (!binding.ok)
-      throw new MonitorFrameError('project_folder_changed', 'The selected saved project folder changed.');
+      throw new MonitorFrameError(
+        'project_folder_changed',
+        'The selected saved project folder changed.',
+      );
     const lifecycle = await withProjectFolderOperation(selected, flags.project, false, (db) =>
       readSavedProjectLifecycleFromDatabase(db, flags.project!),
     );
     if (!lifecycle.ok || lifecycle.value.kind !== 'found' || lifecycle.value.state !== 'active')
-      throw new MonitorFrameError('project_missing', 'An active saved folder project was not found.');
+      throw new MonitorFrameError(
+        'project_missing',
+        'An active saved folder project was not found.',
+      );
     return { root: selected.root, binding: binding.value };
   } finally {
     await selected.close();
@@ -598,9 +740,10 @@ async function assertSavedFrameRevision(
   expectedRevision: string,
   folderScope: SavedFrameFolderScope | undefined,
 ): Promise<void> {
-  const current = folderScope === undefined
-    ? readSavedProjectHead(databasePath, projectId)
-    : await readBoundFolderHead(folderScope, projectId);
+  const current =
+    folderScope === undefined
+      ? readSavedProjectHead(databasePath, projectId)
+      : await readBoundFolderHead(folderScope, projectId);
   if (current?.revision !== expectedRevision)
     throw new MonitorFrameError(
       'project_head_stale',
@@ -613,7 +756,10 @@ async function assertSavedFrameRevision(
 function assertOutsideFolder(root: string, destination: string): void {
   const inside = relative(root, destination);
   if (!isAbsolute(inside) && inside !== '..' && !inside.startsWith('..' + sep))
-    throw new MonitorFrameError('invalid_output', 'Choose an output outside the source project folder.');
+    throw new MonitorFrameError(
+      'invalid_output',
+      'Choose an output outside the source project folder.',
+    );
 }
 
 function stillFormatForPath(path: string): StillFormat | undefined {
@@ -645,59 +791,75 @@ async function convertAndVerifyStill(
   const encoderArgs =
     format === 'jpeg'
       ? [
-          '-hide_banner', '-loglevel', 'error', '-nostdin', '-n', '-i', sourcePng,
+          '-hide_banner',
+          '-loglevel',
+          'error',
+          '-nostdin',
+          '-n',
+          '-i',
+          sourcePng,
           '-filter_complex',
           `color=c=${matteHex}:s=${receipt.width}x${receipt.height}:r=1,format=rgba[background];[0:v:0]format=rgba[foreground];[background][foreground]overlay=0:0:format=auto,format=yuvj444p[out]`,
-          '-map', '[out]', '-frames:v', '1', '-an', '-c:v', 'mjpeg', '-q:v', '2',
-          '-pix_fmt', 'yuvj444p', destination,
+          '-map',
+          '[out]',
+          '-frames:v',
+          '1',
+          '-an',
+          '-c:v',
+          'mjpeg',
+          '-q:v',
+          '2',
+          '-pix_fmt',
+          'yuvj444p',
+          destination,
         ]
       : format === 'webp'
-      ? [
-          '-hide_banner',
-          '-loglevel',
-          'error',
-          '-nostdin',
-          '-i',
-          sourcePng,
-          '-map',
-          '0:v:0',
-          '-map_metadata',
-          '-1',
-          '-frames:v',
-          '1',
-          '-an',
-          '-c:v',
-          'libwebp',
-          '-lossless',
-          '1',
-          '-quality',
-          '100',
-          '-pix_fmt',
-          'bgra',
-          destination,
-        ]
-      : [
-          '-hide_banner',
-          '-loglevel',
-          'error',
-          '-nostdin',
-          '-i',
-          sourcePng,
-          '-map',
-          '0:v:0',
-          '-map_metadata',
-          '-1',
-          '-frames:v',
-          '1',
-          '-an',
-          '-c:v',
-          'tiff',
-          '-compression_algo',
-          'lzw',
-          '-pix_fmt',
-          'rgba',
-          destination,
-        ];
+        ? [
+            '-hide_banner',
+            '-loglevel',
+            'error',
+            '-nostdin',
+            '-i',
+            sourcePng,
+            '-map',
+            '0:v:0',
+            '-map_metadata',
+            '-1',
+            '-frames:v',
+            '1',
+            '-an',
+            '-c:v',
+            'libwebp',
+            '-lossless',
+            '1',
+            '-quality',
+            '100',
+            '-pix_fmt',
+            'bgra',
+            destination,
+          ]
+        : [
+            '-hide_banner',
+            '-loglevel',
+            'error',
+            '-nostdin',
+            '-i',
+            sourcePng,
+            '-map',
+            '0:v:0',
+            '-map_metadata',
+            '-1',
+            '-frames:v',
+            '1',
+            '-an',
+            '-c:v',
+            'tiff',
+            '-compression_algo',
+            'lzw',
+            '-pix_fmt',
+            'rgba',
+            destination,
+          ];
   try {
     await runMediaTool('ffmpeg', encoderArgs, 0, signal);
   } catch (error) {
@@ -714,12 +876,11 @@ async function convertAndVerifyStill(
   }
 
   const outputStats = await stat(destination).catch(() => undefined);
-  if (
-    !outputStats?.isFile() ||
-    outputStats.size <= 0 ||
-    outputStats.size > MAX_STILL_OUTPUT_BYTES
-  )
-    throw new MonitorFrameError('frame_conversion_invalid', 'The converted still image is invalid.');
+  if (!outputStats?.isFile() || outputStats.size <= 0 || outputStats.size > MAX_STILL_OUTPUT_BYTES)
+    throw new MonitorFrameError(
+      'frame_conversion_invalid',
+      'The converted still image is invalid.',
+    );
 
   let probe: unknown;
   try {
@@ -747,7 +908,10 @@ async function convertAndVerifyStill(
         'encoder_unavailable',
         'FFprobe is required to verify this still-image format. Install FFmpeg and retry.',
       );
-    throw new MonitorFrameError('frame_conversion_invalid', 'The converted still image is invalid.');
+    throw new MonitorFrameError(
+      'frame_conversion_invalid',
+      'The converted still image is invalid.',
+    );
   }
   const stream = isRecord(probe) && Array.isArray(probe.streams) ? probe.streams[0] : undefined;
   const expectedCodec = format === 'webp' ? 'webp' : format === 'tiff' ? 'tiff' : 'mjpeg';
@@ -758,13 +922,17 @@ async function convertAndVerifyStill(
     stream.height !== receipt.height ||
     (format !== 'jpeg' && !hasAlphaPixelFormat(stream.pix_fmt))
   )
-    throw new MonitorFrameError('frame_conversion_invalid', 'The converted still image is invalid.');
+    throw new MonitorFrameError(
+      'frame_conversion_invalid',
+      'The converted still image is invalid.',
+    );
   return readFile(destination);
 }
 
 function hasAlphaPixelFormat(value: unknown): boolean {
-  return typeof value === 'string' &&
-    ['rgba', 'bgra', 'argb', 'abgr'].includes(value.toLowerCase());
+  return (
+    typeof value === 'string' && ['rgba', 'bgra', 'argb', 'abgr'].includes(value.toLowerCase())
+  );
 }
 
 function runMediaTool(
@@ -831,7 +999,9 @@ function runMediaTool(
         return;
       }
       if (code !== 0) {
-        reject(new Error(`${command} failed: ${Buffer.concat(stderr).toString('utf8').slice(0, 1000)}`));
+        reject(
+          new Error(`${command} failed: ${Buffer.concat(stderr).toString('utf8').slice(0, 1000)}`),
+        );
         return;
       }
       resolve(Buffer.concat(stdout, stdoutLength));
@@ -883,12 +1053,14 @@ async function stableFileDigest(
     if (requireMp4) {
       const signature = Buffer.alloc(8);
       const { bytesRead } = await file.read(signature, 0, signature.byteLength, 0);
-      if (bytesRead !== signature.byteLength || signature.toString('ascii', 4) !== 'ftyp') return undefined;
+      if (bytesRead !== signature.byteLength || signature.toString('ascii', 4) !== 'ftyp')
+        return undefined;
     }
     const hash = createHash('sha256');
     let bytes = 0;
     const stream = file.createReadStream({ autoClose: false, start: 0 });
-    const onAbort = () => stream.destroy(signal?.reason instanceof Error ? signal.reason : undefined);
+    const onAbort = () =>
+      stream.destroy(signal?.reason instanceof Error ? signal.reason : undefined);
     signal?.addEventListener('abort', onAbort, { once: true });
     try {
       for await (const chunk of stream) {
@@ -905,8 +1077,12 @@ async function stableFileDigest(
     signal?.throwIfAborted();
     const after = await file.stat();
     if (
-      before.size !== bytes || after.size !== bytes || before.dev !== after.dev || before.ino !== after.ino ||
-      before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs
+      before.size !== bytes ||
+      after.size !== bytes ||
+      before.dev !== after.dev ||
+      before.ino !== after.ino ||
+      before.mtimeMs !== after.mtimeMs ||
+      before.ctimeMs !== after.ctimeMs
     )
       return undefined;
     return {
@@ -925,13 +1101,26 @@ async function stableFileDigest(
   }
 }
 
-function sameFileContent(left: StableFileDigest | undefined, right: StableFileDigest | undefined): boolean {
-  return left !== undefined && right !== undefined && left.bytes === right.bytes && left.sha256 === right.sha256;
+function sameFileContent(
+  left: StableFileDigest | undefined,
+  right: StableFileDigest | undefined,
+): boolean {
+  return (
+    left !== undefined &&
+    right !== undefined &&
+    left.bytes === right.bytes &&
+    left.sha256 === right.sha256
+  );
 }
 
 function sameFileIdentity(left: StableFileDigest, right: StableFileDigest | undefined): boolean {
-  return sameFileContent(left, right) && left.device === right?.device && left.inode === right?.inode &&
-    left.modifiedAtMs === right?.modifiedAtMs && left.changedAtMs === right?.changedAtMs;
+  return (
+    sameFileContent(left, right) &&
+    left.device === right?.device &&
+    left.inode === right?.inode &&
+    left.modifiedAtMs === right?.modifiedAtMs &&
+    left.changedAtMs === right?.changedAtMs
+  );
 }
 
 async function probeCoverMp4(path: string, signal?: AbortSignal): Promise<Mp4Probe> {
@@ -939,17 +1128,24 @@ async function probeCoverMp4(path: string, signal?: AbortSignal): Promise<Mp4Pro
     const output = await runMediaTool(
       'ffprobe',
       [
-        '-v', 'error', '-show_format', '-show_streams',
+        '-v',
+        'error',
+        '-show_format',
+        '-show_streams',
         '-show_entries',
         'format=format_name:stream=codec_type,codec_name,profile,width,height,avg_frame_rate,r_frame_rate,time_base,start_time,duration,duration_ts,nb_frames,sample_rate,channels,channel_layout:stream_disposition=attached_pic',
-        '-of', 'json', path,
+        '-of',
+        'json',
+        path,
       ],
       MAX_COVER_PROBE_BYTES,
       signal,
     );
     const value: unknown = JSON.parse(output.toString('utf8'));
     if (
-      !isRecord(value) || !isRecord(value.format) || !Array.isArray(value.streams) ||
+      !isRecord(value) ||
+      !isRecord(value.format) ||
+      !Array.isArray(value.streams) ||
       !value.streams.every(isRecord)
     )
       throw new Error('Malformed MP4 probe.');
@@ -957,7 +1153,10 @@ async function probeCoverMp4(path: string, signal?: AbortSignal): Promise<Mp4Pro
   } catch (error) {
     if (signal?.aborted) throw signal.reason;
     if (isRecord(error) && error.code === 'ENOENT')
-      throw new MonitorFrameError('encoder_unavailable', 'FFprobe is required to verify MP4 cover streams.');
+      throw new MonitorFrameError(
+        'encoder_unavailable',
+        'FFprobe is required to verify MP4 cover streams.',
+      );
     throw new MonitorFrameError('cover_input_invalid', 'The MP4 streams could not be inspected.');
   }
 }
@@ -972,16 +1171,28 @@ function supportedMp4Streams(probe: Mp4Probe): {
   const video = videos[0];
   const audio = audios[0];
   if (video === undefined || audio === undefined)
-    throw new MonitorFrameError('unsupported_mp4', 'Cover export supports MP4 with one H.264 video stream and one AAC audio stream.');
+    throw new MonitorFrameError(
+      'unsupported_mp4',
+      'Cover export supports MP4 with one H.264 video stream and one AAC audio stream.',
+    );
   if (
-    typeof formatName !== 'string' || !formatName.split(',').includes('mp4') ||
-    probe.streams.length !== 2 || videos.length !== 1 || audios.length !== 1 ||
-    video['codec_name'] !== 'h264' || audio['codec_name'] !== 'aac' ||
+    typeof formatName !== 'string' ||
+    !formatName.split(',').includes('mp4') ||
+    probe.streams.length !== 2 ||
+    videos.length !== 1 ||
+    audios.length !== 1 ||
+    video['codec_name'] !== 'h264' ||
+    audio['codec_name'] !== 'aac' ||
     asRecord(video['disposition'])['attached_pic'] === 1 ||
-    !isFiniteProbeTime(video['start_time']) || !isFiniteProbeTime(video['duration']) ||
-    !isFiniteProbeTime(audio['start_time']) || !isFiniteProbeTime(audio['duration'])
+    !isFiniteProbeTime(video['start_time']) ||
+    !isFiniteProbeTime(video['duration']) ||
+    !isFiniteProbeTime(audio['start_time']) ||
+    !isFiniteProbeTime(audio['duration'])
   )
-    throw new MonitorFrameError('unsupported_mp4', 'Cover export supports MP4 with one H.264 video stream and one AAC audio stream.');
+    throw new MonitorFrameError(
+      'unsupported_mp4',
+      'Cover export supports MP4 with one H.264 video stream and one AAC audio stream.',
+    );
   return { video, audio };
 }
 
@@ -996,22 +1207,62 @@ function verifyAttachedCover(
   const formatName = probe.format['format_name'];
   const videos = probe.streams.filter((stream) => stream['codec_type'] === 'video');
   const audios = probe.streams.filter((stream) => stream['codec_type'] === 'audio');
-  const coverStreams = videos.filter((stream) => asRecord(stream['disposition'])['attached_pic'] === 1);
-  const mediaVideos = videos.filter((stream) => asRecord(stream['disposition'])['attached_pic'] !== 1);
+  const coverStreams = videos.filter(
+    (stream) => asRecord(stream['disposition'])['attached_pic'] === 1,
+  );
+  const mediaVideos = videos.filter(
+    (stream) => asRecord(stream['disposition'])['attached_pic'] !== 1,
+  );
   const video = mediaVideos[0];
   const audio = audios[0];
   const cover = coverStreams[0];
   if (video === undefined || audio === undefined || cover === undefined)
-    throw new MonitorFrameError('cover_invalid', 'The MP4 cover or copied media streams failed verification.');
+    throw new MonitorFrameError(
+      'cover_invalid',
+      'The MP4 cover or copied media streams failed verification.',
+    );
   if (
-    typeof formatName !== 'string' || !formatName.split(',').includes('mp4') ||
-    probe.streams.length !== 3 || mediaVideos.length !== 1 || audios.length !== 1 || coverStreams.length !== 1 ||
-    video['codec_name'] !== 'h264' || audio['codec_name'] !== 'aac' || cover['codec_name'] !== 'mjpeg' ||
-    cover['width'] !== poster.width || cover['height'] !== poster.height ||
-    !sameProbeFields(source.video, video, ['codec_name', 'profile', 'width', 'height', 'avg_frame_rate', 'r_frame_rate', 'time_base', 'start_time', 'duration', 'duration_ts', 'nb_frames']) ||
-    !sameProbeFields(source.audio, audio, ['codec_name', 'profile', 'sample_rate', 'channels', 'channel_layout', 'time_base', 'start_time', 'duration', 'duration_ts', 'nb_frames'])
+    typeof formatName !== 'string' ||
+    !formatName.split(',').includes('mp4') ||
+    probe.streams.length !== 3 ||
+    mediaVideos.length !== 1 ||
+    audios.length !== 1 ||
+    coverStreams.length !== 1 ||
+    video['codec_name'] !== 'h264' ||
+    audio['codec_name'] !== 'aac' ||
+    cover['codec_name'] !== 'mjpeg' ||
+    cover['width'] !== poster.width ||
+    cover['height'] !== poster.height ||
+    !sameProbeFields(source.video, video, [
+      'codec_name',
+      'profile',
+      'width',
+      'height',
+      'avg_frame_rate',
+      'r_frame_rate',
+      'time_base',
+      'start_time',
+      'duration',
+      'duration_ts',
+      'nb_frames',
+    ]) ||
+    !sameProbeFields(source.audio, audio, [
+      'codec_name',
+      'profile',
+      'sample_rate',
+      'channels',
+      'channel_layout',
+      'time_base',
+      'start_time',
+      'duration',
+      'duration_ts',
+      'nb_frames',
+    ])
   )
-    throw new MonitorFrameError('cover_invalid', 'The MP4 cover or copied media streams failed verification.');
+    throw new MonitorFrameError(
+      'cover_invalid',
+      'The MP4 cover or copied media streams failed verification.',
+    );
   return {
     video: {
       codec: 'h264',

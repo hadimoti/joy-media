@@ -34,7 +34,7 @@ const stylesheets = (): readonly { file: string; source: string }[] => {
 
 const REM = 16;
 const TYPE_TOKENS: Readonly<Record<string, number>> = {
-  '--joy-type-2xs': 11,
+  '--joy-type-2xs': 12,
   '--joy-type-xs': 12,
   '--joy-type-sm': 13,
   '--joy-type-md': 14,
@@ -138,7 +138,7 @@ describe('the type floor (T-D09)', () => {
 
   it('keeps the two steps on the scale the app declares', () => {
     const appCss = sourceOf('./app.css');
-    expect(appCss).toContain('--joy-type-2xs: 0.6875rem');
+    expect(appCss).toContain('--joy-type-2xs: 0.75rem');
     expect(appCss).toContain('--joy-type-xs: 0.75rem');
   });
 });

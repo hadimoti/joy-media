@@ -1,4 +1,14 @@
-import { closeSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  linkSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname, join } from 'node:path';
 import { isMainThread, parentPort, workerData } from 'node:worker_threads';
 import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
@@ -130,9 +140,7 @@ export async function executeFilmRenderPipeline(
   const deadlineTimer = setTimeout(() => localAbort.abort(), Math.max(100, spec.deadlineMs));
   deadlineTimer.unref?.();
 
-  let activeChild:
-    | ReturnType<typeof spawnManagedTreeProcess>
-    | undefined;
+  let activeChild: ReturnType<typeof spawnManagedTreeProcess> | undefined;
 
   try {
     if (localAbort.signal.aborted) {
@@ -528,7 +536,9 @@ if (!isMainThread && parentPort !== null) {
     },
     (error) => {
       const explicitCode =
-        error !== null && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string'
+        error !== null &&
+        typeof error === 'object' &&
+        typeof (error as { code?: unknown }).code === 'string'
           ? (error as { code: string }).code
           : undefined;
       const message = error instanceof Error ? error.message : String(error);

@@ -437,10 +437,7 @@ export interface ValidatedOperationStep {
 }
 
 export type OperationDispatchRejectionReason =
-  | 'uncommitted-activity'
-  | 'unknown-operation-kind'
-  | 'unknown-tool'
-  | 'empty-dispatch';
+  'uncommitted-activity' | 'unknown-operation-kind' | 'unknown-tool' | 'empty-dispatch';
 
 export interface ValidatedOperationDispatchResult {
   readonly accepted: boolean;
@@ -469,7 +466,9 @@ export interface JoyAgentOperationDispatchInput {
   readonly selector?: unknown;
 }
 
-function toSet(values: ReadonlySet<string> | readonly string[] | undefined): ReadonlySet<string> | undefined {
+function toSet(
+  values: ReadonlySet<string> | readonly string[] | undefined,
+): ReadonlySet<string> | undefined {
   if (values === undefined) return undefined;
   return values instanceof Set ? values : new Set(values);
 }

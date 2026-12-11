@@ -6,12 +6,23 @@ import { createProjectFontSelectionGuard, TextEditor } from './TextPanel.js';
 it('offers declared project fonts and a named project-font import control', () => {
   const family = `joy-project-${'a'.repeat(64)}`;
   const transform = {
-    x: 0, y: 0, scaleX: 1, scaleY: 1, rotationDeg: 0, opacity: 1,
+    x: 0,
+    y: 0,
+    scaleX: 1,
+    scaleY: 1,
+    rotationDeg: 0,
+    opacity: 1,
     crop: { left: 0, top: 0, right: 0, bottom: 0 },
   };
   const markup = renderToStaticMarkup(
     <TextEditor
-      object={{ id: 'title', kind: 'text', text: 'Synthetic', transform, textStyle: DEFAULT_TEXT_STYLE_V1 }}
+      object={{
+        id: 'title',
+        kind: 'text',
+        text: 'Synthetic',
+        transform,
+        textStyle: DEFAULT_TEXT_STYLE_V1,
+      }}
       onChange={() => undefined}
       projectFonts={[{ family, label: 'Synthetic font' }]}
       onImportProjectFont={async () => undefined}

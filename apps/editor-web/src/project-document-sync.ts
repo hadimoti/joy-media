@@ -191,7 +191,8 @@ function performProjectDocumentSync(
       if (JSON.stringify(currentBinding) !== sourceSnapshot) {
         return {
           kind: 'conflict' as const,
-          message: 'The local project binding changed during sync. Reload the project to reconcile before saving again.',
+          message:
+            'The local project binding changed during sync. Reload the project to reconcile before saving again.',
         } satisfies DocumentSyncConflict;
       }
 

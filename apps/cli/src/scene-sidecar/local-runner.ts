@@ -44,9 +44,7 @@ export interface ScultaTerminationRecord {
   readonly triggered: boolean;
   readonly reason: 'timeout' | 'abort' | null;
   readonly mechanism:
-    | 'windows-taskkill-tree-and-descendant-reap'
-    | 'posix-process-group-sigkill'
-    | 'none';
+    'windows-taskkill-tree-and-descendant-reap' | 'posix-process-group-sigkill' | 'none';
   readonly rootPid: number | null;
   readonly descendantSnapshot: readonly DescendantProcessSnapshotEntry[];
   readonly survivingDescendantsAfterKill: readonly number[];
@@ -209,8 +207,7 @@ async function listSystemProcesses(): Promise<readonly DescendantProcessSnapshot
     }
     try {
       const parsed = JSON.parse(res.stdout.trim()) as
-        | DescendantProcessSnapshotEntry
-        | readonly DescendantProcessSnapshotEntry[];
+        DescendantProcessSnapshotEntry | readonly DescendantProcessSnapshotEntry[];
       const arr = Array.isArray(parsed) ? parsed : [parsed];
       return arr.filter(
         (entry): entry is DescendantProcessSnapshotEntry =>
@@ -242,7 +239,9 @@ async function listSystemProcesses(): Promise<readonly DescendantProcessSnapshot
   return entries;
 }
 
-async function snapshotDescendants(rootPid: number): Promise<readonly DescendantProcessSnapshotEntry[]> {
+async function snapshotDescendants(
+  rootPid: number,
+): Promise<readonly DescendantProcessSnapshotEntry[]> {
   const all = await listSystemProcesses();
   if (all.length === 0) {
     return [];
@@ -478,7 +477,10 @@ export async function runScultaSupervised(
     MAX_SCULTA_OUTPUT_BYTES,
     Math.max(1, options.maxOutputBytes ?? MAX_SCULTA_OUTPUT_BYTES),
   );
-  const graceMs = Math.max(50, Math.min(1_000, options.cooperativeGraceMs ?? DEFAULT_COOPERATIVE_ABORT_GRACE_MS));
+  const graceMs = Math.max(
+    50,
+    Math.min(1_000, options.cooperativeGraceMs ?? DEFAULT_COOPERATIVE_ABORT_GRACE_MS),
+  );
 
   if (options.signal?.aborted) {
     return {
@@ -742,55 +744,56 @@ export async function runScultaSupervised(
       return terminationInFlight;
     };
 
-    const runOutcome = await new Promise<{ readonly code: number | null; readonly signal: NodeJS.Signals | null }>(
-      (resolveWait) => {
-        let settled = false;
-        const onAbort = () => {
-          void triggerTermination('abort').finally(() => {
-            if (!settled) {
-              settled = true;
-              resolveWait({
-                code: terminationRecord.exitCode,
-                signal: terminationRecord.signal,
-              });
-            }
-          });
-        };
-        options.signal?.addEventListener('abort', onAbort, { once: true });
-
-        const timer = setTimeout(() => {
-          void triggerTermination('timeout').finally(() => {
-            options.signal?.removeEventListener('abort', onAbort);
-            if (!settled) {
-              settled = true;
-              resolveWait({
-                code: terminationRecord.exitCode,
-                signal: terminationRecord.signal,
-              });
-            }
-          });
-        }, deadlineMs);
-        timer.unref?.();
-
-        void managed.exitPromise.then((exitInfo) => {
-          if (terminationInFlight) {
-            return;
+    const runOutcome = await new Promise<{
+      readonly code: number | null;
+      readonly signal: NodeJS.Signals | null;
+    }>((resolveWait) => {
+      let settled = false;
+      const onAbort = () => {
+        void triggerTermination('abort').finally(() => {
+          if (!settled) {
+            settled = true;
+            resolveWait({
+              code: terminationRecord.exitCode,
+              signal: terminationRecord.signal,
+            });
           }
-          clearTimeout(timer);
+        });
+      };
+      options.signal?.addEventListener('abort', onAbort, { once: true });
+
+      const timer = setTimeout(() => {
+        void triggerTermination('timeout').finally(() => {
           options.signal?.removeEventListener('abort', onAbort);
           if (!settled) {
             settled = true;
-            terminationRecord = {
-              ...defaultEmptyTermination(rootPid),
-              reaped: true,
-              exitCode: exitInfo.code,
-              signal: exitInfo.signal,
-            };
-            resolveWait(exitInfo);
+            resolveWait({
+              code: terminationRecord.exitCode,
+              signal: terminationRecord.signal,
+            });
           }
         });
-      },
-    );
+      }, deadlineMs);
+      timer.unref?.();
+
+      void managed.exitPromise.then((exitInfo) => {
+        if (terminationInFlight) {
+          return;
+        }
+        clearTimeout(timer);
+        options.signal?.removeEventListener('abort', onAbort);
+        if (!settled) {
+          settled = true;
+          terminationRecord = {
+            ...defaultEmptyTermination(rootPid),
+            reaped: true,
+            exitCode: exitInfo.code,
+            signal: exitInfo.signal,
+          };
+          resolveWait(exitInfo);
+        }
+      });
+    });
 
     const stdout = Buffer.concat(stdoutChunks).toString('utf8');
     const stderr = Buffer.concat(stderrChunks).toString('utf8');

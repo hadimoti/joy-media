@@ -15,11 +15,7 @@ export function JoyCodeProcessingIcon() {
   );
 }
 
-export function JoyMovingLogoMark({
-  className,
-}: {
-  readonly className?: string;
-}) {
+export function JoyMovingLogoMark({ className }: { readonly className?: string }) {
   return (
     <img
       className={className ? `joy-moving-logo-img ${className}` : 'joy-moving-logo-img'}

@@ -371,11 +371,7 @@ export function StoryboardEditor({
           </button>
         )}
         {onDuplicateTemplate !== undefined && (
-          <button
-            type="button"
-            disabled={board === undefined}
-            onClick={onDuplicateTemplate}
-          >
+          <button type="button" disabled={board === undefined} onClick={onDuplicateTemplate}>
             Duplicate board as template
           </button>
         )}

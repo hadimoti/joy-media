@@ -365,7 +365,9 @@ describe('Worker runtime', () => {
       });
       expect(result).toEqual({ state: 'canceled' });
       expect(
-        readdirSync(derivativeDirectory).filter((entry) => !entry.startsWith('.joy-render-export-')),
+        readdirSync(derivativeDirectory).filter(
+          (entry) => !entry.startsWith('.joy-render-export-'),
+        ),
       ).toEqual([]);
     } finally {
       rmSync(derivativeDirectory, { recursive: true, force: true });
@@ -859,13 +861,22 @@ function silhouetteIoU(
   rgbaA: Uint8Array,
   rgbaB: Uint8Array,
   alphaThreshold = 128,
-): { readonly iou: number; readonly countA: number; readonly countB: number; readonly widthPxA: number; readonly widthPxB: number } {
+): {
+  readonly iou: number;
+  readonly countA: number;
+  readonly countB: number;
+  readonly widthPxA: number;
+  readonly widthPxB: number;
+} {
   let intersection = 0;
   let union = 0;
   let countA = 0;
   let countB = 0;
   const side = Math.round(Math.sqrt(rgbaA.length / 4));
-  let minXA = side, maxXA = -1, minXB = side, maxXB = -1;
+  let minXA = side,
+    maxXA = -1,
+    minXB = side,
+    maxXB = -1;
   for (let i = 0; i < rgbaA.length / 4; i += 1) {
     const x = i % side;
     const a = (rgbaA[i * 4 + 3] ?? 0) >= alphaThreshold;
@@ -897,7 +908,13 @@ function buildSyntheticProductGroundTruth(): SceneDocumentV1 {
   doc = updateSceneLight(doc, 'ambient-light', { intensity: 0.45 });
   doc = updateSceneLight(doc, 'directional-light', { intensity: 1.5, translation: [3, 5, 5] });
   const body = addPrimitiveNodeToScene(doc, {
-    spec: { kind: 'cylinder', radiusTop: 0.24, radiusBottom: 0.28, height: 0.62, radialSegments: 32 },
+    spec: {
+      kind: 'cylinder',
+      radiusTop: 0.24,
+      radiusBottom: 0.28,
+      height: 0.62,
+      radialSegments: 32,
+    },
     nodeId: 'gt-body',
     meshId: 'gt-body-mesh',
     materialId: 'gt-body-mat',
@@ -908,7 +925,13 @@ function buildSyntheticProductGroundTruth(): SceneDocumentV1 {
   });
   doc = body.scene;
   const cap = addPrimitiveNodeToScene(doc, {
-    spec: { kind: 'cylinder', radiusTop: 0.14, radiusBottom: 0.15, height: 0.18, radialSegments: 24 },
+    spec: {
+      kind: 'cylinder',
+      radiusTop: 0.14,
+      radiusBottom: 0.15,
+      height: 0.18,
+      radialSegments: 24,
+    },
     nodeId: 'gt-cap',
     meshId: 'gt-cap-mesh',
     materialId: 'gt-cap-mat',
@@ -928,13 +951,24 @@ function buildSyntheticProductGroundTruth(): SceneDocumentV1 {
       ...doc.nodes,
       'main-camera': {
         ...doc.nodes['main-camera']!,
-        camera: { projection: 'perspective', verticalFovDeg: 38, near: 0.05, far: 100, target: [0, 0, 0] },
+        camera: {
+          projection: 'perspective',
+          verticalFovDeg: 38,
+          near: 0.05,
+          far: 100,
+          target: [0, 0, 0],
+        },
       },
     },
   };
 }
 
-function makePersianLogoPng(): { readonly png: Buffer; readonly rgba: Uint8Array; readonly width: number; readonly height: number } {
+function makePersianLogoPng(): {
+  readonly png: Buffer;
+  readonly rgba: Uint8Array;
+  readonly width: number;
+  readonly height: number;
+} {
   const width = 64;
   const height = 48;
   const rgba = new Uint8Array(width * height * 4);
@@ -942,7 +976,10 @@ function makePersianLogoPng(): { readonly png: Buffer; readonly rgba: Uint8Array
     for (let x = 0; x < width; x += 1) {
       const loopD = Math.hypot(x - 42, y - 22);
       const inLoop = loopD <= 10 && loopD >= 4;
-      const inBowl = Math.hypot((x - 19) / 11, (y - 25) / 9) <= 1 && Math.hypot((x - 19) / 11, (y - 25) / 9) >= 0.45 && y >= 20;
+      const inBowl =
+        Math.hypot((x - 19) / 11, (y - 25) / 9) <= 1 &&
+        Math.hypot((x - 19) / 11, (y - 25) / 9) >= 0.45 &&
+        y >= 20;
       const inDot = Math.hypot(x - 19, y - 10) <= 2.5;
       if (inLoop || inBowl || inDot) {
         const o = (y * width + x) * 4;
@@ -1083,13 +1120,14 @@ describe('SCENE-03-T2 offline scene.reconstructFromImage runner (OF-124 / OF-125
       expect(receipt.descriptor.holeLoopCount).toBeGreaterThanOrEqual(1);
       expect(JSON.stringify(receipt)).not.toContain(logoPath);
 
-      const scene = JSON.parse(Buffer.from(runtime.readDerivative(receipt)).toString('utf8')) as SceneDocumentV1;
+      const scene = JSON.parse(
+        Buffer.from(runtime.readDerivative(receipt)).toString('utf8'),
+      ) as SceneDocumentV1;
       expect(validateSceneDocumentV1(scene)).toBe(true);
 
       // Verify front silhouette IoU matches source PNG mask before contour edit
       const logoLongest = Math.max(logo.width, logo.height);
-      const frontDist =
-        (logo.height / logoLongest) / (2 * Math.tan((38 * Math.PI) / 360)) + 0.22 / 2;
+      const frontDist = logo.height / logoLongest / (2 * Math.tan((38 * Math.PI) / 360)) + 0.22 / 2;
       const frontPose = orbitCameraPose({
         target: [0, 0, 0],
         azimuthRad: 0,
@@ -1109,7 +1147,12 @@ describe('SCENE-03-T2 offline scene.reconstructFromImage runner (OF-124 / OF-125
       expect(silhouetteIoU(renderFrontLogo.pixels, logo.rgba).iou).toBeGreaterThan(0.75);
 
       // Render oblique shaded frame before and after contour edit + relight
-      const obliquePose = orbitCameraPose({ target: [0, 0, 0], azimuthRad: 0.55, elevationRad: 0.25, distance: 1.85 });
+      const obliquePose = orbitCameraPose({
+        target: [0, 0, 0],
+        azimuthRad: 0.55,
+        elevationRad: 0.25,
+        distance: 1.85,
+      });
       const obliqueScene = updateSceneNodeTransform(scene, 'main-camera', {
         translation: obliquePose.position,
         rotation: obliquePose.rotationEuler,
@@ -1120,8 +1163,9 @@ describe('SCENE-03-T2 offline scene.reconstructFromImage runner (OF-124 / OF-125
         height: 96,
         background: { r: 0, g: 0, b: 0, a: 0 },
       });
-      const contour = (scene as unknown as { reconstructionMetadata: { contour: EditableLogoContour2D } })
-        .reconstructionMetadata.contour;
+      const contour = (
+        scene as unknown as { reconstructionMetadata: { contour: EditableLogoContour2D } }
+      ).reconstructionMetadata.contour;
       const outer = contour.loops.find((l) => l.kind === 'outer')!;
       const editedContour = updateLogoContourVertex(contour, outer.id, 0, [
         outer.points[0]![0] + 0.1,
@@ -1221,15 +1265,21 @@ describe('SCENE-03-T2 offline scene.reconstructFromImage runner (OF-124 / OF-125
       expect(receipt.descriptor.estimatedUnseenSurfaces).toBe(true);
       expect(receipt.descriptor.artistReviewRequired).toBe(true);
 
-      const rawScene = JSON.parse(Buffer.from(runtime.readDerivative(receipt)).toString('utf8')) as SceneDocumentV1 & {
+      const rawScene = JSON.parse(
+        Buffer.from(runtime.readDerivative(receipt)).toString('utf8'),
+      ) as SceneDocumentV1 & {
         futureProductField?: string;
       };
       const scene = { ...rawScene, futureProductField: 'kept' } as SceneDocumentV1;
       expect(validateSceneDocumentV1(scene)).toBe(true);
 
-      const meta = (scene as unknown as { reconstructionMetadata: Record<string, unknown> }).reconstructionMetadata;
-      const nodeMeta = (scene.nodes['product-node'] as unknown as { reconstructionMetadata: Record<string, unknown> })
+      const meta = (scene as unknown as { reconstructionMetadata: Record<string, unknown> })
         .reconstructionMetadata;
+      const nodeMeta = (
+        scene.nodes['product-node'] as unknown as {
+          reconstructionMetadata: Record<string, unknown>;
+        }
+      ).reconstructionMetadata;
       expect(meta.estimatedUnseenSurfaces).toBe(true);
       expect(meta.surfaceConfidence).toBe('estimated-unseen');
       expect(meta.artistReviewRequired).toBe(true);
@@ -1285,7 +1335,9 @@ describe('SCENE-03-T2 offline scene.reconstructFromImage runner (OF-124 / OF-125
       const glb = exportSceneDocumentToGlb(thickened);
       const reimported = importGlbToSceneDocument(glb);
       expect(reimported.parsedGlb.validationIssues).toEqual([]);
-      expect((reimported.scene as unknown as Record<string, unknown>).reconstructionMetadata).toBeDefined();
+      expect(
+        (reimported.scene as unknown as Record<string, unknown>).reconstructionMetadata,
+      ).toBeDefined();
 
       expect(fetchSpy).not.toHaveBeenCalled();
       expect(httpSpy).not.toHaveBeenCalled();

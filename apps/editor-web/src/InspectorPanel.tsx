@@ -236,7 +236,10 @@ interface InspectorPanelProps {
   readonly maskProjectId?: string;
   readonly maskProjectTitle?: string;
   readonly onMaskSettingsChange?: (next: MaskSettings) => void;
-  readonly onApplyMaskResult?: (job: BrowserJob, current: () => MaskSettings | undefined) => Promise<string | undefined>;
+  readonly onApplyMaskResult?: (
+    job: BrowserJob,
+    current: () => MaskSettings | undefined,
+  ) => Promise<string | undefined>;
   readonly onClearMask?: () => void;
   readonly maskTrackFrames?: readonly TrackerFrame[];
   readonly onMaskTrackMotion?: MaskInspectorProps['onTrackMotion'];
@@ -536,7 +539,8 @@ function TransformPropertyRow({
               ariaLabel={property.label}
               min={isOpacity ? 0 : property.min}
               max={isOpacity ? 100 : property.max}
-              step={1}
+              step={isOpacity ? 1 : 'any'}
+              scrubStep={1}
               disabled={disabled}
               scrub
             />
@@ -1293,7 +1297,11 @@ export function InspectorPanel({
                     className="inspector-animation-action"
                     aria-label="Fit clip to frame"
                     title={mediaFit.disabledReason}
-                    disabled={mediaFit.disabledReason !== undefined || (mediaFit.requiresOriginalDimensions === true && editorContext?.applyOriginalImageFit === undefined)}
+                    disabled={
+                      mediaFit.disabledReason !== undefined ||
+                      (mediaFit.requiresOriginalDimensions === true &&
+                        editorContext?.applyOriginalImageFit === undefined)
+                    }
                     onClick={() => applyMediaFit('fit')}
                   >
                     Fit
@@ -1303,7 +1311,11 @@ export function InspectorPanel({
                     className="inspector-animation-action"
                     aria-label="Fill frame with clip"
                     title={mediaFit.disabledReason}
-                    disabled={mediaFit.disabledReason !== undefined || (mediaFit.requiresOriginalDimensions === true && editorContext?.applyOriginalImageFit === undefined)}
+                    disabled={
+                      mediaFit.disabledReason !== undefined ||
+                      (mediaFit.requiresOriginalDimensions === true &&
+                        editorContext?.applyOriginalImageFit === undefined)
+                    }
                     onClick={() => applyMediaFit('fill')}
                   >
                     Fill

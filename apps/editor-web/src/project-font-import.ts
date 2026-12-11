@@ -1,9 +1,20 @@
 import { DEFAULT_TEXT_STYLE_V1, type JoyProjectV1 } from '@joy-media/project-schema';
 import { importFolderFont } from './folder-media-preview.js';
 
-type FontAsset = { id: string; displayName: string; sha256: string; bytes: number; mimeType: string };
-type Stage = (projectId: string, revision: string, asset: FontAsset, file: Blob,
-  current: () => boolean) => Promise<string>;
+type FontAsset = {
+  id: string;
+  displayName: string;
+  sha256: string;
+  bytes: number;
+  mimeType: string;
+};
+type Stage = (
+  projectId: string,
+  revision: string,
+  asset: FontAsset,
+  file: Blob,
+  current: () => boolean,
+) => Promise<string>;
 export interface ProjectFontImportOptions {
   projectId: string;
   revision: string;
@@ -26,12 +37,14 @@ export async function importProjectFont(
   if (!current()) return { kind: 'stale' };
   const text = project.visualObjects[options.objectId];
   const extension = file.name.toLowerCase().split('.').pop();
-  const mimeType = ({
-    ttf: 'font/ttf',
-    otf: 'font/otf',
-    woff: 'font/woff',
-    woff2: 'font/woff2',
-  } as Record<string, string>)[extension ?? ''];
+  const mimeType = (
+    {
+      ttf: 'font/ttf',
+      otf: 'font/otf',
+      woff: 'font/woff',
+      woff2: 'font/woff2',
+    } as Record<string, string>
+  )[extension ?? ''];
   if (
     !mimeType ||
     file.size < 12 ||
@@ -54,21 +67,31 @@ export async function importProjectFont(
       'font/woff2': '119,79,70,50',
     };
     if (signature !== signatures[mimeType]) return { kind: 'unavailable' };
-    const hash = options.hash ?? (async (input: Uint8Array) =>
-      Array.from(
-        new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(input).buffer)),
-        (byte) => byte.toString(16).padStart(2, '0'),
-      ).join(''));
-    const validate = options.validate ?? (async (input: Uint8Array) => {
-      await new FontFace('joy-font-validation', new Uint8Array(input).buffer).load();
-    });
+    const hash =
+      options.hash ??
+      (async (input: Uint8Array) =>
+        Array.from(
+          new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(input).buffer)),
+          (byte) => byte.toString(16).padStart(2, '0'),
+        ).join(''));
+    const validate =
+      options.validate ??
+      (async (input: Uint8Array) => {
+        await new FontFace('joy-font-validation', new Uint8Array(input).buffer).load();
+      });
     const sha256 = await hash(bytes);
     if (!/^[a-f0-9]{64}$/u.test(sha256)) return { kind: 'unavailable' };
     await validate(bytes);
     if (!current() || !(await options.matchesSaved()) || !current()) return { kind: 'stale' };
     const id = options.newId?.() ?? `folder-import-${crypto.randomUUID().replaceAll('-', '')}`;
     if (!/^folder-import-[a-f0-9]{32}$/u.test(id)) return { kind: 'unavailable' };
-    const asset = { id, displayName: file.name.slice(0, 255), sha256, bytes: bytes.length, mimeType };
+    const asset = {
+      id,
+      displayName: file.name.slice(0, 255),
+      sha256,
+      bytes: bytes.length,
+      mimeType,
+    };
     const result = await (options.stage ?? importFolderFont)(
       options.projectId,
       options.revision,
@@ -126,14 +149,19 @@ export interface ProjectFontEditorAuthority<TBundle> {
   readonly requestSave: () => void;
 }
 
-export async function importProjectFontForTextEditor<TBundle, TSession extends ProjectFontEditorSession>(options: {
+export async function importProjectFontForTextEditor<
+  TBundle,
+  TSession extends ProjectFontEditorSession,
+>(options: {
   readonly file: File;
   readonly objectId: string;
   readonly stillSelected: () => boolean;
   readonly projectId: string;
   readonly session: TSession;
   readonly sessionRef: { readonly current: TSession | null };
-  readonly saveAuthorityRef: { readonly current: ProjectFontEditorAuthority<TBundle> | null | undefined };
+  readonly saveAuthorityRef: {
+    readonly current: ProjectFontEditorAuthority<TBundle> | null | undefined;
+  };
   readonly readDraft: () => TBundle | undefined;
   readonly mountedRef: { readonly current: boolean };
   readonly activeRef: { current: boolean };
@@ -142,7 +170,10 @@ export async function importProjectFontForTextEditor<TBundle, TSession extends P
 }): Promise<void> {
   const authority = options.saveAuthorityRef.current;
   if (options.activeRef.current || authority?.matchesSavedDraft === undefined) {
-    options.showToast('Save and open this project in Desktop before importing a project font.', 'error');
+    options.showToast(
+      'Save and open this project in Desktop before importing a project font.',
+      'error',
+    );
     return;
   }
   options.activeRef.current = true;
@@ -171,10 +202,19 @@ export async function importProjectFontForTextEditor<TBundle, TSession extends P
       },
     });
     if (!options.mountedRef.current) return;
-    if (result.kind === 'drafted') options.showToast('Project font added. Saving the project…', 'info');
+    if (result.kind === 'drafted')
+      options.showToast('Project font added. Saving the project…', 'info');
     else if (result.kind === 'stale') {
-      if (options.stillSelected()) options.showToast('The project changed while importing the font. Save and try again.', 'error');
-    } else options.showToast('The project font could not be imported or its save could not be confirmed.', 'error');
+      if (options.stillSelected())
+        options.showToast(
+          'The project changed while importing the font. Save and try again.',
+          'error',
+        );
+    } else
+      options.showToast(
+        'The project font could not be imported or its save could not be confirmed.',
+        'error',
+      );
   } finally {
     options.activeRef.current = false;
   }

@@ -48,7 +48,11 @@ export interface NormalizedVidstabOptions {
   readonly optzoom: 0 | 1 | 2;
   readonly interpol: VidstabInterpolation;
   readonly tripod: boolean;
-  readonly unsharp: { readonly enabled: boolean; readonly lumaSize: number; readonly lumaAmount: number };
+  readonly unsharp: {
+    readonly enabled: boolean;
+    readonly lumaSize: number;
+    readonly lumaAmount: number;
+  };
 }
 
 export interface AvailableFfmpegFilters {
@@ -88,7 +92,12 @@ function clampFloat(value: number | undefined, fallback: number, min: number, ma
   return Math.min(max, Math.max(min, value));
 }
 
-function clampOddInt(value: number | undefined, fallback: number, min: number, max: number): number {
+function clampOddInt(
+  value: number | undefined,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
   const clamped = clampInt(value, fallback, min, max);
   return clamped % 2 === 1 ? clamped : clamped === max ? clamped - 1 : clamped + 1;
 }
@@ -105,9 +114,7 @@ export function normalizeVidstabOptions(options: VidstabOptions = {}): Normalize
   const zoom = clampFloat(options.zoom, 0, -100, 100);
   const optzoom: 0 | 1 | 2 = options.optzoom === 0 || options.optzoom === 2 ? options.optzoom : 1;
   const interpol: VidstabInterpolation =
-    options.interpol === 'no' ||
-    options.interpol === 'linear' ||
-    options.interpol === 'bicubic'
+    options.interpol === 'no' || options.interpol === 'linear' || options.interpol === 'bicubic'
       ? options.interpol
       : 'bilinear';
   const tripod = options.tripod === true;

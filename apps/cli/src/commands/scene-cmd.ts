@@ -1,8 +1,21 @@
 import { createHash } from 'node:crypto';
-import { constants as fsConstants, existsSync, lstatSync, openSync, readFileSync, realpathSync, writeFileSync, closeSync } from 'node:fs';
+import {
+  constants as fsConstants,
+  existsSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+  closeSync,
+} from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { ScenePlacementError, type ScenePlacementCameraSpec, type ScenePlacementLightingSpec } from '@joy-media/commands';
+import {
+  ScenePlacementError,
+  type ScenePlacementCameraSpec,
+  type ScenePlacementLightingSpec,
+} from '@joy-media/commands';
 import {
   readSavedProjectHead,
   SqliteProjectHeadStore,
@@ -242,12 +255,22 @@ function editableSceneDocuments(project: JoyProjectV1): readonly SceneDocumentV1
   if (raw === undefined) return [];
   const entries = record(raw);
   if (entries === undefined || Object.keys(entries).length > MAX_SCENES) {
-    throw new CommandFailure('SCENE_DATA_INVALID', 'Saved editable 3D scenes are malformed or too large.');
+    throw new CommandFailure(
+      'SCENE_DATA_INVALID',
+      'Saved editable 3D scenes are malformed or too large.',
+    );
   }
   const list: SceneDocumentV1[] = [];
   for (const [key, value] of Object.entries(entries)) {
-    if (!SCENE_ID.test(key) || !validateSceneDocumentV1(value) || !isSceneDocMatchingKey(value, key)) {
-      throw new CommandFailure('SCENE_DATA_INVALID', 'Saved editable 3D scene document is malformed.');
+    if (
+      !SCENE_ID.test(key) ||
+      !validateSceneDocumentV1(value) ||
+      !isSceneDocMatchingKey(value, key)
+    ) {
+      throw new CommandFailure(
+        'SCENE_DATA_INVALID',
+        'Saved editable 3D scene document is malformed.',
+      );
     }
     list.push(value);
   }
@@ -260,7 +283,10 @@ function isSceneDocMatchingKey(value: unknown, key: string): value is SceneDocum
 }
 
 function rgbUnitToHex(rgb: readonly [number, number, number]): string {
-  const byte = (v: number) => Math.max(0, Math.min(255, Math.round(v * 255))).toString(16).padStart(2, '0');
+  const byte = (v: number) =>
+    Math.max(0, Math.min(255, Math.round(v * 255)))
+      .toString(16)
+      .padStart(2, '0');
   return `#${byte(rgb[0])}${byte(rgb[1])}${byte(rgb[2])}`;
 }
 
@@ -374,7 +400,10 @@ export function inspectSavedScene(
       ...summarizeScene(head.bundle.visual, selectedLegacy),
       ...(editableMatch === undefined
         ? {}
-        : { editableSceneDocument: summarizeEditableSceneDocument(head.bundle.visual, editableMatch).editableMetadata }),
+        : {
+            editableSceneDocument: summarizeEditableSceneDocument(head.bundle.visual, editableMatch)
+              .editableMetadata,
+          }),
     };
   }
 
@@ -398,7 +427,10 @@ export function resolveProjectFolderSceneResources(
   scene: SceneDocumentV1,
 ): SceneResourceResolutionReport {
   const canonicalRoot = realpathSync(projectRoot);
-  const available = new Map<string, { readonly bytes: number; readonly resolvedLocation: string }>();
+  const available = new Map<
+    string,
+    { readonly bytes: number; readonly resolvedLocation: string }
+  >();
   const symlinkEscapes: SceneInvalidResourceRef[] = [];
 
   const probeRelative = (
@@ -518,7 +550,10 @@ export function exportSavedSceneToGlbFile({
   }
   if (targetDoc === undefined) {
     if (sceneId === undefined && (editableDocs.length > 1 || legacyScenes.length > 1)) {
-      throw new CommandFailure('SCENE_AMBIGUOUS', 'More than one saved 3D scene exists; specify one scene ID.');
+      throw new CommandFailure(
+        'SCENE_AMBIGUOUS',
+        'More than one saved 3D scene exists; specify one scene ID.',
+      );
     }
     throw new CommandFailure('SCENE_NOT_FOUND', 'No saved 3D scene matches the requested ID.');
   }
@@ -529,7 +564,11 @@ export function exportSavedSceneToGlbFile({
     throw new CommandFailure('SCENE_GLB_INVALID', parsed.validationIssues.join('; '));
   }
 
-  const fd = openSync(outputPath, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY, 0o644);
+  const fd = openSync(
+    outputPath,
+    fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY,
+    0o644,
+  );
   try {
     writeFileSync(fd, glbBytes);
   } finally {
@@ -687,7 +726,11 @@ async function runSceneGeneratePropCli(flags: CliFlags) {
   if (outPath !== undefined) {
     const outSegments = outPath.split(/[\\/]+/u);
     if (outPath.trim().length === 0 || outSegments.includes('..')) {
-      throw new CommandFailure('SCENE_PATH_UNSAFE', 'Invalid --out path for scene generate-prop.', 2);
+      throw new CommandFailure(
+        'SCENE_PATH_UNSAFE',
+        'Invalid --out path for scene generate-prop.',
+        2,
+      );
     }
   }
 
@@ -845,24 +888,37 @@ async function runScenePlacementCli(
   let folderRootHint: string | undefined;
 
   if (needsOutsideTxResolution) {
-    const readFolder = await openSelectedFolder(dbPath, projectId, flags.projectFolder, 'read-only');
+    const readFolder = await openSelectedFolder(
+      dbPath,
+      projectId,
+      flags.projectFolder,
+      'read-only',
+    );
     if (readFolder !== undefined) {
       folderRootHint = readFolder.root;
       try {
-        const roResult = await withProjectFolderOperation(readFolder, projectId, false, (folderDb) => {
-          const store = new SqliteProjectHeadStore({ database: folderDb });
-          return precheckScenePlacementReplayOrRevision({
-            projectId,
-            headDb: folderDb,
-            store,
-            toolName,
-            idempotencyKey: flags.idempotencyKey!,
-            expectedRevision: flags.expectedRevision!,
-            operation,
-          });
-        });
+        const roResult = await withProjectFolderOperation(
+          readFolder,
+          projectId,
+          false,
+          (folderDb) => {
+            const store = new SqliteProjectHeadStore({ database: folderDb });
+            return precheckScenePlacementReplayOrRevision({
+              projectId,
+              headDb: folderDb,
+              store,
+              toolName,
+              idempotencyKey: flags.idempotencyKey!,
+              expectedRevision: flags.expectedRevision!,
+              operation,
+            });
+          },
+        );
         if (!roResult.ok) {
-          throw new CommandFailure(`PROJECT_FOLDER_${roResult.code.toUpperCase().replaceAll('-', '_')}`, roResult.message);
+          throw new CommandFailure(
+            `PROJECT_FOLDER_${roResult.code.toUpperCase().replaceAll('-', '_')}`,
+            roResult.message,
+          );
         }
         if (roResult.value.kind === 'replay') {
           return roResult.value.receipt;
@@ -922,12 +978,19 @@ async function runScenePlacementCli(
           idempotencyKey: flags.idempotencyKey!,
           expectedRevision: flags.expectedRevision!,
           operation,
-          ...(resolvedIntake?.preloadedGlb === undefined ? {} : { preloadedGlb: resolvedIntake.preloadedGlb }),
-          ...(resolvedIntake?.sidecarMetadata === undefined ? {} : { sidecarMetadata: resolvedIntake.sidecarMetadata }),
+          ...(resolvedIntake?.preloadedGlb === undefined
+            ? {}
+            : { preloadedGlb: resolvedIntake.preloadedGlb }),
+          ...(resolvedIntake?.sidecarMetadata === undefined
+            ? {}
+            : { sidecarMetadata: resolvedIntake.sidecarMetadata }),
         });
       });
       if (!result.ok) {
-        throw new CommandFailure(`PROJECT_FOLDER_${result.code.toUpperCase().replaceAll('-', '_')}`, result.message);
+        throw new CommandFailure(
+          `PROJECT_FOLDER_${result.code.toUpperCase().replaceAll('-', '_')}`,
+          result.message,
+        );
       }
       return result.value;
     } finally {
@@ -953,15 +1016,22 @@ async function runScenePlacementCli(
       idempotencyKey: flags.idempotencyKey,
       expectedRevision: flags.expectedRevision,
       operation,
-      ...(resolvedIntake?.preloadedGlb === undefined ? {} : { preloadedGlb: resolvedIntake.preloadedGlb }),
-      ...(resolvedIntake?.sidecarMetadata === undefined ? {} : { sidecarMetadata: resolvedIntake.sidecarMetadata }),
+      ...(resolvedIntake?.preloadedGlb === undefined
+        ? {}
+        : { preloadedGlb: resolvedIntake.preloadedGlb }),
+      ...(resolvedIntake?.sidecarMetadata === undefined
+        ? {}
+        : { sidecarMetadata: resolvedIntake.sidecarMetadata }),
     });
   } finally {
     db.close();
   }
 }
 
-export async function handleSceneCommand(args: readonly string[], flags: CliFlags): Promise<number> {
+export async function handleSceneCommand(
+  args: readonly string[],
+  flags: CliFlags,
+): Promise<number> {
   try {
     const [action, targetArg, ...extra] = args;
     if (action === 'generate-prop') {
@@ -991,23 +1061,33 @@ export async function handleSceneCommand(args: readonly string[], flags: CliFlag
       }
       const receipt = await runScenePlacementCli(action, targetArg, flags);
       if (flags.json) emitJson(receipt);
-      else console.log(`Placed scene ${receipt.sceneId} as ${receipt.clipId} on ${receipt.trackId} (rev ${receipt.revision})`);
+      else
+        console.log(
+          `Placed scene ${receipt.sceneId} as ${receipt.clipId} on ${receipt.trackId} (rev ${receipt.revision})`,
+        );
       return 0;
     }
     if (action === 'export-glb') {
       const outPath = flags.out ?? flags.output;
       if (extra.length > 0 || flags.project === undefined || outPath === undefined || flags.apply) {
-        throw usageFailure('Use scene export-glb --project <catalog-id> --out <file.glb> [scene-id].');
+        throw usageFailure(
+          'Use scene export-glb --project <catalog-id> --out <file.glb> [scene-id].',
+        );
       }
       const result = exportSavedSceneToGlbFile({
         projectId: flags.project,
         ...(targetArg === undefined ? {} : { sceneId: targetArg }),
         outputPath: outPath,
         ...(flags.sqlitePath === undefined ? {} : { sqlitePath: flags.sqlitePath }),
-        ...(flags.expectedRevision === undefined ? {} : { expectedRevision: flags.expectedRevision }),
+        ...(flags.expectedRevision === undefined
+          ? {}
+          : { expectedRevision: flags.expectedRevision }),
       });
       if (flags.json) emitJson(result);
-      else console.log(`Exported scene ${result.sceneId} (${result.byteLength} bytes, sha256 ${result.sha256})`);
+      else
+        console.log(
+          `Exported scene ${result.sceneId} (${result.byteLength} bytes, sha256 ${result.sha256})`,
+        );
       return 0;
     }
     if (action === 'inspect-glb') {
@@ -1018,22 +1098,45 @@ export async function handleSceneCommand(args: readonly string[], flags: CliFlag
         ...(flags.projectFolder === undefined ? {} : { projectFolder: flags.projectFolder }),
       });
       if (flags.json) emitJson(result);
-      else console.log(`GLB scene ${result.sceneId} · nodes ${result.nodeCount} · missingTextures ${result.resourceReport.missingTextures.length}`);
+      else
+        console.log(
+          `GLB scene ${result.sceneId} · nodes ${result.nodeCount} · missingTextures ${result.resourceReport.missingTextures.length}`,
+        );
       return 0;
     }
     if (action === 'check-resources') {
-      if (extra.length > 0 || flags.project === undefined || flags.projectFolder === undefined || flags.apply) {
-        throw usageFailure('Use scene check-resources --project <catalog-id> --project-folder <dir> [scene-id].');
+      if (
+        extra.length > 0 ||
+        flags.project === undefined ||
+        flags.projectFolder === undefined ||
+        flags.apply
+      ) {
+        throw usageFailure(
+          'Use scene check-resources --project <catalog-id> --project-folder <dir> [scene-id].',
+        );
       }
       const dbPath = flags.sqlitePath ?? getDefaultSqlitePath({ provision: false });
       const head = readSavedProjectHead(dbPath, flags.project);
-      if (head === undefined) throw new CommandFailure('PROJECT_HEAD_NOT_FOUND', 'The saved project was not found.');
+      if (head === undefined)
+        throw new CommandFailure('PROJECT_HEAD_NOT_FOUND', 'The saved project was not found.');
       const docs = editableSceneDocuments(head.bundle.visual);
-      const doc = targetArg === undefined ? (docs.length === 1 ? docs[0] : undefined) : docs.find((d) => d.id === targetArg);
-      if (doc === undefined) throw new CommandFailure('SCENE_NOT_FOUND', 'No saved editable 3D scene matches the requested ID.');
+      const doc =
+        targetArg === undefined
+          ? docs.length === 1
+            ? docs[0]
+            : undefined
+          : docs.find((d) => d.id === targetArg);
+      if (doc === undefined)
+        throw new CommandFailure(
+          'SCENE_NOT_FOUND',
+          'No saved editable 3D scene matches the requested ID.',
+        );
       const report = resolveProjectFolderSceneResources(flags.projectFolder, doc);
       if (flags.json) emitJson(report);
-      else console.log(`Scene ${report.sceneId}: ok=${report.ok} missing=${report.missingTextures.length} invalid=${report.invalidReferences.length}`);
+      else
+        console.log(
+          `Scene ${report.sceneId}: ok=${report.ok} missing=${report.missingTextures.length} invalid=${report.invalidReferences.length}`,
+        );
       return 0;
     }
     if (action !== 'inspect' || extra.length > 0 || flags.project === undefined || flags.apply) {

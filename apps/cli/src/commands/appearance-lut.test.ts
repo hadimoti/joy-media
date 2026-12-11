@@ -63,7 +63,8 @@ function original(bytes = validCube, resolver?: OriginalResolver) {
     return count;
   });
   io.close.mockReturnValue(undefined);
-  return () => verifyColorLutOriginal('private.sqlite3', project, { assetId: 'cube', sha256 }, resolver);
+  return () =>
+    verifyColorLutOriginal('private.sqlite3', project, { assetId: 'cube', sha256 }, resolver);
 }
 function caught(action: () => void): CommandFailure {
   try {
@@ -137,9 +138,16 @@ describe('native LUT failures keep local paths private in every message consumer
   });
   it('uses the supplied verified resolver without reopening the native catalog', () => {
     const sha256 = createHash('sha256').update(validCube).digest('hex');
-    const resolver: OriginalResolver = vi.fn(() => ({ status:'ready' as const, path:privatePath, bytes:validCube.length, sha256 }));
+    const resolver: OriginalResolver = vi.fn(() => ({
+      status: 'ready' as const,
+      path: privatePath,
+      bytes: validCube.length,
+      sha256,
+    }));
     const action = original(validCube, resolver);
-    io.resolve.mockImplementation(() => { throw new Error('native resolver must not run'); });
+    io.resolve.mockImplementation(() => {
+      throw new Error('native resolver must not run');
+    });
     expect(action).not.toThrow();
     expect(resolver).toHaveBeenCalledOnce();
     expect(io.resolve).not.toHaveBeenCalled();

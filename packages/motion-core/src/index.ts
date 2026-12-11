@@ -58,7 +58,11 @@ export { isAnimated, resolveAnimatedTransform, resolveObjectTransform } from './
 
 export { composeTransforms, parentChain, resolveWorldTransform } from './parenting.js';
 export { rebalanceJointWeights, setBipedVertexWeights } from './biped-weights.js';
-export type { BipedJointTransformEdit, BipedMotionClipKind, DeformedBipedMeshResult } from './biped-rigging.js';
+export type {
+  BipedJointTransformEdit,
+  BipedMotionClipKind,
+  DeformedBipedMeshResult,
+} from './biped-rigging.js';
 export {
   buildBipedMotionClip,
   computePosedBipedWorldMatrices,

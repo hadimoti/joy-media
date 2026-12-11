@@ -64,8 +64,9 @@ describe('render.export derivative publication', () => {
   it('rejects a same-size collision even when the name has the expected hash prefix', async () => {
     const { runtime, destination } = fixture();
     writeFileSync(destination, 'synthetic exporX', { flag: 'wx' });
-    await expect(runtime.run(job, { cancelled: () => false, progress: async () => {} }))
-      .rejects.toMatchObject({ code: 'EEXIST' });
+    await expect(
+      runtime.run(job, { cancelled: () => false, progress: async () => {} }),
+    ).rejects.toMatchObject({ code: 'EEXIST' });
     expect(readFileSync(destination, 'utf8')).toBe('synthetic exporX');
   });
 
@@ -80,8 +81,9 @@ describe('render.export derivative publication', () => {
       if ((error as NodeJS.ErrnoException).code === 'EPERM') return;
       throw error;
     }
-    await expect(runtime.run(job, { cancelled: () => false, progress: async () => {} }))
-      .rejects.toMatchObject({ code: 'EEXIST' });
+    await expect(
+      runtime.run(job, { cancelled: () => false, progress: async () => {} }),
+    ).rejects.toMatchObject({ code: 'EEXIST' });
     expect(readFileSync(target, 'utf8')).toBe('synthetic export');
   });
 

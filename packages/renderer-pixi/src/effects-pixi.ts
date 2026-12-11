@@ -498,7 +498,10 @@ void main() {
 }`;
 
 /** Build Pixi filters for a node's effect stack (enabled only). */
-export function buildPixiEffectFilters(effects: readonly EffectInstanceIR[] | undefined, space?: MaskFilterSpace): Filter[] {
+export function buildPixiEffectFilters(
+  effects: readonly EffectInstanceIR[] | undefined,
+  space?: MaskFilterSpace,
+): Filter[] {
   if (effects === undefined || effects.length === 0) return [];
   const filters: Filter[] = [];
   for (const effect of effects) {
@@ -809,40 +812,100 @@ function filterForEffect(effect: EffectInstanceIR, space?: MaskFilterSpace): Fil
   switch (effect.kind) {
     case 'chroma-key': {
       const params = chromaKeyParams(effect.params);
-      const uniforms = Object.fromEntries(Object.entries({ uBlue: Number(params.blue), uSimilarity: params.similarity,
-        uBlend: params.blend, uSpill: params.spill }).map(([key, value]) => [key, { value, type: 'f32' as const }]));
-      return [new Filter({ glProgram: GlProgram.from({ vertex: DEFAULT_FILTER_VERT, fragment: CHROMA_KEY_FRAG,
-        name: 'joy-chroma-key' }), resources: { effectUniforms: uniforms } })];
+      const uniforms = Object.fromEntries(
+        Object.entries({
+          uBlue: Number(params.blue),
+          uSimilarity: params.similarity,
+          uBlend: params.blend,
+          uSpill: params.spill,
+        }).map(([key, value]) => [key, { value, type: 'f32' as const }]),
+      );
+      return [
+        new Filter({
+          glProgram: GlProgram.from({
+            vertex: DEFAULT_FILTER_VERT,
+            fragment: CHROMA_KEY_FRAG,
+            name: 'joy-chroma-key',
+          }),
+          resources: { effectUniforms: uniforms },
+        }),
+      ];
     }
     case 'log100-input':
-      return [new Filter({ glProgram: GlProgram.from({ vertex: DEFAULT_FILTER_VERT,
-        fragment: LOG100_INPUT_FRAG, name: 'joy-log100-input' }) })];
+      return [
+        new Filter({
+          glProgram: GlProgram.from({
+            vertex: DEFAULT_FILTER_VERT,
+            fragment: LOG100_INPUT_FRAG,
+            name: 'joy-log100-input',
+          }),
+        }),
+      ];
     case 'rectangle-mask':
     case 'bezier-mask': {
       if (!space) return undefined;
       const { box, layer } = space;
-      const rectangle = effect.kind === 'rectangle-mask' ? rectangleMaskGeometry(effect.params, box.width, box.height) : undefined;
-      const bezier = effect.kind === 'bezier-mask' ? bezierMaskGeometry(effect.params, box.width, box.height) : undefined;
+      const rectangle =
+        effect.kind === 'rectangle-mask'
+          ? rectangleMaskGeometry(effect.params, box.width, box.height)
+          : undefined;
+      const bezier =
+        effect.kind === 'bezier-mask'
+          ? bezierMaskGeometry(effect.params, box.width, box.height)
+          : undefined;
       const matrixValue = new Float32Array(9);
       const uniforms = {
         uMaskMatrix: { value: matrixValue, type: 'mat3x3<f32>' as const },
-        ...(bezier === undefined ? {} : { uPoints: { value: bezier.points, type: 'vec2<f32>' as const, size: BEZIER_MASK_POINTS } }),
-        ...Object.fromEntries(Object.entries({
-        uBoxX: box.x, uBoxY: box.y, uFeather: bezier?.feather ?? rectangle!.feather,
-        ...(rectangle === undefined ? {} : { uCenterX: rectangle.centerX, uCenterY: rectangle.centerY,
-          uHalfWidth: rectangle.halfWidth, uHalfHeight: rectangle.halfHeight }),
-        }).map(([key, value]) => [key, { value, type: 'f32' as const }])),
+        ...(bezier === undefined
+          ? {}
+          : {
+              uPoints: {
+                value: bezier.points,
+                type: 'vec2<f32>' as const,
+                size: BEZIER_MASK_POINTS,
+              },
+            }),
+        ...Object.fromEntries(
+          Object.entries({
+            uBoxX: box.x,
+            uBoxY: box.y,
+            uFeather: bezier?.feather ?? rectangle!.feather,
+            ...(rectangle === undefined
+              ? {}
+              : {
+                  uCenterX: rectangle.centerX,
+                  uCenterY: rectangle.centerY,
+                  uHalfWidth: rectangle.halfWidth,
+                  uHalfHeight: rectangle.halfHeight,
+                }),
+          }).map(([key, value]) => [key, { value, type: 'f32' as const }]),
+        ),
       };
-      const filter = new Filter({ glProgram: GlProgram.from({ vertex: DEFAULT_FILTER_VERT,
-        fragment: bezier === undefined ? RECTANGLE_MASK_FRAG : BEZIER_MASK_FRAG,
-        name: bezier === undefined ? 'joy-rectangle-mask' : 'joy-bezier-mask' }), resources: { effectUniforms: uniforms } });
+      const filter = new Filter({
+        glProgram: GlProgram.from({
+          vertex: DEFAULT_FILTER_VERT,
+          fragment: bezier === undefined ? RECTANGLE_MASK_FRAG : BEZIER_MASK_FRAG,
+          name: bezier === undefined ? 'joy-rectangle-mask' : 'joy-bezier-mask',
+        }),
+        resources: { effectUniforms: uniforms },
+      });
       const matrix = new Matrix();
       // The public sprite-matrix helper maps filter input UVs to an object's
       // local pixels, even inside stacked and nested filters. A unit texture
       // avoids adding a visible or bounds-changing child to the layer.
-      const reference = { get worldTransform() { return layer.worldTransform; },
-        get renderGroup() { return layer.renderGroup; }, get parentRenderGroup() { return layer.parentRenderGroup; },
-        texture: { orig: { width: 1, height: 1 } }, anchor: { x: 0, y: 0 } } as unknown as Sprite;
+      const reference = {
+        get worldTransform() {
+          return layer.worldTransform;
+        },
+        get renderGroup() {
+          return layer.renderGroup;
+        },
+        get parentRenderGroup() {
+          return layer.parentRenderGroup;
+        },
+        texture: { orig: { width: 1, height: 1 } },
+        anchor: { x: 0, y: 0 },
+      } as unknown as Sprite;
       const apply = filter.apply.bind(filter);
       filter.apply = (manager, input, output, clear) => {
         manager.calculateSpriteMatrix(matrix, reference);

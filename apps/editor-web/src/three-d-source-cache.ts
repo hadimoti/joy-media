@@ -105,7 +105,8 @@ export function createOfflineReconstructionCacheKey(
 export function missingLocalWeightsDiagnostic(
   missingFiles: readonly string[] = [],
 ): MissingLocalWeightsDiagnostic {
-  const list = missingFiles.length > 0 ? missingFiles.join(', ') : 'offline-3d-weights-manifest.json';
+  const list =
+    missingFiles.length > 0 ? missingFiles.join(', ') : 'offline-3d-weights-manifest.json';
   return {
     code: 'SETUP_REQUIRED_MISSING_LOCAL_WEIGHTS',
     cloudFallbackAttempted: false,
@@ -192,7 +193,9 @@ export class OpfsThreeDSourceStore implements ThreeDSourceStore {
     if (!SAFE_ID.test(cacheKey)) return undefined;
     try {
       const directory = await this.sceneDir(cacheKey, false);
-      const commitBlob = await (await directory.getFileHandle('commit.json', { create: false })).getFile();
+      const commitBlob = await (
+        await directory.getFileHandle('commit.json', { create: false })
+      ).getFile();
       const meta = JSON.parse(await commitBlob.text()) as { count?: unknown };
       if (typeof meta.count !== 'number' || !Number.isSafeInteger(meta.count) || meta.count <= 0) {
         return undefined;
@@ -246,7 +249,9 @@ export class OpfsThreeDSourceStore implements ThreeDSourceStore {
       ).createWritable();
       try {
         await commitWriter.write(
-          new Blob([JSON.stringify({ cacheKey, count: files.length })], { type: 'application/json' }),
+          new Blob([JSON.stringify({ cacheKey, count: files.length })], {
+            type: 'application/json',
+          }),
         );
       } finally {
         await commitWriter.close();
@@ -265,7 +270,9 @@ export async function runCachedOfflineReconstruction<T>(options: {
   readonly preflightInput: Offline3dBudgetPreflightInput;
   readonly localWeights: OfflineLocalWeightsStatus;
   readonly signal?: AbortSignal;
-  readonly generate: (signal?: AbortSignal) => Promise<{ readonly value: T; readonly files: readonly File[] }>;
+  readonly generate: (
+    signal?: AbortSignal,
+  ) => Promise<{ readonly value: T; readonly files: readonly File[] }>;
   readonly decodeCached: (blobs: readonly Blob[]) => Promise<T>;
 }): Promise<CachedOfflineReconstructionResult<T>> {
   if (options.signal?.aborted) throw abortError();
@@ -302,7 +309,9 @@ export async function runCachedOfflineReconstruction<T>(options: {
       return {
         cacheHit: true,
         cacheKey,
-        sourceRefs: cachedBlobs.map((_, idx) => createThreeDSourceRef(cacheKey, idx, `cached-${idx}.bin`)),
+        sourceRefs: cachedBlobs.map((_, idx) =>
+          createThreeDSourceRef(cacheKey, idx, `cached-${idx}.bin`),
+        ),
         preflight,
         value,
         cloudFallbackAttempted: false,

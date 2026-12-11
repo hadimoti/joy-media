@@ -14,12 +14,15 @@ vi.mock('./timeline-media-cache.js', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   decodeTimelineFilmstripFrames: async (blob: Blob, times: readonly number[]) =>
     new Map(
-      times.map((time) => [
-        time,
-        blob.type === 'video/x-synthetic-a'
-          ? 'data:image/png;base64,QQ=='
-          : 'data:image/png;base64,Qg==',
-      ] as const),
+      times.map(
+        (time) =>
+          [
+            time,
+            blob.type === 'video/x-synthetic-a'
+              ? 'data:image/png;base64,QQ=='
+              : 'data:image/png;base64,Qg==',
+          ] as const,
+      ),
     ),
   decodeTimelineWaveform: async (blob: Blob) =>
     blob.type === 'video/x-synthetic-a' ? [{ min: -1, max: 1 }] : undefined,

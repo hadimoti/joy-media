@@ -8,10 +8,18 @@ import {
 import { isPortableSceneAssetPath, validateSceneDocumentV1 } from './v1.js';
 
 const node = (id: string, parentId: string | null = null) => ({
-  id, parentId, name: 'Node', translation: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1],
+  id,
+  parentId,
+  name: 'Node',
+  translation: [0, 0, 0],
+  rotation: [0, 0, 0],
+  scale: [1, 1, 1],
 });
 const scene = (nodes: Record<string, unknown> = {}, materials: Record<string, unknown> = {}) => ({
-  version: 1, id: 'scene', nodes, materials,
+  version: 1,
+  id: 'scene',
+  nodes,
+  materials,
 });
 
 function buildMinimalSecurityGlb(
@@ -54,12 +62,29 @@ describe('untrusted scene documents', () => {
     expect(validateSceneDocumentV1({ ...scene(), id: long })).toBe(false);
     expect(validateSceneDocumentV1(scene({ [long]: node(long) }))).toBe(false);
     expect(validateSceneDocumentV1(scene({}, { [long]: { color: [1, 1, 1] } }))).toBe(false);
-    expect(validateSceneDocumentV1(scene(Object.fromEntries(Array.from({ length: 10001 }, (_, i) => [`n${i}`, node(`n${i}`)]))))).toBe(false);
-    expect(validateSceneDocumentV1(scene({}, Object.fromEntries(Array.from({ length: 1001 }, (_, i) => [`m${i}`, { color: [1, 1, 1] }]))))).toBe(false);
+    expect(
+      validateSceneDocumentV1(
+        scene(
+          Object.fromEntries(Array.from({ length: 10001 }, (_, i) => [`n${i}`, node(`n${i}`)])),
+        ),
+      ),
+    ).toBe(false);
+    expect(
+      validateSceneDocumentV1(
+        scene(
+          {},
+          Object.fromEntries(
+            Array.from({ length: 1001 }, (_, i) => [`m${i}`, { color: [1, 1, 1] }]),
+          ),
+        ),
+      ),
+    ).toBe(false);
   });
 
   it('handles a deep chain and rejects a long cycle without recursion', () => {
-    const nodes = Object.fromEntries(Array.from({ length: 10000 }, (_, i) => [`n${i}`, node(`n${i}`, i ? `n${i - 1}` : null)]));
+    const nodes = Object.fromEntries(
+      Array.from({ length: 10000 }, (_, i) => [`n${i}`, node(`n${i}`, i ? `n${i - 1}` : null)]),
+    );
     expect(validateSceneDocumentV1(scene(nodes))).toBe(true);
     nodes.n0 = node('n0', 'n9999');
     expect(validateSceneDocumentV1(scene(nodes))).toBe(false);
@@ -73,7 +98,15 @@ describe('untrusted scene documents', () => {
   });
 
   it('rejects Windows device aliases in every path segment', () => {
-    for (const path of ['CON .txt', 'a/aux  .png', 'COM¹.glb', 'lpt²/file', 'COM³', 'CONIN$', 'conout$.txt']) {
+    for (const path of [
+      'CON .txt',
+      'a/aux  .png',
+      'COM¹.glb',
+      'lpt²/file',
+      'COM³',
+      'CONIN$',
+      'conout$.txt',
+    ]) {
       expect(isPortableSceneAssetPath(path), path).toBe(false);
     }
     for (const path of ['console.txt', 'COM10.glb', 'assets/rocket.glb']) {

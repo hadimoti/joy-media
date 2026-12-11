@@ -116,9 +116,17 @@ export type {
   EffectParamValue,
   EffectInstanceV1,
 } from './v1.js';
-export { NON_FILE_ASSET_KINDS, isUnresolvedImportAssetId, isCaptionTranscriptSourceV1 } from './v1.js';
+export {
+  NON_FILE_ASSET_KINDS,
+  isUnresolvedImportAssetId,
+  isCaptionTranscriptSourceV1,
+} from './v1.js';
 export type { SceneVector3, SceneNodeV1, SceneDocumentV1 } from './v1.js';
-export { isPortableSceneAssetPath, resolveSceneAssetReference, validateSceneDocumentV1 } from './v1.js';
+export {
+  isPortableSceneAssetPath,
+  resolveSceneAssetReference,
+  validateSceneDocumentV1,
+} from './v1.js';
 export type {
   SceneTextureSlot,
   SceneMeshGeometryV1,

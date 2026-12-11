@@ -51,7 +51,11 @@ import {
   type ColorGradePatch,
   type EffectParameters,
 } from './appearance-edit.js';
-import { assertColorLutReference, verifyAppearanceLutOperation, type OriginalResolver } from './appearance-lut.js';
+import {
+  assertColorLutReference,
+  verifyAppearanceLutOperation,
+  type OriginalResolver,
+} from './appearance-lut.js';
 import {
   compileScopedAppearance,
   isScopedAppearanceKind,
@@ -178,7 +182,11 @@ import {
   PREPARED_EDIT_POLICY,
   StaleProjectHeadError,
 } from '@joy-media/project-persistence/desktop';
-import type { ProjectHead, ProjectHeadReceipt, ProjectFolderHandle } from '@joy-media/project-persistence/desktop';
+import type {
+  ProjectHead,
+  ProjectHeadReceipt,
+  ProjectFolderHandle,
+} from '@joy-media/project-persistence/desktop';
 import type { CliFlags } from '../cli.js';
 import { logStep } from '../utils/logger.js';
 import {
@@ -576,7 +584,10 @@ export function handleEditCommand(args: string[], flags: CliFlags): number | Pro
       throw usageFailure('Specify the target catalog ID with --project.');
     }
     if (args[0] === 'prepare' && args[1] === 'timeline.setTrackLabelColor') {
-      throw new CommandFailure('PROJECT_FOLDER_REQUIRED', 'Track label edits require a saved project folder.');
+      throw new CommandFailure(
+        'PROJECT_FOLDER_REQUIRED',
+        'Track label edits require a saved project folder.',
+      );
     }
     const database = flags.sqlitePath ?? getDefaultSqlitePath({ provision: false });
     if (args[0] === 'looks') {
@@ -1009,8 +1020,12 @@ export function handleEditCommand(args: string[], flags: CliFlags): number | Pro
           ? validatePlan(flags.machine?.editPlan, projectId)
           : loadPlan(args[1], projectId);
       if (plan.operation.kind === 'timeline.setTrackLabelColor')
-        throw new CommandFailure('PROJECT_FOLDER_REQUIRED', 'Track label edits require a saved project folder.');
-      if (isTransitionOperation(plan.operation)) assertTransitionArguments(flags, ['dryRun', 'input']);
+        throw new CommandFailure(
+          'PROJECT_FOLDER_REQUIRED',
+          'Track label edits require a saved project folder.',
+        );
+      if (isTransitionOperation(plan.operation))
+        assertTransitionArguments(flags, ['dryRun', 'input']);
       const finishApply = (bakes?: readonly LookAudioBakeInput[]): number => {
         assertEditActive(flags);
         if (flags.dryRun) {
@@ -1111,7 +1126,9 @@ function requireRevision(head: ProjectHead, revision: string | undefined): void 
 
 function readHead(database: string, projectId: string, boundDb?: DatabaseSync): ProjectHead {
   try {
-    const lifecycle = boundDb ? readSavedProjectLifecycleFromDatabase(boundDb, projectId) : readSavedProjectLifecycle(database, projectId);
+    const lifecycle = boundDb
+      ? readSavedProjectLifecycleFromDatabase(boundDb, projectId)
+      : readSavedProjectLifecycle(database, projectId);
     if (lifecycle.kind !== 'found')
       throw new CommandFailure('PROJECT_HEAD_NOT_FOUND', 'The saved project was not found.');
     if (lifecycle.state === 'unsupported')
@@ -1463,7 +1480,11 @@ export function compileMcpEditorOperation(
         requestKey,
       );
     case 'caption.setBurnIn':
-      return compileEdit(head, { kind: 'caption.setBurnIn', enabled: operation.enabled }, requestKey);
+      return compileEdit(
+        head,
+        { kind: 'caption.setBurnIn', enabled: operation.enabled },
+        requestKey,
+      );
     case 'caption.setSegmentText': {
       const clip = findCaptionClip(head, operation.captionClipId);
       if (clip === undefined || clip.kind !== 'caption') {
@@ -1647,7 +1668,10 @@ export function compileMcpEditorOperation(
     case 'motion.setKeyframe':
     case 'motion.removeKeyframe': {
       const objectId = operation.binding.ownerId;
-      if (operation.binding.ownerKind !== 'visual-object' && operation.binding.ownerKind !== 'object') {
+      if (
+        operation.binding.ownerKind !== 'visual-object' &&
+        operation.binding.ownerKind !== 'object'
+      ) {
         throw new CommandFailure(
           'EDIT_MOTION_UNSUPPORTED',
           `MCP motion keyframes require an explicit visual-object ownerId (got "${operation.binding.ownerKind}").`,
@@ -1655,7 +1679,11 @@ export function compileMcpEditorOperation(
         );
       }
       if (!isSafeIdentifier(objectId)) {
-        throw new CommandFailure('EDIT_MOTION_TARGET_MISSING', 'Missing motion target objectId.', 2);
+        throw new CommandFailure(
+          'EDIT_MOTION_TARGET_MISSING',
+          'Missing motion target objectId.',
+          2,
+        );
       }
       const propId = operation.binding.propertyId;
       if (propId === 'opacity') {
@@ -1724,27 +1752,39 @@ export function compileMcpEditorOperation(
                 timeline: head.bundle.timeline,
                 project: head.bundle.visual,
                 sceneId: operation.sceneId,
-                ...(operation.compositionId === undefined ? {} : { compositionId: operation.compositionId }),
+                ...(operation.compositionId === undefined
+                  ? {}
+                  : { compositionId: operation.compositionId }),
                 targetTrack: operation.targetTrack,
                 startUs: operation.startUs,
                 durationUs: operation.durationUs,
                 ...(operation.sourceInUs === undefined ? {} : { sourceInUs: operation.sourceInUs }),
                 ...(operation.camera === undefined ? {} : { camera: operation.camera }),
                 ...(operation.lighting === undefined ? {} : { lighting: operation.lighting }),
-                ...(operation.activeCameraNodeId === undefined ? {} : { activeCameraNodeId: operation.activeCameraNodeId }),
+                ...(operation.activeCameraNodeId === undefined
+                  ? {}
+                  : { activeCameraNodeId: operation.activeCameraNodeId }),
                 ...(operation.take === undefined ? {} : { take: operation.take }),
-                ...(operation.playbackMode === undefined ? {} : { playbackMode: operation.playbackMode }),
-                ...(operation.loopDurationUs === undefined ? {} : { loopDurationUs: operation.loopDurationUs }),
+                ...(operation.playbackMode === undefined
+                  ? {}
+                  : { playbackMode: operation.playbackMode }),
+                ...(operation.loopDurationUs === undefined
+                  ? {}
+                  : { loopDurationUs: operation.loopDurationUs }),
                 ...(operation.clipId === undefined ? {} : { clipId: operation.clipId }),
                 ...(operation.newTrackId === undefined ? {} : { newTrackId: operation.newTrackId }),
-                ...(operation.newTrackName === undefined ? {} : { newTrackName: operation.newTrackName }),
+                ...(operation.newTrackName === undefined
+                  ? {}
+                  : { newTrackName: operation.newTrackName }),
               })
             : compileScenePlacePreset({
                 timeline: head.bundle.timeline,
                 project: head.bundle.visual,
                 presetId: operation.presetId,
                 ...(operation.sceneId === undefined ? {} : { sceneId: operation.sceneId }),
-                ...(operation.compositionId === undefined ? {} : { compositionId: operation.compositionId }),
+                ...(operation.compositionId === undefined
+                  ? {}
+                  : { compositionId: operation.compositionId }),
                 targetTrack: operation.targetTrack,
                 startUs: operation.startUs,
                 durationUs: operation.durationUs,
@@ -1752,11 +1792,17 @@ export function compileMcpEditorOperation(
                 ...(operation.camera === undefined ? {} : { camera: operation.camera }),
                 ...(operation.lighting === undefined ? {} : { lighting: operation.lighting }),
                 ...(operation.take === undefined ? {} : { take: operation.take }),
-                ...(operation.playbackMode === undefined ? {} : { playbackMode: operation.playbackMode }),
-                ...(operation.loopDurationUs === undefined ? {} : { loopDurationUs: operation.loopDurationUs }),
+                ...(operation.playbackMode === undefined
+                  ? {}
+                  : { playbackMode: operation.playbackMode }),
+                ...(operation.loopDurationUs === undefined
+                  ? {}
+                  : { loopDurationUs: operation.loopDurationUs }),
                 ...(operation.clipId === undefined ? {} : { clipId: operation.clipId }),
                 ...(operation.newTrackId === undefined ? {} : { newTrackId: operation.newTrackId }),
-                ...(operation.newTrackName === undefined ? {} : { newTrackName: operation.newTrackName }),
+                ...(operation.newTrackName === undefined
+                  ? {}
+                  : { newTrackName: operation.newTrackName }),
               });
         return applyScenePlacementToBundle(head.bundle, compiled);
       } catch (error) {
@@ -2368,9 +2414,11 @@ function compileEditOperation(
   }
 
   if (operation.kind === 'timeline.setTrackLabelColor') {
-    try { return compilePreparedTrackColor(head.bundle, operation); }
-    catch (error) {
-      if (error instanceof PreparedTrackColorPreviewError) throw new CommandFailure(error.code, error.message, 2);
+    try {
+      return compilePreparedTrackColor(head.bundle, operation);
+    } catch (error) {
+      if (error instanceof PreparedTrackColorPreviewError)
+        throw new CommandFailure(error.code, error.message, 2);
       throw error;
     }
   }
@@ -4463,7 +4511,10 @@ function assertPreparedMediaTrackEditable(
     );
 }
 
-export function compileTimelineRemove(head: ProjectHead, operation: TimelineRemoveOperation): ProjectDocumentBundle {
+export function compileTimelineRemove(
+  head: ProjectHead,
+  operation: TimelineRemoveOperation,
+): ProjectDocumentBundle {
   const timelineComposition = head.bundle.timeline.compositions[operation.compositionId];
   const visualComposition = head.bundle.visual.compositions[operation.compositionId];
   const timelineTrack = timelineComposition?.tracks.find((track) => track.id === operation.trackId);
@@ -6230,7 +6281,10 @@ function compileTimelineSplit(head: ProjectHead, operation: TimelineSplitOperati
     ...(item.id === operation.clipId ? { sourceInUs: clip.sourceInUs } : {}),
     ...(item.id === boundObjectItemId && id !== item.id && splitBoundObjectId !== undefined
       ? { source: { ...item.source, id: splitBoundObjectId } }
-      : isScene3dSplit && item.id === operation.clipId && id !== item.id && splitBoundObjectId !== undefined
+      : isScene3dSplit &&
+          item.id === operation.clipId &&
+          id !== item.id &&
+          splitBoundObjectId !== undefined
         ? { source: { ...item.source, id: splitBoundObjectId } }
         : {}),
   });
@@ -6845,39 +6899,63 @@ function commitEdit(
   machine: CliFlags['machine'],
   audioBakes?: readonly LookAudioBakeInput[],
   boundDb?: DatabaseSync,
-  verifiedReplacement?: { readonly status:'ready'; readonly path:string; readonly sha256:string; readonly bytes:number },
+  verifiedReplacement?: {
+    readonly status: 'ready';
+    readonly path: string;
+    readonly sha256: string;
+    readonly bytes: number;
+  },
   resolveOriginal?: OriginalResolver,
 ): ProjectHeadReceipt {
   assertEditActive({ machine });
   const isTrackColor = plan.operation.kind === 'timeline.setTrackLabelColor';
   if (isTrackColor && boundDb === undefined)
-    throw new CommandFailure('PROJECT_FOLDER_REQUIRED', 'Track label edits require a saved project folder.');
+    throw new CommandFailure(
+      'PROJECT_FOLDER_REQUIRED',
+      'Track label edits require a saved project folder.',
+    );
   const assertCommitActive = () => {
     assertEditActive({ machine });
-    if (!isTrackColor || boundDb === undefined) return;
+    if (boundDb === undefined) return;
     // The ordinary bundle writer clears typed history and replaces its one
     // saved inverse. Refuse a new mutation instead of discarding either.
-    const tables = action === 'apply'
-      ? ['project_head_command_history', 'project_head_undo']
-      : ['project_head_command_history'];
-    for (const table of tables) {
-      const exists = boundDb.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(table);
-      if (exists !== undefined && boundDb.prepare(`SELECT 1 FROM ${table} WHERE project_id = ? LIMIT 1`).get(plan.projectId) !== undefined)
-        throw new CommandFailure('EDIT_HISTORY_CONFLICT', 'This edit cannot proceed while saved Undo or Redo history exists.');
+    for (const table of ['project_head_command_history']) {
+      const exists = boundDb
+        .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?")
+        .get(table);
+      if (
+        exists !== undefined &&
+        boundDb
+          .prepare(`SELECT 1 FROM ${table} WHERE project_id = ? LIMIT 1`)
+          .get(plan.projectId) !== undefined
+      )
+        throw new CommandFailure(
+          'EDIT_HISTORY_CONFLICT',
+          'This edit cannot proceed while saved Undo or Redo history exists.',
+        );
     }
   };
   const head = readHead(database, plan.projectId, boundDb);
   try {
     return executePreparedEdit({
       target: boundDb ?? database,
-      head, plan, action, expectedRevision,
+      head,
+      plan,
+      action,
+      expectedRevision,
       assertActive: assertCommitActive,
       compile: () => {
         if (plan.operation.kind === 'media.replaceAsset')
           verifyMediaReplacementOriginal(database, head, plan.operation, verifiedReplacement);
         if (isNativeLookOperation(plan.operation))
           verifyNativeLookAudio(database, head, plan.operation, resolveOriginal);
-        const bundle = compileEdit(head, plan.operation, plan.requestKey, plan.policyDigest, audioBakes);
+        const bundle = compileEdit(
+          head,
+          plan.operation,
+          plan.requestKey,
+          plan.policyDigest,
+          audioBakes,
+        );
         verifyAppearanceLutOperation(database, bundle.visual, plan.operation, resolveOriginal);
         return bundle;
       },
@@ -6935,7 +7013,9 @@ function loadPlan(path: string, projectId: string): PreparedEdit {
     isRecord(value.result);
   if (
     (!envelope && raw.byteLength > MAX_PLAN_BYTES) ||
-    (envelope && Buffer.byteLength(JSON.stringify((value as { result: unknown }).result), 'utf8') > MAX_PLAN_BYTES)
+    (envelope &&
+      Buffer.byteLength(JSON.stringify((value as { result: unknown }).result), 'utf8') >
+        MAX_PLAN_BYTES)
   ) {
     throw new CommandFailure('EDIT_PLAN_INVALID', 'Could not read a bounded UTF-8 edit plan.', 2);
   }
@@ -6943,10 +7023,18 @@ function loadPlan(path: string, projectId: string): PreparedEdit {
 }
 
 function validatePlan(value: unknown, projectId: string): PreparedEdit {
-  if (isRecord(value) && isRecord(value.operation) && value.operation.kind === 'timeline.setTrackLabelColor') {
+  if (
+    isRecord(value) &&
+    isRecord(value.operation) &&
+    value.operation.kind === 'timeline.setTrackLabelColor'
+  ) {
     const plan = validatePreparedTrackColorPlan(value, projectId);
     if (plan !== undefined) return plan;
-    throw new CommandFailure('EDIT_PLAN_INVALID', 'The edit plan does not match its reviewed project and intent.', 2);
+    throw new CommandFailure(
+      'EDIT_PLAN_INVALID',
+      'The edit plan does not match its reviewed project and intent.',
+      2,
+    );
   }
   if (
     isRecord(value) &&
@@ -7876,11 +7964,16 @@ function parseOperation(
   if (kind === 'timeline.setTrackLabelColor') {
     const trackId = args[2];
     const color = args[3];
-    if (args.length === 4 && isSafeIdentifier(trackId) &&
-        (color === 'default' || isTimelineTrackLabelColor(color))) {
+    if (
+      args.length === 4 &&
+      isSafeIdentifier(trackId) &&
+      (color === 'default' || isTimelineTrackLabelColor(color))
+    ) {
       return { kind, compositionId: head.bundle.timeline.rootCompositionId, trackId, color };
     }
-    throw usageFailure('Usage: joy-media edit prepare timeline.setTrackLabelColor <track-id> <violet|iris|caribbean|lavender|cerulean|forest|rose|mango|default> --project <catalog-id>.');
+    throw usageFailure(
+      'Usage: joy-media edit prepare timeline.setTrackLabelColor <track-id> <violet|iris|caribbean|lavender|cerulean|forest|rose|mango|default> --project <catalog-id>.',
+    );
   }
   if (
     kind === 'timeline.setTrackLocked' ||
@@ -8803,7 +8896,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 async function withFolderReplacement<T>(
   folder: ProjectFolderHandle,
   operation: EditOperation,
-  action: (source?: { readonly status:'ready'; readonly path:string; readonly sha256:string; readonly bytes:number }) => T,
+  action: (source?: {
+    readonly status: 'ready';
+    readonly path: string;
+    readonly sha256: string;
+    readonly bytes: number;
+  }) => T,
 ): Promise<T> {
   if (operation.kind !== 'media.replaceAsset') return action();
   const scratch = await mkdtemp(join(tmpdir(), 'joy-cli-folder-replacement-'));
@@ -8811,31 +8909,69 @@ async function withFolderReplacement<T>(
   let failed = false;
   let result!: T;
   try {
-    const verified = await materializeProjectFolderAsset(folder, {
-      id:operation.toAssetId, sha256:operation.replacementSha256, bytes:operation.replacementBytes,
-    }, scratch);
+    const verified = await materializeProjectFolderAsset(
+      folder,
+      {
+        id: operation.toAssetId,
+        sha256: operation.replacementSha256,
+        bytes: operation.replacementBytes,
+      },
+      scratch,
+    );
     if (!verified.ok)
-      throw new CommandFailure('PROJECT_FOLDER_' + verified.code.toUpperCase().replaceAll('-', '_'), verified.message);
+      throw new CommandFailure(
+        'PROJECT_FOLDER_' + verified.code.toUpperCase().replaceAll('-', '_'),
+        verified.message,
+      );
     let actionFailed = false;
     let disposeError: unknown;
     try {
-      result = action({status:'ready', path:verified.value.path, sha256:verified.value.asset.sha256, bytes:verified.value.asset.bytes});
-    } catch (error) { actionFailed = true; throw error; }
-    finally { try { await verified.value.dispose(); } catch (error) { if (!actionFailed) disposeError = error; } }
+      result = action({
+        status: 'ready',
+        path: verified.value.path,
+        sha256: verified.value.asset.sha256,
+        bytes: verified.value.asset.bytes,
+      });
+    } catch (error) {
+      actionFailed = true;
+      throw error;
+    } finally {
+      try {
+        await verified.value.dispose();
+      } catch (error) {
+        if (!actionFailed) disposeError = error;
+      }
+    }
     if (disposeError) throw disposeError;
-  } catch (error) { failed = true; throw error; }
-  finally { try { await rm(scratch, {recursive:true, force:true}); } catch (error) { if (!failed) cleanupError = error; } }
+  } catch (error) {
+    failed = true;
+    throw error;
+  } finally {
+    try {
+      await rm(scratch, { recursive: true, force: true });
+    } catch (error) {
+      if (!failed) cleanupError = error;
+    }
+  }
   if (cleanupError) throw cleanupError;
   return result;
 }
 
 class FolderOriginalRequired extends Error {
-  constructor(readonly asset: Parameters<OriginalResolver>[1]) { super('Folder original required'); }
+  constructor(readonly asset: Parameters<OriginalResolver>[1]) {
+    super('Folder original required');
+  }
 }
 
 /** Materialize only originals requested by a verifier, and retain them through its operation. */
-async function withFolderOriginals<T>(folder: ProjectFolderHandle, action:(resolve:OriginalResolver)=>Promise<T>): Promise<T> {
-  const verified = new Map<string, {status:'ready';path:string;sha256:string;bytes:number}>();
+async function withFolderOriginals<T>(
+  folder: ProjectFolderHandle,
+  action: (resolve: OriginalResolver) => Promise<T>,
+): Promise<T> {
+  const verified = new Map<
+    string,
+    { status: 'ready'; path: string; sha256: string; bytes: number }
+  >();
   const disposers: Array<() => Promise<void>> = [];
   let scratch: string | undefined;
   let cleanupError: unknown;
@@ -8856,19 +8992,48 @@ async function withFolderOriginals<T>(folder: ProjectFolderHandle, action:(resol
         if (!(error instanceof FolderOriginalRequired)) throw error;
         const asset = error.asset;
         if (verified.has(asset.id) || !asset.sha256)
-          throw new CommandFailure('PROJECT_FOLDER_CHANGED', 'The project original has no verified identity.');
+          throw new CommandFailure(
+            'PROJECT_FOLDER_CHANGED',
+            'The project original has no verified identity.',
+          );
         scratch ??= await mkdtemp(join(tmpdir(), 'joy-cli-folder-verified-'));
-        const materialized = await materializeProjectFolderAsset(folder, {id:asset.id, kind:asset.kind,
-          sha256:asset.sha256, ...(asset.bytes === undefined ? {} : { bytes:asset.bytes })}, scratch);
+        const materialized = await materializeProjectFolderAsset(
+          folder,
+          {
+            id: asset.id,
+            kind: asset.kind,
+            sha256: asset.sha256,
+            ...(asset.bytes === undefined ? {} : { bytes: asset.bytes }),
+          },
+          scratch,
+        );
         if (!materialized.ok)
-          throw new CommandFailure('PROJECT_FOLDER_' + materialized.code.toUpperCase().replaceAll('-', '_'), materialized.message);
-        verified.set(asset.id, {status:'ready', path:materialized.value.path, sha256:materialized.value.asset.sha256, bytes:materialized.value.asset.bytes});
+          throw new CommandFailure(
+            'PROJECT_FOLDER_' + materialized.code.toUpperCase().replaceAll('-', '_'),
+            materialized.message,
+          );
+        verified.set(asset.id, {
+          status: 'ready',
+          path: materialized.value.path,
+          sha256: materialized.value.asset.sha256,
+          bytes: materialized.value.asset.bytes,
+        });
         disposers.push(() => materialized.value.dispose());
       }
     }
   } finally {
-    for (const dispose of disposers.reverse()) try { await dispose(); } catch (error) { cleanupError ??= error; }
-    if (scratch) try { await rm(scratch, {recursive:true, force:true}); } catch (error) { cleanupError ??= error; }
+    for (const dispose of disposers.reverse())
+      try {
+        await dispose();
+      } catch (error) {
+        cleanupError ??= error;
+      }
+    if (scratch)
+      try {
+        await rm(scratch, { recursive: true, force: true });
+      } catch (error) {
+        cleanupError ??= error;
+      }
   }
   if (cleanupError) throw cleanupError;
   return result;
@@ -8882,145 +9047,298 @@ function trackColorCommand(plan: PreparedEdit): CommandEnvelope {
 }
 
 /** Compare the complete stored color command, not just its displayed value. */
-function sameTrackColorCommand(actual: CommandEnvelope['command'], expected: CommandEnvelope['command']): boolean {
-  if (actual.type !== 'timeline.setTrackLabelColor' || expected.type !== 'timeline.setTrackLabelColor')
+function sameTrackColorCommand(
+  actual: CommandEnvelope['command'],
+  expected: CommandEnvelope['command'],
+): boolean {
+  if (
+    actual.type !== 'timeline.setTrackLabelColor' ||
+    expected.type !== 'timeline.setTrackLabelColor'
+  )
     return false;
-  return Object.keys(actual).sort().join(',') === 'payload,type' &&
-    Object.keys(actual.payload).sort().join(',') === Object.keys(expected.payload).sort().join(',') &&
+  return (
+    Object.keys(actual).sort().join(',') === 'payload,type' &&
+    Object.keys(actual.payload).sort().join(',') ===
+      Object.keys(expected.payload).sort().join(',') &&
     actual.payload.compositionId === expected.payload.compositionId &&
     actual.payload.trackId === expected.payload.trackId &&
-    actual.payload.labelColor === expected.payload.labelColor;
+    actual.payload.labelColor === expected.payload.labelColor
+  );
 }
 
 /** Folder-bound edits reuse the shared compiler and receipts without reopening a path. */
 export async function handleFolderAwareEdit(args: string[], flags: CliFlags): Promise<number> {
   try {
-    if (args[0] === 'prepare' && args[1] === 'timeline.setTrackLabelColor' &&
-        (flags.projectFolder !== undefined || flags.project === undefined))
-      throw new CommandFailure('PROJECT_FOLDER_REQUIRED', 'Track label edits require a catalog-bound project folder selected with --project.');
-    const folder = await openSelectedFolder(folderProfile(flags.sqlitePath).catalogPath, flags.project, flags.projectFolder, 'write');
+    if (
+      args[0] === 'prepare' &&
+      args[1] === 'timeline.setTrackLabelColor' &&
+      (flags.projectFolder !== undefined || flags.project === undefined)
+    )
+      throw new CommandFailure(
+        'PROJECT_FOLDER_REQUIRED',
+        'Track label edits require a catalog-bound project folder selected with --project.',
+      );
+    const folder = await openSelectedFolder(
+      folderProfile(flags.sqlitePath).catalogPath,
+      flags.project,
+      flags.projectFolder,
+      'write',
+    );
     if (!folder) return await handleEditCommand(args, flags);
     try {
       const id = folder.projectId;
-      const result = await withFolderOriginals(folder, resolveOriginal => withProjectFolderOperation(folder, id, true, async db => {
-        assertEditActive(flags);
-        if (args[0] === 'prepare') {
-          if (flags.apply) throw usageFailure('Prepare does not accept --apply.');
-          const head = readHead('', id, db);
-          requireRevision(head, flags.expectedRevision);
-          const requestKey = randomUUID();
-          const operation = args[1] === 'text.setContent'
-            ? textContentOperation(args[1], args[2], args[3])
-            : parseOperation(args, flags, head, requestKey);
-          if (operation === undefined || (args[1] === 'text.setContent' && args.length !== 4))
-            throw usageFailure('The edit arguments are invalid.');
-          let preparedOperation = operation;
-          let bakes: readonly LookAudioBakeInput[] | undefined;
-          if (isNativeLookOperation(operation) && operation.kind !== 'look.detach' && operation.bakeFromAudio) {
-            const prepared = await prepareNativeLookAudio('', head, operation, flags.machine?.signal, resolveOriginal);
-            preparedOperation = prepared.operation;
-            bakes = prepared.bakes;
-          }
-          return await withFolderReplacement(folder, preparedOperation, source => {
-            assertEditActive(flags);
-            if (preparedOperation.kind === 'media.replaceAsset') verifyMediaReplacementOriginal('', head, preparedOperation, source);
-            const policyDigest = policyForOperation(preparedOperation);
-            const preview = compileEdit(head, preparedOperation, requestKey, policyDigest, bakes);
-            verifyAppearanceLutOperation('', preview.visual, preparedOperation, resolveOriginal);
-            const plan = createPreparedEditPlan(id, head.revision, requestKey, preparedOperation, policyDigest);
-            if (Buffer.byteLength(JSON.stringify(plan), 'utf8') > MAX_PLAN_BYTES)
-              throw new CommandFailure('EDIT_PLAN_INVALID', 'The prepared edit exceeds its bounded plan size.', 2);
-            return {kind:'prepared' as const, value:plan};
-          });
-        }
-        const action = args[0];
-        if ((action === 'apply' || action === 'undo') &&
-            ((args.length === 2 && args[1] !== undefined) || (args.length === 1 && flags.machine?.editPlan !== undefined)) &&
-            (flags.apply || flags.dryRun)) {
-          const plan = args[1] === undefined ? validatePlan(flags.machine?.editPlan, id) : loadPlan(args[1], id);
-          if (plan.operation.kind === 'timeline.setTrackLabelColor' && flags.projectFolder !== undefined)
-            throw new CommandFailure('PROJECT_FOLDER_REQUIRED', 'Track label edits require a catalog-bound project folder selected with --project.');
-          const identity = {projectId:id, expectedRevision:plan.baseRevision, requestKey:plan.requestKey,
-            policyDigest:plan.policyDigest, operationDigest:plan.operationDigest};
-          const trackColor = plan.operation.kind === 'timeline.setTrackLabelColor';
-          const colorStore = trackColor && !flags.dryRun ? new SqliteProjectHeadStore({ database: db }) : undefined;
-          const colorEnvelope = trackColor ? trackColorCommand(plan) : undefined;
-          const replay = !flags.dryRun && action === 'apply'
-            ? colorStore && colorEnvelope ? readSqliteProjectCommandReceipt(colorStore, colorEnvelope)
-              : readSavedProjectOperationReceiptFromDatabase(db, identity)
-            : undefined;
-          let bakes: readonly LookAudioBakeInput[] | undefined;
-          if (!replay && action === 'apply' && isNativeLookOperation(plan.operation) &&
-              plan.operation.kind !== 'look.detach' && plan.operation.bakeFromAudio) {
+      const result = await withFolderOriginals(folder, (resolveOriginal) =>
+        withProjectFolderOperation(folder, id, true, async (db) => {
+          assertEditActive(flags);
+          if (args[0] === 'prepare') {
+            if (flags.apply) throw usageFailure('Prepare does not accept --apply.');
             const head = readHead('', id, db);
-            if (flags.expectedRevision !== undefined && flags.expectedRevision !== plan.baseRevision)
-              throw new StaleProjectHeadError(head.revision);
-            if (head.revision !== plan.baseRevision) throw new StaleProjectHeadError(head.revision);
-            bakes = (await prepareNativeLookAudio('', head, plan.operation, flags.machine?.signal, resolveOriginal)).bakes;
-          }
-          const execute = (source?: { readonly status:'ready'; readonly path:string; readonly sha256:string; readonly bytes:number }) => {
-            assertEditActive(flags);
-            if (!replay && (flags.dryRun || action === 'apply')) {
-              const head = readHead('', id, db);
-              requireRevision(head, flags.expectedRevision);
-              if (head.revision !== plan.baseRevision) throw new StaleProjectHeadError(head.revision);
-              if (plan.operation.kind === 'media.replaceAsset') verifyMediaReplacementOriginal('', head, plan.operation, source);
-              if (isNativeLookOperation(plan.operation)) verifyNativeLookAudio('', head, plan.operation, resolveOriginal);
-              const preview = compileEdit(head, plan.operation, plan.requestKey, plan.policyDigest, bakes);
-              verifyAppearanceLutOperation('', preview.visual, plan.operation, resolveOriginal);
-              if (flags.dryRun) return {kind:'validation' as const, value:{kind:'edit-validation', projectId:id,
-                baseRevision:head.revision, operationDigest:plan.operationDigest, approval:'required'}};
+            requireRevision(head, flags.expectedRevision);
+            const requestKey = randomUUID();
+            const operation =
+              args[1] === 'text.setContent'
+                ? textContentOperation(args[1], args[2], args[3])
+                : parseOperation(args, flags, head, requestKey);
+            if (operation === undefined || (args[1] === 'text.setContent' && args.length !== 4))
+              throw usageFailure('The edit arguments are invalid.');
+            let preparedOperation = operation;
+            let bakes: readonly LookAudioBakeInput[] | undefined;
+            if (
+              isNativeLookOperation(operation) &&
+              operation.kind !== 'look.detach' &&
+              operation.bakeFromAudio
+            ) {
+              const prepared = await prepareNativeLookAudio(
+                '',
+                head,
+                operation,
+                flags.machine?.signal,
+                resolveOriginal,
+              );
+              preparedOperation = prepared.operation;
+              bakes = prepared.bakes;
             }
-            let receipt: ProjectHeadReceipt;
-            if (colorStore && colorEnvelope) {
+            return await withFolderReplacement(folder, preparedOperation, (source) => {
               assertEditActive(flags);
-              if (action === 'apply') {
-                if (flags.expectedRevision !== undefined && flags.expectedRevision !== plan.baseRevision)
-                  throw new StaleProjectHeadError(readHead('', id, db).revision);
-                receipt = executeSqliteProjectCommand(colorStore, colorEnvelope);
-              } else {
-                const applied = readSqliteProjectCommandReceipt(colorStore, colorEnvelope);
-                if (applied === undefined) throw new CommandFailure('EDIT_PLAN_INVALID', 'The original edit has not been applied.');
-                const undoKey = `${plan.requestKey}:undo`;
-                // The unguarded lookup only discovers the original base. The
-                // normal Undo path below still checks the exact operation and actor.
-                const previousUndo = colorStore.readReceipt(id, undoKey, 'project-command-v1');
-                let undoBase: string;
-                if (previousUndo !== undefined) {
-                  if (previousUndo.baseRevision === null) throw new ProjectHeadRequestConflictError();
-                  if (flags.expectedRevision !== undefined && flags.expectedRevision !== previousUndo.baseRevision)
-                    throw new StaleProjectHeadError(readHead('', id, db).revision);
-                  undoBase = previousUndo.baseRevision;
-                } else {
-                  const current = readHead('', id, db);
-                  if (flags.expectedRevision !== undefined && flags.expectedRevision !== current.revision)
-                    throw new StaleProjectHeadError(current.revision);
-                  const candidate = colorStore.readCommandHistory(id, current.revision, 'undo');
-                  if (candidate !== undefined && !sameTrackColorCommand(candidate.command, colorEnvelope.command))
-                    throw new StaleProjectHeadError(current.revision);
-                  if (current.revision !== applied.resultingRevision &&
-                      (candidate === undefined || !colorStore.hasRetainedDesktopSnapshotLineage(
-                        id, applied.resultingRevision, current.revision,
-                      ))) throw new StaleProjectHeadError(current.revision);
-                  undoBase = current.revision;
-                }
-                receipt = undoSqliteProjectCommand(colorStore, { projectId: id,
-                  expectedRevision: undoBase, requestId: undoKey, actor: colorEnvelope.actor });
+              if (preparedOperation.kind === 'media.replaceAsset')
+                verifyMediaReplacementOriginal('', head, preparedOperation, source);
+              const policyDigest = policyForOperation(preparedOperation);
+              const preview = compileEdit(head, preparedOperation, requestKey, policyDigest, bakes);
+              verifyAppearanceLutOperation('', preview.visual, preparedOperation, resolveOriginal);
+              const plan = createPreparedEditPlan(
+                id,
+                head.revision,
+                requestKey,
+                preparedOperation,
+                policyDigest,
+              );
+              if (Buffer.byteLength(JSON.stringify(plan), 'utf8') > MAX_PLAN_BYTES)
+                throw new CommandFailure(
+                  'EDIT_PLAN_INVALID',
+                  'The prepared edit exceeds its bounded plan size.',
+                  2,
+                );
+              return { kind: 'prepared' as const, value: plan };
+            });
+          }
+          const action = args[0];
+          if (
+            (action === 'apply' || action === 'undo') &&
+            ((args.length === 2 && args[1] !== undefined) ||
+              (args.length === 1 && flags.machine?.editPlan !== undefined)) &&
+            (flags.apply || flags.dryRun)
+          ) {
+            const plan =
+              args[1] === undefined
+                ? validatePlan(flags.machine?.editPlan, id)
+                : loadPlan(args[1], id);
+            if (
+              plan.operation.kind === 'timeline.setTrackLabelColor' &&
+              flags.projectFolder !== undefined
+            )
+              throw new CommandFailure(
+                'PROJECT_FOLDER_REQUIRED',
+                'Track label edits require a catalog-bound project folder selected with --project.',
+              );
+            const identity = {
+              projectId: id,
+              expectedRevision: plan.baseRevision,
+              requestKey: plan.requestKey,
+              policyDigest: plan.policyDigest,
+              operationDigest: plan.operationDigest,
+            };
+            const trackColor = plan.operation.kind === 'timeline.setTrackLabelColor';
+            const colorStore =
+              trackColor && !flags.dryRun
+                ? new SqliteProjectHeadStore({ database: db })
+                : undefined;
+            const colorEnvelope = trackColor ? trackColorCommand(plan) : undefined;
+            const replay =
+              !flags.dryRun && action === 'apply'
+                ? colorStore && colorEnvelope
+                  ? readSqliteProjectCommandReceipt(colorStore, colorEnvelope)
+                  : readSavedProjectOperationReceiptFromDatabase(db, identity)
+                : undefined;
+            let bakes: readonly LookAudioBakeInput[] | undefined;
+            if (
+              !replay &&
+              action === 'apply' &&
+              isNativeLookOperation(plan.operation) &&
+              plan.operation.kind !== 'look.detach' &&
+              plan.operation.bakeFromAudio
+            ) {
+              const head = readHead('', id, db);
+              if (
+                flags.expectedRevision !== undefined &&
+                flags.expectedRevision !== plan.baseRevision
+              )
+                throw new StaleProjectHeadError(head.revision);
+              if (head.revision !== plan.baseRevision)
+                throw new StaleProjectHeadError(head.revision);
+              bakes = (
+                await prepareNativeLookAudio(
+                  '',
+                  head,
+                  plan.operation,
+                  flags.machine?.signal,
+                  resolveOriginal,
+                )
+              ).bakes;
+            }
+            const execute = (source?: {
+              readonly status: 'ready';
+              readonly path: string;
+              readonly sha256: string;
+              readonly bytes: number;
+            }) => {
+              assertEditActive(flags);
+              if (!replay && (flags.dryRun || action === 'apply')) {
+                const head = readHead('', id, db);
+                requireRevision(head, flags.expectedRevision);
+                if (head.revision !== plan.baseRevision)
+                  throw new StaleProjectHeadError(head.revision);
+                if (plan.operation.kind === 'media.replaceAsset')
+                  verifyMediaReplacementOriginal('', head, plan.operation, source);
+                if (isNativeLookOperation(plan.operation))
+                  verifyNativeLookAudio('', head, plan.operation, resolveOriginal);
+                const preview = compileEdit(
+                  head,
+                  plan.operation,
+                  plan.requestKey,
+                  plan.policyDigest,
+                  bakes,
+                );
+                verifyAppearanceLutOperation('', preview.visual, plan.operation, resolveOriginal);
+                if (flags.dryRun)
+                  return {
+                    kind: 'validation' as const,
+                    value: {
+                      kind: 'edit-validation',
+                      projectId: id,
+                      baseRevision: head.revision,
+                      operationDigest: plan.operationDigest,
+                      approval: 'required',
+                    },
+                  };
               }
-            } else receipt = commitEdit('', plan, action, flags.expectedRevision, flags.machine, bakes, db, source, resolveOriginal);
-            return {kind:'receipt' as const, value:receipt};
-          };
-          return replay || action === 'undo' ? execute() : await withFolderReplacement(folder, plan.operation, execute);
-        }
-        throw usageFailure('Use edit prepare, or edit apply/undo <plan.json> --apply.');
-      }));
+              let receipt: ProjectHeadReceipt;
+              if (colorStore && colorEnvelope) {
+                assertEditActive(flags);
+                if (action === 'apply') {
+                  if (
+                    flags.expectedRevision !== undefined &&
+                    flags.expectedRevision !== plan.baseRevision
+                  )
+                    throw new StaleProjectHeadError(readHead('', id, db).revision);
+                  receipt = executeSqliteProjectCommand(colorStore, colorEnvelope);
+                } else {
+                  const applied = readSqliteProjectCommandReceipt(colorStore, colorEnvelope);
+                  if (applied === undefined)
+                    throw new CommandFailure(
+                      'EDIT_PLAN_INVALID',
+                      'The original edit has not been applied.',
+                    );
+                  const undoKey = `${plan.requestKey}:undo`;
+                  // The unguarded lookup only discovers the original base. The
+                  // normal Undo path below still checks the exact operation and actor.
+                  const previousUndo = colorStore.readReceipt(id, undoKey, 'project-command-v1');
+                  let undoBase: string;
+                  if (previousUndo !== undefined) {
+                    if (previousUndo.baseRevision === null)
+                      throw new ProjectHeadRequestConflictError();
+                    if (
+                      flags.expectedRevision !== undefined &&
+                      flags.expectedRevision !== previousUndo.baseRevision
+                    )
+                      throw new StaleProjectHeadError(readHead('', id, db).revision);
+                    undoBase = previousUndo.baseRevision;
+                  } else {
+                    const current = readHead('', id, db);
+                    if (
+                      flags.expectedRevision !== undefined &&
+                      flags.expectedRevision !== current.revision
+                    )
+                      throw new StaleProjectHeadError(current.revision);
+                    const candidate = colorStore.readCommandHistory(id, current.revision, 'undo');
+                    if (
+                      candidate !== undefined &&
+                      !sameTrackColorCommand(candidate.command, colorEnvelope.command)
+                    )
+                      throw new StaleProjectHeadError(current.revision);
+                    if (
+                      current.revision !== applied.resultingRevision &&
+                      (candidate === undefined ||
+                        !colorStore.hasRetainedDesktopSnapshotLineage(
+                          id,
+                          applied.resultingRevision,
+                          current.revision,
+                        ))
+                    )
+                      throw new StaleProjectHeadError(current.revision);
+                    undoBase = current.revision;
+                  }
+                  receipt = undoSqliteProjectCommand(colorStore, {
+                    projectId: id,
+                    expectedRevision: undoBase,
+                    requestId: undoKey,
+                    actor: colorEnvelope.actor,
+                  });
+                }
+              } else
+                receipt = commitEdit(
+                  '',
+                  plan,
+                  action,
+                  flags.expectedRevision,
+                  flags.machine,
+                  bakes,
+                  db,
+                  source,
+                  resolveOriginal,
+                );
+              return { kind: 'receipt' as const, value: receipt };
+            };
+            return replay || action === 'undo'
+              ? execute()
+              : await withFolderReplacement(folder, plan.operation, execute);
+          }
+          throw usageFailure('Use edit prepare, or edit apply/undo <plan.json> --apply.');
+        }),
+      );
       if (!result.ok)
-        throw new CommandFailure('PROJECT_FOLDER_' + result.code.toUpperCase().replaceAll('-', '_'), result.message);
+        throw new CommandFailure(
+          'PROJECT_FOLDER_' + result.code.toUpperCase().replaceAll('-', '_'),
+          result.message,
+        );
       if (result.value.kind === 'receipt') {
-        if (flags.json) emitJson({version:1, kind:'edit-receipt', receipt:result.value.value});
+        if (flags.json) emitJson({ version: 1, kind: 'edit-receipt', receipt: result.value.value });
         else logStep('Saved revision', result.value.value.resultingRevision);
       } else emitJson(result.value.value);
       return 0;
-    } finally { await folder.close(); }
-  } catch (error) { return editFailure(error, flags); }
+    } finally {
+      await folder.close();
+    }
+  } catch (error) {
+    return editFailure(error, flags);
+  }
 }

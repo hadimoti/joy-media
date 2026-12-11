@@ -239,8 +239,12 @@ export function MonitorTransport({
       </div>
       <div className="monitor-transport-end">
         <label className="monitor-proxy-toggle">
-          <input type="checkbox" aria-label="Use proxy playback" checked={proxyPlayback}
-            onChange={(event) => onProxyPlaybackChange(event.target.checked)} />
+          <input
+            type="checkbox"
+            aria-label="Use proxy playback"
+            checked={proxyPlayback}
+            onChange={(event) => onProxyPlaybackChange(event.target.checked)}
+          />
           <span>Proxy</span>
         </label>
         <label className="monitor-preview-control">

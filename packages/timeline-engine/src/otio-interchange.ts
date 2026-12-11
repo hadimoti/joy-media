@@ -74,7 +74,13 @@ function readRationalTimeUs(
   if (!isRecord(raw) || raw.OTIO_SCHEMA !== 'RationalTime.1') return undefined;
   const value = raw.value;
   const rate = raw.rate;
-  if (typeof value !== 'number' || typeof rate !== 'number' || !Number.isFinite(value) || !Number.isFinite(rate) || rate <= 0) {
+  if (
+    typeof value !== 'number' ||
+    typeof rate !== 'number' ||
+    !Number.isFinite(value) ||
+    !Number.isFinite(rate) ||
+    rate <= 0
+  ) {
     return undefined;
   }
   if (value < 0 || (positive && value === 0)) return undefined;
@@ -111,7 +117,11 @@ function readRationalTimeUs(
         message: `NTSC RationalTime(${value}, ${rate}) quantized to integer microseconds.`,
       });
     }
-    return { us: Math.max(positive ? 1 : 0, Number(usBig)), rateNum: ntsc.numerator, rateDen: ntsc.denominator };
+    return {
+      us: Math.max(positive ? 1 : 0, Number(usBig)),
+      rateNum: ntsc.numerator,
+      rateDen: ntsc.denominator,
+    };
   }
 
   const exact = (value / rate) * 1_000_000;
@@ -137,18 +147,20 @@ function readMarkers(
   const markers: InterchangeMarker[] = [];
   for (let i = 0; i < rawMarkers.length; i++) {
     const raw = rawMarkers[i];
-    if (!isRecord(raw) || (raw.OTIO_SCHEMA !== 'Marker.2' && raw.OTIO_SCHEMA !== 'Marker.1')) continue;
+    if (!isRecord(raw) || (raw.OTIO_SCHEMA !== 'Marker.2' && raw.OTIO_SCHEMA !== 'Marker.1'))
+      continue;
     const range = raw.marked_range;
     if (!isRecord(range) || range.OTIO_SCHEMA !== 'TimeRange.1') continue;
     const start = readRationalTimeUs(range.start_time, `${path}[${i}].start_time`, losses, false);
     const dur = readRationalTimeUs(range.duration, `${path}[${i}].duration`, losses, false);
     if (!start) continue;
     const meta = isRecord(raw.metadata) ? raw.metadata : undefined;
-    const note = typeof raw.comment === 'string'
-      ? raw.comment
-      : typeof meta?.note === 'string'
-        ? meta.note
-        : undefined;
+    const note =
+      typeof raw.comment === 'string'
+        ? raw.comment
+        : typeof meta?.note === 'string'
+          ? meta.note
+          : undefined;
     markers.push({
       id: `otio-marker-${++counter.value}`,
       timeUs: Math.max(0, start.us - offsetUs),
@@ -162,7 +174,10 @@ function readMarkers(
   return markers;
 }
 
-function makeOtioMarkers(markers: readonly InterchangeMarker[], offsetUs = 0): Record<string, unknown>[] {
+function makeOtioMarkers(
+  markers: readonly InterchangeMarker[],
+  offsetUs = 0,
+): Record<string, unknown>[] {
   return markers.map((marker) => ({
     OTIO_SCHEMA: 'Marker.2',
     name: marker.label,
@@ -199,7 +214,14 @@ export function exportOtioTimeline(
   ) {
     return {
       ok: false,
-      losses: [{ code: 'invalid-input', path: '$', severity: 'error', message: 'Expected a valid interchange timeline document.' }],
+      losses: [
+        {
+          code: 'invalid-input',
+          path: '$',
+          severity: 'error',
+          message: 'Expected a valid interchange timeline document.',
+        },
+      ],
     };
   }
 
@@ -209,7 +231,9 @@ export function exportOtioTimeline(
 
   const otioTracks = doc.tracks.map((track, ti) => {
     const children: Record<string, unknown>[] = [];
-    const sorted = [...track.clips].sort((a, b) => a.startUs - b.startUs || a.id.localeCompare(b.id));
+    const sorted = [...track.clips].sort(
+      (a, b) => a.startUs - b.startUs || a.id.localeCompare(b.id),
+    );
     let cursor = 0;
 
     for (let ci = 0; ci < sorted.length; ci++) {
@@ -289,7 +313,12 @@ export function exportOtioTimeline(
       const targetUrl = asset?.relativePath ?? asset?.relinkHint;
       let mediaRef: Record<string, unknown>;
       if (clip.kind === 'title') {
-        mediaRef = { OTIO_SCHEMA: 'GeneratorReference.1', name: clip.name, generator_kind: 'Title', metadata: { ...clip.title } };
+        mediaRef = {
+          OTIO_SCHEMA: 'GeneratorReference.1',
+          name: clip.name,
+          generator_kind: 'Title',
+          metadata: { ...clip.title },
+        };
       } else if (targetUrl) {
         mediaRef = {
           OTIO_SCHEMA: 'ExternalReference.1',
@@ -406,23 +435,48 @@ export function importOtioTimeline(input: unknown): OtioTimelineImportResult {
   if (!isRecord(input) || input.OTIO_SCHEMA !== 'Timeline.1') {
     return {
       ok: false,
-      losses: [{ code: 'invalid-otio', path: '$', severity: 'error', message: 'Expected OTIO Timeline.1 root object.' }],
+      losses: [
+        {
+          code: 'invalid-otio',
+          path: '$',
+          severity: 'error',
+          message: 'Expected OTIO Timeline.1 root object.',
+        },
+      ],
     };
   }
   const stack = input.tracks;
   if (!isRecord(stack) || stack.OTIO_SCHEMA !== 'Stack.1' || !Array.isArray(stack.children)) {
     return {
       ok: false,
-      losses: [{ code: 'invalid-otio-stack', path: '$.tracks', severity: 'error', message: 'Expected OTIO Stack.1 tracks container.' }],
+      losses: [
+        {
+          code: 'invalid-otio-stack',
+          path: '$.tracks',
+          severity: 'error',
+          message: 'Expected OTIO Stack.1 tracks container.',
+        },
+      ],
     };
   }
 
   const losses: InterchangeIssue[] = [];
   const markerCounter = { value: 0 };
-  const timelineMeta = isRecord(input.metadata) && isRecord(input.metadata.joy) ? input.metadata.joy : undefined;
+  const timelineMeta =
+    isRecord(input.metadata) && isRecord(input.metadata.joy) ? input.metadata.joy : undefined;
 
-  const width = typeof timelineMeta?.width === 'number' && Number.isSafeInteger(timelineMeta.width) && timelineMeta.width > 0 ? timelineMeta.width : 1920;
-  const height = typeof timelineMeta?.height === 'number' && Number.isSafeInteger(timelineMeta.height) && timelineMeta.height > 0 ? timelineMeta.height : 1080;
+  const width =
+    typeof timelineMeta?.width === 'number' &&
+    Number.isSafeInteger(timelineMeta.width) &&
+    timelineMeta.width > 0
+      ? timelineMeta.width
+      : 1920;
+  const height =
+    typeof timelineMeta?.height === 'number' &&
+    Number.isSafeInteger(timelineMeta.height) &&
+    timelineMeta.height > 0
+      ? timelineMeta.height
+      : 1080;
   let frameRate: InterchangeRational = { numerator: 30, denominator: 1 };
   if (
     isRecord(timelineMeta?.frameRate) &&
@@ -433,7 +487,10 @@ export function importOtioTimeline(input: unknown): OtioTimelineImportResult {
     timelineMeta.frameRate.numerator > 0 &&
     timelineMeta.frameRate.denominator > 0
   ) {
-    frameRate = { numerator: timelineMeta.frameRate.numerator, denominator: timelineMeta.frameRate.denominator };
+    frameRate = {
+      numerator: timelineMeta.frameRate.numerator,
+      denominator: timelineMeta.frameRate.denominator,
+    };
   }
 
   const globalStart = input.global_start_time
@@ -448,7 +505,11 @@ export function importOtioTimeline(input: unknown): OtioTimelineImportResult {
   for (let ti = 0; ti < stack.children.length; ti++) {
     const rawTrack: unknown = stack.children[ti];
     const trackPath = `$.tracks.children[${ti}]`;
-    if (!isRecord(rawTrack) || rawTrack.OTIO_SCHEMA !== 'Track.1' || !Array.isArray(rawTrack.children)) {
+    if (
+      !isRecord(rawTrack) ||
+      rawTrack.OTIO_SCHEMA !== 'Track.1' ||
+      !Array.isArray(rawTrack.children)
+    ) {
       losses.push({
         code: 'unsupported-stack-child',
         path: trackPath,
@@ -475,19 +536,26 @@ export function importOtioTimeline(input: unknown): OtioTimelineImportResult {
       const rawChild: unknown = rawTrack.children[ci];
       const childPath = `${trackPath}.children[${ci}]`;
       if (!isRecord(rawChild) || typeof rawChild.OTIO_SCHEMA !== 'string') {
-        losses.push({ code: 'invalid-otio-item', path: childPath, message: 'Skipped non-object OTIO track child.' });
+        losses.push({
+          code: 'invalid-otio-item',
+          path: childPath,
+          message: 'Skipped non-object OTIO track child.',
+        });
         continue;
       }
 
       if (rawChild.OTIO_SCHEMA === 'Gap.1') {
         const range = isRecord(rawChild.source_range) ? rawChild.source_range : undefined;
-        const dur = range ? readRationalTimeUs(range.duration, `${childPath}.source_range.duration`, losses, false) : undefined;
+        const dur = range
+          ? readRationalTimeUs(range.duration, `${childPath}.source_range.duration`, losses, false)
+          : undefined;
         cursor += dur?.us ?? 0;
         continue;
       }
 
       if (rawChild.OTIO_SCHEMA === 'Transition.1') {
-        const trName = typeof rawChild.name === 'string' && rawChild.name ? rawChild.name : 'Transition';
+        const trName =
+          typeof rawChild.name === 'string' && rawChild.name ? rawChild.name : 'Transition';
         losses.push({
           code: 'unsupported-transition',
           path: childPath,
@@ -510,7 +578,10 @@ export function importOtioTimeline(input: unknown): OtioTimelineImportResult {
       // Resolve source_range or available_range
       let activeRef: Record<string, unknown> | undefined;
       if (rawChild.OTIO_SCHEMA === 'Clip.2' && isRecord(rawChild.media_references)) {
-        const key = typeof rawChild.active_media_reference_key === 'string' ? rawChild.active_media_reference_key : 'DEFAULT_MEDIA';
+        const key =
+          typeof rawChild.active_media_reference_key === 'string'
+            ? rawChild.active_media_reference_key
+            : 'DEFAULT_MEDIA';
         const candidate = rawChild.media_references[key];
         if (isRecord(candidate)) activeRef = candidate;
       }
@@ -530,13 +601,31 @@ export function importOtioTimeline(input: unknown): OtioTimelineImportResult {
           ? activeRef.available_range
           : undefined;
       if (!range || range.OTIO_SCHEMA !== 'TimeRange.1') {
-        losses.push({ code: 'missing-source-range', path: childPath, message: 'OTIO clip missing valid TimeRange.1 source_range.' });
+        losses.push({
+          code: 'missing-source-range',
+          path: childPath,
+          message: 'OTIO clip missing valid TimeRange.1 source_range.',
+        });
         continue;
       }
-      const startTime = readRationalTimeUs(range.start_time, `${childPath}.source_range.start_time`, losses, false);
-      const durTime = readRationalTimeUs(range.duration, `${childPath}.source_range.duration`, losses, true);
+      const startTime = readRationalTimeUs(
+        range.start_time,
+        `${childPath}.source_range.start_time`,
+        losses,
+        false,
+      );
+      const durTime = readRationalTimeUs(
+        range.duration,
+        `${childPath}.source_range.duration`,
+        losses,
+        true,
+      );
       if (!startTime || !durTime) {
-        losses.push({ code: 'invalid-time-range', path: childPath, message: 'OTIO clip has invalid RationalTime source_range.' });
+        losses.push({
+          code: 'invalid-time-range',
+          path: childPath,
+          message: 'OTIO clip has invalid RationalTime source_range.',
+        });
         continue;
       }
       if (
@@ -550,8 +639,14 @@ export function importOtioTimeline(input: unknown): OtioTimelineImportResult {
       }
 
       const clipMeta = isRecord(rawChild.metadata) ? rawChild.metadata : undefined;
-      const clipName = typeof rawChild.name === 'string' && rawChild.name.length > 0 ? rawChild.name : `clip-${ti}-${ci}`;
-      const clipId = typeof clipMeta?.joyClipId === 'string' && clipMeta.joyClipId.length > 0 ? clipMeta.joyClipId : `${ti}-${ci}-${clipName}`;
+      const clipName =
+        typeof rawChild.name === 'string' && rawChild.name.length > 0
+          ? rawChild.name
+          : `clip-${ti}-${ci}`;
+      const clipId =
+        typeof clipMeta?.joyClipId === 'string' && clipMeta.joyClipId.length > 0
+          ? clipMeta.joyClipId
+          : `${ti}-${ci}-${clipName}`;
 
       // Parse effects
       let transform: InterchangeTransform | undefined;
@@ -567,21 +662,40 @@ export function importOtioTimeline(input: unknown): OtioTimelineImportResult {
           const eff = rawChild.effects[ei];
           if (!isRecord(eff)) continue;
           const effSchema = typeof eff.OTIO_SCHEMA === 'string' ? eff.OTIO_SCHEMA : 'Effect.1';
-          const effName = typeof eff.effect_name === 'string' ? eff.effect_name : typeof eff.name === 'string' ? eff.name : effSchema;
+          const effName =
+            typeof eff.effect_name === 'string'
+              ? eff.effect_name
+              : typeof eff.name === 'string'
+                ? eff.name
+                : effSchema;
           const effMeta = isRecord(eff.metadata) ? eff.metadata : undefined;
 
-          if (effSchema === 'LinearTimeWarp.1' && typeof eff.time_scalar === 'number' && Number.isFinite(eff.time_scalar)) {
+          if (
+            effSchema === 'LinearTimeWarp.1' &&
+            typeof eff.time_scalar === 'number' &&
+            Number.isFinite(eff.time_scalar)
+          ) {
             if (eff.time_scalar < 0) {
-              losses.push({ code: 'reverse-effect-unsupported', path: `${childPath}.effects[${ei}]`, effectName: effName, message: 'Negative OTIO LinearTimeWarp time_scalar is unsupported.' });
+              losses.push({
+                code: 'reverse-effect-unsupported',
+                path: `${childPath}.effects[${ei}]`,
+                effectName: effName,
+                message: 'Negative OTIO LinearTimeWarp time_scalar is unsupported.',
+              });
             } else {
               playbackRate = eff.time_scalar;
             }
           } else if (effName === 'Transform' && effMeta) {
             const x = typeof effMeta.x === 'number' && Number.isFinite(effMeta.x) ? effMeta.x : 0;
             const y = typeof effMeta.y === 'number' && Number.isFinite(effMeta.y) ? effMeta.y : 0;
-            const scaleX = typeof effMeta.scaleX === 'number' && effMeta.scaleX > 0 ? effMeta.scaleX : 1;
-            const scaleY = typeof effMeta.scaleY === 'number' && effMeta.scaleY > 0 ? effMeta.scaleY : 1;
-            const rotationDeg = typeof effMeta.rotationDeg === 'number' && Number.isFinite(effMeta.rotationDeg) ? effMeta.rotationDeg : 0;
+            const scaleX =
+              typeof effMeta.scaleX === 'number' && effMeta.scaleX > 0 ? effMeta.scaleX : 1;
+            const scaleY =
+              typeof effMeta.scaleY === 'number' && effMeta.scaleY > 0 ? effMeta.scaleY : 1;
+            const rotationDeg =
+              typeof effMeta.rotationDeg === 'number' && Number.isFinite(effMeta.rotationDeg)
+                ? effMeta.rotationDeg
+                : 0;
             transform = {
               x,
               y,
@@ -593,7 +707,11 @@ export function importOtioTimeline(input: unknown): OtioTimelineImportResult {
               ...(typeof effMeta.opacity === 'number' ? { opacity: effMeta.opacity } : {}),
             };
           } else if (effName === 'AudioGain' && effMeta) {
-            if (typeof effMeta.gain === 'number' && Number.isFinite(effMeta.gain) && effMeta.gain >= 0) {
+            if (
+              typeof effMeta.gain === 'number' &&
+              Number.isFinite(effMeta.gain) &&
+              effMeta.gain >= 0
+            ) {
               gain = effMeta.gain;
               gainDb = linearGainToDb(gain);
             }
@@ -605,7 +723,9 @@ export function importOtioTimeline(input: unknown): OtioTimelineImportResult {
               ...(typeof effMeta.fontSizePx === 'number' ? { fontSizePx: effMeta.fontSizePx } : {}),
               ...(typeof effMeta.color === 'string' ? { color: effMeta.color } : {}),
               direction:
-                effMeta.direction === 'ltr' || effMeta.direction === 'rtl' || effMeta.direction === 'auto'
+                effMeta.direction === 'ltr' ||
+                effMeta.direction === 'rtl' ||
+                effMeta.direction === 'auto'
                   ? effMeta.direction
                   : inferTextDirection(effMeta.text),
               align:
@@ -625,11 +745,18 @@ export function importOtioTimeline(input: unknown): OtioTimelineImportResult {
         }
       }
 
-      const clipMarkers = readMarkers(rawChild.markers, startTime.us, markerCounter, losses, `${childPath}.markers`);
+      const clipMarkers = readMarkers(
+        rawChild.markers,
+        startTime.us,
+        markerCounter,
+        losses,
+        `${childPath}.markers`,
+      );
 
       if (activeRef?.OTIO_SCHEMA === 'GeneratorReference.1' || titleStyle !== undefined) {
         const refMeta = activeRef && isRecord(activeRef.metadata) ? activeRef.metadata : undefined;
-        const titleText = titleStyle?.text ?? (typeof refMeta?.text === 'string' ? refMeta.text : clipName);
+        const titleText =
+          titleStyle?.text ?? (typeof refMeta?.text === 'string' ? refMeta.text : clipName);
         clips.push({
           id: clipId,
           kind: 'title',
@@ -651,18 +778,32 @@ export function importOtioTimeline(input: unknown): OtioTimelineImportResult {
       let assetId: string | undefined;
       if (activeRef) {
         const refSchema = activeRef.OTIO_SCHEMA;
-        const refName = typeof activeRef.name === 'string' && activeRef.name.length > 0 ? activeRef.name : clipName;
-        const targetUrl = typeof activeRef.target_url === 'string' && activeRef.target_url.length > 0 ? activeRef.target_url : undefined;
+        const refName =
+          typeof activeRef.name === 'string' && activeRef.name.length > 0
+            ? activeRef.name
+            : clipName;
+        const targetUrl =
+          typeof activeRef.target_url === 'string' && activeRef.target_url.length > 0
+            ? activeRef.target_url
+            : undefined;
         const hintKey = `${refSchema}:${targetUrl ?? refName}`;
         assetId = assetByHintKey.get(hintKey);
         if (assetId === undefined) {
           assetId = `otio-asset-${assets.size + 1}`;
           assetByHintKey.set(hintKey, assetId);
-          const normalizedRel = targetUrl !== undefined ? normalizeBundledMediaPath(targetUrl) : undefined;
+          const normalizedRel =
+            targetUrl !== undefined ? normalizeBundledMediaPath(targetUrl) : undefined;
           const relinkHint = targetUrl ?? refName;
-          const availRange = isRecord(activeRef.available_range) ? activeRef.available_range : undefined;
+          const availRange = isRecord(activeRef.available_range)
+            ? activeRef.available_range
+            : undefined;
           const availDur = availRange
-            ? readRationalTimeUs(availRange.duration, `${childPath}.media_reference.available_range`, losses, true)
+            ? readRationalTimeUs(
+                availRange.duration,
+                `${childPath}.media_reference.available_range`,
+                losses,
+                true,
+              )
             : undefined;
           assets.set(assetId, {
             id: assetId,
@@ -725,8 +866,14 @@ export function importOtioTimeline(input: unknown): OtioTimelineImportResult {
     tracks.push({
       id: typeof trackMeta?.joyTrackId === 'string' ? trackMeta.joyTrackId : `otio-track-${ti + 1}`,
       kind: trackKind,
-      name: typeof rawTrack.name === 'string' && rawTrack.name.length > 0 ? rawTrack.name : `${trackKind === 'audio' ? 'Audio' : 'Video'} ${ti + 1}`,
-      order: typeof trackMeta?.order === 'number' && Number.isSafeInteger(trackMeta.order) ? trackMeta.order : ti,
+      name:
+        typeof rawTrack.name === 'string' && rawTrack.name.length > 0
+          ? rawTrack.name
+          : `${trackKind === 'audio' ? 'Audio' : 'Video'} ${ti + 1}`,
+      order:
+        typeof trackMeta?.order === 'number' && Number.isSafeInteger(trackMeta.order)
+          ? trackMeta.order
+          : ti,
       ...(typeof trackMeta?.lane === 'number' ? { lane: trackMeta.lane } : {}),
       ...(typeof trackMeta?.role === 'string' ? { role: trackMeta.role } : {}),
       enabled: rawTrack.enabled !== false,
@@ -746,7 +893,10 @@ export function importOtioTimeline(input: unknown): OtioTimelineImportResult {
       : maxEndUs;
 
   const document: InterchangeTimelineDocument = {
-    name: typeof input.name === 'string' && input.name.length > 0 ? input.name : 'Imported OTIO Timeline',
+    name:
+      typeof input.name === 'string' && input.name.length > 0
+        ? input.name
+        : 'Imported OTIO Timeline',
     width,
     height,
     frameRate,

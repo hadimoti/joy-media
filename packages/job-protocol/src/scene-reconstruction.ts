@@ -76,8 +76,7 @@ function objectWithAllowedKeys(
   const keys = Object.keys(value);
   const allowed = new Set<string>([...requiredKeys, ...optionalKeys]);
   return (
-    requiredKeys.every((key) => Object.hasOwn(value, key)) &&
-    keys.every((key) => allowed.has(key))
+    requiredKeys.every((key) => Object.hasOwn(value, key)) && keys.every((key) => allowed.has(key))
   );
 }
 
@@ -91,7 +90,9 @@ function opaqueId(value: unknown): value is string {
 }
 
 function isSeedInt(value: unknown): boolean {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= MAX_SEED;
+  return (
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= MAX_SEED
+  );
 }
 
 /** Parse untrusted envelopes strictly; no paths, URLs, bytes, or remote options are accepted. */
@@ -255,12 +256,26 @@ export function parseSceneReconstructionJob(value: unknown): SceneReconstruction
     if (
       !objectWithAllowedKeys(
         rawPayload,
-        ['schemaVersion', 'imageAssetId', 'mode', 'alphaThreshold', 'maxInputPixels', 'imageConsentGranted'],
+        [
+          'schemaVersion',
+          'imageAssetId',
+          'mode',
+          'alphaThreshold',
+          'maxInputPixels',
+          'imageConsentGranted',
+        ],
         ['seed'],
       )
     )
       return invalid();
-    const { schemaVersion, imageAssetId, alphaThreshold, maxInputPixels, imageConsentGranted, seed } = rawPayload;
+    const {
+      schemaVersion,
+      imageAssetId,
+      alphaThreshold,
+      maxInputPixels,
+      imageConsentGranted,
+      seed,
+    } = rawPayload;
     if (
       schemaVersion !== 1 ||
       !opaqueId(imageAssetId) ||

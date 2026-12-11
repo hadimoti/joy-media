@@ -93,22 +93,64 @@ describe('RenderFrameIR', () => {
 });
 
 describe('editable scene document foundation', () => {
-  const emptyProject = () => createEmptyEditorProject({ projectId: 'fixture', title: 'Fixture', now: '2026-01-01T00:00:00Z', width: 100, height: 100, fps: 30 }).visual;
+  const emptyProject = () =>
+    createEmptyEditorProject({
+      projectId: 'fixture',
+      title: 'Fixture',
+      now: '2026-01-01T00:00:00Z',
+      width: 100,
+      height: 100,
+      fps: 30,
+    }).visual;
   const scene = {
-    version: 1, id: 'scene-a',
+    version: 1,
+    id: 'scene-a',
     nodes: {
-      root: { id: 'root', name: 'Root', parentId: null, translation: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1], model: 'models/ship.gltf', materialId: 'paint' },
-      camera: { id: 'camera', name: 'Camera', parentId: 'root', translation: [0, 0, 5], rotation: [0, 0, 0], scale: [1, 1, 1], camera: { verticalFovDeg: 45, near: 0.1, far: 100 } },
-      light: { id: 'light', name: 'Light', parentId: 'root', translation: [0, 1, 0], rotation: [0, 0, 0], scale: [1, 1, 1], light: { kind: 'point', color: [1, 1, 1], intensity: 2 } },
+      root: {
+        id: 'root',
+        name: 'Root',
+        parentId: null,
+        translation: [0, 0, 0],
+        rotation: [0, 0, 0],
+        scale: [1, 1, 1],
+        model: 'models/ship.gltf',
+        materialId: 'paint',
+      },
+      camera: {
+        id: 'camera',
+        name: 'Camera',
+        parentId: 'root',
+        translation: [0, 0, 5],
+        rotation: [0, 0, 0],
+        scale: [1, 1, 1],
+        camera: { verticalFovDeg: 45, near: 0.1, far: 100 },
+      },
+      light: {
+        id: 'light',
+        name: 'Light',
+        parentId: 'root',
+        translation: [0, 1, 0],
+        rotation: [0, 0, 0],
+        scale: [1, 1, 1],
+        light: { kind: 'point', color: [1, 1, 1], intensity: 2 },
+      },
     },
-    materials: { paint: { color: [1, 0, 0], texture: 'textures/paint.png', futureField: { preserved: true } } },
+    materials: {
+      paint: { color: [1, 0, 0], texture: 'textures/paint.png', futureField: { preserved: true } },
+    },
     futureField: { preserved: true },
   };
   it('round trips editable hierarchy and unknown fields through project JSON', () => {
-    const project = { ...emptyProject(), sceneDocuments: { 'scene-a': scene }, futureField: { kept: true } };
+    const project = {
+      ...emptyProject(),
+      sceneDocuments: { 'scene-a': scene },
+      futureField: { kept: true },
+    };
     const copy = JSON.parse(JSON.stringify(project)) as typeof project;
     expect(validateSceneDocumentV1(copy.sceneDocuments['scene-a'])).toBe(true);
-    expect(validateJoyProjectV1(copy).filter((d) => d.code === 'PROJECT_SCHEMA_V1_SCENES')).toEqual([]);
+    expect(validateJoyProjectV1(copy).filter((d) => d.code === 'PROJECT_SCHEMA_V1_SCENES')).toEqual(
+      [],
+    );
     expect(copy).toEqual(project);
     copy.sceneDocuments['scene-a'].nodes.root.translation[0] = 3;
     expect(validateSceneDocumentV1(copy.sceneDocuments['scene-a'])).toBe(true);
@@ -116,15 +158,55 @@ describe('editable scene document foundation', () => {
   });
   it('rejects unsupported versions, broken links, cycles and malformed scene values', () => {
     expect(validateSceneDocumentV1({ ...scene, version: 2 })).toBe(false);
-    expect(validateSceneDocumentV1({ ...scene, nodes: { ...scene.nodes, root: { ...scene.nodes.root, parentId: 'camera' } } })).toBe(false);
-    expect(validateSceneDocumentV1({ ...scene, nodes: { ...scene.nodes, root: { ...scene.nodes.root, materialId: 'missing' } } })).toBe(false);
-    expect(validateSceneDocumentV1({ ...scene, nodes: { ...scene.nodes, camera: { ...scene.nodes.camera, camera: { verticalFovDeg: 45, near: 2, far: 1 } } } })).toBe(false);
-    expect(validateSceneDocumentV1({ ...scene, materials: { paint: { color: [1, 0, 0], texture: '../outside.png' } } })).toBe(false);
-    expect(validateJoyProjectV1({ ...emptyProject(), sceneDocuments: { wrong: scene } }).some((d) => d.code === 'PROJECT_SCHEMA_V1_SCENES')).toBe(true);
+    expect(
+      validateSceneDocumentV1({
+        ...scene,
+        nodes: { ...scene.nodes, root: { ...scene.nodes.root, parentId: 'camera' } },
+      }),
+    ).toBe(false);
+    expect(
+      validateSceneDocumentV1({
+        ...scene,
+        nodes: { ...scene.nodes, root: { ...scene.nodes.root, materialId: 'missing' } },
+      }),
+    ).toBe(false);
+    expect(
+      validateSceneDocumentV1({
+        ...scene,
+        nodes: {
+          ...scene.nodes,
+          camera: { ...scene.nodes.camera, camera: { verticalFovDeg: 45, near: 2, far: 1 } },
+        },
+      }),
+    ).toBe(false);
+    expect(
+      validateSceneDocumentV1({
+        ...scene,
+        materials: { paint: { color: [1, 0, 0], texture: '../outside.png' } },
+      }),
+    ).toBe(false);
+    expect(
+      validateJoyProjectV1({ ...emptyProject(), sceneDocuments: { wrong: scene } }).some(
+        (d) => d.code === 'PROJECT_SCHEMA_V1_SCENES',
+      ),
+    ).toBe(true);
   });
   it('resolves only canonical portable relative asset paths', () => {
-    expect(resolveSceneAssetReference('models/ship.gltf', 'textures/albedo.png')).toBe('models/textures/albedo.png');
-    for (const path of ['/a', '../a', 'a/../b', 'C:/a', 'https://x/a', 'a\\b', 'a/%2e%2e/b', 'a//b', 'a/CON.png', 'a/trailing.']) {
+    expect(resolveSceneAssetReference('models/ship.gltf', 'textures/albedo.png')).toBe(
+      'models/textures/albedo.png',
+    );
+    for (const path of [
+      '/a',
+      '../a',
+      'a/../b',
+      'C:/a',
+      'https://x/a',
+      'a\\b',
+      'a/%2e%2e/b',
+      'a//b',
+      'a/CON.png',
+      'a/trailing.',
+    ]) {
       expect(isPortableSceneAssetPath(path)).toBe(false);
       expect(() => resolveSceneAssetReference('models/ship.gltf', path)).toThrow();
     }
@@ -141,21 +223,9 @@ describe('SCENE-01-T1: GLB/glTF interchange, legacy conversion, loss reports & r
         'arm-mesh': {
           id: 'arm-mesh',
           name: 'ArmMesh',
-          positions: [
-            0, 0, 0,
-            1, 0, 0,
-            0, 2, 0,
-          ],
-          normals: [
-            0, 0, 1,
-            0, 0, 1,
-            0, 0, 1,
-          ],
-          uvs: [
-            0, 0,
-            1, 0,
-            0, 1,
-          ],
+          positions: [0, 0, 0, 1, 0, 0, 0, 2, 0],
+          normals: [0, 0, 1, 0, 0, 1, 0, 0, 1],
+          uvs: [0, 0, 1, 0, 0, 1],
           indices: [0, 1, 2],
           primitiveMode: 'triangles' as const,
         },
@@ -229,7 +299,10 @@ describe('SCENE-01-T1: GLB/glTF interchange, legacy conversion, loss reports & r
           ],
           weights: [
             [{ jointId: 'bone-base', weight: 1 }],
-            [{ jointId: 'bone-base', weight: 0.5 }, { jointId: 'bone-tip', weight: 0.5 }],
+            [
+              { jointId: 'bone-base', weight: 0.5 },
+              { jointId: 'bone-tip', weight: 0.5 },
+            ],
             [{ jointId: 'bone-tip', weight: 1 }],
           ],
         },
@@ -275,18 +348,30 @@ describe('SCENE-01-T1: GLB/glTF interchange, legacy conversion, loss reports & r
     const parsed = parseGlbBinary(glbBytes);
     expect(parsed.validationIssues).toEqual([]);
     expect(parsed.imageUris).toEqual(['textures/steel-albedo.png', 'textures/steel-normal.png']);
-    expect(parsed.accessorsSummary.some((a) => a.type === 'VEC3' && a.count === 3 && a.min?.[0] === 0 && a.max?.[1] === 2)).toBe(true);
+    expect(
+      parsed.accessorsSummary.some(
+        (a) => a.type === 'VEC3' && a.count === 3 && a.min?.[0] === 0 && a.max?.[1] === 2,
+      ),
+    ).toBe(true);
 
     // Simulated machine 2 relocation with all relative textures present
     const machine2Files = new Map([
-      ['textures/steel-albedo.png', { bytes: 128, resolvedLocation: '/mnt/workstation-b/proj/textures/steel-albedo.png' }],
-      ['textures/steel-normal.png', { bytes: 128, resolvedLocation: '/mnt/workstation-b/proj/textures/steel-normal.png' }],
+      [
+        'textures/steel-albedo.png',
+        { bytes: 128, resolvedLocation: '/mnt/workstation-b/proj/textures/steel-albedo.png' },
+      ],
+      [
+        'textures/steel-normal.png',
+        { bytes: 128, resolvedLocation: '/mnt/workstation-b/proj/textures/steel-normal.png' },
+      ],
     ]);
     const imported = importGlbToSceneDocument(glbBytes, { availableResources: machine2Files });
     expect(imported.resourceReport.ok).toBe(true);
     expect(imported.resourceReport.missingTextures).toEqual([]);
     expect(imported.scene.id).toBe('scene-robot-arm');
-    expect(imported.scene.meshes?.['arm-mesh']?.positions).toEqual(doc.meshes['arm-mesh'].positions);
+    expect(imported.scene.meshes?.['arm-mesh']?.positions).toEqual(
+      doc.meshes['arm-mesh'].positions,
+    );
     expect(imported.scene.materials['pbr-metal']?.metallicFactor).toBeCloseTo(0.8, 5);
     expect(imported.scene.skeletons?.[0]?.joints).toHaveLength(2);
     expect(imported.scene.skeletons?.[0]?.weights[1]).toEqual([
@@ -310,7 +395,9 @@ describe('SCENE-01-T1: GLB/glTF interchange, legacy conversion, loss reports & r
 
     // Also verify .gltf + .bin interchange round-trip
     const { gltf, bin } = exportSceneDocumentToGltf(doc);
-    const gltfImported = importGltfToSceneDocument(gltf, bin, { availableResources: machine2Files });
+    const gltfImported = importGltfToSceneDocument(gltf, bin, {
+      availableResources: machine2Files,
+    });
     expect(gltfImported.scene.id).toBe('scene-robot-arm');
     expect(gltfImported.resourceReport.ok).toBe(true);
   });
@@ -341,15 +428,32 @@ describe('SCENE-01-T1: GLB/glTF interchange, legacy conversion, loss reports & r
       {
         version: 1,
         id: 'unsafe-scene',
-        nodes: { n1: { id: 'n1', parentId: null, name: 'N1', translation: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1], materialId: 'm1' } },
+        nodes: {
+          n1: {
+            id: 'n1',
+            parentId: null,
+            name: 'N1',
+            translation: [0, 0, 0],
+            rotation: [0, 0, 0],
+            scale: [1, 1, 1],
+            materialId: 'm1',
+          },
+        },
         materials: {
-          m1: { color: [1, 1, 1], texture: 'https://evil.invalid/tex.png', normalTexture: '../secret.png' },
+          m1: {
+            color: [1, 1, 1],
+            texture: 'https://evil.invalid/tex.png',
+            normalTexture: '../secret.png',
+          },
         },
       },
       partialFiles,
     );
     expect(unsafeReport.ok).toBe(false);
-    expect(unsafeReport.invalidReferences.map((r) => r.reason)).toEqual(['external-url', 'traversal']);
+    expect(unsafeReport.invalidReferences.map((r) => r.reason)).toEqual([
+      'external-url',
+      'traversal',
+    ]);
   });
 
   it('converts legacy joy.3d.v1 scene state and project bindings without dropping unknown fields', () => {
@@ -366,7 +470,11 @@ describe('SCENE-01-T1: GLB/glTF interchange, legacy conversion, loss reports & r
       sceneId: 'scene-legacy',
       sourceRefs: ['models/hero.glb', 'textures/hero.png'],
       camera: { position: [0, 2, 6] as const, target: [0, 0, 0] as const },
-      model: { position: [1, 2, 3] as const, rotation: [0, 0.5, 0] as const, scale: [2, 2, 2] as const },
+      model: {
+        position: [1, 2, 3] as const,
+        rotation: [0, 0.5, 0] as const,
+        scale: [2, 2, 2] as const,
+      },
       light: { intensity: 1.5, color: '#ff8040' },
       material: { colors: ['#336699'] },
     };
@@ -423,7 +531,9 @@ describe('SCENE-01-T1: GLB/glTF interchange, legacy conversion, loss reports & r
       sourceInUs: 500_000,
     });
     expect(migration.project.pluginData['custom.plugin']).toEqual({ keep: 123 });
-    expect((migration.project as unknown as Record<string, unknown>).futureKeep).toEqual({ untouched: true });
+    expect((migration.project as unknown as Record<string, unknown>).futureKeep).toEqual({
+      untouched: true,
+    });
     expect(validateJoyProjectV1(migration.project)).toEqual([]);
   });
 
@@ -456,6 +566,9 @@ describe('SCENE-01-T1: GLB/glTF interchange, legacy conversion, loss reports & r
     expect(forwardFrames[0]!.evaluated?.nodes['arm-node']?.worldPosition[0]).toBeCloseTo(1.501, 2);
     expect(evaluateSceneClipAtRationalFrame(doc, clip, 29, rate).timing.active).toBe(false);
     expect(evaluateSceneClipAtRationalFrame(doc, clip, 160, rate).timing.active).toBe(false);
-    expect(evaluateSceneDocumentAtSeconds(doc, 1.0).rigs['arm-node']?.joints['bone-tip']?.rotationEuler[2]).toBeCloseTo(Math.PI / 2, 4);
+    expect(
+      evaluateSceneDocumentAtSeconds(doc, 1.0).rigs['arm-node']?.joints['bone-tip']
+        ?.rotationEuler[2],
+    ).toBeCloseTo(Math.PI / 2, 4);
   });
 });

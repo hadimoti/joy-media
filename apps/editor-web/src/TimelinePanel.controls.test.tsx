@@ -397,14 +397,26 @@ describe('TimelinePanel toolbar and track controls', () => {
     const root = base.compositions.root!;
     const customProject = {
       ...base,
-      compositions: { ...base.compositions, root: { ...root, tracks: root.tracks.map((track, index) => ({
-        ...track, clips: [makeVideoClip(index === 0 ? 'clip-a' : 'other', 0, SECOND_US)],
-      })) } },
+      compositions: {
+        ...base.compositions,
+        root: {
+          ...root,
+          tracks: root.tracks.map((track, index) => ({
+            ...track,
+            clips: [makeVideoClip(index === 0 ? 'clip-a' : 'other', 0, SECOND_US)],
+          })),
+        },
+      },
     };
     mounted = await mount({ customProject });
-    await click(mounted.container.querySelector<HTMLButtonElement>('button[aria-label="Ripple delete"]')!);
+    await click(
+      mounted.container.querySelector<HTMLButtonElement>('button[aria-label="Ripple delete"]')!,
+    );
     expect(mounted.dispatch).not.toHaveBeenCalled();
-    expect(mounted.callbacks.toast).toHaveBeenCalledWith(expect.stringMatching(/link|counterpart/i), 'info');
+    expect(mounted.callbacks.toast).toHaveBeenCalledWith(
+      expect.stringMatching(/link|counterpart/i),
+      'info',
+    );
   });
 
   it.each([false, true])(

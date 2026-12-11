@@ -60,135 +60,354 @@ function installDroppedFileBridge(batch: {
 }
 
 describe('importMediaFile', () => {
-  it('imports verified media through the native folder target without opening the shared cache',async()=>{
-    const input=new File(['folder media payload'],'clip.wav',{type:'audio/wav'});
-    const sha256=await digest(input),assetId='folder-import-'+'1'.repeat(32),token='a'.repeat(48);
-    const calls:Record<string,unknown>[]=[];
-    const invoke=vi.fn(async(channel:string,payload:{projectId:string;request:Record<string,unknown>})=>{
-      expect(channel).toBe('desktop.media.project.folder.import-stream');
-      expect(payload.projectId).toBe('native-editor-id');
-      const req=payload.request;calls.push(req);
-      if(req.action==='inspect')return {kind:'ready',revision:'r1'};
-      if(req.action==='begin-import')return {kind:'begun',assetId,token,revision:'r1',sha256,bytes:input.size};
-      if(req.action==='append')return {kind:'appended',nextOffset:input.size};
-      return {kind:'added',assetId,revision:'r1',sha256,bytes:input.size};
+  it('imports verified media through the native folder target without opening the shared cache', async () => {
+    const input = new File(['folder media payload'], 'clip.wav', { type: 'audio/wav' });
+    const sha256 = await digest(input),
+      assetId = 'folder-import-' + '1'.repeat(32),
+      token = 'a'.repeat(48);
+    const calls: Record<string, unknown>[] = [];
+    const invoke = vi.fn(
+      async (channel: string, payload: { projectId: string; request: Record<string, unknown> }) => {
+        expect(channel).toBe('desktop.media.project.folder.import-stream');
+        expect(payload.projectId).toBe('native-editor-id');
+        const req = payload.request;
+        calls.push(req);
+        if (req.action === 'inspect') return { kind: 'ready', revision: 'r1' };
+        if (req.action === 'begin-import')
+          return { kind: 'begun', assetId, token, revision: 'r1', sha256, bytes: input.size };
+        if (req.action === 'append') return { kind: 'appended', nextOffset: input.size };
+        return { kind: 'added', assetId, revision: 'r1', sha256, bytes: input.size };
+      },
+    );
+    vi.stubGlobal('window', {
+      location: { origin: 'joy-media-app://renderer' },
+      joyDesktop: {
+        channels: [
+          'desktop.media.project.folder.import-stream',
+          'desktop.media.project.folder.preview',
+          'desktop.media.project.folder.preview.release',
+        ],
+        invoke,
+      },
     });
-    vi.stubGlobal('window',{location:{origin:'joy-media-app://renderer'},joyDesktop:{channels:['desktop.media.project.folder.import-stream','desktop.media.project.folder.preview','desktop.media.project.folder.preview.release'],invoke}});
-    const cache={put:vi.fn(async()=>undefined)};
+    const cache = { put: vi.fn(async () => undefined) };
     try {
-      const result=await importMediaFile({projectId:'cloud-binding',projectTitle:'Project',file:input,assetId,
-        folderTarget:{projectId:'native-editor-id',stillCurrent:()=>true},originalAssetCache:cache,
-        describeMedia:async()=>({mimeType:'audio/wav',durationUs:1000})});
-      expect(result).toMatchObject({id:assetId,projectId:'native-editor-id',sha256,bytes:input.size,cloudBacked:false});
-      expect(calls.map(c=>c.action)).toEqual(['inspect','begin-import','append','finish']);
-      expect(calls[1]).toMatchObject({assetId,expectedRevision:'r1',mediaKind:'audio',sha256});
+      const result = await importMediaFile({
+        projectId: 'cloud-binding',
+        projectTitle: 'Project',
+        file: input,
+        assetId,
+        folderTarget: { projectId: 'native-editor-id', stillCurrent: () => true },
+        originalAssetCache: cache,
+        describeMedia: async () => ({ mimeType: 'audio/wav', durationUs: 1000 }),
+      });
+      expect(result).toMatchObject({
+        id: assetId,
+        projectId: 'native-editor-id',
+        sha256,
+        bytes: input.size,
+        cloudBacked: false,
+      });
+      expect(calls.map((c) => c.action)).toEqual(['inspect', 'begin-import', 'append', 'finish']);
+      expect(calls[1]).toMatchObject({
+        assetId,
+        expectedRevision: 'r1',
+        mediaKind: 'audio',
+        sha256,
+      });
       expect(cache.put).not.toHaveBeenCalled();
-    }finally{vi.unstubAllGlobals();}
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
-  it('cancels an admitted folder import before publication and never opens shared media',async()=>{
-    const input=new File(['folder payload'],'clip.wav',{type:'audio/wav'});
-    const sha256=await digest(input),assetId='folder-import-'+'2'.repeat(32),token='a'.repeat(48),controller=new AbortController();
-    const actions:string[]=[];
-    const invoke=vi.fn(async(_channel:string,payload:{request:Record<string,unknown>})=>{
-      const action=String(payload.request.action);actions.push(action);
-      if(action==='inspect')return {kind:'ready',revision:'r1'};
-      if(action==='begin-import')return {kind:'begun',assetId,token,revision:'r1',sha256,bytes:input.size};
-      if(action==='append'){controller.abort();return {kind:'appended',nextOffset:input.size};}
-      if(action==='abort')return {kind:'discarded'};
-      throw new Error('Unexpected publication');
+  it('cancels an admitted folder import before publication and never opens shared media', async () => {
+    const input = new File(['folder payload'], 'clip.wav', { type: 'audio/wav' });
+    const sha256 = await digest(input),
+      assetId = 'folder-import-' + '2'.repeat(32),
+      token = 'a'.repeat(48),
+      controller = new AbortController();
+    const actions: string[] = [];
+    const invoke = vi.fn(
+      async (_channel: string, payload: { request: Record<string, unknown> }) => {
+        const action = String(payload.request.action);
+        actions.push(action);
+        if (action === 'inspect') return { kind: 'ready', revision: 'r1' };
+        if (action === 'begin-import')
+          return { kind: 'begun', assetId, token, revision: 'r1', sha256, bytes: input.size };
+        if (action === 'append') {
+          controller.abort();
+          return { kind: 'appended', nextOffset: input.size };
+        }
+        if (action === 'abort') return { kind: 'discarded' };
+        throw new Error('Unexpected publication');
+      },
+    );
+    vi.stubGlobal('window', {
+      location: { origin: 'joy-media-app://renderer' },
+      joyDesktop: {
+        channels: [
+          'desktop.media.project.folder.import-stream',
+          'desktop.media.project.folder.preview',
+          'desktop.media.project.folder.preview.release',
+        ],
+        invoke,
+      },
     });
-    vi.stubGlobal('window',{location:{origin:'joy-media-app://renderer'},joyDesktop:{channels:['desktop.media.project.folder.import-stream','desktop.media.project.folder.preview','desktop.media.project.folder.preview.release'],invoke}});
-    const cache={put:vi.fn(async()=>undefined)};
-    try{
-      await expect(importMediaFile({projectId:'cloud',projectTitle:'P',file:input,assetId,
-        folderTarget:{projectId:'native',stillCurrent:()=>true,signal:controller.signal,allowUnboundLegacy:true},originalAssetCache:cache,
-        describeMedia:async()=>({mimeType:'audio/wav'})})).rejects.toThrow('cancelled');
-      expect(actions).toEqual(['inspect','begin-import','append','abort']);expect(cache.put).not.toHaveBeenCalled();
-    }finally{vi.unstubAllGlobals();}
-  });
-  it('reports unconfirmed folder publication with the exact identity without shared fallback',async()=>{
-    const input=new File(['folder payload'],'clip.wav',{type:'audio/wav'});
-    const sha256=await digest(input),assetId='folder-import-'+'3'.repeat(32),token='a'.repeat(48);
-    const actions:string[]=[];
-    const invoke=vi.fn(async(_channel:string,payload:{request:Record<string,unknown>})=>{
-      const action=String(payload.request.action);actions.push(action);
-      if(action==='inspect')return {kind:'ready',revision:'r1'};
-      if(action==='begin-import')return {kind:'begun',assetId,token,revision:'r1',sha256,bytes:input.size};
-      if(action==='append')return {kind:'appended',nextOffset:input.size};
-      if(action==='finish')return {kind:'added',assetId:'folder-import-'+'4'.repeat(32),revision:'r1',sha256,bytes:input.size};
-      throw new Error('Unexpected abort after publication');
-    });
-    vi.stubGlobal('window',{location:{origin:'joy-media-app://renderer'},joyDesktop:{channels:['desktop.media.project.folder.import-stream','desktop.media.project.folder.preview','desktop.media.project.folder.preview.release'],invoke}});
-    const cache={put:vi.fn(async()=>undefined)};
-    try{
-      await expect(importMediaFile({projectId:'cloud',projectTitle:'P',file:input,assetId,
-        folderTarget:{projectId:'native',stillCurrent:()=>true,allowUnboundLegacy:true},originalAssetCache:cache,
-        describeMedia:async()=>({mimeType:'audio/wav'})})).rejects.toThrow('Folder publication unconfirmed for '+assetId);
-      expect(actions).toEqual(['inspect','begin-import','append','finish']);expect(cache.put).not.toHaveBeenCalled();
-    }finally{vi.unstubAllGlobals();}
-  });
-  it.each(['cancel','switch','throw','microtask-cancel','microtask-switch'] as const)('does not let a completion observer override a confirmed import (%s)',async(mode)=>{
-    const input=new File(['folder payload'],'clip.wav',{type:'audio/wav'});
-    const sha256=await digest(input),assetId='folder-import-'+'5'.repeat(32),token='a'.repeat(48),controller=new AbortController();
-    let current=true;
-    const actions:string[]=[];
-    const invoke=vi.fn(async(_channel:string,payload:{request:Record<string,unknown>})=>{
-      const action=String(payload.request.action);actions.push(action);
-      if(action==='inspect')return {kind:'ready',revision:'r1'};
-      if(action==='begin-import')return {kind:'begun',assetId,token,revision:'r1',sha256,bytes:input.size};
-      if(action==='append')return {kind:'appended',nextOffset:input.size};
-      if(action==='finish')return {kind:'added',assetId,revision:'r1',sha256,bytes:input.size,cleanupWarning:true};
-      throw new Error('Unexpected abort after publication');
-    });
-    vi.stubGlobal('window',{location:{origin:'joy-media-app://renderer'},joyDesktop:{channels:['desktop.media.project.folder.import-stream','desktop.media.project.folder.preview','desktop.media.project.folder.preview.release'],invoke}});
-    const cache={put:vi.fn(async()=>undefined)};
-    try{
-      const imported=importMediaFile({projectId:'cloud',projectTitle:'P',file:input,assetId,
-        folderTarget:{projectId:'native',stillCurrent:()=>current,signal:controller.signal},originalAssetCache:cache,
-        describeMedia:async()=>({mimeType:'audio/wav'}),onProgress:({ratio})=>{
-          if(ratio!==1)return;
-          if(mode==='cancel')controller.abort();
-          if(mode==='switch')current=false;
-          if(mode==='microtask-cancel')queueMicrotask(()=>controller.abort());
-          if(mode==='microtask-switch')queueMicrotask(()=>{current=false;});
-          throw new Error('Observer failed');
-        }});
-      if(mode==='throw')await expect(imported).resolves.toMatchObject({id:assetId,sha256});
-      else await expect(imported).rejects.toThrow('verified original '+assetId+' retained without attaching; staging cleanup pending');
-      expect(actions).toEqual(['inspect','begin-import','append','finish']);expect(cache.put).not.toHaveBeenCalled();
-    }finally{vi.unstubAllGlobals();}
-  });
-  it('fails closed on an unavailable folder inspection rather than writing to shared media',async()=>{
-    const invoke=vi.fn(async()=>({kind:'unavailable'}));
-    vi.stubGlobal('window',{location:{origin:'joy-media-app://renderer'},joyDesktop:{channels:['desktop.media.project.folder.import-stream','desktop.media.project.folder.preview','desktop.media.project.folder.preview.release'],invoke}});
-    const cache={put:vi.fn(async()=>undefined)};
-    try{
-      await expect(importMediaFile({projectId:'cloud',projectTitle:'P',file:new File(['data'],'clip.wav',{type:'audio/wav'}),
-        folderTarget:{projectId:'native',stillCurrent:()=>true},originalAssetCache:cache})).rejects.toThrow('no shared library fallback');
-      expect(cache.put).not.toHaveBeenCalled();expect(invoke).toHaveBeenCalledTimes(1);
-    }finally{vi.unstubAllGlobals();}
-  });
-  it('refuses an unbound folder target without explicit legacy permission',async()=>{
-    const invoke=vi.fn(async()=>({kind:'unbound'}));
-    vi.stubGlobal('window',{location:{origin:'joy-media-app://renderer'},joyDesktop:{channels:['desktop.media.project.folder.import-stream','desktop.media.project.folder.preview','desktop.media.project.folder.preview.release'],invoke}});
-    const cache={put:vi.fn(async()=>undefined)};
-    try{
-      await expect(importMediaFile({projectId:'cloud',projectTitle:'P',file:new File(['data'],'clip.wav',{type:'audio/wav'}),
-        folderTarget:{projectId:'native',stillCurrent:()=>true},originalAssetCache:cache})).rejects.toThrow('no shared library fallback');
+    const cache = { put: vi.fn(async () => undefined) };
+    try {
+      await expect(
+        importMediaFile({
+          projectId: 'cloud',
+          projectTitle: 'P',
+          file: input,
+          assetId,
+          folderTarget: {
+            projectId: 'native',
+            stillCurrent: () => true,
+            signal: controller.signal,
+            allowUnboundLegacy: true,
+          },
+          originalAssetCache: cache,
+          describeMedia: async () => ({ mimeType: 'audio/wav' }),
+        }),
+      ).rejects.toThrow('cancelled');
+      expect(actions).toEqual(['inspect', 'begin-import', 'append', 'abort']);
       expect(cache.put).not.toHaveBeenCalled();
-    }finally{vi.unstubAllGlobals();}
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
-  it('preserves an authoritative unbound legacy import with explicit permission',async()=>{
-    const invoke=vi.fn(async()=>({kind:'unbound'}));
-    vi.stubGlobal('window',{location:{origin:'joy-media-app://renderer'},joyDesktop:{channels:['desktop.media.project.folder.import-stream','desktop.media.project.folder.preview','desktop.media.project.folder.preview.release'],invoke}});
-    const cache={put:vi.fn(async()=>undefined)};
-    const client={ensureProject:vi.fn(async()=>undefined),registerAsset:vi.fn(async(_id:string,asset:BrowserAssetRegistration)=>browserAsset(asset)),
-      assets:vi.fn(async()=>[]),uploadAssetOriginal:vi.fn(async(_id:string,asset:BrowserAsset)=>asset)};
-    try{
-      await importMediaFile({projectId:'cloud',projectTitle:'P',file:new File(['data'],'clip.wav',{type:'audio/wav'}),
-        folderTarget:{projectId:'native',stillCurrent:()=>true,allowUnboundLegacy:true},originalAssetCache:cache,client,describeMedia:async()=>({mimeType:'audio/wav'})});
-      expect(client.ensureProject).toHaveBeenCalledWith('cloud','P');expect(cache.put).toHaveBeenCalledOnce();
-    }finally{vi.unstubAllGlobals();}
+  it('reports unconfirmed folder publication with the exact identity without shared fallback', async () => {
+    const input = new File(['folder payload'], 'clip.wav', { type: 'audio/wav' });
+    const sha256 = await digest(input),
+      assetId = 'folder-import-' + '3'.repeat(32),
+      token = 'a'.repeat(48);
+    const actions: string[] = [];
+    const invoke = vi.fn(
+      async (_channel: string, payload: { request: Record<string, unknown> }) => {
+        const action = String(payload.request.action);
+        actions.push(action);
+        if (action === 'inspect') return { kind: 'ready', revision: 'r1' };
+        if (action === 'begin-import')
+          return { kind: 'begun', assetId, token, revision: 'r1', sha256, bytes: input.size };
+        if (action === 'append') return { kind: 'appended', nextOffset: input.size };
+        if (action === 'finish')
+          return {
+            kind: 'added',
+            assetId: 'folder-import-' + '4'.repeat(32),
+            revision: 'r1',
+            sha256,
+            bytes: input.size,
+          };
+        throw new Error('Unexpected abort after publication');
+      },
+    );
+    vi.stubGlobal('window', {
+      location: { origin: 'joy-media-app://renderer' },
+      joyDesktop: {
+        channels: [
+          'desktop.media.project.folder.import-stream',
+          'desktop.media.project.folder.preview',
+          'desktop.media.project.folder.preview.release',
+        ],
+        invoke,
+      },
+    });
+    const cache = { put: vi.fn(async () => undefined) };
+    try {
+      await expect(
+        importMediaFile({
+          projectId: 'cloud',
+          projectTitle: 'P',
+          file: input,
+          assetId,
+          folderTarget: { projectId: 'native', stillCurrent: () => true, allowUnboundLegacy: true },
+          originalAssetCache: cache,
+          describeMedia: async () => ({ mimeType: 'audio/wav' }),
+        }),
+      ).rejects.toThrow('Folder publication unconfirmed for ' + assetId);
+      expect(actions).toEqual(['inspect', 'begin-import', 'append', 'finish']);
+      expect(cache.put).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+  it.each(['cancel', 'switch', 'throw', 'microtask-cancel', 'microtask-switch'] as const)(
+    'does not let a completion observer override a confirmed import (%s)',
+    async (mode) => {
+      const input = new File(['folder payload'], 'clip.wav', { type: 'audio/wav' });
+      const sha256 = await digest(input),
+        assetId = 'folder-import-' + '5'.repeat(32),
+        token = 'a'.repeat(48),
+        controller = new AbortController();
+      let current = true;
+      const actions: string[] = [];
+      const invoke = vi.fn(
+        async (_channel: string, payload: { request: Record<string, unknown> }) => {
+          const action = String(payload.request.action);
+          actions.push(action);
+          if (action === 'inspect') return { kind: 'ready', revision: 'r1' };
+          if (action === 'begin-import')
+            return { kind: 'begun', assetId, token, revision: 'r1', sha256, bytes: input.size };
+          if (action === 'append') return { kind: 'appended', nextOffset: input.size };
+          if (action === 'finish')
+            return {
+              kind: 'added',
+              assetId,
+              revision: 'r1',
+              sha256,
+              bytes: input.size,
+              cleanupWarning: true,
+            };
+          throw new Error('Unexpected abort after publication');
+        },
+      );
+      vi.stubGlobal('window', {
+        location: { origin: 'joy-media-app://renderer' },
+        joyDesktop: {
+          channels: [
+            'desktop.media.project.folder.import-stream',
+            'desktop.media.project.folder.preview',
+            'desktop.media.project.folder.preview.release',
+          ],
+          invoke,
+        },
+      });
+      const cache = { put: vi.fn(async () => undefined) };
+      try {
+        const imported = importMediaFile({
+          projectId: 'cloud',
+          projectTitle: 'P',
+          file: input,
+          assetId,
+          folderTarget: {
+            projectId: 'native',
+            stillCurrent: () => current,
+            signal: controller.signal,
+          },
+          originalAssetCache: cache,
+          describeMedia: async () => ({ mimeType: 'audio/wav' }),
+          onProgress: ({ ratio }) => {
+            if (ratio !== 1) return;
+            if (mode === 'cancel') controller.abort();
+            if (mode === 'switch') current = false;
+            if (mode === 'microtask-cancel') queueMicrotask(() => controller.abort());
+            if (mode === 'microtask-switch')
+              queueMicrotask(() => {
+                current = false;
+              });
+            throw new Error('Observer failed');
+          },
+        });
+        if (mode === 'throw')
+          await expect(imported).resolves.toMatchObject({ id: assetId, sha256 });
+        else
+          await expect(imported).rejects.toThrow(
+            'verified original ' + assetId + ' retained without attaching; staging cleanup pending',
+          );
+        expect(actions).toEqual(['inspect', 'begin-import', 'append', 'finish']);
+        expect(cache.put).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+  it('fails closed on an unavailable folder inspection rather than writing to shared media', async () => {
+    const invoke = vi.fn(async () => ({ kind: 'unavailable' }));
+    vi.stubGlobal('window', {
+      location: { origin: 'joy-media-app://renderer' },
+      joyDesktop: {
+        channels: [
+          'desktop.media.project.folder.import-stream',
+          'desktop.media.project.folder.preview',
+          'desktop.media.project.folder.preview.release',
+        ],
+        invoke,
+      },
+    });
+    const cache = { put: vi.fn(async () => undefined) };
+    try {
+      await expect(
+        importMediaFile({
+          projectId: 'cloud',
+          projectTitle: 'P',
+          file: new File(['data'], 'clip.wav', { type: 'audio/wav' }),
+          folderTarget: { projectId: 'native', stillCurrent: () => true },
+          originalAssetCache: cache,
+        }),
+      ).rejects.toThrow('no shared library fallback');
+      expect(cache.put).not.toHaveBeenCalled();
+      expect(invoke).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+  it('refuses an unbound folder target without explicit legacy permission', async () => {
+    const invoke = vi.fn(async () => ({ kind: 'unbound' }));
+    vi.stubGlobal('window', {
+      location: { origin: 'joy-media-app://renderer' },
+      joyDesktop: {
+        channels: [
+          'desktop.media.project.folder.import-stream',
+          'desktop.media.project.folder.preview',
+          'desktop.media.project.folder.preview.release',
+        ],
+        invoke,
+      },
+    });
+    const cache = { put: vi.fn(async () => undefined) };
+    try {
+      await expect(
+        importMediaFile({
+          projectId: 'cloud',
+          projectTitle: 'P',
+          file: new File(['data'], 'clip.wav', { type: 'audio/wav' }),
+          folderTarget: { projectId: 'native', stillCurrent: () => true },
+          originalAssetCache: cache,
+        }),
+      ).rejects.toThrow('no shared library fallback');
+      expect(cache.put).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+  it('preserves an authoritative unbound legacy import with explicit permission', async () => {
+    const invoke = vi.fn(async () => ({ kind: 'unbound' }));
+    vi.stubGlobal('window', {
+      location: { origin: 'joy-media-app://renderer' },
+      joyDesktop: {
+        channels: [
+          'desktop.media.project.folder.import-stream',
+          'desktop.media.project.folder.preview',
+          'desktop.media.project.folder.preview.release',
+        ],
+        invoke,
+      },
+    });
+    const cache = { put: vi.fn(async () => undefined) };
+    const client = {
+      ensureProject: vi.fn(async () => undefined),
+      registerAsset: vi.fn(async (_id: string, asset: BrowserAssetRegistration) =>
+        browserAsset(asset),
+      ),
+      assets: vi.fn(async () => []),
+      uploadAssetOriginal: vi.fn(async (_id: string, asset: BrowserAsset) => asset),
+    };
+    try {
+      await importMediaFile({
+        projectId: 'cloud',
+        projectTitle: 'P',
+        file: new File(['data'], 'clip.wav', { type: 'audio/wav' }),
+        folderTarget: { projectId: 'native', stillCurrent: () => true, allowUnboundLegacy: true },
+        originalAssetCache: cache,
+        client,
+        describeMedia: async () => ({ mimeType: 'audio/wav' }),
+      });
+      expect(client.ensureProject).toHaveBeenCalledWith('cloud', 'P');
+      expect(cache.put).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('uses the content-addressed asset ID for registration and the original cache by default', async () => {
@@ -461,7 +680,10 @@ describe('importDroppedMediaFiles', () => {
       sourceIndex: 0,
     };
     const invoke = vi.fn(async (channel: string, payload: Record<string, unknown>) => {
-      if (channel === 'desktop.media.project.folder.import-dropped' && payload.action === 'prepare-library') {
+      if (
+        channel === 'desktop.media.project.folder.import-dropped' &&
+        payload.action === 'prepare-library'
+      ) {
         expect(payload).toEqual({
           version: 1,
           action: 'prepare-library',
@@ -514,12 +736,15 @@ describe('importDroppedMediaFiles', () => {
         { projectId: 'native-project', stillCurrent: () => true },
         { witness: 'root-witness', asset },
       );
-      expect(result).toEqual({ kind: 'imported', asset: expect.objectContaining({
-        id: `folder-import-${'d'.repeat(32)}`,
-        projectId: 'native-project',
-        sha256,
-        bytes: asset.bytes,
-      }) });
+      expect(result).toEqual({
+        kind: 'imported',
+        asset: expect.objectContaining({
+          id: `folder-import-${'d'.repeat(32)}`,
+          projectId: 'native-project',
+          sha256,
+          bytes: asset.bytes,
+        }),
+      });
       expect(invoke).toHaveBeenCalledWith('desktop.media.asset.revoke-dropped', {
         ticketIds: [ticket.id],
       });
@@ -528,54 +753,134 @@ describe('importDroppedMediaFiles', () => {
     }
   });
 
-  it.each(['success','cancel','switch-on-revoke','unavailable'] as const)('folder-ticket batch keeps confirmed receipts and never uses shared cache (%s)',async(mode)=>{
-    const ticket={kind:'local-file' as const,id:'folder-ticket',displayName:'child.wav',mediaKind:'audio' as const,mimeType:'audio/wav',sourceIndex:0};
-    const batch={tickets:[ticket],folderDepth:1 as const,folderCount:1};
-    const controller=new AbortController();let current=true;
-    const assetId='folder-import-'+'a'.repeat(32),sha256='b'.repeat(64);
-    const invoke=vi.fn(async(channel:string,payload:Record<string,unknown>):Promise<unknown>=>{
-      if(channel==='desktop.media.project.folder.import-stream'){
-        expect(payload.projectId).toBe('native');
-        return mode==='unavailable'?{kind:'unavailable'}:{kind:'ready',revision:'r1'};
-      }
-      if(channel==='desktop.media.project.folder.import-dropped'){
-        expect(payload).toEqual({version:1,projectId:'native',expectedRevision:'r1',ticketId:ticket.id,descriptor:{mimeType:'audio/wav'}});
-        if(mode==='cancel')controller.abort();
-        return {id:assetId,kind:'audio',displayName:ticket.displayName,sha256,bytes:4,
-          descriptor:{mimeType:'audio/wav',privatePath:'ignored'},folderRevision:'r1',deduplicated:false,cleanupWarning:true};
-      }
-      if(channel==='desktop.media.asset.revoke-dropped'){
-        if(mode==='switch-on-revoke')current=false;
-        return {revoked:true};
-      }
-      if(channel==='desktop.media.asset.cancel-dropped-import')return {cancelled:true};
-      throw new Error('Unexpected channel '+channel);
-    });
-    vi.stubGlobal('window',{location:{origin:'joy-media-app://renderer'},joyDesktop:{channels:['desktop.media.project.folder.import-stream',
-      'desktop.media.project.folder.import-dropped','desktop.media.project.folder.preview','desktop.media.project.folder.preview.release'],
-      invoke,importDroppedFiles:async()=>batch}});
-    const cache={putFromVerifiedDesktopImport:vi.fn(async()=>undefined)};
-    const client={ensureProject:vi.fn(async()=>undefined),importDroppedAsset:vi.fn(),cancelDroppedImport:vi.fn(async()=>undefined)};
-    const onImported=vi.fn(async()=>undefined);
-    try{
-      const result=importDroppedMediaFiles({projectId:'cloud',projectTitle:'P',files:[new File(['data'],'folder')],
-        folderTarget:{projectId:'native',stillCurrent:()=>current,signal:controller.signal,allowUnboundLegacy:true},client,originalAssetCache:cache,onImported});
-      if(mode==='unavailable')await expect(result).rejects.toThrow('no shared library fallback');
-      else{
-        const value=await result;
-        expect(value?.folderReceipts).toEqual([{assetId,displayName:ticket.displayName,revision:'r1',cleanupWarning:true,asset:expect.objectContaining({id:assetId,projectId:'native',sha256,bytes:4})}]);
-        if(mode==='success'){
-          expect(value?.assets).toMatchObject([{id:assetId,projectId:'native',sha256,descriptor:{mimeType:'audio/wav'}}]);
-          expect(value?.cancelled).toBe(false);
-        }else{
-          expect(value?.assets).toEqual([]);expect(value?.cancelled).toBe(true);
+  it.each(['success', 'cancel', 'switch-on-revoke', 'unavailable'] as const)(
+    'folder-ticket batch keeps confirmed receipts and never uses shared cache (%s)',
+    async (mode) => {
+      const ticket = {
+        kind: 'local-file' as const,
+        id: 'folder-ticket',
+        displayName: 'child.wav',
+        mediaKind: 'audio' as const,
+        mimeType: 'audio/wav',
+        sourceIndex: 0,
+      };
+      const batch = { tickets: [ticket], folderDepth: 1 as const, folderCount: 1 };
+      const controller = new AbortController();
+      let current = true;
+      const assetId = 'folder-import-' + 'a'.repeat(32),
+        sha256 = 'b'.repeat(64);
+      const invoke = vi.fn(
+        async (channel: string, payload: Record<string, unknown>): Promise<unknown> => {
+          if (channel === 'desktop.media.project.folder.import-stream') {
+            expect(payload.projectId).toBe('native');
+            return mode === 'unavailable'
+              ? { kind: 'unavailable' }
+              : { kind: 'ready', revision: 'r1' };
+          }
+          if (channel === 'desktop.media.project.folder.import-dropped') {
+            expect(payload).toEqual({
+              version: 1,
+              projectId: 'native',
+              expectedRevision: 'r1',
+              ticketId: ticket.id,
+              descriptor: { mimeType: 'audio/wav' },
+            });
+            if (mode === 'cancel') controller.abort();
+            return {
+              id: assetId,
+              kind: 'audio',
+              displayName: ticket.displayName,
+              sha256,
+              bytes: 4,
+              descriptor: { mimeType: 'audio/wav', privatePath: 'ignored' },
+              folderRevision: 'r1',
+              deduplicated: false,
+              cleanupWarning: true,
+            };
+          }
+          if (channel === 'desktop.media.asset.revoke-dropped') {
+            if (mode === 'switch-on-revoke') current = false;
+            return { revoked: true };
+          }
+          if (channel === 'desktop.media.asset.cancel-dropped-import') return { cancelled: true };
+          throw new Error('Unexpected channel ' + channel);
+        },
+      );
+      vi.stubGlobal('window', {
+        location: { origin: 'joy-media-app://renderer' },
+        joyDesktop: {
+          channels: [
+            'desktop.media.project.folder.import-stream',
+            'desktop.media.project.folder.import-dropped',
+            'desktop.media.project.folder.preview',
+            'desktop.media.project.folder.preview.release',
+          ],
+          invoke,
+          importDroppedFiles: async () => batch,
+        },
+      });
+      const cache = { putFromVerifiedDesktopImport: vi.fn(async () => undefined) };
+      const client = {
+        ensureProject: vi.fn(async () => undefined),
+        importDroppedAsset: vi.fn(),
+        cancelDroppedImport: vi.fn(async () => undefined),
+      };
+      const onImported = vi.fn(async () => undefined);
+      try {
+        const result = importDroppedMediaFiles({
+          projectId: 'cloud',
+          projectTitle: 'P',
+          files: [new File(['data'], 'folder')],
+          folderTarget: {
+            projectId: 'native',
+            stillCurrent: () => current,
+            signal: controller.signal,
+            allowUnboundLegacy: true,
+          },
+          client,
+          originalAssetCache: cache,
+          onImported,
+        });
+        if (mode === 'unavailable')
+          await expect(result).rejects.toThrow('no shared library fallback');
+        else {
+          const value = await result;
+          expect(value?.folderReceipts).toEqual([
+            {
+              assetId,
+              displayName: ticket.displayName,
+              revision: 'r1',
+              cleanupWarning: true,
+              asset: expect.objectContaining({
+                id: assetId,
+                projectId: 'native',
+                sha256,
+                bytes: 4,
+              }),
+            },
+          ]);
+          if (mode === 'success') {
+            expect(value?.assets).toMatchObject([
+              { id: assetId, projectId: 'native', sha256, descriptor: { mimeType: 'audio/wav' } },
+            ]);
+            expect(value?.cancelled).toBe(false);
+          } else {
+            expect(value?.assets).toEqual([]);
+            expect(value?.cancelled).toBe(true);
+          }
+          if (mode === 'cancel') expect(onImported).not.toHaveBeenCalled();
         }
-        if(mode==='cancel')expect(onImported).not.toHaveBeenCalled();
+        expect(invoke).toHaveBeenCalledWith('desktop.media.asset.revoke-dropped', {
+          ticketIds: [ticket.id],
+        });
+        expect(cache.putFromVerifiedDesktopImport).not.toHaveBeenCalled();
+        expect(client.ensureProject).not.toHaveBeenCalled();
+        expect(client.importDroppedAsset).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
       }
-      expect(invoke).toHaveBeenCalledWith('desktop.media.asset.revoke-dropped',{ticketIds:[ticket.id]});
-      expect(cache.putFromVerifiedDesktopImport).not.toHaveBeenCalled();expect(client.ensureProject).not.toHaveBeenCalled();expect(client.importDroppedAsset).not.toHaveBeenCalled();
-    }finally{vi.unstubAllGlobals();}
-  });
+    },
+  );
 
   const ticket = {
     kind: 'local-file' as const,
@@ -587,85 +892,254 @@ describe('importDroppedMediaFiles', () => {
   };
   const batch = { tickets: [ticket], folderDepth: 1 as const, folderCount: 0 };
 
-  it('explicit unbound fallback rechecks the folder target before legacy metadata and import',async()=>{
-    const ticket={kind:'local-file' as const,id:'legacy-ticket',displayName:'child.wav',mediaKind:'audio' as const,mimeType:'audio/wav',sourceIndex:0};
-    const batch={tickets:[ticket],folderDepth:1 as const,folderCount:1};
-    const invoke=vi.fn(async(channel:string)=>channel==='desktop.media.project.folder.import-stream'?{kind:'unbound'}:{revoked:true});
-    vi.stubGlobal('window',{location:{origin:'joy-media-app://renderer'},joyDesktop:{channels:['desktop.media.project.folder.import-stream',
-      'desktop.media.project.folder.import-dropped','desktop.media.project.folder.preview','desktop.media.project.folder.preview.release'],invoke,importDroppedFiles:async()=>batch}});
-    let current=true;
-    const cache={putFromVerifiedDesktopImport:vi.fn(async()=>undefined)};
-    const client={ensureProject:vi.fn(async()=>undefined),importDroppedAsset:vi.fn(),cancelDroppedImport:vi.fn(async()=>undefined)};
-    try{
-      const result=await importDroppedMediaFiles({projectId:'cloud',projectTitle:'P',files:[new File(['data'],'folder')],
-        folderTarget:{projectId:'native',stillCurrent:()=>current,allowUnboundLegacy:true},client,originalAssetCache:cache,
-        onProgress:()=>{current=false;}});
-      expect(result).toMatchObject({assets:[],cancelled:true});
-      expect(client.importDroppedAsset).not.toHaveBeenCalled();expect(cache.putFromVerifiedDesktopImport).not.toHaveBeenCalled();
-      expect(invoke).toHaveBeenCalledWith('desktop.media.asset.revoke-dropped',{ticketIds:[ticket.id]});
-    }finally{vi.unstubAllGlobals();}
-  });
-  it.each(['ready','unavailable'] as const)('stops scoped legacy submission when the same project is no longer authoritatively unbound (%s)',async(kind)=>{
-    const tickets=[{kind:'local-file' as const,id:'first',displayName:'first.wav',mediaKind:'audio' as const,mimeType:'audio/wav',sourceIndex:0},
-      {kind:'local-file' as const,id:'second',displayName:'second.wav',mediaKind:'audio' as const,mimeType:'audio/wav',sourceIndex:0}];
-    const batch={tickets,folderDepth:1 as const,folderCount:1};
-    let disposition:{kind:'unbound'}|{kind:'ready';revision:string}|{kind:'unavailable'}={kind:'unbound'};
-    const invoke=vi.fn(async(channel:string,payload:Record<string,unknown>):Promise<unknown>=>{
-      if(channel==='desktop.media.project.folder.import-stream'){
-        expect(payload.projectId).toBe('native');
-        return disposition;
-      }
-      if(channel==='desktop.media.asset.revoke-dropped')return {revoked:true};
-      throw new Error('Unexpected channel '+channel);
+  it('explicit unbound fallback rechecks the folder target before legacy metadata and import', async () => {
+    const ticket = {
+      kind: 'local-file' as const,
+      id: 'legacy-ticket',
+      displayName: 'child.wav',
+      mediaKind: 'audio' as const,
+      mimeType: 'audio/wav',
+      sourceIndex: 0,
+    };
+    const batch = { tickets: [ticket], folderDepth: 1 as const, folderCount: 1 };
+    const invoke = vi.fn(async (channel: string) =>
+      channel === 'desktop.media.project.folder.import-stream'
+        ? { kind: 'unbound' }
+        : { revoked: true },
+    );
+    vi.stubGlobal('window', {
+      location: { origin: 'joy-media-app://renderer' },
+      joyDesktop: {
+        channels: [
+          'desktop.media.project.folder.import-stream',
+          'desktop.media.project.folder.import-dropped',
+          'desktop.media.project.folder.preview',
+          'desktop.media.project.folder.preview.release',
+        ],
+        invoke,
+        importDroppedFiles: async () => batch,
+      },
     });
-    vi.stubGlobal('window',{location:{origin:'joy-media-app://renderer'},joyDesktop:{channels:['desktop.media.project.folder.import-stream',
-      'desktop.media.project.folder.import-dropped','desktop.media.project.folder.preview','desktop.media.project.folder.preview.release'],invoke,importDroppedFiles:async()=>batch}});
-    const cache={putFromVerifiedDesktopImport:vi.fn(async()=>undefined)};
-    const imported=browserAsset({id:'legacy-first',kind:'audio',displayName:'first.wav',sha256:'a'.repeat(64),bytes:4,
-      descriptor:{mimeType:'audio/wav'},locations:[]});
-    const client={ensureProject:vi.fn(async()=>undefined),importDroppedAsset:vi.fn(async()=>imported),cancelDroppedImport:vi.fn(async()=>undefined)};
-    const onImported=vi.fn(async()=>{disposition=kind==='ready'?{kind,revision:'r1'}:{kind};});
-    try{
-      const result=await importDroppedMediaFiles({projectId:'cloud',projectTitle:'P',files:[new File(['data'],'folder')],
-        folderTarget:{projectId:'native',stillCurrent:()=>true,allowUnboundLegacy:true},client,originalAssetCache:cache,onImported});
-      expect(client.importDroppedAsset).toHaveBeenCalledExactlyOnceWith('cloud','first',{mimeType:'audio/wav'});
-      expect(onImported).toHaveBeenCalledOnce();
-      expect(result).toMatchObject({assets:[],cancelled:true,failures:[
-        {displayName:'second.wav',message:expect.stringContaining('no shared library fallback')},
-        {displayName:'first.wav',message:'Import stopped; an asset registration or library entry may remain'},
-      ]});
-      expect(invoke.mock.calls.filter(([channel])=>channel==='desktop.media.project.folder.import-stream')).toHaveLength(3);
-      expect(invoke).toHaveBeenCalledWith('desktop.media.asset.revoke-dropped',{ticketIds:['first','second']});
+    let current = true;
+    const cache = { putFromVerifiedDesktopImport: vi.fn(async () => undefined) };
+    const client = {
+      ensureProject: vi.fn(async () => undefined),
+      importDroppedAsset: vi.fn(),
+      cancelDroppedImport: vi.fn(async () => undefined),
+    };
+    try {
+      const result = await importDroppedMediaFiles({
+        projectId: 'cloud',
+        projectTitle: 'P',
+        files: [new File(['data'], 'folder')],
+        folderTarget: {
+          projectId: 'native',
+          stillCurrent: () => current,
+          allowUnboundLegacy: true,
+        },
+        client,
+        originalAssetCache: cache,
+        onProgress: () => {
+          current = false;
+        },
+      });
+      expect(result).toMatchObject({ assets: [], cancelled: true });
+      expect(client.importDroppedAsset).not.toHaveBeenCalled();
       expect(cache.putFromVerifiedDesktopImport).not.toHaveBeenCalled();
-    }finally{vi.unstubAllGlobals();}
+      expect(invoke).toHaveBeenCalledWith('desktop.media.asset.revoke-dropped', {
+        ticketIds: [ticket.id],
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
-
-  it('retains a confirmed folder asset when a later ticket fails without publication',async()=>{
-    const tickets=[{kind:'local-file' as const,id:'first',displayName:'first.wav',mediaKind:'audio' as const,mimeType:'audio/wav',sourceIndex:0},
-      {kind:'local-file' as const,id:'second',displayName:'second.wav',mediaKind:'audio' as const,mimeType:'audio/wav',sourceIndex:0}];
-    const batch={tickets,folderDepth:1 as const,folderCount:1};
-    const assetId='folder-import-'+'a'.repeat(32),sha256='b'.repeat(64);
-    const invoke=vi.fn(async(channel:string,payload:Record<string,unknown>):Promise<unknown>=>{
-      if(channel==='desktop.media.project.folder.import-stream')return {kind:'ready',revision:'r1'};
-      if(channel==='desktop.media.project.folder.import-dropped'){
-        if(payload.ticketId==='second')throw new Error('Stale saved revision');
-        return {id:assetId,kind:'audio',displayName:'first.wav',sha256,bytes:4,descriptor:{mimeType:'audio/wav'},folderRevision:'r1',deduplicated:false};
+  it.each(['ready', 'unavailable'] as const)(
+    'stops scoped legacy submission when the same project is no longer authoritatively unbound (%s)',
+    async (kind) => {
+      const tickets = [
+        {
+          kind: 'local-file' as const,
+          id: 'first',
+          displayName: 'first.wav',
+          mediaKind: 'audio' as const,
+          mimeType: 'audio/wav',
+          sourceIndex: 0,
+        },
+        {
+          kind: 'local-file' as const,
+          id: 'second',
+          displayName: 'second.wav',
+          mediaKind: 'audio' as const,
+          mimeType: 'audio/wav',
+          sourceIndex: 0,
+        },
+      ];
+      const batch = { tickets, folderDepth: 1 as const, folderCount: 1 };
+      let disposition:
+        { kind: 'unbound' } | { kind: 'ready'; revision: string } | { kind: 'unavailable' } = {
+        kind: 'unbound',
+      };
+      const invoke = vi.fn(
+        async (channel: string, payload: Record<string, unknown>): Promise<unknown> => {
+          if (channel === 'desktop.media.project.folder.import-stream') {
+            expect(payload.projectId).toBe('native');
+            return disposition;
+          }
+          if (channel === 'desktop.media.asset.revoke-dropped') return { revoked: true };
+          throw new Error('Unexpected channel ' + channel);
+        },
+      );
+      vi.stubGlobal('window', {
+        location: { origin: 'joy-media-app://renderer' },
+        joyDesktop: {
+          channels: [
+            'desktop.media.project.folder.import-stream',
+            'desktop.media.project.folder.import-dropped',
+            'desktop.media.project.folder.preview',
+            'desktop.media.project.folder.preview.release',
+          ],
+          invoke,
+          importDroppedFiles: async () => batch,
+        },
+      });
+      const cache = { putFromVerifiedDesktopImport: vi.fn(async () => undefined) };
+      const imported = browserAsset({
+        id: 'legacy-first',
+        kind: 'audio',
+        displayName: 'first.wav',
+        sha256: 'a'.repeat(64),
+        bytes: 4,
+        descriptor: { mimeType: 'audio/wav' },
+        locations: [],
+      });
+      const client = {
+        ensureProject: vi.fn(async () => undefined),
+        importDroppedAsset: vi.fn(async () => imported),
+        cancelDroppedImport: vi.fn(async () => undefined),
+      };
+      const onImported = vi.fn(async () => {
+        disposition = kind === 'ready' ? { kind, revision: 'r1' } : { kind };
+      });
+      try {
+        const result = await importDroppedMediaFiles({
+          projectId: 'cloud',
+          projectTitle: 'P',
+          files: [new File(['data'], 'folder')],
+          folderTarget: { projectId: 'native', stillCurrent: () => true, allowUnboundLegacy: true },
+          client,
+          originalAssetCache: cache,
+          onImported,
+        });
+        expect(client.importDroppedAsset).toHaveBeenCalledExactlyOnceWith('cloud', 'first', {
+          mimeType: 'audio/wav',
+        });
+        expect(onImported).toHaveBeenCalledOnce();
+        expect(result).toMatchObject({
+          assets: [],
+          cancelled: true,
+          failures: [
+            {
+              displayName: 'second.wav',
+              message: expect.stringContaining('no shared library fallback'),
+            },
+            {
+              displayName: 'first.wav',
+              message: 'Import stopped; an asset registration or library entry may remain',
+            },
+          ],
+        });
+        expect(
+          invoke.mock.calls.filter(
+            ([channel]) => channel === 'desktop.media.project.folder.import-stream',
+          ),
+        ).toHaveLength(3);
+        expect(invoke).toHaveBeenCalledWith('desktop.media.asset.revoke-dropped', {
+          ticketIds: ['first', 'second'],
+        });
+        expect(cache.putFromVerifiedDesktopImport).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
       }
-      if(channel==='desktop.media.asset.revoke-dropped')return {revoked:true};
-      throw new Error('Unexpected channel');
+    },
+  );
+
+  it('retains a confirmed folder asset when a later ticket fails without publication', async () => {
+    const tickets = [
+      {
+        kind: 'local-file' as const,
+        id: 'first',
+        displayName: 'first.wav',
+        mediaKind: 'audio' as const,
+        mimeType: 'audio/wav',
+        sourceIndex: 0,
+      },
+      {
+        kind: 'local-file' as const,
+        id: 'second',
+        displayName: 'second.wav',
+        mediaKind: 'audio' as const,
+        mimeType: 'audio/wav',
+        sourceIndex: 0,
+      },
+    ];
+    const batch = { tickets, folderDepth: 1 as const, folderCount: 1 };
+    const assetId = 'folder-import-' + 'a'.repeat(32),
+      sha256 = 'b'.repeat(64);
+    const invoke = vi.fn(
+      async (channel: string, payload: Record<string, unknown>): Promise<unknown> => {
+        if (channel === 'desktop.media.project.folder.import-stream')
+          return { kind: 'ready', revision: 'r1' };
+        if (channel === 'desktop.media.project.folder.import-dropped') {
+          if (payload.ticketId === 'second') throw new Error('Stale saved revision');
+          return {
+            id: assetId,
+            kind: 'audio',
+            displayName: 'first.wav',
+            sha256,
+            bytes: 4,
+            descriptor: { mimeType: 'audio/wav' },
+            folderRevision: 'r1',
+            deduplicated: false,
+          };
+        }
+        if (channel === 'desktop.media.asset.revoke-dropped') return { revoked: true };
+        throw new Error('Unexpected channel');
+      },
+    );
+    vi.stubGlobal('window', {
+      location: { origin: 'joy-media-app://renderer' },
+      joyDesktop: {
+        channels: [
+          'desktop.media.project.folder.import-stream',
+          'desktop.media.project.folder.import-dropped',
+          'desktop.media.project.folder.preview',
+          'desktop.media.project.folder.preview.release',
+        ],
+        invoke,
+        importDroppedFiles: async () => batch,
+      },
     });
-    vi.stubGlobal('window',{location:{origin:'joy-media-app://renderer'},joyDesktop:{channels:['desktop.media.project.folder.import-stream',
-      'desktop.media.project.folder.import-dropped','desktop.media.project.folder.preview','desktop.media.project.folder.preview.release'],
-      invoke,importDroppedFiles:async()=>batch}});
-    const cache={putFromVerifiedDesktopImport:vi.fn(async()=>undefined)};
-    try{
-      const result=await importDroppedMediaFiles({projectId:'cloud',projectTitle:'P',files:[new File(['data'],'folder')],
-        folderTarget:{projectId:'native',stillCurrent:()=>true},originalAssetCache:cache});
-      expect(result?.assets).toMatchObject([{id:assetId,sha256}]);
-      expect(result?.folderReceipts).toMatchObject([{assetId,revision:'r1',asset:{id:assetId,sha256}}]);
-      expect(result?.failures).toEqual([{displayName:'second.wav',message:'Stale saved revision'}]);
-      expect(result?.cancelled).toBe(false);expect(cache.putFromVerifiedDesktopImport).not.toHaveBeenCalled();
-    }finally{vi.unstubAllGlobals();}
+    const cache = { putFromVerifiedDesktopImport: vi.fn(async () => undefined) };
+    try {
+      const result = await importDroppedMediaFiles({
+        projectId: 'cloud',
+        projectTitle: 'P',
+        files: [new File(['data'], 'folder')],
+        folderTarget: { projectId: 'native', stillCurrent: () => true },
+        originalAssetCache: cache,
+      });
+      expect(result?.assets).toMatchObject([{ id: assetId, sha256 }]);
+      expect(result?.folderReceipts).toMatchObject([
+        { assetId, revision: 'r1', asset: { id: assetId, sha256 } },
+      ]);
+      expect(result?.failures).toEqual([
+        { displayName: 'second.wav', message: 'Stale saved revision' },
+      ]);
+      expect(result?.cancelled).toBe(false);
+      expect(cache.putFromVerifiedDesktopImport).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
   it('does not request tickets or start imports when already cancelled', async () => {
     const dropped = installDroppedFileBridge(batch);
@@ -779,10 +1253,12 @@ describe('importDroppedMediaFiles', () => {
       expect(result).toMatchObject({
         assets: [],
         cancelled: true,
-        failures: [{
-          displayName: 'clip.mp4',
-          message: 'Import stopped; an asset registration or library entry may remain',
-        }],
+        failures: [
+          {
+            displayName: 'clip.mp4',
+            message: 'Import stopped; an asset registration or library entry may remain',
+          },
+        ],
       });
       expect(cancelDroppedImport).toHaveBeenCalledWith(ticket.id);
       expect(cache.putFromVerifiedDesktopImport).not.toHaveBeenCalled();
@@ -823,15 +1299,19 @@ describe('importDroppedMediaFiles', () => {
 
       await importStarted;
       controller.abort();
-      rejectImport(new Error('Import cancelled; an asset registration or library entry may remain'));
+      rejectImport(
+        new Error('Import cancelled; an asset registration or library entry may remain'),
+      );
 
       expect(await importing).toMatchObject({
         assets: [],
         cancelled: true,
-        failures: [{
-          displayName: 'clip.mp4',
-          message: 'Import stopped; an asset registration or library entry may remain',
-        }],
+        failures: [
+          {
+            displayName: 'clip.mp4',
+            message: 'Import stopped; an asset registration or library entry may remain',
+          },
+        ],
       });
       expect(cache.putFromVerifiedDesktopImport).not.toHaveBeenCalled();
     } finally {

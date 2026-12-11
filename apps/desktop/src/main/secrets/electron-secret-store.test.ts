@@ -131,7 +131,12 @@ describe('createElectronSecretStore', () => {
 
     // Subprocess CLI args scrubbing via scrubElectronProcessArgs leaves zero raw secrets
     const scrubbed = scrubElectronProcessArgs(
-      ['worker', '-H', 'Authorization: Bearer xai-oauth-token-1234567890', '--api-key=sk-proj-openai-live-987654321'],
+      [
+        'worker',
+        '-H',
+        'Authorization: Bearer xai-oauth-token-1234567890',
+        '--api-key=sk-proj-openai-live-987654321',
+      ],
       store1,
     );
     expect(scrubbed).toEqual([

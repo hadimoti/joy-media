@@ -426,9 +426,7 @@ describe('SpeechGenerationPanel', () => {
     const generatedRequest = onGenerate.mock.calls[0]?.[0];
     expect(generatedRequest?.route).toBe('local');
     expect(
-      generatedRequest?.route === 'local'
-        ? generatedRequest.options.referenceAssetId
-        : undefined,
+      generatedRequest?.route === 'local' ? generatedRequest.options.referenceAssetId : undefined,
     ).toBeUndefined();
   });
 
@@ -573,7 +571,10 @@ describe('SpeechGenerationPanel', () => {
       }),
     );
 
-    await setValue(view.querySelector<HTMLSelectElement>('select[name="speechRoute"]')!, 'configured-provider');
+    await setValue(
+      view.querySelector<HTMLSelectElement>('select[name="speechRoute"]')!,
+      'configured-provider',
+    );
     await setValue(view.querySelector<HTMLSelectElement>('select[name="language"]')!, 'fa-IR');
     const profileSelect = view.querySelector<HTMLSelectElement>('select[name="providerProfile"]')!;
     expect([...profileSelect.options].map((option) => option.value)).toContain(active.id);
@@ -612,9 +613,7 @@ describe('SpeechGenerationPanel', () => {
       bound: true,
       state: 'active',
     };
-    const view = await render(
-      makeProps({ onLoadConfiguredProfiles: async () => [active] }),
-    );
+    const view = await render(makeProps({ onLoadConfiguredProfiles: async () => [active] }));
     await setValue(
       view.querySelector<HTMLSelectElement>('select[name="speechRoute"]')!,
       'configured-provider',
@@ -751,7 +750,10 @@ describe('SpeechGenerationPanel', () => {
 
     expect(onGenerate).toHaveBeenCalledTimes(1);
     const request = onGenerate.mock.calls[0]?.[0];
-    expect(request).toMatchObject({ route: 'local', options: { referenceAssetId: 'asset-voice-one' } });
+    expect(request).toMatchObject({
+      route: 'local',
+      options: { referenceAssetId: 'asset-voice-one' },
+    });
     expect(view.textContent).toContain('Generating');
     await clickButton('Cancel generation');
     expect(view.textContent).toContain('Cancellation requested. Check Jobs for the final status.');

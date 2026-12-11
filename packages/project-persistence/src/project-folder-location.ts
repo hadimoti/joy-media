@@ -17,9 +17,24 @@ import {
   rmSync,
   writeSync,
 } from 'node:fs';
-import { basename, isAbsolute, join, normalize, parse, posix, relative, resolve, sep, win32 } from 'node:path';
+import {
+  basename,
+  isAbsolute,
+  join,
+  normalize,
+  parse,
+  posix,
+  relative,
+  resolve,
+  sep,
+  win32,
+} from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { folderError, MAX_FOLDER_ORIGINAL_BYTES, type FolderResult } from './project-folder-contract.js';
+import {
+  folderError,
+  MAX_FOLDER_ORIGINAL_BYTES,
+  type FolderResult,
+} from './project-folder-contract.js';
 import type { ProjectDocumentBundle } from './project-package.js';
 import {
   rewriteProjectBundleIdentity,
@@ -68,13 +83,21 @@ export function selectProjectFoldersDirectory(input: ProjectFolderLocationInput)
   }
   if (!fullyQualified(input.documentsDirectory) || !fullyQualified(input.homeDirectory))
     throw new Error('Documents and home paths must be absolute');
-  const comparable = (value: string): string => input.platform === 'win32' ? value.toLowerCase() : value;
+  const comparable = (value: string): string =>
+    input.platform === 'win32' ? value.toLowerCase() : value;
   const documents = comparable(path.normalize(input.documentsDirectory));
-  const synced = input.oneDriveRoots.filter(root => root.trim() !== '').some(root => {
-    if (!fullyQualified(root)) return false;
-    const relativePath = path.relative(comparable(path.normalize(root)), documents);
-    return relativePath === '' || (!path.isAbsolute(relativePath) && relativePath !== '..' && !relativePath.startsWith('..' + path.sep));
-  });
+  const synced = input.oneDriveRoots
+    .filter((root) => root.trim() !== '')
+    .some((root) => {
+      if (!fullyQualified(root)) return false;
+      const relativePath = path.relative(comparable(path.normalize(root)), documents);
+      return (
+        relativePath === '' ||
+        (!path.isAbsolute(relativePath) &&
+          relativePath !== '..' &&
+          !relativePath.startsWith('..' + path.sep))
+      );
+    });
   return path.join(synced ? input.homeDirectory : input.documentsDirectory, 'JOY Projects');
 }
 
@@ -171,7 +194,9 @@ export function validateProjectFolderSegment(segment: string): boolean {
   return true;
 }
 
-function splitAndValidateAbsolutePath(rawPath: string): FolderResult<{ root: string; segments: string[] }> {
+function splitAndValidateAbsolutePath(
+  rawPath: string,
+): FolderResult<{ root: string; segments: string[] }> {
   if (typeof rawPath !== 'string' || rawPath.length === 0 || rawPath.length > 32767) {
     return folderError('invalid-input', 'Path must be a non-empty string');
   }
@@ -260,7 +285,10 @@ function walkAncestorsNoSymlink(
       return folderError('unsafe-path', 'Could not canonicalize path');
     }
     if (comparablePath(realNext) !== comparablePath(resolve(next))) {
-      return folderError('unsafe-path', 'Path resolves through an unexpected alias or reparse point');
+      return folderError(
+        'unsafe-path',
+        'Path resolves through an unexpected alias or reparse point',
+      );
     }
     current = realNext;
   }
@@ -371,7 +399,9 @@ export function validateProjectFolderBoundaryPath(
     }
   }
   const canonicalPath =
-    remainingSegments.length === 0 ? existingAncestor : join(existingAncestor, ...remainingSegments);
+    remainingSegments.length === 0
+      ? existingAncestor
+      : join(existingAncestor, ...remainingSegments);
 
   const rel = relative(comparablePath(canonicalRoot), comparablePath(canonicalPath));
   if (isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep)) {
@@ -380,7 +410,10 @@ export function validateProjectFolderBoundaryPath(
   if (options.allowRootSelf !== true && rel === '') {
     return folderError('unsafe-path', 'Target path cannot be the authorized projects root itself');
   }
-  if (options.requireJoyprojSuffix !== false && !basename(canonicalPath).toLowerCase().endsWith('.joyproj')) {
+  if (
+    options.requireJoyprojSuffix !== false &&
+    !basename(canonicalPath).toLowerCase().endsWith('.joyproj')
+  ) {
     return folderError('invalid-input', 'Expected a .joyproj folder name');
   }
   if (remainingSegments.length === 0) {
@@ -449,7 +482,10 @@ function sha256FileVerified(filePath: string): { readonly sha256: string; readon
   }
 }
 
-function copyFileVerifiedSync(srcFile: string, dstFile: string): { readonly sha256: string; readonly bytes: number } {
+function copyFileVerifiedSync(
+  srcFile: string,
+  dstFile: string,
+): { readonly sha256: string; readonly bytes: number } {
   const sourceStat = lstatSync(srcFile);
   if (sourceStat.isSymbolicLink() || !sourceStat.isFile()) {
     throw new Error('Refusing symlinked source file');
@@ -575,9 +611,10 @@ async function verifyClosedProjectFolder(
   folderPath: string,
   expectedProjectId?: string,
 ): Promise<FolderResult<VerifiedFolderPreflight>> {
-  const opened = expectedProjectId === undefined
-    ? await openProjectFolderDiscover(folderPath, 'read-only')
-    : await openProjectFolder(folderPath, expectedProjectId, 'read-only');
+  const opened =
+    expectedProjectId === undefined
+      ? await openProjectFolderDiscover(folderPath, 'read-only')
+      : await openProjectFolder(folderPath, expectedProjectId, 'read-only');
   if (!opened.ok) return opened;
   const handle = opened.value;
   try {
@@ -585,7 +622,9 @@ async function verifyClosedProjectFolder(
     if (!binding.ok) return binding;
     const inspected = await withProjectFolderOperation(handle, handle.projectId, false, (db) => {
       const assetRows = db
-        .prepare('SELECT asset_id, sha256, bytes, relative_path FROM joy_folder_assets ORDER BY asset_id ASC')
+        .prepare(
+          'SELECT asset_id, sha256, bytes, relative_path FROM joy_folder_assets ORDER BY asset_id ASC',
+        )
         .all() as Array<{
         readonly asset_id: string;
         readonly sha256: string;
@@ -615,8 +654,9 @@ async function verifyClosedProjectFolder(
         }
       }
       const hasHeads =
-        db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'project_heads'").get() !==
-        undefined;
+        db
+          .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'project_heads'")
+          .get() !== undefined;
       let revision: string | null = null;
       let title: string | null = null;
       let lifecycleState: 'active' | 'trashed' | 'unsupported' | 'missing' = 'missing';
@@ -635,8 +675,11 @@ async function verifyClosedProjectFolder(
       }
       if (title === null) {
         const hasProfile =
-          db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'joy_folder_profile'").get() !==
-          undefined;
+          db
+            .prepare(
+              "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'joy_folder_profile'",
+            )
+            .get() !== undefined;
         if (hasProfile) {
           const profile = db
             .prepare('SELECT display_name FROM joy_folder_profile WHERE project_id = ?')
@@ -693,17 +736,23 @@ function updateFolderDisplayTitleInDatabase(
     db.exec('PRAGMA busy_timeout = 5000');
     db.exec('PRAGMA foreign_keys = ON');
     const hasHeads =
-      db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'project_heads'").get() !==
-      undefined;
+      db
+        .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'project_heads'")
+        .get() !== undefined;
     if (hasHeads) {
       const lifecycle = readSavedProjectLifecycleFromDatabase(db, projectId);
       if (lifecycle.kind === 'found') {
         if (lifecycle.state !== 'active') {
-          return folderError('wrong-project', 'Cannot rename a trashed or unsupported project folder');
+          return folderError(
+            'wrong-project',
+            'Cannot rename a trashed or unsupported project folder',
+          );
         }
         const prevMs = Date.parse(lifecycle.head.bundle.visual.updatedAt);
         const nowMs = Date.now();
-        const updatedAt = new Date(Number.isFinite(prevMs) ? Math.max(nowMs, prevMs + 1) : nowMs).toISOString();
+        const updatedAt = new Date(
+          Number.isFinite(prevMs) ? Math.max(nowMs, prevMs + 1) : nowMs,
+        ).toISOString();
         const nextBundle = {
           ...lifecycle.head.bundle,
           visual: {
@@ -731,20 +780,20 @@ function updateFolderDisplayTitleInDatabase(
       }
     }
     const hasDocuments =
-      db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'project_documents'").get() !==
-      undefined;
+      db
+        .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'project_documents'")
+        .get() !== undefined;
     if (hasDocuments) {
       const docRow = db
         .prepare('SELECT revision_id, document_json FROM project_documents WHERE project_id = ?')
-        .get(projectId) as { readonly revision_id: string; readonly document_json: string } | undefined;
+        .get(projectId) as
+        { readonly revision_id: string; readonly document_json: string } | undefined;
       if (docRow !== undefined) {
         const parsedDoc = JSON.parse(docRow.document_json) as Record<string, unknown>;
         const updatedDoc = { ...parsedDoc, title: newTitle };
-        db.prepare('UPDATE project_documents SET document_json = ?, updated_at = ? WHERE project_id = ?').run(
-          JSON.stringify(updatedDoc),
-          new Date().toISOString(),
-          projectId,
-        );
+        db.prepare(
+          'UPDATE project_documents SET document_json = ?, updated_at = ? WHERE project_id = ?',
+        ).run(JSON.stringify(updatedDoc), new Date().toISOString(), projectId);
       }
     }
     db.exec(
@@ -755,7 +804,8 @@ function updateFolderDisplayTitleInDatabase(
     ).run(projectId, newTitle, new Date().toISOString());
 
     db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
-    const check = db.prepare('PRAGMA quick_check').get() as { readonly quick_check?: string } | undefined;
+    const check = db.prepare('PRAGMA quick_check').get() as
+      { readonly quick_check?: string } | undefined;
     if (check?.quick_check !== 'ok') {
       return folderError('damaged', 'Project database failed integrity check after rename');
     }
@@ -855,22 +905,30 @@ export async function renameProjectFolder(
   if (!validTitle.ok) return validTitle;
   const title = validTitle.value;
 
-  const sourceBoundary = validateProjectFolderBoundaryPath(options.sourceFolder, options.projectsRoot, {
-    requireExists: true,
-    requireNoNestedSymlinks: true,
-    requireJoyprojSuffix: true,
-  });
+  const sourceBoundary = validateProjectFolderBoundaryPath(
+    options.sourceFolder,
+    options.projectsRoot,
+    {
+      requireExists: true,
+      requireNoNestedSymlinks: true,
+      requireJoyprojSuffix: true,
+    },
+  );
   if (!sourceBoundary.ok) return sourceBoundary;
   const sourceCanonical = sourceBoundary.value.canonicalPath;
   const rootCanonical = sourceBoundary.value.canonicalRoot;
 
   const preflight = await verifyClosedProjectFolder(sourceCanonical, options.expectedProjectId);
   if (!preflight.ok) return preflight;
-  if (preflight.value.lifecycleState === 'trashed' || preflight.value.lifecycleState === 'unsupported') {
+  if (
+    preflight.value.lifecycleState === 'trashed' ||
+    preflight.value.lifecycleState === 'unsupported'
+  ) {
     return folderError('wrong-project', 'Cannot rename a trashed or unsupported project folder');
   }
 
-  const folderName = options.targetFolderName ?? projectFolderName(title, preflight.value.projectId);
+  const folderName =
+    options.targetFolderName ?? projectFolderName(title, preflight.value.projectId);
   const validFolderName = validateTargetFolderName(folderName);
   if (!validFolderName.ok) return validFolderName;
 
@@ -899,7 +957,10 @@ export async function renameProjectFolder(
           return folderError('recovery', 'Project has a pending creation or migration operation');
         }
         if (disp.kind === 'trashed') {
-          return folderError('wrong-project', 'Cannot rename a trashed project folder; restore it first');
+          return folderError(
+            'wrong-project',
+            'Cannot rename a trashed project folder; restore it first',
+          );
         }
         if (disp.kind === 'bound') {
           if (
@@ -907,7 +968,10 @@ export async function renameProjectFolder(
             disp.record.binding === undefined ||
             !sameProjectFolderBinding(disp.record.binding, preflight.value.binding)
           ) {
-            return folderError('changed', 'Catalog binding does not match the source project folder');
+            return folderError(
+              'changed',
+              'Catalog binding does not match the source project folder',
+            );
           }
           catalogBoundBefore = true;
         } else if (options.requireCatalogEntry === true) {
@@ -960,13 +1024,21 @@ export async function renameProjectFolder(
       moved = relocated.value;
     }
 
-    const updated = updateFolderDisplayTitleInDatabase(destinationCanonical, preflight.value.projectId, title);
+    const updated = updateFolderDisplayTitleInDatabase(
+      destinationCanonical,
+      preflight.value.projectId,
+      title,
+    );
     if (!updated.ok) {
       rollbackRename();
       return updated;
     }
 
-    const verifiedAfter = await openProjectFolder(destinationCanonical, preflight.value.projectId, 'read-only');
+    const verifiedAfter = await openProjectFolder(
+      destinationCanonical,
+      preflight.value.projectId,
+      'read-only',
+    );
     if (!verifiedAfter.ok) {
       rollbackRename();
       return verifiedAfter;
@@ -984,7 +1056,10 @@ export async function renameProjectFolder(
       await verifiedAfter.value.close();
     }
 
-    if (options.catalogPath !== undefined && (catalogBoundBefore || options.requireCatalogEntry === true)) {
+    if (
+      options.catalogPath !== undefined &&
+      (catalogBoundBefore || options.requireCatalogEntry === true)
+    ) {
       try {
         const catalog = new SqliteProjectFolderCatalog(options.catalogPath);
         try {
@@ -1008,7 +1083,10 @@ export async function renameProjectFolder(
         }
       } catch {
         rollbackRename();
-        return folderError('changed', 'Catalog update failed; project folder rename was rolled back');
+        return folderError(
+          'changed',
+          'Catalog update failed; project folder rename was rolled back',
+        );
       }
     }
 
@@ -1046,25 +1124,36 @@ export async function renameProjectFolder(
 export async function moveProjectFolder(
   options: MoveProjectFolderOptions,
 ): Promise<FolderResult<RelocatedProjectFolder>> {
-  const sourceBoundary = validateProjectFolderBoundaryPath(options.sourceFolder, options.sourceProjectsRoot, {
-    requireExists: true,
-    requireNoNestedSymlinks: true,
-    requireJoyprojSuffix: true,
-  });
+  const sourceBoundary = validateProjectFolderBoundaryPath(
+    options.sourceFolder,
+    options.sourceProjectsRoot,
+    {
+      requireExists: true,
+      requireNoNestedSymlinks: true,
+      requireJoyprojSuffix: true,
+    },
+  );
   if (!sourceBoundary.ok) return sourceBoundary;
   const sourceCanonical = sourceBoundary.value.canonicalPath;
 
   const preflight = await verifyClosedProjectFolder(sourceCanonical, options.expectedProjectId);
   if (!preflight.ok) return preflight;
-  if (preflight.value.lifecycleState === 'trashed' || preflight.value.lifecycleState === 'unsupported') {
+  if (
+    preflight.value.lifecycleState === 'trashed' ||
+    preflight.value.lifecycleState === 'unsupported'
+  ) {
     return folderError('wrong-project', 'Cannot move a trashed or unsupported project folder');
   }
 
-  const targetRootCheck = validateProjectFolderBoundaryPath(options.targetProjectsRoot, options.targetProjectsRoot, {
-    allowRootSelf: true,
-    requireExists: true,
-    requireJoyprojSuffix: false,
-  });
+  const targetRootCheck = validateProjectFolderBoundaryPath(
+    options.targetProjectsRoot,
+    options.targetProjectsRoot,
+    {
+      allowRootSelf: true,
+      requireExists: true,
+      requireJoyprojSuffix: false,
+    },
+  );
   if (!targetRootCheck.ok) return targetRootCheck;
   const targetRootCanonical = targetRootCheck.value.canonicalPath;
 
@@ -1073,15 +1162,22 @@ export async function moveProjectFolder(
   if (!validFolderName.ok) return validFolderName;
 
   const destinationCandidate = join(targetRootCanonical, validFolderName.value);
-  const destBoundary = validateProjectFolderBoundaryPath(destinationCandidate, targetRootCanonical, {
-    requireExists: false,
-    requireJoyprojSuffix: true,
-  });
+  const destBoundary = validateProjectFolderBoundaryPath(
+    destinationCandidate,
+    targetRootCanonical,
+    {
+      requireExists: false,
+      requireJoyprojSuffix: true,
+    },
+  );
   if (!destBoundary.ok) return destBoundary;
   const destinationCanonical = destBoundary.value.canonicalPath;
 
   if (isSameOrDescendant(destinationCanonical, sourceCanonical)) {
-    return folderError('unsafe-path', 'Cannot move a project folder into itself or its own descendant');
+    return folderError(
+      'unsafe-path',
+      'Cannot move a project folder into itself or its own descendant',
+    );
   }
   if (existsNoFollow(destinationCanonical)) {
     return folderError('exists', 'Destination project folder already exists');
@@ -1097,7 +1193,10 @@ export async function moveProjectFolder(
           return folderError('recovery', 'Project has a pending creation or migration operation');
         }
         if (disp.kind === 'trashed') {
-          return folderError('wrong-project', 'Cannot move a trashed project folder; restore it first');
+          return folderError(
+            'wrong-project',
+            'Cannot move a trashed project folder; restore it first',
+          );
         }
         if (disp.kind === 'bound') {
           if (
@@ -1105,7 +1204,10 @@ export async function moveProjectFolder(
             disp.record.binding === undefined ||
             !sameProjectFolderBinding(disp.record.binding, preflight.value.binding)
           ) {
-            return folderError('changed', 'Catalog binding does not match the source project folder');
+            return folderError(
+              'changed',
+              'Catalog binding does not match the source project folder',
+            );
           }
           catalogBoundBefore = true;
         } else if (options.requireCatalogEntry === true) {
@@ -1128,7 +1230,11 @@ export async function moveProjectFolder(
   if (!relocated.ok) return relocated;
   const moved = relocated.value;
 
-  const verifiedAfter = await openProjectFolder(destinationCanonical, preflight.value.projectId, 'read-only');
+  const verifiedAfter = await openProjectFolder(
+    destinationCanonical,
+    preflight.value.projectId,
+    'read-only',
+  );
   if (!verifiedAfter.ok) {
     moved.rollback();
     return verifiedAfter;
@@ -1146,7 +1252,10 @@ export async function moveProjectFolder(
     await verifiedAfter.value.close();
   }
 
-  if (options.catalogPath !== undefined && (catalogBoundBefore || options.requireCatalogEntry === true)) {
+  if (
+    options.catalogPath !== undefined &&
+    (catalogBoundBefore || options.requireCatalogEntry === true)
+  ) {
     try {
       const catalog = new SqliteProjectFolderCatalog(options.catalogPath);
       try {
@@ -1203,20 +1312,31 @@ export function rewriteStagedProjectDatabaseIdentity(
     const now = new Date().toISOString();
     db.exec('BEGIN IMMEDIATE');
     try {
-      db.prepare('UPDATE joy_folder_metadata SET project_id = ? WHERE project_id = ?').run(newProjectId, sourceProjectId);
+      db.prepare('UPDATE joy_folder_metadata SET project_id = ? WHERE project_id = ?').run(
+        newProjectId,
+        sourceProjectId,
+      );
       const hasCreation =
-        db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'joy_folder_creation'").get() !==
-        undefined;
+        db
+          .prepare(
+            "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'joy_folder_creation'",
+          )
+          .get() !== undefined;
       if (hasCreation) {
         db.exec('DELETE FROM joy_folder_creation');
         db.prepare('INSERT INTO joy_folder_creation VALUES (?, ?)').run(
           randomUUID(),
-          createHash('sha256').update(JSON.stringify({ sourceProjectId, newProjectId, newTitle }), 'utf8').digest('hex'),
+          createHash('sha256')
+            .update(JSON.stringify({ sourceProjectId, newProjectId, newTitle }), 'utf8')
+            .digest('hex'),
         );
       }
       const hasProfile =
-        db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'joy_folder_profile'").get() !==
-        undefined;
+        db
+          .prepare(
+            "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'joy_folder_profile'",
+          )
+          .get() !== undefined;
       if (hasProfile) {
         db.prepare(
           'UPDATE joy_folder_profile SET project_id = ?, display_name = ?, updated_at = ? WHERE project_id = ?',
@@ -1232,13 +1352,17 @@ export function rewriteStagedProjectDatabaseIdentity(
         'joy_folder_migration',
       ]) {
         const exists =
-          db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(transient) !== undefined;
+          db
+            .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?")
+            .get(transient) !== undefined;
         if (exists) {
           db.exec(`DELETE FROM ${transient}`);
         }
       }
       const sessionTables = db
-        .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name LIKE 'joy_code_session%'")
+        .prepare(
+          "SELECT name FROM sqlite_schema WHERE type = 'table' AND name LIKE 'joy_code_session%'",
+        )
         .all() as Array<{ readonly name: string }>;
       for (const tbl of sessionTables) {
         if (/^[a-z0-9_]+$/iu.test(tbl.name)) {
@@ -1247,38 +1371,50 @@ export function rewriteStagedProjectDatabaseIdentity(
       }
 
       const hasHeads =
-        db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'project_heads'").get() !== undefined;
+        db
+          .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'project_heads'")
+          .get() !== undefined;
       if (hasHeads) {
         const row = db
           .prepare('SELECT revision, bundle_json FROM project_heads WHERE project_id = ?')
-          .get(sourceProjectId) as { readonly revision: string; readonly bundle_json: string } | undefined;
+          .get(sourceProjectId) as
+          { readonly revision: string; readonly bundle_json: string } | undefined;
         if (row !== undefined) {
           const parsedBundle = JSON.parse(row.bundle_json) as Record<string, unknown>;
           const rewritten = rewriteProjectBundleIdentity(parsedBundle, newProjectId, {
             newTitle,
             timestamp: now,
           });
-          const idCheck = verifyCanonicalProjectIdPositions(rewritten as unknown as ProjectDocumentBundle, newProjectId);
+          const idCheck = verifyCanonicalProjectIdPositions(
+            rewritten as unknown as ProjectDocumentBundle,
+            newProjectId,
+          );
           if (!idCheck.ok) {
             throw new Error(idCheck.message);
           }
           resultingRevision = `revision-${randomUUID()}`;
-          db.prepare('UPDATE project_heads SET project_id = ?, revision = ?, bundle_json = ? WHERE project_id = ?').run(
-            newProjectId,
-            resultingRevision,
-            JSON.stringify(rewritten),
-            sourceProjectId,
-          );
+          db.prepare(
+            'UPDATE project_heads SET project_id = ?, revision = ?, bundle_json = ? WHERE project_id = ?',
+          ).run(newProjectId, resultingRevision, JSON.stringify(rewritten), sourceProjectId);
         }
       }
       const hasDocuments =
-        db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'project_documents'").get() !==
-        undefined;
+        db
+          .prepare(
+            "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'project_documents'",
+          )
+          .get() !== undefined;
       if (hasDocuments) {
         const docRow = db
-          .prepare('SELECT revision_id, document_json, look_instances_json FROM project_documents WHERE project_id = ?')
+          .prepare(
+            'SELECT revision_id, document_json, look_instances_json FROM project_documents WHERE project_id = ?',
+          )
           .get(sourceProjectId) as
-          | { readonly revision_id: string; readonly document_json: string; readonly look_instances_json: string | null }
+          | {
+              readonly revision_id: string;
+              readonly document_json: string;
+              readonly look_instances_json: string | null;
+            }
           | undefined;
         if (docRow !== undefined) {
           const parsedDoc = JSON.parse(docRow.document_json) as Record<string, unknown>;
@@ -1286,10 +1422,15 @@ export function rewriteStagedProjectDatabaseIdentity(
             docRow.look_instances_json !== null
               ? (JSON.parse(docRow.look_instances_json) as Record<string, unknown>)
               : null;
-          const rewrittenRow = rewriteProjectDocumentRowIdentity(parsedDoc, parsedLook, newProjectId, {
-            newTitle,
-            timestamp: now,
-          });
+          const rewrittenRow = rewriteProjectDocumentRowIdentity(
+            parsedDoc,
+            parsedLook,
+            newProjectId,
+            {
+              newTitle,
+              timestamp: now,
+            },
+          );
           db.prepare(
             'UPDATE project_documents SET project_id = ?, revision_id = ?, document_json = ?, look_instances_json = ?, updated_at = ? WHERE project_id = ?',
           ).run(
@@ -1303,8 +1444,11 @@ export function rewriteStagedProjectDatabaseIdentity(
         }
       }
       const hasSavedVersions =
-        db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'joy_saved_versions'").get() !==
-        undefined;
+        db
+          .prepare(
+            "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'joy_saved_versions'",
+          )
+          .get() !== undefined;
       if (hasSavedVersions) {
         const versionRows = db
           .prepare(
@@ -1339,13 +1483,15 @@ export function rewriteStagedProjectDatabaseIdentity(
         }
       }
       const hasExpirations =
-        db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'joy_saved_version_expirations'").get() !==
-        undefined;
+        db
+          .prepare(
+            "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'joy_saved_version_expirations'",
+          )
+          .get() !== undefined;
       if (hasExpirations) {
-        db.prepare('UPDATE joy_saved_version_expirations SET project_id = ? WHERE project_id = ?').run(
-          newProjectId,
-          sourceProjectId,
-        );
+        db.prepare(
+          'UPDATE joy_saved_version_expirations SET project_id = ? WHERE project_id = ?',
+        ).run(newProjectId, sourceProjectId);
       }
       db.exec('COMMIT');
     } catch (error) {
@@ -1353,7 +1499,8 @@ export function rewriteStagedProjectDatabaseIdentity(
       throw error;
     }
     db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
-    const check = db.prepare('PRAGMA quick_check').get() as { readonly quick_check?: string } | undefined;
+    const check = db.prepare('PRAGMA quick_check').get() as
+      { readonly quick_check?: string } | undefined;
     if (check?.quick_check !== 'ok') {
       throw new Error('Staged project database failed integrity check');
     }
@@ -1388,7 +1535,10 @@ function copyProjectPayloadEntries(srcDir: string, dstDir: string, skipRootFiles
           a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
         );
         for (const assetEntry of assetEntries) {
-          if (assetEntry.name.startsWith('.anchor.sqlite') || assetEntry.name.startsWith('.import-')) {
+          if (
+            assetEntry.name.startsWith('.anchor.sqlite') ||
+            assetEntry.name.startsWith('.import-')
+          ) {
             continue;
           }
           if (!validateProjectFolderSegment(assetEntry.name) || assetEntry.isSymbolicLink()) {
@@ -1423,11 +1573,15 @@ export async function duplicateProjectFolder(
     return folderError('invalid-input', 'Invalid duplicate project UUID');
   }
 
-  const sourceBoundary = validateProjectFolderBoundaryPath(options.sourceFolder, options.sourceProjectsRoot, {
-    requireExists: true,
-    requireNoNestedSymlinks: true,
-    requireJoyprojSuffix: true,
-  });
+  const sourceBoundary = validateProjectFolderBoundaryPath(
+    options.sourceFolder,
+    options.sourceProjectsRoot,
+    {
+      requireExists: true,
+      requireNoNestedSymlinks: true,
+      requireJoyprojSuffix: true,
+    },
+  );
   if (!sourceBoundary.ok) return sourceBoundary;
   const sourceCanonical = sourceBoundary.value.canonicalPath;
 
@@ -1440,24 +1594,40 @@ export async function duplicateProjectFolder(
   if (!targetRootCheck.ok) return targetRootCheck;
   const targetRootCanonical = targetRootCheck.value.canonicalPath;
 
-  const preflight = await verifyClosedProjectFolder(sourceCanonical, options.expectedSourceProjectId);
+  const preflight = await verifyClosedProjectFolder(
+    sourceCanonical,
+    options.expectedSourceProjectId,
+  );
   if (!preflight.ok) return preflight;
-  if (preflight.value.lifecycleState === 'trashed' || preflight.value.lifecycleState === 'unsupported') {
+  if (
+    preflight.value.lifecycleState === 'trashed' ||
+    preflight.value.lifecycleState === 'unsupported'
+  ) {
     return folderError('wrong-project', 'Only active closed projects can be duplicated');
   }
   if (newProjectId === preflight.value.projectId) {
-    return folderError('invalid-input', 'Duplicate project UUID must differ from the source project UUID');
+    return folderError(
+      'invalid-input',
+      'Duplicate project UUID must differ from the source project UUID',
+    );
   }
 
   const destName = projectFolderName(title, newProjectId);
-  const destBoundary = validateProjectFolderBoundaryPath(join(targetRootCanonical, destName), targetRootCanonical, {
-    requireExists: false,
-    requireJoyprojSuffix: true,
-  });
+  const destBoundary = validateProjectFolderBoundaryPath(
+    join(targetRootCanonical, destName),
+    targetRootCanonical,
+    {
+      requireExists: false,
+      requireJoyprojSuffix: true,
+    },
+  );
   if (!destBoundary.ok) return destBoundary;
   const destinationCanonical = destBoundary.value.canonicalPath;
   if (isSameOrDescendant(destinationCanonical, sourceCanonical)) {
-    return folderError('unsafe-path', 'Duplicate destination cannot be inside the source project folder');
+    return folderError(
+      'unsafe-path',
+      'Duplicate destination cannot be inside the source project folder',
+    );
   }
   if (existsNoFollow(destinationCanonical)) {
     return folderError('exists', 'Duplicate destination folder already exists');
@@ -1474,7 +1644,9 @@ export async function duplicateProjectFolder(
     const anchorPath = join(stageDir, 'assets', '.anchor.sqlite');
     const anchor = new DatabaseSync(anchorPath);
     try {
-      anchor.exec('PRAGMA journal_mode=WAL; CREATE TABLE joy_anchor (version INTEGER NOT NULL); INSERT INTO joy_anchor VALUES (1)');
+      anchor.exec(
+        'PRAGMA journal_mode=WAL; CREATE TABLE joy_anchor (version INTEGER NOT NULL); INSERT INTO joy_anchor VALUES (1)',
+      );
       anchor.exec('PRAGMA wal_checkpoint(TRUNCATE)');
     } finally {
       anchor.close();
@@ -1518,7 +1690,11 @@ export async function duplicateProjectFolder(
       try {
         const catalog = new SqliteProjectFolderCatalog(options.catalogPath);
         try {
-          const registration = catalog.register({ projectId: newProjectId, root: destinationCanonical, binding });
+          const registration = catalog.register({
+            projectId: newProjectId,
+            root: destinationCanonical,
+            binding,
+          });
           if (registration.kind !== 'registered') {
             throw new Error(`Catalog registration conflict: ${registration.kind}`);
           }
@@ -1527,7 +1703,10 @@ export async function duplicateProjectFolder(
         }
       } catch {
         rmSync(destinationCanonical, { recursive: true, force: true });
-        return folderError('changed', 'Failed to register duplicate project in catalog; destination rolled back');
+        return folderError(
+          'changed',
+          'Failed to register duplicate project in catalog; destination rolled back',
+        );
       }
     }
 

@@ -162,7 +162,9 @@ function isSafeFilenameSegment(segment: string): boolean {
 function streamFileSha256(
   filePath: string,
   maxBytes: number,
-): { readonly ok: true; readonly sha256: string; readonly bytes: number } | { readonly ok: false; readonly reason: 'too-large' | 'not-file' } {
+):
+  | { readonly ok: true; readonly sha256: string; readonly bytes: number }
+  | { readonly ok: false; readonly reason: 'too-large' | 'not-file' } {
   const noFollow = (constants as { O_NOFOLLOW?: number }).O_NOFOLLOW ?? 0;
   const fd = openSync(filePath, constants.O_RDONLY | noFollow);
   try {
@@ -246,12 +248,9 @@ function chooseNonCollidingRelativePath(
     const suffix = idx === 0 ? `-${shortHash}` : `-${shortHash}-${idx}`;
     const altName = `${stem}${suffix}${ext}`;
     const altRel = dirPart === '.' ? altName : `${dirPart.replace(/\\/g, '/')}/${altName}`;
-    const resolved = resolveConfinedPluginPath(
-      projectMediaDir,
-      altRel,
-      'automation:watch-folder',
-      { allowNonExistentLeaf: true },
-    );
+    const resolved = resolveConfinedPluginPath(projectMediaDir, altRel, 'automation:watch-folder', {
+      allowNonExistentLeaf: true,
+    });
     if (lstatIfPresent(resolved.resolvedPath) === undefined) {
       return altRel;
     }
@@ -321,7 +320,9 @@ export function streamCopyConfinedFile(
     try {
       const dstStat = fstatSync(dstFd);
       if (!dstStat.isFile()) {
-        throw new Error(`Non-regular destination file descriptor encountered during watch-folder copy.`);
+        throw new Error(
+          `Non-regular destination file descriptor encountered during watch-folder copy.`,
+        );
       }
       const copyHash = createHash('sha256');
       const buf = Buffer.allocUnsafe(STREAM_CHUNK_BYTES);
@@ -386,7 +387,9 @@ export function scanWatchFolderAndIngest(
     isWithinCanonicalRoot(canonicalWatch, canonicalDest) ||
     isWithinCanonicalRoot(canonicalDest, canonicalWatch)
   ) {
-    throw new Error('Watch folder and project media directory must remain distinct and non-nested.');
+    throw new Error(
+      'Watch folder and project media directory must remain distinct and non-nested.',
+    );
   }
 
   const allowedExts = new Set(
@@ -745,7 +748,11 @@ function resolveConfinedScriptExecutable(target: PostExportScriptTarget): string
       return realpathSync(entry);
     });
     const normExe = process.platform === 'win32' ? canonicalExe.toLowerCase() : canonicalExe;
-    if (!allowedCanonical.some((a) => (process.platform === 'win32' ? a.toLowerCase() : a) === normExe)) {
+    if (
+      !allowedCanonical.some(
+        (a) => (process.platform === 'win32' ? a.toLowerCase() : a) === normExe,
+      )
+    ) {
       throw new Error(`Script executable "${canonicalExe}" is outside allowedExecutables.`);
     }
   }
@@ -913,7 +920,9 @@ export async function triggerPostExportAutomation(
           headers: redactedHeaders,
           bodyBytes,
           idempotencyKey,
-          redactedDiagnostics: res.redactedDiagnostics.map((line) => redactConnectorText(line, secrets)),
+          redactedDiagnostics: res.redactedDiagnostics.map((line) =>
+            redactConnectorText(line, secrets),
+          ),
           ...(res.ok ? {} : { error: redactWithTarget(`Webhook returned HTTP ${res.status}`) }),
         });
       } catch (error) {
@@ -989,7 +998,10 @@ export async function triggerPostExportAutomation(
               resolve({ ok: true, exitCode: 0, stdout: cleanStdout, stderr: cleanStderr });
               return;
             }
-            const errObj = error as NodeJS.ErrnoException & { status?: number; code?: string | number };
+            const errObj = error as NodeJS.ErrnoException & {
+              status?: number;
+              code?: string | number;
+            };
             const exitCode =
               typeof errObj.code === 'number'
                 ? errObj.code

@@ -549,8 +549,13 @@ describe('view modes', () => {
 
 describe('dock focus cycle', () => {
   const plain = {
-    key: 'F6', defaultPrevented: false, isComposing: false,
-    altKey: false, ctrlKey: false, metaKey: false, shiftKey: false,
+    key: 'F6',
+    defaultPrevented: false,
+    isComposing: false,
+    altKey: false,
+    ctrlKey: false,
+    metaKey: false,
+    shiftKey: false,
   };
   it('cycles visible groups in either direction and wraps without opening hidden panels', () => {
     const visible = ['media', 'monitor', 'timeline', 'agent'];
@@ -570,17 +575,27 @@ describe('dock focus cycle', () => {
     expect(dockFocusCycleDirection({ ...plain, shiftKey: true, key: 'Tab' }, false)).toBe(0);
     expect(dockFocusCycleDirection({ ...plain, altKey: true }, false)).toBe(0);
     expect(dockFocusCycleDirection({ ...plain, metaKey: true }, false)).toBe(0);
-    expect(nextVisibleDockPanel(['media', 'monitor', 'timeline'], undefined, true)).toBe('timeline');
+    expect(nextVisibleDockPanel(['media', 'monitor', 'timeline'], undefined, true)).toBe(
+      'timeline',
+    );
   });
 });
 
 describe('safe Dockview reuse', () => {
   it('only stages panels referenced by grid, floating and popout views without mutating the layout', () => {
     const source = {
-      grid: { root: { type: 'branch', data: [
-        { type: 'leaf', data: { id: 'main', views: ['monitor'], activeView: 'monitor' } },
-      ] } },
-      panels: { monitor: { id: 'monitor' }, agent: { id: 'agent' }, jobs: { id: 'jobs' }, extra: { id: 'extra' } },
+      grid: {
+        root: {
+          type: 'branch',
+          data: [{ type: 'leaf', data: { id: 'main', views: ['monitor'], activeView: 'monitor' } }],
+        },
+      },
+      panels: {
+        monitor: { id: 'monitor' },
+        agent: { id: 'agent' },
+        jobs: { id: 'jobs' },
+        extra: { id: 'extra' },
+      },
       floatingGroups: [{ data: { id: 'float', views: ['agent'], activeView: 'agent' } }],
       popoutGroups: [{ data: { id: 'pop', views: ['jobs'], activeView: 'jobs' } }],
     };
@@ -589,15 +604,32 @@ describe('safe Dockview reuse', () => {
     expect(source.panels.extra).toEqual({ id: 'extra' });
   });
   it('rejects duplicate group identifiers before reuse', () => {
-    expect(dockLayoutForReuse({ grid: { root: { type: 'branch', data: [
-      { type: 'leaf', data: { id: 'g', views: ['a'] } },
-      { type: 'leaf', data: { id: 'g', views: ['b'] } },
-    ] } }, panels: { a: {}, b: {} } })).toBeUndefined();
+    expect(
+      dockLayoutForReuse({
+        grid: {
+          root: {
+            type: 'branch',
+            data: [
+              { type: 'leaf', data: { id: 'g', views: ['a'] } },
+              { type: 'leaf', data: { id: 'g', views: ['b'] } },
+            ],
+          },
+        },
+        panels: { a: {}, b: {} },
+      }),
+    ).toBeUndefined();
   });
   it('rejects a malformed tree or missing panel before touching Dockview', () => {
-    expect(dockLayoutForReuse({ grid: { root: { type: 'leaf', data: {} } }, panels: {} })).toBeUndefined();
-    expect(dockLayoutForReuse({ grid: { root: { type: 'branch', data: [
-      { type: 'leaf', data: { id: 'g', views: ['missing'] } },
-    ] } }, panels: {} })).toBeUndefined();
+    expect(
+      dockLayoutForReuse({ grid: { root: { type: 'leaf', data: {} } }, panels: {} }),
+    ).toBeUndefined();
+    expect(
+      dockLayoutForReuse({
+        grid: {
+          root: { type: 'branch', data: [{ type: 'leaf', data: { id: 'g', views: ['missing'] } }] },
+        },
+        panels: {},
+      }),
+    ).toBeUndefined();
   });
 });

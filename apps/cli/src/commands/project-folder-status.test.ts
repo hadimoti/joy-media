@@ -1,7 +1,16 @@
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -535,7 +544,12 @@ function createDisposableLegacyV112Fixture(options: {
                 displayName: options.mediaFileName,
                 sha256: mediaSha256,
                 bytes: options.mediaPayload.byteLength,
-                descriptor: { mimeType: 'video/mp4', durationUs: 1_000_000, width: 1280, height: 720 },
+                descriptor: {
+                  mimeType: 'video/mp4',
+                  durationUs: 1_000_000,
+                  width: 1280,
+                  height: 720,
+                },
               },
             },
           } as typeof visual,
@@ -648,7 +662,10 @@ describe('CLI legacy v1.1.2 migration rollback and corrupt-input refusal (PORT-0
     expect(migrated.body.result.sourceSha256).toBe(
       createHash('sha256').update(sourceBytesBefore).digest('hex'),
     );
-    const fenceMetaAfterMigrate = readLegacyProjectFenceMetadata(fixtureData.sourceDbPath, projectId);
+    const fenceMetaAfterMigrate = readLegacyProjectFenceMetadata(
+      fixtureData.sourceDbPath,
+      projectId,
+    );
     expect(fenceMetaAfterMigrate).toMatchObject({
       projectId,
       backupManifestSha256,
@@ -727,13 +744,15 @@ describe('CLI legacy v1.1.2 migration rollback and corrupt-input refusal (PORT-0
 
     // T1 backup bytes, fenced legacy DB state, restored DB snapshot, UUID, and folder media bindings stay intact.
     expect(readFileSync(join(backupDir, 'snapshot.sqlite'))).toEqual(backupSnapshotBytesBefore);
-    expect(readFileSync(join(backupDir, 'backup-manifest.json'))).toEqual(backupManifestBytesBefore);
+    expect(readFileSync(join(backupDir, 'backup-manifest.json'))).toEqual(
+      backupManifestBytesBefore,
+    );
     expect(readLegacyProjectFenceMetadata(fixtureData.sourceDbPath, projectId)).toEqual(
       fenceMetaAfterMigrate,
     );
-    expect(
-      createHash('sha256').update(readFileSync(restoreDbPath)).digest('hex'),
-    ).toBe(snapshotSha256);
+    expect(createHash('sha256').update(readFileSync(restoreDbPath)).digest('hex')).toBe(
+      snapshotSha256,
+    );
     expect(
       verifyPreMigrationSqliteBackup(backupDir, { expectedManifestSha256: backupManifestSha256 })
         .manifestSha256,
@@ -757,8 +776,11 @@ describe('CLI legacy v1.1.2 migration rollback and corrupt-input refusal (PORT-0
     expect(reopenedFolder.ok).toBe(true);
     if (reopenedFolder.ok) {
       try {
-        const readHead = await withProjectFolderOperation(reopenedFolder.value, projectId, false, (db) =>
-          readSavedProjectHeadFromDatabase(db, projectId),
+        const readHead = await withProjectFolderOperation(
+          reopenedFolder.value,
+          projectId,
+          false,
+          (db) => readSavedProjectHeadFromDatabase(db, projectId),
         );
         expect(readHead.ok && readHead.value?.projectId === projectId).toBe(true);
         const materialized = await materializeProjectFolderAsset(
@@ -825,7 +847,9 @@ describe('CLI legacy v1.1.2 migration rollback and corrupt-input refusal (PORT-0
     const corruptJsonDb = join(root, 'corrupt-json-v112.sqlite');
     {
       const db = new DatabaseSync(corruptJsonDb);
-      db.exec('CREATE TABLE project_heads (project_id TEXT PRIMARY KEY, revision TEXT NOT NULL, bundle_json TEXT NOT NULL)');
+      db.exec(
+        'CREATE TABLE project_heads (project_id TEXT PRIMARY KEY, revision TEXT NOT NULL, bundle_json TEXT NOT NULL)',
+      );
       db.prepare('INSERT INTO project_heads VALUES (?, ?, ?)').run(projectId, 'rev-1', '{bad-json');
       db.close();
     }
@@ -885,7 +909,10 @@ describe('CLI legacy v1.1.2 migration rollback and corrupt-input refusal (PORT-0
 
     const tamperedBackupDir = join(root, 'backup-tampered');
     cpSync(validBackupDir, tamperedBackupDir, { recursive: true });
-    writeFileSync(join(tamperedBackupDir, 'snapshot.sqlite'), Buffer.from('corrupt-backup-snapshot'));
+    writeFileSync(
+      join(tamperedBackupDir, 'snapshot.sqlite'),
+      Buffer.from('corrupt-backup-snapshot'),
+    );
     const restoreAttemptPath = join(root, 'should-not-exist.sqlite');
 
     const tamperedRollback = await runJson([
@@ -1023,7 +1050,9 @@ describe('CLI legacy v1.1.2 migration rollback and corrupt-input refusal (PORT-0
     {
       const db = new DatabaseSync(liveWalTarget);
       try {
-        db.exec("PRAGMA journal_mode = WAL; CREATE TABLE notes (k TEXT); INSERT INTO notes VALUES ('live');");
+        db.exec(
+          "PRAGMA journal_mode = WAL; CREATE TABLE notes (k TEXT); INSERT INTO notes VALUES ('live');",
+        );
       } finally {
         db.close();
       }
@@ -1123,14 +1152,22 @@ describe('CLI legacy v1.1.2 migration rollback and corrupt-input refusal (PORT-0
     const sourceBefore = readFileSync(fixtureData.sourceDbPath);
     const catalogPath = join(root, 'locked-catalog.sqlite');
 
-    const lockHolder = spawn(process.execPath, ['-e', `
+    const lockHolder = spawn(
+      process.execPath,
+      [
+        '-e',
+        `
       const { DatabaseSync } = require('node:sqlite');
       const db = new DatabaseSync(process.argv[1]);
       db.exec('BEGIN IMMEDIATE');
       process.stdout.write('locked\\n');
       process.stdin.resume();
       process.stdin.on('end', () => { try { db.exec('ROLLBACK'); } catch {} db.close(); process.exit(0); });
-    `, fixtureData.sourceDbPath], { stdio: ['pipe', 'pipe', 'pipe'] });
+    `,
+        fixtureData.sourceDbPath,
+      ],
+      { stdio: ['pipe', 'pipe', 'pipe'] },
+    );
     const exit = once(lockHolder, 'exit');
     try {
       const [ready] = await once(lockHolder.stdout, 'data');
@@ -1152,7 +1189,10 @@ describe('CLI legacy v1.1.2 migration rollback and corrupt-input refusal (PORT-0
         catalogPath,
       ]);
       expect(lockedMigrate.code).toBe(1);
-      expect(lockedMigrate.body).toMatchObject({ ok: false, error: { code: 'PROJECT_FOLDER_BUSY' } });
+      expect(lockedMigrate.body).toMatchObject({
+        ok: false,
+        error: { code: 'PROJECT_FOLDER_BUSY' },
+      });
       expect(readFileSync(fixtureData.sourceDbPath)).toEqual(sourceBefore);
       expect(existsSync(catalogPath)).toBe(false);
     } finally {
@@ -1202,21 +1242,33 @@ describe('CLI legacy v1.1.2 migration rollback and corrupt-input refusal (PORT-0
     expect(opened.ok).toBe(true);
     if (opened.ok) {
       try {
-        const head = await withProjectFolderOperation(opened.value, projectId, false, db => readSavedProjectHeadFromDatabase(db, projectId));
+        const head = await withProjectFolderOperation(opened.value, projectId, false, (db) =>
+          readSavedProjectHeadFromDatabase(db, projectId),
+        );
         expect(head.ok).toBe(true);
         if (head.ok && head.value) {
           expect(head.value.projectId).toBe(projectId);
-          expect((head.value.bundle.visual as unknown as Record<string, unknown>)['legacyField']).toEqual({ v: '1.1.2', tags: ['fa', 'en'] });
+          expect(
+            (head.value.bundle.visual as unknown as Record<string, unknown>)['legacyField'],
+          ).toEqual({ v: '1.1.2', tags: ['fa', 'en'] });
         }
-      } finally { await opened.value.close(); }
+      } finally {
+        await opened.value.close();
+      }
     }
 
     // Simulate non-cooperating post-fence write dropping a fence trigger and mutating sourceDbPath.
     const rogue = new DatabaseSync(fixtureData.sourceDbPath);
     try {
       rogue.exec('DROP TRIGGER joy_legacy_fence_project_heads_update');
-      rogue.prepare("UPDATE project_heads SET bundle_json = json_set(bundle_json, '$.rogueCliEdit', 'diverged') WHERE project_id = ?").run(projectId);
-    } finally { rogue.close(); }
+      rogue
+        .prepare(
+          "UPDATE project_heads SET bundle_json = json_set(bundle_json, '$.rogueCliEdit', 'diverged') WHERE project_id = ?",
+        )
+        .run(projectId);
+    } finally {
+      rogue.close();
+    }
 
     const restoreAttemptPath = join(root, 'restored', 'should-not-exist.sqlite');
     const divergedRollback = await runJson([
@@ -1238,7 +1290,10 @@ describe('CLI legacy v1.1.2 migration rollback and corrupt-input refusal (PORT-0
       catalogPath,
     ]);
     expect(divergedRollback.code).toBe(1);
-    expect(divergedRollback.body).toMatchObject({ ok: false, error: { code: 'PROJECT_FOLDER_CHANGED' } });
+    expect(divergedRollback.body).toMatchObject({
+      ok: false,
+      error: { code: 'PROJECT_FOLDER_CHANGED' },
+    });
     expect(existsSync(restoreAttemptPath)).toBe(false);
 
     // Omitting --source-db STILL catches post-fence divergence via catalog source_identity and refuses destructive rollback.
@@ -1259,18 +1314,31 @@ describe('CLI legacy v1.1.2 migration rollback and corrupt-input refusal (PORT-0
       catalogPath,
     ]);
     expect(omittedSourceRollback.code).toBe(1);
-    expect(omittedSourceRollback.body).toMatchObject({ ok: false, error: { code: 'PROJECT_FOLDER_CHANGED' } });
+    expect(omittedSourceRollback.body).toMatchObject({
+      ok: false,
+      error: { code: 'PROJECT_FOLDER_CHANGED' },
+    });
     expect(existsSync(restoreAttemptPath)).toBe(false);
 
     // Both generations remain intact and readable.
-    const statusAfter = await runJson(['project', 'status', projectId, '--sqlite-path', catalogPath]);
+    const statusAfter = await runJson([
+      'project',
+      'status',
+      projectId,
+      '--sqlite-path',
+      catalogPath,
+    ]);
     expect(statusAfter.code).toBe(0);
     expect(statusAfter.body).toMatchObject({ ok: true, result: { projectId, status: 'found' } });
     const rogueRead = new DatabaseSync(fixtureData.sourceDbPath, { readOnly: true });
     try {
-      const row = rogueRead.prepare('SELECT bundle_json FROM project_heads WHERE project_id = ?').get(projectId) as { bundle_json: string };
+      const row = rogueRead
+        .prepare('SELECT bundle_json FROM project_heads WHERE project_id = ?')
+        .get(projectId) as { bundle_json: string };
       expect(JSON.parse(row.bundle_json).rogueCliEdit).toBe('diverged');
-    } finally { rogueRead.close(); }
+    } finally {
+      rogueRead.close();
+    }
     expect(readFileSync(fixtureData.mediaPath)).toEqual(mediaPayload);
   });
 });

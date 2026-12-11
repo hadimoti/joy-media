@@ -631,16 +631,22 @@ describe('IPC dispatch', () => {
   ])('refuses generation start before dispatch for payload %#', async (payload) => {
     const d = deps();
     const start = vi.fn();
-    const handlers = createIpcHandlers({ ...d, generationJobs: { start } as unknown as GenerationJobs });
+    const handlers = createIpcHandlers({
+      ...d,
+      generationJobs: { start } as unknown as GenerationJobs,
+    });
 
-    await expect(dispatchIpcRequest(handlers, {
-      origin: 'joy-media-app://renderer',
-      channel: 'desktop.generation.start',
-      payload,
-    })).resolves.toEqual({
+    await expect(
+      dispatchIpcRequest(handlers, {
+        origin: 'joy-media-app://renderer',
+        channel: 'desktop.generation.start',
+        payload,
+      }),
+    ).resolves.toEqual({
       ok: false,
       code: 'GENERATION_APPROVAL_UNAVAILABLE',
-      error: 'Generation is unavailable until per-request cost approval is supported. No job was started.',
+      error:
+        'Generation is unavailable until per-request cost approval is supported. No job was started.',
     });
     expect(start).not.toHaveBeenCalled();
     expect(d.providerFetch).not.toHaveBeenCalled();
@@ -815,7 +821,8 @@ describe('IPC dispatch', () => {
     expect(started).toEqual({
       ok: false,
       code: 'GENERATION_APPROVAL_UNAVAILABLE',
-      error: 'Generation is unavailable until per-request cost approval is supported. No job was started.',
+      error:
+        'Generation is unavailable until per-request cost approval is supported. No job was started.',
     });
     expect(generationJobs.start).not.toHaveBeenCalled();
     expect(d.providerFetch).not.toHaveBeenCalled();
@@ -1632,7 +1639,9 @@ describe('IPC dispatch', () => {
     });
     expect(catalogRes.ok).toBe(true);
     expect((catalogRes.data as { assets: unknown[] }).assets).toBeDefined();
-    expect((catalogRes.data as { libraryRoot: string }).libraryRoot).toBe('/test-assets/selected-dir');
+    expect((catalogRes.data as { libraryRoot: string }).libraryRoot).toBe(
+      '/test-assets/selected-dir',
+    );
   });
 
   it('adds, searches, and removes only configured additional library roots', async () => {
@@ -1641,8 +1650,14 @@ describe('IPC dispatch', () => {
     const additional = path.join(fixture, 'additional');
     fs.mkdirSync(primary);
     fs.mkdirSync(additional);
-    const primaryCatalog = { version: 1, assets: [{ id: 'primary-item', displayName: 'same.png' }] };
-    const additionalCatalog = { version: 1, assets: [{ id: 'additional-item', displayName: 'same.png' }] };
+    const primaryCatalog = {
+      version: 1,
+      assets: [{ id: 'primary-item', displayName: 'same.png' }],
+    };
+    const additionalCatalog = {
+      version: 1,
+      assets: [{ id: 'additional-item', displayName: 'same.png' }],
+    };
     fs.writeFileSync(path.join(primary, 'catalog.json'), JSON.stringify(primaryCatalog));
     fs.writeFileSync(path.join(additional, 'catalog.json'), JSON.stringify(additionalCatalog));
     const d = deps();
@@ -1651,22 +1666,46 @@ describe('IPC dispatch', () => {
     const handlers = createIpcHandlers({ ...d, showOpenDirectoryDialog });
     try {
       const added = await handlers['desktop.asset-library.add-directory'](undefined);
-      expect(added).toMatchObject({ ok: true, data: { directory: primary, additionalDirectories: [additional] } });
+      expect(added).toMatchObject({
+        ok: true,
+        data: { directory: primary, additionalDirectories: [additional] },
+      });
       expect(showOpenDirectoryDialog).toHaveBeenCalledTimes(1);
 
-      const rejected = await handlers['desktop.asset-library.get-catalog']({ directory: path.join(fixture, 'foreign') });
+      const rejected = await handlers['desktop.asset-library.get-catalog']({
+        directory: path.join(fixture, 'foreign'),
+      });
       expect(rejected).toEqual({ ok: false, error: 'Library root is not configured.' });
-      const primaryRead = await handlers['desktop.asset-library.get-catalog']({ directory: primary });
-      const additionalRead = await handlers['desktop.asset-library.get-catalog']({ directory: additional });
-      expect(primaryRead).toMatchObject({ ok: true, data: { libraryRoot: primary, assets: primaryCatalog.assets } });
-      expect(additionalRead).toMatchObject({ ok: true, data: { libraryRoot: additional, assets: additionalCatalog.assets } });
+      const primaryRead = await handlers['desktop.asset-library.get-catalog']({
+        directory: primary,
+      });
+      const additionalRead = await handlers['desktop.asset-library.get-catalog']({
+        directory: additional,
+      });
+      expect(primaryRead).toMatchObject({
+        ok: true,
+        data: { libraryRoot: primary, assets: primaryCatalog.assets },
+      });
+      expect(additionalRead).toMatchObject({
+        ok: true,
+        data: { libraryRoot: additional, assets: additionalCatalog.assets },
+      });
 
-      const removedPrimary = await handlers['desktop.asset-library.remove-directory']({ directory: primary });
+      const removedPrimary = await handlers['desktop.asset-library.remove-directory']({
+        directory: primary,
+      });
       expect(removedPrimary).toEqual({ ok: false, error: 'Library root is not configured.' });
-      const removed = await handlers['desktop.asset-library.remove-directory']({ directory: additional });
-      expect(removed).toMatchObject({ ok: true, data: { directory: primary, additionalDirectories: [] } });
+      const removed = await handlers['desktop.asset-library.remove-directory']({
+        directory: additional,
+      });
+      expect(removed).toMatchObject({
+        ok: true,
+        data: { directory: primary, additionalDirectories: [] },
+      });
       expect(fs.existsSync(path.join(additional, 'catalog.json'))).toBe(true);
-      expect((await handlers['desktop.asset-library.get-catalog']({ directory: additional })).ok).toBe(false);
+      expect(
+        (await handlers['desktop.asset-library.get-catalog']({ directory: additional })).ok,
+      ).toBe(false);
     } finally {
       d.localDatabase.close();
     }
@@ -1888,19 +1927,27 @@ describe('asset library catalog', () => {
       birthtimeNs: 3n,
       isValid: () => true,
     };
-    const resolve = vi.fn((token: string) => token === witness ? binding : undefined);
+    const resolve = vi.fn((token: string) => (token === witness ? binding : undefined));
     const witnesses = { resolve } as unknown as AssetLibraryCatalogWitnesses;
     const handlers = createIpcHandlers({ ...d, assetLibraryWitnesses: witnesses });
     const assetId = `joylib-${'a'.repeat(64)}`;
     try {
-      expect(await handlers['desktop.asset-library.read-original']({
-        witness: 'forged-witness',
-        assetId,
-      })).toEqual({ ok: false, error: 'Library root is unavailable.' });
-      expect(await handlers['desktop.asset-library.read-original']({ witness, assetId, path: 'C:/private' }))
-        .toEqual({ ok: false, error: 'Invalid library original request.' });
-      expect(await handlers['desktop.asset-library.read-original']({ witness, assetId: 'invalid' }))
-        .toEqual({ ok: false, error: 'Library original is unavailable or changed.' });
+      expect(
+        await handlers['desktop.asset-library.read-original']({
+          witness: 'forged-witness',
+          assetId,
+        }),
+      ).toEqual({ ok: false, error: 'Library root is unavailable.' });
+      expect(
+        await handlers['desktop.asset-library.read-original']({
+          witness,
+          assetId,
+          path: 'C:/private',
+        }),
+      ).toEqual({ ok: false, error: 'Invalid library original request.' });
+      expect(
+        await handlers['desktop.asset-library.read-original']({ witness, assetId: 'invalid' }),
+      ).toEqual({ ok: false, error: 'Library original is unavailable or changed.' });
       expect(resolve).toHaveBeenCalledWith(witness);
     } finally {
       d.localDatabase.close();
@@ -1910,7 +1957,9 @@ describe('asset library catalog', () => {
   it('invalidates catalog witnesses on every accepted directory change, including A-B-A', async () => {
     const d = deps();
     const witnesses = {
-      beginRead: async () => { throw new Error('not used'); },
+      beginRead: async () => {
+        throw new Error('not used');
+      },
       finishRead: async () => 'not-used',
       resolve: () => undefined,
       invalidate: vi.fn(),
@@ -1930,12 +1979,21 @@ describe('asset library catalog', () => {
     const fixture = fs.mkdtempSync(path.join(tmpdir(), 'joy-library-catalog-'));
     const library = path.join(fixture, 'library');
     fs.mkdirSync(library);
-    fs.writeFileSync(path.join(library, 'catalog.json'), JSON.stringify({
-      version: 1, assets: [], libraryWitness: 'forged', libraryIdentityError: 'forged',
-    }));
+    fs.writeFileSync(
+      path.join(library, 'catalog.json'),
+      JSON.stringify({
+        version: 1,
+        assets: [],
+        libraryWitness: 'forged',
+        libraryIdentityError: 'forged',
+      }),
+    );
     const d = deps();
     d.localDatabase.setAssetLibraryDirectory(library);
-    const read = { binding: { directory: library, dev: 1n, ino: 2n, birthtimeNs: 3n }, generation: 0 };
+    const read = {
+      binding: { directory: library, dev: 1n, ino: 2n, birthtimeNs: 3n },
+      generation: 0,
+    };
     const witnesses = {
       beginRead: vi.fn(async () => read),
       finishRead: vi.fn(async () => 'main-process-witness'),
@@ -1946,9 +2004,15 @@ describe('asset library catalog', () => {
     try {
       const handlers = createIpcHandlers({ ...d, assetLibraryWitnesses: witnesses });
       const result = await handlers['desktop.asset-library.get-catalog'](undefined);
-      expect(result).toEqual({ ok: true, data: {
-        version: 1, assets: [], libraryRoot: library, libraryWitness: 'main-process-witness',
-      } });
+      expect(result).toEqual({
+        ok: true,
+        data: {
+          version: 1,
+          assets: [],
+          libraryRoot: library,
+          libraryWitness: 'main-process-witness',
+        },
+      });
       expect(witnesses.beginRead).toHaveBeenCalledWith(library);
       expect(witnesses.finishRead).toHaveBeenCalledWith(read);
       expect(witnesses.beginRead.mock.invocationCallOrder[0]).toBeLessThan(
@@ -1965,11 +2029,16 @@ describe('asset library catalog', () => {
     const fixture = fs.mkdtempSync(path.join(tmpdir(), 'joy-library-catalog-'));
     const library = path.join(fixture, 'library');
     fs.mkdirSync(library);
-    fs.writeFileSync(path.join(library, 'catalog.json'), JSON.stringify({ assets: [], libraryWitness: 'forged' }));
+    fs.writeFileSync(
+      path.join(library, 'catalog.json'),
+      JSON.stringify({ assets: [], libraryWitness: 'forged' }),
+    );
     const d = deps();
     d.localDatabase.setAssetLibraryDirectory(library);
     const witnesses = {
-      beginRead: async () => { throw new Error(ASSET_LIBRARY_IDENTITY_UNSUPPORTED); },
+      beginRead: async () => {
+        throw new Error(ASSET_LIBRARY_IDENTITY_UNSUPPORTED);
+      },
       finishRead: vi.fn(async () => 'not-issued'),
       resolve: () => undefined,
       invalidate: () => undefined,
@@ -1978,9 +2047,14 @@ describe('asset library catalog', () => {
     try {
       const handlers = createIpcHandlers({ ...d, assetLibraryWitnesses: witnesses });
       const result = await handlers['desktop.asset-library.get-catalog'](undefined);
-      expect(result).toEqual({ ok: true, data: {
-        assets: [], libraryRoot: library, libraryIdentityError: ASSET_LIBRARY_IDENTITY_UNSUPPORTED,
-      } });
+      expect(result).toEqual({
+        ok: true,
+        data: {
+          assets: [],
+          libraryRoot: library,
+          libraryIdentityError: ASSET_LIBRARY_IDENTITY_UNSUPPORTED,
+        },
+      });
       expect(witnesses.finishRead).not.toHaveBeenCalled();
       expect(readFileSync).not.toHaveBeenCalled();
     } finally {
@@ -1997,8 +2071,13 @@ describe('asset library catalog', () => {
     const d = deps();
     d.localDatabase.setAssetLibraryDirectory(library);
     const witnesses = {
-      beginRead: async () => ({ binding: { directory: library, dev: 1n, ino: 2n, birthtimeNs: 3n }, generation: 0 }),
-      finishRead: async () => { throw new Error(ASSET_LIBRARY_ROOT_CHANGED); },
+      beginRead: async () => ({
+        binding: { directory: library, dev: 1n, ino: 2n, birthtimeNs: 3n },
+        generation: 0,
+      }),
+      finishRead: async () => {
+        throw new Error(ASSET_LIBRARY_ROOT_CHANGED);
+      },
       resolve: () => undefined,
       invalidate: () => undefined,
     };
@@ -2018,16 +2097,21 @@ describe('asset library catalog', () => {
     fs.mkdirSync(missingLibrary);
     const d = deps();
     d.localDatabase.setAssetLibraryDirectory(missingLibrary);
-    const witnesses = createAssetLibraryCatalogWitnesses(() => d.localDatabase.getAssetLibraryDirectories());
+    const witnesses = createAssetLibraryCatalogWitnesses(() =>
+      d.localDatabase.getAssetLibraryDirectories(),
+    );
     const handlers = createIpcHandlers({ ...d, assetLibraryWitnesses: witnesses });
     try {
       const missing = await handlers['desktop.asset-library.get-catalog'](undefined);
-      expect(missing).toMatchObject({ ok: true, data: {
-        version: 1,
-        counts: { total: 0, audio: 0, image: 0, video: 0 },
-        assets: [],
-        libraryRoot: missingLibrary,
-      } });
+      expect(missing).toMatchObject({
+        ok: true,
+        data: {
+          version: 1,
+          counts: { total: 0, audio: 0, image: 0, video: 0 },
+          assets: [],
+          libraryRoot: missingLibrary,
+        },
+      });
 
       const oversizedLibrary = path.join(fixture, 'oversized');
       fs.mkdirSync(oversizedLibrary);
@@ -2036,7 +2120,9 @@ describe('asset library catalog', () => {
       fs.truncateSync(oversizedCatalog, 8 * 1024 * 1024 + 1);
       d.localDatabase.addAssetLibraryDirectory(oversizedLibrary);
       const finishRead = vi.spyOn(witnesses, 'finishRead');
-      const oversized = await handlers['desktop.asset-library.get-catalog']({ directory: oversizedLibrary });
+      const oversized = await handlers['desktop.asset-library.get-catalog']({
+        directory: oversizedLibrary,
+      });
 
       expect(oversized).toEqual({ ok: false, error: 'Invalid asset library catalog.' });
       expect(finishRead).not.toHaveBeenCalled();
@@ -2266,7 +2352,8 @@ describe('legacy provider profiles (v1.1.0)', () => {
     const audio = new Uint8Array(46);
     const view = new DataView(audio.buffer);
     const put = (offset: number, text: string): void => {
-      for (let index = 0; index < text.length; index += 1) audio[offset + index] = text.charCodeAt(index);
+      for (let index = 0; index < text.length; index += 1)
+        audio[offset + index] = text.charCodeAt(index);
     };
     put(0, 'RIFF');
     view.setUint32(4, audio.byteLength - 8, true);

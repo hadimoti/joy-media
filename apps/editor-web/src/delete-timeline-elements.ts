@@ -41,13 +41,15 @@ export function buildTimelineRippleDeletePlan(input: {
   ) {
     return {
       ok: false,
-      reason: 'Ripple delete is unavailable while another track is locked; linked audio cannot be verified.',
+      reason:
+        'Ripple delete is unavailable while another track is locked; linked audio cannot be verified.',
     };
   }
   if (input.composition.tracks.some((track) => track.id !== source.id && track.clips.length > 0)) {
     return {
       ok: false,
-      reason: 'Ripple delete is unavailable with clips on other tracks because linked counterparts cannot be verified.',
+      reason:
+        'Ripple delete is unavailable with clips on other tracks because linked counterparts cannot be verified.',
     };
   }
   return {

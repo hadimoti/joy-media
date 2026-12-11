@@ -196,7 +196,8 @@ export function computeSpatialCanvasStaleness(
         if (
           !targetReasons.some(
             (existing) =>
-              existing.edgeId === reason.edgeId && existing.upstreamNodeId === reason.upstreamNodeId,
+              existing.edgeId === reason.edgeId &&
+              existing.upstreamNodeId === reason.upstreamNodeId,
           )
         ) {
           targetReasons.push({ ...reason, direct: false });
@@ -237,7 +238,11 @@ export function buildDuplicateSpatialCanvasBoard(options: {
   readonly sourceBoard: SpatialCanvasBoardV1;
   readonly newBoardId: string;
   readonly newName: string;
-  readonly mintId?: (kind: 'node' | 'edge' | 'group' | 'card', oldId: string, index: number) => string;
+  readonly mintId?: (
+    kind: 'node' | 'edge' | 'group' | 'card',
+    oldId: string,
+    index: number,
+  ) => string;
 }): SpatialCanvasBoardV1 {
   const { sourceBoard, newBoardId, newName } = options;
   const mintId =
@@ -312,12 +317,13 @@ export function buildDuplicateSpatialCanvasBoard(options: {
     toNodeId: nodeIdMap.get(edge.toNodeId) ?? edge.toNodeId,
   }));
 
-  const duplicatedGroups: readonly SpatialCanvasGroupV1[] | undefined =
-    sourceBoard.groups?.map((group) => ({
+  const duplicatedGroups: readonly SpatialCanvasGroupV1[] | undefined = sourceBoard.groups?.map(
+    (group) => ({
       ...group,
       id: groupIdMap.get(group.id) ?? group.id,
       nodeIds: group.nodeIds.map((nid) => nodeIdMap.get(nid) ?? nid),
-    }));
+    }),
+  );
 
   return {
     ...sourceBoard,
@@ -355,7 +361,10 @@ function sameJsonValue(a: unknown, b: unknown): boolean {
   );
 }
 
-function nodeSemanticFieldsChanged(previous: SpatialCanvasNodeV1, next: SpatialCanvasNodeV1): boolean {
+function nodeSemanticFieldsChanged(
+  previous: SpatialCanvasNodeV1,
+  next: SpatialCanvasNodeV1,
+): boolean {
   const semantic = (node: SpatialCanvasNodeV1) => {
     const { x: _x, y: _y, width: _w, height: _h, groupId: _g, version: _v, ...rest } = node;
     void _x;
@@ -483,7 +492,7 @@ export function applySpatialCanvasCommand(
       } else {
         const activeBoardId =
           canvas.activeBoardId === boardId
-            ? nextActiveBoardId ?? remaining[0]!.id
+            ? (nextActiveBoardId ?? remaining[0]!.id)
             : canvas.activeBoardId;
         nextProject = {
           ...project,
@@ -606,7 +615,9 @@ export function applySpatialCanvasCommand(
           : node;
         nextProject = replaceBoard(project, canvas, board.id, {
           ...board,
-          nodes: board.nodes.map((candidate, idx) => (idx === existingIndex ? nextNode : candidate)),
+          nodes: board.nodes.map((candidate, idx) =>
+            idx === existingIndex ? nextNode : candidate,
+          ),
         });
         inverse = {
           type: 'spatialCanvas.node.upsert',

@@ -74,9 +74,7 @@ describe('WP-18 plugin host', () => {
         host.host.setPolicy({ safeMode: false, approvedPermissions: new Set(['ui.panel']) });
         expect(host.list()[0]?.state).toBe('disabled');
         expect(host.host.get(DEMO_PANEL_PLUGIN_ID)?.state).toBe('disabled');
-        expect(
-          createEditorPluginHost(adapter).list()[0]?.state,
-        ).toBe('disabled');
+        expect(createEditorPluginHost(adapter).list()[0]?.state).toBe('disabled');
       }
       const target = reason === 'unknown-plugin' ? 'joy.synthetic.unknown' : DEMO_PANEL_PLUGIN_ID;
       expect(host.host.canMount(target, 'ui')).toBe(false);
@@ -185,7 +183,10 @@ describe('EXT-01 editor plugin host & offline personal library', () => {
     expect(host.enable('example.base-lib').ok).toBe(true);
     expect(host.enable('example.wb-addon').ok).toBe(true);
     expect(host.discoverContributions().workbenches.map((w) => w.id)).toContain('addon.wb');
-    expect(host.mountWorkbench('addon.wb')).toMatchObject({ ok: true, pluginId: 'example.wb-addon' });
+    expect(host.mountWorkbench('addon.wb')).toMatchObject({
+      ok: true,
+      pluginId: 'example.wb-addon',
+    });
 
     // Revoking ui.workbench blocks mount immediately with accessible fallback; re-granting restores it.
     expect(host.revokeCapability('example.wb-addon', 'ui.workbench')).toBe(true);
@@ -266,7 +267,10 @@ describe('EXT-01 editor plugin host & offline personal library', () => {
     expect(remixA.credits.author).toBe('JOY Creative Guild');
     expect(reopened.verifyCuratedExampleSha256(exampleId)).toBe(true);
 
-    reopened.updateRemixedProject(remixA.projectId, { title: 'Edited Remix A', note: 'custom-note' });
+    reopened.updateRemixedProject(remixA.projectId, {
+      title: 'Edited Remix A',
+      note: 'custom-note',
+    });
     const list = reopened.listRemixedProjects();
     expect(list.find((r) => r.projectId === remixA.projectId)?.title).toBe('Edited Remix A');
     expect(list.find((r) => r.projectId === remixB.projectId)?.title).toBe('Remix Two');
@@ -284,7 +288,11 @@ describe('EXT-01 editor plugin host & offline personal library', () => {
       JSON.stringify({
         plugins: [
           // 1. Structurally corrupt entry -> quarantined safely without crashing boot.
-          { manifest: { id: 'broken.entry' }, enabled: true, activeGrants: ['developer.full-access'] },
+          {
+            manifest: { id: 'broken.entry' },
+            enabled: true,
+            activeGrants: ['developer.full-access'],
+          },
           // 2. Incompatible engine range -> loaded safe-disabled, cannot run.
           {
             manifest: {

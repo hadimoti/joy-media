@@ -79,7 +79,14 @@ export const EFFECT_CATEGORIES: readonly LibraryCategory[] = [
   {
     id: 'edge-detail',
     label: 'Edge & Detail',
-    effectIds: ['bezier-mask', 'chroma-key', 'edge-detect', 'emboss', 'rectangle-mask', 'unsharp-mask'],
+    effectIds: [
+      'bezier-mask',
+      'chroma-key',
+      'edge-detect',
+      'emboss',
+      'rectangle-mask',
+      'unsharp-mask',
+    ],
   },
   { id: 'retro-screen', label: 'Retro & Screen', effectIds: ['crt', 'mosaic'] },
 ];

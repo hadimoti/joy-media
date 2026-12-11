@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { CloseIcon } from './icons.js';
-import { canExactRelink, canDifferentFile, requiresFolderRecovery, type MissingMediaEntry } from './missing-media.js';
+import {
+  canExactRelink,
+  canDifferentFile,
+  requiresFolderRecovery,
+  type MissingMediaEntry,
+} from './missing-media.js';
 import { RELINK_REFUSAL_MESSAGES } from './media-relink.js';
 import type {
   MissingMediaHost,
@@ -10,7 +15,13 @@ import type {
 } from './missing-media-host.js';
 import { SHIPPED_SAMPLES } from './shipped-samples.js';
 import { isUnresolvedImportedOriginal } from './media-identity.js';
-import { MAX_RESTORE_BYTES, supportsFolderStreamRecovery, supportsFolderStreamReplacement, supportsFolderStreamingPreview, folderReplacementLimit } from './folder-media-preview.js';
+import {
+  MAX_RESTORE_BYTES,
+  supportsFolderStreamRecovery,
+  supportsFolderStreamReplacement,
+  supportsFolderStreamingPreview,
+  folderReplacementLimit,
+} from './folder-media-preview.js';
 
 /** Why a row is listed, when it is more than a file that is not stored here. */
 const STATE_TEXT: Readonly<Record<NonNullable<MissingMediaEntry['state']>, string>> = {
@@ -70,10 +81,18 @@ export function MissingMediaSection({
   const [hiddenKey, setHiddenKey] = useState(() => hiddenForMissingSet.get(host));
   const [warnings, setWarnings] = useState<Readonly<Record<string, string>>>({});
   const [message, setMessage] = useState<string | undefined>(undefined);
-  const [streamingRestore,setStreamingRestore]=useState<'verifying'|'uploading'|'finalizing'|undefined>();
-  const [streamingReplacement,setStreamingReplacement]=useState(false);
-  const restoreController=useRef<AbortController|undefined>(undefined);
-  useEffect(()=>()=>{restoreController.current?.abort();restoreController.current=undefined;},[projectId,host]);
+  const [streamingRestore, setStreamingRestore] = useState<
+    'verifying' | 'uploading' | 'finalizing' | undefined
+  >();
+  const [streamingReplacement, setStreamingReplacement] = useState(false);
+  const restoreController = useRef<AbortController | undefined>(undefined);
+  useEffect(
+    () => () => {
+      restoreController.current?.abort();
+      restoreController.current = undefined;
+    },
+    [projectId, host],
+  );
   const [reviewOpen, setReviewOpen] = useState(false);
   const [targetAssetId, setTargetAssetId] = useState<string | undefined>();
   const projectRef = useRef({ projectId, host });
@@ -152,37 +171,67 @@ export function MissingMediaSection({
 
   const relinkOne = async (entry: MissingMediaEntry, file: File | undefined) => {
     if (file === undefined || !canExactRelink(entry)) return; // No unsupported recovery.
-    if(restoreController.current!==undefined)return;
-    const large=requiresFolderRecovery(entry)&&supportsFolderStreamRecovery()&&file.size>MAX_RESTORE_BYTES;
-    const controller=large?new AbortController():undefined;
-    if(controller!==undefined){
-      restoreController.current=controller;
+    if (restoreController.current !== undefined) return;
+    const large =
+      requiresFolderRecovery(entry) &&
+      supportsFolderStreamRecovery() &&
+      file.size > MAX_RESTORE_BYTES;
+    const controller = large ? new AbortController() : undefined;
+    if (controller !== undefined) {
+      restoreController.current = controller;
       setStreamingRestore('verifying');
-      setMessage('Verifying original '+entry.record.displayName+'...');
+      setMessage('Verifying original ' + entry.record.displayName + '...');
     }
     let verdict;
     try {
-      verdict=controller===undefined?await host.relink(entry,file):await host.relink(entry,file,{
-        signal:controller.signal,onProgress:(phase,written,total)=>{
-          if(restoreController.current!==controller||scopeRef.current.projectId!==projectId||scopeRef.current.host!==host)return;
-          setStreamingRestore(phase);
-          setMessage(phase==='finalizing'?'Verifying and publishing the restored original...':
-            'Uploading '+entry.record.displayName+': '+Math.floor(written/total*100)+'%');
-        },
-      });
+      verdict =
+        controller === undefined
+          ? await host.relink(entry, file)
+          : await host.relink(entry, file, {
+              signal: controller.signal,
+              onProgress: (phase, written, total) => {
+                if (
+                  restoreController.current !== controller ||
+                  scopeRef.current.projectId !== projectId ||
+                  scopeRef.current.host !== host
+                )
+                  return;
+                setStreamingRestore(phase);
+                setMessage(
+                  phase === 'finalizing'
+                    ? 'Verifying and publishing the restored original...'
+                    : 'Uploading ' +
+                        entry.record.displayName +
+                        ': ' +
+                        Math.floor((written / total) * 100) +
+                        '%',
+                );
+              },
+            });
     } catch {
-      verdict={ok:false as const,reason:large?'folder-restore-unconfirmed' as const:'read-failed' as const};
+      verdict = {
+        ok: false as const,
+        reason: large ? ('folder-restore-unconfirmed' as const) : ('read-failed' as const),
+      };
     } finally {
-      if(controller!==undefined&&restoreController.current===controller){
-        restoreController.current=undefined;setStreamingRestore(undefined);
+      if (controller !== undefined && restoreController.current === controller) {
+        restoreController.current = undefined;
+        setStreamingRestore(undefined);
       }
     }
-    if(scopeRef.current.projectId!==projectId||scopeRef.current.host!==host)return;
+    if (scopeRef.current.projectId !== projectId || scopeRef.current.host !== host) return;
     if (verdict.ok) {
       setWarnings((previous) => omit(previous, entry.assetId));
-      setMessage((requiresFolderRecovery(entry) ? `Restored original ${entry.record.displayName}.` : `Relinked ${entry.record.displayName}.`) + (verdict.cleanupWarning===true?' Temporary upload cleanup could not be confirmed.':''));
+      setMessage(
+        (requiresFolderRecovery(entry)
+          ? `Restored original ${entry.record.displayName}.`
+          : `Relinked ${entry.record.displayName}.`) +
+          (verdict.cleanupWarning === true
+            ? ' Temporary upload cleanup could not be confirmed.'
+            : ''),
+      );
       await reload();
-      if(scopeRef.current.projectId===projectId&&scopeRef.current.host===host)onChanged?.();
+      if (scopeRef.current.projectId === projectId && scopeRef.current.host === host) onChanged?.();
       return;
     }
     const keptOrUnconfirmed =
@@ -192,12 +241,13 @@ export function MissingMediaSection({
       : `${RELINK_REFUSAL_MESSAGES[verdict.reason]} The original is unchanged.`;
     setWarnings((previous) => ({ ...previous, [entry.assetId]: warning }));
     // A refresh may remove a restored row. Retain the outcome in the status line.
-    if (keptOrUnconfirmed||large) setMessage(warning);
+    if (keptOrUnconfirmed || large) setMessage(warning);
     // A row that no longer matches the project is listed again from the current documents.
     if (
       verdict.reason === 'stale-entry' ||
       verdict.reason === 'stale' ||
-      verdict.reason === 'stale-kept' || verdict.reason === 'folder-restore-unconfirmed'
+      verdict.reason === 'stale-kept' ||
+      verdict.reason === 'folder-restore-unconfirmed'
     )
       await reload();
   };
@@ -207,7 +257,7 @@ export function MissingMediaSection({
     name: string,
     run: () => Promise<UseDifferentFileOutcome>,
   ) => {
-    if (!canDifferentFile(entry)||restoreController.current!==undefined) return;
+    if (!canDifferentFile(entry) || restoreController.current !== undefined) return;
     let outcome: UseDifferentFileOutcome;
     try {
       outcome = await run();
@@ -223,99 +273,197 @@ export function MissingMediaSection({
       return;
     }
     setWarnings((previous) => omit(previous, entry.assetId));
-    setMessage(recoveredText(name, outcome.repointed, outcome.leftUnchanged)+(outcome.cleanupWarning===true?' Temporary upload cleanup could not be confirmed.':''));
+    setMessage(
+      recoveredText(name, outcome.repointed, outcome.leftUnchanged) +
+        (outcome.cleanupWarning === true
+          ? ' Temporary upload cleanup could not be confirmed.'
+          : ''),
+    );
     await reload();
     onChanged?.();
   };
 
   const overrideWithFile = async (entry: MissingMediaEntry, file: File | undefined) => {
-    if (file === undefined||!canDifferentFile(entry)||restoreController.current!==undefined) return;
-    const large=requiresFolderRecovery(entry)&&supportsFolderStreamReplacement()&&
-      (file.size>MAX_RESTORE_BYTES||(typeof entry.record.bytes==='number'&&entry.record.bytes>MAX_RESTORE_BYTES));
-    if(!large){await override(entry,file.name||'The chosen file',()=>host.useDifferentFile(entry,file));return;}
-    const controller=new AbortController();
-    const current=()=>scopeRef.current.projectId===projectId&&scopeRef.current.host===host;
-    restoreController.current=controller;
-    setStreamingReplacement(true);setStreamingRestore('verifying');setMessage('Verifying replacement '+file.name+'...');
+    if (file === undefined || !canDifferentFile(entry) || restoreController.current !== undefined)
+      return;
+    const large =
+      requiresFolderRecovery(entry) &&
+      supportsFolderStreamReplacement() &&
+      (file.size > MAX_RESTORE_BYTES ||
+        (typeof entry.record.bytes === 'number' && entry.record.bytes > MAX_RESTORE_BYTES));
+    if (!large) {
+      await override(entry, file.name || 'The chosen file', () =>
+        host.useDifferentFile(entry, file),
+      );
+      return;
+    }
+    const controller = new AbortController();
+    const current = () =>
+      scopeRef.current.projectId === projectId && scopeRef.current.host === host;
+    restoreController.current = controller;
+    setStreamingReplacement(true);
+    setStreamingRestore('verifying');
+    setMessage('Verifying replacement ' + file.name + '...');
     try {
-      const outcome=await host.useDifferentFile(entry,file,{
-        signal:controller.signal,onProgress:(phase,written,total)=>{
-          if(restoreController.current!==controller||!current())return;
-          setStreamingRestore(phase);setMessage(phase==='finalizing'?'Verifying and publishing the replacement...':
-            'Uploading '+file.name+': '+Math.floor(written/total*100)+'%');
+      const outcome = await host.useDifferentFile(entry, file, {
+        signal: controller.signal,
+        onProgress: (phase, written, total) => {
+          if (restoreController.current !== controller || !current()) return;
+          setStreamingRestore(phase);
+          setMessage(
+            phase === 'finalizing'
+              ? 'Verifying and publishing the replacement...'
+              : 'Uploading ' + file.name + ': ' + Math.floor((written / total) * 100) + '%',
+          );
         },
       });
-      if(!current())return;
-      if(!outcome.ok){setMessage(refusalText(file.name,outcome.reason,outcome.uses)+(outcome.cleanupWarning===true?' Temporary upload cleanup could not be confirmed.':''));return;}
-      setWarnings(previous=>omit(previous,entry.assetId));
-      setMessage(recoveredText(file.name,outcome.repointed,outcome.leftUnchanged)+(outcome.cleanupWarning===true?' Temporary upload cleanup could not be confirmed.':''));
+      if (!current()) return;
+      if (!outcome.ok) {
+        setMessage(
+          refusalText(file.name, outcome.reason, outcome.uses) +
+            (outcome.cleanupWarning === true
+              ? ' Temporary upload cleanup could not be confirmed.'
+              : ''),
+        );
+        return;
+      }
+      setWarnings((previous) => omit(previous, entry.assetId));
+      setMessage(
+        recoveredText(file.name, outcome.repointed, outcome.leftUnchanged) +
+          (outcome.cleanupWarning === true
+            ? ' Temporary upload cleanup could not be confirmed.'
+            : ''),
+      );
       await reload();
-      if(current())onChanged?.();
-    }catch{
-      if(current())setMessage('Replacement could not be confirmed. Refresh the missing-media list and retry if needed.');
-    }finally{
-      if(restoreController.current===controller){restoreController.current=undefined;setStreamingRestore(undefined);setStreamingReplacement(false);}
+      if (current()) onChanged?.();
+    } catch {
+      if (current())
+        setMessage(
+          'Replacement could not be confirmed. Refresh the missing-media list and retry if needed.',
+        );
+    } finally {
+      if (restoreController.current === controller) {
+        restoreController.current = undefined;
+        setStreamingRestore(undefined);
+        setStreamingReplacement(false);
+      }
     }
   };
 
   const matchMany = async (files: readonly File[]) => {
-    if (files.length === 0||restoreController.current!==undefined) return;
+    if (files.length === 0 || restoreController.current !== undefined) return;
     // Matching refreshes the host list; displayed entries cannot bound the selected files' route.
-    const large=supportsFolderStreamRecovery()&&files.some(file=>file.size>MAX_RESTORE_BYTES);
-    const controller=large?new AbortController():undefined;
-    const current=()=>scopeRef.current.projectId===projectId&&scopeRef.current.host===host;
-    if(controller!==undefined){
-      restoreController.current=controller;setStreamingRestore('verifying');setMessage('Matching selected originals...');
+    const large =
+      supportsFolderStreamRecovery() && files.some((file) => file.size > MAX_RESTORE_BYTES);
+    const controller = large ? new AbortController() : undefined;
+    const current = () =>
+      scopeRef.current.projectId === projectId && scopeRef.current.host === host;
+    if (controller !== undefined) {
+      restoreController.current = controller;
+      setStreamingRestore('verifying');
+      setMessage('Matching selected originals...');
     }
-    let relinked=0, outdated=0, kept=0, unconfirmed=0, cleanupWarnings=0, cancelled=false, total=0;
-    const unmatchedFileNames:string[]=[];
+    let relinked = 0,
+      outdated = 0,
+      kept = 0,
+      unconfirmed = 0,
+      cleanupWarnings = 0,
+      cancelled = false,
+      total = 0;
+    const unmatchedFileNames: string[] = [];
     try {
-      const candidates=files.map(file=>({file,fileName:file.name}));
-      const result=controller===undefined?await host.matchFiles(candidates):await host.matchFiles(candidates,controller.signal);
-      total=result.matches.length;
+      const candidates = files.map((file) => ({ file, fileName: file.name }));
+      const result =
+        controller === undefined
+          ? await host.matchFiles(candidates)
+          : await host.matchFiles(candidates, controller.signal);
+      total = result.matches.length;
       unmatchedFileNames.push(...result.unmatchedFileNames);
-      for(const match of result.matches){
-        if(!current()||controller?.signal.aborted){cancelled=true;break;}
-        if(!canExactRelink(match.entry))continue;
+      for (const match of result.matches) {
+        if (!current() || controller?.signal.aborted) {
+          cancelled = true;
+          break;
+        }
+        if (!canExactRelink(match.entry)) continue;
         try {
-          if(controller!==undefined){setStreamingRestore('verifying');setMessage('Verifying original '+match.fileName+'...');}
-          const verdict=controller===undefined?await host.relink(match.entry,match.file):await host.relink(match.entry,match.file,{
-            signal:controller.signal,onProgress:(phase,written,totalBytes)=>{
-              if(restoreController.current!==controller||!current())return;
-              setStreamingRestore(phase);
-              setMessage(phase==='finalizing'?'Verifying and publishing the restored original...':
-                'Uploading '+match.fileName+': '+Math.floor(written/totalBytes*100)+'%');
-            },
-          });
-          if(verdict.ok){relinked++;if(verdict.cleanupWarning===true)cleanupWarnings++;}
-          else if(verdict.reason==='stale-kept')kept++;
-          else if(verdict.reason==='folder-restore-unconfirmed')unconfirmed++;
-          else if(verdict.reason==='cancelled'){cancelled=true;break;}
-          else if(verdict.reason==='stale-entry'||verdict.reason==='stale')outdated++;
-          if(controller?.signal.aborted){cancelled=true;break;}
-        }catch{
-          if(controller?.signal.aborted){cancelled=true;break;}
+          if (controller !== undefined) {
+            setStreamingRestore('verifying');
+            setMessage('Verifying original ' + match.fileName + '...');
+          }
+          const verdict =
+            controller === undefined
+              ? await host.relink(match.entry, match.file)
+              : await host.relink(match.entry, match.file, {
+                  signal: controller.signal,
+                  onProgress: (phase, written, totalBytes) => {
+                    if (restoreController.current !== controller || !current()) return;
+                    setStreamingRestore(phase);
+                    setMessage(
+                      phase === 'finalizing'
+                        ? 'Verifying and publishing the restored original...'
+                        : 'Uploading ' +
+                            match.fileName +
+                            ': ' +
+                            Math.floor((written / totalBytes) * 100) +
+                            '%',
+                    );
+                  },
+                });
+          if (verdict.ok) {
+            relinked++;
+            if (verdict.cleanupWarning === true) cleanupWarnings++;
+          } else if (verdict.reason === 'stale-kept') kept++;
+          else if (verdict.reason === 'folder-restore-unconfirmed') unconfirmed++;
+          else if (verdict.reason === 'cancelled') {
+            cancelled = true;
+            break;
+          } else if (verdict.reason === 'stale-entry' || verdict.reason === 'stale') outdated++;
+          if (controller?.signal.aborted) {
+            cancelled = true;
+            break;
+          }
+        } catch {
+          if (controller?.signal.aborted) {
+            cancelled = true;
+            break;
+          }
           unmatchedFileNames.push(match.fileName);
         }
       }
-    }catch{
-      if(controller?.signal.aborted)cancelled=true;
-      else if(current())setMessage('Selected originals could not be matched.');
-      if(!cancelled)return;
-    }finally{
-      if(controller!==undefined&&restoreController.current===controller){restoreController.current=undefined;setStreamingRestore(undefined);}
+    } catch {
+      if (controller?.signal.aborted) cancelled = true;
+      else if (current()) setMessage('Selected originals could not be matched.');
+      if (!cancelled) return;
+    } finally {
+      if (controller !== undefined && restoreController.current === controller) {
+        restoreController.current = undefined;
+        setStreamingRestore(undefined);
+      }
     }
-    if(!current())return;
-    const parts=[`Relinked ${relinked} of ${total} matched file(s).`];
-    if(cancelled)parts.push('Batch recovery cancelled. Confirmed originals are retained.');
-    if(outdated>0)parts.push(`${outdated} not relinked because the project changed while matching; check those again.`);
-    if(kept>0)parts.push(`${kept} stored and kept, but the project changed while restoring; check those again.`);
-    if(unconfirmed>0)parts.push(`${unconfirmed} folder restoration(s) could not be confirmed. Refresh the missing-media list and retry the same original if needed.`);
-    if(cleanupWarnings>0)parts.push(`Temporary upload cleanup could not be confirmed for ${cleanupWarnings} restored file(s).`);
-    if(unmatchedFileNames.length>0)parts.push(`No missing media matches: ${unmatchedFileNames.join(', ')}.`);
+    if (!current()) return;
+    const parts = [`Relinked ${relinked} of ${total} matched file(s).`];
+    if (cancelled) parts.push('Batch recovery cancelled. Confirmed originals are retained.');
+    if (outdated > 0)
+      parts.push(
+        `${outdated} not relinked because the project changed while matching; check those again.`,
+      );
+    if (kept > 0)
+      parts.push(
+        `${kept} stored and kept, but the project changed while restoring; check those again.`,
+      );
+    if (unconfirmed > 0)
+      parts.push(
+        `${unconfirmed} folder restoration(s) could not be confirmed. Refresh the missing-media list and retry the same original if needed.`,
+      );
+    if (cleanupWarnings > 0)
+      parts.push(
+        `Temporary upload cleanup could not be confirmed for ${cleanupWarnings} restored file(s).`,
+      );
+    if (unmatchedFileNames.length > 0)
+      parts.push(`No missing media matches: ${unmatchedFileNames.join(', ')}.`);
     setMessage(parts.join(' '));
     await reload();
-    if(relinked>0&&current())onChanged?.();
+    if (relinked > 0 && current()) onChanged?.();
   };
 
   const showBanner = entries.length > 0 && hiddenKey !== missingSetKey(projectId, entries);
@@ -413,8 +561,14 @@ export function MissingMediaSection({
                 {message}
               </p>
             )}
-            {streamingRestore!==undefined&&streamingRestore!=='finalizing'&&(
-              <button type="button" className="asset-import-btn" onClick={()=>restoreController.current?.abort()}>{streamingReplacement?'Cancel replacement':'Cancel restore'}</button>
+            {streamingRestore !== undefined && streamingRestore !== 'finalizing' && (
+              <button
+                type="button"
+                className="asset-import-btn"
+                onClick={() => restoreController.current?.abort()}
+              >
+                {streamingReplacement ? 'Cancel replacement' : 'Cancel restore'}
+              </button>
             )}
             {entries.length === 0 ? (
               <p className="asset-library-empty">Nothing is missing from this project.</p>
@@ -439,12 +593,16 @@ export function MissingMediaSection({
                               ? CATALOG_UNCHECKED_TEXT
                               : entry.reason === 'folder-unavailable'
                                 ? entry.folderExactRestoreRevision !== undefined
-                                  ? canDifferentFile(entry) ? 'The saved original is missing. Restore it or choose a different file as a separate project-owned asset (up to '+(supportsFolderStreamReplacement()?'5 GiB':'16 MiB')+').' : 'The saved original is missing. Select the exact original file to restore it; different-file replacement is not available.'
-                                  : (supportsFolderStreamRecovery()
+                                  ? canDifferentFile(entry)
+                                    ? 'The saved original is missing. Restore it or choose a different file as a separate project-owned asset (up to ' +
+                                      (supportsFolderStreamReplacement() ? '5 GiB' : '16 MiB') +
+                                      ').'
+                                    : 'The saved original is missing. Select the exact original file to restore it; different-file replacement is not available.'
+                                  : supportsFolderStreamRecovery()
                                     ? 'The saved folder original is missing, could not be verified, or exceeds the supported limits (5 GiB streamed preview and exact restore).'
                                     : supportsFolderStreamingPreview()
-                                    ? 'The saved folder original is missing, could not be verified, or exceeds the supported limits (5 GiB streamed preview, 16 MiB exact restore).'
-                                    : 'The saved folder original is missing, could not be verified, or exceeds the supported limits (32 MiB preview, 16 MiB exact restore).')
+                                      ? 'The saved folder original is missing, could not be verified, or exceeds the supported limits (5 GiB streamed preview, 16 MiB exact restore).'
+                                      : 'The saved folder original is missing, could not be verified, or exceeds the supported limits (32 MiB preview, 16 MiB exact restore).'
                                 : STATE_TEXT[entry.state]}
                         </span>
                       )}
@@ -459,36 +617,38 @@ export function MissingMediaSection({
                         </span>
                       )}
                       {!canExactRelink(entry) ? (
-                        <span className="missing-media-state">Folder recovery is not available in this preview route.</span>
+                        <span className="missing-media-state">
+                          Folder recovery is not available in this preview route.
+                        </span>
                       ) : (
-                      <label className="missing-media-relink">
-                        {requiresFolderRecovery(entry) ? 'Restore exact original' : 'Relink'}
-                        <input
-                          type="file"
-                          className="sr-only"
-                          aria-label={`Relink ${entry.record.displayName}`}
-                          onClick={(event) => {
-                            // A row listed before the project changed opens no picker.
-                            if (host.isEntryCurrent(entry)) return;
-                            event.preventDefault();
-                            setWarnings((previous) => ({
-                              ...previous,
-                              [entry.assetId]: RELINK_REFUSAL_MESSAGES['stale-entry'],
-                            }));
-                            void reload();
-                          }}
-                          onChange={(event) => {
-                            const file = event.currentTarget.files?.[0];
-                            event.currentTarget.value = '';
-                            void relinkOne(entry, file);
-                          }}
-                        />
-                      </label>
+                        <label className="missing-media-relink">
+                          {requiresFolderRecovery(entry) ? 'Restore exact original' : 'Relink'}
+                          <input
+                            type="file"
+                            className="sr-only"
+                            aria-label={`Relink ${entry.record.displayName}`}
+                            onClick={(event) => {
+                              // A row listed before the project changed opens no picker.
+                              if (host.isEntryCurrent(entry)) return;
+                              event.preventDefault();
+                              setWarnings((previous) => ({
+                                ...previous,
+                                [entry.assetId]: RELINK_REFUSAL_MESSAGES['stale-entry'],
+                              }));
+                              void reload();
+                            }}
+                            onChange={(event) => {
+                              const file = event.currentTarget.files?.[0];
+                              event.currentTarget.value = '';
+                              void relinkOne(entry, file);
+                            }}
+                          />
+                        </label>
                       )}
                     </div>
                     {(warnings[entry.assetId] !== undefined ||
-                      (canDifferentFile(entry) && (entry.state === 'unverified' ||
-                      entry.state === 'undeclared'))) && (
+                      (canDifferentFile(entry) &&
+                        (entry.state === 'unverified' || entry.state === 'undeclared'))) && (
                       <div className="missing-media-warning" role="alert">
                         {warnings[entry.assetId] !== undefined && (
                           <span>{warnings[entry.assetId]}</span>
@@ -506,7 +666,8 @@ export function MissingMediaSection({
                             Use shipped sample
                           </button>
                         )}
-                        {!requiresFolderRecovery(entry) && entry.state === 'unverified' &&
+                        {!requiresFolderRecovery(entry) &&
+                          entry.state === 'unverified' &&
                           entry.reason !== 'folder-unavailable' &&
                           !isUnresolvedImportedOriginal(entry.assetId, entry.record) && (
                             <button
@@ -522,26 +683,26 @@ export function MissingMediaSection({
                             </button>
                           )}
                         {canDifferentFile(entry) && (
-                        <label className="missing-media-relink">
-                          Use different file
-                          <input
-                            type="file"
-                            className="sr-only"
-                            aria-label={`Use a different file for ${entry.record.displayName}`}
-                            onClick={(event) => {
-                              // A row listed before the project changed opens no picker.
-                              if (host.isEntryCurrent(entry)) return;
-                              event.preventDefault();
-                              setMessage(refusalText(entry.record.displayName, 'stale-entry'));
-                              void reload();
-                            }}
-                            onChange={(event) => {
-                              const file = event.currentTarget.files?.[0];
-                              event.currentTarget.value = '';
-                              void overrideWithFile(entry, file);
-                            }}
-                          />
-                        </label>
+                          <label className="missing-media-relink">
+                            Use different file
+                            <input
+                              type="file"
+                              className="sr-only"
+                              aria-label={`Use a different file for ${entry.record.displayName}`}
+                              onClick={(event) => {
+                                // A row listed before the project changed opens no picker.
+                                if (host.isEntryCurrent(entry)) return;
+                                event.preventDefault();
+                                setMessage(refusalText(entry.record.displayName, 'stale-entry'));
+                                void reload();
+                              }}
+                              onChange={(event) => {
+                                const file = event.currentTarget.files?.[0];
+                                event.currentTarget.value = '';
+                                void overrideWithFile(entry, file);
+                              }}
+                            />
+                          </label>
                         )}
                       </div>
                     )}
@@ -572,9 +733,13 @@ function refusalText(
 ): string {
   switch (reason) {
     case 'cancelled':
-      return name+' was not used. Replacement cancelled before publication.';
+      return name + ' was not used. Replacement cancelled before publication.';
     case 'folder-replacement-too-large':
-      return 'This folder replacement route supports files up to '+(folderReplacementLimit()>MAX_RESTORE_BYTES?'5 GiB':'16 MiB')+'. No edit was applied.';
+      return (
+        'This folder replacement route supports files up to ' +
+        (folderReplacementLimit() > MAX_RESTORE_BYTES ? '5 GiB' : '16 MiB') +
+        '. No edit was applied.'
+      );
     case 'folder-replacement-same-original':
       return 'This is the exact original. Choose Restore exact original instead.';
     case 'folder-replacement-unconfirmed':

@@ -11,7 +11,12 @@ export {
 export { rectangleMaskAlpha, rectangleMaskGeometry } from './rectangle-mask.js';
 export { chromaKeyColor, chromaKeyParams } from './chroma-key.js';
 export { applyLog100ToRgba, log100ToSrgb } from './log100.js';
-export { BEZIER_MASK_DEFAULTS, BEZIER_MASK_POINTS, bezierMaskAlpha, bezierMaskGeometry } from './bezier-mask.js';
+export {
+  BEZIER_MASK_DEFAULTS,
+  BEZIER_MASK_POINTS,
+  bezierMaskAlpha,
+  bezierMaskGeometry,
+} from './bezier-mask.js';
 export type {
   EffectParamValue,
   EffectCategory,

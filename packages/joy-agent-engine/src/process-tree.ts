@@ -15,8 +15,14 @@ export interface ManagedChildProcess {
   readonly child: ChildProcess;
   readonly pid: number | undefined;
   readonly spawnedAtMs: number;
-  readonly exitPromise: Promise<{ readonly code: number | null; readonly signal: NodeJS.Signals | null }>;
-  terminate(options?: { readonly graceMs?: number; readonly reason?: string }): Promise<ProcessTreeKillResult>;
+  readonly exitPromise: Promise<{
+    readonly code: number | null;
+    readonly signal: NodeJS.Signals | null;
+  }>;
+  terminate(options?: {
+    readonly graceMs?: number;
+    readonly reason?: string;
+  }): Promise<ProcessTreeKillResult>;
 }
 
 export interface ProcessTreeKillResult {
@@ -81,23 +87,34 @@ export async function terminateProcessTree(options: {
   readonly graceMs?: number;
   readonly treeKillTimeoutMs?: number;
   readonly requestCooperativeStop?: () => void;
-  readonly exitPromise?: Promise<{ readonly code: number | null; readonly signal: NodeJS.Signals | null }>;
+  readonly exitPromise?: Promise<{
+    readonly code: number | null;
+    readonly signal: NodeJS.Signals | null;
+  }>;
 }): Promise<ProcessTreeKillResult> {
   const pid = options.pid ?? options.child?.pid;
-  const graceMs = Math.max(0, Math.min(5_000, options.graceMs ?? DEFAULT_COOPERATIVE_ABORT_GRACE_MS));
-  const treeKillTimeoutMs = Math.max(500, options.treeKillTimeoutMs ?? DEFAULT_TREE_KILL_TIMEOUT_MS);
+  const graceMs = Math.max(
+    0,
+    Math.min(5_000, options.graceMs ?? DEFAULT_COOPERATIVE_ABORT_GRACE_MS),
+  );
+  const treeKillTimeoutMs = Math.max(
+    500,
+    options.treeKillTimeoutMs ?? DEFAULT_TREE_KILL_TIMEOUT_MS,
+  );
 
   const trackedExit =
     options.exitPromise ??
     (options.child !== undefined
-      ? new Promise<{ readonly code: number | null; readonly signal: NodeJS.Signals | null }>((resolve) => {
-          const c = options.child!;
-          if (c.exitCode !== null || c.signalCode !== null) {
-            resolve({ code: c.exitCode, signal: c.signalCode });
-            return;
-          }
-          c.once('close', (code, signal) => resolve({ code, signal }));
-        })
+      ? new Promise<{ readonly code: number | null; readonly signal: NodeJS.Signals | null }>(
+          (resolve) => {
+            const c = options.child!;
+            if (c.exitCode !== null || c.signalCode !== null) {
+              resolve({ code: c.exitCode, signal: c.signalCode });
+              return;
+            }
+            c.once('close', (code, signal) => resolve({ code, signal }));
+          },
+        )
       : undefined);
 
   let exitedCleanly = false;
@@ -107,7 +124,11 @@ export async function terminateProcessTree(options: {
     } catch {
       // Ignore cooperative abort listener errors and escalate to tree kill.
     }
-  } else if (options.child !== undefined && options.child.exitCode === null && options.child.signalCode === null) {
+  } else if (
+    options.child !== undefined &&
+    options.child.exitCode === null &&
+    options.child.signalCode === null
+  ) {
     try {
       options.child.kill('SIGTERM');
     } catch {
@@ -272,16 +293,17 @@ export function spawnManagedTreeProcess(
     windowsHide: options.windowsHide ?? true,
   });
   const pid = child.pid;
-  const exitPromise = new Promise<{ readonly code: number | null; readonly signal: NodeJS.Signals | null }>(
-    (resolve) => {
-      if (child.exitCode !== null || child.signalCode !== null) {
-        resolve({ code: child.exitCode, signal: child.signalCode });
-        return;
-      }
-      child.once('close', (code, signal) => resolve({ code, signal }));
-      child.once('error', () => resolve({ code: child.exitCode ?? 1, signal: child.signalCode }));
-    },
-  );
+  const exitPromise = new Promise<{
+    readonly code: number | null;
+    readonly signal: NodeJS.Signals | null;
+  }>((resolve) => {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      resolve({ code: child.exitCode, signal: child.signalCode });
+      return;
+    }
+    child.once('close', (code, signal) => resolve({ code, signal }));
+    child.once('error', () => resolve({ code: child.exitCode ?? 1, signal: child.signalCode }));
+  });
   return {
     child,
     pid,
@@ -312,7 +334,10 @@ export async function terminateWorkerWithGrace(options: {
   readonly settlePromise?: Promise<unknown>;
   readonly graceMs?: number;
 }): Promise<{ readonly terminatedHard: boolean; readonly exitCode?: number | void }> {
-  const graceMs = Math.max(0, Math.min(5_000, options.graceMs ?? DEFAULT_COOPERATIVE_ABORT_GRACE_MS));
+  const graceMs = Math.max(
+    0,
+    Math.min(5_000, options.graceMs ?? DEFAULT_COOPERATIVE_ABORT_GRACE_MS),
+  );
   options.abortController?.abort();
   if (options.settlePromise !== undefined && graceMs > 0) {
     const settled = await Promise.race([

@@ -95,7 +95,10 @@ import {
 } from './timeline-clip-clipboard.js';
 import { TimelineContextMenu } from './TimelineContextMenu.js';
 import { VoiceoverRecorder } from './VoiceoverRecorder.js';
-import { buildTimelineDeletePlan, buildTimelineRippleDeletePlan } from './delete-timeline-elements.js';
+import {
+  buildTimelineDeletePlan,
+  buildTimelineRippleDeletePlan,
+} from './delete-timeline-elements.js';
 import { ActionOverflowMenu, type ActionOverflowMenuItem } from './ActionOverflowMenu.js';
 import {
   TimelineEmptyState,
@@ -293,7 +296,12 @@ function trimGestureMode(
 function RippleToolIcon() {
   return (
     <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
-      <path d="M3 2v12M6 5h5M6 11h5M10 3l3 2-3 2M10 9l3 2-3 2" fill="none" stroke="currentColor" strokeWidth="1.4" />
+      <path
+        d="M3 2v12M6 5h5M6 11h5M10 3l3 2-3 2M10 9l3 2-3 2"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.4"
+      />
     </svg>
   );
 }
@@ -301,7 +309,12 @@ function RippleToolIcon() {
 function SlipToolIcon() {
   return (
     <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
-      <path d="M2 4h12v8H2zM5 8h6M5 8l2-2M5 8l2 2M11 8l-2-2M11 8l-2 2" fill="none" stroke="currentColor" strokeWidth="1.3" />
+      <path
+        d="M2 4h12v8H2zM5 8h6M5 8l2-2M5 8l2 2M11 8l-2-2M11 8l-2 2"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.3"
+      />
     </svg>
   );
 }
@@ -868,7 +881,11 @@ function TimelineClip({
               event.stopPropagation();
               event.preventDefault();
               (event.currentTarget.parentElement as HTMLElement).setPointerCapture(event.pointerId);
-              trimRef.current = { edge: 'start', originX: event.clientX, mode: trimGestureMode(event, editTool) };
+              trimRef.current = {
+                edge: 'start',
+                originX: event.clientX,
+                mode: trimGestureMode(event, editTool),
+              };
             }}
             onClick={(event) => event.stopPropagation()}
             onKeyDown={(event) => {
@@ -909,7 +926,11 @@ function TimelineClip({
               event.stopPropagation();
               event.preventDefault();
               (event.currentTarget.parentElement as HTMLElement).setPointerCapture(event.pointerId);
-              trimRef.current = { edge: 'end', originX: event.clientX, mode: trimGestureMode(event, editTool) };
+              trimRef.current = {
+                edge: 'end',
+                originX: event.clientX,
+                mode: trimGestureMode(event, editTool),
+              };
             }}
             onClick={(event) => event.stopPropagation()}
             onKeyDown={(event) => {
@@ -2010,7 +2031,7 @@ export function TimelinePanel({
         toleranceUs: DEFAULT_SNAP_THRESHOLD_PX / pxPerUs,
       });
     },
-    [frameUs, snapAnchors, snapping, viewport.pixelsPerSecond],
+    [composition.frameRate, frameUs, snapAnchors, snapping, viewport.pixelsPerSecond],
   );
 
   const snapClipStartUs = useCallback(
@@ -2305,7 +2326,13 @@ export function TimelinePanel({
       }
       const frameIndex = nearestFrameIndex(request.timeUs, composition.frameRate);
       if (request.kind === 'ripple') {
-        return runEditGesture({ kind: 'rippleTrim', trackId, clipId, edge: request.edge, frameIndex });
+        return runEditGesture({
+          kind: 'rippleTrim',
+          trackId,
+          clipId,
+          edge: request.edge,
+          frameIndex,
+        });
       }
       const boundaryUs = request.edge === 'start' ? clip.startUs : clip.startUs + clip.durationUs;
       const neighbour = track.clips.find(
@@ -2468,6 +2495,7 @@ export function TimelinePanel({
       });
     },
     [
+      composition.frameRate,
       composition.id,
       composition.tracks,
       elementKinds,
@@ -2555,6 +2583,7 @@ export function TimelinePanel({
       });
     },
     [
+      composition.frameRate,
       composition.id,
       composition.tracks,
       elementKinds,
@@ -3032,7 +3061,10 @@ export function TimelinePanel({
                 panelContext.loadProjectAssetBlob,
               );
               if (mediaCacheScope.assetKey(initialClip.assetId) !== assetKey) {
-                panelContext.showToast('The source changed before audio could be detached.', 'info');
+                panelContext.showToast(
+                  'The source changed before audio could be detached.',
+                  'info',
+                );
                 return;
               }
               const peaks =
@@ -3042,7 +3074,10 @@ export function TimelinePanel({
                       decodeTimelineWaveform(blob, signal),
                     );
               if (mediaCacheScope.assetKey(initialClip.assetId) !== assetKey) {
-                panelContext.showToast('The source changed before audio could be detached.', 'info');
+                panelContext.showToast(
+                  'The source changed before audio could be detached.',
+                  'info',
+                );
                 return;
               }
               if (peaks === undefined || peaks.length === 0) {
@@ -3855,7 +3890,8 @@ export function TimelinePanel({
             <SpeakerOnIcon />
           </button>
         </div>
-        {onBeginMediaImport !== undefined && typeof window !== 'undefined' &&
+        {onBeginMediaImport !== undefined &&
+          typeof window !== 'undefined' &&
           window.location.href === 'joy-media-app://renderer/index.html' &&
           window.joyDesktop?.beginVoiceoverMicrophoneAccess !== undefined &&
           window.joyDesktop.endVoiceoverMicrophoneAccess !== undefined && (

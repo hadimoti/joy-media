@@ -180,9 +180,7 @@ describe('Joy Code OPFS asset integrity', () => {
   });
 
   it('rejects duplicate identities even when one row matches the bytes', async () => {
-    await expectReadOnlyMiss(
-      legacyFixture([legacyMeta(), legacyMeta({ sha256: '0'.repeat(64) })]),
-    );
+    await expectReadOnlyMiss(legacyFixture([legacyMeta(), legacyMeta({ sha256: '0'.repeat(64) })]));
   });
 
   it.each([
@@ -307,29 +305,24 @@ describe('Joy Code OPFS index writes', () => {
     expect(read).toBe(false);
   });
 
-  it.each(['read failure', 'short read'] as const)(
-    'preserves an index on %s',
-    async (failure) => {
-      const fixture = legacyFixture();
-      fixture.files.set(indexPath, {
-        size: 3,
-        async arrayBuffer() {
-          if (failure === 'read failure') throw new Error('unavailable');
-          return new ArrayBuffer(2);
-        },
-        async text() {
-          if (failure === 'read failure') throw new Error('unavailable');
-          return '[]';
-        },
-      } as File);
-      await expectPutRejectedWithoutMutation(fixture);
-    },
-  );
+  it.each(['read failure', 'short read'] as const)('preserves an index on %s', async (failure) => {
+    const fixture = legacyFixture();
+    fixture.files.set(indexPath, {
+      size: 3,
+      async arrayBuffer() {
+        if (failure === 'read failure') throw new Error('unavailable');
+        return new ArrayBuffer(2);
+      },
+      async text() {
+        if (failure === 'read failure') throw new Error('unavailable');
+        return '[]';
+      },
+    } as File);
+    await expectPutRejectedWithoutMutation(fixture);
+  });
 
   it('refuses a prospective oversized index before creating a binary', async () => {
-    const fixture = legacyFixture([
-      legacyMeta({ futureField: 'x'.repeat(1024 * 1024 - 300) }),
-    ]);
+    const fixture = legacyFixture([legacyMeta({ futureField: 'x'.repeat(1024 * 1024 - 300) })]);
     expect(fixture.files.get(indexPath)!.size).toBeLessThanOrEqual(1024 * 1024);
     await expectPutRejectedWithoutMutation(fixture);
   });
@@ -373,9 +366,7 @@ describe('Joy Code OPFS index writes', () => {
 
   it('preserves existing metadata when appending a valid entry', async () => {
     const fixture = legacyFixture([legacyMeta({ futureField: { preserved: true } })]);
-    const added = await fixture.cache.put(
-      new File(['next'], 'next.md', { type: 'text/markdown' }),
-    );
+    const added = await fixture.cache.put(new File(['next'], 'next.md', { type: 'text/markdown' }));
     const stored = JSON.parse(await fixture.files.get(indexPath)!.text()) as unknown[];
     expect(stored).toEqual([legacyMeta({ futureField: { preserved: true } }), added]);
     expect(await (await fixture.cache.get(assetId))?.text()).toBe('hello');

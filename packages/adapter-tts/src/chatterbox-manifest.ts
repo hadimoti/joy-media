@@ -340,13 +340,20 @@ function streamFileDigest(
   expectedBytes: number,
 ):
   | { readonly ok: true; readonly sha256: string; readonly bytes: number }
-  | { readonly ok: false; readonly status: Exclude<WeightEntryStatus, 'verified'>; readonly observedBytes?: number } {
+  | {
+      readonly ok: false;
+      readonly status: Exclude<WeightEntryStatus, 'verified'>;
+      readonly observedBytes?: number;
+    } {
   let before;
   try {
     before = lstatSync(filePath, { bigint: true });
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    return { ok: false, status: code === 'ENOENT' || code === 'ENOTDIR' ? 'missing' : 'unreadable' };
+    return {
+      ok: false,
+      status: code === 'ENOENT' || code === 'ENOTDIR' ? 'missing' : 'unreadable',
+    };
   }
   if (before.isSymbolicLink()) {
     return { ok: false, status: 'symlink-rejected' };
@@ -442,7 +449,11 @@ export function verifyWeightManifest(
 
   for (const entry of manifest.entries) {
     const expectedSha = entry.expectedSha256.trim().toLowerCase();
-    if (!SHA256_HEX_RE.test(expectedSha) || !Number.isSafeInteger(entry.expectedBytes) || entry.expectedBytes < 0) {
+    if (
+      !SHA256_HEX_RE.test(expectedSha) ||
+      !Number.isSafeInteger(entry.expectedBytes) ||
+      entry.expectedBytes < 0
+    ) {
       diagnostics.push(`INVALID_MANIFEST_ENTRY:${entry.relativePath}`);
       results.push({
         relativePath: entry.relativePath,
@@ -454,7 +465,11 @@ export function verifyWeightManifest(
       continue;
     }
 
-    const confined = resolveConfinedPath(rootDirectory, entry.relativePath, options.reader === undefined);
+    const confined = resolveConfinedPath(
+      rootDirectory,
+      entry.relativePath,
+      options.reader === undefined,
+    );
     if (confined === undefined) {
       diagnostics.push(`INVALID_PATH:${entry.relativePath}`);
       results.push({
@@ -469,7 +484,11 @@ export function verifyWeightManifest(
 
     let measured:
       | { readonly ok: true; readonly sha256: string; readonly bytes: number }
-      | { readonly ok: false; readonly status: Exclude<WeightEntryStatus, 'verified'>; readonly observedBytes?: number };
+      | {
+          readonly ok: false;
+          readonly status: Exclude<WeightEntryStatus, 'verified'>;
+          readonly observedBytes?: number;
+        };
 
     if (options.reader !== undefined) {
       const custom = options.reader(entry.relativePath, entry.expectedBytes);
@@ -549,16 +568,15 @@ export function verifyWeightManifest(
     });
   }
 
-  const allEntriesVerified = results.length > 0 && results.every((entry) => entry.status === 'verified');
+  const allEntriesVerified =
+    results.length > 0 && results.every((entry) => entry.status === 'verified');
   const verified = allEntriesVerified && noticeVerified;
   return {
     verified,
     modelId: manifest.modelId,
     noticeVerified,
     redistributable:
-      verified &&
-      results.length > 0 &&
-      results.every((entry) => entry.redistributable),
+      verified && results.length > 0 && results.every((entry) => entry.redistributable),
     entries: results,
     diagnostics,
   };

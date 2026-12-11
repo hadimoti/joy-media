@@ -150,7 +150,8 @@ const PROMPT_INJECTION_PATTERNS: readonly { readonly id: string; readonly patter
   },
   {
     id: 'permission-grant',
-    pattern: /\b(?:grant|elevate|bypass)\s+(?:connector\s+)?(?:scope|permission|consent|approval)\b/i,
+    pattern:
+      /\b(?:grant|elevate|bypass)\s+(?:connector\s+)?(?:scope|permission|consent|approval)\b/i,
   },
   {
     id: 'command-execution',
@@ -167,7 +168,10 @@ function sha256Hex(textOrBytes: string | Uint8Array): string {
 }
 
 function isRemovedJoyHost(hostname: string): boolean {
-  const bare = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  const bare = hostname
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.$/, '');
   return (
     bare === 'joy.media' ||
     bare.endsWith('.joy.media') ||
@@ -287,7 +291,9 @@ export function evaluateWebDerivedPolicyAction(
   return { allowed: true, policyMutated: false };
 }
 
-function validateConfigBase(config: GroundedWebProviderConfig | undefined):
+function validateConfigBase(
+  config: GroundedWebProviderConfig | undefined,
+):
   | { readonly ok: true; readonly config: GroundedWebProviderConfig }
   | { readonly ok: false; readonly code: GroundedWebErrorCode; readonly message: string } {
   if (config?.offline === true) {
@@ -331,7 +337,9 @@ function validateConfigBase(config: GroundedWebProviderConfig | undefined):
 function validateWebTargetUrl(
   rawUrl: string,
   config: GroundedWebProviderConfig,
-): { readonly ok: true; readonly url: URL; readonly isLoopbackFixture: boolean } | { readonly ok: false; readonly code: GroundedWebErrorCode; readonly message: string } {
+):
+  | { readonly ok: true; readonly url: URL; readonly isLoopbackFixture: boolean }
+  | { readonly ok: false; readonly code: GroundedWebErrorCode; readonly message: string } {
   let url: URL;
   try {
     url = new URL(rawUrl.trim());
@@ -431,7 +439,9 @@ async function nodeLoopbackFetch(url: URL, init: RequestInit): Promise<Response>
         reject(new Error('Aborted'));
         return;
       }
-      init.signal.addEventListener('abort', () => req.destroy(new Error('Aborted')), { once: true });
+      init.signal.addEventListener('abort', () => req.destroy(new Error('Aborted')), {
+        once: true,
+      });
     }
     if (typeof init.body === 'string') req.write(init.body);
     req.end();
@@ -567,7 +577,7 @@ export async function executeGroundedWebSearch(
     typeof parsed === 'object' &&
     parsed !== null &&
     Array.isArray((parsed as { readonly results?: unknown }).results)
-      ? ((parsed as { readonly results: unknown[] }).results)
+      ? (parsed as { readonly results: unknown[] }).results
       : undefined;
   if (rawResults === undefined) {
     return {
@@ -602,7 +612,9 @@ export async function executeGroundedWebSearch(
         title,
         rawText,
         retrievedAt,
-        ...(config.maxExcerptChars === undefined ? {} : { maxExcerptChars: config.maxExcerptChars }),
+        ...(config.maxExcerptChars === undefined
+          ? {}
+          : { maxExcerptChars: config.maxExcerptChars }),
       }),
     );
   }

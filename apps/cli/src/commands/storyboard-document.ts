@@ -60,11 +60,12 @@ interface ValidatedDocument {
 /** Build a self-contained, script-free HTML document for Electron's printToPDF. */
 export function buildStoryboardPdfHtml(input: StoryboardDocumentInput): string {
   const document = validateStoryboardDocument(input);
-  const pages = document.shots.map((shot, index) => {
-    const shotNumber = String(index + 1).padStart(2, '0');
-    const alt = `Shot ${shotNumber} at ${shot.timeLabel}`;
-    const pngUrl = `data:image/png;base64,${shot.bytes.toString('base64')}`;
-    return `<section class="storyboard-page" aria-label="${escapeHtml(alt)}">
+  const pages = document.shots
+    .map((shot, index) => {
+      const shotNumber = String(index + 1).padStart(2, '0');
+      const alt = `Shot ${shotNumber} at ${shot.timeLabel}`;
+      const pngUrl = `data:image/png;base64,${shot.bytes.toString('base64')}`;
+      return `<section class="storyboard-page" aria-label="${escapeHtml(alt)}">
   <header class="storyboard-header">
     <div class="storyboard-heading">
       <h1 dir="auto">${escapeHtml(document.projectTitle)}</h1>
@@ -75,7 +76,8 @@ export function buildStoryboardPdfHtml(input: StoryboardDocumentInput): string {
   <div class="storyboard-image"><img src="${pngUrl}" alt="${escapeHtml(alt)}"></div>
   <footer class="storyboard-footer">${escapeHtml(document.projectTitle)} · ${escapeHtml(document.revision)} · ${escapeHtml(shot.timeLabel)}</footer>
 </section>`;
-  }).join('\n');
+    })
+    .join('\n');
 
   return `<!doctype html>
 <html lang="en" dir="ltr">
@@ -156,18 +158,28 @@ function validateStoryboardDocument(input: StoryboardDocumentInput): ValidatedDo
   validateMetadata('Project title', input.projectTitle, 512);
   validateMetadata('Saved revision', input.revision, 256);
   if (
-    !Number.isSafeInteger(input.width) || input.width < 1 ||
-    !Number.isSafeInteger(input.height) || input.height < 1 ||
+    !Number.isSafeInteger(input.width) ||
+    input.width < 1 ||
+    !Number.isSafeInteger(input.height) ||
+    input.height < 1 ||
     input.width * input.height > MAX_STORYBOARD_PIXELS
   )
     throw new Error('Storyboard canvas exceeds the 1920×1080 pixel limit.');
-  if (!Array.isArray(input.shots) || input.shots.length < 1 || input.shots.length > MAX_STORYBOARD_SHOTS)
+  if (
+    !Array.isArray(input.shots) ||
+    input.shots.length < 1 ||
+    input.shots.length > MAX_STORYBOARD_SHOTS
+  )
     throw new Error('Choose between 1 and 12 storyboard moments.');
 
   let totalBytes = 0;
   const shots = input.shots.map((shot) => {
     const timeLabel = formatStoryboardTime(shot.timeUs);
-    if (!(shot.png instanceof Uint8Array) || shot.png.byteLength < 1 || shot.png.byteLength > MAX_PNG_INPUT_BYTES)
+    if (
+      !(shot.png instanceof Uint8Array) ||
+      shot.png.byteLength < 1 ||
+      shot.png.byteLength > MAX_PNG_INPUT_BYTES
+    )
       throw new Error('A storyboard PNG is missing or exceeds its 32 MiB per-shot limit.');
     if (!/^[a-f0-9]{64}$/u.test(shot.sha256))
       throw new Error('A storyboard PNG receipt has an invalid SHA-256 digest.');
@@ -193,14 +205,22 @@ function validateStoryboardDocument(input: StoryboardDocumentInput): ValidatedDo
 }
 
 function validateMetadata(label: string, value: string, maxBytes: number): void {
-  if (typeof value !== 'string' || value.trim().length === 0 || Buffer.byteLength(value, 'utf8') > maxBytes)
+  if (
+    typeof value !== 'string' ||
+    value.trim().length === 0 ||
+    Buffer.byteLength(value, 'utf8') > maxBytes
+  )
     throw new Error(`${label} is missing or exceeds its ${maxBytes}-byte limit.`);
   for (const character of value) {
     const codePoint = character.codePointAt(0)!;
-    if (!(codePoint === 0x09 || codePoint === 0x0a || codePoint === 0x0d ||
-        (codePoint >= 0x20 && codePoint <= 0xd7ff) ||
-        (codePoint >= 0xe000 && codePoint <= 0xfffd) ||
-        (codePoint >= 0x10000 && codePoint <= 0x10ffff)))
+    if (!(
+      codePoint === 0x09 ||
+      codePoint === 0x0a ||
+      codePoint === 0x0d ||
+      (codePoint >= 0x20 && codePoint <= 0xd7ff) ||
+      (codePoint >= 0xe000 && codePoint <= 0xfffd) ||
+      (codePoint >= 0x10000 && codePoint <= 0x10ffff)
+    ))
       throw new Error(`${label} contains a character that cannot be written to a review document.`);
   }
 }
@@ -208,19 +228,27 @@ function validateMetadata(label: string, value: string, maxBytes: number): void 
 function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/gu, (character) => {
     switch (character) {
-      case '&': return '&amp;';
-      case '<': return '&lt;';
-      case '>': return '&gt;';
-      case '"': return '&quot;';
-      case "'": return '&#39;';
-      default: return character;
+      case '&':
+        return '&amp;';
+      case '<':
+        return '&lt;';
+      case '>':
+        return '&gt;';
+      case '"':
+        return '&quot;';
+      case "'":
+        return '&#39;';
+      default:
+        return character;
     }
   });
 }
 
 function contentTypesXml(slideCount: number): Uint8Array {
-  const slides = Array.from({ length: slideCount }, (_, index) =>
-    `<Override PartName="/ppt/slides/slide${index + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>`,
+  const slides = Array.from(
+    { length: slideCount },
+    (_, index) =>
+      `<Override PartName="/ppt/slides/slide${index + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>`,
   ).join('');
   return xml(`<Types xmlns="${NS_CT}">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
@@ -241,8 +269,9 @@ function rootRelationshipsXml(): Uint8Array {
 }
 
 function presentationXml(slideCount: number): Uint8Array {
-  const slides = Array.from({ length: slideCount }, (_, index) =>
-    `<p:sldId id="${256 + index}" r:id="rId${index + 2}"/>`,
+  const slides = Array.from(
+    { length: slideCount },
+    (_, index) => `<p:sldId id="${256 + index}" r:id="rId${index + 2}"/>`,
   ).join('');
   return xml(`<p:presentation xmlns:a="${NS_A}" xmlns:r="${NS_R}" xmlns:p="${NS_P}">
   <p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>
@@ -253,8 +282,10 @@ function presentationXml(slideCount: number): Uint8Array {
 }
 
 function presentationRelationshipsXml(slideCount: number): Uint8Array {
-  const slides = Array.from({ length: slideCount }, (_, index) =>
-    `<Relationship Id="rId${index + 2}" Type="${NS_R}/slide" Target="slides/slide${index + 1}.xml"/>`,
+  const slides = Array.from(
+    { length: slideCount },
+    (_, index) =>
+      `<Relationship Id="rId${index + 2}" Type="${NS_R}/slide" Target="slides/slide${index + 1}.xml"/>`,
   ).join('');
   return xml(`<Relationships xmlns="${NS_REL}">
   <Relationship Id="rId1" Type="${NS_R}/slideMaster" Target="slideMasters/slideMaster1.xml"/>
@@ -403,12 +434,18 @@ function isRtl(value: string): boolean {
 function escapeXml(value: string): string {
   return value.replace(/[&<>"']/gu, (character) => {
     switch (character) {
-      case '&': return '&amp;';
-      case '<': return '&lt;';
-      case '>': return '&gt;';
-      case '"': return '&quot;';
-      case "'": return '&apos;';
-      default: return character;
+      case '&':
+        return '&amp;';
+      case '<':
+        return '&lt;';
+      case '>':
+        return '&gt;';
+      case '"':
+        return '&quot;';
+      case "'":
+        return '&apos;';
+      default:
+        return character;
     }
   });
 }

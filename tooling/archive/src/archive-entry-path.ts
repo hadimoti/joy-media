@@ -107,7 +107,9 @@ export function resolveArchiveExtractionPath(stagingRoot: string, entryName: str
     const isLeaf = index === segments.length - 1;
     if (isLeaf) {
       if (stat.isDirectory()) {
-        throw new Error(`Archive extraction path collides with an existing directory: ${entryName}`);
+        throw new Error(
+          `Archive extraction path collides with an existing directory: ${entryName}`,
+        );
       }
       const parentCanonical = realpathSync.native(path.dirname(currentRaw));
       if (!isWithinCanonicalRoot(canonicalStagingRoot, parentCanonical)) {

@@ -182,6 +182,17 @@ async function assembleUnpacked() {
     );
   }
 
+  for (const shippedSkill of ['joy-media-desktop', 'joy-media-cli', 'joy-film-craft']) {
+    const sourceSkillDir = resolve(repoRoot, 'skills', shippedSkill);
+    const destinationSkillDir = resolve(unpackedDir, 'skills', shippedSkill);
+    await mkdir(destinationSkillDir, { recursive: true });
+    for (const entry of await readdir(sourceSkillDir, { withFileTypes: true })) {
+      if (entry.isFile() && entry.name.endsWith('.md')) {
+        await cp(resolve(sourceSkillDir, entry.name), resolve(destinationSkillDir, entry.name));
+      }
+    }
+  }
+
   // Stage the internal workspace packages that the desktop main process and the Worker import (and
   // that those packages import, transitively) into node_modules, so the packaged runtime resolves
   // them without repository-root node_modules symlinks. The list is derived from the package

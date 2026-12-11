@@ -52,8 +52,12 @@ describe('GraphEditor drag curve helpers', () => {
 
     const next = graphHandleDragCurve(curve, 0, 'out', 0.9, 0.1);
     expect(next?.keyframes[0]?.bezier).toEqual({ x1: 0.9, y1: 0.1, x2: 0.8, y2: 0.7 });
-    expect(graphHandleDragCurve(curve, 0, 'in', 1.5, -0.4)?.keyframes[0]?.bezier)
-      .toEqual({ x1: 0.2, y1: 0.3, x2: 1, y2: -0.4 });
+    expect(graphHandleDragCurve(curve, 0, 'in', 1.5, -0.4)?.keyframes[0]?.bezier).toEqual({
+      x1: 0.2,
+      y1: 0.3,
+      x2: 1,
+      y2: -0.4,
+    });
     expect(graphHandleDragCurve(curve, 1, 'out', 0.5, 0.5)).toBeUndefined();
   });
 });
@@ -280,21 +284,104 @@ describe('spatial canvas multi-board persistence & stale dependency tracking (CA
               name: 'Pipeline Board',
               viewport: { panX: 0, panY: 0, zoom: 1 },
               nodes: [
-                { id: 'n-note', kind: 'note', title: 'Beat Note', body: 'ایده اصلی', x: 0, y: 0, version: 1 },
-                { id: 'n-ref', kind: 'reference-image', title: 'Ref Still', x: 200, y: 0, version: 1, assetId: 'asset-still' },
-                { id: 'n-audio', kind: 'audio', title: 'Voice Stem', x: 200, y: 120, version: 1, assetId: 'asset-audio' },
-                { id: 'n-video', kind: 'video', title: 'Video Plate', x: 200, y: 240, version: 1, assetId: 'asset-video' },
-                { id: 'n-text', kind: 'text', title: 'Title Overlay', body: 'عنوان', x: 200, y: 360, version: 1 },
+                {
+                  id: 'n-note',
+                  kind: 'note',
+                  title: 'Beat Note',
+                  body: 'ایده اصلی',
+                  x: 0,
+                  y: 0,
+                  version: 1,
+                },
+                {
+                  id: 'n-ref',
+                  kind: 'reference-image',
+                  title: 'Ref Still',
+                  x: 200,
+                  y: 0,
+                  version: 1,
+                  assetId: 'asset-still',
+                },
+                {
+                  id: 'n-audio',
+                  kind: 'audio',
+                  title: 'Voice Stem',
+                  x: 200,
+                  y: 120,
+                  version: 1,
+                  assetId: 'asset-audio',
+                },
+                {
+                  id: 'n-video',
+                  kind: 'video',
+                  title: 'Video Plate',
+                  x: 200,
+                  y: 240,
+                  version: 1,
+                  assetId: 'asset-video',
+                },
+                {
+                  id: 'n-text',
+                  kind: 'text',
+                  title: 'Title Overlay',
+                  body: 'عنوان',
+                  x: 200,
+                  y: 360,
+                  version: 1,
+                },
                 { id: 'n-shot', kind: 'shot', title: 'Shot 1', x: 420, y: 80, version: 1 },
-                { id: 'n-cut', kind: 'timeline-cut', title: 'Timeline Cut 1', x: 640, y: 80, version: 1 },
+                {
+                  id: 'n-cut',
+                  kind: 'timeline-cut',
+                  title: 'Timeline Cut 1',
+                  x: 640,
+                  y: 80,
+                  version: 1,
+                },
               ],
               edges: [
-                { id: 'e-note-ref', fromNodeId: 'n-note', toNodeId: 'n-ref', relation: 'note-to-reference', syncedUpstreamVersion: 1 },
-                { id: 'e-ref-shot', fromNodeId: 'n-ref', toNodeId: 'n-shot', relation: 'reference-to-shot', syncedUpstreamVersion: 1 },
-                { id: 'e-audio-shot', fromNodeId: 'n-audio', toNodeId: 'n-shot', relation: 'audio-to-shot', syncedUpstreamVersion: 1 },
-                { id: 'e-video-shot', fromNodeId: 'n-video', toNodeId: 'n-shot', relation: 'video-to-shot', syncedUpstreamVersion: 1 },
-                { id: 'e-text-shot', fromNodeId: 'n-text', toNodeId: 'n-shot', relation: 'text-to-shot', syncedUpstreamVersion: 1 },
-                { id: 'e-shot-cut', fromNodeId: 'n-shot', toNodeId: 'n-cut', relation: 'shot-to-cut', syncedUpstreamVersion: 1 },
+                {
+                  id: 'e-note-ref',
+                  fromNodeId: 'n-note',
+                  toNodeId: 'n-ref',
+                  relation: 'note-to-reference',
+                  syncedUpstreamVersion: 1,
+                },
+                {
+                  id: 'e-ref-shot',
+                  fromNodeId: 'n-ref',
+                  toNodeId: 'n-shot',
+                  relation: 'reference-to-shot',
+                  syncedUpstreamVersion: 1,
+                },
+                {
+                  id: 'e-audio-shot',
+                  fromNodeId: 'n-audio',
+                  toNodeId: 'n-shot',
+                  relation: 'audio-to-shot',
+                  syncedUpstreamVersion: 1,
+                },
+                {
+                  id: 'e-video-shot',
+                  fromNodeId: 'n-video',
+                  toNodeId: 'n-shot',
+                  relation: 'video-to-shot',
+                  syncedUpstreamVersion: 1,
+                },
+                {
+                  id: 'e-text-shot',
+                  fromNodeId: 'n-text',
+                  toNodeId: 'n-shot',
+                  relation: 'text-to-shot',
+                  syncedUpstreamVersion: 1,
+                },
+                {
+                  id: 'e-shot-cut',
+                  fromNodeId: 'n-shot',
+                  toNodeId: 'n-cut',
+                  relation: 'shot-to-cut',
+                  syncedUpstreamVersion: 1,
+                },
               ],
             },
             setActive: true,
@@ -371,8 +458,14 @@ describe('spatial canvas multi-board persistence & stale dependency tracking (CA
       const section = host.querySelector<HTMLElement>('.spatial-canvas-editor')!;
       expect(section.getAttribute('dir')).toBe('ltr');
       expect(host.querySelector('[data-node-id="n-ref"]')?.getAttribute('data-stale')).toBe('true');
-      expect(host.querySelector('[data-node-id="n-ref"]')?.textContent).toContain('Stale: v2 vs synced v1');
-      expect(host.querySelector('[data-node-id="n-note"] .spatial-canvas-node-body')?.getAttribute('dir')).toBe('auto');
+      expect(host.querySelector('[data-node-id="n-ref"]')?.textContent).toContain(
+        'Stale: v2 vs synced v1',
+      );
+      expect(
+        host
+          .querySelector('[data-node-id="n-note"] .spatial-canvas-node-body')
+          ?.getAttribute('dir'),
+      ).toBe('auto');
 
       // Break connection via UI button, undo break, redo break, undo again -> survives reopen.
       act(() => {
@@ -382,7 +475,9 @@ describe('spatial canvas multi-board persistence & stale dependency tracking (CA
       expect(
         session.visualProject.spatialCanvas!.boards[0]!.edges.some((e) => e.id === 'e-note-ref'),
       ).toBe(false);
-      expect(host.querySelector('[data-node-id="n-ref"]')?.getAttribute('data-stale')).toBe('false');
+      expect(host.querySelector('[data-node-id="n-ref"]')?.getAttribute('data-stale')).toBe(
+        'false',
+      );
 
       act(() => {
         session.undo();
@@ -392,7 +487,9 @@ describe('spatial canvas multi-board persistence & stale dependency tracking (CA
         session.visualProject.spatialCanvas!.boards[0]!.edges.some((e) => e.id === 'e-note-ref'),
       ).toBe(true);
       expect(host.querySelector('[data-node-id="n-ref"]')?.getAttribute('data-stale')).toBe('true');
-      expect(host.querySelector('[data-node-id="n-ref"]')?.textContent).toContain('Stale: v2 vs synced v1');
+      expect(host.querySelector('[data-node-id="n-ref"]')?.textContent).toContain(
+        'Stale: v2 vs synced v1',
+      );
 
       act(() => {
         session.redo();

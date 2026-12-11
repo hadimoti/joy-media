@@ -1,4 +1,10 @@
-import { frameStartUs, rational, type JoyProjectV1, type Rational, type SpikeProject } from '@joy-media/project-schema';
+import {
+  frameStartUs,
+  rational,
+  type JoyProjectV1,
+  type Rational,
+  type SpikeProject,
+} from '@joy-media/project-schema';
 import { isExportDurationTimelineClip } from './export-media-readiness.js';
 import {
   readTimelineElementKindMap,
@@ -23,7 +29,12 @@ export function computeExportContentEndUs(
   clips: readonly ExportDurationClipLike[],
   project: Pick<
     JoyProjectV1,
-    'rootCompositionId' | 'assets' | 'pluginData' | 'visualObjects' | 'sceneClips' | 'timelineTrackDeck'
+    | 'rootCompositionId'
+    | 'assets'
+    | 'pluginData'
+    | 'visualObjects'
+    | 'sceneClips'
+    | 'timelineTrackDeck'
   >,
   elementKinds?: TimelineElementKindMap,
   timeline?: Pick<SpikeProject, 'compositions'>,
@@ -104,24 +115,39 @@ export function planHeadlessFrames(
   const nearestFrame = (timeUs: number) => {
     const denominator = BigInt(SECOND_US) * BigInt(validRate.den);
     const value = (BigInt(timeUs) * BigInt(validRate.num) * 2n + denominator) / (2n * denominator);
-    if (value > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('The export frame count is invalid.');
+    if (value > BigInt(Number.MAX_SAFE_INTEGER))
+      throw new Error('The export frame count is invalid.');
     return Number(value);
   };
   const fullFrameCount = Math.max(1, nearestFrame(fullDurationUs));
-  if (range === undefined) return { firstFrame: 0, frameCount: fullFrameCount, durationUs: fullDurationUs, rate: validRate };
-  if (!Number.isFinite(range.startSeconds) || !Number.isFinite(range.endSeconds) ||
-    range.startSeconds < 0 || range.endSeconds <= range.startSeconds ||
-    range.endSeconds > fullDurationUs / SECOND_US)
+  if (range === undefined)
+    return {
+      firstFrame: 0,
+      frameCount: fullFrameCount,
+      durationUs: fullDurationUs,
+      rate: validRate,
+    };
+  if (
+    !Number.isFinite(range.startSeconds) ||
+    !Number.isFinite(range.endSeconds) ||
+    range.startSeconds < 0 ||
+    range.endSeconds <= range.startSeconds ||
+    range.endSeconds > fullDurationUs / SECOND_US
+  )
     throw new Error('The requested export range is invalid or outside the project.');
   const firstFrame = nearestFrame(Math.round(range.startSeconds * SECOND_US));
   const endFrame = nearestFrame(Math.round(range.endSeconds * SECOND_US));
   if (endFrame <= firstFrame || endFrame > fullFrameCount)
     throw new Error('The requested export range contains no complete output frames.');
-  const frameTime = (index: number) => legacyFixedPreset
-    ? Math.round((index * SECOND_US) / fps) : frameStartUs(index, validRate);
+  const frameTime = (index: number) =>
+    legacyFixedPreset ? Math.round((index * SECOND_US) / fps) : frameStartUs(index, validRate);
   const startUs = frameTime(firstFrame);
   const endUs = frameTime(endFrame);
-  return { firstFrame, frameCount: endFrame - firstFrame, durationUs: endUs - startUs,
-    rate: validRate, sourceRange: { startUs, endUs } };
+  return {
+    firstFrame,
+    frameCount: endFrame - firstFrame,
+    durationUs: endUs - startUs,
+    rate: validRate,
+    sourceRange: { startUs, endUs },
+  };
 }
-

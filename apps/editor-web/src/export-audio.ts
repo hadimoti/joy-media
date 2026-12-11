@@ -212,8 +212,10 @@ export function selectExportAudioClips<
       assets[clip.assetId]?.kind === 'video' ||
       (options?.configForClip?.(clip) ?? configs[clip.id])?.sourceAssetId !== undefined,
   );
-  const unsupported = options?.allowRemappedForVerifiedEditorExport === true
-    ? undefined : selected.find((clip) => clip.timeRemap !== undefined);
+  const unsupported =
+    options?.allowRemappedForVerifiedEditorExport === true
+      ? undefined
+      : selected.find((clip) => clip.timeRemap !== undefined);
   if (unsupported !== undefined)
     throw new Error(
       `Cannot export time-remapped audio for clip "${unsupported.id}": audio time remapping is not supported.`,

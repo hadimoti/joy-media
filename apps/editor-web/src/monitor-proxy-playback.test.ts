@@ -1,5 +1,9 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { openMonitorOriginal, prepareMonitorProxy, resolveRevalidatedPreview } from './monitor-proxy-playback.js';
+import {
+  openMonitorOriginal,
+  prepareMonitorProxy,
+  resolveRevalidatedPreview,
+} from './monitor-proxy-playback.js';
 import type { ProjectMediaResolver } from './project-media-resolver.js';
 import type { AssetRecordV1 } from '@joy-media/project-schema';
 import { SavedOriginalTransientError } from './saved-folder-export-original.js';
@@ -11,22 +15,47 @@ vi.mock('./saved-folder-export-original.js', () => ({
   openSavedFolderExportOriginal: openOriginal,
   SavedOriginalTransientError: class SavedOriginalTransientError extends Error {},
 }));
-afterEach(() => { vi.useRealTimers(); request.mockReset(); openOriginal.mockReset(); });
+afterEach(() => {
+  vi.useRealTimers();
+  request.mockReset();
+  openOriginal.mockReset();
+});
 
 function setup() {
   const fork = { resolveForExport: vi.fn(async () => ({ url: 'original' })), clear: vi.fn() };
   const element = () => ({ getAttribute: vi.fn(() => null) }) as unknown as HTMLVideoElement;
   const leaseRef: { current: { dispose(): void } | undefined } = { current: undefined };
   let owner = true;
-  const options = { projectId: 'p', revision: 'r', assetId: 'a', sha256: 'a'.repeat(64),
-    fork: fork as unknown as ProjectMediaResolver, video: element(), audio: element(), leaseRef,
-    ownerCurrent: () => owner, validate: vi.fn(async () => undefined), onInvalid: vi.fn() };
-  return { fork, options, stopOwner: () => { owner = false; } };
+  const options = {
+    projectId: 'p',
+    revision: 'r',
+    assetId: 'a',
+    sha256: 'a'.repeat(64),
+    fork: fork as unknown as ProjectMediaResolver,
+    video: element(),
+    audio: element(),
+    leaseRef,
+    ownerCurrent: () => owner,
+    validate: vi.fn(async () => undefined),
+    onInvalid: vi.fn(),
+  };
+  return {
+    fork,
+    options,
+    stopOwner: () => {
+      owner = false;
+    },
+  };
 }
 
 it('releases a late result without disturbing a newer operation', async () => {
   let finish!: (value: unknown) => void;
-  request.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  request.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
   const { fork, options, stopOwner } = setup();
   const pending = prepareMonitorProxy(options);
   await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
@@ -70,18 +99,32 @@ it('refuses a cached paused frame after mutation and permits it after original r
   const resolve = vi.fn(async () => oldBlob);
   const createFork = () => ({
     resolveForExport: vi.fn(async () => ({})),
-    assertLiveOriginalsCurrent: vi.fn(async () => { if (changed) throw new Error('changed'); }),
+    assertLiveOriginalsCurrent: vi.fn(async () => {
+      if (changed) throw new Error('changed');
+    }),
     clear: vi.fn(),
   });
   const badFork = createFork();
-  await expect(resolveRevalidatedPreview({ fork: badFork as unknown as ProjectMediaResolver,
-    assetId: 'a', resolve, current: () => true })).rejects.toThrow('changed');
+  await expect(
+    resolveRevalidatedPreview({
+      fork: badFork as unknown as ProjectMediaResolver,
+      assetId: 'a',
+      resolve,
+      current: () => true,
+    }),
+  ).rejects.toThrow('changed');
   expect(resolve).not.toHaveBeenCalled();
   expect(badFork.clear).toHaveBeenCalledOnce();
   changed = false;
   const goodFork = createFork();
-  await expect(resolveRevalidatedPreview({ fork: goodFork as unknown as ProjectMediaResolver,
-    assetId: 'a', resolve, current: () => true })).resolves.toBe(oldBlob);
+  await expect(
+    resolveRevalidatedPreview({
+      fork: goodFork as unknown as ProjectMediaResolver,
+      assetId: 'a',
+      resolve,
+      current: () => true,
+    }),
+  ).resolves.toBe(oldBlob);
   expect(goodFork.assertLiveOriginalsCurrent).toHaveBeenCalledTimes(2);
   expect(goodFork.clear).toHaveBeenCalledOnce();
 });
@@ -95,11 +138,18 @@ it('retains a verified direct-original lease and fails closed on unavailable liv
   expect(original.assertLive).toHaveBeenCalledTimes(2);
   lease?.dispose();
   expect(original.release).toHaveBeenCalledOnce();
-  openOriginal.mockResolvedValueOnce({ assertLive: vi.fn().mockRejectedValue(new SavedOriginalTransientError()), release: original.release });
-  await expect(openMonitorOriginal('p', 'r', 'a', asset)).rejects.toBeInstanceOf(SavedOriginalTransientError);
+  openOriginal.mockResolvedValueOnce({
+    assertLive: vi.fn().mockRejectedValue(new SavedOriginalTransientError()),
+    release: original.release,
+  });
+  await expect(openMonitorOriginal('p', 'r', 'a', asset)).rejects.toBeInstanceOf(
+    SavedOriginalTransientError,
+  );
   expect(original.release).toHaveBeenCalledTimes(2);
   openOriginal.mockRejectedValueOnce(new SavedOriginalTransientError());
-  await expect(openMonitorOriginal('p', 'r', 'a', asset)).rejects.toBeInstanceOf(SavedOriginalTransientError);
+  await expect(openMonitorOriginal('p', 'r', 'a', asset)).rejects.toBeInstanceOf(
+    SavedOriginalTransientError,
+  );
   openOriginal.mockResolvedValueOnce(undefined);
   await expect(openMonitorOriginal('p', 'r', 'a', asset)).rejects.toThrow(/unavailable/i);
 });
@@ -107,7 +157,12 @@ it('retains a verified direct-original lease and fails closed on unavailable liv
 it('times out a hung native open and releases a late successful handle', async () => {
   vi.useFakeTimers();
   let finish!: (value: unknown) => void;
-  openOriginal.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  openOriginal.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
   const pending = openMonitorOriginal('p', 'r', 'a', { id: 'a', kind: 'video' } as AssetRecordV1);
   const rejection = expect(pending).rejects.toThrow(/timed out/i);
   await vi.advanceTimersByTimeAsync(30_000);
@@ -124,11 +179,16 @@ it('falls back after a producer rejection only when original authority still ver
   expect(await prepareMonitorProxy(good.options)).toEqual({ kind: 'unavailable' });
   expect(good.options.validate).toHaveBeenCalledTimes(3);
   const changed = setup();
-  changed.options.validate.mockResolvedValueOnce(undefined).mockResolvedValueOnce(undefined)
+  changed.options.validate
+    .mockResolvedValueOnce(undefined)
+    .mockResolvedValueOnce(undefined)
     .mockRejectedValueOnce(new Error('original changed'));
   expect(await prepareMonitorProxy(changed.options)).toEqual({ kind: 'invalid' });
   const stale = setup();
-  request.mockImplementationOnce(async () => { stale.stopOwner(); throw new Error('producer failed'); });
+  request.mockImplementationOnce(async () => {
+    stale.stopOwner();
+    throw new Error('producer failed');
+  });
   expect(await prepareMonitorProxy(stale.options)).toEqual({ kind: 'stale' });
   expect(stale.options.onInvalid).not.toHaveBeenCalled();
 });

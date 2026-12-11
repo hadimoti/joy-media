@@ -10,7 +10,9 @@ describe('cube LUT parser', () => {
   });
 
   it('reads red-fast affine cube rows with distinct red and blue outputs', () => {
-    const lut = parseCubeLut(`LUT_3D_SIZE 2\n0.1 0.05 0.2\n0.6 0.05 0.2\n0.1 0.55 0.2\n0.6 0.55 0.2\n0.1 0.05 0.7\n0.6 0.05 0.7\n0.1 0.55 0.7\n0.6 0.55 0.7`);
+    const lut = parseCubeLut(
+      `LUT_3D_SIZE 2\n0.1 0.05 0.2\n0.6 0.05 0.2\n0.1 0.55 0.2\n0.6 0.55 0.2\n0.1 0.05 0.7\n0.6 0.05 0.7\n0.1 0.55 0.7\n0.6 0.55 0.7`,
+    );
     const red = sampleCubeLut(lut, 1, 0, 0);
     expect(red[0]).toBeCloseTo(0.6);
     expect(red[1]).toBeCloseTo(0.05);

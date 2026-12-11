@@ -5,20 +5,37 @@ import { importProjectFont, importProjectFontForTextEditor } from './project-fon
 const digest = 'a'.repeat(64);
 function fixture() {
   const base = createEmptyEditorProject({
-    projectId: 'synthetic', title: 'Synthetic', now: '2026-12-02T00:00:00.000Z',
-    width: 640, height: 360, fps: 30,
+    projectId: 'synthetic',
+    title: 'Synthetic',
+    now: '2026-12-02T00:00:00.000Z',
+    width: 640,
+    height: 360,
+    fps: 30,
   }).visual;
   const transform = {
-    x: 0, y: 0, scaleX: 1, scaleY: 1, rotationDeg: 0, opacity: 1,
+    x: 0,
+    y: 0,
+    scaleX: 1,
+    scaleY: 1,
+    rotationDeg: 0,
+    opacity: 1,
     crop: { left: 0, top: 0, right: 0, bottom: 0 },
   };
   const project = {
     ...base,
     visualObjects: {
-      title: { id: 'title', kind: 'text' as const, text: 'Synthetic', transform, textStyle: DEFAULT_TEXT_STYLE_V1 },
+      title: {
+        id: 'title',
+        kind: 'text' as const,
+        text: 'Synthetic',
+        transform,
+        textStyle: DEFAULT_TEXT_STYLE_V1,
+      },
     },
   };
-  const file = new File([new Uint8Array([0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])], 'Synthetic.ttf', { type: 'font/ttf' });
+  const file = new File([new Uint8Array([0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])], 'Synthetic.ttf', {
+    type: 'font/ttf',
+  });
   return {
     project,
     file,
@@ -35,13 +52,17 @@ function fixture() {
 it('stages verified font bytes and attaches that exact digest to the selected text project', async () => {
   const value = fixture();
   const result = await importProjectFont({
-    ...value, projectId: 'synthetic', revision: 'saved-1', objectId: 'title',
+    ...value,
+    projectId: 'synthetic',
+    revision: 'saved-1',
+    objectId: 'title',
   });
   expect(result.kind).toBe('drafted');
   expect(value.stage).toHaveBeenCalledOnce();
   const written = value.commit.mock.calls[0]![0];
   expect(written.projectFonts[`font-${digest}`]).toEqual({
-    assetId: `folder-import-${'1'.repeat(32)}`, sha256: digest,
+    assetId: `folder-import-${'1'.repeat(32)}`,
+    sha256: digest,
   });
   expect(written.visualObjects.title.textStyle.fontFamily).toBe(`joy-project-${digest}`);
 });
@@ -52,9 +73,14 @@ it('does not attach a font if the project changes during staging', async () => {
     value.current.mockReturnValue(false);
     return 'restored';
   });
-  expect(await importProjectFont({
-    ...value, projectId: 'synthetic', revision: 'saved-1', objectId: 'title',
-  })).toMatchObject({ kind: 'stale' });
+  expect(
+    await importProjectFont({
+      ...value,
+      projectId: 'synthetic',
+      revision: 'saved-1',
+      objectId: 'title',
+    }),
+  ).toMatchObject({ kind: 'stale' });
   expect(value.commit).not.toHaveBeenCalled();
 });
 

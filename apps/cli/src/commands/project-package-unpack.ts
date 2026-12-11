@@ -220,7 +220,6 @@ export function unpackProjectPackageFile(
   }
 }
 
-
 /** Explicit folder-target import. Preparation is read-only; creation reuses
  * the existing hidden intent, owned-original importer, and first-head receipt. */
 export async function unpackFolderProjectPackageFile(
@@ -228,10 +227,14 @@ export async function unpackFolderProjectPackageFile(
 ): Promise<ProjectPackageUnpackResult> {
   validatePackageImportOptions(options);
   if (typeof options.projectsRoot !== 'string' || !options.projectsRoot.trim())
-    throw new ProjectPackageUnpackError('PROJECT_PACKAGE_IMPORT_STORAGE_FAILED', 'Choose a destination project directory.');
+    throw new ProjectPackageUnpackError(
+      'PROJECT_PACKAGE_IMPORT_STORAGE_FAILED',
+      'Choose a destination project directory.',
+    );
   const projectsRoot = resolve(options.projectsRoot);
   const { base, commit, originals, title } = prepareFolderProjectPackage(
-    readVerifiedProjectPackageFile(options.packagePath), options,
+    readVerifiedProjectPackageFile(options.packagePath),
+    options,
   );
   if (!options.apply)
     return { ...base, kind: 'project-package-unpack-prepared', approvalRequired: true };
@@ -240,20 +243,29 @@ export async function unpackFolderProjectPackageFile(
     mkdirSync(dirname(catalogPath), { recursive: true });
     mkdirSync(projectsRoot, { recursive: true });
     const created = await createFolderProject({
-      catalogPath, projectsRoot, title, commit,
+      catalogPath,
+      projectsRoot,
+      title,
+      commit,
       originals,
     });
     if (!created.ok)
       throw new ProjectPackageUnpackError(
         created.reservationConflict === true
-          ? 'PROJECT_PACKAGE_IMPORT_PROJECT_CONFLICT' : 'PROJECT_PACKAGE_IMPORT_STORAGE_FAILED',
+          ? 'PROJECT_PACKAGE_IMPORT_PROJECT_CONFLICT'
+          : 'PROJECT_PACKAGE_IMPORT_STORAGE_FAILED',
         created.reservationConflict === true
           ? 'The requested project identity conflicts with an existing creation request.'
           : 'The folder import did not complete. Keep retained data intact and retry the same request or inspect recovery.',
         created.cleanupWarning,
       );
-    return { ...base, kind: 'project-package-unpacked', baseRevision: null,
-      resultingRevision: created.value.revision, ...(created.cleanupWarning === true ? { cleanupWarning: true } : {}) };
+    return {
+      ...base,
+      kind: 'project-package-unpacked',
+      baseRevision: null,
+      resultingRevision: created.value.revision,
+      ...(created.cleanupWarning === true ? { cleanupWarning: true } : {}),
+    };
   } catch (error) {
     if (error instanceof ProjectPackageUnpackError) throw error;
     throw new ProjectPackageUnpackError(

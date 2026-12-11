@@ -1,7 +1,10 @@
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it, vi } from 'vitest';
 import { createEmptyEditorProject, emptyLookInstancesDocument } from '@joy-media/project-schema';
-import { readSavedProjectHeadFromDatabase, SqliteProjectHeadStore } from '@joy-media/project-persistence/desktop';
+import {
+  readSavedProjectHeadFromDatabase,
+  SqliteProjectHeadStore,
+} from '@joy-media/project-persistence/desktop';
 import { makeVideoClip, withClips } from '@joy-media/test-fixtures';
 import type { OfflineAacTrackOptions, OfflineAacTrackDeps } from './offline-aac-track.js';
 import type * as OfflineAacTrack from './offline-aac-track.js';
@@ -25,7 +28,10 @@ vi.mock('./media-observation/isolated-composition-capture.js', () => ({
 vi.mock('./offline-mp4-export.js', () => ({
   detectOfflineMp4Capability: vi.fn(async (input: { needsAudio: boolean }) =>
     harness.native && input.needsAudio
-      ? { ok: false, reason: 'This browser cannot encode AAC audio, so it cannot export MP4 with audio.' }
+      ? {
+          ok: false,
+          reason: 'This browser cannot encode AAC audio, so it cannot export MP4 with audio.',
+        }
       : { ok: true },
   ),
   exportOfflineMp4: vi.fn(async (input: { audio?: { finish: () => Promise<void> } }) => {
@@ -57,7 +63,7 @@ import { renderHeadlessMp4 } from './headless-mp4-render.js';
 
 const rate = 48_000;
 const durationUs = 100_000;
-const frames = rate * durationUs / 1_000_000;
+const frames = (rate * durationUs) / 1_000_000;
 
 function syntheticWav(): Blob {
   const data = new ArrayBuffer(44 + frames * 4);
@@ -65,11 +71,18 @@ function syntheticWav(): Blob {
   const text = (offset: number, value: string) => {
     for (let i = 0; i < value.length; i++) view.setUint8(offset + i, value.charCodeAt(i));
   };
-  text(0, 'RIFF'); view.setUint32(4, data.byteLength - 8, true);
-  text(8, 'WAVEfmt '); view.setUint32(16, 16, true); view.setUint16(20, 1, true);
-  view.setUint16(22, 2, true); view.setUint32(24, rate, true); view.setUint32(28, rate * 4, true);
-  view.setUint16(32, 4, true); view.setUint16(34, 16, true);
-  text(36, 'data'); view.setUint32(40, frames * 4, true);
+  text(0, 'RIFF');
+  view.setUint32(4, data.byteLength - 8, true);
+  text(8, 'WAVEfmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 2, true);
+  view.setUint32(24, rate, true);
+  view.setUint32(28, rate * 4, true);
+  view.setUint16(32, 4, true);
+  view.setUint16(34, 16, true);
+  text(36, 'data');
+  view.setUint32(40, frames * 4, true);
   for (let i = 0; i < frames; i++) {
     view.setInt16(44 + i * 4, 24_576, true);
     view.setInt16(46 + i * 4, 8_192, true);
@@ -79,24 +92,55 @@ function syntheticWav(): Blob {
 
 function savedBundle(enabled: boolean) {
   const projectId = 'synthetic-limiter-export';
-  const initial = createEmptyEditorProject({ projectId, title: 'Synthetic',
-    now: '2026-12-04T00:00:00.000Z', width: 640, height: 360, fps: 30 });
-  const visual = { ...initial.visual, audio: { clips: {}, effects: [], buses: [{
-    id: 'master', name: 'Master', gain: 1, pan: 0, mute: false, solo: false,
-    inputs: ['one', 'two'], masterLimiter: { enabled, ceiling: -6, releaseUs: 100_000 },
-  }] } };
+  const initial = createEmptyEditorProject({
+    projectId,
+    title: 'Synthetic',
+    now: '2026-12-04T00:00:00.000Z',
+    width: 640,
+    height: 360,
+    fps: 30,
+  });
+  const visual = {
+    ...initial.visual,
+    audio: {
+      clips: {},
+      effects: [],
+      buses: [
+        {
+          id: 'master',
+          name: 'Master',
+          gain: 1,
+          pan: 0,
+          mute: false,
+          solo: false,
+          inputs: ['one', 'two'],
+          masterLimiter: { enabled, ceiling: -6, releaseUs: 100_000 },
+        },
+      ],
+    },
+  };
   const db = new DatabaseSync(':memory:');
   try {
     const store = new SqliteProjectHeadStore({ database: db });
-    store.commit({ projectId, requestKey: 'seed', expectedRevision: null, policyDigest: 'policy',
-      operationDigest: 'seed', bundle: { ...initial, visual,
-        lookInstances: emptyLookInstancesDocument(projectId) } });
+    store.commit({
+      projectId,
+      requestKey: 'seed',
+      expectedRevision: null,
+      policyDigest: 'policy',
+      operationDigest: 'seed',
+      bundle: { ...initial, visual, lookInstances: emptyLookInstancesDocument(projectId) },
+    });
     const saved = readSavedProjectHeadFromDatabase(db, projectId)!.bundle;
     store.close();
     // Only the source fixture is added after reopening; the limiter is the saved setting.
     return {
       ...saved,
-      visual: { ...saved.visual, assets: { fixture: { id: 'fixture', kind: 'audio' as const, displayName: 'Synthetic WAV' } } },
+      visual: {
+        ...saved.visual,
+        assets: {
+          fixture: { id: 'fixture', kind: 'audio' as const, displayName: 'Synthetic WAV' },
+        },
+      },
       timeline: withClips(saved.timeline, 'track-1', [
         makeVideoClip('one', 0, durationUs, { assetId: 'fixture', sourceInUs: 0 }),
         makeVideoClip('two', 0, durationUs, { assetId: 'fixture', sourceInUs: 0 }),
@@ -117,17 +161,24 @@ describe('saved master limiter through headless export', () => {
         harness.samples.length = 0;
         const bundle = savedBundle(enabled);
         expect(bundle.visual.audio?.buses[0]?.masterLimiter).toEqual({
-          enabled, ceiling: -6, releaseUs: 100_000,
+          enabled,
+          ceiling: -6,
+          releaseUs: 100_000,
         });
         const loadAsset = vi.fn(async () => syntheticWav());
         const nativeAacMux = vi.fn(async (_video: Blob, channels: readonly Float32Array[]) => {
           harness.samples.push(...channels.map((channel) => channel.slice()));
           throw new Error('synthetic encoder boundary');
         });
-        await expect(renderHeadlessMp4({ bundle, preset: 'custom', loadAsset,
-          signal: new AbortController().signal,
-          ...(harness.native ? { prepareNativeAac: async () => {}, nativeAacMux } : {}),
-        })).rejects.toThrow('synthetic encoder boundary');
+        await expect(
+          renderHeadlessMp4({
+            bundle,
+            preset: 'custom',
+            loadAsset,
+            signal: new AbortController().signal,
+            ...(harness.native ? { prepareNativeAac: async () => {}, nativeAacMux } : {}),
+          }),
+        ).rejects.toThrow('synthetic encoder boundary');
         expect(loadAsset).toHaveBeenCalledTimes(2);
         if (harness.native) {
           expect(nativeAacMux).toHaveBeenCalledOnce();

@@ -163,14 +163,22 @@ describe('Connections Hub, Modality Routing & Zero Silent Paid Fallback (AI-01-T
         return createConnectionDescriptor({
           ...item,
           authState: 'unavailable',
-          failureReason: { code: 'UNAVAILABLE', message: 'Local Ollama not running', retryable: true },
+          failureReason: {
+            code: 'UNAVAILABLE',
+            message: 'Local Ollama not running',
+            retryable: true,
+          },
         });
       }
       if (item.id === 'chatgpt-sub') {
         return createConnectionDescriptor({
           ...item,
           authState: 'expired',
-          failureReason: { code: 'TOKEN_EXPIRED', message: 'ChatGPT token expired', retryable: true },
+          failureReason: {
+            code: 'TOKEN_EXPIRED',
+            message: 'ChatGPT token expired',
+            retryable: true,
+          },
         });
       }
       return createConnectionDescriptor(item);
@@ -265,7 +273,12 @@ describe('Connections Hub, Modality Routing & Zero Silent Paid Fallback (AI-01-T
       },
       secretStore,
     );
-    expect(findLeakedCredentials(JSON.parse(rawStorage.get('joy-media.connections-hub.v1')!), secretStore)).toEqual([]);
+    expect(
+      findLeakedCredentials(
+        JSON.parse(rawStorage.get('joy-media.connections-hub.v1')!),
+        secretStore,
+      ),
+    ).toEqual([]);
 
     // Reopen while token is valid
     const initialReopen = await reopenConnectionsHub({

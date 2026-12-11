@@ -20,7 +20,10 @@ import type { TimelineTrackView, TimelineViewport } from '@joy-media/timeline-en
 import type { VideoFrameNode } from '@joy-media/render-ir';
 import type { VisualObjectTransaction } from '@joy-media/property-system';
 import type { AgentPanelCommand } from './AgentPanel.js';
-import type { JoyCodeAttachmentChips, JoyCodeAttachmentOwner } from './joy-code-attachment-chips.js';
+import type {
+  JoyCodeAttachmentChips,
+  JoyCodeAttachmentOwner,
+} from './joy-code-attachment-chips.js';
 import type { InspectorTabRequest } from './InspectorPanel.js';
 import type { AgentPolicyPreferences } from './agent-policy-settings.js';
 import type { TreatmentLayerEffectSeed, TreatmentLayerKind } from './adjustment-layer.js';
@@ -139,7 +142,8 @@ export interface EditorPanelContextValue {
   ) => void;
   readonly dispatchProject: (transaction: VisualObjectTransaction) => void;
   readonly replaceVisualProject: (next: JoyProjectV1) => void;
-  readonly importProjectFont?: ((file: File, objectId: string, stillSelected: () => boolean) => Promise<void>) | undefined;
+  readonly importProjectFont?:
+    ((file: File, objectId: string, stillSelected: () => boolean) => Promise<void>) | undefined;
   readonly replaceVisualProjectAndAudio: (next: JoyProjectV1, audio: AudioState) => void;
   readonly addStickerFromAsset: (asset: {
     readonly assetId: string;
@@ -167,9 +171,7 @@ export interface EditorPanelContextValue {
   /** Which local speech engines are ready. Read from here: a dock panel keeps its first render's closure. */
   readonly speechModelStatus: readonly SpeechModelStatus[];
   /** Makes a voice at the CURRENT playhead (a closure would use the playhead of the panel's first render). */
-  readonly generateSpeech: (
-    request: SpeechGenerationRequest,
-  ) => Promise<{
+  readonly generateSpeech: (request: SpeechGenerationRequest) => Promise<{
     readonly availability: 'ready' | 'setup-required';
     readonly timing?: SpeechSynthesisTiming;
     readonly insertionStartUs: number;
@@ -234,8 +236,18 @@ export interface EditorPanelContextValue {
   /** Reads the preview audio tap for the Monitor level meter; null until audio starts. */
   readonly readPreviewMeterAnalyser?: () => AnalyserNode | null;
   /** Null is silent; undefined means a currently active lane cannot be measured. */
-  readonly readAudioTrackAnalyser?: (compositionId: string, trackId: string) => { readonly left: AnalyserNode; readonly right: AnalyserNode } | null | undefined;
-  readonly readAudioLaneAnalyser?: (clipId: string) => { readonly left: AnalyserNode; readonly right: AnalyserNode; readonly position: 'pre-track' | 'post-master' } | null | undefined;
+  readonly readAudioTrackAnalyser?: (
+    compositionId: string,
+    trackId: string,
+  ) => { readonly left: AnalyserNode; readonly right: AnalyserNode } | null | undefined;
+  readonly readAudioLaneAnalyser?: (clipId: string) =>
+    | {
+        readonly left: AnalyserNode;
+        readonly right: AnalyserNode;
+        readonly position: 'pre-track' | 'post-master';
+      }
+    | null
+    | undefined;
 }
 
 export const EditorPanelContext = createContext<EditorPanelContextValue | undefined>(undefined);

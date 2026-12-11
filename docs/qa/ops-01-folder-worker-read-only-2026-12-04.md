@@ -34,7 +34,7 @@ new file differs from /dev/null and printed no whitespace diagnostics. A
 missing guessed file and a Windows wildcard passed literally to rg also
 returned errors; neither command changed files.
 
-~~~powershell
+```powershell
 Get-Content -LiteralPath '<USER_HOME>\.agents.md'
 Get-Content -LiteralPath '<USER_HOME>\.codex\plugins\cache\superpowers-dev\superpowers\7.0.2\skills\using-superpowers\SKILL.md'
 Get-Content -LiteralPath '<USER_HOME>\.agents\skills\ponytail\SKILL.md'
@@ -136,4 +136,4 @@ git --no-optional-locks -c core.fsmonitor=false diff --no-index --check -- /dev/
 git --no-optional-locks -c core.fsmonitor=false diff --no-index --check -- /dev/null docs/qa/ops-01-folder-worker-read-only-2026-12-04.md
 git --no-optional-locks -c core.fsmonitor=false status --short -- apps/desktop/src/store/project-folder-command-worker.integration.test.ts docs/qa/ops-01-folder-worker-read-only-2026-12-04.md
 Get-Content -LiteralPath 'docs\qa\ops-01-folder-worker-read-only-2026-12-04.md'
-~~~
+```

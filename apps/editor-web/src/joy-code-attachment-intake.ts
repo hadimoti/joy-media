@@ -1,10 +1,7 @@
 import type { BrowserAsset } from './control-plane-client.js';
 import type { DroppedImportProgressState } from './DroppedImportProgress.js';
 import type { JoyCodeAttachmentOwner } from './joy-code-attachment-chips.js';
-import {
-  openJoyCodeOpfsAssetCache,
-  type JoyCodeStoredAssetMeta,
-} from './joycode-opfs-assets.js';
+import { openJoyCodeOpfsAssetCache, type JoyCodeStoredAssetMeta } from './joycode-opfs-assets.js';
 import { importDroppedMediaFiles, type FolderMediaImportTarget } from './media-import.js';
 
 export interface JoyCodeAttachmentIntakeScope {
@@ -63,8 +60,7 @@ export function isMarkdownAttachmentFile(file: Pick<File, 'name' | 'type'>): boo
 
 export function desktopAttachmentIntakeAvailable(): boolean {
   return (
-    typeof window !== 'undefined' &&
-    typeof window.joyDesktop?.importDroppedFiles === 'function'
+    typeof window !== 'undefined' && typeof window.joyDesktop?.importDroppedFiles === 'function'
   );
 }
 

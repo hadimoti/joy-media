@@ -3,19 +3,10 @@ import {
   type HubConnectionDescriptor,
   type HubModalityCapability,
 } from './connections-hub.js';
-import {
-  findLeakedCredentials,
-  redactDiagnosticText,
-  scrubProcessArgs,
-} from './secrets.js';
+import { findLeakedCredentials, redactDiagnosticText, scrubProcessArgs } from './secrets.js';
 import type { SecretStore } from './types.js';
 
-export const EXTERNAL_AGENT_IDS = [
-  'codex',
-  'claude-code',
-  'cursor',
-  'generic-acp',
-] as const;
+export const EXTERNAL_AGENT_IDS = ['codex', 'claude-code', 'cursor', 'generic-acp'] as const;
 
 export type BuiltinExternalAgentId = (typeof EXTERNAL_AGENT_IDS)[number];
 export type ExternalAgentId = BuiltinExternalAgentId | (string & {});
@@ -110,9 +101,7 @@ export interface InjectedExternalAgentEntry {
 }
 
 export type ExternalAgentDiagnosticCode =
-  | 'AGENT_EXECUTABLE_NOT_FOUND'
-  | 'AGENT_PATH_UNSAFE_OR_SYMLINK'
-  | 'AGENT_UNAVAILABLE';
+  'AGENT_EXECUTABLE_NOT_FOUND' | 'AGENT_PATH_UNSAFE_OR_SYMLINK' | 'AGENT_UNAVAILABLE';
 
 export interface DiscoveredExternalAgent {
   readonly agentId: string;
@@ -359,7 +348,11 @@ function validateExecutableCandidate(
   windowsExtensions: readonly string[],
 ):
   | { readonly ok: true; readonly resolvedPath: string }
-  | { readonly ok: false; readonly reasonCode: 'NOT_FOUND' | 'UNSAFE_OR_SYMLINK'; readonly reason: string } {
+  | {
+      readonly ok: false;
+      readonly reasonCode: 'NOT_FOUND' | 'UNSAFE_OR_SYMLINK';
+      readonly reason: string;
+    } {
   if (!isSafePathInput(candidatePath)) {
     return {
       ok: false,
@@ -426,11 +419,11 @@ export function discoverInstalledExternalAgents(
           injected.executablePath !== undefined && probe !== undefined
             ? validateExecutableCandidate(injected.executablePath, probe, windowsExtensions)
             : injected.executablePath !== undefined && !isSafePathInput(injected.executablePath)
-              ? ({
+              ? {
                   ok: false as const,
                   reasonCode: 'UNSAFE_OR_SYMLINK' as const,
                   reason: 'Injected executable path failed safety validation.',
-                })
+                }
               : undefined;
         if (pathCheck !== undefined && !pathCheck.ok) {
           agents.push(
@@ -689,8 +682,7 @@ export function toExternalAgentHubConnection(
   agent: DiscoveredExternalAgent,
   modelId: string = agent.modelId,
 ): HubConnectionDescriptor {
-  const category =
-    agent.routeKind === 'local-loopback' ? 'local-endpoint' : 'subscription-oauth';
+  const category = agent.routeKind === 'local-loopback' ? 'local-endpoint' : 'subscription-oauth';
   const baseUrl =
     agent.routeKind === 'local-loopback'
       ? (agent.endpointUrl ?? 'http://127.0.0.1:4317')
@@ -850,8 +842,16 @@ export async function invokeExternalAgentLocal(
         maxBuffer: 1024 * 1024,
       },
       (error, stdout, stderr) => {
-        const safeStdout = redactDiagnosticText(stdout ?? '', input.extraSecrets, input.secretStore);
-        const safeStderr = redactDiagnosticText(stderr ?? '', input.extraSecrets, input.secretStore);
+        const safeStdout = redactDiagnosticText(
+          stdout ?? '',
+          input.extraSecrets,
+          input.secretStore,
+        );
+        const safeStderr = redactDiagnosticText(
+          stderr ?? '',
+          input.extraSecrets,
+          input.secretStore,
+        );
         if (error === null) {
           resolve(
             Object.freeze({

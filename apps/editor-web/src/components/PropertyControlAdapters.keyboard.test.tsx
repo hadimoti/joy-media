@@ -12,7 +12,20 @@ describe('numeric property keyboard editing', () => {
     const container = document.createElement('div');
     document.body.append(container);
     const root = createRoot(container);
-    act(() => root.render(<NumericPropertyControl id="value" value={1} ariaLabel="Value" adapter={adapter} min={0} max={10} step={0.5} scrub />));
+    act(() =>
+      root.render(
+        <NumericPropertyControl
+          id="value"
+          value={1}
+          ariaLabel="Value"
+          adapter={adapter}
+          min={0}
+          max={10}
+          step={0.5}
+          scrub
+        />,
+      ),
+    );
     const input = container.querySelector('input')!;
     input.focus();
     input.value = '1.5';
@@ -28,7 +41,20 @@ describe('numeric property keyboard editing', () => {
     const container = document.createElement('div');
     document.body.append(container);
     const root = createRoot(container);
-    act(() => root.render(<NumericPropertyControl id="value" value={1} ariaLabel="Value" adapter={adapter} min={0} max={10} step={0.5} scrub />));
+    act(() =>
+      root.render(
+        <NumericPropertyControl
+          id="value"
+          value={1}
+          ariaLabel="Value"
+          adapter={adapter}
+          min={0}
+          max={10}
+          step={0.5}
+          scrub
+        />,
+      ),
+    );
     const input = container.querySelector('input')!;
     input.focus();
     input.value = draft;

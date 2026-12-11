@@ -354,13 +354,15 @@ test.describe('WP-29 R5 batch F — motion, camera, and templates', () => {
     );
   });
 
-  test('R5 CASE-83 creates, saves, and reopens a spatial path', async ({ page }, testInfo) => {
+  test('R5 CASE-83 previews and persists canonical V2 spatial path while keeping legacy conversion disabled', async ({
+    page,
+  }, testInfo) => {
     await verifyCase(
       testInfo,
       {
         caseId: 83,
         expected:
-          'A selected object with X/Y animation previews a spatial path; Save persists sampled path data across workspace reload.',
+          'Applying Arc In previews a spatial XY path from canonical V2 propertyAnimations, persists across reload, and keeps legacy spatialPath conversion disabled.',
       },
       async () => {
         await selectReferenceClip(page);
@@ -371,13 +373,21 @@ test.describe('WP-29 R5 batch F — motion, camera, and templates', () => {
         await motion.getByRole('tab', { name: 'Spatial' }).click();
         await expect(motion.getByRole('img', { name: 'XY motion path' })).toBeVisible();
         const save = motion.getByRole('button', { name: 'Save spatial path' });
-        await expect(save).toBeEnabled();
-        await save.click();
+        await expect(save).toBeDisabled();
+        await expect(
+          motion.getByText('Spatial path conversion is unavailable for this animation.', {
+            exact: false,
+          }),
+        ).toBeVisible();
 
         await expect
           .poll(() =>
             page.evaluate(() =>
-              Object.values(localStorage).some((value) => value.includes('"spatialPath"')),
+              Object.values(localStorage).some(
+                (value) =>
+                  value.includes('"propertyAnimation.replace"') &&
+                  value.includes('"visual.transform.position"'),
+              ),
             ),
           )
           .toBe(true);
@@ -387,7 +397,11 @@ test.describe('WP-29 R5 batch F — motion, camera, and templates', () => {
         await expect
           .poll(() =>
             page.evaluate(() =>
-              Object.values(localStorage).some((value) => value.includes('"spatialPath"')),
+              Object.values(localStorage).some(
+                (value) =>
+                  value.includes('"propertyAnimation.replace"') &&
+                  value.includes('"visual.transform.position"'),
+              ),
             ),
           )
           .toBe(true);
@@ -398,7 +412,7 @@ test.describe('WP-29 R5 batch F — motion, camera, and templates', () => {
           page.locator('.motion-panel').getByRole('img', { name: 'XY motion path' }),
         ).toBeVisible();
 
-        return 'Applied Arc In to provide X/Y curves, saved the sampled spatialPath, reloaded, and reopened the path preview from persisted state.';
+        return 'Applied Arc In into canonical V2 propertyAnimations, verified XY motion path preview and disabled legacy conversion guard, reloaded, and reopened the persisted path preview.';
       },
     );
   });

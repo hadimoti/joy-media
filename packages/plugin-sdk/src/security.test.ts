@@ -1,5 +1,13 @@
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -317,7 +325,9 @@ describe('plugin packaging and security', () => {
     // Lifecycle refuses enabling when dependency is missing, and disables dependent on uninstall.
     const { privateKey, publicKey } = generateKeyPairSync('ed25519');
     const privatePem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
-    const trustStore = { keys: { k1: publicKey.export({ type: 'spki', format: 'pem' }).toString() } };
+    const trustStore = {
+      keys: { k1: publicKey.export({ type: 'spki', format: 'pem' }).toString() },
+    };
     const signPkg = (m: PluginManifestV1) => {
       const files = {
         'plugin.json': Buffer.from(JSON.stringify(m)),
@@ -409,7 +419,11 @@ describe('plugin packaging and security', () => {
       /already owned/,
     );
     await expect(
-      sandbox.invokeCommand('alpha.echo', {}, { callerPrincipalId: principalIdForPlugin(pluginB.id) }),
+      sandbox.invokeCommand(
+        'alpha.echo',
+        {},
+        { callerPrincipalId: principalIdForPlugin(pluginB.id) },
+      ),
     ).rejects.toThrow(/cannot invoke command/);
 
     expect(sandbox.discoverActiveContributions()).toMatchObject({
@@ -436,7 +450,9 @@ describe('plugin packaging and security', () => {
       reasonCode: 'plugin/capability-revoked',
       accessibleRole: 'status',
     });
-    expect(sandbox.discoverActiveContributions().commands.map((c) => c.id)).toEqual(['beta.secret']);
+    expect(sandbox.discoverActiveContributions().commands.map((c) => c.id)).toEqual([
+      'beta.secret',
+    ]);
 
     // Crashing command isolates pluginA into safe-disabled without crashing JOY.
     sandbox.grantCapability(pluginA.id, 'cli.command');
@@ -496,7 +512,12 @@ describe('plugin packaging and security', () => {
       joyApi: '>=1.0.0 <2.0.0',
       allowedOrigins: ['https://fixtures.example.test', 'http://127.0.0.1:41999'],
       contributes: { commands: ['io.run'] },
-      permissions: ['fs.project-read', 'fs.library-read', 'worker.files:scratch', 'network.allowlist'],
+      permissions: [
+        'fs.project-read',
+        'fs.library-read',
+        'worker.files:scratch',
+        'network.allowlist',
+      ],
     };
     const sandbox = new PluginPrincipalSandboxHost({ safeMode: false });
     sandbox.registerPrincipal(manifest, { enabled: true });
@@ -568,10 +589,12 @@ describe('plugin packaging and security', () => {
 
     // Network allowlist checks + preserving 'plugin/capability-revoked' when revoked.
     const principalId = principalIdForPlugin(manifest.id);
-    expect(sandbox.checkNetworkUrl(principalId, 'https://fixtures.example.test/pack.json')).toEqual({
-      allowed: true,
-      origin: 'https://fixtures.example.test',
-    });
+    expect(sandbox.checkNetworkUrl(principalId, 'https://fixtures.example.test/pack.json')).toEqual(
+      {
+        allowed: true,
+        origin: 'https://fixtures.example.test',
+      },
+    );
     expect(sandbox.checkNetworkUrl(principalId, 'http://127.0.0.1:41999/health')).toEqual({
       allowed: true,
       origin: 'http://127.0.0.1:41999',
@@ -589,12 +612,15 @@ describe('plugin packaging and security', () => {
     ]) {
       expect(sandbox.checkNetworkUrl(principalId, badUrl).allowed, badUrl).toBe(false);
     }
-    expect(validateSandboxNetworkUrl('http://169.254.169.254/', new Set(['http://169.254.169.254'])).allowed).toBe(
-      false,
-    );
+    expect(
+      validateSandboxNetworkUrl('http://169.254.169.254/', new Set(['http://169.254.169.254']))
+        .allowed,
+    ).toBe(false);
 
     sandbox.revokeCapability(manifest.id, 'network.allowlist');
-    expect(sandbox.checkNetworkUrl(principalId, 'https://fixtures.example.test/pack.json')).toMatchObject({
+    expect(
+      sandbox.checkNetworkUrl(principalId, 'https://fixtures.example.test/pack.json'),
+    ).toMatchObject({
       allowed: false,
       reasonCode: 'plugin/capability-revoked',
     });

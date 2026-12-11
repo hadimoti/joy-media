@@ -3,7 +3,11 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { lstat, mkdir, realpath } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
-import { ensureProjectDocumentSchema, SqliteProjectDocumentStore, type ProjectDocumentWrite } from './project-documents.js';
+import {
+  ensureProjectDocumentSchema,
+  SqliteProjectDocumentStore,
+  type ProjectDocumentWrite,
+} from './project-documents.js';
 import {
   createFolderProject,
   openProjectFolder,
@@ -49,13 +53,30 @@ import {
   type ProjectFolderWorkerResponse,
 } from './project-folder-worker-protocol.js';
 
-import { parseFolderPreviewRequest, readFolderPreview, parseFolderRestoreRequest, restoreFolderOriginal, parseFolderReplacementRequest, importFolderReplacement } from './project-folder-preview.js';
+import {
+  parseFolderPreviewRequest,
+  readFolderPreview,
+  parseFolderRestoreRequest,
+  restoreFolderOriginal,
+  parseFolderReplacementRequest,
+  importFolderReplacement,
+} from './project-folder-preview.js';
 
-import { FolderPreviewSnapshots, FOLDER_PREVIEW_TOKEN } from './project-folder-preview-snapshots.js';
+import {
+  FolderPreviewSnapshots,
+  FOLDER_PREVIEW_TOKEN,
+} from './project-folder-preview-snapshots.js';
 import { readFolderFont } from './project-folder-font.js';
-import { parseSavedOriginalRequest, SavedFolderOriginals, SAVED_ORIGINAL_TOKEN } from './saved-folder-original.js';
+import {
+  parseSavedOriginalRequest,
+  SavedFolderOriginals,
+  SAVED_ORIGINAL_TOKEN,
+} from './saved-folder-original.js';
 import { FolderRecoveryUploads, parseFolderRecoveryRequest } from './project-folder-recovery.js';
-import { prepareSelectedFolderPackage, createFolderPackagePublication } from './project-folder-package.js';
+import {
+  prepareSelectedFolderPackage,
+  createFolderPackagePublication,
+} from './project-folder-package.js';
 import { parseFolderDuplicateRequest } from '@joy-media/project-persistence';
 import { duplicateSavedFolder } from './project-folder-duplicate.js';
 import { FolderProxyCache } from './project-folder-proxy.js';
@@ -82,7 +103,10 @@ function createProjectFolderQueue() {
   const queues = new Map<string, Promise<void>>();
   return <T>(projectId: string, work: () => Promise<T>): Promise<T> => {
     const result = (queues.get(projectId) ?? Promise.resolve()).then(work);
-    const settled = result.then(() => undefined, () => undefined);
+    const settled = result.then(
+      () => undefined,
+      () => undefined,
+    );
     queues.set(projectId, settled);
     void settled.then(() => {
       if (queues.get(projectId) === settled) queues.delete(projectId);
@@ -96,8 +120,10 @@ function createProjectFolderQueue() {
  * Handlers must validate their own payload, resolve trusted locators, and enforce
  * project identity and lease. The envelope alone does not grant access.
  */
-export function createProjectFolderWorkerDispatcher(handlers: Handlers, enqueue = createProjectFolderQueue()) {
-
+export function createProjectFolderWorkerDispatcher(
+  handlers: Handlers,
+  enqueue = createProjectFolderQueue(),
+) {
   return async (value: unknown): Promise<ProjectFolderWorkerResponse | undefined> => {
     if (!isProjectFolderWorkerRequest(value)) return undefined;
     const handler = handlers[value.operation];
@@ -112,16 +138,37 @@ export function createProjectFolderWorkerDispatcher(handlers: Handlers, enqueue 
       } catch (error) {
         // Return only known domain classifications, never filesystem exception text or paths.
         if (error instanceof ProjectFolderShutdownError)
-          return { version: 1, requestId: value.requestId, ok: false, code: 'shutdown-failed', failures: error.failures };
+          return {
+            version: 1,
+            requestId: value.requestId,
+            ok: false,
+            code: 'shutdown-failed',
+            failures: error.failures,
+          };
         if (error instanceof StaleProjectHeadError)
-          return { version: 1, requestId: value.requestId, ok: false, code: 'stale', currentRevision: error.currentRevision };
-        const code = error instanceof ProjectFolderServiceError ? error.code :
-          error instanceof ProjectHeadRequestConflictError ? 'request-conflict' :
-          error instanceof ProjectHeadRequestRetiredError ? 'request-retired' :
-          error instanceof ProjectHeadTrashedError ? 'trashed' :
-          error instanceof ProjectHeadPublicationInProgressError ? 'publication-in-progress' :
-          error instanceof ProjectLifecycleConflictError ? 'lifecycle-conflict' :
-          error instanceof InvalidProjectHeadInputError ? 'invalid-input' : 'operation-failed';
+          return {
+            version: 1,
+            requestId: value.requestId,
+            ok: false,
+            code: 'stale',
+            currentRevision: error.currentRevision,
+          };
+        const code =
+          error instanceof ProjectFolderServiceError
+            ? error.code
+            : error instanceof ProjectHeadRequestConflictError
+              ? 'request-conflict'
+              : error instanceof ProjectHeadRequestRetiredError
+                ? 'request-retired'
+                : error instanceof ProjectHeadTrashedError
+                  ? 'trashed'
+                  : error instanceof ProjectHeadPublicationInProgressError
+                    ? 'publication-in-progress'
+                    : error instanceof ProjectLifecycleConflictError
+                      ? 'lifecycle-conflict'
+                      : error instanceof InvalidProjectHeadInputError
+                        ? 'invalid-input'
+                        : 'operation-failed';
         return { version: 1, requestId: value.requestId, ok: false, code };
       }
     });
@@ -147,20 +194,35 @@ interface PreparedColorAttempt {
 }
 type CloseFailure = { readonly projectId?: string; readonly phase: 'head' | 'folder' | 'catalog' };
 class ProjectFolderShutdownError extends Error {
-  constructor(readonly failures: CloseFailure[]) { super('Project folder shutdown failed'); }
+  constructor(readonly failures: CloseFailure[]) {
+    super('Project folder shutdown failed');
+  }
 }
 
 /** Attempt all cleanup steps, retaining each failed phase without exposing host paths. */
 export async function closeProjectFolderSessions(
-  sessions: Map<string, FolderSession>, closeCatalog: () => void,
+  sessions: Map<string, FolderSession>,
+  closeCatalog: () => void,
 ): Promise<void> {
   const failures: CloseFailure[] = [];
   for (const [projectId, session] of sessions) {
-    try { session.heads?.close(); } catch { failures.push({ projectId, phase: 'head' }); }
-    try { await session.handle.close(); } catch { failures.push({ projectId, phase: 'folder' }); }
+    try {
+      session.heads?.close();
+    } catch {
+      failures.push({ projectId, phase: 'head' });
+    }
+    try {
+      await session.handle.close();
+    } catch {
+      failures.push({ projectId, phase: 'folder' });
+    }
     sessions.delete(projectId);
   }
-  try { closeCatalog(); } catch { failures.push({ phase: 'catalog' }); }
+  try {
+    closeCatalog();
+  } catch {
+    failures.push({ phase: 'catalog' });
+  }
   if (failures.length > 0) throw new ProjectFolderShutdownError(failures);
 }
 
@@ -178,23 +240,48 @@ const pairedEditUnavailable = () => new ProjectFolderServiceError('paired-edit-u
 
 // This is a stable comparison token, not a secret or an authorization grant.
 // The explicit ordering avoids depending on catalog JSON property order.
-function commandBindingFence(projectId: string, root: string, binding: ProjectFolderBinding): string {
-  return createHash('sha256').update(JSON.stringify([
-    'joy-folder-command-binding-v1', projectId, root, binding.version, binding.scheme,
-    ...(['root', 'assets', 'database', 'anchor'] as const).flatMap(key => [
-      binding[key].dev, binding[key].ino, binding[key].birthtimeNs,
-    ]),
-  ])).digest('hex');
+function commandBindingFence(
+  projectId: string,
+  root: string,
+  binding: ProjectFolderBinding,
+): string {
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        'joy-folder-command-binding-v1',
+        projectId,
+        root,
+        binding.version,
+        binding.scheme,
+        ...(['root', 'assets', 'database', 'anchor'] as const).flatMap((key) => [
+          binding[key].dev,
+          binding[key].ino,
+          binding[key].birthtimeNs,
+        ]),
+      ]),
+    )
+    .digest('hex');
 }
 
 /** Only the main process may supply configuration; renderer messages never supply paths. */
-export function createProjectFolderWorkerRuntime(config: WorkerConfiguration, proxyGenerator?: (source: Uint8Array, sha256: string, height: number, signal: AbortSignal) => Promise<Uint8Array>) {
+export function createProjectFolderWorkerRuntime(
+  config: WorkerConfiguration,
+  proxyGenerator?: (
+    source: Uint8Array,
+    sha256: string,
+    height: number,
+    signal: AbortSignal,
+  ) => Promise<Uint8Array>,
+) {
   let catalog = new SqliteProjectFolderCatalog(config.catalogPath);
   const sessions = new Map<string, FolderSession>();
   const snapshots = new FolderPreviewSnapshots();
   const recovery = new FolderRecoveryUploads(config.previewScratchRoot);
   const previewCancellation = new AbortController();
-  const savedOriginals = new SavedFolderOriginals(previewCancellation.signal, config.previewScratchRoot);
+  const savedOriginals = new SavedFolderOriginals(
+    previewCancellation.signal,
+    config.previewScratchRoot,
+  );
   const proxies = new FolderProxyCache(config.previewScratchRoot);
   const proxyJobs = new FolderProxyJobs();
   const proxySources = new Map<string, string>();
@@ -218,22 +305,39 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration, pr
       preparedColors.delete(projectId);
     if (!preserveReceipt) {
       for (const [id, candidate] of preparedColorReceipts)
-        if (candidate.projectId === projectId && (attemptId === undefined || id === attemptId)) preparedColorReceipts.delete(id);
+        if (candidate.projectId === projectId && (attemptId === undefined || id === attemptId))
+          preparedColorReceipts.delete(id);
     }
   };
-  const activePreparedColor = (attempt: PreparedColorAttempt, phase: PreparedColorAttempt['phase']) => {
-    if (shuttingDown || preparedColors.get(attempt.projectId) !== attempt ||
-        attempt.phase !== phase || performance.now() >= attempt.deadline) throw pairedEditUnavailable();
+  const activePreparedColor = (
+    attempt: PreparedColorAttempt,
+    phase: PreparedColorAttempt['phase'],
+  ) => {
+    if (
+      shuttingDown ||
+      preparedColors.get(attempt.projectId) !== attempt ||
+      attempt.phase !== phase ||
+      performance.now() >= attempt.deadline
+    )
+      throw pairedEditUnavailable();
   };
   const preparedColorId = (payload: unknown): string | undefined => {
-    if (typeof payload !== 'object' || payload === null || Array.isArray(payload) ||
-        Object.keys(payload).length !== 1) return undefined;
+    if (
+      typeof payload !== 'object' ||
+      payload === null ||
+      Array.isArray(payload) ||
+      Object.keys(payload).length !== 1
+    )
+      return undefined;
     const id = (payload as Record<string, unknown>).attemptId;
     return typeof id === 'string' && PAIRED_EDIT_SESSION_ID.test(id) ? id : undefined;
   };
 
   const inPairedSession = async <T>(
-    projectId: string, session: FolderSession, binding: ProjectFolderBinding, write: boolean,
+    projectId: string,
+    session: FolderSession,
+    binding: ProjectFolderBinding,
+    write: boolean,
     action: (database: DatabaseSync, head: ProjectHead, generation: number) => T,
   ): Promise<T> => {
     const changed = () => {
@@ -241,16 +345,29 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration, pr
       return pairedEditUnavailable();
     };
     if (shuttingDown || sessions.get(projectId) !== session) throw changed();
-    const result = await withProjectFolderOperation(session.handle, projectId, write, database => {
-      const locator = catalog.projectDisposition(projectId);
-      if (locator.kind !== 'bound' || locator.record.root !== session.handle.root ||
-          locator.record.binding === undefined || !sameProjectFolderBinding(locator.record.binding, binding))
-        throw changed();
-      const state = readSavedProjectLifecycleFromDatabase(database, projectId);
-      if (state.kind !== 'found' || state.state !== 'active' || !PAIRED_REVISION.test(state.head.revision))
-        throw changed();
-      return action(database, state.head, state.generation);
-    });
+    const result = await withProjectFolderOperation(
+      session.handle,
+      projectId,
+      write,
+      (database) => {
+        const locator = catalog.projectDisposition(projectId);
+        if (
+          locator.kind !== 'bound' ||
+          locator.record.root !== session.handle.root ||
+          locator.record.binding === undefined ||
+          !sameProjectFolderBinding(locator.record.binding, binding)
+        )
+          throw changed();
+        const state = readSavedProjectLifecycleFromDatabase(database, projectId);
+        if (
+          state.kind !== 'found' ||
+          state.state !== 'active' ||
+          !PAIRED_REVISION.test(state.head.revision)
+        )
+          throw changed();
+        return action(database, state.head, state.generation);
+      },
+    );
     if (!result.ok) throw changed();
     return result.value;
   };
@@ -261,13 +378,25 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration, pr
     const { offerId, expectedRevision, mode, approvedFrame } = payload as Record<string, unknown>;
     const preparedTitle = mode === 'prepared-title';
     const humanColor = mode === 'human-color';
-    if ((mode !== undefined && !preparedTitle && !humanColor) || Object.keys(payload).length !== (humanColor ? 4 : preparedTitle ? 3 : 2) ||
-        typeof offerId !== 'string' || !PAIRED_EDIT_SESSION_ID.test(offerId) ||
-        typeof expectedRevision !== 'string' || !PAIRED_REVISION.test(expectedRevision))
+    if (
+      (mode !== undefined && !preparedTitle && !humanColor) ||
+      Object.keys(payload).length !== (humanColor ? 4 : preparedTitle ? 3 : 2) ||
+      typeof offerId !== 'string' ||
+      !PAIRED_EDIT_SESSION_ID.test(offerId) ||
+      typeof expectedRevision !== 'string' ||
+      !PAIRED_REVISION.test(expectedRevision)
+    )
       throw pairedEditUnavailable();
     if (humanColor) {
-      if (typeof approvedFrame !== 'string' || !validatePairedEditRequest(approvedFrame,
-          { projectId, bindingId: 'approved', sessionId: offerId })) throw pairedEditUnavailable();
+      if (
+        typeof approvedFrame !== 'string' ||
+        !validatePairedEditRequest(approvedFrame, {
+          projectId,
+          bindingId: 'approved',
+          sessionId: offerId,
+        })
+      )
+        throw pairedEditUnavailable();
       const approved = JSON.parse(approvedFrame) as { verb?: unknown; expectedRevision?: unknown };
       if (approved.verb !== 'track-color' || approved.expectedRevision !== expectedRevision)
         throw pairedEditUnavailable();
@@ -278,99 +407,183 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration, pr
     if (preparedTitle && session.heads === undefined) throw pairedEditUnavailable();
     const captured = captureProjectFolderBinding(session.handle);
     if (!captured.ok) throw pairedEditUnavailable();
-    const bound = await inPairedSession(projectId, session, captured.value, false,
-      (_database, head, generation) => ({ revision: head.revision, generation }));
+    const bound = await inPairedSession(
+      projectId,
+      session,
+      captured.value,
+      false,
+      (_database, head, generation) => ({ revision: head.revision, generation }),
+    );
     if (bound.revision !== expectedRevision) throw new StaleProjectHeadError(bound.revision);
     if (humanColor && session.handle.mode !== 'write') {
       const disposition = catalog.projectDisposition(projectId);
-      if (disposition.kind !== 'bound' || disposition.record.binding === undefined ||
-          disposition.record.root !== session.handle.root ||
-          !sameProjectFolderBinding(disposition.record.binding, captured.value)) throw pairedEditUnavailable();
+      if (
+        disposition.kind !== 'bound' ||
+        disposition.record.binding === undefined ||
+        disposition.record.root !== session.handle.root ||
+        !sameProjectFolderBinding(disposition.record.binding, captured.value)
+      )
+        throw pairedEditUnavailable();
       const fence = commandBindingFence(projectId, disposition.record.root, captured.value);
       const upgraded = await getSession(projectId, true, fence);
       if (!upgraded?.heads || upgraded.handle.mode !== 'write') throw pairedEditUnavailable();
-      const rechecked = await inPairedSession(projectId, upgraded, captured.value, false,
-        (_database, head, generation) => ({ revision: head.revision, generation }));
+      const rechecked = await inPairedSession(
+        projectId,
+        upgraded,
+        captured.value,
+        false,
+        (_database, head, generation) => ({ revision: head.revision, generation }),
+      );
       if (rechecked.generation !== bound.generation) throw pairedEditUnavailable();
-      if (rechecked.revision !== bound.revision) throw new StaleProjectHeadError(rechecked.revision);
+      if (rechecked.revision !== bound.revision)
+        throw new StaleProjectHeadError(rechecked.revision);
       session = upgraded;
     }
     if (humanColor && !session.heads) throw pairedEditUnavailable();
     const previous = pairedOffers.get(projectId);
-    if (shuttingDown || pairedOfferIds.get(session) === offerId ||
-        (!previous && pairedOffers.size >= MAX_PAIRED_OFFERS)) throw pairedEditUnavailable();
+    if (
+      shuttingDown ||
+      pairedOfferIds.get(session) === offerId ||
+      (!previous && pairedOffers.size >= MAX_PAIRED_OFFERS)
+    )
+      throw pairedEditUnavailable();
     const material = createPairedEditCertificate();
     void previous?.();
 
     const scope = { projectId, bindingId: randomUUID(), sessionId: offerId };
     const grants = new PairedEditGrantStore();
     const deadline = performance.now() + PAIRED_EDIT_OFFER_LIFETIME_MS;
-    const listener = listenPairedEdit({ ...material, scope, grants, dispatch: (frame, signal) => {
-      // TLS has checked the frame shape and consumed its grant. Refuse unsupported
-      // operations before entering the project queue or reading its head.
-      if (humanColor && frame !== approvedFrame) return Promise.reject(pairedEditUnavailable());
-      const request = JSON.parse(frame) as {
-        verb: 'prepare' | 'apply' | 'undo' | 'track-color';
-        expectedRevision?: string; requestId?: string; compositionId?: string; trackId?: string; color?: string;
-        operation?: { kind: string };
-        plan?: { operation: { kind: string } };
-      };
-      if (humanColor ? request.verb !== 'track-color' : (!preparedTitle && request.verb !== 'prepare')) return Promise.reject(pairedEditUnavailable());
-      const kind = request.verb === 'track-color' ? undefined : request.verb === 'prepare' ? request.operation?.kind : request.plan?.operation.kind;
-      if (preparedTitle && kind !== 'text.insertTemplate')
-        return Promise.resolve(JSON.stringify({ kind: 'unsupported-operation' }));
-      return enqueue(projectId, async () => {
-        const assertActive = () => {
-          if (signal.aborted || shuttingDown || pairedOffers.get(projectId) !== revoke || performance.now() >= deadline)
-            throw pairedEditUnavailable();
+    const listener = listenPairedEdit({
+      ...material,
+      scope,
+      grants,
+      dispatch: (frame, signal) => {
+        // TLS has checked the frame shape and consumed its grant. Refuse unsupported
+        // operations before entering the project queue or reading its head.
+        if (humanColor && frame !== approvedFrame) return Promise.reject(pairedEditUnavailable());
+        const request = JSON.parse(frame) as {
+          verb: 'prepare' | 'apply' | 'undo' | 'track-color';
+          expectedRevision?: string;
+          requestId?: string;
+          compositionId?: string;
+          trackId?: string;
+          color?: string;
+          operation?: { kind: string };
+          plan?: { operation: { kind: string } };
         };
-        assertActive();
-        try {
-          const response = await inPairedSession(projectId, session, captured.value, humanColor || (preparedTitle && request.verb !== 'prepare'),
-            (database, head, generation) => {
-              if (generation !== bound.generation) {
-                pairedPlans.delete(session);
-                throw pairedEditUnavailable();
-              }
-              assertActive();
-              if (humanColor) {
-                if (request.verb !== 'track-color' || request.expectedRevision !== bound.revision ||
-                    !request.requestId || !request.compositionId || !request.trackId || !request.color || !session.heads)
-                  throw pairedEditUnavailable();
-                const command = { projectId, expectedRevision: request.expectedRevision, requestId: request.requestId,
-                  actor: { type: 'human' as const, id: 'desktop' }, command: { type: 'timeline.setTrackLabelColor' as const,
-                    payload: { compositionId: request.compositionId, trackId: request.trackId,
-                      ...(request.color === 'default' ? {} : { labelColor: request.color }) } } };
-                validateCommandEnvelope(command as Parameters<typeof executeSqliteProjectCommand>[1]);
-                assertActive();
-                try {
-                  const receipt = executeSqliteProjectCommand(session.heads, command as Parameters<typeof executeSqliteProjectCommand>[1]);
-                  return JSON.stringify({ ok: true, value: { kind: 'bound', value: receipt } });
-                } catch (error) {
-                  if (error instanceof StaleProjectHeadError)
-                    return JSON.stringify({ ok: false, code: 'stale', currentRevision: error.currentRevision });
-                  throw error;
-                }
-              }
-              if (!preparedTitle) return JSON.stringify(head.revision === bound.revision
-                ? { kind: 'revision-verified', revision: bound.revision }
-                : { kind: 'stale', currentRevision: head.revision });
-              let issued = pairedPlans.get(session);
-              if (issued === undefined) {
-                issued = new Map();
-                pairedPlans.set(session, issued);
-              }
-              return JSON.stringify(dispatchPairedTitleEdit({ request, database, head, generation,
-                offerRevision: bound.revision, issued, assertActive }));
-            });
+        if (
+          humanColor ? request.verb !== 'track-color' : !preparedTitle && request.verb !== 'prepare'
+        )
+          return Promise.reject(pairedEditUnavailable());
+        const kind =
+          request.verb === 'track-color'
+            ? undefined
+            : request.verb === 'prepare'
+              ? request.operation?.kind
+              : request.plan?.operation.kind;
+        if (preparedTitle && kind !== 'text.insertTemplate')
+          return Promise.resolve(JSON.stringify({ kind: 'unsupported-operation' }));
+        return enqueue(projectId, async () => {
+          const assertActive = () => {
+            if (
+              signal.aborted ||
+              shuttingDown ||
+              pairedOffers.get(projectId) !== revoke ||
+              performance.now() >= deadline
+            )
+              throw pairedEditUnavailable();
+          };
           assertActive();
-          return response;
-        } catch (error) {
-          void revoke();
-          throw error;
-        }
-      });
-    } });
+          try {
+            const response = await inPairedSession(
+              projectId,
+              session,
+              captured.value,
+              humanColor || (preparedTitle && request.verb !== 'prepare'),
+              (database, head, generation) => {
+                if (generation !== bound.generation) {
+                  pairedPlans.delete(session);
+                  throw pairedEditUnavailable();
+                }
+                assertActive();
+                if (humanColor) {
+                  if (
+                    request.verb !== 'track-color' ||
+                    request.expectedRevision !== bound.revision ||
+                    !request.requestId ||
+                    !request.compositionId ||
+                    !request.trackId ||
+                    !request.color ||
+                    !session.heads
+                  )
+                    throw pairedEditUnavailable();
+                  const command = {
+                    projectId,
+                    expectedRevision: request.expectedRevision,
+                    requestId: request.requestId,
+                    actor: { type: 'human' as const, id: 'desktop' },
+                    command: {
+                      type: 'timeline.setTrackLabelColor' as const,
+                      payload: {
+                        compositionId: request.compositionId,
+                        trackId: request.trackId,
+                        ...(request.color === 'default' ? {} : { labelColor: request.color }),
+                      },
+                    },
+                  };
+                  validateCommandEnvelope(
+                    command as Parameters<typeof executeSqliteProjectCommand>[1],
+                  );
+                  assertActive();
+                  try {
+                    const receipt = executeSqliteProjectCommand(
+                      session.heads,
+                      command as Parameters<typeof executeSqliteProjectCommand>[1],
+                    );
+                    return JSON.stringify({ ok: true, value: { kind: 'bound', value: receipt } });
+                  } catch (error) {
+                    if (error instanceof StaleProjectHeadError)
+                      return JSON.stringify({
+                        ok: false,
+                        code: 'stale',
+                        currentRevision: error.currentRevision,
+                      });
+                    throw error;
+                  }
+                }
+                if (!preparedTitle)
+                  return JSON.stringify(
+                    head.revision === bound.revision
+                      ? { kind: 'revision-verified', revision: bound.revision }
+                      : { kind: 'stale', currentRevision: head.revision },
+                  );
+                let issued = pairedPlans.get(session);
+                if (issued === undefined) {
+                  issued = new Map();
+                  pairedPlans.set(session, issued);
+                }
+                return JSON.stringify(
+                  dispatchPairedTitleEdit({
+                    request,
+                    database,
+                    head,
+                    generation,
+                    offerRevision: bound.revision,
+                    issued,
+                    assertActive,
+                  }),
+                );
+              },
+            );
+            assertActive();
+            return response;
+          } catch (error) {
+            void revoke();
+            throw error;
+          }
+        });
+      },
+    });
     // listenPairedEdit creates the TLS context synchronously before awaiting bind.
     material.key.fill(0);
     let closing: Promise<void> | undefined;
@@ -379,13 +592,18 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration, pr
       if (pairedOffers.get(projectId) === revoke) pairedOffers.delete(projectId);
       grants.close();
       clearTimeout(expiry);
-      closing = listener.then(server => server.close(), () => undefined);
+      closing = listener.then(
+        (server) => server.close(),
+        () => undefined,
+      );
       pairedDrains.add(closing);
       const drain = closing;
       void drain.then(() => pairedDrains.delete(drain));
       return closing;
     };
-    const expiry = setTimeout(() => { void revoke(); }, PAIRED_EDIT_OFFER_LIFETIME_MS);
+    const expiry = setTimeout(() => {
+      void revoke();
+    }, PAIRED_EDIT_OFFER_LIFETIME_MS);
     expiry.unref();
     pairedOffers.set(projectId, revoke);
     pairedOfferIds.set(session, offerId);
@@ -394,7 +612,12 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration, pr
       if (shuttingDown || pairedOffers.get(projectId) !== revoke || performance.now() >= deadline)
         throw pairedEditUnavailable();
       const handoff: PairedEditHandoff = {
-        version: 1, projectId, sessionId: offerId, port, fingerprint, grant: grants.issue(scope),
+        version: 1,
+        projectId,
+        sessionId: offerId,
+        port,
+        fingerprint,
+        grant: grants.issue(scope),
       };
       return { kind: 'offer', handoff };
     } catch {
@@ -404,12 +627,14 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration, pr
   };
 
   const revokePairedEdit = ({ projectId, payload }: ProjectFolderWorkerRequest) => {
-    if (typeof payload !== 'object' || payload === null)
-      throw pairedEditUnavailable();
+    if (typeof payload !== 'object' || payload === null) throw pairedEditUnavailable();
     const { offerId, retainPlans } = payload as { offerId?: unknown; retainPlans?: unknown };
-    if (typeof offerId !== 'string' || !PAIRED_EDIT_SESSION_ID.test(offerId) ||
-        (retainPlans !== undefined && retainPlans !== true) ||
-        Object.keys(payload).length !== (retainPlans === true ? 2 : 1))
+    if (
+      typeof offerId !== 'string' ||
+      !PAIRED_EDIT_SESSION_ID.test(offerId) ||
+      (retainPlans !== undefined && retainPlans !== true) ||
+      Object.keys(payload).length !== (retainPlans === true ? 2 : 1)
+    )
       throw pairedEditUnavailable();
     const session = sessions.get(projectId);
     if (session !== undefined && pairedOfferIds.get(session) === offerId) {
@@ -421,7 +646,11 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration, pr
     }
   };
 
-  const getSession = async (projectId: string, write: boolean, expectedBindingFence?: string): Promise<FolderSession | undefined> => {
+  const getSession = async (
+    projectId: string,
+    write: boolean,
+    expectedBindingFence?: string,
+  ): Promise<FolderSession | undefined> => {
     const existing = sessions.get(projectId);
     const disposition = catalog.projectDisposition(projectId);
     const invalidatePairing = () => {
@@ -447,14 +676,20 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration, pr
       throw new ProjectFolderServiceError('changed');
     }
     // Refuse before opening a replacement writable folder or initializing its schema.
-    if (expectedBindingFence !== undefined &&
-        commandBindingFence(projectId, locator.root, locator.binding) !== expectedBindingFence) {
+    if (
+      expectedBindingFence !== undefined &&
+      commandBindingFence(projectId, locator.root, locator.binding) !== expectedBindingFence
+    ) {
       // Preserve the existing pairing invalidation when the cached session,
       // rather than only this request, has become detached from the catalog.
       if (existing !== undefined) {
         const captured = captureProjectFolderBinding(existing.handle);
-        if (!captured.ok || locator.root !== existing.handle.root ||
-            !sameProjectFolderBinding(locator.binding, captured.value)) invalidatePairing();
+        if (
+          !captured.ok ||
+          locator.root !== existing.handle.root ||
+          !sameProjectFolderBinding(locator.binding, captured.value)
+        )
+          invalidatePairing();
       }
       throw new ProjectFolderServiceError('changed');
     }
@@ -473,7 +708,13 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration, pr
       await existing.handle.close();
       sessions.delete(projectId);
     }
-    const opened = await openProjectFolder(locator.root, projectId, write ? 'write' : 'read-only', undefined, locator.binding);
+    const opened = await openProjectFolder(
+      locator.root,
+      projectId,
+      write ? 'write' : 'read-only',
+      undefined,
+      locator.binding,
+    );
     if (!opened.ok) throw new ProjectFolderServiceError(opened.code);
     try {
       const captured = captureProjectFolderBinding(opened.value);
@@ -486,7 +727,10 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration, pr
         return session;
       }
       const attached = await withProjectFolderOperation(
-        opened.value, projectId, true, database => {
+        opened.value,
+        projectId,
+        true,
+        (database) => {
           ensureProjectDocumentSchema(database);
           return new SqliteProjectHeadStore({ database });
         },
@@ -510,7 +754,10 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration, pr
     const session = await getSession(request.projectId, write, expectedBindingFence);
     if (session === undefined) return { kind: 'unbound' };
     const result = await withProjectFolderOperation(
-      session.handle, request.projectId, write, database => action(session, database),
+      session.handle,
+      request.projectId,
+      write,
+      (database) => action(session, database),
     );
     if (!result.ok) throw new ProjectFolderServiceError(result.code);
     return { kind: 'bound', value: result.value };
@@ -519,36 +766,57 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration, pr
   // The caller retains the original fence with the entire request, including
   // after an uncertain result. Recheck it while holding the folder token.
   const inCommandSession = (
-    request: ProjectFolderWorkerRequest, write: boolean, expectedBindingFence: string | undefined,
+    request: ProjectFolderWorkerRequest,
+    write: boolean,
+    expectedBindingFence: string | undefined,
     action: (session: FolderSession, bindingFence: string) => unknown,
-  ) => inSession(request, write, session => {
-    const disposition = catalog.projectDisposition(request.projectId);
-    if (disposition.kind === 'pending') throw new ProjectFolderServiceError('recovery');
-    if (sessions.get(request.projectId) !== session || disposition.kind !== 'bound' ||
-        disposition.record.root !== session.handle.root || disposition.record.binding === undefined)
-      throw new ProjectFolderServiceError('changed');
-    const captured = captureProjectFolderBinding(session.handle);
-    if (!captured.ok) throw new ProjectFolderServiceError(captured.code);
-    if (!sameProjectFolderBinding(disposition.record.binding, captured.value))
-      throw new ProjectFolderServiceError('changed');
-    const bindingFence = commandBindingFence(request.projectId, disposition.record.root, captured.value);
-    if (expectedBindingFence !== undefined && bindingFence !== expectedBindingFence)
-      throw new ProjectFolderServiceError('changed');
-    return action(session, bindingFence);
-  }, expectedBindingFence);
+  ) =>
+    inSession(
+      request,
+      write,
+      (session) => {
+        const disposition = catalog.projectDisposition(request.projectId);
+        if (disposition.kind === 'pending') throw new ProjectFolderServiceError('recovery');
+        if (
+          sessions.get(request.projectId) !== session ||
+          disposition.kind !== 'bound' ||
+          disposition.record.root !== session.handle.root ||
+          disposition.record.binding === undefined
+        )
+          throw new ProjectFolderServiceError('changed');
+        const captured = captureProjectFolderBinding(session.handle);
+        if (!captured.ok) throw new ProjectFolderServiceError(captured.code);
+        if (!sameProjectFolderBinding(disposition.record.binding, captured.value))
+          throw new ProjectFolderServiceError('changed');
+        const bindingFence = commandBindingFence(
+          request.projectId,
+          disposition.record.root,
+          captured.value,
+        );
+        if (expectedBindingFence !== undefined && bindingFence !== expectedBindingFence)
+          throw new ProjectFolderServiceError('changed');
+        return action(session, bindingFence);
+      },
+      expectedBindingFence,
+    );
 
   const currentExportBinding = (session: FolderSession): ProjectFolderBinding | undefined => {
     if (shuttingDown || sessions.get(session.handle.projectId) !== session) return;
     const disposition = catalog.projectDisposition(session.handle.projectId);
     if (disposition.kind !== 'bound' || disposition.record.binding === undefined) return;
     const captured = captureProjectFolderBinding(session.handle);
-    if (captured.ok && sameProjectFolderBinding(disposition.record.binding, captured.value)) return captured.value;
+    if (captured.ok && sameProjectFolderBinding(disposition.record.binding, captured.value))
+      return captured.value;
   };
 
   const commitRequest = (request: ProjectFolderWorkerRequest): ProjectHeadCommitRequest => {
     const value = request.payload;
-    if (typeof value !== 'object' || value === null || Array.isArray(value) ||
-        (value as Record<string, unknown>).projectId !== request.projectId) {
+    if (
+      typeof value !== 'object' ||
+      value === null ||
+      Array.isArray(value) ||
+      (value as Record<string, unknown>).projectId !== request.projectId
+    ) {
       throw new InvalidProjectHeadInputError('Invalid project identity');
     }
     const validated = value as ProjectHeadCommitRequest;
@@ -567,750 +835,1280 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration, pr
       ? ['projectId', 'expectedRevision', 'requestId', 'actor', 'command', 'bindingFence']
       : ['projectId', 'expectedRevision', 'requestId', 'actor', 'bindingFence'];
     const actor = data.actor;
-    if (Object.keys(data).length !== keys.length || !keys.every(key => Object.hasOwn(data, key)) ||
-        data.projectId !== request.projectId || typeof data.bindingFence !== 'string' ||
-        !COMMAND_BINDING_FENCE.test(data.bindingFence) || typeof actor !== 'object' || actor === null ||
-        Array.isArray(actor) || Object.keys(actor).length !== 2 ||
-        !Object.hasOwn(actor, 'type') || !Object.hasOwn(actor, 'id'))
+    if (
+      Object.keys(data).length !== keys.length ||
+      !keys.every((key) => Object.hasOwn(data, key)) ||
+      data.projectId !== request.projectId ||
+      typeof data.bindingFence !== 'string' ||
+      !COMMAND_BINDING_FENCE.test(data.bindingFence) ||
+      typeof actor !== 'object' ||
+      actor === null ||
+      Array.isArray(actor) ||
+      Object.keys(actor).length !== 2 ||
+      !Object.hasOwn(actor, 'type') ||
+      !Object.hasOwn(actor, 'id')
+    )
       throw new InvalidProjectHeadInputError('Invalid command request');
     // History requests use the same metadata validation as the writer. The
     // placeholder is never applied and cannot be supplied by a history caller.
     const { bindingFence, ...commandData } = data;
     const envelope = {
       ...commandData,
-      command: apply ? data.command : { type: 'timeline.renameTrack', payload: { compositionId: '_', trackId: '_' } },
+      command: apply
+        ? data.command
+        : { type: 'timeline.renameTrack', payload: { compositionId: '_', trackId: '_' } },
     } as unknown as Parameters<typeof executeSqliteProjectCommand>[1];
-    try { validateCommandEnvelope(envelope); }
-    catch { throw new InvalidProjectHeadInputError('Invalid command request'); }
+    try {
+      validateCommandEnvelope(envelope);
+    } catch {
+      throw new InvalidProjectHeadInputError('Invalid command request');
+    }
     return { envelope, bindingFence: bindingFence as string };
   };
 
-  const dispatch = createProjectFolderWorkerDispatcher({
-    'prepared-color.inspect': async request => {
-      const attempt = preparedColors.get(request.projectId);
-      if (attempt === undefined) throw pairedEditUnavailable();
-      try {
-        activePreparedColor(attempt, 'inspecting');
-        const session = sessions.get(request.projectId);
-        if (session === undefined) throw pairedEditUnavailable();
-        const captured = captureProjectFolderBinding(session.handle);
-        if (!captured.ok) throw pairedEditUnavailable();
-        const info = await inPairedSession(request.projectId, session, captured.value, false,
-          (database, head, generation) => {
-            activePreparedColor(attempt, 'inspecting');
-            const receipt = readExactSqliteProjectCommandReceipt(database, preparedTrackColorCommand(attempt.plan));
-            if (receipt !== undefined) return { head, generation, receipt };
-            if (head.revision !== attempt.plan.baseRevision) throw new StaleProjectHeadError(head.revision);
-            try { compilePreparedTrackColor(head.bundle, attempt.plan.operation); }
-            catch (error) {
-              if (error instanceof PreparedTrackColorPreviewError) throw new ProjectFolderServiceError(error.code);
-              throw error;
-            }
-            return { head, generation, receipt: undefined };
-          });
-        activePreparedColor(attempt, 'inspecting');
-        if (info.receipt !== undefined) {
+  const dispatch = createProjectFolderWorkerDispatcher(
+    {
+      'prepared-color.inspect': async (request) => {
+        const attempt = preparedColors.get(request.projectId);
+        if (attempt === undefined) throw pairedEditUnavailable();
+        try {
+          activePreparedColor(attempt, 'inspecting');
+          const session = sessions.get(request.projectId);
+          if (session === undefined) throw pairedEditUnavailable();
+          const captured = captureProjectFolderBinding(session.handle);
+          if (!captured.ok) throw pairedEditUnavailable();
+          const info = await inPairedSession(
+            request.projectId,
+            session,
+            captured.value,
+            false,
+            (database, head, generation) => {
+              activePreparedColor(attempt, 'inspecting');
+              const receipt = readExactSqliteProjectCommandReceipt(
+                database,
+                preparedTrackColorCommand(attempt.plan),
+              );
+              if (receipt !== undefined) return { head, generation, receipt };
+              if (head.revision !== attempt.plan.baseRevision)
+                throw new StaleProjectHeadError(head.revision);
+              try {
+                compilePreparedTrackColor(head.bundle, attempt.plan.operation);
+              } catch (error) {
+                if (error instanceof PreparedTrackColorPreviewError)
+                  throw new ProjectFolderServiceError(error.code);
+                throw error;
+              }
+              return { head, generation, receipt: undefined };
+            },
+          );
+          activePreparedColor(attempt, 'inspecting');
+          if (info.receipt !== undefined) {
+            cancelPreparedColor(request.projectId, attempt.attemptId);
+            return {
+              kind: 'already-applied',
+              projectId: request.projectId,
+              currentRevision: info.head.revision,
+              receipt: info.receipt,
+            };
+          }
+          attempt.session = session;
+          attempt.binding = captured.value;
+          attempt.bindingFence = commandBindingFence(
+            request.projectId,
+            session.handle.root,
+            captured.value,
+          );
+          attempt.generation = info.generation;
+          attempt.phase = 'ready';
+          preparedColorReceipts.set(attempt.attemptId, attempt);
+          return {
+            kind: 'ready',
+            projectId: request.projectId,
+            baseRevision: attempt.plan.baseRevision,
+            attemptId: attempt.attemptId,
+          };
+        } catch (error) {
           cancelPreparedColor(request.projectId, attempt.attemptId);
-          return { kind: 'already-applied', projectId: request.projectId,
-            currentRevision: info.head.revision, receipt: info.receipt };
+          throw error;
         }
-        attempt.session = session;
-        attempt.binding = captured.value;
-        attempt.bindingFence = commandBindingFence(request.projectId, session.handle.root, captured.value);
-        attempt.generation = info.generation;
-        attempt.phase = 'ready';
-        preparedColorReceipts.set(attempt.attemptId, attempt);
-        return { kind: 'ready', projectId: request.projectId,
-          baseRevision: attempt.plan.baseRevision, attemptId: attempt.attemptId };
-      } catch (error) {
-        cancelPreparedColor(request.projectId, attempt.attemptId);
-        throw error;
-      }
-    },
-    'prepared-color.apply': async request => {
-      const attempt = preparedColors.get(request.projectId);
-      const attemptId = preparedColorId(request.payload);
-      if (attempt === undefined || attempt.attemptId !== attemptId || !attempt.session ||
-          !attempt.binding || !attempt.bindingFence || attempt.generation === undefined) throw pairedEditUnavailable();
-      let startedWrite = false;
-      try {
-        activePreparedColor(attempt, 'submitted');
-        let session = attempt.session;
-        const binding = attempt.binding;
-        const before = await inPairedSession(request.projectId, session, binding, false,
-          (database, head, generation) => {
-            activePreparedColor(attempt, 'submitted');
-            if (generation !== attempt.generation) throw pairedEditUnavailable();
-            const receipt = readExactSqliteProjectCommandReceipt(database, preparedTrackColorCommand(attempt.plan));
-            if (receipt !== undefined) return { kind: 'already-applied' as const, currentRevision: head.revision, receipt };
-            if (head.revision !== attempt.plan.baseRevision) throw new StaleProjectHeadError(head.revision);
-            return { kind: 'ready' as const };
-          });
-        activePreparedColor(attempt, 'submitted');
-        if (before.kind === 'already-applied') return { ...before, projectId: request.projectId };
-        if (session.handle.mode !== 'write') {
-          const upgraded = await getSession(request.projectId, true, attempt.bindingFence);
-          if (upgraded === undefined || upgraded.handle.mode !== 'write' || !upgraded.heads) throw pairedEditUnavailable();
-          // The old read-only handle has already been closed. Rebind only the
-          // read-only receipt capability after verifying the same folder and
-          // lifecycle, even when cancellation arrived during the upgrade.
-          await inPairedSession(request.projectId, upgraded, binding, false, (_database, _head, generation) => {
-            if (generation !== attempt.generation) throw pairedEditUnavailable();
-          });
-          attempt.session = upgraded;
+      },
+      'prepared-color.apply': async (request) => {
+        const attempt = preparedColors.get(request.projectId);
+        const attemptId = preparedColorId(request.payload);
+        if (
+          attempt === undefined ||
+          attempt.attemptId !== attemptId ||
+          !attempt.session ||
+          !attempt.binding ||
+          !attempt.bindingFence ||
+          attempt.generation === undefined
+        )
+          throw pairedEditUnavailable();
+        let startedWrite = false;
+        try {
           activePreparedColor(attempt, 'submitted');
-          session = upgraded;
+          let session = attempt.session;
+          const binding = attempt.binding;
+          const before = await inPairedSession(
+            request.projectId,
+            session,
+            binding,
+            false,
+            (database, head, generation) => {
+              activePreparedColor(attempt, 'submitted');
+              if (generation !== attempt.generation) throw pairedEditUnavailable();
+              const receipt = readExactSqliteProjectCommandReceipt(
+                database,
+                preparedTrackColorCommand(attempt.plan),
+              );
+              if (receipt !== undefined)
+                return {
+                  kind: 'already-applied' as const,
+                  currentRevision: head.revision,
+                  receipt,
+                };
+              if (head.revision !== attempt.plan.baseRevision)
+                throw new StaleProjectHeadError(head.revision);
+              return { kind: 'ready' as const };
+            },
+          );
+          activePreparedColor(attempt, 'submitted');
+          if (before.kind === 'already-applied') return { ...before, projectId: request.projectId };
+          if (session.handle.mode !== 'write') {
+            const upgraded = await getSession(request.projectId, true, attempt.bindingFence);
+            if (upgraded === undefined || upgraded.handle.mode !== 'write' || !upgraded.heads)
+              throw pairedEditUnavailable();
+            // The old read-only handle has already been closed. Rebind only the
+            // read-only receipt capability after verifying the same folder and
+            // lifecycle, even when cancellation arrived during the upgrade.
+            await inPairedSession(
+              request.projectId,
+              upgraded,
+              binding,
+              false,
+              (_database, _head, generation) => {
+                if (generation !== attempt.generation) throw pairedEditUnavailable();
+              },
+            );
+            attempt.session = upgraded;
+            activePreparedColor(attempt, 'submitted');
+            session = upgraded;
+          }
+          const outcome = await inPairedSession(
+            request.projectId,
+            session,
+            binding,
+            true,
+            (database, head, generation) => {
+              activePreparedColor(attempt, 'submitted');
+              if (generation !== attempt.generation || !session.heads)
+                throw pairedEditUnavailable();
+              const command = preparedTrackColorCommand(attempt.plan);
+              const receipt = readExactSqliteProjectCommandReceipt(database, command);
+              if (receipt !== undefined)
+                return {
+                  kind: 'already-applied' as const,
+                  currentRevision: head.revision,
+                  receipt,
+                };
+              if (head.revision !== attempt.plan.baseRevision)
+                throw new StaleProjectHeadError(head.revision);
+              activePreparedColor(attempt, 'submitted');
+              startedWrite = true;
+              const attribution: { disposition?: 'new' | 'replay' } = {};
+              const applied = executeSqliteProjectCommand(session.heads, command, attribution);
+              if (attribution.disposition === 'replay') {
+                const current = session.heads.readHead(request.projectId);
+                if (current === undefined) throw pairedEditUnavailable();
+                return {
+                  kind: 'already-applied' as const,
+                  currentRevision: current.revision,
+                  receipt: applied,
+                };
+              }
+              if (attribution.disposition !== 'new')
+                throw new ProjectFolderServiceError('outcome-unknown');
+              attempt.attributedRevision = applied.resultingRevision;
+              return {
+                kind: 'applied' as const,
+                currentRevision: applied.resultingRevision,
+                receipt: applied,
+              };
+            },
+          );
+          activePreparedColor(attempt, 'submitted');
+          return { ...outcome, projectId: request.projectId };
+        } catch (error) {
+          if (startedWrite) throw new ProjectFolderServiceError('outcome-unknown');
+          throw error;
+        } finally {
+          cancelPreparedColor(request.projectId, attempt.attemptId, true);
         }
-        const outcome = await inPairedSession(request.projectId, session, binding, true,
+      },
+      'prepared-color.cancel': async (request) => {
+        if (preparedColorId(request.payload) === undefined)
+          throw new InvalidProjectHeadInputError('Invalid prepared color ticket');
+        return { kind: 'cancelled' };
+      },
+      'prepared-color.receipt': async (request) => {
+        const attemptId = preparedColorId(request.payload);
+        const attempt = attemptId === undefined ? undefined : preparedColorReceipts.get(attemptId);
+        if (
+          attempt === undefined ||
+          attempt.projectId !== request.projectId ||
+          attempt.phase !== 'submitted' ||
+          attempt.receiptDeadline === undefined ||
+          performance.now() >= attempt.receiptDeadline ||
+          !attempt.session ||
+          !attempt.binding ||
+          attempt.generation === undefined
+        )
+          throw pairedEditUnavailable();
+        return inPairedSession(
+          request.projectId,
+          attempt.session,
+          attempt.binding,
+          false,
           (database, head, generation) => {
-            activePreparedColor(attempt, 'submitted');
-            if (generation !== attempt.generation || !session.heads) throw pairedEditUnavailable();
-            const command = preparedTrackColorCommand(attempt.plan);
-            const receipt = readExactSqliteProjectCommandReceipt(database, command);
-            if (receipt !== undefined) return { kind: 'already-applied' as const, currentRevision: head.revision, receipt };
-            if (head.revision !== attempt.plan.baseRevision) throw new StaleProjectHeadError(head.revision);
-            activePreparedColor(attempt, 'submitted');
-            startedWrite = true;
-            const attribution: { disposition?: 'new' | 'replay' } = {};
-            const applied = executeSqliteProjectCommand(session.heads, command, attribution);
-            if (attribution.disposition === 'replay') {
-              const current = session.heads.readHead(request.projectId);
-              if (current === undefined) throw pairedEditUnavailable();
-              return { kind: 'already-applied' as const, currentRevision: current.revision, receipt: applied };
-            }
-            if (attribution.disposition !== 'new') throw new ProjectFolderServiceError('outcome-unknown');
-            attempt.attributedRevision = applied.resultingRevision;
-            return { kind: 'applied' as const, currentRevision: applied.resultingRevision, receipt: applied };
+            if (
+              shuttingDown ||
+              preparedColorReceipts.get(attempt.attemptId) !== attempt ||
+              attempt.receiptDeadline === undefined ||
+              performance.now() >= attempt.receiptDeadline ||
+              generation !== attempt.generation
+            )
+              throw pairedEditUnavailable();
+            const receipt = readExactSqliteProjectCommandReceipt(
+              database,
+              preparedTrackColorCommand(attempt.plan),
+            );
+            return receipt === undefined
+              ? {
+                  kind: 'receipt-missing',
+                  projectId: request.projectId,
+                  currentRevision: head.revision,
+                }
+              : {
+                  kind: 'receipt-found',
+                  projectId: request.projectId,
+                  currentRevision: head.revision,
+                  receipt,
+                  attribution:
+                    attempt.attributedRevision === receipt.resultingRevision
+                      ? 'this-attempt'
+                      : 'unattributed',
+                };
+          },
+        );
+      },
+      'prepared-color.forget': async (request) => {
+        if (preparedColorId(request.payload) === undefined)
+          throw new InvalidProjectHeadInputError('Invalid prepared color receipt');
+        return { kind: 'forgotten' };
+      },
+      'media.export.original': async (request) => {
+        const original = parseSavedOriginalRequest(request.payload);
+        if (original === undefined)
+          throw new InvalidProjectHeadInputError('Invalid saved original request');
+        let token: string | undefined;
+        try {
+          return await inSession(request, false, async (session, db) => {
+            const result = await savedOriginals.prepare(session.handle, db, original, () =>
+              currentExportBinding(session),
+            );
+            if (result.kind === 'opened') token = result.token;
+            return result;
           });
-        activePreparedColor(attempt, 'submitted');
-        return { ...outcome, projectId: request.projectId };
-      } catch (error) {
-        if (startedWrite) throw new ProjectFolderServiceError('outcome-unknown');
-        throw error;
-      } finally {
-        cancelPreparedColor(request.projectId, attempt.attemptId, true);
-      }
-    },
-    'prepared-color.cancel': async request => {
-      if (preparedColorId(request.payload) === undefined) throw new InvalidProjectHeadInputError('Invalid prepared color ticket');
-      return { kind: 'cancelled' };
-    },
-    'prepared-color.receipt': async request => {
-      const attemptId = preparedColorId(request.payload);
-      const attempt = attemptId === undefined ? undefined : preparedColorReceipts.get(attemptId);
-      if (attempt === undefined || attempt.projectId !== request.projectId || attempt.phase !== 'submitted' ||
-          attempt.receiptDeadline === undefined || performance.now() >= attempt.receiptDeadline ||
-          !attempt.session || !attempt.binding || attempt.generation === undefined)
-        throw pairedEditUnavailable();
-      return inPairedSession(request.projectId, attempt.session, attempt.binding, false,
-        (database, head, generation) => {
-          if (shuttingDown || preparedColorReceipts.get(attempt.attemptId) !== attempt ||
-              attempt.receiptDeadline === undefined || performance.now() >= attempt.receiptDeadline ||
-              generation !== attempt.generation) throw pairedEditUnavailable();
-          const receipt = readExactSqliteProjectCommandReceipt(database, preparedTrackColorCommand(attempt.plan));
-          return receipt === undefined
-            ? { kind: 'receipt-missing', projectId: request.projectId, currentRevision: head.revision }
-            : { kind: 'receipt-found', projectId: request.projectId, currentRevision: head.revision, receipt,
-              attribution: attempt.attributedRevision === receipt.resultingRevision ? 'this-attempt' : 'unattributed' };
-        });
-    },
-    'prepared-color.forget': async request => {
-      if (preparedColorId(request.payload) === undefined) throw new InvalidProjectHeadInputError('Invalid prepared color receipt');
-      return { kind: 'forgotten' };
-    },
-    'media.export.original': async request => {
-      const original = parseSavedOriginalRequest(request.payload);
-      if (original === undefined) throw new InvalidProjectHeadInputError('Invalid saved original request');
-      let token: string | undefined;
-      try {
-        return await inSession(request, false, async (session, db) => {
-          const result = await savedOriginals.prepare(session.handle, db, original, () => currentExportBinding(session));
-          if (result.kind === 'opened') token = result.token;
-          return result;
-        });
-      } catch (error) {
-        if (token !== undefined) await savedOriginals.release(request.projectId, token);
-        throw error;
-      }
-    },
-    'media.export.original.access': async request => {
-      const payload = request.payload as Record<string, unknown> | null;
-      if (!payload || typeof payload !== 'object' || Array.isArray(payload) ||
+        } catch (error) {
+          if (token !== undefined) await savedOriginals.release(request.projectId, token);
+          throw error;
+        }
+      },
+      'media.export.original.access': async (request) => {
+        const payload = request.payload as Record<string, unknown> | null;
+        if (
+          !payload ||
+          typeof payload !== 'object' ||
+          Array.isArray(payload) ||
           Object.keys(payload).length !== (Object.hasOwn(payload, 'offset') ? 2 : 1) ||
           !Object.hasOwn(payload, 'token') ||
-          typeof payload.token !== 'string' || !SAVED_ORIGINAL_TOKEN.test(payload.token) ||
+          typeof payload.token !== 'string' ||
+          !SAVED_ORIGINAL_TOKEN.test(payload.token) ||
           (Object.hasOwn(payload, 'offset') &&
-            (typeof payload.offset !== 'number' || !Number.isSafeInteger(payload.offset) || payload.offset < 0)))
-        throw new InvalidProjectHeadInputError('Invalid saved original access');
-      const token = payload.token, offset = payload.offset as number | undefined;
-      if (!savedOriginals.owns(request.projectId, token)) return { kind: 'unavailable' };
-      try {
-        return await inSession(request, false, (session, db) =>
-          savedOriginals.access(request.projectId, token, offset, db, () => currentExportBinding(session)));
-      } catch (error) {
-        await savedOriginals.release(request.projectId, token);
-        throw error;
-      }
-    },
-    'media.export.original.live': async request => {
-      const payload = request.payload as Record<string, unknown> | null;
-      if (!payload || typeof payload !== 'object' || Array.isArray(payload) || Object.keys(payload).length !== 1 ||
-          typeof payload.token !== 'string' || !SAVED_ORIGINAL_TOKEN.test(payload.token))
-        throw new InvalidProjectHeadInputError('Invalid saved original live check');
-      const token = payload.token;
-      if (!savedOriginals.owns(request.projectId, token)) return { kind: 'unavailable' };
-      return inSession(request, false, (session, db) => savedOriginals.checkLive(request.projectId, token, db, () => currentExportBinding(session)));
-    },
-    'media.export.original.release': async request => {
-      const payload = request.payload as Record<string, unknown> | null;
-      if (!payload || typeof payload !== 'object' || Array.isArray(payload) ||
-          Object.keys(payload).length !== 1 || !Object.hasOwn(payload, 'token') || typeof payload.token !== 'string' ||
-          !SAVED_ORIGINAL_TOKEN.test(payload.token))
-        throw new InvalidProjectHeadInputError('Invalid saved original release');
-      return { kind: await savedOriginals.release(request.projectId, payload.token) ? 'released' : 'pending' };
-    },
-
-    'media.proxy.start': async request => {
-      const p = request.payload as Record<string, unknown> | null;
-      if (!p || typeof p !== 'object' || Array.isArray(p) || Object.keys(p).length !== 3 ||
-          typeof p.assetId !== 'string' || /[\\/]/u.test(p.assetId) || !parseFolderPreviewRequest({ assetId: p.assetId, mode: 'read' }) ||
-          typeof p.revision !== 'string' || p.revision.length < 1 || p.revision.length > 256 ||
-          !Number.isSafeInteger(p.maxHeight) || (p.maxHeight as number) < 2 || (p.maxHeight as number) > 2160)
-        throw new InvalidProjectHeadInputError('Invalid proxy job');
-      if (shuttingDown) return { kind: 'closed' };
-      const unavailable = proxyJobs.capacity(proxyPreparations.size);
-      if (unavailable) return { kind: unavailable };
-      const assetId = p.assetId, revision = p.revision, height = p.maxHeight as number;
-      const preparation = inSession(request, false, async (session, database) => {
-        const before = readSavedProjectLifecycleFromDatabase(database, request.projectId);
-        if (before.kind !== 'found' || before.state !== 'active' || before.head.revision !== revision ||
-            before.head.bundle.visual.assets[assetId]?.kind !== 'video') return { kind: 'unavailable' };
-        const original = await readFolderPreview(session.handle, database, { assetId, mode: 'read' }, undefined, config.previewScratchRoot, previewCancellation.signal);
-        const after = readSavedProjectLifecycleFromDatabase(database, request.projectId);
-        if (shuttingDown || original.kind !== 'ready' || after.kind !== 'found' || after.state !== 'active' || after.head.revision !== revision)
-          return { kind: 'unavailable' };
-        const started = proxyJobs.start(request.projectId, revision, signal => proxyGenerator
-          ? proxyGenerator(original.data, original.sha256, height, signal)
-          : proxies.getOrCreate(original.data, original.sha256, height, signal));
-        if (started.kind === 'started') proxySources.set(started.jobId, original.sha256);
-        return started;
-      });
-      proxyPreparations.add(preparation);
-      try { return await preparation; } finally { proxyPreparations.delete(preparation); }
-    },
-    'media.proxy.status': async request => {
-      const p = request.payload as Record<string, unknown> | null;
-      if (!p || typeof p !== 'object' || Array.isArray(p) || Object.keys(p).length !== 2 ||
-          typeof p.jobId !== 'string' || !/^[a-f0-9]{32}$/u.test(p.jobId) ||
-          typeof p.revision !== 'string' || p.revision.length < 1 || p.revision.length > 256)
-        throw new InvalidProjectHeadInputError('Invalid proxy status');
-      const revision = p.revision, jobId = p.jobId;
-      return inSession(request, false, (_session, database) => {
-        const head = readSavedProjectLifecycleFromDatabase(database, request.projectId);
-        if (head.kind !== 'found' || head.state !== 'active' || head.head.revision !== revision) return { kind: 'unavailable' };
-        const status = proxyJobs.status(request.projectId, revision, jobId);
-        return status.kind === 'ready' ? { ...status, sourceSha256: proxySources.get(jobId), mimeType: 'video/mp4' } : status;
-      });
-    },
-    'media.proxy.cancel': async request => {
-      const p = request.payload as Record<string, unknown> | null;
-      if (!p || typeof p !== 'object' || Array.isArray(p) || Object.keys(p).length !== 2 ||
-          typeof p.jobId !== 'string' || !/^[a-f0-9]{32}$/u.test(p.jobId) ||
-          typeof p.revision !== 'string' || p.revision.length < 1 || p.revision.length > 256)
-        throw new InvalidProjectHeadInputError('Invalid proxy cancellation');
-      return proxyJobs.cancel(request.projectId, p.revision, p.jobId);
-    },
-
-    'media.proxy.dispose': async request => {
-      const p = request.payload as Record<string, unknown> | null;
-      if (!p || typeof p !== 'object' || Array.isArray(p) || Object.keys(p).length !== 2 ||
-          typeof p.jobId !== 'string' || !/^[a-f0-9]{32}$/u.test(p.jobId) ||
-          typeof p.revision !== 'string' || p.revision.length < 1 || p.revision.length > 256)
-        throw new InvalidProjectHeadInputError('Invalid proxy disposal');
-      const result = await proxyJobs.dispose(request.projectId, p.revision, p.jobId);
-      if (result.kind === 'released') proxySources.delete(p.jobId);
-      return result;
-    },
-
-    'media.proxy.release': async request => {
-      const p = request.payload as Record<string, unknown> | null;
-      if (!p || typeof p !== 'object' || Array.isArray(p) || Object.keys(p).length !== 2 ||
-          typeof p.jobId !== 'string' || !/^[a-f0-9]{32}$/u.test(p.jobId) ||
-          typeof p.revision !== 'string' || p.revision.length < 1 || p.revision.length > 256)
-        throw new InvalidProjectHeadInputError('Invalid proxy release');
-      const result = proxyJobs.release(request.projectId, p.revision, p.jobId);
-      if (result.kind === 'released') proxySources.delete(p.jobId);
-      return result;
-    },
-
-    'media.proxy': request => {
-      const p = request.payload as Record<string, unknown> | null;
-      if (!p || typeof p !== 'object' || Array.isArray(p) || Object.keys(p).length !== 2 ||
-          typeof p.assetId !== 'string' || !parseFolderPreviewRequest({ assetId: p.assetId, mode: 'read' }) ||
-          !Number.isSafeInteger(p.maxHeight) || (p.maxHeight as number) < 2 || (p.maxHeight as number) > 2160)
-        throw new InvalidProjectHeadInputError('Invalid proxy request');
-      const assetId = p.assetId, maxHeight = p.maxHeight as number;
-      return inSession(request, false, async (session, database) => {
-        const before = readSavedProjectLifecycleFromDatabase(database, request.projectId);
-        if (before.kind !== 'found' || before.state !== 'active' ||
-            before.head.bundle.visual.assets[assetId]?.kind !== 'video') return { kind: 'unavailable' };
-        const original = await readFolderPreview(session.handle, database, { assetId, mode: 'read' }, undefined, config.previewScratchRoot, previewCancellation.signal);
-        if (original.kind !== 'ready') return { kind: 'unavailable' };
-        const data = await proxies.getOrCreate(original.data, original.sha256, maxHeight, previewCancellation.signal);
-        const after = readSavedProjectLifecycleFromDatabase(database, request.projectId);
-        if (previewCancellation.signal.aborted || after.kind !== 'found' || after.state !== 'active' ||
-            after.head.revision !== before.head.revision) return { kind: 'unavailable' };
-        return { kind: 'ready', sourceSha256: original.sha256, mimeType: 'video/mp4', data };
-      });
-    },
-
-    'head.read': request => inSession(request, false, (_session, database) => readSavedProjectHeadFromDatabase(database, request.projectId)),
-    'font.read': request => {
-      const p = request.payload as { fontId?: unknown } | null;
-      if (!p || typeof p !== 'object' || Array.isArray(p) || Object.keys(p).length !== 1 ||
-          typeof p.fontId !== 'string' || p.fontId.length < 1 || p.fontId.length > 1024 || p.fontId.includes('\0'))
-        throw new InvalidProjectHeadInputError('Invalid folder font request');
-      const fontId = p.fontId;
-      return inSession(request, false, (session, db) => readFolderFont(session.handle, db, fontId, config.previewScratchRoot));
-    },
-    'media.preview': async request => {
-      const preview = parseFolderPreviewRequest(request.payload);
-      if (preview === undefined) throw new InvalidProjectHeadInputError('Invalid folder preview');
-      let token: string | undefined;
-      try {
-        return await inSession(request, false, async (session, database) => {
-          const result = await readFolderPreview(session.handle, database, preview, snapshots, config.previewScratchRoot, previewCancellation.signal);
-          if (result.kind === 'stream') token = result.token;
-          return result;
-        });
-      } catch (error) {
-        if (token !== undefined) await snapshots.release(request.projectId, token);
-        throw error;
-      }
-    },
-    'media.preview.access': request => {
-      const payload = request.payload as { token?: unknown } | null;
-      if (!payload || typeof payload !== 'object' || Array.isArray(payload) ||
-          Object.keys(payload).length !== 1 || typeof payload.token !== 'string' || !FOLDER_PREVIEW_TOKEN.test(payload.token))
-        throw new InvalidProjectHeadInputError('Invalid preview token');
-      const token = payload.token;
-      if (snapshots.lookup(request.projectId, token) === undefined)
-        return Promise.resolve({ kind: 'unavailable' });
-      return inSession(request, false, (_session, database) => {
-        const snapshot = snapshots.lookup(request.projectId, token);
-        const state = readSavedProjectLifecycleFromDatabase(database, request.projectId);
-        if (snapshot === undefined || state.kind !== 'found' || state.state !== 'active') return { kind: 'unavailable' };
-        const assets = state.head.bundle.visual.assets;
-        const asset = Object.hasOwn(assets, snapshot.assetId) ? assets[snapshot.assetId] : undefined;
-        if(asset===undefined){
-          // A previously verified owned draft may be absent from the saved head
-          // until save, or after undo. It never grants a different asset identity.
-          if(!snapshot.verifiedDraft||! /^(?:folder-replacement-[a-f0-9]{16}|folder-import-[a-f0-9]{32})$/u.test(snapshot.assetId))
-            return {kind:'unavailable'};
-        }else{
-          if (asset.id !== snapshot.assetId || asset.sha256 !== snapshot.sha256 ||
-              asset.bytes !== snapshot.bytes || asset.originalIdentity?.state === 'unresolved-import' ||
-              asset.kind!==snapshot.assetKind || !['audio','video','image'].includes(asset.kind)) return { kind: 'unavailable' };
-          const mime = asset.descriptor?.mimeType;
-          const currentMime = typeof mime === 'string' && /^[a-z]+\/[a-z0-9.+-]+$/iu.test(mime) &&
-            mime.toLowerCase().startsWith(asset.kind + '/') ? mime : 'application/octet-stream';
-          if (currentMime !== snapshot.mimeType) return { kind: 'unavailable' };
+            (typeof payload.offset !== 'number' ||
+              !Number.isSafeInteger(payload.offset) ||
+              payload.offset < 0))
+        )
+          throw new InvalidProjectHeadInputError('Invalid saved original access');
+        const token = payload.token,
+          offset = payload.offset as number | undefined;
+        if (!savedOriginals.owns(request.projectId, token)) return { kind: 'unavailable' };
+        try {
+          return await inSession(request, false, (session, db) =>
+            savedOriginals.access(request.projectId, token, offset, db, () =>
+              currentExportBinding(session),
+            ),
+          );
+        } catch (error) {
+          await savedOriginals.release(request.projectId, token);
+          throw error;
         }
-        return { kind: 'stream-access', token, path: snapshot.path, sha256: snapshot.sha256,
-          bytes: snapshot.bytes, mimeType: snapshot.mimeType };
-      });
-    },
-    'media.preview.release': async request => {
-      const payload = request.payload as { token?: unknown } | null;
-      if (!payload || typeof payload !== 'object' || Array.isArray(payload) ||
-          Object.keys(payload).length !== 1 || typeof payload.token !== 'string' || !FOLDER_PREVIEW_TOKEN.test(payload.token))
-        throw new InvalidProjectHeadInputError('Invalid preview token');
-      return { kind: await snapshots.release(request.projectId, payload.token) ? 'released' : 'pending' };
-    },
-    'media.import.inspect': request => {
-      const p=request.payload;
-      if(typeof p!=='object'||p===null||Array.isArray(p)||Object.keys(p).length!==0)throw new InvalidProjectHeadInputError('Invalid folder import inspection');
-      return inSession(request,false,(_session,db)=>{
-        const state=readSavedProjectLifecycleFromDatabase(db,request.projectId);
-        return state.kind==='found'&&state.state==='active'?{kind:'ready',revision:state.head.revision}:{kind:'unavailable'};
-      });
-    },
-    'media.recovery': request => {
-      const payload=parseFolderRecoveryRequest(request.payload);
-      if (payload===undefined) throw new InvalidProjectHeadInputError('Invalid folder recovery request');
-      if (payload.action==='append') return recovery.append(request.projectId,payload);
-      if (payload.action==='abort') return recovery.abort(request.projectId,payload.token);
-      if (payload.action==='begin'||payload.action==='begin-replacement'||payload.action==='begin-import'||payload.action==='begin-font-import') return inSession(request,false,(session,db)=>recovery.begin(session.handle,db,payload));
-      return inSession(request,true,(session,db)=>recovery.finish(session.handle,db,payload.token));
-    },
-    'media.restore-original': request => {
-      const restore = parseFolderRestoreRequest(request.payload);
-      if (restore === undefined) throw new InvalidProjectHeadInputError('Invalid folder restore');
-      return inSession(request, true, (session, database) => restoreFolderOriginal(session.handle, database, restore));
-    },
-    'media.import-replacement': request => {
-      const replacement = parseFolderReplacementRequest(request.payload);
-      if (replacement === undefined) throw new InvalidProjectHeadInputError('Invalid folder replacement');
-      return inSession(request, true, (session, database) => importFolderReplacement(session.handle, database, replacement));
-    },
-    'head.inspect': request => inSession(request, false, (_session, database) => {
-      const state = readSavedProjectLifecycleFromDatabase(database, request.projectId);
-      return state.kind === 'found' ? { kind: 'found', revision: state.head.revision } : { kind: state.kind };
-    }),
-    'head.commit': request => { const commit = commitRequest(request); return inSession(request, true, session => session.heads!.commit(commit)); },
-    'head.commit-with-undo': request => { const commit = commitRequest(request); return inSession(request, true, session => session.heads!.commitWithUndo(commit)); },
-    // Only the trusted parent can use this private bridge. A caller must retain
-    // this fence alongside the request; replacing it is not an exact retry.
-    'command.binding': request => {
-      const payload = request.payload;
-      if (typeof payload !== 'object' || payload === null || Array.isArray(payload) || Object.keys(payload).length !== 0)
-        throw new InvalidProjectHeadInputError('Invalid command binding request');
-      return inCommandSession(request, false, undefined, (_session, bindingFence) => ({ bindingFence }));
-    },
-    'command.apply': request => { const { envelope, bindingFence } = commandRequest(request, true); return inCommandSession(request, true, bindingFence, session => executeSqliteProjectCommand(session.heads!, envelope)); },
-    'command.undo': request => { const { envelope, bindingFence } = commandRequest(request, false); return inCommandSession(request, true, bindingFence, session => undoSqliteProjectCommand(session.heads!, envelope)); },
-    'command.redo': request => { const { envelope, bindingFence } = commandRequest(request, false); return inCommandSession(request, true, bindingFence, session => redoSqliteProjectCommand(session.heads!, envelope)); },
-    'head.receipt': request => { const commit = commitRequest(request); return inSession(request, false, (_session, database) => readProjectHeadRequestFromDatabase(database, commit)); },
-    'head.retire': request => { const commit = commitRequest(request); return inSession(request, true, session => session.heads!.retireApproved(commit)); },
-    'head.purge': async request => {
-      const value = request.payload;
-      if (typeof value !== 'object' || value === null || Array.isArray(value))
-        throw new InvalidProjectHeadInputError('Invalid purge');
-      const data = value as Record<string, unknown>;
-      if (Object.keys(data).some(key => key !== 'expectedRevision' && key !== 'expectedLifecycleGeneration') ||
+      },
+      'media.export.original.live': async (request) => {
+        const payload = request.payload as Record<string, unknown> | null;
+        if (
+          !payload ||
+          typeof payload !== 'object' ||
+          Array.isArray(payload) ||
+          Object.keys(payload).length !== 1 ||
+          typeof payload.token !== 'string' ||
+          !SAVED_ORIGINAL_TOKEN.test(payload.token)
+        )
+          throw new InvalidProjectHeadInputError('Invalid saved original live check');
+        const token = payload.token;
+        if (!savedOriginals.owns(request.projectId, token)) return { kind: 'unavailable' };
+        return inSession(request, false, (session, db) =>
+          savedOriginals.checkLive(request.projectId, token, db, () =>
+            currentExportBinding(session),
+          ),
+        );
+      },
+      'media.export.original.release': async (request) => {
+        const payload = request.payload as Record<string, unknown> | null;
+        if (
+          !payload ||
+          typeof payload !== 'object' ||
+          Array.isArray(payload) ||
+          Object.keys(payload).length !== 1 ||
+          !Object.hasOwn(payload, 'token') ||
+          typeof payload.token !== 'string' ||
+          !SAVED_ORIGINAL_TOKEN.test(payload.token)
+        )
+          throw new InvalidProjectHeadInputError('Invalid saved original release');
+        return {
+          kind: (await savedOriginals.release(request.projectId, payload.token))
+            ? 'released'
+            : 'pending',
+        };
+      },
+
+      'media.proxy.start': async (request) => {
+        const p = request.payload as Record<string, unknown> | null;
+        if (
+          !p ||
+          typeof p !== 'object' ||
+          Array.isArray(p) ||
+          Object.keys(p).length !== 3 ||
+          typeof p.assetId !== 'string' ||
+          /[\\/]/u.test(p.assetId) ||
+          !parseFolderPreviewRequest({ assetId: p.assetId, mode: 'read' }) ||
+          typeof p.revision !== 'string' ||
+          p.revision.length < 1 ||
+          p.revision.length > 256 ||
+          !Number.isSafeInteger(p.maxHeight) ||
+          (p.maxHeight as number) < 2 ||
+          (p.maxHeight as number) > 2160
+        )
+          throw new InvalidProjectHeadInputError('Invalid proxy job');
+        if (shuttingDown) return { kind: 'closed' };
+        const unavailable = proxyJobs.capacity(proxyPreparations.size);
+        if (unavailable) return { kind: unavailable };
+        const assetId = p.assetId,
+          revision = p.revision,
+          height = p.maxHeight as number;
+        const preparation = inSession(request, false, async (session, database) => {
+          const before = readSavedProjectLifecycleFromDatabase(database, request.projectId);
+          if (
+            before.kind !== 'found' ||
+            before.state !== 'active' ||
+            before.head.revision !== revision ||
+            before.head.bundle.visual.assets[assetId]?.kind !== 'video'
+          )
+            return { kind: 'unavailable' };
+          const original = await readFolderPreview(
+            session.handle,
+            database,
+            { assetId, mode: 'read' },
+            undefined,
+            config.previewScratchRoot,
+            previewCancellation.signal,
+          );
+          const after = readSavedProjectLifecycleFromDatabase(database, request.projectId);
+          if (
+            shuttingDown ||
+            original.kind !== 'ready' ||
+            after.kind !== 'found' ||
+            after.state !== 'active' ||
+            after.head.revision !== revision
+          )
+            return { kind: 'unavailable' };
+          const started = proxyJobs.start(request.projectId, revision, (signal) =>
+            proxyGenerator
+              ? proxyGenerator(original.data, original.sha256, height, signal)
+              : proxies.getOrCreate(original.data, original.sha256, height, signal),
+          );
+          if (started.kind === 'started') proxySources.set(started.jobId, original.sha256);
+          return started;
+        });
+        proxyPreparations.add(preparation);
+        try {
+          return await preparation;
+        } finally {
+          proxyPreparations.delete(preparation);
+        }
+      },
+      'media.proxy.status': async (request) => {
+        const p = request.payload as Record<string, unknown> | null;
+        if (
+          !p ||
+          typeof p !== 'object' ||
+          Array.isArray(p) ||
+          Object.keys(p).length !== 2 ||
+          typeof p.jobId !== 'string' ||
+          !/^[a-f0-9]{32}$/u.test(p.jobId) ||
+          typeof p.revision !== 'string' ||
+          p.revision.length < 1 ||
+          p.revision.length > 256
+        )
+          throw new InvalidProjectHeadInputError('Invalid proxy status');
+        const revision = p.revision,
+          jobId = p.jobId;
+        return inSession(request, false, (_session, database) => {
+          const head = readSavedProjectLifecycleFromDatabase(database, request.projectId);
+          if (head.kind !== 'found' || head.state !== 'active' || head.head.revision !== revision)
+            return { kind: 'unavailable' };
+          const status = proxyJobs.status(request.projectId, revision, jobId);
+          return status.kind === 'ready'
+            ? { ...status, sourceSha256: proxySources.get(jobId), mimeType: 'video/mp4' }
+            : status;
+        });
+      },
+      'media.proxy.cancel': async (request) => {
+        const p = request.payload as Record<string, unknown> | null;
+        if (
+          !p ||
+          typeof p !== 'object' ||
+          Array.isArray(p) ||
+          Object.keys(p).length !== 2 ||
+          typeof p.jobId !== 'string' ||
+          !/^[a-f0-9]{32}$/u.test(p.jobId) ||
+          typeof p.revision !== 'string' ||
+          p.revision.length < 1 ||
+          p.revision.length > 256
+        )
+          throw new InvalidProjectHeadInputError('Invalid proxy cancellation');
+        return proxyJobs.cancel(request.projectId, p.revision, p.jobId);
+      },
+
+      'media.proxy.dispose': async (request) => {
+        const p = request.payload as Record<string, unknown> | null;
+        if (
+          !p ||
+          typeof p !== 'object' ||
+          Array.isArray(p) ||
+          Object.keys(p).length !== 2 ||
+          typeof p.jobId !== 'string' ||
+          !/^[a-f0-9]{32}$/u.test(p.jobId) ||
+          typeof p.revision !== 'string' ||
+          p.revision.length < 1 ||
+          p.revision.length > 256
+        )
+          throw new InvalidProjectHeadInputError('Invalid proxy disposal');
+        const result = await proxyJobs.dispose(request.projectId, p.revision, p.jobId);
+        if (result.kind === 'released') proxySources.delete(p.jobId);
+        return result;
+      },
+
+      'media.proxy.release': async (request) => {
+        const p = request.payload as Record<string, unknown> | null;
+        if (
+          !p ||
+          typeof p !== 'object' ||
+          Array.isArray(p) ||
+          Object.keys(p).length !== 2 ||
+          typeof p.jobId !== 'string' ||
+          !/^[a-f0-9]{32}$/u.test(p.jobId) ||
+          typeof p.revision !== 'string' ||
+          p.revision.length < 1 ||
+          p.revision.length > 256
+        )
+          throw new InvalidProjectHeadInputError('Invalid proxy release');
+        const result = proxyJobs.release(request.projectId, p.revision, p.jobId);
+        if (result.kind === 'released') proxySources.delete(p.jobId);
+        return result;
+      },
+
+      'media.proxy': (request) => {
+        const p = request.payload as Record<string, unknown> | null;
+        if (
+          !p ||
+          typeof p !== 'object' ||
+          Array.isArray(p) ||
+          Object.keys(p).length !== 2 ||
+          typeof p.assetId !== 'string' ||
+          !parseFolderPreviewRequest({ assetId: p.assetId, mode: 'read' }) ||
+          !Number.isSafeInteger(p.maxHeight) ||
+          (p.maxHeight as number) < 2 ||
+          (p.maxHeight as number) > 2160
+        )
+          throw new InvalidProjectHeadInputError('Invalid proxy request');
+        const assetId = p.assetId,
+          maxHeight = p.maxHeight as number;
+        return inSession(request, false, async (session, database) => {
+          const before = readSavedProjectLifecycleFromDatabase(database, request.projectId);
+          if (
+            before.kind !== 'found' ||
+            before.state !== 'active' ||
+            before.head.bundle.visual.assets[assetId]?.kind !== 'video'
+          )
+            return { kind: 'unavailable' };
+          const original = await readFolderPreview(
+            session.handle,
+            database,
+            { assetId, mode: 'read' },
+            undefined,
+            config.previewScratchRoot,
+            previewCancellation.signal,
+          );
+          if (original.kind !== 'ready') return { kind: 'unavailable' };
+          const data = await proxies.getOrCreate(
+            original.data,
+            original.sha256,
+            maxHeight,
+            previewCancellation.signal,
+          );
+          const after = readSavedProjectLifecycleFromDatabase(database, request.projectId);
+          if (
+            previewCancellation.signal.aborted ||
+            after.kind !== 'found' ||
+            after.state !== 'active' ||
+            after.head.revision !== before.head.revision
+          )
+            return { kind: 'unavailable' };
+          return { kind: 'ready', sourceSha256: original.sha256, mimeType: 'video/mp4', data };
+        });
+      },
+
+      'head.read': (request) =>
+        inSession(request, false, (_session, database) =>
+          readSavedProjectHeadFromDatabase(database, request.projectId),
+        ),
+      'font.read': (request) => {
+        const p = request.payload as { fontId?: unknown } | null;
+        if (
+          !p ||
+          typeof p !== 'object' ||
+          Array.isArray(p) ||
+          Object.keys(p).length !== 1 ||
+          typeof p.fontId !== 'string' ||
+          p.fontId.length < 1 ||
+          p.fontId.length > 1024 ||
+          p.fontId.includes('\0')
+        )
+          throw new InvalidProjectHeadInputError('Invalid folder font request');
+        const fontId = p.fontId;
+        return inSession(request, false, (session, db) =>
+          readFolderFont(session.handle, db, fontId, config.previewScratchRoot),
+        );
+      },
+      'media.preview': async (request) => {
+        const preview = parseFolderPreviewRequest(request.payload);
+        if (preview === undefined) throw new InvalidProjectHeadInputError('Invalid folder preview');
+        let token: string | undefined;
+        try {
+          return await inSession(request, false, async (session, database) => {
+            const result = await readFolderPreview(
+              session.handle,
+              database,
+              preview,
+              snapshots,
+              config.previewScratchRoot,
+              previewCancellation.signal,
+            );
+            if (result.kind === 'stream') token = result.token;
+            return result;
+          });
+        } catch (error) {
+          if (token !== undefined) await snapshots.release(request.projectId, token);
+          throw error;
+        }
+      },
+      'media.preview.access': (request) => {
+        const payload = request.payload as { token?: unknown } | null;
+        if (
+          !payload ||
+          typeof payload !== 'object' ||
+          Array.isArray(payload) ||
+          Object.keys(payload).length !== 1 ||
+          typeof payload.token !== 'string' ||
+          !FOLDER_PREVIEW_TOKEN.test(payload.token)
+        )
+          throw new InvalidProjectHeadInputError('Invalid preview token');
+        const token = payload.token;
+        if (snapshots.lookup(request.projectId, token) === undefined)
+          return Promise.resolve({ kind: 'unavailable' });
+        return inSession(request, false, (_session, database) => {
+          const snapshot = snapshots.lookup(request.projectId, token);
+          const state = readSavedProjectLifecycleFromDatabase(database, request.projectId);
+          if (snapshot === undefined || state.kind !== 'found' || state.state !== 'active')
+            return { kind: 'unavailable' };
+          const assets = state.head.bundle.visual.assets;
+          const asset = Object.hasOwn(assets, snapshot.assetId)
+            ? assets[snapshot.assetId]
+            : undefined;
+          if (asset === undefined) {
+            // A previously verified owned draft may be absent from the saved head
+            // until save, or after undo. It never grants a different asset identity.
+            if (
+              !snapshot.verifiedDraft ||
+              !/^(?:folder-replacement-[a-f0-9]{16}|folder-import-[a-f0-9]{32})$/u.test(
+                snapshot.assetId,
+              )
+            )
+              return { kind: 'unavailable' };
+          } else {
+            if (
+              asset.id !== snapshot.assetId ||
+              asset.sha256 !== snapshot.sha256 ||
+              asset.bytes !== snapshot.bytes ||
+              asset.originalIdentity?.state === 'unresolved-import' ||
+              asset.kind !== snapshot.assetKind ||
+              !['audio', 'video', 'image'].includes(asset.kind)
+            )
+              return { kind: 'unavailable' };
+            const mime = asset.descriptor?.mimeType;
+            const currentMime =
+              typeof mime === 'string' &&
+              /^[a-z]+\/[a-z0-9.+-]+$/iu.test(mime) &&
+              mime.toLowerCase().startsWith(asset.kind + '/')
+                ? mime
+                : 'application/octet-stream';
+            if (currentMime !== snapshot.mimeType) return { kind: 'unavailable' };
+          }
+          return {
+            kind: 'stream-access',
+            token,
+            path: snapshot.path,
+            sha256: snapshot.sha256,
+            bytes: snapshot.bytes,
+            mimeType: snapshot.mimeType,
+          };
+        });
+      },
+      'media.preview.release': async (request) => {
+        const payload = request.payload as { token?: unknown } | null;
+        if (
+          !payload ||
+          typeof payload !== 'object' ||
+          Array.isArray(payload) ||
+          Object.keys(payload).length !== 1 ||
+          typeof payload.token !== 'string' ||
+          !FOLDER_PREVIEW_TOKEN.test(payload.token)
+        )
+          throw new InvalidProjectHeadInputError('Invalid preview token');
+        return {
+          kind: (await snapshots.release(request.projectId, payload.token))
+            ? 'released'
+            : 'pending',
+        };
+      },
+      'media.import.inspect': (request) => {
+        const p = request.payload;
+        if (typeof p !== 'object' || p === null || Array.isArray(p) || Object.keys(p).length !== 0)
+          throw new InvalidProjectHeadInputError('Invalid folder import inspection');
+        return inSession(request, false, (_session, db) => {
+          const state = readSavedProjectLifecycleFromDatabase(db, request.projectId);
+          return state.kind === 'found' && state.state === 'active'
+            ? { kind: 'ready', revision: state.head.revision }
+            : { kind: 'unavailable' };
+        });
+      },
+      'media.recovery': (request) => {
+        const payload = parseFolderRecoveryRequest(request.payload);
+        if (payload === undefined)
+          throw new InvalidProjectHeadInputError('Invalid folder recovery request');
+        if (payload.action === 'append') return recovery.append(request.projectId, payload);
+        if (payload.action === 'abort') return recovery.abort(request.projectId, payload.token);
+        if (
+          payload.action === 'begin' ||
+          payload.action === 'begin-replacement' ||
+          payload.action === 'begin-import' ||
+          payload.action === 'begin-font-import'
+        )
+          return inSession(request, false, (session, db) =>
+            recovery.begin(session.handle, db, payload),
+          );
+        return inSession(request, true, (session, db) =>
+          recovery.finish(session.handle, db, payload.token),
+        );
+      },
+      'media.restore-original': (request) => {
+        const restore = parseFolderRestoreRequest(request.payload);
+        if (restore === undefined) throw new InvalidProjectHeadInputError('Invalid folder restore');
+        return inSession(request, true, (session, database) =>
+          restoreFolderOriginal(session.handle, database, restore),
+        );
+      },
+      'media.import-replacement': (request) => {
+        const replacement = parseFolderReplacementRequest(request.payload);
+        if (replacement === undefined)
+          throw new InvalidProjectHeadInputError('Invalid folder replacement');
+        return inSession(request, true, (session, database) =>
+          importFolderReplacement(session.handle, database, replacement),
+        );
+      },
+      'head.inspect': (request) =>
+        inSession(request, false, (_session, database) => {
+          const state = readSavedProjectLifecycleFromDatabase(database, request.projectId);
+          return state.kind === 'found'
+            ? { kind: 'found', revision: state.head.revision }
+            : { kind: state.kind };
+        }),
+      'head.commit': (request) => {
+        const commit = commitRequest(request);
+        return inSession(request, true, (session) => session.heads!.commit(commit));
+      },
+      'head.commit-with-undo': (request) => {
+        const commit = commitRequest(request);
+        return inSession(request, true, (session) => session.heads!.commitWithUndo(commit));
+      },
+      // Only the trusted parent can use this private bridge. A caller must retain
+      // this fence alongside the request; replacing it is not an exact retry.
+      'command.binding': (request) => {
+        const payload = request.payload;
+        if (
+          typeof payload !== 'object' ||
+          payload === null ||
+          Array.isArray(payload) ||
+          Object.keys(payload).length !== 0
+        )
+          throw new InvalidProjectHeadInputError('Invalid command binding request');
+        return inCommandSession(request, false, undefined, (_session, bindingFence) => ({
+          bindingFence,
+        }));
+      },
+      'command.apply': (request) => {
+        const { envelope, bindingFence } = commandRequest(request, true);
+        return inCommandSession(request, true, bindingFence, (session) =>
+          executeSqliteProjectCommand(session.heads!, envelope),
+        );
+      },
+      'command.undo': (request) => {
+        const { envelope, bindingFence } = commandRequest(request, false);
+        return inCommandSession(request, true, bindingFence, (session) =>
+          undoSqliteProjectCommand(session.heads!, envelope),
+        );
+      },
+      'command.redo': (request) => {
+        const { envelope, bindingFence } = commandRequest(request, false);
+        return inCommandSession(request, true, bindingFence, (session) =>
+          redoSqliteProjectCommand(session.heads!, envelope),
+        );
+      },
+      'head.receipt': (request) => {
+        const commit = commitRequest(request);
+        return inSession(request, false, (_session, database) =>
+          readProjectHeadRequestFromDatabase(database, commit),
+        );
+      },
+      'head.retire': (request) => {
+        const commit = commitRequest(request);
+        return inSession(request, true, (session) => session.heads!.retireApproved(commit));
+      },
+      'head.purge': async (request) => {
+        const value = request.payload;
+        if (typeof value !== 'object' || value === null || Array.isArray(value))
+          throw new InvalidProjectHeadInputError('Invalid purge');
+        const data = value as Record<string, unknown>;
+        if (
+          Object.keys(data).some(
+            (key) => key !== 'expectedRevision' && key !== 'expectedLifecycleGeneration',
+          ) ||
           (data.expectedRevision !== null && typeof data.expectedRevision !== 'string') ||
           (data.expectedLifecycleGeneration !== undefined &&
-           (!Number.isSafeInteger(data.expectedLifecycleGeneration) || (data.expectedLifecycleGeneration as number) < 0)))
-        throw new InvalidProjectHeadInputError('Invalid purge');
-      // A database-head purge is not whole-folder permanent deletion. Keep
-      // all owned media, history and recovery records intact until a reviewed
-      // folder lifecycle operation is available. Do not open a writable folder.
-      const disposition = catalog.projectDisposition(request.projectId);
-      if (disposition.kind === 'pending') throw new ProjectFolderServiceError('recovery');
-      if (disposition.kind === 'bound' || disposition.kind === 'trashed') {
-        throw new ProjectFolderServiceError('folder-purge-unsupported');
-      }
-      if (sessions.has(request.projectId)) throw new ProjectFolderServiceError('changed');
-      return { kind: 'unbound' };
-    },
-    'lifecycle.read': request => inSession(request, false, (_session, database) => {
-      const state = readSavedProjectLifecycleFromDatabase(database, request.projectId);
-      if (state.kind !== 'found') return state;
-      const { head, ...rest } = state;
-      return { ...rest, headRevision: head.revision };
-    }),
-    'lifecycle.transition': request => inSession(request, true, session => {
-      const value = request.payload;
-      if (typeof value !== 'object' || value === null || Array.isArray(value) ||
-          (value as Record<string, unknown>).projectId !== request.projectId) throw new Error('Invalid identity');
-      void pairedOffers.get(request.projectId)?.();
-      pairedPlans.delete(session);
-      return session.heads!.transitionProjectLifecycle(
-        value as Parameters<SqliteProjectHeadStore['transitionProjectLifecycle']>[0],
-      );
-    }),
-    'document.read': request => inSession(request, false, (_session, database) => {
-      const value = request.payload;
-      if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error('Invalid document request');
-      const revisionId = (value as Record<string, unknown>).revisionId;
-      if (revisionId !== undefined && typeof revisionId !== 'string') throw new Error('Invalid revision');
-      const table = database.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'project_documents'").get();
-      return table === undefined ? undefined : new SqliteProjectDocumentStore(database, () => new Date().toISOString())
-        .get(request.projectId, revisionId);
-    }),
-    'document.write': request => inSession(request, true, (_session, database) => {
-      const value = request.payload;
-      if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error('Invalid document request');
-      const data = value as Record<string, unknown>;
-      if (data.projectId !== request.projectId || typeof data.baseRevisionId !== 'string' ||
-          typeof data.revisionId !== 'string' || typeof data.document !== 'object' ||
-          data.document === null || Array.isArray(data.document)) throw new Error('Invalid document request');
-      return new SqliteProjectDocumentStore(database, () => new Date().toISOString())
-        .put(value as ProjectDocumentWrite);
-    }),
-    'shutdown': async () => {
-      shuttingDown = true;
-      for (const revoke of pairedOffers.values()) void revoke();
-      previewCancellation.abort();
-      await Promise.allSettled([...proxyPreparations]);
-      await proxyJobs.shutdown();
-      const cleaned = await snapshots.releaseAll();
-      const originalsCleaned = await savedOriginals.releaseAll();
-      const recovered = await recovery.abortAll();
-      await closeProjectFolderSessions(sessions, () => catalog.close());
-      if (!cleaned || !originalsCleaned || !recovered) throw new ProjectFolderServiceError('io');
-      return { kind: 'closed' };
-    },
-    'close': async request => {
-      void pairedOffers.get(request.projectId)?.();
-      await proxyJobs.drainProject(request.projectId);
-      const cleaned = await snapshots.releaseProject(request.projectId);
-      const originalsCleaned = await savedOriginals.releaseAll(request.projectId);
-      const recovered = await recovery.abortProject(request.projectId);
-      const session = sessions.get(request.projectId);
-      if (session !== undefined) {
-        let headClosed = true;
-        try { session.heads?.close(); } catch { headClosed = false; }
-        await session.handle.close();
-        sessions.delete(request.projectId);
-        if (!headClosed) throw new ProjectFolderServiceError('io');
-      }
-      if (!cleaned || !originalsCleaned || !recovered) throw new ProjectFolderServiceError('io');
-      return { kind: 'closed' };
-    },
-    'paired-edit.offer': offerPairedEdit,
-    'paired-edit.revoke': async request => {
-      revokePairedEdit(request);
-      return { kind: 'revoked' };
-    },
-    'duplicate': async request => {
-      const duplicate = parseFolderDuplicateRequest(request.payload);
-      if (!duplicate || duplicate.sourceProjectId !== request.projectId)
-        throw new InvalidProjectHeadInputError('Invalid folder duplicate request');
-      return duplicateSavedFolder({ catalog, catalogPath: config.catalogPath, projectsRoot: config.projectsRoot,
-        scratchRoot: config.previewScratchRoot,
-        openBound: async projectId => (await getSession(projectId, false))?.handle,
-      }, duplicate);
-    },
-    'create': async request => {
-      const payload = request.payload;
-      if (typeof payload !== 'object' || payload === null || Array.isArray(payload))
-        throw new Error('Invalid create request');
-      const value = payload as Record<string, unknown>;
-      if (Object.keys(value).length !== 2 || !Object.hasOwn(value, 'title') || !Object.hasOwn(value, 'commit') ||
-          typeof value.title !== 'string' || value.title.trim() !== value.title || value.title.length === 0 ||
-          value.title.length > 255 || [...value.title].some(character => character.charCodeAt(0) < 32) ||
-          typeof value.commit !== 'object' || value.commit === null || Array.isArray(value.commit) ||
-          (value.commit as Record<string, unknown>).projectId !== request.projectId)
-        throw new InvalidProjectHeadInputError('Invalid create request');
-      const commit = commitRequest({ ...request, payload: value.commit });
-      if (commit.expectedRevision !== null || commit.bundle.timeline.id !== request.projectId ||
-          commit.bundle.visual.id !== request.projectId || commit.bundle.visual.title !== value.title ||
-          commit.bundle.lookInstances.id !== request.projectId)
-        throw new InvalidProjectHeadInputError('Invalid project binding');
-      const root = resolve(config.projectsRoot);
-      if (await realpath(dirname(root)) !== dirname(root)) throw new ProjectFolderServiceError('unsafe-path');
-      try { await mkdir(root); } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-      }
-      const rootInfo = await lstat(root);
-      if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink() || await realpath(root) !== root)
-        throw new ProjectFolderServiceError('unsafe-path');
-      const result = await createFolderProject({
-        catalogPath: config.catalogPath, projectsRoot: config.projectsRoot, title: value.title, commit,
-      });
-      const cleanup = result.cleanupWarning === true ? { cleanupWarning: true } : {};
-      if (!result.ok) return { kind: 'error', code: result.code, message: result.message, ...(result.recovery === undefined ? {} : { recovery: result.recovery }), ...cleanup };
-      return { kind: 'created', ...result.value, ...cleanup };
-    },
-    'folder.trash': async request => {
-      const payload = (request.payload ?? {}) as Record<string, unknown>;
-      if (typeof payload !== 'object' || payload === null || Array.isArray(payload) ||
-          (payload.reason !== undefined && typeof payload.reason !== 'string')) {
-        throw new InvalidProjectHeadInputError('Invalid trash request');
-      }
-      const disposition = catalog.projectDisposition(request.projectId);
-      if (disposition.kind === 'pending') throw new ProjectFolderServiceError('recovery');
-      if (disposition.kind !== 'bound') return { kind: 'unbound' };
-      const existing = sessions.get(request.projectId);
-      if (existing !== undefined) {
-        existing.heads?.close();
-        await existing.handle.close();
-        sessions.delete(request.projectId);
-      }
-      const res = await softTrashProjectFolder({
-        projectsRoot: config.projectsRoot,
-        projectFolder: disposition.record.root,
-        catalogPath: config.catalogPath,
-        ...(typeof payload.reason === 'string' ? { reason: payload.reason } : {}),
-      });
-      if (!res.ok) throw new ProjectFolderServiceError(res.code);
-      return { kind: 'bound', value: res.value };
-    },
-    'folder.restore': async request => {
-      const payload = (request.payload ?? {}) as Record<string, unknown>;
-      if (typeof payload !== 'object' || payload === null || Array.isArray(payload) ||
-          typeof payload.trashId !== 'string' ||
-          (payload.onCollision !== undefined && payload.onCollision !== 'refuse' && payload.onCollision !== 'rename')) {
-        throw new InvalidProjectHeadInputError('Invalid trash restore request');
-      }
-      const res = await restoreTrashedProjectFolder({
-        projectsRoot: config.projectsRoot,
-        trashId: payload.trashId,
-        catalogPath: config.catalogPath,
-        ...(request.projectId !== 'worker-control' ? { expectedProjectId: request.projectId } : {}),
-        ...(payload.onCollision !== undefined ? { onCollision: payload.onCollision } : {}),
-      });
-      if (!res.ok) throw new ProjectFolderServiceError(res.code);
-      return { kind: 'bound', value: res.value };
-    },
-    'folder.delete-permanently': async request => {
-      const payload = (request.payload ?? {}) as Record<string, unknown>;
-      if (typeof payload !== 'object' || payload === null || Array.isArray(payload) ||
-          typeof payload.trashId !== 'string' ||
-          (payload.expectedProjectId !== undefined && typeof payload.expectedProjectId !== 'string') ||
-          (payload.expectedManifestSha256 !== undefined && typeof payload.expectedManifestSha256 !== 'string')) {
-        throw new InvalidProjectHeadInputError('Invalid permanent delete request');
-      }
-      const res = permanentlyDeleteTrashedProjectFolder({
-        projectsRoot: config.projectsRoot,
-        targetPath: join(resolve(config.projectsRoot), '.joy-trash', payload.trashId),
-        trashId: payload.trashId,
-        catalogPath: config.catalogPath,
-        ...(typeof payload.expectedProjectId === 'string' ? { expectedProjectId: payload.expectedProjectId } : {}),
-        ...(typeof payload.expectedManifestSha256 === 'string' ? { expectedManifestSha256: payload.expectedManifestSha256 } : {}),
-      });
-      if (!res.ok) throw new ProjectFolderServiceError(res.code);
-      return { kind: 'bound', value: res.value };
-    },
-    'library.rebuild-index': async () => {
-      for (const [id, session] of sessions) {
-        session.heads?.close();
-        await session.handle.close();
-        sessions.delete(id);
-      }
-      catalog.close();
-      try {
-        const res = await rebuildProjectLibraryIndex({
-          projectsRoot: config.projectsRoot,
+            (!Number.isSafeInteger(data.expectedLifecycleGeneration) ||
+              (data.expectedLifecycleGeneration as number) < 0))
+        )
+          throw new InvalidProjectHeadInputError('Invalid purge');
+        // A database-head purge is not whole-folder permanent deletion. Keep
+        // all owned media, history and recovery records intact until a reviewed
+        // folder lifecycle operation is available. Do not open a writable folder.
+        const disposition = catalog.projectDisposition(request.projectId);
+        if (disposition.kind === 'pending') throw new ProjectFolderServiceError('recovery');
+        if (disposition.kind === 'bound' || disposition.kind === 'trashed') {
+          throw new ProjectFolderServiceError('folder-purge-unsupported');
+        }
+        if (sessions.has(request.projectId)) throw new ProjectFolderServiceError('changed');
+        return { kind: 'unbound' };
+      },
+      'lifecycle.read': (request) =>
+        inSession(request, false, (_session, database) => {
+          const state = readSavedProjectLifecycleFromDatabase(database, request.projectId);
+          if (state.kind !== 'found') return state;
+          const { head, ...rest } = state;
+          return { ...rest, headRevision: head.revision };
+        }),
+      'lifecycle.transition': (request) =>
+        inSession(request, true, (session) => {
+          const value = request.payload;
+          if (
+            typeof value !== 'object' ||
+            value === null ||
+            Array.isArray(value) ||
+            (value as Record<string, unknown>).projectId !== request.projectId
+          )
+            throw new Error('Invalid identity');
+          void pairedOffers.get(request.projectId)?.();
+          pairedPlans.delete(session);
+          return session.heads!.transitionProjectLifecycle(
+            value as Parameters<SqliteProjectHeadStore['transitionProjectLifecycle']>[0],
+          );
+        }),
+      'document.read': (request) =>
+        inSession(request, false, (_session, database) => {
+          const value = request.payload;
+          if (typeof value !== 'object' || value === null || Array.isArray(value))
+            throw new Error('Invalid document request');
+          const revisionId = (value as Record<string, unknown>).revisionId;
+          if (revisionId !== undefined && typeof revisionId !== 'string')
+            throw new Error('Invalid revision');
+          const table = database
+            .prepare(
+              "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'project_documents'",
+            )
+            .get();
+          return table === undefined
+            ? undefined
+            : new SqliteProjectDocumentStore(database, () => new Date().toISOString()).get(
+                request.projectId,
+                revisionId,
+              );
+        }),
+      'document.write': (request) =>
+        inSession(request, true, (_session, database) => {
+          const value = request.payload;
+          if (typeof value !== 'object' || value === null || Array.isArray(value))
+            throw new Error('Invalid document request');
+          const data = value as Record<string, unknown>;
+          if (
+            data.projectId !== request.projectId ||
+            typeof data.baseRevisionId !== 'string' ||
+            typeof data.revisionId !== 'string' ||
+            typeof data.document !== 'object' ||
+            data.document === null ||
+            Array.isArray(data.document)
+          )
+            throw new Error('Invalid document request');
+          return new SqliteProjectDocumentStore(database, () => new Date().toISOString()).put(
+            value as ProjectDocumentWrite,
+          );
+        }),
+      shutdown: async () => {
+        shuttingDown = true;
+        for (const revoke of pairedOffers.values()) void revoke();
+        previewCancellation.abort();
+        await Promise.allSettled([...proxyPreparations]);
+        await proxyJobs.shutdown();
+        const cleaned = await snapshots.releaseAll();
+        const originalsCleaned = await savedOriginals.releaseAll();
+        const recovered = await recovery.abortAll();
+        await closeProjectFolderSessions(sessions, () => catalog.close());
+        if (!cleaned || !originalsCleaned || !recovered) throw new ProjectFolderServiceError('io');
+        return { kind: 'closed' };
+      },
+      close: async (request) => {
+        void pairedOffers.get(request.projectId)?.();
+        await proxyJobs.drainProject(request.projectId);
+        const cleaned = await snapshots.releaseProject(request.projectId);
+        const originalsCleaned = await savedOriginals.releaseAll(request.projectId);
+        const recovered = await recovery.abortProject(request.projectId);
+        const session = sessions.get(request.projectId);
+        if (session !== undefined) {
+          let headClosed = true;
+          try {
+            session.heads?.close();
+          } catch {
+            headClosed = false;
+          }
+          await session.handle.close();
+          sessions.delete(request.projectId);
+          if (!headClosed) throw new ProjectFolderServiceError('io');
+        }
+        if (!cleaned || !originalsCleaned || !recovered) throw new ProjectFolderServiceError('io');
+        return { kind: 'closed' };
+      },
+      'paired-edit.offer': offerPairedEdit,
+      'paired-edit.revoke': async (request) => {
+        revokePairedEdit(request);
+        return { kind: 'revoked' };
+      },
+      duplicate: async (request) => {
+        const duplicate = parseFolderDuplicateRequest(request.payload);
+        if (!duplicate || duplicate.sourceProjectId !== request.projectId)
+          throw new InvalidProjectHeadInputError('Invalid folder duplicate request');
+        return duplicateSavedFolder(
+          {
+            catalog,
+            catalogPath: config.catalogPath,
+            projectsRoot: config.projectsRoot,
+            scratchRoot: config.previewScratchRoot,
+            openBound: async (projectId) => (await getSession(projectId, false))?.handle,
+          },
+          duplicate,
+        );
+      },
+      create: async (request) => {
+        const payload = request.payload;
+        if (typeof payload !== 'object' || payload === null || Array.isArray(payload))
+          throw new Error('Invalid create request');
+        const value = payload as Record<string, unknown>;
+        if (
+          Object.keys(value).length !== 2 ||
+          !Object.hasOwn(value, 'title') ||
+          !Object.hasOwn(value, 'commit') ||
+          typeof value.title !== 'string' ||
+          value.title.trim() !== value.title ||
+          value.title.length === 0 ||
+          value.title.length > 255 ||
+          [...value.title].some((character) => character.charCodeAt(0) < 32) ||
+          typeof value.commit !== 'object' ||
+          value.commit === null ||
+          Array.isArray(value.commit) ||
+          (value.commit as Record<string, unknown>).projectId !== request.projectId
+        )
+          throw new InvalidProjectHeadInputError('Invalid create request');
+        const commit = commitRequest({ ...request, payload: value.commit });
+        if (
+          commit.expectedRevision !== null ||
+          commit.bundle.timeline.id !== request.projectId ||
+          commit.bundle.visual.id !== request.projectId ||
+          commit.bundle.visual.title !== value.title ||
+          commit.bundle.lookInstances.id !== request.projectId
+        )
+          throw new InvalidProjectHeadInputError('Invalid project binding');
+        const root = resolve(config.projectsRoot);
+        if ((await realpath(dirname(root))) !== dirname(root))
+          throw new ProjectFolderServiceError('unsafe-path');
+        try {
+          await mkdir(root);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        }
+        const rootInfo = await lstat(root);
+        if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink() || (await realpath(root)) !== root)
+          throw new ProjectFolderServiceError('unsafe-path');
+        const result = await createFolderProject({
           catalogPath: config.catalogPath,
+          projectsRoot: config.projectsRoot,
+          title: value.title,
+          commit,
+        });
+        const cleanup = result.cleanupWarning === true ? { cleanupWarning: true } : {};
+        if (!result.ok)
+          return {
+            kind: 'error',
+            code: result.code,
+            message: result.message,
+            ...(result.recovery === undefined ? {} : { recovery: result.recovery }),
+            ...cleanup,
+          };
+        return { kind: 'created', ...result.value, ...cleanup };
+      },
+      'folder.trash': async (request) => {
+        const payload = (request.payload ?? {}) as Record<string, unknown>;
+        if (
+          typeof payload !== 'object' ||
+          payload === null ||
+          Array.isArray(payload) ||
+          (payload.reason !== undefined && typeof payload.reason !== 'string')
+        ) {
+          throw new InvalidProjectHeadInputError('Invalid trash request');
+        }
+        const disposition = catalog.projectDisposition(request.projectId);
+        if (disposition.kind === 'pending') throw new ProjectFolderServiceError('recovery');
+        if (disposition.kind !== 'bound') return { kind: 'unbound' };
+        const existing = sessions.get(request.projectId);
+        if (existing !== undefined) {
+          existing.heads?.close();
+          await existing.handle.close();
+          sessions.delete(request.projectId);
+        }
+        const res = await softTrashProjectFolder({
+          projectsRoot: config.projectsRoot,
+          projectFolder: disposition.record.root,
+          catalogPath: config.catalogPath,
+          ...(typeof payload.reason === 'string' ? { reason: payload.reason } : {}),
         });
         if (!res.ok) throw new ProjectFolderServiceError(res.code);
-        return res.value;
-      } finally {
-        catalog = new SqliteProjectFolderCatalog(config.catalogPath);
-      }
-    },
-    'media.relink-fingerprint': async request => {
-      const payload = (request.payload ?? {}) as Record<string, unknown>;
-      if (typeof payload !== 'object' || payload === null || Array.isArray(payload) ||
+        return { kind: 'bound', value: res.value };
+      },
+      'folder.restore': async (request) => {
+        const payload = (request.payload ?? {}) as Record<string, unknown>;
+        if (
+          typeof payload !== 'object' ||
+          payload === null ||
+          Array.isArray(payload) ||
+          typeof payload.trashId !== 'string' ||
+          (payload.onCollision !== undefined &&
+            payload.onCollision !== 'refuse' &&
+            payload.onCollision !== 'rename')
+        ) {
+          throw new InvalidProjectHeadInputError('Invalid trash restore request');
+        }
+        const res = await restoreTrashedProjectFolder({
+          projectsRoot: config.projectsRoot,
+          trashId: payload.trashId,
+          catalogPath: config.catalogPath,
+          ...(request.projectId !== 'worker-control'
+            ? { expectedProjectId: request.projectId }
+            : {}),
+          ...(payload.onCollision !== undefined ? { onCollision: payload.onCollision } : {}),
+        });
+        if (!res.ok) throw new ProjectFolderServiceError(res.code);
+        return { kind: 'bound', value: res.value };
+      },
+      'folder.delete-permanently': async (request) => {
+        const payload = (request.payload ?? {}) as Record<string, unknown>;
+        if (
+          typeof payload !== 'object' ||
+          payload === null ||
+          Array.isArray(payload) ||
+          typeof payload.trashId !== 'string' ||
+          (payload.expectedProjectId !== undefined &&
+            typeof payload.expectedProjectId !== 'string') ||
+          (payload.expectedManifestSha256 !== undefined &&
+            typeof payload.expectedManifestSha256 !== 'string')
+        ) {
+          throw new InvalidProjectHeadInputError('Invalid permanent delete request');
+        }
+        const res = permanentlyDeleteTrashedProjectFolder({
+          projectsRoot: config.projectsRoot,
+          targetPath: join(resolve(config.projectsRoot), '.joy-trash', payload.trashId),
+          trashId: payload.trashId,
+          catalogPath: config.catalogPath,
+          ...(typeof payload.expectedProjectId === 'string'
+            ? { expectedProjectId: payload.expectedProjectId }
+            : {}),
+          ...(typeof payload.expectedManifestSha256 === 'string'
+            ? { expectedManifestSha256: payload.expectedManifestSha256 }
+            : {}),
+        });
+        if (!res.ok) throw new ProjectFolderServiceError(res.code);
+        return { kind: 'bound', value: res.value };
+      },
+      'library.rebuild-index': async () => {
+        for (const [id, session] of sessions) {
+          session.heads?.close();
+          await session.handle.close();
+          sessions.delete(id);
+        }
+        catalog.close();
+        try {
+          const res = await rebuildProjectLibraryIndex({
+            projectsRoot: config.projectsRoot,
+            catalogPath: config.catalogPath,
+          });
+          if (!res.ok) throw new ProjectFolderServiceError(res.code);
+          return res.value;
+        } finally {
+          catalog = new SqliteProjectFolderCatalog(config.catalogPath);
+        }
+      },
+      'media.relink-fingerprint': async (request) => {
+        const payload = (request.payload ?? {}) as Record<string, unknown>;
+        if (
+          typeof payload !== 'object' ||
+          payload === null ||
+          Array.isArray(payload) ||
           (payload.assetId !== undefined && typeof payload.assetId !== 'string') ||
-          (payload.searchDirectories !== undefined && (!Array.isArray(payload.searchDirectories) || !payload.searchDirectories.every(d => typeof d === 'string'))) ||
-          (payload.candidateFiles !== undefined && (!Array.isArray(payload.candidateFiles) || !payload.candidateFiles.every(f => typeof f === 'string'))) ||
-          (payload.expectedRevision !== undefined && typeof payload.expectedRevision !== 'string')) {
-        throw new InvalidProjectHeadInputError('Invalid relink fingerprint request');
-      }
-      const disposition = catalog.projectDisposition(request.projectId);
-      if (disposition.kind === 'pending') throw new ProjectFolderServiceError('recovery');
-      if (disposition.kind !== 'bound') return { kind: 'unbound' };
-      const existing = sessions.get(request.projectId);
-      if (existing !== undefined) {
-        existing.heads?.close();
-        await existing.handle.close();
-        sessions.delete(request.projectId);
-      }
-      const res = await relinkMissingMediaByFingerprint({
-        projectFolder: disposition.record.root,
-        ...(typeof payload.assetId === 'string' ? { assetId: payload.assetId } : {}),
-        ...(Array.isArray(payload.searchDirectories) ? { searchDirectories: payload.searchDirectories as string[] } : {}),
-        ...(Array.isArray(payload.candidateFiles) ? { candidateFiles: payload.candidateFiles as string[] } : {}),
-        ...(typeof payload.expectedRevision === 'string' ? { expectedRevision: payload.expectedRevision } : {}),
-        ...(config.previewScratchRoot !== undefined ? { scratchRoot: config.previewScratchRoot } : {}),
-      });
-      if (!res.ok) throw new ProjectFolderServiceError(res.code);
-      return { kind: 'bound', value: res.value };
-    },
-    'versions.create': async request => {
-      const payload = (request.payload ?? {}) as Record<string, unknown>;
-      if (typeof payload !== 'object' || payload === null || Array.isArray(payload) ||
+          (payload.searchDirectories !== undefined &&
+            (!Array.isArray(payload.searchDirectories) ||
+              !payload.searchDirectories.every((d) => typeof d === 'string'))) ||
+          (payload.candidateFiles !== undefined &&
+            (!Array.isArray(payload.candidateFiles) ||
+              !payload.candidateFiles.every((f) => typeof f === 'string'))) ||
+          (payload.expectedRevision !== undefined && typeof payload.expectedRevision !== 'string')
+        ) {
+          throw new InvalidProjectHeadInputError('Invalid relink fingerprint request');
+        }
+        const disposition = catalog.projectDisposition(request.projectId);
+        if (disposition.kind === 'pending') throw new ProjectFolderServiceError('recovery');
+        if (disposition.kind !== 'bound') return { kind: 'unbound' };
+        const existing = sessions.get(request.projectId);
+        if (existing !== undefined) {
+          existing.heads?.close();
+          await existing.handle.close();
+          sessions.delete(request.projectId);
+        }
+        const res = await relinkMissingMediaByFingerprint({
+          projectFolder: disposition.record.root,
+          ...(typeof payload.assetId === 'string' ? { assetId: payload.assetId } : {}),
+          ...(Array.isArray(payload.searchDirectories)
+            ? { searchDirectories: payload.searchDirectories as string[] }
+            : {}),
+          ...(Array.isArray(payload.candidateFiles)
+            ? { candidateFiles: payload.candidateFiles as string[] }
+            : {}),
+          ...(typeof payload.expectedRevision === 'string'
+            ? { expectedRevision: payload.expectedRevision }
+            : {}),
+          ...(config.previewScratchRoot !== undefined
+            ? { scratchRoot: config.previewScratchRoot }
+            : {}),
+        });
+        if (!res.ok) throw new ProjectFolderServiceError(res.code);
+        return { kind: 'bound', value: res.value };
+      },
+      'versions.create': async (request) => {
+        const payload = (request.payload ?? {}) as Record<string, unknown>;
+        if (
+          typeof payload !== 'object' ||
+          payload === null ||
+          Array.isArray(payload) ||
           typeof payload.label !== 'string' ||
           (payload.pinned !== undefined && typeof payload.pinned !== 'boolean') ||
           (payload.maxVersions !== undefined && typeof payload.maxVersions !== 'number') ||
-          (payload.expectedRevision !== undefined && typeof payload.expectedRevision !== 'string')) {
-        throw new InvalidProjectHeadInputError('Invalid saved version request');
-      }
-      const disposition = catalog.projectDisposition(request.projectId);
-      if (disposition.kind === 'pending') throw new ProjectFolderServiceError('recovery');
-      if (disposition.kind !== 'bound') return { kind: 'unbound' };
-      const existing = sessions.get(request.projectId);
-      if (existing !== undefined) {
-        existing.heads?.close();
-        await existing.handle.close();
-        sessions.delete(request.projectId);
-      }
-      const res = await createSavedVersion({
-        projectFolder: disposition.record.root,
-        label: payload.label,
-        ...(typeof payload.pinned === 'boolean' ? { pinned: payload.pinned } : {}),
-        ...(typeof payload.maxVersions === 'number' ? { maxVersions: payload.maxVersions } : {}),
-        ...(typeof payload.expectedRevision === 'string' ? { expectedRevision: payload.expectedRevision } : {}),
-      });
-      if (!res.ok) throw new ProjectFolderServiceError(res.code);
-      return { kind: 'bound', value: res.value };
-    },
-    'versions.list': async request => {
-      const disposition = catalog.projectDisposition(request.projectId);
-      if (disposition.kind === 'pending') throw new ProjectFolderServiceError('recovery');
-      if (disposition.kind !== 'bound') return { kind: 'unbound' };
-      const existing = sessions.get(request.projectId);
-      if (existing !== undefined) {
-        existing.heads?.close();
-        await existing.handle.close();
-        sessions.delete(request.projectId);
-      }
-      const res = await listSavedVersions(disposition.record.root);
-      if (!res.ok) throw new ProjectFolderServiceError(res.code);
-      return { kind: 'bound', value: res.value };
-    },
-    'versions.restore': async request => {
-      const payload = (request.payload ?? {}) as Record<string, unknown>;
-      if (typeof payload !== 'object' || payload === null || Array.isArray(payload) ||
+          (payload.expectedRevision !== undefined && typeof payload.expectedRevision !== 'string')
+        ) {
+          throw new InvalidProjectHeadInputError('Invalid saved version request');
+        }
+        const disposition = catalog.projectDisposition(request.projectId);
+        if (disposition.kind === 'pending') throw new ProjectFolderServiceError('recovery');
+        if (disposition.kind !== 'bound') return { kind: 'unbound' };
+        const existing = sessions.get(request.projectId);
+        if (existing !== undefined) {
+          existing.heads?.close();
+          await existing.handle.close();
+          sessions.delete(request.projectId);
+        }
+        const res = await createSavedVersion({
+          projectFolder: disposition.record.root,
+          label: payload.label,
+          ...(typeof payload.pinned === 'boolean' ? { pinned: payload.pinned } : {}),
+          ...(typeof payload.maxVersions === 'number' ? { maxVersions: payload.maxVersions } : {}),
+          ...(typeof payload.expectedRevision === 'string'
+            ? { expectedRevision: payload.expectedRevision }
+            : {}),
+        });
+        if (!res.ok) throw new ProjectFolderServiceError(res.code);
+        return { kind: 'bound', value: res.value };
+      },
+      'versions.list': async (request) => {
+        const disposition = catalog.projectDisposition(request.projectId);
+        if (disposition.kind === 'pending') throw new ProjectFolderServiceError('recovery');
+        if (disposition.kind !== 'bound') return { kind: 'unbound' };
+        const existing = sessions.get(request.projectId);
+        if (existing !== undefined) {
+          existing.heads?.close();
+          await existing.handle.close();
+          sessions.delete(request.projectId);
+        }
+        const res = await listSavedVersions(disposition.record.root);
+        if (!res.ok) throw new ProjectFolderServiceError(res.code);
+        return { kind: 'bound', value: res.value };
+      },
+      'versions.restore': async (request) => {
+        const payload = (request.payload ?? {}) as Record<string, unknown>;
+        if (
+          typeof payload !== 'object' ||
+          payload === null ||
+          Array.isArray(payload) ||
           typeof payload.versionId !== 'string' ||
-          (payload.expectedRevision !== undefined && typeof payload.expectedRevision !== 'string') ||
-          (payload.preserveLabel !== undefined && typeof payload.preserveLabel !== 'string')) {
-        throw new InvalidProjectHeadInputError('Invalid saved version restore request');
-      }
-      const disposition = catalog.projectDisposition(request.projectId);
-      if (disposition.kind === 'pending') throw new ProjectFolderServiceError('recovery');
-      if (disposition.kind !== 'bound') return { kind: 'unbound' };
-      const existing = sessions.get(request.projectId);
-      if (existing !== undefined) {
-        existing.heads?.close();
-        await existing.handle.close();
-        sessions.delete(request.projectId);
-      }
-      const res = await restoreSavedVersion({
-        projectFolder: disposition.record.root,
-        versionId: payload.versionId,
-        ...(typeof payload.expectedRevision === 'string' ? { expectedRevision: payload.expectedRevision } : {}),
-        ...(typeof payload.preserveLabel === 'string' ? { preserveLabel: payload.preserveLabel } : {}),
-      });
-      if (!res.ok) throw new ProjectFolderServiceError(res.code);
-      return { kind: 'bound', value: res.value };
+          (payload.expectedRevision !== undefined &&
+            typeof payload.expectedRevision !== 'string') ||
+          (payload.preserveLabel !== undefined && typeof payload.preserveLabel !== 'string')
+        ) {
+          throw new InvalidProjectHeadInputError('Invalid saved version restore request');
+        }
+        const disposition = catalog.projectDisposition(request.projectId);
+        if (disposition.kind === 'pending') throw new ProjectFolderServiceError('recovery');
+        if (disposition.kind !== 'bound') return { kind: 'unbound' };
+        const existing = sessions.get(request.projectId);
+        if (existing !== undefined) {
+          existing.heads?.close();
+          await existing.handle.close();
+          sessions.delete(request.projectId);
+        }
+        const res = await restoreSavedVersion({
+          projectFolder: disposition.record.root,
+          versionId: payload.versionId,
+          ...(typeof payload.expectedRevision === 'string'
+            ? { expectedRevision: payload.expectedRevision }
+            : {}),
+          ...(typeof payload.preserveLabel === 'string'
+            ? { preserveLabel: payload.preserveLabel }
+            : {}),
+        });
+        if (!res.ok) throw new ProjectFolderServiceError(res.code);
+        return { kind: 'bound', value: res.value };
+      },
     },
-  }, enqueue);
+    enqueue,
+  );
   return {
     dispatch: async (value: unknown) => {
       let revoked: Promise<void> | undefined;
       if (isProjectFolderWorkerRequest(value)) {
-        const refuse = (code: string): ProjectFolderWorkerResponse =>
-          ({ version: 1, requestId: value.requestId, ok: false, code });
+        const refuse = (code: string): ProjectFolderWorkerResponse => ({
+          version: 1,
+          requestId: value.requestId,
+          ok: false,
+          code,
+        });
         if (value.operation === 'prepared-color.inspect') {
           const payload = value.payload;
-          if (typeof payload !== 'object' || payload === null || Array.isArray(payload) || Object.keys(payload).length !== 2)
+          if (
+            typeof payload !== 'object' ||
+            payload === null ||
+            Array.isArray(payload) ||
+            Object.keys(payload).length !== 2
+          )
             return refuse('invalid-input');
           const { attemptId, plan: rawPlan } = payload as Record<string, unknown>;
           let plan: PreparedTrackColorPlan | undefined;
           try {
             if (Buffer.byteLength(JSON.stringify(rawPlan), 'utf8') <= 8192)
               plan = validatePreparedTrackColorPlan(rawPlan, value.projectId);
-          } catch { /* malformed input */ }
-          if (typeof attemptId !== 'string' || !PAIRED_EDIT_SESSION_ID.test(attemptId) || plan === undefined)
+          } catch {
+            /* malformed input */
+          }
+          if (
+            typeof attemptId !== 'string' ||
+            !PAIRED_EDIT_SESSION_ID.test(attemptId) ||
+            plan === undefined
+          )
             return refuse('invalid-input');
           for (const [projectId, pending] of preparedColors)
             if (performance.now() >= pending.deadline) preparedColors.delete(projectId);
           for (const [id, pending] of preparedColorReceipts)
-            if (performance.now() >= (pending.receiptDeadline ?? pending.deadline)) preparedColorReceipts.delete(id);
-          if (shuttingDown || preparedColors.has(value.projectId) || preparedColors.size >= MAX_PAIRED_OFFERS ||
-              preparedColorReceipts.size >= 64 || preparedColorReceipts.has(attemptId))
+            if (performance.now() >= (pending.receiptDeadline ?? pending.deadline))
+              preparedColorReceipts.delete(id);
+          if (
+            shuttingDown ||
+            preparedColors.has(value.projectId) ||
+            preparedColors.size >= MAX_PAIRED_OFFERS ||
+            preparedColorReceipts.size >= 64 ||
+            preparedColorReceipts.has(attemptId)
+          )
             return refuse('paired-edit-unavailable');
-          preparedColors.set(value.projectId, { projectId: value.projectId, attemptId, plan,
-            deadline: performance.now() + PAIRED_EDIT_OFFER_LIFETIME_MS, phase: 'inspecting' });
+          preparedColors.set(value.projectId, {
+            projectId: value.projectId,
+            attemptId,
+            plan,
+            deadline: performance.now() + PAIRED_EDIT_OFFER_LIFETIME_MS,
+            phase: 'inspecting',
+          });
         } else if (value.operation === 'prepared-color.apply') {
           const attemptId = preparedColorId(value.payload);
           const attempt = preparedColors.get(value.projectId);
-          if (attemptId === undefined || attempt === undefined || attempt.attemptId !== attemptId ||
-              attempt.phase !== 'ready' || performance.now() >= attempt.deadline || shuttingDown)
+          if (
+            attemptId === undefined ||
+            attempt === undefined ||
+            attempt.attemptId !== attemptId ||
+            attempt.phase !== 'ready' ||
+            performance.now() >= attempt.deadline ||
+            shuttingDown
+          )
             return refuse('paired-edit-unavailable');
           // Reserve before entering the queue; revocation remains possible until
           // the synchronous guarded write actually begins.
@@ -1320,14 +2118,22 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration, pr
           const attemptId = preparedColorId(value.payload);
           if (attemptId !== undefined) {
             const current = preparedColors.get(value.projectId);
-            const attempt = current?.attemptId === attemptId ? current : preparedColorReceipts.get(attemptId);
-            cancelPreparedColor(value.projectId, attemptId, attempt?.projectId === value.projectId &&
-              attempt.attemptId === attemptId && attempt.phase === 'submitted');
+            const attempt =
+              current?.attemptId === attemptId ? current : preparedColorReceipts.get(attemptId);
+            cancelPreparedColor(
+              value.projectId,
+              attemptId,
+              attempt?.projectId === value.projectId &&
+                attempt.attemptId === attemptId &&
+                attempt.phase === 'submitted',
+            );
           }
         } else if (value.operation === 'prepared-color.forget') {
           const attemptId = preparedColorId(value.payload);
-          const attempt = attemptId === undefined ? undefined : preparedColorReceipts.get(attemptId);
-          if (attempt !== undefined && attempt.projectId === value.projectId) preparedColorReceipts.delete(attempt.attemptId);
+          const attempt =
+            attemptId === undefined ? undefined : preparedColorReceipts.get(attemptId);
+          if (attempt !== undefined && attempt.projectId === value.projectId)
+            preparedColorReceipts.delete(attempt.attemptId);
         } else if (value.operation === 'close' || value.operation === 'lifecycle.transition') {
           cancelPreparedColor(value.projectId);
         } else if (value.operation === 'shutdown') {
@@ -1337,11 +2143,17 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration, pr
       }
       // Revoke a live offer before waiting behind its queued edits. The normal
       // handler also covers an offer whose creation is already queued.
-      if (typeof value === 'object' && value !== null &&
-          (value as { operation?: unknown }).operation === 'paired-edit.revoke' &&
-          isProjectFolderWorkerRequest(value)) {
-        try { revoked = revokePairedEdit(value); }
-        catch { /* the dispatcher returns the classified refusal */ }
+      if (
+        typeof value === 'object' &&
+        value !== null &&
+        (value as { operation?: unknown }).operation === 'paired-edit.revoke' &&
+        isProjectFolderWorkerRequest(value)
+      ) {
+        try {
+          revoked = revokePairedEdit(value);
+        } catch {
+          /* the dispatcher returns the classified refusal */
+        }
       }
       const response = await dispatch(value);
       await revoked;
@@ -1350,7 +2162,10 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration, pr
       if (shuttingDown) await Promise.all(pairedDrains);
       return response;
     },
-    cancelPreviewPreparation: () => { previewCancellation.abort(); void proxyJobs.shutdown(); },
+    cancelPreviewPreparation: () => {
+      previewCancellation.abort();
+      void proxyJobs.shutdown();
+    },
   };
 }
 
@@ -1359,10 +2174,10 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration, pr
 export function createProjectFolderPackageWorkerRuntime(config: WorkerConfiguration) {
   const packages = createFolderPackagePublication(config);
   const dispatch = createProjectFolderWorkerDispatcher({
-    'package.prepare': async request => prepareSelectedFolderPackage(request),
-    'package.verify': async request => packages.verify(request),
-    'package.publish': request => packages.publish(request),
-    'shutdown': async () => {
+    'package.prepare': async (request) => prepareSelectedFolderPackage(request),
+    'package.verify': async (request) => packages.verify(request),
+    'package.publish': (request) => packages.publish(request),
+    shutdown: async () => {
       packages.clear();
       return { kind: 'closed' };
     },
@@ -1374,16 +2189,22 @@ if (!isMainThread && parentPort !== null) {
   const config = workerData as WorkerConfiguration;
   if (typeof config?.catalogPath !== 'string' || typeof config?.projectsRoot !== 'string')
     throw new Error('Invalid worker configuration');
-  const runtime = workerData.packageOnly === true
-    ? createProjectFolderPackageWorkerRuntime(config)
-    : createProjectFolderWorkerRuntime(config);
+  const runtime =
+    workerData.packageOnly === true
+      ? createProjectFolderPackageWorkerRuntime(config)
+      : createProjectFolderWorkerRuntime(config);
   parentPort.on('message', (message: unknown) => {
-    if (typeof message === 'object' && message !== null && !Array.isArray(message) &&
-        Object.keys(message).length === 1 && (message as { kind?: unknown }).kind === 'cancel-preview-preparation') {
+    if (
+      typeof message === 'object' &&
+      message !== null &&
+      !Array.isArray(message) &&
+      Object.keys(message).length === 1 &&
+      (message as { kind?: unknown }).kind === 'cancel-preview-preparation'
+    ) {
       runtime.cancelPreviewPreparation();
       return;
     }
-    void runtime.dispatch(message).then(response => {
+    void runtime.dispatch(message).then((response) => {
       if (response !== undefined) parentPort!.postMessage(response);
     });
   });

@@ -76,7 +76,13 @@ export interface SpeechWord {
 
 export interface SpeechTranscript {
   /** Worker observation only; not proof that the current original still matches. */
-  readonly sourceInput?: { readonly version: 1; readonly jobId: string; readonly assetId: string; readonly sha256: string; readonly bytes: number };
+  readonly sourceInput?: {
+    readonly version: 1;
+    readonly jobId: string;
+    readonly assetId: string;
+    readonly sha256: string;
+    readonly bytes: number;
+  };
   readonly language: SpeechLanguage;
   readonly words: readonly SpeechWord[];
   readonly speakers: readonly [];
@@ -303,7 +309,12 @@ function asSpeechWords(value: unknown): readonly SpeechWord[] | undefined {
   return words;
 }
 
-function asSpeechTranscript(value: unknown, request: SpeechTranscribeV1, jobId: string, assetId: string): SpeechTranscript {
+function asSpeechTranscript(
+  value: unknown,
+  request: SpeechTranscribeV1,
+  jobId: string,
+  assetId: string,
+): SpeechTranscript {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new Error('The desktop returned an invalid speech transcript');
   }
@@ -342,11 +353,23 @@ function asSpeechTranscript(value: unknown, request: SpeechTranscribeV1, jobId: 
     if (typeof input !== 'object' || input === null || Array.isArray(input))
       throw new Error('The desktop returned an invalid speech source receipt');
     const source = input as Record<string, unknown>;
-    if (source['version'] !== 1 || source['jobId'] !== jobId || source['assetId'] !== assetId ||
-        typeof source['sha256'] !== 'string' || !/^[a-f0-9]{64}$/u.test(source['sha256']) ||
-        !Number.isSafeInteger(source['bytes']) || (source['bytes'] as number) < 1)
+    if (
+      source['version'] !== 1 ||
+      source['jobId'] !== jobId ||
+      source['assetId'] !== assetId ||
+      typeof source['sha256'] !== 'string' ||
+      !/^[a-f0-9]{64}$/u.test(source['sha256']) ||
+      !Number.isSafeInteger(source['bytes']) ||
+      (source['bytes'] as number) < 1
+    )
       throw new Error('The desktop returned an invalid speech source receipt');
-    sourceInput = { version: 1, jobId, assetId, sha256: source['sha256'], bytes: source['bytes'] as number };
+    sourceInput = {
+      version: 1,
+      jobId,
+      assetId,
+      sha256: source['sha256'],
+      bytes: source['bytes'] as number,
+    };
   }
   return {
     language: request.language,
@@ -887,7 +910,11 @@ export class BrowserControlPlaneClient {
     signal: AbortSignal | undefined,
     onProgress: ((percent: number) => void) | undefined,
     folderSource?: { readonly projectId: string; readonly revision: string },
-  ): Promise<{ readonly editorJobId: string; readonly desktopJobId: string; readonly job: DesktopJobView }> {
+  ): Promise<{
+    readonly editorJobId: string;
+    readonly desktopJobId: string;
+    readonly job: DesktopJobView;
+  }> {
     throwIfSpeechAborted(signal);
     let started: { readonly jobId: string };
     try {
@@ -1090,7 +1117,9 @@ export class BrowserControlPlaneClient {
     throwIfSpeechAborted(signal);
     const requestId = crypto.randomUUID();
     const cancel = (): void => {
-      void call(this.bridge, 'desktop.provider.speech.cancel', { requestId }).catch(() => undefined);
+      void call(this.bridge, 'desktop.provider.speech.cancel', { requestId }).catch(
+        () => undefined,
+      );
     };
     signal.addEventListener('abort', cancel, { once: true });
     try {
@@ -1100,8 +1129,11 @@ export class BrowserControlPlaneClient {
         { requestId, profileId, text, voice },
       );
       throwIfSpeechAborted(signal);
-      if (!(response.audio instanceof Uint8Array) || response.audio.byteLength === 0 ||
-          response.audio.byteLength > 32 * 1024 * 1024) {
+      if (
+        !(response.audio instanceof Uint8Array) ||
+        response.audio.byteLength === 0 ||
+        response.audio.byteLength > 32 * 1024 * 1024
+      ) {
         throw new Error('The configured provider did not return bounded WAV bytes');
       }
       const ownedBytes = new ArrayBuffer(response.audio.byteLength);

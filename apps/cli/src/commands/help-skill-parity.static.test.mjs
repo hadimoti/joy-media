@@ -51,10 +51,11 @@ test('skill examples match the source-defined CLI help', () => {
   assert.match(machine, /capabilities:\s*\['list', 'show'\]/u);
   assert.match(cli, /Versioned machine output/u);
   assert.match(cli, /Offscreen MP4 encoding currently refuses 3D scene objects/u);
-  assert.match(cli, /Fully decode an existing MP4 and ProRes MOV|Fully decode an existing MP4 or ProRes MOV and report stream facts/u);
-  assert.ok(
-    skill.includes('encodes and fully decodes a local saved project as H.264/AAC MP4'),
+  assert.match(
+    cli,
+    /Fully decode an existing MP4 and ProRes MOV|Fully decode an existing MP4 or ProRes MOV and report stream facts/u,
   );
+  assert.ok(skill.includes('encodes and fully decodes a local saved project as H.264/AAC MP4'));
   assert.match(cli, /Encode and fully decode a local saved project as H\.264\/AAC MP4/u);
   assert.ok(skill.includes('This is not an FFprobe command'));
   assert.ok(recipes.includes('joy-media skills install --local'));
@@ -72,10 +73,12 @@ test('skill describes Studio as interactive and keeps scriptable speech syntax e
   assert.match(cli, /speech <status\|transcribe\|synthesize> \[options\]/u);
   assert.match(studio, /io\.input\.isTTY !== true \|\| io\.output\.isTTY !== true/u);
   assert.match(studio, /Type \/help for actions/u);
-  assert.match(cli, /\['\/help, \/search, \/history, quit', 'Browse actions and session history'\]/u);
+  assert.match(
+    cli,
+    /\['\/help, \/search, \/history, quit', 'Browse actions and session history'\]/u,
+  );
   assert.ok(
-    studio.indexOf("if (args[0] === 'speech')") <
-      studio.indexOf('io.input.isTTY !== true'),
+    studio.indexOf("if (args[0] === 'speech')") < studio.indexOf('io.input.isTTY !== true'),
     'direct speech dispatch must remain ahead of the interactive terminal guard',
   );
 });

@@ -81,7 +81,7 @@ test.describe('WP-29 R5 batch B — shell and timeline gestures', () => {
     await expect(clip).not.toHaveAttribute('aria-label', before!);
     await expect(endHandle).toHaveAttribute(
       'aria-keyshortcuts',
-      'ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight',
+      'ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight Alt+ArrowLeft',
     );
     await recordEvidence(testInfo, {
       caseId: 33,

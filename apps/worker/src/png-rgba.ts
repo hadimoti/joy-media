@@ -69,10 +69,7 @@ function paethPredictor(a: number, b: number, c: number): number {
  * Decode a local 8-bit non-interlaced PNG to RGBA completely offline.
  * Enforces `maxInputPixels` directly from IHDR BEFORE allocating decoded pixel buffers.
  */
-export function decodePngToRgbaBounded(
-  input: Uint8Array,
-  maxInputPixels: number,
-): DecodedPngRgba {
+export function decodePngToRgbaBounded(input: Uint8Array, maxInputPixels: number): DecodedPngRgba {
   const bytes = Buffer.isBuffer(input)
     ? input
     : Buffer.from(input.buffer, input.byteOffset, input.byteLength);
@@ -91,7 +88,10 @@ export function decodePngToRgbaBounded(
     throw new RangeError('PNG IHDR chunk is missing or malformed.');
   }
   const ihdrCrcOffset = ihdrOffset + 8 + 13;
-  if ((crc32(bytes.subarray(ihdrOffset + 4, ihdrCrcOffset)) >>> 0) !== bytes.readUInt32BE(ihdrCrcOffset)) {
+  if (
+    crc32(bytes.subarray(ihdrOffset + 4, ihdrCrcOffset)) >>> 0 !==
+    bytes.readUInt32BE(ihdrCrcOffset)
+  ) {
     throw new RangeError('PNG IHDR CRC mismatch.');
   }
 
@@ -120,11 +120,12 @@ export function decodePngToRgbaBounded(
     interlace !== 0 ||
     (colorType !== 0 && colorType !== 2 && colorType !== 3 && colorType !== 4 && colorType !== 6)
   ) {
-    throw new RangeError(`Unsupported PNG format (bitDepth=${bitDepth}, colorType=${colorType}, interlace=${interlace}).`);
+    throw new RangeError(
+      `Unsupported PNG format (bitDepth=${bitDepth}, colorType=${colorType}, interlace=${interlace}).`,
+    );
   }
 
-  const samplesPerPixel =
-    colorType === 6 ? 4 : colorType === 2 ? 3 : colorType === 4 ? 2 : 1;
+  const samplesPerPixel = colorType === 6 ? 4 : colorType === 2 ? 3 : colorType === 4 ? 2 : 1;
   const stride = width * samplesPerPixel + 1;
   const expectedInflatedLength = stride * height;
   if (expectedInflatedLength > MAX_INFLATED_BYTES) {
@@ -147,7 +148,7 @@ export function decodePngToRgbaBounded(
     }
     const type = bytes.toString('latin1', pos + 4, pos + 8);
     const crcOff = pos + 8 + len;
-    if ((crc32(bytes.subarray(pos + 4, crcOff)) >>> 0) !== bytes.readUInt32BE(crcOff)) {
+    if (crc32(bytes.subarray(pos + 4, crcOff)) >>> 0 !== bytes.readUInt32BE(crcOff)) {
       throw new RangeError(`PNG ${type} chunk CRC mismatch.`);
     }
     const payload = bytes.subarray(pos + 8, crcOff);
@@ -226,8 +227,7 @@ export function decodePngToRgbaBounded(
         const left = i >= bpp ? unfiltered[dstRow + i - bpp]! : 0;
         const up = y > 0 ? unfiltered[prevRow + i]! : 0;
         const upLeft = y > 0 && i >= bpp ? unfiltered[prevRow + i - bpp]! : 0;
-        unfiltered[dstRow + i] =
-          (inflated[srcRow + i]! + paethPredictor(left, up, upLeft)) & 0xff;
+        unfiltered[dstRow + i] = (inflated[srcRow + i]! + paethPredictor(left, up, upLeft)) & 0xff;
       }
     } else {
       throw new RangeError(`Invalid PNG scanline filter type ${filter}.`);

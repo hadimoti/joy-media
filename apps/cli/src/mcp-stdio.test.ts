@@ -109,9 +109,17 @@ describe('local MCP stdio handshake', () => {
     const s = session();
     s.input.end(
       frame({ jsonrpc: '2.0', id: 0, method: 'tools/list' }) +
-        frame({ ...initialize, id: 10, params: { ...initialize.params, protocolVersion: 'unknown' } }) +
+        frame({
+          ...initialize,
+          id: 10,
+          params: { ...initialize.params, protocolVersion: 'unknown' },
+        }) +
         frame({ jsonrpc: '2.0', id: 2, method: 'ping' }) +
-        frame({ ...initialize, id: 1, params: { ...initialize.params, protocolVersion: '2024-11-05' } }) +
+        frame({
+          ...initialize,
+          id: 1,
+          params: { ...initialize.params, protocolVersion: '2024-11-05' },
+        }) +
         frame(initialized) +
         frame({ ...initialize, id: 3 }) +
         frame({ jsonrpc: '2.0', id: 4, method: 'tools/list' }),
@@ -147,16 +155,20 @@ describe('local MCP stdio handshake', () => {
 
   it('returns only static registry metadata and refuses project or execution inputs', async () => {
     const s = session();
-    const call = (id: number, params: unknown) => frame({ jsonrpc: '2.0', id, method: 'tools/call', params });
-    s.input.end(frame(initialize) + frame(initialized) +
-      call(2, { name: 'joy_list_operations', arguments: {} }) +
-      call(3, { name: 'joy_list_operations' }) +
-      call(4, { name: 'joy_list_operations', arguments: { project: 'synthetic' } }) +
-      call(5, { name: 'joy_list_operations', arguments: [] }) +
-      call(6, { name: 'joy_list_operations', arguments: null }) +
-      call(7, { name: 'joy_list_operations', arguments: {}, extra: true }) +
-      call(8, { name: 'timeline.trimClip', arguments: {} }) +
-      call(9, { name: 'timeline.setTrackLabelColor', arguments: {} }));
+    const call = (id: number, params: unknown) =>
+      frame({ jsonrpc: '2.0', id, method: 'tools/call', params });
+    s.input.end(
+      frame(initialize) +
+        frame(initialized) +
+        call(2, { name: 'joy_list_operations', arguments: {} }) +
+        call(3, { name: 'joy_list_operations' }) +
+        call(4, { name: 'joy_list_operations', arguments: { project: 'synthetic' } }) +
+        call(5, { name: 'joy_list_operations', arguments: [] }) +
+        call(6, { name: 'joy_list_operations', arguments: null }) +
+        call(7, { name: 'joy_list_operations', arguments: {}, extra: true }) +
+        call(8, { name: 'timeline.trimClip', arguments: {} }) +
+        call(9, { name: 'timeline.setTrackLabelColor', arguments: {} }),
+    );
     await s.done;
     const responses = s.responses();
     const result = JSON.parse(responses[1].result.content[0].text);
@@ -164,7 +176,10 @@ describe('local MCP stdio handshake', () => {
       authority: 'static-editor-operation-registry',
       mcpExecution: 'not-supported',
       operations: listJoyEditorOperations().map(({ kind, domain, description, evidence }) => ({
-        id: kind, domain, description, registryEvidenceStatus: evidence.status,
+        id: kind,
+        domain,
+        description,
+        registryEvidenceStatus: evidence.status,
         mcpExecution: 'not-supported',
       })),
     });
@@ -206,7 +221,9 @@ describe('local MCP stdio handshake', () => {
     let cliOutput: unknown;
     const cliCode = await withStructuredCliOutput(
       {
-        emit: (value) => { cliOutput = value; },
+        emit: (value) => {
+          cliOutput = value;
+        },
         diagnostics: false,
       },
       () => handleOperationsCommand([], { json: true } as CliFlags),
@@ -232,7 +249,11 @@ describe('local MCP stdio handshake', () => {
       .filter(({ preparedCli }) => preparedCli?.terminalStudio === 'listed')
       .map(({ id }) => id)
       .sort();
-    expect(studioIds).toEqual(listJoyPreparedCliOperations().map(({ id }) => id).sort());
+    expect(studioIds).toEqual(
+      listJoyPreparedCliOperations()
+        .map(({ id }) => id)
+        .sort(),
+    );
     expect(result.operations.find(({ id }) => id === 'text.setContent')).toMatchObject({
       availability: { deterministicCli: 'prepared-native' },
       preparedCli: { terminalStudio: 'listed' },
@@ -242,13 +263,15 @@ describe('local MCP stdio handshake', () => {
       availability: { deterministicCli: 'not-supported' },
       mcpExecution: 'not-supported',
     });
-    expect(result.operations.find(({ id }) => id === 'caption.setTemplate')?.preparedCli)
-      .toBeUndefined();
-    expect(result.nativeOnlyCli.find(({ id }) => id === 'timeline.setTrackLabelColor'))
-      .toMatchObject({
-        preparedCli: { terminalStudio: 'not-listed' },
-        mcpExecution: 'not-supported',
-      });
+    expect(
+      result.operations.find(({ id }) => id === 'caption.setTemplate')?.preparedCli,
+    ).toBeUndefined();
+    expect(
+      result.nativeOnlyCli.find(({ id }) => id === 'timeline.setTrackLabelColor'),
+    ).toMatchObject({
+      preparedCli: { terminalStudio: 'not-listed' },
+      mcpExecution: 'not-supported',
+    });
   });
 
   it('rejects malformed messages and never answers valid unknown notifications', async () => {

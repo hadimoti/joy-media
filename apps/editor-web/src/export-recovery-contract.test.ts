@@ -122,7 +122,7 @@ describe('App export recovery contract', () => {
   it('revalidates the immutable source immediately before committing export metadata', () => {
     const digest = exportCallback.indexOf('const exportSha256 = await sha256OfBlob(');
     const finalRevisionCheck = exportCallback.indexOf(
-      'session.projectRevisionId !== sourceProjectRevisionId',
+      'await assertExportCurrent(abortController.signal);',
       digest,
     );
     const metadataCommit = exportCallback.indexOf(
@@ -130,6 +130,7 @@ describe('App export recovery contract', () => {
       finalRevisionCheck,
     );
 
+    expect(exportCallback).toContain('session.projectRevisionId === sourceProjectRevisionId');
     expect(digest).toBeGreaterThanOrEqual(0);
     expect(finalRevisionCheck).toBeGreaterThan(digest);
     expect(metadataCommit).toBeGreaterThan(finalRevisionCheck);
@@ -141,7 +142,7 @@ describe('App export recovery contract', () => {
   it('keeps the prior re-download through revision, history-quota, and ledger failures', () => {
     const verifiedPut = exportCallback.indexOf('cache.putVerified(entryId, exportResult.blob)');
     const finalRevisionCheck = exportCallback.indexOf(
-      'session.projectRevisionId !== sourceProjectRevisionId',
+      'await assertExportCurrent(abortController.signal);',
       verifiedPut,
     );
     const metadataCommit = exportCallback.indexOf(
@@ -200,14 +201,16 @@ describe('App export recovery contract', () => {
   });
 
   it('retries the same logical export identity and refuses changed retry inputs', () => {
-    expect(exportCallback).toContain('const activeExportPreset = retryPreset ?? exportPreset');
-    expect(exportCallback).toContain('const entryId = retryEntry?.id ?? `export-${Date.now()}`');
+    expect(exportCallback).toMatch(
+      /const activeExportPreset = retryPreset \?\? (?:\w+\?\.batch\?\.preset \?\? )?exportPreset/,
+    );
+    expect(exportCallback).toMatch(/const entryId =\s*retryEntry\?\.id \?\?/);
+    expect(exportCallback).toContain('`export-${Date.now()}`');
     expect(exportCallback).toContain(
       'const startedAt = retryEntry?.startedAt ?? new Date().toISOString()',
     );
-    expect(exportCallback).toContain(
-      'const exportFilename = retryEntry?.filename ?? `joy-media-export-${Date.now()}.mp4`',
-    );
+    expect(exportCallback).toMatch(/const exportFilename =\s*retryEntry\?\.filename \?\?/);
+    expect(exportCallback).toContain('`joy-media-export-${Date.now()}.mp4`');
     expect(exportCallback).toContain(
       'exportFingerprint = `${sourceProjectRevisionId}:${activeExportPreset}:${width}x${height}:${durationUs}:${frameRate}:${videoBitrate}:${audio.sampleRate}:${audio.channels}:${audio.bitrate}`',
     );

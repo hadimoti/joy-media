@@ -47,12 +47,23 @@ const verified: ProjectExportProcessEntry = {
     status: 'verified',
     scope: 'decoded-final-encoded-export',
     facts: {
-      container: 'mp4', width: 640, height: 360, durationUs: 1_000_000,
-      videoStreamCount: 1, audioStreamCount: 1, presentationFrameCount: 30,
+      container: 'mp4',
+      width: 640,
+      height: 360,
+      durationUs: 1_000_000,
+      videoStreamCount: 1,
+      audioStreamCount: 1,
+      presentationFrameCount: 30,
     },
     checkKinds: [
-      'container', 'video-streams', 'audio-streams', 'dimensions',
-      'duration', 'video-pts', 'video-decode', 'audio-decode',
+      'container',
+      'video-streams',
+      'audio-streams',
+      'dimensions',
+      'duration',
+      'video-pts',
+      'video-decode',
+      'audio-decode',
     ],
   },
 };
@@ -61,7 +72,9 @@ describe('internal export cleanup visibility', () => {
   it('confirms only an acknowledged removal and keeps cleanup errors from failing the export', async () => {
     const removed = vi.fn(async () => ({ removed: true }));
     const noMatch = vi.fn(async () => ({ removed: false }));
-    const failed = vi.fn(async () => { throw new Error('synthetic cleanup failure'); });
+    const failed = vi.fn(async () => {
+      throw new Error('synthetic cleanup failure');
+    });
 
     await expect(confirmInternalExportCleanup(removed)).resolves.toBe(true);
     await expect(confirmInternalExportCleanup(noMatch)).resolves.toBe(false);
@@ -72,7 +85,11 @@ describe('internal export cleanup visibility', () => {
   });
 
   it('persists an unconfirmed desktop cleanup beside a verified completed export', async () => {
-    const bridge = { invoke: vi.fn(async () => { throw new Error('synthetic IPC failure'); }) };
+    const bridge = {
+      invoke: vi.fn(async () => {
+        throw new Error('synthetic IPC failure');
+      }),
+    };
     const client = new BrowserControlPlaneClient(bridge);
     const confirmed = await confirmInternalExportCleanup(() =>
       client.deleteInternalAsset(base.projectId, 'synthetic-stage'),
@@ -83,73 +100,99 @@ describe('internal export cleanup visibility', () => {
     const storage = memoryStorage();
     saveProjectExportHistory(storage, base.projectId, [
       updateInternalExportCleanupEntry(
-        { ...verified, stagedAssetId: 'synthetic-stage' }, undefined, !confirmed,
+        { ...verified, stagedAssetId: 'synthetic-stage' },
+        undefined,
+        !confirmed,
       ),
     ]);
 
     const [loaded] = loadProjectExportHistory(storage, base.projectId);
     expect(loaded).toMatchObject({
-      status: 'completed', cacheState: 'ready', stagedAssetId: 'synthetic-stage',
+      status: 'completed',
+      cacheState: 'ready',
+      stagedAssetId: 'synthetic-stage',
       internalCleanupUnconfirmed: true,
       verification: { status: 'verified' },
     });
-    expect(renderToStaticMarkup(createElement(ExportInternalCleanupNotice, { entry: loaded! })))
-      .toContain(INTERNAL_EXPORT_CLEANUP_WARNING);
-    expect(renderToStaticMarkup(createElement(ExportInternalCleanupNotice, { entry: verified })))
-      .toBe('');
+    expect(
+      renderToStaticMarkup(createElement(ExportInternalCleanupNotice, { entry: loaded! })),
+    ).toContain(INTERNAL_EXPORT_CLEANUP_WARNING);
+    expect(
+      renderToStaticMarkup(createElement(ExportInternalCleanupNotice, { entry: verified })),
+    ).toBe('');
   });
 
   it('shows unconfirmed cleanup after an interruption without claiming export success', () => {
     const storage = memoryStorage();
     const running: ProjectExportProcessEntry = {
-      ...base, status: 'running', cacheState: 'none', stagedAssetId: 'synthetic-stage',
+      ...base,
+      status: 'running',
+      cacheState: 'none',
+      stagedAssetId: 'synthetic-stage',
     };
     saveProjectExportHistory(storage, base.projectId, [running]);
 
     const [recovered] = recoverInterruptedProjectExports(storage, base.projectId);
     expect(recovered).toMatchObject({ status: 'interrupted-retryable', cacheState: 'none' });
-    expect(renderToStaticMarkup(createElement(ExportInternalCleanupNotice, { entry: recovered! })))
-      .toContain(INTERNAL_EXPORT_CLEANUP_WARNING);
-    expect(renderToStaticMarkup(createElement(ExportInternalCleanupNotice, { entry: running })))
-      .toBe('');
+    expect(
+      renderToStaticMarkup(createElement(ExportInternalCleanupNotice, { entry: recovered! })),
+    ).toContain(INTERNAL_EXPORT_CLEANUP_WARNING);
+    expect(
+      renderToStaticMarkup(createElement(ExportInternalCleanupNotice, { entry: running })),
+    ).toBe('');
   });
 
   it('retains a failed export and its separate cleanup warning on reload', () => {
     const storage = memoryStorage();
     const failed: ProjectExportProcessEntry = {
-      ...base, status: 'failed', cacheState: 'none', error: 'synthetic export failure',
+      ...base,
+      status: 'failed',
+      cacheState: 'none',
+      error: 'synthetic export failure',
       internalCleanupUnconfirmed: true,
     };
     saveProjectExportHistory(storage, base.projectId, [failed]);
 
     const [loaded] = loadProjectExportHistory(storage, base.projectId);
     expect(loaded).toMatchObject({
-      status: 'failed', cacheState: 'none', error: 'synthetic export failure',
+      status: 'failed',
+      cacheState: 'none',
+      error: 'synthetic export failure',
       internalCleanupUnconfirmed: true,
     });
-    expect(renderToStaticMarkup(createElement(ExportInternalCleanupNotice, { entry: loaded! })))
-      .toContain(INTERNAL_EXPORT_CLEANUP_WARNING);
+    expect(
+      renderToStaticMarkup(createElement(ExportInternalCleanupNotice, { entry: loaded! })),
+    ).toContain(INTERNAL_EXPORT_CLEANUP_WARNING);
   });
 
   it('clears only the acknowledged stage and keeps earlier unconfirmed cleanup visible', () => {
     const failed: ProjectExportProcessEntry = {
-      ...base, status: 'failed', cacheState: 'none', error: 'synthetic export failure',
+      ...base,
+      status: 'failed',
+      cacheState: 'none',
+      error: 'synthetic export failure',
       stagedAssetId: 'synthetic-stage',
     };
     const unknown = updateInternalExportCleanupEntry(failed, undefined, true);
     expect(unknown).toMatchObject({
-      status: 'failed', stagedAssetId: 'synthetic-stage', internalCleanupUnconfirmed: true,
+      status: 'failed',
+      stagedAssetId: 'synthetic-stage',
+      internalCleanupUnconfirmed: true,
     });
     expect(updateInternalExportCleanupEntry(failed, 'different-stage', false)).toBe(failed);
 
     const cleaned = updateInternalExportCleanupEntry(failed, 'synthetic-stage', false);
     expect(cleaned).toMatchObject({ status: 'failed', error: 'synthetic export failure' });
     expect(cleaned).not.toHaveProperty('stagedAssetId');
-    expect(renderToStaticMarkup(createElement(ExportInternalCleanupNotice, { entry: cleaned })))
-      .toBe('');
+    expect(
+      renderToStaticMarkup(createElement(ExportInternalCleanupNotice, { entry: cleaned })),
+    ).toBe('');
 
     const earlierUnconfirmed = updateInternalExportCleanupEntry(unknown, 'synthetic-stage', true);
     expect(earlierUnconfirmed).not.toHaveProperty('stagedAssetId');
-    expect(earlierUnconfirmed).toMatchObject({ internalCleanupUnconfirmed: true, status: 'failed' });
+    expect(earlierUnconfirmed).toMatchObject({
+      internalCleanupUnconfirmed: true,
+      status: 'failed',
+    });
   });
 });

@@ -41,6 +41,7 @@ const VIEW_PANELS = [
   ['scene3d', '3D Scene'],
   ['history', 'History'],
   ['flow', 'Flow'],
+  ['shot-board', 'Linked Shot Board'],
   ['effects', 'Enhance'],
   ['camera', 'Camera'],
   ['agent', 'Joy Code'],
@@ -62,6 +63,8 @@ export const MENU_SPEC = [
       { id: 'file.projects', label: 'Projects Library…', shortcut: '' },
       { id: 'file.projectImport', label: 'Import Editable Project…', shortcut: '' },
       { id: 'file.projectExport', label: 'Export Editable Project…', shortcut: '' },
+      { id: 'file.applyCliEditPlan', label: 'Apply CLI edit plan…', shortcut: '' },
+      { id: 'file.savedProjectTitle', label: 'Saved project title…', shortcut: '' },
       { id: 'file.export', label: 'Export', shortcut: '' },
     ],
   },
@@ -374,6 +377,32 @@ export const ACTION_CHECKS = {
     t.ctx.editableProjectFile = path;
     t.ctx.editableProjectClips = state.clips.length;
     return `${fresh} written (${statSync(path).size} bytes) and parses as JSON`;
+  },
+
+  'file.applyCliEditPlan': async (t) => {
+    await t.fire();
+    const status = t.page.getByRole('status').last();
+    await status.waitFor({ state: 'visible', timeout: 5_000 });
+    const text = ((await status.textContent()) ?? '').trim();
+    if (text === '') throw new Error('Apply CLI edit plan… showed no status message');
+    return `Apply CLI edit plan… reported "${text}"`;
+  },
+
+  'file.savedProjectTitle': async (t) => {
+    await t.fire();
+    const dialog = t.page.getByRole('dialog', { name: 'Saved project title' }).first();
+    if (await dialog.isVisible().catch(() => false)) {
+      await closeDialogByButton(t.page, 'Close');
+      return 'Saved project title… opened the dialog and closed';
+    }
+    const status = t.page.getByRole('status').last();
+    if (await status.isVisible().catch(() => false)) {
+      const text = ((await status.textContent()) ?? '').trim();
+      if (text.includes('unavailable')) {
+        throw notReachable(t.rowId, text);
+      }
+    }
+    throw new Error('Saved project title… opened no dialog and showed no status');
   },
 
   'file.export': async (t) => {

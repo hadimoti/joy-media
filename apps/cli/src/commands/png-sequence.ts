@@ -36,17 +36,24 @@ export async function createPngSequenceZip(
   signal?: AbortSignal,
 ): Promise<PngSequenceArchive> {
   if (
-    !Number.isSafeInteger(plan.width) || plan.width < 1 ||
-    !Number.isSafeInteger(plan.height) || plan.height < 1 ||
+    !Number.isSafeInteger(plan.width) ||
+    plan.width < 1 ||
+    !Number.isSafeInteger(plan.height) ||
+    plan.height < 1 ||
     plan.width * plan.height > MAX_PNG_SEQUENCE_PIXELS ||
-    !Number.isSafeInteger(plan.frameCount) || plan.frameCount < 1 ||
+    !Number.isSafeInteger(plan.frameCount) ||
+    plan.frameCount < 1 ||
     plan.frameCount > MAX_PNG_SEQUENCE_FRAMES
   )
     throw new Error('The saved PNG sequence exceeds its frame or canvas limits.');
 
   const sourceInfo = await lstat(sourcePath);
-  if (!sourceInfo.isFile() || sourceInfo.nlink !== 1 || sourceInfo.size < 1 ||
-      sourceInfo.size > MAX_PNG_SEQUENCE_STREAM_BYTES)
+  if (
+    !sourceInfo.isFile() ||
+    sourceInfo.nlink !== 1 ||
+    sourceInfo.size < 1 ||
+    sourceInfo.size > MAX_PNG_SEQUENCE_STREAM_BYTES
+  )
     throw new Error('The staged PNG sequence is missing or exceeds its 512 MiB limit.');
 
   const source = await open(sourcePath, constants.O_RDONLY | constants.O_NOFOLLOW);
@@ -55,9 +62,13 @@ export async function createPngSequenceZip(
   try {
     sourceBefore = await source.stat();
     if (
-      !sourceBefore.isFile() || sourceBefore.nlink !== 1 || sourceBefore.size !== sourceInfo.size ||
-      sourceBefore.dev !== sourceInfo.dev || sourceBefore.ino !== sourceInfo.ino ||
-      sourceBefore.mtimeMs !== sourceInfo.mtimeMs || sourceBefore.ctimeMs !== sourceInfo.ctimeMs
+      !sourceBefore.isFile() ||
+      sourceBefore.nlink !== 1 ||
+      sourceBefore.size !== sourceInfo.size ||
+      sourceBefore.dev !== sourceInfo.dev ||
+      sourceBefore.ino !== sourceInfo.ino ||
+      sourceBefore.mtimeMs !== sourceInfo.mtimeMs ||
+      sourceBefore.ctimeMs !== sourceInfo.ctimeMs
     )
       throw new Error('The staged PNG sequence changed before verification.');
     output = await open(outputPath, 'wx');
@@ -90,9 +101,12 @@ export async function createPngSequenceZip(
       writeFailure ??= new Error('The PNG sequence ZIP exceeds its size limit.');
       return;
     }
-    writes = writes.then(() => writeChunk(data)).catch((error: unknown) => {
-      writeFailure ??= error instanceof Error ? error : new Error('The ZIP staging file could not be written.');
-    });
+    writes = writes
+      .then(() => writeChunk(data))
+      .catch((error: unknown) => {
+        writeFailure ??=
+          error instanceof Error ? error : new Error('The ZIP staging file could not be written.');
+      });
   });
 
   const readExactly = async (length: number, position: number): Promise<Buffer> => {
@@ -126,7 +140,8 @@ export async function createPngSequenceZip(
       if (
         dimensionsAndFormat.readUInt32BE(0) !== plan.width ||
         dimensionsAndFormat.readUInt32BE(4) !== plan.height ||
-        dimensionsAndFormat[8] !== 8 || dimensionsAndFormat[9] !== 6
+        dimensionsAndFormat[8] !== 8 ||
+        dimensionsAndFormat[9] !== 6
       )
         throw new Error('Each sequence frame must be an 8-bit RGBA PNG at the saved canvas size.');
       offset += ihdrLength + 12;
@@ -138,8 +153,12 @@ export async function createPngSequenceZip(
         const header = await readExactly(8, offset);
         const length = header.readUInt32BE(0);
         const type = header.toString('ascii', 4, 8);
-        if (!/^[A-Za-z]{2}[A-Z][A-Za-z]$/u.test(type) || length > MAX_PNG_INPUT_BYTES ||
-            offset + length + 12 > sourceBefore.size || offset + length + 12 - frameStart > MAX_PNG_INPUT_BYTES)
+        if (
+          !/^[A-Za-z]{2}[A-Z][A-Za-z]$/u.test(type) ||
+          length > MAX_PNG_INPUT_BYTES ||
+          offset + length + 12 > sourceBefore.size ||
+          offset + length + 12 - frameStart > MAX_PNG_INPUT_BYTES
+        )
           throw new Error('The staged PNG frame has an invalid or oversized chunk.');
         if (type === 'IEND') {
           if (length !== 0) throw new Error('The staged PNG frame has an invalid end chunk.');
@@ -151,7 +170,11 @@ export async function createPngSequenceZip(
       }
 
       const frameBytes = offset - frameStart;
-      if (frameBytes < 45 || frameBytes > MAX_PNG_INPUT_BYTES || sourceBytes + frameBytes > MAX_PNG_SEQUENCE_STREAM_BYTES)
+      if (
+        frameBytes < 45 ||
+        frameBytes > MAX_PNG_INPUT_BYTES ||
+        sourceBytes + frameBytes > MAX_PNG_SEQUENCE_STREAM_BYTES
+      )
         throw new Error('The staged PNG sequence exceeds its frame or stream byte limit.');
       const projectedArchive = sourceBytes + frameBytes + (entries.length + 1) * 256 + 64 * 1024;
       if (projectedArchive > MAX_PNG_SEQUENCE_ARCHIVE_BYTES)
@@ -160,8 +183,10 @@ export async function createPngSequenceZip(
       const frame = await readExactly(frameBytes, frameStart);
       const descriptor = probePng(frame);
       if (
-        descriptor.width !== plan.width || descriptor.height !== plan.height ||
-        frame[24] !== 8 || frame[25] !== 6
+        descriptor.width !== plan.width ||
+        descriptor.height !== plan.height ||
+        frame[24] !== 8 ||
+        frame[25] !== 6
       )
         throw new Error('A staged PNG frame failed full RGBA validation.');
       rawHash.update(frame);
@@ -187,12 +212,18 @@ export async function createPngSequenceZip(
     const sourceAfter = await source.stat();
     const sourcePathAfter = await lstat(sourcePath);
     if (
-      sourceAfter.dev !== sourceBefore.dev || sourceAfter.ino !== sourceBefore.ino ||
-      sourceAfter.nlink !== sourceBefore.nlink || sourceAfter.size !== sourceBefore.size ||
-      sourceAfter.mtimeMs !== sourceBefore.mtimeMs || sourceAfter.ctimeMs !== sourceBefore.ctimeMs ||
-      !sourcePathAfter.isFile() || sourcePathAfter.nlink !== sourceBefore.nlink ||
-      sourcePathAfter.dev !== sourceBefore.dev || sourcePathAfter.ino !== sourceBefore.ino ||
-      sourcePathAfter.size !== sourceBefore.size || sourcePathAfter.mtimeMs !== sourceBefore.mtimeMs ||
+      sourceAfter.dev !== sourceBefore.dev ||
+      sourceAfter.ino !== sourceBefore.ino ||
+      sourceAfter.nlink !== sourceBefore.nlink ||
+      sourceAfter.size !== sourceBefore.size ||
+      sourceAfter.mtimeMs !== sourceBefore.mtimeMs ||
+      sourceAfter.ctimeMs !== sourceBefore.ctimeMs ||
+      !sourcePathAfter.isFile() ||
+      sourcePathAfter.nlink !== sourceBefore.nlink ||
+      sourcePathAfter.dev !== sourceBefore.dev ||
+      sourcePathAfter.ino !== sourceBefore.ino ||
+      sourcePathAfter.size !== sourceBefore.size ||
+      sourcePathAfter.mtimeMs !== sourceBefore.mtimeMs ||
       sourcePathAfter.ctimeMs !== sourceBefore.ctimeMs
     )
       throw new Error('The staged PNG sequence changed during verification.');

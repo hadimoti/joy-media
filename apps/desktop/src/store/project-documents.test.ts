@@ -18,20 +18,36 @@ describe('SqliteProjectDocumentStore', () => {
       input_digest TEXT NOT NULL, created_at TEXT NOT NULL
     )`);
     db.exec(`CREATE TABLE project_head_receipts (project_id TEXT NOT NULL)`);
-    db.prepare('INSERT INTO project_folder_create_seeds VALUES (?, ?, ?, ?)')
-      .run('reserved', 'request', 'input', 'T0');
+    db.prepare('INSERT INTO project_folder_create_seeds VALUES (?, ?, ?, ?)').run(
+      'reserved',
+      'request',
+      'input',
+      'T0',
+    );
     const documents = new SqliteProjectDocumentStore(db, () => 'T0');
     try {
-      expect(() => documents.put({
-        projectId: 'reserved', baseRevisionId: '', revisionId: 'r1', document: { n: 1 },
-      })).toThrow(ProjectFolderLegacyAdmissionError);
+      expect(() =>
+        documents.put({
+          projectId: 'reserved',
+          baseRevisionId: '',
+          revisionId: 'r1',
+          document: { n: 1 },
+        }),
+      ).toThrow(ProjectFolderLegacyAdmissionError);
       expect(db.prepare('SELECT * FROM project_documents').all()).toEqual([]);
       expect(db.prepare('SELECT * FROM project_head_receipts').all()).toEqual([]);
-      expect(documents.put({
-        projectId: 'legacy', baseRevisionId: '', revisionId: 'r2', document: { n: 2 },
-      })).toEqual({ kind: 'saved', revisionId: 'r2' });
+      expect(
+        documents.put({
+          projectId: 'legacy',
+          baseRevisionId: '',
+          revisionId: 'r2',
+          document: { n: 2 },
+        }),
+      ).toEqual({ kind: 'saved', revisionId: 'r2' });
       expect(documents.get('legacy')).toEqual({
-        projectId: 'legacy', revisionId: 'r2', document: { n: 2 },
+        projectId: 'legacy',
+        revisionId: 'r2',
+        document: { n: 2 },
       });
     } finally {
       db.close();

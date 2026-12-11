@@ -473,7 +473,11 @@ describe('canvas workflow topological execution (CANVAS-01-T3)', () => {
         version: 1,
         assetId: 'asset-hero',
         characterId: 'char-hero',
-        characterAttribution: { sourceAssetId: 'asset-hero', author: 'Studio Art', license: 'owned' },
+        characterAttribution: {
+          sourceAssetId: 'asset-hero',
+          author: 'Studio Art',
+          license: 'owned',
+        },
       },
       {
         id: 'audio-bed',
@@ -505,12 +509,48 @@ describe('canvas workflow topological execution (CANVAS-01-T3)', () => {
       },
     ],
     edges: [
-      { id: 'e1', fromNodeId: 'note-beat', toNodeId: 'still-ref', relation: 'note-to-reference', syncedUpstreamVersion: 1 },
-      { id: 'e2', fromNodeId: 'still-ref', toNodeId: 'shot-1', relation: 'reference-to-shot', syncedUpstreamVersion: 1 },
-      { id: 'e3', fromNodeId: 'text-prompt', toNodeId: 'shot-1', relation: 'text-to-shot', syncedUpstreamVersion: 1 },
-      { id: 'e4', fromNodeId: 'audio-bed', toNodeId: 'shot-1', relation: 'audio-to-shot', syncedUpstreamVersion: 1 },
-      { id: 'e5', fromNodeId: 'video-plate', toNodeId: 'shot-1', relation: 'video-to-shot', syncedUpstreamVersion: 1 },
-      { id: 'e6', fromNodeId: 'shot-1', toNodeId: 'cut-1', relation: 'shot-to-cut', syncedUpstreamVersion: 1 },
+      {
+        id: 'e1',
+        fromNodeId: 'note-beat',
+        toNodeId: 'still-ref',
+        relation: 'note-to-reference',
+        syncedUpstreamVersion: 1,
+      },
+      {
+        id: 'e2',
+        fromNodeId: 'still-ref',
+        toNodeId: 'shot-1',
+        relation: 'reference-to-shot',
+        syncedUpstreamVersion: 1,
+      },
+      {
+        id: 'e3',
+        fromNodeId: 'text-prompt',
+        toNodeId: 'shot-1',
+        relation: 'text-to-shot',
+        syncedUpstreamVersion: 1,
+      },
+      {
+        id: 'e4',
+        fromNodeId: 'audio-bed',
+        toNodeId: 'shot-1',
+        relation: 'audio-to-shot',
+        syncedUpstreamVersion: 1,
+      },
+      {
+        id: 'e5',
+        fromNodeId: 'video-plate',
+        toNodeId: 'shot-1',
+        relation: 'video-to-shot',
+        syncedUpstreamVersion: 1,
+      },
+      {
+        id: 'e6',
+        fromNodeId: 'shot-1',
+        toNodeId: 'cut-1',
+        relation: 'shot-to-cut',
+        syncedUpstreamVersion: 1,
+      },
     ],
     ...overrides,
   });
@@ -616,7 +656,13 @@ describe('canvas workflow topological execution (CANVAS-01-T3)', () => {
         board: sampleBoard({
           edges: [
             ...sampleBoard().edges,
-            { id: 'cycle', fromNodeId: 'shot-1', toNodeId: 'shot-1', relation: 'shot-to-cut', syncedUpstreamVersion: 1 },
+            {
+              id: 'cycle',
+              fromNodeId: 'shot-1',
+              toNodeId: 'shot-1',
+              relation: 'shot-to-cut',
+              syncedUpstreamVersion: 1,
+            },
           ],
         }),
         runId: 'bad-self',
@@ -632,8 +678,20 @@ describe('canvas workflow topological execution (CANVAS-01-T3)', () => {
             { id: 's2', kind: 'shot', title: 'S2', version: 1 },
           ],
           edges: [
-            { id: 'c1', fromNodeId: 's1', toNodeId: 's2', relation: 'shot-to-cut', syncedUpstreamVersion: 1 },
-            { id: 'c2', fromNodeId: 's2', toNodeId: 's1', relation: 'shot-to-cut', syncedUpstreamVersion: 1 },
+            {
+              id: 'c1',
+              fromNodeId: 's1',
+              toNodeId: 's2',
+              relation: 'shot-to-cut',
+              syncedUpstreamVersion: 1,
+            },
+            {
+              id: 'c2',
+              fromNodeId: 's2',
+              toNodeId: 's1',
+              relation: 'shot-to-cut',
+              syncedUpstreamVersion: 1,
+            },
           ],
         }),
         runId: 'bad-cycle',
@@ -645,7 +703,13 @@ describe('canvas workflow topological execution (CANVAS-01-T3)', () => {
       executeCanvasWorkflow({
         board: sampleBoard({
           edges: [
-            { id: 'bad-dir', fromNodeId: 'cut-1', toNodeId: 'note-beat', relation: 'dependency', syncedUpstreamVersion: 1 },
+            {
+              id: 'bad-dir',
+              fromNodeId: 'cut-1',
+              toNodeId: 'note-beat',
+              relation: 'dependency',
+              syncedUpstreamVersion: 1,
+            },
           ],
         }),
         runId: 'bad-dir',

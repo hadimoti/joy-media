@@ -901,11 +901,23 @@ describe('SqliteProjectHeadStore', () => {
     try {
       const first = store.commit(request('catalog-a', bundle(), 'first', null));
       const attribution: { disposition?: 'new' | 'replay' } = {};
-      store.commitWithUndo(request('catalog-a', bundle('Current'), 'second', first.resultingRevision), undefined, attribution);
+      store.commitWithUndo(
+        request('catalog-a', bundle('Current'), 'second', first.resultingRevision),
+        undefined,
+        attribution,
+      );
       expect(attribution.disposition).toBe('new');
-      expect(() => store.commitWithUndo(request('catalog-a', bundle('Stale'), 'third', first.resultingRevision), undefined, attribution)).toThrow();
+      expect(() =>
+        store.commitWithUndo(
+          request('catalog-a', bundle('Stale'), 'third', first.resultingRevision),
+          undefined,
+          attribution,
+        ),
+      ).toThrow();
       expect(attribution.disposition).toBeUndefined();
-    } finally { store.close(); }
+    } finally {
+      store.close();
+    }
   });
 
   it('rolls back the head and keeps the prior inverse when receipt insertion fails', () => {
@@ -1194,8 +1206,9 @@ it('borrows a canonical SQLite connection without closing it', () => {
     });
     expect(store.readHead('borrowed-project')?.revision).toBe(receipt.resultingRevision);
     store.close();
-    expect(db.prepare('SELECT revision FROM project_heads WHERE project_id = ?').get('borrowed-project'))
-      .toMatchObject({ revision: receipt.resultingRevision });
+    expect(
+      db.prepare('SELECT revision FROM project_heads WHERE project_id = ?').get('borrowed-project'),
+    ).toMatchObject({ revision: receipt.resultingRevision });
   } finally {
     db.close();
   }
@@ -1205,16 +1218,32 @@ it('reads head and lifecycle from an existing connection without provisioning or
   const db = new DatabaseSync(':memory:');
   try {
     expect(readSavedProjectHeadFromDatabase(db, 'p1')).toBeUndefined();
-    expect(readSavedProjectLifecycleFromDatabase(db, 'p1')).toEqual({ kind: 'missing', projectId: 'p1' });
-    expect(db.prepare("SELECT count(*) AS count FROM sqlite_schema WHERE type = 'table'").get()).toMatchObject({ count: 0 });
+    expect(readSavedProjectLifecycleFromDatabase(db, 'p1')).toEqual({
+      kind: 'missing',
+      projectId: 'p1',
+    });
+    expect(
+      db.prepare("SELECT count(*) AS count FROM sqlite_schema WHERE type = 'table'").get(),
+    ).toMatchObject({ count: 0 });
     const store = new SqliteProjectHeadStore({ database: db });
-    const receipt = store.commit({ projectId: 'p1', requestKey: 'first', expectedRevision: null,
-      policyDigest: 'policy', operationDigest: 'op', bundle: bundle() });
+    const receipt = store.commit({
+      projectId: 'p1',
+      requestKey: 'first',
+      expectedRevision: null,
+      policyDigest: 'policy',
+      operationDigest: 'op',
+      bundle: bundle(),
+    });
     expect(readSavedProjectHeadFromDatabase(db, 'p1')?.revision).toBe(receipt.resultingRevision);
-    expect(readSavedProjectLifecycleFromDatabase(db, 'p1')).toMatchObject({ kind: 'found', state: 'active' });
+    expect(readSavedProjectLifecycleFromDatabase(db, 'p1')).toMatchObject({
+      kind: 'found',
+      state: 'active',
+    });
     store.close();
     expect(db.prepare('SELECT 1 AS value').get()).toMatchObject({ value: 1 });
-  } finally { db.close(); }
+  } finally {
+    db.close();
+  }
 });
 
 it('rewrites all canonical projectId positions on duplicateProjectFromSource so PORT-02 migration succeeds without wrong-project errors', async () => {
@@ -1279,15 +1308,40 @@ it('rewrites all canonical projectId positions on duplicateProjectFromSource so 
               documentId: 'cap-1',
               media: {
                 trackId: 'track-0',
-                clip: { id: 'v1', kind: 'video' as const, assetId: 'clip-a', startUs: 0, durationUs: 500_000, sourceInUs: 0 },
+                clip: {
+                  id: 'v1',
+                  kind: 'video' as const,
+                  assetId: 'clip-a',
+                  startUs: 0,
+                  durationUs: 500_000,
+                  sourceInUs: 0,
+                },
                 sourceEndUs: 500_000,
-                asset: { id: 'clip-a', kind: 'video' as const, sha256: mediaSha, bytes: mediaBytes.byteLength },
+                asset: {
+                  id: 'clip-a',
+                  kind: 'video' as const,
+                  sha256: mediaSha,
+                  bytes: mediaBytes.byteLength,
+                },
               },
               caption: {
                 visualTrackId: 'caption-track',
                 timelineTrackId: 'track-0',
-                visualClip: { id: 'c1', kind: 'caption' as const, captionDocumentId: 'cap-1', startUs: 0, durationUs: 500_000 },
-                timelineClip: { id: 'c1', kind: 'video' as const, assetId: 'joy-caption-layer', startUs: 0, durationUs: 500_000, sourceInUs: 0 },
+                visualClip: {
+                  id: 'c1',
+                  kind: 'caption' as const,
+                  captionDocumentId: 'cap-1',
+                  startUs: 0,
+                  durationUs: 500_000,
+                },
+                timelineClip: {
+                  id: 'c1',
+                  kind: 'video' as const,
+                  assetId: 'joy-caption-layer',
+                  startUs: 0,
+                  durationUs: 500_000,
+                  sourceInUs: 0,
+                },
               },
               language: 'fa-IR',
               speakers: [{ id: 's1', name: 'Speaker' }],
@@ -1311,7 +1365,10 @@ it('rewrites all canonical projectId positions on duplicateProjectFromSource so 
           'script-a': {
             ...base.artifacts!.artifacts['script-a']!,
             projectId: sourceId,
-            provenance: { ...base.artifacts!.artifacts['script-a']!.provenance, projectId: sourceId },
+            provenance: {
+              ...base.artifacts!.artifacts['script-a']!.provenance,
+              projectId: sourceId,
+            },
           },
         },
         versions: {
@@ -1347,7 +1404,10 @@ it('rewrites all canonical projectId positions on duplicateProjectFromSource so 
         title: 'Duplicated Legacy',
       });
       const dupHead = store.readHead(targetId)!;
-      expect(verifyCanonicalProjectIdPositions(dupHead.bundle, targetId)).toEqual({ ok: true, value: true });
+      expect(verifyCanonicalProjectIdPositions(dupHead.bundle, targetId)).toEqual({
+        ok: true,
+        value: true,
+      });
     } finally {
       store.close();
     }

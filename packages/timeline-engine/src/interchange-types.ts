@@ -4,13 +4,7 @@
  */
 
 export type InterchangeFormatId =
-  | 'fcpxml-1.10'
-  | 'xmeml-4'
-  | 'xmeml-5'
-  | 'otio'
-  | 'otioz'
-  | 'capcut'
-  | 'jianying';
+  'fcpxml-1.10' | 'xmeml-4' | 'xmeml-5' | 'otio' | 'otioz' | 'capcut' | 'jianying';
 
 export interface InterchangeRational {
   readonly numerator: number;
@@ -194,7 +188,9 @@ export function dbToLinearGain(db: number): number {
   return Math.round(linear * 1_000_000) / 1_000_000;
 }
 
-export function resolveEffectiveGain(clip: Pick<InterchangeTimelineClip, 'gain' | 'gainDb' | 'mute'>): {
+export function resolveEffectiveGain(
+  clip: Pick<InterchangeTimelineClip, 'gain' | 'gainDb' | 'mute'>,
+): {
   readonly linear: number;
   readonly db: number;
 } {
@@ -212,7 +208,11 @@ export function resolveEffectiveGain(clip: Pick<InterchangeTimelineClip, 'gain' 
 export function inferTextDirection(text: string): 'ltr' | 'rtl' | 'auto' {
   for (const ch of text) {
     const cp = ch.codePointAt(0)!;
-    if ((cp >= 0x0590 && cp <= 0x08ff) || (cp >= 0xfb50 && cp <= 0xfdff) || (cp >= 0xfe70 && cp <= 0xfeff)) {
+    if (
+      (cp >= 0x0590 && cp <= 0x08ff) ||
+      (cp >= 0xfb50 && cp <= 0xfdff) ||
+      (cp >= 0xfe70 && cp <= 0xfeff)
+    ) {
       return 'rtl';
     }
     if ((cp >= 0x0041 && cp <= 0x005a) || (cp >= 0x0061 && cp <= 0x007a)) {

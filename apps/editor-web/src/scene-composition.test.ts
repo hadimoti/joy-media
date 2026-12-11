@@ -52,7 +52,9 @@ const harness = vi.hoisted(() => ({
   lastPixels: new Uint8ClampedArray(0),
   lastWidth: 0,
   lastHeight: 0,
-  fetchSpy: vi.fn(() => Promise.reject(new Error('Network calls are forbidden in offline 3D render'))),
+  fetchSpy: vi.fn(() =>
+    Promise.reject(new Error('Network calls are forbidden in offline 3D render')),
+  ),
 }));
 
 vi.mock('./font-readiness.js', () => ({
@@ -258,7 +260,7 @@ function createSoftwarePixiRenderer({
           const isGlyphStripe =
             py >= y0 + Math.round(boxH * 0.28) &&
             py < y0 + Math.round(boxH * 0.72) &&
-            ((px - x0) % 4 < 3);
+            (px - x0) % 4 < 3;
           const col: Rgba | undefined = isGlyphStripe ? node.color : node.background;
           if (col === undefined) continue;
           layer[o] = col.r;
@@ -308,12 +310,19 @@ function createSoftwarePixiRenderer({
     }
     const effects = 'effects' in node ? node.effects : undefined;
     if (effects !== undefined && effects.length > 0) {
-      applyHeadlessEffects(layer, width, height, effects, {
-        x: 0,
-        y: 0,
-        frameWidth: width,
-        frameHeight: height,
-      }, node);
+      applyHeadlessEffects(
+        layer,
+        width,
+        height,
+        effects,
+        {
+          x: 0,
+          y: 0,
+          frameWidth: width,
+          frameHeight: height,
+        },
+        node,
+      );
     }
     for (let i = 0; i < width * height; i += 1) {
       const o = i * 4;
@@ -360,14 +369,18 @@ function createSoftwarePixiRenderer({
 }
 
 vi.mock('@joy-media/renderer-pixi/browser', () => ({
-  createBrowserPixiRenderer: vi.fn(async (options: { readonly width: number; readonly height: number }) =>
-    createSoftwarePixiRenderer(options),
+  createBrowserPixiRenderer: vi.fn(
+    async (options: { readonly width: number; readonly height: number }) =>
+      createSoftwarePixiRenderer(options),
   ),
   waitForFrameTextFonts: vi.fn(async () => undefined),
 }));
 
 import { createIsolatedCompositionCapture } from './media-observation/isolated-composition-capture.js';
-import { resolveActiveSceneClipOccurrencesAt, Scene3dFrameSurfaceRenderer } from './scene-frame-surface.js';
+import {
+  resolveActiveSceneClipOccurrencesAt,
+  Scene3dFrameSurfaceRenderer,
+} from './scene-frame-surface.js';
 import {
   assertScene3dBindingsValid,
   classifyScene3dClipBinding,
@@ -385,12 +398,7 @@ function sha256Hex(bytes: Uint8Array | Uint8ClampedArray): string {
 function countDifferingPixels(a: Uint8ClampedArray, b: Uint8ClampedArray): number {
   let diffs = 0;
   for (let i = 0; i < a.length; i += 4) {
-    if (
-      a[i] !== b[i] ||
-      a[i + 1] !== b[i + 1] ||
-      a[i + 2] !== b[i + 2] ||
-      a[i + 3] !== b[i + 3]
-    ) {
+    if (a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2] || a[i + 3] !== b[i + 3]) {
       diffs += 1;
     }
   }
@@ -476,7 +484,10 @@ function makePlacedBundle(options: {
   readonly height?: number;
   readonly durationUs?: number;
   readonly fps?: number;
-  readonly placements?: (bundle: { timeline: SpikeProject; visual: JoyProjectV1 }) => CompiledScenePlacement[];
+  readonly placements?: (bundle: {
+    timeline: SpikeProject;
+    visual: JoyProjectV1;
+  }) => CompiledScenePlacement[];
 }) {
   const width = options.width ?? 320;
   const height = options.height ?? 180;
@@ -559,7 +570,15 @@ describe('S3 occurrence-aware 3D composition with HTML scenes, bilingual RTL tit
       id: 'bg-shape-early',
       kind: 'shape',
       shape: 'rectangle',
-      transform: { x: 40, y: 30, scaleX: 1.5, scaleY: 1.2, rotationDeg: 0, opacity: 1, crop: { left: 0, top: 0, right: 0, bottom: 0 } },
+      transform: {
+        x: 40,
+        y: 30,
+        scaleX: 1.5,
+        scaleY: 1.2,
+        rotationDeg: 0,
+        opacity: 1,
+        crop: { left: 0, top: 0, right: 0, bottom: 0 },
+      },
     };
     bundle = {
       ...bundle,
@@ -656,9 +675,7 @@ describe('S3 occurrence-aware 3D composition with HTML scenes, bilingual RTL tit
             rigs: origScene.rigs.map((rig) => ({
               ...rig,
               joints: rig.joints.map((joint) =>
-                joint.id === 'leftShoulder'
-                  ? { ...joint, rotation: [0, 0, 1.45] as const }
-                  : joint,
+                joint.id === 'leftShoulder' ? { ...joint, rotation: [0, 0, 1.45] as const } : joint,
               ),
             })),
           }),
@@ -675,7 +692,9 @@ describe('S3 occurrence-aware 3D composition with HTML scenes, bilingual RTL tit
     expect(afterEdit.hashes.get(12)).toBe(forward.hashes.get(12));
     // Frame 37 (t = 1_480_000 us, predicted 3D occurrence) changed pixels deterministically!
     expect(afterEdit.hashes.get(37)).not.toBe(forward.hashes.get(37));
-    expect(countDifferingPixels(afterEdit.buffers.get(37)!, forward.buffers.get(37)!)).toBeGreaterThan(20);
+    expect(
+      countDifferingPixels(afterEdit.buffers.get(37)!, forward.buffers.get(37)!),
+    ).toBeGreaterThan(20);
     expect(origScene.nodes[meshNodeId]).toBeDefined();
   });
 
@@ -786,7 +805,15 @@ describe('S3 occurrence-aware 3D composition with HTML scenes, bilingual RTL tit
           id: 'obj-child-3d',
           kind: 'image',
           assetId: 'scene-asset-box',
-          transform: { x: 0, y: 0, scaleX: 1, scaleY: 1, rotationDeg: 0, opacity: 1, crop: { left: 0, top: 0, right: 0, bottom: 0 } },
+          transform: {
+            x: 0,
+            y: 0,
+            scaleX: 1,
+            scaleY: 1,
+            rotationDeg: 0,
+            opacity: 1,
+            crop: { left: 0, top: 0, right: 0, bottom: 0 },
+          },
         },
       },
       sceneDocuments: { 'box-anim': scene },
@@ -811,28 +838,48 @@ describe('S3 occurrence-aware 3D composition with HTML scenes, bilingual RTL tit
     };
 
     // Before start, at start, last frame before end, exact end, gap, and second repeat occurrence
-    expect(resolveActiveSceneClipOccurrencesAt(visualWithChild, timelineWithChild, { timeUs: 460_000 })).toHaveLength(0);
-    const atStart = resolveActiveSceneClipOccurrencesAt(visualWithChild, timelineWithChild, { timeUs: 500_000 });
+    expect(
+      resolveActiveSceneClipOccurrencesAt(visualWithChild, timelineWithChild, { timeUs: 460_000 }),
+    ).toHaveLength(0);
+    const atStart = resolveActiveSceneClipOccurrencesAt(visualWithChild, timelineWithChild, {
+      timeUs: 500_000,
+    });
     expect(atStart).toHaveLength(1);
     expect(atStart[0]!.occurrenceKey).toBe('occ-a/clip-child-3d');
     expect(atStart[0]!.timing.sourceTimeSec).toBe(0);
 
-    const lastFrame = resolveActiveSceneClipOccurrencesAt(visualWithChild, timelineWithChild, { timeUs: 1_460_000 });
+    const lastFrame = resolveActiveSceneClipOccurrencesAt(visualWithChild, timelineWithChild, {
+      timeUs: 1_460_000,
+    });
     expect(lastFrame).toHaveLength(1);
     // 1_460_000 - 500_000 = 960_000 us -> modulo 500_000 loop = 0.46s
     expect(lastFrame[0]!.timing.sourceTimeSec).toBeCloseTo(0.46, 5);
 
     // Exact end boundary [start, end) -> invisible!
-    expect(resolveActiveSceneClipOccurrencesAt(visualWithChild, timelineWithChild, { timeUs: 1_500_000 })).toHaveLength(0);
+    expect(
+      resolveActiveSceneClipOccurrencesAt(visualWithChild, timelineWithChild, {
+        timeUs: 1_500_000,
+      }),
+    ).toHaveLength(0);
     // Inside clip gap -> invisible!
-    expect(resolveActiveSceneClipOccurrencesAt(visualWithChild, timelineWithChild, { timeUs: 1_750_000 })).toHaveLength(0);
+    expect(
+      resolveActiveSceneClipOccurrencesAt(visualWithChild, timelineWithChild, {
+        timeUs: 1_750_000,
+      }),
+    ).toHaveLength(0);
 
     // Second nested occurrence maps childOffsetUs=250_000 + (2_000_000 - 2_000_000) = 0.25s (and at 2_750_000 it leaves [0, 1_000_000) child clip end!)
-    const atOccB = resolveActiveSceneClipOccurrencesAt(visualWithChild, timelineWithChild, { timeUs: 2_000_000 });
+    const atOccB = resolveActiveSceneClipOccurrencesAt(visualWithChild, timelineWithChild, {
+      timeUs: 2_000_000,
+    });
     expect(atOccB).toHaveLength(1);
     expect(atOccB[0]!.occurrenceKey).toBe('occ-b/clip-child-3d');
     expect(atOccB[0]!.timing.sourceTimeSec).toBeCloseTo(0.25, 5);
-    expect(resolveActiveSceneClipOccurrencesAt(visualWithChild, timelineWithChild, { timeUs: 2_750_000 })).toHaveLength(0);
+    expect(
+      resolveActiveSceneClipOccurrencesAt(visualWithChild, timelineWithChild, {
+        timeUs: 2_750_000,
+      }),
+    ).toHaveLength(0);
 
     // Disabled / hidden track suppresses occurrences!
     const disabledTrackVisual: JoyProjectV1 = {
@@ -852,7 +899,11 @@ describe('S3 occurrence-aware 3D composition with HTML scenes, bilingual RTL tit
         ],
       },
     };
-    expect(resolveActiveSceneClipOccurrencesAt(disabledTrackVisual, timelineWithChild, { timeUs: 500_000 })).toHaveLength(0);
+    expect(
+      resolveActiveSceneClipOccurrencesAt(disabledTrackVisual, timelineWithChild, {
+        timeUs: 500_000,
+      }),
+    ).toHaveLength(0);
 
     // Reverse & Hold timing verification via Scene3dFrameSurfaceRenderer
     const renderer = new Scene3dFrameSurfaceRenderer();
@@ -922,10 +973,7 @@ describe('S3 occurrence-aware 3D composition with HTML scenes, bilingual RTL tit
   it('composites transparent 3D layers over colored tracks with zero [21,21,21] halo, honors transforms/crop/opacity, HTML badge, Persian RTL U+200C captions, offline GLB textures & audio PTS', async () => {
     // 1. Build textured GLB cube + embedded 2x2 PNG texture
     const baseTexRgba = new Uint8Array([
-      255, 190, 40, 255,
-      255, 190, 40, 255,
-      255, 120, 30, 255,
-      255, 120, 30, 255,
+      255, 190, 40, 255, 255, 190, 40, 255, 255, 120, 30, 255, 255, 120, 30, 255,
     ]);
     const texBytes = encodeSoftwarePngBytes(2, 2, baseTexRgba);
     const texBlob = new Blob([texBytes as unknown as BlobPart], { type: 'image/png' });
@@ -988,19 +1036,43 @@ describe('S3 occurrence-aware 3D composition with HTML scenes, bilingual RTL tit
       id: 'bg-orange',
       kind: 'shape',
       shape: 'rectangle', // rgb(247, 185, 40)
-      transform: { x: 0, y: 0, scaleX: 6.4, scaleY: 3.6, rotationDeg: 0, opacity: 1, crop: { left: 0, top: 0, right: 0, bottom: 0 } },
+      transform: {
+        x: 0,
+        y: 0,
+        scaleX: 6.4,
+        scaleY: 3.6,
+        rotationDeg: 0,
+        opacity: 1,
+        crop: { left: 0, top: 0, right: 0, bottom: 0 },
+      },
     };
     const bgSlateCutObj: VisualObjectV1 = {
       id: 'bg-cut-slate',
       kind: 'shape',
       shape: 'ellipse', // rgb(67, 137, 255)
-      transform: { x: 0, y: 0, scaleX: 6.4, scaleY: 3.6, rotationDeg: 0, opacity: 1, crop: { left: 0, top: 0, right: 0, bottom: 0 } },
+      transform: {
+        x: 0,
+        y: 0,
+        scaleX: 6.4,
+        scaleY: 3.6,
+        rotationDeg: 0,
+        opacity: 1,
+        crop: { left: 0, top: 0, right: 0, bottom: 0 },
+      },
     };
     const htmlBadgeObj: VisualObjectV1 = {
       id: 'html-badge',
       kind: 'html-scene',
       scenePackageId: 'test-overlay-badge',
-      transform: { x: 0, y: 0, scaleX: 1, scaleY: 1, rotationDeg: 0, opacity: 1, crop: { left: 0, top: 0, right: 0, bottom: 0 } },
+      transform: {
+        x: 0,
+        y: 0,
+        scaleX: 1,
+        scaleY: 1,
+        rotationDeg: 0,
+        opacity: 1,
+        crop: { left: 0, top: 0, right: 0, bottom: 0 },
+      },
     };
     const persianTextObj: VisualObjectV1 = {
       id: 'fa-title',
@@ -1019,7 +1091,15 @@ describe('S3 occurrence-aware 3D composition with HTML scenes, bilingual RTL tit
         blendMode: 'normal',
         opacity: 1,
       },
-      transform: { x: 32, y: 280, scaleX: 1, scaleY: 1, rotationDeg: 0, opacity: 1, crop: { left: 0, top: 0, right: 0, bottom: 0 } },
+      transform: {
+        x: 32,
+        y: 280,
+        scaleX: 1,
+        scaleY: 1,
+        rotationDeg: 0,
+        opacity: 1,
+        crop: { left: 0, top: 0, right: 0, bottom: 0 },
+      },
     };
 
     // Place Track 1 (order 1) live 3D scene clip using S2 compiler!
@@ -1140,7 +1220,12 @@ describe('S3 occurrence-aware 3D composition with HTML scenes, bilingual RTL tit
                 order: 0,
                 family: 'audio',
                 enabled: true,
-                clips: [makeVideoClip('clip-audio-sfx', 500_000, 500_000, { assetId: 'sfx-cue', sourceInUs: 0 })],
+                clips: [
+                  makeVideoClip('clip-audio-sfx', 500_000, 500_000, {
+                    assetId: 'sfx-cue',
+                    sourceInUs: 0,
+                  }),
+                ],
               },
             ],
           },
@@ -1169,8 +1254,8 @@ describe('S3 occurrence-aware 3D composition with HTML scenes, bilingual RTL tit
             ...bundle.timeline.compositions,
             [bundle.timeline.rootCompositionId]: {
               ...bundle.timeline.compositions[bundle.timeline.rootCompositionId]!,
-              tracks: bundle.timeline.compositions[bundle.timeline.rootCompositionId]!.tracks.map((t) =>
-                t.id === placed3d.trackId ? { ...t, order } : t,
+              tracks: bundle.timeline.compositions[bundle.timeline.rootCompositionId]!.tracks.map(
+                (t) => (t.id === placed3d.trackId ? { ...t, order } : t),
               ),
             },
           },
@@ -1203,11 +1288,18 @@ describe('S3 occurrence-aware 3D composition with HTML scenes, bilingual RTL tit
         const wr = (off: number, str: string) => {
           for (let i = 0; i < str.length; i += 1) dv.setUint8(off + i, str.charCodeAt(i));
         };
-        wr(0, 'RIFF'); dv.setUint32(4, buf.byteLength - 8, true);
-        wr(8, 'WAVEfmt '); dv.setUint32(16, 16, true); dv.setUint16(20, 1, true);
-        dv.setUint16(22, 1, true); dv.setUint32(24, sampleRate, true); dv.setUint32(28, sampleRate * 2, true);
-        dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
-        wr(36, 'data'); dv.setUint32(40, frames * 2, true);
+        wr(0, 'RIFF');
+        dv.setUint32(4, buf.byteLength - 8, true);
+        wr(8, 'WAVEfmt ');
+        dv.setUint32(16, 16, true);
+        dv.setUint16(20, 1, true);
+        dv.setUint16(22, 1, true);
+        dv.setUint32(24, sampleRate, true);
+        dv.setUint32(28, sampleRate * 2, true);
+        dv.setUint16(32, 2, true);
+        dv.setUint16(34, 16, true);
+        wr(36, 'data');
+        dv.setUint32(40, frames * 2, true);
         for (let i = 0; i < frames; i += 1) dv.setInt16(44 + i * 2, 16_000, true);
         return makeJsdomReadableBlob(new Uint8Array(buf), 'audio/wav');
       }
@@ -1248,20 +1340,42 @@ describe('S3 occurrence-aware 3D composition with HTML scenes, bilingual RTL tit
 
     // Outside 3D silhouette (pixel 10, 100): exact lower track color — NO [21, 21, 21] rectangle!
     const bgBeforeIdx = (100 * 640 + 10) * 4;
-    expect([beforeCut.data[bgBeforeIdx], beforeCut.data[bgBeforeIdx + 1], beforeCut.data[bgBeforeIdx + 2]]).toEqual([247, 185, 40]);
+    expect([
+      beforeCut.data[bgBeforeIdx],
+      beforeCut.data[bgBeforeIdx + 1],
+      beforeCut.data[bgBeforeIdx + 2],
+    ]).toEqual([247, 185, 40]);
     const bgAfterIdx = (100 * 640 + 10) * 4;
-    expect([afterCut.data[bgAfterIdx], afterCut.data[bgAfterIdx + 1], afterCut.data[bgAfterIdx + 2]]).toEqual([67, 137, 255]);
+    expect([
+      afterCut.data[bgAfterIdx],
+      afterCut.data[bgAfterIdx + 1],
+      afterCut.data[bgAfterIdx + 2],
+    ]).toEqual([67, 137, 255]);
 
     // 3D cube center (320, 180) visibly distinct from both orange and blue backgrounds
     const centerIdx = (180 * 640 + 320) * 4;
-    expect([beforeCut.data[centerIdx], beforeCut.data[centerIdx + 1], beforeCut.data[centerIdx + 2]]).not.toEqual([247, 185, 40]);
+    expect([
+      beforeCut.data[centerIdx],
+      beforeCut.data[centerIdx + 1],
+      beforeCut.data[centerIdx + 2],
+    ]).not.toEqual([247, 185, 40]);
     // Top-right HTML badge pixel (620, 10) equals opaque cyan badge [28, 212, 180] before 1s and [28, 212, 240] after 1s!
     const htmlBadgeIdx = (10 * 640 + 620) * 4;
-    expect([beforeCut.data[htmlBadgeIdx], beforeCut.data[htmlBadgeIdx + 1], beforeCut.data[htmlBadgeIdx + 2]]).toEqual([28, 212, 180]);
-    expect([afterCut.data[htmlBadgeIdx], afterCut.data[htmlBadgeIdx + 1], afterCut.data[htmlBadgeIdx + 2]]).toEqual([28, 212, 240]);
+    expect([
+      beforeCut.data[htmlBadgeIdx],
+      beforeCut.data[htmlBadgeIdx + 1],
+      beforeCut.data[htmlBadgeIdx + 2],
+    ]).toEqual([28, 212, 180]);
+    expect([
+      afterCut.data[htmlBadgeIdx],
+      afterCut.data[htmlBadgeIdx + 1],
+      afterCut.data[htmlBadgeIdx + 2],
+    ]).toEqual([28, 212, 240]);
 
     // Check HTML node resized to 640x360 (not stuck at 1080x1920) & Persian RTL text preserves U+200C!
-    const htmlNode = beforeCut.frame.nodes.find((n) => n.kind === 'video-frame' && n.id === 'html-badge');
+    const htmlNode = beforeCut.frame.nodes.find(
+      (n) => n.kind === 'video-frame' && n.id === 'html-badge',
+    );
     expect(htmlNode).toMatchObject({ width: 640, height: 360 });
     const textNode = beforeCut.frame.nodes.find((n) => n.kind === 'text' && n.id === 'fa-title');
     expect(textNode).toMatchObject({ direction: 'rtl', text: persianTitle });
@@ -1277,7 +1391,9 @@ describe('S3 occurrence-aware 3D composition with HTML scenes, bilingual RTL tit
     });
     const at1080 = await renderAt(capture1080, 480_000, 1920, 1080);
     capture1080.release();
-    const htmlNode1080 = at1080.frame.nodes.find((n) => n.kind === 'video-frame' && n.id === 'html-badge');
+    const htmlNode1080 = at1080.frame.nodes.find(
+      (n) => n.kind === 'video-frame' && n.id === 'html-badge',
+    );
     const textNode1080 = at1080.frame.nodes.find((n) => n.kind === 'text' && n.id === 'fa-title');
     expect(htmlNode1080).toMatchObject({ width: 1920, height: 1080 });
     expect(textNode1080?.transform.translateX).toBeCloseTo(32 * 3, 4);
@@ -1285,9 +1401,9 @@ describe('S3 occurrence-aware 3D composition with HTML scenes, bilingual RTL tit
 
     // Offline audio cue PTS alignment alongside live 3D SceneClip
     const flatClips = flattenRootTimelineVideoClips(bundle.timeline, undefined, bundle.visual);
-    expect(
-      computeExportContentEndUs(flatClips, bundle.visual, undefined, bundle.timeline),
-    ).toBe(2_000_000);
+    expect(computeExportContentEndUs(flatClips, bundle.visual, undefined, bundle.timeline)).toBe(
+      2_000_000,
+    );
     const audioChannels = await mixHeadlessAudio(
       bundle,
       flatClips,
@@ -1309,9 +1425,9 @@ describe('S3 occurrence-aware 3D composition with HTML scenes, bilingual RTL tit
         sceneDocuments: {},
       },
     };
-    expect(
-      classifyScene3dClipBinding({ id: placed3d.clipId }, brokenBundle.visual).kind,
-    ).toBe('broken');
+    expect(classifyScene3dClipBinding({ id: placed3d.clipId }, brokenBundle.visual).kind).toBe(
+      'broken',
+    );
     expect(() =>
       assertScene3dBindingsValid(brokenBundle.visual, brokenBundle.timeline, flatClips),
     ).toThrow(Scene3DBindingError);
@@ -1409,7 +1525,15 @@ describe('S3 occurrence-aware 3D composition with HTML scenes, bilingual RTL tit
             id: 'showcase-html-obj',
             kind: 'html-scene',
             scenePackageId: 'test-overlay-badge',
-            transform: { x: 0, y: 0, scaleX: 1, scaleY: 1, rotationDeg: 0, opacity: 1, crop: { left: 0, top: 0, right: 0, bottom: 0 } },
+            transform: {
+              x: 0,
+              y: 0,
+              scaleX: 1,
+              scaleY: 1,
+              rotationDeg: 0,
+              opacity: 1,
+              crop: { left: 0, top: 0, right: 0, bottom: 0 },
+            },
           },
         },
         pluginData: {
@@ -1426,7 +1550,9 @@ describe('S3 occurrence-aware 3D composition with HTML scenes, bilingual RTL tit
       },
     };
 
-    expect(classifyScene3dClipBinding({ id: 'showcase-scene3d' }, bundle.visual).kind).toBe('html-scene');
+    expect(classifyScene3dClipBinding({ id: 'showcase-scene3d' }, bundle.visual).kind).toBe(
+      'html-scene',
+    );
 
     const cap = createIsolatedCompositionCapture({
       timelineProject: bundle.timeline,
@@ -1450,7 +1576,12 @@ describe('S3 occurrence-aware 3D composition with HTML scenes, bilingual RTL tit
       });
       // Left half is cropped to pure #000000 root canvas, right of center shows semi-transparent red 3D cube!
       const leftHalfIdx = (45 * 160 + 40) * 4;
-      expect([rb0.data[leftHalfIdx], rb0.data[leftHalfIdx + 1], rb0.data[leftHalfIdx + 2], rb0.data[leftHalfIdx + 3]]).toEqual([0, 0, 0, 255]);
+      expect([
+        rb0.data[leftHalfIdx],
+        rb0.data[leftHalfIdx + 1],
+        rb0.data[leftHalfIdx + 2],
+        rb0.data[leftHalfIdx + 3],
+      ]).toEqual([0, 0, 0, 255]);
       const rightCenterIdx = (45 * 160 + 88) * 4;
       expect(rb0.data[rightCenterIdx]!).toBeGreaterThan(20);
       // Uncovered corner stays pure #000000

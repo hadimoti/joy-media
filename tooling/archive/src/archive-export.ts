@@ -81,9 +81,7 @@ export interface ProjectArchiveEnvelope {
   readonly manifest: ArchiveManifest;
   readonly snapshotIntegrity: ProjectArchiveSnapshotIntegrity;
   readonly payloadDigestSha256: string;
-  readonly payload:
-    | { readonly entries: readonly ArchiveBundleEntry[] }
-    | EncryptedPayload;
+  readonly payload: { readonly entries: readonly ArchiveBundleEntry[] } | EncryptedPayload;
 }
 
 export interface PackProjectFolderArchiveOptions {
@@ -121,7 +119,10 @@ export type ArchiveExportErrorCode =
   | 'ARCHIVE_DESTINATION_EXISTS';
 
 export class ArchiveExportError extends Error {
-  constructor(readonly code: ArchiveExportErrorCode, customMessage?: string) {
+  constructor(
+    readonly code: ArchiveExportErrorCode,
+    customMessage?: string,
+  ) {
     super(
       customMessage ??
         (code === 'ARCHIVE_ENTRY_NAME_INVALID'
@@ -193,7 +194,8 @@ export async function exportOwnerArchive(
   const entries: ArchiveEntry[] = [];
   const names = new ArchiveEntryNames();
   const addEntry = (entry: ArchiveEntry) => {
-    if (!isPortableArchiveEntryName(entry.name)) throw new ArchiveExportError('ARCHIVE_ENTRY_NAME_INVALID');
+    if (!isPortableArchiveEntryName(entry.name))
+      throw new ArchiveExportError('ARCHIVE_ENTRY_NAME_INVALID');
     if (!names.add(entry.name)) throw new ArchiveExportError('ARCHIVE_ENTRY_NAME_DUPLICATE');
     entries.push(entry);
   };
@@ -237,11 +239,11 @@ export async function exportOwnerArchive(
 export async function packProjectFolderArchive(
   options: PackProjectFolderArchiveOptions,
 ): Promise<PackedProjectFolderArchive> {
-  if (
-    options.archivePath.trim().length === 0 ||
-    /[\\/]$/u.test(options.archivePath)
-  ) {
-    throw new ArchiveExportError('ARCHIVE_ENTRY_NAME_INVALID', 'Archive output path must be a valid file path');
+  if (options.archivePath.trim().length === 0 || /[\\/]$/u.test(options.archivePath)) {
+    throw new ArchiveExportError(
+      'ARCHIVE_ENTRY_NAME_INVALID',
+      'Archive output path must be a valid file path',
+    );
   }
   const archivePathResolved = path.resolve(options.archivePath);
   const archiveParentBoundary = validateProjectFolderBoundaryPath(
@@ -324,8 +326,7 @@ export async function packProjectFolderArchive(
   const anchorDb = openImmutableSqliteReadOnly(anchorDbPath);
   try {
     const anchorCheck = anchorDb.prepare('PRAGMA quick_check').get() as
-      | { readonly quick_check?: string }
-      | undefined;
+      { readonly quick_check?: string } | undefined;
     if (anchorCheck?.quick_check !== 'ok') {
       throw new ArchiveExportError('ARCHIVE_SOURCE_DAMAGED', 'Anchor database failed quick_check');
     }
@@ -336,8 +337,7 @@ export async function packProjectFolderArchive(
   const projectDb = openImmutableSqliteReadOnly(projectDbPath);
   try {
     const dbCheck = projectDb.prepare('PRAGMA quick_check').get() as
-      | { readonly quick_check?: string }
-      | undefined;
+      { readonly quick_check?: string } | undefined;
     if (dbCheck?.quick_check !== 'ok') {
       throw new ArchiveExportError('ARCHIVE_SOURCE_DAMAGED', 'Project database failed quick_check');
     }
@@ -371,8 +371,7 @@ export async function packProjectFolderArchive(
       const headRow = projectDb
         .prepare('SELECT revision, bundle_json FROM project_heads WHERE project_id = ?')
         .get(folderProjectId) as
-        | { readonly revision?: string; readonly bundle_json?: string }
-        | undefined;
+        { readonly revision?: string; readonly bundle_json?: string } | undefined;
       if (typeof headRow?.revision === 'string') {
         headRevision = headRow.revision;
       }
@@ -572,10 +571,7 @@ export async function packProjectFolderArchive(
   } else {
     payload = { entries: bundleEntries };
     payloadDigestSha256 = sha256Hex(
-      Buffer.from(
-        JSON.stringify({ manifest, snapshotIntegrity, entries: bundleEntries }),
-        'utf8',
-      ),
+      Buffer.from(JSON.stringify({ manifest, snapshotIntegrity, entries: bundleEntries }), 'utf8'),
     );
   }
 
@@ -599,8 +595,14 @@ export async function packProjectFolderArchive(
   try {
     writeFileDurableSync(stageFilePath, encodedBytes);
     const readback = readFileSync(stageFilePath);
-    if (readback.byteLength !== encodedBytes.byteLength || sha256Hex(readback) !== archiveDigestSha256) {
-      throw new ArchiveExportError('ARCHIVE_SOURCE_DAMAGED', 'Staged archive readback verification failed');
+    if (
+      readback.byteLength !== encodedBytes.byteLength ||
+      sha256Hex(readback) !== archiveDigestSha256
+    ) {
+      throw new ArchiveExportError(
+        'ARCHIVE_SOURCE_DAMAGED',
+        'Staged archive readback verification failed',
+      );
     }
     if (!options.overwrite && lstatIfExists(canonicalArchivePath) !== null) {
       throw new ArchiveExportError(
@@ -636,9 +638,11 @@ export async function packProjectFolderArchive(
  * future caller naively joins this name onto a filesystem path. */
 function sanitizeFileNameSegment(value: string): string {
   const withoutControlChars = [...value].filter((char) => char.charCodeAt(0) > 0x1f).join('');
-  const cleaned = withoutControlChars
-    .replace(/[/\\<>:"|?*]+/g, '_')
-    .replace(/\.\.+/g, '_');
-  return cleaned.trim().replace(/[. ]+$/u, '').slice(0, 200) || 'asset';
+  const cleaned = withoutControlChars.replace(/[/\\<>:"|?*]+/g, '_').replace(/\.\.+/g, '_');
+  return (
+    cleaned
+      .trim()
+      .replace(/[. ]+$/u, '')
+      .slice(0, 200) || 'asset'
+  );
 }
-

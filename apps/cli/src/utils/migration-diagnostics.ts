@@ -34,32 +34,51 @@ const ACTIONS = new Set([
 ]);
 
 export interface MigrationDiagnostics {
-  readonly recovery?: { readonly operation: 'migration' | 'rollback' | 'media-resolution'; readonly action: string };
+  readonly recovery?: {
+    readonly operation: 'migration' | 'rollback' | 'media-resolution';
+    readonly action: string;
+  };
   readonly backup?: { readonly manifestSha256: string };
 }
 
 function object(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
-    ? value as Record<string, unknown> : undefined;
+    ? (value as Record<string, unknown>)
+    : undefined;
 }
 
-export function migrationDiagnostics(value: unknown, fallbackOperation?: 'migration' | 'rollback'): MigrationDiagnostics {
+export function migrationDiagnostics(
+  value: unknown,
+  fallbackOperation?: 'migration' | 'rollback',
+): MigrationDiagnostics {
   const input = object(value);
   const recovery = object(input?.recovery);
   const backup = object(input?.backup);
   const operationId = recovery?.operationId;
   // Machine envelopes receive already normalized diagnostics; validate them again.
-  const operation = recovery?.operation === 'migration' || recovery?.operation === 'rollback' || recovery?.operation === 'media-resolution'
-    ? recovery.operation
-    : operationId === 'legacy-migration-rollback' ? 'rollback'
-      : operationId === 'legacy-media-resolution' ? 'media-resolution'
-        : typeof operationId === 'string' && /^[a-f0-9]{64}$/u.test(operationId) ? 'migration'
-          : recovery === undefined ? undefined : fallbackOperation;
-  const action = typeof recovery?.action === 'string' && ACTIONS.has(recovery.action)
-    ? recovery.action : 'Inspect the project and backup before retrying.';
+  const operation =
+    recovery?.operation === 'migration' ||
+    recovery?.operation === 'rollback' ||
+    recovery?.operation === 'media-resolution'
+      ? recovery.operation
+      : operationId === 'legacy-migration-rollback'
+        ? 'rollback'
+        : operationId === 'legacy-media-resolution'
+          ? 'media-resolution'
+          : typeof operationId === 'string' && /^[a-f0-9]{64}$/u.test(operationId)
+            ? 'migration'
+            : recovery === undefined
+              ? undefined
+              : fallbackOperation;
+  const action =
+    typeof recovery?.action === 'string' && ACTIONS.has(recovery.action)
+      ? recovery.action
+      : 'Inspect the project and backup before retrying.';
   const digest = backup?.manifestSha256;
   return {
     ...(operation === undefined ? {} : { recovery: { operation, action } }),
-    ...(typeof digest === 'string' && /^[a-f0-9]{64}$/u.test(digest) ? { backup: { manifestSha256: digest } } : {}),
+    ...(typeof digest === 'string' && /^[a-f0-9]{64}$/u.test(digest)
+      ? { backup: { manifestSha256: digest } }
+      : {}),
   };
 }

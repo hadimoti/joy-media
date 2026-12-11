@@ -3,19 +3,13 @@ import { Fragment, act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  SIGN_IN_WAIT_MS,
-  createConnectionDescriptor,
-} from '@joy-media/provider-sdk';
+import { SIGN_IN_WAIT_MS, createConnectionDescriptor } from '@joy-media/provider-sdk';
 import { DEFAULT_AGENT_POLICY } from './agent-policy-settings.js';
 import { AppDialogHost } from './AppDialogs.js';
 import { JoyAgentSettingsDialog } from './JoyAgentSettingsDialog.js';
 import { ProviderSignInPanel } from './ProviderSignInPanel.js';
 import type { JoyAgentEngineClient } from './joy-agent/engine-client.js';
-import {
-  AgentRunUsageLedger,
-  TransferControlGuard,
-} from './joy-agent/transfer-controls.js';
+import { AgentRunUsageLedger, TransferControlGuard } from './joy-agent/transfer-controls.js';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -834,8 +828,12 @@ describe('ProviderSignInPanel', () => {
     expect(desktopHub).not.toBeNull();
     expect(desktopHub?.getAttribute('dir')).toBe('ltr');
     expect(desktopHub?.textContent).toContain('Local loopback model runtime');
-    expect(container.querySelector('section[aria-label="Transfer controls and privacy"]')).not.toBeNull();
-    expect(container.querySelector('section[aria-label="Per-run usage and cost ledger"]')).not.toBeNull();
+    expect(
+      container.querySelector('section[aria-label="Transfer controls and privacy"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('section[aria-label="Per-run usage and cost ledger"]'),
+    ).not.toBeNull();
 
     // Toggle full-original transfer opt-in then revoke inside live dialog wiring
     const transferOptIn = container.querySelector<HTMLInputElement>(
@@ -853,9 +851,9 @@ describe('ProviderSignInPanel', () => {
     ].find((b) => b.textContent?.trim() === 'Revoke transfer consent');
     expect(revokeBtn).toBeDefined();
     await act(async () => revokeBtn?.click());
-    expect(container.querySelector('section[aria-label="Transfer controls and privacy"]')?.textContent).toContain(
-      'Transfer consent revoked',
-    );
+    expect(
+      container.querySelector('section[aria-label="Transfer controls and privacy"]')?.textContent,
+    ).toContain('Transfer consent revoked');
 
     // 2. Web / non-desktop host (window present without joyDesktop) inside JoyAgentSettingsDialog
     await act(async () => root?.unmount());

@@ -235,26 +235,33 @@ function seed(store: SqliteProjectHeadStore): string {
 }
 
 describe('SQLite command head writer', () => {
-
   it('R4-04 clears reused attribution on failure and an ignoring fake commit', () => {
     withStores((first) => {
       const command = envelope(seed(first), { type: 'agent', id: 'Agent' });
       const firstAttribution: { disposition?: 'new' | 'replay' } = {};
       const receipt = executeSqliteProjectCommand(first, command, firstAttribution);
       expect(firstAttribution.disposition).toBe('new');
-      expect(() => executeSqliteProjectCommand(first, { ...command, requestId: 'r4-stale' }, firstAttribution)).toThrow();
+      expect(() =>
+        executeSqliteProjectCommand(first, { ...command, requestId: 'r4-stale' }, firstAttribution),
+      ).toThrow();
       expect(firstAttribution.disposition).toBeUndefined();
       const replayAttribution: { disposition?: 'new' | 'replay' } = {};
       expect(executeSqliteProjectCommand(first, command, replayAttribution)).toEqual(receipt);
       expect(replayAttribution.disposition).toBe('replay');
-      const next = { ...envelope(receipt.resultingRevision, { type: 'agent', id: 'Other' }), requestId: 'attr-unattributed-request' };
+      const next = {
+        ...envelope(receipt.resultingRevision, { type: 'agent', id: 'Other' }),
+        requestId: 'attr-unattributed-request',
+      };
       const fake = {
-        readHead: first.readHead.bind(first), readUndoHead: first.readUndoHead.bind(first),
+        readHead: first.readHead.bind(first),
+        readUndoHead: first.readUndoHead.bind(first),
         readGuardedOperationReceipt: first.readGuardedOperationReceipt.bind(first),
         readCommandHistory: first.readCommandHistory.bind(first),
         adoptLegacyCommandHistory: first.adoptLegacyCommandHistory.bind(first),
-        commitWithUndo: (request: Parameters<typeof first.commitWithUndo>[0], history?: Parameters<typeof first.commitWithUndo>[1]) =>
-          first.commitWithUndo(request, history),
+        commitWithUndo: (
+          request: Parameters<typeof first.commitWithUndo>[0],
+          history?: Parameters<typeof first.commitWithUndo>[1],
+        ) => first.commitWithUndo(request, history),
       };
       const unknown: { disposition?: 'new' | 'replay' } = { disposition: 'new' };
       executeSqliteProjectCommand(fake, next, unknown);
@@ -267,10 +274,16 @@ describe('SQLite command head writer', () => {
     withStores((first, _second, filePath) => {
       const base = seed(first);
       const command: CommandEnvelope = {
-        projectId: PROJECT_ID, expectedRevision: base, requestId: 'cli-color',
-        actor: { type: 'agent', id: 'joy-cli' }, command: {
-          type: 'timeline.setTrackLabelColor', payload: {
-            compositionId: 'root', trackId: 'track-0', labelColor: 'forest',
+        projectId: PROJECT_ID,
+        expectedRevision: base,
+        requestId: 'cli-color',
+        actor: { type: 'agent', id: 'joy-cli' },
+        command: {
+          type: 'timeline.setTrackLabelColor',
+          payload: {
+            compositionId: 'root',
+            trackId: 'track-0',
+            labelColor: 'forest',
           },
         },
       };
@@ -279,34 +292,78 @@ describe('SQLite command head writer', () => {
       const root = current.timeline.compositions.root!;
       const snapshot: ProjectDocumentBundle = {
         ...current,
-        timeline: { ...current.timeline, compositions: { ...current.timeline.compositions, root: {
-          ...root, tracks: root.tracks.map(track => track.id === 'track-1'
-            ? { ...track, labelColor: 'rose' as const } : track),
-        } } },
-        visual: { ...current.visual, timelineTrackDeck: { schemaVersion: 1, rows: [{
-          compositionId: 'root', trackId: 'track-1', family: 'visual', name: 'Track 1',
-          order: 1, enabled: true, locked: false, labelColor: 'rose',
-        }] } },
+        timeline: {
+          ...current.timeline,
+          compositions: {
+            ...current.timeline.compositions,
+            root: {
+              ...root,
+              tracks: root.tracks.map((track) =>
+                track.id === 'track-1' ? { ...track, labelColor: 'rose' as const } : track,
+              ),
+            },
+          },
+        },
+        visual: {
+          ...current.visual,
+          timelineTrackDeck: {
+            schemaVersion: 1,
+            rows: [
+              {
+                compositionId: 'root',
+                trackId: 'track-1',
+                family: 'visual',
+                name: 'Track 1',
+                order: 1,
+                enabled: true,
+                locked: false,
+                labelColor: 'rose',
+              },
+            ],
+          },
+        },
       };
-      const saveRequest = { projectId: PROJECT_ID, expectedRevision: applied.resultingRevision,
-        requestKey: 'desktop-save', policyDigest: 'desktop-editor-authority-v1',
-        operationDigest: 'desktop-editor-snapshot-v1', bundle: snapshot };
+      const saveRequest = {
+        projectId: PROJECT_ID,
+        expectedRevision: applied.resultingRevision,
+        requestKey: 'desktop-save',
+        policyDigest: 'desktop-editor-authority-v1',
+        operationDigest: 'desktop-editor-snapshot-v1',
+        bundle: snapshot,
+      };
       const saved = first.commit(saveRequest);
       expect(first.commit(saveRequest)).toEqual(saved);
       const reopened = new SqliteProjectHeadStore(filePath);
       try {
-        const undoRequest = { projectId: PROJECT_ID, expectedRevision: saved.resultingRevision,
-          requestId: 'undo-color', actor: command.actor };
+        const undoRequest = {
+          projectId: PROJECT_ID,
+          expectedRevision: saved.resultingRevision,
+          requestId: 'undo-color',
+          actor: command.actor,
+        };
         const undone = undoSqliteProjectCommand(reopened, undoRequest);
-        expect(reopened.readHead(PROJECT_ID)!.bundle.timeline.compositions.root!.tracks.map(track => track.labelColor))
-          .toEqual([undefined, 'rose']);
-        expect(reopened.readHead(PROJECT_ID)!.bundle.visual.timelineTrackDeck!.rows[0]!.labelColor).toBe('rose');
+        expect(
+          reopened
+            .readHead(PROJECT_ID)!
+            .bundle.timeline.compositions.root!.tracks.map((track) => track.labelColor),
+        ).toEqual([undefined, 'rose']);
+        expect(
+          reopened.readHead(PROJECT_ID)!.bundle.visual.timelineTrackDeck!.rows[0]!.labelColor,
+        ).toBe('rose');
         expect(undoSqliteProjectCommand(reopened, undoRequest)).toEqual(undone);
-        const redone = redoSqliteProjectCommand(reopened, { ...undoRequest,
-          expectedRevision: undone.resultingRevision, requestId: 'redo-color' });
-        expect(reopened.readHead(PROJECT_ID)).toMatchObject({ revision: redone.resultingRevision, bundle: snapshot });
+        const redone = redoSqliteProjectCommand(reopened, {
+          ...undoRequest,
+          expectedRevision: undone.resultingRevision,
+          requestId: 'redo-color',
+        });
+        expect(reopened.readHead(PROJECT_ID)).toMatchObject({
+          revision: redone.resultingRevision,
+          bundle: snapshot,
+        });
         expect(executeSqliteProjectCommand(reopened, command)).toEqual(applied);
-      } finally { reopened.close(); }
+      } finally {
+        reopened.close();
+      }
     });
   });
 
@@ -314,33 +371,67 @@ describe('SQLite command head writer', () => {
     withStores((store) => {
       const base = seed(store);
       const actor = { type: 'agent', id: 'joy-cli' } as const;
-      const apply = (revision: string, trackId: string, requestId: string) => executeSqliteProjectCommand(store, {
-        projectId: PROJECT_ID, expectedRevision: revision, requestId, actor,
-        command: { type: 'timeline.setTrackLabelColor', payload: {
-          compositionId: 'root', trackId, labelColor: 'forest',
-        } },
-      });
+      const apply = (revision: string, trackId: string, requestId: string) =>
+        executeSqliteProjectCommand(store, {
+          projectId: PROJECT_ID,
+          expectedRevision: revision,
+          requestId,
+          actor,
+          command: {
+            type: 'timeline.setTrackLabelColor',
+            payload: {
+              compositionId: 'root',
+              trackId,
+              labelColor: 'forest',
+            },
+          },
+        });
       const first = apply(base, 'track-0', 'first-color');
       const second = apply(first.resultingRevision, 'track-1', 'second-color');
-      const undoneSecond = undoSqliteProjectCommand(store, { projectId: PROJECT_ID,
-        expectedRevision: second.resultingRevision, requestId: 'undo-second', actor });
+      const undoneSecond = undoSqliteProjectCommand(store, {
+        projectId: PROJECT_ID,
+        expectedRevision: second.resultingRevision,
+        requestId: 'undo-second',
+        actor,
+      });
       const old = store.readHead(PROJECT_ID)!.bundle;
-      const saved = store.commit({ projectId: PROJECT_ID, expectedRevision: undoneSecond.resultingRevision,
-        requestKey: 'desktop-branch-save', policyDigest: 'desktop-editor-authority-v1',
+      const saved = store.commit({
+        projectId: PROJECT_ID,
+        expectedRevision: undoneSecond.resultingRevision,
+        requestKey: 'desktop-branch-save',
+        policyDigest: 'desktop-editor-authority-v1',
         operationDigest: 'desktop-editor-snapshot-v1',
-        bundle: { ...old, visual: { ...old.visual, title: 'Human title' } } });
-      const redo = redoSqliteProjectCommand(store, { projectId: PROJECT_ID,
-        expectedRevision: saved.resultingRevision, requestId: 'redo-second', actor });
-      expect(store.readHead(PROJECT_ID)!.bundle.timeline.compositions.root!.tracks.map(track => track.labelColor))
-        .toEqual(['forest', 'forest']);
-      const undoAgain = undoSqliteProjectCommand(store, { projectId: PROJECT_ID,
-        expectedRevision: redo.resultingRevision, requestId: 'undo-second-again', actor });
-      const undoFirst = undoSqliteProjectCommand(store, { projectId: PROJECT_ID,
-        expectedRevision: undoAgain.resultingRevision, requestId: 'undo-first', actor });
+        bundle: { ...old, visual: { ...old.visual, title: 'Human title' } },
+      });
+      const redo = redoSqliteProjectCommand(store, {
+        projectId: PROJECT_ID,
+        expectedRevision: saved.resultingRevision,
+        requestId: 'redo-second',
+        actor,
+      });
+      expect(
+        store
+          .readHead(PROJECT_ID)!
+          .bundle.timeline.compositions.root!.tracks.map((track) => track.labelColor),
+      ).toEqual(['forest', 'forest']);
+      const undoAgain = undoSqliteProjectCommand(store, {
+        projectId: PROJECT_ID,
+        expectedRevision: redo.resultingRevision,
+        requestId: 'undo-second-again',
+        actor,
+      });
+      const undoFirst = undoSqliteProjectCommand(store, {
+        projectId: PROJECT_ID,
+        expectedRevision: undoAgain.resultingRevision,
+        requestId: 'undo-first',
+        actor,
+      });
       const head = store.readHead(PROJECT_ID)!;
       expect(head.revision).toBe(undoFirst.resultingRevision);
       expect(head.bundle.visual.title).toBe('Human title');
-      expect(head.bundle.timeline.compositions.root!.tracks.map(track => track.labelColor)).toEqual([undefined, undefined]);
+      expect(
+        head.bundle.timeline.compositions.root!.tracks.map((track) => track.labelColor),
+      ).toEqual([undefined, undefined]);
     });
   });
 
@@ -348,68 +439,155 @@ describe('SQLite command head writer', () => {
     withStores((store, _second, filePath) => {
       const base = seed(store);
       const actor = { type: 'agent', id: 'joy-cli' } as const;
-      const original: CommandEnvelope = { projectId: PROJECT_ID, expectedRevision: base,
-        requestId: 'cli-overlap', actor, command: { type: 'timeline.setTrackLabelColor',
-          payload: { compositionId: 'root', trackId: 'track-0', labelColor: 'forest' } } };
+      const original: CommandEnvelope = {
+        projectId: PROJECT_ID,
+        expectedRevision: base,
+        requestId: 'cli-overlap',
+        actor,
+        command: {
+          type: 'timeline.setTrackLabelColor',
+          payload: { compositionId: 'root', trackId: 'track-0', labelColor: 'forest' },
+        },
+      };
       const applied = executeSqliteProjectCommand(store, original);
       const current = store.readHead(PROJECT_ID)!.bundle;
       const root = current.timeline.compositions.root!;
-      const saved = store.commit({ projectId: PROJECT_ID, expectedRevision: applied.resultingRevision,
-        requestKey: 'desktop-overlap', policyDigest: 'desktop-editor-authority-v1',
-        operationDigest: 'desktop-editor-snapshot-v1', bundle: { ...current, timeline: {
-          ...current.timeline, compositions: { ...current.timeline.compositions, root: { ...root,
-            tracks: root.tracks.map(track => track.id === 'track-0' ? { ...track, labelColor: 'rose' as const } : track),
-          } },
-        } } });
+      const saved = store.commit({
+        projectId: PROJECT_ID,
+        expectedRevision: applied.resultingRevision,
+        requestKey: 'desktop-overlap',
+        policyDigest: 'desktop-editor-authority-v1',
+        operationDigest: 'desktop-editor-snapshot-v1',
+        bundle: {
+          ...current,
+          timeline: {
+            ...current.timeline,
+            compositions: {
+              ...current.timeline.compositions,
+              root: {
+                ...root,
+                tracks: root.tracks.map((track) =>
+                  track.id === 'track-0' ? { ...track, labelColor: 'rose' as const } : track,
+                ),
+              },
+            },
+          },
+        },
+      });
       const before = store.readHead(PROJECT_ID);
-      expect(() => undoSqliteProjectCommand(store, { projectId: PROJECT_ID,
-        expectedRevision: saved.resultingRevision, requestId: 'undo-overlap', actor }))
-        .toThrowError(expect.objectContaining({ code: 'COMMAND_HISTORY_EMPTY' }));
+      expect(() =>
+        undoSqliteProjectCommand(store, {
+          projectId: PROJECT_ID,
+          expectedRevision: saved.resultingRevision,
+          requestId: 'undo-overlap',
+          actor,
+        }),
+      ).toThrowError(expect.objectContaining({ code: 'COMMAND_HISTORY_EMPTY' }));
       expect(store.readHead(PROJECT_ID)).toEqual(before);
       expect(executeSqliteProjectCommand(store, original)).toEqual(applied);
-      expect(() => undoSqliteProjectCommand(store, { projectId: PROJECT_ID,
-        expectedRevision: applied.resultingRevision, requestId: 'undo-stale', actor }))
-        .toThrowError(expect.objectContaining({ code: 'PROJECT_HEAD_STALE' }));
-      expect(store.readHead(PROJECT_ID)!.bundle.timeline.compositions.root!.tracks[0]!.labelColor).toBe('rose');
+      expect(() =>
+        undoSqliteProjectCommand(store, {
+          projectId: PROJECT_ID,
+          expectedRevision: applied.resultingRevision,
+          requestId: 'undo-stale',
+          actor,
+        }),
+      ).toThrowError(expect.objectContaining({ code: 'PROJECT_HEAD_STALE' }));
+      expect(
+        store.readHead(PROJECT_ID)!.bundle.timeline.compositions.root!.tracks[0]!.labelColor,
+      ).toBe('rose');
       const reader = new DatabaseSync(filePath, { readOnly: true });
       try {
-        expect(reader.prepare('SELECT COUNT(*) AS count FROM project_head_command_history WHERE project_id = ?')
-          .get(PROJECT_ID)?.['count']).toBe(1);
-      } finally { reader.close(); }
-      expect(store.readCommandHistory(PROJECT_ID, applied.resultingRevision, 'undo')).toBeUndefined();
-      const reverted = store.commit({ projectId: PROJECT_ID, expectedRevision: saved.resultingRevision,
-        requestKey: 'desktop-revert', policyDigest: 'desktop-editor-authority-v1',
-        operationDigest: 'desktop-editor-snapshot-v1', bundle: current });
-      expect(store.readCommandHistory(PROJECT_ID, reverted.resultingRevision, 'undo')).toBeUndefined();
-      expect(store.readCommandHistory(PROJECT_ID, applied.resultingRevision, 'undo')).toBeUndefined();
+        expect(
+          reader
+            .prepare(
+              'SELECT COUNT(*) AS count FROM project_head_command_history WHERE project_id = ?',
+            )
+            .get(PROJECT_ID)?.['count'],
+        ).toBe(1);
+      } finally {
+        reader.close();
+      }
+      expect(
+        store.readCommandHistory(PROJECT_ID, applied.resultingRevision, 'undo'),
+      ).toBeUndefined();
+      const reverted = store.commit({
+        projectId: PROJECT_ID,
+        expectedRevision: saved.resultingRevision,
+        requestKey: 'desktop-revert',
+        policyDigest: 'desktop-editor-authority-v1',
+        operationDigest: 'desktop-editor-snapshot-v1',
+        bundle: current,
+      });
+      expect(
+        store.readCommandHistory(PROJECT_ID, reverted.resultingRevision, 'undo'),
+      ).toBeUndefined();
+      expect(
+        store.readCommandHistory(PROJECT_ID, applied.resultingRevision, 'undo'),
+      ).toBeUndefined();
     });
   });
 
   it('does not carry history across reordered track identities or malformed stored commands', () => {
-    for (const mode of ['reordered', 'malformed'] as const) withStores((store, _second, filePath) => {
-      const base = seed(store);
-      const actor = { type: 'agent', id: 'joy-cli' } as const;
-      const applied = executeSqliteProjectCommand(store, { projectId: PROJECT_ID, expectedRevision: base,
-        requestId: 'color', actor, command: { type: 'timeline.setTrackLabelColor',
-          payload: { compositionId: 'root', trackId: 'track-0', labelColor: 'forest' } } });
-      if (mode === 'malformed') {
-        const database = new DatabaseSync(filePath);
-        try { database.prepare('UPDATE project_head_command_history SET inverse_json = ? WHERE project_id = ?')
-          .run('{bad-json', PROJECT_ID); } finally { database.close(); }
-      }
-      const current = store.readHead(PROJECT_ID)!.bundle;
-      const root = current.timeline.compositions.root!;
-      const snapshot = mode === 'reordered' ? { ...current, timeline: { ...current.timeline,
-        compositions: { ...current.timeline.compositions, root: { ...root, tracks: [...root.tracks].reverse() } } } }
-        : { ...current, visual: { ...current.visual, title: 'Human title' } };
-      const saved = store.commit({ projectId: PROJECT_ID, expectedRevision: applied.resultingRevision,
-        requestKey: 'desktop-fenced', policyDigest: 'desktop-editor-authority-v1',
-        operationDigest: 'desktop-editor-snapshot-v1', bundle: snapshot });
-      expect(() => undoSqliteProjectCommand(store, { projectId: PROJECT_ID,
-        expectedRevision: saved.resultingRevision, requestId: 'undo-fenced', actor }))
-        .toThrowError(expect.objectContaining({ code: 'COMMAND_HISTORY_EMPTY' }));
-      expect(store.readHead(PROJECT_ID)!.bundle).toEqual(snapshot);
-    });
+    for (const mode of ['reordered', 'malformed'] as const)
+      withStores((store, _second, filePath) => {
+        const base = seed(store);
+        const actor = { type: 'agent', id: 'joy-cli' } as const;
+        const applied = executeSqliteProjectCommand(store, {
+          projectId: PROJECT_ID,
+          expectedRevision: base,
+          requestId: 'color',
+          actor,
+          command: {
+            type: 'timeline.setTrackLabelColor',
+            payload: { compositionId: 'root', trackId: 'track-0', labelColor: 'forest' },
+          },
+        });
+        if (mode === 'malformed') {
+          const database = new DatabaseSync(filePath);
+          try {
+            database
+              .prepare(
+                'UPDATE project_head_command_history SET inverse_json = ? WHERE project_id = ?',
+              )
+              .run('{bad-json', PROJECT_ID);
+          } finally {
+            database.close();
+          }
+        }
+        const current = store.readHead(PROJECT_ID)!.bundle;
+        const root = current.timeline.compositions.root!;
+        const snapshot =
+          mode === 'reordered'
+            ? {
+                ...current,
+                timeline: {
+                  ...current.timeline,
+                  compositions: {
+                    ...current.timeline.compositions,
+                    root: { ...root, tracks: [...root.tracks].reverse() },
+                  },
+                },
+              }
+            : { ...current, visual: { ...current.visual, title: 'Human title' } };
+        const saved = store.commit({
+          projectId: PROJECT_ID,
+          expectedRevision: applied.resultingRevision,
+          requestKey: 'desktop-fenced',
+          policyDigest: 'desktop-editor-authority-v1',
+          operationDigest: 'desktop-editor-snapshot-v1',
+          bundle: snapshot,
+        });
+        expect(() =>
+          undoSqliteProjectCommand(store, {
+            projectId: PROJECT_ID,
+            expectedRevision: saved.resultingRevision,
+            requestId: 'undo-fenced',
+            actor,
+          }),
+        ).toThrowError(expect.objectContaining({ code: 'COMMAND_HISTORY_EMPTY' }));
+        expect(store.readHead(PROJECT_ID)!.bundle).toEqual(snapshot);
+      });
   });
 
   it('resolves a fresh retained snapshot lineage despite many older receipts and rejects ambiguity', () => {
@@ -421,20 +599,61 @@ describe('SQLite command head writer', () => {
           (project_id, request_key_digest, base_revision, input_digest, policy_digest_hash,
            operation_digest_hash, resulting_revision) VALUES (?, ?, ?, ?, ?, ?, ?)`);
         for (let index = 0; index < 260; index += 1)
-          insert.run(PROJECT_ID, `fixture-key-${index}`, 'unrelated-base', 'input', 'policy', 'operation', `unrelated-${index}`);
+          insert.run(
+            PROJECT_ID,
+            `fixture-key-${index}`,
+            'unrelated-base',
+            'input',
+            'policy',
+            'operation',
+            `unrelated-${index}`,
+          );
         const actor = { type: 'agent', id: 'joy-cli' } as const;
-        const applied = executeSqliteProjectCommand(store, { projectId: PROJECT_ID, expectedRevision: base,
-          requestId: 'cli-lineage', actor, command: { type: 'timeline.setTrackLabelColor',
-            payload: { compositionId: 'root', trackId: 'track-0', labelColor: 'forest' } } });
+        const applied = executeSqliteProjectCommand(store, {
+          projectId: PROJECT_ID,
+          expectedRevision: base,
+          requestId: 'cli-lineage',
+          actor,
+          command: {
+            type: 'timeline.setTrackLabelColor',
+            payload: { compositionId: 'root', trackId: 'track-0', labelColor: 'forest' },
+          },
+        });
         const current = store.readHead(PROJECT_ID)!.bundle;
-        const saved = store.commit({ projectId: PROJECT_ID, expectedRevision: applied.resultingRevision,
-          requestKey: 'desktop-lineage', policyDigest: 'desktop-editor-authority-v1',
+        const saved = store.commit({
+          projectId: PROJECT_ID,
+          expectedRevision: applied.resultingRevision,
+          requestKey: 'desktop-lineage',
+          policyDigest: 'desktop-editor-authority-v1',
           operationDigest: 'desktop-editor-snapshot-v1',
-          bundle: { ...current, visual: { ...current.visual, title: 'Human title' } } });
-        expect(store.hasRetainedDesktopSnapshotLineage(PROJECT_ID, applied.resultingRevision, saved.resultingRevision)).toBe(true);
-        insert.run(PROJECT_ID, 'fixture-duplicate', applied.resultingRevision, 'input', 'policy', 'operation', saved.resultingRevision);
-        expect(store.hasRetainedDesktopSnapshotLineage(PROJECT_ID, applied.resultingRevision, saved.resultingRevision)).toBe(false);
-      } finally { database.close(); }
+          bundle: { ...current, visual: { ...current.visual, title: 'Human title' } },
+        });
+        expect(
+          store.hasRetainedDesktopSnapshotLineage(
+            PROJECT_ID,
+            applied.resultingRevision,
+            saved.resultingRevision,
+          ),
+        ).toBe(true);
+        insert.run(
+          PROJECT_ID,
+          'fixture-duplicate',
+          applied.resultingRevision,
+          'input',
+          'policy',
+          'operation',
+          saved.resultingRevision,
+        );
+        expect(
+          store.hasRetainedDesktopSnapshotLineage(
+            PROJECT_ID,
+            applied.resultingRevision,
+            saved.resultingRevision,
+          ),
+        ).toBe(false);
+      } finally {
+        database.close();
+      }
     });
   });
 
@@ -446,11 +665,22 @@ describe('SQLite command head writer', () => {
       expect(lost).toMatchObject({ code: 74, stdout: '' });
       const saved = first.readHead(PROJECT_ID)!;
       expect(saved.revision).not.toBe(revision);
-      const recovered = await processFixture(['recover-readonly', filePath, JSON.stringify(command)]);
+      const recovered = await processFixture([
+        'recover-readonly',
+        filePath,
+        JSON.stringify(command),
+      ]);
       expect(recovered.code).toBe(0);
-      expect(JSON.parse(recovered.stdout)).toEqual({ projectId: PROJECT_ID, baseRevision: revision,
-        resultingRevision: saved.revision });
-      const absent = await processFixture(['recover-readonly', filePath, JSON.stringify({ ...command, requestId: 'missing' })]);
+      expect(JSON.parse(recovered.stdout)).toEqual({
+        projectId: PROJECT_ID,
+        baseRevision: revision,
+        resultingRevision: saved.revision,
+      });
+      const absent = await processFixture([
+        'recover-readonly',
+        filePath,
+        JSON.stringify({ ...command, requestId: 'missing' }),
+      ]);
       expect(absent.code).toBe(0);
       expect(absent.stdout.trim()).toBe('undefined');
       expect(first.readHead(PROJECT_ID)).toEqual(saved);
@@ -470,12 +700,24 @@ describe('SQLite command head writer', () => {
       try {
         expect(readExactSqliteProjectCommandReceipt(reader, command)).toEqual(receipt);
         expect(readExactSqliteProjectCommandReceipt(reader, absent)).toBeUndefined();
-        expect(() => readExactSqliteProjectCommandReceipt(reader, { ...command,
-          command: { type: 'timeline.renameTrack', payload: { compositionId: 'root', trackId: 'track-0', newName: 'changed' } },
-        })).toThrow(ProjectHeadRequestConflictError);
-        expect(() => readExactSqliteProjectCommandReceipt(reader, { ...command, expectedRevision: 'different' }))
-          .toThrow(ProjectHeadRequestConflictError);
-      } finally { reader.close(); }
+        expect(() =>
+          readExactSqliteProjectCommandReceipt(reader, {
+            ...command,
+            command: {
+              type: 'timeline.renameTrack',
+              payload: { compositionId: 'root', trackId: 'track-0', newName: 'changed' },
+            },
+          }),
+        ).toThrow(ProjectHeadRequestConflictError);
+        expect(() =>
+          readExactSqliteProjectCommandReceipt(reader, {
+            ...command,
+            expectedRevision: 'different',
+          }),
+        ).toThrow(ProjectHeadRequestConflictError);
+      } finally {
+        reader.close();
+      }
       expect(first.readHead(PROJECT_ID)).toEqual(after);
     });
   });
@@ -483,51 +725,116 @@ describe('SQLite command head writer', () => {
   it('keeps the saved track deck reversible across replay, undo, redo, and reopen', () => {
     withStores((first, _second, filePath) => {
       const original = bundle();
-      const deck = { schemaVersion: 1 as const, rows: [{
-        compositionId: 'root', trackId: 'track-0', family: 'visual' as const,
-        name: 'Track', order: 0, enabled: true, locked: false,
-      }] };
+      const deck = {
+        schemaVersion: 1 as const,
+        rows: [
+          {
+            compositionId: 'root',
+            trackId: 'track-0',
+            family: 'visual' as const,
+            name: 'Track',
+            order: 0,
+            enabled: true,
+            locked: false,
+          },
+        ],
+      };
       const initial = { ...original, visual: { ...original.visual, timelineTrackDeck: deck } };
-      const revision = first.commit({ projectId: PROJECT_ID, expectedRevision: null, requestKey: 'seed',
-        policyDigest: 'fixture', operationDigest: 'fixture', bundle: initial }).resultingRevision;
-      const command: CommandEnvelope = { projectId: PROJECT_ID, expectedRevision: revision,
-        requestId: 'color', actor: { type: 'human', id: 'desktop' },
-        command: { type: 'timeline.setTrackLabelColor', payload: {
-          compositionId: 'root', trackId: 'track-0', labelColor: 'forest',
-        } } };
+      const revision = first.commit({
+        projectId: PROJECT_ID,
+        expectedRevision: null,
+        requestKey: 'seed',
+        policyDigest: 'fixture',
+        operationDigest: 'fixture',
+        bundle: initial,
+      }).resultingRevision;
+      const command: CommandEnvelope = {
+        projectId: PROJECT_ID,
+        expectedRevision: revision,
+        requestId: 'color',
+        actor: { type: 'human', id: 'desktop' },
+        command: {
+          type: 'timeline.setTrackLabelColor',
+          payload: {
+            compositionId: 'root',
+            trackId: 'track-0',
+            labelColor: 'forest',
+          },
+        },
+      };
       const applied = executeSqliteProjectCommand(first, command);
-      expect(first.readHead(PROJECT_ID)!.bundle.visual.timelineTrackDeck!.rows[0]!.labelColor).toBe('forest');
+      expect(first.readHead(PROJECT_ID)!.bundle.visual.timelineTrackDeck!.rows[0]!.labelColor).toBe(
+        'forest',
+      );
       expect(executeSqliteProjectCommand(first, command)).toEqual(applied);
-      const undo = { projectId: PROJECT_ID, expectedRevision: applied.resultingRevision,
-        requestId: 'undo-color', actor: command.actor };
+      const undo = {
+        projectId: PROJECT_ID,
+        expectedRevision: applied.resultingRevision,
+        requestId: 'undo-color',
+        actor: command.actor,
+      };
       const undone = undoSqliteProjectCommand(first, undo);
       expect(first.readHead(PROJECT_ID)!.bundle).toEqual(initial);
       const redo = { ...undo, expectedRevision: undone.resultingRevision, requestId: 'redo-color' };
       const redone = redoSqliteProjectCommand(first, redo);
       const reopened = new SqliteProjectHeadStore(filePath);
       try {
-        expect(reopened.readHead(PROJECT_ID)!.bundle.visual.timelineTrackDeck!.rows[0]!.labelColor).toBe('forest');
+        expect(
+          reopened.readHead(PROJECT_ID)!.bundle.visual.timelineTrackDeck!.rows[0]!.labelColor,
+        ).toBe('forest');
         expect(executeSqliteProjectCommand(reopened, command)).toEqual(applied);
         expect(redoSqliteProjectCommand(reopened, redo)).toEqual(redone);
-      } finally { reopened.close(); }
+      } finally {
+        reopened.close();
+      }
     });
   });
 
-
   it('refuses a color change when the visual deck disagrees with the saved timeline', () => {
-    withStores(first => {
+    withStores((first) => {
       const initial = bundle();
-      const visual = { ...initial.visual, timelineTrackDeck: { schemaVersion: 1 as const, rows: [{
-        compositionId: 'root', trackId: 'track-0', family: 'visual' as const, name: 'Track',
-        order: 0, enabled: true, locked: false, labelColor: 'rose' as const,
-      }] } };
-      const base = first.commit({ projectId: PROJECT_ID, expectedRevision: null, requestKey: 'seed',
-        policyDigest: 'fixture', operationDigest: 'fixture', bundle: { ...initial, visual } }).resultingRevision;
-      expect(() => executeSqliteProjectCommand(first, { projectId: PROJECT_ID, expectedRevision: base,
-        requestId: 'color-conflict', actor: { type: 'human', id: 'desktop' },
-        command: { type: 'timeline.setTrackLabelColor', payload: {
-          compositionId: 'root', trackId: 'track-0', labelColor: 'forest',
-        } } })).toThrow(/representations do not agree/);
+      const visual = {
+        ...initial.visual,
+        timelineTrackDeck: {
+          schemaVersion: 1 as const,
+          rows: [
+            {
+              compositionId: 'root',
+              trackId: 'track-0',
+              family: 'visual' as const,
+              name: 'Track',
+              order: 0,
+              enabled: true,
+              locked: false,
+              labelColor: 'rose' as const,
+            },
+          ],
+        },
+      };
+      const base = first.commit({
+        projectId: PROJECT_ID,
+        expectedRevision: null,
+        requestKey: 'seed',
+        policyDigest: 'fixture',
+        operationDigest: 'fixture',
+        bundle: { ...initial, visual },
+      }).resultingRevision;
+      expect(() =>
+        executeSqliteProjectCommand(first, {
+          projectId: PROJECT_ID,
+          expectedRevision: base,
+          requestId: 'color-conflict',
+          actor: { type: 'human', id: 'desktop' },
+          command: {
+            type: 'timeline.setTrackLabelColor',
+            payload: {
+              compositionId: 'root',
+              trackId: 'track-0',
+              labelColor: 'forest',
+            },
+          },
+        }),
+      ).toThrow(/representations do not agree/);
       expect(first.readHead(PROJECT_ID)!.revision).toBe(base);
     });
   });
@@ -1123,8 +1430,12 @@ describe('SQLite command head writer', () => {
       expect(attribution.disposition).toBe('replay');
       const reader = new DatabaseSync(filePath, { readOnly: true });
       try {
-        expect(reader.prepare('SELECT COUNT(*) AS count FROM project_head_receipts').get()).toEqual({ count: 2 });
-      } finally { reader.close(); }
+        expect(reader.prepare('SELECT COUNT(*) AS count FROM project_head_receipts').get()).toEqual(
+          { count: 2 },
+        );
+      } finally {
+        reader.close();
+      }
       const undo = undoSqliteProjectCommand(first, {
         ...command,
         requestId: 'undo-race',

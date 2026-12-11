@@ -101,15 +101,15 @@ export class SqliteProjectStore<P, T> implements ProjectStore<P, T> {
   writeTransaction(projectId: string, transaction: StoredTransaction<T>): void {
     this.transaction(projectId, () => {
       this.db
-      .prepare(
-        'INSERT OR REPLACE INTO transactions (project_id, revision, payload, checksum) VALUES (?, ?, ?, ?)',
-      )
-      .run(
-        projectId,
-        transaction.revision,
-        JSON.stringify(transaction.payload),
-        transaction.checksum,
-      );
+        .prepare(
+          'INSERT OR REPLACE INTO transactions (project_id, revision, payload, checksum) VALUES (?, ?, ?, ?)',
+        )
+        .run(
+          projectId,
+          transaction.revision,
+          JSON.stringify(transaction.payload),
+          transaction.checksum,
+        );
     });
   }
 

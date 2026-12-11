@@ -9,7 +9,14 @@
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createInterface } from 'node:readline';
@@ -542,7 +549,10 @@ describe('KIT-04-T2 external-agent plugin + MCP + Desktop UI 6-step creator jour
   });
 
   afterEach(() => {
-    expect(env.externalCalls(), 'KIT-04 journey must never attempt non-loopback network egress').toEqual([]);
+    expect(
+      env.externalCalls(),
+      'KIT-04 journey must never attempt non-loopback network egress',
+    ).toEqual([]);
     env.cleanup();
   });
 
@@ -626,19 +636,21 @@ describe('KIT-04-T2 external-agent plugin + MCP + Desktop UI 6-step creator jour
     };
     const serverConfig = installedMcp.mcpServers['joy-media-local'];
     expect(serverConfig.command).toBe('node');
-    expect(resolve(serverConfig.args[0]!)).toBe(join(repoRoot, 'apps', 'cli', 'bin', 'joy-media.mjs'));
-    expect(readFileSync(join(pluginHome, 'skills', 'joy-media-desktop', 'SKILL.md'), 'utf8')).toContain(
-      'name: joy-media-desktop',
+    expect(resolve(serverConfig.args[0]!)).toBe(
+      join(repoRoot, 'apps', 'cli', 'bin', 'joy-media.mjs'),
     );
+    expect(
+      readFileSync(join(pluginHome, 'skills', 'joy-media-desktop', 'SKILL.md'), 'utf8'),
+    ).toContain('name: joy-media-desktop');
     expect(readFileSync(join(pluginHome, 'skills', 'joy-media-cli', 'SKILL.md'), 'utf8')).toContain(
       'name: joy-media-cli',
     );
-    expect(readFileSync(join(pluginHome, 'skills', 'joy-film-craft', 'SKILL.md'), 'utf8')).toContain(
-      'name: joy-film-craft',
-    );
-    expect(readFileSync(join(pluginHome, 'skills', 'joy-film-craft', 'NOTICE.md'), 'utf8')).toContain(
-      'Apache-2.0',
-    );
+    expect(
+      readFileSync(join(pluginHome, 'skills', 'joy-film-craft', 'SKILL.md'), 'utf8'),
+    ).toContain('name: joy-film-craft');
+    expect(
+      readFileSync(join(pluginHome, 'skills', 'joy-film-craft', 'NOTICE.md'), 'utf8'),
+    ).toContain('Apache-2.0');
 
     // Seed disposable .joyproj folder via real CLI (320x180 deterministic dimensions)
     const createRes = await env.run(
@@ -684,19 +696,45 @@ describe('KIT-04-T2 external-agent plugin + MCP + Desktop UI 6-step creator jour
     const logoShaBefore = createHash('sha256').update(logoBytes).digest('hex');
 
     const importSourceRes = await env.run(
-      ['assets', 'import', sourcePngPath, '--project', projectId, '--sqlite-path', sqlitePath, '--json'],
+      [
+        'assets',
+        'import',
+        sourcePngPath,
+        '--project',
+        projectId,
+        '--sqlite-path',
+        sqlitePath,
+        '--json',
+      ],
       { env: offlineEnv },
     );
     expect(importSourceRes.code, describeRun(importSourceRes)).toBe(0);
-    const importedSource = importSourceRes.json<{ assetId: string; revision: string; sha256: string }>();
+    const importedSource = importSourceRes.json<{
+      assetId: string;
+      revision: string;
+      sha256: string;
+    }>();
     expect(importedSource.sha256).toBe(sourceShaBefore);
 
     const importLogoRes = await env.run(
-      ['assets', 'import', logoPngPath, '--project', projectId, '--sqlite-path', sqlitePath, '--json'],
+      [
+        'assets',
+        'import',
+        logoPngPath,
+        '--project',
+        projectId,
+        '--sqlite-path',
+        sqlitePath,
+        '--json',
+      ],
       { env: offlineEnv },
     );
     expect(importLogoRes.code, describeRun(importLogoRes)).toBe(0);
-    const importedLogo = importLogoRes.json<{ assetId: string; revision: string; sha256: string }>();
+    const importedLogo = importLogoRes.json<{
+      assetId: string;
+      revision: string;
+      sha256: string;
+    }>();
     expect(importedLogo.sha256).toBe(logoShaBefore);
     currentRev = importedLogo.revision;
 
@@ -721,7 +759,9 @@ describe('KIT-04-T2 external-agent plugin + MCP + Desktop UI 6-step creator jour
             captionDocumentId: 'cap-doc-1',
           };
           const nextTracks = rootComp.tracks.map((track) =>
-            track.id === 'caption-track' ? { ...track, clips: [...track.clips, captionClip] } : track,
+            track.id === 'caption-track'
+              ? { ...track, clips: [...track.clips, captionClip] }
+              : track,
           );
           const captionCommit = store.commitWithUndo({
             projectId,
@@ -811,14 +851,20 @@ describe('KIT-04-T2 external-agent plugin + MCP + Desktop UI 6-step creator jour
       const next = queued.shift();
       if (next !== undefined) return next;
       return await new Promise<Record<string, unknown>>((resolveMsg, rejectMsg) => {
-        const timer = setTimeout(() => rejectMsg(new Error(`MCP timeout on ${method}: ${stderr}`)), 15_000);
+        const timer = setTimeout(
+          () => rejectMsg(new Error(`MCP timeout on ${method}: ${stderr}`)),
+          15_000,
+        );
         waiters.push((msg) => {
           clearTimeout(timer);
           resolveMsg(msg);
         });
       });
     };
-    const callTool = async <T extends Record<string, unknown>>(name: string, args: Record<string, unknown>) => {
+    const callTool = async <T extends Record<string, unknown>>(
+      name: string,
+      args: Record<string, unknown>,
+    ) => {
       const res = await callRpc('tools/call', { name, arguments: args });
       expect(res.error).toBeUndefined();
       const result = res.result as { isError?: boolean; content: Array<{ text: string }> };
@@ -838,7 +884,9 @@ describe('KIT-04-T2 external-agent plugin + MCP + Desktop UI 6-step creator jour
         protocolVersion: '2025-03-26',
         serverInfo: { name: 'joy-media', version: '1.1.4' },
       });
-      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
+      child.stdin.write(
+        `${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`,
+      );
       const listRes = await callRpc('tools/list', {});
       const toolNames = ((listRes.result as { tools: Array<{ name: string }> }).tools ?? []).map(
         (t) => t.name,
@@ -863,7 +911,12 @@ describe('KIT-04-T2 external-agent plugin + MCP + Desktop UI 6-step creator jour
         projectId: string;
         projectFolder: string;
         workspaceState: 'Unavailable' | 'Observed' | 'Writable' | 'Conflict';
-        uiShell: { dir: 'ltr'; appCanvasHex: '#000000'; panelSurfaceHex: '#232324'; contentDir: 'auto' };
+        uiShell: {
+          dir: 'ltr';
+          appCanvasHex: '#000000';
+          panelSurfaceHex: '#232324';
+          contentDir: 'auto';
+        };
         revision: string;
         clipCount: number;
         titleTexts: string[];
@@ -875,7 +928,12 @@ describe('KIT-04-T2 external-agent plugin + MCP + Desktop UI 6-step creator jour
         projectId,
         projectFolder,
         workspaceState: 'Observed',
-        uiShell: { dir: 'ltr', appCanvasHex: '#000000', panelSurfaceHex: '#232324', contentDir: 'auto' },
+        uiShell: {
+          dir: 'ltr',
+          appCanvasHex: '#000000',
+          panelSurfaceHex: '#232324',
+          contentDir: 'auto',
+        },
         revision: '',
         clipCount: 0,
         titleTexts: [],
@@ -886,7 +944,13 @@ describe('KIT-04-T2 external-agent plugin + MCP + Desktop UI 6-step creator jour
       const syncDesktopUiProjection = async () => {
         const inspected = await callTool<{
           revision: string;
-          clips: Array<{ id: string; trackId: string; kind: string; startUs: number; durationUs: number }>;
+          clips: Array<{
+            id: string;
+            trackId: string;
+            kind: string;
+            startUs: number;
+            durationUs: number;
+          }>;
           visualObjects: Array<{ id: string; kind: string; text?: string }>;
           scenes: Array<{ sceneId: string; nodeCount: number }>;
           summary: { assetsCount: number; scenesCount: number; clipsCount: number };
@@ -903,7 +967,9 @@ describe('KIT-04-T2 external-agent plugin + MCP + Desktop UI 6-step creator jour
         desktopWindowState.titleTexts = inspected.visualObjects
           .filter((o) => o.kind === 'text' && typeof o.text === 'string')
           .map((o) => o.text!);
-        desktopWindowState.captionTexts = targets.captions.flatMap((c) => c.segments.map((s) => s.text));
+        desktopWindowState.captionTexts = targets.captions.flatMap((c) =>
+          c.segments.map((s) => s.text),
+        );
         desktopWindowState.sceneIds = inspected.scenes.map((s) => s.sceneId);
         return { inspected, targets };
       };
@@ -912,7 +978,11 @@ describe('KIT-04-T2 external-agent plugin + MCP + Desktop UI 6-step creator jour
         'joy_project_open',
         { projectPath: projectFolder },
       );
-      expect(opened).toMatchObject({ projectId, revision: currentRev, sourceKind: 'joyproj-folder' });
+      expect(opened).toMatchObject({
+        projectId,
+        revision: currentRev,
+        sourceKind: 'joyproj-folder',
+      });
       desktopWindowState.workspaceState = 'Writable';
       const initialSync = await syncDesktopUiProjection();
       expect(initialSync.inspected.summary.assetsCount).toBe(2);
@@ -1046,7 +1116,9 @@ describe('KIT-04-T2 external-agent plugin + MCP + Desktop UI 6-step creator jour
       expect(reconReceipt.descriptor.holeLoopCount).toBeGreaterThanOrEqual(1);
 
       const logoScene = JSON.parse(
-        Buffer.from(readSceneReconstructionDerivative(derivativeDir, reconReceipt)).toString('utf8'),
+        Buffer.from(readSceneReconstructionDerivative(derivativeDir, reconReceipt)).toString(
+          'utf8',
+        ),
       );
       expect(validateSceneDocumentV1(logoScene)).toBe(true);
 
@@ -1127,7 +1199,9 @@ describe('KIT-04-T2 external-agent plugin + MCP + Desktop UI 6-step creator jour
       expect(sceneMcpTargets.scenes).toEqual([
         expect.objectContaining({
           sceneId: logoScene.id,
-          nodes: expect.arrayContaining([expect.objectContaining({ id: 'logo-node', kind: 'mesh' })]),
+          nodes: expect.arrayContaining([
+            expect.objectContaining({ id: 'logo-node', kind: 'mesh' }),
+          ]),
         }),
       ]);
 
@@ -1155,27 +1229,37 @@ describe('KIT-04-T2 external-agent plugin + MCP + Desktop UI 6-step creator jour
       // Step 5 (MP4 & PNG render via joy_render + independent ffprobe/ffmpeg RGBA decode + verify export)
       const stillPngPath = join(outputRoot, 'kit04-still.png');
       const finalMp4Path = join(outputRoot, 'kit04-final.mp4');
-      const pngRender = await callTool<{ status: string; sha256: string; bytes: number }>('joy_render', {
-        projectId,
-        expectedRevision: currentRev,
-        idempotencyKey: 'kit04-render-png',
-        preset: 'png',
-        outputPath: stillPngPath,
-        timeUs: 1_500_000,
-      });
+      const pngRender = await callTool<{ status: string; sha256: string; bytes: number }>(
+        'joy_render',
+        {
+          projectId,
+          expectedRevision: currentRev,
+          idempotencyKey: 'kit04-render-png',
+          preset: 'png',
+          outputPath: stillPngPath,
+          timeUs: 1_500_000,
+        },
+      );
       expect(pngRender.status).toBe('completed');
-      expect(pngRender.sha256).toBe(createHash('sha256').update(readFileSync(stillPngPath)).digest('hex'));
+      expect(pngRender.sha256).toBe(
+        createHash('sha256').update(readFileSync(stillPngPath)).digest('hex'),
+      );
 
-      const mp4Render = await callTool<{ status: string; sha256: string; bytes: number }>('joy_render', {
-        projectId,
-        expectedRevision: currentRev,
-        idempotencyKey: 'kit04-render-mp4',
-        preset: 'mp4',
-        outputPath: finalMp4Path,
-        timeUs: 1_000_000,
-      });
+      const mp4Render = await callTool<{ status: string; sha256: string; bytes: number }>(
+        'joy_render',
+        {
+          projectId,
+          expectedRevision: currentRev,
+          idempotencyKey: 'kit04-render-mp4',
+          preset: 'mp4',
+          outputPath: finalMp4Path,
+          timeUs: 1_000_000,
+        },
+      );
       expect(mp4Render.status).toBe('completed');
-      expect(mp4Render.sha256).toBe(createHash('sha256').update(readFileSync(finalMp4Path)).digest('hex'));
+      expect(mp4Render.sha256).toBe(
+        createHash('sha256').update(readFileSync(finalMp4Path)).digest('hex'),
+      );
 
       const probeRes = spawnSync(
         'ffprobe',
@@ -1223,11 +1307,14 @@ describe('KIT-04-T2 external-agent plugin + MCP + Desktop UI 6-step creator jour
 
       // Step 6 (Undo via joy_undo, sync Desktop UI, verify redaction + originals + clean reopen)
       const clipCountBeforeUndo = desktopWindowState.clipCount;
-      const undoReceipt = await callTool<{ revision: string; restoredRevision: string }>('joy_undo', {
-        projectId,
-        expectedRevision: currentRev,
-        idempotencyKey: 'kit04-undo-3d-insert',
-      });
+      const undoReceipt = await callTool<{ revision: string; restoredRevision: string }>(
+        'joy_undo',
+        {
+          projectId,
+          expectedRevision: currentRev,
+          idempotencyKey: 'kit04-undo-3d-insert',
+        },
+      );
       expect(undoReceipt.restoredRevision).toBe(revBeforeInsert3d);
       currentRev = undoReceipt.revision;
 
@@ -1262,13 +1349,20 @@ describe('KIT-04-T2 external-agent plugin + MCP + Desktop UI 6-step creator jour
     expect(stderr).toBe('');
 
     // Verify source originals byte-for-byte unchanged
-    expect(createHash('sha256').update(readFileSync(sourcePngPath)).digest('hex')).toBe(sourceShaBefore);
-    expect(createHash('sha256').update(readFileSync(logoPngPath)).digest('hex')).toBe(logoShaBefore);
+    expect(createHash('sha256').update(readFileSync(sourcePngPath)).digest('hex')).toBe(
+      sourceShaBefore,
+    );
+    expect(createHash('sha256').update(readFileSync(logoPngPath)).digest('hex')).toBe(
+      logoShaBefore,
+    );
 
     // Verify clean fresh-process .joyproj reopen & read-only ?immutable=1 integrity
-    const reopenDb = new DatabaseSync(`${pathToFileURL(join(projectFolder, 'project.sqlite')).href}?immutable=1`, {
-      readOnly: true,
-    });
+    const reopenDb = new DatabaseSync(
+      `${pathToFileURL(join(projectFolder, 'project.sqlite')).href}?immutable=1`,
+      {
+        readOnly: true,
+      },
+    );
     try {
       const row = reopenDb
         .prepare('SELECT revision FROM project_heads WHERE project_id = ?')

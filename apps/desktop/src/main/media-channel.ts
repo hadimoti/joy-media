@@ -2,7 +2,11 @@ import { readFile, stat as statFile } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import { createHash, randomBytes, type Hash } from 'node:crypto';
 import { createNativeExactRestore } from './native-exact-restore.js';
-import { parseFolderDuplicateRequest, parseFolderDuplicateOutcome, type FolderDuplicateRequest } from '@joy-media/project-persistence';
+import {
+  parseFolderDuplicateRequest,
+  parseFolderDuplicateOutcome,
+  type FolderDuplicateRequest,
+} from '@joy-media/project-persistence';
 import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import {
@@ -61,10 +65,25 @@ import type { DroppedMediaImportService } from './dropped-media-import.js';
 import { MAX_FOLDER_ORIGINAL_BYTES } from '@joy-media/project-persistence/desktop';
 import { FOLDER_PREVIEW_TOKEN } from '../store/project-folder-preview-snapshots.js';
 import { SAVED_FOLDER_ORIGINAL_CHANNEL } from '../ipc.js';
-import { parseSavedOriginalRequest, SAVED_ORIGINAL_TOKEN, type SavedOriginalRequest } from '../store/saved-folder-original.js';
+import {
+  parseSavedOriginalRequest,
+  SAVED_ORIGINAL_TOKEN,
+  type SavedOriginalRequest,
+} from '../store/saved-folder-original.js';
 import { ProjectFolderServiceError } from '../store/project-folder-worker-protocol.js';
-import { parseFolderRecoveryRequest, RECOVERY_TOKEN, type FolderRecoveryRequest } from '../store/project-folder-recovery.js';
-import { MAX_FOLDER_PREVIEW_BYTES, parseFolderPreviewRequest, parseFolderRestoreRequest, parseFolderReplacementRequest, type FolderPreviewRequest, type FolderReplacementRequest } from '../store/project-folder-preview.js';
+import {
+  parseFolderRecoveryRequest,
+  RECOVERY_TOKEN,
+  type FolderRecoveryRequest,
+} from '../store/project-folder-recovery.js';
+import {
+  MAX_FOLDER_PREVIEW_BYTES,
+  parseFolderPreviewRequest,
+  parseFolderRestoreRequest,
+  parseFolderReplacementRequest,
+  type FolderPreviewRequest,
+  type FolderReplacementRequest,
+} from '../store/project-folder-preview.js';
 import {
   MAX_LOCAL_ORIGINAL_BYTES,
   MAX_ORIGINAL_CHUNK_BYTES,
@@ -202,7 +221,9 @@ export interface ProjectHeadPort {
 
 /** Optional asynchronous ports run filesystem-bound folder work off the main thread. */
 export type AsyncProjectHeadPort = {
-  [K in keyof ProjectHeadPort]: NonNullable<ProjectHeadPort[K]> extends (...args: infer A) => infer R
+  [K in keyof ProjectHeadPort]: NonNullable<ProjectHeadPort[K]> extends (
+    ...args: infer A
+  ) => infer R
     ? (...args: A) => Promise<R>
     : never;
 };
@@ -238,16 +259,36 @@ export interface MediaChannelDeps {
     readFont?(projectId: string, fontId: string): Promise<unknown>;
     preview?(projectId: string, request: FolderPreviewRequest): Promise<unknown>;
     openSavedOriginal?(projectId: string, request: SavedOriginalRequest): Promise<unknown>;
-    openProresPreview?(projectId: string, request: SavedOriginalRequest, sha256: string): Promise<unknown>;
+    openProresPreview?(
+      projectId: string,
+      request: SavedOriginalRequest,
+      sha256: string,
+    ): Promise<unknown>;
     releaseProresPreview?(projectId: string, token: string): Promise<void>;
     releaseSavedOriginal?(projectId: string, token: string): Promise<void>;
     checkSavedOriginalLive?(projectId: string, token: string): Promise<unknown>;
     releasePreview?(projectId: string, token: string): Promise<unknown>;
-    proxy?(projectId: string, request: { action: 'start' | 'status' | 'cancel' | 'release'; revision: string; assetId?: string; maxHeight?: number; jobId?: string }): Promise<unknown>;
+    proxy?(
+      projectId: string,
+      request: {
+        action: 'start' | 'status' | 'cancel' | 'release';
+        revision: string;
+        assetId?: string;
+        maxHeight?: number;
+        jobId?: string;
+      },
+    ): Promise<unknown>;
     importReplacement?(projectId: string, request: FolderReplacementRequest): Promise<unknown>;
-    inspectImport?(projectId:string):Promise<unknown>;
-    restoreStream?(projectId:string, request:FolderRecoveryRequest,mode?:boolean|'import'|'font'):Promise<unknown>;
-    restoreOriginal?(projectId: string, request: { assetId: string; expectedRevision: string; dataBase64: string }): Promise<unknown>;
+    inspectImport?(projectId: string): Promise<unknown>;
+    restoreStream?(
+      projectId: string,
+      request: FolderRecoveryRequest,
+      mode?: boolean | 'import' | 'font',
+    ): Promise<unknown>;
+    restoreOriginal?(
+      projectId: string,
+      request: { assetId: string; expectedRevision: string; dataBase64: string },
+    ): Promise<unknown>;
   };
   readonly assets: LocalAssetPort;
   readonly originals: LocalOriginalWriter;
@@ -255,7 +296,8 @@ export interface MediaChannelDeps {
   readonly droppedMediaImports?: Pick<
     DroppedMediaImportService,
     'importTicket' | 'cancel' | 'revokeTickets'
-  > & Partial<Pick<DroppedMediaImportService,'cancelFolderImports' | 'prepareLibraryFolderSource'>>;
+  > &
+    Partial<Pick<DroppedMediaImportService, 'cancelFolderImports' | 'prepareLibraryFolderSource'>>;
   readonly library?: AssetLibraryPort;
   readonly assetLibraryWitnesses?: AssetLibraryCatalogWitnesses;
   readonly whisper?: {
@@ -1238,28 +1280,64 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
       return { ok: false, error: 'KOKORO_REFERENCE_UNSUPPORTED' };
     }
 
-    let folderSource: { projectId: string; revision: string; assetId: string; sha256: string; bytes: number } | undefined;
+    let folderSource:
+      | { projectId: string; revision: string; assetId: string; sha256: string; bytes: number }
+      | undefined;
     if (jobType === 'speech.transcribe' && Object.hasOwn(payload, 'folderSource')) {
       const requested = payload['folderSource'];
-      if (!isPlainObject(requested) || !hasExactKeys(requested, ['projectId', 'revision']) ||
-          deps.folderProjects?.openSavedOriginal === undefined || deps.folderProjects.releaseSavedOriginal === undefined)
+      if (
+        !isPlainObject(requested) ||
+        !hasExactKeys(requested, ['projectId', 'revision']) ||
+        deps.folderProjects?.openSavedOriginal === undefined ||
+        deps.folderProjects.releaseSavedOriginal === undefined
+      )
         return { ok: false, error: 'SOURCE_UNAVAILABLE' };
       const folderProjectId = asProjectHeadProjectId(requested['projectId']);
-      const request = parseSavedOriginalRequest({ assetId: refId, revision: requested['revision'] });
-      if (folderProjectId === undefined || request === undefined || isUnresolvedImportAssetId(request.assetId))
+      const request = parseSavedOriginalRequest({
+        assetId: refId,
+        revision: requested['revision'],
+      });
+      if (
+        folderProjectId === undefined ||
+        request === undefined ||
+        isUnresolvedImportAssetId(request.assetId)
+      )
         return { ok: false, error: 'SOURCE_UNAVAILABLE' };
-      const opened = await deps.folderProjects.openSavedOriginal(folderProjectId, request).catch(() => undefined);
-      if (!isPlainObject(opened) || typeof opened.token !== 'string' ||
-          !SAVED_ORIGINAL_TOKEN.test(opened.token)) return { ok: false, error: 'SOURCE_UNAVAILABLE' };
+      const opened = await deps.folderProjects
+        .openSavedOriginal(folderProjectId, request)
+        .catch(() => undefined);
+      if (
+        !isPlainObject(opened) ||
+        typeof opened.token !== 'string' ||
+        !SAVED_ORIGINAL_TOKEN.test(opened.token)
+      )
+        return { ok: false, error: 'SOURCE_UNAVAILABLE' };
       try {
-        if (opened.kind !== 'opened' || opened.projectId !== folderProjectId || opened.revision !== request.revision || opened.assetId !== request.assetId ||
-            typeof opened.sha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(opened.sha256) ||
-            typeof opened.bytes !== 'number' || !Number.isSafeInteger(opened.bytes) || opened.bytes < 1 ||
-            opened.bytes > MAX_FOLDER_ORIGINAL_BYTES || typeof opened.mimeType !== 'string' ||
-            !/^(audio|video)\/[a-z0-9.+-]+$/u.test(opened.mimeType)) return { ok: false, error: 'SOURCE_UNAVAILABLE' };
-        folderSource = { projectId: folderProjectId, ...request, sha256: opened.sha256, bytes: opened.bytes };
+        if (
+          opened.kind !== 'opened' ||
+          opened.projectId !== folderProjectId ||
+          opened.revision !== request.revision ||
+          opened.assetId !== request.assetId ||
+          typeof opened.sha256 !== 'string' ||
+          !/^[a-f0-9]{64}$/u.test(opened.sha256) ||
+          typeof opened.bytes !== 'number' ||
+          !Number.isSafeInteger(opened.bytes) ||
+          opened.bytes < 1 ||
+          opened.bytes > MAX_FOLDER_ORIGINAL_BYTES ||
+          typeof opened.mimeType !== 'string' ||
+          !/^(audio|video)\/[a-z0-9.+-]+$/u.test(opened.mimeType)
+        )
+          return { ok: false, error: 'SOURCE_UNAVAILABLE' };
+        folderSource = {
+          projectId: folderProjectId,
+          ...request,
+          sha256: opened.sha256,
+          bytes: opened.bytes,
+        };
       } finally {
-        await deps.folderProjects.releaseSavedOriginal(folderProjectId, opened.token).catch(() => undefined);
+        await deps.folderProjects
+          .releaseSavedOriginal(folderProjectId, opened.token)
+          .catch(() => undefined);
       }
     }
     let sourceAsset: LocalAsset | undefined;
@@ -1675,12 +1753,17 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     return deps.droppedMediaImports.importTicket(ticketId, candidate['descriptor']);
   };
 
-  const importFolderDroppedMedia=async(payload:unknown):Promise<MediaResult>=>{
-    if(deps.droppedMediaImports===undefined||deps.folderProjects?.restoreStream===undefined)return notAvailable();
+  const importFolderDroppedMedia = async (payload: unknown): Promise<MediaResult> => {
+    if (deps.droppedMediaImports === undefined || deps.folderProjects?.restoreStream === undefined)
+      return notAvailable();
     if (isPlainObject(payload) && payload.action === 'prepare-library') {
-      if (!hasExactKeys(payload, ['version', 'action', 'witness', 'assetId', 'projectId']) || payload.version !== 1 ||
-          typeof payload.witness !== 'string' || typeof payload.assetId !== 'string' ||
-          !/^joylib-[a-f0-9]{64}$/u.test(payload.assetId))
+      if (
+        !hasExactKeys(payload, ['version', 'action', 'witness', 'assetId', 'projectId']) ||
+        payload.version !== 1 ||
+        typeof payload.witness !== 'string' ||
+        typeof payload.assetId !== 'string' ||
+        !/^joylib-[a-f0-9]{64}$/u.test(payload.assetId)
+      )
         return { ok: false, error: 'Invalid library import request' };
       const projectId = asProjectHeadProjectId(payload.projectId);
       if (projectId === undefined) return { ok: false, error: 'Invalid folder project' };
@@ -1690,19 +1773,39 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
       try {
         return {
           ok: true,
-          data: await deps.droppedMediaImports.prepareLibraryFolderSource(binding, payload.assetId, projectId),
+          data: await deps.droppedMediaImports.prepareLibraryFolderSource(
+            binding,
+            payload.assetId,
+            projectId,
+          ),
         };
       } catch {
         return { ok: false, error: 'The library original is unavailable or changed.' };
       }
     }
-    if(!isPlainObject(payload)||!hasExactKeys(payload,['version','projectId','expectedRevision','ticketId','descriptor'])||payload.version!==1)
-      return {ok:false,error:'Invalid folder dropped import request'};
-    const projectId=asProjectHeadProjectId(payload.projectId),revision=asProjectHeadOpaque(payload.expectedRevision,256),ticketId=asId(payload.ticketId);
-    if(projectId===undefined||revision===undefined||ticketId===undefined)return {ok:false,error:'Invalid folder dropped import request'};
-    const port=deps.folderProjects;
-    return deps.droppedMediaImports.importTicket(ticketId,payload.descriptor,{projectId,expectedRevision:revision,
-      request:request=>port.restoreStream!(projectId,request,'import')});
+    if (
+      !isPlainObject(payload) ||
+      !hasExactKeys(payload, [
+        'version',
+        'projectId',
+        'expectedRevision',
+        'ticketId',
+        'descriptor',
+      ]) ||
+      payload.version !== 1
+    )
+      return { ok: false, error: 'Invalid folder dropped import request' };
+    const projectId = asProjectHeadProjectId(payload.projectId),
+      revision = asProjectHeadOpaque(payload.expectedRevision, 256),
+      ticketId = asId(payload.ticketId);
+    if (projectId === undefined || revision === undefined || ticketId === undefined)
+      return { ok: false, error: 'Invalid folder dropped import request' };
+    const port = deps.folderProjects;
+    return deps.droppedMediaImports.importTicket(ticketId, payload.descriptor, {
+      projectId,
+      expectedRevision: revision,
+      request: (request) => port.restoreStream!(projectId, request, 'import'),
+    });
   };
 
   const cancelDroppedMediaImport = async (payload: unknown): Promise<MediaResult> => {
@@ -1740,84 +1843,213 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     const request = parseFolderDuplicateRequest(payload);
     if (!request) return { ok: false, error: 'Invalid project duplicate request' };
     try {
-      const value = parseFolderDuplicateOutcome(await deps.folderProjects.duplicate(request), request);
+      const value = parseFolderDuplicateOutcome(
+        await deps.folderProjects.duplicate(request),
+        request,
+      );
       if (value) return { ok: true, data: { version: 1, ...value } };
-    } catch { /* lost reply is indeterminate */ }
-    return { ok: true, data: { version: 1, kind: 'pending', projectId: request.projectId,
-      requestKey: request.requestKey, bundleSha256: request.bundleSha256, code: 'DUPLICATE_UNCONFIRMED' } };
+    } catch {
+      /* lost reply is indeterminate */
+    }
+    return {
+      ok: true,
+      data: {
+        version: 1,
+        kind: 'pending',
+        projectId: request.projectId,
+        requestKey: request.requestKey,
+        bundleSha256: request.bundleSha256,
+        code: 'DUPLICATE_UNCONFIRMED',
+      },
+    };
   };
 
   const createFolderProject = async (payload: unknown): Promise<MediaResult> => {
     if (deps.folderProjects === undefined) return notAvailable();
-    if (!isPlainObject(payload) || !hasExactKeys(payload, ['version', 'title', 'request']) ||
-        payload['version'] !== 1 || typeof payload['title'] !== 'string' ||
-        payload['title'].trim() !== payload['title'] || payload['title'].length === 0 ||
-        payload['title'].length > 255 || [...payload['title']].some(character => character.charCodeAt(0) < 32) ||
-        !isPlainObject(payload['request']) || !hasExactKeys(payload['request'], [
-          'version', 'projectId', 'requestKey', 'expectedRevision', 'policyDigest', 'operationDigest', 'bundle',
-        ])) return { ok: false, error: 'Invalid project folder request' };
+    if (
+      !isPlainObject(payload) ||
+      !hasExactKeys(payload, ['version', 'title', 'request']) ||
+      payload['version'] !== 1 ||
+      typeof payload['title'] !== 'string' ||
+      payload['title'].trim() !== payload['title'] ||
+      payload['title'].length === 0 ||
+      payload['title'].length > 255 ||
+      [...payload['title']].some((character) => character.charCodeAt(0) < 32) ||
+      !isPlainObject(payload['request']) ||
+      !hasExactKeys(payload['request'], [
+        'version',
+        'projectId',
+        'requestKey',
+        'expectedRevision',
+        'policyDigest',
+        'operationDigest',
+        'bundle',
+      ])
+    )
+      return { ok: false, error: 'Invalid project folder request' };
     const request = asProjectHeadWrite(payload['request']);
-    if (request === undefined || request.expectedRevision !== null ||
-        !isPlainObject(request.bundle.timeline) || request.bundle.timeline.id !== request.projectId ||
-        !isPlainObject(request.bundle.visual) || request.bundle.visual.id !== request.projectId ||
-        request.bundle.visual.title !== payload['title'] ||
-        !isPlainObject(request.bundle.lookInstances) || request.bundle.lookInstances.id !== request.projectId)
+    if (
+      request === undefined ||
+      request.expectedRevision !== null ||
+      !isPlainObject(request.bundle.timeline) ||
+      request.bundle.timeline.id !== request.projectId ||
+      !isPlainObject(request.bundle.visual) ||
+      request.bundle.visual.id !== request.projectId ||
+      request.bundle.visual.title !== payload['title'] ||
+      !isPlainObject(request.bundle.lookInstances) ||
+      request.bundle.lookInstances.id !== request.projectId
+    )
       return { ok: false, error: 'Invalid project folder request' };
     const { version: _version, ...commit } = request;
     try {
       const value = await deps.folderProjects.create(payload['title'], commit);
       if (!isPlainObject(value)) throw new Error('Invalid response');
-      if (value['kind'] === 'created' && value['projectId'] === request.projectId &&
-          asProjectHeadOpaque(value['revision'], 256) !== undefined && typeof value['replayed'] === 'boolean')
-        return { ok: true, data: { version: 1, kind: 'created', projectId: request.projectId,
-          revision: value['revision'], replayed: value['replayed'],
-          ...(value['cleanupWarning'] === true ? { cleanupWarning: true } : {}) } };
-      if (value['kind'] === 'error' && typeof value['code'] === 'string' &&
-          ['invalid-input','exists','missing','wrong-project','damaged','busy','changed','unsafe-path','read-only','closed','unsupported','recovery','io'].includes(value['code'])) {
+      if (
+        value['kind'] === 'created' &&
+        value['projectId'] === request.projectId &&
+        asProjectHeadOpaque(value['revision'], 256) !== undefined &&
+        typeof value['replayed'] === 'boolean'
+      )
+        return {
+          ok: true,
+          data: {
+            version: 1,
+            kind: 'created',
+            projectId: request.projectId,
+            revision: value['revision'],
+            replayed: value['replayed'],
+            ...(value['cleanupWarning'] === true ? { cleanupWarning: true } : {}),
+          },
+        };
+      if (
+        value['kind'] === 'error' &&
+        typeof value['code'] === 'string' &&
+        [
+          'invalid-input',
+          'exists',
+          'missing',
+          'wrong-project',
+          'damaged',
+          'busy',
+          'changed',
+          'unsafe-path',
+          'read-only',
+          'closed',
+          'unsupported',
+          'recovery',
+          'io',
+        ].includes(value['code'])
+      ) {
         const info = value['recovery'];
-        const recovery = isPlainObject(info) && typeof info['path'] === 'string' && info['path'].length <= 4096 &&
-          info['projectId'] === request.projectId && typeof info['operationId'] === 'string' &&
-          /^[a-f0-9]{64}$/u.test(info['operationId']) && typeof info['action'] === 'string' && info['action'].length <= 512
-          ? { path: info['path'], projectId: info['projectId'], operationId: info['operationId'], action: info['action'] } : undefined;
-        return { ok: true, data: { version: 1, kind: 'error', code: value['code'], ...(recovery === undefined ? {} : { recovery }),
-          ...(value['cleanupWarning'] === true ? { cleanupWarning: true } : {}) } };
+        const recovery =
+          isPlainObject(info) &&
+          typeof info['path'] === 'string' &&
+          info['path'].length <= 4096 &&
+          info['projectId'] === request.projectId &&
+          typeof info['operationId'] === 'string' &&
+          /^[a-f0-9]{64}$/u.test(info['operationId']) &&
+          typeof info['action'] === 'string' &&
+          info['action'].length <= 512
+            ? {
+                path: info['path'],
+                projectId: info['projectId'],
+                operationId: info['operationId'],
+                action: info['action'],
+              }
+            : undefined;
+        return {
+          ok: true,
+          data: {
+            version: 1,
+            kind: 'error',
+            code: value['code'],
+            ...(recovery === undefined ? {} : { recovery }),
+            ...(value['cleanupWarning'] === true ? { cleanupWarning: true } : {}),
+          },
+        };
       }
-    } catch { /* a lost reply is indeterminate; caller retains its immutable request */ }
+    } catch {
+      /* a lost reply is indeterminate; caller retains its immutable request */
+    }
     return { ok: true, data: { version: 1, kind: 'pending', projectId: request.projectId } };
   };
 
   const previewFolderProject = async (payload: unknown): Promise<MediaResult> => {
     if (deps.folderProjects?.preview === undefined) return notAvailable();
-    if (!isPlainObject(payload) || !hasExactKeys(payload, payload.draft === undefined ? ['version','projectId','assetId','mode'] : ['version','projectId','assetId','mode','draft']) ||
-        payload.version !== 1) return { ok: false, error: 'Invalid project preview request' };
+    if (
+      !isPlainObject(payload) ||
+      !hasExactKeys(
+        payload,
+        payload.draft === undefined
+          ? ['version', 'projectId', 'assetId', 'mode']
+          : ['version', 'projectId', 'assetId', 'mode', 'draft'],
+      ) ||
+      payload.version !== 1
+    )
+      return { ok: false, error: 'Invalid project preview request' };
     const projectId = asProjectHeadProjectId(payload.projectId);
-    const request = parseFolderPreviewRequest({ assetId: payload.assetId, mode: payload.mode, ...(payload.draft === undefined ? {} : { draft: payload.draft }) });
-    if (projectId === undefined || request === undefined) return { ok: false, error: 'Invalid project preview request' };
+    const request = parseFolderPreviewRequest({
+      assetId: payload.assetId,
+      mode: payload.mode,
+      ...(payload.draft === undefined ? {} : { draft: payload.draft }),
+    });
+    if (projectId === undefined || request === undefined)
+      return { ok: false, error: 'Invalid project preview request' };
     const unavailable = { ok: true, data: { kind: 'unavailable' } } as const;
     try {
       const value = await deps.folderProjects.preview(projectId, request);
       if (!isPlainObject(value)) return unavailable;
       if (value.kind === 'unbound' || value.kind === 'not-declared' || value.kind === 'unavailable')
         return { ok: true, data: { kind: value.kind } };
-      if (typeof value.sha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(value.sha256) ||
-          typeof value.bytes !== 'number' || !Number.isSafeInteger(value.bytes) ||
-          value.bytes < 1 || value.bytes > (request.mode === 'stream' || request.mode === 'probe-stream' || request.mode === 'probe-recovery' ? MAX_FOLDER_ORIGINAL_BYTES : MAX_FOLDER_PREVIEW_BYTES) ||
-          typeof value.mimeType !== 'string' || !/^[a-z]+\/[a-z0-9.+-]+$/iu.test(value.mimeType))
+      if (
+        typeof value.sha256 !== 'string' ||
+        !/^[a-f0-9]{64}$/u.test(value.sha256) ||
+        typeof value.bytes !== 'number' ||
+        !Number.isSafeInteger(value.bytes) ||
+        value.bytes < 1 ||
+        value.bytes >
+          (request.mode === 'stream' ||
+          request.mode === 'probe-stream' ||
+          request.mode === 'probe-recovery'
+            ? MAX_FOLDER_ORIGINAL_BYTES
+            : MAX_FOLDER_PREVIEW_BYTES) ||
+        typeof value.mimeType !== 'string' ||
+        !/^[a-z]+\/[a-z0-9.+-]+$/iu.test(value.mimeType)
+      )
         return unavailable;
       const identity = { sha256: value.sha256, bytes: value.bytes, mimeType: value.mimeType };
-      if ((request.mode === 'probe' || request.mode === 'probe-recovery') && value.kind === 'missing' &&
-          asProjectHeadOpaque(value.revision, 256) !== undefined)
+      if (
+        (request.mode === 'probe' || request.mode === 'probe-recovery') &&
+        value.kind === 'missing' &&
+        asProjectHeadOpaque(value.revision, 256) !== undefined
+      )
         return { ok: true, data: { kind: 'missing', ...identity, revision: value.revision } };
-      if ((request.mode === 'probe' || request.mode === 'probe-stream' || request.mode === 'probe-recovery') && value.kind === 'available')
+      if (
+        (request.mode === 'probe' ||
+          request.mode === 'probe-stream' ||
+          request.mode === 'probe-recovery') &&
+        value.kind === 'available'
+      )
         return { ok: true, data: { kind: 'available', ...identity } };
-      if (request.mode === 'stream' && value.kind === 'stream' && typeof value.token === 'string' &&
-          FOLDER_PREVIEW_TOKEN.test(value.token) && identity.bytes > MAX_FOLDER_PREVIEW_BYTES)
+      if (
+        request.mode === 'stream' &&
+        value.kind === 'stream' &&
+        typeof value.token === 'string' &&
+        FOLDER_PREVIEW_TOKEN.test(value.token) &&
+        identity.bytes > MAX_FOLDER_PREVIEW_BYTES
+      )
         return { ok: true, data: { kind: 'stream', ...identity, token: value.token } };
-      if (request.mode === 'read' && value.kind === 'ready' && value.data instanceof Uint8Array &&
-          value.data.byteLength === identity.bytes)
+      if (
+        request.mode === 'read' &&
+        value.kind === 'ready' &&
+        value.data instanceof Uint8Array &&
+        value.data.byteLength === identity.bytes
+      )
         return { ok: true, data: { kind: 'ready', ...identity, data: value.data } };
       return unavailable;
-    } catch { return unavailable; }
+    } catch {
+      return unavailable;
+    }
   };
 
   const proresPreview = async (payload: unknown): Promise<MediaResult> => {
@@ -1827,24 +2059,58 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     const projectId = asProjectHeadProjectId(payload.projectId);
     if (projectId === undefined) return invalid;
     if (payload.action === 'release') {
-      if (!hasExactKeys(payload, ['version', 'action', 'projectId', 'token']) ||
-          typeof payload.token !== 'string' || !FOLDER_PREVIEW_TOKEN.test(payload.token)) return invalid;
+      if (
+        !hasExactKeys(payload, ['version', 'action', 'projectId', 'token']) ||
+        typeof payload.token !== 'string' ||
+        !FOLDER_PREVIEW_TOKEN.test(payload.token)
+      )
+        return invalid;
       await deps.folderProjects?.releaseProresPreview?.(projectId, payload.token);
       return { ok: true, data: { kind: 'released' } };
     }
-    if (payload.action !== 'open' || !hasExactKeys(payload, ['version', 'action', 'projectId', 'assetId', 'revision', 'sha256']) ||
-        typeof payload.sha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(payload.sha256)) return invalid;
-    const request = parseSavedOriginalRequest({ assetId: payload.assetId, revision: payload.revision });
+    if (
+      payload.action !== 'open' ||
+      !hasExactKeys(payload, ['version', 'action', 'projectId', 'assetId', 'revision', 'sha256']) ||
+      typeof payload.sha256 !== 'string' ||
+      !/^[a-f0-9]{64}$/u.test(payload.sha256)
+    )
+      return invalid;
+    const request = parseSavedOriginalRequest({
+      assetId: payload.assetId,
+      revision: payload.revision,
+    });
     if (!request || !deps.folderProjects?.openProresPreview) return unavailable;
-    const value = await deps.folderProjects.openProresPreview(projectId, request, payload.sha256).catch(() => undefined);
-    if (isPlainObject(value) && value.kind === 'unsupported') return { ok: true, data: { kind: 'unsupported' } };
-    if (!isPlainObject(value) || value.kind !== 'ready' || typeof value.token !== 'string' ||
-        !FOLDER_PREVIEW_TOKEN.test(value.token) || value.sourceSha256 !== payload.sha256 ||
-        typeof value.sha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(value.sha256) ||
-        typeof value.bytes !== 'number' || !Number.isSafeInteger(value.bytes) || value.bytes < 1 ||
-        value.bytes >= 1024 ** 3 || value.mimeType !== 'video/webm') return unavailable;
-    return { ok: true, data: { kind: 'ready', token: value.token, sourceSha256: value.sourceSha256,
-      sha256: value.sha256, bytes: value.bytes, mimeType: value.mimeType } };
+    const value = await deps.folderProjects
+      .openProresPreview(projectId, request, payload.sha256)
+      .catch(() => undefined);
+    if (isPlainObject(value) && value.kind === 'unsupported')
+      return { ok: true, data: { kind: 'unsupported' } };
+    if (
+      !isPlainObject(value) ||
+      value.kind !== 'ready' ||
+      typeof value.token !== 'string' ||
+      !FOLDER_PREVIEW_TOKEN.test(value.token) ||
+      value.sourceSha256 !== payload.sha256 ||
+      typeof value.sha256 !== 'string' ||
+      !/^[a-f0-9]{64}$/u.test(value.sha256) ||
+      typeof value.bytes !== 'number' ||
+      !Number.isSafeInteger(value.bytes) ||
+      value.bytes < 1 ||
+      value.bytes >= 1024 ** 3 ||
+      value.mimeType !== 'video/webm'
+    )
+      return unavailable;
+    return {
+      ok: true,
+      data: {
+        kind: 'ready',
+        token: value.token,
+        sourceSha256: value.sourceSha256,
+        sha256: value.sha256,
+        bytes: value.bytes,
+        mimeType: value.mimeType,
+      },
+    };
   };
 
   const savedFolderOriginal = async (payload: unknown): Promise<MediaResult> => {
@@ -1855,23 +2121,42 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     if (projectId === undefined) return invalid;
     try {
       if (payload.action === 'live') {
-        if (!hasExactKeys(payload, ['version', 'action', 'projectId', 'token']) ||
-            typeof payload.token !== 'string' || !SAVED_ORIGINAL_TOKEN.test(payload.token)) return invalid;
+        if (
+          !hasExactKeys(payload, ['version', 'action', 'projectId', 'token']) ||
+          typeof payload.token !== 'string' ||
+          !SAVED_ORIGINAL_TOKEN.test(payload.token)
+        )
+          return invalid;
         if (!deps.folderProjects?.checkSavedOriginalLive) return notAvailable();
         const result = await deps.folderProjects.checkSavedOriginalLive(projectId, payload.token);
-        if (!isPlainObject(result) || (result.kind !== 'current' && result.kind !== 'changed') || typeof result.revision !== 'string') return unavailable;
+        if (
+          !isPlainObject(result) ||
+          (result.kind !== 'current' && result.kind !== 'changed') ||
+          typeof result.revision !== 'string'
+        )
+          return unavailable;
         return { ok: true, data: { kind: result.kind, revision: result.revision } };
       }
       if (payload.action === 'release') {
-        if (!hasExactKeys(payload, ['version', 'action', 'projectId', 'token']) ||
-            typeof payload.token !== 'string' || !SAVED_ORIGINAL_TOKEN.test(payload.token)) return invalid;
+        if (
+          !hasExactKeys(payload, ['version', 'action', 'projectId', 'token']) ||
+          typeof payload.token !== 'string' ||
+          !SAVED_ORIGINAL_TOKEN.test(payload.token)
+        )
+          return invalid;
         if (!deps.folderProjects?.releaseSavedOriginal) return notAvailable();
         await deps.folderProjects.releaseSavedOriginal(projectId, payload.token);
         return { ok: true, data: { kind: 'released' } };
       }
-      if (payload.action !== 'open' || !hasExactKeys(payload, ['version', 'action', 'projectId', 'revision', 'assetId']))
+      if (
+        payload.action !== 'open' ||
+        !hasExactKeys(payload, ['version', 'action', 'projectId', 'revision', 'assetId'])
+      )
         return invalid;
-      const request = parseSavedOriginalRequest({ assetId: payload.assetId, revision: payload.revision });
+      const request = parseSavedOriginalRequest({
+        assetId: payload.assetId,
+        revision: payload.revision,
+      });
       if (request === undefined) return invalid;
       if (!deps.folderProjects?.openSavedOriginal) return notAvailable();
       const value = await deps.folderProjects.openSavedOriginal(projectId, request);
@@ -1879,164 +2164,449 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
       if (value.kind === 'unbound' || value.kind === 'busy' || value.kind === 'unsupported-size')
         return { ok: true, data: { kind: value.kind } };
       const { token, sha256, bytes, mimeType } = value;
-      if (value.kind !== 'opened' || value.projectId !== projectId ||
-          value.revision !== request.revision || value.assetId !== request.assetId ||
-          typeof token !== 'string' || !SAVED_ORIGINAL_TOKEN.test(token) ||
-          typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(sha256) ||
-          typeof bytes !== 'number' || !Number.isSafeInteger(bytes) || bytes < 1 || bytes > MAX_FOLDER_ORIGINAL_BYTES ||
-          typeof mimeType !== 'string' || mimeType.length > 255 || !/^[a-z]+\/[a-z0-9.+-]+$/u.test(mimeType))
+      if (
+        value.kind !== 'opened' ||
+        value.projectId !== projectId ||
+        value.revision !== request.revision ||
+        value.assetId !== request.assetId ||
+        typeof token !== 'string' ||
+        !SAVED_ORIGINAL_TOKEN.test(token) ||
+        typeof sha256 !== 'string' ||
+        !/^[a-f0-9]{64}$/u.test(sha256) ||
+        typeof bytes !== 'number' ||
+        !Number.isSafeInteger(bytes) ||
+        bytes < 1 ||
+        bytes > MAX_FOLDER_ORIGINAL_BYTES ||
+        typeof mimeType !== 'string' ||
+        mimeType.length > 255 ||
+        !/^[a-z]+\/[a-z0-9.+-]+$/u.test(mimeType)
+      )
         return unavailable;
-      return { ok: true, data: { kind: 'opened', projectId, ...request, token, sha256, bytes, mimeType } };
-    } catch { return unavailable; }
+      return {
+        ok: true,
+        data: { kind: 'opened', projectId, ...request, token, sha256, bytes, mimeType },
+      };
+    } catch {
+      return unavailable;
+    }
   };
 
   const releaseFolderProjectPreview = async (payload: unknown): Promise<MediaResult> => {
     if (deps.folderProjects?.releasePreview === undefined) return notAvailable();
-    if (!isPlainObject(payload) || !hasExactKeys(payload, ['version','projectId','token']) ||
-        payload.version !== 1 || typeof payload.token !== 'string' || !FOLDER_PREVIEW_TOKEN.test(payload.token))
+    if (
+      !isPlainObject(payload) ||
+      !hasExactKeys(payload, ['version', 'projectId', 'token']) ||
+      payload.version !== 1 ||
+      typeof payload.token !== 'string' ||
+      !FOLDER_PREVIEW_TOKEN.test(payload.token)
+    )
       return { ok: false, error: 'Invalid preview release request' };
     const projectId = asProjectHeadProjectId(payload.projectId);
     if (projectId === undefined) return { ok: false, error: 'Invalid preview release request' };
     try {
       const value = await deps.folderProjects.releasePreview(projectId, payload.token);
-      if (isPlainObject(value) && value.kind === 'released') return { ok: true, data: { kind: 'released' } };
-    } catch { /* token cannot be used again; worker cleanup may need reconciliation */ }
+      if (isPlainObject(value) && value.kind === 'released')
+        return { ok: true, data: { kind: 'released' } };
+    } catch {
+      /* token cannot be used again; worker cleanup may need reconciliation */
+    }
     return { ok: true, data: { kind: 'pending' } };
   };
 
   const proxyFolderProject = async (payload: unknown): Promise<MediaResult> => {
     if (deps.folderProjects?.proxy === undefined) return notAvailable();
-    if (!isPlainObject(payload) || payload.version !== 1 ||
-        (payload.action !== 'start' && payload.action !== 'status' && payload.action !== 'cancel' && payload.action !== 'release'))
+    if (
+      !isPlainObject(payload) ||
+      payload.version !== 1 ||
+      (payload.action !== 'start' &&
+        payload.action !== 'status' &&
+        payload.action !== 'cancel' &&
+        payload.action !== 'release')
+    )
       return { ok: false, error: 'Invalid proxy request' };
     const start = payload.action === 'start';
-    if (!hasExactKeys(payload, start ? ['version', 'projectId', 'action', 'revision', 'assetId', 'maxHeight'] : ['version', 'projectId', 'action', 'revision', 'jobId']))
+    if (
+      !hasExactKeys(
+        payload,
+        start
+          ? ['version', 'projectId', 'action', 'revision', 'assetId', 'maxHeight']
+          : ['version', 'projectId', 'action', 'revision', 'jobId'],
+      )
+    )
       return { ok: false, error: 'Invalid proxy request' };
     const projectId = asProjectHeadProjectId(payload.projectId);
     const revision = asProjectHeadOpaque(payload.revision, 256);
-    const asset = start ? parseFolderPreviewRequest({ assetId: payload.assetId, mode: 'read' }) : undefined;
-    if (projectId === undefined || revision === undefined || (start ?
-      asset === undefined || /[\\/]/u.test(asset.assetId) || !Number.isSafeInteger(payload.maxHeight) || (payload.maxHeight as number) < 2 || (payload.maxHeight as number) > 2160 :
-      typeof payload.jobId !== 'string' || !/^[a-f0-9]{32}$/u.test(payload.jobId)))
+    const asset = start
+      ? parseFolderPreviewRequest({ assetId: payload.assetId, mode: 'read' })
+      : undefined;
+    if (
+      projectId === undefined ||
+      revision === undefined ||
+      (start
+        ? asset === undefined ||
+          /[\\/]/u.test(asset.assetId) ||
+          !Number.isSafeInteger(payload.maxHeight) ||
+          (payload.maxHeight as number) < 2 ||
+          (payload.maxHeight as number) > 2160
+        : typeof payload.jobId !== 'string' || !/^[a-f0-9]{32}$/u.test(payload.jobId))
+    )
       return { ok: false, error: 'Invalid proxy request' };
     const unavailable = { ok: true, data: { kind: 'unavailable' } } as const;
     try {
-      const value = await deps.folderProjects.proxy(projectId, { action: payload.action, revision,
-        ...(start ? { assetId: asset!.assetId, maxHeight: payload.maxHeight as number } : { jobId: payload.jobId as string }) });
+      const value = await deps.folderProjects.proxy(projectId, {
+        action: payload.action,
+        revision,
+        ...(start
+          ? { assetId: asset!.assetId, maxHeight: payload.maxHeight as number }
+          : { jobId: payload.jobId as string }),
+      });
       if (!isPlainObject(value)) return unavailable;
-      if (value.kind === 'started' && start && typeof value.jobId === 'string' && /^[a-f0-9]{32}$/u.test(value.jobId))
+      if (
+        value.kind === 'started' &&
+        start &&
+        typeof value.jobId === 'string' &&
+        /^[a-f0-9]{32}$/u.test(value.jobId)
+      )
         return { ok: true, data: { kind: 'started', jobId: value.jobId } };
-      if (value.kind === 'ready' && payload.action === 'status' && value.data instanceof Uint8Array &&
-          value.data.byteLength > 0 && value.data.byteLength <= 8 * 1024 * 1024 && value.mimeType === 'video/mp4' &&
-          typeof value.sourceSha256 === 'string' && /^[a-f0-9]{64}$/u.test(value.sourceSha256))
-        return { ok: true, data: { kind: 'ready', data: value.data, sourceSha256: value.sourceSha256, mimeType: value.mimeType } };
-      if (typeof value.kind === 'string' && ['unavailable', 'busy', 'full', 'closed', 'running', 'failed', 'cancelled', 'released'].includes(value.kind))
+      if (
+        value.kind === 'ready' &&
+        payload.action === 'status' &&
+        value.data instanceof Uint8Array &&
+        value.data.byteLength > 0 &&
+        value.data.byteLength <= 8 * 1024 * 1024 &&
+        value.mimeType === 'video/mp4' &&
+        typeof value.sourceSha256 === 'string' &&
+        /^[a-f0-9]{64}$/u.test(value.sourceSha256)
+      )
+        return {
+          ok: true,
+          data: {
+            kind: 'ready',
+            data: value.data,
+            sourceSha256: value.sourceSha256,
+            mimeType: value.mimeType,
+          },
+        };
+      if (
+        typeof value.kind === 'string' &&
+        [
+          'unavailable',
+          'busy',
+          'full',
+          'closed',
+          'running',
+          'failed',
+          'cancelled',
+          'released',
+        ].includes(value.kind)
+      )
         return { ok: true, data: { kind: value.kind } };
       return unavailable;
-    } catch { return unavailable; }
+    } catch {
+      return unavailable;
+    }
   };
 
   const readFolderProjectFont = async (payload: unknown): Promise<MediaResult> => {
     if (deps.folderProjects?.readFont === undefined) return notAvailable();
-    if (!isPlainObject(payload) || !hasExactKeys(payload, ['version', 'projectId', 'fontId']) || payload.version !== 1)
+    if (
+      !isPlainObject(payload) ||
+      !hasExactKeys(payload, ['version', 'projectId', 'fontId']) ||
+      payload.version !== 1
+    )
       return { ok: false, error: 'Invalid project font request' };
     const projectId = asProjectHeadProjectId(payload.projectId);
     const fontId = asProjectHeadOpaque(payload.fontId, 1024);
-    if (projectId === undefined || fontId === undefined || /[\\/:]/u.test(fontId)) return { ok: false, error: 'Invalid project font request' };
+    if (projectId === undefined || fontId === undefined || /[\\/:]/u.test(fontId))
+      return { ok: false, error: 'Invalid project font request' };
     const unavailable = { ok: true, data: { kind: 'unavailable' } } as const;
     try {
       const value = await deps.folderProjects.readFont(projectId, fontId);
-      if (!isPlainObject(value) || value.kind !== 'ready' || typeof value.sha256 !== 'string' ||
-          !SHA256_PATTERN.test(value.sha256) || typeof value.bytes !== 'number' ||
-          !Number.isSafeInteger(value.bytes) || value.bytes < 12 || value.bytes > 20 * 1024 * 1024 ||
-          typeof value.mimeType !== 'string' || !['font/ttf', 'font/otf', 'font/woff', 'font/woff2'].includes(value.mimeType) ||
-          !(value.data instanceof Uint8Array) || value.data.byteLength !== value.bytes) return unavailable;
+      if (
+        !isPlainObject(value) ||
+        value.kind !== 'ready' ||
+        typeof value.sha256 !== 'string' ||
+        !SHA256_PATTERN.test(value.sha256) ||
+        typeof value.bytes !== 'number' ||
+        !Number.isSafeInteger(value.bytes) ||
+        value.bytes < 12 ||
+        value.bytes > 20 * 1024 * 1024 ||
+        typeof value.mimeType !== 'string' ||
+        !['font/ttf', 'font/otf', 'font/woff', 'font/woff2'].includes(value.mimeType) ||
+        !(value.data instanceof Uint8Array) ||
+        value.data.byteLength !== value.bytes
+      )
+        return unavailable;
       const data = new Uint8Array(value.data);
       if (createHash('sha256').update(data).digest('hex') !== value.sha256) return unavailable;
-      return { ok: true, data: { kind: 'ready', sha256: value.sha256, bytes: value.bytes, mimeType: value.mimeType, data } };
-    } catch { return unavailable; }
+      return {
+        ok: true,
+        data: {
+          kind: 'ready',
+          sha256: value.sha256,
+          bytes: value.bytes,
+          mimeType: value.mimeType,
+          data,
+        },
+      };
+    } catch {
+      return unavailable;
+    }
   };
 
-  const streamFolderRecovery = async (payload:unknown,mode:boolean|'import'|'font'=false):Promise<MediaResult> => {
-    const replacement=mode===true, adding=mode==='import'||mode==='font';
-    if(deps.folderProjects?.restoreStream===undefined)return notAvailable();
-    if(!isPlainObject(payload)||!hasExactKeys(payload,['version','projectId','request'])||payload.version!==1)
-      return {ok:false,error:'Invalid folder recovery request'};
-    const projectId=asProjectHeadProjectId(payload.projectId);
-    if(mode==='import'&&projectId!==undefined&&isPlainObject(payload.request)&&hasExactKeys(payload.request,['action'])&&payload.request.action==='inspect'){
+  const streamFolderRecovery = async (
+    payload: unknown,
+    mode: boolean | 'import' | 'font' = false,
+  ): Promise<MediaResult> => {
+    const replacement = mode === true,
+      adding = mode === 'import' || mode === 'font';
+    if (deps.folderProjects?.restoreStream === undefined) return notAvailable();
+    if (
+      !isPlainObject(payload) ||
+      !hasExactKeys(payload, ['version', 'projectId', 'request']) ||
+      payload.version !== 1
+    )
+      return { ok: false, error: 'Invalid folder recovery request' };
+    const projectId = asProjectHeadProjectId(payload.projectId);
+    if (
+      mode === 'import' &&
+      projectId !== undefined &&
+      isPlainObject(payload.request) &&
+      hasExactKeys(payload.request, ['action']) &&
+      payload.request.action === 'inspect'
+    ) {
       try {
-        const value=await deps.folderProjects.inspectImport?.(projectId);
-        if(isPlainObject(value)&&value.kind==='unbound')return {ok:true,data:{kind:'unbound'}};
-        if(isPlainObject(value)&&value.kind==='ready'&&asProjectHeadOpaque(value.revision,256)!==undefined)return {ok:true,data:{kind:'ready',revision:value.revision}};
-      }catch{ /* Return unavailable when inspection fails. */ }
-      return {ok:true,data:{kind:'unavailable'}};
+        const value = await deps.folderProjects.inspectImport?.(projectId);
+        if (isPlainObject(value) && value.kind === 'unbound')
+          return { ok: true, data: { kind: 'unbound' } };
+        if (
+          isPlainObject(value) &&
+          value.kind === 'ready' &&
+          asProjectHeadOpaque(value.revision, 256) !== undefined
+        )
+          return { ok: true, data: { kind: 'ready', revision: value.revision } };
+      } catch {
+        /* Return unavailable when inspection fails. */
+      }
+      return { ok: true, data: { kind: 'unavailable' } };
     }
-    const request=parseFolderRecoveryRequest(payload.request);
-    if(projectId===undefined||request===undefined||((request.action==='begin'||request.action==='begin-replacement'||request.action==='begin-import'||request.action==='begin-font-import')&&
-      (request.action==='begin-font-import'?'font':request.action==='begin-import'?'import':request.action==='begin-replacement')!==mode))return {ok:false,error:'Invalid folder recovery request'};
-    const unavailable={ok:true,data:{kind:'unavailable'}} as const;
+    const request = parseFolderRecoveryRequest(payload.request);
+    if (
+      projectId === undefined ||
+      request === undefined ||
+      ((request.action === 'begin' ||
+        request.action === 'begin-replacement' ||
+        request.action === 'begin-import' ||
+        request.action === 'begin-font-import') &&
+        (request.action === 'begin-font-import'
+          ? 'font'
+          : request.action === 'begin-import'
+            ? 'import'
+            : request.action === 'begin-replacement') !== mode)
+    )
+      return { ok: false, error: 'Invalid folder recovery request' };
+    const unavailable = { ok: true, data: { kind: 'unavailable' } } as const;
     try {
-      const value=await deps.folderProjects.restoreStream(projectId,request,mode);
-      if(!isPlainObject(value))return unavailable;
-      const warning=value.cleanupWarning===true?{cleanupWarning:true}:{};
-      if(value.kind==='stale'||value.kind==='unavailable')return {ok:true,data:{kind:value.kind,...warning}};
-      if((request.action==='begin'||request.action==='begin-replacement'||request.action==='begin-import'||request.action==='begin-font-import')&&value.kind==='begun'&&typeof value.token==='string'&&RECOVERY_TOKEN.test(value.token)&&
-          value.revision===request.expectedRevision&&value.sha256===request.sha256&&value.bytes===request.bytes&&
-          value.replacementId===(request.action==='begin-replacement'?request.replacementId:undefined)&&value.assetId===((request.action==='begin-import'||request.action==='begin-font-import')?request.assetId:undefined))
-        return {ok:true,data:{kind:'begun',token:value.token,revision:value.revision,sha256:value.sha256,bytes:value.bytes,
-          ...(request.action==='begin-replacement'?{replacementId:request.replacementId}:(request.action==='begin-import'||request.action==='begin-font-import')?{assetId:request.assetId}:{})}};
-      if(request.action==='append'&&value.kind==='appended'&&typeof value.nextOffset==='number'&&
-          Number.isSafeInteger(value.nextOffset)&&value.nextOffset>request.offset&&value.nextOffset<=MAX_FOLDER_ORIGINAL_BYTES)
-        return {ok:true,data:{kind:'appended',nextOffset:value.nextOffset}};
-      if(request.action==='finish'&&adding&&value.kind==='added'&&typeof value.assetId==='string'&&/^folder-import-[a-f0-9]{32}$/u.test(value.assetId)&&
-          asProjectHeadOpaque(value.revision,256)!==undefined&&typeof value.sha256==='string'&&/^[a-f0-9]{64}$/u.test(value.sha256)&&typeof value.bytes==='number'&&
-          Number.isSafeInteger(value.bytes)&&value.bytes>0&&value.bytes<=MAX_FOLDER_ORIGINAL_BYTES)
-        return {ok:true,data:{kind:'added',assetId:value.assetId,revision:value.revision,sha256:value.sha256,bytes:value.bytes,...warning}};
-      if(request.action==='finish'&&!adding&&(replacement?value.kind==='imported'&&typeof value.replacementId==='string'&&/^folder-replacement-[a-f0-9]{16}$/u.test(value.replacementId):value.kind==='restored')&&asProjectHeadOpaque(value.revision,256)!==undefined&&
-          typeof value.sha256==='string'&&/^[a-f0-9]{64}$/u.test(value.sha256)&&typeof value.bytes==='number'&&
-          Number.isSafeInteger(value.bytes)&&value.bytes>(replacement?0:16*1024*1024)&&value.bytes<=MAX_FOLDER_ORIGINAL_BYTES)
-        return {ok:true,data:{kind:replacement?'imported':'restored',revision:value.revision,sha256:value.sha256,bytes:value.bytes,
-          ...(replacement?{replacementId:value.replacementId}:{}),...warning}};
-      if(request.action==='abort'&&value.kind==='discarded')return {ok:true,data:{kind:'discarded'}};
+      const value = await deps.folderProjects.restoreStream(projectId, request, mode);
+      if (!isPlainObject(value)) return unavailable;
+      const warning = value.cleanupWarning === true ? { cleanupWarning: true } : {};
+      if (value.kind === 'stale' || value.kind === 'unavailable')
+        return { ok: true, data: { kind: value.kind, ...warning } };
+      if (
+        (request.action === 'begin' ||
+          request.action === 'begin-replacement' ||
+          request.action === 'begin-import' ||
+          request.action === 'begin-font-import') &&
+        value.kind === 'begun' &&
+        typeof value.token === 'string' &&
+        RECOVERY_TOKEN.test(value.token) &&
+        value.revision === request.expectedRevision &&
+        value.sha256 === request.sha256 &&
+        value.bytes === request.bytes &&
+        value.replacementId ===
+          (request.action === 'begin-replacement' ? request.replacementId : undefined) &&
+        value.assetId ===
+          (request.action === 'begin-import' || request.action === 'begin-font-import'
+            ? request.assetId
+            : undefined)
+      )
+        return {
+          ok: true,
+          data: {
+            kind: 'begun',
+            token: value.token,
+            revision: value.revision,
+            sha256: value.sha256,
+            bytes: value.bytes,
+            ...(request.action === 'begin-replacement'
+              ? { replacementId: request.replacementId }
+              : request.action === 'begin-import' || request.action === 'begin-font-import'
+                ? { assetId: request.assetId }
+                : {}),
+          },
+        };
+      if (
+        request.action === 'append' &&
+        value.kind === 'appended' &&
+        typeof value.nextOffset === 'number' &&
+        Number.isSafeInteger(value.nextOffset) &&
+        value.nextOffset > request.offset &&
+        value.nextOffset <= MAX_FOLDER_ORIGINAL_BYTES
+      )
+        return { ok: true, data: { kind: 'appended', nextOffset: value.nextOffset } };
+      if (
+        request.action === 'finish' &&
+        adding &&
+        value.kind === 'added' &&
+        typeof value.assetId === 'string' &&
+        /^folder-import-[a-f0-9]{32}$/u.test(value.assetId) &&
+        asProjectHeadOpaque(value.revision, 256) !== undefined &&
+        typeof value.sha256 === 'string' &&
+        /^[a-f0-9]{64}$/u.test(value.sha256) &&
+        typeof value.bytes === 'number' &&
+        Number.isSafeInteger(value.bytes) &&
+        value.bytes > 0 &&
+        value.bytes <= MAX_FOLDER_ORIGINAL_BYTES
+      )
+        return {
+          ok: true,
+          data: {
+            kind: 'added',
+            assetId: value.assetId,
+            revision: value.revision,
+            sha256: value.sha256,
+            bytes: value.bytes,
+            ...warning,
+          },
+        };
+      if (
+        request.action === 'finish' &&
+        !adding &&
+        (replacement
+          ? value.kind === 'imported' &&
+            typeof value.replacementId === 'string' &&
+            /^folder-replacement-[a-f0-9]{16}$/u.test(value.replacementId)
+          : value.kind === 'restored') &&
+        asProjectHeadOpaque(value.revision, 256) !== undefined &&
+        typeof value.sha256 === 'string' &&
+        /^[a-f0-9]{64}$/u.test(value.sha256) &&
+        typeof value.bytes === 'number' &&
+        Number.isSafeInteger(value.bytes) &&
+        value.bytes > (replacement ? 0 : 16 * 1024 * 1024) &&
+        value.bytes <= MAX_FOLDER_ORIGINAL_BYTES
+      )
+        return {
+          ok: true,
+          data: {
+            kind: replacement ? 'imported' : 'restored',
+            revision: value.revision,
+            sha256: value.sha256,
+            bytes: value.bytes,
+            ...(replacement ? { replacementId: value.replacementId } : {}),
+            ...warning,
+          },
+        };
+      if (request.action === 'abort' && value.kind === 'discarded')
+        return { ok: true, data: { kind: 'discarded' } };
       return unavailable;
-    }catch{return unavailable;}
+    } catch {
+      return unavailable;
+    }
   };
 
   const restoreFolderProjectOriginal = async (payload: unknown): Promise<MediaResult> => {
     if (deps.folderProjects?.restoreOriginal === undefined) return notAvailable();
-    if (!isPlainObject(payload) || !hasExactKeys(payload, ['version','projectId','assetId','expectedRevision','dataBase64']) ||
-        payload.version !== 1) return { ok: false, error: 'Invalid folder restore request' };
+    if (
+      !isPlainObject(payload) ||
+      !hasExactKeys(payload, [
+        'version',
+        'projectId',
+        'assetId',
+        'expectedRevision',
+        'dataBase64',
+      ]) ||
+      payload.version !== 1
+    )
+      return { ok: false, error: 'Invalid folder restore request' };
     const projectId = asProjectHeadProjectId(payload.projectId);
-    const request = parseFolderRestoreRequest({ assetId: payload.assetId,
-      expectedRevision: payload.expectedRevision, dataBase64: payload.dataBase64 });
-    if (projectId === undefined || request === undefined) return { ok: false, error: 'Invalid folder restore request' };
+    const request = parseFolderRestoreRequest({
+      assetId: payload.assetId,
+      expectedRevision: payload.expectedRevision,
+      dataBase64: payload.dataBase64,
+    });
+    if (projectId === undefined || request === undefined)
+      return { ok: false, error: 'Invalid folder restore request' };
     try {
       const value = await deps.folderProjects.restoreOriginal(projectId, request);
-      if (isPlainObject(value) && value.kind === 'restored' && value.revision === request.expectedRevision)
+      if (
+        isPlainObject(value) &&
+        value.kind === 'restored' &&
+        value.revision === request.expectedRevision
+      )
         return { ok: true, data: { kind: 'restored', revision: value.revision } };
       if (isPlainObject(value) && value.kind === 'stale')
         return { ok: true, data: { kind: 'stale' } };
-    } catch { /* failure to receive a verified receipt is not proof of rollback */ }
+    } catch {
+      /* failure to receive a verified receipt is not proof of rollback */
+    }
     return { ok: true, data: { kind: 'unavailable' } };
   };
 
   const importFolderProjectReplacement = async (payload: unknown): Promise<MediaResult> => {
     if (deps.folderProjects?.importReplacement === undefined) return notAvailable();
-    if (!isPlainObject(payload) || !hasExactKeys(payload, ['version','projectId','assetId','expectedRevision','replacementId','sha256','bytes','mimeType','dataBase64']) ||
-        payload.version !== 1) return { ok: false, error: 'Invalid folder replacement request' };
+    if (
+      !isPlainObject(payload) ||
+      !hasExactKeys(payload, [
+        'version',
+        'projectId',
+        'assetId',
+        'expectedRevision',
+        'replacementId',
+        'sha256',
+        'bytes',
+        'mimeType',
+        'dataBase64',
+      ]) ||
+      payload.version !== 1
+    )
+      return { ok: false, error: 'Invalid folder replacement request' };
     const projectId = asProjectHeadProjectId(payload.projectId);
-    const request = parseFolderReplacementRequest({ assetId: payload.assetId, expectedRevision: payload.expectedRevision,
-      replacementId: payload.replacementId, sha256: payload.sha256, bytes: payload.bytes,
-      mimeType: payload.mimeType, dataBase64: payload.dataBase64 });
-    if (projectId === undefined || request === undefined) return { ok: false, error: 'Invalid folder replacement request' };
+    const request = parseFolderReplacementRequest({
+      assetId: payload.assetId,
+      expectedRevision: payload.expectedRevision,
+      replacementId: payload.replacementId,
+      sha256: payload.sha256,
+      bytes: payload.bytes,
+      mimeType: payload.mimeType,
+      dataBase64: payload.dataBase64,
+    });
+    if (projectId === undefined || request === undefined)
+      return { ok: false, error: 'Invalid folder replacement request' };
     try {
       const value = await deps.folderProjects.importReplacement(projectId, request);
-      if (isPlainObject(value) && value.kind === 'imported' && value.revision === request.expectedRevision &&
-          value.replacementId === request.replacementId && value.sha256 === request.sha256 && value.bytes === request.bytes)
-        return { ok: true, data: { kind: 'imported', revision: value.revision, replacementId: value.replacementId,
-          sha256: value.sha256, bytes: value.bytes } };
-      if (isPlainObject(value) && value.kind === 'stale') return { ok: true, data: { kind: 'stale' } };
-    } catch { /* an uncertain receipt cannot authorize a document change */ }
+      if (
+        isPlainObject(value) &&
+        value.kind === 'imported' &&
+        value.revision === request.expectedRevision &&
+        value.replacementId === request.replacementId &&
+        value.sha256 === request.sha256 &&
+        value.bytes === request.bytes
+      )
+        return {
+          ok: true,
+          data: {
+            kind: 'imported',
+            revision: value.revision,
+            replacementId: value.replacementId,
+            sha256: value.sha256,
+            bytes: value.bytes,
+          },
+        };
+      if (isPlainObject(value) && value.kind === 'stale')
+        return { ok: true, data: { kind: 'stale' } };
+    } catch {
+      /* an uncertain receipt cannot authorize a document change */
+    }
     return { ok: true, data: { kind: 'unavailable' } };
   };
 
@@ -2051,22 +2621,28 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
       const value = await deps.folderProjects.close(request.projectId);
       if (isPlainObject(value) && value['kind'] === 'closed')
         return { ok: true, data: { version: 1, kind: 'closed', projectId: request.projectId } };
-    } catch { /* preserve an indeterminate close as a pending outcome */ }
+    } catch {
+      /* preserve an indeterminate close as a pending outcome */
+    }
     return { ok: true, data: { version: 1, kind: 'pending', projectId: request.projectId } };
   };
 
   const asyncProjectDocuments: AsyncProjectDocumentPort = deps.asyncProjectDocuments ?? {
     get: async (projectId, revisionId) => deps.projectDocuments.get(projectId, revisionId),
-    put: async write => deps.projectDocuments.put(write),
+    put: async (write) => deps.projectDocuments.put(write),
   };
   const asyncProjectHeads: AsyncProjectHeadPort | undefined =
-    deps.asyncProjectHeads ?? (deps.projectHeads === undefined ? undefined :
-      new Proxy(deps.projectHeads, {
-        get(target, key) {
-          const value: unknown = Reflect.get(target, key);
-          return typeof value === 'function' ? (...args: unknown[]) => Promise.resolve(value.apply(target, args)) : value;
-        },
-      }) as unknown as AsyncProjectHeadPort);
+    deps.asyncProjectHeads ??
+    (deps.projectHeads === undefined
+      ? undefined
+      : (new Proxy(deps.projectHeads, {
+          get(target, key) {
+            const value: unknown = Reflect.get(target, key);
+            return typeof value === 'function'
+              ? (...args: unknown[]) => Promise.resolve(value.apply(target, args))
+              : value;
+          },
+        }) as unknown as AsyncProjectHeadPort));
   const getDocument = async (payload: unknown): Promise<MediaResult> => {
     const request = asDocumentRead(payload);
     if (request === undefined) return { ok: false, error: 'Invalid media request' };
@@ -2121,7 +2697,7 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     try {
       return {
         ok: true,
-        data: { ...request, ...await asyncProjectHeads.inspectHead(request.projectId) },
+        data: { ...request, ...(await asyncProjectHeads.inspectHead(request.projectId)) },
       };
     } catch {
       return { ok: false, error: 'Project head status could not be read' };
@@ -2337,8 +2913,10 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
       nativeRestore?.abort(payload) ?? notAvailable(),
     'desktop.media.project.folder.create': createFolderProject,
     'desktop.media.project.folder.duplicate': duplicateFolderProject,
-    'desktop.media.project.folder.package-import': async payload => deps.folderPackageImport === undefined
-      ? notAvailable() : { ok: true, data: await deps.folderPackageImport.invoke(payload) },
+    'desktop.media.project.folder.package-import': async (payload) =>
+      deps.folderPackageImport === undefined
+        ? notAvailable()
+        : { ok: true, data: await deps.folderPackageImport.invoke(payload) },
     'desktop.media.project.folder.close': closeFolderProject,
     'desktop.media.project.folder.preview': previewFolderProject,
     'desktop.media.project.folder.prores-preview': proresPreview,
@@ -2347,10 +2925,12 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     'desktop.media.project.folder.proxy': proxyFolderProject,
     'desktop.media.project.folder.restore-original': restoreFolderProjectOriginal,
     'desktop.media.project.folder.recovery': streamFolderRecovery,
-    'desktop.media.project.folder.replacement-stream': payload=>streamFolderRecovery(payload,true),
-    'desktop.media.project.folder.import-stream': payload=>streamFolderRecovery(payload,'import'),
+    'desktop.media.project.folder.replacement-stream': (payload) =>
+      streamFolderRecovery(payload, true),
+    'desktop.media.project.folder.import-stream': (payload) =>
+      streamFolderRecovery(payload, 'import'),
     'desktop.media.project.folder.font-read': readFolderProjectFont,
-    'desktop.media.project.folder.font-import': payload=>streamFolderRecovery(payload,'font'),
+    'desktop.media.project.folder.font-import': (payload) => streamFolderRecovery(payload, 'font'),
     'desktop.media.project.folder.import-dropped': importFolderDroppedMedia,
     'desktop.media.project.folder.import-replacement': importFolderProjectReplacement,
     'desktop.media.project.document.get': getDocument,

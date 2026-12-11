@@ -134,6 +134,7 @@ import {
   type EditorPointerDragPayload,
 } from './editor-pointer-dnd.js';
 import { PanelShell } from './PanelShell.js';
+import './AgentPanel.css';
 import joyCodeStateUrl from './brand-assets/joycode-state.gif';
 import joyCodeStateStillUrl from './brand-assets/joycode-state-static.png';
 import { lookEntityOptions } from './look-entities.js';
@@ -251,11 +252,7 @@ import {
   revokeJoyAgentComposerHostLease,
   type JoyAgentComposerHostLease,
 } from './joy-agent/composer-host-lease.js';
-import type {
-  ByokSessionStatus,
-  JoyAgentPhase,
-  JoyAgentSafeEvent,
-} from './joy-agent/protocol.js';
+import type { ByokSessionStatus, JoyAgentPhase, JoyAgentSafeEvent } from './joy-agent/protocol.js';
 import type { HostRpcHandlerContext } from './joy-agent/host-rpc.js';
 import {
   createJoyAgentRunController,
@@ -824,7 +821,10 @@ class NativeOutcomeHandledError extends Error {
 }
 
 function readConnectionsHubSnapshotSafe(storage: ProjectWriterStorage | undefined) {
-  const candidates: Array<{ getItem(key: string): string | null; setItem(key: string, value: string): void }> = [];
+  const candidates: Array<{
+    getItem(key: string): string | null;
+    setItem(key: string, value: string): void;
+  }> = [];
   if (storage !== undefined) {
     candidates.push({
       getItem: (key) => storage.getItem(key),
@@ -1147,6 +1147,29 @@ export function AgentPanel({
   );
   const joyCodeDropTargetRef = useRef<HTMLDivElement>(null);
   const composerTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const dockReparentObserverRef = useRef<MutationObserver | null>(null);
+  const recentDockRecordsRef = useRef<MutationRecord[]>([]);
+  useEffect(() => {
+    const container = joyCodeDropTargetRef.current?.closest('.dv-content-container');
+    if (container === null || container === undefined || typeof MutationObserver === 'undefined') {
+      return;
+    }
+    const observer = new MutationObserver((records) => {
+      recentDockRecordsRef.current.push(...records);
+      queueMicrotask(() => {
+        recentDockRecordsRef.current = [];
+      });
+    });
+    observer.observe(container, { childList: true });
+    dockReparentObserverRef.current = observer;
+    return () => {
+      if (dockReparentObserverRef.current === observer) {
+        dockReparentObserverRef.current = null;
+      }
+      recentDockRecordsRef.current = [];
+      observer.disconnect();
+    };
+  }, []);
   const mentionListboxId = useId();
   const [composerCursor, setComposerCursor] = useState(0);
   const [activeMentionIndex, setActiveMentionIndex] = useState(0);
@@ -1316,7 +1339,10 @@ export function AgentPanel({
   const attachmentOwner = useMemo(
     () =>
       sessionContract.projectId === project.id
-        ? { projectId: attachmentProjectId ?? project.id, sessionId: sessionContract.activeSessionId }
+        ? {
+            projectId: attachmentProjectId ?? project.id,
+            sessionId: sessionContract.activeSessionId,
+          }
         : undefined,
     [attachmentProjectId, project.id, sessionContract.activeSessionId, sessionContract.projectId],
   );
@@ -2496,7 +2522,8 @@ export function AgentPanel({
   const activeRevocationGuardRef = useRef<AgentRunRevocationGuard | undefined>(undefined);
   const activeTransferGuardRef = useRef<TransferControlGuard | undefined>(undefined);
   const usageLedgerRef = useRef<AgentRunUsageLedger | undefined>(undefined);
-  if (usageLedgerRef.current === undefined) usageLedgerRef.current = new AgentRunUsageLedger(storage);
+  if (usageLedgerRef.current === undefined)
+    usageLedgerRef.current = new AgentRunUsageLedger(storage);
   const [runTransferSummary, setRunTransferSummary] = useState<TransferControlSummary | undefined>(
     undefined,
   );
@@ -3107,12 +3134,17 @@ export function AgentPanel({
       )
         return;
       mirrorConfirmedSession(next);
-      const preserved = draftEditEpochRef.current === startedDraftEpoch ? next : {
-        ...next,
-        sessions: next.sessions.map((entry) =>
-          entry.id === current.activeSessionId ? { ...entry, draft: draftRef.current } : entry,
-        ),
-      };
+      const preserved =
+        draftEditEpochRef.current === startedDraftEpoch
+          ? next
+          : {
+              ...next,
+              sessions: next.sessions.map((entry) =>
+                entry.id === current.activeSessionId
+                  ? { ...entry, draft: draftRef.current }
+                  : entry,
+              ),
+            };
       sessionContractRef.current = preserved;
       setSessionContract(preserved);
       const selected = next.sessions.find((entry) => entry.id === next.activeSessionId)!;
@@ -3966,7 +3998,8 @@ export function AgentPanel({
         runId,
         projectId: latestProjectIdRef.current,
         allowRemoteTransfer: latestSettingsRef.current.privacyMode !== 'local-only',
-        neverSendFramesToRemoteModel: latestSettingsRef.current.qualityCheck.neverSendFramesToRemoteModel,
+        neverSendFramesToRemoteModel:
+          latestSettingsRef.current.qualityCheck.neverSendFramesToRemoteModel,
       });
       activeTransferGuardRef.current = activeTransferGuard;
       setAgentRunId(runId);
@@ -4449,7 +4482,8 @@ export function AgentPanel({
         runId,
         projectId: latestProjectIdRef.current,
         allowRemoteTransfer: latestSettingsRef.current.privacyMode !== 'local-only',
-        neverSendFramesToRemoteModel: latestSettingsRef.current.qualityCheck.neverSendFramesToRemoteModel,
+        neverSendFramesToRemoteModel:
+          latestSettingsRef.current.qualityCheck.neverSendFramesToRemoteModel,
       });
       activeTransferGuardRef.current = activeTransferGuard;
       setAgentRunId(runId);
@@ -4986,7 +5020,9 @@ export function AgentPanel({
           });
           setRunTransferSummary(activeTransferGuard.getSummary());
           if (!egressCheck.allowed) {
-            throw new Error('Transfer controls blocked outbound request under current privacy policy.');
+            throw new Error(
+              'Transfer controls blocked outbound request under current privacy policy.',
+            );
           }
           if (routeInfo.routeKind === 'disabled') {
             throw new Error('Configured connection route is disabled before run dispatch.');
@@ -5361,7 +5397,11 @@ export function AgentPanel({
     const rejectedRunId = pending.runId;
     setPending(undefined);
     clearAgentPreviewForSourceRun(rejectedRunId);
-    dispatchTerminalPresence(rejectedRunId, 'cancelled', 'Rejected proposal — returning to Joy Code');
+    dispatchTerminalPresence(
+      rejectedRunId,
+      'cancelled',
+      'Rejected proposal — returning to Joy Code',
+    );
   }
 
   function dispatchTerminalPresence(
@@ -5543,7 +5583,11 @@ export function AgentPanel({
         appendFailure(threadId, 'recipe-unavailable');
         cancelRunLifecycle(scope.runId, 'Recipe unavailable.');
         setAgentPhase('cancelled');
-        dispatchTerminalPresence(scope.runId, 'cancelled', 'Recipe unavailable — returning to Joy Code');
+        dispatchTerminalPresence(
+          scope.runId,
+          'cancelled',
+          'Recipe unavailable — returning to Joy Code',
+        );
         if (activeModelRunIdRef.current === scope.runId) activeModelRunIdRef.current = undefined;
         return;
       }
@@ -5573,13 +5617,27 @@ export function AgentPanel({
           appendFailure(threadId, 'stale-authority', 'stale-authority', failedRecipe);
           cancelRunLifecycle(scope.runId, 'Recipe preview authority lost.');
           setAgentPhase('failed');
-          dispatchTerminalPresence(scope.runId, 'failed', 'Recipe preview lost — returning to Joy Code');
+          dispatchTerminalPresence(
+            scope.runId,
+            'failed',
+            'Recipe preview lost — returning to Joy Code',
+          );
           if (activeModelRunIdRef.current === scope.runId) activeModelRunIdRef.current = undefined;
           return;
         }
         // Walk the lifecycle through its legal states so the approval UI sees
         // `awaiting-approval` from a `preparing`/`preview-ready` origin.
-        acceptRunLifecycle(lifecycleRun, 'preparing', { display: 'Recipe prepared a change.' });
+        acceptRunLifecycle(lifecycleRun, 'preparing', {
+          display: 'Recipe prepared a change.',
+          changeSetVersion: 1,
+          artifacts: [
+            {
+              kind: 'prepared-change',
+              id: prepared.changeSetId,
+              version: 1,
+            },
+          ],
+        });
         acceptRunLifecycle(lifecycleRun, 'preview-ready', {
           display: 'Recipe preview rendered and ready for review.',
         });
@@ -5751,14 +5809,22 @@ export function AgentPanel({
         lookController.signal.throwIfAborted();
         if (!isRecipeAuthorityCurrent(scope)) {
           cancelRecipeInvocation(scope.runId, 'Look audio authority changed.');
-          dispatchTerminalPresence(scope.runId, 'cancelled', 'Look authority changed — returning to Joy Code');
+          dispatchTerminalPresence(
+            scope.runId,
+            'cancelled',
+            'Look authority changed — returning to Joy Code',
+          );
           return;
         }
         if (loaded.kind !== 'ready') {
           appendFailure(threadId, 'audio-not-prepared', 'AUDIO_PREPARE_FAILED', failedLook);
           cancelRecipeInvocation(scope.runId, 'Look audio was not prepared.');
           setAgentPhase('failed');
-          dispatchTerminalPresence(scope.runId, 'failed', 'Look audio failed — returning to Joy Code');
+          dispatchTerminalPresence(
+            scope.runId,
+            'failed',
+            'Look audio failed — returning to Joy Code',
+          );
           return;
         }
         const baked = bakeLookFromAudio({
@@ -5773,7 +5839,11 @@ export function AgentPanel({
           appendFailure(threadId, 'look-no-operations', 'NO_AUDIO_BINDING', failedLook);
           cancelRecipeInvocation(scope.runId, 'Look audio has no driven binding.');
           setAgentPhase('failed');
-          dispatchTerminalPresence(scope.runId, 'failed', 'Look binding failed — returning to Joy Code');
+          dispatchTerminalPresence(
+            scope.runId,
+            'failed',
+            'Look binding failed — returning to Joy Code',
+          );
           return;
         }
         preparedCompileInput = { ...lookCompileInput, audioBakes: baked.audioBakes };
@@ -5836,12 +5906,26 @@ export function AgentPanel({
         appendFailure(threadId, 'stale-authority', 'stale-authority', failedLook);
         cancelRecipeInvocation(scope.runId, 'Look preview authority lost.');
         setAgentPhase('failed');
-        dispatchTerminalPresence(scope.runId, 'failed', 'Look preview lost — returning to Joy Code');
+        dispatchTerminalPresence(
+          scope.runId,
+          'failed',
+          'Look preview lost — returning to Joy Code',
+        );
         if (activeModelRunIdRef.current === scope.runId) activeModelRunIdRef.current = undefined;
         return;
       }
 
-      acceptRunLifecycle(lifecycleRun, 'preparing', { display: 'Look prepared a change.' });
+      acceptRunLifecycle(lifecycleRun, 'preparing', {
+        display: 'Look prepared a change.',
+        changeSetVersion: 1,
+        artifacts: [
+          {
+            kind: 'prepared-change',
+            id: prepared.changeSetId,
+            version: 1,
+          },
+        ],
+      });
       acceptRunLifecycle(lifecycleRun, 'preview-ready', {
         display: 'Look preview rendered and ready for review.',
       });
@@ -5858,8 +5942,7 @@ export function AgentPanel({
         operationKind: 'proposal.awaiting_approval',
         targetSurface: 'composer',
         targets:
-          proposalTargetsRef.current.get(prepared.planId) ??
-          targetsForUncommittedJoyCodeActivity(),
+          proposalTargetsRef.current.get(prepared.planId) ?? targetsForUncommittedJoyCodeActivity(),
         autoOpenTarget: false,
         canStop: false,
       });
@@ -6015,7 +6098,11 @@ export function AgentPanel({
         appendFailure(threadId, joyCodeKeyForRunError(result.code), result.code, failedAgentLook);
         cancelRecipeInvocation(scope.runId, 'Look request failed.');
         setAgentPhase('failed');
-        dispatchTerminalPresence(scope.runId, 'failed', 'Look request failed — returning to Joy Code');
+        dispatchTerminalPresence(
+          scope.runId,
+          'failed',
+          'Look request failed — returning to Joy Code',
+        );
         if (activeModelRunIdRef.current === scope.runId) activeModelRunIdRef.current = undefined;
         return;
       }
@@ -6039,11 +6126,25 @@ export function AgentPanel({
         appendFailure(threadId, 'stale-authority', 'stale-authority', failedAgentLook);
         cancelRecipeInvocation(scope.runId, 'Look preview authority lost.');
         setAgentPhase('failed');
-        dispatchTerminalPresence(scope.runId, 'failed', 'Look preview lost — returning to Joy Code');
+        dispatchTerminalPresence(
+          scope.runId,
+          'failed',
+          'Look preview lost — returning to Joy Code',
+        );
         if (activeModelRunIdRef.current === scope.runId) activeModelRunIdRef.current = undefined;
         return;
       }
-      acceptRunLifecycle(lifecycleRun, 'preparing', { display: 'JOY prepared a Look change.' });
+      acceptRunLifecycle(lifecycleRun, 'preparing', {
+        display: 'JOY prepared a Look change.',
+        changeSetVersion: 1,
+        artifacts: [
+          {
+            kind: 'prepared-change',
+            id: prepared.changeSetId,
+            version: 1,
+          },
+        ],
+      });
       acceptRunLifecycle(lifecycleRun, 'preview-ready', {
         display: 'Look preview rendered and ready for review.',
       });
@@ -6060,8 +6161,7 @@ export function AgentPanel({
         operationKind: 'proposal.awaiting_approval',
         targetSurface: 'composer',
         targets:
-          proposalTargetsRef.current.get(prepared.planId) ??
-          targetsForUncommittedJoyCodeActivity(),
+          proposalTargetsRef.current.get(prepared.planId) ?? targetsForUncommittedJoyCodeActivity(),
         autoOpenTarget: false,
         canStop: false,
       });
@@ -6358,7 +6458,9 @@ export function AgentPanel({
             if (activeGuard?.isRevoked(['timeline.write']) === true) {
               throw new Error('JOY_CODE_CANCELLED_BEFORE_COMMIT');
             }
-            recordNativeOutcome('The active review changed. Review a fresh preview before applying.');
+            recordNativeOutcome(
+              'The active review changed. Review a fresh preview before applying.',
+            );
             throw new NativeOutcomeHandledError();
           }
           const approval = preparedChanges.approve(prepared.changeSetId, authority);
@@ -6462,7 +6564,11 @@ export function AgentPanel({
               if (guarded.status === 'aborted-revoked') {
                 cancelRunLifecycle(sourceRunId, 'JOY run was revoked before applying edits.');
                 setAgentPhase('cancelled');
-                dispatchTerminalPresence(sourceRunId, 'cancelled', 'Run revoked — returning to Joy Code');
+                dispatchTerminalPresence(
+                  sourceRunId,
+                  'cancelled',
+                  'Run revoked — returning to Joy Code',
+                );
               }
               return;
             }
@@ -6518,7 +6624,11 @@ export function AgentPanel({
             if (guarded.status === 'aborted-revoked') {
               cancelRunLifecycle(sourceRunId, 'JOY run was revoked before applying edits.');
               setAgentPhase('cancelled');
-              dispatchTerminalPresence(sourceRunId, 'cancelled', 'Run revoked — returning to Joy Code');
+              dispatchTerminalPresence(
+                sourceRunId,
+                'cancelled',
+                'Run revoked — returning to Joy Code',
+              );
             }
             return;
           }
@@ -6571,7 +6681,8 @@ export function AgentPanel({
         new Date().toISOString(),
       ),
     );
-    const lifecycleVersion = runController.getSnapshot().run?.changeSetVersion ?? 1;
+    const rawChangeSetVersion = runController.getSnapshot().run?.changeSetVersion ?? 0;
+    const lifecycleVersion = rawChangeSetVersion > 0 ? rawChangeSetVersion : 1;
     if (lifecycleRun !== undefined)
       acceptRunLifecycle(lifecycleRun, 'verifying', {
         display: 'JOY is verifying the durable edit receipt.',
@@ -6588,7 +6699,12 @@ export function AgentPanel({
       ...sessionScopeRef.current,
       revision: latestSessionRef.current.projectRevisionId,
     };
-    if (!applied.replayed || outcome.recoveredFromReceipt) onProjectRevision?.();
+    if (!applied.replayed || outcome.recoveredFromReceipt) {
+      if (session.visualProject.audio !== undefined) {
+        onQcAudioApplied?.(audioStateFromProject(session.visualProject));
+      }
+      onProjectRevision?.();
+    }
     if (!applied.replayed) {
       const committedDetails = buildJoyCodeEditBeforeAfterDetails({
         beforeTimeline: beforeTimelineForCard,
@@ -6663,7 +6779,10 @@ export function AgentPanel({
         canStop: false,
       });
     }
-    const completedTimer = window.setTimeout(() => agentPresenceStore?.completeHandoff(completedRunId), 1200);
+    const completedTimer = window.setTimeout(
+      () => agentPresenceStore?.completeHandoff(completedRunId),
+      1200,
+    );
     handoffTimersRef.current.add(completedTimer);
   }
 
@@ -6791,7 +6910,11 @@ export function AgentPanel({
         executionResult: failedResult,
         failureKey,
       });
-      dispatchTerminalPresence(pending.runId, 'failed', 'Plan execution conflict — returning to Joy Code');
+      dispatchTerminalPresence(
+        pending.runId,
+        'failed',
+        'Plan execution conflict — returning to Joy Code',
+      );
       return;
     }
     const executionResult = toExecutionResult(atomic);
@@ -8311,6 +8434,52 @@ export function AgentPanel({
                       setComposerCursor(
                         event.currentTarget.selectionStart ?? event.currentTarget.value.length,
                       );
+                    }}
+                    onFocus={() => {
+                      recentDockRecordsRef.current = [];
+                      dockReparentObserverRef.current?.takeRecords();
+                    }}
+                    onBlur={(event) => {
+                      if (event.relatedTarget !== null) return;
+                      const observer = dockReparentObserverRef.current;
+                      if (observer === null) return;
+                      const target = event.currentTarget;
+                      const selectionStart = target.selectionStart;
+                      const selectionEnd = target.selectionEnd;
+                      const selectionDirection = target.selectionDirection;
+                      queueMicrotask(() => {
+                        const records = [
+                          ...recentDockRecordsRef.current,
+                          ...observer.takeRecords(),
+                        ];
+                        recentDockRecordsRef.current = [];
+                        const wasRemoved = records.some((record) =>
+                          Array.from(record.removedNodes).some((node) => node.contains(target)),
+                        );
+                        const wasAdded = records.some((record) =>
+                          Array.from(record.addedNodes).some((node) => node.contains(target)),
+                        );
+                        if (
+                          wasRemoved &&
+                          wasAdded &&
+                          target.isConnected &&
+                          !target.disabled &&
+                          document.activeElement === document.body
+                        ) {
+                          target.focus({ preventScroll: true });
+                          if (selectionStart !== null && selectionEnd !== null) {
+                            try {
+                              target.setSelectionRange(
+                                selectionStart,
+                                selectionEnd,
+                                selectionDirection ?? undefined,
+                              );
+                            } catch {
+                              /* Value may have cleared between submit and reparent. */
+                            }
+                          }
+                        }
+                      });
                     }}
                     onContextMenu={(event) => {
                       event.preventDefault();

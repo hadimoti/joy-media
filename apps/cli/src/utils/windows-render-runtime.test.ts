@@ -1,8 +1,19 @@
-import { chmodSync, mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdtempSync,
+  mkdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { addPrimitiveNodeToScene, createDefaultEditableSceneDocument } from '@joy-media/project-schema';
+import {
+  addPrimitiveNodeToScene,
+  createDefaultEditableSceneDocument,
+} from '@joy-media/project-schema';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   buildHeadlessWebglArgs,
@@ -217,7 +228,9 @@ describe('packaged renderer runtime', () => {
 
     expect(detectHeadlessDisplayServer('linux', { DISPLAY: ':99' })).toBe('x11');
     expect(detectHeadlessDisplayServer('linux', { WAYLAND_DISPLAY: 'wayland-0' })).toBe('wayland');
-    expect(buildHeadlessWebglArgs('linux', 'headless-no-display', 'llvmpipe')).toContain('--use-gl=egl');
+    expect(buildHeadlessWebglArgs('linux', 'headless-no-display', 'llvmpipe')).toContain(
+      '--use-gl=egl',
+    );
   });
 
   it('rejects symlinked packaged binaries and test override executables in resolveWindowsRenderRuntime', () => {
@@ -538,21 +551,24 @@ describe('packaged renderer runtime', () => {
     expect(probeFailRequired.diagnostic).toContain('libgbm1 missing');
   });
 
-  it.skipIf(!hostIsLinux)('rejects non-executable joy-render-host on Linux and fails closed when WebGL is required', () => {
-    const { renderer } = packageLayout('linux');
-    chmodSync(renderer, 0o644);
-    const report = probeHeadlessRenderBackend({
-      moduleUrl,
-      platform: 'linux',
-      arch: 'x64',
-      env: {},
-      requireWebgl: true,
-    });
-    expect(report).toMatchObject({
-      ok: false,
-      backendKind: 'unavailable',
-      webglAvailable: false,
-      errorCode: 'HEADLESS_BACKEND_UNAVAILABLE',
-    });
-  });
+  it.skipIf(!hostIsLinux)(
+    'rejects non-executable joy-render-host on Linux and fails closed when WebGL is required',
+    () => {
+      const { renderer } = packageLayout('linux');
+      chmodSync(renderer, 0o644);
+      const report = probeHeadlessRenderBackend({
+        moduleUrl,
+        platform: 'linux',
+        arch: 'x64',
+        env: {},
+        requireWebgl: true,
+      });
+      expect(report).toMatchObject({
+        ok: false,
+        backendKind: 'unavailable',
+        webglAvailable: false,
+        errorCode: 'HEADLESS_BACKEND_UNAVAILABLE',
+      });
+    },
+  );
 });

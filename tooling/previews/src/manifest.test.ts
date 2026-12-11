@@ -35,7 +35,7 @@ describe('preview manifest and generated WebP assets', () => {
   const transitions = listTransitionShaders();
 
   it('covers every built-in filter, effect, before still, and transition catalog entry cleanly', () => {
-    expect(effects.length).toBe(33);
+    expect(effects.length).toBe(37);
     expect(transitions.length).toBe(38);
     expect(manifest.effects.length).toBe(effects.length);
     expect(manifest.transitions.length).toBe(transitions.length);

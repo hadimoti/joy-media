@@ -575,7 +575,9 @@ function validateMetadata(raw: unknown): PersonalLibraryAssetMetadata | undefine
     ...(Array.isArray(raw.tagsFa)
       ? { tagsFa: raw.tagsFa.filter((item): item is string => typeof item === 'string') }
       : {}),
-    ...(validatePreview(raw.preview) === undefined ? {} : { preview: validatePreview(raw.preview)! }),
+    ...(validatePreview(raw.preview) === undefined
+      ? {}
+      : { preview: validatePreview(raw.preview)! }),
     ...(attribution === undefined ? {} : { attribution }),
   };
 }
@@ -589,7 +591,9 @@ function validatePreview(raw: unknown): PersonalLibraryPreview | undefined {
     ? (raw.kind as PersonalLibraryPreview['kind'])
     : 'text';
   const swatchHex = Array.isArray(raw.swatchHex)
-    ? raw.swatchHex.filter((item): item is string => typeof item === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(item))
+    ? raw.swatchHex.filter(
+        (item): item is string => typeof item === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(item),
+      )
     : undefined;
   const dimensions =
     isRecord(raw.dimensions) &&
@@ -634,12 +638,18 @@ export function normalizeLibrarySearchText(
   if (options.collapseZwnj === true) {
     out = out.replace(/[\u200c\s]+/gu, '');
   } else {
-    out = out.replace(/\u200c/gu, ' ').replace(/\s+/gu, ' ').trim();
+    out = out
+      .replace(/\u200c/gu, ' ')
+      .replace(/\s+/gu, ' ')
+      .trim();
   }
   return out;
 }
 
-export function matchesLibrarySearchQuery(item: PersonalLibraryCatalogItem, query: string): boolean {
+export function matchesLibrarySearchQuery(
+  item: PersonalLibraryCatalogItem,
+  query: string,
+): boolean {
   const spacedQuery = normalizeLibrarySearchText(query);
   if (spacedQuery.length === 0) return true;
   const compactQuery = normalizeLibrarySearchText(query, { collapseZwnj: true });
@@ -747,7 +757,8 @@ export const DEFAULT_PERSONAL_LIBRARY_ITEMS: readonly PersonalLibraryCatalogItem
   makeStarterItem({
     id: 'local.lut.tehran-night',
     path: 'luts/cinema/tehran-night-rec709.cube',
-    payloadText: 'TITLE "Tehran Night Rec709"\nLUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n',
+    payloadText:
+      'TITLE "Tehran Night Rec709"\nLUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n',
     title: 'Tehran Night Rec.709 LUT',
     titleFa: 'جدول\u200Cرنگ شب تهران',
     description: 'Rec.709 3D LUT retaining crisp street neon and skin tones.',
@@ -856,7 +867,8 @@ export const DEFAULT_PERSONAL_LIBRARY_ITEMS: readonly PersonalLibraryCatalogItem
   makeStarterItem({
     id: 'local.sticker.brand-badge',
     path: 'stickers/badges/studio-corner-stamp.svg',
-    payloadText: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="24"/></svg>',
+    payloadText:
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="24"/></svg>',
     title: 'Studio Corner Stamp Sticker',
     titleFa: 'برچسب\u200Cنشان گوشه تصویر',
     description: 'Crisp vector corner badge sticker with alpha transparency.',
@@ -939,7 +951,11 @@ export class PersonalLibraryCatalog {
   list(filter: PersonalLibrarySearchFilter = {}): readonly PersonalLibraryCatalogItem[] {
     return [...this.#items.values()]
       .filter((item) => {
-        if (filter.category !== undefined && filter.category !== 'all' && item.category !== filter.category) {
+        if (
+          filter.category !== undefined &&
+          filter.category !== 'all' &&
+          item.category !== filter.category
+        ) {
           return false;
         }
         if (filter.installedOnly === true && !item.installed) {
@@ -978,7 +994,9 @@ export class PersonalLibraryCatalog {
       existing.attribution.author.trim().length === 0 ||
       existing.attribution.license.trim().length === 0
     ) {
-      throw new TypeError(`personal library item "${id}" lacks required author/license attribution`);
+      throw new TypeError(
+        `personal library item "${id}" lacks required author/license attribution`,
+      );
     }
     assertPersonalLibraryPath(existing.path);
     if (sha256Hex(existing.payloadBytes) !== existing.sha256) {
@@ -1374,7 +1392,10 @@ function rewriteExampleBundleProjectIdentity(
   return next;
 }
 
-function rewriteDocIds(doc: Record<string, unknown>, newProjectId: string): Record<string, unknown> {
+function rewriteDocIds(
+  doc: Record<string, unknown>,
+  newProjectId: string,
+): Record<string, unknown> {
   const next: Record<string, unknown> = {
     ...doc,
     id: newProjectId,
@@ -1402,9 +1423,7 @@ function cloneItem(item: PersonalLibraryCatalogItem): PersonalLibraryCatalogItem
       ...(item.preview.dimensions === undefined
         ? {}
         : { dimensions: { ...item.preview.dimensions } }),
-      ...(item.preview.swatchHex === undefined
-        ? {}
-        : { swatchHex: [...item.preview.swatchHex] }),
+      ...(item.preview.swatchHex === undefined ? {} : { swatchHex: [...item.preview.swatchHex] }),
     },
   };
 }

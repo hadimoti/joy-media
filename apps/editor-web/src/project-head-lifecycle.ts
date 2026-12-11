@@ -653,7 +653,8 @@ export class ProjectHeadLifecycle {
       (active.mode !== 'bound' && active.mode !== 'local-draft') ||
       active.baseRevision !== revision ||
       !this.#writerIsCurrent(active.generation, isWriterCurrent)
-    ) return false;
+    )
+      return false;
     try {
       const candidate = readDraft();
       if (!isProjectHeadBundle(candidate) || !bundleMatchesCatalog(active.entry, candidate))
@@ -661,9 +662,12 @@ export class ProjectHeadLifecycle {
       const bundle = normalizeBundle(candidate);
       if (bundle === undefined) return false;
       const hash = await this.#hashBundle(bundle);
-      return this.#writerIsCurrent(active.generation, isWriterCurrent) &&
-        active.baseRevision === revision && hash === active.confirmedSha256 &&
-        canonicalJson(bundle) === canonicalJson(readDraft());
+      return (
+        this.#writerIsCurrent(active.generation, isWriterCurrent) &&
+        active.baseRevision === revision &&
+        hash === active.confirmedSha256 &&
+        canonicalJson(bundle) === canonicalJson(readDraft())
+      );
     } catch {
       return false;
     }
@@ -683,15 +687,20 @@ export class ProjectHeadLifecycle {
       !isProjectHeadBundle(bundle) ||
       !bundleMatchesCatalog(active.entry, bundle) ||
       !this.#writerIsCurrent(active.generation, isWriterCurrent)
-    ) return false;
+    )
+      return false;
     try {
       const head = await this.options.client.get(active.entry.id);
-      return this.#isActive(active) &&
+      return (
+        this.#isActive(active) &&
         this.#writerIsCurrent(active.generation, isWriterCurrent) &&
-        head.kind === 'found' && head.projectId === active.entry.id &&
-        head.revision === revision && isProjectHeadBundle(head.bundle) &&
+        head.kind === 'found' &&
+        head.projectId === active.entry.id &&
+        head.revision === revision &&
+        isProjectHeadBundle(head.bundle) &&
         bundleMatchesCatalog(active.entry, head.bundle) &&
-        canonicalJson(head.bundle) === canonicalJson(bundle);
+        canonicalJson(head.bundle) === canonicalJson(bundle)
+      );
     } catch {
       return false;
     }
@@ -739,7 +748,8 @@ export class ProjectHeadLifecycle {
         !isProjectHeadBundle(latest.bundle) ||
         !bundleMatchesCatalog(active.entry, latest.bundle) ||
         canonicalJson(latest.bundle) !== canonicalJson(bundle)
-      ) return false;
+      )
+        return false;
       this.#writeWitness({
         version: 1,
         projectId: active.entry.id,

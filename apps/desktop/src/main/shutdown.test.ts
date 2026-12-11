@@ -40,18 +40,28 @@ describe('registerShutdownHooks', () => {
   it('waits for an admitted publication before starting the ordinary shutdown deadline', async () => {
     vi.useFakeTimers();
     try {
-      let beforeQuit: ((event?: {preventDefault():void})=>void)|undefined;
-      let finish!:()=>void;
-      const pending=new Promise<void>(resolve=>{finish=resolve;});
-      const stopWorker=vi.fn(),quit=vi.fn(),onError=vi.fn();
-      registerShutdownHooks({
-        onAppEvent:(event,listener)=>{if(event==='before-quit')beforeQuit=listener;},
-        onProcessSignal:()=>undefined,
-        beforeShutdown:()=>pending,stopWorker,
-        discardUploads:()=>undefined,flush:()=>undefined,quit,onError,
+      let beforeQuit: ((event?: { preventDefault(): void }) => void) | undefined;
+      let finish!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        finish = resolve;
       });
-      const prevented=vi.fn();
-      beforeQuit?.({preventDefault:prevented});
+      const stopWorker = vi.fn(),
+        quit = vi.fn(),
+        onError = vi.fn();
+      registerShutdownHooks({
+        onAppEvent: (event, listener) => {
+          if (event === 'before-quit') beforeQuit = listener;
+        },
+        onProcessSignal: () => undefined,
+        beforeShutdown: () => pending,
+        stopWorker,
+        discardUploads: () => undefined,
+        flush: () => undefined,
+        quit,
+        onError,
+      });
+      const prevented = vi.fn();
+      beforeQuit?.({ preventDefault: prevented });
       expect(prevented).toHaveBeenCalledOnce();
       await vi.advanceTimersByTimeAsync(40_000);
       expect(stopWorker).not.toHaveBeenCalled();
@@ -61,7 +71,9 @@ describe('registerShutdownHooks', () => {
       expect(stopWorker).toHaveBeenCalledOnce();
       expect(quit).toHaveBeenCalledOnce();
       expect(onError).not.toHaveBeenCalled();
-    } finally {vi.useRealTimers();}
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('allows quit after a shutdown step becomes stuck', async () => {

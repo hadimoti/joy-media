@@ -25,17 +25,10 @@ export interface WindowsRenderRuntime {
 }
 
 export type HeadlessDisplayServer =
-  | 'windows-desktop'
-  | 'x11'
-  | 'wayland'
-  | 'headless-no-display'
-  | 'unknown';
+  'windows-desktop' | 'x11' | 'wayland' | 'headless-no-display' | 'unknown';
 
 export type HeadlessRenderBackendKind =
-  | 'hardware-gpu'
-  | 'software-webgl'
-  | 'cpu-headless'
-  | 'unavailable';
+  'hardware-gpu' | 'software-webgl' | 'cpu-headless' | 'unavailable';
 
 export interface HeadlessWebglProbeResult {
   readonly available: boolean;
@@ -239,13 +232,16 @@ function runChromiumWebglProbe(
   width = 64,
   height = 64,
   scene?: SceneDocumentV1,
-): (HeadlessWebglProbeResult & { readonly pixels?: Uint8Array }) {
+): HeadlessWebglProbeResult & { readonly pixels?: Uint8Array } {
   const dir = mkdtempSync(join(tmpdir(), 'joy-webgl-probe-'));
   try {
     const htmlPath = join(dir, 'probe.html');
     const profileDir = join(dir, 'profile');
     mkdirSync(profileDir, { recursive: true });
-    const seedColor = scene && Object.keys(scene.nodes).length > 0 ? [0.18, 0.56, 0.88, 1.0] : [0.22, 0.62, 0.85, 1.0];
+    const seedColor =
+      scene && Object.keys(scene.nodes).length > 0
+        ? [0.18, 0.56, 0.88, 1.0]
+        : [0.22, 0.62, 0.85, 1.0];
     const html = [
       '<!doctype html><html><body>',
       `<canvas id="c" width="${width}" height="${height}"></canvas>`,
@@ -326,7 +322,11 @@ function runChromiumWebglProbe(
       reason?: string;
       pixelsBase64?: string;
     };
-    if (parsed.available !== true || typeof parsed.renderer !== 'string' || !parsed.renderer.trim()) {
+    if (
+      parsed.available !== true ||
+      typeof parsed.renderer !== 'string' ||
+      !parsed.renderer.trim()
+    ) {
       return {
         available: false,
         reason: parsed.reason ?? 'Headless WebGL context creation failed.',
@@ -633,7 +633,8 @@ export function renderHeadlessFixtureWithBackend(options: {
   ) => { readonly width: number; readonly height: number; readonly pixels: Uint8Array } | undefined;
 }): HeadlessFixtureRenderResult {
   const requireWebgl = options.requireWebgl ?? options.probeOptions?.requireWebgl ?? false;
-  const allowCpuFallback = options.allowCpuFallback ?? options.probeOptions?.allowCpuFallback ?? true;
+  const allowCpuFallback =
+    options.allowCpuFallback ?? options.probeOptions?.allowCpuFallback ?? true;
   const backend = probeHeadlessRenderBackend({
     ...options.probeOptions,
     requireWebgl,
@@ -702,7 +703,13 @@ export function renderHeadlessFixtureWithBackend(options: {
       gpuVendor: null,
       diagnostic: `${reason} Rendered via @joy-media/renderer-headless CPU rasterizer.`,
     };
-    return executeCpuFixtureRaster(fallbackBackend, options.width, options.height, options.scene, options.frame);
+    return executeCpuFixtureRaster(
+      fallbackBackend,
+      options.width,
+      options.height,
+      options.scene,
+      options.frame,
+    );
   }
 
   if (!backend.cpuFallbackAvailable) {
@@ -720,7 +727,13 @@ export function renderHeadlessFixtureWithBackend(options: {
     };
   }
 
-  return executeCpuFixtureRaster(backend, options.width, options.height, options.scene, options.frame);
+  return executeCpuFixtureRaster(
+    backend,
+    options.width,
+    options.height,
+    options.scene,
+    options.frame,
+  );
 }
 
 function executeCpuFixtureRaster(

@@ -1,4 +1,14 @@
-import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, renameSync, rmSync, writeSync } from 'node:fs';
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  renameSync,
+  rmSync,
+  writeSync,
+} from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import {
   applyDefaultSceneStaging,
@@ -289,7 +299,8 @@ function resolveFallbackOrFailure(
   }
 
   const fallback = buildBuiltinMitPresetGlb(presetFallback, { sceneId });
-  const writtenPath = outPath !== undefined ? writeVerifiedGlbAtomically(outPath, fallback.glbBytes) : null;
+  const writtenPath =
+    outPath !== undefined ? writeVerifiedGlbAtomically(outPath, fallback.glbBytes) : null;
   return {
     ok: true,
     mode: 'preset-fallback',
@@ -323,9 +334,7 @@ export async function generatePropWithScultaOrFallback(
   let validatedPreset: BuiltinMitScenePresetId | undefined;
   if (options.presetFallback !== undefined) {
     if (!isBuiltinMitScenePresetId(options.presetFallback)) {
-      throw new RangeError(
-        `Unknown built-in MIT preset fallback "${options.presetFallback}".`,
-      );
+      throw new RangeError(`Unknown built-in MIT preset fallback "${options.presetFallback}".`);
     }
     validatedPreset = options.presetFallback;
   }
@@ -345,7 +354,9 @@ export async function generatePropWithScultaOrFallback(
   if (options.sourceText === undefined) {
     return resolveFallbackOrFailure(
       validatedPreset,
-      discovery.available ? 'SIDECAR_INVALID_OUTPUT' : (discovery.reasonCode ?? 'SIDECAR_UNAVAILABLE'),
+      discovery.available
+        ? 'SIDECAR_INVALID_OUTPUT'
+        : (discovery.reasonCode ?? 'SIDECAR_UNAVAILABLE'),
       options.presetFallback !== undefined
         ? 'No sculta source provided; substituted built-in MIT preset.'
         : 'No sculta source provided.',
@@ -422,7 +433,9 @@ export async function generatePropWithScultaOrFallback(
   }
 
   const writtenPath =
-    options.outPath !== undefined ? writeVerifiedGlbAtomically(options.outPath, run.glbBytes) : null;
+    options.outPath !== undefined
+      ? writeVerifiedGlbAtomically(options.outPath, run.glbBytes)
+      : null;
 
   return {
     ok: true,

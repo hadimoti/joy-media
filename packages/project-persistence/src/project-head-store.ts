@@ -26,10 +26,16 @@ import {
   validateWorkflowGraph,
 } from '@joy-media/project-schema';
 import type { ProjectDocumentBundle } from './project-package.js';
-import { rewriteProjectBundleIdentity, verifyCanonicalProjectIdPositions } from './project-bundle-identity.js';
+import {
+  rewriteProjectBundleIdentity,
+  verifyCanonicalProjectIdPositions,
+} from './project-bundle-identity.js';
 import { isLocalProcessAlive } from './asset-catalog-lock.js';
 import { deleteJoyCodeSessionProjectRowsInTransaction } from './joy-code-session-store.js';
-import { canCarrySnapshotHistory, type StoredCommandHistoryRow } from './project-command-history-rebase.js';
+import {
+  canCarrySnapshotHistory,
+  type StoredCommandHistoryRow,
+} from './project-command-history-rebase.js';
 
 export const MAX_PROJECT_HEAD_RESPONSE_BYTES = 32 * 1024 * 1024;
 const MAX_PROJECT_PACKAGE_IMPORT_MEDIA_BYTES = 128 * 1024 * 1024;
@@ -790,8 +796,14 @@ export class SqliteProjectHeadStore {
           .prepare('DELETE FROM project_head_undo WHERE project_id = ?')
           .run(request.projectId);
       }
-      this.#updateCommandHistory(request, resultingRevision, historyChange,
-        !keepUndo && head !== undefined ? { oldJson: head.bundle_json, newJson: serializedBundle } : undefined);
+      this.#updateCommandHistory(
+        request,
+        resultingRevision,
+        historyChange,
+        !keepUndo && head !== undefined
+          ? { oldJson: head.bundle_json, newJson: serializedBundle }
+          : undefined,
+      );
       this.db
         .prepare(
           `INSERT INTO project_head_receipts
@@ -833,13 +845,30 @@ export class SqliteProjectHeadStore {
   ): void {
     const projectId = request.projectId;
     if (change === undefined) {
-      if (snapshot !== undefined && request.expectedRevision !== null &&
-          request.policyDigest === DESKTOP_SNAPSHOT_POLICY && request.operationDigest === DESKTOP_SNAPSHOT_OPERATION) {
-        const rows = this.db.prepare(`SELECT position, applied, head_revision, command_json, inverse_json
-          FROM project_head_command_history WHERE project_id = ? ORDER BY position LIMIT 33`)
+      if (
+        snapshot !== undefined &&
+        request.expectedRevision !== null &&
+        request.policyDigest === DESKTOP_SNAPSHOT_POLICY &&
+        request.operationDigest === DESKTOP_SNAPSHOT_OPERATION
+      ) {
+        const rows = this.db
+          .prepare(
+            `SELECT position, applied, head_revision, command_json, inverse_json
+          FROM project_head_command_history WHERE project_id = ? ORDER BY position LIMIT 33`,
+          )
           .all(projectId) as unknown as StoredCommandHistoryRow[];
-        if (canCarrySnapshotHistory(snapshot.oldJson, snapshot.newJson, request.expectedRevision, rows)) {
-          this.db.prepare('UPDATE project_head_command_history SET head_revision = ? WHERE project_id = ? AND position = ?')
+        if (
+          canCarrySnapshotHistory(
+            snapshot.oldJson,
+            snapshot.newJson,
+            request.expectedRevision,
+            rows,
+          )
+        ) {
+          this.db
+            .prepare(
+              'UPDATE project_head_command_history SET head_revision = ? WHERE project_id = ? AND position = ?',
+            )
             .run(resultingRevision, projectId, rows[rows.length - 1]!.position as number);
         }
         // When proof fails, retain the old revision binding as a durable fence.
@@ -927,7 +956,14 @@ export class SqliteProjectHeadStore {
        ) AND ? = (SELECT revision FROM project_heads WHERE project_id = ?)
        ORDER BY position ${direction === 'undo' ? 'DESC' : 'ASC'} LIMIT 1`,
       )
-      .get(projectId, direction === 'undo' ? 1 : 0, expectedRevision, projectId, expectedRevision, projectId);
+      .get(
+        projectId,
+        direction === 'undo' ? 1 : 0,
+        expectedRevision,
+        projectId,
+        expectedRevision,
+        projectId,
+      );
     if (row === undefined) return undefined;
     return {
       position: row['position'] as number,
@@ -949,12 +985,25 @@ export class SqliteProjectHeadStore {
     validateProjectId(projectId);
     validateBoundedString(appliedRevision, 'appliedRevision', 256);
     validateBoundedString(currentRevision, 'currentRevision', 256);
-    const head = this.db.prepare('SELECT revision FROM project_heads WHERE project_id = ?').get(projectId);
-    const tip = this.db.prepare(`SELECT head_revision FROM project_head_command_history
-      WHERE project_id = ? ORDER BY position DESC LIMIT 1`).get(projectId);
-    const undo = this.db.prepare('SELECT 1 FROM project_head_command_history WHERE project_id = ? AND applied = 1 LIMIT 1')
+    const head = this.db
+      .prepare('SELECT revision FROM project_heads WHERE project_id = ?')
       .get(projectId);
-    if (head?.['revision'] !== currentRevision || tip?.['head_revision'] !== currentRevision || undo === undefined)
+    const tip = this.db
+      .prepare(
+        `SELECT head_revision FROM project_head_command_history
+      WHERE project_id = ? ORDER BY position DESC LIMIT 1`,
+      )
+      .get(projectId);
+    const undo = this.db
+      .prepare(
+        'SELECT 1 FROM project_head_command_history WHERE project_id = ? AND applied = 1 LIMIT 1',
+      )
+      .get(projectId);
+    if (
+      head?.['revision'] !== currentRevision ||
+      tip?.['head_revision'] !== currentRevision ||
+      undo === undefined
+    )
       return false;
     if (appliedRevision === currentRevision) return true;
     const lookup = this.db.prepare(`SELECT base_revision, policy_digest_hash, operation_digest_hash
@@ -968,8 +1017,12 @@ export class SqliteProjectHeadStore {
       if (matches.length !== 1) return false;
       const receipt = matches[0];
       const parent = receipt?.['base_revision'];
-      if (!receipt || receipt['policy_digest_hash'] !== hash(DESKTOP_SNAPSHOT_POLICY) ||
-          receipt['operation_digest_hash'] !== hash(DESKTOP_SNAPSHOT_OPERATION) || !isStoredRevision(parent))
+      if (
+        !receipt ||
+        receipt['policy_digest_hash'] !== hash(DESKTOP_SNAPSHOT_POLICY) ||
+        receipt['operation_digest_hash'] !== hash(DESKTOP_SNAPSHOT_OPERATION) ||
+        !isStoredRevision(parent)
+      )
         return false;
       revision = parent;
     }
@@ -1377,20 +1430,25 @@ export function readProjectHeadRequestFromDatabase(
 ): ProjectHeadRequestLookup {
   const { inputDigest } = validateRequest(request);
   const table = (name: string): boolean =>
-    db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(name) !== undefined;
+    db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(name) !==
+    undefined;
   if (table('project_head_receipts')) {
-    const row = db.prepare(
-      'SELECT project_id, request_key_digest, base_revision, input_digest, policy_digest_hash, operation_digest_hash, resulting_revision FROM project_head_receipts WHERE project_id = ? AND request_key_digest = ?',
-    ).get(request.projectId, hash(request.requestKey)) as unknown as ReceiptRow | undefined;
+    const row = db
+      .prepare(
+        'SELECT project_id, request_key_digest, base_revision, input_digest, policy_digest_hash, operation_digest_hash, resulting_revision FROM project_head_receipts WHERE project_id = ? AND request_key_digest = ?',
+      )
+      .get(request.projectId, hash(request.requestKey)) as unknown as ReceiptRow | undefined;
     if (row !== undefined) {
       assertReceiptMatches(row, request, inputDigest);
       return { kind: 'found', receipt: receiptFromRow(row) };
     }
   }
   if (table('project_head_retired_requests')) {
-    const retired = db.prepare(
-      'SELECT project_id, request_key_digest, base_revision, input_digest, policy_digest_hash, operation_digest_hash FROM project_head_retired_requests WHERE project_id = ? AND request_key_digest = ?',
-    ).get(request.projectId, hash(request.requestKey)) as unknown as RetiredRequestRow | undefined;
+    const retired = db
+      .prepare(
+        'SELECT project_id, request_key_digest, base_revision, input_digest, policy_digest_hash, operation_digest_hash FROM project_head_retired_requests WHERE project_id = ? AND request_key_digest = ?',
+      )
+      .get(request.projectId, hash(request.requestKey)) as unknown as RetiredRequestRow | undefined;
     if (retired !== undefined) {
       assertRetiredRequestMatches(retired, request, inputDigest);
       return { kind: 'retired' };
@@ -1400,7 +1458,10 @@ export function readProjectHeadRequestFromDatabase(
 }
 
 /** Read on an already held connection; caller owns transaction and connection. */
-export function readSavedProjectHeadFromDatabase(db: DatabaseSync, projectId: string): ProjectHead | undefined {
+export function readSavedProjectHeadFromDatabase(
+  db: DatabaseSync,
+  projectId: string,
+): ProjectHead | undefined {
   validateProjectId(projectId);
   const table = db
     .prepare("SELECT name FROM sqlite_schema WHERE name = 'project_heads' AND type = 'table'")
@@ -1449,47 +1510,47 @@ export function readSavedProjectOperationReceipt(
 
 /** Read an operation receipt on a held connection without schema changes. */
 export function readSavedProjectOperationReceiptFromDatabase(
-  db: DatabaseSync, request: Omit<ProjectHeadCommitRequest, 'bundle'>,
+  db: DatabaseSync,
+  request: Omit<ProjectHeadCommitRequest, 'bundle'>,
 ): ProjectHeadReceipt | undefined {
   validateRequestIdentity(request);
-    const table = (name: string): boolean =>
-      db.prepare("SELECT 1 FROM sqlite_schema WHERE name = ? AND type = 'table'").get(name) !==
-      undefined;
-    const retired = table('project_head_retired_requests')
-      ? (db
-          .prepare(
-            `SELECT project_id, request_key_digest, base_revision, input_digest,
+  const table = (name: string): boolean =>
+    db.prepare("SELECT 1 FROM sqlite_schema WHERE name = ? AND type = 'table'").get(name) !==
+    undefined;
+  const retired = table('project_head_retired_requests')
+    ? (db
+        .prepare(
+          `SELECT project_id, request_key_digest, base_revision, input_digest,
                     policy_digest_hash, operation_digest_hash
              FROM project_head_retired_requests WHERE project_id = ? AND request_key_digest = ?`,
-          )
-          .get(request.projectId, hash(request.requestKey)) as unknown as
-          RetiredRequestRow | undefined)
-      : undefined;
-    if (retired !== undefined) {
-      assertRetiredIdentityMatches(retired, request);
-      throw new ProjectHeadRequestRetiredError();
-    }
-    if (!table('project_head_receipts')) return undefined;
-    const row = db
-      .prepare(
-        `SELECT project_id, request_key_digest, base_revision, input_digest, policy_digest_hash,
+        )
+        .get(request.projectId, hash(request.requestKey)) as unknown as
+        RetiredRequestRow | undefined)
+    : undefined;
+  if (retired !== undefined) {
+    assertRetiredIdentityMatches(retired, request);
+    throw new ProjectHeadRequestRetiredError();
+  }
+  if (!table('project_head_receipts')) return undefined;
+  const row = db
+    .prepare(
+      `SELECT project_id, request_key_digest, base_revision, input_digest, policy_digest_hash,
                 operation_digest_hash, resulting_revision
          FROM project_head_receipts WHERE project_id = ? AND request_key_digest = ?`,
-      )
-      .get(request.projectId, hash(request.requestKey)) as unknown as ReceiptRow | undefined;
-    if (row === undefined) return undefined;
-    if (
-      row.project_id !== request.projectId ||
-      row.request_key_digest !== hash(request.requestKey) ||
-      row.base_revision !== request.expectedRevision ||
-      row.policy_digest_hash !== hash(request.policyDigest) ||
-      row.operation_digest_hash !== hash(request.operationDigest) ||
-      !isStoredRevision(row.resulting_revision)
     )
-      throw new ProjectHeadRequestConflictError();
-    return receiptFromRow(row);
+    .get(request.projectId, hash(request.requestKey)) as unknown as ReceiptRow | undefined;
+  if (row === undefined) return undefined;
+  if (
+    row.project_id !== request.projectId ||
+    row.request_key_digest !== hash(request.requestKey) ||
+    row.base_revision !== request.expectedRevision ||
+    row.policy_digest_hash !== hash(request.policyDigest) ||
+    row.operation_digest_hash !== hash(request.operationDigest) ||
+    !isStoredRevision(row.resulting_revision)
+  )
+    throw new ProjectHeadRequestConflictError();
+  return receiptFromRow(row);
 }
-
 
 export type SavedProjectPackageImportPreflight =
   | { readonly kind: 'available' }
@@ -1674,81 +1735,83 @@ export function readSavedProjectLifecycle(
 }
 
 /** Read using an already held connection without creating schema or closing it. */
-export function readSavedProjectLifecycleFromDatabase(db: DatabaseSync, projectId: string): SavedProjectLifecycle {
+export function readSavedProjectLifecycleFromDatabase(
+  db: DatabaseSync,
+  projectId: string,
+): SavedProjectLifecycle {
   validateProjectId(projectId);
-    const headTable = db
-      .prepare("SELECT 1 FROM sqlite_schema WHERE name = 'project_heads' AND type = 'table'")
-      .get();
-    if (headTable === undefined) return { kind: 'missing', projectId };
-    const tombstoneTable = db
-      .prepare(
-        "SELECT 1 FROM sqlite_schema WHERE name = 'project_head_tombstones' AND type = 'table'",
-      )
-      .get();
-    const headRow = db
-      .prepare('SELECT project_id, revision, bundle_json FROM project_heads WHERE project_id = ?')
-      .get(projectId) as unknown as HeadRow | undefined;
-    if (headRow === undefined) {
-      const purged =
-        tombstoneTable !== undefined &&
-        db.prepare('SELECT 1 FROM project_head_tombstones WHERE project_id = ?').get(projectId) !==
-          undefined;
-      return { kind: purged ? 'purged' : 'missing', projectId };
-    }
-    const head = decodeProjectHeadRow(headRow, projectId);
-    if (head === undefined) return { kind: 'missing', projectId };
-    const lifecycleTable = db
-      .prepare("SELECT 1 FROM sqlite_schema WHERE name = 'project_lifecycle_v1' AND type = 'table'")
-      .get();
-    const row =
-      lifecycleTable === undefined
-        ? undefined
-        : (db
-            .prepare(
-              `SELECT project_id, schema_version, state, generation, lifecycle_revision
-               FROM project_lifecycle_v1 WHERE project_id = ?`,
-            )
-            .get(projectId) as unknown as LifecycleRow | undefined);
-    if (row === undefined)
-      return {
-        kind: 'found',
-        projectId,
-        head,
-        state: 'active',
-        generation: 0,
-        lifecycleRevision: null,
-      };
-    if (
-      row.project_id !== projectId ||
-      !Number.isSafeInteger(row.generation) ||
-      row.generation < 1 ||
-      !isStoredRevision(row.lifecycle_revision)
+  const headTable = db
+    .prepare("SELECT 1 FROM sqlite_schema WHERE name = 'project_heads' AND type = 'table'")
+    .get();
+  if (headTable === undefined) return { kind: 'missing', projectId };
+  const tombstoneTable = db
+    .prepare(
+      "SELECT 1 FROM sqlite_schema WHERE name = 'project_head_tombstones' AND type = 'table'",
     )
-      throw new Error('Stored project lifecycle identity is invalid.');
-    if (row.schema_version !== 1)
-      return {
-        kind: 'found',
-        projectId,
-        head,
-        state: 'unsupported',
-        generation: row.generation,
-        lifecycleRevision: row.lifecycle_revision,
-      };
-    if (row.state !== 'active' && row.state !== 'trashed')
-      throw new Error('Stored project lifecycle state is invalid.');
+    .get();
+  const headRow = db
+    .prepare('SELECT project_id, revision, bundle_json FROM project_heads WHERE project_id = ?')
+    .get(projectId) as unknown as HeadRow | undefined;
+  if (headRow === undefined) {
+    const purged =
+      tombstoneTable !== undefined &&
+      db.prepare('SELECT 1 FROM project_head_tombstones WHERE project_id = ?').get(projectId) !==
+        undefined;
+    return { kind: purged ? 'purged' : 'missing', projectId };
+  }
+  const head = decodeProjectHeadRow(headRow, projectId);
+  if (head === undefined) return { kind: 'missing', projectId };
+  const lifecycleTable = db
+    .prepare("SELECT 1 FROM sqlite_schema WHERE name = 'project_lifecycle_v1' AND type = 'table'")
+    .get();
+  const row =
+    lifecycleTable === undefined
+      ? undefined
+      : (db
+          .prepare(
+            `SELECT project_id, schema_version, state, generation, lifecycle_revision
+               FROM project_lifecycle_v1 WHERE project_id = ?`,
+          )
+          .get(projectId) as unknown as LifecycleRow | undefined);
+  if (row === undefined)
     return {
       kind: 'found',
       projectId,
       head,
-      state:
-        row.state === 'trashed' && row.lifecycle_revision !== head.revision
-          ? 'trashed-changed'
-          : row.state,
+      state: 'active',
+      generation: 0,
+      lifecycleRevision: null,
+    };
+  if (
+    row.project_id !== projectId ||
+    !Number.isSafeInteger(row.generation) ||
+    row.generation < 1 ||
+    !isStoredRevision(row.lifecycle_revision)
+  )
+    throw new Error('Stored project lifecycle identity is invalid.');
+  if (row.schema_version !== 1)
+    return {
+      kind: 'found',
+      projectId,
+      head,
+      state: 'unsupported',
       generation: row.generation,
       lifecycleRevision: row.lifecycle_revision,
     };
+  if (row.state !== 'active' && row.state !== 'trashed')
+    throw new Error('Stored project lifecycle state is invalid.');
+  return {
+    kind: 'found',
+    projectId,
+    head,
+    state:
+      row.state === 'trashed' && row.lifecycle_revision !== head.revision
+        ? 'trashed-changed'
+        : row.state,
+    generation: row.generation,
+    lifecycleRevision: row.lifecycle_revision,
+  };
 }
-
 
 function readProjectHeadRow(db: DatabaseSync, projectId: string): ProjectHead | undefined {
   const row = db

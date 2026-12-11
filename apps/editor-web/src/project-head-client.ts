@@ -239,10 +239,24 @@ export async function inspectDesktopProjectHead(
 }
 
 export type DesktopFolderCreateOutcome =
-  | { readonly kind: 'created'; readonly projectId: string; readonly revision: string; readonly replayed: boolean; readonly cleanupWarning?: true }
-  | { readonly kind: 'error'; readonly code: string; readonly cleanupWarning?: true; readonly recovery?: {
-      readonly path: string; readonly projectId: string; readonly operationId: string; readonly action: string;
-    } }
+  | {
+      readonly kind: 'created';
+      readonly projectId: string;
+      readonly revision: string;
+      readonly replayed: boolean;
+      readonly cleanupWarning?: true;
+    }
+  | {
+      readonly kind: 'error';
+      readonly code: string;
+      readonly cleanupWarning?: true;
+      readonly recovery?: {
+        readonly path: string;
+        readonly projectId: string;
+        readonly operationId: string;
+        readonly action: string;
+      };
+    }
   | { readonly kind: 'pending'; readonly projectId: string };
 
 /** Retain the exact request on pending; the same request key and bytes reconcile a retry. */
@@ -252,38 +266,103 @@ export async function createDesktopFolderProject(
   request: ProjectHeadWriteRequest,
 ): Promise<DesktopFolderCreateOutcome> {
   const pending = { kind: 'pending', projectId: request.projectId } as const;
-  if (!isProjectHeadProjectId(request.projectId) || request.version !== 1 || request.expectedRevision !== null ||
-      title.trim() !== title || title.length === 0 || title.length > 255) return pending;
+  if (
+    !isProjectHeadProjectId(request.projectId) ||
+    request.version !== 1 ||
+    request.expectedRevision !== null ||
+    title.trim() !== title ||
+    title.length === 0 ||
+    title.length > 255
+  )
+    return pending;
   try {
-    const value: unknown = await bridge.invoke('desktop.media.project.folder.create', { version: 1, title, request });
+    const value: unknown = await bridge.invoke('desktop.media.project.folder.create', {
+      version: 1,
+      title,
+      request,
+    });
     if (!isRecord(value) || value.version !== 1) return pending;
-    if (value.kind === 'created' && value.projectId === request.projectId &&
-        isOpaqueString(value.revision, 256) && typeof value.replayed === 'boolean')
-      return { kind: 'created', projectId: request.projectId, revision: value.revision, replayed: value.replayed,
-        ...(value.cleanupWarning === true ? { cleanupWarning: true } : {}) };
-    if (value.kind === 'error' && typeof value.code === 'string' &&
-        ['invalid-input','exists','missing','wrong-project','damaged','busy','changed','unsafe-path','read-only','closed','unsupported','recovery','io'].includes(value.code)) {
+    if (
+      value.kind === 'created' &&
+      value.projectId === request.projectId &&
+      isOpaqueString(value.revision, 256) &&
+      typeof value.replayed === 'boolean'
+    )
+      return {
+        kind: 'created',
+        projectId: request.projectId,
+        revision: value.revision,
+        replayed: value.replayed,
+        ...(value.cleanupWarning === true ? { cleanupWarning: true } : {}),
+      };
+    if (
+      value.kind === 'error' &&
+      typeof value.code === 'string' &&
+      [
+        'invalid-input',
+        'exists',
+        'missing',
+        'wrong-project',
+        'damaged',
+        'busy',
+        'changed',
+        'unsafe-path',
+        'read-only',
+        'closed',
+        'unsupported',
+        'recovery',
+        'io',
+      ].includes(value.code)
+    ) {
       const info = value.recovery;
-      const recovery = isRecord(info) && typeof info.path === 'string' && info.path.length <= 4096 &&
-        info.projectId === request.projectId && typeof info.operationId === 'string' &&
-        /^[a-f0-9]{64}$/u.test(info.operationId) && typeof info.action === 'string' && info.action.length <= 512
-        ? { path: info.path, projectId: request.projectId, operationId: info.operationId, action: info.action } : undefined;
-      return { kind: 'error', code: value.code, ...(recovery === undefined ? {} : { recovery }),
-        ...(value.cleanupWarning === true ? { cleanupWarning: true } : {}) };
+      const recovery =
+        isRecord(info) &&
+        typeof info.path === 'string' &&
+        info.path.length <= 4096 &&
+        info.projectId === request.projectId &&
+        typeof info.operationId === 'string' &&
+        /^[a-f0-9]{64}$/u.test(info.operationId) &&
+        typeof info.action === 'string' &&
+        info.action.length <= 512
+          ? {
+              path: info.path,
+              projectId: request.projectId,
+              operationId: info.operationId,
+              action: info.action,
+            }
+          : undefined;
+      return {
+        kind: 'error',
+        code: value.code,
+        ...(recovery === undefined ? {} : { recovery }),
+        ...(value.cleanupWarning === true ? { cleanupWarning: true } : {}),
+      };
     }
-  } catch { /* preserve unresolved request for exact replay */ }
+  } catch {
+    /* preserve unresolved request for exact replay */
+  }
   return pending;
 }
 
 export async function closeDesktopFolderProject(
-  bridge: ProjectHeadIpcBridge, projectId: string,
+  bridge: ProjectHeadIpcBridge,
+  projectId: string,
 ): Promise<'closed' | 'pending'> {
   if (!isProjectHeadProjectId(projectId)) return 'pending';
   try {
-    const value: unknown = await bridge.invoke('desktop.media.project.folder.close', { version: 1, projectId });
-    return isRecord(value) && value.version === 1 && value.kind === 'closed' && value.projectId === projectId
-      ? 'closed' : 'pending';
-  } catch { return 'pending'; }
+    const value: unknown = await bridge.invoke('desktop.media.project.folder.close', {
+      version: 1,
+      projectId,
+    });
+    return isRecord(value) &&
+      value.version === 1 &&
+      value.kind === 'closed' &&
+      value.projectId === projectId
+      ? 'closed'
+      : 'pending';
+  } catch {
+    return 'pending';
+  }
 }
 
 /** Uses the trusted preload bridge's already-unwrapped versioned project-head DTOs. */

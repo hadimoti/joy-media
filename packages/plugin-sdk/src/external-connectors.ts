@@ -24,11 +24,7 @@ export const EXTERNAL_CONNECTOR_IDS = [
 
 export type ExternalConnectorId = (typeof EXTERNAL_CONNECTOR_IDS)[number];
 
-export type ExternalConnectorStatus =
-  | 'available-unverified'
-  | 'configured'
-  | 'revoked'
-  | 'error';
+export type ExternalConnectorStatus = 'available-unverified' | 'configured' | 'revoked' | 'error';
 
 export interface ExternalConnectorRoleDescriptor {
   readonly roleId: ExternalConnectorId;
@@ -306,9 +302,7 @@ export interface ExternalMcpConnector {
   }>;
 }
 
-export function createExternalMcpConnector(
-  config?: ExternalConnectorConfig,
-): ExternalMcpConnector {
+export function createExternalMcpConnector(config?: ExternalConnectorConfig): ExternalMcpConnector {
   const rpcCall = async (
     endpointUrl: string,
     requiredScope: string,
@@ -394,7 +388,10 @@ export function createExternalMcpConnector(
       const rawTools = Array.isArray(rec.tools) ? rec.tools : [];
       const tools = rawTools
         .map((item) => asRecord(item))
-        .filter((item): item is Record<string, unknown> => item !== undefined && typeof item.name === 'string')
+        .filter(
+          (item): item is Record<string, unknown> =>
+            item !== undefined && typeof item.name === 'string',
+        )
         .map((item) => ({
           name: item.name as string,
           ...(typeof item.description === 'string' ? { description: item.description } : {}),
@@ -627,16 +624,16 @@ const FLATTENED_CANVA_FORMATS = new Set([
   'mp4',
   'gif',
 ]);
-const STRUCTURED_CANVA_FORMATS = new Set([
-  'canva-design-json',
-  'layered-scene',
-  'svg-layers',
-]);
+const STRUCTURED_CANVA_FORMATS = new Set(['canva-design-json', 'layered-scene', 'svg-layers']);
 
 export function classifyCanvaRepresentation(input: {
   readonly format: string;
   readonly layers?: unknown;
-}): { readonly representationKind: CanvaRepresentationKind; readonly editableLayersPreserved: boolean; readonly layerCount: number } {
+}): {
+  readonly representationKind: CanvaRepresentationKind;
+  readonly editableLayersPreserved: boolean;
+  readonly layerCount: number;
+} {
   const format = input.format.trim().toLowerCase();
   const layers = Array.isArray(input.layers) ? input.layers : [];
   if (FLATTENED_CANVA_FORMATS.has(format)) {
@@ -812,7 +809,8 @@ export function createFrameIoConnector(
     async roundTripReviewComment(input) {
       const guard = requireConfiguredGuard('frameio', config);
       const timestampUs = rationalFrameToMicroseconds(input.frame, input.timebase);
-      const fractionalSeconds = (input.frame * input.timebase.denominator) / input.timebase.numerator;
+      const fractionalSeconds =
+        (input.frame * input.timebase.denominator) / input.timebase.numerator;
 
       const postRes = await guard.executeFetch({
         url: input.commentsEndpointUrl,
@@ -899,7 +897,8 @@ export function createFrameIoConnector(
         timebase: { ...input.timebase },
         timestampUs,
         fractionalSeconds,
-        author: typeof fetched.author === 'string' ? fetched.author : (input.author ?? 'Local Reviewer'),
+        author:
+          typeof fetched.author === 'string' ? fetched.author : (input.author ?? 'Local Reviewer'),
         savedAt: typeof fetched.savedAt === 'string' ? fetched.savedAt : new Date().toISOString(),
       });
       localNotes.push(note);
@@ -1079,7 +1078,10 @@ function assertVimeoPrivateUploadPolicy(input: {
       'vimeo',
     );
   }
-  if (input.privacy === 'password' && (input.password === undefined || input.password.length === 0)) {
+  if (
+    input.privacy === 'password' &&
+    (input.password === undefined || input.password.length === 0)
+  ) {
     throw new ConnectorConsentError(
       'connector/scope-denied',
       'Vimeo password-protected upload requires a non-empty password.',
@@ -1283,7 +1285,9 @@ export function createNotionConnector(config?: ExternalConnectorConfig): NotionC
       if (res.status === 401 || res.status === 403 || res.status === 404) {
         throw new ConnectorConsentError(
           'connector/access-denied',
-          guard.redact(`Notion refused access to unshared page "${input.pageId}" (HTTP ${res.status}).`),
+          guard.redact(
+            `Notion refused access to unshared page "${input.pageId}" (HTTP ${res.status}).`,
+          ),
           'notion',
           403,
         );
@@ -1299,7 +1303,11 @@ export function createNotionConnector(config?: ExternalConnectorConfig): NotionC
 
       const parsed = asRecord(parseJsonSafe(res.bodyText));
       if (parsed === undefined) {
-        throw new ConnectorConsentError('connector/network-error', 'Invalid Notion JSON payload.', 'notion');
+        throw new ConnectorConsentError(
+          'connector/network-error',
+          'Invalid Notion JSON payload.',
+          'notion',
+        );
       }
       const canonicalSourceUrl =
         typeof parsed.url === 'string'

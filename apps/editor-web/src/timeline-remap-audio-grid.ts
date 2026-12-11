@@ -1,5 +1,8 @@
 import type { VideoClip } from '@joy-media/project-schema';
-import { hasProjectedTimeRemap, sourceTimeAtRootTimelineRemap } from './timeline-nested-playback.js';
+import {
+  hasProjectedTimeRemap,
+  sourceTimeAtRootTimelineRemap,
+} from './timeline-nested-playback.js';
 
 const MICROSECONDS = 1_000_000n;
 const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER);
@@ -9,7 +12,10 @@ const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER);
  * authorize playback or export, decode audio, or bind a projection to a revision.
  * Frame indices refer to the root timeline's sample grid, not a clip-local grid.
  */
-export function projectedRemapAudioGrid(clip: VideoClip, sampleRate: number): {
+export function projectedRemapAudioGrid(
+  clip: VideoClip,
+  sampleRate: number,
+): {
   readonly firstFrame: number;
   readonly endFrame: number;
   readonly sourceTimeAtFrame: (frame: number) => number;

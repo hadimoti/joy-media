@@ -12,13 +12,19 @@ import { PrivateFolderCommandCoordinator } from './private-folder-command-coordi
 interface SyntheticWorker extends EventEmitter {
   readonly postMessage: Mock<(message: unknown) => void>;
   readonly terminate: Mock<() => Promise<number>>;
-  readonly options: { readonly workerData: { readonly catalogPath: string; readonly projectsRoot: string } };
+  readonly options: {
+    readonly workerData: { readonly catalogPath: string; readonly projectsRoot: string };
+  };
 }
 
-const workers = vi.hoisted(() => ({ instances: [] as SyntheticWorker[], failPost: false, failCreate: false }));
+const workers = vi.hoisted(() => ({
+  instances: [] as SyntheticWorker[],
+  failPost: false,
+  failCreate: false,
+}));
 
 // Exercise the real client and exit observer, while never starting a worker or opening a project folder.
-vi.mock('node:worker_threads', async importOriginal => {
+vi.mock('node:worker_threads', async (importOriginal) => {
   const actual = await importOriginal<typeof WorkerThreads>();
   const { EventEmitter: Emitter } = await import('node:events');
   class FakeWorker extends Emitter {
@@ -26,7 +32,10 @@ vi.mock('node:worker_threads', async importOriginal => {
       if (workers.failPost) throw new Error('synthetic send failure');
     });
     readonly terminate = vi.fn(async () => 0);
-    constructor(_url: URL, readonly options: SyntheticWorker['options']) {
+    constructor(
+      _url: URL,
+      readonly options: SyntheticWorker['options'],
+    ) {
       super();
       if (workers.failCreate) throw new Error('synthetic worker creation failure');
       workers.instances.push(this);
@@ -36,31 +45,60 @@ vi.mock('node:worker_threads', async importOriginal => {
 });
 
 function fixture() {
-  const directory = mkdtempSync(join(process.platform === 'win32' ? 'C:\\jgp' : tmpdir(), 'joy-coordinator-'));
-  const config = { catalogPath: join(directory, 'catalog.sqlite'), projectsRoot: join(directory, 'projects') };
+  const directory = mkdtempSync(
+    join(process.platform === 'win32' ? 'C:\\jgp' : tmpdir(), 'joy-coordinator-'),
+  );
+  const config = {
+    catalogPath: join(directory, 'catalog.sqlite'),
+    projectsRoot: join(directory, 'projects'),
+  };
   const catalog = new SqliteProjectFolderCatalog(config.catalogPath);
   catalog.initializePendingCommandRequests();
   catalog.close();
   return config;
 }
 
-function request(projectId = 'synthetic-project', operation: 'command.apply' | 'command.undo' | 'command.redo' = 'command.apply') {
+function request(
+  projectId = 'synthetic-project',
+  operation: 'command.apply' | 'command.undo' | 'command.redo' = 'command.apply',
+) {
   return JSON.stringify({
-    version: 1, requestId: `transport-${projectId}`, projectId, operation,
+    version: 1,
+    requestId: `transport-${projectId}`,
+    projectId,
+    operation,
     payload: {
-      projectId, requestId: 'command-original', expectedRevision: 'original-revision',
-      actor: { type: 'human', id: 'synthetic-editor' }, bindingFence: 'a'.repeat(64),
-      ...(operation === 'command.apply' ? { command: {
-        type: 'timeline.setTrackMuted', payload: { compositionId: 'root', trackId: 'track-0', muted: true },
-      } } : {}),
+      projectId,
+      requestId: 'command-original',
+      expectedRevision: 'original-revision',
+      actor: { type: 'human', id: 'synthetic-editor' },
+      bindingFence: 'a'.repeat(64),
+      ...(operation === 'command.apply'
+        ? {
+            command: {
+              type: 'timeline.setTrackMuted',
+              payload: { compositionId: 'root', trackId: 'track-0', muted: true },
+            },
+          }
+        : {}),
     },
   });
 }
 
 function receipt(projectId = 'synthetic-project') {
-  return { version: 1, requestId: `transport-${projectId}`, ok: true, value: { kind: 'bound', value: {
-    projectId, baseRevision: 'original-revision', resultingRevision: 'new-revision',
-  } } };
+  return {
+    version: 1,
+    requestId: `transport-${projectId}`,
+    ok: true,
+    value: {
+      kind: 'bound',
+      value: {
+        projectId,
+        baseRevision: 'original-revision',
+        resultingRevision: 'new-revision',
+      },
+    },
+  };
 }
 
 function stage(coordinator: PrivateFolderCommandCoordinator, serialized = request()) {
@@ -81,7 +119,9 @@ describe('private folder command coordinator', () => {
     const coordinator = new PrivateFolderCommandCoordinator(config);
     const serialized = request();
     const record = stage(coordinator, serialized);
-    expect(coordinator.stage(serialized.replace('a'.repeat(64), 'b'.repeat(64)))).toEqual({ kind: 'conflict' });
+    expect(coordinator.stage(serialized.replace('a'.repeat(64), 'b'.repeat(64)))).toEqual({
+      kind: 'conflict',
+    });
     expect(workers.instances).toHaveLength(0);
 
     const result = coordinator.dispatch(record.projectId, record.token);
@@ -90,14 +130,21 @@ describe('private folder command coordinator', () => {
     expect(worker.postMessage).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(worker.postMessage.mock.calls[0]![0])).toBe(serialized);
     expect(coordinator.read(record.projectId)?.state).toBe('dispatch-uncertain');
-    expect(coordinator.acknowledge(record.projectId, record.token, JSON.stringify(receipt()))).toBe(false);
+    expect(coordinator.acknowledge(record.projectId, record.token, JSON.stringify(receipt()))).toBe(
+      false,
+    );
 
     worker.emit('message', receipt());
     const confirmed = JSON.stringify(receipt());
     await expect(result).resolves.toEqual({ kind: 'confirmed', serializedResponse: confirmed });
-    expect(coordinator.read(record.projectId)).toMatchObject({ state: 'confirmed', serializedRequest: serialized,
-      serializedResponse: confirmed });
-    expect(coordinator.acknowledge(record.projectId, record.token, 'different-receipt')).toBe(false);
+    expect(coordinator.read(record.projectId)).toMatchObject({
+      state: 'confirmed',
+      serializedRequest: serialized,
+      serializedResponse: confirmed,
+    });
+    expect(coordinator.acknowledge(record.projectId, record.token, 'different-receipt')).toBe(
+      false,
+    );
     expect(coordinator.acknowledge(record.projectId, record.token, confirmed)).toBe(true);
     expect(coordinator.read(record.projectId)).toBeUndefined();
     worker.emit('exit', 0);
@@ -111,8 +158,12 @@ describe('private folder command coordinator', () => {
     const second = new PrivateFolderCommandCoordinator(config);
     const record = stage(first);
     const dispatched = first.dispatch(record.projectId, record.token);
-    await expect(second.dispatch(record.projectId, record.token)).resolves.toEqual({ kind: 'blocked' });
-    await expect(second.retry(record.projectId, record.token)).resolves.toEqual({ kind: 'blocked' });
+    await expect(second.dispatch(record.projectId, record.token)).resolves.toEqual({
+      kind: 'blocked',
+    });
+    await expect(second.retry(record.projectId, record.token)).resolves.toEqual({
+      kind: 'blocked',
+    });
     expect(workers.instances).toHaveLength(1);
     workers.instances[0]!.emit('message', receipt());
     await expect(dispatched).resolves.toMatchObject({ kind: 'confirmed' });
@@ -124,8 +175,12 @@ describe('private folder command coordinator', () => {
     const reopened = new PrivateFolderCommandCoordinator(config);
     expect(workers.instances).toHaveLength(1);
     expect(reopened.read(record.projectId)?.state).toBe('confirmed');
-    await expect(reopened.dispatch(record.projectId, record.token)).resolves.toEqual({ kind: 'blocked' });
-    expect(reopened.acknowledge(record.projectId, record.token, JSON.stringify(receipt()))).toBe(true);
+    await expect(reopened.dispatch(record.projectId, record.token)).resolves.toEqual({
+      kind: 'blocked',
+    });
+    expect(reopened.acknowledge(record.projectId, record.token, JSON.stringify(receipt()))).toBe(
+      true,
+    );
     reopened.close();
   });
 
@@ -157,8 +212,12 @@ describe('private folder command coordinator', () => {
     expect(reopened.discardUnsent(record.projectId, record.token, 'different request')).toBe(false);
     expect(reopened.discardUnsent(record.projectId, record.token, serialized)).toBe(true);
     expect(reopened.read(record.projectId)).toBeUndefined();
-    await expect(reopened.dispatch(record.projectId, record.token)).resolves.toEqual({ kind: 'blocked' });
-    await expect(reopened.retry(record.projectId, record.token)).resolves.toEqual({ kind: 'blocked' });
+    await expect(reopened.dispatch(record.projectId, record.token)).resolves.toEqual({
+      kind: 'blocked',
+    });
+    await expect(reopened.retry(record.projectId, record.token)).resolves.toEqual({
+      kind: 'blocked',
+    });
     expect(workers.instances).toHaveLength(0);
     const replacement = stage(reopened, serialized);
     expect(replacement.token).not.toBe(record.token);
@@ -191,7 +250,9 @@ describe('private folder command coordinator', () => {
     worker.emit('message', { ...receipt(), requestId: 'another-transport' });
     await expect(result).resolves.toEqual({ kind: 'uncertain' });
     expect(coordinator.read(record.projectId)?.state).toBe('dispatch-uncertain');
-    await expect(coordinator.retry(record.projectId, record.token)).resolves.toEqual({ kind: 'blocked' });
+    await expect(coordinator.retry(record.projectId, record.token)).resolves.toEqual({
+      kind: 'blocked',
+    });
     expect(workers.instances).toHaveLength(1);
     worker.emit('exit', 1);
     await Promise.resolve();
@@ -206,24 +267,32 @@ describe('private folder command coordinator', () => {
     worker.emit('message', { ...receipt(), extra: undefined });
     await expect(result).resolves.toEqual({ kind: 'uncertain' });
     expect(coordinator.read(record.projectId)?.state).toBe('dispatch-uncertain');
-    expect(coordinator.acknowledge(record.projectId, record.token, JSON.stringify(receipt()))).toBe(false);
+    expect(coordinator.acknowledge(record.projectId, record.token, JSON.stringify(receipt()))).toBe(
+      false,
+    );
     worker.emit('exit', 1);
     await Promise.resolve();
     coordinator.close();
   });
 
-  it.each(['command.undo', 'command.redo'] as const)('sends and confirms the exact staged %s request', async operation => {
-    const coordinator = new PrivateFolderCommandCoordinator(fixture());
-    const serialized = request('synthetic-project', operation);
-    const record = stage(coordinator, serialized);
-    const result = coordinator.dispatch(record.projectId, record.token);
-    expect(JSON.stringify(workers.instances[0]!.postMessage.mock.calls[0]![0])).toBe(serialized);
-    workers.instances[0]!.emit('message', receipt());
-    await expect(result).resolves.toEqual({ kind: 'confirmed', serializedResponse: JSON.stringify(receipt()) });
-    workers.instances[0]!.emit('exit', 0);
-    await Promise.resolve();
-    coordinator.close();
-  });
+  it.each(['command.undo', 'command.redo'] as const)(
+    'sends and confirms the exact staged %s request',
+    async (operation) => {
+      const coordinator = new PrivateFolderCommandCoordinator(fixture());
+      const serialized = request('synthetic-project', operation);
+      const record = stage(coordinator, serialized);
+      const result = coordinator.dispatch(record.projectId, record.token);
+      expect(JSON.stringify(workers.instances[0]!.postMessage.mock.calls[0]![0])).toBe(serialized);
+      workers.instances[0]!.emit('message', receipt());
+      await expect(result).resolves.toEqual({
+        kind: 'confirmed',
+        serializedResponse: JSON.stringify(receipt()),
+      });
+      workers.instances[0]!.emit('exit', 0);
+      await Promise.resolve();
+      coordinator.close();
+    },
+  );
 
   it('requires that attempt’s observed exit and an explicit retry after an ambiguous reply', async () => {
     const coordinator = new PrivateFolderCommandCoordinator(fixture());
@@ -231,18 +300,38 @@ describe('private folder command coordinator', () => {
     const record = stage(coordinator, serialized);
     const first = coordinator.dispatch(record.projectId, record.token);
     const oldWorker = workers.instances[0]!;
-    oldWorker.emit('message', { ...receipt(), value: { kind: 'bound', value: {
-      projectId: record.projectId, baseRevision: 'wrong-revision', resultingRevision: 'new-revision',
-    } } });
+    oldWorker.emit('message', {
+      ...receipt(),
+      value: {
+        kind: 'bound',
+        value: {
+          projectId: record.projectId,
+          baseRevision: 'wrong-revision',
+          resultingRevision: 'new-revision',
+        },
+      },
+    });
     await expect(first).resolves.toEqual({ kind: 'uncertain' });
-    await expect(coordinator.retry(record.projectId, record.token)).resolves.toEqual({ kind: 'blocked' });
+    await expect(coordinator.retry(record.projectId, record.token)).resolves.toEqual({
+      kind: 'blocked',
+    });
     const stopping = coordinator.stop(record.projectId, record.token);
-    const shutdown = oldWorker.postMessage.mock.calls[1]![0] as { operation: string; requestId: string };
+    const shutdown = oldWorker.postMessage.mock.calls[1]![0] as {
+      operation: string;
+      requestId: string;
+    };
     expect(shutdown.operation).toBe('shutdown');
-    oldWorker.emit('message', { version: 1, requestId: shutdown.requestId, ok: true, value: { kind: 'closed' } });
+    oldWorker.emit('message', {
+      version: 1,
+      requestId: shutdown.requestId,
+      ok: true,
+      value: { kind: 'closed' },
+    });
     await expect(stopping).resolves.toBe(false);
     expect(oldWorker.terminate).toHaveBeenCalledTimes(1);
-    await expect(coordinator.retry(record.projectId, record.token)).resolves.toEqual({ kind: 'blocked' });
+    await expect(coordinator.retry(record.projectId, record.token)).resolves.toEqual({
+      kind: 'blocked',
+    });
     expect(workers.instances).toHaveLength(1);
 
     oldWorker.emit('exit', 1);
@@ -251,9 +340,14 @@ describe('private folder command coordinator', () => {
     const retry = coordinator.retry(record.projectId, record.token);
     const replacement = workers.instances[1]!;
     expect(JSON.stringify(replacement.postMessage.mock.calls[0]![0])).toBe(serialized);
-    await expect(coordinator.retry(record.projectId, record.token)).resolves.toEqual({ kind: 'blocked' });
+    await expect(coordinator.retry(record.projectId, record.token)).resolves.toEqual({
+      kind: 'blocked',
+    });
     replacement.emit('message', receipt());
-    await expect(retry).resolves.toEqual({ kind: 'confirmed', serializedResponse: JSON.stringify(receipt()) });
+    await expect(retry).resolves.toEqual({
+      kind: 'confirmed',
+      serializedResponse: JSON.stringify(receipt()),
+    });
     replacement.emit('exit', 0);
     await Promise.resolve();
     coordinator.close();
@@ -277,7 +371,9 @@ describe('private folder command coordinator', () => {
 
     const reopened = new PrivateFolderCommandCoordinator(config);
     await expect(reopened.retry(left.projectId, left.token)).resolves.toEqual({ kind: 'blocked' });
-    await expect(reopened.retry(right.projectId, right.token)).resolves.toEqual({ kind: 'blocked' });
+    await expect(reopened.retry(right.projectId, right.token)).resolves.toEqual({
+      kind: 'blocked',
+    });
     expect(workers.instances).toHaveLength(2);
     leftWorker.emit('exit', 1);
     await Promise.resolve();
@@ -290,15 +386,24 @@ describe('private folder command coordinator', () => {
     const coordinator = new PrivateFolderCommandCoordinator(fixture());
     const firstRecord = stage(coordinator);
     workers.failPost = true;
-    await expect(coordinator.dispatch(firstRecord.projectId, firstRecord.token)).resolves.toEqual({ kind: 'uncertain' });
+    await expect(coordinator.dispatch(firstRecord.projectId, firstRecord.token)).resolves.toEqual({
+      kind: 'uncertain',
+    });
     workers.failPost = false;
     expect(coordinator.read(firstRecord.projectId)?.state).toBe('dispatch-uncertain');
-    await expect(coordinator.retry(firstRecord.projectId, firstRecord.token)).resolves.toEqual({ kind: 'blocked' });
+    await expect(coordinator.retry(firstRecord.projectId, firstRecord.token)).resolves.toEqual({
+      kind: 'blocked',
+    });
 
     const secondRecord = stage(coordinator, request('synthetic-other'));
     const second = coordinator.dispatch(secondRecord.projectId, secondRecord.token);
-    workers.instances[1]!.emit('message', { version: 1, requestId: 'transport-synthetic-other',
-      ok: false, code: 'stale', currentRevision: 'other-revision' });
+    workers.instances[1]!.emit('message', {
+      version: 1,
+      requestId: 'transport-synthetic-other',
+      ok: false,
+      code: 'stale',
+      currentRevision: 'other-revision',
+    });
     await expect(second).resolves.toEqual({ kind: 'uncertain' });
     expect(coordinator.read(secondRecord.projectId)?.state).toBe('dispatch-uncertain');
     expect(workers.instances).toHaveLength(2);
@@ -317,9 +422,13 @@ describe('private folder command coordinator', () => {
     await Promise.resolve();
 
     workers.failCreate = true;
-    await expect(coordinator.retry(record.projectId, record.token)).resolves.toEqual({ kind: 'uncertain' });
+    await expect(coordinator.retry(record.projectId, record.token)).resolves.toEqual({
+      kind: 'uncertain',
+    });
     workers.failCreate = false;
-    await expect(coordinator.retry(record.projectId, record.token)).resolves.toEqual({ kind: 'blocked' });
+    await expect(coordinator.retry(record.projectId, record.token)).resolves.toEqual({
+      kind: 'blocked',
+    });
     expect(workers.instances).toHaveLength(1);
     expect(coordinator.read(record.projectId)?.state).toBe('dispatch-uncertain');
     coordinator.close();
@@ -363,8 +472,12 @@ describe('private folder command coordinator', () => {
       locker.close();
     }
     expect(coordinator.read(record.projectId)?.state).toBe('dispatch-uncertain');
-    expect(coordinator.acknowledge(record.projectId, record.token, JSON.stringify(receipt()))).toBe(false);
-    await expect(coordinator.retry(record.projectId, record.token)).resolves.toEqual({ kind: 'blocked' });
+    expect(coordinator.acknowledge(record.projectId, record.token, JSON.stringify(receipt()))).toBe(
+      false,
+    );
+    await expect(coordinator.retry(record.projectId, record.token)).resolves.toEqual({
+      kind: 'blocked',
+    });
     worker.emit('exit', 0);
     await Promise.resolve();
     const retry = coordinator.retry(record.projectId, record.token);

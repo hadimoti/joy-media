@@ -1,7 +1,11 @@
 import { existsSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import type { CommandEnvelope } from '@joy-media/commands';
-import { executeSqliteProjectCommand, readExactSqliteProjectCommandReceipt, undoSqliteProjectCommand } from './command-head-writer.js';
+import {
+  executeSqliteProjectCommand,
+  readExactSqliteProjectCommandReceipt,
+  undoSqliteProjectCommand,
+} from './command-head-writer.js';
 import { SqliteProjectHeadStore } from './project-head-store.js';
 
 const [mode, filePath, serialized, marker, peerMarker] = process.argv.slice(2);
@@ -15,8 +19,13 @@ if (mode === 'commit-drop-reply') {
   process.exit(74);
 } else if (mode === 'recover-readonly') {
   const database = new DatabaseSync(filePath, { readOnly: true });
-  try { process.stdout.write(JSON.stringify(readExactSqliteProjectCommandReceipt(database, command)) + '\n'); }
-  finally { database.close(); }
+  try {
+    process.stdout.write(
+      JSON.stringify(readExactSqliteProjectCommandReceipt(database, command)) + '\n',
+    );
+  } finally {
+    database.close();
+  }
 } else if (mode === 'crash-apply' || mode === 'crash-undo') {
   const database = new DatabaseSync(filePath);
   database.function('fixture_crash', () => {

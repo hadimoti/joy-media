@@ -243,9 +243,9 @@ export class JoyCodeOpfsAssetCache {
   }
 
   /** Identity and bytes come from the same integrity-checked cache read. */
-  async getVerified(assetId: string): Promise<
-    { readonly blob: Blob; readonly sha256: string; readonly bytes: number } | undefined
-  > {
+  async getVerified(
+    assetId: string,
+  ): Promise<{ readonly blob: Blob; readonly sha256: string; readonly bytes: number } | undefined> {
     if (!JOYCODE_ASSET_ID.test(assetId)) return undefined;
     if (this.root === undefined) return undefined;
     try {
@@ -264,7 +264,11 @@ export class JoyCodeOpfsAssetCache {
       const sha256 = hex(new Uint8Array(await crypto.subtle.digest('SHA-256', buffer)));
       if (sha256 !== meta.sha256) return undefined;
       // Return the bytes actually verified, even if the underlying entry changes later.
-      return { blob: new Blob([buffer], { type: meta.mimeType }), sha256, bytes: buffer.byteLength };
+      return {
+        blob: new Blob([buffer], { type: meta.mimeType }),
+        sha256,
+        bytes: buffer.byteLength,
+      };
     } catch {
       return undefined;
     }

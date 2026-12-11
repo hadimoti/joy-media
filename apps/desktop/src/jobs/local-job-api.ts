@@ -67,7 +67,9 @@ export interface LocalJobApiOptions {
    */
   readonly openSource: (refId: string) => Readable;
   /** Opens only a main-admitted, job-bound folder original. */
-  readonly openFolderSpeechSource?: (job: DispatchJob) => Promise<{ readonly stream: Readable; readonly bytes: number; readonly release: () => void }> ;
+  readonly openFolderSpeechSource?: (
+    job: DispatchJob,
+  ) => Promise<{ readonly stream: Readable; readonly bytes: number; readonly release: () => void }>;
   readonly maxSourceBytes?: number;
   readonly onWarning?: (message: string) => void;
   /**
@@ -250,7 +252,11 @@ export async function startLocalJobApi(options: LocalJobApiOptions): Promise<Loc
         source.pipe(guard).pipe(response);
       };
       let payload: unknown;
-      try { payload = job.payloadJson === undefined ? undefined : JSON.parse(job.payloadJson); } catch { payload = undefined; }
+      try {
+        payload = job.payloadJson === undefined ? undefined : JSON.parse(job.payloadJson);
+      } catch {
+        payload = undefined;
+      }
       const hasFolderSource = isRecord(payload) && payload.folderSource !== undefined;
       if (hasFolderSource) {
         if (job.jobType !== 'speech.transcribe' || options.openFolderSpeechSource === undefined)
@@ -258,7 +264,12 @@ export async function startLocalJobApi(options: LocalJobApiOptions): Promise<Loc
         assertSpeechLease();
         const opened = await options.openFolderSpeechSource(job);
         let released = false;
-        const release = () => { if (!released) { released = true; opened.release(); } };
+        const release = () => {
+          if (!released) {
+            released = true;
+            opened.release();
+          }
+        };
         try {
           assertSpeechLease();
           if (response.destroyed) throw new JobProtocolError(409, 'source request closed');
@@ -267,7 +278,10 @@ export async function startLocalJobApi(options: LocalJobApiOptions): Promise<Loc
           opened.stream.once('close', release);
           opened.stream.once('end', release);
           opened.stream.once('error', release);
-          response.once('close', () => { opened.stream.destroy(); release(); });
+          response.once('close', () => {
+            opened.stream.destroy();
+            release();
+          });
           pipeSpeechSource(opened.stream, opened.bytes);
         } catch (error) {
           opened.stream.destroy();
@@ -359,8 +373,11 @@ export async function startLocalJobApi(options: LocalJobApiOptions): Promise<Loc
         if (derivative === undefined || derivative.mimeType !== 'application/json')
           throw new JobProtocolError(422, 'transcription JSON derivative is missing');
         let jobPayload: unknown;
-        try { jobPayload = JSON.parse(completing.payloadJson ?? 'null'); }
-        catch { throw new JobProtocolError(422, 'transcription request payload is invalid'); }
+        try {
+          jobPayload = JSON.parse(completing.payloadJson ?? 'null');
+        } catch {
+          throw new JobProtocolError(422, 'transcription request payload is invalid');
+        }
         const requestPayload = parseSpeechTranscribeV1(jobPayload);
         if (requestPayload === undefined)
           throw new JobProtocolError(422, 'transcription request payload is invalid');
@@ -374,18 +391,32 @@ export async function startLocalJobApi(options: LocalJobApiOptions): Promise<Loc
         // this exact leased job and source reference. This does not verify original bytes.
         if (isRecord(decoded) && decoded.sourceInput !== undefined) {
           const source = decoded.sourceInput;
-          if (!isRecord(source) || source.version !== 1 || source.jobId !== jobId ||
-              source.assetId !== completing.refId || typeof source.sha256 !== 'string' ||
-              !/^[a-f0-9]{64}$/u.test(source.sha256) ||
-              !Number.isSafeInteger(source.bytes) || (source.bytes as number) < 1) {
+          if (
+            !isRecord(source) ||
+            source.version !== 1 ||
+            source.jobId !== jobId ||
+            source.assetId !== completing.refId ||
+            typeof source.sha256 !== 'string' ||
+            !/^[a-f0-9]{64}$/u.test(source.sha256) ||
+            !Number.isSafeInteger(source.bytes) ||
+            (source.bytes as number) < 1
+          ) {
             throw new JobProtocolError(422, 'transcription source receipt does not match its job');
           }
         }
         const binding = isRecord(jobPayload) ? jobPayload.folderSource : undefined;
         if (binding !== undefined) {
-          if (!isRecord(binding) || !isRecord(decoded) || !isRecord(decoded.sourceInput) ||
-              binding.sha256 !== decoded.sourceInput.sha256 || binding.bytes !== decoded.sourceInput.bytes)
-            throw new JobProtocolError(422, 'transcription source receipt is missing or does not match its original');
+          if (
+            !isRecord(binding) ||
+            !isRecord(decoded) ||
+            !isRecord(decoded.sourceInput) ||
+            binding.sha256 !== decoded.sourceInput.sha256 ||
+            binding.bytes !== decoded.sourceInput.bytes
+          )
+            throw new JobProtocolError(
+              422,
+              'transcription source receipt is missing or does not match its original',
+            );
         }
         const transcript = parseSpeechTranscript(decoded);
         if (

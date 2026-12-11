@@ -55,7 +55,12 @@ import {
 import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
 import type { CliFlags } from '../cli.js';
 import { folderProfile, openSelectedFolder } from '../utils/project-folder-route.js';
-import { emitJson, getDefaultSqlitePath, CommandFailure, usageFailure } from '../utils/project-loader.js';
+import {
+  emitJson,
+  getDefaultSqlitePath,
+  CommandFailure,
+  usageFailure,
+} from '../utils/project-loader.js';
 import { logSuccess, logWarn } from '../utils/logger.js';
 import { FOLDER_CREATION_CLEANUP_WARNING } from '../utils/folder-cleanup-warning.js';
 import { otiozOutsideProject } from './otioz-bundle.js';
@@ -75,7 +80,10 @@ function hasControlChars(value: string): boolean {
   return false;
 }
 
-export function readBoundedTextFile(path: string, maxBytes = MAX_TEXT_INPUT_BYTES): { readonly text: string; readonly bytes: Buffer } {
+export function readBoundedTextFile(
+  path: string,
+  maxBytes = MAX_TEXT_INPUT_BYTES,
+): { readonly text: string; readonly bytes: Buffer } {
   let fd: number | undefined;
   try {
     const stat = lstatSync(path);
@@ -106,31 +114,50 @@ export function readBoundedTextFile(path: string, maxBytes = MAX_TEXT_INPUT_BYTE
     );
   } finally {
     if (fd !== undefined) {
-      try { closeSync(fd); } catch { /* ignore */ }
+      try {
+        closeSync(fd);
+      } catch {
+        /* ignore */
+      }
     }
   }
 }
 
-function readBoundedRegularMedia(filePath: string, mediaRootRealPath: string): { readonly bytes: Buffer; readonly sha256: string } {
+function readBoundedRegularMedia(
+  filePath: string,
+  mediaRootRealPath: string,
+): { readonly bytes: Buffer; readonly sha256: string } {
   let linkInfo: ReturnType<typeof lstatSync>;
   try {
     linkInfo = lstatSync(filePath);
   } catch {
-    throw new ProjectInterchangeImportError('PROJECT_INTERCHANGE_MEDIA_INVALID', 'Bundled media could not be accessed.');
+    throw new ProjectInterchangeImportError(
+      'PROJECT_INTERCHANGE_MEDIA_INVALID',
+      'Bundled media could not be accessed.',
+    );
   }
   if (linkInfo.isSymbolicLink() || !linkInfo.isFile() || linkInfo.size > MAX_MEDIA_BYTES) {
-    throw new ProjectInterchangeImportError('PROJECT_INTERCHANGE_MEDIA_INVALID', 'Bundled media must be a regular non-symlink file within size limits.');
+    throw new ProjectInterchangeImportError(
+      'PROJECT_INTERCHANGE_MEDIA_INVALID',
+      'Bundled media must be a regular non-symlink file within size limits.',
+    );
   }
   const real = realpathSync(filePath);
   const rel = relative(mediaRootRealPath, real);
   if (!rel || isAbsolute(rel) || rel === '..' || rel.startsWith(`..${sep}`)) {
-    throw new ProjectInterchangeImportError('PROJECT_INTERCHANGE_MEDIA_INVALID', 'Bundled media escapes the media/ directory.');
+    throw new ProjectInterchangeImportError(
+      'PROJECT_INTERCHANGE_MEDIA_INVALID',
+      'Bundled media escapes the media/ directory.',
+    );
   }
   const fd = openSync(real, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
     const st = fstatSync(fd);
     if (!st.isFile() || st.size > MAX_MEDIA_BYTES) {
-      throw new ProjectInterchangeImportError('PROJECT_INTERCHANGE_MEDIA_INVALID', 'Bundled media size exceeds supported limits.');
+      throw new ProjectInterchangeImportError(
+        'PROJECT_INTERCHANGE_MEDIA_INVALID',
+        'Bundled media size exceeds supported limits.',
+      );
     }
     const bytes = readFileSync(fd);
     const sha256 = createHash('sha256').update(bytes).digest('hex');
@@ -147,9 +174,7 @@ function safeMediaSegment(name: string, fallback: string): string {
     if (code <= 0x1f || code === 0x7f || '\\/:*?"<>|'.includes(ch)) return '_';
     return ch;
   }).join('');
-  const cleaned = replaced
-    .replace(/^\.+|\.+$/gu, '')
-    .trim();
+  const cleaned = replaced.replace(/^\.+|\.+$/gu, '').trim();
   if (!cleaned || cleaned === '.' || cleaned === '..') return fallback;
   return cleaned.slice(0, 120);
 }
@@ -163,21 +188,34 @@ function resolveSidecarPath(outputPath: string, reportFlag?: string): string {
   return sidecar;
 }
 
-async function assertPathOutsideFolder(targetPath: string, folderRoot?: string, signal?: AbortSignal): Promise<string> {
+async function assertPathOutsideFolder(
+  targetPath: string,
+  folderRoot?: string,
+  signal?: AbortSignal,
+): Promise<string> {
   const resolved = resolve(targetPath);
   if (!folderRoot) return resolved;
   try {
     return await otiozOutsideProject(folderRoot, resolved);
   } catch {
     signal?.throwIfAborted();
-    throw new CommandFailure('PROJECT_INTERCHANGE_OUTPUT_UNSAFE', 'Choose a destination outside the saved project folder.');
+    throw new CommandFailure(
+      'PROJECT_INTERCHANGE_OUTPUT_UNSAFE',
+      'Choose a destination outside the saved project folder.',
+    );
   }
 }
 
-function stageAtomicFile(destination: string, content: string | Uint8Array): { readonly stage: string; readonly output: string } {
+function stageAtomicFile(
+  destination: string,
+  content: string | Uint8Array,
+): { readonly stage: string; readonly output: string } {
   const output = resolve(destination);
   if (existsSync(output)) {
-    throw new CommandFailure('PROJECT_INTERCHANGE_OUTPUT_EXISTS', `Destination already exists and will not be overwritten: ${output}`);
+    throw new CommandFailure(
+      'PROJECT_INTERCHANGE_OUTPUT_EXISTS',
+      `Destination already exists and will not be overwritten: ${output}`,
+    );
   }
   const stage = `${output}.${process.pid}.${randomUUID()}.tmp`;
   const fd = openSync(stage, 'wx', 0o600);
@@ -202,10 +240,16 @@ export function publishFileAndSidecar(
   const output = resolve(destination);
   const sidecar = resolve(sidecarDestination);
   if (existsSync(output)) {
-    throw new CommandFailure('PROJECT_INTERCHANGE_OUTPUT_EXISTS', `Destination already exists: ${output}`);
+    throw new CommandFailure(
+      'PROJECT_INTERCHANGE_OUTPUT_EXISTS',
+      `Destination already exists: ${output}`,
+    );
   }
   if (existsSync(sidecar)) {
-    throw new CommandFailure('PROJECT_INTERCHANGE_OUTPUT_EXISTS', `Sidecar destination already exists: ${sidecar}`);
+    throw new CommandFailure(
+      'PROJECT_INTERCHANGE_OUTPUT_EXISTS',
+      `Sidecar destination already exists: ${sidecar}`,
+    );
   }
   const s1 = stageAtomicFile(output, content);
   let s2: { readonly stage: string; readonly output: string } | undefined;
@@ -220,7 +264,11 @@ export function publishFileAndSidecar(
     return { outputPath: s1.output, reportPath: s2.output };
   } catch (error) {
     if (linkedMain) {
-      try { unlinkSync(s1.output); } catch { /* best effort rollback */ }
+      try {
+        unlinkSync(s1.output);
+      } catch {
+        /* best effort rollback */
+      }
     }
     if (signal?.aborted) throw signal.reason;
     if (error instanceof CommandFailure || error instanceof StaleProjectHeadError) throw error;
@@ -230,9 +278,17 @@ export function publishFileAndSidecar(
       'Could not publish export and fidelity sidecar cleanly.',
     );
   } finally {
-    try { unlinkSync(s1.stage); } catch { /* ignore */ }
+    try {
+      unlinkSync(s1.stage);
+    } catch {
+      /* ignore */
+    }
     if (s2) {
-      try { unlinkSync(s2.stage); } catch { /* ignore */ }
+      try {
+        unlinkSync(s2.stage);
+      } catch {
+        /* ignore */
+      }
     }
   }
 }
@@ -258,19 +314,32 @@ export function publishSingleSidecar(
       'Could not publish fidelity sidecar.',
     );
   } finally {
-    try { unlinkSync(staged.stage); } catch { /* ignore */ }
+    try {
+      unlinkSync(staged.stage);
+    } catch {
+      /* ignore */
+    }
   }
 }
 
-function parseExplicitInterchangeDoc(rawText: string, pathLabel: string): InterchangeTimelineDocument {
+function parseExplicitInterchangeDoc(
+  rawText: string,
+  pathLabel: string,
+): InterchangeTimelineDocument {
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawText) as unknown;
   } catch {
-    throw new CommandFailure('PROJECT_INTERCHANGE_INPUT_INVALID', `Malformed JSON in ${pathLabel}.`);
+    throw new CommandFailure(
+      'PROJECT_INTERCHANGE_INPUT_INVALID',
+      `Malformed JSON in ${pathLabel}.`,
+    );
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new CommandFailure('PROJECT_INTERCHANGE_INPUT_INVALID', `Expected timeline JSON object in ${pathLabel}.`);
+    throw new CommandFailure(
+      'PROJECT_INTERCHANGE_INPUT_INVALID',
+      `Expected timeline JSON object in ${pathLabel}.`,
+    );
   }
   const obj = parsed as Record<string, unknown>;
   // Accept a JOY project document bundle if supplied directly.
@@ -278,7 +347,10 @@ function parseExplicitInterchangeDoc(rawText: string, pathLabel: string): Interc
     const visual = obj as unknown as ProjectDocumentBundle['visual'];
     const comp = visual.compositions[visual.rootCompositionId];
     if (!comp) {
-      throw new CommandFailure('PROJECT_INTERCHANGE_INPUT_INVALID', `Root composition "${visual.rootCompositionId}" is missing in ${pathLabel}.`);
+      throw new CommandFailure(
+        'PROJECT_INTERCHANGE_INPUT_INVALID',
+        `Root composition "${visual.rootCompositionId}" is missing in ${pathLabel}.`,
+      );
     }
     const timeline = {
       schemaVersion: 0 as const,
@@ -292,36 +364,64 @@ function parseExplicitInterchangeDoc(rawText: string, pathLabel: string): Interc
           height: comp.height,
           frameRate: comp.frameRate,
           durationUs: comp.durationUs,
-          tracks: comp.tracks.filter((t) => t.kind === 'video').map((t) => ({
-            ...t,
-            kind: 'video' as const,
-            clips: t.clips.filter((c) => c.kind === 'video' || c.kind === 'composition'),
-          })),
+          tracks: comp.tracks
+            .filter((t) => t.kind === 'video')
+            .map((t) => ({
+              ...t,
+              kind: 'video' as const,
+              clips: t.clips.filter((c) => c.kind === 'video' || c.kind === 'composition'),
+            })),
         },
       },
     };
     return joyProjectToInterchangeTimeline({ timeline, visual }).document;
   }
-  if (!Array.isArray(obj.tracks) || !obj.frameRate || typeof obj.width !== 'number' || typeof obj.height !== 'number') {
-    throw new CommandFailure('PROJECT_INTERCHANGE_INPUT_INVALID', `Input ${pathLabel} is missing required InterchangeTimelineDocument fields.`);
+  if (
+    !Array.isArray(obj.tracks) ||
+    !obj.frameRate ||
+    typeof obj.width !== 'number' ||
+    typeof obj.height !== 'number'
+  ) {
+    throw new CommandFailure(
+      'PROJECT_INTERCHANGE_INPUT_INVALID',
+      `Input ${pathLabel} is missing required InterchangeTimelineDocument fields.`,
+    );
   }
   return obj as unknown as InterchangeTimelineDocument;
 }
 
 async function withSavedProjectSource<T>(
   flags: CliFlags,
-  action: (bundle: ProjectDocumentBundle, folder: ProjectFolderHandle | undefined, assertCurrent: () => void, revision: string) => Promise<T>,
+  action: (
+    bundle: ProjectDocumentBundle,
+    folder: ProjectFolderHandle | undefined,
+    assertCurrent: () => void,
+    revision: string,
+  ) => Promise<T>,
 ): Promise<T> {
   const projectId = flags.project!;
   const database = resolve(flags.sqlitePath ?? getDefaultSqlitePath({ provision: false }));
-  const folder = await openSelectedFolder(folderProfile(flags.sqlitePath).catalogPath, projectId, flags.projectFolder, 'read-only');
+  const folder = await openSelectedFolder(
+    folderProfile(flags.sqlitePath).catalogPath,
+    projectId,
+    flags.projectFolder,
+    'read-only',
+  );
   const signal = flags.machine?.signal;
   const runWith = async (
     lifecycle: ReturnType<typeof readSavedProjectLifecycle>,
     current: () => ReturnType<typeof readSavedProjectLifecycle>,
   ): Promise<T> => {
-    if (lifecycle.kind !== 'found') throw new CommandFailure('PROJECT_HEAD_NOT_FOUND', 'No saved native project matches that ID.');
-    if (lifecycle.state !== 'active') throw new CommandFailure('PROJECT_INTERCHANGE_UNAVAILABLE', 'The saved project is not active.');
+    if (lifecycle.kind !== 'found')
+      throw new CommandFailure(
+        'PROJECT_HEAD_NOT_FOUND',
+        'No saved native project matches that ID.',
+      );
+    if (lifecycle.state !== 'active')
+      throw new CommandFailure(
+        'PROJECT_INTERCHANGE_UNAVAILABLE',
+        'The saved project is not active.',
+      );
     const head = lifecycle.head;
     if (flags.expectedRevision !== undefined && head.revision !== flags.expectedRevision) {
       throw new StaleProjectHeadError(head.revision);
@@ -336,7 +436,10 @@ async function withSavedProjectSource<T>(
         latest.generation !== lifecycle.generation ||
         latest.lifecycleRevision !== lifecycle.lifecycleRevision
       ) {
-        throw new CommandFailure('PROJECT_INTERCHANGE_STALE', 'The saved project changed before publication.');
+        throw new CommandFailure(
+          'PROJECT_INTERCHANGE_STALE',
+          'The saved project changed before publication.',
+        );
       }
     };
     return await action(head.bundle, folder, assertCurrent, head.revision);
@@ -345,14 +448,21 @@ async function withSavedProjectSource<T>(
   try {
     if (folder) {
       const result = await withProjectFolderOperation(folder, projectId, false, (db) =>
-        runWith(readSavedProjectLifecycleFromDatabase(db, projectId), () => readSavedProjectLifecycleFromDatabase(db, projectId)),
+        runWith(readSavedProjectLifecycleFromDatabase(db, projectId), () =>
+          readSavedProjectLifecycleFromDatabase(db, projectId),
+        ),
       );
       if (!result.ok) {
-        throw new CommandFailure(`PROJECT_FOLDER_${result.code.toUpperCase().replaceAll('-', '_')}`, result.message);
+        throw new CommandFailure(
+          `PROJECT_FOLDER_${result.code.toUpperCase().replaceAll('-', '_')}`,
+          result.message,
+        );
       }
       return result.value;
     }
-    return await runWith(readSavedProjectLifecycle(database, projectId), () => readSavedProjectLifecycle(database, projectId));
+    return await runWith(readSavedProjectLifecycle(database, projectId), () =>
+      readSavedProjectLifecycle(database, projectId),
+    );
   } finally {
     if (folder) await folder.close();
   }
@@ -384,7 +494,12 @@ async function bundleFolderMediaForDoc(
     if (totalBytes + savedAsset.bytes > MAX_TOTAL_MEDIA_BYTES) break;
     const mat = await materializeProjectFolderAsset(
       folder,
-      { id: savedAsset.id, kind: savedAsset.kind, sha256: savedAsset.sha256, bytes: savedAsset.bytes },
+      {
+        id: savedAsset.id,
+        kind: savedAsset.kind,
+        sha256: savedAsset.sha256,
+        bytes: savedAsset.bytes,
+      },
       scratchDir,
       signal,
     );
@@ -392,8 +507,13 @@ async function bundleFolderMediaForDoc(
     disposers.push(() => mat.value.dispose());
     totalBytes += savedAsset.bytes;
 
-    const ext = extname(savedAsset.displayName || '') || (savedAsset.kind === 'audio' ? '.wav' : savedAsset.kind === 'image' ? '.png' : '.mp4');
-    const baseName = safeMediaSegment(basename(savedAsset.displayName || savedAsset.id, ext), savedAsset.sha256.slice(0, 16));
+    const ext =
+      extname(savedAsset.displayName || '') ||
+      (savedAsset.kind === 'audio' ? '.wav' : savedAsset.kind === 'image' ? '.png' : '.mp4');
+    const baseName = safeMediaSegment(
+      basename(savedAsset.displayName || savedAsset.id, ext),
+      savedAsset.sha256.slice(0, 16),
+    );
     let candidateName = `${baseName}${ext}`;
     if (usedNames.has(candidateName)) {
       candidateName = `${baseName}_${savedAsset.sha256.slice(0, 8)}${ext}`;
@@ -426,10 +546,16 @@ function publishDirectoryWithFilesAndSidecar(
   const resolvedOut = resolve(outputDir);
   const resolvedSidecar = resolve(sidecarPath);
   if (existsSync(resolvedOut)) {
-    throw new CommandFailure('PROJECT_INTERCHANGE_OUTPUT_EXISTS', `Destination directory already exists: ${resolvedOut}`);
+    throw new CommandFailure(
+      'PROJECT_INTERCHANGE_OUTPUT_EXISTS',
+      `Destination directory already exists: ${resolvedOut}`,
+    );
   }
   if (existsSync(resolvedSidecar)) {
-    throw new CommandFailure('PROJECT_INTERCHANGE_OUTPUT_EXISTS', `Fidelity sidecar already exists: ${resolvedSidecar}`);
+    throw new CommandFailure(
+      'PROJECT_INTERCHANGE_OUTPUT_EXISTS',
+      `Fidelity sidecar already exists: ${resolvedSidecar}`,
+    );
   }
 
   const sidecarStage = stageAtomicFile(resolvedSidecar, JSON.stringify(report, null, 2) + '\n');
@@ -470,7 +596,11 @@ function publishDirectoryWithFilesAndSidecar(
     return { outputPath: resolvedOut, reportPath: sidecarStage.output };
   } catch (error) {
     if (createdDir) {
-      try { rmSync(resolvedOut, { recursive: true, force: true }); } catch { /* preserve primary failure */ }
+      try {
+        rmSync(resolvedOut, { recursive: true, force: true });
+      } catch {
+        /* preserve primary failure */
+      }
     }
     if (signal?.aborted) throw signal.reason;
     if (error instanceof CommandFailure || error instanceof StaleProjectHeadError) throw error;
@@ -480,7 +610,11 @@ function publishDirectoryWithFilesAndSidecar(
       'Could not publish interchange directory and fidelity sidecar cleanly.',
     );
   } finally {
-    try { unlinkSync(sidecarStage.stage); } catch { /* ignore */ }
+    try {
+      unlinkSync(sidecarStage.stage);
+    } catch {
+      /* ignore */
+    }
   }
 }
 
@@ -516,7 +650,11 @@ export async function runNewInterchangeExport(
     assertCurrent?: () => void,
   ): Promise<number> => {
     const outPath = await assertPathOutsideFolder(flags.output!, folder?.root, signal);
-    const sidecarPath = await assertPathOutsideFolder(resolveSidecarPath(outPath, flags.report), folder?.root, signal);
+    const sidecarPath = await assertPathOutsideFolder(
+      resolveSidecarPath(outPath, flags.report),
+      folder?.root,
+      signal,
+    );
 
     let effectiveDoc = baseDoc;
     let stagedMedia: readonly { readonly relativePath: string; readonly sourcePath: string }[] = [];
@@ -524,7 +662,14 @@ export async function runNewInterchangeExport(
     const scratch = folder ? join(dirname(outPath), `.joy-xchg-stage-${randomUUID()}`) : undefined;
 
     try {
-      if (folder && bundle && scratch && (format === 'capcut' || format === 'jianying' || (format === 'fcpxml' && /\.fcpxmld$/iu.test(outPath)))) {
+      if (
+        folder &&
+        bundle &&
+        scratch &&
+        (format === 'capcut' ||
+          format === 'jianying' ||
+          (format === 'fcpxml' && /\.fcpxmld$/iu.test(outPath)))
+      ) {
         mkdirSync(scratch, { recursive: true, mode: 0o700 });
         const bundled = await bundleFolderMediaForDoc(baseDoc, bundle, folder, scratch, signal);
         effectiveDoc = bundled.doc;
@@ -541,7 +686,13 @@ export async function runNewInterchangeExport(
       if (format === 'fcpxml') {
         const res = exportFcpxmlTimeline(effectiveDoc);
         if (!res.ok) {
-          if (json) emitJson({ kind: 'project-interchange-export', format: 'fcpxml-1.10', ok: false, losses: res.losses });
+          if (json)
+            emitJson({
+              kind: 'project-interchange-export',
+              format: 'fcpxml-1.10',
+              ok: false,
+              losses: res.losses,
+            });
           return 1;
         }
         primaryPayload = res.xml;
@@ -551,7 +702,13 @@ export async function runNewInterchangeExport(
       } else if (format === 'xmeml') {
         const res = exportXmemlTimeline(effectiveDoc, { version: 5 });
         if (!res.ok) {
-          if (json) emitJson({ kind: 'project-interchange-export', format: 'xmeml-5', ok: false, losses: res.losses });
+          if (json)
+            emitJson({
+              kind: 'project-interchange-export',
+              format: 'xmeml-5',
+              ok: false,
+              losses: res.losses,
+            });
           return 1;
         }
         primaryPayload = res.xml;
@@ -561,7 +718,13 @@ export async function runNewInterchangeExport(
       } else if (format === 'otio') {
         const res = exportOtioTimeline(effectiveDoc, { clipSchema: 'Clip.2' });
         if (!res.ok) {
-          if (json) emitJson({ kind: 'project-interchange-export', format: 'otio', ok: false, losses: res.losses });
+          if (json)
+            emitJson({
+              kind: 'project-interchange-export',
+              format: 'otio',
+              ok: false,
+              losses: res.losses,
+            });
           return 1;
         }
         primaryPayload = JSON.stringify(res.otio, null, 2) + '\n';
@@ -569,9 +732,13 @@ export async function runNewInterchangeExport(
         losses = res.losses;
         formatId = 'otio';
       } else {
-        const res = format === 'jianying' ? exportJianyingDraft(effectiveDoc) : exportCapcutDraft(effectiveDoc);
+        const res =
+          format === 'jianying'
+            ? exportJianyingDraft(effectiveDoc)
+            : exportCapcutDraft(effectiveDoc);
         if (!res.ok) {
-          if (json) emitJson({ kind: 'project-interchange-export', format, ok: false, losses: res.losses });
+          if (json)
+            emitJson({ kind: 'project-interchange-export', format, ok: false, losses: res.losses });
           return 1;
         }
         primaryPayload = JSON.stringify(res.draft.draftContent, null, 2) + '\n';
@@ -592,7 +759,9 @@ export async function runNewInterchangeExport(
               ? [{ relativePath: 'Info.fcpxml', content: primaryPayload }]
               : [
                   { relativePath: 'draft_content.json', content: primaryPayload },
-                  ...(secondaryPayload ? [{ relativePath: 'draft_meta_info.json', content: secondaryPayload }] : []),
+                  ...(secondaryPayload
+                    ? [{ relativePath: 'draft_meta_info.json', content: secondaryPayload }]
+                    : []),
                 ],
             stagedMedia,
             sidecarPath,
@@ -600,7 +769,14 @@ export async function runNewInterchangeExport(
             assertCurrent,
             signal,
           )
-        : publishFileAndSidecar(outPath, primaryPayload, sidecarPath, fidelityReport, assertCurrent, signal);
+        : publishFileAndSidecar(
+            outPath,
+            primaryPayload,
+            sidecarPath,
+            fidelityReport,
+            assertCurrent,
+            signal,
+          );
 
       const envelope = {
         kind: 'project-interchange-export',
@@ -616,16 +792,26 @@ export async function runNewInterchangeExport(
       };
       if (json) emitJson(envelope);
       else {
-        logSuccess(`Exported ${formatId} to ${published.outputPath} (report: ${published.reportPath}).`);
+        logSuccess(
+          `Exported ${formatId} to ${published.outputPath} (report: ${published.reportPath}).`,
+        );
         for (const l of losses) logWarn(l.message);
       }
       return 0;
     } finally {
       for (const dispose of disposers.reverse()) {
-        try { await dispose(); } catch { /* best effort */ }
+        try {
+          await dispose();
+        } catch {
+          /* best effort */
+        }
       }
       if (scratch) {
-        try { rmSync(scratch, { recursive: true, force: true }); } catch { /* ignore */ }
+        try {
+          rmSync(scratch, { recursive: true, force: true });
+        } catch {
+          /* ignore */
+        }
       }
     }
   };
@@ -633,7 +819,13 @@ export async function runNewInterchangeExport(
   if (positionalInput !== undefined) {
     const { text } = readBoundedTextFile(positionalInput);
     const doc = parseExplicitInterchangeDoc(text, positionalInput);
-    return await executeExport(doc, 'explicit-interchange-document', undefined, undefined, undefined);
+    return await executeExport(
+      doc,
+      'explicit-interchange-document',
+      undefined,
+      undefined,
+      undefined,
+    );
   }
 
   return await withSavedProjectSource(flags, async (bundle, folder, assertCurrent, revision) => {
@@ -654,22 +846,41 @@ function validateImportFlags(flags: CliFlags): { readonly folderApplyMode: boole
 
   if (!hasAnyFolderArg) return { folderApplyMode: false };
 
-  if (flags.project === undefined || flags.idempotencyKey === undefined || flags.projectsRoot === undefined) {
+  if (
+    flags.project === undefined ||
+    flags.idempotencyKey === undefined ||
+    flags.projectsRoot === undefined
+  ) {
     throw usageFailure(
       'Importing into a saved folder project requires --project <new-id> --idempotency-key <key> --projects-root <directory>.',
     );
   }
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/u.test(flags.project)) {
-    throw new ProjectInterchangeImportError('PROJECT_INTERCHANGE_IMPORT_ID_INVALID', 'The target project ID must be a safe new catalog ID.');
+    throw new ProjectInterchangeImportError(
+      'PROJECT_INTERCHANGE_IMPORT_ID_INVALID',
+      'The target project ID must be a safe new catalog ID.',
+    );
   }
   if (!flags.idempotencyKey.trim() || flags.idempotencyKey.length > 256) {
-    throw new ProjectInterchangeImportError('PROJECT_INTERCHANGE_IMPORT_REQUEST_INVALID', 'A non-empty idempotency key of at most 256 characters is required.');
+    throw new ProjectInterchangeImportError(
+      'PROJECT_INTERCHANGE_IMPORT_REQUEST_INVALID',
+      'A non-empty idempotency key of at most 256 characters is required.',
+    );
   }
   if (flags.apply && flags.expectedArchiveDigest === undefined) {
-    throw new ProjectInterchangeImportError('PROJECT_INTERCHANGE_DIGEST_REQUIRED', 'Prepare and review this import, then pass its digest with --expected-archive-digest.');
+    throw new ProjectInterchangeImportError(
+      'PROJECT_INTERCHANGE_DIGEST_REQUIRED',
+      'Prepare and review this import, then pass its digest with --expected-archive-digest.',
+    );
   }
-  if (flags.expectedArchiveDigest !== undefined && !/^[a-f0-9]{64}$/u.test(flags.expectedArchiveDigest)) {
-    throw new ProjectInterchangeImportError('PROJECT_INTERCHANGE_DIGEST_INVALID', 'The reviewed digest must be a 64-character lowercase SHA-256 hex string.');
+  if (
+    flags.expectedArchiveDigest !== undefined &&
+    !/^[a-f0-9]{64}$/u.test(flags.expectedArchiveDigest)
+  ) {
+    throw new ProjectInterchangeImportError(
+      'PROJECT_INTERCHANGE_DIGEST_INVALID',
+      'The reviewed digest must be a 64-character lowercase SHA-256 hex string.',
+    );
   }
   return { folderApplyMode: true };
 }
@@ -705,10 +916,16 @@ export async function runNewInterchangeImport(
     try {
       inputStat = lstatSync(inputPath);
     } catch {
-      throw new CommandFailure('PROJECT_INTERCHANGE_INPUT_INVALID', `Interchange input could not be accessed: ${inputPath}`);
+      throw new CommandFailure(
+        'PROJECT_INTERCHANGE_INPUT_INVALID',
+        `Interchange input could not be accessed: ${inputPath}`,
+      );
     }
     if (inputStat.isSymbolicLink()) {
-      throw new CommandFailure('PROJECT_INTERCHANGE_INPUT_INVALID', 'Symbolic-link interchange inputs are refused.');
+      throw new CommandFailure(
+        'PROJECT_INTERCHANGE_INPUT_INVALID',
+        'Symbolic-link interchange inputs are refused.',
+      );
     }
 
     let document: InterchangeTimelineDocument;
@@ -724,7 +941,13 @@ export async function runNewInterchangeImport(
       inputDigest = createHash('sha256').update(bytes).digest('hex');
       const res = importFcpxmlTimeline(text);
       if (!res.ok) {
-        if (json) emitJson({ kind: 'project-interchange-import', format: 'fcpxml-1.10', ok: false, losses: res.losses });
+        if (json)
+          emitJson({
+            kind: 'project-interchange-import',
+            format: 'fcpxml-1.10',
+            ok: false,
+            losses: res.losses,
+          });
         return 1;
       }
       document = res.document;
@@ -732,13 +955,22 @@ export async function runNewInterchangeImport(
       losses = res.losses;
     } else if (format === 'xmeml') {
       if (!inputStat.isFile()) {
-        throw new CommandFailure('PROJECT_INTERCHANGE_INPUT_INVALID', 'XMEML import expects a regular XML file.');
+        throw new CommandFailure(
+          'PROJECT_INTERCHANGE_INPUT_INVALID',
+          'XMEML import expects a regular XML file.',
+        );
       }
       const { text, bytes } = readBoundedTextFile(inputPath);
       inputDigest = createHash('sha256').update(bytes).digest('hex');
       const res = importXmemlTimeline(text);
       if (!res.ok) {
-        if (json) emitJson({ kind: 'project-interchange-import', format: 'xmeml', ok: false, losses: res.losses });
+        if (json)
+          emitJson({
+            kind: 'project-interchange-import',
+            format: 'xmeml',
+            ok: false,
+            losses: res.losses,
+          });
         return 1;
       }
       document = res.document;
@@ -746,7 +978,10 @@ export async function runNewInterchangeImport(
       losses = res.losses;
     } else if (format === 'otio') {
       if (!inputStat.isFile()) {
-        throw new CommandFailure('PROJECT_INTERCHANGE_INPUT_INVALID', 'Plain OTIO import expects a regular .otio file.');
+        throw new CommandFailure(
+          'PROJECT_INTERCHANGE_INPUT_INVALID',
+          'Plain OTIO import expects a regular .otio file.',
+        );
       }
       const { text, bytes } = readBoundedTextFile(inputPath);
       inputDigest = createHash('sha256').update(bytes).digest('hex');
@@ -754,18 +989,29 @@ export async function runNewInterchangeImport(
       try {
         parsed = JSON.parse(text) as unknown;
       } catch {
-        throw new CommandFailure('PROJECT_INTERCHANGE_INPUT_INVALID', 'Malformed JSON in .otio file.');
+        throw new CommandFailure(
+          'PROJECT_INTERCHANGE_INPUT_INVALID',
+          'Malformed JSON in .otio file.',
+        );
       }
       const res = importOtioTimeline(parsed);
       if (!res.ok) {
-        if (json) emitJson({ kind: 'project-interchange-import', format: 'otio', ok: false, losses: res.losses });
+        if (json)
+          emitJson({
+            kind: 'project-interchange-import',
+            format: 'otio',
+            ok: false,
+            losses: res.losses,
+          });
         return 1;
       }
       document = res.document;
       fidelityReport = res.fidelityReport;
       losses = res.losses;
     } else {
-      const contentPath = inputStat.isDirectory() ? join(inputPath, 'draft_content.json') : inputPath;
+      const contentPath = inputStat.isDirectory()
+        ? join(inputPath, 'draft_content.json')
+        : inputPath;
       const metaCandidate = inputStat.isDirectory()
         ? join(inputPath, 'draft_meta_info.json')
         : join(dirname(inputPath), 'draft_meta_info.json');
@@ -773,15 +1019,23 @@ export async function runNewInterchangeImport(
       const { text: contentText, bytes: contentBytes } = readBoundedTextFile(contentPath);
       const hash = createHash('sha256').update(contentBytes);
       let metaText: string | undefined;
-      if (existsSync(metaCandidate) && !lstatSync(metaCandidate).isSymbolicLink() && lstatSync(metaCandidate).isFile()) {
+      if (
+        existsSync(metaCandidate) &&
+        !lstatSync(metaCandidate).isSymbolicLink() &&
+        lstatSync(metaCandidate).isFile()
+      ) {
         const metaRead = readBoundedTextFile(metaCandidate);
         metaText = metaRead.text;
         hash.update(metaRead.bytes);
       }
       inputDigest = hash.digest('hex');
-      const res = format === 'jianying' ? importJianyingDraft(contentText, metaText) : importCapcutDraft(contentText, metaText);
+      const res =
+        format === 'jianying'
+          ? importJianyingDraft(contentText, metaText)
+          : importCapcutDraft(contentText, metaText);
       if (!res.ok) {
-        if (json) emitJson({ kind: 'project-interchange-import', format, ok: false, losses: res.losses });
+        if (json)
+          emitJson({ kind: 'project-interchange-import', format, ok: false, losses: res.losses });
         return 1;
       }
       document = res.document;
@@ -809,7 +1063,10 @@ export async function runNewInterchangeImport(
       }
       if (mediaDirStat !== undefined) {
         if (mediaDirStat.isSymbolicLink() || !mediaDirStat.isDirectory()) {
-          throw new ProjectInterchangeImportError('PROJECT_INTERCHANGE_MEDIA_INVALID', 'Bundled media/ directory must be a regular non-symlink directory.');
+          throw new ProjectInterchangeImportError(
+            'PROJECT_INTERCHANGE_MEDIA_INVALID',
+            'Bundled media/ directory must be a regular non-symlink directory.',
+          );
         }
         mediaRootRealPath = realpathSync(mediaDirCandidate);
       }
@@ -864,10 +1121,18 @@ export async function runNewInterchangeImport(
           seenPaths.add(normalizedRel);
           totalMediaBytes += media.bytes.byteLength;
           if (totalMediaBytes > MAX_TOTAL_MEDIA_BYTES) {
-            throw new ProjectInterchangeImportError('PROJECT_INTERCHANGE_MEDIA_INVALID', 'Bundled draft media exceeds total size limits (128 MiB).');
+            throw new ProjectInterchangeImportError(
+              'PROJECT_INTERCHANGE_MEDIA_INVALID',
+              'Bundled draft media exceeds total size limits (128 MiB).',
+            );
           }
         }
-        collectedMedia.push({ asset, relativePath: normalizedRel, bytes: media.bytes, sha256: media.sha256 });
+        collectedMedia.push({
+          asset,
+          relativePath: normalizedRel,
+          bytes: media.bytes,
+          sha256: media.sha256,
+        });
       }
     } else {
       for (const asset of document.assets) {
@@ -885,7 +1150,13 @@ export async function runNewInterchangeImport(
 
     if (missingMediaLosses.length > 0) {
       losses = [...losses, ...missingMediaLosses];
-      fidelityReport = buildFidelityReport(fidelityReport.format, 'import', document, losses, fidelityReport.knownOmissions);
+      fidelityReport = buildFidelityReport(
+        fidelityReport.format,
+        'import',
+        document,
+        losses,
+        fidelityReport.knownOmissions,
+      );
     }
 
     if (!folderApplyMode) {
@@ -901,7 +1172,9 @@ export async function runNewInterchangeImport(
       };
       if (json) emitJson(preview);
       else {
-        logSuccess(`Previewed ${fidelityReport.format} (${document.tracks.length} tracks, ${fidelityReport.counts.clips} clips).`);
+        logSuccess(
+          `Previewed ${fidelityReport.format} (${document.tracks.length} tracks, ${fidelityReport.counts.clips} clips).`,
+        );
         for (const l of losses) logWarn(l.message);
       }
       return 0;
@@ -910,10 +1183,22 @@ export async function runNewInterchangeImport(
     const targetProjectId = flags.project!;
     const title = (flags.name ?? document.name).trim();
     if (!title || title.length > 255 || hasControlChars(title)) {
-      throw new ProjectInterchangeImportError('PROJECT_INTERCHANGE_IMPORT_INVALID', 'The imported project title is invalid.');
+      throw new ProjectInterchangeImportError(
+        'PROJECT_INTERCHANGE_IMPORT_INVALID',
+        'The imported project title is invalid.',
+      );
     }
 
-    const resolvedAssets: Record<string, { readonly assetId: string; readonly sha256: string; readonly bytes: number; readonly displayName: string; readonly kind: 'video' | 'audio' | 'image' }> = {};
+    const resolvedAssets: Record<
+      string,
+      {
+        readonly assetId: string;
+        readonly sha256: string;
+        readonly bytes: number;
+        readonly displayName: string;
+        readonly kind: 'video' | 'audio' | 'image';
+      }
+    > = {};
     const originals: Array<{ readonly assetId: string; readonly bytes: Buffer }> = [];
     for (const item of collectedMedia) {
       const ownedId = deterministicAssetId(targetProjectId, item.relativePath);
@@ -938,7 +1223,13 @@ export async function runNewInterchangeImport(
     const combinedLosses = [...losses, ...joyBundle.losses];
     const finalFidelityReport =
       joyBundle.losses.length > 0
-        ? buildFidelityReport(fidelityReport.format, 'import', document, combinedLosses, fidelityReport.knownOmissions)
+        ? buildFidelityReport(
+            fidelityReport.format,
+            'import',
+            document,
+            combinedLosses,
+            fidelityReport.knownOmissions,
+          )
         : fidelityReport;
     const sortedAssetIds = Object.keys(joyBundle.visual.assets).sort();
     const commit: ProjectHeadCommitRequest = {
@@ -955,7 +1246,10 @@ export async function runNewInterchangeImport(
     };
     const validation = validateFolderProjectInitialOriginals(commit, originals);
     if (!validation.ok) {
-      throw new ProjectInterchangeImportError('PROJECT_INTERCHANGE_IMPORT_INVALID', 'The imported timeline could not be normalized for folder project storage.');
+      throw new ProjectInterchangeImportError(
+        'PROJECT_INTERCHANGE_IMPORT_INVALID',
+        'The imported timeline could not be normalized for folder project storage.',
+      );
     }
 
     const basePayload = {
@@ -970,14 +1264,25 @@ export async function runNewInterchangeImport(
     };
 
     if (!flags.apply) {
-      const prepared = { ...basePayload, kind: 'project-interchange-import-prepared', approvalRequired: true, writesFiles: false };
+      const prepared = {
+        ...basePayload,
+        kind: 'project-interchange-import-prepared',
+        approvalRequired: true,
+        writesFiles: false,
+      };
       if (json) emitJson(prepared);
-      else logWarn(`Prepared ${fidelityReport.format} import for project ${targetProjectId} (digest ${inputDigest}). Pass --apply --expected-archive-digest to commit.`);
+      else
+        logWarn(
+          `Prepared ${fidelityReport.format} import for project ${targetProjectId} (digest ${inputDigest}). Pass --apply --expected-archive-digest to commit.`,
+        );
       return 0;
     }
 
     if (flags.expectedArchiveDigest !== inputDigest) {
-      throw new ProjectInterchangeImportError('PROJECT_INTERCHANGE_DIGEST_MISMATCH', 'The input digest changed after preparation.');
+      throw new ProjectInterchangeImportError(
+        'PROJECT_INTERCHANGE_DIGEST_MISMATCH',
+        'The input digest changed after preparation.',
+      );
     }
 
     const catalogPath = resolve(flags.sqlitePath ?? getDefaultSqlitePath({ provision: false }));
@@ -993,7 +1298,9 @@ export async function runNewInterchangeImport(
     });
     if (!created.ok) {
       throw new ProjectInterchangeImportError(
-        created.reservationConflict === true ? 'PROJECT_INTERCHANGE_IMPORT_PROJECT_CONFLICT' : 'PROJECT_INTERCHANGE_IMPORT_STORAGE_FAILED',
+        created.reservationConflict === true
+          ? 'PROJECT_INTERCHANGE_IMPORT_PROJECT_CONFLICT'
+          : 'PROJECT_INTERCHANGE_IMPORT_STORAGE_FAILED',
         created.reservationConflict === true
           ? 'The requested project identity conflicts with an existing creation request.'
           : 'The interchange import did not complete.',
@@ -1008,10 +1315,15 @@ export async function runNewInterchangeImport(
       baseRevision: null,
       resultingRevision: created.value.revision,
       replayed: created.value.replayed,
-      ...(created.cleanupWarning === true ? { warnings: [FOLDER_CREATION_CLEANUP_WARNING], cleanupWarning: true } : {}),
+      ...(created.cleanupWarning === true
+        ? { warnings: [FOLDER_CREATION_CLEANUP_WARNING], cleanupWarning: true }
+        : {}),
     };
     if (json) emitJson(importedPayload);
-    else logSuccess(`Imported ${fidelityReport.format} into folder project ${targetProjectId} (${created.value.revision}).`);
+    else
+      logSuccess(
+        `Imported ${fidelityReport.format} into folder project ${targetProjectId} (${created.value.revision}).`,
+      );
     return 0;
   } catch (error) {
     if (error instanceof ProjectInterchangeImportError) {
@@ -1021,7 +1333,9 @@ export async function runNewInterchangeImport(
           code: error.code,
           message: error.message,
           ...(error.losses ? { losses: error.losses } : {}),
-          ...(error.cleanupWarning ? { cleanupWarning: true, warnings: [FOLDER_CREATION_CLEANUP_WARNING] } : {}),
+          ...(error.cleanupWarning
+            ? { cleanupWarning: true, warnings: [FOLDER_CREATION_CLEANUP_WARNING] }
+            : {}),
         });
         return 1;
       }

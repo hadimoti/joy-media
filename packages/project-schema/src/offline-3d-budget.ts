@@ -7,10 +7,7 @@
  */
 
 export type Offline3dReconstructionClass =
-  | 'primitive-scene'
-  | 'alpha-logo'
-  | 'product-turntable'
-  | 'rigged-humanoid';
+  'primitive-scene' | 'alpha-logo' | 'product-turntable' | 'rigged-humanoid';
 
 export type Offline3dPreflightCode =
   | 'OK'
@@ -176,15 +173,22 @@ export function evaluateOffline3dBudgetPreflight(
 ): Offline3dBudgetPreflightResult {
   const modeMaxPixels =
     input.maxInputPixelsOverride !== undefined
-      ? Math.min(input.maxInputPixelsOverride, OFFLINE_3D_16GB_PROFILE.maxInputPixelsByMode[input.mode])
+      ? Math.min(
+          input.maxInputPixelsOverride,
+          OFFLINE_3D_16GB_PROFILE.maxInputPixelsByMode[input.mode],
+        )
       : OFFLINE_3D_16GB_PROFILE.maxInputPixelsByMode[input.mode];
 
   const vramLimitMiB =
-    input.availableVramMiB !== undefined && Number.isFinite(input.availableVramMiB) && input.availableVramMiB >= 0
+    input.availableVramMiB !== undefined &&
+    Number.isFinite(input.availableVramMiB) &&
+    input.availableVramMiB >= 0
       ? Math.min(OFFLINE_3D_16GB_PROFILE.safeWorkingVramMiB, input.availableVramMiB)
       : OFFLINE_3D_16GB_PROFILE.safeWorkingVramMiB;
   const ramLimitMiB =
-    input.availableRamMiB !== undefined && Number.isFinite(input.availableRamMiB) && input.availableRamMiB >= 0
+    input.availableRamMiB !== undefined &&
+    Number.isFinite(input.availableRamMiB) &&
+    input.availableRamMiB >= 0
       ? Math.min(OFFLINE_3D_16GB_PROFILE.hostRamWorkingSetLimitMiB, input.availableRamMiB)
       : OFFLINE_3D_16GB_PROFILE.hostRamWorkingSetLimitMiB;
   const scratchDiskLimitBytes =
@@ -248,7 +252,13 @@ export function evaluateOffline3dBudgetPreflight(
   }
 
   const totalPixels = input.inputWidth * input.inputHeight;
-  const est = estimateModeWorkingSet(input.mode, totalPixels, targetVertices, targetJoints, atlasEdge);
+  const est = estimateModeWorkingSet(
+    input.mode,
+    totalPixels,
+    targetVertices,
+    targetJoints,
+    atlasEdge,
+  );
 
   if (input.localWeightsAvailable === false) {
     return {
@@ -282,8 +292,12 @@ export function evaluateOffline3dBudgetPreflight(
       estimatedRamMiB: est.ramMiB,
       estimatedScratchDiskBytes: est.scratchBytes,
       effectiveLimits,
-      violations: ['Explicit user/artist image consent (imageConsentGranted: true) is required for single-PNG humanoid rigging.'],
-      guidance: ['Confirm artist/subject image consent locally before generating an editable humanoid rig.'],
+      violations: [
+        'Explicit user/artist image consent (imageConsentGranted: true) is required for single-PNG humanoid rigging.',
+      ],
+      guidance: [
+        'Confirm artist/subject image consent locally before generating an editable humanoid rig.',
+      ],
     };
   }
 

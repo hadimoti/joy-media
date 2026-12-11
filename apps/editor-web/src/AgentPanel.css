@@ -1,0 +1,26 @@
+/* Scoped Joy Code layout fixes beating base container rules cleanly. */
+@container joy-code-panel (max-width: 28rem) {
+  .joy-code-panel .joy-code-composer > .joy-code-capabilities:not(.joy-code-session-controls) {
+    flex-wrap: wrap;
+    overflow: visible;
+    gap: 0.25rem;
+    padding: 0.2rem 0.1rem 0.35rem;
+  }
+  .joy-code-panel
+    .joy-code-composer
+    > .joy-code-capabilities:not(.joy-code-session-controls)
+    > .joy-code-capability {
+    gap: 0.2rem;
+    padding: 0.2rem 0.4rem;
+  }
+  .joy-code-panel
+    .joy-code-composer
+    > .joy-code-capabilities:not(.joy-code-session-controls)
+    > .joy-code-settings-trigger-btn {
+    padding: 0.2rem 0.4rem;
+  }
+  .joy-code-panel .joy-code-input.living-looks-agent-input textarea {
+    height: 2.4rem;
+    min-height: 2.4rem;
+  }
+}

@@ -73,9 +73,11 @@ describe('SQLite command envelopes with an in-memory head', () => {
       );
       expect(store.readHead(PROJECT_ID)).toEqual(before);
       expect(store.readReceipt(PROJECT_ID, invalid.requestId)).toBeUndefined();
-      expect(database.prepare('SELECT COUNT(*) AS count FROM project_head_receipts').get()).toEqual({
-        count: 1,
-      });
+      expect(database.prepare('SELECT COUNT(*) AS count FROM project_head_receipts').get()).toEqual(
+        {
+          count: 1,
+        },
+      );
       expect(
         database.prepare('SELECT COUNT(*) AS count FROM project_head_command_history').get(),
       ).toEqual({ count: 0 });
@@ -150,7 +152,9 @@ describe('SQLite command envelopes with an in-memory head', () => {
         expectedRevision: undone.resultingRevision,
         requestId: 'redo-valid',
       });
-      expect(store.readHead(PROJECT_ID)?.bundle.timeline.compositions.root!.tracks[0]!.muted).toBe(true);
+      expect(store.readHead(PROJECT_ID)?.bundle.timeline.compositions.root!.tracks[0]!.muted).toBe(
+        true,
+      );
     });
   });
 
@@ -204,9 +208,11 @@ describe('SQLite command envelopes with an in-memory head', () => {
         before?.bundle,
       );
       expect(store.readReceipt(PROJECT_ID, agent.requestId)).toBeUndefined();
-      expect(database.prepare('SELECT COUNT(*) AS count FROM project_head_receipts').get()).toEqual({
-        count: 2,
-      });
+      expect(database.prepare('SELECT COUNT(*) AS count FROM project_head_receipts').get()).toEqual(
+        {
+          count: 2,
+        },
+      );
       expect(
         database.prepare('SELECT COUNT(*) AS count FROM project_head_command_history').get(),
       ).toEqual({ count: 1 });

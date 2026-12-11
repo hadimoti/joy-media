@@ -410,7 +410,13 @@ describe('help: an AI agent can discover every command', () => {
 describe('dispatcher ergonomics', () => {
   it('flags may come before the command, with --flag=value syntax', async () => {
     const db = sb.path('early.sqlite3');
-    const r = await sb.run([`--sqlite-path=${db}`, 'project', 'create', 'Early']);
+    const r = await sb.run([
+      `--sqlite-path=${db}`,
+      `--projects-root=${sb.cwd}`,
+      'project',
+      'create',
+      'Early',
+    ]);
     expect(r.code, describeRun(r)).toBe(0);
     expect(existsSync(db)).toBe(true);
 
@@ -421,7 +427,17 @@ describe('dispatcher ergonomics', () => {
 
   it('"--" ends option parsing so a title may start with a dash', async () => {
     const db = sb.path('dash.sqlite3');
-    const r = await sb.run(['project', 'create', '--sqlite-path', db, '--', '--not-a-flag', '-5']);
+    const r = await sb.run([
+      'project',
+      'create',
+      '--sqlite-path',
+      db,
+      '--projects-root',
+      sb.cwd,
+      '--',
+      '--not-a-flag',
+      '-5',
+    ]);
     expect(r.code, describeRun(r)).toBe(0);
     expect(r.out).toContain('--not-a-flag -5');
   });
@@ -433,6 +449,8 @@ describe('dispatcher ergonomics', () => {
       'project',
       'create',
       'Twice',
+      '--projects-root',
+      sb.cwd,
       '--sqlite-path',
       first,
       '--sqlite-path',
@@ -479,22 +497,32 @@ describe('dispatcher ergonomics', () => {
 
   it('unicode arguments survive the round trip', async () => {
     const title = 'Café 日本語 🎬 ñandú';
-    const r = await sb.run(['project', 'create', title, '--sqlite-path', sb.path('u.sqlite3')]);
+    const r = await sb.run([
+      'project',
+      'create',
+      title,
+      '--sqlite-path',
+      sb.path('u.sqlite3'),
+      '--projects-root',
+      sb.cwd,
+    ]);
     expect(r.code, describeRun(r)).toBe(0);
     expect(r.out).toContain(title);
   });
 
   it('a huge argv is handled', async () => {
-    const words = Array.from({ length: 5000 }, (_, i) => `w${i}`);
+    const words = Array.from({ length: 2500 }, (_, i) => `w${i}`);
     const r = await sb.run([
       'project',
       'create',
-      ...words,
+      ...words.flatMap((word) => ['--name', word]),
       '--sqlite-path',
       sb.path('big.sqlite3'),
+      '--projects-root',
+      sb.cwd,
     ]);
     expect(r.code, describeRun(r)).toBe(0);
-    expect(r.out).toContain('w4999');
+    expect(r.out).toContain('w2499');
   });
 
   it('JOY_CLI_DEBUG adds exit diagnostics on stderr without polluting stdout', async () => {

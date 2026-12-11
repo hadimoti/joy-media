@@ -1,5 +1,13 @@
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -70,13 +78,23 @@ describe('plugin lifecycle', () => {
       digest.update(path).update('\0').update(candidate.files[path]!).update('\0');
     }
     const packageSha256 = digest.digest('hex');
-    const legacy = { ...candidate, signature: { ...candidate.signature, packageSha256,
-      signatureBase64: sign(null, Buffer.from(packageSha256), privateKey).toString('base64') } };
+    const legacy = {
+      ...candidate,
+      signature: {
+        ...candidate.signature,
+        packageSha256,
+        signatureBase64: sign(null, Buffer.from(packageSha256), privateKey).toString('base64'),
+      },
+    };
     const lifecycle = new PluginLifecycle(trustStore, policy);
-    expect(lifecycle.install(legacy)).toMatchObject({ state: 'rejected',
-      issues: expect.arrayContaining(['plugin/package-hash-mismatch']) });
-    expect(lifecycle.enable('example.panel', 'ui')).toMatchObject({ state: 'rejected',
-      issues: ['plugin/not-installed'] });
+    expect(lifecycle.install(legacy)).toMatchObject({
+      state: 'rejected',
+      issues: expect.arrayContaining(['plugin/package-hash-mismatch']),
+    });
+    expect(lifecycle.enable('example.panel', 'ui')).toMatchObject({
+      state: 'rejected',
+      issues: ['plugin/not-installed'],
+    });
     expect(lifecycle.install(candidate)).toMatchObject({ state: 'updated' });
   });
 
@@ -656,7 +674,11 @@ describe('EXT-03-T2 user-configured external connectors and MCP role registry', 
       publicByDefault: false,
       targetVisibilityAudience: 'unlisted private link holders only',
     });
-    expect(uploaded.outboundDisclosure.exactFieldsLeavingProject).toEqual(['bytes', 'name', 'privacy']);
+    expect(uploaded.outboundDisclosure.exactFieldsLeavingProject).toEqual([
+      'bytes',
+      'name',
+      'privacy',
+    ]);
     expect(uploaded.outboundDisclosure.bytesLeavingProject).toBeGreaterThan(videoBytes.byteLength);
     expect(uploadHits).toBe(1);
   });
@@ -780,7 +802,12 @@ describe('EXT-03-T2 user-configured external connectors and MCP role registry', 
         return;
       }
       res.writeHead(403, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ code: 'restricted_resource', message: 'Page is not shared with integration.' }));
+      res.end(
+        JSON.stringify({
+          code: 'restricted_resource',
+          message: 'Page is not shared with integration.',
+        }),
+      );
     });
 
     const guard = createConnectorConsentGuard({

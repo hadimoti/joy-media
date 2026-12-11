@@ -8,12 +8,7 @@ import { isPrivateOrInternalHost } from './internal-address.js';
 import { REDACTED_SECRET_MARKER, redactDiagnosticText, redactDiagnostics } from './secrets.js';
 import type { SecretStore } from './types.js';
 
-export type ConnectorAuthScheme =
-  | 'oauth'
-  | 'api-key'
-  | 'mcp-token'
-  | 'local-interchange'
-  | 'none';
+export type ConnectorAuthScheme = 'oauth' | 'api-key' | 'mcp-token' | 'local-interchange' | 'none';
 
 export type ConnectorConsentErrorCode =
   | 'connector/consent-revoked'
@@ -158,7 +153,10 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const TRANSIENT_RETRY_STATUSES = new Set([429, 502, 503, 504]);
 
 function isRemovedJoyHost(hostname: string): boolean {
-  const bare = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  const bare = hostname
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.$/, '');
   return (
     FORBIDDEN_JOY_SERVER_HOSTS.has(bare) ||
     bare.endsWith('.joy.media') ||
@@ -244,10 +242,8 @@ function matchesAllowedHost(url: URL, allowedHosts: readonly string[]): boolean 
 
 function redactExtraConnectorPatterns(text: string): string {
   let out = text.replace(EXTRA_SENSITIVE_QUERY_PARAM, `$1${REDACTED_SECRET_MARKER}`);
-  out = out.replace(
-    EXTRA_SENSITIVE_HEADER_VALUE,
-    (full, prefix: string, value: string) =>
-      value.includes(REDACTED_SECRET_MARKER) ? full : `${prefix}${REDACTED_SECRET_MARKER}`,
+  out = out.replace(EXTRA_SENSITIVE_HEADER_VALUE, (full, prefix: string, value: string) =>
+    value.includes(REDACTED_SECRET_MARKER) ? full : `${prefix}${REDACTED_SECRET_MARKER}`,
   );
   return out;
 }
@@ -368,7 +364,10 @@ export function evaluateConnectorEndpoint(
   }
 
   const rawPath = extractRawPath(trimmed);
-  if (hasUnsafePathSyntax(rawPath) || !matchesPathPrefix(parsed.pathname, options.allowedPathPrefixes)) {
+  if (
+    hasUnsafePathSyntax(rawPath) ||
+    !matchesPathPrefix(parsed.pathname, options.allowedPathPrefixes)
+  ) {
     return {
       allowed: false,
       code: 'connector/path-denied',
@@ -387,9 +386,7 @@ export function evaluateConnectorEndpoint(
   };
 }
 
-export function createConnectorConsentGuard(
-  policy: ConnectorConsentPolicy,
-): ConnectorConsentGuard {
+export function createConnectorConsentGuard(policy: ConnectorConsentPolicy): ConnectorConsentGuard {
   assertNotRemovedJoyAccount(policy.connectorId);
 
   for (const scope of policy.grantedScopes) {
@@ -702,7 +699,9 @@ export function createConnectorConsentGuard(
             bodyText: redact(bodyText),
             bodyBytes: buf,
             attempts,
-            ...(request.idempotencyKey === undefined ? {} : { idempotencyKey: request.idempotencyKey }),
+            ...(request.idempotencyKey === undefined
+              ? {}
+              : { idempotencyKey: request.idempotencyKey }),
             redactedDiagnostics: Object.freeze([
               redact(
                 `connector=${policy.connectorId} status=${res.status} attempts=${attempts} url=${currentUrl}`,

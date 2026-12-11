@@ -276,7 +276,9 @@ export function nextUniqueSceneId(
   return `${base}-${index}`;
 }
 
-function validateCameraSpec(camera: unknown): asserts camera is ScenePlacementCameraSpec | undefined {
+function validateCameraSpec(
+  camera: unknown,
+): asserts camera is ScenePlacementCameraSpec | undefined {
   if (
     camera === undefined ||
     camera === 'fit' ||
@@ -312,7 +314,10 @@ function validateCameraSpec(camera: unknown): asserts camera is ScenePlacementCa
   }
   if (
     rec.fovDeg !== undefined &&
-    (typeof rec.fovDeg !== 'number' || !Number.isFinite(rec.fovDeg) || rec.fovDeg <= 0 || rec.fovDeg >= 180)
+    (typeof rec.fovDeg !== 'number' ||
+      !Number.isFinite(rec.fovDeg) ||
+      rec.fovDeg <= 0 ||
+      rec.fovDeg >= 180)
   ) {
     throw new ScenePlacementError(
       'SCENE_CAMERA_INVALID',
@@ -482,7 +487,7 @@ function resolveNamedCameraFramingSpec(
     const halfFovRad = (fovDeg * Math.PI) / 360;
     const target: SceneVector3 = [centerX, bounds.min[1] + height * 0.72, centerZ];
     const spanHeight = Math.max(height * 0.56, bounds.size[0] * 0.9, 0.35);
-    const distance = (spanHeight * 0.5 / Math.tan(halfFovRad)) * 1.18;
+    const distance = ((spanHeight * 0.5) / Math.tan(halfFovRad)) * 1.18;
     const dirLen = Math.hypot(0.36, 0.08, 0.929);
     return {
       target,
@@ -499,10 +504,8 @@ function resolveNamedCameraFramingSpec(
   const target: SceneVector3 = [centerX, bounds.min[1] + height * 0.5, centerZ];
   const halfHeight = Math.max(height * 0.5, 0.25);
   const distance =
-    Math.max(
-      halfHeight / Math.tan(halfFovRad),
-      bounds.radius / Math.sin(halfFovRad) * 0.92,
-    ) * 1.16;
+    Math.max(halfHeight / Math.tan(halfFovRad), (bounds.radius / Math.sin(halfFovRad)) * 0.92) *
+    1.16;
   const dirLen = Math.hypot(0.46, 0.14, 0.876);
   return {
     target,
@@ -521,7 +524,10 @@ function validateTakeAgainstScene(
 ): SceneClipTakeV1 | undefined {
   if (take === undefined) return undefined;
   if (typeof take !== 'object' || take === null || Array.isArray(take)) {
-    throw new ScenePlacementError('SCENE_TAKE_INVALID', 'take must be { animationId, loopDurationUs? }.');
+    throw new ScenePlacementError(
+      'SCENE_TAKE_INVALID',
+      'take must be { animationId, loopDurationUs? }.',
+    );
   }
   if (!isValidSceneId(take.animationId)) {
     throw new ScenePlacementError(
@@ -658,11 +664,7 @@ export function compileScenePlacementTransaction(
       `Placement window [${startUs}, ${startUs + durationUs}) exceeds composition duration (${composition.durationUs}).`,
     );
   }
-  if (
-    typeof sourceInUs !== 'number' ||
-    !Number.isSafeInteger(sourceInUs) ||
-    sourceInUs < 0
-  ) {
+  if (typeof sourceInUs !== 'number' || !Number.isSafeInteger(sourceInUs) || sourceInUs < 0) {
     throw new ScenePlacementError(
       'SCENE_TIMING_INVALID',
       `sourceInUs (${String(sourceInUs)}) must be a non-negative integer.`,
@@ -717,10 +719,7 @@ export function compileScenePlacementTransaction(
     } else if (input.token !== undefined) {
       trackId = `3D-${input.token}`;
       if (used.tracks.has(trackId)) {
-        throw new ScenePlacementError(
-          'SCENE_ID_COLLISION',
-          `Track "${trackId}" already exists.`,
-        );
+        throw new ScenePlacementError('SCENE_ID_COLLISION', `Track "${trackId}" already exists.`);
       }
     } else {
       trackId = nextUniqueFromSet(used.tracks, `3D-${input.scene.id}`);
@@ -767,15 +766,8 @@ export function compileScenePlacementTransaction(
       );
     }
 
-    if (
-      timelineTrack.locked === true ||
-      visualTrack?.locked === true ||
-      deckRow?.locked === true
-    ) {
-      throw new ScenePlacementError(
-        'SCENE_TRACK_LOCKED',
-        `Track "${targetTrackSpec}" is locked.`,
-      );
+    if (timelineTrack.locked === true || visualTrack?.locked === true || deckRow?.locked === true) {
+      throw new ScenePlacementError('SCENE_TRACK_LOCKED', `Track "${targetTrackSpec}" is locked.`);
     }
 
     const endUs = startUs + durationUs;
@@ -839,7 +831,8 @@ export function compileScenePlacementTransaction(
   }
 
   const effectiveLoopDurationUs = input.loopDurationUs ?? normalizedTake?.loopDurationUs;
-  const effectiveCameraNodeId = input.activeCameraNodeId ?? input.scene.activeCameraNodeId ?? undefined;
+  const effectiveCameraNodeId =
+    input.activeCameraNodeId ?? input.scene.activeCameraNodeId ?? undefined;
   const sceneClip: SceneClipV1 = {
     id: clipId,
     sceneId: input.scene.id,
@@ -891,7 +884,9 @@ export function compileScenePlacementTransaction(
   };
 
   const existingClipObjects = pluginRecord(input.project.pluginData[SCENE_CLIP_OBJECTS_PLUGIN_KEY]);
-  const existingElementKinds = pluginRecord(input.project.pluginData[SCENE_ELEMENT_KINDS_PLUGIN_KEY]);
+  const existingElementKinds = pluginRecord(
+    input.project.pluginData[SCENE_ELEMENT_KINDS_PLUGIN_KEY],
+  );
 
   const nextProject: JoyProjectV1 = {
     ...input.project,
@@ -1008,7 +1003,9 @@ export function applyScenePlacementToBundle<
       durationUs: compilation.sceneClip.durationUs,
       sourceInUs: compilation.sceneClip.sourceInUs,
     };
-    const existingVisualTrack = creativeComp.tracks.find((track) => track.id === compilation.trackId);
+    const existingVisualTrack = creativeComp.tracks.find(
+      (track) => track.id === compilation.trackId,
+    );
     const nextTracks: readonly TrackV1[] =
       existingVisualTrack === undefined
         ? [
@@ -1028,7 +1025,9 @@ export function applyScenePlacementToBundle<
             track.id === compilation.trackId
               ? {
                   ...track,
-                  clips: [...track.clips, placedVisualClip].sort((left, right) => left.startUs - right.startUs),
+                  clips: [...track.clips, placedVisualClip].sort(
+                    (left, right) => left.startUs - right.startUs,
+                  ),
                 }
               : track,
           );
@@ -1044,7 +1043,8 @@ export function applyScenePlacementToBundle<
   let timelineTrackDeck = visual.timelineTrackDeck;
   if (compilation.isNewTrack && timelineTrackDeck !== undefined) {
     const hasRow = timelineTrackDeck.rows.some(
-      (row) => row.compositionId === compilation.compositionId && row.trackId === compilation.trackId,
+      (row) =>
+        row.compositionId === compilation.compositionId && row.trackId === compilation.trackId,
     );
     if (!hasRow) {
       timelineTrackDeck = {
@@ -1076,7 +1076,9 @@ export function applyScenePlacementToBundle<
   };
 }
 
-export function compileSceneImportAndPlace(input: SceneImportAndPlaceInput): CompiledScenePlacement {
+export function compileSceneImportAndPlace(
+  input: SceneImportAndPlaceInput,
+): CompiledScenePlacement {
   let rawScene: SceneDocumentV1;
   if (input.imported !== undefined) {
     rawScene = input.imported.scene;
@@ -1130,7 +1132,9 @@ export function compileSceneImportAndPlace(input: SceneImportAndPlaceInput): Com
     ...(input.sourceInUs === undefined ? {} : { sourceInUs: input.sourceInUs }),
     ...(input.playbackMode === undefined ? {} : { playbackMode: input.playbackMode }),
     ...(input.loopDurationUs === undefined ? {} : { loopDurationUs: input.loopDurationUs }),
-    ...(input.activeCameraNodeId === undefined ? {} : { activeCameraNodeId: input.activeCameraNodeId }),
+    ...(input.activeCameraNodeId === undefined
+      ? {}
+      : { activeCameraNodeId: input.activeCameraNodeId }),
     ...(input.linkedClipId === undefined ? {} : { linkedClipId: input.linkedClipId }),
     ...(input.take === undefined ? {} : { take: input.take }),
     ...(input.clipId === undefined ? {} : { clipId: input.clipId }),
@@ -1172,7 +1176,9 @@ export function compileScenePlaceExisting(input: ScenePlaceExistingInput): Compi
     ...(input.sourceInUs === undefined ? {} : { sourceInUs: input.sourceInUs }),
     ...(input.playbackMode === undefined ? {} : { playbackMode: input.playbackMode }),
     ...(input.loopDurationUs === undefined ? {} : { loopDurationUs: input.loopDurationUs }),
-    ...(input.activeCameraNodeId === undefined ? {} : { activeCameraNodeId: input.activeCameraNodeId }),
+    ...(input.activeCameraNodeId === undefined
+      ? {}
+      : { activeCameraNodeId: input.activeCameraNodeId }),
     ...(input.linkedClipId === undefined ? {} : { linkedClipId: input.linkedClipId }),
     ...(input.take === undefined ? {} : { take: input.take }),
     ...(input.clipId === undefined ? {} : { clipId: input.clipId }),
@@ -1219,7 +1225,9 @@ export function compileScenePlacePreset(input: ScenePlacePresetInput): CompiledS
     ...(input.sourceInUs === undefined ? {} : { sourceInUs: input.sourceInUs }),
     ...(input.playbackMode === undefined ? {} : { playbackMode: input.playbackMode }),
     ...(input.loopDurationUs === undefined ? {} : { loopDurationUs: input.loopDurationUs }),
-    ...(input.activeCameraNodeId === undefined ? {} : { activeCameraNodeId: input.activeCameraNodeId }),
+    ...(input.activeCameraNodeId === undefined
+      ? {}
+      : { activeCameraNodeId: input.activeCameraNodeId }),
     ...(input.linkedClipId === undefined ? {} : { linkedClipId: input.linkedClipId }),
     ...(effectiveTake === undefined ? {} : { take: effectiveTake }),
     ...(input.clipId === undefined ? {} : { clipId: input.clipId }),
@@ -1410,13 +1418,15 @@ export function syncSceneClipsForTransaction(
           command.payload.trackId,
           command.payload.newClipId,
         );
-        const firstDuration = firstLive?.durationUs ?? Math.max(1, command.payload.atUs - sc.startUs);
+        const firstDuration =
+          firstLive?.durationUs ?? Math.max(1, command.payload.atUs - sc.startUs);
         const secondDuration = secondLive?.durationUs ?? Math.max(1, sc.durationUs - firstDuration);
         const secondStart = secondLive?.startUs ?? sc.startUs + firstDuration;
         const secondSourceIn =
           secondLive !== undefined && secondLive.kind === 'video'
             ? secondLive.sourceInUs
-            : sc.sourceInUs + Math.round(firstDuration * (sc.playbackRate ?? 1)) * (sc.reversed === true ? -1 : 1);
+            : sc.sourceInUs +
+              Math.round(firstDuration * (sc.playbackRate ?? 1)) * (sc.reversed === true ? -1 : 1);
         next[sc.id] = {
           ...sc,
           durationUs: firstDuration,

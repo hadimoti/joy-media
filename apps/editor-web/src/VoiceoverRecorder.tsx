@@ -20,13 +20,20 @@ export function VoiceoverRecorder({
   const audio = useRef<AudioContext | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const busy = useRef(false);
-  const permission = useRef<{ id: string; end: NonNullable<DesktopJoyBridge['endVoiceoverMicrophoneAccess']> } | null>(null);
+  const permission = useRef<{
+    id: string;
+    end: NonNullable<DesktopJoyBridge['endVoiceoverMicrophoneAccess']>;
+  } | null>(null);
 
   const revokePermission = useCallback(() => {
     const grant = permission.current;
     permission.current = null;
     if (grant !== null) {
-      try { grant.end(grant.id); } catch { /* The main process also expires the grant. */ }
+      try {
+        grant.end(grant.id);
+      } catch {
+        /* The main process also expires the grant. */
+      }
     }
   }, []);
 

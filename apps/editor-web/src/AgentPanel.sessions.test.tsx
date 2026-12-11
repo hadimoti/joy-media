@@ -649,7 +649,8 @@ describe('AgentPanel project sessions', () => {
     const storage = memoryStorage();
     const projectId = buildReferenceSpikeProject().id;
     let commits = 0;
-    let nativeRecord: Parameters<JoyCodeProjectSessionNativeHost['commitProject']>[0]['record'] | undefined;
+    let nativeRecord:
+      Parameters<JoyCodeProjectSessionNativeHost['commitProject']>[0]['record'] | undefined;
     let signalSecondCommit!: () => void;
     let releaseSecondCommit!: () => void;
     const secondCommitStarted = new Promise<void>((resolve) => {
@@ -739,7 +740,12 @@ describe('AgentPanel project sessions', () => {
       commands: [
         {
           type: 'timeline.trimClipEnd',
-          payload: { compositionId: compId, trackId: 'track-0', clipId: 'intro', newEndUs: 8_000_000 },
+          payload: {
+            compositionId: compId,
+            trackId: 'track-0',
+            clipId: 'intro',
+            newEndUs: 8_000_000,
+          },
         },
       ],
     });
@@ -897,7 +903,13 @@ describe('AgentPanel project sessions', () => {
         return currentStatus;
       },
       async probeMediaCapabilities() {
-        return { modelId: currentStatus.modelId, image: 'unavailable', audio: 'unavailable', video: 'unavailable', modalities: [] };
+        return {
+          modelId: currentStatus.modelId,
+          image: 'unavailable',
+          audio: 'unavailable',
+          video: 'unavailable',
+          modalities: [],
+        };
       },
       startRun() {
         throw new Error('not needed');
@@ -961,7 +973,12 @@ describe('AgentPanel project sessions', () => {
       commands: [
         {
           type: 'timeline.trimClipEnd',
-          payload: { compositionId: compId, trackId: 'track-0', clipId: 'intro', newEndUs: 7_000_000 },
+          payload: {
+            compositionId: compId,
+            trackId: 'track-0',
+            clipId: 'intro',
+            newEndUs: 7_000_000,
+          },
         },
       ],
     });
@@ -970,9 +987,9 @@ describe('AgentPanel project sessions', () => {
     const revAfterTurn1 = session.projectRevisionId;
     expect(revAfterTurn1).not.toBe(revBeforeTurn1);
     renderPanel('ext-codex', 'gpt-5-codex');
-    expect(container!.querySelector('.joy-code-composer')?.getAttribute('data-project-revision')).toBe(
-      revAfterTurn1,
-    );
+    expect(
+      container!.querySelector('.joy-code-composer')?.getAttribute('data-project-revision'),
+    ).toBe(revAfterTurn1);
 
     // Undo Turn 1 cleanly.
     const undoRes = bridge.undoTurn(turn1.receipt.executionId);
@@ -998,9 +1015,9 @@ describe('AgentPanel project sessions', () => {
     renderPanel('ext-claude-code', 'claude-sonnet-4');
     expect(switched.agentId).toBe('claude-code');
     expect(switched.modelId).toBe('claude-sonnet-4');
-    expect(container!.querySelector('.joy-code-composer')?.getAttribute('data-project-revision')).toBe(
-      revAfterUndo,
-    );
+    expect(
+      container!.querySelector('.joy-code-composer')?.getAttribute('data-project-revision'),
+    ).toBe(revAfterUndo);
 
     // Continue with Turn 2 on the newly selected model/agent.
     const turn2 = bridge.applyCommands({
@@ -1011,7 +1028,12 @@ describe('AgentPanel project sessions', () => {
       commands: [
         {
           type: 'timeline.trimClipEnd',
-          payload: { compositionId: compId, trackId: 'track-0', clipId: 'intro', newEndUs: 8_500_000 },
+          payload: {
+            compositionId: compId,
+            trackId: 'track-0',
+            clipId: 'intro',
+            newEndUs: 8_500_000,
+          },
         },
       ],
     });
@@ -1023,8 +1045,8 @@ describe('AgentPanel project sessions', () => {
         ?.durationUs,
     ).toBe(8_500_000);
     renderPanel('ext-claude-code', 'claude-sonnet-4');
-    expect(container!.querySelector('.joy-code-composer')?.getAttribute('data-project-revision')).toBe(
-      session.projectRevisionId,
-    );
+    expect(
+      container!.querySelector('.joy-code-composer')?.getAttribute('data-project-revision'),
+    ).toBe(session.projectRevisionId);
   });
 });

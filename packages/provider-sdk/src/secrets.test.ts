@@ -83,7 +83,10 @@ describe('createMemorySecretStore', () => {
   });
 
   it('redacts longer keys before their prefixes regardless of insertion order', async () => {
-    for (const values of [['test-key', 'test-key-private'], ['test-key-private', 'test-key']]) {
+    for (const values of [
+      ['test-key', 'test-key-private'],
+      ['test-key-private', 'test-key'],
+    ]) {
       const store = createMemorySecretStore();
       await store.set('one', values[0]!);
       await store.set('two', values[1]!);
@@ -245,9 +248,9 @@ describe('AI-01-T2 encrypted secret store, diagnostic scrubbing, and revocation 
     });
 
     // Persisted state store must hold zero raw secrets
-    expect(findLeakedCredentials(JSON.parse(rawStorage.get('joy-media.connection-credentials.v1')!))).toEqual(
-      [],
-    );
+    expect(
+      findLeakedCredentials(JSON.parse(rawStorage.get('joy-media.connection-credentials.v1')!)),
+    ).toEqual([]);
 
     const active = await manager1.acquireCredential('conn-oauth-xai');
     expect(active.ok).toBe(true);
@@ -341,7 +344,9 @@ describe('AI-01-T2 encrypted secret store, diagnostic scrubbing, and revocation 
       storage: vaultStorage,
     });
     await aesStore.set('sec_openai_aes', 'sk-proj-aesgcm-9999999999');
-    const rawCipher = JSON.parse(rawVault.get('joy-media.aes256gcm-secrets.v1')!)['sec_openai_aes'] as string;
+    const rawCipher = JSON.parse(rawVault.get('joy-media.aes256gcm-secrets.v1')!)[
+      'sec_openai_aes'
+    ] as string;
     expect(rawCipher.startsWith('aes256gcm:v1:')).toBe(true);
     expect(rawCipher).not.toContain('sk-proj-aesgcm');
     expect(await aesStore.get('sec_openai_aes')).toBe('sk-proj-aesgcm-9999999999');

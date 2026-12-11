@@ -21,20 +21,30 @@ const original: AssetRecordV1 = {
 function makeSession(projectId: string): EditorSession {
   const data = new Map<string, string>();
   const docs = createEmptyEditorProject({
-    projectId, title: 'Synthetic project', now: '2026-01-01T00:00:00.000Z',
-    width: 1080, height: 1920, fps: 30,
+    projectId,
+    title: 'Synthetic project',
+    now: '2026-01-01T00:00:00.000Z',
+    width: 1080,
+    height: 1920,
+    fps: 30,
   });
-  const session = new EditorSession({
-    getItem: (key) => data.get(key) ?? null,
-    setItem: (key, value) => void data.set(key, value),
-  }, docs.timeline, docs.visual);
+  const session = new EditorSession(
+    {
+      getItem: (key) => data.get(key) ?? null,
+      setItem: (key, value) => void data.set(key, value),
+    },
+    docs.timeline,
+    docs.visual,
+  );
   session.replaceVisualProject({ ...session.visualProject, assets: { [original.id]: original } });
   return session;
 }
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => { resolve = done; });
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
   return { promise, resolve };
 }
 
@@ -50,7 +60,9 @@ describe('timeline media identity changes', () => {
     const load = vi.fn(async () => new Blob([source]));
     const read = async () => (await loadTimelineAssetBlob(scope, original.id, load))?.text();
     expect(await read()).toBe('first');
-    expect(await (await loadTimelineAssetBlob(otherScope, original.id, load))?.text()).toBe('first');
+    expect(await (await loadTimelineAssetBlob(otherScope, original.id, load))?.text()).toBe(
+      'first',
+    );
 
     session.replaceVisualProject({
       ...session.visualProject,
@@ -64,7 +76,9 @@ describe('timeline media identity changes', () => {
       document: { ...session.visualProject, assets: { [original.id]: changed } },
     });
     expect(await read()).toBe('second');
-    expect(await (await loadTimelineAssetBlob(otherScope, original.id, load))?.text()).toBe('first');
+    expect(await (await loadTimelineAssetBlob(otherScope, original.id, load))?.text()).toBe(
+      'first',
+    );
     source = 'undo';
     session.undo();
     expect(await read()).toBe('undo');
@@ -101,8 +115,14 @@ describe('timeline media identity changes', () => {
     const freshBlob = new Blob(['fresh']);
     const freshPeaks = [{ min: -0.25, max: 0.25 }];
     expect(await loadTimelineAssetBlob(scope, original.id, async () => freshBlob)).toBe(freshBlob);
-    expect((await getCachedFilmstripFrames(scope, original.id, [0], async () => new Map([[0, 'fresh']]))).get(0)).toBe('fresh');
-    expect(await getCachedWaveformPeaks(scope, original.id, async () => freshPeaks)).toBe(freshPeaks);
+    expect(
+      (
+        await getCachedFilmstripFrames(scope, original.id, [0], async () => new Map([[0, 'fresh']]))
+      ).get(0),
+    ).toBe('fresh');
+    expect(await getCachedWaveformPeaks(scope, original.id, async () => freshPeaks)).toBe(
+      freshPeaks,
+    );
     blob.resolve(new Blob(['late']));
     frames.resolve(new Map([[0, 'late']]));
     peaks.resolve([{ min: -1, max: 1 }]);
@@ -111,18 +131,27 @@ describe('timeline media identity changes', () => {
     expect((await joinedFrames).size).toBe(0);
     expect(await oldPeaks).toBeUndefined();
     expect(await loadTimelineAssetBlob(scope, original.id, async () => undefined)).toBe(freshBlob);
-    expect((await getCachedFilmstripFrames(scope, original.id, [0], async () => new Map())).get(0)).toBe('fresh');
-    expect(await getCachedWaveformPeaks(scope, original.id, async () => undefined)).toBe(freshPeaks);
+    expect(
+      (await getCachedFilmstripFrames(scope, original.id, [0], async () => new Map())).get(0),
+    ).toBe('fresh');
+    expect(await getCachedWaveformPeaks(scope, original.id, async () => undefined)).toBe(
+      freshPeaks,
+    );
   });
 
   it('refreshes replaced or removed records when identity metadata is incomplete', async () => {
     const session = makeSession('incomplete-identity');
     const scope = session.timelineMediaCacheScope;
     const incomplete: AssetRecordV1 = {
-      id: original.id, kind: 'video', displayName: 'incomplete.mp4',
+      id: original.id,
+      kind: 'video',
+      displayName: 'incomplete.mp4',
       descriptor: { mimeType: 'video/mp4' },
     };
-    session.replaceVisualProject({ ...session.visualProject, assets: { [original.id]: incomplete } });
+    session.replaceVisualProject({
+      ...session.visualProject,
+      assets: { [original.id]: incomplete },
+    });
     const first = new Blob(['first']);
     expect(await loadTimelineAssetBlob(scope, original.id, async () => first)).toBe(first);
     session.replaceVisualProject({
@@ -146,7 +175,9 @@ describe('timeline media identity changes', () => {
       ...session.visualProject,
       assets: { [original.id]: { ...original, sha256: 'd'.repeat(64) } },
     });
-    expect(await loadTimelineAssetBlob(scope, 'other-asset', async () => undefined)).toBe(unrelated);
+    expect(await loadTimelineAssetBlob(scope, 'other-asset', async () => undefined)).toBe(
+      unrelated,
+    );
     const pending = deferred<ReadonlyMap<number, string>>();
     let decoding!: AbortSignal;
     const load = vi.fn((_times: readonly number[], signal: AbortSignal) => {
@@ -172,10 +203,16 @@ describe('timeline media identity changes', () => {
     let stored: Blob | undefined;
     const cache = {
       get: async () => stored,
-      put: async (_descriptor: unknown, file: Blob) => { stored = file; },
+      put: async (_descriptor: unknown, file: Blob) => {
+        stored = file;
+      },
       supportsGuardedWrite: () => true,
       hasSharedLock: () => true,
-      putIfAbsent: async (_descriptor: unknown, file: Blob, options?: { stillWanted?: () => boolean }) => {
+      putIfAbsent: async (
+        _descriptor: unknown,
+        file: Blob,
+        options?: { stillWanted?: () => boolean },
+      ) => {
         if (stored !== undefined || options?.stillWanted?.() === false) return false;
         stored = file;
         return true;
@@ -190,11 +227,24 @@ describe('timeline media identity changes', () => {
     await getCachedWaveformPeaks(scope, original.id, async () => oldPeaks);
     expect((await host.relink(entry, new Blob(['wrong']))).ok).toBe(false);
     expect(await loadTimelineAssetBlob(scope, original.id, async () => undefined)).toBe(stale);
-    expect(await host.relink(entry, new Blob(['abc'], { type: 'video/mp4' }))).toEqual({ ok: true });
+    expect(await host.relink(entry, new Blob(['abc'], { type: 'video/mp4' }))).toEqual({
+      ok: true,
+    });
     expect(await (await loadTimelineAssetBlob(scope, original.id, cache.get))?.text()).toBe('abc');
-    expect((await getCachedFilmstripFrames(scope, original.id, [0], async () => new Map([[0, 'restored']]))).get(0)).toBe('restored');
+    expect(
+      (
+        await getCachedFilmstripFrames(
+          scope,
+          original.id,
+          [0],
+          async () => new Map([[0, 'restored']]),
+        )
+      ).get(0),
+    ).toBe('restored');
     const restoredPeaks = [{ min: -0.5, max: 0.5 }];
-    expect(await getCachedWaveformPeaks(scope, original.id, async () => restoredPeaks)).toBe(restoredPeaks);
+    expect(await getCachedWaveformPeaks(scope, original.id, async () => restoredPeaks)).toBe(
+      restoredPeaks,
+    );
   });
 
   it('refreshes a confirmed native restore even if the following browser-cache write fails', async () => {
@@ -202,12 +252,20 @@ describe('timeline media identity changes', () => {
     const scope = session.timelineMediaCacheScope;
     const stale = new Blob(['stale']);
     await loadTimelineAssetBlob(scope, original.id, async () => stale);
-    const host = createMissingMediaHost(session, async () => ({
-      get: async () => undefined,
-      put: async () => {},
-      supportsGuardedWrite: () => false,
-    }), undefined, { restoreNative: async () => ({ ok: true }) });
-    const verdict = await host.relink({ assetId: original.id, record: original }, new Blob(['abc']));
+    const host = createMissingMediaHost(
+      session,
+      async () => ({
+        get: async () => undefined,
+        put: async () => {},
+        supportsGuardedWrite: () => false,
+      }),
+      undefined,
+      { restoreNative: async () => ({ ok: true }) },
+    );
+    const verdict = await host.relink(
+      { assetId: original.id, record: original },
+      new Blob(['abc']),
+    );
     expect(verdict).toEqual({ ok: false, reason: 'no-atomic-write' });
     const fresh = new Blob(['native']);
     expect(await loadTimelineAssetBlob(scope, original.id, async () => fresh)).toBe(fresh);

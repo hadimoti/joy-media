@@ -1,6 +1,9 @@
 import { createJoyEditorOperationDescriptor } from './editor-operation-descriptor.js';
 import type { JoyEditorOperationDefinition } from './editor-operation-definition.js';
-import { JOY_EDITOR_OPERATION_DEFINITIONS, listJoyEditorOperations } from './editor-operation-registry.js';
+import {
+  JOY_EDITOR_OPERATION_DEFINITIONS,
+  listJoyEditorOperations,
+} from './editor-operation-registry.js';
 import type { JoyCodePlanOperationV1 } from './joy-code-plan.js';
 import type { JsonSchema } from './types.js';
 
@@ -30,16 +33,10 @@ export const JOY_MCP_ERROR_CODES = {
 } as const;
 
 export type JoyMcpErrorCode = (typeof JOY_MCP_ERROR_CODES)[keyof typeof JOY_MCP_ERROR_CODES];
-export type JoyMcpTargetKind = 'all' | 'clips' | 'tracks' | 'markers' | 'captions' | 'scenes' | 'objects';
+export type JoyMcpTargetKind =
+  'all' | 'clips' | 'tracks' | 'markers' | 'captions' | 'scenes' | 'objects';
 export type JoyMcpRenderPreset =
-  | 'png'
-  | 'rgba'
-  | 'mp4'
-  | 'prores'
-  | 'headless-png'
-  | 'headless-mp4'
-  | 'workprint'
-  | 'master';
+  'png' | 'rgba' | 'mp4' | 'prores' | 'headless-png' | 'headless-mp4' | 'workprint' | 'master';
 export type JoyMcpRenderFormat = 'png' | 'rgba' | 'mp4' | 'prores';
 
 type JsonObject = Record<string, unknown>;
@@ -89,24 +86,25 @@ export interface JoyMcpGeometrySidecarCapability {
   readonly note: string;
 }
 
-export const DEFAULT_UNAVAILABLE_GEOMETRY_CAPABILITY: JoyMcpGeometrySidecarCapability = Object.freeze({
-  id: 'geometry',
-  sidecar: 'sculta',
-  licenseBoundary: 'external-mit-firewall',
-  boundaryArtifact: 'glb-v2',
-  tier: 'unavailable',
-  available: false,
-  configured: false,
-  networkIsolation: 'none',
-  probesAttempted: 0,
-  cacheHit: false,
-  reasonCode: 'SIDECAR_UNAVAILABLE',
-  reason: 'Optional external sculta sidecar is not configured.',
-  maxSourceBytes: 256 * 1024,
-  maxOutputGlbBytes: 16 * 1024 * 1024,
-  executionTimeoutMs: 5_000,
-  note: 'Optional external sculta sidecar is disabled/unconfigured; zero probes executed. Built-in MIT presets remain available offline.',
-});
+export const DEFAULT_UNAVAILABLE_GEOMETRY_CAPABILITY: JoyMcpGeometrySidecarCapability =
+  Object.freeze({
+    id: 'geometry',
+    sidecar: 'sculta',
+    licenseBoundary: 'external-mit-firewall',
+    boundaryArtifact: 'glb-v2',
+    tier: 'unavailable',
+    available: false,
+    configured: false,
+    networkIsolation: 'none',
+    probesAttempted: 0,
+    cacheHit: false,
+    reasonCode: 'SIDECAR_UNAVAILABLE',
+    reason: 'Optional external sculta sidecar is not configured.',
+    maxSourceBytes: 256 * 1024,
+    maxOutputGlbBytes: 16 * 1024 * 1024,
+    executionTimeoutMs: 5_000,
+    note: 'Optional external sculta sidecar is disabled/unconfigured; zero probes executed. Built-in MIT presets remain available offline.',
+  });
 
 export interface JoyMcpProjectInspection extends JoyMcpProjectSnapshot {
   readonly composition: {
@@ -312,8 +310,7 @@ export interface JoyMcpHostAdapter {
   readonly allowedProjectRoots: readonly string[];
   readonly allowedOutputRoots: readonly string[];
   readonly getGeometrySidecarCapability?: () =>
-    | Promise<JoyMcpGeometrySidecarCapability>
-    | JoyMcpGeometrySidecarCapability;
+    Promise<JoyMcpGeometrySidecarCapability> | JoyMcpGeometrySidecarCapability;
   readonly resolveConfinedPath?: (
     rawPath: string,
     rootKind: 'project' | 'output',
@@ -545,10 +542,17 @@ function isWindowsDrivePrefix(value: string): boolean {
   return /^[A-Za-z]:[\\/]/u.test(value);
 }
 
-function normalizeLexicalPath(raw: string): { readonly absolute: string; readonly segments: readonly string[] } {
+function normalizeLexicalPath(raw: string): {
+  readonly absolute: string;
+  readonly segments: readonly string[];
+} {
   const forward = raw.replaceAll('\\', '/');
   const driveMatch = /^([A-Za-z]:)\/(.*)$/u.exec(forward);
-  const rootPrefix = driveMatch ? `${driveMatch[1]!.toLowerCase()}/` : forward.startsWith('/') ? '/' : '';
+  const rootPrefix = driveMatch
+    ? `${driveMatch[1]!.toLowerCase()}/`
+    : forward.startsWith('/')
+      ? '/'
+      : '';
   const body = driveMatch ? driveMatch[2]! : forward.startsWith('/') ? forward.slice(1) : forward;
   const parts = body.split('/').filter((segment) => segment.length > 0 && segment !== '.');
   const normalized = `${rootPrefix}${parts.join('/')}`;
@@ -648,7 +652,11 @@ function isSafeId(value: unknown, maxLen = 256): value is string {
   return typeof value === 'string' && value.length <= maxLen && SAFE_ID_RE.test(value);
 }
 
-function validateAgainstJsonSchema(value: unknown, schema: JsonSchema, path: string): string | null {
+function validateAgainstJsonSchema(
+  value: unknown,
+  schema: JsonSchema,
+  path: string,
+): string | null {
   if ('const' in schema) {
     return value === schema.const ? null : `${path} must equal ${JSON.stringify(schema.const)}`;
   }
@@ -658,7 +666,9 @@ function validateAgainstJsonSchema(value: unknown, schema: JsonSchema, path: str
       : `${path} must be one of ${schema.enum.map((v) => JSON.stringify(v)).join(', ')}`;
   }
   if ('oneOf' in schema && Array.isArray(schema.oneOf)) {
-    const matches = schema.oneOf.filter((sub) => validateAgainstJsonSchema(value, sub, path) === null);
+    const matches = schema.oneOf.filter(
+      (sub) => validateAgainstJsonSchema(value, sub, path) === null,
+    );
     if (matches.length !== 1) return `${path} must match one valid schema branch`;
   }
   if (schema.type === 'string') {
@@ -705,7 +715,11 @@ function validateAgainstJsonSchema(value: unknown, schema: JsonSchema, path: str
     }
     if (isPlainRecord(schema.items)) {
       for (let i = 0; i < value.length; i += 1) {
-        const err = validateAgainstJsonSchema(value[i], schema.items as JsonSchema, `${path}[${i}]`);
+        const err = validateAgainstJsonSchema(
+          value[i],
+          schema.items as JsonSchema,
+          `${path}[${i}]`,
+        );
         if (err !== null) return err;
       }
     }
@@ -713,7 +727,9 @@ function validateAgainstJsonSchema(value: unknown, schema: JsonSchema, path: str
   }
   if (schema.type === 'object') {
     if (!isPlainRecord(value)) return `${path} must be an object`;
-    const props = isPlainRecord(schema.properties) ? (schema.properties as Record<string, JsonSchema>) : {};
+    const props = isPlainRecord(schema.properties)
+      ? (schema.properties as Record<string, JsonSchema>)
+      : {};
     const required = Array.isArray(schema.required) ? (schema.required as readonly string[]) : [];
     for (const reqKey of required) {
       if (!Object.hasOwn(value, reqKey) || value[reqKey] === undefined) {
@@ -759,9 +775,8 @@ export function validateJoyMcpOperation(
       -32602,
     );
   }
-  const definition: JoyEditorOperationDefinition | undefined = JOY_EDITOR_OPERATION_DEFINITIONS.find(
-    (entry) => entry.kind === rawOperation.kind,
-  );
+  const definition: JoyEditorOperationDefinition | undefined =
+    JOY_EDITOR_OPERATION_DEFINITIONS.find((entry) => entry.kind === rawOperation.kind);
   if (definition === undefined || definition.evidence.status !== 'verified') {
     throw new JoyMcpError(
       JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
@@ -992,9 +1007,9 @@ export function validateJoyMcpOperation(
 
 const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:[-+][0-9A-Za-z.-]+)?$/u;
 
-function parseSemver(value: unknown):
-  | { readonly major: number; readonly minor: number; readonly patch: number }
-  | undefined {
+function parseSemver(
+  value: unknown,
+): { readonly major: number; readonly minor: number; readonly patch: number } | undefined {
   if (typeof value !== 'string') return undefined;
   const match = SEMVER_RE.exec(value);
   if (!match) return undefined;
@@ -1096,7 +1111,12 @@ const TOOL_DEFINITIONS: readonly JoyMcpToolDefinition[] = [
       required: ['projectId', 'expectedRevision', 'idempotencyKey', 'operation'],
       additionalProperties: false,
     },
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
   },
   {
     name: 'joy_undo',
@@ -1112,7 +1132,12 @@ const TOOL_DEFINITIONS: readonly JoyMcpToolDefinition[] = [
       required: ['projectId', 'expectedRevision', 'idempotencyKey'],
       additionalProperties: false,
     },
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
   },
   {
     name: 'joy_render',
@@ -1125,7 +1150,16 @@ const TOOL_DEFINITIONS: readonly JoyMcpToolDefinition[] = [
         expectedRevision: { type: 'string', minLength: 1, maxLength: 256 },
         idempotencyKey: { type: 'string', minLength: 1, maxLength: 256 },
         preset: {
-          enum: ['png', 'rgba', 'mp4', 'prores', 'headless-png', 'headless-mp4', 'workprint', 'master'],
+          enum: [
+            'png',
+            'rgba',
+            'mp4',
+            'prores',
+            'headless-png',
+            'headless-mp4',
+            'workprint',
+            'master',
+          ],
         },
         format: { enum: ['png', 'rgba', 'mp4', 'prores'] },
         outputPath: { type: 'string', minLength: 1, maxLength: 4096 },
@@ -1146,7 +1180,12 @@ const TOOL_DEFINITIONS: readonly JoyMcpToolDefinition[] = [
       required: ['projectId', 'expectedRevision', 'idempotencyKey'],
       additionalProperties: false,
     },
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
   },
   {
     name: 'joy_job_cancel',
@@ -1160,7 +1199,12 @@ const TOOL_DEFINITIONS: readonly JoyMcpToolDefinition[] = [
       required: ['jobId'],
       additionalProperties: false,
     },
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
   },
   {
     name: 'joy_list_operations',
@@ -1196,12 +1240,7 @@ function validateStrictArgs(args: unknown, schema: JsonSchema): JsonObject {
   }
   const err = validateAgainstJsonSchema(normalized, schema, 'arguments');
   if (err !== null) {
-    throw new JoyMcpError(
-      JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
-      err,
-      'protocol',
-      -32602,
-    );
+    throw new JoyMcpError(JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS, err, 'protocol', -32602);
   }
   return normalized;
 }
@@ -1484,7 +1523,11 @@ export function createJoyMcpServer(adapter: JoyMcpHostAdapter): JoyMcpServer {
         const projectId = args.projectId as string;
         const expectedRevision = args.expectedRevision as string;
         const idempotencyKey = args.idempotencyKey as string;
-        if (!isSafeId(projectId) || expectedRevision.trim().length === 0 || idempotencyKey.trim().length === 0) {
+        if (
+          !isSafeId(projectId) ||
+          expectedRevision.trim().length === 0 ||
+          idempotencyKey.trim().length === 0
+        ) {
           throw new JoyMcpError(
             JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
             'joy_undo requires valid projectId, expectedRevision, and idempotencyKey.',
@@ -1502,7 +1545,11 @@ export function createJoyMcpServer(adapter: JoyMcpHostAdapter): JoyMcpServer {
         const rawOutputPath = args.outputPath as string | undefined;
         const deliver = args.deliver === true;
         const jobId = args.jobId as string | undefined;
-        if (!isSafeId(projectId) || expectedRevision.trim().length === 0 || idempotencyKey.trim().length === 0) {
+        if (
+          !isSafeId(projectId) ||
+          expectedRevision.trim().length === 0 ||
+          idempotencyKey.trim().length === 0
+        ) {
           throw new JoyMcpError(
             JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
             'joy_render requires valid projectId, expectedRevision, and idempotencyKey.',
@@ -1658,6 +1705,7 @@ export function createJoyMcpServer(adapter: JoyMcpHostAdapter): JoyMcpServer {
             'clientInfo',
             'joyHostVersion',
             'joyMinVersion',
+            '_meta',
           ].includes(paramKey)
         ) {
           return rpcError(
@@ -1668,6 +1716,14 @@ export function createJoyMcpServer(adapter: JoyMcpHostAdapter): JoyMcpServer {
           );
         }
       }
+      if (params._meta !== undefined && !isPlainRecord(params._meta)) {
+        return rpcError(
+          id,
+          -32602,
+          'Initialize parameter "_meta" must be an object when present.',
+          JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
+        );
+      }
       if (!adapter.available) {
         return rpcError(
           id,
@@ -1676,9 +1732,18 @@ export function createJoyMcpServer(adapter: JoyMcpHostAdapter): JoyMcpServer {
           JOY_MCP_ERROR_CODES.JOY_HOST_UNAVAILABLE,
         );
       }
-      if (
-        !(JOY_MCP_SUPPORTED_PROTOCOL_VERSIONS as readonly string[]).includes(params.protocolVersion)
-      ) {
+      const compatibleNewerProtocolVersions: ReadonlySet<string> = new Set([
+        '2025-06-18',
+        '2025-11-25',
+      ]);
+      const resolvedProtocolVersion: JoyMcpProtocolVersion | undefined = (
+        JOY_MCP_SUPPORTED_PROTOCOL_VERSIONS as readonly string[]
+      ).includes(params.protocolVersion)
+        ? (params.protocolVersion as JoyMcpProtocolVersion)
+        : compatibleNewerProtocolVersions.has(params.protocolVersion)
+          ? JOY_MCP_DEFAULT_PROTOCOL_VERSION
+          : undefined;
+      if (resolvedProtocolVersion === undefined) {
         return rpcError(
           id,
           -32602,
@@ -1712,7 +1777,7 @@ export function createJoyMcpServer(adapter: JoyMcpHostAdapter): JoyMcpServer {
           },
         );
       }
-      negotiatedProtocolVersion = params.protocolVersion as JoyMcpProtocolVersion;
+      negotiatedProtocolVersion = resolvedProtocolVersion;
       state = 'awaiting-notification';
       return {
         jsonrpc: '2.0',

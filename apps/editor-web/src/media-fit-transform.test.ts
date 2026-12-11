@@ -1,6 +1,10 @@
 import type { JoyProjectV1, VisualObjectV1 } from '@joy-media/project-schema';
 import { describe, expect, it } from 'vitest';
-import { buildMediaFitTransaction, calculateMediaFitTransform, mediaFitSelection } from './media-fit-transform.js';
+import {
+  buildMediaFitTransaction,
+  calculateMediaFitTransform,
+  mediaFitSelection,
+} from './media-fit-transform.js';
 import * as mediaFitExports from './media-fit-transform.js';
 
 interface FitInput {
@@ -413,9 +417,16 @@ describe('mediaFitSelection on the universal timeline (defect 207)', () => {
 
   it('requires verified dimensions before fitting a legacy image', () => {
     const project = projectWithClips(['clip-pic']);
-    const legacy = { ...project, assets: { ...project.assets,
-      'asset-pic': { ...project.assets['asset-pic']!, descriptor: { mimeType: 'image/png', width: 640 } },
-    } } as JoyProjectV1;
+    const legacy = {
+      ...project,
+      assets: {
+        ...project.assets,
+        'asset-pic': {
+          ...project.assets['asset-pic']!,
+          descriptor: { mimeType: 'image/png', width: 640 },
+        },
+      },
+    } as JoyProjectV1;
     const pending = mediaFitSelection(legacy, picture, 'clip-pic');
     expect(pending?.requiresOriginalDimensions).toBe(true);
     expect(buildMediaFitTransaction(picture.id, pending!, 'fit')).toBeUndefined();

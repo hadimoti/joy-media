@@ -16,9 +16,14 @@ const harness = vi.hoisted(() => ({
 vi.mock('./media-observation/isolated-composition-capture.js', () => ({
   createIsolatedCompositionCapture: harness.createCapture,
 }));
-vi.mock('./headless-project-fonts.js', () => ({ registerHeadlessProjectFonts: harness.registerFonts }));
+vi.mock('./headless-project-fonts.js', () => ({
+  registerHeadlessProjectFonts: harness.registerFonts,
+}));
 
-import { createDefaultEditableSceneDocument, createEmptyEditorProject } from '@joy-media/project-schema';
+import {
+  createDefaultEditableSceneDocument,
+  createEmptyEditorProject,
+} from '@joy-media/project-schema';
 import { makeVideoClip, withClips } from '@joy-media/test-fixtures';
 import { renderHeadlessFrame } from './headless-frame-render.js';
 import { Scene3DBindingError } from './export-media-readiness.js';
@@ -155,10 +160,14 @@ describe('headless sampled frame renderer', () => {
       visual: { rootCompositionId: 'root', compositions: { root: { width: 640, height: 360 } } },
       timeline: {},
     };
-    await expect(renderHeadlessFrame({
-      bundle: bundle as never, timeUs: 0, loadAsset: async () => undefined,
-      signal: new AbortController().signal,
-    })).rejects.toThrow(/font/i);
+    await expect(
+      renderHeadlessFrame({
+        bundle: bundle as never,
+        timeUs: 0,
+        loadAsset: async () => undefined,
+        signal: new AbortController().signal,
+      }),
+    ).rejects.toThrow(/font/i);
     expect(harness.capture.paintFrame).not.toHaveBeenCalled();
     expect(harness.capture.release).toHaveBeenCalledOnce();
   });

@@ -50,8 +50,16 @@ export interface SceneNodeLike {
   readonly translation: SceneVector3IR;
   readonly rotation: SceneVector3IR;
   readonly scale: SceneVector3IR;
-  readonly camera?: { readonly verticalFovDeg: number; readonly near: number; readonly far: number };
-  readonly light?: { readonly kind: 'ambient' | 'point' | 'directional'; readonly color: SceneVector3IR; readonly intensity: number };
+  readonly camera?: {
+    readonly verticalFovDeg: number;
+    readonly near: number;
+    readonly far: number;
+  };
+  readonly light?: {
+    readonly kind: 'ambient' | 'point' | 'directional';
+    readonly color: SceneVector3IR;
+    readonly intensity: number;
+  };
 }
 
 export interface SceneDocumentLike {
@@ -166,7 +174,11 @@ function assertValidSceneClipTimingInput(clip: SceneClipTimingInput): number {
   if (!Number.isSafeInteger(clip.startUs) || clip.startUs < 0) {
     throw new RangeError(`Invalid clip startUs ${clip.startUs}`);
   }
-  if (!Number.isSafeInteger(clip.durationUs) || clip.durationUs <= 0 || !Number.isSafeInteger(clip.startUs + clip.durationUs)) {
+  if (
+    !Number.isSafeInteger(clip.durationUs) ||
+    clip.durationUs <= 0 ||
+    !Number.isSafeInteger(clip.startUs + clip.durationUs)
+  ) {
     throw new RangeError(`Invalid clip durationUs ${clip.durationUs}`);
   }
   if (!Number.isSafeInteger(clip.sourceInUs) || clip.sourceInUs < 0) {
@@ -223,7 +235,8 @@ function evaluateSceneClipTimingFromRationalNumerator(
   const elapsedSec = Number(localUsNum - startNum) / Number(fpsNum) / 1_000_000;
   const scaledDeltaSec = elapsedSec * rate;
   const baseSec = clip.sourceInUs / 1_000_000;
-  const rawSourceSec = clip.reversed === true ? Math.max(0, baseSec - scaledDeltaSec) : baseSec + scaledDeltaSec;
+  const rawSourceSec =
+    clip.reversed === true ? Math.max(0, baseSec - scaledDeltaSec) : baseSec + scaledDeltaSec;
   const effectiveLoopDurationUs = clip.take?.loopDurationUs ?? clip.loopDurationUs;
 
   if (mode === 'loop') {
@@ -254,7 +267,8 @@ function evaluateSceneClipTimingFromRationalNumerator(
       : defaultLoopDurationSec !== undefined && defaultLoopDurationSec > 0
         ? defaultLoopDurationSec
         : undefined;
-  const clampedSec = maxSec !== undefined ? Math.min(maxSec, Math.max(0, rawSourceSec)) : Math.max(0, rawSourceSec);
+  const clampedSec =
+    maxSec !== undefined ? Math.min(maxSec, Math.max(0, rawSourceSec)) : Math.max(0, rawSourceSec);
   return {
     active: true,
     sequenceTimeUs,
@@ -351,7 +365,13 @@ export function evaluateSceneClipTiming(
   const fpsNum = BigInt(frameRate.num);
   const fpsDen = BigInt(frameRate.den);
   const seqUsNum = BigInt(frameIndex) * 1_000_000n * fpsDen;
-  return resolveSceneClipTimingAtRationalNumerator(clip, seqUsNum, fpsNum, [], defaultLoopDurationSec);
+  return resolveSceneClipTimingAtRationalNumerator(
+    clip,
+    seqUsNum,
+    fpsNum,
+    [],
+    defaultLoopDurationSec,
+  );
 }
 
 function eulerToQuat(euler: SceneVector3IR): readonly [number, number, number, number] {
@@ -376,9 +396,15 @@ function quatToEuler(quat: readonly [number, number, number, number]): SceneVect
   const y = quat[1] / len;
   const z = quat[2] / len;
   const w = quat[3] / len;
-  const xx = x * x, yy = y * y, zz = z * z;
-  const xy = x * y, xz = x * z, yz = y * z;
-  const wx = w * x, wy = w * y, wz = w * z;
+  const xx = x * x,
+    yy = y * y,
+    zz = z * z;
+  const xy = x * y,
+    xz = x * z,
+    yz = y * z;
+  const wx = w * x,
+    wy = w * y,
+    wz = w * z;
   const m11 = 1 - 2 * (yy + zz);
   const m12 = 2 * (xy - wz);
   const m13 = 2 * (xz + wy);
@@ -398,7 +424,10 @@ function slerpQuat(
   b: readonly [number, number, number, number],
   t: number,
 ): readonly [number, number, number, number] {
-  let bx = b[0], by = b[1], bz = b[2], bw = b[3];
+  let bx = b[0],
+    by = b[1],
+    bz = b[2],
+    bw = b[3];
   let cosHalfTheta = a[0] * bx + a[1] * by + a[2] * bz + a[3] * bw;
   if (cosHalfTheta < 0) {
     bx = -bx;
@@ -410,12 +439,7 @@ function slerpQuat(
   if (cosHalfTheta >= 1) return a;
   const sinHalfTheta = Math.sqrt(Math.max(0, 1 - cosHalfTheta * cosHalfTheta));
   if (sinHalfTheta < 1e-6) {
-    return [
-      0.5 * (a[0] + bx),
-      0.5 * (a[1] + by),
-      0.5 * (a[2] + bz),
-      0.5 * (a[3] + bw),
-    ];
+    return [0.5 * (a[0] + bx), 0.5 * (a[1] + by), 0.5 * (a[2] + bz), 0.5 * (a[3] + bw)];
   }
   const halfTheta = Math.atan2(sinHalfTheta, cosHalfTheta);
   const ratioA = Math.sin((1 - t) * halfTheta) / sinHalfTheta;
@@ -433,7 +457,10 @@ function nlerpQuat(
   b: readonly [number, number, number, number],
   t: number,
 ): readonly [number, number, number, number] {
-  let bx = b[0], by = b[1], bz = b[2], bw = b[3];
+  let bx = b[0],
+    by = b[1],
+    bz = b[2],
+    bw = b[3];
   if (a[0] * bx + a[1] * by + a[2] * bz + a[3] * bw < 0) {
     bx = -bx;
     by = -by;
@@ -524,25 +551,43 @@ function sampleTrackAtSeconds(track: SceneAnimationTrackLike, timeSec: number): 
     }
     return quatToEuler(slerpQuat(eulerToQuat(a), eulerToQuat(b), alpha));
   }
-  return [
-    a[0] + (b[0] - a[0]) * alpha,
-    a[1] + (b[1] - a[1]) * alpha,
-    a[2] + (b[2] - a[2]) * alpha,
-  ];
+  return [a[0] + (b[0] - a[0]) * alpha, a[1] + (b[1] - a[1]) * alpha, a[2] + (b[2] - a[2]) * alpha];
 }
 
 function trsMat4(t: SceneVector3IR, rEuler: SceneVector3IR, s: SceneVector3IR): number[] {
   const [qx, qy, qz, qw] = eulerToQuat(rEuler);
-  const x2 = qx + qx, y2 = qy + qy, z2 = qz + qz;
-  const xx = qx * x2, xy = qx * y2, xz = qx * z2;
-  const yy = qy * y2, yz = qy * z2, zz = qz * z2;
-  const wx = qw * x2, wy = qw * y2, wz = qw * z2;
-  const sx = s[0], sy = s[1], sz = s[2];
+  const x2 = qx + qx,
+    y2 = qy + qy,
+    z2 = qz + qz;
+  const xx = qx * x2,
+    xy = qx * y2,
+    xz = qx * z2;
+  const yy = qy * y2,
+    yz = qy * z2,
+    zz = qz * z2;
+  const wx = qw * x2,
+    wy = qw * y2,
+    wz = qw * z2;
+  const sx = s[0],
+    sy = s[1],
+    sz = s[2];
   return [
-    (1 - (yy + zz)) * sx, (xy + wz) * sx, (xz - wy) * sx, 0,
-    (xy - wz) * sy, (1 - (xx + zz)) * sy, (yz + wx) * sy, 0,
-    (xz + wy) * sz, (yz - wx) * sz, (1 - (xx + yy)) * sz, 0,
-    t[0], t[1], t[2], 1,
+    (1 - (yy + zz)) * sx,
+    (xy + wz) * sx,
+    (xz - wy) * sx,
+    0,
+    (xy - wz) * sy,
+    (1 - (xx + zz)) * sy,
+    (yz + wx) * sy,
+    0,
+    (xz + wy) * sz,
+    (yz - wx) * sz,
+    (1 - (xx + yy)) * sz,
+    0,
+    t[0],
+    t[1],
+    t[2],
+    1,
   ];
 }
 
@@ -570,8 +615,14 @@ export function evaluateSceneDocumentAtSeconds(
     throw new RangeError(`Invalid scene evaluation timeSec ${timeSec}`);
   }
 
-  const nodeOverrides = new Map<string, { translation?: SceneVector3IR; rotation?: SceneVector3IR; scale?: SceneVector3IR }>();
-  const jointOverrides = new Map<string, { translation?: SceneVector3IR; rotation?: SceneVector3IR; scale?: SceneVector3IR }>();
+  const nodeOverrides = new Map<
+    string,
+    { translation?: SceneVector3IR; rotation?: SceneVector3IR; scale?: SceneVector3IR }
+  >();
+  const jointOverrides = new Map<
+    string,
+    { translation?: SceneVector3IR; rotation?: SceneVector3IR; scale?: SceneVector3IR }
+  >();
 
   for (const clip of selectSceneClipAnimations(scene, options.animationId)) {
     for (const track of clip.tracks) {
@@ -599,7 +650,8 @@ export function evaluateSceneDocumentAtSeconds(
       const rotationEuler = ov?.rotation ?? node.rotation;
       const scale = ov?.scale ?? node.scale;
       const local = trsMat4(translation, rotationEuler, scale);
-      const worldMatrix = node.parentId === null ? local : mulMat4(nodes[node.parentId]!.worldMatrix, local);
+      const worldMatrix =
+        node.parentId === null ? local : mulMat4(nodes[node.parentId]!.worldMatrix, local);
       nodes[node.id] = {
         nodeId: node.id,
         parentId: node.parentId,
@@ -626,7 +678,9 @@ export function evaluateSceneDocumentAtSeconds(
   ];
 
   for (const skin of allSkins) {
-    const meshNodeWorld = nodes[skin.meshNodeId]?.worldMatrix ?? [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+    const meshNodeWorld = nodes[skin.meshNodeId]?.worldMatrix ?? [
+      1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
+    ];
     const jointMap = new Map(skin.joints.map((j) => [j.id, j]));
     const evalJoints: Record<string, EvaluatedSceneNode3DIR> = {};
     const resolveJoint = (jId: string): EvaluatedSceneNode3DIR => {
@@ -645,7 +699,8 @@ export function evaluateSceneDocumentAtSeconds(
         const rotationEuler = ov?.rotation ?? joint.rotation;
         const scale = ov?.scale ?? joint.scale;
         const local = trsMat4(translation, rotationEuler, scale);
-        const parentMatrix = joint.parentId === null ? meshNodeWorld : evalJoints[joint.parentId]!.worldMatrix;
+        const parentMatrix =
+          joint.parentId === null ? meshNodeWorld : evalJoints[joint.parentId]!.worldMatrix;
         const worldMatrix = mulMat4(parentMatrix, local);
         evalJoints[joint.id] = {
           nodeId: joint.id,
@@ -668,7 +723,7 @@ export function evaluateSceneDocumentAtSeconds(
       ? activeCameraNodeId
       : scene.activeCameraNodeId !== undefined
         ? scene.activeCameraNodeId
-        : Object.values(scene.nodes).find((n) => n.camera !== undefined)?.id ?? null;
+        : (Object.values(scene.nodes).find((n) => n.camera !== undefined)?.id ?? null);
 
   let activeCamera: EvaluatedSceneCamera3DIR | null = null;
   if (chosenCamId !== null) {

@@ -9,7 +9,10 @@ const family = `joy-project-${sha256}`;
 const project = {
   assets: {
     font: {
-      id: 'font', kind: 'other', sha256, bytes: bytes.length,
+      id: 'font',
+      kind: 'other',
+      sha256,
+      bytes: bytes.length,
       descriptor: { mimeType: 'font/woff2' },
     },
   },
@@ -22,7 +25,8 @@ function platform() {
   const added = vi.fn();
   const removed = vi.fn();
   const api: ProjectFontPlatform = {
-    digest: async (data) => new Uint8Array(createHash('sha256').update(new Uint8Array(data)).digest()).buffer,
+    digest: async (data) =>
+      new Uint8Array(createHash('sha256').update(new Uint8Array(data)).digest()).buffer,
     create: (name) => {
       created.push(name);
       return { load: async () => undefined };
@@ -37,7 +41,10 @@ it('registers exactly the verified declared font and releases its face', async (
   const value = platform();
   const load = vi.fn(async () => new Blob([bytes]));
   const release = await registerHeadlessProjectFonts(
-    project as never, load, new AbortController().signal, value.api,
+    project as never,
+    load,
+    new AbortController().signal,
+    value.api,
   );
   expect(load).toHaveBeenCalledWith('font', expect.any(AbortSignal));
   expect(value.created).toEqual([family]);
@@ -49,16 +56,30 @@ it('registers exactly the verified declared font and releases its face', async (
 
 it('refuses absent, tampered, or undeclared original bytes', async () => {
   const value = platform();
-  await expect(registerHeadlessProjectFonts(
-    project as never, async () => undefined, new AbortController().signal, value.api,
-  )).rejects.toThrow(/font/i);
-  await expect(registerHeadlessProjectFonts(
-    project as never, async () => new Blob([new Uint8Array(12)]), new AbortController().signal, value.api,
-  )).rejects.toThrow(/font/i);
-  await expect(registerHeadlessProjectFonts(
-    { ...project, projectFonts: {} } as never,
-    async () => new Blob([bytes]), new AbortController().signal, value.api,
-  )).rejects.toThrow(/font/i);
+  await expect(
+    registerHeadlessProjectFonts(
+      project as never,
+      async () => undefined,
+      new AbortController().signal,
+      value.api,
+    ),
+  ).rejects.toThrow(/font/i);
+  await expect(
+    registerHeadlessProjectFonts(
+      project as never,
+      async () => new Blob([new Uint8Array(12)]),
+      new AbortController().signal,
+      value.api,
+    ),
+  ).rejects.toThrow(/font/i);
+  await expect(
+    registerHeadlessProjectFonts(
+      { ...project, projectFonts: {} } as never,
+      async () => new Blob([bytes]),
+      new AbortController().signal,
+      value.api,
+    ),
+  ).rejects.toThrow(/font/i);
   expect(value.added).not.toHaveBeenCalled();
 });
 
@@ -70,12 +91,22 @@ it('releases a registered face if cancellation arrives during loading', async ()
     ...value.api,
     create: (name, data) => {
       const face = originalCreate(name, data);
-      return { load: async () => { await face.load(); controller.abort(); } };
+      return {
+        load: async () => {
+          await face.load();
+          controller.abort();
+        },
+      };
     },
   };
-  await expect(registerHeadlessProjectFonts(
-    project as never, async () => new Blob([bytes]), controller.signal, api,
-  )).rejects.toMatchObject({ name: 'AbortError' });
+  await expect(
+    registerHeadlessProjectFonts(
+      project as never,
+      async () => new Blob([bytes]),
+      controller.signal,
+      api,
+    ),
+  ).rejects.toMatchObject({ name: 'AbortError' });
   expect(value.added).toHaveBeenCalledOnce();
   expect(value.removed).toHaveBeenCalledOnce();
 });

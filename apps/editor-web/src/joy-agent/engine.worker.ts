@@ -1792,7 +1792,11 @@ async function run(request: JoyAgentRunRequest): Promise<void> {
           onRepairAttempt: () => consumeBudget(active, 'repair-attempt'),
         },
       );
-      if (controller.signal.aborted || runs.get(request.runId) !== active || active.budgetCancellation !== undefined) {
+      if (
+        controller.signal.aborted ||
+        runs.get(request.runId) !== active ||
+        active.budgetCancellation !== undefined
+      ) {
         throw new JoyAgentWorkerError('JOY_AGENT_ABORTED', 'Late completion fenced');
       }
       if (outcome.kind === 'prepared') {

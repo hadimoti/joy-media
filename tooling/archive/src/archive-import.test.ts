@@ -36,7 +36,10 @@ import {
   inspectProjectFolderArchive,
   unpackProjectFolderArchive,
 } from './archive-import.js';
-import { normalizePortableArchivePath, resolveArchiveExtractionPath } from './archive-entry-path.js';
+import {
+  normalizePortableArchivePath,
+  resolveArchiveExtractionPath,
+} from './archive-entry-path.js';
 import { sha256Hex } from './manifest.js';
 import {
   ArchiveEncryptionError,
@@ -155,33 +158,45 @@ describe('importOwnerArchive', () => {
     );
   });
 
-  it.each(['projects/project-1.json', 'projects/PROJECT-1.json'])('rejects colliding names (%s) even with a consistent manifest', (secondName) => {
-    const key = generateArchiveKey();
-    const entries = [
-      { name: 'projects/project-1.json', bytes: Buffer.from('{"title":"first"}') },
-      { name: secondName, bytes: Buffer.from('{"title":"second"}') },
-    ];
-    const manifest = buildManifest(entries, () => 'T0');
-    const bundle: ArchiveBundle = {
-      manifest,
-      entries: entries.map((entry) => ({ name: entry.name, bytesBase64: entry.bytes.toString('base64') })),
-    };
-    const encrypted = encryptArchive(Buffer.from(JSON.stringify(bundle)), key);
+  it.each(['projects/project-1.json', 'projects/PROJECT-1.json'])(
+    'rejects colliding names (%s) even with a consistent manifest',
+    (secondName) => {
+      const key = generateArchiveKey();
+      const entries = [
+        { name: 'projects/project-1.json', bytes: Buffer.from('{"title":"first"}') },
+        { name: secondName, bytes: Buffer.from('{"title":"second"}') },
+      ];
+      const manifest = buildManifest(entries, () => 'T0');
+      const bundle: ArchiveBundle = {
+        manifest,
+        entries: entries.map((entry) => ({
+          name: entry.name,
+          bytesBase64: entry.bytes.toString('base64'),
+        })),
+      };
+      const encrypted = encryptArchive(Buffer.from(JSON.stringify(bundle)), key);
 
-    expect(() => importOwnerArchive(encrypted, key.toString('base64'))).toThrowError(
-      expect.objectContaining({ code: 'ARCHIVE_ENTRY_NAME_DUPLICATE' }),
-    );
-  });
+      expect(() => importOwnerArchive(encrypted, key.toString('base64'))).toThrowError(
+        expect.objectContaining({ code: 'ARCHIVE_ENTRY_NAME_DUPLICATE' }),
+      );
+    },
+  );
 
   it.each([
     ['projects/item', 'projects/item/child'],
     ['projects/item/child', 'projects/item'],
   ])('rejects file and directory collisions in either order', (first, second) => {
     const key = generateArchiveKey();
-    const entries = [{ name: first, bytes: Buffer.from('a') }, { name: second, bytes: Buffer.from('b') }];
+    const entries = [
+      { name: first, bytes: Buffer.from('a') },
+      { name: second, bytes: Buffer.from('b') },
+    ];
     const bundle: ArchiveBundle = {
       manifest: buildManifest(entries, () => 'T0'),
-      entries: entries.map((entry) => ({ name: entry.name, bytesBase64: entry.bytes.toString('base64') })),
+      entries: entries.map((entry) => ({
+        name: entry.name,
+        bytesBase64: entry.bytes.toString('base64'),
+      })),
     };
     const encrypted = encryptArchive(Buffer.from(JSON.stringify(bundle)), key);
     expect(() => importOwnerArchive(encrypted, key.toString('base64'))).toThrowError(
@@ -194,7 +209,10 @@ describe('importOwnerArchive', () => {
     const entries = [{ name: 'projects/../outside.json', bytes: Buffer.from('{}') }];
     const bundle: ArchiveBundle = {
       manifest: buildManifest(entries, () => 'T0'),
-      entries: entries.map((entry) => ({ name: entry.name, bytesBase64: entry.bytes.toString('base64') })),
+      entries: entries.map((entry) => ({
+        name: entry.name,
+        bytesBase64: entry.bytes.toString('base64'),
+      })),
     };
     const encrypted = encryptArchive(Buffer.from(JSON.stringify(bundle)), key);
 
@@ -352,9 +370,15 @@ describe('unpackProjectFolderArchive & path normalization (PORT-03-T3)', () => {
         .update(readFileSync(path.join(unpackedExact.folder, 'assets', `${assetSha}.bin`)))
         .digest('hex'),
     ).toBe(assetSha);
-    expect(readFileSync(path.join(unpackedExact.folder, 'fonts', 'Vazir.ttf'), 'utf8')).toBe('vazir-font');
-    expect(readFileSync(path.join(unpackedExact.folder, 'luts', 'Warm.cube'), 'utf8')).toBe('LUT_3D_SIZE 2');
-    expect(readFileSync(path.join(unpackedExact.folder, 'versions', 'snap-1.json'), 'utf8')).toBe('{"v":1}');
+    expect(readFileSync(path.join(unpackedExact.folder, 'fonts', 'Vazir.ttf'), 'utf8')).toBe(
+      'vazir-font',
+    );
+    expect(readFileSync(path.join(unpackedExact.folder, 'luts', 'Warm.cube'), 'utf8')).toBe(
+      'LUT_3D_SIZE 2',
+    );
+    expect(readFileSync(path.join(unpackedExact.folder, 'versions', 'snap-1.json'), 'utf8')).toBe(
+      '{"v":1}',
+    );
     expect(existsSync(path.join(unpackedExact.folder, 'cache'))).toBe(true);
 
     const reopenedExact = await openProjectFolderDiscover(unpackedExact.folder, 'read-only');
@@ -424,18 +448,20 @@ describe('unpackProjectFolderArchive & path normalization (PORT-03-T3)', () => {
 
     // Rewrite envelope with Windows-style `\` paths (and consistent checksums) to test cross-OS normalization
     const envelope = JSON.parse(readFileSync(archivePath, 'utf8')) as ProjectArchiveEnvelope;
-    const rawEntries = (envelope.payload as { entries: Array<{ name: string; bytesBase64: string }> }).entries.map(
-      (entry) => ({
-        name: entry.name.replace(/\//gu, '\\'),
-        bytesBase64: entry.bytesBase64,
-      }),
-    );
+    const rawEntries = (
+      envelope.payload as { entries: Array<{ name: string; bytesBase64: string }> }
+    ).entries.map((entry) => ({
+      name: entry.name.replace(/\//gu, '\\'),
+      bytesBase64: entry.bytesBase64,
+    }));
     const winManifestEntries = envelope.manifest.entries
       .map((entry) => ({ ...entry, name: entry.name.replace(/\//gu, '\\') }))
       .sort((a, b) => a.name.localeCompare(b.name));
     const winManifestChecksum = sha256Hex(
       Buffer.from(
-        winManifestEntries.map((entry) => `${entry.name}:${entry.sha256}:${entry.byteLength}`).join('\n'),
+        winManifestEntries
+          .map((entry) => `${entry.name}:${entry.sha256}:${entry.byteLength}`)
+          .join('\n'),
         'utf8',
       ),
     );
@@ -476,12 +502,16 @@ describe('unpackProjectFolderArchive & path normalization (PORT-03-T3)', () => {
       archivePath: winArchivePath,
       targetProjectsRoot: dstRoot,
     });
-    expect(readFileSync(path.join(unpackedWin.folder, 'captions', 'sub.vtt'), 'utf8')).toBe('WEBVTT\n');
+    expect(readFileSync(path.join(unpackedWin.folder, 'captions', 'sub.vtt'), 'utf8')).toBe(
+      'WEBVTT\n',
+    );
 
     // Now tamper with one byte inside an unencrypted entry and verify fail-closed + zero target leftovers
     const dstTamperRoot = path.join(root, 'dst-tamper');
     mkdirSync(dstTamperRoot, { recursive: true });
-    const tamperedEnvelope = JSON.parse(readFileSync(archivePath, 'utf8')) as ProjectArchiveEnvelope;
+    const tamperedEnvelope = JSON.parse(
+      readFileSync(archivePath, 'utf8'),
+    ) as ProjectArchiveEnvelope;
     const tamperedPayload = tamperedEnvelope.payload as {
       entries: Array<{ name: string; bytesBase64: string }>;
     };
@@ -503,8 +533,13 @@ describe('unpackProjectFolderArchive & path normalization (PORT-03-T3)', () => {
 
     // Also test path traversal + reserved Windows names even with self-consistent manifest/digest fail before extraction
     const evilEnvelope = JSON.parse(readFileSync(archivePath, 'utf8')) as ProjectArchiveEnvelope;
-    const evilPayload = evilEnvelope.payload as { entries: Array<{ name: string; bytesBase64: string }> };
-    evilPayload.entries.push({ name: '../outside.txt', bytesBase64: Buffer.from('evil').toString('base64') });
+    const evilPayload = evilEnvelope.payload as {
+      entries: Array<{ name: string; bytesBase64: string }>;
+    };
+    evilPayload.entries.push({
+      name: '../outside.txt',
+      bytesBase64: Buffer.from('evil').toString('base64'),
+    });
     const evilManifest = buildManifest(
       evilPayload.entries.map((entry) => ({
         name: entry.name,
@@ -558,7 +593,9 @@ describe('unpackProjectFolderArchive & path normalization (PORT-03-T3)', () => {
       linked = false;
     }
     if (linked) {
-      expect(() => resolveArchiveExtractionPath(staging, 'assets/pwned.bin')).toThrow(/Symlink or junction/u);
+      expect(() => resolveArchiveExtractionPath(staging, 'assets/pwned.bin')).toThrow(
+        /Symlink or junction/u,
+      );
     }
     expect(() => resolveArchiveExtractionPath(staging, '../escape.bin')).toThrow();
     expect(resolveArchiveExtractionPath(staging, 'fonts/Vazir.ttf')).toBe(
@@ -594,8 +631,24 @@ describe('unpackProjectFolderArchive & path normalization (PORT-03-T3)', () => {
             frameRate: { num: 30, den: 1 },
             durationUs: 60_000_000,
             tracks: [
-              { id: 'track-0', kind: 'video', family: 'visual', name: 'Visual 1', order: 1, enabled: true, clips: [] },
-              { id: 'track-1', kind: 'video', family: 'audio', name: 'Audio 1', order: 0, enabled: true, clips: [] },
+              {
+                id: 'track-0',
+                kind: 'video',
+                family: 'visual',
+                name: 'Visual 1',
+                order: 1,
+                enabled: true,
+                clips: [],
+              },
+              {
+                id: 'track-1',
+                kind: 'video',
+                family: 'audio',
+                name: 'Audio 1',
+                order: 0,
+                enabled: true,
+                clips: [],
+              },
             ],
           },
         },
@@ -620,7 +673,17 @@ describe('unpackProjectFolderArchive & path normalization (PORT-03-T3)', () => {
             frameRate: { num: 30, den: 1 },
             durationUs: 60_000_000,
             background: '#000000',
-            tracks: [{ id: 'caption-track', kind: 'caption', name: 'Captions', order: 0, enabled: true, locked: false, clips: [] }],
+            tracks: [
+              {
+                id: 'caption-track',
+                kind: 'caption',
+                name: 'Captions',
+                order: 0,
+                enabled: true,
+                locked: false,
+                clips: [],
+              },
+            ],
           },
         },
         assets: {
@@ -658,15 +721,35 @@ describe('unpackProjectFolderArchive & path normalization (PORT-03-T3)', () => {
               documentId: 'cap-1',
               media: {
                 trackId: 'track-0',
-                clip: { id: 'v1', kind: 'video', assetId: 'clip-a', startUs: 0, durationUs: 500_000, sourceInUs: 0 },
+                clip: {
+                  id: 'v1',
+                  kind: 'video',
+                  assetId: 'clip-a',
+                  startUs: 0,
+                  durationUs: 500_000,
+                  sourceInUs: 0,
+                },
                 sourceEndUs: 500_000,
                 asset: { id: 'clip-a', kind: 'video', sha256: 'a'.repeat(64), bytes: 1024 },
               },
               caption: {
                 visualTrackId: 'caption-track',
                 timelineTrackId: 'track-0',
-                visualClip: { id: 'c1', kind: 'caption', captionDocumentId: 'cap-1', startUs: 0, durationUs: 500_000 },
-                timelineClip: { id: 'c1', kind: 'video', assetId: 'joy-caption-layer', startUs: 0, durationUs: 500_000, sourceInUs: 0 },
+                visualClip: {
+                  id: 'c1',
+                  kind: 'caption',
+                  captionDocumentId: 'cap-1',
+                  startUs: 0,
+                  durationUs: 500_000,
+                },
+                timelineClip: {
+                  id: 'c1',
+                  kind: 'video',
+                  assetId: 'joy-caption-layer',
+                  startUs: 0,
+                  durationUs: 500_000,
+                  sourceInUs: 0,
+                },
               },
               language: 'fa-IR',
               speakers: [{ id: 'spk-1', name: 'گوینده' }],
@@ -757,10 +840,25 @@ describe('unpackProjectFolderArchive & path normalization (PORT-03-T3)', () => {
       CREATE TABLE IF NOT EXISTS joy_folder_migration (operation_id TEXT PRIMARY KEY, project_id TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS joy_code_session_projects (session_id TEXT PRIMARY KEY, project_id TEXT NOT NULL);
     `);
-    db.prepare('INSERT INTO project_heads VALUES (?, ?, ?, ?)').run(srcId, 'revision-1', '2026-12-09T00:00:00.000Z', headJson);
+    db.prepare('INSERT INTO project_heads VALUES (?, ?, ?, ?)').run(
+      srcId,
+      'revision-1',
+      '2026-12-09T00:00:00.000Z',
+      headJson,
+    );
     const vSha = sha256Hex(Buffer.from(headJson, 'utf8'));
-    db.prepare('INSERT INTO joy_saved_versions VALUES (?, ?, 1, ?, ?, 0, ?, ?, ?, ?, NULL, ?, NULL, NULL)').run(
-      'ver-1', srcId, 'revision-1', 'Snap 1', 'manual', '2026-12-09T00:00:00.000Z', vSha, headJson, vSha,
+    db.prepare(
+      'INSERT INTO joy_saved_versions VALUES (?, ?, 1, ?, ?, 0, ?, ?, ?, ?, NULL, ?, NULL, NULL)',
+    ).run(
+      'ver-1',
+      srcId,
+      'revision-1',
+      'Snap 1',
+      'manual',
+      '2026-12-09T00:00:00.000Z',
+      vSha,
+      headJson,
+      vSha,
     );
     db.prepare('INSERT INTO joy_folder_migration VALUES (?, ?)').run('op-1', srcId);
     db.prepare('INSERT INTO joy_code_session_projects VALUES (?, ?)').run('sess-1', srcId);
@@ -791,17 +889,36 @@ describe('unpackProjectFolderArchive & path normalization (PORT-03-T3)', () => {
     try {
       const checkRes = await withProjectFolderOperation(reopened.value, remixId, false, (rDb) => {
         const head = readSavedProjectHeadFromDatabase(rDb, remixId)!;
-        expect(verifyCanonicalProjectIdPositions(head.bundle, remixId)).toEqual({ ok: true, value: true });
-        expect((head.bundle.visual as unknown as Record<string, unknown>)['customVendorExt']).toEqual({ ok: true });
+        expect(verifyCanonicalProjectIdPositions(head.bundle, remixId)).toEqual({
+          ok: true,
+          value: true,
+        });
+        expect(
+          (head.bundle.visual as unknown as Record<string, unknown>)['customVendorExt'],
+        ).toEqual({ ok: true });
         const verRow = rDb
-          .prepare('SELECT project_id, snapshot_sha256, preview_sha256, bundle_json FROM joy_saved_versions WHERE version_id = ?')
-          .get('ver-1') as { project_id: string; snapshot_sha256: string; preview_sha256: string; bundle_json: string };
+          .prepare(
+            'SELECT project_id, snapshot_sha256, preview_sha256, bundle_json FROM joy_saved_versions WHERE version_id = ?',
+          )
+          .get('ver-1') as {
+          project_id: string;
+          snapshot_sha256: string;
+          preview_sha256: string;
+          bundle_json: string;
+        };
         expect(verRow.project_id).toBe(remixId);
         expect(verRow.snapshot_sha256).toBe(sha256Hex(Buffer.from(verRow.bundle_json, 'utf8')));
         expect(verRow.preview_sha256).toBe(verRow.snapshot_sha256);
-        expect(verifyCanonicalProjectIdPositions(JSON.parse(verRow.bundle_json), remixId)).toEqual({ ok: true, value: true });
-        expect(rDb.prepare('SELECT COUNT(*) AS c FROM joy_folder_migration').get()).toEqual({ c: 0 });
-        expect(rDb.prepare('SELECT COUNT(*) AS c FROM joy_code_session_projects').get()).toEqual({ c: 0 });
+        expect(verifyCanonicalProjectIdPositions(JSON.parse(verRow.bundle_json), remixId)).toEqual({
+          ok: true,
+          value: true,
+        });
+        expect(rDb.prepare('SELECT COUNT(*) AS c FROM joy_folder_migration').get()).toEqual({
+          c: 0,
+        });
+        expect(rDb.prepare('SELECT COUNT(*) AS c FROM joy_code_session_projects').get()).toEqual({
+          c: 0,
+        });
       });
       expect(checkRes.ok).toBe(true);
     } finally {
@@ -855,8 +972,24 @@ describe('unpackProjectFolderArchive & path normalization (PORT-03-T3)', () => {
             frameRate: { num: 30, den: 1 },
             durationUs: 60_000_000,
             tracks: [
-              { id: 'track-0', kind: 'video', family: 'visual', name: 'Visual 1', order: 1, enabled: true, clips: [] },
-              { id: 'track-1', kind: 'video', family: 'audio', name: 'Audio 1', order: 0, enabled: true, clips: [] },
+              {
+                id: 'track-0',
+                kind: 'video',
+                family: 'visual',
+                name: 'Visual 1',
+                order: 1,
+                enabled: true,
+                clips: [],
+              },
+              {
+                id: 'track-1',
+                kind: 'video',
+                family: 'audio',
+                name: 'Audio 1',
+                order: 0,
+                enabled: true,
+                clips: [],
+              },
             ],
           },
         },
@@ -881,7 +1014,17 @@ describe('unpackProjectFolderArchive & path normalization (PORT-03-T3)', () => {
             frameRate: { num: 30, den: 1 },
             durationUs: 60_000_000,
             background: '#000000',
-            tracks: [{ id: 'caption-track', kind: 'caption', name: 'Captions', order: 0, enabled: true, locked: false, clips: [] }],
+            tracks: [
+              {
+                id: 'caption-track',
+                kind: 'caption',
+                name: 'Captions',
+                order: 0,
+                enabled: true,
+                locked: false,
+                clips: [],
+              },
+            ],
           },
         },
         assets: {
@@ -920,15 +1063,40 @@ describe('unpackProjectFolderArchive & path normalization (PORT-03-T3)', () => {
               documentId: 'cap-1',
               media: {
                 trackId: 'track-0',
-                clip: { id: 'v1', kind: 'video', assetId: 'clip-1', startUs: 0, durationUs: 500_000, sourceInUs: 0 },
+                clip: {
+                  id: 'v1',
+                  kind: 'video',
+                  assetId: 'clip-1',
+                  startUs: 0,
+                  durationUs: 500_000,
+                  sourceInUs: 0,
+                },
                 sourceEndUs: 500_000,
-                asset: { id: 'clip-1', kind: 'video', sha256: mediaSha, bytes: mediaBytes.byteLength },
+                asset: {
+                  id: 'clip-1',
+                  kind: 'video',
+                  sha256: mediaSha,
+                  bytes: mediaBytes.byteLength,
+                },
               },
               caption: {
                 visualTrackId: 'caption-track',
                 timelineTrackId: 'track-0',
-                visualClip: { id: 'c1', kind: 'caption', captionDocumentId: 'cap-1', startUs: 0, durationUs: 500_000 },
-                timelineClip: { id: 'c1', kind: 'video', assetId: 'joy-caption-layer', startUs: 0, durationUs: 500_000, sourceInUs: 0 },
+                visualClip: {
+                  id: 'c1',
+                  kind: 'caption',
+                  captionDocumentId: 'cap-1',
+                  startUs: 0,
+                  durationUs: 500_000,
+                },
+                timelineClip: {
+                  id: 'c1',
+                  kind: 'video',
+                  assetId: 'joy-caption-layer',
+                  startUs: 0,
+                  durationUs: 500_000,
+                  sourceInUs: 0,
+                },
               },
               language: 'en',
               speakers: [{ id: 's1', name: 'Host' }],
@@ -943,7 +1111,19 @@ describe('unpackProjectFolderArchive & path normalization (PORT-03-T3)', () => {
       graph: {
         schemaVersion: 1,
         projectId: sourceId,
-        nodes: [{ id: 'trim-a', projectId: sourceId, type: 'transform.trim', schemaVersion: 1, label: 'Trim', inputs: [], outputs: [], config: {}, executionPolicy: { requiredCapabilities: [], requiresApproval: false } }],
+        nodes: [
+          {
+            id: 'trim-a',
+            projectId: sourceId,
+            type: 'transform.trim',
+            schemaVersion: 1,
+            label: 'Trim',
+            inputs: [],
+            outputs: [],
+            config: {},
+            executionPolicy: { requiredCapabilities: [], requiresApproval: false },
+          },
+        ],
         edges: [],
         groups: [{ id: 'g1', label: 'Grp', nodeIds: ['trim-a'], projectId: sourceId }],
       },
@@ -958,7 +1138,12 @@ describe('unpackProjectFolderArchive & path normalization (PORT-03-T3)', () => {
             label: 'Art',
             contentRef: { type: 'inline', value: 'x' },
             binding: { type: 'none' },
-            provenance: { sourceArtifactIds: [], inputHashes: [], createdBy: { type: 'human', id: 'u1' }, projectId: sourceId },
+            provenance: {
+              sourceArtifactIds: [],
+              inputHashes: [],
+              createdBy: { type: 'human', id: 'u1' },
+              projectId: sourceId,
+            },
             createdAt: '2026-12-09T00:00:00.000Z',
             updatedAt: '2026-12-09T00:00:00.000Z',
             projectId: sourceId,
@@ -971,7 +1156,12 @@ describe('unpackProjectFolderArchive & path normalization (PORT-03-T3)', () => {
               artifactId: 'a1',
               revision: 1,
               contentRef: { type: 'inline', value: 'x' },
-              provenance: { sourceArtifactIds: [], inputHashes: [], createdBy: { type: 'human', id: 'u1' }, projectId: sourceId },
+              provenance: {
+                sourceArtifactIds: [],
+                inputHashes: [],
+                createdBy: { type: 'human', id: 'u1' },
+                projectId: sourceId,
+              },
               createdAt: '2026-12-09T00:00:00.000Z',
               projectId: sourceId,
             },
@@ -985,7 +1175,10 @@ describe('unpackProjectFolderArchive & path normalization (PORT-03-T3)', () => {
       projectId: copyId,
       title: 'Desktop Dup Copy',
     });
-    expect(verifyCanonicalProjectIdPositions(duplicatedBundle, copyId)).toEqual({ ok: true, value: true });
+    expect(verifyCanonicalProjectIdPositions(duplicatedBundle, copyId)).toEqual({
+      ok: true,
+      value: true,
+    });
 
     const db = new DatabaseSync(path.join(copyFolder, 'project.sqlite'));
     db.exec(`
@@ -1005,8 +1198,17 @@ describe('unpackProjectFolderArchive & path normalization (PORT-03-T3)', () => {
     rmSync(path.join(copyFolder, 'project.sqlite-shm'), { force: true });
 
     const archivePath = path.join(dir, 'derived-dup.joyarchive');
-    await packProjectFolderArchive({ projectFolder: copyFolder, projectsRoot: srcRoot, archivePath, encrypt: false });
-    const unpacked = await unpackProjectFolderArchive({ archivePath, targetProjectsRoot: dstRoot, remix: false });
+    await packProjectFolderArchive({
+      projectFolder: copyFolder,
+      projectsRoot: srcRoot,
+      archivePath,
+      encrypt: false,
+    });
+    const unpacked = await unpackProjectFolderArchive({
+      archivePath,
+      targetProjectsRoot: dstRoot,
+      remix: false,
+    });
     expect(unpacked.projectId).toBe(copyId);
   });
 });

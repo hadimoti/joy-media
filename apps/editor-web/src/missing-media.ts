@@ -13,7 +13,11 @@ import {
   shippedSampleFor,
   type IntegrityClaim,
 } from './media-identity.js';
-import { folderReplacementLimit, supportsFolderReplacement, type FolderProbe } from './folder-media-preview.js';
+import {
+  folderReplacementLimit,
+  supportsFolderReplacement,
+  type FolderProbe,
+} from './folder-media-preview.js';
 import { flattenRootTimelineVideoClips } from './timeline-nested-playback.js';
 
 /**
@@ -79,8 +83,13 @@ export function canExactRelink(entry: MissingMediaEntry): boolean {
 
 /** Only a verified missing saved revision and a packaged native capability permit a folder replacement. */
 export function canDifferentFile(entry: MissingMediaEntry): boolean {
-  return !requiresFolderRecovery(entry) || (entry.folderExactRestoreRevision !== undefined && supportsFolderReplacement() &&
-    typeof entry.record.bytes==='number' && entry.record.bytes<=folderReplacementLimit());
+  return (
+    !requiresFolderRecovery(entry) ||
+    (entry.folderExactRestoreRevision !== undefined &&
+      supportsFolderReplacement() &&
+      typeof entry.record.bytes === 'number' &&
+      entry.record.bytes <= folderReplacementLimit())
+  );
 }
 
 /**
@@ -117,15 +126,19 @@ export async function deriveMissingMedia(
      * still be one the catalog contradicts: it is listed as unverified, never hidden.
      */
     readonly catalogUnchecked?: boolean;
-    readonly folderProbe?: (asset: AssetRecordV1, claims: readonly IntegrityClaim[]) =>
-      Promise<FolderProbe>;
+    readonly folderProbe?: (
+      asset: AssetRecordV1,
+      claims: readonly IntegrityClaim[],
+    ) => Promise<FolderProbe>;
   } = {},
 ): Promise<readonly MissingMediaEntry[]> {
   const candidates = Object.entries(assets).filter(
     ([assetId, record]) =>
       !NON_FILE_ASSET_KINDS.has(record.kind) ||
-      (record.kind === 'lut' && record.descriptor?.mimeType === 'application/x-cube' &&
-        typeof record.sha256 === 'string' && typeof record.bytes === 'number') ||
+      (record.kind === 'lut' &&
+        record.descriptor?.mimeType === 'application/x-cube' &&
+        typeof record.sha256 === 'string' &&
+        typeof record.bytes === 'number') ||
       isUnresolvedImportedOriginal(assetId, record),
   );
   const unresolved = candidates.map(([assetId, record]) =>
@@ -145,13 +158,24 @@ export async function deriveMissingMedia(
         : claimsFor(assetId, record).catch(() => integrityClaims(record, undefined)),
     ),
   );
-  const folder = await Promise.all(candidates.map(([, asset], index) =>
-    unresolved[index] || options.folderProbe === undefined ? undefined :
-      options.folderProbe(asset, claims[index]!).catch(() => 'unavailable' as const)));
-  const cached = await Promise.all(candidates.map(([assetId], index) =>
-    !cacheReadable || unresolved[index] ||
-      (folder[index] !== undefined && folder[index] !== 'unbound' && folder[index] !== 'not-declared')
-        ? undefined : cache.get(assetId)));
+  const folder = await Promise.all(
+    candidates.map(([, asset], index) =>
+      unresolved[index] || options.folderProbe === undefined
+        ? undefined
+        : options.folderProbe(asset, claims[index]!).catch(() => 'unavailable' as const),
+    ),
+  );
+  const cached = await Promise.all(
+    candidates.map(([assetId], index) =>
+      !cacheReadable ||
+      unresolved[index] ||
+      (folder[index] !== undefined &&
+        folder[index] !== 'unbound' &&
+        folder[index] !== 'not-declared')
+        ? undefined
+        : cache.get(assetId),
+    ),
+  );
   // The same two checks, in the same order, as ProjectMediaResolver: a proven cached original,
   // else the shipped file the record names.
   const served = await Promise.all(
@@ -168,15 +192,40 @@ export async function deriveMissingMedia(
       return [{ assetId, record, state: 'unverified', reason: 'unresolved-import' }];
     const probed = folder[index];
     if (typeof probed === 'object' && probed.kind === 'missing')
-      return [{ assetId, record, state: 'unverified', reason: 'folder-unavailable',
-        folderRecoveryUnavailable: true,
-        ...(options.catalogUnchecked === true ? {} : { folderExactRestoreRevision: probed.revision }) }];
+      return [
+        {
+          assetId,
+          record,
+          state: 'unverified',
+          reason: 'folder-unavailable',
+          folderRecoveryUnavailable: true,
+          ...(options.catalogUnchecked === true
+            ? {}
+            : { folderExactRestoreRevision: probed.revision }),
+        },
+      ];
     if (folder[index] === 'available')
       return options.catalogUnchecked === true
-        ? [{ assetId, record, state: 'unverified', reason: 'catalog-unchecked', folderRecoveryUnavailable: true }]
+        ? [
+            {
+              assetId,
+              record,
+              state: 'unverified',
+              reason: 'catalog-unchecked',
+              folderRecoveryUnavailable: true,
+            },
+          ]
         : [];
     if (folder[index] === 'unavailable' || folder[index] === 'ready')
-      return [{ assetId, record, state: 'unverified', reason: 'folder-unavailable', folderRecoveryUnavailable: true }];
+      return [
+        {
+          assetId,
+          record,
+          state: 'unverified',
+          reason: 'folder-unavailable',
+          folderRecoveryUnavailable: true,
+        },
+      ];
     if (!cacheReadable) return [];
     if (served[index])
       return options.catalogUnchecked === true
@@ -261,7 +310,7 @@ export function missingPreviewClips(
 export async function matchReplacementFiles(
   missing: readonly MissingMediaEntry[],
   files: readonly { readonly file: Blob; readonly fileName: string }[],
-  signal?:AbortSignal,
+  signal?: AbortSignal,
 ): Promise<BatchMatchResult> {
   const remaining = [...missing];
   const matches: MediaFileMatch[] = [];
@@ -280,7 +329,7 @@ export async function matchReplacementFiles(
         continue;
       if (digest === undefined) {
         try {
-          digest = await sha256OfBlob(candidate.file,signal===undefined?{}:{signal});
+          digest = await sha256OfBlob(candidate.file, signal === undefined ? {} : { signal });
         } catch {
           signal?.throwIfAborted();
           unreadable = true;

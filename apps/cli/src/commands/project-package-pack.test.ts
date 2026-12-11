@@ -123,84 +123,248 @@ describe('saved native project package pack', () => {
   it('exports one saved universal track and refuses stale or changed-speed heads', async () => {
     profile = mkdtempSync(join(tmpdir(), 'joy-saved-otio-'));
     const database = join(profile, 'projects.sqlite3');
-    const initial = createEmptyEditorProject({ projectId, title: 'OTIO fixture', now: '2026-12-06T00:00:00Z', width: 640, height: 360, fps: 30 });
+    const initial = createEmptyEditorProject({
+      projectId,
+      title: 'OTIO fixture',
+      now: '2026-12-06T00:00:00Z',
+      width: 640,
+      height: 360,
+      fps: 30,
+    });
     const clips = [
-      { id: 'clip-a', kind: 'video' as const, assetId: 'asset-a', startUs: 0, durationUs: 500000, sourceInUs: 123456 },
-      { id: 'clip-b', kind: 'video' as const, assetId: 'asset-b', startUs: 500000, durationUs: 700000, sourceInUs: 654321 },
+      {
+        id: 'clip-a',
+        kind: 'video' as const,
+        assetId: 'asset-a',
+        startUs: 0,
+        durationUs: 500000,
+        sourceInUs: 123456,
+      },
+      {
+        id: 'clip-b',
+        kind: 'video' as const,
+        assetId: 'asset-b',
+        startUs: 500000,
+        durationUs: 700000,
+        sourceInUs: 654321,
+      },
     ];
-    const timeline = { ...initial.timeline, compositions: { ...initial.timeline.compositions, root: {
-      ...initial.timeline.compositions.root!, tracks: [{ ...initial.timeline.compositions.root!.tracks[0]!, clips }],
-    } } };
-    const visual = { ...initial.visual,
-      assets: { 'asset-a': { id: 'asset-a', kind: 'video' as const, displayName: 'a' },
-        'asset-b': { id: 'asset-b', kind: 'video' as const, displayName: 'b' } },
+    const timeline = {
+      ...initial.timeline,
+      compositions: {
+        ...initial.timeline.compositions,
+        root: {
+          ...initial.timeline.compositions.root!,
+          tracks: [{ ...initial.timeline.compositions.root!.tracks[0]!, clips }],
+        },
+      },
+    };
+    const visual = {
+      ...initial.visual,
+      assets: {
+        'asset-a': { id: 'asset-a', kind: 'video' as const, displayName: 'a' },
+        'asset-b': { id: 'asset-b', kind: 'video' as const, displayName: 'b' },
+      },
       timelineTrackDeck: { schemaVersion: 1 as const, rows: [] },
-      universalTimeline: { schemaVersion: 1 as const, items: clips.map((clip, index) => ({
-        id: clip.id, compositionId: 'root', trackId: 'track-0', elementKind: 'video' as const,
-        startUs: clip.startUs, durationUs: clip.durationUs, sourceInUs: clip.sourceInUs,
-        source: { kind: 'asset' as const, id: clip.assetId }, withinTrackOrder: index,
-      })) },
+      universalTimeline: {
+        schemaVersion: 1 as const,
+        items: clips.map((clip, index) => ({
+          id: clip.id,
+          compositionId: 'root',
+          trackId: 'track-0',
+          elementKind: 'video' as const,
+          startUs: clip.startUs,
+          durationUs: clip.durationUs,
+          sourceInUs: clip.sourceInUs,
+          source: { kind: 'asset' as const, id: clip.assetId },
+          withinTrackOrder: index,
+        })),
+      },
     };
     const store = new SqliteProjectHeadStore(database);
-    const commit = (requestKey: string, expectedRevision: string | null, savedTimeline: typeof timeline, savedVisual: typeof initial.visual = visual) => store.commit({
-      projectId, requestKey, expectedRevision, policyDigest: 'fixture', operationDigest: requestKey,
-      bundle: { visual: savedVisual, timeline: savedTimeline, lookInstances: { id: projectId, schemaVersion: 1, instances: {} } },
-    });
+    const commit = (
+      requestKey: string,
+      expectedRevision: string | null,
+      savedTimeline: typeof timeline,
+      savedVisual: typeof initial.visual = visual,
+    ) =>
+      store.commit({
+        projectId,
+        requestKey,
+        expectedRevision,
+        policyDigest: 'fixture',
+        operationDigest: requestKey,
+        bundle: {
+          visual: savedVisual,
+          timeline: savedTimeline,
+          lookInstances: { id: projectId, schemaVersion: 1, instances: {} },
+        },
+      });
     try {
       const first = commit('saved-otio-fixture', null, timeline);
       let result: unknown;
-      const run = (extra: string[]) => withStructuredCliOutput({ emit: value => { result = value; }, diagnostics: false },
-        () => runCli(['project', 'interchange', 'otio-export', '--project', projectId, '--track', 'track-0', '--sqlite-path', database, '--json', ...extra]));
+      const run = (extra: string[]) =>
+        withStructuredCliOutput(
+          {
+            emit: (value) => {
+              result = value;
+            },
+            diagnostics: false,
+          },
+          () =>
+            runCli([
+              'project',
+              'interchange',
+              'otio-export',
+              '--project',
+              projectId,
+              '--track',
+              'track-0',
+              '--sqlite-path',
+              database,
+              '--json',
+              ...extra,
+            ]),
+        );
       const output = join(profile, 'saved.otio');
       expect(await run(['--output', output])).toBe(0);
-      expect(result).toMatchObject({ inputKind: 'saved-project-track', revision: first.resultingRevision, trackId: 'track-0' });
+      expect(result).toMatchObject({
+        inputKind: 'saved-project-track',
+        revision: first.resultingRevision,
+        trackId: 'track-0',
+      });
       const exported = JSON.parse(readFileSync(output, 'utf8'));
-      expect(exported.tracks.children[0].children.map((clip: { source_range: { start_time: { value: number } } }) => clip.source_range.start_time.value)).toEqual([123456, 654321]);
+      expect(
+        exported.tracks.children[0].children.map(
+          (clip: { source_range: { start_time: { value: number } } }) =>
+            clip.source_range.start_time.value,
+        ),
+      ).toEqual([123456, 654321]);
       expect(await run(['--output', output])).toBe(1);
       const controller = new AbortController();
       const stopped = new Error('synthetic machine cancellation');
       controller.abort(stopped);
       const cancelled = join(profile, 'cancelled.otio');
-      await expect(handleProjectCommand(['interchange', 'otio-export'], { json: true, project: projectId,
-        track: 'track-0', sqlitePath: database, output: cancelled, machine: { signal: controller.signal } } as CliFlags)).rejects.toBe(stopped);
+      await expect(
+        handleProjectCommand(['interchange', 'otio-export'], {
+          json: true,
+          project: projectId,
+          track: 'track-0',
+          sqlitePath: database,
+          output: cancelled,
+          machine: { signal: controller.signal },
+        } as CliFlags),
+      ).rejects.toBe(stopped);
       expect(existsSync(cancelled)).toBe(false);
       const captured = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
       const expectedOutput = join(profile, 'expected.otio');
-      expect(await run(['--output', expectedOutput, '--expected-revision', first.resultingRevision])).toBe(0);
+      expect(
+        await run(['--output', expectedOutput, '--expected-revision', first.resultingRevision]),
+      ).toBe(0);
       expect(captured).toHaveBeenCalledWith(expect.stringContaining('"ok":true'));
       captured.mockRestore();
-      const changedTimeline = { ...timeline, compositions: { ...timeline.compositions, root: { ...timeline.compositions.root,
-        tracks: [{ ...timeline.compositions.root.tracks[0]!, clips: [{ ...clips[0]!, playbackRate: 2 }, clips[1]!] }] } } };
+      const changedTimeline = {
+        ...timeline,
+        compositions: {
+          ...timeline.compositions,
+          root: {
+            ...timeline.compositions.root,
+            tracks: [
+              {
+                ...timeline.compositions.root.tracks[0]!,
+                clips: [{ ...clips[0]!, playbackRate: 2 }, clips[1]!],
+              },
+            ],
+          },
+        },
+      };
       const speed = commit('saved-otio-speed', first.resultingRevision, changedTimeline);
       const refused = join(profile, 'refused.otio');
       expect(await run(['--output', refused])).toBe(1);
       expect(existsSync(refused)).toBe(false);
-      expect(await run(['--output', refused, '--expected-revision', first.resultingRevision])).toBe(1);
+      expect(await run(['--output', refused, '--expected-revision', first.resultingRevision])).toBe(
+        1,
+      );
       expect(existsSync(refused)).toBe(false);
-      const contradictory = { ...visual, timelineTrackDeck: { schemaVersion: 1 as const, rows: [{
-        compositionId: 'root', trackId: 'track-0', family: 'visual' as const,
-        name: 'Visual', order: 0, enabled: false, locked: false,
-      }] } };
+      const contradictory = {
+        ...visual,
+        timelineTrackDeck: {
+          schemaVersion: 1 as const,
+          rows: [
+            {
+              compositionId: 'root',
+              trackId: 'track-0',
+              family: 'visual' as const,
+              name: 'Visual',
+              order: 0,
+              enabled: false,
+              locked: false,
+            },
+          ],
+        },
+      };
       commit('saved-otio-deck', speed.resultingRevision, timeline, contradictory);
       expect(await run(['--output', refused])).toBe(1);
       expect(existsSync(refused)).toBe(false);
-    } finally { store.close(); }
+    } finally {
+      store.close();
+    }
   });
   it('publishes an OTIO cut file once and previews unresolved cuts without writing a project', async () => {
     profile = mkdtempSync(join(tmpdir(), 'joy-otio-'));
     const input = join(profile, 'track.json');
     const output = join(profile, 'cuts.otio');
-    writeFileSync(input, JSON.stringify({ id: 'v', kind: 'video', name: 'V', order: 0, enabled: true, locked: false,
-      clips: [{ id: 'a', kind: 'video', assetId: 'asset-a', startUs: 0, durationUs: 1001001, sourceInUs: 123456 }] }));
+    writeFileSync(
+      input,
+      JSON.stringify({
+        id: 'v',
+        kind: 'video',
+        name: 'V',
+        order: 0,
+        enabled: true,
+        locked: false,
+        clips: [
+          {
+            id: 'a',
+            kind: 'video',
+            assetId: 'asset-a',
+            startUs: 0,
+            durationUs: 1001001,
+            sourceInUs: 123456,
+          },
+        ],
+      }),
+    );
     let result: unknown;
-    const run = (args: string[]) => withStructuredCliOutput({ emit: (v) => { result = v; }, diagnostics: false }, () => runCli(args));
-    expect(await run(['project', 'interchange', 'otio-export', input, '--output', output, '--json'])).toBe(0);
+    const run = (args: string[]) =>
+      withStructuredCliOutput(
+        {
+          emit: (v) => {
+            result = v;
+          },
+          diagnostics: false,
+        },
+        () => runCli(args),
+      );
+    expect(
+      await run(['project', 'interchange', 'otio-export', input, '--output', output, '--json']),
+    ).toBe(0);
     const bytes = readFileSync(output, 'utf8');
-    expect(JSON.parse(bytes).tracks.children[0].children[0].media_references.DEFAULT_MEDIA.name).toBe('asset-a');
-    expect(await run(['project', 'interchange', 'otio-export', input, '--output', output, '--json'])).toBe(1);
+    expect(
+      JSON.parse(bytes).tracks.children[0].children[0].media_references.DEFAULT_MEDIA.name,
+    ).toBe('asset-a');
+    expect(
+      await run(['project', 'interchange', 'otio-export', input, '--output', output, '--json']),
+    ).toBe(1);
     expect(readFileSync(output, 'utf8')).toBe(bytes);
     expect(await run(['project', 'interchange', 'otio-preview', output, '--json'])).toBe(0);
-    expect(result).toMatchObject({ writesFiles: false, clips: [{ startUs: 0, durationUs: 1001001, sourceInUs: 123456 }], losses: expect.arrayContaining([expect.objectContaining({ code: 'reference-identity-unverified' })]) });
+    expect(result).toMatchObject({
+      writesFiles: false,
+      clips: [{ startUs: 0, durationUs: 1001001, sourceInUs: 123456 }],
+      losses: expect.arrayContaining([
+        expect.objectContaining({ code: 'reference-identity-unverified' }),
+      ]),
+    });
     expect(readdirSync(profile).sort()).toEqual(['cuts.otio', 'track.json']);
   });
   it('prints a bounded FCPXML cut-list preview and loss report without writing output files', async () => {
@@ -214,13 +378,24 @@ describe('saved native project package pack', () => {
         height: 360,
         frameRate: { numerator: 30000, denominator: 1001 },
         clips: [
-          { id: 'cut-1', assetId: 'unresolved-asset', startUs: 0, durationUs: 1000000, sourceInUs: 0 },
+          {
+            id: 'cut-1',
+            assetId: 'unresolved-asset',
+            startUs: 0,
+            durationUs: 1000000,
+            sourceInUs: 0,
+          },
         ],
       }),
     );
     let captured: unknown;
     const exitCode = await withStructuredCliOutput(
-      { emit: (value) => { captured = value; }, diagnostics: false },
+      {
+        emit: (value) => {
+          captured = value;
+        },
+        diagnostics: false,
+      },
       () => runCli(['project', 'interchange', 'fcpxml-cut-list', input, '--json']),
     );
     const report = captured as {
@@ -238,9 +413,7 @@ describe('saved native project package pack', () => {
       ok: true,
       fidelityReport: {
         losses: [expect.objectContaining({ code: 'media-unresolved' })],
-        knownOmissions: expect.arrayContaining([
-          expect.stringContaining('Linked audio'),
-        ]),
+        knownOmissions: expect.arrayContaining([expect.stringContaining('Linked audio')]),
       },
     });
     expect(report.xml).toContain('<fcpxml version="1.10">');
@@ -670,10 +843,28 @@ describe('saved native project package pack', () => {
 
     let captured: unknown;
     const run = (args: string[]) =>
-      withStructuredCliOutput({ emit: (v) => { captured = v; }, diagnostics: false }, () => runCli(args));
+      withStructuredCliOutput(
+        {
+          emit: (v) => {
+            captured = v;
+          },
+          diagnostics: false,
+        },
+        () => runCli(args),
+      );
 
     const xmemlOut = join(profile, 'timeline.xml');
-    expect(await run(['project', 'interchange', 'xmeml-export', inputDoc, '--output', xmemlOut, '--json'])).toBe(0);
+    expect(
+      await run([
+        'project',
+        'interchange',
+        'xmeml-export',
+        inputDoc,
+        '--output',
+        xmemlOut,
+        '--json',
+      ]),
+    ).toBe(0);
     expect(existsSync(xmemlOut)).toBe(true);
     expect(existsSync(`${xmemlOut}.fidelity.json`)).toBe(true);
     expect(JSON.parse(readFileSync(`${xmemlOut}.fidelity.json`, 'utf8'))).toMatchObject({
@@ -682,12 +873,32 @@ describe('saved native project package pack', () => {
       counts: { tracks: 1, clips: 1, markers: 1 },
     });
     const originalXmeml = readFileSync(xmemlOut, 'utf8');
-    expect(await run(['project', 'interchange', 'xmeml-export', inputDoc, '--output', xmemlOut, '--json'])).toBe(1);
+    expect(
+      await run([
+        'project',
+        'interchange',
+        'xmeml-export',
+        inputDoc,
+        '--output',
+        xmemlOut,
+        '--json',
+      ]),
+    ).toBe(1);
     expect(captured).toMatchObject({ type: 'error', code: 'PROJECT_INTERCHANGE_OUTPUT_EXISTS' });
     expect(readFileSync(xmemlOut, 'utf8')).toBe(originalXmeml);
 
     const jianyingDir = join(profile, 'jy-draft');
-    expect(await run(['project', 'interchange', 'jianying-export', inputDoc, '--output', jianyingDir, '--json'])).toBe(0);
+    expect(
+      await run([
+        'project',
+        'interchange',
+        'jianying-export',
+        inputDoc,
+        '--output',
+        jianyingDir,
+        '--json',
+      ]),
+    ).toBe(0);
     expect(existsSync(join(jianyingDir, 'draft_content.json'))).toBe(true);
     expect(existsSync(join(jianyingDir, 'draft_meta_info.json'))).toBe(true);
     expect(existsSync(`${jianyingDir}.fidelity.json`)).toBe(true);
@@ -731,7 +942,10 @@ describe('saved native project package pack', () => {
         '--json',
       ]),
     ).toBe(0);
-    expect(captured).toMatchObject({ kind: 'project-interchange-imported', projectId: 'jy-cli-imported' });
+    expect(captured).toMatchObject({
+      kind: 'project-interchange-imported',
+      projectId: 'jy-cli-imported',
+    });
 
     const clip1Otio = join(profile, 'clip1.otio');
     writeFileSync(
@@ -750,7 +964,11 @@ describe('saved native project package pack', () => {
                 {
                   OTIO_SCHEMA: 'Clip.1',
                   name: 'C1',
-                  media_reference: { OTIO_SCHEMA: 'ExternalReference.1', name: 'src.mov', target_url: 'file:///ext/src.mov' },
+                  media_reference: {
+                    OTIO_SCHEMA: 'ExternalReference.1',
+                    name: 'src.mov',
+                    target_url: 'file:///ext/src.mov',
+                  },
                   source_range: {
                     OTIO_SCHEMA: 'TimeRange.1',
                     start_time: { OTIO_SCHEMA: 'RationalTime.1', value: 24, rate: 24 },

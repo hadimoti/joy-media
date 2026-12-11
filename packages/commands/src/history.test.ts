@@ -54,30 +54,39 @@ describe('applyTransaction', () => {
     expect(undone).toStrictEqual(initial);
     expect(applyRecordedTransaction(undone, record, 'redo')).toStrictEqual(applied.project);
     const locked = applyCommand(undone, {
-      type: 'timeline.setTrackLocked', payload: { ...TARGET, locked: true },
+      type: 'timeline.setTrackLocked',
+      payload: { ...TARGET, locked: true },
     }).project;
     expect(() => applyRecordedTransaction(locked, record, 'redo')).toThrowError(
       expect.objectContaining({ code: 'COMMAND_VALIDATION_TRACK_LOCKED' }),
     );
     expect(locked.compositions.root!.tracks[0]!.clips).toHaveLength(0);
     const lockedAfterInsert = applyCommand(applied.project, {
-      type: 'timeline.setTrackLocked', payload: { ...TARGET, locked: true },
+      type: 'timeline.setTrackLocked',
+      payload: { ...TARGET, locked: true },
     }).project;
     expect(applyRecordedTransaction(lockedAfterInsert, record, 'undo')).toStrictEqual(locked);
   });
 
   it('keeps legacy insert and remove inverses working on locked tracks', () => {
     const locked = applyCommand(emptySpikeProject(), {
-      type: 'timeline.setTrackLocked', payload: { ...TARGET, locked: true },
+      type: 'timeline.setTrackLocked',
+      payload: { ...TARGET, locked: true },
     }).project;
     const inserted = applyTransaction(locked, {
-      label: 'Legacy insert', commands: [insert('legacy', 0, SECOND_US)],
+      label: 'Legacy insert',
+      commands: [insert('legacy', 0, SECOND_US)],
     });
-    expect(applyRecordedTransaction(inserted.project, inserted.record, 'undo')).toStrictEqual(locked);
+    expect(applyRecordedTransaction(inserted.project, inserted.record, 'undo')).toStrictEqual(
+      locked,
+    );
     const removed = applyTransaction(inserted.project, {
-      label: 'Remove', commands: [{ type: 'timeline.removeClip', payload: { ...TARGET, clipId: 'legacy' } }],
+      label: 'Remove',
+      commands: [{ type: 'timeline.removeClip', payload: { ...TARGET, clipId: 'legacy' } }],
     });
-    expect(applyRecordedTransaction(removed.project, removed.record, 'undo')).toStrictEqual(inserted.project);
+    expect(applyRecordedTransaction(removed.project, removed.record, 'undo')).toStrictEqual(
+      inserted.project,
+    );
   });
 
   it('rejects undo when an inserted clip changes outside history, including unknown fields', () => {
@@ -108,7 +117,8 @@ describe('applyTransaction', () => {
       commands: [{ type: 'timeline.insertClip', payload: { ...TARGET, clip } }],
     });
     const unrelated = applyCommand(applied.project, {
-      type: 'timeline.renameTrack', payload: { ...TARGET, newName: 'Unrelated' },
+      type: 'timeline.renameTrack',
+      payload: { ...TARGET, newName: 'Unrelated' },
     }).project;
     const record = JSON.parse(JSON.stringify(applied.record));
     const undone = applyRecordedTransaction(unrelated, record, 'undo');
@@ -122,7 +132,8 @@ describe('applyTransaction', () => {
       commands: [insert('a', 0, SECOND_US), insert('b', SECOND_US, SECOND_US)],
     });
     const changed = applyCommand(applied.project, {
-      type: 'timeline.trimClipEnd', payload: { ...TARGET, clipId: 'a', newEndUs: SECOND_US / 2 },
+      type: 'timeline.trimClipEnd',
+      payload: { ...TARGET, clipId: 'a', newEndUs: SECOND_US / 2 },
     }).project;
     const before = structuredClone(changed);
     expect(() => applyRecordedTransaction(changed, applied.record, 'undo')).toThrowError(
@@ -134,16 +145,22 @@ describe('applyTransaction', () => {
 
   it('keeps unguarded direct and legacy removals working on the current clip', () => {
     const applied = applyTransaction(emptySpikeProject(), {
-      label: 'Insert', commands: [insert('a', 0, SECOND_US)],
+      label: 'Insert',
+      commands: [insert('a', 0, SECOND_US)],
     });
     const changed = applyCommand(applied.project, {
-      type: 'timeline.trimClipEnd', payload: { ...TARGET, clipId: 'a', newEndUs: SECOND_US / 2 },
+      type: 'timeline.trimClipEnd',
+      payload: { ...TARGET, clipId: 'a', newEndUs: SECOND_US / 2 },
     }).project;
-    const remove: SpikeCommand = { type: 'timeline.removeClip', payload: { ...TARGET, clipId: 'a' } };
+    const remove: SpikeCommand = {
+      type: 'timeline.removeClip',
+      payload: { ...TARGET, clipId: 'a' },
+    };
     const removed = applyCommand(changed, remove);
     expect(applyCommand(removed.project, removed.inverse).project).toStrictEqual(changed);
-    expect(applyRecordedTransaction(changed, { commands: [], inverses: [remove] }, 'undo'))
-      .toStrictEqual(removed.project);
+    expect(
+      applyRecordedTransaction(changed, { commands: [], inverses: [remove] }, 'undo'),
+    ).toStrictEqual(removed.project);
   });
 
   it('applies a serialized inverse record in reverse order and redoes it exactly', () => {
@@ -228,7 +245,11 @@ describe('ProjectHistory', () => {
     const history = new ProjectHistory(emptySpikeProject());
     const initial = structuredClone(history.present);
     const track = {
-      id: 'track-2', kind: 'video' as const, order: 2, enabled: true, clips: [],
+      id: 'track-2',
+      kind: 'video' as const,
+      order: 2,
+      enabled: true,
+      clips: [],
       future: { labels: ['original'] },
     };
     const clip = { ...makeVideoClip('inserted', 0, SECOND_US), future: { values: [1, 2] } };
@@ -236,7 +257,10 @@ describe('ProjectHistory', () => {
       label: 'Add track and clip',
       commands: [
         { type: 'timeline.addTrack', payload: { compositionId: 'root', track } },
-        { type: 'timeline.insertClip', payload: { compositionId: 'root', trackId: track.id, clip } },
+        {
+          type: 'timeline.insertClip',
+          payload: { compositionId: 'root', trackId: track.id, clip },
+        },
       ],
     });
     expect(history.present).toBe(inserted);
@@ -340,9 +364,16 @@ describe('ProjectHistory', () => {
     const history = new ProjectHistory(emptySpikeProject());
     history.apply({
       label: 'Guarded insert',
-      commands: [{ type: 'timeline.insertClip', payload: {
-        ...TARGET, clip: makeVideoClip('guarded', 0, SECOND_US), requireUnlocked: true,
-      } }],
+      commands: [
+        {
+          type: 'timeline.insertClip',
+          payload: {
+            ...TARGET,
+            clip: makeVideoClip('guarded', 0, SECOND_US),
+            requireUnlocked: true,
+          },
+        },
+      ],
     });
     history.undo();
     // Simulate a lock change outside this history instance.
@@ -530,18 +561,26 @@ describe('ProjectHistory', () => {
   it('keeps an undo boundary when a new branch reuses an older coalescing key', () => {
     const history = new ProjectHistory(emptySpikeProject());
     const initial = structuredClone(history.present);
-    const first = structuredClone(history.apply({
-      label: 'First', coalesceKey: 'rename', commands: [rename('First')],
-    }));
+    const first = structuredClone(
+      history.apply({
+        label: 'First',
+        coalesceKey: 'rename',
+        commands: [rename('First')],
+      }),
+    );
     history.apply({ label: 'Other', commands: [rename('Other')] });
 
     expect(history.undo()).toStrictEqual(first);
     expect(history.redoLabel).toBe('Other');
     history.apply({ label: 'Branch 1', coalesceKey: 'rename', commands: [rename('Branch 1')] });
     expect(history.canRedo).toBe(false);
-    const branch = structuredClone(history.apply({
-      label: 'Branch 2', coalesceKey: 'rename', commands: [rename('Branch 2')],
-    }));
+    const branch = structuredClone(
+      history.apply({
+        label: 'Branch 2',
+        coalesceKey: 'rename',
+        commands: [rename('Branch 2')],
+      }),
+    );
 
     expect(history.undoLabel).toBe('Branch 2');
     expect(history.undo()).toStrictEqual(first);
@@ -556,15 +595,23 @@ describe('ProjectHistory', () => {
   it('keeps a redone entry separate from the next edit with the same key', () => {
     const history = new ProjectHistory(emptySpikeProject());
     const initial = structuredClone(history.present);
-    const first = structuredClone(history.apply({
-      label: 'First', coalesceKey: 'rename', commands: [rename('First')],
-    }));
+    const first = structuredClone(
+      history.apply({
+        label: 'First',
+        coalesceKey: 'rename',
+        commands: [rename('First')],
+      }),
+    );
 
     expect(history.undo()).toStrictEqual(initial);
     expect(history.redo()).toStrictEqual(first);
-    const second = structuredClone(history.apply({
-      label: 'Second', coalesceKey: 'rename', commands: [rename('Second')],
-    }));
+    const second = structuredClone(
+      history.apply({
+        label: 'Second',
+        coalesceKey: 'rename',
+        commands: [rename('Second')],
+      }),
+    );
 
     expect(history.undo()).toStrictEqual(first);
     expect(history.undo()).toStrictEqual(initial);
@@ -576,9 +623,13 @@ describe('ProjectHistory', () => {
   it('preserves the undo boundary and both stacks when a branch snapshot fails', () => {
     const history = new ProjectHistory(emptySpikeProject());
     const initial = structuredClone(history.present);
-    const first = structuredClone(history.apply({
-      label: 'First', coalesceKey: 'rename', commands: [rename('First')],
-    }));
+    const first = structuredClone(
+      history.apply({
+        label: 'First',
+        coalesceKey: 'rename',
+        commands: [rename('First')],
+      }),
+    );
     history.apply({ label: 'Other', commands: [rename('Other')] });
     history.undo();
     const undoBefore = history.undoRecords;
@@ -588,8 +639,9 @@ describe('ProjectHistory', () => {
       payload: { ...TARGET, newName: 'Invalid', extra: () => 'not cloneable' },
     } as SpikeCommand;
 
-    expect(() => history.apply({ label: 'Invalid', coalesceKey: 'rename', commands: [invalid] }))
-      .toThrow();
+    expect(() =>
+      history.apply({ label: 'Invalid', coalesceKey: 'rename', commands: [invalid] }),
+    ).toThrow();
     expect(history.present).toStrictEqual(first);
     expect(history.undoRecords).toStrictEqual(undoBefore);
     expect(history.redoRecords).toStrictEqual(redoBefore);
@@ -603,24 +655,33 @@ describe('ProjectHistory', () => {
   it('preserves a continuous coalescing sequence when a snapshot fails', () => {
     const history = new ProjectHistory(emptySpikeProject());
     const initial = structuredClone(history.present);
-    const first = structuredClone(history.apply({
-      label: 'First', coalesceKey: 'rename', commands: [rename('First')],
-    }));
+    const first = structuredClone(
+      history.apply({
+        label: 'First',
+        coalesceKey: 'rename',
+        commands: [rename('First')],
+      }),
+    );
     const undoBefore = history.undoRecords;
     const invalid = {
       type: 'timeline.renameTrack',
       payload: { ...TARGET, newName: 'Invalid', extra: () => 'not cloneable' },
     } as SpikeCommand;
 
-    expect(() => history.apply({ label: 'Invalid', coalesceKey: 'rename', commands: [invalid] }))
-      .toThrow();
+    expect(() =>
+      history.apply({ label: 'Invalid', coalesceKey: 'rename', commands: [invalid] }),
+    ).toThrow();
     expect(history.present).toStrictEqual(first);
     expect(history.undoRecords).toStrictEqual(undoBefore);
     expect(history.canRedo).toBe(false);
 
-    const second = structuredClone(history.apply({
-      label: 'Second', coalesceKey: 'rename', commands: [rename('Second')],
-    }));
+    const second = structuredClone(
+      history.apply({
+        label: 'Second',
+        coalesceKey: 'rename',
+        commands: [rename('Second')],
+      }),
+    );
     expect(history.undo()).toStrictEqual(initial);
     expect(history.canUndo).toBe(false);
     expect(history.redo()).toStrictEqual(second);
@@ -631,9 +692,13 @@ describe('ProjectHistory', () => {
     (direction) => {
       const history = new ProjectHistory(emptySpikeProject());
       const initial = structuredClone(history.present);
-      const first = structuredClone(history.apply({
-        label: 'First', coalesceKey: 'rename', commands: [rename('First')],
-      }));
+      const first = structuredClone(
+        history.apply({
+          label: 'First',
+          coalesceKey: 'rename',
+          commands: [rename('First')],
+        }),
+      );
       if (direction === 'redo') {
         history.apply({ label: 'Other', commands: [rename('Other')] });
         history.undo();

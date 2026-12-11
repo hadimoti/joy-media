@@ -17,7 +17,10 @@ test.describe('WP-29 authenticated project lifecycle', () => {
     const exportButton = page.getByRole('button', { name: 'Export MP4', exact: true });
     await exportButton.focus();
     await page.keyboard.press('Enter');
-    await expect(page.getByText(/Export failed: No playable visual clips/)).toBeVisible();
+    // Unconfirmed browser-mode drafts fail closed at the saved-revision export gate.
+    await expect(
+      page.getByText(/Export failed: The project is not the confirmed saved revision/),
+    ).toBeVisible();
     await expect(exportButton).toBeFocused();
   });
 
@@ -42,7 +45,9 @@ test.describe('WP-29 authenticated project lifecycle', () => {
     const dialog = page.getByRole('dialog', { name: 'Rename project' });
     await dialog.getByRole('textbox').fill(renamed);
     await dialog.getByRole('button', { name: 'Rename' }).click();
-    await expect(page.getByRole('status')).toContainText('Project renamed.');
+    await expect(page.locator('.project-library-notice[role="status"]')).toContainText(
+      'Project renamed.',
+    );
     await expect(page.getByRole('button', { name: new RegExp(renamed) }).first()).toBeVisible();
 
     await page.getByRole('button', { name: `Project actions for ${renamed}`, exact: true }).click();
@@ -50,7 +55,9 @@ test.describe('WP-29 authenticated project lifecycle', () => {
     const duplicateDialog = page.getByRole('dialog', { name: 'Duplicate project' });
     await expect(duplicateDialog.getByRole('textbox')).toHaveValue(`${renamed} copy`);
     await duplicateDialog.getByRole('button', { name: 'Duplicate' }).click();
-    await expect(page.getByRole('status')).toContainText('Project duplicated.');
+    await expect(page.locator('.project-library-notice[role="status"]')).toContainText(
+      'Project duplicated.',
+    );
     const duplicateTitle = `${renamed} copy`;
     await expect(
       page.getByRole('button', { name: new RegExp(duplicateTitle) }).first(),
@@ -60,7 +67,9 @@ test.describe('WP-29 authenticated project lifecycle', () => {
     await page.getByRole('menuitem', { name: 'Move to Trash' }).click();
     const trashDialog = page.getByRole('dialog', { name: new RegExp(`Move “${renamed}”`) });
     await trashDialog.getByRole('button', { name: 'Move to Trash' }).click();
-    await expect(page.getByRole('status')).toContainText('Project moved to Trash.');
+    await expect(page.locator('.project-library-notice[role="status"]')).toContainText(
+      'Project moved to Trash.',
+    );
     await expect(page.getByRole('button', { name: new RegExp(`^${renamed}$`) })).toHaveCount(0);
 
     await page.getByRole('button', { name: /Trash/ }).click();

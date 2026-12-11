@@ -24,7 +24,11 @@ export interface ExternalAgentSlotBinding {
 
 export type ExternalAgentSlotValidationResult =
   | { readonly ok: true; readonly binding: ExternalAgentSlotBinding }
-  | { readonly ok: false; readonly code: 'INVALID_SLOT_BINDING' | 'SECRET_REJECTED'; readonly reason: string };
+  | {
+      readonly ok: false;
+      readonly code: 'INVALID_SLOT_BINDING' | 'SECRET_REJECTED';
+      readonly reason: string;
+    };
 
 const SAFE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const SAFE_MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$/;
@@ -56,7 +60,9 @@ function isSafePathOrUrl(value: unknown): value is string {
 }
 
 /** Validates an external-agent slot binding and rejects credential material or path traversal. */
-export function validateExternalAgentSlotBinding(value: unknown): ExternalAgentSlotValidationResult {
+export function validateExternalAgentSlotBinding(
+  value: unknown,
+): ExternalAgentSlotValidationResult {
   if (!isPlainRecord(value)) {
     return { ok: false, code: 'INVALID_SLOT_BINDING', reason: 'Slot binding must be an object.' };
   }
@@ -81,7 +87,11 @@ export function validateExternalAgentSlotBinding(value: unknown): ExternalAgentS
     return { ok: false, code: 'INVALID_SLOT_BINDING', reason: 'Invalid external-agent agentId.' };
   }
   if (typeof value.providerId !== 'string' || !SAFE_ID_PATTERN.test(value.providerId)) {
-    return { ok: false, code: 'INVALID_SLOT_BINDING', reason: 'Invalid external-agent providerId.' };
+    return {
+      ok: false,
+      code: 'INVALID_SLOT_BINDING',
+      reason: 'Invalid external-agent providerId.',
+    };
   }
   if (value.routeKind !== 'cli-session' && value.routeKind !== 'local-loopback') {
     return { ok: false, code: 'INVALID_SLOT_BINDING', reason: 'Invalid external-agent routeKind.' };
@@ -110,9 +120,7 @@ export function validateExternalAgentSlotBinding(value: unknown): ExternalAgentS
     try {
       const url = new URL(value.endpointUrl);
       const isLoopback =
-        url.hostname === '127.0.0.1' ||
-        url.hostname === 'localhost' ||
-        url.hostname === '[::1]';
+        url.hostname === '127.0.0.1' || url.hostname === 'localhost' || url.hostname === '[::1]';
       if (!isLoopback || (url.protocol !== 'http:' && url.protocol !== 'https:')) {
         return {
           ok: false,
@@ -178,9 +186,12 @@ export function serializeExternalAgentSlotConfig(
 }
 
 /** Parses and validates external-agent slot bindings from CLI JSON config text. */
-export function parseExternalAgentSlotConfig(
-  raw: string,
-): { readonly ok: true; readonly slots: Readonly<Partial<Record<ExternalAgentSlotRoleId, ExternalAgentSlotBinding>>> } | { readonly ok: false; readonly reason: string } {
+export function parseExternalAgentSlotConfig(raw: string):
+  | {
+      readonly ok: true;
+      readonly slots: Readonly<Partial<Record<ExternalAgentSlotRoleId, ExternalAgentSlotBinding>>>;
+    }
+  | { readonly ok: false; readonly reason: string } {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);

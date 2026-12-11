@@ -73,14 +73,21 @@ export function createDesktopGenerationHost(
       response = await bridge.invoke(channel, payload);
     } catch (error) {
       // Preload converts a refused IPC result to an Error and preserves its message.
-      if (channel === 'desktop.generation.start' && isRecord(error) && error.message === approvalUnavailableMessage) {
+      if (
+        channel === 'desktop.generation.start' &&
+        isRecord(error) &&
+        error.message === approvalUnavailableMessage
+      ) {
         throw approvalUnavailable();
       }
       throw error;
     }
     if (isRecord(response) && typeof response.ok === 'boolean') {
       if (!response.ok) {
-        if (channel === 'desktop.generation.start' && response.code === 'GENERATION_APPROVAL_UNAVAILABLE') {
+        if (
+          channel === 'desktop.generation.start' &&
+          response.code === 'GENERATION_APPROVAL_UNAVAILABLE'
+        ) {
           throw approvalUnavailable();
         }
         return undefined;

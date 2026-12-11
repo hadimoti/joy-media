@@ -924,7 +924,8 @@ describe('OF-143 optional grounded web search, citation attribution & prompt-inj
 
   it('enforces SSRF, private-IP, and redirect guards on grounded search and page reads', async () => {
     const spyFetch = vi.fn(
-      async () => new Response('', { status: 302, headers: { location: 'http://169.254.169.254/latest' } }),
+      async () =>
+        new Response('', { status: 302, headers: { location: 'http://169.254.169.254/latest' } }),
     );
     const config = {
       enabled: true,
@@ -950,7 +951,11 @@ describe('OF-143 optional grounded web search, citation attribution & prompt-inj
       { pageUrl: 'http://127.0.0.1:9000/redirect', config },
       { loopbackFetch: spyFetch },
     );
-    expect(redirectAttempt).toMatchObject({ ok: false, code: 'WEB_REDIRECT_REFUSED', networkCalls: 1 });
+    expect(redirectAttempt).toMatchObject({
+      ok: false,
+      code: 'WEB_REDIRECT_REFUSED',
+      networkCalls: 1,
+    });
   });
 
   it('retrieves citations from a local 127.0.0.1 fixture and enforces the prompt-injection permission wall', async () => {

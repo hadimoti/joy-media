@@ -560,7 +560,8 @@ describe('TTS with Consent', () => {
         reconcilePersianChatterboxLicenseNotice({
           sha256: '0'.repeat(64),
           sizeBytes: PERSIAN_CHATTERBOX_CHECKPOINT_SIZE_BYTES,
-          noticeText: PERSIAN_CHATTERBOX_MIT_ATTRIBUTION_TEXT + `\n${PERSIAN_CHATTERBOX_MIT_COMMIT}`,
+          noticeText:
+            PERSIAN_CHATTERBOX_MIT_ATTRIBUTION_TEXT + `\n${PERSIAN_CHATTERBOX_MIT_COMMIT}`,
         }),
       ).toMatchObject({
         reconciled: false,
@@ -572,7 +573,8 @@ describe('TTS with Consent', () => {
         reconcilePersianChatterboxLicenseNotice({
           sha256: PERSIAN_CHATTERBOX_CHECKPOINT_SHA256,
           sizeBytes: PERSIAN_CHATTERBOX_CHECKPOINT_SIZE_BYTES - 1,
-          noticeText: PERSIAN_CHATTERBOX_MIT_ATTRIBUTION_TEXT + `\n${PERSIAN_CHATTERBOX_MIT_COMMIT}`,
+          noticeText:
+            PERSIAN_CHATTERBOX_MIT_ATTRIBUTION_TEXT + `\n${PERSIAN_CHATTERBOX_MIT_COMMIT}`,
         }),
       ).toMatchObject({
         reconciled: false,

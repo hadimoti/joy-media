@@ -7,9 +7,12 @@ import {
   validateUniversalTimelineDocument,
 } from '@joy-media/project-schema';
 import { captionCuesAt } from '@joy-media/captions-core';
+import { applyRationalFreezeFrame } from '@joy-media/timeline-engine';
 import { buildReferenceSpikeProject } from '@joy-media/test-fixtures';
 import { describe, expect, it } from 'vitest';
+import { ensureClipAudio } from './audio-session.js';
 import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
+import { EditorSession } from './editor-session.js';
 import { buildTimelineElementsShowcase } from './timeline-elements-showcase.js';
 import {
   buildTimelineClipGroupMoveTransaction,
@@ -1003,5 +1006,67 @@ describe('shared timeline presentation preparation', () => {
     expect(
       prepared.project.universalTimeline!.items.find((item) => item.id === clip.id)?.startUs,
     ).toBe(1_000_000);
+  });
+
+  it('keeps rational freeze-frame inserted clip audio in the compound snapshot so Undo succeeds', () => {
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => void store.set(key, value),
+      removeItem: (key: string) => void store.delete(key),
+    };
+    const timeline = buildReferenceSpikeProject();
+    const initialAudio = ensureClipAudio(audioStateFromProject(INITIAL_EDITOR_PROJECT), [
+      'intro',
+      'product',
+      'outro',
+    ]);
+    const session = new EditorSession(storage, timeline, INITIAL_EDITOR_PROJECT);
+    const beforeCount = session.timelineProject.compositions.root!.tracks.flatMap(
+      (t) => t.clips,
+    ).length;
+    const freeze = applyRationalFreezeFrame(
+      session.timelineProject,
+      { compositionId: 'root', trackId: 'track-0' },
+      'intro',
+      30,
+      30,
+      { freezeClipId: 'intro-freeze-1000000', rightClipId: 'intro-right-1000000' },
+    );
+    const tx: CommandTransaction = { label: freeze.record.label, commands: freeze.record.commands };
+    const prepared = prepareTimelinePresentation(
+      session.visualProject,
+      initialAudio,
+      session.timelineProject,
+      tx,
+    );
+    expect(prepared.audio.clips['intro-freeze-1000000']).toEqual({
+      gain: 1,
+      pan: 0,
+      mute: false,
+      solo: false,
+    });
+    expect(prepared.project.audio?.clips['intro-freeze-1000000']).toEqual({
+      gain: 1,
+      pan: 0,
+      mute: false,
+      solo: false,
+    });
+    session.dispatchCompound(tx.label, { timeline: tx, document: prepared.project });
+    const postClips = session.timelineProject.compositions.root!.tracks.flatMap((t) =>
+      t.clips.map((c) => c.id),
+    );
+    expect(ensureClipAudio(prepared.audio, postClips)).toBe(prepared.audio);
+    expect(postClips).toHaveLength(beforeCount + 2);
+
+    session.undo();
+    expect(session.timelineProject.compositions.root!.tracks.flatMap((t) => t.clips)).toHaveLength(
+      beforeCount,
+    );
+    expect(session.canRedo).toBe(true);
+    session.redo();
+    expect(session.timelineProject.compositions.root!.tracks.flatMap((t) => t.clips)).toHaveLength(
+      beforeCount + 2,
+    );
   });
 });

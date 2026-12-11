@@ -239,7 +239,10 @@ describe('project archive CLI commands (PORT-03-T3)', () => {
       '--json',
     ]);
     expect(tamperedUnpack.code).toBe(1);
-    expect(typeof tamperedUnpack.payload.error === 'string' || typeof tamperedUnpack.payload.code === 'string').toBe(true);
+    expect(
+      typeof tamperedUnpack.payload.error === 'string' ||
+        typeof tamperedUnpack.payload.code === 'string',
+    ).toBe(true);
     expect(readdirSync(dstRoot)).toEqual([]);
 
     // Clean unpack (exact portable copy)
@@ -265,12 +268,18 @@ describe('project archive CLI commands (PORT-03-T3)', () => {
     expect(unpackResult.remixed).toBe(false);
     const unpackedFolder = String(unpackResult.folder);
 
-    expect(
-      sha256(readFileSync(join(unpackedFolder, 'assets', `${seeded.mediaSha}.bin`))),
-    ).toBe(seeded.mediaSha);
-    expect(readFileSync(join(unpackedFolder, 'fonts', 'Vazir.ttf'), 'utf8')).toBe('vazir-font-bytes');
-    expect(readFileSync(join(unpackedFolder, 'luts', 'TealOrange.cube'), 'utf8')).toBe('LUT_3D_SIZE 2\n');
-    expect(readFileSync(join(unpackedFolder, 'versions', 'v1.json'), 'utf8')).toBe('{"label":"initial"}');
+    expect(sha256(readFileSync(join(unpackedFolder, 'assets', `${seeded.mediaSha}.bin`)))).toBe(
+      seeded.mediaSha,
+    );
+    expect(readFileSync(join(unpackedFolder, 'fonts', 'Vazir.ttf'), 'utf8')).toBe(
+      'vazir-font-bytes',
+    );
+    expect(readFileSync(join(unpackedFolder, 'luts', 'TealOrange.cube'), 'utf8')).toBe(
+      'LUT_3D_SIZE 2\n',
+    );
+    expect(readFileSync(join(unpackedFolder, 'versions', 'v1.json'), 'utf8')).toBe(
+      '{"label":"initial"}',
+    );
 
     // Verify catalog registered exact copy & project opens cleanly
     const checkCatalog = new SqliteProjectFolderCatalog(dstCatalog, { readOnly: true });
@@ -313,8 +322,11 @@ describe('project archive CLI commands (PORT-03-T3)', () => {
     expect(openedRemix.ok).toBe(true);
     if (openedRemix.ok) {
       try {
-        const savedHead = await withProjectFolderOperation(openedRemix.value, remixId, false, (db) =>
-          readSavedProjectHeadFromDatabase(db, remixId),
+        const savedHead = await withProjectFolderOperation(
+          openedRemix.value,
+          remixId,
+          false,
+          (db) => readSavedProjectHeadFromDatabase(db, remixId),
         );
         expect(savedHead.ok).toBe(true);
         if (savedHead.ok && savedHead.value) {
@@ -333,7 +345,9 @@ describe('project archive CLI commands (PORT-03-T3)', () => {
       { readOnly: true },
     );
     try {
-      expect((db.prepare('PRAGMA quick_check').get() as { quick_check: string }).quick_check).toBe('ok');
+      expect((db.prepare('PRAGMA quick_check').get() as { quick_check: string }).quick_check).toBe(
+        'ok',
+      );
     } finally {
       db.close();
     }
@@ -385,9 +399,9 @@ describe('project archive CLI commands (PORT-03-T3)', () => {
     ]);
     expect(unpacked.code).toBe(0);
     const unpackedFolder = String(unpacked.payload.folder);
-    expect(
-      sha256(readFileSync(join(unpackedFolder, 'assets', `${seeded.mediaSha}.bin`))),
-    ).toBe(seeded.mediaSha);
+    expect(sha256(readFileSync(join(unpackedFolder, 'assets', `${seeded.mediaSha}.bin`)))).toBe(
+      seeded.mediaSha,
+    );
   });
 
   it('refuses catalog or legacy identity conflict on archive-unpack --apply and cleans up staged/unpacked folders (Defect 6)', async () => {

@@ -64,10 +64,7 @@ export type JoyAgentPointerResolution =
   | {
       readonly ok: false;
       readonly code:
-        | 'INVALID_POINTER'
-        | 'PROJECT_MISMATCH'
-        | 'COMPOSITION_NOT_FOUND'
-        | 'CLIP_NOT_FOUND';
+        'INVALID_POINTER' | 'PROJECT_MISMATCH' | 'COMPOSITION_NOT_FOUND' | 'CLIP_NOT_FOUND';
       readonly reason: string;
     };
 
@@ -75,9 +72,10 @@ const SAFE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const UNSAFE_LABEL_PATTERN =
   /(?:bearer\s+|sk-[A-Za-z0-9_-]{16,}|AIza[A-Za-z0-9_-]{20,}|(?:api[_-]?key|secret|token|password|credential)\s*[:=])/i;
 
-function normalizeTimebase(
-  tb: Rational | { readonly fpsNum: number; readonly fpsDen: number },
-): { readonly fpsNum: number; readonly fpsDen: number } {
+function normalizeTimebase(tb: Rational | { readonly fpsNum: number; readonly fpsDen: number }): {
+  readonly fpsNum: number;
+  readonly fpsDen: number;
+} {
   const num = 'num' in tb ? tb.num : tb.fpsNum;
   const den = 'den' in tb ? tb.den : tb.fpsDen;
   const valid = rational(num, den);
@@ -91,7 +89,9 @@ function validateSafeId(value: unknown, label: string): string {
   return value;
 }
 
-function validateFrameRegion(region: JoyAgentFrameRegion | undefined): JoyAgentFrameRegion | undefined {
+function validateFrameRegion(
+  region: JoyAgentFrameRegion | undefined,
+): JoyAgentFrameRegion | undefined {
   if (region === undefined) return undefined;
   const coords = [region.x, region.y, region.width, region.height];
   if (coords.some((n) => typeof n !== 'number' || !Number.isFinite(n))) {

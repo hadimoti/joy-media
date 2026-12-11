@@ -176,7 +176,11 @@ export async function getCachedFilmstripFrames(
       .then(() => (controller.signal.aborted ? undefined : loadMissing(missing, controller.signal)))
       .catch(() => undefined)
       .then((decoded) => {
-        if (controller.signal.aborted || epoch !== cacheEpoch || scope.assetKey(assetId) !== scopedAssetId)
+        if (
+          controller.signal.aborted ||
+          epoch !== cacheEpoch ||
+          scope.assetKey(assetId) !== scopedAssetId
+        )
           return undefined;
         if (decoded !== undefined)
           for (const time of missing) {

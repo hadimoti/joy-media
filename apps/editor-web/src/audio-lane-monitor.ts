@@ -44,7 +44,11 @@ interface ActiveVoice {
   readonly pan: StereoPannerNode;
   destination?: AudioNode;
   trackGroup?: TrackGroup | undefined;
-  readonly meter?: { readonly splitter: ChannelSplitterNode; readonly left: AnalyserNode; readonly right: AnalyserNode };
+  readonly meter?: {
+    readonly splitter: ChannelSplitterNode;
+    readonly left: AnalyserNode;
+    readonly right: AnalyserNode;
+  };
 }
 
 interface TrackGroup {
@@ -112,27 +116,42 @@ export class AudioLaneMonitor {
     | undefined;
   #epoch = 0;
   #programActive = false;
-  #preparedProgram: { readonly input: AudioLaneMonitorInput; readonly voices: readonly {
-    readonly clip: RootTimelineVideoClip; readonly assetId: string; readonly cached: CachedVoice;
-  }[] } | undefined;
+  #preparedProgram:
+    | {
+        readonly input: AudioLaneMonitorInput;
+        readonly voices: readonly {
+          readonly clip: RootTimelineVideoClip;
+          readonly assetId: string;
+          readonly cached: CachedVoice;
+        }[];
+      }
+    | undefined;
 
   /** Decode the bounded program before starting a shared context clock. */
-  async prepare(input: AudioLaneMonitorInput, signal: AbortSignal, current: () => boolean): Promise<void> {
+  async prepare(
+    input: AudioLaneMonitorInput,
+    signal: AbortSignal,
+    current: () => boolean,
+  ): Promise<void> {
     this.sync({ ...input, playing: false });
     this.#preparedProgram = undefined;
     const leaves = flattenRootTimelineVideoClips(input.timeline, 'audio', input.visual);
     const active = leaves.filter((clip) => input.playheadUs < clip.startUs + clip.durationUs);
     if (active.some((clip) => !isSupportedClip(clip)))
       throw new Error('An audio clip uses unsupported playback timing.');
-    if (active.length > 256) throw new Error('Audio-only playback supports at most 256 scheduled clips.');
-    const boundaries = active.flatMap((clip) => [
-      { time: Math.max(input.playheadUs, clip.startUs), delta: 1 },
-      { time: clip.startUs + clip.durationUs, delta: -1 },
-    ]).sort((a, b) => a.time - b.time || a.delta - b.delta);
+    if (active.length > 256)
+      throw new Error('Audio-only playback supports at most 256 scheduled clips.');
+    const boundaries = active
+      .flatMap((clip) => [
+        { time: Math.max(input.playheadUs, clip.startUs), delta: 1 },
+        { time: clip.startUs + clip.durationUs, delta: -1 },
+      ])
+      .sort((a, b) => a.time - b.time || a.delta - b.delta);
     let simultaneous = 0;
     for (const boundary of boundaries) {
       simultaneous += boundary.delta;
-      if (simultaneous > MAX_ACTIVE_VOICES) throw new Error('Too many audio clips overlap for playback.');
+      if (simultaneous > MAX_ACTIVE_VOICES)
+        throw new Error('Too many audio clips overlap for playback.');
     }
     let totalBytes = 0;
     const decodedBySource = new Map<string, CachedVoice>();
@@ -141,18 +160,33 @@ export class AudioLaneMonitor {
       signal.throwIfAborted();
       const assetId = input.audio.clips[clip.id]?.sourceAssetId ?? clip.assetId;
       const key = voiceKey(input.projectId, clip, assetId);
-      const decodeKey = JSON.stringify([assetId, clip.sourceInUs, clip.durationUs, clip.playbackRate ?? 1, clip.reversed === true]);
+      const decodeKey = JSON.stringify([
+        assetId,
+        clip.sourceInUs,
+        clip.durationUs,
+        clip.playbackRate ?? 1,
+        clip.reversed === true,
+      ]);
       let cached = decodedBySource.get(decodeKey);
       if (cached === undefined) {
         const decoded = await input.decode(clip, assetId, input.context.sampleRate, signal);
         signal.throwIfAborted();
         if (!current()) return;
-        if (decoded === undefined) throw new Error(`Audio source ${assetId} is unavailable or too large to preview.`);
+        if (decoded === undefined)
+          throw new Error(`Audio source ${assetId} is unavailable or too large to preview.`);
         const bytes = decoded.channels.reduce((sum, channel) => sum + channel.byteLength, 0);
-        if (bytes > MAX_BUFFER_CACHE_BYTES) throw new Error(`Audio source ${assetId} is too large to preview.`);
-        if (totalBytes + bytes > MAX_BUFFER_CACHE_BYTES) throw new Error('Audio-only program exceeds the 48 MiB preview limit.');
-        const buffer = input.context.createBuffer(decoded.channels.length, decoded.channels[0]?.length ?? 0, decoded.sampleRate);
-        decoded.channels.forEach((channel, index) => buffer.copyToChannel(new Float32Array(channel), index));
+        if (bytes > MAX_BUFFER_CACHE_BYTES)
+          throw new Error(`Audio source ${assetId} is too large to preview.`);
+        if (totalBytes + bytes > MAX_BUFFER_CACHE_BYTES)
+          throw new Error('Audio-only program exceeds the 48 MiB preview limit.');
+        const buffer = input.context.createBuffer(
+          decoded.channels.length,
+          decoded.channels[0]?.length ?? 0,
+          decoded.sampleRate,
+        );
+        decoded.channels.forEach((channel, index) =>
+          buffer.copyToChannel(new Float32Array(channel), index),
+        );
         cached = { buffer, bytes };
         totalBytes += bytes;
         decodedBySource.set(decodeKey, cached);
@@ -165,41 +199,73 @@ export class AudioLaneMonitor {
   }
 
   /** Schedule every prepared voice on the same AudioContext timeline. */
-  startPreparedProgram(input: AudioLaneMonitorInput, signal: AbortSignal, current: () => boolean): number {
+  startPreparedProgram(
+    input: AudioLaneMonitorInput,
+    signal: AbortSignal,
+    current: () => boolean,
+  ): number {
     const prepared = this.#preparedProgram;
-    if (prepared === undefined || prepared.input.timeline !== input.timeline || prepared.input.visual !== input.visual ||
-        prepared.input.projectId !== input.projectId || prepared.input.playheadUs !== input.playheadUs ||
-        prepared.input.context !== input.context) throw new Error('Audio playback preparation is stale.');
+    if (
+      prepared === undefined ||
+      prepared.input.timeline !== input.timeline ||
+      prepared.input.visual !== input.visual ||
+      prepared.input.projectId !== input.projectId ||
+      prepared.input.playheadUs !== input.playheadUs ||
+      prepared.input.context !== input.context
+    )
+      throw new Error('Audio playback preparation is stale.');
     this.#preparedProgram = undefined;
     this.#input = { ...input, playing: true };
     this.#timeline = input.timeline;
     this.#visual = input.visual;
     this.#soloLeaves = flattenRootTimelineVideoClips(input.timeline, undefined, input.visual);
-    this.#leaves = new Map(flattenRootTimelineVideoClips(input.timeline, 'audio', input.visual)
-      .map((clip) => [JSON.stringify(clip.compositionPath), clip]));
+    this.#leaves = new Map(
+      flattenRootTimelineVideoClips(input.timeline, 'audio', input.visual).map((clip) => [
+        JSON.stringify(clip.compositionPath),
+        clip,
+      ]),
+    );
     this.#programActive = true;
     const ownerEpoch = this.#epoch;
-    const voices: { readonly id: string; readonly clip: RootTimelineVideoClip; readonly voice: ActiveVoice }[] = [];
+    const voices: {
+      readonly id: string;
+      readonly clip: RootTimelineVideoClip;
+      readonly voice: ActiveVoice;
+    }[] = [];
     try {
       for (const { clip, assetId, cached } of prepared.voices) {
         signal.throwIfAborted();
-        if (!current() || this.#epoch !== ownerEpoch) throw new Error('Audio playback preparation is stale.');
+        if (!current() || this.#epoch !== ownerEpoch)
+          throw new Error('Audio playback preparation is stale.');
         const id = JSON.stringify(clip.compositionPath);
-        voices.push({ id, clip, voice: this.#createVoice(input, clip, cached, voiceKey(input.projectId, clip, assetId)) });
+        voices.push({
+          id,
+          clip,
+          voice: this.#createVoice(input, clip, cached, voiceKey(input.projectId, clip, assetId)),
+        });
       }
       signal.throwIfAborted();
-      if (!current() || this.#epoch !== ownerEpoch) throw new Error('Audio playback preparation is stale.');
+      if (!current() || this.#epoch !== ownerEpoch)
+        throw new Error('Audio playback preparation is stale.');
       const anchor = input.context.currentTime + 0.1;
-      this.#lastTick = { playheadUs: input.playheadUs, contextTime: anchor, playing: true, seekRevision: input.seekRevision ?? 0 };
+      this.#lastTick = {
+        playheadUs: input.playheadUs,
+        contextTime: anchor,
+        playing: true,
+        seekRevision: input.seekRevision ?? 0,
+      };
       for (const { id, clip, voice } of voices) {
         signal.throwIfAborted();
-        if (!current() || this.#epoch !== ownerEpoch) throw new Error('Audio playback preparation is stale.');
+        if (!current() || this.#epoch !== ownerEpoch)
+          throw new Error('Audio playback preparation is stale.');
         const when = anchor + Math.max(0, clip.startUs - input.playheadUs) / 1_000_000;
-        if (when <= input.context.currentTime) throw new Error('Audio playback could not be scheduled in time.');
+        if (when <= input.context.currentTime)
+          throw new Error('Audio playback could not be scheduled in time.');
         const offsetUs = Math.max(0, input.playheadUs - clip.startUs);
         voice.source.start(when, offsetUs / 1_000_000, (clip.durationUs - offsetUs) / 1_000_000);
         signal.throwIfAborted();
-        if (!current() || this.#epoch !== ownerEpoch) throw new Error('Audio playback preparation is stale.');
+        if (!current() || this.#epoch !== ownerEpoch)
+          throw new Error('Audio playback preparation is stale.');
         this.#active.set(id, voice);
         voice.source.onended = () => {
           if (this.#active.get(id) === voice) this.#stop(id, voice);
@@ -211,49 +277,103 @@ export class AudioLaneMonitor {
         if (this.#active.get(id) === voice) this.#active.delete(id);
         this.#disconnect(voice);
       }
-      if (this.#epoch === ownerEpoch) { this.#stopAll(); this.#lastTick = undefined; }
+      if (this.#epoch === ownerEpoch) {
+        this.#stopAll();
+        this.#lastTick = undefined;
+      }
       throw error;
     }
   }
 
   /** Root-clip preview tap. Null is silent; undefined means active audio is not measurable yet. */
-  readClipAnalyser(clipId: string): { readonly left: AnalyserNode; readonly right: AnalyserNode; readonly position: 'pre-track' | 'post-master' } | null | undefined {
+  readClipAnalyser(clipId: string):
+    | {
+        readonly left: AnalyserNode;
+        readonly right: AnalyserNode;
+        readonly position: 'pre-track' | 'post-master';
+      }
+    | null
+    | undefined {
     const input = this.#input;
     if (!input?.playing) return null;
     const placementId = JSON.stringify([clipId]);
     const clip = this.#leaves.get(placementId);
-    if (!clip || input.playheadUs < clip.startUs || input.playheadUs >= clip.startUs + clip.durationUs) return null;
+    if (
+      !clip ||
+      input.playheadUs < clip.startUs ||
+      input.playheadUs >= clip.startUs + clip.durationUs
+    )
+      return null;
     const config = input.audio.clips[clip.id] ?? { gain: 1, pan: 0, mute: false, solo: false };
     const master = input.audio.buses.find((bus) => bus.id === 'master') ?? input.audio.buses[0];
     const voice = this.#active.get(placementId);
-    const grouped = voice === undefined ? clip.sourceTrack !== undefined && this.#trackBus(input, clip.sourceTrack) !== undefined : voice.trackGroup !== undefined;
-    if (clip.isTrackMuted === true || config.mute || (this.#hasEligibleSolo(input) && !config.solo) || (!grouped && master?.mute === true)) return null;
+    const grouped =
+      voice === undefined
+        ? clip.sourceTrack !== undefined && this.#trackBus(input, clip.sourceTrack) !== undefined
+        : voice.trackGroup !== undefined;
+    if (
+      clip.isTrackMuted === true ||
+      config.mute ||
+      (this.#hasEligibleSolo(input) && !config.solo) ||
+      (!grouped && master?.mute === true)
+    )
+      return null;
     if (voice?.meter === undefined) return undefined;
-    return { left: voice.meter.left, right: voice.meter.right, position: voice.trackGroup === undefined ? 'post-master' : 'pre-track' };
+    return {
+      left: voice.meter.left,
+      right: voice.meter.right,
+      position: voice.trackGroup === undefined ? 'post-master' : 'pre-track',
+    };
   }
 
-  readTrackAnalyser(compositionId: string, trackId: string): { readonly left: AnalyserNode; readonly right: AnalyserNode } | null | undefined {
+  readTrackAnalyser(
+    compositionId: string,
+    trackId: string,
+  ): { readonly left: AnalyserNode; readonly right: AnalyserNode } | null | undefined {
     const input = this.#input;
     if (!input?.playing) return null;
     const bus = this.#trackBus(input, { compositionId, trackId });
     if (bus === undefined) return undefined;
-    const hasBoundTrack = input.audio.buses.some((item) => item.track !== undefined &&
-      input.timeline.compositions[item.track.compositionId]?.tracks.some((track) => track.id === item.track!.trackId));
-    const busSolo = hasBoundTrack && input.audio.buses.some((item) => item.solo && (item.track === undefined ||
-      input.timeline.compositions[item.track.compositionId]?.tracks.some((track) => track.id === item.track!.trackId)));
+    const hasBoundTrack = input.audio.buses.some(
+      (item) =>
+        item.track !== undefined &&
+        input.timeline.compositions[item.track.compositionId]?.tracks.some(
+          (track) => track.id === item.track!.trackId,
+        ),
+    );
+    const busSolo =
+      hasBoundTrack &&
+      input.audio.buses.some(
+        (item) =>
+          item.solo &&
+          (item.track === undefined ||
+            input.timeline.compositions[item.track.compositionId]?.tracks.some(
+              (track) => track.id === item.track!.trackId,
+            )),
+      );
     if (bus.mute || (busSolo && !bus.solo)) return null;
     const hasSolo = this.#hasEligibleSolo(input);
     const group = this.#trackGroups.get(bus.id);
     let audible = false;
     for (const [id, clip] of this.#leaves) {
-      if (clip.sourceTrack?.compositionId !== compositionId || clip.sourceTrack.trackId !== trackId ||
-          input.playheadUs < clip.startUs || input.playheadUs >= clip.startUs + clip.durationUs) continue;
+      if (
+        clip.sourceTrack?.compositionId !== compositionId ||
+        clip.sourceTrack.trackId !== trackId ||
+        input.playheadUs < clip.startUs ||
+        input.playheadUs >= clip.startUs + clip.durationUs
+      )
+        continue;
       const config = input.audio.clips[clip.id] ?? { gain: 1, pan: 0, mute: false, solo: false };
       if (clip.isTrackMuted === true || config.mute || (hasSolo && !config.solo)) continue;
       audible = true;
       const voice = this.#active.get(id);
-      if (!isSupportedClip(clip) || voice === undefined || voice.trackGroup !== group ||
-          voice.key !== voiceKey(input.projectId, clip, config.sourceAssetId ?? clip.assetId)) return undefined;
+      if (
+        !isSupportedClip(clip) ||
+        voice === undefined ||
+        voice.trackGroup !== group ||
+        voice.key !== voiceKey(input.projectId, clip, config.sourceAssetId ?? clip.assetId)
+      )
+        return undefined;
     }
     return audible ? group : null;
   }
@@ -482,7 +602,12 @@ export class AudioLaneMonitor {
     }
   }
 
-  #createVoice(current: AudioLaneMonitorInput, currentClip: RootTimelineVideoClip, cached: CachedVoice, key: string): ActiveVoice {
+  #createVoice(
+    current: AudioLaneMonitorInput,
+    currentClip: RootTimelineVideoClip,
+    cached: CachedVoice,
+    key: string,
+  ): ActiveVoice {
     let source: AudioBufferSourceNode | undefined;
     let gain: GainNode | undefined;
     let pan: StereoPannerNode | undefined;
@@ -491,9 +616,15 @@ export class AudioLaneMonitor {
     let right: AnalyserNode | undefined;
     let voice: ActiveVoice | undefined;
     try {
-      const audioConfig = current.audio.clips[currentClip.id] ?? { gain: 1, pan: 0, mute: false, solo: false };
+      const audioConfig = current.audio.clips[currentClip.id] ?? {
+        gain: 1,
+        pan: 0,
+        mute: false,
+        solo: false,
+      };
       const currentHasSolo = this.#hasEligibleSolo(current);
-      const currentMaster = current.audio.buses.find((bus) => bus.id === 'master') ?? current.audio.buses[0];
+      const currentMaster =
+        current.audio.buses.find((bus) => bus.id === 'master') ?? current.audio.buses[0];
       source = current.context.createBufferSource();
       source.buffer = cached.buffer;
       gain = current.context.createGain();
@@ -511,22 +642,41 @@ export class AudioLaneMonitor {
         splitter.connect(right, 1);
       } catch {
         if (splitter !== undefined) {
-          try { pan.disconnect(splitter); } catch { /* A failed tap may not have been connected. */ }
-          try { splitter.disconnect(); } catch { /* Tap cleanup cannot stop audio. */ }
+          try {
+            pan.disconnect(splitter);
+          } catch {
+            /* A failed tap may not have been connected. */
+          }
+          try {
+            splitter.disconnect();
+          } catch {
+            /* Tap cleanup cannot stop audio. */
+          }
         }
-        try { left?.disconnect(); } catch { /* Tap cleanup cannot stop audio. */ }
-        try { right?.disconnect(); } catch { /* Tap cleanup cannot stop audio. */ }
+        try {
+          left?.disconnect();
+        } catch {
+          /* Tap cleanup cannot stop audio. */
+        }
+        try {
+          right?.disconnect();
+        } catch {
+          /* Tap cleanup cannot stop audio. */
+        }
         splitter = undefined;
       }
-      const meter = splitter !== undefined && left !== undefined && right !== undefined ? { splitter, left, right } : undefined;
+      const meter =
+        splitter !== undefined && left !== undefined && right !== undefined
+          ? { splitter, left, right }
+          : undefined;
       voice = {
-          key,
-          endUs: currentClip.startUs + currentClip.durationUs,
-          source,
-          gain,
-          pan,
-          ...(meter === undefined ? {} : { meter }),
-        };
+        key,
+        endUs: currentClip.startUs + currentClip.durationUs,
+        source,
+        gain,
+        pan,
+        ...(meter === undefined ? {} : { meter }),
+      };
       this.#routeVoice(voice, current, currentClip);
       this.#setMix(
         voice,
@@ -538,12 +688,36 @@ export class AudioLaneMonitor {
       );
       return voice;
     } catch (error) {
-      try { source?.disconnect(); } catch { /* Clean up partial construction. */ }
-      try { gain?.disconnect(); } catch { /* Clean up partial construction. */ }
-      try { pan?.disconnect(); } catch { /* Clean up partial construction. */ }
-      try { splitter?.disconnect(); } catch { /* Clean up partial construction. */ }
-      try { left?.disconnect(); } catch { /* Clean up partial construction. */ }
-      try { right?.disconnect(); } catch { /* Clean up partial construction. */ }
+      try {
+        source?.disconnect();
+      } catch {
+        /* Clean up partial construction. */
+      }
+      try {
+        gain?.disconnect();
+      } catch {
+        /* Clean up partial construction. */
+      }
+      try {
+        pan?.disconnect();
+      } catch {
+        /* Clean up partial construction. */
+      }
+      try {
+        splitter?.disconnect();
+      } catch {
+        /* Clean up partial construction. */
+      }
+      try {
+        left?.disconnect();
+      } catch {
+        /* Clean up partial construction. */
+      }
+      try {
+        right?.disconnect();
+      } catch {
+        /* Clean up partial construction. */
+      }
       if (voice !== undefined) this.#releaseVoiceGroup(voice);
       throw error;
     }
@@ -576,15 +750,38 @@ export class AudioLaneMonitor {
     input: AudioLaneMonitorInput,
   ): void {
     const group = active.trackGroup;
-    const bus = group === undefined ? undefined : input.audio.buses.find((item) => item.id === group.key);
-    const hasBoundTrack = input.audio.buses.some((item) => item.track !== undefined &&
-      input.timeline.compositions[item.track.compositionId]?.tracks.some((track) => track.id === item.track!.trackId));
-    const busSolo = hasBoundTrack && input.audio.buses.some((item) => item.solo && (item.track === undefined ||
-      input.timeline.compositions[item.track.compositionId]?.tracks.some((track) => track.id === item.track!.trackId)));
-    const audible = !trackMuted && !config.mute && (!hasSolo || config.solo) &&
-      (!busSolo || (bus ?? master)?.solo === true) && (group !== undefined || !master?.mute);
-    active.gain.gain.value = audible ? config.gain * (group === undefined ? (master?.gain ?? 1) : 1) : 0;
-    active.pan.pan.value = Math.max(-1, Math.min(1, config.pan + (group === undefined ? (master?.pan ?? 0) : 0)));
+    const bus =
+      group === undefined ? undefined : input.audio.buses.find((item) => item.id === group.key);
+    const hasBoundTrack = input.audio.buses.some(
+      (item) =>
+        item.track !== undefined &&
+        input.timeline.compositions[item.track.compositionId]?.tracks.some(
+          (track) => track.id === item.track!.trackId,
+        ),
+    );
+    const busSolo =
+      hasBoundTrack &&
+      input.audio.buses.some(
+        (item) =>
+          item.solo &&
+          (item.track === undefined ||
+            input.timeline.compositions[item.track.compositionId]?.tracks.some(
+              (track) => track.id === item.track!.trackId,
+            )),
+      );
+    const audible =
+      !trackMuted &&
+      !config.mute &&
+      (!hasSolo || config.solo) &&
+      (!busSolo || (bus ?? master)?.solo === true) &&
+      (group !== undefined || !master?.mute);
+    active.gain.gain.value = audible
+      ? config.gain * (group === undefined ? (master?.gain ?? 1) : 1)
+      : 0;
+    active.pan.pan.value = Math.max(
+      -1,
+      Math.min(1, config.pan + (group === undefined ? (master?.pan ?? 0) : 0)),
+    );
     if (group !== undefined && bus !== undefined) {
       group.gain.gain.value = bus.mute ? 0 : bus.gain;
       group.pan.pan.value = bus.pan;
@@ -593,25 +790,52 @@ export class AudioLaneMonitor {
     }
   }
 
-  #trackBus(input: AudioLaneMonitorInput, track: { readonly compositionId: string; readonly trackId: string }) {
+  #trackBus(
+    input: AudioLaneMonitorInput,
+    track: { readonly compositionId: string; readonly trackId: string },
+  ) {
     if (track.compositionId !== input.timeline.rootCompositionId) return undefined;
-    const buses = input.audio.buses.filter((bus) => bus.track?.compositionId === track.compositionId && bus.track.trackId === track.trackId);
-    if (buses.length !== 1 || buses[0]!.id === 'master' || input.audio.buses.filter((bus) => bus.id === buses[0]!.id).length !== 1) return undefined;
-    const target = input.timeline.compositions[track.compositionId]?.tracks.find((item) => item.id === track.trackId);
+    const buses = input.audio.buses.filter(
+      (bus) =>
+        bus.track?.compositionId === track.compositionId && bus.track.trackId === track.trackId,
+    );
+    if (
+      buses.length !== 1 ||
+      buses[0]!.id === 'master' ||
+      input.audio.buses.filter((bus) => bus.id === buses[0]!.id).length !== 1
+    )
+      return undefined;
+    const target = input.timeline.compositions[track.compositionId]?.tracks.find(
+      (item) => item.id === track.trackId,
+    );
     if (target === undefined) return undefined;
-    const ids = new Set(Object.values(input.timeline.compositions).flatMap((composition) => composition.tracks.flatMap((item) => item.clips.map((clip) => clip.id))));
-    if (input.audio.buses.some((bus) => bus.track === undefined &&
-      (bus.id === 'master' ? bus.inputs.some((id) => !ids.has(id)) : bus.inputs.length > 0))) return undefined;
+    const ids = new Set(
+      Object.values(input.timeline.compositions).flatMap((composition) =>
+        composition.tracks.flatMap((item) => item.clips.map((clip) => clip.id)),
+      ),
+    );
+    if (
+      input.audio.buses.some(
+        (bus) =>
+          bus.track === undefined &&
+          (bus.id === 'master' ? bus.inputs.some((id) => !ids.has(id)) : bus.inputs.length > 0),
+      )
+    )
+      return undefined;
     return buses[0];
   }
 
   #routeVoice(voice: ActiveVoice, input: AudioLaneMonitorInput, clip: RootTimelineVideoClip): void {
-    const bus = clip.sourceTrack === undefined ? undefined : this.#trackBus(input, clip.sourceTrack);
+    const bus =
+      clip.sourceTrack === undefined ? undefined : this.#trackBus(input, clip.sourceTrack);
     let group = bus === undefined ? undefined : this.#trackGroups.get(bus.id);
     if (bus !== undefined && group === undefined) {
       const created: AudioNode[] = [];
       try {
-        const own = <T extends AudioNode>(node: T): T => { created.push(node); return node; };
+        const own = <T extends AudioNode>(node: T): T => {
+          created.push(node);
+          return node;
+        };
         const gain = own(input.context.createGain());
         const pan = own(input.context.createStereoPanner());
         const masterGain = own(input.context.createGain());
@@ -622,11 +846,28 @@ export class AudioLaneMonitor {
         left.fftSize = right.fftSize = 2048;
         gain.connect(pan).connect(masterGain).connect(masterPan);
         connectPreviewMixSource(masterPan, input.output ?? input.context.destination);
-        pan.connect(splitter); splitter.connect(left, 0); splitter.connect(right, 1);
-        group = { key: bus.id, references: 0, gain, pan, masterGain, masterPan, splitter, left, right };
+        pan.connect(splitter);
+        splitter.connect(left, 0);
+        splitter.connect(right, 1);
+        group = {
+          key: bus.id,
+          references: 0,
+          gain,
+          pan,
+          masterGain,
+          masterPan,
+          splitter,
+          left,
+          right,
+        };
         this.#trackGroups.set(bus.id, group);
       } catch (error) {
-        for (const node of created) try { node.disconnect(); } catch { /* Best-effort cleanup. */ }
+        for (const node of created)
+          try {
+            node.disconnect();
+          } catch {
+            /* Best-effort cleanup. */
+          }
         throw error;
       }
     }
@@ -659,8 +900,13 @@ export class AudioLaneMonitor {
   #retireGroup(group: TrackGroup): void {
     if (this.#trackGroups.get(group.key) !== group) return;
     this.#trackGroups.delete(group.key);
-    group.gain.disconnect(); group.pan.disconnect(); group.masterGain.disconnect(); group.masterPan.disconnect();
-    group.splitter.disconnect(); group.left.disconnect(); group.right.disconnect();
+    group.gain.disconnect();
+    group.pan.disconnect();
+    group.masterGain.disconnect();
+    group.masterPan.disconnect();
+    group.splitter.disconnect();
+    group.left.disconnect();
+    group.right.disconnect();
   }
 
   #cacheVoice(key: string, voice: CachedVoice): void {
@@ -701,8 +947,13 @@ export class AudioLaneMonitor {
     for (const [clipId, active] of this.#active) this.#stop(clipId, active);
     for (const pending of this.#pending.values()) pending.controller.abort();
     for (const group of this.#trackGroups.values()) {
-      group.gain.disconnect(); group.pan.disconnect(); group.masterGain.disconnect(); group.masterPan.disconnect();
-      group.splitter.disconnect(); group.left.disconnect(); group.right.disconnect();
+      group.gain.disconnect();
+      group.pan.disconnect();
+      group.masterGain.disconnect();
+      group.masterPan.disconnect();
+      group.splitter.disconnect();
+      group.left.disconnect();
+      group.right.disconnect();
     }
     this.#trackGroups.clear();
   }

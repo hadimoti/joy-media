@@ -247,7 +247,13 @@ const lookInstancesAdapter: PersistenceAdapter<LookInstancesDocument, never> = {
 };
 
 // Shared with the fixture-only legacy recovery preflight; no session is opened.
-export { timelineAdapter, visualObjectAdapter, graphAdapter, artifactAdapter, lookInstancesAdapter };
+export {
+  timelineAdapter,
+  visualObjectAdapter,
+  graphAdapter,
+  artifactAdapter,
+  lookInstancesAdapter,
+};
 
 /**
  * Keeps the creative documents out of React state while still notifying the UI
@@ -699,7 +705,9 @@ export class EditorSession {
     },
   ): void {
     this.#assertPersistenceReady();
-    const expectedVisualSnapshot = this.#checkCompoundVisualPrecondition(parts.expectedVisualProject);
+    const expectedVisualSnapshot = this.#checkCompoundVisualPrecondition(
+      parts.expectedVisualProject,
+    );
     const prepared = this.#prepareCompound(parts);
     if (prepared.operations.length === 0) return;
     this.#commitPersistencePlans(prepared.persistencePlans);
@@ -734,7 +742,9 @@ export class EditorSession {
     if (this.agentIdempotency.getExecutionReceipt(execution.executionId) !== undefined)
       throw new Error(`JOY_CODE_EXECUTION_EXISTS: ${execution.executionId}`);
 
-    const expectedVisualSnapshot = this.#checkCompoundVisualPrecondition(parts.expectedVisualProject);
+    const expectedVisualSnapshot = this.#checkCompoundVisualPrecondition(
+      parts.expectedVisualProject,
+    );
     const prepared = this.#prepareCompound(parts);
     if (prepared.operations.length === 0)
       throw new Error(

@@ -42,47 +42,101 @@ export async function inspectSavedAsset(args: readonly string[], flags: CliFlags
       throw usageFailure('Use assets inspect <asset-id> --project <catalog-id>.');
 
     const database = flags.sqlitePath ?? getDefaultSqlitePath({ provision: false });
-    const folder = await openSelectedFolder(folderProfile(flags.sqlitePath).catalogPath, projectId, flags.projectFolder, 'read-only');
+    const folder = await openSelectedFolder(
+      folderProfile(flags.sqlitePath).catalogPath,
+      projectId,
+      flags.projectFolder,
+      'read-only',
+    );
     projectId = folder?.projectId ?? projectId;
     if (projectId === undefined) throw usageFailure('Choose a project ID or folder.');
     if (folder) {
       try {
-        const result = await withProjectFolderOperation(folder, projectId, false, db =>
+        const result = await withProjectFolderOperation(folder, projectId, false, (db) =>
           readSavedProjectHeadFromDatabase(db, projectId),
         );
         if (!result.ok)
-          throw new CommandFailure('PROJECT_FOLDER_' + result.code.toUpperCase().replaceAll('-', '_'), result.message);
+          throw new CommandFailure(
+            'PROJECT_FOLDER_' + result.code.toUpperCase().replaceAll('-', '_'),
+            result.message,
+          );
         const head = result.value;
-        if (!head) throw new CommandFailure('PROJECT_HEAD_NOT_FOUND', 'The saved project was not found.');
+        if (!head)
+          throw new CommandFailure('PROJECT_HEAD_NOT_FOUND', 'The saved project was not found.');
         if (flags.expectedRevision !== undefined && flags.expectedRevision !== head.revision) {
-          const message = 'The asset inspection revision changed. Open the current project and retry.';
-          if (flags.json) emitJson({ type: 'error', code: 'PROJECT_HEAD_STALE', currentRevision: head.revision, message });
+          const message =
+            'The asset inspection revision changed. Open the current project and retry.';
+          if (flags.json)
+            emitJson({
+              type: 'error',
+              code: 'PROJECT_HEAD_STALE',
+              currentRevision: head.revision,
+              message,
+            });
           else logStep('Project revision changed', head.revision);
           return 1;
         }
         if (!Object.hasOwn(head.bundle.visual.assets, id))
-          throw new CommandFailure('ASSET_NOT_FOUND', 'No asset in this saved project matches that ID.');
+          throw new CommandFailure(
+            'ASSET_NOT_FOUND',
+            'No asset in this saved project matches that ID.',
+          );
         const asset = head.bundle.visual.assets[id]!;
         let state: string = 'not-file-backed';
         if (!NON_FILE_ASSET_KINDS.has(asset.kind)) {
           const scratch = await mkdtemp(join(tmpdir(), 'joy-cli-folder-inspect-'));
           try {
-            const materialized = await materializeProjectFolderAsset(folder, {
-              id, kind: asset.kind, ...(asset.sha256 === undefined ? {} : { sha256: asset.sha256 }),
-              ...(asset.bytes === undefined ? {} : { bytes: asset.bytes }),
-            }, scratch);
+            const materialized = await materializeProjectFolderAsset(
+              folder,
+              {
+                id,
+                kind: asset.kind,
+                ...(asset.sha256 === undefined ? {} : { sha256: asset.sha256 }),
+                ...(asset.bytes === undefined ? {} : { bytes: asset.bytes }),
+              },
+              scratch,
+            );
             if (materialized.ok) {
-              try { state = 'verified'; } finally { await materialized.value.dispose(); }
-            } else state = materialized.code === 'missing' ? 'missing' : materialized.code === 'changed' ? 'changed' : 'unavailable';
-          } finally { await rm(scratch, { recursive: true, force: true }); }
+              try {
+                state = 'verified';
+              } finally {
+                await materialized.value.dispose();
+              }
+            } else
+              state =
+                materialized.code === 'missing'
+                  ? 'missing'
+                  : materialized.code === 'changed'
+                    ? 'changed'
+                    : 'unavailable';
+          } finally {
+            await rm(scratch, { recursive: true, force: true });
+          }
         }
-        const output = { version: 1, kind: 'asset-inspection', projectId, baseRevision: head.revision,
-          assetId: id, mediaKind: asset.kind, displayName: asset.displayName, state,
-          sha256: asset.sha256, bytes: asset.bytes, descriptor: asset.descriptor };
+        const output = {
+          version: 1,
+          kind: 'asset-inspection',
+          projectId,
+          baseRevision: head.revision,
+          assetId: id,
+          mediaKind: asset.kind,
+          displayName: asset.displayName,
+          state,
+          sha256: asset.sha256,
+          bytes: asset.bytes,
+          descriptor: asset.descriptor,
+        };
         if (flags.json) emitJson(output);
-        else { logStep('Asset', output.displayName); logStep('Media', output.mediaKind); logStep('Local original', state); logStep('Saved revision', head.revision); }
+        else {
+          logStep('Asset', output.displayName);
+          logStep('Media', output.mediaKind);
+          logStep('Local original', state);
+          logStep('Saved revision', head.revision);
+        }
         return 0;
-      } finally { await folder.close(); }
+      } finally {
+        await folder.close();
+      }
     }
     let head;
     try {

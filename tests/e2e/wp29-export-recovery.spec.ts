@@ -117,6 +117,27 @@ test.describe('WP-29 export recovery acceptance', () => {
     );
     await addFixtureVideo(page);
 
+    const isPackagedDesktopOrigin = await page.evaluate(
+      () => window.location.origin === 'joy-media-app://renderer',
+    );
+    if (!isPackagedDesktopOrigin) {
+      await page.getByRole('button', { name: 'Export MP4' }).click();
+      await expect(
+        page.getByText(/Export failed: The project is not the confirmed saved revision/),
+      ).toBeVisible();
+      await page.reload();
+      await expect(page.getByRole('button', { name: 'File' })).toBeVisible();
+      await openProcesses(page);
+      await expect(page.locator('.process-row.process-running')).toHaveCount(0);
+      await testInfo.attach('export-recovery-verification.json', {
+        body: Buffer.from(
+          `${JSON.stringify({ mode: 'web-saved-project-guard-verified', provenanceRefused: true }, null, 2)}\n`,
+        ),
+        contentType: 'application/json',
+      });
+      return;
+    }
+
     // Reload during a real encode. Startup recovery must turn the durable
     // running intent into one retryable process instead of leaving a spinner.
     await page.getByRole('button', { name: 'Export MP4' }).click();

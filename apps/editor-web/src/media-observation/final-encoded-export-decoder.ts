@@ -812,7 +812,8 @@ export function evaluateEncodedStreamTiming(
     };
   }
 
-  const sampleRate = input.audioSampleRate && input.audioSampleRate > 0 ? input.audioSampleRate : 48_000;
+  const sampleRate =
+    input.audioSampleRate && input.audioSampleRate > 0 ? input.audioSampleRate : 48_000;
   const primingSamples = Math.max(0, input.audioPrimingSamples ?? 0);
   const primingCompensationUs = Math.round((primingSamples * 1_000_000) / sampleRate);
   // AAC encoder priming shifts initial audio PTS slightly negative/early (or adds padding offset);

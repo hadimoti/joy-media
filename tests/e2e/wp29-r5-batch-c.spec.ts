@@ -79,14 +79,25 @@ async function downloadCaptionText(
   };
 }
 
-async function openEmptyCaptionTrack(page: Page, title: string): Promise<void> {
+async function openEmptyCaptionTrack(
+  page: Page,
+  title: string,
+  language: 'en-US' | 'fa-IR' = 'en-US',
+): Promise<void> {
   await openDisposableWorkspace(page, title);
   await openPanel(page, 'Captions');
+  if (language !== 'en-US') {
+    await page.getByLabel('New caption track language').selectOption(language);
+  }
   await page.getByRole('button', { name: 'Add caption track' }).click();
   await expect(page.locator('summary[aria-label="Caption track actions"]')).toBeVisible();
 }
 
-async function openVideoCaptionTrack(page: Page, title: string): Promise<void> {
+async function openVideoCaptionTrack(
+  page: Page,
+  title: string,
+  language: 'en-US' | 'fa-IR' = 'en-US',
+): Promise<void> {
   await openDisposableWorkspace(page, title);
   await openPanel(page, 'Assets');
   await page.getByRole('button', { name: 'Import media' }).first().click();
@@ -106,9 +117,16 @@ async function openVideoCaptionTrack(page: Page, title: string): Promise<void> {
   await expect(page.locator('.timeline-clip[data-clip-id]')).toHaveCount(1);
   await selectFirstTimelineClip(page);
   await openPanel(page, 'Captions');
+  if (language !== 'en-US') {
+    await page.getByLabel('New caption track language').selectOption(language);
+  }
   await page.getByRole('button', { name: 'Add caption track' }).click();
   await page.getByRole('tab', { name: 'Generate' }).click();
-  await expect(page.getByRole('button', { name: 'Generate English' })).toBeVisible();
+  await expect(
+    page.getByRole('button', {
+      name: language === 'fa-IR' ? 'Generate Persian' : 'Generate English',
+    }),
+  ).toBeVisible();
 }
 
 test.describe('WP-29 R5 batch C — captions', () => {
@@ -150,7 +168,7 @@ test.describe('WP-29 R5 batch C — captions', () => {
     page,
   }, testInfo) => {
     await openEmptyCaptionTrack(page, `R5-53-${testInfo.project.name}`);
-    await page.getByRole('button', { name: 'Add caption' }).click();
+    await page.getByRole('button', { name: 'Add caption', exact: true }).click();
 
     const rows = page.locator('.captions-panel .caption-row');
     const row = rows.first();
@@ -269,7 +287,7 @@ test.describe('WP-29 R5 batch C — captions', () => {
   test('[R5 CASE-56] imports Persian WebVTT, resolves RTL, and reports malformed cues', async ({
     page,
   }, testInfo) => {
-    await openEmptyCaptionTrack(page, `R5-56-${testInfo.project.name}`);
+    await openEmptyCaptionTrack(page, `R5-56-${testInfo.project.name}`, 'fa-IR');
     await uploadCaptionText(page, {
       name: 'wp29-persian-with-diagnostic.vtt',
       mimeType: 'text/vtt',
@@ -287,11 +305,12 @@ test.describe('WP-29 R5 batch C — captions', () => {
       ].join('\n'),
     });
 
-    const section = page.getByRole('region', { name: 'Captions en-US' });
+    const section = page.getByRole('region', { name: 'Captions fa-IR' });
     await expect(section.locator('.caption-row')).toHaveCount(1);
     await expect(section.locator('.caption-source')).toHaveValue('سلام، این یک آزمون است.');
+    await expect(section.locator('.caption-source')).toHaveAttribute('dir', 'rtl');
     await expect(section.locator('.caption-time')).toHaveAccessibleName('Seek to 0.50s');
-    await expect(section.locator('.caption-track-summary')).toContainText('en-USRTL');
+    await expect(section.locator('.caption-track-summary')).toContainText('fa-IRRTL');
     await expect(page.getByText('On import, 1 bad cue(s) were skipped.')).toBeVisible();
 
     await recordEvidence(testInfo, {
@@ -382,8 +401,9 @@ test.describe('WP-29 R5 batch C — captions', () => {
     expect(server.requests[0]!.fileBytes).toBeGreaterThan(0);
 
     server.failNext = true;
+    await page.getByRole('button', { name: 'Add caption track' }).click();
     await page.getByRole('tab', { name: 'Generate' }).click();
-    await page.getByRole('button', { name: 'Generate English' }).click();
+    await page.getByRole('button', { name: 'Generate English' }).last().click();
     await expect.poll(() => server.requests.length).toBe(2);
     await expect(page.locator('.captions-panel .joy-panel-note')).toContainText(
       'Live transcription could not process the selected media. The local Whisper server could not process the media. You can continue editing captions manually.',
@@ -416,7 +436,7 @@ test.describe('WP-29 R5 batch C — captions', () => {
   }, testInfo) => {
     const server = whisperServer;
     if (server === undefined) throw new Error('The local Whisper fixture server did not start');
-    await openVideoCaptionTrack(page, `R5-59-${testInfo.project.name}`);
+    await openVideoCaptionTrack(page, `R5-59-${testInfo.project.name}`, 'fa-IR');
     await page.getByRole('button', { name: 'Generate Persian' }).click();
     await page.getByRole('tab', { name: 'Transcript' }).click();
 

@@ -37,14 +37,19 @@ export interface DeformedBipedMeshResult {
 export function updateBipedRestPose(
   rig: BipedRigV1,
   jointEdits: Readonly<Record<string, BipedJointTransformEdit>>,
-  options: { readonly rebindInverseBind?: boolean; readonly nodes?: Readonly<Record<string, unknown>> } = {},
+  options: {
+    readonly rebindInverseBind?: boolean;
+    readonly nodes?: Readonly<Record<string, unknown>>;
+  } = {},
 ): BipedRigV1 {
   const originalIbms = computeBipedInverseBindMatrices(rig.joints);
   const editedJoints: BipedJointV1[] = rig.joints.map((joint) => {
     const edit = jointEdits[joint.id];
     const baseIbm = joint.inverseBindMatrix ?? originalIbms.get(joint.id)!;
     if (edit === undefined) {
-      return options.rebindInverseBind === true ? { ...joint } : { ...joint, inverseBindMatrix: baseIbm };
+      return options.rebindInverseBind === true
+        ? { ...joint }
+        : { ...joint, inverseBindMatrix: baseIbm };
     }
     return {
       ...joint,
@@ -140,8 +145,12 @@ export function deformBipedMeshLbs(
     const ny = hasNormals ? mesh.normals![vo + 1]! : 1;
     const nz = hasNormals ? mesh.normals![vo + 2]! : 0;
 
-    let dx = 0, dy = 0, dz = 0;
-    let dnx = 0, dny = 0, dnz = 0;
+    let dx = 0,
+      dy = 0,
+      dz = 0;
+    let dnx = 0,
+      dny = 0,
+      dnz = 0;
     for (const inf of rig.weights[v]!) {
       const m = skinMats.get(inf.jointId);
       if (m === undefined) continue;
@@ -210,7 +219,11 @@ export function updateSceneAnimationTrackKeys(
   }
   let replaced = false;
   const tracks = clip.tracks.map((track) => {
-    if (track.targetKind === targetKind && track.targetId === targetId && track.property === property) {
+    if (
+      track.targetKind === targetKind &&
+      track.targetId === targetId &&
+      track.property === property
+    ) {
       replaced = true;
       return {
         ...track,

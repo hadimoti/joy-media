@@ -9,9 +9,10 @@
  * will not produce (odd frame rates, hostile ids, corrupt durations).
  */
 import { spawn } from 'node:child_process';
-import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { expect } from 'vitest';
+import { createDefaultProject } from '../utils/project-loader.js';
 import {
   CLI_ROOT,
   describeRun,
@@ -100,16 +101,28 @@ function mustSucceed(result: RunResult, what: string): RunResult {
   return result;
 }
 
-/** `project create` + one `timeline add-clip` per clip, through the real CLI. */
+/** Seed a legacy SQLite timeline project + one `timeline add-clip` per clip, through the real CLI. */
 export async function buildProjectViaCli(
   sb: Sandbox,
   title: string,
   clips: readonly TimelineClipSpec[] = [],
 ): Promise<BuiltProject> {
-  const created = mustSucceed(await sb.run(['project', 'create', title]), 'project create');
-  const idMatch = /\((proj-[a-z0-9]+(?:-[a-z0-9]+)*)\)/.exec(created.out);
-  if (!idMatch) throw new Error(`could not find a project id in:${describeRun(created)}`);
-  const id = idMatch[1]!;
+  const seedFile = join(sb.home, '.seed-legacy-render.json');
+  writeFileSync(seedFile, JSON.stringify(createDefaultProject(title)), 'utf8');
+  let id: string;
+  try {
+    const imported = mustSucceed(
+      await sb.run(['project', 'import', seedFile, '--json']),
+      'project create',
+    );
+    id = imported.json<{ id: string }>().id;
+  } finally {
+    try {
+      unlinkSync(seedFile);
+    } catch {
+      /* already removed */
+    }
+  }
 
   const added: Array<TimelineClipSpec & { id: string; track: string }> = [];
   for (const clip of clips) {
@@ -262,10 +275,10 @@ export function stableManifest(
   return rest;
 }
 
-/** Events minus timestamps/timings, for "same render, same story" comparisons. */
+/** Events minus timestamps/timings/manifest digest, for "same render, same story" comparisons. */
 export function stableEvents(events: readonly RenderEventLine[]): unknown[] {
   return events.map((event) => {
-    const { ts: _ts, durationMs: _durationMs, ...rest } = event;
+    const { ts: _ts, durationMs: _durationMs, manifestSha256: _manifestSha256, ...rest } = event;
     return rest;
   });
 }

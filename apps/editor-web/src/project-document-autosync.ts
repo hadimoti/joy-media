@@ -98,7 +98,8 @@ export class ProjectDocumentAutosync {
     signal?: AbortSignal,
   ): Promise<ProjectDocumentBootstrapResult> {
     const generation = ++this.bootstrapGeneration;
-    const isCurrent = () => !this.stopped && !signal?.aborted && generation === this.bootstrapGeneration;
+    const isCurrent = () =>
+      !this.stopped && !signal?.aborted && generation === this.bootstrapGeneration;
     if (!isCurrent()) return { kind: 'cancelled' };
     let result: ProjectHydrationResult;
     try {

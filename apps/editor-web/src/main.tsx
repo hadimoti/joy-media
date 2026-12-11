@@ -14,7 +14,7 @@ import { bootstrapCleanProfileAgentPolicy } from './agent-policy-settings.js';
 try {
   const host = window.joyDesktop;
   const profileKind =
-    typeof host?.claimFreshAgentPolicy === 'function' ? 'managed-desktop' : 'clean-default';
+    typeof host?.claimFreshAgentPolicy === 'function' ? 'managed-desktop' : 'unverified-web';
   bootstrapCleanProfileAgentPolicy(window.localStorage, { profileKind, host });
 } catch {
   /* Storage denial never creates fresh authority. */

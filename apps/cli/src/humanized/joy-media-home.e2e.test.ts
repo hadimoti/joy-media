@@ -44,9 +44,12 @@ describe('JOY_MEDIA_HOME moves the project database', () => {
     const r = expectOk(
       await sb.run(['project', 'create', 'Kept at home', '--json'], { env: switched() }),
     );
-
-    expect(singleJson<{ sqlitePath: string }>(r).sqlitePath).toBe(expectedDb());
+    const created = singleJson<{ kind: string; projectId: string }>(r);
+    expect(created.kind).toBe('project-created');
     expect(existsSync(expectedDb()), describeRun(r)).toBe(true);
+    expect((await listProjects(sb, [], { env: switched() })).map((p) => p.id)).toContain(
+      created.projectId,
+    );
     expect(existsSync(appDataDb())).toBe(false);
     expect(existsSync(join(sb.joyDir, 'joy-media.sqlite3'))).toBe(false);
     expect(existsSync(defaultProjectDbPath(sb))).toBe(false);
@@ -62,30 +65,41 @@ describe('JOY_MEDIA_HOME moves the project database', () => {
 
   it('an explicit --sqlite-path still wins over JOY_MEDIA_HOME', async () => {
     const flagDb = sb.path('flag-data', 'flag.sqlite3');
+    const flagProjects = sb.path('flag-projects');
     mkdirSync(sb.path('flag-data'), { recursive: true });
+    mkdirSync(flagProjects, { recursive: true });
 
     const r = expectOk(
-      await sb.run(['project', 'create', 'Flagged', '--sqlite-path', flagDb, '--json'], {
-        env: switched(),
-      }),
+      await sb.run(
+        [
+          'project',
+          'create',
+          'Flagged',
+          '--sqlite-path',
+          flagDb,
+          '--projects-root',
+          flagProjects,
+          '--json',
+        ],
+        { env: switched() },
+      ),
     );
-
-    expect(singleJson<{ sqlitePath: string }>(r).sqlitePath).toBe(resolve(flagDb));
+    const created = singleJson<{ projectId: string }>(r);
     expect(existsSync(flagDb), describeRun(r)).toBe(true);
+    expect(
+      (await listProjects(sb, ['--sqlite-path', flagDb], { env: switched() })).map((p) => p.id),
+    ).toContain(created.projectId);
     expect(existsSync(expectedDb())).toBe(false);
   });
 
   it.skipIf(process.platform !== 'win32')(
     'a blank JOY_MEDIA_HOME is treated as unset and the APPDATA default applies',
     async () => {
-      const r = expectOk(
-        await sb.run(['project', 'create', 'Blank switch', '--json'], {
-          env: { JOY_MEDIA_HOME: '   ', APPDATA: fakeAppData },
-        }),
-      );
-
-      expect(singleJson<{ sqlitePath: string }>(r).sqlitePath).toBe(appDataDb());
+      const env = { JOY_MEDIA_HOME: '   ', APPDATA: fakeAppData };
+      const r = expectOk(await sb.run(['project', 'create', 'Blank switch', '--json'], { env }));
+      const created = singleJson<{ projectId: string }>(r);
       expect(existsSync(appDataDb())).toBe(true);
+      expect((await listProjects(sb, [], { env })).map((p) => p.id)).toContain(created.projectId);
     },
   );
 

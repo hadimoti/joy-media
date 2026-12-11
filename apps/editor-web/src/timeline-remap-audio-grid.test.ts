@@ -40,9 +40,7 @@ function fixture(direction: 'forward' | 'reverse') {
   const middle = {
     ...child,
     id: 'middle',
-    tracks: [
-      { ...child.tracks[0]!, clips: [makeCompositionClip('inner', 0, 900_000, 'child')] },
-    ],
+    tracks: [{ ...child.tracks[0]!, clips: [makeCompositionClip('inner', 0, 900_000, 'child')] }],
   };
   const root = withClips(base, 'track-0', [
     makeCompositionClip('first', 100_001, 550_000, 'middle', 200_000),
@@ -69,9 +67,9 @@ describe('projected remap audio sample grid prerequisite', () => {
           const grid = projectedRemapAudioGrid(leaf, rate);
           const endUs = leaf.startUs + leaf.durationUs;
           expect(grid.firstFrame).toBe(Math.ceil((leaf.startUs * rate) / 1_000_000));
-          expect(grid.endFrame).toBe(Math.ceil(endUs * rate / 1_000_000));
+          expect(grid.endFrame).toBe(Math.ceil((endUs * rate) / 1_000_000));
           for (let frame = grid.firstFrame; frame < grid.endFrame; frame++) {
-            const timeUs = Math.floor(frame * 1_000_000 / rate);
+            const timeUs = Math.floor((frame * 1_000_000) / rate);
             const evaluated = evaluateFrame(project, 'root', timeUs).frames.find(
               (entry) => entry.clipPath.join('/') === leaf.compositionPath.join('/'),
             );

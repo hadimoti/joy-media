@@ -37,7 +37,9 @@ function sameRegularFile(a: BigIntStats, b: BigIntStats): boolean {
 }
 
 function isErrno(error: unknown, code: string): boolean {
-  return typeof error === 'object' && error !== null && (error as NodeJS.ErrnoException).code === code;
+  return (
+    typeof error === 'object' && error !== null && (error as NodeJS.ErrnoException).code === code
+  );
 }
 
 function isPinnedDigest(digest: string | undefined): digest is string {
@@ -204,7 +206,11 @@ async function verifySingleModelEntry(
 
     const afterHandle = await handle.stat({ bigint: true });
     const afterLstat = await lstat(confined.path, { bigint: true });
-    if (afterLstat.isSymbolicLink() || !sameRegularFile(opened, afterHandle) || !sameRegularFile(opened, afterLstat)) {
+    if (
+      afterLstat.isSymbolicLink() ||
+      !sameRegularFile(opened, afterHandle) ||
+      !sameRegularFile(opened, afterLstat)
+    ) {
       return {
         ...base,
         state: 'unreadable',

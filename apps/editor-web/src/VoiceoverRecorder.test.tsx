@@ -16,7 +16,9 @@ it('does not request a microphone when the desktop authorization is refused', as
   const getUserMedia = vi.fn();
   vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
   (window as unknown as { joyDesktop: unknown }).joyDesktop = {
-    beginVoiceoverMicrophoneAccess: () => { throw new Error('Blocked recorder action'); },
+    beginVoiceoverMicrophoneAccess: () => {
+      throw new Error('Blocked recorder action');
+    },
     endVoiceoverMicrophoneAccess: vi.fn(),
   };
   const container = document.createElement('div');
@@ -207,7 +209,11 @@ it('warns about the take limit and reports an automatic stop', async () => {
     };
     const container = document.createElement('div');
     const root = createRoot(container);
-    await act(async () => root.render(<VoiceoverRecorder beginImport={() => owner as unknown as TimelinePickerBatch} />));
+    await act(async () =>
+      root.render(
+        <VoiceoverRecorder beginImport={() => owner as unknown as TimelinePickerBatch} />,
+      ),
+    );
     await act(async () => clickButton(container, 'Record voiceover'));
     expect(container.textContent).toContain('Maximum take: 60 seconds');
     await act(async () => vi.advanceTimersByTime(60_000));

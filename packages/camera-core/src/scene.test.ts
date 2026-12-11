@@ -300,7 +300,10 @@ describe('SCENE-02-T2: shared keyframed 3D camera projection & rig', () => {
     expect(ortho[5]).toBeCloseTo(1 / 5, 6);
     expect(ortho[15]).toBe(1);
     expect(
-      buildCameraProjectionMatrix({ projection: 'orthographic', orthoHeight: 10, near: 0.5, far: 50 }, 2),
+      buildCameraProjectionMatrix(
+        { projection: 'orthographic', orthoHeight: 10, near: 0.5, far: 50 },
+        2,
+      ),
     ).toEqual(ortho);
   });
 
@@ -376,7 +379,9 @@ describe('SCENE-02-T2: shared keyframed 3D camera projection & rig', () => {
     // Out-of-order re-evaluation matches identically
     expect(evaluateSceneCameraRigAtRationalFrame(doc, 60, rate, { aspect: 16 / 9 })).toEqual(f60);
     expect(evaluateSceneCameraRigAtRationalFrame(doc, 0, rate, { aspect: 16 / 9 })).toEqual(f0);
-    expect(evaluateSceneCameraRigAtSeconds(doc, 2, { aspect: 16 / 9 }).worldPosition).toEqual([2, 1, 6]);
+    expect(evaluateSceneCameraRigAtSeconds(doc, 2, { aspect: 16 / 9 }).worldPosition).toEqual([
+      2, 1, 6,
+    ]);
     expect(f30.worldPosition[0]).toBeCloseTo(1.001, 3);
     expect(f60.worldPosition[0]).toBeCloseTo(2, 3);
 

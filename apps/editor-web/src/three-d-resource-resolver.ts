@@ -129,7 +129,10 @@ export function createProjectSceneResourceResolver({
     byRelativePath.set(rel, existing === undefined ? file : null);
   }
 
-  const availableMetadata = new Map<string, { readonly bytes: number; readonly resolvedLocation: string }>();
+  const availableMetadata = new Map<
+    string,
+    { readonly bytes: number; readonly resolvedLocation: string }
+  >();
   for (const [rel, file] of byRelativePath.entries()) {
     if (file !== null) {
       availableMetadata.set(rel, { bytes: file.size, resolvedLocation: rel });
@@ -141,13 +144,22 @@ export function createProjectSceneResourceResolver({
 
   const assertStrictOfflineRelativePath = (url: string): string => {
     if (/^(?:https?|wss?|ftp|file):/i.test(url) || url.startsWith('//')) {
-      throw new Error(`Offline 3D resource resolver refused external network or file URI "${url}".`);
+      throw new Error(
+        `Offline 3D resource resolver refused external network or file URI "${url}".`,
+      );
     }
     if (normalizedPrefix !== undefined) {
       const cleaned = url.replaceAll('\\', '/').replace(/^\.\//, '');
-      if (cleaned.includes('/') && !cleaned.startsWith(normalizedPrefix) && /^[a-z0-9._-]+\//i.test(cleaned)) {
+      if (
+        cleaned.includes('/') &&
+        !cleaned.startsWith(normalizedPrefix) &&
+        /^[a-z0-9._-]+\//i.test(cleaned)
+      ) {
         // Cross-project check when caller passes a project-prefixed reference outside current projectPrefix
-        if (byRelativePath.get(cleaned) === undefined && classifySceneResourceUriRejection(cleaned) === null) {
+        if (
+          byRelativePath.get(cleaned) === undefined &&
+          classifySceneResourceUriRejection(cleaned) === null
+        ) {
           // Allow normal scene-relative paths like textures/a.png, refuse explicit foreign project roots
           const topDir = cleaned.split('/')[0]!;
           if (topDir.startsWith('project-') && `${topDir}/` !== normalizedPrefix) {
@@ -193,7 +205,9 @@ export function createProjectSceneResourceResolver({
       if (materialized !== undefined) {
         return { ok: true, url: materialized };
       }
-      const existingLoss = report.missingTextures.find((entry) => entry.expectedRelativePath === rel);
+      const existingLoss = report.missingTextures.find(
+        (entry) => entry.expectedRelativePath === rel,
+      );
       const missingLoss: SceneMissingTextureLoss = existingLoss ?? {
         materialId: 'unknown',
         slot: 'texture',

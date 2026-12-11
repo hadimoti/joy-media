@@ -76,4 +76,3 @@ export const SHORTCUT_REFERENCE: readonly ShortcutReferenceGroup[] = [
     ],
   },
 ];
-

@@ -62,7 +62,10 @@ describe('creative skill runner', () => {
   it('distinguishes an audible middle from a fully silent source', () => {
     expect(detectSilence(new Float32Array([0, 0, 0.5, 0, 0]), -40)).toEqual({
       silent: false,
-      silentRegions: [{ start: 0, end: 2 }, { start: 3, end: 5 }],
+      silentRegions: [
+        { start: 0, end: 2 },
+        { start: 3, end: 5 },
+      ],
     });
     expect(detectSilence(new Float32Array([0, 0, 0]), -40)).toEqual({
       silent: true,
@@ -383,8 +386,18 @@ describe('AI-05-T4 shot boundaries (OM4), silence rough-cut & sourced documentar
     const report = evaluateShotBoundaryDetection(detected.boundaries, expected, 2);
 
     expect(report.totalExpected).toBe(25);
-    expect(report.hardCutStats).toMatchObject({ expected: 20, matched: 20, precision: 1, recall: 1 });
-    expect(report.dissolveStats).toMatchObject({ expected: 5, matched: 5, precision: 1, recall: 1 });
+    expect(report.hardCutStats).toMatchObject({
+      expected: 20,
+      matched: 20,
+      precision: 1,
+      recall: 1,
+    });
+    expect(report.dissolveStats).toMatchObject({
+      expected: 5,
+      matched: 5,
+      precision: 1,
+      recall: 1,
+    });
     expect(report.precision).toBe(1);
     expect(report.recall).toBe(1);
     expect(report.falsePositives).toEqual([]);
@@ -487,8 +500,18 @@ describe('AI-05-T4 shot boundaries (OM4), silence rough-cut & sourced documentar
         assetId: 'asset-mill-01',
         assetDurationUs: 20_000_000,
         segments: [
-          { segmentId: 'seg-grain', topic: 'Stone mill grinding wheat', sourceInUs: 1_000_000, durationUs: 3_000_000 },
-          { segmentId: 'seg-knead', topic: 'Baker folding hydrated dough', sourceInUs: 6_000_000, durationUs: 2_500_000 },
+          {
+            segmentId: 'seg-grain',
+            topic: 'Stone mill grinding wheat',
+            sourceInUs: 1_000_000,
+            durationUs: 3_000_000,
+          },
+          {
+            segmentId: 'seg-knead',
+            topic: 'Baker folding hydrated dough',
+            sourceInUs: 6_000_000,
+            durationUs: 2_500_000,
+          },
         ],
       },
       {
@@ -501,8 +524,18 @@ describe('AI-05-T4 shot boundaries (OM4), silence rough-cut & sourced documentar
         assetId: 'asset-oven-02',
         assetDurationUs: 25_000_000,
         segments: [
-          { segmentId: 'seg-ignite', topic: 'Oak logs igniting dome', sourceInUs: 2_000_000, durationUs: 3_000_000 },
-          { segmentId: 'seg-bake', topic: '90-second blistered crust', sourceInUs: 10_000_000, durationUs: 3_500_000 },
+          {
+            segmentId: 'seg-ignite',
+            topic: 'Oak logs igniting dome',
+            sourceInUs: 2_000_000,
+            durationUs: 3_000_000,
+          },
+          {
+            segmentId: 'seg-bake',
+            topic: '90-second blistered crust',
+            sourceInUs: 10_000_000,
+            durationUs: 3_500_000,
+          },
         ],
       },
       {
@@ -515,19 +548,54 @@ describe('AI-05-T4 shot boundaries (OM4), silence rough-cut & sourced documentar
         assetId: 'asset-service-03',
         assetDurationUs: 18_000_000,
         segments: [
-          { segmentId: 'seg-basil', topic: 'Fresh basil & olive oil finish', sourceInUs: 1_500_000, durationUs: 2_000_000 },
-          { segmentId: 'seg-serve', topic: 'Table service evening rush', sourceInUs: 8_000_000, durationUs: 3_000_000 },
+          {
+            segmentId: 'seg-basil',
+            topic: 'Fresh basil & olive oil finish',
+            sourceInUs: 1_500_000,
+            durationUs: 2_000_000,
+          },
+          {
+            segmentId: 'seg-serve',
+            topic: 'Table service evening rush',
+            sourceInUs: 8_000_000,
+            durationUs: 3_000_000,
+          },
         ],
       },
     ] as const;
 
     const beats = [
-      { beatId: 'b1', title: 'Grain Foundation', sourceId: 'src-archive-flour', segmentId: 'seg-grain' },
-      { beatId: 'b2', title: 'Igniting the Hearth', sourceId: 'src-oven-fire', segmentId: 'seg-ignite' },
-      { beatId: 'b3', title: 'Hand Hydration', sourceId: 'src-archive-flour', segmentId: 'seg-knead' },
+      {
+        beatId: 'b1',
+        title: 'Grain Foundation',
+        sourceId: 'src-archive-flour',
+        segmentId: 'seg-grain',
+      },
+      {
+        beatId: 'b2',
+        title: 'Igniting the Hearth',
+        sourceId: 'src-oven-fire',
+        segmentId: 'seg-ignite',
+      },
+      {
+        beatId: 'b3',
+        title: 'Hand Hydration',
+        sourceId: 'src-archive-flour',
+        segmentId: 'seg-knead',
+      },
       { beatId: 'b4', title: 'Blister at 485C', sourceId: 'src-oven-fire', segmentId: 'seg-bake' },
-      { beatId: 'b5', title: 'Basil Garnish', sourceId: 'src-street-service', segmentId: 'seg-basil' },
-      { beatId: 'b6', title: 'Evening Table', sourceId: 'src-street-service', segmentId: 'seg-serve' },
+      {
+        beatId: 'b5',
+        title: 'Basil Garnish',
+        sourceId: 'src-street-service',
+        segmentId: 'seg-basil',
+      },
+      {
+        beatId: 'b6',
+        title: 'Evening Table',
+        sourceId: 'src-street-service',
+        segmentId: 'seg-serve',
+      },
     ] as const;
 
     const assembled = assembleSourcedDocumentaryRecipe({

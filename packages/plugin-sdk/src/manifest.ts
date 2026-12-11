@@ -181,10 +181,7 @@ export function validatePluginManifest(
   }
   const engineCompatibility =
     typeof value.id === 'string' && joyEngineRange !== undefined
-      ? checkEngineCompatibility(
-          { pluginId: value.id, joyEngineRange },
-          options.hostEngineVersion,
-        )
+      ? checkEngineCompatibility({ pluginId: value.id, joyEngineRange }, options.hostEngineVersion)
       : undefined;
   if (engineCompatibility !== undefined && !engineCompatibility.compatible) {
     issues.push(
@@ -480,10 +477,7 @@ function validateContributions(
           `contributes.${key}`,
         ),
       );
-    } else if (
-      key === 'scripts' &&
-      contribution.some((item) => !isPackagePath(item))
-    ) {
+    } else if (key === 'scripts' && contribution.some((item) => !isPackagePath(item))) {
       issues.push(
         issue(
           'plugin/contribution-invalid',

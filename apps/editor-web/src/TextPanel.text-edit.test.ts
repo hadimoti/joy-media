@@ -43,11 +43,18 @@ const textObject = (extra: Partial<VisualObjectV1> = {}): VisualObjectV1 =>
 describe('TextPanel text document edits', () => {
   it('preserves rich metadata and untouched runs for an edit inside one mixed-direction run', () => {
     const document = {
-      version: 1 as const, custom: { retained: true }, blocks: [
-        { id: 'fa', direction: 'rtl' as const, customBlock: 42, runs: [
-          { text: '\u200fسلام دنیا ', style: { highlightColor: '#ff0000' }, customRun: 'keep' },
-          { text: 'JOY\u200e', style: { fontWeight: 700 } },
-        ] },
+      version: 1 as const,
+      custom: { retained: true },
+      blocks: [
+        {
+          id: 'fa',
+          direction: 'rtl' as const,
+          customBlock: 42,
+          runs: [
+            { text: '\u200fسلام دنیا ', style: { highlightColor: '#ff0000' }, customRun: 'keep' },
+            { text: 'JOY\u200e', style: { fontWeight: 700 } },
+          ],
+        },
         { id: 'en', runs: [{ text: 'Hello' }] },
       ],
     };
@@ -55,11 +62,16 @@ describe('TextPanel text document edits', () => {
     const updated = textObjectWithDraftText!(object, '\u200fسلام دوست دنیا JOY\u200e\nHello');
     expect(updated.text).toBe('\u200fسلام دوست دنیا JOY\u200e\nHello');
     expect(updated.textDocument).toEqual({
-      ...document, blocks: [
-        { ...document.blocks[0], runs: [
-          { ...document.blocks[0]!.runs[0], text: '\u200fسلام دوست دنیا ' },
-          document.blocks[0]!.runs[1],
-        ] }, document.blocks[1],
+      ...document,
+      blocks: [
+        {
+          ...document.blocks[0],
+          runs: [
+            { ...document.blocks[0]!.runs[0], text: '\u200fسلام دوست دنیا ' },
+            document.blocks[0]!.runs[1],
+          ],
+        },
+        document.blocks[1],
       ],
     });
     expect(updated.textDocument!.blocks[0]!.runs[1]).toBe(document.blocks[0]!.runs[1]);
@@ -67,21 +79,35 @@ describe('TextPanel text document edits', () => {
   });
 
   it('deletes Unicode characters within one run without splitting surrogate pairs', () => {
-    const object = textObject({ textDocument: { version: 1, blocks: [{ id: 'b', runs: [
-      { text: 'فارسی 😀abc', style: { fontWeight: 700 } }, { text: ' END' },
-    ] }] } });
+    const object = textObject({
+      textDocument: {
+        version: 1,
+        blocks: [
+          {
+            id: 'b',
+            runs: [{ text: 'فارسی 😀abc', style: { fontWeight: 700 } }, { text: ' END' }],
+          },
+        ],
+      },
+    });
     const updated = textObjectWithDraftText!(object, 'فارسی abc END');
     expect(updated.textDocument!.blocks[0]!.runs).toEqual([
-      { text: 'فارسی abc', style: { fontWeight: 700 } }, { text: ' END' },
+      { text: 'فارسی abc', style: { fontWeight: 700 } },
+      { text: ' END' },
     ]);
     expect(() => textObjectWithDraftText!(object, 'فارسی \ud83dabc END')).toThrow();
   });
 
   it('rejects boundary insertions, cross-run edits and block separator edits without changing the object', () => {
-    const object = textObject({ textDocument: { version: 1, blocks: [
-      { id: 'a', runs: [{ text: 'سلام' }, { text: 'JOY' }] },
-      { id: 'b', runs: [{ text: 'Hello' }] },
-    ] } });
+    const object = textObject({
+      textDocument: {
+        version: 1,
+        blocks: [
+          { id: 'a', runs: [{ text: 'سلام' }, { text: 'JOY' }] },
+          { id: 'b', runs: [{ text: 'Hello' }] },
+        ],
+      },
+    });
     expect(() => textObjectWithDraftText!(object, 'سلام!JOY\nHello')).toThrow();
     expect(() => textObjectWithDraftText!(object, 'سلY\nHello')).toThrow();
     expect(() => textObjectWithDraftText!(object, 'سلامJOYHello')).toThrow();
@@ -89,17 +115,23 @@ describe('TextPanel text document edits', () => {
   });
 
   it('does not silently remove existing bidi controls from a changed draft', () => {
-    const object = textObject({ textDocument: { version: 1, blocks: [{ id: 'b', runs: [
-      { text: '\u200fسلام JOY\u200e', style: { fontWeight: 700 } },
-    ] }] } });
+    const object = textObject({
+      textDocument: {
+        version: 1,
+        blocks: [{ id: 'b', runs: [{ text: '\u200fسلام JOY\u200e', style: { fontWeight: 700 } }] }],
+      },
+    });
     expect(() => textObjectWithDraftText!(object, 'سلام JOY!')).toThrow();
     expect(object.textDocument!.blocks[0]!.runs[0]!.text).toBe('\u200fسلام JOY\u200e');
   });
 
   it('rejects deletion that could be attributed to either adjacent run', () => {
-    const object = textObject({ textDocument: { version: 1, blocks: [{ id: 'b', runs: [
-      { text: 'ab', style: { fontWeight: 700 } }, { text: 'bc' },
-    ] }] } });
+    const object = textObject({
+      textDocument: {
+        version: 1,
+        blocks: [{ id: 'b', runs: [{ text: 'ab', style: { fontWeight: 700 } }, { text: 'bc' }] }],
+      },
+    });
     expect(() => textObjectWithDraftText!(object, 'abc')).toThrow();
   });
 
@@ -117,10 +149,15 @@ describe('TextPanel text document edits', () => {
       textDocument: {
         version: 1,
         blocks: [
-          { id: 'fa', direction: 'rtl', align: 'start', runs: [
-            { text: '\u200fسلام ', style: { highlightColor: '#ff0000' } },
-            { text: 'JOY ۱۲۳\u200e', style: { fontWeight: 700 } },
-          ] },
+          {
+            id: 'fa',
+            direction: 'rtl',
+            align: 'start',
+            runs: [
+              { text: '\u200fسلام ', style: { highlightColor: '#ff0000' } },
+              { text: 'JOY ۱۲۳\u200e', style: { fontWeight: 700 } },
+            ],
+          },
           { id: 'en', direction: 'ltr', runs: [{ text: 'Hello' }] },
         ],
       },
@@ -132,7 +169,12 @@ describe('TextPanel text document edits', () => {
     if (node?.kind !== 'text') throw new Error('expected a text node');
     expect(node.text).toBe('\u200fسلام JOY ۱۲۳\u200e\nHello');
     expect(node.direction).toBe('rtl');
-    expect(node.spans?.map((span) => span.text)).toEqual(['\u200fسلام ', 'JOY ۱۲۳\u200e', '\n', 'Hello']);
+    expect(node.spans?.map((span) => span.text)).toEqual([
+      '\u200fسلام ',
+      'JOY ۱۲۳\u200e',
+      '\n',
+      'Hello',
+    ]);
     expect(node.spans?.[0]?.emphasis).toBe(true);
     expect(node.spans?.[1]?.fontWeight).toBe(700);
   });

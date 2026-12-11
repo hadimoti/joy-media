@@ -1,10 +1,4 @@
-export type TransferModality =
-  | 'frame'
-  | 'image'
-  | 'audio'
-  | 'video'
-  | 'text'
-  | 'reconstruction-3d';
+export type TransferModality = 'frame' | 'image' | 'audio' | 'video' | 'text' | 'reconstruction-3d';
 
 export type TransferPayloadKind = 'excerpt' | 'full-original' | 'reconstruction-3d';
 
@@ -193,8 +187,7 @@ export class TransferControlGuard {
       throw new Error('Full-original asset opt-in cannot specify an empty asset list.');
     }
     this.#allowFullOriginalMedia = true;
-    this.#optedInAssetIds =
-      input.assetIds !== undefined ? new Set(input.assetIds) : undefined;
+    this.#optedInAssetIds = input.assetIds !== undefined ? new Set(input.assetIds) : undefined;
   }
 
   revokeConsent(reason = 'User revoked transfer consent mid-run.'): void {
@@ -358,9 +351,13 @@ export class TransferControlGuard {
     const totalBytesSent = this.#records.reduce((sum, item) => sum + item.bytesSent, 0);
     const totalRemoteBytesSent = this.#records.reduce((sum, item) => sum + item.remoteBytesSent, 0);
     const reconstructionRemoteBytesSent = this.#records
-      .filter((item) => item.payloadKind === 'reconstruction-3d' || item.modality === 'reconstruction-3d')
+      .filter(
+        (item) => item.payloadKind === 'reconstruction-3d' || item.modality === 'reconstruction-3d',
+      )
       .reduce((sum, item) => sum + item.remoteBytesSent, 0);
-    const hostsContacted = [...new Set(this.#records.filter((r) => !r.localOnly).map((r) => r.host))];
+    const hostsContacted = [
+      ...new Set(this.#records.filter((r) => !r.localOnly).map((r) => r.host)),
+    ];
 
     return Object.freeze({
       runId: this.runId,
@@ -414,7 +411,9 @@ export interface RunUsageSummary {
 export class UsageLedgerConflictError extends Error {
   readonly code = 'IDEMPOTENCY_CONFLICT' as const;
   constructor(idempotencyKey: string) {
-    super(`Usage ledger idempotency key '${idempotencyKey}' was reused with a different request fingerprint.`);
+    super(
+      `Usage ledger idempotency key '${idempotencyKey}' was reused with a different request fingerprint.`,
+    );
     this.name = 'UsageLedgerConflictError';
   }
 }
@@ -471,15 +470,11 @@ export class AgentRunUsageLedger {
     readonly outcome: UsageLedgerEntry['outcome'];
     readonly now?: string;
   }): UsageLedgerEntry {
-    if (
-      !Number.isFinite(input.estimatedCostUsd) ||
-      input.estimatedCostUsd < 0
-    ) {
+    if (!Number.isFinite(input.estimatedCostUsd) || input.estimatedCostUsd < 0) {
       throw new RangeError('estimatedCostUsd must be a non-negative finite number.');
     }
     const key = entryKey(input.runId, input.idempotencyKey);
-    const billable =
-      input.routeKind === 'paid' && input.outcome !== 'skipped-disabled';
+    const billable = input.routeKind === 'paid' && input.outcome !== 'skipped-disabled';
     const effectiveCost = billable ? input.estimatedCostUsd : 0;
     const fingerprint = `${input.connectionId}|${input.routeKind}|${input.capability}|${input.modelId}|${effectiveCost.toFixed(6)}`;
     const now = input.now ?? new Date().toISOString();
@@ -531,7 +526,9 @@ export class AgentRunUsageLedger {
     const totalAttempts = records.reduce((sum, item) => sum + item.attempts, 0);
     const retryAttempts = records.reduce((sum, item) => sum + item.retryAttempts, 0);
     const estimatedCostUsd = Number(
-      records.reduce((sum, item) => sum + (item.billable ? item.estimatedCostUsd : 0), 0).toFixed(6),
+      records
+        .reduce((sum, item) => sum + (item.billable ? item.estimatedCostUsd : 0), 0)
+        .toFixed(6),
     );
 
     return Object.freeze({

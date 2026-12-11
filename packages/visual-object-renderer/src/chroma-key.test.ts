@@ -10,11 +10,23 @@ it('exposes green and blue and matches independent FFmpeg key samples with sourc
     { screen: 'blue', input: [0, 255, 0, 127], expected: [0, 255, 0, 127] },
   ] as const;
   for (const sample of cases) {
-    const effects = evaluateEffectInstances([{ id: 'key', effectId: 'chroma-key', enabled: true,
-      params: { screen: sample.screen, similarity: 0.1, blend: 0.22, spill: 0.7 } }], 0, undefined);
+    const effects = evaluateEffectInstances(
+      [
+        {
+          id: 'key',
+          effectId: 'chroma-key',
+          enabled: true,
+          params: { screen: sample.screen, similarity: 0.1, blend: 0.22, spill: 0.7 },
+        },
+      ],
+      0,
+      undefined,
+    );
     expect(effects?.[0]?.params.screen).toBe(sample.screen === 'blue' ? 1 : 0);
     const pixels = Uint8Array.from(sample.input);
     expect(applyHeadlessEffects(pixels, 1, 1, effects)[0]?.status).toBe('applied');
-    sample.expected.forEach((value, index) => expect(Math.abs(pixels[index]! - value)).toBeLessThanOrEqual(1));
+    sample.expected.forEach((value, index) =>
+      expect(Math.abs(pixels[index]! - value)).toBeLessThanOrEqual(1),
+    );
   }
 });

@@ -7,7 +7,11 @@ vi.mock('./commands/edit-cmd.js', async (importOriginal) => {
   return {
     ...actual,
     handleFolderAwareEdit: vi.fn(async (...args: Parameters<typeof actual.handleFolderAwareEdit>) =>
-      reportFailure(new CommandFailure('EDIT_TARGET_MISSING', 'The saved track is unavailable.', 2), Boolean(args[1].json), 'edit'),
+      reportFailure(
+        new CommandFailure('EDIT_TARGET_MISSING', 'The saved track is unavailable.', 2),
+        Boolean(args[1].json),
+        'edit',
+      ),
     ),
   };
 });
@@ -22,13 +26,28 @@ describe('missing edit target output', () => {
       return true;
     });
     try {
-      const exit = await runCli(['edit', 'prepare', 'track.setSolo', '--format', format, '--request-id', 'target-test']);
-      const frames = output.join('').trim().split('\n').map((line) => JSON.parse(line));
+      const exit = await runCli([
+        'edit',
+        'prepare',
+        'track.setSolo',
+        '--format',
+        format,
+        '--request-id',
+        'target-test',
+      ]);
+      const frames = output
+        .join('')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line));
       expect(exit).toBe(2);
       expect(frames).toHaveLength(format === 'ndjson' ? 2 : 1);
       if (format === 'ndjson') expect(frames[0]).toMatchObject({ type: 'started', sequence: 1 });
       expect(frames.at(-1)).toMatchObject({
-        command: 'edit prepare', requestId: 'target-test', ok: false, exitCode: 2,
+        command: 'edit prepare',
+        requestId: 'target-test',
+        ok: false,
+        exitCode: 2,
         error: { code: 'EDIT_TARGET_MISSING', retryable: false },
         ...(format === 'ndjson' ? { type: 'failed', sequence: 2 } : {}),
       });
@@ -48,7 +67,9 @@ describe('missing edit target output', () => {
       const exit = await runCli(['edit', 'prepare', 'track.setSolo', '--json']);
       expect(exit).toBe(2);
       expect(JSON.parse(output.join(''))).toEqual({
-        type: 'error', code: 'EDIT_TARGET_MISSING', message: 'The saved track is unavailable.',
+        type: 'error',
+        code: 'EDIT_TARGET_MISSING',
+        message: 'The saved track is unavailable.',
       });
     } finally {
       stderr.mockRestore();

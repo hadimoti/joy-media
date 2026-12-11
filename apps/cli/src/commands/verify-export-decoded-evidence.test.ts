@@ -1,26 +1,34 @@
 import { describe, expect, it } from 'vitest';
-import {
-  evaluateMasterDeliveryCertification,
-  isVerificationReport,
-} from './verify-export-cmd.js';
+import { evaluateMasterDeliveryCertification, isVerificationReport } from './verify-export-cmd.js';
 
 describe('decoded video report evidence', () => {
   const track = { codec: 'h264', width: 640, height: 360, decodedFrames: 1, frameRate: 1 };
   const report = {
-    container: 'mp4', durationUs: 1_000_000, videoTrackCount: 1, decodedVideoFrames: 1,
-    videoTracks: [track], audioTrackCount: 0, decodedAudioFrames: 0, audioTracks: [],
+    container: 'mp4',
+    durationUs: 1_000_000,
+    videoTrackCount: 1,
+    decodedVideoFrames: 1,
+    videoTracks: [track],
+    audioTrackCount: 0,
+    decodedAudioFrames: 0,
+    audioTracks: [],
   };
 
   it('accepts legacy and valid decoded-frame dimensions', () => {
     expect(isVerificationReport(report)).toBe(true);
-    expect(isVerificationReport({ ...report, videoTracks: [
-      { ...track, firstDecodedFrame: { width: 320, height: 180 } },
-    ] })).toBe(true);
+    expect(
+      isVerificationReport({
+        ...report,
+        videoTracks: [{ ...track, firstDecodedFrame: { width: 320, height: 180 } }],
+      }),
+    ).toBe(true);
   });
 
   it('rejects malformed decoded-frame dimensions', () => {
     for (const firstDecodedFrame of [{ width: 0, height: 180 }, { width: 320 }, null]) {
-      expect(isVerificationReport({ ...report, videoTracks: [{ ...track, firstDecodedFrame }] })).toBe(false);
+      expect(
+        isVerificationReport({ ...report, videoTracks: [{ ...track, firstDecodedFrame }] }),
+      ).toBe(false);
     }
   });
 
@@ -53,17 +61,13 @@ describe('decoded video report evidence', () => {
       reasonCode: 'EXCERPT_CANNOT_CERTIFY_MASTER',
     });
 
-    expect(
-      evaluateMasterDeliveryCertification({ ...validBase, excerptOnly: true }),
-    ).toMatchObject({
+    expect(evaluateMasterDeliveryCertification({ ...validBase, excerptOnly: true })).toMatchObject({
       certified: false,
       deliveryTier: 'workprint-only',
       reasonCode: 'EXCERPT_CANNOT_CERTIFY_MASTER',
     });
 
-    expect(
-      evaluateMasterDeliveryCertification({ ...validBase, revision: 'rev-3' }),
-    ).toMatchObject({
+    expect(evaluateMasterDeliveryCertification({ ...validBase, revision: 'rev-3' })).toMatchObject({
       certified: false,
       deliveryTier: 'rejected',
       reasonCode: 'STALE_REVISION',
@@ -78,9 +82,7 @@ describe('decoded video report evidence', () => {
     });
 
     const { sha256: _omittedSha, ...withoutSha256 } = validBase;
-    expect(
-      evaluateMasterDeliveryCertification(withoutSha256),
-    ).toMatchObject({
+    expect(evaluateMasterDeliveryCertification(withoutSha256)).toMatchObject({
       certified: false,
       deliveryTier: 'rejected',
       reasonCode: 'MISSING_ARTIFACT_SHA256',

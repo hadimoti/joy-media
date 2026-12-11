@@ -32,13 +32,15 @@ function splitRootList(raw: string): string[] {
     .filter((entry) => entry.length > 0);
 }
 
-export function resolveMcpHostOptions(overrides: {
-  readonly sqlitePath?: string | undefined;
-  readonly projectsRoot?: string | undefined;
-  readonly outputRoot?: string | undefined;
-  readonly allowedProjectRoots?: readonly string[] | undefined;
-  readonly allowedOutputRoots?: readonly string[] | undefined;
-} = {}): JoyStdioMcpHostOptions {
+export function resolveMcpHostOptions(
+  overrides: {
+    readonly sqlitePath?: string | undefined;
+    readonly projectsRoot?: string | undefined;
+    readonly outputRoot?: string | undefined;
+    readonly allowedProjectRoots?: readonly string[] | undefined;
+    readonly allowedOutputRoots?: readonly string[] | undefined;
+  } = {},
+): JoyStdioMcpHostOptions {
   const projectRoots = overrides.allowedProjectRoots
     ? [...overrides.allowedProjectRoots]
     : overrides.projectsRoot !== undefined
@@ -78,7 +80,9 @@ export function parseMcpCliArgs(args: readonly string[]): JoyStdioMcpHostOptions
     if (arg === '--projects-root') {
       const value = args[++i];
       if (value === undefined || value.trim().length === 0) {
-        throw new Error('Usage: joy-media mcp [--projects-root <dir>] [--output-root <dir>] [--sqlite-path <file>]');
+        throw new Error(
+          'Usage: joy-media mcp [--projects-root <dir>] [--output-root <dir>] [--sqlite-path <file>]',
+        );
       }
       projectRoots.push(...splitRootList(value));
       continue;
@@ -86,7 +90,9 @@ export function parseMcpCliArgs(args: readonly string[]): JoyStdioMcpHostOptions
     if (arg.startsWith('--projects-root=')) {
       const value = arg.slice('--projects-root='.length);
       if (value.trim().length === 0) {
-        throw new Error('Usage: joy-media mcp [--projects-root <dir>] [--output-root <dir>] [--sqlite-path <file>]');
+        throw new Error(
+          'Usage: joy-media mcp [--projects-root <dir>] [--output-root <dir>] [--sqlite-path <file>]',
+        );
       }
       projectRoots.push(...splitRootList(value));
       continue;
@@ -94,7 +100,9 @@ export function parseMcpCliArgs(args: readonly string[]): JoyStdioMcpHostOptions
     if (arg === '--output-root') {
       const value = args[++i];
       if (value === undefined || value.trim().length === 0) {
-        throw new Error('Usage: joy-media mcp [--projects-root <dir>] [--output-root <dir>] [--sqlite-path <file>]');
+        throw new Error(
+          'Usage: joy-media mcp [--projects-root <dir>] [--output-root <dir>] [--sqlite-path <file>]',
+        );
       }
       outputRoots.push(...splitRootList(value));
       continue;
@@ -102,7 +110,9 @@ export function parseMcpCliArgs(args: readonly string[]): JoyStdioMcpHostOptions
     if (arg.startsWith('--output-root=')) {
       const value = arg.slice('--output-root='.length);
       if (value.trim().length === 0) {
-        throw new Error('Usage: joy-media mcp [--projects-root <dir>] [--output-root <dir>] [--sqlite-path <file>]');
+        throw new Error(
+          'Usage: joy-media mcp [--projects-root <dir>] [--output-root <dir>] [--sqlite-path <file>]',
+        );
       }
       outputRoots.push(...splitRootList(value));
       continue;
@@ -110,7 +120,9 @@ export function parseMcpCliArgs(args: readonly string[]): JoyStdioMcpHostOptions
     if (arg === '--sqlite-path') {
       const value = args[++i];
       if (value === undefined || value.trim().length === 0) {
-        throw new Error('Usage: joy-media mcp [--projects-root <dir>] [--output-root <dir>] [--sqlite-path <file>]');
+        throw new Error(
+          'Usage: joy-media mcp [--projects-root <dir>] [--output-root <dir>] [--sqlite-path <file>]',
+        );
       }
       sqlitePath = value;
       continue;
@@ -118,12 +130,16 @@ export function parseMcpCliArgs(args: readonly string[]): JoyStdioMcpHostOptions
     if (arg.startsWith('--sqlite-path=')) {
       const value = arg.slice('--sqlite-path='.length);
       if (value.trim().length === 0) {
-        throw new Error('Usage: joy-media mcp [--projects-root <dir>] [--output-root <dir>] [--sqlite-path <file>]');
+        throw new Error(
+          'Usage: joy-media mcp [--projects-root <dir>] [--output-root <dir>] [--sqlite-path <file>]',
+        );
       }
       sqlitePath = value;
       continue;
     }
-    throw new Error('Usage: joy-media mcp [--projects-root <dir>] [--output-root <dir>] [--sqlite-path <file>]');
+    throw new Error(
+      'Usage: joy-media mcp [--projects-root <dir>] [--output-root <dir>] [--sqlite-path <file>]',
+    );
   }
 
   return resolveMcpHostOptions({

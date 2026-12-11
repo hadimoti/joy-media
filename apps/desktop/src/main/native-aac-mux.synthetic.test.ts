@@ -6,12 +6,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { muxNativeAac, NATIVE_AAC_UNAVAILABLE } from './native-aac-mux.js';
 
 vi.mock('node:child_process', async (original) => ({
-  ...await original<typeof NodeChildProcess>(),
+  ...(await original<typeof NodeChildProcess>()),
   spawn: vi.fn(),
 }));
 vi.mock('node:fs', async (original) => ({
-  ...await original<typeof NodeFs>(),
-  lstatSync: vi.fn(() => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); }),
+  ...(await original<typeof NodeFs>()),
+  lstatSync: vi.fn(() => {
+    throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+  }),
 }));
 
 class FakeEncoder extends EventEmitter {
@@ -32,8 +34,16 @@ function start(child: FakeEncoder) {
   vi.mocked(spawn).mockReturnValue(child as unknown as ChildProcess);
   const controller = new AbortController();
   const outcome = muxNativeAac(
-    '/synthetic/video', '/synthetic/audio', '/synthetic/output', 48000, 128000, controller.signal,
-  ).then(() => undefined, (error: unknown) => error);
+    '/synthetic/video',
+    '/synthetic/audio',
+    '/synthetic/output',
+    48000,
+    128000,
+    controller.signal,
+  ).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
   return { controller, outcome };
 }
 
@@ -67,7 +77,8 @@ describe('synthetic native AAC process ownership', () => {
   });
 
   it.each(['exit', 'signal'] as const)(
-    'never escalates after its leader exits by %s', async (exit) => {
+    'never escalates after its leader exits by %s',
+    async (exit) => {
       const child = new FakeEncoder();
       const { controller, outcome } = start(child);
       controller.abort();
@@ -87,19 +98,26 @@ describe('synthetic native AAC process ownership', () => {
     const { outcome } = start(child);
     child.close(0);
     await vi.advanceTimersByTimeAsync(4000);
-    expect(await outcome).toMatchObject({ message: 'Native AAC encoder process cleanup could not be confirmed.' });
+    expect(await outcome).toMatchObject({
+      message: 'Native AAC encoder process cleanup could not be confirmed.',
+    });
     expect(process.kill).not.toHaveBeenCalledWith(-42138, 'SIGKILL');
   });
 
-  it.each([0, 1, -5, 1.5, NaN, Infinity, process.pid])('fails closed for unsafe group identifier %s', async (pid) => {
-    const child = new FakeEncoder();
-    child.pid = pid;
-    const { controller, outcome } = start(child);
-    controller.abort();
-    child.close(null);
-    expect(await outcome).toMatchObject({ message: 'Native AAC encoder process cleanup could not be confirmed.' });
-    expect(process.kill).not.toHaveBeenCalled();
-  });
+  it.each([0, 1, -5, 1.5, NaN, Infinity, process.pid])(
+    'fails closed for unsafe group identifier %s',
+    async (pid) => {
+      const child = new FakeEncoder();
+      child.pid = pid;
+      const { controller, outcome } = start(child);
+      controller.abort();
+      child.close(null);
+      expect(await outcome).toMatchObject({
+        message: 'Native AAC encoder process cleanup could not be confirmed.',
+      });
+      expect(process.kill).not.toHaveBeenCalled();
+    },
+  );
 
   it('turns signalling errors into unconfirmed cleanup', async () => {
     vi.mocked(process.kill).mockImplementation((_pid, signal) => {
@@ -109,7 +127,9 @@ describe('synthetic native AAC process ownership', () => {
     const { controller, outcome } = start(child);
     controller.abort();
     child.close(null);
-    expect(await outcome).toMatchObject({ message: 'Native AAC encoder process cleanup could not be confirmed.' });
+    expect(await outcome).toMatchObject({
+      message: 'Native AAC encoder process cleanup could not be confirmed.',
+    });
   });
 
   it('turns escalation errors into unconfirmed cleanup', async () => {
@@ -123,7 +143,9 @@ describe('synthetic native AAC process ownership', () => {
     controller.abort();
     await vi.advanceTimersByTimeAsync(2000);
     child.close(null);
-    expect(await outcome).toMatchObject({ message: 'Native AAC encoder process cleanup could not be confirmed.' });
+    expect(await outcome).toMatchObject({
+      message: 'Native AAC encoder process cleanup could not be confirmed.',
+    });
   });
 
   it('keeps missing-encoder guidance when spawn fails before a process exists', async () => {
@@ -141,7 +163,9 @@ describe('synthetic native AAC process ownership', () => {
     child.pid = undefined;
     const { outcome } = start(child);
     child.close(0);
-    expect(await outcome).toMatchObject({ message: 'Native AAC encoder process cleanup could not be confirmed.' });
+    expect(await outcome).toMatchObject({
+      message: 'Native AAC encoder process cleanup could not be confirmed.',
+    });
     expect(process.kill).not.toHaveBeenCalled();
   });
 });

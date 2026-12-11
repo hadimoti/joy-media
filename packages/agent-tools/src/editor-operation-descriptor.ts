@@ -800,7 +800,9 @@ export function listJoyPreparedCliOperations(): readonly {
   readonly usage: string;
 }[] {
   const descriptor = createJoyEditorOperationDescriptor();
-  const nativeArguments = new Map<string, string>(NATIVE_ONLY_CLI.map(({ id, args }) => [id, args]));
+  const nativeArguments = new Map<string, string>(
+    NATIVE_ONLY_CLI.map(({ id, args }) => [id, args]),
+  );
   return [...descriptor.operations, ...descriptor.nativeOnlyCli].flatMap(({ id, preparedCli }) => {
     if (preparedCli?.terminalStudio !== 'listed') return [];
     const usage = STUDIO_PREPARED_CLI[id]?.args ?? nativeArguments.get(id);

@@ -42,14 +42,16 @@ describe('App asset timeline integrity contract', () => {
 
   it('uses one drop handler and keeps Media drops off the timeline', () => {
     const handlerStart = appSource.indexOf('const handleDroppedFiles =');
-    const handlerEnd = appSource.indexOf("\n    if (api.id === 'timeline')", handlerStart);
+    const handlerEnd = appSource.indexOf('\n    const beginPickerBatch =', handlerStart);
     const handler = appSource.slice(handlerStart, handlerEnd);
 
     expect(handlerStart).toBeGreaterThanOrEqual(0);
     expect(handlerEnd).toBeGreaterThan(handlerStart);
-    expect(handler).toContain("target.surface !== 'media' && composition !== undefined");
-    expect(handler).toContain('if (!shouldPlace) continue;');
-    expect(handler).toContain("target.surface === 'media'");
+    expect(handler).toContain(
+      "beginScopedImport(new AbortController(), target.surface !== 'media', true)",
+    );
+    expect(handler).toContain("if (target.surface === 'media')");
+    expect(handler).toContain('const composition = currentImportComposition(scope);');
     expect(appSource.match(/const handleDroppedFiles =/g)).toHaveLength(1);
     expect(appSource).toContain('onImportFiles={handleDroppedFiles}');
     expect(appSource).toContain(
@@ -63,25 +65,22 @@ describe('App asset timeline integrity contract', () => {
 
   it('uses renderer File imports only without a desktop bridge and reports a desktop miss', () => {
     const handlerStart = appSource.indexOf('const handleDroppedFiles =');
-    const handlerEnd = appSource.indexOf("\n    if (api.id === 'timeline')", handlerStart);
+    const handlerEnd = appSource.indexOf('\n    const beginPickerBatch =', handlerStart);
     const handler = appSource.slice(handlerStart, handlerEnd);
-    const fallbackStart = handler.indexOf('} else if (!isDesktopHost()) {');
+    const fallbackStart = handler.indexOf(
+      '} else if (scope.folderTarget === undefined && !isDesktopHost()) {',
+    );
     const failureStart = handler.indexOf('} else {', fallbackStart);
 
     expect(fallbackStart).toBeGreaterThanOrEqual(0);
     expect(failureStart).toBeGreaterThan(fallbackStart);
-    expect(handler.slice(fallbackStart, fallbackStart + 180)).toContain(
-      'Renderer File imports are a browser-only fallback.',
-    );
     expect(handler.slice(fallbackStart, failureStart)).toContain(
       'const asset = await importMediaFile({',
     );
     expect(handler.match(/importMediaFile\(/g)).toHaveLength(1);
     expect(handler.slice(failureStart)).toContain(
-      "message: 'Desktop dropped-file import is unavailable.',",
+      "throw new Error('Desktop dropped-file import unavailable; no browser fallback.');",
     );
-    expect(handler).toContain(
-      "context.showToast(`Failed to import ${failure.displayName}: ${failure.message}`, 'error');",
-    );
+    expect(handler).toContain("'Failed to import ' + failure.displayName + ': ' + failure.message");
   });
 });

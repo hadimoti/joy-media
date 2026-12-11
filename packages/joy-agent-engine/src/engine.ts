@@ -249,7 +249,9 @@ export class JoyAgentEngine {
       guard,
       abortSignal,
       isFenced,
-      ...(this.options.stageLimitMs === undefined ? {} : { stageLimitMs: this.options.stageLimitMs }),
+      ...(this.options.stageLimitMs === undefined
+        ? {}
+        : { stageLimitMs: this.options.stageLimitMs }),
       ...(this.options.onToolDispatch === undefined
         ? {}
         : { onToolDispatch: this.options.onToolDispatch }),

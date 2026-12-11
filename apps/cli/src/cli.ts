@@ -16,10 +16,7 @@ import { isTransitionOperationKind } from './commands/transition-edit.js';
 import { ConfigFileError, migrateLegacyProviders } from './utils/config.js';
 import { handleProjectCommand } from './commands/project-cmd.js';
 import { handleQcCommand } from './commands/qc-cmd.js';
-import {
-  handleRenderCommand,
-  handleRenderHeadlessProjectCommand,
-} from './commands/render-cmd.js';
+import { handleRenderCommand, handleRenderHeadlessProjectCommand } from './commands/render-cmd.js';
 import { handleRenderJobCommand } from './commands/render-jobs.js';
 import { handleTimelineCommand } from './commands/timeline-cmd.js';
 import { handleFolderAwareTimelineQuery } from './commands/saved-timeline-query.js';
@@ -54,7 +51,12 @@ import {
 import { CLI_VERSION } from './version.js';
 export { CLI_VERSION } from './version.js';
 
-import { handleRenderBusCommand, handleRenderEncodeCommand, handleRenderGifCommand, handleRenderSequenceCommand } from './commands/render-encode.js';
+import {
+  handleRenderBusCommand,
+  handleRenderEncodeCommand,
+  handleRenderGifCommand,
+  handleRenderSequenceCommand,
+} from './commands/render-encode.js';
 import {
   handleRenderMasterCommand,
   handleRenderStatusCommand,
@@ -511,22 +513,64 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       ],
       ['trash <catalog-id>', 'Move a saved native project to reversible Trash'],
       ['restore <catalog-id>', 'Restore a trashed native project'],
-      ['status <catalog-id>', 'Read saved lifecycle state and capabilities, including an explicit folder'],
-      ['migrate <project-id>', 'Migrate a legacy v1.1.2 SQLite project into a .joyproj folder after verified T1 backup'],
-      ['migrate-rollback <project-id>', 'Verify T1 backup and roll back a legacy migration cleanly without touching backup or media'],
+      [
+        'status <catalog-id>',
+        'Read saved lifecycle state and capabilities, including an explicit folder',
+      ],
+      [
+        'migrate <project-id>',
+        'Migrate a legacy v1.1.2 SQLite project into a .joyproj folder after verified T1 backup',
+      ],
+      [
+        'migrate-rollback <project-id>',
+        'Verify T1 backup and roll back a legacy migration cleanly without touching backup or media',
+      ],
       ['export <id>', 'Export a project to JSON'],
       ['import <file.json>', 'Import a project from JSON'],
-      ['interchange otio-export <track.json> --output <new.otio> --json', 'Export one explicit cut-only track with a loss report'],
-      ['interchange otio-export --project <id> --track <id> --output <new.otio|new.otioz>', 'Export one saved root track as cut-only OTIO; OTIOZ includes verified folder originals'],
-      ['interchange fcpxml-export --project <id> [--track <id>] --output <new.fcpxml|new.fcpxmld>', 'Export a saved project or track as FCPXML 1.10+ with fidelity sidecar'],
-      ['interchange fcpxml-import <file.fcpxml|dir.fcpxmld>', 'Preview or import FCPXML 1.10+ into a new folder project'],
-      ['interchange xmeml-export (<input.json>|--project <id>) --output <new.xml>', 'Export Premiere/Resolve XMEML with a structured fidelity sidecar'],
-      ['interchange xmeml-import <file.xml>', 'Preview or import Premiere/Resolve XMEML into a new folder project'],
-      ['interchange capcut-export (<input.json>|--project <id>) --output <new-dir|new.json>', 'Export a CapCut draft with bundled/relative media and fidelity sidecar'],
-      ['interchange capcut-import <draft-dir|draft_content.json>', 'Preview or import a CapCut draft into a new folder project'],
-      ['interchange jianying-export (<input.json>|--project <id>) --output <new-dir|new.json>', 'Export a Jianying Pro draft with draft_meta_info.json and fidelity sidecar'],
-      ['interchange jianying-import <draft-dir|draft_content.json>', 'Preview or import a Jianying Pro draft into a new folder project'],
-      ['interchange otio-preview <file.otio|file.otioz> --json', 'Preview supported cuts (Clip.1/Clip.2) and unresolved relink hints without changing a project'],
+      [
+        'interchange otio-export <track.json> --output <new.otio> --json',
+        'Export one explicit cut-only track with a loss report',
+      ],
+      [
+        'interchange otio-export --project <id> --track <id> --output <new.otio|new.otioz>',
+        'Export one saved root track as cut-only OTIO; OTIOZ includes verified folder originals',
+      ],
+      [
+        'interchange fcpxml-export --project <id> [--track <id>] --output <new.fcpxml|new.fcpxmld>',
+        'Export a saved project or track as FCPXML 1.10+ with fidelity sidecar',
+      ],
+      [
+        'interchange fcpxml-import <file.fcpxml|dir.fcpxmld>',
+        'Preview or import FCPXML 1.10+ into a new folder project',
+      ],
+      [
+        'interchange xmeml-export (<input.json>|--project <id>) --output <new.xml>',
+        'Export Premiere/Resolve XMEML with a structured fidelity sidecar',
+      ],
+      [
+        'interchange xmeml-import <file.xml>',
+        'Preview or import Premiere/Resolve XMEML into a new folder project',
+      ],
+      [
+        'interchange capcut-export (<input.json>|--project <id>) --output <new-dir|new.json>',
+        'Export a CapCut draft with bundled/relative media and fidelity sidecar',
+      ],
+      [
+        'interchange capcut-import <draft-dir|draft_content.json>',
+        'Preview or import a CapCut draft into a new folder project',
+      ],
+      [
+        'interchange jianying-export (<input.json>|--project <id>) --output <new-dir|new.json>',
+        'Export a Jianying Pro draft with draft_meta_info.json and fidelity sidecar',
+      ],
+      [
+        'interchange jianying-import <draft-dir|draft_content.json>',
+        'Preview or import a Jianying Pro draft into a new folder project',
+      ],
+      [
+        'interchange otio-preview <file.otio|file.otioz> --json',
+        'Preview supported cuts (Clip.1/Clip.2) and unresolved relink hints without changing a project',
+      ],
       [
         'interchange otio-import <file.otioz|file.otio> --project <new-id> --idempotency-key <key> --projects-root <directory>',
         'Prepare a new folder project from OTIOZ or plain OTIO (Clip.1/Clip.2). Commit with --apply --expected-archive-digest <sha256>.',
@@ -558,7 +602,10 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
     ],
     options: [
       ['--width <px> --height <px> --fps <n>', 'Canvas settings for create'],
-      ['--projects-root <directory>', 'Parent directory for a new folder project; required for folder create with --sqlite-path'],
+      [
+        '--projects-root <directory>',
+        'Parent directory for a new folder project; required for folder create with --sqlite-path',
+      ],
       ['--project-folder <directory>', 'Open a specific existing folder project'],
       ['--native', 'Create or list projects for the Desktop editor'],
       ['--duration <seconds>', 'Timeline capacity for native create (default 60 seconds)'],
@@ -567,15 +614,27 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
         '--output, -o <file.json>',
         'Export or package destination (new .joyproject.json path for package pack)',
       ],
-      ['--report <new.fidelity.json>', 'Write structured JSON fidelity/loss sidecar for interchange exports'],
+      [
+        '--report <new.fidelity.json>',
+        'Write structured JSON fidelity/loss sidecar for interchange exports',
+      ],
       ['--expected-revision <revision>', 'Required saved revision for native project changes'],
       ['--expected-package-digest <sha256>', 'Require the reviewed package bytes before import'],
-      ['--expected-archive-digest <sha256>', 'Require the reviewed archive or OTIOZ bytes before import'],
+      [
+        '--expected-archive-digest <sha256>',
+        'Require the reviewed archive or OTIOZ bytes before import',
+      ],
       ['--encrypt', 'Encrypt packed .joyarchive payload with AES-256-GCM'],
-      ['--key-file <file.key>', 'Write (on pack) or read (on inspect/unpack) base64 AES-256-GCM archive key'],
+      [
+        '--key-file <file.key>',
+        'Write (on pack) or read (on inspect/unpack) base64 AES-256-GCM archive key',
+      ],
       ['--remix', 'Unpack portable archive as a new project UUID and title'],
       ['--expected-generation <n>', 'Required lifecycle generation for trash and restore'],
-      ['--idempotency-key <key>', 'Required before versioned project create; identifies approved project requests'],
+      [
+        '--idempotency-key <key>',
+        'Required before versioned project create; identifies approved project requests',
+      ],
       ['--apply', 'Approve a supported project mutation'],
       [
         '--sqlite-path <path>',
@@ -601,34 +660,74 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
     ],
   },
   scene: {
-    summary: 'Inspect saved 3D scene, generate/import GLB / stage presets onto timeline tracks, and inspect preview limits',
+    summary:
+      'Inspect saved 3D scene, generate/import GLB / stage presets onto timeline tracks, and inspect preview limits',
     usage: 'joy-media scene inspect --project <catalog-id> [scene-id]',
     subcommands: [
       ['inspect [id]', 'Inspect one saved scene, camera and project render layers'],
-      ['generate-prop (--source <file> | --inline-source <text>) [--out <file.glb>] [--preset-fallback <id>]', 'Run optional external sculta sidecar in supervised confinement with MIT preset fallback'],
-      ['import-glb [<file.glb>] [--sculta-source <file>] [--preset-fallback <id>] --project <id> --track <trackId|new-visual-track> --start-us <n> --duration-us <n>', 'Verify, stage, and place a confined GLB or generated prop onto a timeline track in one commit'],
-      ['place-preset <preset-id> --project <id> --track <trackId|new-visual-track> --start-us <n> --duration-us <n>', 'Place a built-in MIT 3D scene preset onto a timeline track'],
+      [
+        'generate-prop (--source <file> | --inline-source <text>) [--out <file.glb>] [--preset-fallback <id>]',
+        'Run optional external sculta sidecar in supervised confinement with MIT preset fallback',
+      ],
+      [
+        'import-glb [<file.glb>] [--sculta-source <file>] [--preset-fallback <id>] --project <id> --track <trackId|new-visual-track> --start-us <n> --duration-us <n>',
+        'Verify, stage, and place a confined GLB or generated prop onto a timeline track in one commit',
+      ],
+      [
+        'place-preset <preset-id> --project <id> --track <trackId|new-visual-track> --start-us <n> --duration-us <n>',
+        'Place a built-in MIT 3D scene preset onto a timeline track',
+      ],
       ['export-glb --project <id> --out <new.glb> [id]', 'Export a saved 3D scene to GLB'],
-      ['inspect-glb <file.glb> [--project-folder <dir>]', 'Inspect a GLB binary and resolve project-relative textures'],
-      ['check-resources --project <id> --project-folder <dir> [id]', 'Verify saved 3D scene texture and model references'],
+      [
+        'inspect-glb <file.glb> [--project-folder <dir>]',
+        'Inspect a GLB binary and resolve project-relative textures',
+      ],
+      [
+        'check-resources --project <id> --project-folder <dir> [id]',
+        'Verify saved 3D scene texture and model references',
+      ],
     ],
     options: [
-      ['--project <catalog-id>', 'Saved native project (required for inspect/import-glb/place-preset/export-glb/check-resources)'],
+      [
+        '--project <catalog-id>',
+        'Saved native project (required for inspect/import-glb/place-preset/export-glb/check-resources)',
+      ],
       ['--projects-root <directory>', 'Confine GLB/source reads and locate folder project store'],
-      ['--project-folder <directory>', 'Confine GLB/scene resource resolution to this project folder'],
+      [
+        '--project-folder <directory>',
+        'Confine GLB/scene resource resolution to this project folder',
+      ],
       ['--source <file>', 'Confined sculta scene source file for scene generate-prop'],
       ['--sculta-source <file>', 'Confined sculta scene source file for fused scene import-glb'],
       ['--inline-source <text>', 'Inline sculta scene source text (<= 256 KiB)'],
-      ['--preset-fallback <presetId>', 'Built-in MIT preset fallback when sculta is unavailable/fails'],
-      ['--sculta-bin <absPath>', 'Explicit trusted external sculta executable path (no ambient PATH probing)'],
+      [
+        '--preset-fallback <presetId>',
+        'Built-in MIT preset fallback when sculta is unavailable/fails',
+      ],
+      [
+        '--sculta-bin <absPath>',
+        'Explicit trusted external sculta executable path (no ambient PATH probing)',
+      ],
       ['--budget-ms <ms>', 'Maximum sidecar execution deadline (capped at 5000 ms)'],
-      ['--track <trackId|new-visual-track>', 'Target visual track or new-visual-track for scene placement'],
+      [
+        '--track <trackId|new-visual-track>',
+        'Target visual track or new-visual-track for scene placement',
+      ],
       ['--start-us <n> --duration-us <n>', 'Placement window in integer microseconds'],
-      ['--camera <fit|imported|full-body-three-quarter|medium-reaction>', 'Camera framing preset (default fit)'],
+      [
+        '--camera <fit|imported|full-body-three-quarter|medium-reaction>',
+        'Camera framing preset (default fit)',
+      ],
       ['--lighting <three-point|imported|none>', 'Scene lighting rig preset (default three-point)'],
-      ['--take <animationId> [--loop-duration-us <n>]', 'Bind an animation clip take on the placed SceneClip'],
+      [
+        '--take <animationId> [--loop-duration-us <n>]',
+        'Bind an animation clip take on the placed SceneClip',
+      ],
       ['--sha256 <hex>', 'Verify closed GLB bytes against expected SHA-256 digest'],
-      ['--expected-revision <id> --idempotency-key <key>', 'CAS revision and durable idempotency key'],
+      [
+        '--expected-revision <id> --idempotency-key <key>',
+        'CAS revision and durable idempotency key',
+      ],
       ['--out, -o <new.glb>', 'GLB export destination'],
       ['--sqlite-path <path>', 'Project database'],
       ['--format json|ndjson', 'Versioned machine output'],
@@ -703,41 +802,99 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
     ],
   },
   render: {
-    summary: 'Render manifest, headless artifact, verified video, JPEG cover, review storyboard, PNG sequence, or saved audio bus',
+    summary:
+      'Render manifest, headless artifact, verified video, JPEG cover, review storyboard, PNG sequence, or saved audio bus',
     usage:
       'joy-media render [plan] --project <id|file.json> [options] | joy-media render headless --project <id> --out <file> [--preset <png|rgba|mp4|prores>] [--at <seconds>] | joy-media render encode --project <catalog-id> --output <file.mp4> [options] | joy-media render cover <source.mp4> --project <id> --start <s> --output <new.mp4> [--expected-revision <rev>] | joy-media render gif --project <catalog-id> --start <s> --end <s> --output <new.gif> | joy-media render sequence --project <catalog-id> --start <s> --end <s> --output <new.zip> | joy-media render storyboard --project <id> --moments <s,...> --output <new.pdf|new.pptx> | joy-media render bus --project <catalog-id> --bus <saved-track-bus-id> --start <s> --end <s> --output <new.wav|new.flac|new.m4a>',
     subcommands: [
       ['plan', 'Write the existing render manifest and no media (also the default)'],
-      ['headless', 'Render a deterministic offline PNG, RGBA, H.264 MP4, or ProRes artifact from a saved project'],
+      [
+        'headless',
+        'Render a deterministic offline PNG, RGBA, H.264 MP4, or ProRes artifact from a saved project',
+      ],
       ['encode', 'Encode and fully decode a local saved project as H.264/AAC MP4'],
-      ['cover', 'Copy supported H.264/AAC MP4 streams and attach a JPEG from one exact saved-project moment; never overwrites'],
-      ['gif', 'Render and verify a saved-project range as an infinite-loop GIF (up to 60 seconds, 1800 frames, 1080p, 100 fps; no audio or source transparency; never overwrites)'],
-      ['sequence', 'Render a saved-project range as original RGBA PNG frames in a ZIP (up to 60 seconds, 1800 frames, 1080p; no audio; never overwrites)'],
-      ['storyboard', 'Export 1–12 explicit saved-project moments as one landscape PDF or PowerPoint deck; never overwrites'],
-      ['bus', 'Bounce one saved track-bound bus to WAV, FLAC, or AAC in M4A (includes that bus and master processing; excludes other buses; no master or legacy unbound bus; never overwrites)'],
-      ['workprint', 'Synchronously render a <= 6s <= 180-frame 640x360/960x540 workprint MP4 and single-pass decoded seam/text/audio QC bundle with zero polling'],
-      ['master', 'Submit an async 1080p master MP4 job on rational clock and pinned software encode'],
-      ['status', 'Inspect, wait/deliver (--deliver), or cancel (--cancel) an async master render job'],
+      [
+        'cover',
+        'Copy supported H.264/AAC MP4 streams and attach a JPEG from one exact saved-project moment; never overwrites',
+      ],
+      [
+        'gif',
+        'Render and verify a saved-project range as an infinite-loop GIF (up to 60 seconds, 1800 frames, 1080p, 100 fps; no audio or source transparency; never overwrites)',
+      ],
+      [
+        'sequence',
+        'Render a saved-project range as original RGBA PNG frames in a ZIP (up to 60 seconds, 1800 frames, 1080p; no audio; never overwrites)',
+      ],
+      [
+        'storyboard',
+        'Export 1–12 explicit saved-project moments as one landscape PDF or PowerPoint deck; never overwrites',
+      ],
+      [
+        'bus',
+        'Bounce one saved track-bound bus to WAV, FLAC, or AAC in M4A (includes that bus and master processing; excludes other buses; no master or legacy unbound bus; never overwrites)',
+      ],
+      [
+        'workprint',
+        'Synchronously render a <= 6s <= 180-frame 640x360/960x540 workprint MP4 and single-pass decoded seam/text/audio QC bundle with zero polling',
+      ],
+      [
+        'master',
+        'Submit an async 1080p master MP4 job on rational clock and pinned software encode',
+      ],
+      [
+        'status',
+        'Inspect, wait/deliver (--deliver), or cancel (--cancel) an async master render job',
+      ],
     ],
     options: [
-      ['--output <file>', 'Encode, headless, cover MP4, GIF, ZIP sequence, storyboard, or audio bus destination'],
-      ['--input <file.mp4>', 'Machine interface only: cover source path; human mode uses a positional MP4 path'],
-      ['--moments <seconds,...>', 'Storyboard only: 1–12 explicit saved-project moments in the requested order'],
+      [
+        '--output <file>',
+        'Encode, headless, cover MP4, GIF, ZIP sequence, storyboard, or audio bus destination',
+      ],
+      [
+        '--input <file.mp4>',
+        'Machine interface only: cover source path; human mode uses a positional MP4 path',
+      ],
+      [
+        '--moments <seconds,...>',
+        'Storyboard only: 1–12 explicit saved-project moments in the requested order',
+      ],
       ['--bus <id>', 'Bus only: require one exact saved, track-bound audio bus ID'],
       ['--replace', 'Encode only: replace an existing regular output file'],
       ['--idempotency-key <key>', 'Encode only: reuse the exact earlier verified result'],
-      ['--expected-revision <id>', 'Cover, storyboard, encode, GIF, sequence, or bus: optionally pin this saved project revision'],
+      [
+        '--expected-revision <id>',
+        'Cover, storyboard, encode, GIF, sequence, or bus: optionally pin this saved project revision',
+      ],
       ['--at <seconds>', 'Headless only: sample frame timestamp in seconds (default 0)'],
       [
         '--start <seconds> --end <seconds>',
         'Cover: sample one saved moment. Encode, GIF, or sequence: export the half-open range on video frames. Bus: export the requested audio-time range.',
       ],
-      ['--project, -p <id|file.json>', 'Plan: ID or JSON file. Headless, cover, encode, GIF, sequence, storyboard, bus: saved project ID.'],
-      ['--project-folder <directory>', 'Headless, cover, monitor frame, or storyboard: select this saved Desktop folder project'],
-      ['--preset <id>', 'Plan: mp4, webm, prores. Headless: png, rgba, mp4, prores. Encode: mp4, a fixed MP4 preset, or prores (.mov, alpha).'],
-      ['--out <dir|file>', 'Plan/fixture: manifest directory (default ./renders). Headless: output file path.'],
-      ['--host-report [--require-webgl]', 'Report local headless WebGL/CPU backend and FFmpeg/FFprobe readiness'],
-      ['--headless-fixture <default-cube|scene.json>', 'Render a 3D SceneDocumentV1 fixture headlessly and optionally emit --checksum-manifest'],
+      [
+        '--project, -p <id|file.json>',
+        'Plan: ID or JSON file. Headless, cover, encode, GIF, sequence, storyboard, bus: saved project ID.',
+      ],
+      [
+        '--project-folder <directory>',
+        'Headless, cover, monitor frame, or storyboard: select this saved Desktop folder project',
+      ],
+      [
+        '--preset <id>',
+        'Plan: mp4, webm, prores. Headless: png, rgba, mp4, prores. Encode: mp4, a fixed MP4 preset, or prores (.mov, alpha).',
+      ],
+      [
+        '--out <dir|file>',
+        'Plan/fixture: manifest directory (default ./renders). Headless: output file path.',
+      ],
+      [
+        '--host-report [--require-webgl]',
+        'Report local headless WebGL/CPU backend and FFmpeg/FFprobe readiness',
+      ],
+      [
+        '--headless-fixture <default-cube|scene.json>',
+        'Render a 3D SceneDocumentV1 fixture headlessly and optionally emit --checksum-manifest',
+      ],
       ['--concurrency <1-32>', 'Plan only: parallel clips (default 2)'],
       ['--allow-missing', 'Plan only: allow missing source files in the manifest'],
       ['--sqlite-path <path>', 'Project database'],
@@ -746,14 +903,21 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
   },
   monitor: {
     summary: 'Read-only saved timeline frame sampling',
-    usage: 'joy-media monitor frame --project <id> --start <seconds> --output <new.png|new.jpg|new.webp|new.tif|new.tiff>',
+    usage:
+      'joy-media monitor frame --project <id> --start <seconds> --output <new.png|new.jpg|new.webp|new.tif|new.tiff>',
     subcommands: [
-      ['frame', 'Sample one offline PNG, JPEG, WebP, or TIFF frame from the selected saved project revision'],
+      [
+        'frame',
+        'Sample one offline PNG, JPEG, WebP, or TIFF frame from the selected saved project revision',
+      ],
     ],
     options: [
       ['--project, -p <id>', 'Saved Desktop project (required)'],
       ['--start <seconds>', 'Timeline sample time (required)'],
-      ['--output <new.png|new.jpg|new.webp|new.tif|new.tiff>', 'New PNG, JPEG, WebP, or TIFF destination; existing files are never replaced'],
+      [
+        '--output <new.png|new.jpg|new.webp|new.tif|new.tiff>',
+        'New PNG, JPEG, WebP, or TIFF destination; existing files are never replaced',
+      ],
       ['--sqlite-path <path>', 'Project database'],
       ['--project-folder <directory>', 'Select this saved Desktop folder project'],
       ['--expected-revision <id>', 'Require this exact saved revision'],
@@ -766,8 +930,14 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
   },
   verify: {
     summary: 'Independent local MP4 and ProRes MOV verification',
-    usage: 'joy-media verify export <file.mp4|file.mov> [--expected-frames <positive-integer>] [--json]',
-    subcommands: [['export <file.mp4|file.mov>', 'Fully decode an existing MP4 or ProRes MOV and report stream facts']],
+    usage:
+      'joy-media verify export <file.mp4|file.mov> [--expected-frames <positive-integer>] [--json]',
+    subcommands: [
+      [
+        'export <file.mp4|file.mov>',
+        'Fully decode an existing MP4 or ProRes MOV and report stream facts',
+      ],
+    ],
     options: [
       ['--expected-frames <n>', 'Require this decoded video frame count'],
       ['--json', 'One JSON verification report document on stdout'],
@@ -786,7 +956,12 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       ['wait <job-id>', 'Wait up to 30 seconds for a terminal job state'],
       ['cancel <job-id>', 'Request cancellation of queued or running work'],
     ],
-    options: [['--start <seconds> --end <seconds>', 'Start only: freeze a half-open timeline range; bounds snap to output frames']],
+    options: [
+      [
+        '--start <seconds> --end <seconds>',
+        'Start only: freeze a half-open timeline range; bounds snap to output frames',
+      ],
+    ],
   },
   qc: {
     summary: 'Technical quality check of one media file (black, frozen, audio and picture checks)',
@@ -1137,7 +1312,10 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
     options: [
       ['--local', 'Required for offline installation from shipped repository skills'],
       ['--dir <workspace>', 'Target workspace root (default: current working directory)'],
-      ['--skill <name>', 'Install only joy-media-desktop, joy-media-cli, or joy-film-craft (default: all)'],
+      [
+        '--skill <name>',
+        'Install only joy-media-desktop, joy-media-cli, or joy-film-craft (default: all)',
+      ],
       ['--json', 'Machine-readable receipt with destination paths and SHA-256 hashes'],
     ],
     notes: [
@@ -1628,7 +1806,14 @@ async function dispatchParsed(
   }
 
   if (
-    ((command === 'render' && (subArgs[0] === 'encode' || subArgs[0] === 'cover' || subArgs[0] === 'gif' || subArgs[0] === 'sequence' || subArgs[0] === 'bus' || subArgs[0] === 'workprint' || subArgs[0] === 'master')) ||
+    ((command === 'render' &&
+      (subArgs[0] === 'encode' ||
+        subArgs[0] === 'cover' ||
+        subArgs[0] === 'gif' ||
+        subArgs[0] === 'sequence' ||
+        subArgs[0] === 'bus' ||
+        subArgs[0] === 'workprint' ||
+        subArgs[0] === 'master')) ||
       (command === 'job' && subArgs[0] === 'start')) &&
     parsed.repeatedOptions?.some((name) => name === 'start' || name === 'end')
   ) {
@@ -1695,37 +1880,96 @@ async function dispatchParsed(
     );
     return 2;
   }
-  const interchangeImportSubs = ['otio-import', 'fcpxml-import', 'xmeml-import', 'capcut-import', 'jianying-import'];
-  const interchangeExportSubs = ['otio-export', 'fcpxml-export', 'xmeml-export', 'capcut-export', 'jianying-export'];
+  const interchangeImportSubs = [
+    'otio-import',
+    'fcpxml-import',
+    'xmeml-import',
+    'capcut-import',
+    'jianying-import',
+  ];
+  const interchangeExportSubs = [
+    'otio-export',
+    'fcpxml-export',
+    'xmeml-export',
+    'capcut-export',
+    'jianying-export',
+  ];
   if (
     flags.projectsRoot !== undefined &&
     command !== 'mcp' &&
     !(command === 'agent' && subArgs[0] === 'mcp') &&
-    !(command === 'scene' && (subArgs[0] === 'import-glb' || subArgs[0] === 'place-preset' || subArgs[0] === 'generate-prop')) &&
-    !(command === 'project' && (subArgs[0] === 'create' || subArgs[0] === 'duplicate' || subArgs[0] === 'migrate' ||
-      subArgs[0] === 'show' || subArgs[0] === 'inspect' ||
-      subArgs[0] === 'archive-pack' || subArgs[0] === 'archive-unpack' ||
-      (subArgs[0] === 'package' && subArgs[1] === 'unpack') ||
-      (subArgs[0] === 'interchange' && interchangeImportSubs.includes(subArgs[1] ?? ''))))
+    !(
+      command === 'scene' &&
+      (subArgs[0] === 'import-glb' ||
+        subArgs[0] === 'place-preset' ||
+        subArgs[0] === 'generate-prop')
+    ) &&
+    !(
+      command === 'project' &&
+      (subArgs[0] === 'create' ||
+        subArgs[0] === 'duplicate' ||
+        subArgs[0] === 'migrate' ||
+        subArgs[0] === 'show' ||
+        subArgs[0] === 'inspect' ||
+        subArgs[0] === 'archive-pack' ||
+        subArgs[0] === 'archive-unpack' ||
+        (subArgs[0] === 'package' && subArgs[1] === 'unpack') ||
+        (subArgs[0] === 'interchange' && interchangeImportSubs.includes(subArgs[1] ?? '')))
+    )
   ) {
-    reportUsageError(command, '--projects-root is only valid for project create, duplicate, migrate, package unpack, archive-pack, archive-unpack or interchange import.', flags.json);
+    reportUsageError(
+      command,
+      '--projects-root is only valid for project create, duplicate, migrate, package unpack, archive-pack, archive-unpack or interchange import.',
+      flags.json,
+    );
     return 2;
   }
-  if (flags.report !== undefined && !(command === 'project' && subArgs[0] === 'interchange' && interchangeExportSubs.includes(subArgs[1] ?? ''))) {
-    reportUsageError(command, '--report is only valid for project interchange export subcommands.', flags.json);
+  if (
+    flags.report !== undefined &&
+    !(
+      command === 'project' &&
+      subArgs[0] === 'interchange' &&
+      interchangeExportSubs.includes(subArgs[1] ?? '')
+    )
+  ) {
+    reportUsageError(
+      command,
+      '--report is only valid for project interchange export subcommands.',
+      flags.json,
+    );
     return 2;
   }
-  if (flags.sourceDb !== undefined && !(command === 'project' && (subArgs[0] === 'migrate' || subArgs[0] === 'migrate-rollback'))) {
-    reportUsageError(command, '--source-db is only valid for project migrate or migrate-rollback.', flags.json);
+  if (
+    flags.sourceDb !== undefined &&
+    !(command === 'project' && (subArgs[0] === 'migrate' || subArgs[0] === 'migrate-rollback'))
+  ) {
+    reportUsageError(
+      command,
+      '--source-db is only valid for project migrate or migrate-rollback.',
+      flags.json,
+    );
     return 2;
   }
-  if (flags.backupDir !== undefined && !(command === 'project' && (subArgs[0] === 'migrate' || subArgs[0] === 'migrate-rollback'))) {
-    reportUsageError(command, '--backup-dir is only valid for project migrate or migrate-rollback.', flags.json);
+  if (
+    flags.backupDir !== undefined &&
+    !(command === 'project' && (subArgs[0] === 'migrate' || subArgs[0] === 'migrate-rollback'))
+  ) {
+    reportUsageError(
+      command,
+      '--backup-dir is only valid for project migrate or migrate-rollback.',
+      flags.json,
+    );
     return 2;
   }
-  if ((flags.restoreDb !== undefined || flags.expectedBackupDigest !== undefined) &&
-      !(command === 'project' && subArgs[0] === 'migrate-rollback')) {
-    reportUsageError(command, '--restore-db and --expected-backup-digest are only valid for project migrate-rollback.', flags.json);
+  if (
+    (flags.restoreDb !== undefined || flags.expectedBackupDigest !== undefined) &&
+    !(command === 'project' && subArgs[0] === 'migrate-rollback')
+  ) {
+    reportUsageError(
+      command,
+      '--restore-db and --expected-backup-digest are only valid for project migrate-rollback.',
+      flags.json,
+    );
     return 2;
   }
   if (flags.bus !== undefined && !(command === 'render' && subArgs[0] === 'bus')) {
@@ -1736,18 +1980,46 @@ async function dispatchParsed(
     reportUsageError(command, '--moments is supported only by render storyboard.', flags.json);
     return 2;
   }
-  if (flags.projectFolder !== undefined && !(
-    (command === 'project' && (['open', 'show', 'inspect', 'duplicate', 'status', 'trash', 'restore', 'migrate-rollback', 'archive-pack'].includes(subArgs[0] ?? '') ||
-      (subArgs[0] === 'package' && subArgs[1] === 'pack') ||
-      (subArgs[0] === 'interchange' && interchangeExportSubs.includes(subArgs[1] ?? '')))) ||
-    (command === 'assets' && subArgs[0] === 'inspect') ||
-    (command === 'render' && (subArgs[0] === 'headless' || subArgs[0] === 'encode' || subArgs[0] === 'cover' || subArgs[0] === 'gif' || subArgs[0] === 'sequence' || subArgs[0] === 'storyboard' || subArgs[0] === 'bus' || subArgs[0] === 'workprint' || subArgs[0] === 'master')) ||
-    (command === 'monitor' && subArgs[0] === 'frame') ||
-    command === 'edit' ||
-    (command === 'timeline' && subArgs[0] === 'query') ||
-    (command === 'track' && subArgs[0] === 'list') ||
-    (command === 'scene' && (subArgs[0] === 'inspect-glb' || subArgs[0] === 'check-resources' || subArgs[0] === 'import-glb' || subArgs[0] === 'place-preset' || subArgs[0] === 'generate-prop'))
-  )) {
+  if (
+    flags.projectFolder !== undefined &&
+    !(
+      (command === 'project' &&
+        ([
+          'open',
+          'show',
+          'inspect',
+          'duplicate',
+          'status',
+          'trash',
+          'restore',
+          'migrate-rollback',
+          'archive-pack',
+        ].includes(subArgs[0] ?? '') ||
+          (subArgs[0] === 'package' && subArgs[1] === 'pack') ||
+          (subArgs[0] === 'interchange' && interchangeExportSubs.includes(subArgs[1] ?? '')))) ||
+      (command === 'assets' && subArgs[0] === 'inspect') ||
+      (command === 'render' &&
+        (subArgs[0] === 'headless' ||
+          subArgs[0] === 'encode' ||
+          subArgs[0] === 'cover' ||
+          subArgs[0] === 'gif' ||
+          subArgs[0] === 'sequence' ||
+          subArgs[0] === 'storyboard' ||
+          subArgs[0] === 'bus' ||
+          subArgs[0] === 'workprint' ||
+          subArgs[0] === 'master')) ||
+      (command === 'monitor' && subArgs[0] === 'frame') ||
+      command === 'edit' ||
+      (command === 'timeline' && subArgs[0] === 'query') ||
+      (command === 'track' && subArgs[0] === 'list') ||
+      (command === 'scene' &&
+        (subArgs[0] === 'inspect-glb' ||
+          subArgs[0] === 'check-resources' ||
+          subArgs[0] === 'import-glb' ||
+          subArgs[0] === 'place-preset' ||
+          subArgs[0] === 'generate-prop'))
+    )
+  ) {
     reportUsageError(command, '--project-folder is not supported for this command.', flags.json);
     return 2;
   }
@@ -1814,14 +2086,11 @@ async function dispatchParsed(
           return await handleRenderHeadlessProjectCommand(subArgs.slice(1), flags);
         if (subArgs[0] === 'encode')
           return await handleRenderEncodeCommand(subArgs.slice(1), flags);
-        if (subArgs[0] === 'cover')
-          return await handleRenderCoverCommand(subArgs.slice(1), flags);
-        if (subArgs[0] === 'gif')
-          return await handleRenderGifCommand(subArgs.slice(1), flags);
+        if (subArgs[0] === 'cover') return await handleRenderCoverCommand(subArgs.slice(1), flags);
+        if (subArgs[0] === 'gif') return await handleRenderGifCommand(subArgs.slice(1), flags);
         if (subArgs[0] === 'sequence')
           return await handleRenderSequenceCommand(subArgs.slice(1), flags);
-        if (subArgs[0] === 'bus')
-          return await handleRenderBusCommand(subArgs.slice(1), flags);
+        if (subArgs[0] === 'bus') return await handleRenderBusCommand(subArgs.slice(1), flags);
         if (subArgs[0] === 'storyboard')
           return await handleRenderStoryboardCommand(subArgs.slice(1), flags);
         return await handleRenderCommand(subArgs[0] === 'plan' ? subArgs.slice(1) : subArgs, flags);

@@ -15,11 +15,11 @@ The script compiles the actual `renderOfflineAudio` module and dependencies in m
 Node v24.22.3; FFmpeg `n8.1.3-20260922`, `<USER_HOME>\AppData\Local\Microsoft\WinGet\Links\ffmpeg.exe`. The diagnostic prints the exact base encode/decode arguments and source hashes. Frame indices below are zero-based **decoded** indices, not delay-corrected timestamps. Peaks are absolute sample amplitudes, not true peaks.
 
 | Limiter / channel | PCM peak | AAC decoded peak (frame) | Decoded interior peak (frame) | PCM to overall decoded increase |
-| --- | ---: | ---: | ---: | ---: |
-| Off / left | 0.840000 | 1.178932 (11961) | 1.178932 (11961) | +0.338932 |
-| Off / right | 0.540000 | 0.756626 (36025) | 0.756626 (36025) | +0.216626 |
-| On / left | 0.501187 | 0.626276 (1550) | 0.559833 (13269) | +0.125089 |
-| On / right | 0.439349 | 0.440012 (1036) | 0.367426 (89733) | +0.000664 |
+| ----------------- | -------: | -----------------------: | ----------------------------: | ------------------------------: |
+| Off / left        | 0.840000 |         1.178932 (11961) |              1.178932 (11961) |                       +0.338932 |
+| Off / right       | 0.540000 |         0.756626 (36025) |              0.756626 (36025) |                       +0.216626 |
+| On / left         | 0.501187 |          0.626276 (1550) |              0.559833 (13269) |                       +0.125089 |
+| On / right        | 0.439349 |          0.440012 (1036) |              0.367426 (89733) |                       +0.000664 |
 
 The interior is decoded frames `[4096, 91904)`; the initial region is `[0, 4096)` and the final region `[91904, 97280)`. These fixed windows exclude generous stream-edge margins, but are not a sample-accurate separation of encoder priming or padding. The decoded stream has 97,280 frames for 96,000 input frames. For the original middle second, comparing input with output shifted by 1,024 frames gives left/right RMS errors 0.05444/0.04760 off and 0.02026/0.00809 on, versus 1.10705/0.19725 off and 0.66135/0.11297 on without a shift. This is evidence of approximately 1,024 frames of delay for this path, not a general timing guarantee.
 

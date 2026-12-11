@@ -736,26 +736,32 @@ export async function createBrowserPixiRenderer(
       if (!usesRtlRendering || !/https?:\/\//iu.test(node.text)) {
         // Separate Pixi Text children are measured independently when typography differs.
         // Keep the existing shaping-aware prefix path for uniformly styled spans.
-        const hasFontOverrides = spans.some((span) =>
-          (span.fontFamily !== undefined && span.fontFamily !== node.fontFamily) ||
-          (span.fontSizePx !== undefined && span.fontSizePx !== node.fontSizePx) ||
-          (span.fontWeight !== undefined && span.fontWeight !== node.fontWeight) ||
-          (span.italic !== undefined && span.italic !== node.italic),
+        const hasFontOverrides = spans.some(
+          (span) =>
+            (span.fontFamily !== undefined && span.fontFamily !== node.fontFamily) ||
+            (span.fontSizePx !== undefined && span.fontSizePx !== node.fontSizePx) ||
+            (span.fontWeight !== undefined && span.fontWeight !== node.fontWeight) ||
+            (span.italic !== undefined && span.italic !== node.italic),
         );
-        const measureSpans = hasFontOverrides && node.maxWidth === undefined && !/[\r\n]/u.test(node.text)
-          ? (() => {
-              const widths = spans.map((span) => {
-                const spanNode = { ...node, ...span };
-                const families = usesRtlRendering
-                  ? canvasFontFamilyStack(span.text, spanNode.fontFamily)
-                  : [spanNode.fontFamily ?? 'Arial'];
-                return createTextMeasurement(spanNode, families, usesRtlRendering)(span.text, direction);
-              });
-              let index = 0;
-              let width = 0;
-              return () => (width += widths[index++] ?? 0);
-            })()
-          : measure;
+        const measureSpans =
+          hasFontOverrides && node.maxWidth === undefined && !/[\r\n]/u.test(node.text)
+            ? (() => {
+                const widths = spans.map((span) => {
+                  const spanNode = { ...node, ...span };
+                  const families = usesRtlRendering
+                    ? canvasFontFamilyStack(span.text, spanNode.fontFamily)
+                    : [spanNode.fontFamily ?? 'Arial'];
+                  return createTextMeasurement(
+                    spanNode,
+                    families,
+                    usesRtlRendering,
+                  )(span.text, direction);
+                });
+                let index = 0;
+                let width = 0;
+                return () => (width += widths[index++] ?? 0);
+              })()
+            : measure;
         const offsets = layoutTextSpanOffsets(spans, node.align ?? 'left', direction, measureSpans);
         return spans.map((span, index) => ({
           ...span,
@@ -1074,19 +1080,26 @@ export async function createBrowserPixiRenderer(
         : undefined;
     const grade = node.kind === 'video-frame' ? node.colorGrade : undefined;
     const resolvedLut = resolveColorLut(grade);
-    const maskSpace = effects?.some(effect => effect.enabled && (effect.kind === 'rectangle-mask' || effect.kind === 'bezier-mask'))
-      ? { box: layerLocalBox(layer, node), layer } : undefined;
+    const maskSpace = effects?.some(
+      (effect) =>
+        effect.enabled && (effect.kind === 'rectangle-mask' || effect.kind === 'bezier-mask'),
+    )
+      ? { box: layerLocalBox(layer, node), layer }
+      : undefined;
     const key = `${colorGradeSignature(grade)}\n${colorLutStateKey(grade, resolvedLut)}\n${effectsSignature(effects)}\n${maskSpace ? JSON.stringify(maskSpace.box) : ''}`;
     if (layer.effectsKey === key) return;
     layer.effectsKey = key;
     const previousGradeFilter = layer.colorGradeFilter;
     const gradeFilter = buildPixiColorGradeFilter(grade, resolvedLut);
     layer.colorGradeFilter = gradeFilter;
-    const input = effects?.find(effect => effect.enabled && effect.kind === 'log100-input');
+    const input = effects?.find((effect) => effect.enabled && effect.kind === 'log100-input');
     const filters = [
       ...buildPixiEffectFilters(input === undefined ? undefined : [input]),
       ...(gradeFilter === undefined ? [] : [gradeFilter]),
-      ...buildPixiEffectFilters(effects?.filter(effect => effect.kind !== 'log100-input'), maskSpace),
+      ...buildPixiEffectFilters(
+        effects?.filter((effect) => effect.kind !== 'log100-input'),
+        maskSpace,
+      ),
     ];
     layer.filters = filters.length > 0 ? filters : null;
     if (previousGradeFilter !== gradeFilter) disposePixiColorGradeFilter(previousGradeFilter);

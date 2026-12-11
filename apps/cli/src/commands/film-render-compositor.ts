@@ -222,7 +222,9 @@ function hiddenClipIdsForProject(visual: JoyProjectV1, timeline: SpikeProject): 
 function computeFullProgramEndUs(bundle: ProjectDocumentBundle): number {
   const { visual, timeline } = bundle;
   const rootVisual = visual.compositions[visual.rootCompositionId];
-  const rootTl = timeline.compositions[timeline.rootCompositionId] ?? timeline.compositions[visual.rootCompositionId];
+  const rootTl =
+    timeline.compositions[timeline.rootCompositionId] ??
+    timeline.compositions[visual.rootCompositionId];
   let endUs = Math.max(rootVisual?.durationUs ?? 0, rootTl?.durationUs ?? 0);
 
   for (const track of rootVisual?.tracks ?? []) {
@@ -245,12 +247,16 @@ function computeFullProgramEndUs(bundle: ProjectDocumentBundle): number {
   return Math.max(1_000_000, endUs);
 }
 
-function collectObjectTimeRanges(visual: JoyProjectV1): Map<string, { readonly startUs: number; readonly endUs: number }> {
+function collectObjectTimeRanges(
+  visual: JoyProjectV1,
+): Map<string, { readonly startUs: number; readonly endUs: number }> {
   const ranges = new Map<string, { readonly startUs: number; readonly endUs: number }>();
   const rootComp = visual.compositions[visual.rootCompositionId];
-  const objectClips = (visual as unknown as {
-    readonly pluginData?: Record<string, unknown>;
-  }).pluginData?.['joy.timeline.clipObjects.v1'];
+  const objectClips = (
+    visual as unknown as {
+      readonly pluginData?: Record<string, unknown>;
+    }
+  ).pluginData?.['joy.timeline.clipObjects.v1'];
   const clipToObj = isPlainRecord(objectClips) ? objectClips : undefined;
 
   for (const track of rootComp?.tracks ?? []) {
@@ -266,7 +272,10 @@ function collectObjectTimeRanges(visual: JoyProjectV1): Map<string, { readonly s
       if (boundId !== undefined) {
         const prev = ranges.get(boundId);
         const startUs = prev === undefined ? clip.startUs : Math.min(prev.startUs, clip.startUs);
-        const endUs = prev === undefined ? clip.startUs + clip.durationUs : Math.max(prev.endUs, clip.startUs + clip.durationUs);
+        const endUs =
+          prev === undefined
+            ? clip.startUs + clip.durationUs
+            : Math.max(prev.endUs, clip.startUs + clip.durationUs);
         ranges.set(boundId, { startUs, endUs });
       }
     }
@@ -282,7 +291,9 @@ function collectProgramInventory(
   const { visual, timeline } = bundle;
   const hidden = hiddenClipIdsForProject(visual, timeline);
   const rootVisual = visual.compositions[visual.rootCompositionId];
-  const rootTl = timeline.compositions[timeline.rootCompositionId] ?? timeline.compositions[visual.rootCompositionId];
+  const rootTl =
+    timeline.compositions[timeline.rootCompositionId] ??
+    timeline.compositions[visual.rootCompositionId];
   const items: FilmTimelineSeamInventoryEntry[] = [];
   const seen = new Set<string>();
 
@@ -304,8 +315,7 @@ function collectProgramInventory(
     for (const clip of track.clips) {
       if (hidden.has(clip.id)) continue;
       const assetKind = 'assetId' in clip ? visual.assets[clip.assetId]?.kind : undefined;
-      const isAudioTrack =
-        'family' in track ? track.family === 'audio' : assetKind === 'audio';
+      const isAudioTrack = 'family' in track ? track.family === 'audio' : assetKind === 'audio';
       const kind: FilmTimelineSeamInventoryEntry['kind'] =
         clip.kind === 'caption'
           ? 'caption'
@@ -369,7 +379,10 @@ export function planFilmProgramAndRange(
   let rangeEndUs =
     options.endSec === undefined
       ? fullDurationUs
-      : Math.min(fullDurationUs, Math.max(rangeStartUs + 1, Math.round(options.endSec * 1_000_000)));
+      : Math.min(
+          fullDurationUs,
+          Math.max(rangeStartUs + 1, Math.round(options.endSec * 1_000_000)),
+        );
   if (rangeStartUs >= fullDurationUs) {
     rangeStartUs = 0;
   }
@@ -408,13 +421,14 @@ export function planFilmProgramAndRange(
     Math.max(1, Math.round((finalDurationUs * frameRate.num) / (1_000_000 * frameRate.den))),
   );
   const alignedDurationUs = Math.round((frameCount * 1_000_000 * frameRate.den) / frameRate.num);
-  const coveredRangeUs: readonly [number, number] = [rangeStartUs, rangeStartUs + alignedDurationUs];
+  const coveredRangeUs: readonly [number, number] = [
+    rangeStartUs,
+    rangeStartUs + alignedDurationUs,
+  ];
 
   const cutTimesUs = [
     ...new Set(
-      inventory
-        .map((e) => e.timeUs)
-        .filter((t) => t > coveredRangeUs[0] && t < coveredRangeUs[1]),
+      inventory.map((e) => e.timeUs).filter((t) => t > coveredRangeUs[0] && t < coveredRangeUs[1]),
     ),
   ].sort((a, b) => a - b);
   const cutFrameIndices = [
@@ -524,7 +538,20 @@ async function decodeAudioFileWithFfmpeg(
 ): Promise<readonly [Float32Array, Float32Array] | undefined> {
   const managed = spawnManagedTreeProcess(
     'ffmpeg',
-    ['-v', 'error', '-i', filePath, '-vn', '-f', 'f32le', '-ac', '2', '-ar', String(sampleRate), 'pipe:1'],
+    [
+      '-v',
+      'error',
+      '-i',
+      filePath,
+      '-vn',
+      '-f',
+      'f32le',
+      '-ac',
+      '2',
+      '-ar',
+      String(sampleRate),
+      'pipe:1',
+    ],
     { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true },
   );
   const chunks: Buffer[] = [];
@@ -574,11 +601,19 @@ export async function predecodeMediaAssetsAndAudio(
         images.set(record.id, decoded);
       }
     } else if (localPath !== undefined && record.kind === 'audio') {
-      const decodedAudio = await decodeAudioFileWithFfmpeg(localPath, FILM_AUDIO_SAMPLE_RATE, signal);
+      const decodedAudio = await decodeAudioFileWithFfmpeg(
+        localPath,
+        FILM_AUDIO_SAMPLE_RATE,
+        signal,
+      );
       if (decodedAudio !== undefined) {
         audioStereo.set(record.id, decodedAudio);
       }
-    } else if (localPath === undefined && record.kind === 'image' && projectFolderRoot !== undefined) {
+    } else if (
+      localPath === undefined &&
+      record.kind === 'image' &&
+      projectFolderRoot !== undefined
+    ) {
       const fallback = join(projectFolderRoot, 'assets', `${record.id}.png`);
       if (existsSync(fallback)) {
         const decoded = await decodeImageFileWithFfmpeg(fallback, 320, 180, signal);
@@ -596,7 +631,11 @@ export async function predecodeMediaAssetsAndAudio(
         mat.emissiveTexture,
       ];
       for (const ref of slots) {
-        if (typeof ref === 'string' && ref.startsWith('data:image/png;base64,') && !sceneTextures.has(ref)) {
+        if (
+          typeof ref === 'string' &&
+          ref.startsWith('data:image/png;base64,') &&
+          !sceneTextures.has(ref)
+        ) {
           // Scene3d accepts direct Buffer PNGs via file or explicit texture decode if needed;
           // let's keep PNG textures resolvable when embedded or mapped via asset records.
           try {
@@ -619,7 +658,11 @@ export function mixOfflineAudioRange(
   bundle: ProjectDocumentBundle,
   predecoded: PredecodedAssets,
   plan: PlannedFilmProgram,
-): { readonly pcmInterleavedF32: Buffer; readonly audioPeakDb: number; readonly sampleCount: number } {
+): {
+  readonly pcmInterleavedF32: Buffer;
+  readonly audioPeakDb: number;
+  readonly sampleCount: number;
+} {
   const sampleRate = FILM_AUDIO_SAMPLE_RATE;
   const totalSamples = Math.max(
     1,
@@ -668,7 +711,8 @@ export function mixOfflineAudioRange(
         synthMeta !== undefined && isPlainRecord(synthMeta[clip.id])
           ? (synthMeta[clip.id] as Record<string, unknown>)
           : undefined;
-      const freqHz = typeof cueSpec?.freqHz === 'number' && cueSpec.freqHz > 20 ? cueSpec.freqHz : 440;
+      const freqHz =
+        typeof cueSpec?.freqHz === 'number' && cueSpec.freqHz > 20 ? cueSpec.freqHz : 440;
       const clipGain =
         typeof clipAudioCfg.gain === 'number' && Number.isFinite(clipAudioCfg.gain)
           ? clipAudioCfg.gain
@@ -894,9 +938,14 @@ function renderHtmlSceneOverlays(
         y: (typeof raw.y === 'number' ? raw.y : 60) * scaleY,
         width: (typeof raw.width === 'number' ? raw.width : 520) * scaleX,
         height: (typeof raw.height === 'number' ? raw.height : 120) * scaleY,
-        accentRgb: Array.isArray(raw.accentRgb) && raw.accentRgb.length === 3
-          ? [Number(raw.accentRgb[0]) || 0, Number(raw.accentRgb[1]) || 190, Number(raw.accentRgb[2]) || 255]
-          : [56, 189, 248],
+        accentRgb:
+          Array.isArray(raw.accentRgb) && raw.accentRgb.length === 3
+            ? [
+                Number(raw.accentRgb[0]) || 0,
+                Number(raw.accentRgb[1]) || 190,
+                Number(raw.accentRgb[2]) || 255,
+              ]
+            : [56, 189, 248],
       });
     }
   }
@@ -1004,17 +1053,11 @@ export function extractTextOverlayEvents(
     const heightPx = Math.max(fontSizePx + 14, Math.round(fontSizePx * 1.45));
     const xCenterPx = Math.max(
       Math.round(widthPx / 2 + 12),
-      Math.min(
-        plan.dimensions.width - Math.round(widthPx / 2 + 12),
-        Math.round(t.x * scaleX),
-      ),
+      Math.min(plan.dimensions.width - Math.round(widthPx / 2 + 12), Math.round(t.x * scaleX)),
     );
     const yCenterPx = Math.max(
       Math.round(heightPx / 2 + 12),
-      Math.min(
-        plan.dimensions.height - Math.round(heightPx / 2 + 12),
-        Math.round(t.y * scaleY),
-      ),
+      Math.min(plan.dimensions.height - Math.round(heightPx / 2 + 12), Math.round(t.y * scaleY)),
     );
     events.push({
       id: obj.id,
@@ -1194,7 +1237,19 @@ export function composeFilmFrameAtIndex(
           if ('effects' in node && node.effects && node.effects.length > 0) {
             applyHeadlessEffects(layer, targetW, targetH, node.effects);
           }
-          compositeRgbaOver(pixels, targetW, targetH, layer, targetW, targetH, 0, 0, targetW, targetH, 1);
+          compositeRgbaOver(
+            pixels,
+            targetW,
+            targetH,
+            layer,
+            targetW,
+            targetH,
+            0,
+            0,
+            targetW,
+            targetH,
+            1,
+          );
         } else if (node.kind === 'sprite') {
           drawFilledRect(pixels, targetW, targetH, dx, dy, w, h, {
             ...node.color,
@@ -1212,7 +1267,19 @@ export function composeFilmFrameAtIndex(
       if (item.assetId === undefined) continue;
       const decoded = predecoded.images.get(item.assetId);
       if (decoded !== undefined) {
-        compositeRgbaOver(pixels, targetW, targetH, decoded.rgba, decoded.width, decoded.height, 0, 0, targetW, targetH, 1);
+        compositeRgbaOver(
+          pixels,
+          targetW,
+          targetH,
+          decoded.rgba,
+          decoded.width,
+          decoded.height,
+          0,
+          0,
+          targetW,
+          targetH,
+          1,
+        );
       }
     }
   }

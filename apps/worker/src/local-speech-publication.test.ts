@@ -170,6 +170,6 @@ describe('speech derivative publication', () => {
     await run();
     expect(state.files.get(finalPath)).toEqual(wav);
     expect(state.removals).not.toContain(finalPath);
-    expect([...state.files.keys()].some(path => path.includes('.joy-speech-stage-'))).toBe(true);
+    expect([...state.files.keys()].some((path) => path.includes('.joy-speech-stage-'))).toBe(true);
   });
 });

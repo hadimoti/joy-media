@@ -105,24 +105,32 @@ describe('exportOwnerArchive', () => {
     const bundle = decryptBundle(result);
     const asset = bundle.entries.find((entry) => entry.name === 'media/proj-1/asset-1-clip.mp4');
     expect(Buffer.from(asset!.bytesBase64, 'base64')).toEqual(Buffer.from('first snapshot'));
-    expect(verifyManifest(bundle.entries.map((entry) => ({
-      name: entry.name,
-      bytes: Buffer.from(entry.bytesBase64, 'base64'),
-    })), result.manifest)).toEqual({ ok: true });
+    expect(
+      verifyManifest(
+        bundle.entries.map((entry) => ({
+          name: entry.name,
+          bytes: Buffer.from(entry.bytesBase64, 'base64'),
+        })),
+        result.manifest,
+      ),
+    ).toEqual({ ok: true });
   });
 
-  it.each(['same-id', 'SAME-ID'])('fails closed when generated project entries collide (%s)', async (secondId) => {
-    const source = fakeSource({
-      synthetic: [
-        { id: 'same-id', document: { title: 'first' } },
-        { id: secondId, document: { title: 'second' } },
-      ],
-    });
-    await expect(exportOwnerArchive('synthetic', source, () => 'T0')).rejects.toMatchObject({
-      name: 'ArchiveExportError',
-      code: 'ARCHIVE_ENTRY_NAME_DUPLICATE',
-    });
-  });
+  it.each(['same-id', 'SAME-ID'])(
+    'fails closed when generated project entries collide (%s)',
+    async (secondId) => {
+      const source = fakeSource({
+        synthetic: [
+          { id: 'same-id', document: { title: 'first' } },
+          { id: secondId, document: { title: 'second' } },
+        ],
+      });
+      await expect(exportOwnerArchive('synthetic', source, () => 'T0')).rejects.toMatchObject({
+        name: 'ArchiveExportError',
+        code: 'ARCHIVE_ENTRY_NAME_DUPLICATE',
+      });
+    },
+  );
 
   it.each(['../escape', 'embedded/path', 'CON'])(
     'rejects project IDs that are not safe portable path segments (%s)',
@@ -261,7 +269,10 @@ describe('packProjectFolderArchive (PORT-03-T3)', () => {
     writeFileSync(path.join(created.folder, 'fonts', 'Vazir.ttf'), Buffer.from('font-ttf-bytes'));
     writeFileSync(path.join(created.folder, 'luts', 'Film.cube'), Buffer.from('LUT_3D_SIZE 2\n'));
     writeFileSync(path.join(created.folder, 'versions', 'v1.json'), Buffer.from('{"label":"v1"}'));
-    writeFileSync(path.join(created.folder, 'cache', 'preview-scratch.bin'), Buffer.from('scratch'));
+    writeFileSync(
+      path.join(created.folder, 'cache', 'preview-scratch.bin'),
+      Buffer.from('scratch'),
+    );
 
     const archivePath = path.join(root, 'portable.joyarchive');
     const packed = await packProjectFolderArchive({
@@ -316,7 +327,10 @@ describe('packProjectFolderArchive (PORT-03-T3)', () => {
     } catch {
       // Fallback: if unprivileged Windows refuses symlink creation, test reserved filename via DB check below.
     }
-    if (existsSync(path.join(badLink, 'escape-link')) && lstatSync(path.join(badLink, 'escape-link')).isSymbolicLink()) {
+    if (
+      existsSync(path.join(badLink, 'escape-link')) &&
+      lstatSync(path.join(badLink, 'escape-link')).isSymbolicLink()
+    ) {
       await expect(
         packProjectFolderArchive({
           projectFolder: created.folder,
@@ -354,8 +368,13 @@ describe('packProjectFolderArchive (PORT-03-T3)', () => {
     if (!reopened.ok) throw new Error(reopened.message);
     try {
       await withProjectFolderOperation(reopened.value, created.projectId, true, (db) => {
-        db.exec('CREATE TABLE IF NOT EXISTS custom_vendor_notes (id TEXT PRIMARY KEY, payload TEXT NOT NULL)');
-        db.prepare('INSERT INTO custom_vendor_notes VALUES (?, ?)').run(randomUUID(), '{"note":"ok"}');
+        db.exec(
+          'CREATE TABLE IF NOT EXISTS custom_vendor_notes (id TEXT PRIMARY KEY, payload TEXT NOT NULL)',
+        );
+        db.prepare('INSERT INTO custom_vendor_notes VALUES (?, ?)').run(
+          randomUUID(),
+          '{"note":"ok"}',
+        );
       });
     } finally {
       await reopened.value.close();

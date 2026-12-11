@@ -143,7 +143,7 @@
   border: 1px solid #35353a;
   background: var(--joy-bg-app, #000000);
   color: #d4d4da;
-  font-size: 0.68rem;
+  font-size: var(--joy-type-xs, 0.75rem);
 }
 
 .plugins-pill.is-warning {
@@ -171,7 +171,7 @@
   background: var(--joy-bg-control, #333335);
   color: #ececf0;
   font: inherit;
-  font-size: 0.71rem;
+  font-size: var(--joy-type-xs, 0.75rem);
   cursor: pointer;
 }
 
@@ -210,7 +210,7 @@
   border-radius: 0.22rem;
   background: var(--joy-bg-app, #000000);
   border: 1px solid #323238;
-  font-size: 0.68rem;
+  font-size: var(--joy-type-xs, 0.75rem);
 }
 
 .plugins-fallback-card {
@@ -261,7 +261,7 @@
   background: var(--joy-bg-panel, #232324);
   color: #b5b5bd;
   font: inherit;
-  font-size: 0.69rem;
+  font-size: var(--joy-type-xs, 0.75rem);
   cursor: pointer;
 }
 

@@ -13,10 +13,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import {
-  BUILTIN_MIT_SCENE_PRESET_IDS,
-  exportSceneDocumentToGlb,
-} from '@joy-media/project-schema';
+import { BUILTIN_MIT_SCENE_PRESET_IDS, exportSceneDocumentToGlb } from '@joy-media/project-schema';
 import { buildBuiltinMitPresetGeometryScene } from '@joy-media/project-schema';
 import {
   clearGeometrySidecarProbeCacheForTests,
@@ -28,18 +25,21 @@ import {
   MAX_SCULTA_SOURCE_BYTES,
   runScultaSupervised,
 } from './local-runner.js';
-import {
-  detectStrictDiagnosticViolation,
-  generatePropWithScultaOrFallback,
-} from './sculta.js';
+import { detectStrictDiagnosticViolation, generatePropWithScultaOrFallback } from './sculta.js';
 
 const CSC_EXE = 'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe';
 
-function compileNativeScultaFixture(targetDir: string, fileName: string, mode: 'full' | 'slow-probe'): string {
+function compileNativeScultaFixture(
+  targetDir: string,
+  fileName: string,
+  mode: 'full' | 'slow-probe',
+): string {
   const exePath = join(targetDir, fileName);
   const csPath = join(targetDir, `${fileName}.cs`);
   if (process.platform !== 'win32') {
-    throw new Error('Native test fixture compilation in this workspace test expects win32 csc.exe.');
+    throw new Error(
+      'Native test fixture compilation in this workspace test expects win32 csc.exe.',
+    );
   }
   if (!existsSync(CSC_EXE)) {
     throw new Error(`Missing C# compiler at ${CSC_EXE}`);
@@ -153,14 +153,15 @@ public static class FixtureSculta {
 
   writeFileSync(csPath, csSource, 'utf8');
   try {
-    execFileSync(
-      CSC_EXE,
-      ['/nologo', '/target:exe', `/out:${exePath}`, csPath],
-      { encoding: 'utf8', windowsHide: true },
-    );
+    execFileSync(CSC_EXE, ['/nologo', '/target:exe', `/out:${exePath}`, csPath], {
+      encoding: 'utf8',
+      windowsHide: true,
+    });
   } catch (err) {
     const e = err as { stdout?: Buffer | string; stderr?: Buffer | string; message: string };
-    throw new Error(`csc.exe failed: ${e.message}\nSTDOUT: ${String(e.stdout ?? '')}\nSTDERR: ${String(e.stderr ?? '')}`);
+    throw new Error(
+      `csc.exe failed: ${e.message}\nSTDOUT: ${String(e.stdout ?? '')}\nSTDERR: ${String(e.stderr ?? '')}`,
+    );
   }
   return exePath;
 }
@@ -272,7 +273,9 @@ describe('sculta geometry sidecar discovery, confinement, supervision, and MIT p
         allowTempDirForUnitTest: true,
       });
       expect(res.available, `Expected rejection for ${candidate}`).toBe(false);
-      expect(res.reasonCode, `Expected SIDECAR_UNTRUSTED_PATH for ${candidate}`).toBe('SIDECAR_UNTRUSTED_PATH');
+      expect(res.reasonCode, `Expected SIDECAR_UNTRUSTED_PATH for ${candidate}`).toBe(
+        'SIDECAR_UNTRUSTED_PATH',
+      );
       expect(res.probesAttempted).toBe(0);
     }
 
@@ -490,9 +493,7 @@ describe('sculta geometry sidecar discovery, confinement, supervision, and MIT p
     expect(bigRes.scratchCleaned).toBe(true);
 
     // 4. Non-strict exit-0 diagnostic JSON rejected
-    expect(
-      detectStrictDiagnosticViolation('{"strict":false,"failedSolids":1}', ''),
-    ).not.toBeNull();
+    expect(detectStrictDiagnosticViolation('{"strict":false,"failedSolids":1}', '')).not.toBeNull();
     const strictDiagRes = await generatePropWithScultaOrFallback({
       sourceText: `STRICT_DIAG_FAIL\nGLB_BASE64:${validGlbBase64}\n`,
       explicitBin: validExe,

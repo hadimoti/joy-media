@@ -46,15 +46,15 @@ describe('library test harness metadata and reporting', () => {
     expect(() => parseCliArgs(['--bogus'])).toThrow(/Unknown CLI argument/);
   });
 
-  it('parses all 33 rows of LIBRARY-AUDIT.md matching library-homes and descriptors', () => {
+  it('parses all 37 rows of LIBRARY-AUDIT.md matching library-homes and descriptors', () => {
     registerBuiltins();
     const auditMap = parseLibraryAuditMarkdown(readFileSync(AUDIT_PATH, 'utf8'));
     const filters = filterEffectIds();
     const effects = effectEffectIds();
 
     expect(filters).toHaveLength(15);
-    expect(effects).toHaveLength(18);
-    expect(auditMap.size).toBe(33);
+    expect(effects).toHaveLength(22);
+    expect(auditMap.size).toBe(37);
 
     for (const id of filters) {
       const row = auditMap.get(id);
@@ -68,14 +68,20 @@ describe('library test harness metadata and reporting', () => {
     }
 
     expect(auditMap.get('crt')?.keyframesPolicy).toBe('no');
+    expect(auditMap.get('log100-input')?.keyframesPolicy).toBe('no');
     expect(auditMap.get('noise')?.keyframesPolicy).toBe('amount-only');
     expect(auditMap.get('unsharp-mask')?.keyframesPolicy).toBe('amount-only');
+    expect(auditMap.get('chroma-key')?.keyframesPolicy).toBe('partly');
     expect(auditMap.get('sepia')?.exportFlag).toBe('yes');
     expect(auditMap.get('brightness-contrast')?.exportFlag).toBe('yes');
+    expect(auditMap.get('chroma-key')?.exportFlag).toBe('yes');
     expect(auditMap.get('halftone')?.exportFlag).toBe('no');
+    expect(auditMap.get('log100-input')?.exportFlag).toBe('no');
+    expect(auditMap.get('rectangle-mask')?.exportFlag).toBe('no');
+    expect(auditMap.get('bezier-mask')?.exportFlag).toBe('no');
   });
 
-  it('plans low/default/high parameter variations and keyframe plans for all 33 library items', () => {
+  it('plans low/default/high parameter variations and keyframe plans for all 37 library items', () => {
     registerBuiltins();
     const auditMap = parseLibraryAuditMarkdown(readFileSync(AUDIT_PATH, 'utf8'));
     const allIds = [...filterEffectIds(), ...effectEffectIds()];
@@ -91,7 +97,7 @@ describe('library test harness metadata and reporting', () => {
       }
 
       const kfPlan = selectKeyframePlan(descriptor, auditMap.get(id));
-      if (id === 'crt') {
+      if (id === 'crt' || id === 'log100-input') {
         expect(kfPlan.skip).toBe(true);
       } else {
         expect(kfPlan.skip).toBe(false);

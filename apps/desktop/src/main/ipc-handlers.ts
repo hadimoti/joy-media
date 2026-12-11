@@ -219,7 +219,10 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
 
   const handlers: Record<IpcChannel, IpcHandler> = {
     ...mediaChannelTable(deps.mediaChannel),
-    [PAIRED_TITLE_CHANNEL]: () => ({ ok: false, error: 'Title action requires the Desktop editor frame' }),
+    [PAIRED_TITLE_CHANNEL]: () => ({
+      ok: false,
+      error: 'Title action requires the Desktop editor frame',
+    }),
     'desktop.storage.flush': (): IpcResult => {
       if (deps.flushStorageData === undefined)
         return { ok: false, error: 'Storage flush is not available in this build' };
@@ -461,7 +464,8 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
     'desktop.generation.start': (): IpcResult => ({
       ok: false,
       code: 'GENERATION_APPROVAL_UNAVAILABLE',
-      error: 'Generation is unavailable until per-request cost approval is supported. No job was started.',
+      error:
+        'Generation is unavailable until per-request cost approval is supported. No job was started.',
     }),
     'desktop.generation.status': (payload): IpcResult => {
       const jobId = asJobId(payload);
@@ -984,8 +988,13 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
       return { ok: true, data: await librarySettings() };
     },
     'desktop.asset-library.remove-directory': async (payload) => {
-      if (typeof payload !== 'object' || payload === null || Array.isArray(payload) ||
-          Object.keys(payload).length !== 1 || typeof (payload as { directory?: unknown }).directory !== 'string')
+      if (
+        typeof payload !== 'object' ||
+        payload === null ||
+        Array.isArray(payload) ||
+        Object.keys(payload).length !== 1 ||
+        typeof (payload as { directory?: unknown }).directory !== 'string'
+      )
         return { ok: false, error: 'Invalid library root.' };
       const directory = (payload as { directory: string }).directory;
       if (!deps.localDatabase.getAssetLibraryDirectories().slice(1).includes(directory))
@@ -1019,13 +1028,19 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
       return { ok: true, data: { directory: dir } };
     },
     'desktop.asset-library.read-original': async (payload) => {
-      if (typeof payload !== 'object' || payload === null || Array.isArray(payload) ||
-          Object.keys(payload).length !== 2 || typeof (payload as { witness?: unknown }).witness !== 'string' ||
-          typeof (payload as { assetId?: unknown }).assetId !== 'string')
+      if (
+        typeof payload !== 'object' ||
+        payload === null ||
+        Array.isArray(payload) ||
+        Object.keys(payload).length !== 2 ||
+        typeof (payload as { witness?: unknown }).witness !== 'string' ||
+        typeof (payload as { assetId?: unknown }).assetId !== 'string'
+      )
         return { ok: false, error: 'Invalid library original request.' };
       const { witness, assetId } = payload as { witness: string; assetId: string };
       const binding = deps.assetLibraryWitnesses?.resolve(witness);
-      if (!binding || binding.isValid?.() !== true) return { ok: false, error: 'Library root is unavailable.' };
+      if (!binding || binding.isValid?.() !== true)
+        return { ok: false, error: 'Library root is unavailable.' };
       try {
         return { ok: true, data: await readVerifiedAssetLibraryOriginal(binding, assetId) };
       } catch {
@@ -1033,12 +1048,19 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
       }
     },
     'desktop.asset-library.get-catalog': async (payload) => {
-      if (payload !== undefined && (typeof payload !== 'object' || payload === null || Array.isArray(payload) ||
-          Object.keys(payload).length !== 1 || typeof (payload as { directory?: unknown }).directory !== 'string'))
+      if (
+        payload !== undefined &&
+        (typeof payload !== 'object' ||
+          payload === null ||
+          Array.isArray(payload) ||
+          Object.keys(payload).length !== 1 ||
+          typeof (payload as { directory?: unknown }).directory !== 'string')
+      )
         return { ok: false, error: 'Invalid library root.' };
-      const dir = payload === undefined
-        ? deps.localDatabase.getAssetLibraryDirectory()
-        : (payload as { directory: string }).directory;
+      const dir =
+        payload === undefined
+          ? deps.localDatabase.getAssetLibraryDirectory()
+          : (payload as { directory: string }).directory;
       if (!deps.localDatabase.getAssetLibraryDirectories().includes(dir))
         return { ok: false, error: 'Library root is not configured.' };
       const catalogPath = path.join(dir, 'catalog.json');
@@ -1050,12 +1072,15 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
             read = await deps.assetLibraryWitnesses.beginRead(dir);
           } catch (error) {
             if (error instanceof Error && error.message === ASSET_LIBRARY_ROOT_CHANGED) throw error;
-            identityError = error instanceof Error && error.message === ASSET_LIBRARY_IDENTITY_UNSUPPORTED
-              ? ASSET_LIBRARY_IDENTITY_UNSUPPORTED
-              : ASSET_LIBRARY_IDENTITY_UNAVAILABLE;
+            identityError =
+              error instanceof Error && error.message === ASSET_LIBRARY_IDENTITY_UNSUPPORTED
+                ? ASSET_LIBRARY_IDENTITY_UNSUPPORTED
+                : ASSET_LIBRARY_IDENTITY_UNAVAILABLE;
           }
         }
-        const withIdentity = async (record: Record<string, unknown>): Promise<Record<string, unknown>> => {
+        const withIdentity = async (
+          record: Record<string, unknown>,
+        ): Promise<Record<string, unknown>> => {
           const safe = { ...record };
           delete safe['libraryWitness'];
           delete safe['libraryIdentityError'];
@@ -1070,7 +1095,11 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
         if (!fs.existsSync(catalogPath)) {
           return {
             ok: true,
-            data: await withIdentity({ version: 1, counts: EMPTY_ASSET_LIBRARY_COUNTS, assets: [] }),
+            data: await withIdentity({
+              version: 1,
+              counts: EMPTY_ASSET_LIBRARY_COUNTS,
+              assets: [],
+            }),
           };
         }
         const catalog = await readAssetLibraryCatalog(dir);
@@ -1149,10 +1178,25 @@ function safeIsAllowedIpcRequest(
 ): request is IpcRequest & { channel: IpcChannel } {
   try {
     if (
-      (isJoyCodeSessionChannel(request.channel) || isApprovedProjectHeadChannel(request.channel) ||
+      (isJoyCodeSessionChannel(request.channel) ||
+        isApprovedProjectHeadChannel(request.channel) ||
         request.channel === SAVED_FOLDER_ORIGINAL_CHANNEL ||
         request.channel === 'desktop.media.project.folder.prores-preview' ||
-        request.channel === 'desktop.media.project.folder.package-import' || request.channel === 'desktop.media.project.folder.duplicate' || request.channel === 'desktop.media.project.folder.create' || request.channel === 'desktop.media.project.folder.close' || request.channel === 'desktop.media.project.folder.preview' || request.channel === 'desktop.media.project.folder.preview.release' || request.channel === 'desktop.media.project.folder.proxy' || request.channel === 'desktop.media.project.folder.restore-original' || request.channel === 'desktop.media.project.folder.recovery' || request.channel === 'desktop.media.project.folder.import-dropped' || request.channel === 'desktop.media.project.folder.import-stream' || request.channel === 'desktop.media.project.folder.font-read' || request.channel === 'desktop.media.project.folder.font-import' || request.channel === 'desktop.media.project.folder.replacement-stream' || request.channel === 'desktop.media.project.folder.import-replacement') &&
+        request.channel === 'desktop.media.project.folder.package-import' ||
+        request.channel === 'desktop.media.project.folder.duplicate' ||
+        request.channel === 'desktop.media.project.folder.create' ||
+        request.channel === 'desktop.media.project.folder.close' ||
+        request.channel === 'desktop.media.project.folder.preview' ||
+        request.channel === 'desktop.media.project.folder.preview.release' ||
+        request.channel === 'desktop.media.project.folder.proxy' ||
+        request.channel === 'desktop.media.project.folder.restore-original' ||
+        request.channel === 'desktop.media.project.folder.recovery' ||
+        request.channel === 'desktop.media.project.folder.import-dropped' ||
+        request.channel === 'desktop.media.project.folder.import-stream' ||
+        request.channel === 'desktop.media.project.folder.font-read' ||
+        request.channel === 'desktop.media.project.folder.font-import' ||
+        request.channel === 'desktop.media.project.folder.replacement-stream' ||
+        request.channel === 'desktop.media.project.folder.import-replacement') &&
       request.origin !== 'joy-media-app://renderer'
     )
       return false;

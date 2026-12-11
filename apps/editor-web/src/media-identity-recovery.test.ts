@@ -28,7 +28,10 @@ import { PROJECT_CATALOG_KEY } from './project-catalog.js';
 import { ProjectMediaResolver } from './project-media-resolver.js';
 import { registerSampleMedia } from './sample-media-cache.js';
 import { SHIPPED_SAMPLES } from './shipped-samples.js';
-import { buildTimelineElementsShowcase, TIMELINE_ELEMENTS_SHOWCASE } from './timeline-elements-showcase.js';
+import {
+  buildTimelineElementsShowcase,
+  TIMELINE_ELEMENTS_SHOWCASE,
+} from './timeline-elements-showcase.js';
 import { makeCompositionClip, REFERENCE_PROJECT } from '@joy-media/test-fixtures';
 import { insertTextTemplate } from './text-template-transaction.js';
 import { TEXT_TEMPLATES } from './text-template-catalog.js';
@@ -196,7 +199,8 @@ const legacyLocalEditor = () => {
     },
   };
 };
-const legacyShowcase = () => savedBeforeDeclarations(buildTimelineElementsShowcase(SHOWCASE.title, SHOWCASE.createdAt));
+const legacyShowcase = () =>
+  savedBeforeDeclarations(buildTimelineElementsShowcase(SHOWCASE.title, SHOWCASE.createdAt));
 
 function sessionFor(seeds: { readonly timeline: SpikeProject; readonly visual: JoyProjectV1 }) {
   return new EditorSession(memoryStorage(), seeds.timeline, seeds.visual);

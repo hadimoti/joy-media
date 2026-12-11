@@ -17,7 +17,10 @@ import {
   createCreativeSkillHostAdapter,
   type CreativeSkillHostPrimitives,
 } from './creative-skill-host-adapter.js';
-import { R1_EDITOR_CREATIVE_SKILL_SEAMS, createEditorCreativeSkillRuntime } from './creative-skill-runtime.js';
+import {
+  R1_EDITOR_CREATIVE_SKILL_SEAMS,
+  createEditorCreativeSkillRuntime,
+} from './creative-skill-runtime.js';
 import { createDirectorVerificationReport } from './director-verifier.js';
 import { createCreativeSkillRunner } from './skill-runner.js';
 import { computeQcFindingEvidenceDigest } from './qc-repair-loop.js';
@@ -82,7 +85,10 @@ function makePlan(findings: readonly QcRepairFinding[]): QcRepairPlan {
 describe('S7 joy-film-craft skill, packaging notices & anti-contamination', () => {
   it('ships <= 60-line template-free SKILL.md, Apache-2.0 NOTICE.md, and zero fixture contamination', () => {
     const skillText = readFileSync(join(REPO_ROOT, 'skills', 'joy-film-craft', 'SKILL.md'), 'utf8');
-    const noticeText = readFileSync(join(REPO_ROOT, 'skills', 'joy-film-craft', 'NOTICE.md'), 'utf8');
+    const noticeText = readFileSync(
+      join(REPO_ROOT, 'skills', 'joy-film-craft', 'NOTICE.md'),
+      'utf8',
+    );
     const thirdParty = readFileSync(join(REPO_ROOT, 'THIRD_PARTY_NOTICES.md'), 'utf8');
 
     const lines = skillText.replace(/\r?\n$/u, '').split(/\r?\n/u);
@@ -122,12 +128,19 @@ describe('S7 trusted film-craft manifest & step/turn ledger', () => {
 
     const allowList = buildCreativeSkillToolAllowList(manifest!);
     expect(allowList).toEqual(
-      expect.arrayContaining(['read_project_context', 'validate_proposal', 'qc_report_read', 'qc_repair_run']),
+      expect.arrayContaining([
+        'read_project_context',
+        'validate_proposal',
+        'qc_report_read',
+        'qc_repair_run',
+      ]),
     );
 
     const runtime = createEditorCreativeSkillRuntime(R1_EDITOR_CREATIVE_SKILL_SEAMS);
     const primitives: CreativeSkillHostPrimitives = {
-      readProjectContext: vi.fn(async () => ({ summary: 'Revision rev-1, 2 tracks, Persian font ready.' })),
+      readProjectContext: vi.fn(async () => ({
+        summary: 'Revision rev-1, 2 tracks, Persian font ready.',
+      })),
       observeSources: vi.fn(async () => ({
         evidenceIds: ['wp-frame-0'],
         coverageSummary: 'Workprint frames reviewed.',
@@ -151,10 +164,34 @@ describe('S7 trusted film-craft manifest & step/turn ledger', () => {
           projectId: 'proj-1',
           revision: 'rev-1',
           checks: [
-            { id: 'structural', method: 'structural', status: 'passed', evidenceIds: ['wp-frame-0'], summary: 'ok' },
-            { id: 'rendered', method: 'rendered', status: 'passed', evidenceIds: ['wp-frame-1'], summary: 'ok' },
-            { id: 'audio-measured', method: 'audio-measured', status: 'passed', evidenceIds: ['wp-pcm-1'], summary: 'ok' },
-            { id: 'encoded-output', method: 'encoded-output', status: 'passed', evidenceIds: ['wp-mp4-1'], summary: 'ok' },
+            {
+              id: 'structural',
+              method: 'structural',
+              status: 'passed',
+              evidenceIds: ['wp-frame-0'],
+              summary: 'ok',
+            },
+            {
+              id: 'rendered',
+              method: 'rendered',
+              status: 'passed',
+              evidenceIds: ['wp-frame-1'],
+              summary: 'ok',
+            },
+            {
+              id: 'audio-measured',
+              method: 'audio-measured',
+              status: 'passed',
+              evidenceIds: ['wp-pcm-1'],
+              summary: 'ok',
+            },
+            {
+              id: 'encoded-output',
+              method: 'encoded-output',
+              status: 'passed',
+              evidenceIds: ['wp-mp4-1'],
+              summary: 'ok',
+            },
           ],
         }),
         summary: 'Workprint checked.',
@@ -191,20 +228,68 @@ describe('S7 trusted film-craft manifest & step/turn ledger', () => {
 
   it('enforces 4-step in-app fast path, 3-turn external fast path, and hard 1-repair cap', () => {
     const inApp = createFilmCraftLedger('in-app');
-    inApp.record({ stage: 'inspect', elapsedMs: 320, bytes: 4_096, revisionBefore: 'r1', revisionAfter: 'r1' });
-    inApp.record({ stage: 'stage-prepare', elapsedMs: 1_200, bytes: 16_384, revisionBefore: 'r1', revisionAfter: 'r1' });
-    inApp.record({ stage: 'approve-commit', elapsedMs: 410, bytes: 2_048, revisionBefore: 'r1', revisionAfter: 'r2' });
-    inApp.record({ stage: 'workprint-qc', elapsedMs: 3_900, bytes: 120_000, revisionBefore: 'r2', revisionAfter: 'r2' });
+    inApp.record({
+      stage: 'inspect',
+      elapsedMs: 320,
+      bytes: 4_096,
+      revisionBefore: 'r1',
+      revisionAfter: 'r1',
+    });
+    inApp.record({
+      stage: 'stage-prepare',
+      elapsedMs: 1_200,
+      bytes: 16_384,
+      revisionBefore: 'r1',
+      revisionAfter: 'r1',
+    });
+    inApp.record({
+      stage: 'approve-commit',
+      elapsedMs: 410,
+      bytes: 2_048,
+      revisionBefore: 'r1',
+      revisionAfter: 'r2',
+    });
+    inApp.record({
+      stage: 'workprint-qc',
+      elapsedMs: 3_900,
+      bytes: 120_000,
+      revisionBefore: 'r2',
+      revisionAfter: 'r2',
+    });
     expect(inApp.snapshot().fastPathSteps).toBe(4);
 
     // Optional single repair + recheck + async master submit fits <= 8 steps
-    inApp.record({ stage: 'repair-prepare', elapsedMs: 900, bytes: 8_192, revisionBefore: 'r2', revisionAfter: 'r2' });
-    inApp.record({ stage: 'repair-commit', elapsedMs: 350, bytes: 2_048, revisionBefore: 'r2', revisionAfter: 'r3' });
-    inApp.record({ stage: 'repair-recheck', elapsedMs: 2_100, bytes: 48_000, revisionBefore: 'r3', revisionAfter: 'r3' });
+    inApp.record({
+      stage: 'repair-prepare',
+      elapsedMs: 900,
+      bytes: 8_192,
+      revisionBefore: 'r2',
+      revisionAfter: 'r2',
+    });
+    inApp.record({
+      stage: 'repair-commit',
+      elapsedMs: 350,
+      bytes: 2_048,
+      revisionBefore: 'r2',
+      revisionAfter: 'r3',
+    });
+    inApp.record({
+      stage: 'repair-recheck',
+      elapsedMs: 2_100,
+      bytes: 48_000,
+      revisionBefore: 'r3',
+      revisionAfter: 'r3',
+    });
     expect(() => inApp.record({ stage: 'repair-prepare', elapsedMs: 100, bytes: 512 })).toThrow(
       /FILM_CRAFT_REPAIR_LIMIT_EXCEEDED/,
     );
-    inApp.record({ stage: 'master-submit', elapsedMs: 220, bytes: 1_024, revisionBefore: 'r3', revisionAfter: 'r3' });
+    inApp.record({
+      stage: 'master-submit',
+      elapsedMs: 220,
+      bytes: 1_024,
+      revisionBefore: 'r3',
+      revisionAfter: 'r3',
+    });
     expect(inApp.snapshot().totalCalls).toBe(8);
     expect(inApp.snapshot().repairAttempts).toBe(1);
 
@@ -229,7 +314,14 @@ describe('S7 workprint defect detection, 1-repair breaker, and delivery receipts
     const detected = detectWorkprintQcFindings({
       frameDurationUs: 41_667,
       seamFrames: [
-        { frameIndex: 24, timestampUs: S, targetId: 'seam-cut-1', meanLuma: 0.2, blackGapUs: 41_667, cropHash: 'gap24' },
+        {
+          frameIndex: 24,
+          timestampUs: S,
+          targetId: 'seam-cut-1',
+          meanLuma: 0.2,
+          blackGapUs: 41_667,
+          cropHash: 'gap24',
+        },
       ],
       textCrops: [
         {
@@ -277,7 +369,12 @@ describe('S7 workprint defect detection, 1-repair breaker, and delivery receipts
       type: 'black',
       startUs: S,
       endUs: S + 41_667,
-      measured: { targetId: 'seam-cut-1', frameIndex: 24, meanLuma: 0.1, cropHash: 'identical-crop' },
+      measured: {
+        targetId: 'seam-cut-1',
+        frameIndex: 24,
+        meanLuma: 0.1,
+        cropHash: 'identical-crop',
+      },
     };
     const approve = vi.fn(async () => true);
     const recheckedSame: QcRepairFinding = {
@@ -285,9 +382,16 @@ describe('S7 workprint defect detection, 1-repair breaker, and delivery receipts
       type: 'black',
       startUs: S,
       endUs: S + 41_667,
-      measured: { targetId: 'seam-cut-1', frameIndex: 24, meanLuma: 0.1, cropHash: 'identical-crop' },
+      measured: {
+        targetId: 'seam-cut-1',
+        frameIndex: 24,
+        meanLuma: 0.1,
+        cropHash: 'identical-crop',
+      },
     };
-    expect(computeQcFindingEvidenceDigest(initial)).toBe(computeQcFindingEvidenceDigest(recheckedSame));
+    expect(computeQcFindingEvidenceDigest(initial)).toBe(
+      computeQcFindingEvidenceDigest(recheckedSame),
+    );
 
     const repair = await runFilmCraftWorkprintRepair(
       {
@@ -352,7 +456,12 @@ describe('S7 workprint defect detection, 1-repair breaker, and delivery receipts
     expect(receipt.certified).toBe(false);
     expect(receipt.deliveryTier).toBe('delivered-with-open-findings');
     expect(receipt.openFindings).toHaveLength(1);
-    expect(receipt.audio).toMatchObject({ present: false, measured: false, listened: false, peakDb: null });
+    expect(receipt.audio).toMatchObject({
+      present: false,
+      measured: false,
+      listened: false,
+      peakDb: null,
+    });
   });
 
   it('handles missing encoder failures, stale revisions, excerptOnly workprints, and audio measured-vs-listened honestly', () => {
@@ -434,10 +543,7 @@ describe('S7 workprint defect detection, 1-repair breaker, and delivery receipts
       shellDirection: 'ltr',
       canvasHex: '#000000',
       panelHex: '#232324',
-      bilingualTexts: [
-        { text: 'Coastal Signal Arrival' },
-        { text: faTitle, requireZwnj: true },
-      ],
+      bilingualTexts: [{ text: 'Coastal Signal Arrival' }, { text: faTitle, requireZwnj: true }],
     });
     expect(shellSafe).toEqual({ ok: true, errors: [] });
 

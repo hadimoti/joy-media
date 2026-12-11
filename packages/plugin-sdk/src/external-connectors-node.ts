@@ -125,12 +125,9 @@ function resolveDropboxConfinedPath(
   allowNonExistentLeaf = false,
 ) {
   try {
-    return resolveConfinedPluginPath(
-      projectMediaDir,
-      targetRelativePath,
-      'connector:dropbox',
-      { allowNonExistentLeaf },
-    );
+    return resolveConfinedPluginPath(projectMediaDir, targetRelativePath, 'connector:dropbox', {
+      allowNonExistentLeaf,
+    });
   } catch (error) {
     throw new ConnectorConsentError(
       'connector/access-denied',

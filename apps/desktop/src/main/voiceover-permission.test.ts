@@ -18,9 +18,18 @@ function setup() {
   });
   const audio = { isMainFrame: true, requestingUrl: frame.url, mediaTypes: ['audio'] };
   return {
-    permission, frame, contents, window, event, audio,
-    advance: (ms: number) => { now += ms; },
-    shutdown: () => { shuttingDown = true; },
+    permission,
+    frame,
+    contents,
+    window,
+    event,
+    audio,
+    advance: (ms: number) => {
+      now += ms;
+    },
+    shutdown: () => {
+      shuttingDown = true;
+    },
   };
 }
 
@@ -32,8 +41,12 @@ describe('voiceover microphone permission', () => {
     let check: Check | undefined;
     let request: Request | undefined;
     const session = {
-      setPermissionCheckHandler: (handler: Check | null) => { check = handler ?? undefined; },
-      setPermissionRequestHandler: (handler: Request | null) => { request = handler ?? undefined; },
+      setPermissionCheckHandler: (handler: Check | null) => {
+        check = handler ?? undefined;
+      },
+      setPermissionRequestHandler: (handler: Request | null) => {
+        request = handler ?? undefined;
+      },
     };
     installVoiceoverPermission(session, permission);
     const wc = contents as unknown as Parameters<Request>[0];
@@ -41,9 +54,23 @@ describe('voiceover microphone permission', () => {
     expect(check!(wc, 'media', audio.requestingUrl, { ...audio, mediaType: 'audio' })).toBe(false);
     permission.begin(event);
     let result: boolean | undefined;
-    request!(wc, 'media', (value) => { result = value; }, details);
+    request!(
+      wc,
+      'media',
+      (value) => {
+        result = value;
+      },
+      details,
+    );
     expect(result).toBe(true);
-    request!(wc, 'media', (value) => { result = value; }, details);
+    request!(
+      wc,
+      'media',
+      (value) => {
+        result = value;
+      },
+      details,
+    );
     expect(result).toBe(false);
   });
   it('keeps checks denied for media and grants one audio-only request per action', () => {
@@ -80,8 +107,12 @@ describe('voiceover microphone permission', () => {
     permission.begin(event);
     expect(permission.request({ ...contents }, 'media', audio)).toBe(false);
     expect(permission.request(contents, 'media', { ...audio, isMainFrame: false })).toBe(false);
-    expect(permission.request(contents, 'media', { ...audio, requestingUrl: 'https://remote.invalid/' })).toBe(false);
-    expect(permission.request(contents, 'media', { ...audio, securityOrigin: 'https://remote.invalid' })).toBe(false);
+    expect(
+      permission.request(contents, 'media', { ...audio, requestingUrl: 'https://remote.invalid/' }),
+    ).toBe(false);
+    expect(
+      permission.request(contents, 'media', { ...audio, securityOrigin: 'https://remote.invalid' }),
+    ).toBe(false);
     frame.url = 'https://remote.invalid/';
     expect(permission.request(contents, 'media', audio)).toBe(false);
   });

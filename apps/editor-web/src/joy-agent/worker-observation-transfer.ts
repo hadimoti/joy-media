@@ -103,7 +103,11 @@ export function createWorkerObservationReviewTransfer(
         approved = undefined;
         return failure('cancelled');
       }
-      if (scope.expiresAtMs <= Date.now() || lease.expiresAtMs < scope.expiresAtMs || lease.expiresAtMs <= Date.now()) {
+      if (
+        scope.expiresAtMs <= Date.now() ||
+        lease.expiresAtMs < scope.expiresAtMs ||
+        lease.expiresAtMs <= Date.now()
+      ) {
         approved = undefined;
         return failure('consent-denied');
       }

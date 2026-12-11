@@ -1,12 +1,17 @@
 import { EventEmitter } from 'node:events';
 import type { Worker } from 'node:worker_threads';
 import { describe, expect, it, vi } from 'vitest';
-import { ProjectFolderWorkerClient, ProjectFolderWorkerOutcomeUnknownError } from './project-folder-service.js';
+import {
+  ProjectFolderWorkerClient,
+  ProjectFolderWorkerOutcomeUnknownError,
+} from './project-folder-service.js';
 
 class FakeWorker extends EventEmitter {
   readonly postMessage = vi.fn((_message: unknown) => {});
   readonly terminate = vi.fn(async () => 0);
-  asWorker(): Worker { return this as unknown as Worker; }
+  asWorker(): Worker {
+    return this as unknown as Worker;
+  }
 }
 
 function stagedRequest(
@@ -15,30 +20,53 @@ function stagedRequest(
   operation: 'command.apply' | 'command.undo' | 'command.redo' = 'command.apply',
 ) {
   return {
-    version: 1, requestId, projectId, operation,
+    version: 1,
+    requestId,
+    projectId,
+    operation,
     payload: {
-      projectId, requestId: 'command-original', expectedRevision: 'original-revision',
-      actor: { type: 'human', id: 'synthetic-editor' }, bindingFence: 'a'.repeat(64),
-      ...(operation === 'command.apply' ? { command: {
-        type: 'timeline.setTrackMuted',
-        payload: { compositionId: 'root', trackId: 'track-0', muted: true },
-      } } : {}),
+      projectId,
+      requestId: 'command-original',
+      expectedRevision: 'original-revision',
+      actor: { type: 'human', id: 'synthetic-editor' },
+      bindingFence: 'a'.repeat(64),
+      ...(operation === 'command.apply'
+        ? {
+            command: {
+              type: 'timeline.setTrackMuted',
+              payload: { compositionId: 'root', trackId: 'track-0', muted: true },
+            },
+          }
+        : {}),
     },
   };
 }
 
 function receipt(requestId: string, projectId = 'synthetic-project') {
-  return { version: 1, requestId, ok: true, value: { kind: 'bound', value: {
-    projectId, baseRevision: 'original-revision', resultingRevision: 'new-revision',
-  } } };
+  return {
+    version: 1,
+    requestId,
+    ok: true,
+    value: {
+      kind: 'bound',
+      value: {
+        projectId,
+        baseRevision: 'original-revision',
+        resultingRevision: 'new-revision',
+      },
+    },
+  };
 }
 
 describe('private staged command transport', () => {
   it.each(['command.apply', 'command.undo', 'command.redo'] as const)(
-    'sends the exact staged %s envelope and returns the correlated reply', async operation => {
+    'sends the exact staged %s envelope and returns the correlated reply',
+    async (operation) => {
       const worker = new FakeWorker();
       const client = new ProjectFolderWorkerClient(worker.asWorker());
-      const serialized = JSON.stringify(stagedRequest('transport-original', 'synthetic-project', operation));
+      const serialized = JSON.stringify(
+        stagedRequest('transport-original', 'synthetic-project', operation),
+      );
 
       const pending = client.requestStagedCommand(serialized);
       expect(worker.postMessage).toHaveBeenCalledTimes(1);
@@ -51,8 +79,12 @@ describe('private staged command transport', () => {
   it('matches concurrent staged requests by transport ID even when replies arrive in reverse order', async () => {
     const worker = new FakeWorker();
     const client = new ProjectFolderWorkerClient(worker.asWorker());
-    const first = client.requestStagedCommand(JSON.stringify(stagedRequest('transport-first', 'synthetic-first')));
-    const second = client.requestStagedCommand(JSON.stringify(stagedRequest('transport-second', 'synthetic-second', 'command.undo')));
+    const first = client.requestStagedCommand(
+      JSON.stringify(stagedRequest('transport-first', 'synthetic-first')),
+    );
+    const second = client.requestStagedCommand(
+      JSON.stringify(stagedRequest('transport-second', 'synthetic-second', 'command.undo')),
+    );
 
     worker.emit('message', receipt('transport-second', 'synthetic-second'));
     worker.emit('message', receipt('transport-first', 'synthetic-first'));
@@ -66,13 +98,20 @@ describe('private staged command transport', () => {
     const serialized = JSON.stringify(stagedRequest());
     const first = client.requestStagedCommand(serialized);
 
-    await expect(client.requestStagedCommand(serialized)).rejects.toThrow('transport ID already used');
-    await expect(client.requestStagedCommand(JSON.stringify(stagedRequest('transport-original', 'synthetic-other'))))
-      .rejects.toThrow('transport ID already used');
+    await expect(client.requestStagedCommand(serialized)).rejects.toThrow(
+      'transport ID already used',
+    );
+    await expect(
+      client.requestStagedCommand(
+        JSON.stringify(stagedRequest('transport-original', 'synthetic-other')),
+      ),
+    ).rejects.toThrow('transport ID already used');
     expect(worker.postMessage).toHaveBeenCalledTimes(1);
     worker.emit('message', receipt('transport-original'));
     await first;
-    await expect(client.requestStagedCommand(serialized)).rejects.toThrow('transport ID already used');
+    await expect(client.requestStagedCommand(serialized)).rejects.toThrow(
+      'transport ID already used',
+    );
     expect(worker.postMessage).toHaveBeenCalledTimes(1);
   });
 
@@ -83,10 +122,19 @@ describe('private staged command transport', () => {
     const sent = worker.postMessage.mock.calls[0]![0] as { requestId: string };
     const serialized = JSON.stringify(stagedRequest(sent.requestId));
 
-    await expect(client.requestStagedCommand(serialized)).rejects.toThrow('transport ID already used');
-    worker.emit('message', { version: 1, requestId: sent.requestId, ok: true, value: 'normal-reply' });
+    await expect(client.requestStagedCommand(serialized)).rejects.toThrow(
+      'transport ID already used',
+    );
+    worker.emit('message', {
+      version: 1,
+      requestId: sent.requestId,
+      ok: true,
+      value: 'normal-reply',
+    });
     await expect(normal).resolves.toMatchObject({ value: 'normal-reply' });
-    await expect(client.requestStagedCommand(serialized)).rejects.toThrow('transport ID already used');
+    await expect(client.requestStagedCommand(serialized)).rejects.toThrow(
+      'transport ID already used',
+    );
     expect(worker.postMessage).toHaveBeenCalledTimes(1);
   });
 
@@ -113,12 +161,18 @@ describe('private staged command transport', () => {
 
   it('keeps an ID spent if postMessage throws, without dispatching it again', async () => {
     const worker = new FakeWorker();
-    worker.postMessage.mockImplementationOnce(() => { throw new Error('synthetic send failure'); });
+    worker.postMessage.mockImplementationOnce(() => {
+      throw new Error('synthetic send failure');
+    });
     const client = new ProjectFolderWorkerClient(worker.asWorker());
     const serialized = JSON.stringify(stagedRequest());
 
-    await expect(client.requestStagedCommand(serialized)).rejects.toBeInstanceOf(ProjectFolderWorkerOutcomeUnknownError);
-    await expect(client.requestStagedCommand(serialized)).rejects.toThrow('transport ID already used');
+    await expect(client.requestStagedCommand(serialized)).rejects.toBeInstanceOf(
+      ProjectFolderWorkerOutcomeUnknownError,
+    );
+    await expect(client.requestStagedCommand(serialized)).rejects.toThrow(
+      'transport ID already used',
+    );
     expect(worker.postMessage).toHaveBeenCalledTimes(1);
   });
 
@@ -129,7 +183,9 @@ describe('private staged command transport', () => {
     worker.emit('message', receipt('unrelated-transport'));
 
     await expect(pending).rejects.toBeInstanceOf(ProjectFolderWorkerOutcomeUnknownError);
-    await expect(client.requestStagedCommand(JSON.stringify(stagedRequest()))).rejects.toBeInstanceOf(ProjectFolderWorkerOutcomeUnknownError);
+    await expect(
+      client.requestStagedCommand(JSON.stringify(stagedRequest())),
+    ).rejects.toBeInstanceOf(ProjectFolderWorkerOutcomeUnknownError);
     expect(worker.postMessage).toHaveBeenCalledTimes(1);
   });
 
@@ -150,7 +206,13 @@ describe('private staged command transport', () => {
     const worker = new FakeWorker();
     const client = new ProjectFolderWorkerClient(worker.asWorker());
     const pending = client.requestStagedCommand(JSON.stringify(stagedRequest()));
-    const stale = { version: 1, requestId: 'transport-original', ok: false, code: 'stale', currentRevision: 'other-revision' };
+    const stale = {
+      version: 1,
+      requestId: 'transport-original',
+      ok: false,
+      code: 'stale',
+      currentRevision: 'other-revision',
+    };
     worker.emit('message', stale);
     await expect(pending).resolves.toEqual(stale);
     expect(worker.postMessage).toHaveBeenCalledTimes(1);
@@ -202,7 +264,9 @@ describe('private staged command transport', () => {
     ];
 
     for (const serialized of invalid)
-      await expect(client.requestStagedCommand(serialized)).rejects.toThrow('Invalid project folder request');
+      await expect(client.requestStagedCommand(serialized)).rejects.toThrow(
+        'Invalid project folder request',
+      );
     expect(worker.postMessage).not.toHaveBeenCalled();
   });
 
@@ -210,10 +274,17 @@ describe('private staged command transport', () => {
     const worker = new FakeWorker();
     const client = new ProjectFolderWorkerClient(worker.asWorker());
     const closing = client.shutdown();
-    await expect(client.requestStagedCommand(JSON.stringify(stagedRequest()))).rejects.toBeInstanceOf(ProjectFolderWorkerOutcomeUnknownError);
+    await expect(
+      client.requestStagedCommand(JSON.stringify(stagedRequest())),
+    ).rejects.toBeInstanceOf(ProjectFolderWorkerOutcomeUnknownError);
     expect(worker.postMessage).toHaveBeenCalledTimes(1);
     const shutdown = worker.postMessage.mock.calls[0]![0] as { requestId: string };
-    worker.emit('message', { version: 1, requestId: shutdown.requestId, ok: true, value: { kind: 'closed' } });
+    worker.emit('message', {
+      version: 1,
+      requestId: shutdown.requestId,
+      ok: true,
+      value: { kind: 'closed' },
+    });
     await closing;
   });
 
@@ -226,9 +297,17 @@ describe('private staged command transport', () => {
     worker.emit('message', receipt('transport-original'));
     await pending;
     await Promise.resolve();
-    const shutdown = worker.postMessage.mock.calls[1]![0] as { requestId: string; operation: string };
+    const shutdown = worker.postMessage.mock.calls[1]![0] as {
+      requestId: string;
+      operation: string;
+    };
     expect(shutdown.operation).toBe('shutdown');
-    worker.emit('message', { version: 1, requestId: shutdown.requestId, ok: true, value: { kind: 'closed' } });
+    worker.emit('message', {
+      version: 1,
+      requestId: shutdown.requestId,
+      ok: true,
+      value: { kind: 'closed' },
+    });
     await closing;
   });
 });

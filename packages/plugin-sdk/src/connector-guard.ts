@@ -4,12 +4,7 @@
  * redaction (EXT-03-T1 / EXT-03-T2). Zero `node:*` imports.
  */
 
-export type ConnectorAuthScheme =
-  | 'oauth'
-  | 'api-key'
-  | 'mcp-token'
-  | 'local-interchange'
-  | 'none';
+export type ConnectorAuthScheme = 'oauth' | 'api-key' | 'mcp-token' | 'local-interchange' | 'none';
 
 export type ConnectorConsentErrorCode =
   | 'connector/consent-revoked'
@@ -197,7 +192,10 @@ function isRemovedJoyConnector(connectorId: string): boolean {
 }
 
 function isRemovedJoyHost(hostname: string): boolean {
-  const bare = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  const bare = hostname
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.$/, '');
   return (
     FORBIDDEN_JOY_HOSTS.has(bare) ||
     bare.endsWith('.joy.media') ||
@@ -325,10 +323,7 @@ function expandSecretsLongestFirst(knownSecrets: Iterable<string>): readonly str
   return [...variants].sort((a, b) => b.length - a.length);
 }
 
-export function redactConnectorText(
-  text: string,
-  knownSecrets: readonly string[] = [],
-): string {
+export function redactConnectorText(text: string, knownSecrets: readonly string[] = []): string {
   if (text.length === 0) return text;
   const variants = expandSecretsLongestFirst(knownSecrets);
   let out = text;
@@ -371,7 +366,9 @@ export function redactConnectorText(
   out = out.replace(BASIC_AUTH_URL_PATTERN, `$1${REDACTED_CONNECTOR_SECRET}@`);
   out = out.replace(QUERY_PARAM_SECRET_PATTERN, `$1${REDACTED_CONNECTOR_SECRET}`);
   out = out.replace(AUTH_SCHEME_PATTERN, (full, s1?: string, s2?: string) =>
-    full.includes(REDACTED_CONNECTOR_SECRET) ? full : `${s1 ?? s2 ?? 'Bearer'} ${REDACTED_CONNECTOR_SECRET}`,
+    full.includes(REDACTED_CONNECTOR_SECRET)
+      ? full
+      : `${s1 ?? s2 ?? 'Bearer'} ${REDACTED_CONNECTOR_SECRET}`,
   );
   out = out.replace(
     KEY_VALUE_ASSIGNMENT_PATTERN,
@@ -422,7 +419,9 @@ export function redactConnectorDiagnostics<T>(
     return out as unknown as T;
   }
   if (Array.isArray(value)) {
-    return value.map((item) => redactConnectorDiagnostics(item, knownSecrets, seen)) as unknown as T;
+    return value.map((item) =>
+      redactConnectorDiagnostics(item, knownSecrets, seen),
+    ) as unknown as T;
   }
   const out: Record<string, unknown> = {};
   for (const [key, entry] of Object.entries(value)) {
@@ -525,11 +524,19 @@ export function evaluateConnectorEndpoint(
   }
   const trimmed = typeof rawUrl === 'string' ? rawUrl.trim() : '';
   if (trimmed.length === 0 || trimmed.length > 4096 || /[\r\n\0]/.test(trimmed)) {
-    return { allowed: false, code: 'connector/host-denied', reason: 'Malformed or empty connector URL.' };
+    return {
+      allowed: false,
+      code: 'connector/host-denied',
+      reason: 'Malformed or empty connector URL.',
+    };
   }
   const rawAuthority = extractRawAuthority(trimmed);
   if (rawAuthority === undefined) {
-    return { allowed: false, code: 'connector/host-denied', reason: 'Connector URL missing scheme/host.' };
+    return {
+      allowed: false,
+      code: 'connector/host-denied',
+      reason: 'Connector URL missing scheme/host.',
+    };
   }
   if (rawAuthority.includes('@')) {
     return {
@@ -542,7 +549,11 @@ export function evaluateConnectorEndpoint(
   try {
     parsed = new URL(trimmed);
   } catch {
-    return { allowed: false, code: 'connector/host-denied', reason: redact(`Malformed connector URL "${trimmed}".`) };
+    return {
+      allowed: false,
+      code: 'connector/host-denied',
+      reason: redact(`Malformed connector URL "${trimmed}".`),
+    };
   }
   if (parsed.username !== '' || parsed.password !== '') {
     return {
@@ -566,7 +577,8 @@ export function evaluateConnectorEndpoint(
     };
   }
   const isLoopbackFixture =
-    options.allowLoopbackFixture === true && isLiteralLoopbackFixtureHost(parsed.hostname, rawAuthority);
+    options.allowLoopbackFixture === true &&
+    isLiteralLoopbackFixtureHost(parsed.hostname, rawAuthority);
   if (!isLoopbackFixture) {
     if (isPrivateOrInternalConnectorHost(parsed.hostname)) {
       return {
@@ -700,7 +712,9 @@ export function createConnectorConsentGuard(policy: ConnectorConsentPolicy): Con
     if (revoked) {
       throw new ConnectorConsentError(
         'connector/consent-revoked',
-        redact(revocationReason ?? `Connector "${policy.connectorId}" consent/token has been revoked.`),
+        redact(
+          revocationReason ?? `Connector "${policy.connectorId}" consent/token has been revoked.`,
+        ),
         policy.connectorId,
       );
     }
@@ -745,7 +759,11 @@ export function createConnectorConsentGuard(policy: ConnectorConsentPolicy): Con
       reason !== undefined && reason.trim().length > 0
         ? redact(reason.trim())
         : `Connector "${policy.connectorId}" consent revoked by owner.`;
-    const err = new ConnectorConsentError('connector/consent-revoked', revocationReason, policy.connectorId);
+    const err = new ConnectorConsentError(
+      'connector/consent-revoked',
+      revocationReason,
+      policy.connectorId,
+    );
     for (const controller of [...activeControllers]) {
       controller.abort(err);
     }
@@ -782,7 +800,8 @@ export function createConnectorConsentGuard(policy: ConnectorConsentPolicy): Con
       attempts += 1;
       const controller = new AbortController();
       activeControllers.add(controller);
-      const onCallerAbort = () => controller.abort(request.signal?.reason ?? new Error('Caller aborted'));
+      const onCallerAbort = () =>
+        controller.abort(request.signal?.reason ?? new Error('Caller aborted'));
       request.signal?.addEventListener('abort', onCallerAbort, { once: true });
       const timeoutHandle =
         request.timeoutMs !== undefined && request.timeoutMs > 0
@@ -853,7 +872,10 @@ export function createConnectorConsentGuard(policy: ConnectorConsentPolicy): Con
                 res.status,
               );
             }
-            if (targetUrl.host.toLowerCase() !== currentHost || targetUrl.protocol !== currentProtocol) {
+            if (
+              targetUrl.host.toLowerCase() !== currentHost ||
+              targetUrl.protocol !== currentProtocol
+            ) {
               throw new ConnectorConsentError(
                 'connector/redirect-denied',
                 redact(`Refused cross-host or scheme-changing redirect to ${targetUrl.origin}.`),
@@ -871,7 +893,11 @@ export function createConnectorConsentGuard(policy: ConnectorConsentPolicy): Con
               );
             }
             const nextDecision = evaluateUrl(targetUrl.toString());
-            if (!nextDecision.allowed || nextDecision.normalizedUrl === undefined || nextDecision.host === undefined) {
+            if (
+              !nextDecision.allowed ||
+              nextDecision.normalizedUrl === undefined ||
+              nextDecision.host === undefined
+            ) {
               throw new ConnectorConsentError(
                 'connector/redirect-denied',
                 redact(`Redirect destination denied: ${nextDecision.reason ?? 'invalid'}`),
@@ -910,9 +936,13 @@ export function createConnectorConsentGuard(policy: ConnectorConsentPolicy): Con
             bodyText: redact(bodyText),
             bodyBytes: buf,
             attempts,
-            ...(request.idempotencyKey === undefined ? {} : { idempotencyKey: request.idempotencyKey }),
+            ...(request.idempotencyKey === undefined
+              ? {}
+              : { idempotencyKey: request.idempotencyKey }),
             redactedDiagnostics: Object.freeze([
-              redact(`connector=${policy.connectorId} status=${res.status} attempts=${attempts} url=${currentUrl}`),
+              redact(
+                `connector=${policy.connectorId} status=${res.status} attempts=${attempts} url=${currentUrl}`,
+              ),
             ]),
           };
         }

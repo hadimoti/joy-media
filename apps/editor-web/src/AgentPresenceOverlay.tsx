@@ -35,10 +35,7 @@ import type { JoyAgentRunTargetSurface } from './joy-agent/run-events.js';
 export interface AgentPresenceOverlayProps {
   readonly store?: AgentPresenceStore;
   readonly rootRef?: RefObject<HTMLElement | null>;
-  readonly onRevealSurface?: (
-    surface: JoyAgentRunTargetSurface,
-    target?: JoyAgentTarget,
-  ) => void;
+  readonly onRevealSurface?: (surface: JoyAgentRunTargetSurface, target?: JoyAgentTarget) => void;
 }
 
 interface OverlayRenderState {
@@ -180,11 +177,7 @@ export function AgentPresenceOverlay({
     const cur = internalsRef.current;
     cur.rafId = undefined;
     const latest = latestStateRef.current;
-    if (
-      reducedMotionRef.current ||
-      latest.status === 'idle' ||
-      latest.runId === undefined
-    ) {
+    if (reducedMotionRef.current || latest.status === 'idle' || latest.runId === undefined) {
       return;
     }
 
@@ -292,8 +285,7 @@ export function AgentPresenceOverlay({
       const root = resolveRoot();
       const composerAnchor = resolveSemanticSurfaceAnchor(root, 'composer');
       const origin =
-        cur.currentPoint ??
-        (composerAnchor.verified ? composerAnchor.anchor : destination);
+        cur.currentPoint ?? (composerAnchor.verified ? composerAnchor.anchor : destination);
 
       cur.surface = surface;
       cur.fromPoint = origin;
@@ -365,9 +357,7 @@ export function AgentPresenceOverlay({
         const directCheck = resolveSemanticSurfaceAnchor(root, targetSurface);
         if (!directCheck.verified) {
           const waitBudgetMs =
-            onRevealSurface !== undefined
-              ? AGENT_PRESENCE_TIMING.REVEAL_POLL_TIMEOUT_MS
-              : 48;
+            onRevealSurface !== undefined ? AGENT_PRESENCE_TIMING.REVEAL_POLL_TIMEOUT_MS : 48;
           cur.revealTimerId = window.setTimeout(() => {
             cur.revealTimerId = undefined;
             const latest = latestStateRef.current;

@@ -72,7 +72,9 @@ describe('compact application header layout contract', () => {
     const spacer = appSource.indexOf('className="header-spacer"', brand);
     expect(spacer).toBeGreaterThan(brand);
     expect(spacer).toBeLessThan(edit);
-    expect(appCss).toMatch(/\.app-header > \.header-group\[aria-label='Edit'\] > :first-child\s*\{\s*margin-inline-start:\s*auto;/);
+    expect(appCss).toMatch(
+      /\.app-header > \.header-group\[aria-label='Edit'\] > :first-child\s*\{\s*margin-inline-start:\s*auto;/,
+    );
   });
 
   it('keeps saved-title and track-color controls out of the header mid-section', () => {

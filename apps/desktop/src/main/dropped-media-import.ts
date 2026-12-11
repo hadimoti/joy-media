@@ -1,5 +1,9 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { MAX_RECOVERY_CHUNK_BYTES, RECOVERY_TOKEN, type FolderRecoveryRequest } from '../store/project-folder-recovery.js';
+import {
+  MAX_RECOVERY_CHUNK_BYTES,
+  RECOVERY_TOKEN,
+  type FolderRecoveryRequest,
+} from '../store/project-folder-recovery.js';
 import { constants, realpath as realpathCallback, type BigIntStats } from 'node:fs';
 import { access, lstat, open, opendir, stat, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
@@ -75,8 +79,8 @@ export interface DroppedMediaAsset {
   readonly bytes: number;
   readonly descriptor: Readonly<Record<string, unknown>>;
   readonly deduplicated: boolean;
-  readonly cleanupWarning?:true;
-  readonly folderRevision?:string;
+  readonly cleanupWarning?: true;
+  readonly folderRevision?: string;
 }
 
 export type DroppedMediaResult =
@@ -85,16 +89,24 @@ export type DroppedMediaResult =
 
 /** Only a trusted main-process caller constructs the target. No renderer path. */
 export interface FolderTicketTarget {
-  readonly projectId:string;
-  readonly expectedRevision:string;
-  readonly request:(request:FolderRecoveryRequest)=>Promise<unknown>;
+  readonly projectId: string;
+  readonly expectedRevision: string;
+  readonly request: (request: FolderRecoveryRequest) => Promise<unknown>;
 }
 
 export interface DroppedMediaImportService {
   prepareDroppedPaths(value: unknown): Promise<DroppedFileBatch>;
-  prepareLibraryFolderSource(binding: AssetLibraryRootBinding, id: string, projectId: string): Promise<DroppedMediaTicket>;
-  importTicket(ticketId: string, descriptor?: unknown, folder?:FolderTicketTarget): Promise<DroppedMediaResult>;
-  cancelFolderImports(projectId?:string):void;
+  prepareLibraryFolderSource(
+    binding: AssetLibraryRootBinding,
+    id: string,
+    projectId: string,
+  ): Promise<DroppedMediaTicket>;
+  importTicket(
+    ticketId: string,
+    descriptor?: unknown,
+    folder?: FolderTicketTarget,
+  ): Promise<DroppedMediaResult>;
+  cancelFolderImports(projectId?: string): void;
   cancel(ticketId: string): Promise<{ readonly ok: boolean }>;
   revokeTickets(ticketIds: readonly string[]): void;
 }
@@ -418,7 +430,7 @@ export function createDroppedMediaImportService(
           verifyStoredCopyDigest(storedPath, bytes, sha256)
       : (storedPath: string) => fileExists(storedPath);
   const active = new Map<string, AbortController>();
-  const folderActive = new Map<string,string>();
+  const folderActive = new Map<string, string>();
   let folderGeneration = 0;
   const projectGenerations = new Map<string, number>();
   const pendingTickets = new Map<
@@ -504,7 +516,9 @@ export function createDroppedMediaImportService(
     } catch (error) {
       const text = error instanceof Error ? error.message.toLowerCase() : '';
       const reason: DroppedMediaRejectedReason =
-        text.includes('symlink') || text.includes('junction') || text.includes('supported local path')
+        text.includes('symlink') ||
+        text.includes('junction') ||
+        text.includes('supported local path')
           ? 'unsafe-path'
           : 'unreadable';
       reject(
@@ -559,8 +573,11 @@ export function createDroppedMediaImportService(
       const generation = folderGeneration;
       const projectGeneration = projectGenerations.get(projectId) ?? 0;
       const source = await resolveLibraryFolderSource(binding, id);
-      if (!(await source.valid()) || generation !== folderGeneration ||
-          projectGeneration !== (projectGenerations.get(projectId) ?? 0))
+      if (
+        !(await source.valid()) ||
+        generation !== folderGeneration ||
+        projectGeneration !== (projectGenerations.get(projectId) ?? 0)
+      )
         throw new Error('Library import authority changed.');
       const ticket: DroppedMediaTicket = {
         kind: 'local-file',
@@ -616,7 +633,9 @@ export function createDroppedMediaImportService(
         } catch (error) {
           const text = error instanceof Error ? error.message.toLowerCase() : '';
           const reason: DroppedMediaRejectedReason =
-            text.includes('symlink') || text.includes('junction') || text.includes('supported local path')
+            text.includes('symlink') ||
+            text.includes('junction') ||
+            text.includes('supported local path')
               ? 'unsafe-path'
               : 'unreadable';
           skippedNames.push(input.name);
@@ -738,8 +757,10 @@ export function createDroppedMediaImportService(
       ) {
         return { ok: false, error: 'Dropped media ticket is invalid' };
       }
-      if (pending.librarySource !== undefined &&
-          (folder === undefined || folder.projectId !== pending.libraryProjectId))
+      if (
+        pending.librarySource !== undefined &&
+        (folder === undefined || folder.projectId !== pending.libraryProjectId)
+      )
         return { ok: false, error: 'Library ticket requires its original project folder' };
       clearTimeout(pending.timer);
       pendingTickets.delete(ticketId);
@@ -753,7 +774,7 @@ export function createDroppedMediaImportService(
       }
       const controller = new AbortController();
       active.set(ticketId, controller);
-      if(folder!==undefined)folderActive.set(ticketId,folder.projectId);
+      if (folder !== undefined) folderActive.set(ticketId, folder.projectId);
       let uploadStarted = false;
       let committed = false;
       let originalFinished = false;
@@ -779,8 +800,10 @@ export function createDroppedMediaImportService(
         if (info.kind !== 'file' || mimeType === undefined) {
           return { ok: false, error: 'Dropped media ticket is invalid' };
         }
-        if (pending.librarySource !== undefined &&
-            (info.size !== pending.librarySource.bytes || !(await pending.librarySource.valid())))
+        if (
+          pending.librarySource !== undefined &&
+          (info.size !== pending.librarySource.bytes || !(await pending.librarySource.valid()))
+        )
           return { ok: false, error: 'Library original changed' };
         if (info.size < 1) return { ok: false, error: 'Selected media file is empty' };
         if (info.size > MAX_LOCAL_ORIGINAL_BYTES) {
@@ -833,79 +856,182 @@ export function createDroppedMediaImportService(
         const openedSize = Number(openedInfo.size);
         if (isCancelled(controller.signal)) throw cancellationError();
 
-        if(folder!==undefined){
+        if (folder !== undefined) {
           // Reuse the existing opened source and identity/version checks. No new
           // path resolution or global-original publication route is introduced.
-          const matches=()=>stillMatchesOpenedFile(fileSystem,openedFile!,sourcePath,info.path,validatedPathInfo,openedInfo,hasUsableFileIdentity);
-          const same=async()=>{
-            if(isCancelled(controller.signal))throw cancellationError();
+          const matches = () =>
+            stillMatchesOpenedFile(
+              fileSystem,
+              openedFile!,
+              sourcePath,
+              info.path,
+              validatedPathInfo,
+              openedInfo,
+              hasUsableFileIdentity,
+            );
+          const same = async () => {
+            if (isCancelled(controller.signal)) throw cancellationError();
             const pathMatches = await matches();
-            return pathMatches && (pending.librarySource === undefined || await pending.librarySource.valid());
+            return (
+              pathMatches &&
+              (pending.librarySource === undefined || (await pending.librarySource.valid()))
+            );
           };
-          const hash=createHash('sha256');let hashed=0;
-          for await(const piece of readChunks(openedFile,controller.signal,openedSize)){
-            if(isCancelled(controller.signal))throw cancellationError();
-            if(hashed+piece.byteLength>openedSize)return {ok:false,error:'The selected media file changed during import'};
-            hash.update(piece);hashed+=piece.byteLength;
-            reportProgress({ticketId,stage:'hash',ratio:hashed/openedSize});
+          const hash = createHash('sha256');
+          let hashed = 0;
+          for await (const piece of readChunks(openedFile, controller.signal, openedSize)) {
+            if (isCancelled(controller.signal)) throw cancellationError();
+            if (hashed + piece.byteLength > openedSize)
+              return { ok: false, error: 'The selected media file changed during import' };
+            hash.update(piece);
+            hashed += piece.byteLength;
+            reportProgress({ ticketId, stage: 'hash', ratio: hashed / openedSize });
           }
-          if(hashed!==openedSize||!await same())return {ok:false,error:'The selected media file changed during import'};
-          const sha256=hash.digest('hex'),kind=pending.librarySource?.kind ?? mediaKind(mimeType),displayName=pending.displayName;
-          if (pending.librarySource !== undefined &&
-              (sha256 !== pending.librarySource.sha256 || openedSize !== pending.librarySource.bytes ||
-               !(await pending.librarySource.valid())))
-            return {ok:false,error:'Library original changed'};
-          const id='folder-import-'+randomBytes(16).toString('hex');
-          const descriptor=safeDescriptor(mimeType,rawDescriptor);
-          const obj=(value:unknown):value is Record<string,unknown>=>typeof value==='object'&&value!==null&&!Array.isArray(value);
-          let token:string|undefined,beginSent=false,finishSent=false;
-          let result:DroppedMediaResult={ok:false,error:'Folder import could not be confirmed for '+id+'; no shared library fallback'};
-          try{
-            if(isCancelled(controller.signal))throw cancellationError();
-            beginSent=true;
-            const begun=await folder.request({action:'begin-import',assetId:id,expectedRevision:folder.expectedRevision,sha256,bytes:openedSize,mediaKind:kind,displayName,mimeType});
-            if(obj(begun)&&typeof begun.token==='string'&&RECOVERY_TOKEN.test(begun.token))token=begun.token;
-            if(!obj(begun)||begun.kind!=='begun'||token===undefined||begun.assetId!==id||
-               begun.revision!==folder.expectedRevision||begun.sha256!==sha256||begun.bytes!==openedSize){
-              result={ok:false,error:obj(begun)&&begun.cleanupWarning===true
-                ?'Folder import admission and staging cleanup unconfirmed for '+id+'; reconcile before retrying'
-                :'Folder import admission refused or unconfirmed for '+id+'; no shared library fallback'};
-            }else{
-              let written=0;
-              for await(const piece of readChunks(openedFile,controller.signal,openedSize)){
-                if(isCancelled(controller.signal))throw cancellationError();
-                if(written+piece.byteLength>openedSize)throw new Error('Source length changed');
-                for(let offset=0;offset<piece.byteLength;offset+=MAX_RECOVERY_CHUNK_BYTES){
-                  if(isCancelled(controller.signal))throw cancellationError();
-                  const chunk=Buffer.from(piece.subarray(offset,Math.min(piece.byteLength,offset+MAX_RECOVERY_CHUNK_BYTES)));
-                  if(chunk.byteLength===0)continue;
-                  const receipt=await folder.request({action:'append',token,offset:written,dataBase64:chunk.toString('base64')});
-                  if(!obj(receipt)||receipt.kind!=='appended'||receipt.nextOffset!==written+chunk.byteLength)
+          if (hashed !== openedSize || !(await same()))
+            return { ok: false, error: 'The selected media file changed during import' };
+          const sha256 = hash.digest('hex'),
+            kind = pending.librarySource?.kind ?? mediaKind(mimeType),
+            displayName = pending.displayName;
+          if (
+            pending.librarySource !== undefined &&
+            (sha256 !== pending.librarySource.sha256 ||
+              openedSize !== pending.librarySource.bytes ||
+              !(await pending.librarySource.valid()))
+          )
+            return { ok: false, error: 'Library original changed' };
+          const id = 'folder-import-' + randomBytes(16).toString('hex');
+          const descriptor = safeDescriptor(mimeType, rawDescriptor);
+          const obj = (value: unknown): value is Record<string, unknown> =>
+            typeof value === 'object' && value !== null && !Array.isArray(value);
+          let token: string | undefined,
+            beginSent = false,
+            finishSent = false;
+          let result: DroppedMediaResult = {
+            ok: false,
+            error:
+              'Folder import could not be confirmed for ' + id + '; no shared library fallback',
+          };
+          try {
+            if (isCancelled(controller.signal)) throw cancellationError();
+            beginSent = true;
+            const begun = await folder.request({
+              action: 'begin-import',
+              assetId: id,
+              expectedRevision: folder.expectedRevision,
+              sha256,
+              bytes: openedSize,
+              mediaKind: kind,
+              displayName,
+              mimeType,
+            });
+            if (obj(begun) && typeof begun.token === 'string' && RECOVERY_TOKEN.test(begun.token))
+              token = begun.token;
+            if (
+              !obj(begun) ||
+              begun.kind !== 'begun' ||
+              token === undefined ||
+              begun.assetId !== id ||
+              begun.revision !== folder.expectedRevision ||
+              begun.sha256 !== sha256 ||
+              begun.bytes !== openedSize
+            ) {
+              result = {
+                ok: false,
+                error:
+                  obj(begun) && begun.cleanupWarning === true
+                    ? 'Folder import admission and staging cleanup unconfirmed for ' +
+                      id +
+                      '; reconcile before retrying'
+                    : 'Folder import admission refused or unconfirmed for ' +
+                      id +
+                      '; no shared library fallback',
+              };
+            } else {
+              let written = 0;
+              for await (const piece of readChunks(openedFile, controller.signal, openedSize)) {
+                if (isCancelled(controller.signal)) throw cancellationError();
+                if (written + piece.byteLength > openedSize)
+                  throw new Error('Source length changed');
+                for (
+                  let offset = 0;
+                  offset < piece.byteLength;
+                  offset += MAX_RECOVERY_CHUNK_BYTES
+                ) {
+                  if (isCancelled(controller.signal)) throw cancellationError();
+                  const chunk = Buffer.from(
+                    piece.subarray(
+                      offset,
+                      Math.min(piece.byteLength, offset + MAX_RECOVERY_CHUNK_BYTES),
+                    ),
+                  );
+                  if (chunk.byteLength === 0) continue;
+                  const receipt = await folder.request({
+                    action: 'append',
+                    token,
+                    offset: written,
+                    dataBase64: chunk.toString('base64'),
+                  });
+                  if (
+                    !obj(receipt) ||
+                    receipt.kind !== 'appended' ||
+                    receipt.nextOffset !== written + chunk.byteLength
+                  )
                     throw new Error('Unconfirmed chunk');
-                  written+=chunk.byteLength;
-                  reportProgress({ticketId,stage:'store',ratio:written/openedSize});
+                  written += chunk.byteLength;
+                  reportProgress({ ticketId, stage: 'store', ratio: written / openedSize });
                 }
               }
-              if(written!==openedSize||!await same())throw new Error('Source version changed');
-              if(isCancelled(controller.signal))throw cancellationError();
-              finishSent=true;
-              const receipt=await folder.request({action:'finish',token});
-              if(obj(receipt)&&receipt.kind==='added'&&receipt.assetId===id&&receipt.revision===folder.expectedRevision&&
-                  receipt.sha256===sha256&&receipt.bytes===openedSize){
-                result={ok:true,data:{id,kind,displayName,sha256,bytes:openedSize,descriptor,deduplicated:false,folderRevision:folder.expectedRevision,
-                  ...(receipt.cleanupWarning===true?{cleanupWarning:true as const}:{})}};
+              if (written !== openedSize || !(await same()))
+                throw new Error('Source version changed');
+              if (isCancelled(controller.signal)) throw cancellationError();
+              finishSent = true;
+              const receipt = await folder.request({ action: 'finish', token });
+              if (
+                obj(receipt) &&
+                receipt.kind === 'added' &&
+                receipt.assetId === id &&
+                receipt.revision === folder.expectedRevision &&
+                receipt.sha256 === sha256 &&
+                receipt.bytes === openedSize
+              ) {
+                result = {
+                  ok: true,
+                  data: {
+                    id,
+                    kind,
+                    displayName,
+                    sha256,
+                    bytes: openedSize,
+                    descriptor,
+                    deduplicated: false,
+                    folderRevision: folder.expectedRevision,
+                    ...(receipt.cleanupWarning === true ? { cleanupWarning: true as const } : {}),
+                  },
+                };
               }
             }
-          }catch{
-            result={ok:false,error:finishSent?'Folder publication unconfirmed for '+id+'; reconcile before retrying':
-              beginSent&&token===undefined?'Folder import admission and staging cleanup unconfirmed for '+id+'; reconcile before retrying':
-              isCancelled(controller.signal)?'Import cancelled before publication':'Folder import failed before publication'};
-          }finally{
-            if(token!==undefined&&!finishSent){
-              try{
-                const aborted=await folder.request({action:'abort',token});
-                if(!obj(aborted)||aborted.kind!=='discarded')result={ok:false,error:'Folder staging cleanup unconfirmed for '+id};
-              }catch{result={ok:false,error:'Folder staging cleanup unconfirmed for '+id};}
+          } catch {
+            result = {
+              ok: false,
+              error: finishSent
+                ? 'Folder publication unconfirmed for ' + id + '; reconcile before retrying'
+                : beginSent && token === undefined
+                  ? 'Folder import admission and staging cleanup unconfirmed for ' +
+                    id +
+                    '; reconcile before retrying'
+                  : isCancelled(controller.signal)
+                    ? 'Import cancelled before publication'
+                    : 'Folder import failed before publication',
+            };
+          } finally {
+            if (token !== undefined && !finishSent) {
+              try {
+                const aborted = await folder.request({ action: 'abort', token });
+                if (!obj(aborted) || aborted.kind !== 'discarded')
+                  result = { ok: false, error: 'Folder staging cleanup unconfirmed for ' + id };
+              } catch {
+                result = { ok: false, error: 'Folder staging cleanup unconfirmed for ' + id };
+              }
             }
           }
           return result;
@@ -991,7 +1117,8 @@ export function createDroppedMediaImportService(
             if (libraryResult !== undefined && !libraryResult.ok) {
               return {
                 ok: false,
-                error: 'The asset library update could not be confirmed; an asset registration or library entry may remain',
+                error:
+                  'The asset library update could not be confirmed; an asset registration or library entry may remain',
               };
             }
             committed = true;
@@ -1037,7 +1164,8 @@ export function createDroppedMediaImportService(
           if (libraryResult !== undefined && !libraryResult.ok) {
             return {
               ok: false,
-              error: 'The asset library update could not be confirmed; an asset registration or library entry may remain',
+              error:
+                'The asset library update could not be confirmed; an asset registration or library entry may remain',
             };
           }
           deps.originals.commitOriginalUpload(uploadId);
@@ -1063,9 +1191,10 @@ export function createDroppedMediaImportService(
             : '';
         return {
           ok: false,
-          error: (isCancelled(controller.signal)
-            ? 'Import cancelled'
-            : 'The selected media file could not be imported') + retained,
+          error:
+            (isCancelled(controller.signal)
+              ? 'Import cancelled'
+              : 'The selected media file could not be imported') + retained,
         };
       } finally {
         await openedFile?.close().catch(() => undefined);
@@ -1092,8 +1221,11 @@ export function createDroppedMediaImportService(
         projectGenerations.set(projectId, (projectGenerations.get(projectId) ?? 0) + 1);
       }
       for (const [id, pending] of pendingTickets) {
-        if (pending.librarySource !== undefined &&
-            (projectId === undefined || pending.libraryProjectId === projectId)) revokePendingTicket(id);
+        if (
+          pending.librarySource !== undefined &&
+          (projectId === undefined || pending.libraryProjectId === projectId)
+        )
+          revokePendingTicket(id);
       }
       for (const [id, scope] of folderActive) {
         if (projectId === undefined || scope === projectId) active.get(id)?.abort();

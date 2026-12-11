@@ -17,6 +17,10 @@ it('creates an explicit isolated profile once and reopens it without recreating 
     expect(consumeFreshDesktopProfile(profile!, 'absent')).toBe(false);
     expect(() => selectManagedDesktopProfile(appData, ['--joy-new-profile=../escape'])).toThrow();
     expect(() => selectManagedDesktopProfile(appData, ['--joy-new-profile'])).toThrow();
-    expect(() => selectManagedDesktopProfile(appData, ['--joy-profile=editing', '--joy-new-profile=other'])).toThrow();
-  } finally { rmSync(appData, { recursive: true, force: true }); }
+    expect(() =>
+      selectManagedDesktopProfile(appData, ['--joy-profile=editing', '--joy-new-profile=other']),
+    ).toThrow();
+  } finally {
+    rmSync(appData, { recursive: true, force: true });
+  }
 });

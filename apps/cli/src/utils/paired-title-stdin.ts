@@ -7,7 +7,11 @@ export async function requestPairedTitleFromStdin(
   request: string,
   options: { input?: Readable & { isTTY?: boolean }; signal?: AbortSignal } = {},
 ): Promise<string> {
-  const handoff = await readPairedEditHandoff(options.input ?? process.stdin, projectId, options.signal);
+  const handoff = await readPairedEditHandoff(
+    options.input ?? process.stdin,
+    projectId,
+    options.signal,
+  );
   return connectPairedEdit({
     ...handoff,
     request,

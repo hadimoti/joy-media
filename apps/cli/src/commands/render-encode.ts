@@ -58,7 +58,7 @@ const GIF_PROBE_STDOUT_LIMIT = 64 * 1024;
 const AUDIO_BUS_PROBE_STDOUT_LIMIT = 32 * 1024;
 const AUDIO_BUS_SAMPLE_RATE = 48_000;
 const AUDIO_BUS_MAX_DURATION_US = 600_000_000;
-const AUDIO_BUS_MAX_PCM_BYTES = AUDIO_BUS_MAX_DURATION_US * AUDIO_BUS_SAMPLE_RATE * 8 / 1_000_000;
+const AUDIO_BUS_MAX_PCM_BYTES = (AUDIO_BUS_MAX_DURATION_US * AUDIO_BUS_SAMPLE_RATE * 8) / 1_000_000;
 const AUDIO_BUS_MAX_OUTPUT_BYTES = 512 * 1024 * 1024;
 
 export interface ParsedGifMetadata {
@@ -249,7 +249,10 @@ export async function handleRenderGifCommand(args: string[], flags: CliFlags): P
                 'encoder_unavailable',
                 'FFmpeg and FFprobe are required for saved-project GIF export. Install FFmpeg and retry.',
               )
-            : new RenderEncodeError('gif_failed', 'The animated GIF could not be verified or published.');
+            : new RenderEncodeError(
+                'gif_failed',
+                'The animated GIF could not be verified or published.',
+              );
     if (flags.json)
       printJson({ version: 1, kind: 'error', code: failure.code, message: failure.message });
     else logError(failure.message);
@@ -264,7 +267,10 @@ export async function handleRenderGifCommand(args: string[], flags: CliFlags): P
 }
 
 /** Render and independently verify a saved-project RGBA PNG sequence before no-clobber publication. */
-export async function handleRenderSequenceCommand(args: string[], flags: CliFlags): Promise<number> {
+export async function handleRenderSequenceCommand(
+  args: string[],
+  flags: CliFlags,
+): Promise<number> {
   const controller = flags.machine === undefined ? new AbortController() : undefined;
   let humanSignal: NodeJS.Signals | undefined;
   const owner = (signal: NodeJS.Signals) => {
@@ -285,9 +291,16 @@ export async function handleRenderSequenceCommand(args: string[], flags: CliFlag
   }
   if (process.platform === 'linux') activeLinuxRenderSignal = owner;
   try {
-    const record = await renderPngSequenceCommand(args, flags, flags.machine?.signal ?? controller?.signal);
+    const record = await renderPngSequenceCommand(
+      args,
+      flags,
+      flags.machine?.signal ?? controller?.signal,
+    );
     if (flags.json) printJson(record);
-    else logSuccess(`Rendered and verified ${record.source.frameCount} PNG frames in ${record.output} (${record.sha256}).`);
+    else
+      logSuccess(
+        `Rendered and verified ${record.source.frameCount} PNG frames in ${record.output} (${record.sha256}).`,
+      );
     return 0;
   } catch (error) {
     const failure =
@@ -300,7 +313,10 @@ export async function handleRenderSequenceCommand(args: string[], flags: CliFlag
                 'renderer_unavailable',
                 'The headless renderer could not start for PNG sequence export.',
               )
-            : new RenderEncodeError('png_sequence_failed', 'The PNG sequence could not be verified or published.');
+            : new RenderEncodeError(
+                'png_sequence_failed',
+                'The PNG sequence could not be verified or published.',
+              );
     if (flags.json)
       printJson({ version: 1, kind: 'error', code: failure.code, message: failure.message });
     else logError(failure.message);
@@ -319,7 +335,11 @@ async function renderPngSequenceCommand(args: string[], flags: CliFlags, signal?
   const claimPublication = () => {
     signal?.throwIfAborted();
     if (flags.machine?.claimPublication?.() === false)
-      throw new RenderEncodeError('cancelled', 'The PNG sequence render ended before publication was authorized.', 130);
+      throw new RenderEncodeError(
+        'cancelled',
+        'The PNG sequence render ended before publication was authorized.',
+        130,
+      );
   };
   const projectId = flags.project;
   const userOutput = flags.output;
@@ -360,14 +380,23 @@ async function renderPngSequenceCommand(args: string[], flags: CliFlags, signal?
     try {
       const binding = captureProjectFolderBinding(selected);
       if (!binding.ok)
-        throw new CommandFailure('PROJECT_FOLDER_' + binding.code.toUpperCase().replaceAll('-', '_'), binding.message);
+        throw new CommandFailure(
+          'PROJECT_FOLDER_' + binding.code.toUpperCase().replaceAll('-', '_'),
+          binding.message,
+        );
       const lifecycle = await withProjectFolderOperation(selected, projectId, false, (db) =>
         readSavedProjectLifecycleFromDatabase(db, projectId),
       );
       if (!lifecycle.ok)
-        throw new CommandFailure('PROJECT_FOLDER_' + lifecycle.code.toUpperCase().replaceAll('-', '_'), lifecycle.message);
+        throw new CommandFailure(
+          'PROJECT_FOLDER_' + lifecycle.code.toUpperCase().replaceAll('-', '_'),
+          lifecycle.message,
+        );
       if (lifecycle.value.kind !== 'found' || lifecycle.value.state !== 'active')
-        throw new RenderEncodeError('project_missing', 'An active saved folder project was not found.');
+        throw new RenderEncodeError(
+          'project_missing',
+          'An active saved folder project was not found.',
+        );
       folder = { root: selected.root, binding: binding.value };
       folderHead = lifecycle.value.head;
     } finally {
@@ -379,12 +408,20 @@ async function renderPngSequenceCommand(args: string[], flags: CliFlags, signal?
   if (head === undefined)
     throw new RenderEncodeError('project_missing', 'The saved native project was not found.');
   if (flags.expectedRevision !== undefined && flags.expectedRevision !== head.revision)
-    throw new RenderEncodeError('project_head_stale', 'The saved project changed before PNG sequence rendering.', 1, head.revision);
+    throw new RenderEncodeError(
+      'project_head_stale',
+      'The saved project changed before PNG sequence rendering.',
+      1,
+      head.revision,
+    );
   const timelineRoot = head.bundle.timeline.compositions[head.bundle.timeline.rootCompositionId];
   const visualRoot = head.bundle.visual.compositions[head.bundle.visual.rootCompositionId];
   const rateValue = timelineRoot?.frameRate;
   if (timelineRoot === undefined || visualRoot === undefined || rateValue === undefined)
-    throw new RenderEncodeError('composition_missing', 'The saved composition dimensions or frame rate are unavailable.');
+    throw new RenderEncodeError(
+      'composition_missing',
+      'The saved composition dimensions or frame rate are unavailable.',
+    );
   const rate = normalizeRational(rational(rateValue.num, rateValue.den));
   const frameRate = rate.num / rate.den;
   if (frameRate > 120 || visualRoot.width * visualRoot.height > MAX_PNG_SEQUENCE_PIXELS)
@@ -399,7 +436,10 @@ async function renderPngSequenceCommand(args: string[], flags: CliFlags, signal?
     throw new RenderEncodeError('invalid_output', 'The output directory does not exist.');
   const output = join(parentPath, basename(requestedOutput));
   if ((await outputState(output)) !== 'missing')
-    throw new RenderEncodeError('output_exists', 'Choose a new ZIP path; render sequence never replaces files.');
+    throw new RenderEncodeError(
+      'output_exists',
+      'Choose a new ZIP path; render sequence never replaces files.',
+    );
   if (folder !== undefined) {
     const folderRoot = await realpath(folder.root);
     assertOutsideFolder(folderRoot, parentPath);
@@ -448,21 +488,32 @@ async function renderPngSequenceCommand(args: string[], flags: CliFlags, signal?
       verification.range.startSeconds !== flags.start ||
       verification.range.endSeconds !== flags.end
     )
-      throw new RenderEncodeError('invalid_artifact', 'The staged PNG sequence does not match the saved render plan.');
+      throw new RenderEncodeError(
+        'invalid_artifact',
+        'The staged PNG sequence does not match the saved render plan.',
+      );
 
     const frameCount = verification.frameCount as number;
     const stagedZip = join(directory, 'frames.zip');
-    const archive = await createPngSequenceZip(stagedFrames, stagedZip, {
-      width: visualRoot.width,
-      height: visualRoot.height,
-      frameCount,
-    }, signal);
+    const archive = await createPngSequenceZip(
+      stagedFrames,
+      stagedZip,
+      {
+        width: visualRoot.width,
+        height: visualRoot.height,
+        frameCount,
+      },
+      signal,
+    );
     if (
       archive.sourceBytes !== result.bytes ||
       archive.sourceSha256 !== result.sha256 ||
       archive.archiveBytes > MAX_PNG_SEQUENCE_ARCHIVE_BYTES
     )
-      throw new RenderEncodeError('artifact_changed', 'The PNG frames changed while the ZIP was created.');
+      throw new RenderEncodeError(
+        'artifact_changed',
+        'The PNG frames changed while the ZIP was created.',
+      );
 
     const digest = await fileDigest(stagedZip, false);
     if (
@@ -471,15 +522,31 @@ async function renderPngSequenceCommand(args: string[], flags: CliFlags, signal?
       digest.bytes < 22 ||
       digest.bytes > MAX_PNG_SEQUENCE_ARCHIVE_BYTES
     )
-      throw new RenderEncodeError('invalid_artifact', 'The PNG sequence ZIP is invalid or exceeds its size limit.');
-    await assertGifSourceRevision(databasePath, projectId, head.revision, folder, flags.sqlitePath, 'PNG sequence');
+      throw new RenderEncodeError(
+        'invalid_artifact',
+        'The PNG sequence ZIP is invalid or exceeds its size limit.',
+      );
+    await assertGifSourceRevision(
+      databasePath,
+      projectId,
+      head.revision,
+      folder,
+      flags.sqlitePath,
+      'PNG sequence',
+    );
     claimPublication();
     try {
       await link(stagedZip, output);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'EEXIST')
-        throw new RenderEncodeError('output_exists', 'A file appeared at the ZIP output path; nothing was replaced.');
-      throw new RenderEncodeError('publication_failed', 'The verified PNG sequence ZIP could not be published atomically.');
+        throw new RenderEncodeError(
+          'output_exists',
+          'A file appeared at the ZIP output path; nothing was replaced.',
+        );
+      throw new RenderEncodeError(
+        'publication_failed',
+        'The verified PNG sequence ZIP could not be published atomically.',
+      );
     }
     return {
       version: 1,
@@ -541,19 +608,34 @@ export async function handleRenderBusCommand(args: string[], flags: CliFlags): P
   }
   if (process.platform === 'linux') activeLinuxRenderSignal = owner;
   try {
-    const record = await renderAudioBusCommand(args, flags, flags.machine?.signal ?? controller?.signal);
+    const record = await renderAudioBusCommand(
+      args,
+      flags,
+      flags.machine?.signal ?? controller?.signal,
+    );
     if (flags.json) printJson(record);
-    else logSuccess(`Rendered saved bus ${record.source.busId} to ${record.output} (${record.sha256}).`);
+    else
+      logSuccess(
+        `Rendered saved bus ${record.source.busId} to ${record.output} (${record.sha256}).`,
+      );
     return 0;
   } catch (error) {
-    const failure = error instanceof RenderEncodeError
-      ? error
-      : error instanceof CommandFailure
-        ? new RenderEncodeError(error.code.toLowerCase(), error.message, error.exitCode)
-        : isRecord(error) && error.code === 'ENOENT'
-          ? new RenderEncodeError('encoder_unavailable', 'FFmpeg and ffprobe are required for audio bus export.')
-          : new RenderEncodeError('audio_bus_failed', 'The saved audio bus could not be verified or published.');
-    if (flags.json) printJson({ version: 1, kind: 'error', code: failure.code, message: failure.message });
+    const failure =
+      error instanceof RenderEncodeError
+        ? error
+        : error instanceof CommandFailure
+          ? new RenderEncodeError(error.code.toLowerCase(), error.message, error.exitCode)
+          : isRecord(error) && error.code === 'ENOENT'
+            ? new RenderEncodeError(
+                'encoder_unavailable',
+                'FFmpeg and ffprobe are required for audio bus export.',
+              )
+            : new RenderEncodeError(
+                'audio_bus_failed',
+                'The saved audio bus could not be verified or published.',
+              );
+    if (flags.json)
+      printJson({ version: 1, kind: 'error', code: failure.code, message: failure.message });
     else logError(failure.message);
     return failure.code === 'cancelled' && humanSignal === 'SIGTERM' ? 143 : failure.exitCode;
   } finally {
@@ -570,7 +652,11 @@ async function renderAudioBusCommand(args: string[], flags: CliFlags, signal?: A
   const claimPublication = () => {
     signal?.throwIfAborted();
     if (flags.machine?.claimPublication?.() === false)
-      throw new RenderEncodeError('cancelled', 'The audio bus bounce ended before publication was authorized.', 130);
+      throw new RenderEncodeError(
+        'cancelled',
+        'The audio bus bounce ended before publication was authorized.',
+        130,
+      );
   };
   const projectId = flags.project;
   const busId = flags.bus;
@@ -578,13 +664,23 @@ async function renderAudioBusCommand(args: string[], flags: CliFlags, signal?: A
   const extension = userOutput === undefined ? '' : extname(userOutput).toLowerCase();
   if (
     args.length ||
-    projectId === undefined || !ID.test(projectId) ||
-    busId === undefined || !ID.test(busId) ||
-    !userOutput?.trim() || !['.wav', '.flac', '.m4a'].includes(extension) ||
-    flags.start === undefined || flags.end === undefined || !isValidRenderRange(flags.start, flags.end) ||
+    projectId === undefined ||
+    !ID.test(projectId) ||
+    busId === undefined ||
+    !ID.test(busId) ||
+    !userOutput?.trim() ||
+    !['.wav', '.flac', '.m4a'].includes(extension) ||
+    flags.start === undefined ||
+    flags.end === undefined ||
+    !isValidRenderRange(flags.start, flags.end) ||
     flags.end - flags.start > 600 ||
-    flags.replace || flags.idempotencyKey !== undefined || flags.preset !== undefined ||
-    flags.out !== undefined || flags.allowMissing || flags.concurrency !== undefined || flags.apply
+    flags.replace ||
+    flags.idempotencyKey !== undefined ||
+    flags.preset !== undefined ||
+    flags.out !== undefined ||
+    flags.allowMissing ||
+    flags.concurrency !== undefined ||
+    flags.apply
   )
     throw new RenderEncodeError(
       'usage',
@@ -605,14 +701,23 @@ async function renderAudioBusCommand(args: string[], flags: CliFlags, signal?: A
     try {
       const binding = captureProjectFolderBinding(selected);
       if (!binding.ok)
-        throw new CommandFailure('PROJECT_FOLDER_' + binding.code.toUpperCase().replaceAll('-', '_'), binding.message);
+        throw new CommandFailure(
+          'PROJECT_FOLDER_' + binding.code.toUpperCase().replaceAll('-', '_'),
+          binding.message,
+        );
       const lifecycle = await withProjectFolderOperation(selected, projectId, false, (db) =>
         readSavedProjectLifecycleFromDatabase(db, projectId),
       );
       if (!lifecycle.ok)
-        throw new CommandFailure('PROJECT_FOLDER_' + lifecycle.code.toUpperCase().replaceAll('-', '_'), lifecycle.message);
+        throw new CommandFailure(
+          'PROJECT_FOLDER_' + lifecycle.code.toUpperCase().replaceAll('-', '_'),
+          lifecycle.message,
+        );
       if (lifecycle.value.kind !== 'found' || lifecycle.value.state !== 'active')
-        throw new RenderEncodeError('project_missing', 'An active saved folder project was not found.');
+        throw new RenderEncodeError(
+          'project_missing',
+          'An active saved folder project was not found.',
+        );
       folder = { root: selected.root, binding: binding.value };
       folderHead = lifecycle.value.head;
     } finally {
@@ -621,15 +726,29 @@ async function renderAudioBusCommand(args: string[], flags: CliFlags, signal?: A
   }
 
   const head = folder === undefined ? readSavedProjectHead(databasePath, projectId) : folderHead;
-  if (head === undefined) throw new RenderEncodeError('project_missing', 'The saved native project was not found.');
+  if (head === undefined)
+    throw new RenderEncodeError('project_missing', 'The saved native project was not found.');
   if (flags.expectedRevision !== undefined && flags.expectedRevision !== head.revision)
-    throw new RenderEncodeError('project_head_stale', 'The saved project changed before audio bus rendering.', 1, head.revision);
+    throw new RenderEncodeError(
+      'project_head_stale',
+      'The saved project changed before audio bus rendering.',
+      1,
+      head.revision,
+    );
   const savedBus = head.bundle.visual.audio?.buses.find((bus) => bus.id === busId);
   const savedTrack = savedBus?.track;
-  const boundTracks = savedTrack === undefined
-    ? []
-    : head.bundle.timeline.compositions[savedTrack.compositionId]?.tracks.filter((track) => track.id === savedTrack.trackId) ?? [];
-  if (savedBus === undefined || busId === 'master' || savedTrack === undefined || boundTracks.length !== 1)
+  const boundTracks =
+    savedTrack === undefined
+      ? []
+      : (head.bundle.timeline.compositions[savedTrack.compositionId]?.tracks.filter(
+          (track) => track.id === savedTrack.trackId,
+        ) ?? []);
+  if (
+    savedBus === undefined ||
+    busId === 'master' ||
+    savedTrack === undefined ||
+    boundTracks.length !== 1
+  )
     throw new RenderEncodeError(
       'audio_bus_unavailable',
       'The selected bus must be a saved bus bound to one active project track; the master and legacy unbound buses are not supported.',
@@ -641,17 +760,32 @@ async function renderAudioBusCommand(args: string[], flags: CliFlags, signal?: A
   const endUs = Math.round(flags.end! * 1_000_000);
   const durationUs = endUs - startUs;
   const frames = Math.floor((durationUs * AUDIO_BUS_SAMPLE_RATE) / 1_000_000);
-  if (!Number.isSafeInteger(startUs) || !Number.isSafeInteger(endUs) || startUs < 0 ||
-      endUs > timelineRoot.durationUs || durationUs < 1 || durationUs > AUDIO_BUS_MAX_DURATION_US ||
-      frames < 1 || frames > AUDIO_BUS_MAX_DURATION_US * AUDIO_BUS_SAMPLE_RATE / 1_000_000)
-    throw new RenderEncodeError('invalid_range', 'The requested audio bus range must fit inside the saved timeline and 600-second limit.', 2);
+  if (
+    !Number.isSafeInteger(startUs) ||
+    !Number.isSafeInteger(endUs) ||
+    startUs < 0 ||
+    endUs > timelineRoot.durationUs ||
+    durationUs < 1 ||
+    durationUs > AUDIO_BUS_MAX_DURATION_US ||
+    frames < 1 ||
+    frames > (AUDIO_BUS_MAX_DURATION_US * AUDIO_BUS_SAMPLE_RATE) / 1_000_000
+  )
+    throw new RenderEncodeError(
+      'invalid_range',
+      'The requested audio bus range must fit inside the saved timeline and 600-second limit.',
+      2,
+    );
 
   const requestedOutput = resolve(userOutput!);
   const parentPath = await realpath(dirname(requestedOutput)).catch(() => undefined);
-  if (parentPath === undefined) throw new RenderEncodeError('invalid_output', 'The output directory does not exist.');
+  if (parentPath === undefined)
+    throw new RenderEncodeError('invalid_output', 'The output directory does not exist.');
   const output = join(parentPath, basename(requestedOutput));
   if ((await outputState(output)) !== 'missing')
-    throw new RenderEncodeError('output_exists', 'Choose a new audio output path; render bus never replaces files.');
+    throw new RenderEncodeError(
+      'output_exists',
+      'Choose a new audio output path; render bus never replaces files.',
+    );
   if (folder !== undefined) {
     const folderRoot = await realpath(folder.root);
     assertOutsideFolder(folderRoot, parentPath);
@@ -662,66 +796,164 @@ async function renderAudioBusCommand(args: string[], flags: CliFlags, signal?: A
   const directory = await mkdtemp(join(parentPath, AUDIO_BUS_DIR_PREFIX));
   try {
     const requestPath = join(directory, 'request.json');
-    await writeFile(requestPath, JSON.stringify({
-      version: 1,
-      databasePath,
-      ...(folder === undefined ? {} : { folder }),
-      projectId,
-      expectedRevision: head.revision,
-      preset: 'audio-bus',
-      busId,
-      range: { startSeconds: flags.start, endSeconds: flags.end },
-    }), { flag: 'wx' });
+    await writeFile(
+      requestPath,
+      JSON.stringify({
+        version: 1,
+        databasePath,
+        ...(folder === undefined ? {} : { folder }),
+        projectId,
+        expectedRevision: head.revision,
+        preset: 'audio-bus',
+        busId,
+        range: { startSeconds: flags.start, endSeconds: flags.end },
+      }),
+      { flag: 'wx' },
+    );
     emitStructuredCliValue({ type: 'encoding' });
     const exit = await runHeadlessRenderer(runtime, requestPath, signal);
     const result = await readAudioBusPcmResult(join(directory, 'result.json'), exit);
     const pcmPath = join(directory, 'audio-bus.f32');
     const verification = result.verification;
     if (
-      result.projectId !== projectId || result.revision !== head.revision || result.busId !== busId ||
-      result.range.startSeconds !== flags.start || result.range.endSeconds !== flags.end ||
-      result.sampleRate !== AUDIO_BUS_SAMPLE_RATE || result.channels !== 2 || result.frames !== frames ||
-      result.durationUs !== durationUs || result.bytes !== frames * 8 || result.bytes > AUDIO_BUS_MAX_PCM_BYTES ||
-      verification.container !== 'f32le' || verification.busId !== busId ||
-      verification.sampleRate !== AUDIO_BUS_SAMPLE_RATE || verification.channels !== 2 ||
-      verification.frames !== frames || verification.durationUs !== durationUs ||
-      !isRecord(verification.processing) || verification.processing.selectedBusEffectsGainPanMute !== true ||
-      verification.processing.otherBusesIncluded !== false || verification.processing.legacyUnboundBusesSupported !== false ||
+      result.projectId !== projectId ||
+      result.revision !== head.revision ||
+      result.busId !== busId ||
+      result.range.startSeconds !== flags.start ||
+      result.range.endSeconds !== flags.end ||
+      result.sampleRate !== AUDIO_BUS_SAMPLE_RATE ||
+      result.channels !== 2 ||
+      result.frames !== frames ||
+      result.durationUs !== durationUs ||
+      result.bytes !== frames * 8 ||
+      result.bytes > AUDIO_BUS_MAX_PCM_BYTES ||
+      verification.container !== 'f32le' ||
+      verification.busId !== busId ||
+      verification.sampleRate !== AUDIO_BUS_SAMPLE_RATE ||
+      verification.channels !== 2 ||
+      verification.frames !== frames ||
+      verification.durationUs !== durationUs ||
+      !isRecord(verification.processing) ||
+      verification.processing.selectedBusEffectsGainPanMute !== true ||
+      verification.processing.otherBusesIncluded !== false ||
+      verification.processing.legacyUnboundBusesSupported !== false ||
       typeof verification.processing.masterProcessingApplied !== 'boolean'
     )
-      throw new RenderEncodeError('invalid_artifact', 'The saved audio bus PCM does not match the selected bus, revision, or range.');
+      throw new RenderEncodeError(
+        'invalid_artifact',
+        'The saved audio bus PCM does not match the selected bus, revision, or range.',
+      );
     const pcmInfo = await lstat(pcmPath).catch(() => undefined);
-    const pcmDigest = pcmInfo?.isFile() && pcmInfo.size <= AUDIO_BUS_MAX_PCM_BYTES
-      ? await fileDigest(pcmPath, false) : undefined;
-    if (pcmDigest === undefined || pcmDigest.bytes !== result.bytes || pcmDigest.sha256 !== result.sha256)
-      throw new RenderEncodeError('artifact_changed', 'The private audio bus PCM changed before encoding.');
+    const pcmDigest =
+      pcmInfo?.isFile() && pcmInfo.size <= AUDIO_BUS_MAX_PCM_BYTES
+        ? await fileDigest(pcmPath, false)
+        : undefined;
+    if (
+      pcmDigest === undefined ||
+      pcmDigest.bytes !== result.bytes ||
+      pcmDigest.sha256 !== result.sha256
+    )
+      throw new RenderEncodeError(
+        'artifact_changed',
+        'The private audio bus PCM changed before encoding.',
+      );
 
     const stagedOutput = join(directory, `encoded${extension}`);
-    const inputArgs = ['-nostdin', '-v', 'error', '-f', 'f32le', '-ar', String(AUDIO_BUS_SAMPLE_RATE),
-      '-ac', '2', '-i', pcmPath, '-map', '0:a:0', '-vn', '-sn', '-dn', '-map_metadata', '-1'];
-    const encodeArgs = extension === '.wav'
-      ? [...inputArgs, '-c:a', 'pcm_s24le', '-f', 'wav', '-n', stagedOutput]
-      : extension === '.flac'
-        ? [...inputArgs, '-c:a', 'flac', '-sample_fmt', 's32', '-bits_per_raw_sample', '24',
-            '-compression_level', '5', '-f', 'flac', '-n', stagedOutput]
-        : [...inputArgs, '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', '-f', 'ipod', '-n', stagedOutput];
+    const inputArgs = [
+      '-nostdin',
+      '-v',
+      'error',
+      '-f',
+      'f32le',
+      '-ar',
+      String(AUDIO_BUS_SAMPLE_RATE),
+      '-ac',
+      '2',
+      '-i',
+      pcmPath,
+      '-map',
+      '0:a:0',
+      '-vn',
+      '-sn',
+      '-dn',
+      '-map_metadata',
+      '-1',
+    ];
+    const encodeArgs =
+      extension === '.wav'
+        ? [...inputArgs, '-c:a', 'pcm_s24le', '-f', 'wav', '-n', stagedOutput]
+        : extension === '.flac'
+          ? [
+              ...inputArgs,
+              '-c:a',
+              'flac',
+              '-sample_fmt',
+              's32',
+              '-bits_per_raw_sample',
+              '24',
+              '-compression_level',
+              '5',
+              '-f',
+              'flac',
+              '-n',
+              stagedOutput,
+            ]
+          : [
+              ...inputArgs,
+              '-c:a',
+              'aac',
+              '-b:a',
+              '192k',
+              '-movflags',
+              '+faststart',
+              '-f',
+              'ipod',
+              '-n',
+              stagedOutput,
+            ];
     await runRenderMediaTool('ffmpeg', encodeArgs, 0, signal);
     const encoded = await fileDigest(stagedOutput, false);
     if (encoded === undefined || encoded.bytes < 32 || encoded.bytes > AUDIO_BUS_MAX_OUTPUT_BYTES)
-      throw new RenderEncodeError('invalid_artifact', 'The audio bus output is invalid or exceeds its size limit.');
-    const probeOutput = await runRenderMediaTool('ffprobe', [
-      '-v', 'error', '-show_entries', 'format=duration:stream=codec_type,codec_name,sample_rate,channels,duration',
-      '-of', 'json', stagedOutput,
-    ], AUDIO_BUS_PROBE_STDOUT_LIMIT, signal);
+      throw new RenderEncodeError(
+        'invalid_artifact',
+        'The audio bus output is invalid or exceeds its size limit.',
+      );
+    const probeOutput = await runRenderMediaTool(
+      'ffprobe',
+      [
+        '-v',
+        'error',
+        '-show_entries',
+        'format=duration:stream=codec_type,codec_name,sample_rate,channels,duration',
+        '-of',
+        'json',
+        stagedOutput,
+      ],
+      AUDIO_BUS_PROBE_STDOUT_LIMIT,
+      signal,
+    );
     const audioVerification = verifyAudioBusOutput(probeOutput, extension, durationUs);
-    await assertGifSourceRevision(databasePath, projectId, head.revision, folder, flags.sqlitePath, 'audio bus');
+    await assertGifSourceRevision(
+      databasePath,
+      projectId,
+      head.revision,
+      folder,
+      flags.sqlitePath,
+      'audio bus',
+    );
     claimPublication();
     try {
       await link(stagedOutput, output);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'EEXIST')
-        throw new RenderEncodeError('output_exists', 'A file appeared at the audio bus output path; nothing was replaced.');
-      throw new RenderEncodeError('publication_failed', 'The verified audio bus output could not be published atomically.');
+        throw new RenderEncodeError(
+          'output_exists',
+          'A file appeared at the audio bus output path; nothing was replaced.',
+        );
+      throw new RenderEncodeError(
+        'publication_failed',
+        'The verified audio bus output could not be published atomically.',
+      );
     }
     const format = extension === '.m4a' ? 'aac' : extension.slice(1);
     return {
@@ -816,7 +1048,10 @@ async function renderGifCommand(args: string[], flags: CliFlags, signal?: AbortS
           lifecycle.message,
         );
       if (lifecycle.value.kind !== 'found' || lifecycle.value.state !== 'active')
-        throw new RenderEncodeError('project_missing', 'An active saved folder project was not found.');
+        throw new RenderEncodeError(
+          'project_missing',
+          'An active saved folder project was not found.',
+        );
       folder = { root: selected.root, binding: binding.value };
       folderHead = lifecycle.value.head;
     } finally {
@@ -844,7 +1079,10 @@ async function renderGifCommand(args: string[], flags: CliFlags, signal?: AbortS
     !Number.isSafeInteger(rate.den) ||
     rate.den <= 0
   )
-    throw new RenderEncodeError('composition_missing', 'The saved composition frame rate is unavailable.');
+    throw new RenderEncodeError(
+      'composition_missing',
+      'The saved composition frame rate is unavailable.',
+    );
   const frameRate = rate.num / rate.den;
   if (frameRate > 100)
     throw new RenderEncodeError(
@@ -858,7 +1096,10 @@ async function renderGifCommand(args: string[], flags: CliFlags, signal?: AbortS
     throw new RenderEncodeError('invalid_output', 'The output directory does not exist.');
   const output = join(parentPath, basename(requestedOutput));
   if ((await outputState(output)) !== 'missing')
-    throw new RenderEncodeError('output_exists', 'Choose a new GIF path; render gif never replaces files.');
+    throw new RenderEncodeError(
+      'output_exists',
+      'Choose a new GIF path; render gif never replaces files.',
+    );
   if (folder !== undefined) {
     const folderRoot = await realpath(folder.root);
     assertOutsideFolder(folderRoot, parentPath);
@@ -894,7 +1135,10 @@ async function renderGifCommand(args: string[], flags: CliFlags, signal?: AbortS
       !(await artifactMatches(stagedMp4, nativeResult)) ||
       !isBoundedGifSource(sourceVerification, frameRate)
     )
-      throw new RenderEncodeError('invalid_artifact', 'The staged saved-project render was not verified.');
+      throw new RenderEncodeError(
+        'invalid_artifact',
+        'The staged saved-project render was not verified.',
+      );
 
     const expectedSource = {
       width: sourceVerification.width as number,
@@ -910,9 +1154,23 @@ async function renderGifCommand(args: string[], flags: CliFlags, signal?: AbortS
     await runRenderMediaTool(
       'ffmpeg',
       [
-        '-hide_banner', '-loglevel', 'error', '-nostdin', '-n', '-i', stagedMp4,
-        '-map', '0:v:0', '-vf', 'palettegen=max_colors=256:stats_mode=full',
-        '-frames:v', '1', '-update', '1', '-an', palettePath,
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-nostdin',
+        '-n',
+        '-i',
+        stagedMp4,
+        '-map',
+        '0:v:0',
+        '-vf',
+        'palettegen=max_colors=256:stats_mode=full',
+        '-frames:v',
+        '1',
+        '-update',
+        '1',
+        '-an',
+        palettePath,
       ],
       0,
       signal,
@@ -920,12 +1178,31 @@ async function renderGifCommand(args: string[], flags: CliFlags, signal?: AbortS
     await runRenderMediaTool(
       'ffmpeg',
       [
-        '-hide_banner', '-loglevel', 'error', '-nostdin', '-n',
-        '-i', stagedMp4, '-i', palettePath,
-        '-filter_complex', '[0:v:0][1:v:0]paletteuse=dither=sierra2_4a[out]',
-        '-map', '[out]', '-map_metadata', '-1', '-fps_mode', 'passthrough', '-an',
-        '-loop', '0', '-final_delay', String(Math.max(1, Math.round(100 / frameRate))),
-        '-fs', String(MAX_GIF_OUTPUT_BYTES), stagedGif,
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-nostdin',
+        '-n',
+        '-i',
+        stagedMp4,
+        '-i',
+        palettePath,
+        '-filter_complex',
+        '[0:v:0][1:v:0]paletteuse=dither=sierra2_4a[out]',
+        '-map',
+        '[out]',
+        '-map_metadata',
+        '-1',
+        '-fps_mode',
+        'passthrough',
+        '-an',
+        '-loop',
+        '0',
+        '-final_delay',
+        String(Math.max(1, Math.round(100 / frameRate))),
+        '-fs',
+        String(MAX_GIF_OUTPUT_BYTES),
+        stagedGif,
       ],
       0,
       signal,
@@ -937,7 +1214,10 @@ async function renderGifCommand(args: string[], flags: CliFlags, signal?: AbortS
       stagedGifDigest.bytes <= 0 ||
       stagedGifDigest.bytes > MAX_GIF_OUTPUT_BYTES
     )
-      throw new RenderEncodeError('invalid_gif', 'The encoded GIF is empty or exceeds its size limit.');
+      throw new RenderEncodeError(
+        'invalid_gif',
+        'The encoded GIF is empty or exceeds its size limit.',
+      );
     const gifBytes = await readFile(stagedGif);
     let verification: VerifiedGifArtifact;
     try {
@@ -945,14 +1225,27 @@ async function renderGifCommand(args: string[], flags: CliFlags, signal?: AbortS
       const probeBytes = await runRenderMediaTool(
         'ffprobe',
         [
-          '-v', 'error', '-select_streams', 'v:0', '-count_frames',
-          '-show_entries', 'stream=codec_name,width,height,nb_read_frames,duration',
-          '-show_entries', 'format=duration', '-of', 'json', stagedGif,
+          '-v',
+          'error',
+          '-select_streams',
+          'v:0',
+          '-count_frames',
+          '-show_entries',
+          'stream=codec_name,width,height,nb_read_frames,duration',
+          '-show_entries',
+          'format=duration',
+          '-of',
+          'json',
+          stagedGif,
         ],
         GIF_PROBE_STDOUT_LIMIT,
         signal,
       );
-      verification = verifyGifArtifact(metadata, JSON.parse(probeBytes.toString('utf8')), expectedSource);
+      verification = verifyGifArtifact(
+        metadata,
+        JSON.parse(probeBytes.toString('utf8')),
+        expectedSource,
+      );
     } catch (error) {
       if (signal?.aborted) throw signal.reason;
       throw new RenderEncodeError(
@@ -963,8 +1256,15 @@ async function renderGifCommand(args: string[], flags: CliFlags, signal?: AbortS
       );
     }
     const digest = await fileDigest(stagedGif, false);
-    if (digest === undefined || digest.bytes !== stagedGifDigest.bytes || digest.sha256 !== stagedGifDigest.sha256)
-      throw new RenderEncodeError('artifact_changed', 'The staged GIF changed during verification.');
+    if (
+      digest === undefined ||
+      digest.bytes !== stagedGifDigest.bytes ||
+      digest.sha256 !== stagedGifDigest.sha256
+    )
+      throw new RenderEncodeError(
+        'artifact_changed',
+        'The staged GIF changed during verification.',
+      );
 
     await assertGifSourceRevision(databasePath, projectId, head.revision, folder, flags.sqlitePath);
     claimPublication();
@@ -972,8 +1272,14 @@ async function renderGifCommand(args: string[], flags: CliFlags, signal?: AbortS
       await link(stagedGif, output);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'EEXIST')
-        throw new RenderEncodeError('output_exists', 'A file appeared at the GIF output path; nothing was replaced.');
-      throw new RenderEncodeError('publication_failed', 'The verified GIF could not be published atomically.');
+        throw new RenderEncodeError(
+          'output_exists',
+          'A file appeared at the GIF output path; nothing was replaced.',
+        );
+      throw new RenderEncodeError(
+        'publication_failed',
+        'The verified GIF could not be published atomically.',
+      );
     }
     return {
       version: 1,
@@ -996,7 +1302,11 @@ async function renderGifCommand(args: string[], flags: CliFlags, signal?: AbortS
         frameRateDenominator: rate.den,
         durationUs: expectedSource.durationUs,
       },
-      limitations: ['256-color-palette', 'audio-not-preserved', 'source-transparency-not-preserved'] as const,
+      limitations: [
+        '256-color-palette',
+        'audio-not-preserved',
+        'source-transparency-not-preserved',
+      ] as const,
       verification,
     };
   } finally {
@@ -1049,19 +1359,33 @@ async function encodeCommand(args: string[], flags: CliFlags, humanSignal?: Abor
   const databasePath = resolve(flags.sqlitePath ?? getDefaultSqlitePath({ provision: false }));
   let folder: { root: string; binding: ProjectFolderBinding } | undefined;
   let folderHead: ReturnType<typeof readSavedProjectHead>;
-  const selected = await openSelectedFolder(folderProfile(flags.sqlitePath).catalogPath, projectId, flags.projectFolder, 'read-only');
+  const selected = await openSelectedFolder(
+    folderProfile(flags.sqlitePath).catalogPath,
+    projectId,
+    flags.projectFolder,
+    'read-only',
+  );
   if (selected !== undefined) {
     try {
       const binding = captureProjectFolderBinding(selected);
       if (!binding.ok)
-        throw new CommandFailure('PROJECT_FOLDER_' + binding.code.toUpperCase().replaceAll('-', '_'), binding.message);
+        throw new CommandFailure(
+          'PROJECT_FOLDER_' + binding.code.toUpperCase().replaceAll('-', '_'),
+          binding.message,
+        );
       const lifecycle = await withProjectFolderOperation(selected, projectId, false, (db) =>
         readSavedProjectLifecycleFromDatabase(db, projectId),
       );
       if (!lifecycle.ok)
-        throw new CommandFailure('PROJECT_FOLDER_' + lifecycle.code.toUpperCase().replaceAll('-', '_'), lifecycle.message);
+        throw new CommandFailure(
+          'PROJECT_FOLDER_' + lifecycle.code.toUpperCase().replaceAll('-', '_'),
+          lifecycle.message,
+        );
       if (lifecycle.value.kind !== 'found' || lifecycle.value.state !== 'active')
-        throw new RenderEncodeError('project_missing', 'An active saved folder project was not found.');
+        throw new RenderEncodeError(
+          'project_missing',
+          'An active saved folder project was not found.',
+        );
       folder = { root: selected.root, binding: binding.value };
       folderHead = lifecycle.value.head;
     } finally {
@@ -1085,7 +1409,10 @@ async function encodeCommand(args: string[], flags: CliFlags, humanSignal?: Abor
     if (key !== undefined) {
       const receiptParent = await canonicalProspectivePath(dirname(databasePath));
       assertOutsideFolder(root, receiptParent);
-      assertOutsideFolder(root, await canonicalProspectivePath(join(receiptParent, 'encode-receipts')));
+      assertOutsideFolder(
+        root,
+        await canonicalProspectivePath(join(receiptParent, 'encode-receipts')),
+      );
     }
   }
   const intent = JSON.stringify({
@@ -1234,15 +1561,25 @@ async function encodeCommand(args: string[], flags: CliFlags, humanSignal?: Abor
 }
 
 export function isValidRenderRange(start: number | undefined, end: number | undefined): boolean {
-  return (start === undefined && end === undefined) ||
-    (start !== undefined && end !== undefined && Number.isFinite(start) && Number.isFinite(end) &&
-      start >= 0 && end > start && end <= 86_400);
+  return (
+    (start === undefined && end === undefined) ||
+    (start !== undefined &&
+      end !== undefined &&
+      Number.isFinite(start) &&
+      Number.isFinite(end) &&
+      start >= 0 &&
+      end > start &&
+      end <= 86_400)
+  );
 }
 
 function assertOutsideFolder(root: string, destination: string): void {
   const inside = relative(root, destination);
   if (!isAbsolute(inside) && inside !== '..' && !inside.startsWith('..' + sep))
-    throw new RenderEncodeError('invalid_output', 'Choose an output and receipt directory outside the source project folder.');
+    throw new RenderEncodeError(
+      'invalid_output',
+      'Choose an output and receipt directory outside the source project folder.',
+    );
 }
 
 /** Resolve existing ancestors even when the requested receipt directory is new. */
@@ -1379,10 +1716,15 @@ function isVerifiedEncode(value: unknown): value is VerifiedEncode {
     return false;
   const verification = data.verification as Record<string, unknown>;
   return (
-    ((data.preset === 'prores' && verification.container === 'mov' &&
-      verification.videoCodec === 'prores' && verification.audioCodec === 'pcm_s24le' && verification.alpha === true) ||
-      (data.preset !== 'prores' && verification.container === 'mp4' &&
-        verification.videoCodec === 'h264' && verification.audioCodec === 'aac')) &&
+    ((data.preset === 'prores' &&
+      verification.container === 'mov' &&
+      verification.videoCodec === 'prores' &&
+      verification.audioCodec === 'pcm_s24le' &&
+      verification.alpha === true) ||
+      (data.preset !== 'prores' &&
+        verification.container === 'mp4' &&
+        verification.videoCodec === 'h264' &&
+        verification.audioCodec === 'aac')) &&
     Number.isSafeInteger(verification.decodedFrames) &&
     (verification.decodedFrames as number) > 0 &&
     Number.isSafeInteger(verification.decodedAudioFrames) &&
@@ -1451,43 +1793,70 @@ async function readResult(path: string, exit: number | null): Promise<VerifiedEn
   throw new RenderEncodeError('renderer_failed', message);
 }
 
-async function readPngSequenceResult(path: string, exit: number | null): Promise<VerifiedPngSequenceRender> {
+async function readPngSequenceResult(
+  path: string,
+  exit: number | null,
+): Promise<VerifiedPngSequenceRender> {
   if ((await outputState(path)) !== 'file' || (await lstat(path)).size > 8192)
-    throw new RenderEncodeError('renderer_failed', 'The offscreen PNG sequence renderer stopped without a result.');
+    throw new RenderEncodeError(
+      'renderer_failed',
+      'The offscreen PNG sequence renderer stopped without a result.',
+    );
   const result: unknown = JSON.parse(await readFile(path, 'utf8'));
   if (exit === 0 && isVerifiedPngSequenceRender(result)) return result;
-  const message = isRecord(result) && typeof result.message === 'string'
-    ? result.message.replace(/\p{C}/gu, ' ').slice(0, 240)
-    : 'The renderer could not verify a complete PNG sequence.';
+  const message =
+    isRecord(result) && typeof result.message === 'string'
+      ? result.message.replace(/\p{C}/gu, ' ').slice(0, 240)
+      : 'The renderer could not verify a complete PNG sequence.';
   throw new RenderEncodeError('renderer_failed', message);
 }
 
-async function readAudioBusPcmResult(path: string, exit: number | null): Promise<VerifiedAudioBusPcm> {
+async function readAudioBusPcmResult(
+  path: string,
+  exit: number | null,
+): Promise<VerifiedAudioBusPcm> {
   if ((await outputState(path)) !== 'file' || (await lstat(path)).size > 8192)
-    throw new RenderEncodeError('renderer_failed', 'The offscreen audio bus renderer stopped without a result.');
+    throw new RenderEncodeError(
+      'renderer_failed',
+      'The offscreen audio bus renderer stopped without a result.',
+    );
   const result: unknown = JSON.parse(await readFile(path, 'utf8'));
   if (exit === 0 && isVerifiedAudioBusPcm(result)) return result;
-  const message = isRecord(result) && typeof result.message === 'string'
-    ? result.message.replace(/\p{C}/gu, ' ').slice(0, 240)
-    : 'The renderer could not verify complete saved audio bus PCM.';
+  const message =
+    isRecord(result) && typeof result.message === 'string'
+      ? result.message.replace(/\p{C}/gu, ' ').slice(0, 240)
+      : 'The renderer could not verify complete saved audio bus PCM.';
   throw new RenderEncodeError('renderer_failed', message);
 }
 
 function isVerifiedAudioBusPcm(value: unknown): value is VerifiedAudioBusPcm {
   if (!isRecord(value)) return false;
   return (
-    value.version === 1 && value.kind === 'audio-bus-pcm' &&
-    typeof value.projectId === 'string' && ID.test(value.projectId) &&
-    typeof value.revision === 'string' && value.revision.length > 0 && value.revision.length <= 256 &&
-    typeof value.busId === 'string' && ID.test(value.busId) &&
-    isRecord(value.range) && typeof value.range.startSeconds === 'number' &&
+    value.version === 1 &&
+    value.kind === 'audio-bus-pcm' &&
+    typeof value.projectId === 'string' &&
+    ID.test(value.projectId) &&
+    typeof value.revision === 'string' &&
+    value.revision.length > 0 &&
+    value.revision.length <= 256 &&
+    typeof value.busId === 'string' &&
+    ID.test(value.busId) &&
+    isRecord(value.range) &&
+    typeof value.range.startSeconds === 'number' &&
     typeof value.range.endSeconds === 'number' &&
-    Number.isSafeInteger(value.sampleRate) && value.sampleRate === AUDIO_BUS_SAMPLE_RATE &&
-    value.channels === 2 && Number.isSafeInteger(value.frames) && (value.frames as number) > 0 &&
-    Number.isSafeInteger(value.durationUs) && (value.durationUs as number) > 0 &&
-    Number.isSafeInteger(value.bytes) && (value.bytes as number) > 0 &&
+    Number.isSafeInteger(value.sampleRate) &&
+    value.sampleRate === AUDIO_BUS_SAMPLE_RATE &&
+    value.channels === 2 &&
+    Number.isSafeInteger(value.frames) &&
+    (value.frames as number) > 0 &&
+    Number.isSafeInteger(value.durationUs) &&
+    (value.durationUs as number) > 0 &&
+    Number.isSafeInteger(value.bytes) &&
+    (value.bytes as number) > 0 &&
     (value.bytes as number) <= AUDIO_BUS_MAX_PCM_BYTES &&
-    typeof value.sha256 === 'string' && SHA256.test(value.sha256) && isRecord(value.verification)
+    typeof value.sha256 === 'string' &&
+    SHA256.test(value.sha256) &&
+    isRecord(value.verification)
   );
 }
 
@@ -1497,26 +1866,43 @@ function verifyAudioBusOutput(
   expectedDurationUs: number,
 ): Record<string, unknown> {
   let probe: unknown;
-  try { probe = JSON.parse(stdout.toString('utf8')); } catch {
+  try {
+    probe = JSON.parse(stdout.toString('utf8'));
+  } catch {
     throw new RenderEncodeError('invalid_artifact', 'ffprobe returned an unreadable audio result.');
   }
-  if (!isRecord(probe) || !Array.isArray(probe.streams) || probe.streams.length !== 1 ||
-      !isRecord(probe.streams[0]) || !isRecord(probe.format))
-    throw new RenderEncodeError('invalid_artifact', 'The output must contain exactly one audio stream.');
+  if (
+    !isRecord(probe) ||
+    !Array.isArray(probe.streams) ||
+    probe.streams.length !== 1 ||
+    !isRecord(probe.streams[0]) ||
+    !isRecord(probe.format)
+  )
+    throw new RenderEncodeError(
+      'invalid_artifact',
+      'The output must contain exactly one audio stream.',
+    );
   const stream = probe.streams[0];
   const format = extension === '.wav' ? 'wav' : extension === '.flac' ? 'flac' : 'm4a';
   const codec = extension === '.wav' ? 'pcm_s24le' : extension === '.flac' ? 'flac' : 'aac';
   const streamDuration = typeof stream.duration === 'string' ? Number(stream.duration) : Number.NaN;
-  const formatDuration = typeof probe.format.duration === 'string' ? Number(probe.format.duration) : Number.NaN;
+  const formatDuration =
+    typeof probe.format.duration === 'string' ? Number(probe.format.duration) : Number.NaN;
   const durationSeconds = Number.isFinite(streamDuration) ? streamDuration : formatDuration;
   const durationUs = Math.round(durationSeconds * 1_000_000);
   const toleranceUs = extension === '.m4a' ? 120_000 : 2_000;
   if (
-    stream.codec_type !== 'audio' || stream.codec_name !== codec ||
-    stream.sample_rate !== String(AUDIO_BUS_SAMPLE_RATE) || stream.channels !== 2 ||
-    !Number.isSafeInteger(durationUs) || Math.abs(durationUs - expectedDurationUs) > toleranceUs
+    stream.codec_type !== 'audio' ||
+    stream.codec_name !== codec ||
+    stream.sample_rate !== String(AUDIO_BUS_SAMPLE_RATE) ||
+    stream.channels !== 2 ||
+    !Number.isSafeInteger(durationUs) ||
+    Math.abs(durationUs - expectedDurationUs) > toleranceUs
   )
-    throw new RenderEncodeError('invalid_artifact', 'The encoded audio stream does not match its requested format and saved range.');
+    throw new RenderEncodeError(
+      'invalid_artifact',
+      'The encoded audio stream does not match its requested format and saved range.',
+    );
   return {
     container: format,
     codec,
@@ -1532,12 +1918,17 @@ function isVerifiedPngSequenceRender(value: unknown): value is VerifiedPngSequen
   return (
     value.version === 1 &&
     value.kind === 'png-sequence' &&
-    typeof value.projectId === 'string' && ID.test(value.projectId) &&
-    typeof value.revision === 'string' && value.revision.length > 0 && value.revision.length <= 256 &&
+    typeof value.projectId === 'string' &&
+    ID.test(value.projectId) &&
+    typeof value.revision === 'string' &&
+    value.revision.length > 0 &&
+    value.revision.length <= 256 &&
     value.preset === 'png-sequence' &&
-    Number.isSafeInteger(value.bytes) && (value.bytes as number) > 0 &&
+    Number.isSafeInteger(value.bytes) &&
+    (value.bytes as number) > 0 &&
     (value.bytes as number) <= MAX_PNG_SEQUENCE_STREAM_BYTES &&
-    typeof value.sha256 === 'string' && SHA256.test(value.sha256) &&
+    typeof value.sha256 === 'string' &&
+    SHA256.test(value.sha256) &&
     isRecord(value.verification)
   );
 }
@@ -1568,11 +1959,17 @@ async function assertGifSourceRevision(
     'read-only',
   );
   if (selected === undefined)
-    throw new RenderEncodeError('project_head_stale', `The saved project folder changed during ${label} rendering.`);
+    throw new RenderEncodeError(
+      'project_head_stale',
+      `The saved project folder changed during ${label} rendering.`,
+    );
   try {
     const currentBinding = captureProjectFolderBinding(selected);
     if (!currentBinding.ok || !sameProjectFolderBinding(folder.binding, currentBinding.value))
-      throw new RenderEncodeError('project_head_stale', `The saved project folder changed during ${label} rendering.`);
+      throw new RenderEncodeError(
+        'project_head_stale',
+        `The saved project folder changed during ${label} rendering.`,
+      );
     const lifecycle = await withProjectFolderOperation(selected, projectId, false, (db) =>
       readSavedProjectLifecycleFromDatabase(db, projectId),
     );
@@ -1586,14 +1983,19 @@ async function assertGifSourceRevision(
         'project_head_stale',
         `The saved project changed during ${label} rendering.`,
         1,
-        lifecycle.ok && lifecycle.value.kind === 'found' ? lifecycle.value.head.revision : undefined,
+        lifecycle.ok && lifecycle.value.kind === 'found'
+          ? lifecycle.value.head.revision
+          : undefined,
       );
   } finally {
     await selected.close();
   }
 }
 
-function isBoundedGifSource(value: unknown, expectedFrameRate: number): value is Record<string, unknown> {
+function isBoundedGifSource(
+  value: unknown,
+  expectedFrameRate: number,
+): value is Record<string, unknown> {
   if (!isRecord(value)) return false;
   const width = value.width;
   const height = value.height;
@@ -1604,14 +2006,23 @@ function isBoundedGifSource(value: unknown, expectedFrameRate: number): value is
     value.container === 'mp4' &&
     value.videoCodec === 'h264' &&
     value.audioCodec === 'aac' &&
-    Number.isSafeInteger(width) && (width as number) > 0 &&
-    Number.isSafeInteger(height) && (height as number) > 0 &&
+    Number.isSafeInteger(width) &&
+    (width as number) > 0 &&
+    Number.isSafeInteger(height) &&
+    (height as number) > 0 &&
     (width as number) * (height as number) <= MAX_GIF_PIXELS &&
-    Number.isSafeInteger(frames) && (frames as number) > 0 && (frames as number) <= MAX_GIF_FRAMES &&
-    Number.isSafeInteger(durationUs) && (durationUs as number) > 0 && (durationUs as number) <= MAX_GIF_DURATION_US &&
-    typeof frameRate === 'number' && Number.isFinite(frameRate) &&
-    Math.abs(frameRate - expectedFrameRate) <= 1e-9 && frameRate <= 100 &&
-    Number.isSafeInteger(value.decodedAudioFrames) && (value.decodedAudioFrames as number) > 0
+    Number.isSafeInteger(frames) &&
+    (frames as number) > 0 &&
+    (frames as number) <= MAX_GIF_FRAMES &&
+    Number.isSafeInteger(durationUs) &&
+    (durationUs as number) > 0 &&
+    (durationUs as number) <= MAX_GIF_DURATION_US &&
+    typeof frameRate === 'number' &&
+    Number.isFinite(frameRate) &&
+    Math.abs(frameRate - expectedFrameRate) <= 1e-9 &&
+    frameRate <= 100 &&
+    Number.isSafeInteger(value.decodedAudioFrames) &&
+    (value.decodedAudioFrames as number) > 0
   );
 }
 
@@ -1627,9 +2038,20 @@ export function parseGifMetadata(bytes: Buffer): ParsedGifMetadata {
     if (!Number.isSafeInteger(count) || count < 0 || offset + count > bytes.length)
       throw new Error('GIF block is truncated.');
   };
-  const readByte = () => { requireBytes(1); return bytes[offset++]!; };
-  const readU16 = () => { requireBytes(2); const value = bytes.readUInt16LE(offset); offset += 2; return value; };
-  const skip = (count: number) => { requireBytes(count); offset += count; };
+  const readByte = () => {
+    requireBytes(1);
+    return bytes[offset++]!;
+  };
+  const readU16 = () => {
+    requireBytes(2);
+    const value = bytes.readUInt16LE(offset);
+    offset += 2;
+    return value;
+  };
+  const skip = (count: number) => {
+    requireBytes(count);
+    offset += count;
+  };
   const skipSubBlocks = (readPrefix = 0): Buffer => {
     const prefix: number[] = [];
     while (true) {
@@ -1656,7 +2078,10 @@ export function parseGifMetadata(bytes: Buffer): ParsedGifMetadata {
   let sawTrailer = false;
   while (offset < bytes.length) {
     const tag = readByte();
-    if (tag === 0x3b) { sawTrailer = true; break; }
+    if (tag === 0x3b) {
+      sawTrailer = true;
+      break;
+    }
     if (tag === 0x21) {
       const label = readByte();
       if (label === 0xf9) {
@@ -1692,8 +2117,10 @@ export function parseGifMetadata(bytes: Buffer): ParsedGifMetadata {
     const imagePacked = readByte();
     if (
       pendingDelay === undefined ||
-      frameWidth < 1 || frameHeight < 1 ||
-      left + frameWidth > width || top + frameHeight > height ||
+      frameWidth < 1 ||
+      frameHeight < 1 ||
+      left + frameWidth > width ||
+      top + frameHeight > height ||
       delays.length >= MAX_GIF_FRAMES
     )
       throw new Error('GIF frame geometry or delay is invalid.');
@@ -1728,7 +2155,12 @@ export function verifyGifArtifact(
   const stream = isRecord(streams[0]) ? streams[0] : undefined;
   const format = probe !== undefined && isRecord(probe.format) ? probe.format : undefined;
   const numeric = (value: unknown): number | undefined => {
-    const parsed = typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value) : Number.NaN;
+    const parsed =
+      typeof value === 'number'
+        ? value
+        : typeof value === 'string' && value.trim()
+          ? Number(value)
+          : Number.NaN;
     return Number.isFinite(parsed) ? parsed : undefined;
   };
   const decodedFrames = numeric(stream?.nb_read_frames);
@@ -1738,17 +2170,26 @@ export function verifyGifArtifact(
   if (
     stream?.codec_name !== 'gif' ||
     decodedFrames !== expected.decodedFrames ||
-    width !== expected.width || height !== expected.height ||
+    width !== expected.width ||
+    height !== expected.height ||
     metadata.frameCount !== expected.decodedFrames ||
-    metadata.width !== expected.width || metadata.height !== expected.height ||
+    metadata.width !== expected.width ||
+    metadata.height !== expected.height ||
     metadata.loopCount !== 0 ||
-    durationSeconds === undefined || durationSeconds <= 0
+    durationSeconds === undefined ||
+    durationSeconds <= 0
   )
-    throw new Error('decoded stream, dimensions, frame count, or infinite-loop metadata did not match.');
-  const delaySumCentiseconds = metadata.frameDelaysCentiseconds.reduce((sum, delay) => sum + delay, 0);
+    throw new Error(
+      'decoded stream, dimensions, frame count, or infinite-loop metadata did not match.',
+    );
+  const delaySumCentiseconds = metadata.frameDelaysCentiseconds.reduce(
+    (sum, delay) => sum + delay,
+    0,
+  );
   const durationUs = Math.round(durationSeconds * 1_000_000);
   const videoCadenceDurationUs = Math.round(
-    expected.decodedFrames * 1_000_000 * expected.frameRateDenominator / expected.frameRateNumerator,
+    (expected.decodedFrames * 1_000_000 * expected.frameRateDenominator) /
+      expected.frameRateNumerator,
   );
   const durationErrorUs = Math.abs(durationUs - videoCadenceDurationUs);
   if (
@@ -1757,7 +2198,9 @@ export function verifyGifArtifact(
     Math.abs(durationUs - delaySumCentiseconds * 10_000) > 10_000 ||
     durationErrorUs > 10_000
   )
-    throw new Error('GIF centisecond delays differ from the saved range by more than one centisecond.');
+    throw new Error(
+      'GIF centisecond delays differ from the saved range by more than one centisecond.',
+    );
   return {
     container: 'gif',
     width: expected.width,
@@ -1797,10 +2240,15 @@ function runRenderMediaTool(
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
-    const timer = setTimeout(() => { timedOut = true; child.kill(); }, RENDER_MEDIA_TOOL_TIMEOUT_MS);
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill();
+    }, RENDER_MEDIA_TOOL_TIMEOUT_MS);
     const onAbort = () => child.kill();
     signal?.addEventListener('abort', onAbort, { once: true });
-    child.once('error', (error) => { processError = error; });
+    child.once('error', (error) => {
+      processError = error;
+    });
     child.stdout.on('data', (chunk: Buffer) => {
       if (stdoutLength + chunk.length > maxStdoutBytes) {
         stdoutOverflow = true;
@@ -1819,11 +2267,28 @@ function runRenderMediaTool(
     child.once('close', (code) => {
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
-      if (signal?.aborted) { reject(signal.reason ?? new Error('The render was cancelled.')); return; }
-      if (processError !== undefined) { reject(processError); return; }
-      if (timedOut) { reject(new Error(`${command} timed out.`)); return; }
-      if (stdoutOverflow) { reject(new Error(`${command} returned too much output.`)); return; }
-      if (code !== 0) { reject(new Error(`${command} failed: ${Buffer.concat(stderr).toString('utf8').slice(0, 500)}`)); return; }
+      if (signal?.aborted) {
+        reject(signal.reason ?? new Error('The render was cancelled.'));
+        return;
+      }
+      if (processError !== undefined) {
+        reject(processError);
+        return;
+      }
+      if (timedOut) {
+        reject(new Error(`${command} timed out.`));
+        return;
+      }
+      if (stdoutOverflow) {
+        reject(new Error(`${command} returned too much output.`));
+        return;
+      }
+      if (code !== 0) {
+        reject(
+          new Error(`${command} failed: ${Buffer.concat(stderr).toString('utf8').slice(0, 500)}`),
+        );
+        return;
+      }
       resolve(Buffer.concat(stdout, stdoutLength));
     });
   });
@@ -1848,36 +2313,48 @@ export async function runHeadlessRenderer(
   const env: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: 'production' };
   delete env['ELECTRON_RUN_AS_NODE'];
   const parentPipe = process.platform === 'linux';
-  const windowsLifeline = process.platform === 'win32' ? await createWindowsRenderLifeline(dirname(requestPath)) : undefined;
-  if (signal?.aborted) { await windowsLifeline?.close(); signal.throwIfAborted(); }
+  const windowsLifeline =
+    process.platform === 'win32'
+      ? await createWindowsRenderLifeline(dirname(requestPath))
+      : undefined;
+  if (signal?.aborted) {
+    await windowsLifeline?.close();
+    signal.throwIfAborted();
+  }
   let child: ReturnType<typeof spawn>;
-  try { child = spawn(
-    runtime.executable,
-    [
-      ...runtime.args,
-      '--joy-media-render-request=' + requestPath,
-      ...(parentPipe ? ['--joy-media-parent-pipe'] : []),
-      ...(windowsLifeline ? ['--joy-media-parent-socket'] : []),
-    ],
-    {
-      env,
-      shell: false,
-      windowsHide: true,
-      detached: process.platform === 'linux',
-      stdio: parentPipe ? ['pipe', 'ignore', 'ignore'] : 'ignore',
-    },
-  ); } catch (error) { await windowsLifeline?.close(); throw error; }
+  try {
+    child = spawn(
+      runtime.executable,
+      [
+        ...runtime.args,
+        '--joy-media-render-request=' + requestPath,
+        ...(parentPipe ? ['--joy-media-parent-pipe'] : []),
+        ...(windowsLifeline ? ['--joy-media-parent-socket'] : []),
+      ],
+      {
+        env,
+        shell: false,
+        windowsHide: true,
+        detached: process.platform === 'linux',
+        stdio: parentPipe ? ['pipe', 'ignore', 'ignore'] : 'ignore',
+      },
+    );
+  } catch (error) {
+    await windowsLifeline?.close();
+    throw error;
+  }
   if (windowsLifeline && child.pid !== undefined) windowsLifeline.setChildPid(child.pid);
   let stopped = false;
   let forced = false;
   let forceTimer: ReturnType<typeof setTimeout> | undefined;
-  const cleanupFailure = () => new RenderEncodeError(
-    'renderer_cleanup_unconfirmed',
-    'The renderer did not confirm that its local processes stopped.' +
-      (process.platform === 'linux' && forced
-        ? ' A detached native AAC encoder may still be running.'
-        : ''),
-  );
+  const cleanupFailure = () =>
+    new RenderEncodeError(
+      'renderer_cleanup_unconfirmed',
+      'The renderer did not confirm that its local processes stopped.' +
+        (process.platform === 'linux' && forced
+          ? ' A detached native AAC encoder may still be running.'
+          : ''),
+    );
   child.stdin?.on('error', () => undefined);
   const interrupt = () => {
     if (stopped) return;
@@ -1951,11 +2428,15 @@ export async function runHeadlessRenderer(
             !receiptHasCleanupError &&
             (process.platform === 'linux'
               ? 'localProcessesStopped' in receipt && receipt.localProcessesStopped === true
-              // The authenticated renderer may have failed cleanly before the
-              // cancellation reached it; its completed cleanup is still proof.
-              : windowsLifeline?.confirmed() === true && typeof status === 'number' &&
-                'kind' in receipt && receipt.kind === 'error' &&
-                'code' in receipt && typeof receipt.code === 'string' && /^[a-z][a-z0-9_]{0,63}$/u.test(receipt.code) &&
+              : // The authenticated renderer may have failed cleanly before the
+                // cancellation reached it; its completed cleanup is still proof.
+                windowsLifeline?.confirmed() === true &&
+                typeof status === 'number' &&
+                'kind' in receipt &&
+                receipt.kind === 'error' &&
+                'code' in receipt &&
+                typeof receipt.code === 'string' &&
+                /^[a-z][a-z0-9_]{0,63}$/u.test(receipt.code) &&
                 (receipt.code === 'renderer_stopped' ||
                   ('localProcessesStopped' in receipt && receipt.localProcessesStopped === true)));
         } catch {
@@ -1967,7 +2448,10 @@ export async function runHeadlessRenderer(
     if (stopped)
       throw new RenderEncodeError('cancelled', 'The render was stopped before publication.', 130);
     if (windowsLifeline && !windowsLifeline.confirmed())
-      throw new RenderEncodeError('renderer_failed', 'The renderer did not confirm its parent connection.');
+      throw new RenderEncodeError(
+        'renderer_failed',
+        'The renderer did not confirm its parent connection.',
+      );
     return status;
   } finally {
     clearTimeout(timer);

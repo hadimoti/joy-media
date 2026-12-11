@@ -164,7 +164,10 @@ export function effectToFfmpegFilter(
 
     case 'monochrome': {
       const threshold = clampNum(numParam(effect.params, 'threshold', 0.5), 0, 1);
-      const softness = Math.max(0.0001, clampNum(numParam(effect.params, 'softness', 0.04), 0, 0.5) * 0.5);
+      const softness = Math.max(
+        0.0001,
+        clampNum(numParam(effect.params, 'softness', 0.04), 0, 0.5) * 0.5,
+      );
       const contrast = clampNum(numParam(effect.params, 'contrast', 0.2), -1, 2);
       const invert = numParam(effect.params, 'invert', 0) >= 0.5;
       const luma = `(0.2126*r(X,Y)+0.7152*g(X,Y)+0.0722*b(X,Y))/255`;
@@ -236,7 +239,9 @@ export function effectToFfmpegFilter(
       const sigma = Math.max(1, amount * 10).toFixed(2);
       const opacity = Math.min(1, amount * 0.9).toFixed(4);
       if (effect.effectId === 'bloom') {
-        const threshold = Math.round(clampNum(numParam(effect.params, 'threshold', 0.6), 0, 1) * 255);
+        const threshold = Math.round(
+          clampNum(numParam(effect.params, 'threshold', 0.6), 0, 1) * 255,
+        );
         const bright = `if(gt(val,${threshold}),val,0)`;
         return (
           `[${safeIn}]format=gbrap,split[${branch}_b][${branch}_s];` +
@@ -253,11 +258,7 @@ export function effectToFfmpegFilter(
 
     case 'chromatic-aberration': {
       const shift = Math.round(
-        clampNum(
-          numParam(effect.params, 'shiftPx', numParam(effect.params, 'amount', 2)),
-          0,
-          32,
-        ),
+        clampNum(numParam(effect.params, 'shiftPx', numParam(effect.params, 'amount', 2)), 0, 32),
       );
       if (shift === 0) return `[${safeIn}]null[${safeOut}]`;
       return `[${safeIn}]format=gbrap,geq=r='r(max(0,X-${shift}),Y)':g='g(X,Y)':b='b(min(W-1,X+${shift}),Y)':a='alpha(X,Y)',format=rgba[${safeOut}]`;

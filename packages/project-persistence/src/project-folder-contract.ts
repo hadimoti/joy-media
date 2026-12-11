@@ -1,13 +1,34 @@
 /** Desktop folder storage contract. Only closed folders are portable. */
 export type FolderErrorCode =
-  | 'invalid-input' | 'exists' | 'missing' | 'wrong-project' | 'damaged'
-  | 'busy' | 'changed' | 'unsafe-path' | 'read-only' | 'closed' | 'unsupported' | 'recovery' | 'io';
+  | 'invalid-input'
+  | 'exists'
+  | 'missing'
+  | 'wrong-project'
+  | 'damaged'
+  | 'busy'
+  | 'changed'
+  | 'unsafe-path'
+  | 'read-only'
+  | 'closed'
+  | 'unsupported'
+  | 'recovery'
+  | 'io';
 
-export interface FolderRecovery { readonly path:string; readonly projectId:string; readonly operationId:string; readonly action:string }
+export interface FolderRecovery {
+  readonly path: string;
+  readonly projectId: string;
+  readonly operationId: string;
+  readonly action: string;
+}
 
 export type FolderResult<T> =
   | { readonly ok: true; readonly value: T }
-  | { readonly ok: false; readonly code: FolderErrorCode; readonly message: string; readonly recovery?:FolderRecovery };
+  | {
+      readonly ok: false;
+      readonly code: FolderErrorCode;
+      readonly message: string;
+      readonly recovery?: FolderRecovery;
+    };
 
 export interface ProjectFolderHandle {
   readonly root: string;
@@ -49,6 +70,10 @@ export interface FolderAssetQuery {
 
 export const MAX_FOLDER_ORIGINAL_BYTES = 5 * 1024 * 1024 * 1024;
 
-export function folderError(code: FolderErrorCode, message: string, recovery?:FolderRecovery): FolderResult<never> {
-  return { ok: false, code, message, ...(recovery ? {recovery} : {}) };
+export function folderError(
+  code: FolderErrorCode,
+  message: string,
+  recovery?: FolderRecovery,
+): FolderResult<never> {
+  return { ok: false, code, message, ...(recovery ? { recovery } : {}) };
 }

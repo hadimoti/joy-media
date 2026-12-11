@@ -12,7 +12,9 @@ describe('saved-project GIF verification', () => {
 
     expect(metadata).toMatchObject({ width: 160, height: 96, frameCount: 4 });
     expect(metadata.frameDelaysCentiseconds).toHaveLength(4);
-    expect(metadata.frameDelaysCentiseconds.every((delay) => delay > 0 && delay <= 65_535)).toBe(true);
+    expect(metadata.frameDelaysCentiseconds.every((delay) => delay > 0 && delay <= 65_535)).toBe(
+      true,
+    );
   });
 
   it('checks GIF timing against video cadence, not a padded AAC container duration', () => {
@@ -28,15 +30,17 @@ describe('saved-project GIF verification', () => {
       format: { duration: '0.100000' },
     };
 
-    expect(verifyGifArtifact(metadata, probe, {
-      width: 2,
-      height: 2,
-      decodedFrames: 3,
-      durationUs: 106_667,
-      frameRate: 30,
-      frameRateNumerator: 30,
-      frameRateDenominator: 1,
-    })).toMatchObject({
+    expect(
+      verifyGifArtifact(metadata, probe, {
+        width: 2,
+        height: 2,
+        decodedFrames: 3,
+        durationUs: 106_667,
+        frameRate: 30,
+        frameRateNumerator: 30,
+        frameRateDenominator: 1,
+      }),
+    ).toMatchObject({
       container: 'gif',
       decodedFrames: 3,
       durationUs: 100_000,
@@ -50,23 +54,27 @@ describe('saved-project GIF verification', () => {
       transparencyPreserved: false,
     });
 
-    expect(() => verifyGifArtifact({ ...metadata, loopCount: 1 }, probe, {
-      width: 2,
-      height: 2,
-      decodedFrames: 3,
-      durationUs: 106_667,
-      frameRate: 30,
-      frameRateNumerator: 30,
-      frameRateDenominator: 1,
-    })).toThrow(/infinite-loop/u);
-    expect(() => verifyGifArtifact(metadata, probe, {
-      width: 2,
-      height: 2,
-      decodedFrames: 4,
-      durationUs: 106_667,
-      frameRate: 30,
-      frameRateNumerator: 30,
-      frameRateDenominator: 1,
-    })).toThrow(/frame count/u);
+    expect(() =>
+      verifyGifArtifact({ ...metadata, loopCount: 1 }, probe, {
+        width: 2,
+        height: 2,
+        decodedFrames: 3,
+        durationUs: 106_667,
+        frameRate: 30,
+        frameRateNumerator: 30,
+        frameRateDenominator: 1,
+      }),
+    ).toThrow(/infinite-loop/u);
+    expect(() =>
+      verifyGifArtifact(metadata, probe, {
+        width: 2,
+        height: 2,
+        decodedFrames: 4,
+        durationUs: 106_667,
+        frameRate: 30,
+        frameRateNumerator: 30,
+        frameRateDenominator: 1,
+      }),
+    ).toThrow(/frame count/u);
   });
 });

@@ -31,11 +31,7 @@ export interface PlanarQuad {
 
 export type TrackingDirection = 'forward' | 'backward' | 'both';
 export type TrackFrameStatus =
-  | 'tracked'
-  | 'low-confidence'
-  | 'out-of-frame'
-  | 'occluded'
-  | 'canceled';
+  'tracked' | 'low-confidence' | 'out-of-frame' | 'occluded' | 'canceled';
 
 export interface RationalKeyframeScalar {
   readonly timeUs: number;
@@ -189,7 +185,13 @@ function frameLuma(frame: TrackerFrame): Float32Array {
   return luma;
 }
 
-function sampleBilinear(luma: Float32Array, width: number, height: number, x: number, y: number): number {
+function sampleBilinear(
+  luma: Float32Array,
+  width: number,
+  height: number,
+  x: number,
+  y: number,
+): number {
   const cx = clamp(x, 0, width - 1);
   const cy = clamp(y, 0, height - 1);
   const x0 = Math.floor(cx);
@@ -362,7 +364,13 @@ function matchPatchInFrame(
   return { x: subX, y: subY, confidence: clamp(bestScore, 0, 1) };
 }
 
-function isOutOfFramePixel(x: number, y: number, width: number, height: number, margin: number): boolean {
+function isOutOfFramePixel(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  margin: number,
+): boolean {
   return x < margin || x > width - 1 - margin || y < margin || y > height - 1 - margin;
 }
 
@@ -412,7 +420,14 @@ export function trackPointSequence(
   const lumas = frames.map(frameLuma);
   const seedPxX = clamp(options.seedPoint.x, 0, 1) * (seedFrame.width - 1);
   const seedPxY = clamp(options.seedPoint.y, 0, 1) * (seedFrame.height - 1);
-  const template = extractPatch(lumas[seedIdx]!, seedFrame.width, seedFrame.height, seedPxX, seedPxY, patchRadius);
+  const template = extractPatch(
+    lumas[seedIdx]!,
+    seedFrame.width,
+    seedFrame.height,
+    seedPxX,
+    seedPxY,
+    patchRadius,
+  );
 
   const seedOob = isOutOfFramePixel(seedPxX, seedPxY, seedFrame.width, seedFrame.height, 1);
   const byFrame = new Map<number, PointTrackKeyframe>();
@@ -463,9 +478,25 @@ export function trackPointSequence(
       }
 
       // Match against original seed template first; fallback to prevTemplate if confidence dips slightly
-      let match = matchPatchInFrame(template, luma, frame.width, frame.height, predX, predY, searchRadius);
+      let match = matchPatchInFrame(
+        template,
+        luma,
+        frame.width,
+        frame.height,
+        predX,
+        predY,
+        searchRadius,
+      );
       if (match.confidence < confidenceThreshold && prevTemplate !== template) {
-        const alt = matchPatchInFrame(prevTemplate, luma, frame.width, frame.height, predX, predY, searchRadius);
+        const alt = matchPatchInFrame(
+          prevTemplate,
+          luma,
+          frame.width,
+          frame.height,
+          predX,
+          predY,
+          searchRadius,
+        );
         if (alt.confidence > match.confidence) match = alt;
       }
 
@@ -511,10 +542,18 @@ export function trackPointSequence(
     keyframes,
     positionCurves: {
       x: {
-        keyframes: keyframes.map((k) => ({ timeUs: k.timeUs, value: k.x, interpolation: 'linear' })),
+        keyframes: keyframes.map((k) => ({
+          timeUs: k.timeUs,
+          value: k.x,
+          interpolation: 'linear',
+        })),
       },
       y: {
-        keyframes: keyframes.map((k) => ({ timeUs: k.timeUs, value: k.y, interpolation: 'linear' })),
+        keyframes: keyframes.map((k) => ({
+          timeUs: k.timeUs,
+          value: k.y,
+          interpolation: 'linear',
+        })),
       },
     },
   };
@@ -620,14 +659,16 @@ function mat3Mul(a: readonly number[], b: readonly number[]): readonly number[] 
   const out = new Array<number>(9).fill(0);
   for (let r = 0; r < 3; r++) {
     for (let c = 0; c < 3; c++) {
-      out[r * 3 + c] =
-        a[r * 3]! * b[c]! + a[r * 3 + 1]! * b[3 + c]! + a[r * 3 + 2]! * b[6 + c]!;
+      out[r * 3 + c] = a[r * 3]! * b[c]! + a[r * 3 + 1]! * b[3 + c]! + a[r * 3 + 2]! * b[6 + c]!;
     }
   }
   return out;
 }
 
-export function applyHomographyPoint(h: HomographyMatrix3x3, pt: NormalizedPoint2D): NormalizedPoint2D {
+export function applyHomographyPoint(
+  h: HomographyMatrix3x3,
+  pt: NormalizedPoint2D,
+): NormalizedPoint2D {
   const w = h[6] * pt.x + h[7] * pt.y + h[8];
   const denom = Math.abs(w) > 1e-9 ? w : 1;
   return {
@@ -645,7 +686,10 @@ export function decomposeQuadTransform(
     y: (quad.topLeft.y + quad.topRight.y + quad.bottomRight.y + quad.bottomLeft.y) / 4,
   };
   const topWidth = Math.hypot(quad.topRight.x - quad.topLeft.x, quad.topRight.y - quad.topLeft.y);
-  const leftHeight = Math.hypot(quad.bottomLeft.x - quad.topLeft.x, quad.bottomLeft.y - quad.topLeft.y);
+  const leftHeight = Math.hypot(
+    quad.bottomLeft.x - quad.topLeft.x,
+    quad.bottomLeft.y - quad.topLeft.y,
+  );
   const refWidth = Math.max(
     1e-4,
     Math.hypot(
@@ -660,10 +704,7 @@ export function decomposeQuadTransform(
       referenceQuad.bottomLeft.y - referenceQuad.topLeft.y,
     ),
   );
-  const currAngle = Math.atan2(
-    quad.topRight.y - quad.topLeft.y,
-    quad.topRight.x - quad.topLeft.x,
-  );
+  const currAngle = Math.atan2(quad.topRight.y - quad.topLeft.y, quad.topRight.x - quad.topLeft.x);
   const refAngle = Math.atan2(
     referenceQuad.topRight.y - referenceQuad.topLeft.y,
     referenceQuad.topRight.x - referenceQuad.topLeft.x,
@@ -803,19 +844,39 @@ export function trackPlanarQuadSequence(
     keyframes,
     calloutCurves: {
       x: {
-        keyframes: keyframes.map((k) => ({ timeUs: k.timeUs, value: k.center.x, interpolation: 'linear' })),
+        keyframes: keyframes.map((k) => ({
+          timeUs: k.timeUs,
+          value: k.center.x,
+          interpolation: 'linear',
+        })),
       },
       y: {
-        keyframes: keyframes.map((k) => ({ timeUs: k.timeUs, value: k.center.y, interpolation: 'linear' })),
+        keyframes: keyframes.map((k) => ({
+          timeUs: k.timeUs,
+          value: k.center.y,
+          interpolation: 'linear',
+        })),
       },
       scaleX: {
-        keyframes: keyframes.map((k) => ({ timeUs: k.timeUs, value: k.scaleX, interpolation: 'linear' })),
+        keyframes: keyframes.map((k) => ({
+          timeUs: k.timeUs,
+          value: k.scaleX,
+          interpolation: 'linear',
+        })),
       },
       scaleY: {
-        keyframes: keyframes.map((k) => ({ timeUs: k.timeUs, value: k.scaleY, interpolation: 'linear' })),
+        keyframes: keyframes.map((k) => ({
+          timeUs: k.timeUs,
+          value: k.scaleY,
+          interpolation: 'linear',
+        })),
       },
       rotationDeg: {
-        keyframes: keyframes.map((k) => ({ timeUs: k.timeUs, value: k.rotationDeg, interpolation: 'linear' })),
+        keyframes: keyframes.map((k) => ({
+          timeUs: k.timeUs,
+          value: k.rotationDeg,
+          interpolation: 'linear',
+        })),
       },
     },
   };

@@ -89,7 +89,10 @@ function assertNotSystemOrRealUserPath(resolvedTarget) {
   const normTarget = normalizeForCompare(resolvedTarget);
   const parsedRoot = resolve(resolvedTarget, sep);
   if (normTarget === normalizeForCompare(parsedRoot)) {
-    throw new IsolatedInstallError('OUT_OF_ROOT', `Refusing drive/filesystem root: ${resolvedTarget}`);
+    throw new IsolatedInstallError(
+      'OUT_OF_ROOT',
+      `Refusing drive/filesystem root: ${resolvedTarget}`,
+    );
   }
   if (/^[a-z]:\\?$/i.test(resolvedTarget.trim())) {
     throw new IsolatedInstallError('OUT_OF_ROOT', `Refusing drive root: ${resolvedTarget}`);
@@ -232,7 +235,10 @@ export function snapshotDirectoryDigests(dirPath) {
       const full = join(currentDir, entryName);
       const info = lstatSync(full);
       if (info.isSymbolicLink()) {
-        throw new IsolatedInstallError('SYMLINK_FORBIDDEN', `Symlink forbidden in directory: ${full}`);
+        throw new IsolatedInstallError(
+          'SYMLINK_FORBIDDEN',
+          `Symlink forbidden in directory: ${full}`,
+        );
       }
       if (info.isDirectory()) {
         walk(full, rel);
@@ -277,7 +283,10 @@ function assertSnapshotsEqual(expected, actual, label) {
 export function validateWindowsInstallPayload(payloadRoot) {
   const resolved = resolve(payloadRoot);
   if (!existsSync(resolved)) {
-    throw new IsolatedInstallError('INVALID_PAYLOAD', `Payload directory does not exist: ${resolved}`);
+    throw new IsolatedInstallError(
+      'INVALID_PAYLOAD',
+      `Payload directory does not exist: ${resolved}`,
+    );
   }
   const rootStat = lstatSync(resolved);
   if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
@@ -287,7 +296,10 @@ export function validateWindowsInstallPayload(payloadRoot) {
     );
   }
   if (normalizeForCompare(realpathSync.native(resolved)) !== normalizeForCompare(resolved)) {
-    throw new IsolatedInstallError('SYMLINK_FORBIDDEN', `Payload root traverses a symlink: ${resolved}`);
+    throw new IsolatedInstallError(
+      'SYMLINK_FORBIDDEN',
+      `Payload root traverses a symlink: ${resolved}`,
+    );
   }
 
   const snapshot = snapshotDirectoryDigests(resolved);
@@ -352,7 +364,10 @@ function writeReceiptAtomic(installRoot, payloadInfo) {
     files: payloadInfo.files,
   };
   const target = join(installRoot, WINDOWS_INSTALL_RECEIPT);
-  const tmp = join(installRoot, `.${WINDOWS_INSTALL_RECEIPT}.${randomBytes(6).toString('hex')}.tmp`);
+  const tmp = join(
+    installRoot,
+    `.${WINDOWS_INSTALL_RECEIPT}.${randomBytes(6).toString('hex')}.tmp`,
+  );
   writeFileSync(tmp, `${JSON.stringify(receipt, null, 2)}\n`, 'utf8');
   renameSync(tmp, target);
   return target;
@@ -508,8 +523,8 @@ export function upgradeIsolatedWindowsApp({
     assertSnapshotsEqual(preProfile, postProfile, 'User profile after rollback');
     assertSnapshotsEqual(preProjects, postProjects, 'User projects after rollback');
 
-    const leftovers = readdirSync(parentDir).filter((name) =>
-      name.startsWith('.joy-upgrade-stage-') || name.startsWith('.joy-upgrade-backup-'),
+    const leftovers = readdirSync(parentDir).filter(
+      (name) => name.startsWith('.joy-upgrade-stage-') || name.startsWith('.joy-upgrade-backup-'),
     );
     if (leftovers.length > 0) {
       throw new IsolatedInstallError(
@@ -539,8 +554,8 @@ export function upgradeIsolatedWindowsApp({
   assertSnapshotsEqual(preProfile, postProfile, 'User profile after upgrade');
   assertSnapshotsEqual(preProjects, postProjects, 'User projects after upgrade');
 
-  const leftovers = readdirSync(parentDir).filter((name) =>
-    name.startsWith('.joy-upgrade-stage-') || name.startsWith('.joy-upgrade-backup-'),
+  const leftovers = readdirSync(parentDir).filter(
+    (name) => name.startsWith('.joy-upgrade-stage-') || name.startsWith('.joy-upgrade-backup-'),
   );
   if (leftovers.length > 0) {
     throw new IsolatedInstallError(

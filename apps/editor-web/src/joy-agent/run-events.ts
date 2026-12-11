@@ -372,13 +372,13 @@ export function cloneJoyAgentRunEvent(event: JoyAgentRunEvent): JoyAgentRunEvent
             event.artifacts.map((artifact) => Object.freeze({ ...artifact })),
           ),
         }),
-    ...(event.activity === undefined
-      ? {}
-      : { activity: Object.freeze({ ...event.activity }) }),
+    ...(event.activity === undefined ? {} : { activity: Object.freeze({ ...event.activity }) }),
   });
 }
 
-export function isJoyAgentLiveActivitySummary(value: unknown): value is JoyAgentLiveActivitySummary {
+export function isJoyAgentLiveActivitySummary(
+  value: unknown,
+): value is JoyAgentLiveActivitySummary {
   if (!isRecord(value)) return false;
   const keys = [
     'stepLabel',
@@ -400,14 +400,20 @@ export function isJoyAgentLiveActivitySummary(value: unknown): value is JoyAgent
     return false;
   }
   const status = value.targetStatus;
-  if (status !== undefined && status !== 'verified' && status !== 'unavailable' && status !== 'unverified-target') {
+  if (
+    status !== undefined &&
+    status !== 'verified' &&
+    status !== 'unavailable' &&
+    status !== 'unverified-target'
+  ) {
     return false;
   }
   const diag = value.diagnosticCode;
   if (diag !== undefined && diag !== 'unavailable' && diag !== 'unverified-target') {
     return false;
   }
-  const hasDiagnostic = status === 'unavailable' || status === 'unverified-target' || diag !== undefined;
+  const hasDiagnostic =
+    status === 'unavailable' || status === 'unverified-target' || diag !== undefined;
   if (hasDiagnostic) {
     if (diag === undefined) return false;
     if (status !== undefined && status !== diag) return false;
@@ -528,8 +534,7 @@ export function createJoyAgentLiveActivityTracker(
       frozenEvent.targetStatus === 'unverified-target' ||
       frozenEvent.diagnosticCode !== undefined;
     const isTerminal =
-      frozenEvent.phase !== undefined &&
-      TERMINAL_ACTIVITY_STATES.has(frozenEvent.phase);
+      frozenEvent.phase !== undefined && TERMINAL_ACTIVITY_STATES.has(frozenEvent.phase);
 
     const visitedTargets = [...snapshot.visitedTargets];
     let lastVerifiedTarget = snapshot.lastVerifiedTarget;
@@ -582,7 +587,11 @@ export function createJoyAgentLiveActivityTracker(
       };
     },
     beginRun: (input) => {
-      if (!isSafeOpaqueId(input.projectId) || !isSafeOpaqueId(input.runId) || !isSafeTimestamp(input.at)) {
+      if (
+        !isSafeOpaqueId(input.projectId) ||
+        !isSafeOpaqueId(input.runId) ||
+        !isSafeTimestamp(input.at)
+      ) {
         throw new TypeError('JOY_AGENT_LIVE_ACTIVITY_RUN_INVALID');
       }
       const stepLabel = input.stepLabel ?? 'Starting Joy Code run';

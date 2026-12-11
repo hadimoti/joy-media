@@ -104,7 +104,13 @@ describe('Joy Code picker ownership', () => {
       const project = buildReferenceSpikeProject();
       const session = new EditorSession(storage, project, INITIAL_EDITOR_PROJECT);
       const attach = vi.fn();
-      let finish!: (value: { assetId: string; kind: string; displayName: string; sha256: string; bytes: number }) => void;
+      let finish!: (value: {
+        assetId: string;
+        kind: string;
+        displayName: string;
+        sha256: string;
+        bytes: number;
+      }) => void;
       cache.put.mockReset().mockImplementation(
         () =>
           new Promise((resolve) => {
@@ -171,7 +177,13 @@ describe('Joy Code picker ownership', () => {
         });
       }
       await act(async () => {
-        finish({ assetId: 'jc-synthetic', kind: 'image', displayName: 'a.png', sha256: 'a'.repeat(64), bytes: 1 });
+        finish({
+          assetId: 'jc-synthetic',
+          kind: 'image',
+          displayName: 'a.png',
+          sha256: 'a'.repeat(64),
+          bytes: 1,
+        });
         await Promise.resolve();
       });
       if (change === 'unchanged') {
@@ -239,9 +251,9 @@ describe('Joy Code picker ownership', () => {
       });
       if (change === 'session' || change === 'roundtrip') {
         await act(async () => {
-          [...container!.querySelectorAll('button')].find(
-            (button) => button.textContent === 'New session',
-          )!.click();
+          [...container!.querySelectorAll('button')]
+            .find((button) => button.textContent === 'New session')!
+            .click();
         });
         if (change === 'roundtrip') {
           await act(async () => {
@@ -298,7 +310,13 @@ describe('Joy Code picker ownership', () => {
     const project = buildReferenceSpikeProject();
     const session = new EditorSession(storage, project, INITIAL_EDITOR_PROJECT);
     const attach = vi.fn();
-    let finish!: (value: { assetId: string; kind: string; displayName: string; sha256: string; bytes: number }) => void;
+    let finish!: (value: {
+      assetId: string;
+      kind: string;
+      displayName: string;
+      sha256: string;
+      bytes: number;
+    }) => void;
     cache.put.mockReset().mockImplementation(
       () =>
         new Promise((resolve) => {
@@ -336,7 +354,13 @@ describe('Joy Code picker ownership', () => {
     root = createRoot(container!);
     await act(async () => render());
     await act(async () => {
-      finish({ assetId: 'jc-late', kind: 'image', displayName: 'late.png', sha256: 'a'.repeat(64), bytes: 1 });
+      finish({
+        assetId: 'jc-late',
+        kind: 'image',
+        displayName: 'late.png',
+        sha256: 'a'.repeat(64),
+        bytes: 1,
+      });
       await Promise.resolve();
     });
     expect(attach).not.toHaveBeenCalled();
@@ -355,25 +379,35 @@ describe('Joy Code picker ownership', () => {
       const project = buildReferenceSpikeProject();
       const session = new EditorSession(storage, project, INITIAL_EDITOR_PROJECT);
       const attach = vi.fn();
-      let finish!: (value: { assetId: string; kind: string; displayName: string; sha256: string; bytes: number }) => void;
+      let finish!: (value: {
+        assetId: string;
+        kind: string;
+        displayName: string;
+        sha256: string;
+        bytes: number;
+      }) => void;
       cache.put.mockReset().mockImplementation(
-        () => new Promise((resolve) => { finish = resolve; }),
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
       );
       cache.remove.mockReset();
-      const render = (currentProject: typeof project) => root?.render(
-        <AgentPanel
-          project={currentProject}
-          selectedClipIds={[]}
-          playheadUs={0}
-          agentContext={buildEditorContext(currentProject)}
-          onUndo={() => undefined}
-          session={session}
-          settings={DEFAULT_AGENT_POLICY}
-          storage={storage as never}
-          initialJoyCodeSessionId="drop-owner"
-          onAttachAsset={attach}
-        />,
-      );
+      const render = (currentProject: typeof project) =>
+        root?.render(
+          <AgentPanel
+            project={currentProject}
+            selectedClipIds={[]}
+            playheadUs={0}
+            agentContext={buildEditorContext(currentProject)}
+            onUndo={() => undefined}
+            session={session}
+            settings={DEFAULT_AGENT_POLICY}
+            storage={storage as never}
+            initialJoyCodeSessionId="drop-owner"
+            onAttachAsset={attach}
+          />,
+        );
       await act(async () => render(project));
       const drop = new Event('drop', { bubbles: true, cancelable: true });
       Object.defineProperty(drop, 'dataTransfer', {
@@ -392,7 +426,9 @@ describe('Joy Code picker ownership', () => {
         });
         if (change === 'roundtrip') {
           await act(async () => {
-            const select = container!.querySelector<HTMLSelectElement>('select[aria-label="Project session"]')!;
+            const select = container!.querySelector<HTMLSelectElement>(
+              'select[aria-label="Project session"]',
+            )!;
             select.value = 'drop-owner';
             select.dispatchEvent(new Event('change', { bubbles: true }));
           });
@@ -401,19 +437,34 @@ describe('Joy Code picker ownership', () => {
         await act(async () => render({ ...project, id: 'synthetic-other-project' }));
       } else if (change === 'draft') {
         const textarea = container!.querySelector<HTMLTextAreaElement>('textarea')!;
-        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+        const setter = Object.getOwnPropertyDescriptor(
+          HTMLTextAreaElement.prototype,
+          'value',
+        )!.set!;
         await act(async () => {
           setter.call(textarea, 'new draft');
           textarea.dispatchEvent(new Event('input', { bubbles: true }));
         });
       }
       await act(async () => {
-        finish({ assetId: 'jc-drop', kind: 'image', displayName: 'drop.png', sha256: 'a'.repeat(64), bytes: 1 });
+        finish({
+          assetId: 'jc-drop',
+          kind: 'image',
+          displayName: 'drop.png',
+          sha256: 'a'.repeat(64),
+          bytes: 1,
+        });
         await Promise.resolve();
       });
       if (change === 'unchanged') {
         expect(attach).toHaveBeenCalledWith(
-          { assetId: 'jc-drop', kind: 'image', displayName: 'drop.png', source: 'joycode-folder', verifiedIdentity: { sha256: 'a'.repeat(64), bytes: 1 } },
+          {
+            assetId: 'jc-drop',
+            kind: 'image',
+            displayName: 'drop.png',
+            source: 'joycode-folder',
+            verifiedIdentity: { sha256: 'a'.repeat(64), bytes: 1 },
+          },
           { projectId: project.id, sessionId: 'drop-owner' },
         );
       } else {
@@ -523,7 +574,9 @@ describe('Joy Code picker ownership', () => {
                   cloudBacked: false,
                 },
               ],
-              failures: [{ displayName: 'malware.exe', message: 'C:\\secret\\malware.exe is unsupported' }],
+              failures: [
+                { displayName: 'malware.exe', message: 'C:\\secret\\malware.exe is unsupported' },
+              ],
               cancelled: false,
               folderDepth: 1,
               folderCount: 0,
@@ -586,7 +639,9 @@ describe('Joy Code picker ownership', () => {
             cloudBacked: false,
           },
         ],
-        failures: [{ displayName: 'malware.exe', message: 'C:\\Users\\Alice\\malware.exe is unsupported' }],
+        failures: [
+          { displayName: 'malware.exe', message: 'C:\\Users\\Alice\\malware.exe is unsupported' },
+        ],
         cancelled: false,
         folderDepth: 1,
         folderCount: 0,
@@ -703,11 +758,28 @@ describe('Joy Code picker ownership', () => {
   });
 
   it('commits multi-file Browser OPFS fallback atomically, reports progress, and renders DroppedImportProgress on AgentPanel', async () => {
-    const progressEvents: { fileName: string; current: number; total: number; percentage: number }[] = [];
+    const progressEvents: {
+      fileName: string;
+      current: number;
+      total: number;
+      percentage: number;
+    }[] = [];
     const attachedChips: string[] = [];
     const providerStart = vi.fn();
-    let resolveFirst!: (v: { assetId: string; kind: 'image'; displayName: string; sha256: string; bytes: number }) => void;
-    let resolveSecond!: (v: { assetId: string; kind: 'markdown'; displayName: string; sha256: string; bytes: number }) => void;
+    let resolveFirst!: (v: {
+      assetId: string;
+      kind: 'image';
+      displayName: string;
+      sha256: string;
+      bytes: number;
+    }) => void;
+    let resolveSecond!: (v: {
+      assetId: string;
+      kind: 'markdown';
+      displayName: string;
+      sha256: string;
+      bytes: number;
+    }) => void;
     let putCalls = 0;
 
     cache.put.mockReset().mockImplementation(() => {
@@ -806,7 +878,9 @@ describe('Joy Code picker ownership', () => {
       container!.querySelector('.joy-code-drop-target')!.dispatchEvent(drop);
       await Promise.resolve();
     });
-    expect(container!.querySelector('.dropped-import-progress')?.textContent).toContain('live-opfs.png');
+    expect(container!.querySelector('.dropped-import-progress')?.textContent).toContain(
+      'live-opfs.png',
+    );
     await act(async () => {
       (container!.querySelector('.dropped-import-progress button') as HTMLButtonElement).click();
       await Promise.resolve();

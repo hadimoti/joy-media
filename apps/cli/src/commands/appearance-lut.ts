@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
-import { resolveNativeProjectOriginal, type NativeOriginalResolution } from '@joy-media/project-persistence/desktop';
+import {
+  resolveNativeProjectOriginal,
+  type NativeOriginalResolution,
+} from '@joy-media/project-persistence/desktop';
 import {
   canonicalBindingKey,
   colorPropertyBinding,
@@ -13,7 +16,7 @@ import {
 import { MAX_CUBE_LUT_BYTES, parseCubeLut } from '@joy-media/renderer-pixi';
 import { CommandFailure } from '../utils/project-loader.js';
 
-export type OriginalResolver = (database:string, asset:AssetRecordV1) => NativeOriginalResolution;
+export type OriginalResolver = (database: string, asset: AssetRecordV1) => NativeOriginalResolution;
 
 export interface ColorLutPatch {
   readonly builtIn?: NonNullable<ColorLutReference['builtIn']>;
@@ -204,7 +207,12 @@ export function verifyAppearanceLutOperation(
     (operation.kind === 'color.setClipKeyframe' || operation.kind === 'color.setOutputKeyframe') &&
     operation.propertyId === 'lut.reference'
   ) {
-    verifyColorLutOriginal(database, project, readColorLutKey(operation.value, project), resolveOriginal);
+    verifyColorLutOriginal(
+      database,
+      project,
+      readColorLutKey(operation.value, project),
+      resolveOriginal,
+    );
     return;
   }
   if (
@@ -250,7 +258,12 @@ export function verifyAppearanceLutOperation(
             );
           if (checked.has(key.value)) continue;
           checked.add(key.value);
-          verifyColorLutOriginal(database, project, readColorLutKey(key.value, project), resolveOriginal);
+          verifyColorLutOriginal(
+            database,
+            project,
+            readColorLutKey(key.value, project),
+            resolveOriginal,
+          );
         }
       }
     }

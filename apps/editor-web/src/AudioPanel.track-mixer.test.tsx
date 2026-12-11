@@ -14,18 +14,55 @@ it('creates a track binding on the first edit and restores it through undo and r
   vi.spyOn(BrowserControlPlaneClient.prototype, 'workers').mockResolvedValue([]);
   vi.spyOn(BrowserControlPlaneClient.prototype, 'reasoningProviders').mockResolvedValue([]);
   const values = new Map<string, string>();
-  const storage = { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value); } };
+  const storage = {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      values.set(key, value);
+    },
+  };
   const visual = withProjectAudio(INITIAL_EDITOR_PROJECT, EMPTY_AUDIO_STATE);
   const session = new EditorSession(storage, buildReferenceSpikeProject(), visual);
-  const host = document.createElement('div'); document.body.append(host); const root = createRoot(host);
-  const render = () => root.render(<AudioPanel clipIds={[]} trackRows={[{ compositionId: 'root', trackId: 'A1', label: 'Voice', available: true }]} audioState={loadAudioStateFromProject(storage, visual.id, session.visualProject)} onAudioChange={(next) => { session.replaceVisualProject(withProjectAudio(session.visualProject, next)); render(); }} />);
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const render = () =>
+    root.render(
+      <AudioPanel
+        clipIds={[]}
+        trackRows={[{ compositionId: 'root', trackId: 'A1', label: 'Voice', available: true }]}
+        audioState={loadAudioStateFromProject(storage, visual.id, session.visualProject)}
+        onAudioChange={(next) => {
+          session.replaceVisualProject(withProjectAudio(session.visualProject, next));
+          render();
+        }}
+      />,
+    );
   try {
     await act(async () => render());
-    act(() => Array.from(host.querySelectorAll('button')).find((button) => button.textContent === 'Mix')!.click());
+    act(() =>
+      Array.from(host.querySelectorAll('button'))
+        .find((button) => button.textContent === 'Mix')!
+        .click(),
+    );
     expect(session.visualProject.audio!.buses).toHaveLength(1);
     act(() => host.querySelector<HTMLButtonElement>('[aria-label="Mute Voice track"]')!.click());
-    expect(session.visualProject.audio!.buses[1]).toMatchObject({ mute: true, track: { compositionId: 'root', trackId: 'A1' } });
-    act(() => { session.undo(); render(); }); expect(session.visualProject.audio!.buses).toHaveLength(1);
-    act(() => { session.redo(); render(); }); expect(session.visualProject.audio!.buses[1]!.mute).toBe(true);
-  } finally { act(() => root.unmount()); host.remove(); vi.restoreAllMocks(); }
+    expect(session.visualProject.audio!.buses[1]).toMatchObject({
+      mute: true,
+      track: { compositionId: 'root', trackId: 'A1' },
+    });
+    act(() => {
+      session.undo();
+      render();
+    });
+    expect(session.visualProject.audio!.buses).toHaveLength(1);
+    act(() => {
+      session.redo();
+      render();
+    });
+    expect(session.visualProject.audio!.buses[1]!.mute).toBe(true);
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+    vi.restoreAllMocks();
+  }
 });

@@ -11,7 +11,7 @@ export function createExitObservedProjectFolderWorker(
   readonly exited: Promise<void>;
 } {
   const client = new ProjectFolderWorkerClient(worker, shutdownTimeoutMs, disposePreviewScratch);
-  const exited = new Promise<void>(resolve => {
+  const exited = new Promise<void>((resolve) => {
     worker.once('exit', () => resolve());
   });
   return Object.freeze({ client, exited });

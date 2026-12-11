@@ -523,9 +523,7 @@ describe('SqliteJoyCodeSessionStore', () => {
         modelId: 'gpt-5-codex',
       });
 
-      const cliText = serializeExternalAgentSlotConfig([
-        { ...read.binding, source: 'cli' },
-      ]);
+      const cliText = serializeExternalAgentSlotConfig([{ ...read.binding, source: 'cli' }]);
       const parsedCli = parseExternalAgentSlotConfig(cliText);
       expect(parsedCli.ok).toBe(true);
       if (!parsedCli.ok) throw new Error(parsedCli.reason);

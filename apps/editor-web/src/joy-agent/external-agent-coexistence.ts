@@ -1,8 +1,4 @@
-import {
-  applyTransaction,
-  CommandError,
-  type SpikeCommand,
-} from '@joy-media/commands';
+import { applyTransaction, CommandError, type SpikeCommand } from '@joy-media/commands';
 import type { Clip, Composition, SpikeProject, Track } from '@joy-media/project-schema';
 import { canonicalJson, sha256Hex } from '@joy-media/workflow-engine';
 import type { EditorSession } from '../editor-session.js';
@@ -83,9 +79,15 @@ export type ExternalAgentLocalRpcRequest =
   | { readonly method: 'applyCommands'; readonly params: ExternalAgentApplyRequest }
   | {
       readonly method: 'undoTurn';
-      readonly params: { readonly executionId: string; readonly allowInverseCompensation?: boolean };
+      readonly params: {
+        readonly executionId: string;
+        readonly allowInverseCompensation?: boolean;
+      };
     }
-  | { readonly method: 'switchAgent'; readonly params: { readonly agent: CoexistenceAgentIdentity } };
+  | {
+      readonly method: 'switchAgent';
+      readonly params: { readonly agent: CoexistenceAgentIdentity };
+    };
 
 interface ModifiedEntitiesDiff {
   readonly clipIds: ReadonlySet<string>;
@@ -232,7 +234,8 @@ export class ExternalAgentCoexistenceController {
         commands: request.commands,
       });
     } catch (error) {
-      const reason = error instanceof CommandError ? `${error.code}: ${error.message}` : String(error);
+      const reason =
+        error instanceof CommandError ? `${error.code}: ${error.message}` : String(error);
       return {
         ok: false,
         status: rebased ? 'conflict' : 'error',
@@ -259,7 +262,9 @@ export class ExternalAgentCoexistenceController {
     ).slice(0, 24)}`;
 
     const changedEntityIds =
-      targets.allIds.length > 0 ? targets.allIds : [this.#session.timelineProject.rootCompositionId];
+      targets.allIds.length > 0
+        ? targets.allIds
+        : [this.#session.timelineProject.rootCompositionId];
     const receipt = this.#session.commitAgentCompound(
       request.label,
       { timeline: { label: request.label, commands: request.commands } },
@@ -480,10 +485,7 @@ function diffModifiedEntities(base: SpikeProject, current: SpikeProject): Modifi
 
   for (const [id, track] of baseTracks) {
     const next = currentTracks.get(id);
-    if (
-      next === undefined ||
-      trackMetaKey(track) !== trackMetaKey(next)
-    ) {
+    if (next === undefined || trackMetaKey(track) !== trackMetaKey(next)) {
       trackPropertyIds.add(id);
     }
   }

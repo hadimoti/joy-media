@@ -29,10 +29,14 @@ describe('unresolved imported original identity', () => {
     expect(validate(undefined)).toEqual([]);
     expect(validate({ state: 'unresolved-import' })).not.toEqual([]);
     expect(validate({ state: 'unresolved-import' }, 'unresolved-import-123')).toEqual([]);
-    expect(validate({ state: 'unresolved-import', futureClaim: { version: 2 } }, 'unresolved-import-123')).toEqual([]);
+    expect(
+      validate(
+        { state: 'unresolved-import', futureClaim: { version: 2 } },
+        'unresolved-import-123',
+      ),
+    ).toEqual([]);
     expect(validate(undefined, 'unresolved-import-123')).toEqual([]);
-    for (const invalid of [null, {}, { state: 'ready' }])
-      expect(validate(invalid)).not.toEqual([]);
+    for (const invalid of [null, {}, { state: 'ready' }]) expect(validate(invalid)).not.toEqual([]);
   });
 
   it('identifies the reserved namespace without requiring a specific suffix format', () => {

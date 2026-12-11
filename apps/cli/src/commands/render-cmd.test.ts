@@ -17,7 +17,10 @@ import { basename, dirname, join } from 'node:path';
 
 function removeHonestFixture(dir: string): void {
   const actual = realpathSync(dir);
-  if (dirname(actual) !== realpathSync(tmpdir()) || !basename(actual).startsWith('joy-render-honest-'))
+  if (
+    dirname(actual) !== realpathSync(tmpdir()) ||
+    !basename(actual).startsWith('joy-render-honest-')
+  )
     throw new Error('Refusing to remove an unexpected render fixture');
   rmSync(actual, { recursive: true, force: true });
 }
@@ -633,7 +636,9 @@ describe('HOST-02-T3 (JOY-45): CLI host readiness diagnostics & render checksum 
         headlessBackend: { backendKind: 'cpu-headless' },
       });
       expect(winReady.diagnostics.map((d) => d.code)).toContain('RENDER_HOST_COMPANION_ABSENT');
-      expect(winReady.diagnostics.find((d) => d.code === 'RENDER_HOST_COMPANION_ABSENT')?.severity).toBe('warn');
+      expect(
+        winReady.diagnostics.find((d) => d.code === 'RENDER_HOST_COMPANION_ABSENT')?.severity,
+      ).toBe('warn');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -641,7 +646,7 @@ describe('HOST-02-T3 (JOY-45): CLI host readiness diagnostics & render checksum 
 
   it('parses realistic ldconfig -p ELF SONAME output for Linux WebGL system libraries', () => {
     const realisticLdconfig = [
-      '428 libs found in cache `/etc/ld.so.cache\'',
+      "428 libs found in cache `/etc/ld.so.cache'",
       '\tlibnss3.so (libc6,x86-64) => /lib/x86_64-linux-gnu/libnss3.so',
       '\tlibgtk-3.so.0 (libc6,x86-64) => /lib/x86_64-linux-gnu/libgtk-3.so.0',
       '\tlibgbm.so.1 (libc6,x86-64) => /lib/x86_64-linux-gnu/libgbm.so.1',
@@ -851,7 +856,13 @@ describe('HOST-02-T3 (JOY-45): CLI host readiness diagnostics & render checksum 
       const restoreFail = redirectStdout(failCap);
       let failCode: number;
       try {
-        failCode = await runCli(['render', '--headless-fixture', 'default-cube', '--require-webgl', '--json']);
+        failCode = await runCli([
+          'render',
+          '--headless-fixture',
+          'default-cube',
+          '--require-webgl',
+          '--json',
+        ]);
       } finally {
         restoreFail();
       }

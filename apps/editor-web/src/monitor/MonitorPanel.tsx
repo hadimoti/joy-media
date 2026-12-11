@@ -752,7 +752,9 @@ function MonitorPanelContent({
     const items = buildMonitorContextMenuItems({
       objectId: object.id,
       clipId,
-      canFit: mediaFit !== undefined && mediaFit.disabledReason === undefined &&
+      canFit:
+        mediaFit !== undefined &&
+        mediaFit.disabledReason === undefined &&
         (!mediaFit.requiresOriginalDimensions || context.applyOriginalImageFit !== undefined),
       canCrop: monitorCropAvailable(object, previewVisualProject.assets[assetId ?? '']?.kind),
       missing,
@@ -1554,8 +1556,13 @@ function MonitorPanelContent({
           <div
             role="status"
             style={{
-              position: 'absolute', inset: 0, zIndex: 20, background: '#171717', color: 'white',
-              display: 'grid', placeItems: 'center',
+              position: 'absolute',
+              inset: 0,
+              zIndex: 20,
+              background: '#171717',
+              color: 'white',
+              display: 'grid',
+              placeItems: 'center',
             }}
           >
             Project font unavailable. Save the project or restore its font to preview this title.

@@ -23,27 +23,37 @@ joy-media mcp [--projects-root <dir>] [--output-root <dir>] [--sqlite-path <file
 ## Shipped MCP Tools (9 Tools)
 
 ### 1. `joy_capabilities`
+
 Read-only capability discovery.
+
 - **Arguments:** `{}` (`additionalProperties: false`)
 - **Returns:** `{ ok: true, joyVersion, mcpProtocolVersions, confinement: { allowedProjectRoots, allowedOutputRoots }, host: { available, platform, renderPresets }, operations }`
 
 ### 2. `joy_project_open`
+
 Read-only project head lookup (uses `?immutable=1` read-only SQLite for `.joyproj` folders).
+
 - **Arguments:** `{ projectId?: string, projectPath?: string }` (`oneOf` `projectId` or `projectPath`; `projectPath` must stay inside `allowedProjectRoots` with zero symlinks/junctions or `..` segments).
 - **Returns:** `{ ok: true, projectId, title, revision, sourceKind, summary: { width, height, fps, durationUs, tracksCount, clipsCount, captionsCount, scenesCount, assetsCount, visualObjectsCount } }`
 
 ### 3. `joy_project_inspect`
+
 Read-only full structural inspection.
+
 - **Arguments:** `{ projectId?: string, projectPath?: string }`
 - **Returns:** Snapshot fields plus `composition`, `tracks`, `clips`, `visualObjects`, `captions`, `scenes`, `assets`, `capabilities` (`supports3dScenes`, `supportsHtmlScenes`, `supportedOperations`, `renderPresets`, `geometry` sculta sidecar state), `sidecars`, and installed `fonts`.
 
 ### 4. `joy_targets_discover`
+
 Paginated discovery of editable target IDs.
+
 - **Arguments:** `{ projectId?: string, projectPath?: string, kind?: "all" | "clips" | "tracks" | "markers" | "captions" | "scenes" | "objects", offset?: integer >= 0, limit?: integer 1..100 }`
 - **Returns:** `{ ok: true, projectId, revision, kind, offset, limit, tracks, clips, objects, markers, captions, scenes, nextOffset? }`
 
 ### 5. `joy_edit`
+
 CAS-guarded, idempotent single-operation edit.
+
 - **Arguments:**
   ```json
   {
@@ -68,12 +78,16 @@ CAS-guarded, idempotent single-operation edit.
   - 3D Scene placement (fused single-revision): `scene.importAndPlace` (`targetTrack, glbPath|scultaSource, startUs, durationUs, camera?, lighting?, take?`), `scene.placeScene` (`sceneId, targetTrack, startUs, durationUs`), `scene.placePreset` (`presetId, targetTrack, startUs, durationUs, camera?, lighting?`)
 
 ### 6. `joy_undo`
+
 CAS-guarded, idempotent rollback of the latest edit.
+
 - **Arguments:** `{ projectId, expectedRevision, idempotencyKey }`
 - **Returns:** `{ ok: true, projectId, previousRevision, revision, undoneRevision, restoredRevision, receiptId, replayed }`
 
 ### 7. `joy_render`
+
 CAS-guarded, path-confined offline render.
+
 - **Arguments:**
   ```json
   {
@@ -91,12 +105,16 @@ CAS-guarded, path-confined offline render.
 - **Returns:** `{ ok: true, jobId, status: "running" | "completed", projectId, revision, preset, format, outputPath, bytes?, sha256?, workprintPath?, contactSheetPath?, seamFrames?, textCrops?, proofFrame?, audioPeakDb?, excerptOnly?, replayed }`
 
 ### 8. `joy_job_cancel`
+
 Cancel an in-flight async `joy_render` job cleanly.
+
 - **Arguments:** `{ jobId: string }`
 - **Returns:** `{ ok: true, jobId, status: "canceled", outputPath?, partialFilePresent: false, alreadyCanceled? }`
 
 ### 9. `joy_list_operations`
+
 Static compatibility registry view only.
+
 - **Arguments:** `{}` (`additionalProperties: false`)
 - **Returns:** `{ authority: "static-editor-operation-registry", availabilityScope: "static-descriptor", mcpExecution: "not-supported", operations, nativeOnlyCli }`
 - **Note:** Always prefer `joy_capabilities` and `joy_edit` for live MCP execution; `joy_list_operations` reports `mcpExecution: not-supported` metadata only.

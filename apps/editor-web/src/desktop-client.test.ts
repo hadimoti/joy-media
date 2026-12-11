@@ -71,14 +71,16 @@ describe('readDesktopLibraryOriginal', () => {
       joyDesktop: { channels: ['desktop.asset-library.read-original'], invoke },
     });
 
-    await expect(readDesktopLibraryOriginal('root-witness', {
-      id: `joylib-${'a'.repeat(64)}`,
-      kind: 'video',
-      sha256: 'a'.repeat(64),
-      bytes: 32 * 1024 * 1024 + 1,
-      displayName: 'large.mp4',
-      descriptor: { mimeType: 'video/mp4' },
-    })).rejects.toThrow('unavailable or changed');
+    await expect(
+      readDesktopLibraryOriginal('root-witness', {
+        id: `joylib-${'a'.repeat(64)}`,
+        kind: 'video',
+        sha256: 'a'.repeat(64),
+        bytes: 32 * 1024 * 1024 + 1,
+        displayName: 'large.mp4',
+        descriptor: { mimeType: 'video/mp4' },
+      }),
+    ).rejects.toThrow('unavailable or changed');
     expect(invoke).not.toHaveBeenCalled();
   });
 });

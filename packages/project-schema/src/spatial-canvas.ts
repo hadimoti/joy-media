@@ -177,7 +177,10 @@ const ALLOWED_FROM_TO_KINDS: Readonly<
 const RELATION_ENDPOINT_RULES: Readonly<
   Record<
     SpatialCanvasEdgeRelationV1,
-    { readonly from: readonly SpatialCanvasNodeKindV1[]; readonly to: readonly SpatialCanvasNodeKindV1[] }
+    {
+      readonly from: readonly SpatialCanvasNodeKindV1[];
+      readonly to: readonly SpatialCanvasNodeKindV1[];
+    }
   >
 > = {
   'note-to-reference': {
@@ -263,11 +266,7 @@ function isValidRational(value: unknown): value is Rational {
 }
 
 function isValidAssetRef(assetId: unknown, assets: unknown): boolean {
-  return (
-    isNonEmptyBoundedString(assetId) &&
-    isRecord(assets) &&
-    Object.hasOwn(assets, assetId)
-  );
+  return isNonEmptyBoundedString(assetId) && isRecord(assets) && Object.hasOwn(assets, assetId);
 }
 
 function validateCharacterAttribution(
@@ -280,7 +279,13 @@ function validateCharacterAttribution(
     diagnostics.push({ code, message: 'attribution must be an object', path });
     return;
   }
-  for (const field of ['sourceAssetId', 'sourceTitle', 'author', 'license', 'provenance'] as const) {
+  for (const field of [
+    'sourceAssetId',
+    'sourceTitle',
+    'author',
+    'license',
+    'provenance',
+  ] as const) {
     const entry = value[field];
     if (entry !== undefined && (typeof entry !== 'string' || malformedUnicode.test(entry))) {
       diagnostics.push({
@@ -575,7 +580,13 @@ export function validateSpatialCanvasDocumentV1(
         });
         return;
       }
-      if (!isSpatialCanvasEdgeCompatible(fromKind, toKind, edge.relation as SpatialCanvasEdgeRelationV1)) {
+      if (
+        !isSpatialCanvasEdgeCompatible(
+          fromKind,
+          toKind,
+          edge.relation as SpatialCanvasEdgeRelationV1,
+        )
+      ) {
         diagnostics.push({
           code,
           message: `incompatible spatial canvas edge ${fromKind} -> ${toKind} (${edge.relation})`,

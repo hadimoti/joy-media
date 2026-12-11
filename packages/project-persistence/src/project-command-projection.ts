@@ -20,15 +20,26 @@ export function projectCommandTimeline(
   const { compositionId, trackId, labelColor } = command.payload;
   const deck = bundle.visual.timelineTrackDeck;
   if (deck === undefined) return { ...bundle, timeline };
-  const rows = deck.rows.filter(row => row.compositionId === compositionId && row.trackId === trackId);
+  const rows = deck.rows.filter(
+    (row) => row.compositionId === compositionId && row.trackId === trackId,
+  );
   if (rows.length === 0) return { ...bundle, timeline };
-  const tracks = bundle.timeline.compositions[compositionId]?.tracks.filter(track => track.id === trackId) ?? [];
+  const tracks =
+    bundle.timeline.compositions[compositionId]?.tracks.filter((track) => track.id === trackId) ??
+    [];
   if (rows.length !== 1 || tracks.length !== 1 || rows[0]!.labelColor !== tracks[0]!.labelColor)
-    throw new CommandError('COMMAND_HISTORY_INVERSE_MISMATCH', 'track color representations do not agree');
-  const updated = deck.rows.map(row => {
+    throw new CommandError(
+      'COMMAND_HISTORY_INVERSE_MISMATCH',
+      'track color representations do not agree',
+    );
+  const updated = deck.rows.map((row) => {
     if (row !== rows[0]) return row;
     const { labelColor: _previous, ...rest } = row;
     return labelColor === undefined ? rest : { ...rest, labelColor };
   });
-  return { ...bundle, timeline, visual: { ...bundle.visual, timelineTrackDeck: { ...deck, rows: updated } } };
+  return {
+    ...bundle,
+    timeline,
+    visual: { ...bundle.visual, timelineTrackDeck: { ...deck, rows: updated } },
+  };
 }

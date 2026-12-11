@@ -113,7 +113,10 @@ describe('buildTimelineRippleDeletePlan', () => {
   it('refuses a locked source or an unavailable clip', () => {
     expect(
       buildTimelineRippleDeletePlan({
-        composition, trackId: 'top', clipId: 'top-a', tracks: [{ id: 'top', locked: true }],
+        composition,
+        trackId: 'top',
+        clipId: 'top-a',
+        tracks: [{ id: 'top', locked: true }],
       }).ok,
     ).toBe(false);
     expect(
@@ -124,7 +127,11 @@ describe('buildTimelineRippleDeletePlan', () => {
   it('deletes and shifts a single-track fixture in one undoable transaction', () => {
     const fixture = { ...composition, tracks: [composition.tracks[0]!] };
     const project = { ...emptySpikeProject(), compositions: { root: fixture } };
-    const result = buildTimelineRippleDeletePlan({ composition: fixture, trackId: 'top', clipId: 'top-a' });
+    const result = buildTimelineRippleDeletePlan({
+      composition: fixture,
+      trackId: 'top',
+      clipId: 'top-a',
+    });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     const applied = applyTransaction(project, result.transaction);

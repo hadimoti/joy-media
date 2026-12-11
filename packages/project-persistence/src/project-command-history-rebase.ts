@@ -27,31 +27,48 @@ export function canCarrySnapshotHistory(
   expectedRevision: string,
   rows: readonly StoredCommandHistoryRow[],
 ): boolean {
-  if (rows.length === 0 || rows.length > MAX_HISTORY_ROWS ||
-      Buffer.byteLength(oldJson) > MAX_DOCUMENT_BYTES || Buffer.byteLength(newJson) > MAX_DOCUMENT_BYTES)
+  if (
+    rows.length === 0 ||
+    rows.length > MAX_HISTORY_ROWS ||
+    Buffer.byteLength(oldJson) > MAX_DOCUMENT_BYTES ||
+    Buffer.byteLength(newJson) > MAX_DOCUMENT_BYTES
+  )
     return false;
   try {
     const history: { command: SpikeCommand; inverse: SpikeCommand; applied: boolean }[] = [];
     let priorPosition = 0;
     let sawRedo = false;
     for (const row of rows) {
-      if (!Number.isSafeInteger(row.position) || (row.position as number) <= priorPosition ||
-          (row.applied !== 0 && row.applied !== 1) ||
-          typeof row.head_revision !== 'string' || row.head_revision.length === 0 ||
-          typeof row.command_json !== 'string' || typeof row.inverse_json !== 'string' ||
-          Buffer.byteLength(row.command_json) > MAX_COMMAND_BYTES ||
-          Buffer.byteLength(row.inverse_json) > MAX_COMMAND_BYTES)
+      if (
+        !Number.isSafeInteger(row.position) ||
+        (row.position as number) <= priorPosition ||
+        (row.applied !== 0 && row.applied !== 1) ||
+        typeof row.head_revision !== 'string' ||
+        row.head_revision.length === 0 ||
+        typeof row.command_json !== 'string' ||
+        typeof row.inverse_json !== 'string' ||
+        Buffer.byteLength(row.command_json) > MAX_COMMAND_BYTES ||
+        Buffer.byteLength(row.inverse_json) > MAX_COMMAND_BYTES
+      )
         return false;
       priorPosition = row.position as number;
       if (row.applied === 0) sawRedo = true;
       else if (sawRedo) return false;
       const command: unknown = JSON.parse(row.command_json);
       const inverse: unknown = JSON.parse(row.inverse_json);
-      for (const candidate of [command, inverse]) validateCommandEnvelope({
-        projectId: 'history-proof', expectedRevision: 'history-proof', requestId: 'history-proof',
-        actor: { type: 'system', id: 'history-proof' }, command: candidate as SpikeCommand,
+      for (const candidate of [command, inverse])
+        validateCommandEnvelope({
+          projectId: 'history-proof',
+          expectedRevision: 'history-proof',
+          requestId: 'history-proof',
+          actor: { type: 'system', id: 'history-proof' },
+          command: candidate as SpikeCommand,
+        });
+      history.push({
+        command: command as SpikeCommand,
+        inverse: inverse as SpikeCommand,
+        applied: row.applied === 1,
       });
-      history.push({ command: command as SpikeCommand, inverse: inverse as SpikeCommand, applied: row.applied === 1 });
     }
     if (rows[rows.length - 1]!.head_revision !== expectedRevision) return false;
     const original = JSON.parse(oldJson) as ProjectDocumentBundle;
@@ -66,17 +83,24 @@ export function canCarrySnapshotHistory(
         const reverse = direction === 'undo' ? entry.command : entry.inverse;
         const oldResult = projectCommandBundle(old, operation);
         const nextResult = projectCommandBundle(next, operation);
-        if (difference(oldResult, nextResult, budget) !== delta ||
-            canonical(projectCommandBundle(oldResult, reverse), budget) !== canonical(old, budget) ||
-            canonical(projectCommandBundle(nextResult, reverse), budget) !== canonical(next, budget))
+        if (
+          difference(oldResult, nextResult, budget) !== delta ||
+          canonical(projectCommandBundle(oldResult, reverse), budget) !== canonical(old, budget) ||
+          canonical(projectCommandBundle(nextResult, reverse), budget) !== canonical(next, budget)
+        )
           return false;
         old = oldResult;
         next = nextResult;
       }
       return true;
     };
-    return prove(history.filter(row => row.applied).reverse(), 'undo') &&
-      prove(history.filter(row => !row.applied), 'redo');
+    return (
+      prove(history.filter((row) => row.applied).reverse(), 'undo') &&
+      prove(
+        history.filter((row) => !row.applied),
+        'redo',
+      )
+    );
   } catch {
     return false;
   }
@@ -89,24 +113,39 @@ function spend(budget: Budget, depth: number): void {
 
 function canonical(value: unknown, budget: Budget, depth = 0): string {
   spend(budget, depth);
-  if (Array.isArray(value)) return `[${value.map(item => canonical(item, budget, depth + 1)).join(',')}]`;
-  if (isRecord(value)) return `{${Object.keys(value).filter(key => value[key] !== undefined).sort().map(key =>
-    `${JSON.stringify(key)}:${canonical(value[key], budget, depth + 1)}`).join(',')}}`;
+  if (Array.isArray(value))
+    return `[${value.map((item) => canonical(item, budget, depth + 1)).join(',')}]`;
+  if (isRecord(value))
+    return `{${Object.keys(value)
+      .filter((key) => value[key] !== undefined)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonical(value[key], budget, depth + 1)}`)
+      .join(',')}}`;
   return JSON.stringify(value) ?? 'null';
 }
 
 /** Stable, bounded path/value delta; unknown or reordered array identities fail closed. */
 function difference(before: unknown, after: unknown, budget: Budget): string {
   const changes: string[] = [];
-  const visit = (old: unknown, next: unknown, path: readonly (string | number)[], depth: number): void => {
+  const visit = (
+    old: unknown,
+    next: unknown,
+    path: readonly (string | number)[],
+    depth: number,
+  ): void => {
     spend(budget, depth);
     if (Array.isArray(old) && Array.isArray(next)) {
       if (old.length > 0 || next.length > 0) {
         const oldIds = old.map(arrayIdentity);
         const nextIds = next.map(arrayIdentity);
-        if (oldIds.every(id => id !== undefined) && nextIds.every(id => id !== undefined)) {
-          if (old.length !== next.length || new Set(oldIds).size !== oldIds.length || new Set(nextIds).size !== nextIds.length ||
-              oldIds.some((id, index) => id !== nextIds[index])) throw new Error('Ambiguous array identity');
+        if (oldIds.every((id) => id !== undefined) && nextIds.every((id) => id !== undefined)) {
+          if (
+            old.length !== next.length ||
+            new Set(oldIds).size !== oldIds.length ||
+            new Set(nextIds).size !== nextIds.length ||
+            oldIds.some((id, index) => id !== nextIds[index])
+          )
+            throw new Error('Ambiguous array identity');
           old.forEach((item, index) => visit(item, next[index], [...path, index], depth + 1));
           return;
         }
@@ -122,13 +161,26 @@ function difference(before: unknown, after: unknown, budget: Budget): string {
         const nextHas = Object.hasOwn(next, key) && next[key] !== undefined;
         if (!oldHas && !nextHas) continue;
         if (oldHas && nextHas) visit(old[key], next[key], [...path, key], depth + 1);
-        else changes.push(JSON.stringify([[...path, key], oldHas ? 'remove' : 'add',
-          canonical(oldHas ? old[key] : next[key], budget, depth + 1)]));
+        else
+          changes.push(
+            JSON.stringify([
+              [...path, key],
+              oldHas ? 'remove' : 'add',
+              canonical(oldHas ? old[key] : next[key], budget, depth + 1),
+            ]),
+          );
       }
       return;
     }
-    if (old !== next) changes.push(JSON.stringify([path, 'replace',
-      canonical(old, budget, depth + 1), canonical(next, budget, depth + 1)]));
+    if (old !== next)
+      changes.push(
+        JSON.stringify([
+          path,
+          'replace',
+          canonical(old, budget, depth + 1),
+          canonical(next, budget, depth + 1),
+        ]),
+      );
   };
   visit(before, after, [], 0);
   return JSON.stringify(changes);

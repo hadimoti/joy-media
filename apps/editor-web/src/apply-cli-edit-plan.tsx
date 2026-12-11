@@ -1,8 +1,17 @@
-import { preparedPlanImportMessage, type DesktopProjectSaveStatus } from './desktop-project-open.js';
+import {
+  preparedPlanImportMessage,
+  type DesktopProjectSaveStatus,
+} from './desktop-project-open.js';
 
 type ImportPlan = NonNullable<DesktopProjectSaveStatus['pairedTitle']>['importPlan'];
 
-export async function runApplyCliEditPlan({ importPlan, revision, readDraft, projection, setStatus }: {
+export async function runApplyCliEditPlan({
+  importPlan,
+  revision,
+  readDraft,
+  projection,
+  setStatus,
+}: {
   importPlan: ImportPlan;
   revision: Parameters<ImportPlan>[0];
   readDraft: Parameters<ImportPlan>[1];

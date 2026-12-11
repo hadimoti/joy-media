@@ -286,27 +286,33 @@ describe('inline text spans', () => {
   it.each([
     ['ltr', 'left', [0, 12]],
     ['rtl', 'right', [-12, -48]],
-  ] as const)('positions unwrapped mixed-size %s runs with their own synthetic widths', async (direction, align, expected) => {
-    const renderer = await createBrowserPixiRenderer();
-    const node = {
-      ...kinds.text,
-      id: `mixed-${direction}`,
-      text: 'abCD',
-      direction,
-      align,
-      fontSizePx: 10,
-      spans: [
-        { text: 'ab', color: WHITE, fontSizePx: 10 },
-        { text: 'CD', color: WHITE, fontSizePx: 30, fontFamily: 'Synthetic' },
-      ],
-    };
-    renderer.render(frame([node]));
-    const visual = layerOf(node.id).getChildByLabel(`text:${node.id}`, true) as Pixi.Container;
-    const children = visual.children as Pixi.Text[];
-    expect(children.map((child) => child.position.x)).toEqual(expected);
-    expect(children.map((child) => child.style)).toMatchObject([{ fontSize: 10 }, { fontSize: 30 }]);
-    renderer.destroy();
-  });
+  ] as const)(
+    'positions unwrapped mixed-size %s runs with their own synthetic widths',
+    async (direction, align, expected) => {
+      const renderer = await createBrowserPixiRenderer();
+      const node = {
+        ...kinds.text,
+        id: `mixed-${direction}`,
+        text: 'abCD',
+        direction,
+        align,
+        fontSizePx: 10,
+        spans: [
+          { text: 'ab', color: WHITE, fontSizePx: 10 },
+          { text: 'CD', color: WHITE, fontSizePx: 30, fontFamily: 'Synthetic' },
+        ],
+      };
+      renderer.render(frame([node]));
+      const visual = layerOf(node.id).getChildByLabel(`text:${node.id}`, true) as Pixi.Container;
+      const children = visual.children as Pixi.Text[];
+      expect(children.map((child) => child.position.x)).toEqual(expected);
+      expect(children.map((child) => child.style)).toMatchObject([
+        { fontSize: 10 },
+        { fontSize: 30 },
+      ]);
+      renderer.destroy();
+    },
+  );
 
   it('renders LTR and Persian RTL runs in measured order and reuses their Text children', async () => {
     const renderer = await createBrowserPixiRenderer();

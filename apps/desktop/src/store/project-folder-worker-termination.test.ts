@@ -7,15 +7,26 @@ import { createExitObservedProjectFolderWorker } from './project-folder-worker-t
 class FakeWorker extends EventEmitter {
   readonly postMessage = vi.fn((_message: unknown) => {});
   readonly terminate = vi.fn(async () => 0);
-  asWorker(): Worker { return this as unknown as Worker; }
+  asWorker(): Worker {
+    return this as unknown as Worker;
+  }
 }
 
 const stagedRequest = JSON.stringify({
-  version: 1, requestId: 'transport-original', projectId: 'synthetic-project', operation: 'command.apply',
+  version: 1,
+  requestId: 'transport-original',
+  projectId: 'synthetic-project',
+  operation: 'command.apply',
   payload: {
-    projectId: 'synthetic-project', requestId: 'command-original', expectedRevision: 'original-revision',
-    actor: { type: 'human', id: 'synthetic-editor' }, bindingFence: 'a'.repeat(64),
-    command: { type: 'timeline.setTrackMuted', payload: { compositionId: 'root', trackId: 'track-0', muted: true } },
+    projectId: 'synthetic-project',
+    requestId: 'command-original',
+    expectedRevision: 'original-revision',
+    actor: { type: 'human', id: 'synthetic-editor' },
+    bindingFence: 'a'.repeat(64),
+    command: {
+      type: 'timeline.setTrackMuted',
+      payload: { compositionId: 'root', trackId: 'track-0', muted: true },
+    },
   },
 });
 
@@ -26,7 +37,9 @@ describe('private folder worker termination observation', () => {
     const old = createExitObservedProjectFolderWorker(oldWorker.asWorker());
     const other = createExitObservedProjectFolderWorker(otherWorker.asWorker());
     let oldTerminated = false;
-    const oldObserved = old.exited.then(() => { oldTerminated = true; });
+    const oldObserved = old.exited.then(() => {
+      oldTerminated = true;
+    });
 
     otherWorker.emit('exit', 0);
     await other.exited;
@@ -44,7 +57,9 @@ describe('private folder worker termination observation', () => {
     const pending = client.requestStagedCommand(stagedRequest);
     const outcome = expect(pending).rejects.toBeInstanceOf(ProjectFolderWorkerOutcomeUnknownError);
     let terminated = false;
-    const observed = exited.then(() => { terminated = true; });
+    const observed = exited.then(() => {
+      terminated = true;
+    });
 
     worker.emit('error', new Error('synthetic worker error'));
     await outcome;
@@ -65,7 +80,9 @@ describe('private folder worker termination observation', () => {
     const pending = client.requestStagedCommand(stagedRequest);
     const outcome = expect(pending).rejects.toBeInstanceOf(ProjectFolderWorkerOutcomeUnknownError);
     let terminated = false;
-    const observed = exited.then(() => { terminated = true; });
+    const observed = exited.then(() => {
+      terminated = true;
+    });
 
     worker.emit('message', { version: 1, requestId: 'wrong-transport', ok: true, value: {} });
     await outcome;
@@ -81,13 +98,24 @@ describe('private folder worker termination observation', () => {
   it('does not infer exit from a successful shutdown or terminate call', async () => {
     const worker = new FakeWorker();
     const disposeScratch = vi.fn(async () => {});
-    const { client, exited } = createExitObservedProjectFolderWorker(worker.asWorker(), 10_000, disposeScratch);
+    const { client, exited } = createExitObservedProjectFolderWorker(
+      worker.asWorker(),
+      10_000,
+      disposeScratch,
+    );
     let terminated = false;
-    const observed = exited.then(() => { terminated = true; });
+    const observed = exited.then(() => {
+      terminated = true;
+    });
     const closing = client.shutdown();
     const shutdown = worker.postMessage.mock.calls[0]![0] as { requestId: string };
 
-    worker.emit('message', { version: 1, requestId: shutdown.requestId, ok: true, value: { kind: 'closed' } });
+    worker.emit('message', {
+      version: 1,
+      requestId: shutdown.requestId,
+      ok: true,
+      value: { kind: 'closed' },
+    });
     await closing;
     await Promise.resolve();
     expect(worker.terminate).toHaveBeenCalledTimes(1);

@@ -3,30 +3,49 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as ProjectPersistenceDesktopModule from '@joy-media/project-persistence/desktop';
 
 const mocks = vi.hoisted(() => ({ open: vi.fn(), capture: vi.fn() }));
 vi.mock('@joy-media/project-persistence/desktop', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@joy-media/project-persistence/desktop')>();
+  const actual = await importOriginal<typeof ProjectPersistenceDesktopModule>();
   return { ...actual, openProjectFolder: mocks.open, captureProjectFolderBinding: mocks.capture };
 });
 
-import { ProjectFolderLegacyAdmissionError, SqliteProjectFolderCatalog, SqliteProjectStore } from '@joy-media/project-persistence/desktop';
+import {
+  ProjectFolderLegacyAdmissionError,
+  SqliteProjectFolderCatalog,
+  SqliteProjectStore,
+} from '@joy-media/project-persistence/desktop';
 import { locateFolderProject, openLocatedFolder } from './project-folder-route.js';
-import { CommandFailure, createDefaultProject, reportFailure, saveProject } from './project-loader.js';
+import {
+  CommandFailure,
+  createDefaultProject,
+  reportFailure,
+  saveProject,
+} from './project-loader.js';
 
 const dirs: string[] = [];
 const identity = { dev: '1', ino: '2', birthtimeNs: '3' };
 const binding = {
-  version: 1 as const, scheme: 'win32-ntfs-dev-ino' as const,
-  root: identity, assets: identity, database: identity, anchor: identity,
+  version: 1 as const,
+  scheme: 'win32-ntfs-dev-ino' as const,
+  root: identity,
+  assets: identity,
+  database: identity,
+  anchor: identity,
 };
 function profile(): string {
   const dir = mkdtempSync(join(tmpdir(), 'joy-cli-admission-'));
   dirs.push(dir);
   return join(dir, 'profile.sqlite');
 }
-beforeEach(() => { mocks.open.mockReset(); mocks.capture.mockReset(); });
-afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+beforeEach(() => {
+  mocks.open.mockReset();
+  mocks.capture.mockReset();
+});
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
 
 describe('folder routing admission', () => {
   it('keeps an empty or old profile unbound without provisioning schema', async () => {
@@ -39,8 +58,12 @@ describe('folder routing admission', () => {
     expect(await openLocatedFolder(path, 'legacy', 'write')).toBeUndefined();
     const check = new DatabaseSync(path, { readOnly: true });
     try {
-      expect(check.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'project_folder_catalog'").get()).toBeUndefined();
-    } finally { check.close(); }
+      expect(
+        check.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'project_folder_catalog'").get(),
+      ).toBeUndefined();
+    } finally {
+      check.close();
+    }
     expect(mocks.open).not.toHaveBeenCalled();
   });
 
@@ -50,13 +73,22 @@ describe('folder routing admission', () => {
     try {
       catalog.reserveCreateSeed('seeded', 'a'.repeat(64), 'b'.repeat(64));
       catalog.reserveCreate({
-        projectId: 'pending', requestKeyDigest: 'a'.repeat(64),
-        operationDigest: 'b'.repeat(64), token: 'token', root: join(dirname(path), 'pending'),
+        projectId: 'pending',
+        requestKeyDigest: 'a'.repeat(64),
+        operationDigest: 'b'.repeat(64),
+        token: 'token',
+        root: join(dirname(path), 'pending'),
       });
-    } finally { catalog.close(); }
+    } finally {
+      catalog.close();
+    }
     for (const id of ['seeded', 'pending']) {
-      expect(() => locateFolderProject(path, id)).toThrowError(expect.objectContaining({ code: 'PROJECT_FOLDER_RECOVERY' }));
-      await expect(openLocatedFolder(path, id, 'write')).rejects.toMatchObject({ code: 'PROJECT_FOLDER_RECOVERY' });
+      expect(() => locateFolderProject(path, id)).toThrowError(
+        expect.objectContaining({ code: 'PROJECT_FOLDER_RECOVERY' }),
+      );
+      await expect(openLocatedFolder(path, id, 'write')).rejects.toMatchObject({
+        code: 'PROJECT_FOLDER_RECOVERY',
+      });
     }
     expect(mocks.open).not.toHaveBeenCalled();
   });
@@ -65,8 +97,11 @@ describe('folder routing admission', () => {
     const path = profile();
     const root = join(dirname(path), 'project');
     const catalog = new SqliteProjectFolderCatalog(path);
-    try { expect(catalog.register({ projectId: 'bound', root, binding }).kind).toBe('registered'); }
-    finally { catalog.close(); }
+    try {
+      expect(catalog.register({ projectId: 'bound', root, binding }).kind).toBe('registered');
+    } finally {
+      catalog.close();
+    }
     const handle = { close: vi.fn() };
     mocks.open.mockResolvedValue({ ok: true, value: handle });
     mocks.capture.mockReturnValue({ ok: true, value: binding });
@@ -80,12 +115,17 @@ describe('folder routing admission', () => {
     const path = profile();
     const root = join(dirname(path), 'project');
     const catalog = new SqliteProjectFolderCatalog(path);
-    try { expect(catalog.register({ projectId: 'bound', root, binding }).kind).toBe('registered'); }
-    finally { catalog.close(); }
+    try {
+      expect(catalog.register({ projectId: 'bound', root, binding }).kind).toBe('registered');
+    } finally {
+      catalog.close();
+    }
     const handle = { close: vi.fn().mockResolvedValue(undefined) };
     mocks.open.mockResolvedValue({ ok: true, value: handle });
     mocks.capture.mockReturnValue({ ok: false, code: 'changed', message: 'changed' });
-    await expect(openLocatedFolder(path, 'bound', 'write')).rejects.toMatchObject({ code: 'PROJECT_FOLDER_CHANGED' });
+    await expect(openLocatedFolder(path, 'bound', 'write')).rejects.toMatchObject({
+      code: 'PROJECT_FOLDER_CHANGED',
+    });
     expect(handle.close).toHaveBeenCalledOnce();
   });
 });
@@ -111,22 +151,35 @@ it('translates only the typed transaction refusal to a recovery response', () =>
 
 it('preserves the typed refusal through the legacy database wrapper', () => {
   const path = profile();
-  const refusal = vi.spyOn(SqliteProjectStore.prototype, 'writeSnapshotIfCurrentRevision')
-    .mockImplementation(() => { throw new ProjectFolderLegacyAdmissionError(); });
+  const refusal = vi
+    .spyOn(SqliteProjectStore.prototype, 'writeSnapshotIfCurrentRevision')
+    .mockImplementation(() => {
+      throw new ProjectFolderLegacyAdmissionError();
+    });
   try {
     const project = createDefaultProject('Synthetic', { id: 'reserved' });
-    expect(() => saveProject(project, { source: 'sqlite', path, revision: 0 }))
-      .toThrowError(expect.objectContaining({ code: 'PROJECT_FOLDER_RECOVERY' }));
-  } finally { refusal.mockRestore(); }
+    expect(() => saveProject(project, { source: 'sqlite', path, revision: 0 })).toThrowError(
+      expect.objectContaining({ code: 'PROJECT_FOLDER_RECOVERY' }),
+    );
+  } finally {
+    refusal.mockRestore();
+  }
 });
 
 it('refuses an old catalog row without trusted binding before opening', async () => {
   const path = profile();
   const db = new DatabaseSync(path);
-  db.exec('CREATE TABLE project_folder_catalog (project_id TEXT PRIMARY KEY, folder_root TEXT NOT NULL)');
-  db.prepare('INSERT INTO project_folder_catalog VALUES (?, ?)').run('old', join(dirname(path), 'old'));
+  db.exec(
+    'CREATE TABLE project_folder_catalog (project_id TEXT PRIMARY KEY, folder_root TEXT NOT NULL)',
+  );
+  db.prepare('INSERT INTO project_folder_catalog VALUES (?, ?)').run(
+    'old',
+    join(dirname(path), 'old'),
+  );
   db.close();
-  await expect(openLocatedFolder(path, 'old', 'write')).rejects.toMatchObject({ code: 'PROJECT_FOLDER_BINDING_UNVERIFIED' });
+  await expect(openLocatedFolder(path, 'old', 'write')).rejects.toMatchObject({
+    code: 'PROJECT_FOLDER_BINDING_UNVERIFIED',
+  });
   expect(mocks.open).not.toHaveBeenCalled();
 });
 
@@ -134,10 +187,15 @@ it('preserves a pre-open binding refusal without running the postcheck', async (
   const path = profile();
   const root = join(dirname(path), 'project');
   const catalog = new SqliteProjectFolderCatalog(path);
-  try { expect(catalog.register({ projectId: 'bound', root, binding }).kind).toBe('registered'); }
-  finally { catalog.close(); }
+  try {
+    expect(catalog.register({ projectId: 'bound', root, binding }).kind).toBe('registered');
+  } finally {
+    catalog.close();
+  }
   mocks.open.mockResolvedValue({ ok: false, code: 'changed', message: 'changed' });
-  await expect(openLocatedFolder(path, 'bound', 'write')).rejects.toMatchObject({ code: 'PROJECT_FOLDER_CHANGED' });
+  await expect(openLocatedFolder(path, 'bound', 'write')).rejects.toMatchObject({
+    code: 'PROJECT_FOLDER_CHANGED',
+  });
   expect(mocks.open).toHaveBeenCalledWith(root, 'bound', 'write', undefined, binding);
   expect(mocks.capture).not.toHaveBeenCalled();
 });

@@ -51,7 +51,8 @@ export function buildCaptionLayerInsertion({
     ) ||
     project.timelineTrackDeck?.rows.some((row) => row.trackId === visualTrackId) ||
     project.universalTimeline?.items.some((item) => item.trackId === visualTrackId)
-  ) throw new RangeError('caption placement identifiers already exist');
+  )
+    throw new RangeError('caption placement identifiers already exist');
   const withCaptions: JoyProjectV1 = {
     ...project,
     updatedAt: new Date().toISOString(),

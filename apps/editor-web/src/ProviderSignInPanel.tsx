@@ -162,24 +162,26 @@ export function ProviderSignInPanel({
       {isDesktopHost() &&
         providers.map((provider) => (
           <ProviderRouteAccordion
-          key={provider.id}
-          provider={provider}
-          signInBusy={busy === provider.id}
-          signInDisabled={busy !== undefined}
-          signedIn={
-            signedInProviderIds?.includes(provider.id) === true ||
-            (provider.id === 'xai' && xaiSignIn !== undefined && !xaiExpired)
-          }
-          signInExpired={provider.id === 'xai' && xaiExpired}
-          signInMessage={signInStatus?.provider === provider.id ? signInStatus.message : undefined}
-          signInRemainingMs={
-            busy === provider.id && waitingSince !== undefined
-              ? SIGN_IN_WAIT_MS - (clock - waitingSince)
-              : undefined
-          }
-          onSignIn={() => void signIn(provider.id)}
-          onCancelSignIn={() => cancelSignIn(provider.id)}
-          onReopenSignIn={() => reopenSignIn(provider.id)}
+            key={provider.id}
+            provider={provider}
+            signInBusy={busy === provider.id}
+            signInDisabled={busy !== undefined}
+            signedIn={
+              signedInProviderIds?.includes(provider.id) === true ||
+              (provider.id === 'xai' && xaiSignIn !== undefined && !xaiExpired)
+            }
+            signInExpired={provider.id === 'xai' && xaiExpired}
+            signInMessage={
+              signInStatus?.provider === provider.id ? signInStatus.message : undefined
+            }
+            signInRemainingMs={
+              busy === provider.id && waitingSince !== undefined
+                ? SIGN_IN_WAIT_MS - (clock - waitingSince)
+                : undefined
+            }
+            onSignIn={() => void signIn(provider.id)}
+            onCancelSignIn={() => cancelSignIn(provider.id)}
+            onReopenSignIn={() => reopenSignIn(provider.id)}
             onSaved={onSaved}
           />
         ))}

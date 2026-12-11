@@ -1,8 +1,5 @@
 import type { JoyCodeOperationKind } from '@joy-media/agent-tools';
-import {
-  MAX_JOY_AGENT_RUN_BUDGET_V1,
-  type JoyAgentRunBudgetV1,
-} from './run-budget.js';
+import { MAX_JOY_AGENT_RUN_BUDGET_V1, type JoyAgentRunBudgetV1 } from './run-budget.js';
 import {
   computeQcFindingEvidenceDigest,
   runQcRepairLoop,
@@ -201,7 +198,9 @@ export function detectWorkprintQcFindings(
         id: `wp-seam-f${seam.frameIndex}`,
         type: 'black',
         startUs: seam.timestampUs,
-        endUs: seam.timestampUs + (seam.blackGapUs && seam.blackGapUs > 0 ? seam.blackGapUs : frameDurationUs),
+        endUs:
+          seam.timestampUs +
+          (seam.blackGapUs && seam.blackGapUs > 0 ? seam.blackGapUs : frameDurationUs),
         measured: {
           targetId: seam.targetId ?? `seam-${seam.frameIndex}`,
           frameIndex: seam.frameIndex,
@@ -210,7 +209,9 @@ export function detectWorkprintQcFindings(
           ...(seam.cropHash === undefined ? {} : { cropHash: seam.cropHash }),
         },
       };
-      findings.push(Object.freeze({ ...base, evidenceDigest: computeQcFindingEvidenceDigest(base) }));
+      findings.push(
+        Object.freeze({ ...base, evidenceDigest: computeQcFindingEvidenceDigest(base) }),
+      );
     }
   }
 
@@ -231,7 +232,9 @@ export function detectWorkprintQcFindings(
           ...(crop.cropHash === undefined ? {} : { cropHash: crop.cropHash }),
         },
       };
-      findings.push(Object.freeze({ ...base, evidenceDigest: computeQcFindingEvidenceDigest(base) }));
+      findings.push(
+        Object.freeze({ ...base, evidenceDigest: computeQcFindingEvidenceDigest(base) }),
+      );
     }
     if (crop.expectedZwnj === true && !crop.text.includes('\u200C')) {
       const base: QcRepairFinding = {
@@ -246,7 +249,9 @@ export function detectWorkprintQcFindings(
           ...(crop.cropHash === undefined ? {} : { cropHash: crop.cropHash }),
         },
       };
-      findings.push(Object.freeze({ ...base, evidenceDigest: computeQcFindingEvidenceDigest(base) }));
+      findings.push(
+        Object.freeze({ ...base, evidenceDigest: computeQcFindingEvidenceDigest(base) }),
+      );
     }
   }
 
@@ -335,7 +340,8 @@ export interface FilmCraftDeliveryReceipt {
   readonly revision: string;
   readonly currentRevision: string;
   readonly certified: boolean;
-  readonly deliveryTier: 'verified-master' | 'delivered-with-open-findings' | 'workprint-only' | 'rejected';
+  readonly deliveryTier:
+    'verified-master' | 'delivered-with-open-findings' | 'workprint-only' | 'rejected';
   readonly status: 'completed' | 'failed' | 'cancelled' | 'running';
   readonly reasonCode?: string;
   readonly reason?: string;
@@ -403,8 +409,12 @@ export function evaluateFilmCraftDeliveryReceipt(
       : { avSyncWithinOneFrame: input.avSyncWithinOneFrame }),
     audio,
     openFindings,
-    ...(input.terminationReason === undefined ? {} : { terminationReason: input.terminationReason }),
-    ...(input.repairDisposition === undefined ? {} : { repairDisposition: input.repairDisposition }),
+    ...(input.terminationReason === undefined
+      ? {}
+      : { terminationReason: input.terminationReason }),
+    ...(input.repairDisposition === undefined
+      ? {}
+      : { repairDisposition: input.repairDisposition }),
   };
 
   if (input.status === 'failed' || input.status === 'cancelled') {
@@ -519,7 +529,8 @@ export function validateFilmCraftBilingualAndShellSafety(input: {
 export interface OpenBriefFilmStagingPlan {
   readonly briefSlug: string;
   readonly causalPremise: string;
-  readonly presetId: 'wayfinder-beacon' | 'studio-pedestal' | 'product-stage' | 'miniature-stage-set';
+  readonly presetId:
+    'wayfinder-beacon' | 'studio-pedestal' | 'product-stage' | 'miniature-stage-set';
   readonly sceneObjectId: string;
   readonly clipId: string;
   readonly clipLabel: string;
@@ -550,14 +561,14 @@ function normalizeBriefSlug(brief: string): string {
 export function buildOpenBriefFilmStagingPlan(input: {
   readonly brief: string;
   readonly titleText: string;
-  readonly presetId?: 'wayfinder-beacon' | 'studio-pedestal' | 'product-stage' | 'miniature-stage-set';
+  readonly presetId?:
+    'wayfinder-beacon' | 'studio-pedestal' | 'product-stage' | 'miniature-stage-set';
 }): OpenBriefFilmStagingPlan {
   const slug = normalizeBriefSlug(input.brief);
   const seed = slug.split('').reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) >>> 0, 7);
   const cameraOptions = ['fit', 'full-body-three-quarter', 'medium-reaction'] as const;
   const cameraPreset = cameraOptions[seed % cameraOptions.length]!;
-  const presetId =
-    input.presetId ?? (seed % 2 === 0 ? 'wayfinder-beacon' : 'studio-pedestal');
+  const presetId = input.presetId ?? (seed % 2 === 0 ? 'wayfinder-beacon' : 'studio-pedestal');
   return Object.freeze({
     briefSlug: slug,
     causalPremise: `${input.brief.trim()} -> visible change completes before final cut.`,

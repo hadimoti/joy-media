@@ -4,11 +4,12 @@ import { generateKeyPairSync, randomBytes, sign } from 'node:crypto';
 // key generation, SubjectPublicKeyInfo encoding, and ECDSA signature.
 function der(tag: number, ...fields: Buffer[]): Buffer {
   const body = Buffer.concat(fields);
-  const length = body.length < 128
-    ? [body.length]
-    : body.length < 256
-      ? [0x81, body.length]
-      : [0x82, body.length >>> 8, body.length & 0xff];
+  const length =
+    body.length < 128
+      ? [body.length]
+      : body.length < 256
+        ? [0x81, body.length]
+        : [0x82, body.length >>> 8, body.length & 0xff];
   return Buffer.concat([Buffer.from([tag, ...length]), body]);
 }
 
@@ -33,10 +34,13 @@ export function createPairedEditCertificate(): { cert: string; key: Buffer } {
   const algorithm = sequence(oid('2a8648ce3d040302')); // ecdsa-with-SHA256
   const name = sequence(der(0x31, sequence(oid('550403'), der(0x0c, Buffer.from('JOY Pairing')))));
   const now = Date.now();
-  const extensions = der(0xa3, sequence(
-    sequence(oid('551d11'), der(0x04, sequence(der(0x87, Buffer.from([127, 0, 0, 1]))))),
-    sequence(oid('551d25'), der(0x04, sequence(oid('2b06010505070301')))), // serverAuth
-  ));
+  const extensions = der(
+    0xa3,
+    sequence(
+      sequence(oid('551d11'), der(0x04, sequence(der(0x87, Buffer.from([127, 0, 0, 1]))))),
+      sequence(oid('551d25'), der(0x04, sequence(oid('2b06010505070301')))), // serverAuth
+    ),
+  );
   const leaf = sequence(
     der(0xa0, der(0x02, Buffer.from([2]))), // version 3
     der(0x02, serial),
@@ -47,7 +51,11 @@ export function createPairedEditCertificate(): { cert: string; key: Buffer } {
     publicKey.export({ format: 'der', type: 'spki' }),
     extensions,
   );
-  const signed = sequence(leaf, algorithm, der(0x03, Buffer.from([0]), sign('sha256', leaf, privateKey)));
+  const signed = sequence(
+    leaf,
+    algorithm,
+    der(0x03, Buffer.from([0]), sign('sha256', leaf, privateKey)),
+  );
   const base64 = signed.toString('base64').replace(/.{64}/gu, '$&\n').trimEnd();
   return {
     cert: '-----BEGIN CERTIFICATE-----\n' + base64 + '\n-----END CERTIFICATE-----\n',

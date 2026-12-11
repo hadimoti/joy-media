@@ -169,20 +169,29 @@ function isFiniteNumberArray(value: unknown, maxLength: number): value is readon
 
 /** Canonical portable project-relative paths only. This does not open a file or prove containment on disk. */
 export function isPortableSceneAssetPath(path: unknown): path is string {
-  if (typeof path !== 'string' || path.length === 0 || path.length > 1024 || MALFORMED_UNICODE.test(path)) {
+  if (
+    typeof path !== 'string' ||
+    path.length === 0 ||
+    path.length > 1024 ||
+    MALFORMED_UNICODE.test(path)
+  ) {
     return false;
   }
-  return path.split('/').every(
-    (part) =>
-      part.length > 0 &&
-      part.length <= 255 &&
-      part !== '.' &&
-      part !== '..' &&
-      !/[\\%:<>"|?*]/.test(part) &&
-      !Array.from(part).some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127) &&
-      !/[. ]$/.test(part) &&
-      !/^(con|prn|aux|nul|conin\$|conout\$|com[1-9¹²³]|lpt[1-9¹²³]) *?(?:\.|$)/i.test(part),
-  );
+  return path
+    .split('/')
+    .every(
+      (part) =>
+        part.length > 0 &&
+        part.length <= 255 &&
+        part !== '.' &&
+        part !== '..' &&
+        !/[\\%:<>"|?*]/.test(part) &&
+        !Array.from(part).some(
+          (character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127,
+        ) &&
+        !/[. ]$/.test(part) &&
+        !/^(con|prn|aux|nul|conin\$|conout\$|com[1-9¹²³]|lpt[1-9¹²³]) *?(?:\.|$)/i.test(part),
+    );
 }
 
 /** Resolve a glTF child URI relative to its model, without URL decoding or filesystem access. */
@@ -202,7 +211,10 @@ export function validateSceneMeshesV1(meshes: unknown): boolean {
   if (entries.length > MAX_MESHES) return false;
   for (const [key, mesh] of entries) {
     if (!isValidSceneId(key) || !isRec(mesh) || mesh.id !== key) return false;
-    if (mesh.name !== undefined && (typeof mesh.name !== 'string' || MALFORMED_UNICODE.test(mesh.name))) {
+    if (
+      mesh.name !== undefined &&
+      (typeof mesh.name !== 'string' || MALFORMED_UNICODE.test(mesh.name))
+    ) {
       return false;
     }
     if (
@@ -214,7 +226,10 @@ export function validateSceneMeshesV1(meshes: unknown): boolean {
     }
     const vertexCount = mesh.positions.length / 3;
     if (mesh.normals !== undefined) {
-      if (!isFiniteNumberArray(mesh.normals, MAX_MESH_FLOATS) || mesh.normals.length !== mesh.positions.length) {
+      if (
+        !isFiniteNumberArray(mesh.normals, MAX_MESH_FLOATS) ||
+        mesh.normals.length !== mesh.positions.length
+      ) {
         return false;
       }
     }
@@ -224,7 +239,10 @@ export function validateSceneMeshesV1(meshes: unknown): boolean {
       }
     }
     if (mesh.colors !== undefined) {
-      if (!isFiniteNumberArray(mesh.colors, MAX_MESH_FLOATS) || mesh.colors.length !== mesh.positions.length) {
+      if (
+        !isFiniteNumberArray(mesh.colors, MAX_MESH_FLOATS) ||
+        mesh.colors.length !== mesh.positions.length
+      ) {
         return false;
       }
     }
@@ -254,7 +272,10 @@ export function validateSceneMaterialExtensions(material: Record<string, unknown
   }
   if (
     material.alpha !== undefined &&
-    (typeof material.alpha !== 'number' || !Number.isFinite(material.alpha) || material.alpha < 0 || material.alpha > 1)
+    (typeof material.alpha !== 'number' ||
+      !Number.isFinite(material.alpha) ||
+      material.alpha < 0 ||
+      material.alpha > 1)
   ) {
     return false;
   }
@@ -310,11 +331,17 @@ export function validateSceneSkeletonsV1(
   const seenMeshNodes = new Set<string>();
   const seenIds = new Set<string>();
   for (const skeleton of value) {
-    if (!isRec(skeleton) || skeleton.version !== 1 || !isValidSceneId(skeleton.id) || seenIds.has(skeleton.id)) {
+    if (
+      !isRec(skeleton) ||
+      skeleton.version !== 1 ||
+      !isValidSceneId(skeleton.id) ||
+      seenIds.has(skeleton.id)
+    ) {
       return false;
     }
     seenIds.add(skeleton.id);
-    if (!isValidSceneId(skeleton.meshNodeId) || !Object.hasOwn(nodes, skeleton.meshNodeId)) return false;
+    if (!isValidSceneId(skeleton.meshNodeId) || !Object.hasOwn(nodes, skeleton.meshNodeId))
+      return false;
     const meshNode = nodes[skeleton.meshNodeId];
     if (
       seenMeshNodes.has(skeleton.meshNodeId) ||
@@ -349,7 +376,10 @@ export function validateSceneSkeletonsV1(
       ) {
         return false;
       }
-      if (joint.name !== undefined && (typeof joint.name !== 'string' || MALFORMED_UNICODE.test(joint.name))) {
+      if (
+        joint.name !== undefined &&
+        (typeof joint.name !== 'string' || MALFORMED_UNICODE.test(joint.name))
+      ) {
         return false;
       }
       if (
@@ -375,7 +405,8 @@ export function validateSceneSkeletonsV1(
       for (const visited of path) completed.add(visited);
     }
     for (const influences of skeleton.weights) {
-      if (!Array.isArray(influences) || influences.length === 0 || influences.length > 4) return false;
+      if (!Array.isArray(influences) || influences.length === 0 || influences.length > 4)
+        return false;
       const used = new Set<string>();
       let sum = 0;
       for (const inf of influences) {
@@ -421,10 +452,17 @@ export function validateSceneAnimationsV1(
   for (const clip of animations) {
     if (!isRec(clip) || !isValidSceneId(clip.id) || clipIds.has(clip.id)) return false;
     clipIds.add(clip.id);
-    if (clip.name !== undefined && (typeof clip.name !== 'string' || MALFORMED_UNICODE.test(clip.name))) {
+    if (
+      clip.name !== undefined &&
+      (typeof clip.name !== 'string' || MALFORMED_UNICODE.test(clip.name))
+    ) {
       return false;
     }
-    if (typeof clip.durationSec !== 'number' || !Number.isFinite(clip.durationSec) || clip.durationSec <= 0) {
+    if (
+      typeof clip.durationSec !== 'number' ||
+      !Number.isFinite(clip.durationSec) ||
+      clip.durationSec <= 0
+    ) {
       return false;
     }
     if (!Array.isArray(clip.tracks) || clip.tracks.length > MAX_ANIMATION_TRACKS) return false;
@@ -434,7 +472,11 @@ export function validateSceneAnimationsV1(
       if (!isValidSceneId(track.targetId)) return false;
       if (track.targetKind === 'node' && !Object.hasOwn(nodes, track.targetId)) return false;
       if (track.targetKind === 'joint' && !jointIds.has(track.targetId)) return false;
-      if (track.property !== 'translation' && track.property !== 'rotation' && track.property !== 'scale') {
+      if (
+        track.property !== 'translation' &&
+        track.property !== 'rotation' &&
+        track.property !== 'scale'
+      ) {
         return false;
       }
       if (
@@ -455,7 +497,10 @@ export function validateSceneAnimationsV1(
         if (time < 0 || time <= prevTime) return false;
         prevTime = time;
       }
-      if (!isFiniteNumberArray(track.values, MAX_ANIMATION_KEYS * 3) || track.values.length !== track.timesSec.length * 3) {
+      if (
+        !isFiniteNumberArray(track.values, MAX_ANIMATION_KEYS * 3) ||
+        track.values.length !== track.timesSec.length * 3
+      ) {
         return false;
       }
     }
@@ -475,11 +520,19 @@ export function validateSceneClipV1(
   if (typeof clip.startUs !== 'number' || !Number.isSafeInteger(clip.startUs) || clip.startUs < 0) {
     return false;
   }
-  if (typeof clip.durationUs !== 'number' || !Number.isSafeInteger(clip.durationUs) || clip.durationUs <= 0) {
+  if (
+    typeof clip.durationUs !== 'number' ||
+    !Number.isSafeInteger(clip.durationUs) ||
+    clip.durationUs <= 0
+  ) {
     return false;
   }
   if (!Number.isSafeInteger(clip.startUs + clip.durationUs)) return false;
-  if (typeof clip.sourceInUs !== 'number' || !Number.isSafeInteger(clip.sourceInUs) || clip.sourceInUs < 0) {
+  if (
+    typeof clip.sourceInUs !== 'number' ||
+    !Number.isSafeInteger(clip.sourceInUs) ||
+    clip.sourceInUs < 0
+  ) {
     return false;
   }
   if (
@@ -504,11 +557,14 @@ export function validateSceneClipV1(
   }
   if (
     clip.loopDurationUs !== undefined &&
-    (typeof clip.loopDurationUs !== 'number' || !Number.isSafeInteger(clip.loopDurationUs) || clip.loopDurationUs <= 0)
+    (typeof clip.loopDurationUs !== 'number' ||
+      !Number.isSafeInteger(clip.loopDurationUs) ||
+      clip.loopDurationUs <= 0)
   ) {
     return false;
   }
-  if (clip.activeCameraNodeId !== undefined && !isValidSceneId(clip.activeCameraNodeId)) return false;
+  if (clip.activeCameraNodeId !== undefined && !isValidSceneId(clip.activeCameraNodeId))
+    return false;
   if (clip.linkedClipId !== undefined && !isValidSceneId(clip.linkedClipId)) return false;
   if (clip.take !== undefined) {
     const take = clip.take;

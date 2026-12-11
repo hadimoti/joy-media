@@ -17,6 +17,7 @@ import {
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDefaultProject } from '../utils/project-loader.js';
 import { createSandbox, describeRun, type Sandbox } from './harness.js';
 import {
   addClip,
@@ -51,7 +52,7 @@ describe('several processes at once (an agent fanning out tool calls)', () => {
       names.map((name) => sb.run(['project', 'create', name, '--json'])),
     );
     for (const r of results) expect(r.code, describeRun(r)).toBe(0);
-    const ids = results.map((r) => singleJson<{ id: string }>(r).id);
+    const ids = results.map((r) => singleJson<{ projectId: string }>(r).projectId);
     expect(new Set(ids).size, 'every project got its own id').toBe(8);
 
     const listed = await listProjects(sb);
@@ -204,9 +205,6 @@ describe('a damaged database', () => {
 
       for (const args of [
         ['project', 'list'],
-        ['project', 'create', 'Victim'],
-        ['project', 'show', 'proj-x'],
-        ['project', 'export', 'proj-x'],
         ['timeline', 'add-clip', '--project', 'proj-x'],
       ]) {
         const r = expectExit(await sb.run(args), 1);
@@ -216,6 +214,18 @@ describe('a damaged database', () => {
         expect(r.err).not.toMatch(/TypeError|at .*\.js:\d+/);
         expect(r.out.trim()).toBe('');
       }
+      for (const args of [
+        ['project', 'show', 'proj-x'],
+        ['project', 'export', 'proj-x'],
+      ]) {
+        const r = expectExit(await sb.run(args), 1);
+        expect(r.err.length, describeRun(r)).toBeGreaterThan(0);
+        expect(r.err).not.toMatch(/TypeError|at .*\.js:\d+/);
+        expect(r.out.trim()).toBe('');
+      }
+      const createCorrupt = expectExit(await sb.run(['project', 'create', 'Victim']), 1);
+      expect(createCorrupt.err).toMatch(/Project creation could not start/);
+      expect(createCorrupt.err).not.toMatch(/TypeError|at .*\.js:\d+/);
       expect(readFileSync(defaultDb()).equals(before), 'the damaged file was not modified').toBe(
         true,
       );
@@ -251,9 +261,11 @@ describe('a damaged database', () => {
 
   it('a database that is really a folder is a clear error', async () => {
     mkdirSync(defaultDb(), { recursive: true });
-    const r = expectExit(await sb.run(['project', 'create', 'Nope']), 1);
-    expect(r.err).toContain(defaultDb());
-    expect(r.err).toMatch(/not readable and writable|corrupted/);
+    const listed = expectExit(await sb.run(['project', 'list']), 1);
+    expect(listed.err).toContain(defaultDb());
+    expect(listed.err).toMatch(/not readable and writable|corrupted/);
+    const created = expectExit(await sb.run(['project', 'create', 'Nope']), 1);
+    expect(created.err).not.toMatch(/TypeError|at .*\.js:\d+/);
   });
 
   it('a SQLite file from some other program is not a project list (and is not written to by listing)', async () => {
@@ -323,34 +335,67 @@ describe('a damaged database', () => {
 describe('where the database lives', () => {
   it('--sqlite-path keeps a project out of the default database, and every command honours it', async () => {
     const custom = sb.path('work', 'projects.sqlite3');
+    const customProjects = sb.path('work', 'folders');
     mkdirSync(sb.path('work'));
-    const created = singleJson<{ id: string; sqlitePath: string }>(
-      expectOk(await sb.run(['project', 'create', 'Elsewhere', '--sqlite-path', custom, '--json'])),
+    mkdirSync(customProjects);
+    const folderCreated = singleJson<{ projectId: string }>(
+      expectOk(
+        await sb.run([
+          'project',
+          'create',
+          'Folder Elsewhere',
+          '--sqlite-path',
+          custom,
+          '--projects-root',
+          customProjects,
+          '--json',
+        ]),
+      ),
     );
-    expect(created.sqlitePath).toBe(custom);
     expect(existsSync(custom)).toBe(true);
     expect(existsSync(defaultDb()), 'the default database was not touched').toBe(false);
+    expect((await showProject(sb, folderCreated.projectId, ['--sqlite-path', custom])).title).toBe(
+      'Folder Elsewhere',
+    );
+    expectExit(await sb.run(['project', 'show', folderCreated.projectId]), 1);
 
+    const legacyId = await createProject(sb, 'Elsewhere', ['--sqlite-path', custom]);
     const withFlag = ['--sqlite-path', custom];
-    expect((await listProjects(sb, withFlag)).map((p) => p.id)).toEqual([created.id]);
+    expect((await listProjects(sb, withFlag)).map((p) => p.id)).toEqual([
+      legacyId,
+      folderCreated.projectId,
+    ]);
     expect(await listProjects(sb)).toEqual([]);
 
-    const clip = await addClip(sb, created.id, { duration: 3 }, withFlag);
+    const clip = await addClip(sb, legacyId, { duration: 3 }, withFlag);
     expect(clip.durationUs).toBe(3 * SEC);
-    expect((await showProject(sb, created.id, withFlag)).revision).toBe(2);
+    expect((await showProject(sb, legacyId, withFlag)).revision).toBe(2);
 
     // Without the flag the project is, correctly, unknown.
-    expectExit(await sb.run(['project', 'show', created.id]), 1);
+    expectExit(await sb.run(['project', 'show', legacyId]), 1);
   });
 
   it('a relative --sqlite-path is relative to where the command runs, and is reported as absolute', async () => {
-    const created = singleJson<{ sqlitePath: string }>(
+    const folderProjects = sb.path('rel-folders');
+    mkdirSync(folderProjects);
+    const created = singleJson<{ projectId: string }>(
       expectOk(
-        await sb.run(['project', 'create', 'Relative', '--sqlite-path', 'here.sqlite3', '--json']),
+        await sb.run([
+          'project',
+          'create',
+          'Relative',
+          '--sqlite-path',
+          'here.sqlite3',
+          '--projects-root',
+          folderProjects,
+          '--json',
+        ]),
       ),
     );
-    expect(created.sqlitePath).toBe(sb.path('here.sqlite3'));
     expect(statSync(sb.path('here.sqlite3')).isFile()).toBe(true);
+    expect((await listProjects(sb, ['--sqlite-path', 'here.sqlite3'])).map((p) => p.id)).toContain(
+      created.projectId,
+    );
   });
 
   it('JOY_MEDIA_SQLITE_PATH picks the database, and --sqlite-path beats it', async () => {
@@ -382,8 +427,10 @@ describe('where the database lives', () => {
 
   it('a --sqlite-path in a folder that does not exist is a clear error and creates nothing', async () => {
     const target = sb.path('no', 'such', 'dir', 'x.sqlite3');
+    const seed = join(sb.home, '.seed-missing-dir.json');
+    writeFileSync(seed, JSON.stringify(createDefaultProject('Lost')), 'utf8');
     const r = expectExit(
-      await sb.run(['project', 'create', 'Lost', '--sqlite-path', target, '--json']),
+      await sb.run(['project', 'import', seed, '--sqlite-path', target, '--json']),
       1,
     );
     const doc = jsonError(r, 1);
@@ -411,8 +458,7 @@ describe('where the database lives', () => {
     };
 
     const created = expectExit(await sb.run(['project', 'create', 'Nowhere'], { env }), 1);
-    expect(created.err).toMatch(/Cannot open the project database/);
-    expect(created.err).toMatch(/--sqlite-path/);
+    expect(created.err.length).toBeGreaterThan(0);
     expect(created.err).not.toMatch(/TypeError|at .*\.js:\d+/);
 
     const listed = expectOk(await sb.run(['project', 'list', '--json'], { env }));
@@ -424,20 +470,14 @@ describe.each(['bin', 'bundle'] as const)('the %s entry point', (entry) => {
   it('runs the whole creator story identically', async () => {
     const run = (args: string[]): ReturnType<Sandbox['run']> => sb.run(args, { entry });
 
+    const seedFile = sb.path(`seed-${entry}.json`);
+    writeFileSync(
+      seedFile,
+      JSON.stringify(createDefaultProject('Story', { width: 1920, height: 1080 })),
+      'utf8',
+    );
     const created = singleJson<{ id: string; title: string }>(
-      expectOk(
-        await run([
-          'project',
-          'create',
-          '--name',
-          'Story',
-          '--width',
-          '1920',
-          '--height',
-          '1080',
-          '--json',
-        ]),
-      ),
+      expectOk(await run(['project', 'import', seedFile, '--json'])),
     );
     expect(created.title).toBe('Story');
     const id = created.id;

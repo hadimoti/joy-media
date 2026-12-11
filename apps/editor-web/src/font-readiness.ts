@@ -33,7 +33,9 @@ export async function waitForContentFonts(
     ...new Set(
       families
         .filter((family) => family.trim().length > 0)
-        .map((family) => family.startsWith('joy-project-') ? family : resolveContentFontFamily(family)),
+        .map((family) =>
+          family.startsWith('joy-project-') ? family : resolveContentFontFamily(family),
+        ),
     ),
   ];
   if (unique.length === 0) return;

@@ -201,9 +201,13 @@ test.describe('WP-29 R5 batch A — file bridge', () => {
   }, testInfo) => {
     await openDisposableWorkspace(page, `R5-93-${testInfo.project.name}`);
     await openPanel(page, 'Joy Code');
+    const chooserPromise = page.waitForEvent('filechooser');
     await page
-      .locator('.joy-code-panel input[type="file"]')
-      .setInputFiles(join(MEDIA_FIXTURE_DIR, 'joycode-attachment.md'));
+      .locator('.joy-code-panel')
+      .getByRole('button', { name: /Attach .*Markdown/ })
+      .click();
+    const chooser = await chooserPromise;
+    await chooser.setFiles(join(MEDIA_FIXTURE_DIR, 'joycode-attachment.md'));
     const attachments = page.getByRole('list', { name: 'Attached media' });
     await expect(attachments).toContainText('joycode-attachment.md');
     await attachments.getByRole('button', { name: 'Detach joycode-attachment.md' }).click();

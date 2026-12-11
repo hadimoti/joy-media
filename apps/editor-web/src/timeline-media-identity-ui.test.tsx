@@ -15,17 +15,23 @@ vi.mock('./timeline-media-cache.js', async (original) => ({
     synthetic.sources.get(blob) === 'YQ==' ? [{ min: -1, max: 1 }] : [],
 }));
 
-(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT =
+  true;
 
 it('refreshes mounted clips and linked-audio detection after same-ID invalidation', async () => {
   clearTimelineMediaCaches();
   const scope = new TimelineMediaCacheScope();
   const observers: IntersectionObserverCallback[] = [];
-  vi.stubGlobal('IntersectionObserver', class {
-    constructor(callback: IntersectionObserverCallback) { observers.push(callback); }
-    observe() {}
-    disconnect() {}
-  });
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(callback: IntersectionObserverCallback) {
+        observers.push(callback);
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
   const host = document.createElement('div');
   const root = createRoot(host);
   let source = 'YQ==';
@@ -41,18 +47,39 @@ it('refreshes mounted clips and linked-audio detection after same-ID invalidatio
   }
   try {
     await act(async () => {
-      root.render(<>
-        <TimelineElementMedia cacheScope={scope} kind="video" widthPx={100} pixelsPerSecond={20} media={media} loadAssetBlob={load} />
-        <TimelineElementMedia cacheScope={scope} kind="audio" widthPx={100} pixelsPerSecond={20} media={media} loadAssetBlob={load} />
-        <Probe />
-      </>);
+      root.render(
+        <>
+          <TimelineElementMedia
+            cacheScope={scope}
+            kind="video"
+            widthPx={100}
+            pixelsPerSecond={20}
+            media={media}
+            loadAssetBlob={load}
+          />
+          <TimelineElementMedia
+            cacheScope={scope}
+            kind="audio"
+            widthPx={100}
+            pixelsPerSecond={20}
+            media={media}
+            loadAssetBlob={load}
+          />
+          <Probe />
+        </>,
+      );
     });
     await act(async () => {
       for (const observer of observers)
-        observer([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
+        observer(
+          [{ isIntersecting: true } as IntersectionObserverEntry],
+          {} as IntersectionObserver,
+        );
     });
     await vi.waitFor(() => {
-      expect(host.querySelector('.timeline-clip-cell.has-frame')?.getAttribute('style')).toContain('YQ==');
+      expect(host.querySelector('.timeline-clip-cell.has-frame')?.getAttribute('style')).toContain(
+        'YQ==',
+      );
       expect(host.querySelector('[data-audio]')?.getAttribute('data-audio')).toBe('true');
       expect(host.querySelector('.timeline-clip-wave-bar')).not.toBeNull();
     });
@@ -63,7 +90,9 @@ it('refreshes mounted clips and linked-audio detection after same-ID invalidatio
       scope.invalidateAsset('same-asset');
     });
     await vi.waitFor(() => {
-      expect(host.querySelector('.timeline-clip-cell.has-frame')?.getAttribute('style')).toContain('Yg==');
+      expect(host.querySelector('.timeline-clip-cell.has-frame')?.getAttribute('style')).toContain(
+        'Yg==',
+      );
       expect(host.querySelector('[data-audio]')?.getAttribute('data-audio')).toBe('false');
       expect(host.querySelector('.timeline-clip-waveform.is-placeholder')).not.toBeNull();
     });
@@ -79,41 +108,62 @@ it('does not render or cache a late old blob after a mounted clip changes genera
   clearTimelineMediaCaches();
   const scope = new TimelineMediaCacheScope();
   let observer!: IntersectionObserverCallback;
-  vi.stubGlobal('IntersectionObserver', class {
-    constructor(callback: IntersectionObserverCallback) { observer = callback; }
-    observe() {}
-    disconnect() {}
-  });
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(callback: IntersectionObserverCallback) {
+        observer = callback;
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
   let resolveOld!: (value: Blob) => void;
-  const old = new Promise<Blob>((resolve) => { resolveOld = resolve; });
+  const old = new Promise<Blob>((resolve) => {
+    resolveOld = resolve;
+  });
   const freshBlob = new Blob(['fresh']);
   synthetic.sources.set(freshBlob, 'Yg==');
   const staleBlob = new Blob(['stale']);
   synthetic.sources.set(staleBlob, 'YQ==');
-  const load = vi.fn()
+  const load = vi
+    .fn()
     .mockImplementationOnce(() => old)
     .mockImplementation(async () => freshBlob);
   const host = document.createElement('div');
   const root = createRoot(host);
   try {
     await act(async () => {
-      root.render(<TimelineElementMedia
-        cacheScope={scope} kind="video" widthPx={100} pixelsPerSecond={20}
-        media={{ assetId: 'same-asset', sourceInUs: 0, durationUs: 1_000_000 }}
-        loadAssetBlob={load}
-      />);
+      root.render(
+        <TimelineElementMedia
+          cacheScope={scope}
+          kind="video"
+          widthPx={100}
+          pixelsPerSecond={20}
+          media={{ assetId: 'same-asset', sourceInUs: 0, durationUs: 1_000_000 }}
+          loadAssetBlob={load}
+        />,
+      );
     });
     await act(async () => {
       observer([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
     });
     expect(load).toHaveBeenCalledTimes(1);
-    await act(async () => { scope.invalidateAsset('same-asset'); });
-    await vi.waitFor(() => expect(host.querySelector('.timeline-clip-cell.has-frame')?.getAttribute('style')).toContain('Yg=='));
+    await act(async () => {
+      scope.invalidateAsset('same-asset');
+    });
+    await vi.waitFor(() =>
+      expect(host.querySelector('.timeline-clip-cell.has-frame')?.getAttribute('style')).toContain(
+        'Yg==',
+      ),
+    );
     await act(async () => {
       resolveOld(staleBlob);
       await old;
     });
-    expect(host.querySelector('.timeline-clip-cell.has-frame')?.getAttribute('style')).toContain('Yg==');
+    expect(host.querySelector('.timeline-clip-cell.has-frame')?.getAttribute('style')).toContain(
+      'Yg==',
+    );
     expect(load).toHaveBeenCalledTimes(2);
   } finally {
     await act(async () => root.unmount());

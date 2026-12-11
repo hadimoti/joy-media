@@ -1,5 +1,8 @@
 import type { JoyProjectV1, SpikeProject } from '@joy-media/project-schema';
-import { flattenRootTimelineVideoClips, isPlayablePreviewVideo } from './timeline-nested-playback.js';
+import {
+  flattenRootTimelineVideoClips,
+  isPlayablePreviewVideo,
+} from './timeline-nested-playback.js';
 import { readTimelineElementKindMap } from './timeline-element-kind.js';
 
 /** Return audio placements only when no visual video can own the transport. */
@@ -18,6 +21,9 @@ export function audioOnlySegment(
 ): { readonly startUs: number; readonly endUs: number } | undefined {
   if (clips === undefined || clips.length === 0) return undefined;
   const endUs = Math.max(...clips.map((clip) => clip.startUs + clip.durationUs));
-  const startUs = requestedUs >= endUs ? Math.min(...clips.map((clip) => clip.startUs)) : Math.max(0, requestedUs);
+  const startUs =
+    requestedUs >= endUs
+      ? Math.min(...clips.map((clip) => clip.startUs))
+      : Math.max(0, requestedUs);
   return { startUs, endUs };
 }

@@ -12,13 +12,13 @@ export async function buildReplacementAsset(
   original: AssetRecordV1,
   replacementId: string,
   file: Blob,
-  signal?:AbortSignal,
+  signal?: AbortSignal,
 ): Promise<AssetRecordV1> {
   return {
     id: replacementId,
     kind: original.kind,
     displayName: `${original.displayName} (replacement)`,
-    sha256: await sha256OfBlob(file,signal===undefined?{}:{signal}),
+    sha256: await sha256OfBlob(file, signal === undefined ? {} : { signal }),
     bytes: file.size,
     descriptor: {
       ...(original.descriptor ?? {}),

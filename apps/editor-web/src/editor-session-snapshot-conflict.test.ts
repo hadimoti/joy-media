@@ -8,8 +8,14 @@ function fixture() {
   let writes = 0;
   const storage = {
     getItem: (key: string) => values.get(key) ?? null,
-    setItem: (key: string, value: string) => { writes++; values.set(key, value); },
-    removeItem: (key: string) => { writes++; values.delete(key); },
+    setItem: (key: string, value: string) => {
+      writes++;
+      values.set(key, value);
+    },
+    removeItem: (key: string) => {
+      writes++;
+      values.delete(key);
+    },
   };
   const session = new EditorSession(storage, buildReferenceSpikeProject(), INITIAL_EDITOR_PROJECT);
   const before = session.visualProject;
@@ -18,16 +24,18 @@ function fixture() {
     document: after,
     timeline: {
       label: 'Split product',
-      commands: [{
-        type: 'timeline.splitClip',
-        payload: {
-          compositionId: session.timelineProject.rootCompositionId,
-          trackId: 'track-0',
-          clipId: 'product',
-          atUs: 15_000_000,
-          newClipId: 'snapshot-conflict-product-b',
+      commands: [
+        {
+          type: 'timeline.splitClip',
+          payload: {
+            compositionId: session.timelineProject.rootCompositionId,
+            trackId: 'track-0',
+            clipId: 'product',
+            atUs: 15_000_000,
+            newClipId: 'snapshot-conflict-product-b',
+          },
         },
-      }],
+      ],
     },
   });
   return { session, before, after, values, writeCount: () => writes };
@@ -54,7 +62,10 @@ function expectRefusal(f: ReturnType<typeof fixture>, direction: 'undo' | 'redo'
 describe('EditorSession snapshot history conflicts', () => {
   it('refuses compound Undo after an unrelated synchronization and retains the history', () => {
     const f = fixture();
-    f.session.synchronizeVisualProject({ ...f.session.visualProject, exportPreset: 'youtube-1080' });
+    f.session.synchronizeVisualProject({
+      ...f.session.visualProject,
+      exportPreset: 'youtube-1080',
+    });
     expectRefusal(f, 'undo');
     f.session.synchronizeVisualProject(f.after);
     f.session.undo();

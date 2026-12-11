@@ -21,7 +21,10 @@ function redactDiagnosticString(value: string): string {
       '$1[Redacted]',
     )
     .replace(/\bsk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{8,}\b/g, '[Redacted]')
-    .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{12,}|AIza[A-Za-z0-9_-]{12,}|xox[baprs]-[A-Za-z0-9-]{10,})\b/g, '[Redacted]');
+    .replace(
+      /\b(?:gh[pousr]_[A-Za-z0-9]{12,}|AIza[A-Za-z0-9_-]{12,}|xox[baprs]-[A-Za-z0-9-]{10,})\b/g,
+      '[Redacted]',
+    );
 }
 
 export function redactUnknownValue(value: unknown): unknown {

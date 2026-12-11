@@ -1,10 +1,22 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { EMPTY_ARTIFACT_STORE } from '@joy-media/commands';
-import { readSavedProjectHead, SqliteProjectHeadStore } from '@joy-media/project-persistence/desktop';
+import {
+  readSavedProjectHead,
+  SqliteProjectHeadStore,
+} from '@joy-media/project-persistence/desktop';
 import {
   createEmptyEditorProject,
   emptyLookInstancesDocument,
@@ -26,10 +38,11 @@ import {
   stageSceneEmbeddedImagesToCas,
   sweepAbandonedSceneStagingTemps,
 } from './scene-intake-store.js';
+import { buildPresetSceneDocument } from '@joy-media/commands';
 import {
-  buildPresetSceneDocument,
-} from '@joy-media/commands';
-import { createDefaultEditableSceneDocument, type ExtractedGlbImageBlob } from '@joy-media/project-schema';
+  createDefaultEditableSceneDocument,
+  type ExtractedGlbImageBlob,
+} from '@joy-media/project-schema';
 import type { CliFlags } from '../cli.js';
 import { handleProjectCommand } from './project-cmd.js';
 
@@ -189,19 +202,19 @@ describe('CLI scene inspection, GLB interchange, and project-folder containment'
     } catch {
       // Unprivileged Windows environments without Developer Mode may forbid file symlinks
     }
-      if (symlinkCreated) {
-        const symlinkReport = resolveProjectFolderSceneResources(machine2Root, sceneDoc);
-        expect(symlinkReport.ok).toBe(false);
-        expect(symlinkReport.invalidReferences).toContainEqual(
-          expect.objectContaining({
-            ownerKind: 'material',
-            ownerId: 'paint',
-            reference: 'textures/paint-normal.png',
-            reason: 'symlink-escape',
-          }),
-        );
-      }
-    });
+    if (symlinkCreated) {
+      const symlinkReport = resolveProjectFolderSceneResources(machine2Root, sceneDoc);
+      expect(symlinkReport.ok).toBe(false);
+      expect(symlinkReport.invalidReferences).toContainEqual(
+        expect.objectContaining({
+          ownerKind: 'material',
+          ownerId: 'paint',
+          reference: 'textures/paint-normal.png',
+          reason: 'symlink-escape',
+        }),
+      );
+    }
+  });
 
   it('confines GLB intake, stages CAS blobs outside SQLite TX, handles idempotency & CAS conflicts, and cleans interrupted temps safely', async () => {
     const workDir = mkdtempSync(join(tmpdir(), 'joy-scene-intake-'));
@@ -244,7 +257,9 @@ describe('CLI scene inspection, GLB interchange, and project-folder containment'
 
     // Reject path traversal, remote URLs, and outside-root paths
     expect(() => readConfinedGlbFile('../escape.glb', { allowedRoots: [confinedRoot] })).toThrow();
-    expect(() => readConfinedGlbFile('https://example.com/evil.glb', { allowedRoots: [confinedRoot] })).toThrow();
+    expect(() =>
+      readConfinedGlbFile('https://example.com/evil.glb', { allowedRoots: [confinedRoot] }),
+    ).toThrow();
     const outsideGlb = join(workDir, 'outside.glb');
     writeFileSync(outsideGlb, glbBytes);
     expect(() => readConfinedGlbFile(outsideGlb, { allowedRoots: [confinedRoot] })).toThrow();
@@ -317,7 +332,9 @@ describe('CLI scene inspection, GLB interchange, and project-folder containment'
       const chunks: string[] = [];
       const origWrite = process.stdout.write.bind(process.stdout);
       process.stdout.write = ((chunk: unknown) => {
-        chunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk as Uint8Array).toString('utf8'));
+        chunks.push(
+          typeof chunk === 'string' ? chunk : Buffer.from(chunk as Uint8Array).toString('utf8'),
+        );
         return true;
       }) as typeof process.stdout.write;
       try {
@@ -424,7 +441,11 @@ describe('CLI scene inspection, GLB interchange, and project-folder containment'
         composition: expect.objectContaining({ id: 'root', width: 1920, height: 1080 }),
         scenes: [expect.objectContaining({ sceneId: 'intake-src' })],
         capabilities: {
-          supportedOperations: expect.arrayContaining(['scene.importAndPlace', 'scene.placeScene', 'scene.placePreset']),
+          supportedOperations: expect.arrayContaining([
+            'scene.importAndPlace',
+            'scene.placeScene',
+            'scene.placePreset',
+          ]),
           supports3dScenes: true,
           supportsHtmlScenes: true,
           geometry: expect.objectContaining({
@@ -444,7 +465,11 @@ describe('CLI scene inspection, GLB interchange, and project-folder containment'
           }),
         },
       });
-      expect((inspected.fonts as Array<{ family: string }>).some((f) => f.family === 'Vazirmatn Variable')).toBe(true);
+      expect(
+        (inspected.fonts as Array<{ family: string }>).some(
+          (f) => f.family === 'Vazirmatn Variable',
+        ),
+      ).toBe(true);
 
       // Static GLB without animations rejects --take fail-closed with SCENE_ANIMATION_NOT_FOUND
       const staticScene = createDefaultEditableSceneDocument('static-src');
@@ -547,7 +572,10 @@ describe('CLI scene inspection, GLB interchange, and project-folder containment'
           }),
         );
         expect(humanoidCliRun.code).toBe(0);
-        const humanoidOut = JSON.parse(humanoidCliRun.output) as { sceneId: string; clipId: string };
+        const humanoidOut = JSON.parse(humanoidCliRun.output) as {
+          sceneId: string;
+          clipId: string;
+        };
         const inspectHumanoid = await captureStdout(() =>
           handleSceneCommand(['inspect', humanoidOut.sceneId], {
             ...flagsBase,
@@ -571,8 +599,12 @@ describe('CLI scene inspection, GLB interchange, and project-folder containment'
           ),
         ).toBe(true);
         const reloadedHead = readSavedProjectHead(dbPath, projectId)!;
-        expect(reloadedHead.bundle.visual.sceneClips![humanoidOut.clipId]?.take?.animationId).toBe('gesture');
-        expect(reloadedHead.bundle.visual.sceneDocuments![humanoidOut.sceneId]?.rigs?.[0]?.joints).toHaveLength(16);
+        expect(reloadedHead.bundle.visual.sceneClips![humanoidOut.clipId]?.take?.animationId).toBe(
+          'gesture',
+        );
+        expect(
+          reloadedHead.bundle.visual.sceneDocuments![humanoidOut.sceneId]?.rigs?.[0]?.joints,
+        ).toHaveLength(16);
       } finally {
         if (prevBin !== undefined) process.env.JOY_SCULTA_BIN = prevBin;
         if (prevAllow !== undefined) process.env.JOY_SCULTA_ALLOWLIST_DIRS = prevAllow;

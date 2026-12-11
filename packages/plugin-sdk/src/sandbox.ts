@@ -34,7 +34,8 @@ export class PluginCapabilityDeniedError extends Error {
 }
 
 export interface PluginFaultRecord {
-  readonly code: 'plugin/execution-fault' | 'plugin/execution-timeout' | 'plugin/dependency-failure';
+  readonly code:
+    'plugin/execution-fault' | 'plugin/execution-timeout' | 'plugin/dependency-failure';
   readonly stage: string;
   readonly message: string;
   readonly timestamp: string;
@@ -51,7 +52,12 @@ export interface PluginContributionFallback {
 }
 
 export type ContributionMountResult<T> =
-  | { readonly ok: true; readonly pluginId: string; readonly principalId: string; readonly output: T }
+  | {
+      readonly ok: true;
+      readonly pluginId: string;
+      readonly principalId: string;
+      readonly output: T;
+    }
   | PluginContributionFallback;
 
 export interface PrincipalRecord {
@@ -182,7 +188,11 @@ export function validateSandboxNetworkUrl(
   try {
     parsed = new URL(rawUrl);
   } catch {
-    return { allowed: false, reasonCode: 'plugin/network-denied', reason: 'URL could not be parsed.' };
+    return {
+      allowed: false,
+      reasonCode: 'plugin/network-denied',
+      reason: 'URL could not be parsed.',
+    };
   }
   if (parsed.username !== '' || parsed.password !== '') {
     return {
@@ -389,10 +399,7 @@ export class PluginPrincipalSandboxHost {
     state.grantedCapabilities.clear();
   }
 
-  markSafeDisabled(
-    pluginId: string,
-    fault: PluginFaultRecord,
-  ): void {
+  markSafeDisabled(pluginId: string, fault: PluginFaultRecord): void {
     const state = this.#requireState(principalIdForPlugin(pluginId));
     state.enabled = false;
     state.safeDisabled = true;
@@ -410,7 +417,9 @@ export class PluginPrincipalSandboxHost {
     if (state === undefined || this.#safeMode || !state.enabled || state.safeDisabled) {
       return false;
     }
-    return state.manifest.permissions.includes(capability) && state.grantedCapabilities.has(capability);
+    return (
+      state.manifest.permissions.includes(capability) && state.grantedCapabilities.has(capability)
+    );
   }
 
   requireCapability(principalId: string, capability: PluginPermission): void {
@@ -483,7 +492,9 @@ export class PluginPrincipalSandboxHost {
         parsedOrigin = undefined;
       }
       const scopedPerm =
-        parsedOrigin !== undefined ? (`network.connect:${parsedOrigin}` as PluginPermission) : undefined;
+        parsedOrigin !== undefined
+          ? (`network.connect:${parsedOrigin}` as PluginPermission)
+          : undefined;
       const scopedDeclared =
         scopedPerm !== undefined && state.manifest.permissions.includes(scopedPerm);
       if (!scopedDeclared) {
@@ -498,7 +509,8 @@ export class PluginPrincipalSandboxHost {
         this.requireCapability(principalId, scopedPerm);
       } catch (scopedError) {
         const allowlistRevoked =
-          error instanceof PluginCapabilityDeniedError && error.code === 'plugin/capability-revoked';
+          error instanceof PluginCapabilityDeniedError &&
+          error.code === 'plugin/capability-revoked';
         return {
           allowed: false,
           reasonCode: allowlistRevoked
@@ -534,7 +546,11 @@ export class PluginPrincipalSandboxHost {
     const state = this.#requireState(targetPrincipalId);
     if (!state.enabled || this.#safeMode || state.safeDisabled) {
       throw new PluginCapabilityDeniedError(
-        this.#safeMode ? 'plugin/safe-mode' : state.safeDisabled ? 'plugin/safe-disabled' : 'plugin/disabled',
+        this.#safeMode
+          ? 'plugin/safe-mode'
+          : state.safeDisabled
+            ? 'plugin/safe-disabled'
+            : 'plugin/disabled',
         `Principal "${targetPrincipalId}" cannot mutate isolated storage while inactive.`,
         targetPrincipalId,
       );
@@ -542,11 +558,7 @@ export class PluginPrincipalSandboxHost {
     state.storage.set(key, structuredClone(value));
   }
 
-  deletePrincipalState(
-    callerPrincipalId: string,
-    targetPrincipalId: string,
-    key: string,
-  ): boolean {
+  deletePrincipalState(callerPrincipalId: string, targetPrincipalId: string, key: string): boolean {
     this.#assertPrincipalOwner(callerPrincipalId, targetPrincipalId);
     const state = this.#requireState(targetPrincipalId);
     return state.storage.delete(key);
@@ -590,7 +602,12 @@ export class PluginPrincipalSandboxHost {
         'ui.workbench',
       );
     }
-    this.#assertNotReservedByOtherPrincipal(principalId, 'workbenches', workbenchId, 'ui.workbench');
+    this.#assertNotReservedByOtherPrincipal(
+      principalId,
+      'workbenches',
+      workbenchId,
+      'ui.workbench',
+    );
     this.#workbenches.set(workbenchId, { id: workbenchId, pluginId, principalId, handler });
   }
 
@@ -640,10 +657,26 @@ export class PluginPrincipalSandboxHost {
   }
 
   discoverActiveContributions(): {
-    readonly workbenches: readonly { readonly id: string; readonly pluginId: string; readonly principalId: string }[];
-    readonly customElements: readonly { readonly id: string; readonly pluginId: string; readonly principalId: string }[];
-    readonly commands: readonly { readonly id: string; readonly pluginId: string; readonly principalId: string }[];
-    readonly scripts: readonly { readonly id: string; readonly pluginId: string; readonly principalId: string }[];
+    readonly workbenches: readonly {
+      readonly id: string;
+      readonly pluginId: string;
+      readonly principalId: string;
+    }[];
+    readonly customElements: readonly {
+      readonly id: string;
+      readonly pluginId: string;
+      readonly principalId: string;
+    }[];
+    readonly commands: readonly {
+      readonly id: string;
+      readonly pluginId: string;
+      readonly principalId: string;
+    }[];
+    readonly scripts: readonly {
+      readonly id: string;
+      readonly pluginId: string;
+      readonly principalId: string;
+    }[];
   } {
     const active = <T>(
       map: Map<string, RegisteredContribution<T>>,
@@ -693,8 +726,11 @@ export class PluginPrincipalSandboxHost {
       );
     }
     this.requireCapability(entry.principalId, 'cli.command');
-    return this.#runWithFaultIsolation(entry.pluginId, `command:${commandId}`, options.timeoutMs, () =>
-      entry.handler(payload),
+    return this.#runWithFaultIsolation(
+      entry.pluginId,
+      `command:${commandId}`,
+      options.timeoutMs,
+      () => entry.handler(payload),
     );
   }
 
@@ -750,10 +786,7 @@ export class PluginPrincipalSandboxHost {
     }
   }
 
-  renderCustomElement<T = unknown>(
-    tagName: string,
-    props?: unknown,
-  ): ContributionMountResult<T> {
+  renderCustomElement<T = unknown>(tagName: string, props?: unknown): ContributionMountResult<T> {
     const entry = this.#elements.get(tagName);
     if (entry === undefined) {
       return {
@@ -819,8 +852,7 @@ export class PluginPrincipalSandboxHost {
         this.readPrincipalState<T>(principalId, principalId, key),
       writeState: (key: string, value: unknown) =>
         this.writePrincipalState(principalId, principalId, key, value),
-      deleteState: (key: string) =>
-        this.deletePrincipalState(principalId, principalId, key),
+      deleteState: (key: string) => this.deletePrincipalState(principalId, principalId, key),
       listStateKeys: () => this.listPrincipalStateKeys(principalId, principalId),
     });
   }

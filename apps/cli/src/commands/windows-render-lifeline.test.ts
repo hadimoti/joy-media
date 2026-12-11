@@ -10,19 +10,27 @@ describe.skipIf(process.platform !== 'win32')('Windows renderer lifeline', () =>
     const directory = await mkdtemp(join(tmpdir(), 'joy-lifeline-test-'));
     const lifeline = await createWindowsRenderLifeline(directory);
     try {
-      const control = JSON.parse(await readFile(join(directory, 'parent-lifeline.json'), 'utf8')) as { pipe: string; nonce: string };
+      const control = JSON.parse(
+        await readFile(join(directory, 'parent-lifeline.json'), 'utf8'),
+      ) as { pipe: string; nonce: string };
       lifeline.setChildPid(process.pid);
       lifeline.disconnect();
       expect(lifeline.confirmed()).toBe(false);
-      const exchange = (message: string) => new Promise<string>((resolve, reject) => {
-        const socket = createConnection(control.pipe);
-        let reply = '';
-        socket.setTimeout(3000, () => { socket.destroy(); reject(new Error('lifeline timed out')); });
-        socket.on('error', reject);
-        socket.on('connect', () => socket.write(message));
-        socket.on('data', (chunk: Buffer) => { reply += chunk.toString('utf8'); });
-        socket.on('close', () => resolve(reply));
-      });
+      const exchange = (message: string) =>
+        new Promise<string>((resolve, reject) => {
+          const socket = createConnection(control.pipe);
+          let reply = '';
+          socket.setTimeout(3000, () => {
+            socket.destroy();
+            reject(new Error('lifeline timed out'));
+          });
+          socket.on('error', reject);
+          socket.on('connect', () => socket.write(message));
+          socket.on('data', (chunk: Buffer) => {
+            reply += chunk.toString('utf8');
+          });
+          socket.on('close', () => resolve(reply));
+        });
       expect(await exchange(`${control.nonce} ${process.pid + 1}\n`)).toBe('');
       expect(lifeline.confirmed()).toBe(false);
       expect(await exchange(`${control.nonce} ${process.pid}\n`)).toBe('ready\n');

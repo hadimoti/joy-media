@@ -24,11 +24,20 @@ export async function prepareProjectedSavedRemapAudio(options: {
   readonly sampleRate: number;
   readonly channels: readonly Float32Array[];
 }> {
-  const { clip, source, revision, replacementAssetId, outputSampleRate, signal, assertCurrent } = options;
+  const { clip, source, revision, replacementAssetId, outputSampleRate, signal, assertCurrent } =
+    options;
   signal.throwIfAborted();
-  if (clip.timeRemap === undefined || replacementAssetId !== undefined || revision === undefined ||
-      source.provenance !== 'project-folder-original' || source.savedRevision !== revision || source.source !== 'desktop')
-    throw new Error('Time-remapped audio requires a saved folder original without replacement audio');
+  if (
+    clip.timeRemap === undefined ||
+    replacementAssetId !== undefined ||
+    revision === undefined ||
+    source.provenance !== 'project-folder-original' ||
+    source.savedRevision !== revision ||
+    source.source !== 'desktop'
+  )
+    throw new Error(
+      'Time-remapped audio requires a saved folder original without replacement audio',
+    );
 
   const grid = projectedRemapAudioGrid(clip, outputSampleRate);
   const frameCount = grid.endFrame - grid.firstFrame;
@@ -50,7 +59,9 @@ export async function prepareProjectedSavedRemapAudio(options: {
   const blob = await response.blob();
   signal.throwIfAborted();
   const decoded = await decodeStrictExportAudioWindow({
-    blob, signal, label: clip.assetId,
+    blob,
+    signal,
+    label: clip.assetId,
     sourceWindow: (sourceRate) => {
       let minimum = Number.MAX_SAFE_INTEGER;
       let maximum = 0;
@@ -68,7 +79,8 @@ export async function prepareProjectedSavedRemapAudio(options: {
     },
   });
   signal.throwIfAborted();
-  if (decoded.status !== 'complete') throw new Error('Time-remapped audio has missing decoded coverage');
+  if (decoded.status !== 'complete')
+    throw new Error('Time-remapped audio has missing decoded coverage');
   const channels = decoded.channels.map(() => new Float32Array(frameCount));
   for (let start = 0; start < frameCount; start += 1024) {
     signal.throwIfAborted();
@@ -76,11 +88,15 @@ export async function prepareProjectedSavedRemapAudio(options: {
       const position = positionAt(grid.firstFrame + index, decoded.sampleRate);
       const before = Math.floor(position / MICROSECONDS) - decoded.firstSample;
       const fraction = (position % MICROSECONDS) / MICROSECONDS;
-      if (before < 0 || before >= decoded.channels[0]!.length ||
-          (fraction !== 0 && before + 1 >= decoded.channels[0]!.length))
+      if (
+        before < 0 ||
+        before >= decoded.channels[0]!.length ||
+        (fraction !== 0 && before + 1 >= decoded.channels[0]!.length)
+      )
         throw new Error('Time-remapped audio has missing decoded coverage');
       decoded.channels.forEach((channel, channelIndex) => {
-        channels[channelIndex]![index] = channel[before]! * (1 - fraction) +
+        channels[channelIndex]![index] =
+          channel[before]! * (1 - fraction) +
           (fraction === 0 ? 0 : channel[before + 1]! * fraction);
       });
     }
@@ -89,5 +105,10 @@ export async function prepareProjectedSavedRemapAudio(options: {
   signal.throwIfAborted();
   await assertCurrent(signal);
   signal.throwIfAborted();
-  return { firstFrame: grid.firstFrame, endFrame: grid.endFrame, sampleRate: outputSampleRate, channels };
+  return {
+    firstFrame: grid.firstFrame,
+    endFrame: grid.endFrame,
+    sampleRate: outputSampleRate,
+    channels,
+  };
 }

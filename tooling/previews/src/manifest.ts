@@ -22,6 +22,16 @@ export const PREVIEW_PARAM_OVERRIDES: Readonly<Record<string, Readonly<Record<st
     twist: { angle: 1.35, radius: 0.55 },
   };
 
+/**
+ * Showcase preview overrides for effects whose non-zero builtin defaults still leave the
+ * default preview picture unchanged (e.g. chroma-key green screen on a dark orange logo).
+ */
+export const PREVIEW_FORCE_PARAM_OVERRIDES: Readonly<
+  Record<string, Readonly<Record<string, unknown>>>
+> = {
+  'chroma-key': { similarity: 0.62, blend: 0.12 },
+};
+
 /** Bump whenever cropping, framing, encoding, or strip layout changes. */
 export const BUILDER_VERSION = 't-v02-v1';
 
@@ -202,17 +212,27 @@ export function extractEffectDefaults(descriptor: EffectDescriptorInput): Record
   return canonicalizeValue(defaults) as Record<string, unknown>;
 }
 
-/** Resolves effective preview parameters, applying showcase overrides only when builtin defaults are 0. */
+/** Resolves effective preview parameters, applying showcase overrides only when builtin defaults are 0 or explicitly forced. */
 export function resolveEffectPreviewParams(
   descriptor: EffectDescriptorInput,
 ): Record<string, unknown> {
   const defaults = extractEffectDefaults(descriptor);
   const overrides = PREVIEW_PARAM_OVERRIDES[descriptor.id];
-  if (!overrides) return defaults;
+  const forced = PREVIEW_FORCE_PARAM_OVERRIDES[descriptor.id];
+  if (!overrides && !forced) return defaults;
   const merged: Record<string, unknown> = { ...defaults };
-  for (const [key, value] of Object.entries(overrides)) {
-    if (typeof merged[key] === 'number' && merged[key] === 0) {
-      merged[key] = value;
+  if (overrides) {
+    for (const [key, value] of Object.entries(overrides)) {
+      if (typeof merged[key] === 'number' && merged[key] === 0) {
+        merged[key] = value;
+      }
+    }
+  }
+  if (forced) {
+    for (const [key, value] of Object.entries(forced)) {
+      if (key in merged) {
+        merged[key] = value;
+      }
     }
   }
   return canonicalizeValue(merged) as Record<string, unknown>;

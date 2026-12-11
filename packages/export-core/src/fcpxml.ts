@@ -182,8 +182,13 @@ export function exportFcpxmlCutList(input: FcpxmlCutList): FcpxmlResult {
 
 type FcpxmlRate = { readonly numerator: number; readonly denominator: number };
 function supportedRate(rate: FcpxmlRate): boolean {
-  return positive(rate.numerator) && positive(rate.denominator) && rate.numerator <= 1_000_000 &&
-    rate.denominator <= 1_000_000 && rate.numerator <= rate.denominator * 1_000_000;
+  return (
+    positive(rate.numerator) &&
+    positive(rate.denominator) &&
+    rate.numerator <= 1_000_000 &&
+    rate.denominator <= 1_000_000 &&
+    rate.numerator <= rate.denominator * 1_000_000
+  );
 }
 
 /** Match only integer microseconds produced by rounding an exact frame boundary. */
@@ -197,49 +202,131 @@ function exactFrame(us: number, rate: FcpxmlRate): bigint | undefined {
 function frameSeconds(frames: bigint, rate: FcpxmlRate): string {
   const numerator = frames * BigInt(rate.denominator);
   const denominator = BigInt(rate.numerator);
-  let a = numerator, b = denominator;
+  let a = numerator,
+    b = denominator;
   while (b !== 0n) [a, b] = [b, a % b];
   return `${numerator / a}/${denominator / a}s`;
 }
 
 export { exportFcpxmlTimeline, importFcpxmlTimeline } from './fcpxml-interchange.js';
-export type { FcpxmlTimelineExportResult, FcpxmlTimelineImportResult } from './fcpxml-interchange.js';
+export type {
+  FcpxmlTimelineExportResult,
+  FcpxmlTimelineImportResult,
+} from './fcpxml-interchange.js';
 
 /** Serialize the verified, closed video-cut subset as portable FCPXML 1.10. */
 export function exportResolvedFcpxmlCutList(input: FcpxmlResolvedCutList): FcpxmlResult {
-  const fail = (code: string, path: string, message: string): FcpxmlResult =>
-    ({ ok: false, losses: [{ code, path, message }] });
+  const fail = (code: string, path: string, message: string): FcpxmlResult => ({
+    ok: false,
+    losses: [{ code, path, message }],
+  });
   if (!record(input)) return fail('invalid-input', '$', 'Expected a resolved cut list.');
-  const unexpected = Object.keys(input).find(key => !['name', 'width', 'height', 'frameRate', 'clips', 'media'].includes(key));
-  if (unexpected) return fail('unsupported-field', `$.${unexpected}`, 'Field is outside the supported resolved cut contract.');
-  const cuts = exportFcpxmlCutList({ name: input.name, width: input.width, height: input.height,
-    frameRate: input.frameRate, clips: input.clips });
+  const unexpected = Object.keys(input).find(
+    (key) => !['name', 'width', 'height', 'frameRate', 'clips', 'media'].includes(key),
+  );
+  if (unexpected)
+    return fail(
+      'unsupported-field',
+      `$.${unexpected}`,
+      'Field is outside the supported resolved cut contract.',
+    );
+  const cuts = exportFcpxmlCutList({
+    name: input.name,
+    width: input.width,
+    height: input.height,
+    frameRate: input.frameRate,
+    clips: input.clips,
+  });
   if (!cuts.ok) return cuts;
-  if (!supportedRate(input.frameRate)) return fail('invalid-rate', '$.frameRate', 'The sequence rate exceeds the supported exact frame grid.');
-  if (input.clips.length > 10_000 || !Array.isArray(input.media) || input.media.length < 1 || input.media.length > 256)
-    return fail('invalid-media', '$.media', 'Expected at most 256 verified originals and 10,000 cuts.');
-  const assets = new Map<string, { ref: string; format: string; media: FcpxmlResolvedCutList['media'][number]; frames: bigint }>();
+  if (!supportedRate(input.frameRate))
+    return fail(
+      'invalid-rate',
+      '$.frameRate',
+      'The sequence rate exceeds the supported exact frame grid.',
+    );
+  if (
+    input.clips.length > 10_000 ||
+    !Array.isArray(input.media) ||
+    input.media.length < 1 ||
+    input.media.length > 256
+  )
+    return fail(
+      'invalid-media',
+      '$.media',
+      'Expected at most 256 verified originals and 10,000 cuts.',
+    );
+  const assets = new Map<
+    string,
+    { ref: string; format: string; media: FcpxmlResolvedCutList['media'][number]; frames: bigint }
+  >();
   const mediaPaths = new Map<string, string>();
   for (let i = 0; i < input.media.length; i++) {
     const media = input.media[i];
     const path = `$.media[${i}]`;
-    if (!record(media) || Object.keys(media).some(key => !['assetId', 'relativePath', 'width', 'height', 'frameRate', 'durationUs', 'startUs', 'constantFrameRate'].includes(key)) ||
-        !validText(media.assetId) || assets.has(media.assetId) || typeof media.relativePath !== 'string' ||
-        !/^\.\/media\/[a-f0-9]{64}\.(?:mp4|mov)$/u.test(media.relativePath) ||
-        !positive(media.width) || !positive(media.height) || !positive(media.durationUs) || media.startUs !== 0 || media.constantFrameRate !== true ||
-        !record(media.frameRate) || Object.keys(media.frameRate).some(key => !['numerator', 'denominator'].includes(key)) ||
-        !positive(media.frameRate.numerator) || !positive(media.frameRate.denominator) || !supportedRate(media.frameRate as FcpxmlRate))
-      return fail('invalid-media', path, 'Expected unique verified media metadata and a portable relative media path.');
+    if (
+      !record(media) ||
+      Object.keys(media).some(
+        (key) =>
+          ![
+            'assetId',
+            'relativePath',
+            'width',
+            'height',
+            'frameRate',
+            'durationUs',
+            'startUs',
+            'constantFrameRate',
+          ].includes(key),
+      ) ||
+      !validText(media.assetId) ||
+      assets.has(media.assetId) ||
+      typeof media.relativePath !== 'string' ||
+      !/^\.\/media\/[a-f0-9]{64}\.(?:mp4|mov)$/u.test(media.relativePath) ||
+      !positive(media.width) ||
+      !positive(media.height) ||
+      !positive(media.durationUs) ||
+      media.startUs !== 0 ||
+      media.constantFrameRate !== true ||
+      !record(media.frameRate) ||
+      Object.keys(media.frameRate).some((key) => !['numerator', 'denominator'].includes(key)) ||
+      !positive(media.frameRate.numerator) ||
+      !positive(media.frameRate.denominator) ||
+      !supportedRate(media.frameRate as FcpxmlRate)
+    )
+      return fail(
+        'invalid-media',
+        path,
+        'Expected unique verified media metadata and a portable relative media path.',
+      );
     const frames = exactFrame(media.durationUs, media.frameRate as FcpxmlRate);
     if (frames === undefined || frames === 0n)
-      return fail('unaligned-media', `${path}.durationUs`, 'Media duration must be a rounded source-frame boundary.');
-    const pathProperties = JSON.stringify([media.width, media.height, media.frameRate.numerator,
-      media.frameRate.denominator, media.startUs, media.constantFrameRate, media.durationUs]);
+      return fail(
+        'unaligned-media',
+        `${path}.durationUs`,
+        'Media duration must be a rounded source-frame boundary.',
+      );
+    const pathProperties = JSON.stringify([
+      media.width,
+      media.height,
+      media.frameRate.numerator,
+      media.frameRate.denominator,
+      media.startUs,
+      media.constantFrameRate,
+      media.durationUs,
+    ]);
     if (mediaPaths.has(media.relativePath) && mediaPaths.get(media.relativePath) !== pathProperties)
-      return fail('conflicting-media', path, 'One bundled media path cannot have conflicting verified properties.');
+      return fail(
+        'conflicting-media',
+        path,
+        'One bundled media path cannot have conflicting verified properties.',
+      );
     mediaPaths.set(media.relativePath, pathProperties);
-    assets.set(media.assetId, { ref: `r${2 * i + 3}`, format: `r${2 * i + 2}`,
-      media: media as unknown as FcpxmlResolvedCutList['media'][number], frames });
+    assets.set(media.assetId, {
+      ref: `r${2 * i + 3}`,
+      format: `r${2 * i + 2}`,
+      media: media as unknown as FcpxmlResolvedCutList['media'][number],
+      frames,
+    });
   }
   const used = new Set<string>();
   const rendered: string[] = [];
@@ -250,26 +337,58 @@ export function exportResolvedFcpxmlCutList(input: FcpxmlResolvedCutList): Fcpxm
     const asset = assets.get(clip.assetId);
     if (!asset) return fail('missing-media', path, 'Every cut requires one verified original.');
     const endUs = clip.startUs + clip.durationUs;
-    if (!Number.isSafeInteger(endUs)) return fail('invalid-time', path, 'The cut end exceeds safe integer precision.');
-    const start = exactFrame(clip.startUs, input.frameRate), end = exactFrame(endUs, input.frameRate);
+    if (!Number.isSafeInteger(endUs))
+      return fail('invalid-time', path, 'The cut end exceeds safe integer precision.');
+    const start = exactFrame(clip.startUs, input.frameRate),
+      end = exactFrame(endUs, input.frameRate);
     const source = exactFrame(clip.sourceInUs, asset.media.frameRate);
-    if (start === undefined || end === undefined || source === undefined || start !== sequenceFrames || end <= start)
-      return fail('unaligned-cut', path, 'Cut boundaries and source start must match rounded frame boundaries.');
+    if (
+      start === undefined ||
+      end === undefined ||
+      source === undefined ||
+      start !== sequenceFrames ||
+      end <= start
+    )
+      return fail(
+        'unaligned-cut',
+        path,
+        'Cut boundaries and source start must match rounded frame boundaries.',
+      );
     const duration = end - start;
-    const sourceNum = BigInt(asset.media.frameRate.numerator), sourceDen = BigInt(asset.media.frameRate.denominator);
-    const sequenceNum = BigInt(input.frameRate.numerator), sequenceDen = BigInt(input.frameRate.denominator);
-    if (source * sourceDen * sequenceNum + duration * sequenceDen * sourceNum > asset.frames * sourceDen * sequenceNum)
+    const sourceNum = BigInt(asset.media.frameRate.numerator),
+      sourceDen = BigInt(asset.media.frameRate.denominator);
+    const sequenceNum = BigInt(input.frameRate.numerator),
+      sequenceDen = BigInt(input.frameRate.denominator);
+    if (
+      source * sourceDen * sequenceNum + duration * sequenceDen * sourceNum >
+      asset.frames * sourceDen * sequenceNum
+    )
       return fail('source-out-of-range', path, 'The cut exceeds the verified original duration.');
     used.add(clip.assetId);
-    rendered.push(`          <asset-clip name="${escapeXml(clip.id)}" ref="${asset.ref}" offset="${frameSeconds(start, input.frameRate)}" start="${frameSeconds(source, asset.media.frameRate)}" duration="${frameSeconds(duration, input.frameRate)}"/>`);
+    rendered.push(
+      `          <asset-clip name="${escapeXml(clip.id)}" ref="${asset.ref}" offset="${frameSeconds(start, input.frameRate)}" start="${frameSeconds(source, asset.media.frameRate)}" duration="${frameSeconds(duration, input.frameRate)}"/>`,
+    );
     sequenceFrames = end;
   }
-  if (used.size !== assets.size) return fail('unused-media', '$.media', 'Only originals referenced by cuts may be bundled.');
-  const resources = [...assets].map(([id, asset]) => {
-    const m = asset.media;
-    return `    <format id="${asset.format}" frameDuration="${m.frameRate.denominator}/${m.frameRate.numerator}s" width="${m.width}" height="${m.height}"/>\n    <asset id="${asset.ref}" name="${escapeXml(id)}" start="0s" duration="${frameSeconds(asset.frames, m.frameRate)}" hasVideo="1" hasAudio="0" format="${asset.format}"><media-rep kind="original-media" src="${escapeXml(m.relativePath)}"/></asset>`;
-  }).join('\n');
+  if (used.size !== assets.size)
+    return fail('unused-media', '$.media', 'Only originals referenced by cuts may be bundled.');
+  const resources = [...assets]
+    .map(([id, asset]) => {
+      const m = asset.media;
+      return `    <format id="${asset.format}" frameDuration="${m.frameRate.denominator}/${m.frameRate.numerator}s" width="${m.width}" height="${m.height}"/>\n    <asset id="${asset.ref}" name="${escapeXml(id)}" start="0s" duration="${frameSeconds(asset.frames, m.frameRate)}" hasVideo="1" hasAudio="0" format="${asset.format}"><media-rep kind="original-media" src="${escapeXml(m.relativePath)}"/></asset>`;
+    })
+    .join('\n');
   const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE fcpxml>\n<fcpxml version="1.10">\n  <resources>\n    <format id="r1" frameDuration="${input.frameRate.denominator}/${input.frameRate.numerator}s" width="${input.width}" height="${input.height}"/>\n${resources}\n  </resources>\n  <library><event name="${escapeXml(input.name)}"><project name="${escapeXml(input.name)}">\n    <sequence format="r1" duration="${frameSeconds(sequenceFrames, input.frameRate)}" tcStart="0s" tcFormat="NDF"><spine>\n${rendered.join('\n')}\n    </spine></sequence>\n  </project></event></library>\n</fcpxml>\n`;
-  return { ok: true, xml, losses: [{ code: 'cut-only', path: '$',
-    message: 'Audio, color interpretation, transforms, transitions, effects, markers and other project information are not represented.' }] };
+  return {
+    ok: true,
+    xml,
+    losses: [
+      {
+        code: 'cut-only',
+        path: '$',
+        message:
+          'Audio, color interpretation, transforms, transitions, effects, markers and other project information are not represented.',
+      },
+    ],
+  };
 }

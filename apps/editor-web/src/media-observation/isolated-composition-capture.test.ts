@@ -370,20 +370,29 @@ afterEach(() => {
 
 describe('isolated composition capture', () => {
   it('refuses tagged HDR only when an in-range video is actually sampled', async () => {
-    stubObjectUrls(); fakeRenderer();
+    stubObjectUrls();
+    fakeRenderer();
     mocks.explicitHdrTransfer.mockResolvedValue('pq');
     const capture = createIsolatedCompositionCapture({
-      visualProject: { ...visualProject(), assets: { 'video-asset': { id: 'video-asset', kind: 'video', displayName: 'Video' } } },
+      visualProject: {
+        ...visualProject(),
+        assets: { 'video-asset': { id: 'video-asset', kind: 'video', displayName: 'Video' } },
+      },
       timelineProject: nestedRemapTimeline('forward'),
-      loadProjectAssetBlob: async () => new Blob(['video']), rejectExplicitHdr: 'srgb',
+      loadProjectAssetBlob: async () => new Blob(['video']),
+      rejectExplicitHdr: 'srgb',
     });
     const signal = new AbortController().signal;
     try {
       await capture.paintFrame(39, signal);
       expect(mocks.explicitHdrTransfer).not.toHaveBeenCalled();
-      await expect(capture.paintFrame(40, signal)).rejects.toThrow(/PQ video.*SDR BT\.709 primaries with sRGB transfer.*HDR conversion is not supported/);
+      await expect(capture.paintFrame(40, signal)).rejects.toThrow(
+        /PQ video.*SDR BT\.709 primaries with sRGB transfer.*HDR conversion is not supported/,
+      );
       expect(mocks.openExportFrameSource).not.toHaveBeenCalled();
-    } finally { capture.release(); }
+    } finally {
+      capture.release();
+    }
   });
   it.each(['forward', 'reverse'] as const)(
     'asks the decoder for the nested %s remap samples',
@@ -1788,7 +1797,9 @@ describe('isolated composition capture', () => {
       loadProjectAssetBlob: async () => new Blob(['video']),
     });
     try {
-      await expect(capture.paintFrame(0, new AbortController().signal)).rejects.toThrow(/ambiguous/i);
+      await expect(capture.paintFrame(0, new AbortController().signal)).rejects.toThrow(
+        /ambiguous/i,
+      );
       expect(mocks.openExportFrameSource).not.toHaveBeenCalled();
     } finally {
       capture.release();
@@ -1838,13 +1849,31 @@ describe('isolated composition capture', () => {
             ],
           })),
         },
-        ...Object.fromEntries(['a', 'b'].map((suffix) => [`middle-${suffix}`, {
-          durationUs: 1_000_000,
-          tracks: [{ id: `middle-track-${suffix}`, kind: 'video', enabled: true, clips: [{
-            id: suffix === 'a' ? 'inner' : 'part/inner', kind: 'compound',
-            compositionId: 'child', childOffsetUs: 0, startUs: 0, durationUs: 1_000_000,
-          }] }],
-        }])),
+        ...Object.fromEntries(
+          ['a', 'b'].map((suffix) => [
+            `middle-${suffix}`,
+            {
+              durationUs: 1_000_000,
+              tracks: [
+                {
+                  id: `middle-track-${suffix}`,
+                  kind: 'video',
+                  enabled: true,
+                  clips: [
+                    {
+                      id: suffix === 'a' ? 'inner' : 'part/inner',
+                      kind: 'compound',
+                      compositionId: 'child',
+                      childOffsetUs: 0,
+                      startUs: 0,
+                      durationUs: 1_000_000,
+                    },
+                  ],
+                },
+              ],
+            },
+          ]),
+        ),
         child: {
           durationUs: 1_000_000,
           tracks: [{ id: 'child-video', kind: 'video', enabled: true, clips: [childClip] }],
@@ -1867,7 +1896,8 @@ describe('isolated composition capture', () => {
       );
       expect(mocks.openExportFrameSource).toHaveBeenCalledTimes(2);
       expect(mocks.openExportFrameSource.mock.calls.map((call) => call[1])).toEqual([
-        'video-asset', 'video-asset',
+        'video-asset',
+        'video-asset',
       ]);
       const bitmaps = renderer.render.mock.calls[0]?.[1] as Map<string, unknown>;
       expect(bitmaps.size).toBe(2);
@@ -1877,12 +1907,22 @@ describe('isolated composition capture', () => {
           exportOccurrenceKey(['compound', 'part/inner', 'shared-leaf'], undefined),
         ]),
       );
-      const frame = renderer.render.mock.calls[0]?.[0] as { nodes: readonly { id: string; kind: string; sourceTimeUs?: number }[] };
+      const frame = renderer.render.mock.calls[0]?.[0] as {
+        nodes: readonly { id: string; kind: string; sourceTimeUs?: number }[];
+      };
       const videoNodes = frame.nodes.filter((node) => node.kind === 'video-frame');
-      expect(videoNodes).toEqual(expect.arrayContaining([
-        expect.objectContaining({ id: exportOccurrenceKey(['compound/part', 'inner', 'shared-leaf'], undefined), sourceTimeUs: 0 }),
-        expect.objectContaining({ id: exportOccurrenceKey(['compound', 'part/inner', 'shared-leaf'], undefined), sourceTimeUs: 250_000 }),
-      ]));
+      expect(videoNodes).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: exportOccurrenceKey(['compound/part', 'inner', 'shared-leaf'], undefined),
+            sourceTimeUs: 0,
+          }),
+          expect.objectContaining({
+            id: exportOccurrenceKey(['compound', 'part/inner', 'shared-leaf'], undefined),
+            sourceTimeUs: 250_000,
+          }),
+        ]),
+      );
     } finally {
       capture.release();
     }

@@ -377,18 +377,25 @@ function validateTimelineLinkGroups(value: unknown, diagnostics: ProjectDiagnost
     const path = `linkGroups.${index}`;
     if (group === null || typeof group !== 'object' || Array.isArray(group)) {
       diagnostics.push({
-        code: 'PROJECT_SCHEMA_BAD_LINK_GROUP', message: 'link group must be an object', path,
+        code: 'PROJECT_SCHEMA_BAD_LINK_GROUP',
+        message: 'link group must be an object',
+        path,
       });
       return;
     }
     const { id, compositionId, clipIds } = group as Record<string, unknown>;
     if (
-      !nonEmpty(id) || !nonEmpty(compositionId) || !Array.isArray(clipIds) ||
-      clipIds.length < 2 || !clipIds.every(nonEmpty) || new Set(clipIds).size !== clipIds.length
+      !nonEmpty(id) ||
+      !nonEmpty(compositionId) ||
+      !Array.isArray(clipIds) ||
+      clipIds.length < 2 ||
+      !clipIds.every(nonEmpty) ||
+      new Set(clipIds).size !== clipIds.length
     ) {
       diagnostics.push({
         code: 'PROJECT_SCHEMA_BAD_LINK_GROUP',
-        message: 'link group needs an id, compositionId, and at least two distinct non-empty clipIds',
+        message:
+          'link group needs an id, compositionId, and at least two distinct non-empty clipIds',
         path,
       });
       return;

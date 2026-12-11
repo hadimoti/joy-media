@@ -51,7 +51,10 @@ function Harness({
   denyAttachments?: boolean;
   startClosed?: boolean;
 }) {
-  const project = useMemo(() => ({ ...buildReferenceSpikeProject(), id: timelineId }), [timelineId]);
+  const project = useMemo(
+    () => ({ ...buildReferenceSpikeProject(), id: timelineId }),
+    [timelineId],
+  );
   const session = useMemo(
     () => new EditorSession(storage, project, INITIAL_EDITOR_PROJECT),
     [project],
@@ -67,14 +70,15 @@ function Harness({
         projectId={projectId}
         storage={storage}
         onEditWithAi={(item) => {
-          if (denyAttachments || owner === undefined || owner.projectId !== projectId)
-            return false;
+          if (denyAttachments || owner === undefined || owner.projectId !== projectId) return false;
           chips.attach(item, owner);
           setPanelOpen(true);
           return true;
         }}
       />
-      <output data-testid="owned-chips" hidden>{JSON.stringify(owner === undefined ? [] : chips.get(owner))}</output>
+      <output data-testid="owned-chips" hidden>
+        {JSON.stringify(owner === undefined ? [] : chips.get(owner))}
+      </output>
       {panelOpen && (
         <AgentPanel
           project={project}
@@ -137,7 +141,9 @@ function button(label: string) {
 }
 
 function selectSession(id: string) {
-  const select = container.querySelector<HTMLSelectElement>('select[aria-label="Project session"]')!;
+  const select = container.querySelector<HTMLSelectElement>(
+    'select[aria-label="Project session"]',
+  )!;
   select.value = id;
   select.dispatchEvent(new Event('change', { bubbles: true }));
 }
@@ -154,45 +160,93 @@ function addFromLibrary() {
 
 describe('Joy Code attachment chips', () => {
   it('binds cached identity to its session while library chips remain unverified', async () => {
-    const meta = { assetId: 'jc-import', kind: 'markdown', displayName: 'note.md', sha256: 'b'.repeat(64), bytes: 5 };
+    const meta = {
+      assetId: 'jc-import',
+      kind: 'markdown',
+      displayName: 'note.md',
+      sha256: 'b'.repeat(64),
+      bytes: 5,
+    };
     cache.put.mockResolvedValue(meta);
-    cache.getVerified.mockResolvedValue({ blob: new Blob(['hello']), sha256: meta.sha256, bytes: meta.bytes });
+    cache.getVerified.mockResolvedValue({
+      blob: new Blob(['hello']),
+      sha256: meta.sha256,
+      bytes: meta.bytes,
+    });
     await act(async () => root.render(<Harness projectId="project-a" />));
     await act(async () => addFromLibrary());
     const drop = new Event('drop', { bubbles: true, cancelable: true });
-    Object.defineProperty(drop, 'dataTransfer', { value: { files: [new File(['hello'], 'note.md')], getData: () => '' } });
+    Object.defineProperty(drop, 'dataTransfer', {
+      value: { files: [new File(['hello'], 'note.md')], getData: () => '' },
+    });
     await act(async () => container.querySelector('.joy-code-drop-target')!.dispatchEvent(drop));
-    const owned = () => JSON.parse(container.querySelector('[data-testid="owned-chips"]')!.textContent!);
-    expect(owned()).toEqual(expect.arrayContaining([
-      expect.objectContaining({ assetId: meta.assetId, verifiedIdentity: { sha256: meta.sha256, bytes: 5 } }),
-      expect.objectContaining({ displayName: 'library.png' }),
-    ]));
-    expect(owned().find((item: { displayName: string }) => item.displayName === 'library.png').verifiedIdentity).toBeUndefined();
+    const owned = () =>
+      JSON.parse(container.querySelector('[data-testid="owned-chips"]')!.textContent!);
+    expect(owned()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          assetId: meta.assetId,
+          verifiedIdentity: { sha256: meta.sha256, bytes: 5 },
+        }),
+        expect.objectContaining({ displayName: 'library.png' }),
+      ]),
+    );
+    expect(
+      owned().find((item: { displayName: string }) => item.displayName === 'library.png')
+        .verifiedIdentity,
+    ).toBeUndefined();
     await act(async () => button('New session').click());
     expect(owned()).toEqual([]);
     await act(async () => selectSession('shared-session'));
-    expect(owned().find((item: { assetId: string }) => item.assetId === meta.assetId).verifiedIdentity).toEqual({ sha256: meta.sha256, bytes: 5 });
+    expect(
+      owned().find((item: { assetId: string }) => item.assetId === meta.assetId).verifiedIdentity,
+    ).toEqual({ sha256: meta.sha256, bytes: 5 });
   });
 
   it('rejects a cached identity that differs from the import', async () => {
-    cache.put.mockResolvedValue({ assetId: 'jc-import', kind: 'markdown', displayName: 'note.md', sha256: 'b'.repeat(64), bytes: 5 });
-    cache.getVerified.mockResolvedValue({ blob: new Blob(['hello']), sha256: 'c'.repeat(64), bytes: 5 });
+    cache.put.mockResolvedValue({
+      assetId: 'jc-import',
+      kind: 'markdown',
+      displayName: 'note.md',
+      sha256: 'b'.repeat(64),
+      bytes: 5,
+    });
+    cache.getVerified.mockResolvedValue({
+      blob: new Blob(['hello']),
+      sha256: 'c'.repeat(64),
+      bytes: 5,
+    });
     await act(async () => root.render(<Harness projectId="project-a" />));
     const drop = new Event('drop', { bubbles: true, cancelable: true });
-    Object.defineProperty(drop, 'dataTransfer', { value: { files: [new File(['hello'], 'note.md')], getData: () => '' } });
+    Object.defineProperty(drop, 'dataTransfer', {
+      value: { files: [new File(['hello'], 'note.md')], getData: () => '' },
+    });
     await act(async () => container.querySelector('.joy-code-drop-target')!.dispatchEvent(drop));
     expect(chipsText()).not.toContain('note.md');
     expect(cache.remove).not.toHaveBeenCalled();
   });
 
   it('does not attach when the session changes during verification', async () => {
-    const meta = { assetId: 'jc-import', kind: 'markdown', displayName: 'note.md', sha256: 'b'.repeat(64), bytes: 5 };
+    const meta = {
+      assetId: 'jc-import',
+      kind: 'markdown',
+      displayName: 'note.md',
+      sha256: 'b'.repeat(64),
+      bytes: 5,
+    };
     cache.put.mockResolvedValue(meta);
     let finish!: (result: { sha256: string; bytes: number }) => void;
-    cache.getVerified.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    cache.getVerified.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
     await act(async () => root.render(<Harness projectId="project-a" />));
     const drop = new Event('drop', { bubbles: true, cancelable: true });
-    Object.defineProperty(drop, 'dataTransfer', { value: { files: [new File(['hello'], 'note.md')], getData: () => '' } });
+    Object.defineProperty(drop, 'dataTransfer', {
+      value: { files: [new File(['hello'], 'note.md')], getData: () => '' },
+    });
     await act(async () => container.querySelector('.joy-code-drop-target')!.dispatchEvent(drop));
     expect(cache.getVerified).toHaveBeenCalledWith(meta.assetId);
     await act(async () => button('New session').click());
@@ -216,12 +270,16 @@ describe('Joy Code attachment chips', () => {
       container.querySelector<HTMLInputElement>('input[aria-label="Select library.png"]')!.click();
     });
     await act(async () =>
-      container.querySelector<HTMLButtonElement>('button[aria-label="Edit selected with AI"]')!.click(),
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="Edit selected with AI"]')!
+        .click(),
     );
     await act(async () => selectSession('shared-session'));
     expect(chipsText()).toContain('library.png');
     await act(async () =>
-      container.querySelector<HTMLButtonElement>('button[aria-label="Detach library.png"]')!.click(),
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="Detach library.png"]')!
+        .click(),
     );
     expect(chipsText()).not.toContain('library.png');
     expect(cache.remove).not.toHaveBeenCalled();
@@ -230,18 +288,26 @@ describe('Joy Code attachment chips', () => {
   });
 
   it('keeps the same session ID separate across projects and drops chips when the editor unmounts', async () => {
-    await act(async () => root.render(<Harness projectId="project-a" timelineId="shared-timeline" />));
+    await act(async () =>
+      root.render(<Harness projectId="project-a" timelineId="shared-timeline" />),
+    );
     await act(async () => addFromLibrary());
-    await act(async () => root.render(<Harness projectId="project-b" timelineId="shared-timeline" />));
+    await act(async () =>
+      root.render(<Harness projectId="project-b" timelineId="shared-timeline" />),
+    );
     expect(
       container.querySelector<HTMLSelectElement>('select[aria-label="Project session"]')!.value,
     ).toBe('shared-session');
     expect(chipsText()).not.toContain('library.png');
-    await act(async () => root.render(<Harness projectId="project-a" timelineId="shared-timeline" />));
+    await act(async () =>
+      root.render(<Harness projectId="project-a" timelineId="shared-timeline" />),
+    );
     expect(chipsText()).toContain('library.png');
     await act(async () => root.unmount());
     root = createRoot(container);
-    await act(async () => root.render(<Harness projectId="project-a" timelineId="shared-timeline" />));
+    await act(async () =>
+      root.render(<Harness projectId="project-a" timelineId="shared-timeline" />),
+    );
     expect(chipsText()).not.toContain('library.png');
   });
 
@@ -266,9 +332,10 @@ describe('Joy Code attachment chips', () => {
     Object.defineProperty(drop, 'dataTransfer', {
       value: {
         files: [],
-        getData: (type: string) => type === 'application/x-joy-media-asset'
-          ? JSON.stringify({ assetId: 'dragged', kind: 'image', displayName: 'dragged.png' })
-          : '',
+        getData: (type: string) =>
+          type === 'application/x-joy-media-asset'
+            ? JSON.stringify({ assetId: 'dragged', kind: 'image', displayName: 'dragged.png' })
+            : '',
       },
     });
     await act(async () => container.querySelector('.joy-code-drop-target')!.dispatchEvent(drop));

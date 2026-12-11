@@ -1,6 +1,13 @@
 /** Production-facing v1 project document subset (WP-01.1). */
 
-import type { CompositionId, ProjectDiagnostic, TimelineLinkGroup, TimelineTrackFamily, TrackId, VideoClip } from './model.js';
+import type {
+  CompositionId,
+  ProjectDiagnostic,
+  TimelineLinkGroup,
+  TimelineTrackFamily,
+  TrackId,
+  VideoClip,
+} from './model.js';
 import type { Rational, TimeUs } from './time.js';
 import { clipTimeRange, rational } from './time.js';
 import { isValidPlaybackRate, MAX_PLAYBACK_RATE, MIN_PLAYBACK_RATE } from './model.js';
@@ -38,10 +45,7 @@ import {
 } from './scene-validators.js';
 export { isPortableSceneAssetPath, resolveSceneAssetReference };
 export type { SceneVector3 };
-import type {
-  SpatialCanvasDocumentV1,
-  StoryboardV1,
-} from './spatial-canvas.js';
+import type { SpatialCanvasDocumentV1, StoryboardV1 } from './spatial-canvas.js';
 import { validateSpatialCanvasDocumentV1, validateStoryboardData } from './spatial-canvas.js';
 
 export type {
@@ -412,7 +416,13 @@ export interface CaptionTranscriptSourceV1 {
   readonly fragments?: readonly VideoClip[];
   readonly sourceBytes: 'unverified';
   /** Worker observation; independently verify the saved original before use. */
-  readonly workerSource?: { readonly version: 1; readonly jobId: string; readonly assetId: string; readonly sha256: string; readonly bytes: number };
+  readonly workerSource?: {
+    readonly version: 1;
+    readonly jobId: string;
+    readonly assetId: string;
+    readonly sha256: string;
+    readonly bytes: number;
+  };
   readonly editorProjectId: string;
   readonly timelineProjectId: string;
   readonly visualProjectId: string;
@@ -626,7 +636,11 @@ export interface SceneNodeV1 {
     readonly sensorHeightMm?: number;
     readonly target?: SceneVector3;
   };
-  readonly light?: { readonly kind: 'ambient' | 'point' | 'directional'; readonly color: SceneVector3; readonly intensity: number };
+  readonly light?: {
+    readonly kind: 'ambient' | 'point' | 'directional';
+    readonly color: SceneVector3;
+    readonly intensity: number;
+  };
 }
 export interface SceneDocumentV1 {
   readonly version: 1;
@@ -642,40 +656,93 @@ export interface SceneDocumentV1 {
 
 /** Validate known v1 fields without stripping unknown data; unsupported versions fail closed. */
 export function validateSceneDocumentV1(value: unknown): boolean {
-  if (!isRecord(value) || value.version !== 1 || !isValidSceneId(value.id) ||
-      !isRecord(value.nodes) || !isRecord(value.materials)) return false;
+  if (
+    !isRecord(value) ||
+    value.version !== 1 ||
+    !isValidSceneId(value.id) ||
+    !isRecord(value.nodes) ||
+    !isRecord(value.materials)
+  )
+    return false;
   const nodeIds = Object.keys(value.nodes);
   const materialIds = Object.keys(value.materials);
   if (nodeIds.length > MAX_SCENE_NODES || materialIds.length > MAX_SCENE_MATERIALS) return false;
   if (value.meshes !== undefined && !validateSceneMeshesV1(value.meshes)) return false;
   const meshesRecord = isRecord(value.meshes) ? value.meshes : undefined;
-  const vector = (v: unknown): boolean => Array.isArray(v) && v.length === 3 &&
+  const vector = (v: unknown): boolean =>
+    Array.isArray(v) &&
+    v.length === 3 &&
     v.every((n: unknown) => typeof n === 'number' && Number.isFinite(n));
   for (const id of nodeIds) {
     const node = value.nodes[id];
-    if (!isValidSceneId(id) || !isRecord(node) || node.id !== id ||
-        !isNonEmptyString(node.name) || MALFORMED_UNICODE.test(node.name) || (node.parentId !== null &&
+    if (
+      !isValidSceneId(id) ||
+      !isRecord(node) ||
+      node.id !== id ||
+      !isNonEmptyString(node.name) ||
+      MALFORMED_UNICODE.test(node.name) ||
+      (node.parentId !== null &&
         (typeof node.parentId !== 'string' || !Object.hasOwn(value.nodes, node.parentId))) ||
-        !vector(node.translation) || !vector(node.rotation) || !vector(node.scale) ||
-        (node.model !== undefined && (!isPortableSceneAssetPath(node.model) || !/\.(gltf|glb)$/i.test(node.model))) ||
-        (node.meshId !== undefined && (typeof node.meshId !== 'string' || meshesRecord === undefined || !Object.hasOwn(meshesRecord, node.meshId))) ||
-        (node.materialId !== undefined && (typeof node.materialId !== 'string' || !Object.hasOwn(value.materials, node.materialId)))) return false;
-    if (node.camera !== undefined && (!isRecord(node.camera) ||
-        typeof node.camera.verticalFovDeg !== 'number' || !Number.isFinite(node.camera.verticalFovDeg) ||
-        node.camera.verticalFovDeg <= 0 || node.camera.verticalFovDeg >= 180 ||
-        typeof node.camera.near !== 'number' || !Number.isFinite(node.camera.near) || node.camera.near <= 0 ||
-        typeof node.camera.far !== 'number' || !Number.isFinite(node.camera.far) || node.camera.far <= node.camera.near ||
-        (node.camera.projection !== undefined && node.camera.projection !== 'perspective' && node.camera.projection !== 'orthographic') ||
-        (node.camera.orthoHeight !== undefined && (typeof node.camera.orthoHeight !== 'number' || !Number.isFinite(node.camera.orthoHeight) || node.camera.orthoHeight <= 0)) ||
-        (node.camera.focalLengthMm !== undefined && (typeof node.camera.focalLengthMm !== 'number' || !Number.isFinite(node.camera.focalLengthMm) || node.camera.focalLengthMm <= 0)) ||
-        (node.camera.sensorHeightMm !== undefined && (typeof node.camera.sensorHeightMm !== 'number' || !Number.isFinite(node.camera.sensorHeightMm) || node.camera.sensorHeightMm <= 0)) ||
-        (node.camera.target !== undefined && !vector(node.camera.target)))) return false;
-    if (node.light !== undefined && (!isRecord(node.light) ||
-        !['ambient', 'point', 'directional'].includes(String(node.light.kind)) || !vector(node.light.color) ||
-        typeof node.light.intensity !== 'number' || !Number.isFinite(node.light.intensity) || node.light.intensity < 0)) return false;
+      !vector(node.translation) ||
+      !vector(node.rotation) ||
+      !vector(node.scale) ||
+      (node.model !== undefined &&
+        (!isPortableSceneAssetPath(node.model) || !/\.(gltf|glb)$/i.test(node.model))) ||
+      (node.meshId !== undefined &&
+        (typeof node.meshId !== 'string' ||
+          meshesRecord === undefined ||
+          !Object.hasOwn(meshesRecord, node.meshId))) ||
+      (node.materialId !== undefined &&
+        (typeof node.materialId !== 'string' || !Object.hasOwn(value.materials, node.materialId)))
+    )
+      return false;
+    if (
+      node.camera !== undefined &&
+      (!isRecord(node.camera) ||
+        typeof node.camera.verticalFovDeg !== 'number' ||
+        !Number.isFinite(node.camera.verticalFovDeg) ||
+        node.camera.verticalFovDeg <= 0 ||
+        node.camera.verticalFovDeg >= 180 ||
+        typeof node.camera.near !== 'number' ||
+        !Number.isFinite(node.camera.near) ||
+        node.camera.near <= 0 ||
+        typeof node.camera.far !== 'number' ||
+        !Number.isFinite(node.camera.far) ||
+        node.camera.far <= node.camera.near ||
+        (node.camera.projection !== undefined &&
+          node.camera.projection !== 'perspective' &&
+          node.camera.projection !== 'orthographic') ||
+        (node.camera.orthoHeight !== undefined &&
+          (typeof node.camera.orthoHeight !== 'number' ||
+            !Number.isFinite(node.camera.orthoHeight) ||
+            node.camera.orthoHeight <= 0)) ||
+        (node.camera.focalLengthMm !== undefined &&
+          (typeof node.camera.focalLengthMm !== 'number' ||
+            !Number.isFinite(node.camera.focalLengthMm) ||
+            node.camera.focalLengthMm <= 0)) ||
+        (node.camera.sensorHeightMm !== undefined &&
+          (typeof node.camera.sensorHeightMm !== 'number' ||
+            !Number.isFinite(node.camera.sensorHeightMm) ||
+            node.camera.sensorHeightMm <= 0)) ||
+        (node.camera.target !== undefined && !vector(node.camera.target)))
+    )
+      return false;
+    if (
+      node.light !== undefined &&
+      (!isRecord(node.light) ||
+        !['ambient', 'point', 'directional'].includes(String(node.light.kind)) ||
+        !vector(node.light.color) ||
+        typeof node.light.intensity !== 'number' ||
+        !Number.isFinite(node.light.intensity) ||
+        node.light.intensity < 0)
+    )
+      return false;
   }
   if (value.activeCameraNodeId !== undefined && value.activeCameraNodeId !== null) {
-    if (typeof value.activeCameraNodeId !== 'string' || !Object.hasOwn(value.nodes, value.activeCameraNodeId)) {
+    if (
+      typeof value.activeCameraNodeId !== 'string' ||
+      !Object.hasOwn(value.nodes, value.activeCameraNodeId)
+    ) {
       return false;
     }
     const camNode = value.nodes[value.activeCameraNodeId];
@@ -695,12 +762,22 @@ export function validateSceneDocumentV1(value: unknown): boolean {
   }
   for (const id of materialIds) {
     const material = value.materials[id];
-    if (!isValidSceneId(id) || !isRecord(material) || !vector(material.color) ||
-        !validateSceneMaterialExtensions(material)) return false;
+    if (
+      !isValidSceneId(id) ||
+      !isRecord(material) ||
+      !vector(material.color) ||
+      !validateSceneMaterialExtensions(material)
+    )
+      return false;
   }
   if (value.rigs !== undefined && !validateBipedRigsV1(value.rigs, value.nodes)) return false;
-  if (value.skeletons !== undefined && !validateSceneSkeletonsV1(value.skeletons, value.nodes)) return false;
-  if (value.animations !== undefined && !validateSceneAnimationsV1(value.animations, value.nodes, value.rigs, value.skeletons)) return false;
+  if (value.skeletons !== undefined && !validateSceneSkeletonsV1(value.skeletons, value.nodes))
+    return false;
+  if (
+    value.animations !== undefined &&
+    !validateSceneAnimationsV1(value.animations, value.nodes, value.rigs, value.skeletons)
+  )
+    return false;
   return true;
 }
 
@@ -834,8 +911,19 @@ export function validateJoyProjectV1(value: unknown): ProjectDiagnostic[] {
   if (isRecord(value.audio) && Array.isArray(value.audio.buses)) {
     value.audio.buses.forEach((bus: unknown, index: number) => {
       if (!isRecord(bus)) return;
-      if (bus.track !== undefined && (!isRecord(bus.track) || !isNonEmptyString(bus.track.compositionId) || !isNonEmptyString(bus.track.trackId))) {
-        diagnostics.push(diagnostic('PROJECT_SCHEMA_V1_AUDIO_TRACK', 'track binding must contain non-empty composition and track ids', `audio.buses.${index}.track`));
+      if (
+        bus.track !== undefined &&
+        (!isRecord(bus.track) ||
+          !isNonEmptyString(bus.track.compositionId) ||
+          !isNonEmptyString(bus.track.trackId))
+      ) {
+        diagnostics.push(
+          diagnostic(
+            'PROJECT_SCHEMA_V1_AUDIO_TRACK',
+            'track binding must contain non-empty composition and track ids',
+            `audio.buses.${index}.track`,
+          ),
+        );
       }
       if (bus.masterLimiter === undefined) return;
       const limiter = bus.masterLimiter;
@@ -848,7 +936,11 @@ export function validateJoyProjectV1(value: unknown): ProjectDiagnostic[] {
       }
       if (typeof limiter.enabled !== 'boolean')
         diagnostics.push(
-          diagnostic('PROJECT_SCHEMA_V1_MASTER_LIMITER', 'enabled must be a boolean', `${path}.enabled`),
+          diagnostic(
+            'PROJECT_SCHEMA_V1_MASTER_LIMITER',
+            'enabled must be a boolean',
+            `${path}.enabled`,
+          ),
         );
       if (
         typeof limiter.ceiling !== 'number' ||
@@ -929,15 +1021,27 @@ export function validateJoyProjectV1(value: unknown): ProjectDiagnostic[] {
       diagnostic('PROJECT_SCHEMA_V1_PLUGIN_DATA', 'pluginData must be an object', 'pluginData'),
     );
   if (value.sceneDocuments !== undefined) {
-    if (!isRecord(value.sceneDocuments) || Object.entries(value.sceneDocuments).some(
-      ([id, scene]) => !validateSceneDocumentV1(scene) || !isRecord(scene) || scene.id !== id,
-    )) diagnostics.push(diagnostic('PROJECT_SCHEMA_V1_SCENES', 'scene documents must be valid v1 scenes keyed by id', 'sceneDocuments'));
+    if (
+      !isRecord(value.sceneDocuments) ||
+      Object.entries(value.sceneDocuments).some(
+        ([id, scene]) => !validateSceneDocumentV1(scene) || !isRecord(scene) || scene.id !== id,
+      )
+    )
+      diagnostics.push(
+        diagnostic(
+          'PROJECT_SCHEMA_V1_SCENES',
+          'scene documents must be valid v1 scenes keyed by id',
+          'sceneDocuments',
+        ),
+      );
   }
   if (value.sceneClips !== undefined) {
     const sceneDocs = isRecord(value.sceneDocuments) ? value.sceneDocuments : undefined;
     if (
       !isRecord(value.sceneClips) ||
-      Object.entries(value.sceneClips).some(([id, clip]) => !validateSceneClipV1(clip, id, sceneDocs))
+      Object.entries(value.sceneClips).some(
+        ([id, clip]) => !validateSceneClipV1(clip, id, sceneDocs),
+      )
     ) {
       diagnostics.push(
         diagnostic(
@@ -1429,71 +1533,174 @@ function validateCaptionDocument(
 
 /** Structural validation only: historical evidence may legitimately be stale. */
 export function isCaptionTranscriptSourceV1(value: unknown): value is CaptionTranscriptSourceV1 {
-  if (!isRecord(value) || !isJsonValue(value) || (value.version !== 1 && value.version !== 2) || value.sourceBytes !== 'unverified') return false;
-  if ((value.version === 1 && value.fragments !== undefined) ||
-      (value.version === 2 && (!Array.isArray(value.fragments) || value.fragments.length < 1 || value.fragments.length > 256))) return false;
-  if (![value.editorProjectId, value.timelineProjectId, value.visualProjectId, value.controlPlaneProjectId, value.compositionId, value.documentId, value.language].every(isNonEmptyString)) return false;
+  if (
+    !isRecord(value) ||
+    !isJsonValue(value) ||
+    (value.version !== 1 && value.version !== 2) ||
+    value.sourceBytes !== 'unverified'
+  )
+    return false;
+  if (
+    (value.version === 1 && value.fragments !== undefined) ||
+    (value.version === 2 &&
+      (!Array.isArray(value.fragments) ||
+        value.fragments.length < 1 ||
+        value.fragments.length > 256))
+  )
+    return false;
+  if (
+    ![
+      value.editorProjectId,
+      value.timelineProjectId,
+      value.visualProjectId,
+      value.controlPlaneProjectId,
+      value.compositionId,
+      value.documentId,
+      value.language,
+    ].every(isNonEmptyString)
+  )
+    return false;
   if (value.workerSource !== undefined) {
     const source = value.workerSource;
-    if (!isRecord(source) || source.version !== 1 || !isNonEmptyString(source.jobId) ||
-        !isNonEmptyString(source.assetId) || typeof source.sha256 !== 'string' ||
-        !/^[a-f0-9]{64}$/.test(source.sha256) || !isPositiveInteger(source.bytes)) return false;
+    if (
+      !isRecord(source) ||
+      source.version !== 1 ||
+      !isNonEmptyString(source.jobId) ||
+      !isNonEmptyString(source.assetId) ||
+      typeof source.sha256 !== 'string' ||
+      !/^[a-f0-9]{64}$/.test(source.sha256) ||
+      !isPositiveInteger(source.bytes)
+    )
+      return false;
   }
   if (!isRecord(value.media) || !isRecord(value.caption)) return false;
   const { media, caption } = value;
-  if (!isNonEmptyString(media.trackId) || !isRecord(media.clip) || !isRecord(media.asset)) return false;
-  if (!isNonEmptyString(caption.visualTrackId) || !isNonEmptyString(caption.timelineTrackId) ||
-      !isRecord(caption.visualClip) || !isRecord(caption.timelineClip)) return false;
+  if (!isNonEmptyString(media.trackId) || !isRecord(media.clip) || !isRecord(media.asset))
+    return false;
+  if (
+    !isNonEmptyString(caption.visualTrackId) ||
+    !isNonEmptyString(caption.timelineTrackId) ||
+    !isRecord(caption.visualClip) ||
+    !isRecord(caption.timelineClip)
+  )
+    return false;
   const clip = media.clip;
   const visualClip = caption.visualClip;
   const timelineClip = caption.timelineClip;
   const asset = media.asset;
   const rate = clip.playbackRate === undefined ? 1 : clip.playbackRate;
-  if (clip.kind !== 'video' || !isNonEmptyString(clip.id) || !isNonEmptyString(clip.assetId) ||
-      !isNonNegativeSafeInteger(clip.startUs) || !isPositiveInteger(clip.durationUs) ||
-      !isNonNegativeSafeInteger(clip.sourceInUs) || typeof rate !== 'number' || !isValidPlaybackRate(rate) || rate === 0 ||
-      clip.reversed === true || (clip.reversed !== undefined && clip.reversed !== false) || clip.timeRemap !== undefined ||
-      !isPositiveInteger(media.sourceEndUs) || media.sourceEndUs !== Math.round(clip.sourceInUs + clip.durationUs * rate) ||
-      media.sourceEndUs <= clip.sourceInUs || !Number.isSafeInteger(clip.startUs + clip.durationUs)) return false;
-  if ((value.workerSource !== undefined && (value.workerSource as { assetId: string }).assetId !== clip.assetId) ||
-      asset.id !== clip.assetId || (asset.kind !== 'video' && asset.kind !== 'audio') ||
-      (asset.sha256 !== undefined && (typeof asset.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(asset.sha256))) ||
-      (asset.bytes !== undefined && !isPositiveInteger(asset.bytes)) ||
-      (asset.originalIdentity !== undefined && (!isRecord(asset.originalIdentity) || asset.originalIdentity.state !== 'unresolved-import' ||
-        !isUnresolvedImportAssetId(clip.assetId)))) return false;
-  if (visualClip.kind !== 'caption' || !isNonEmptyString(visualClip.id) || visualClip.captionDocumentId !== value.documentId ||
-      !isNonNegativeSafeInteger(visualClip.startUs) || !isPositiveInteger(visualClip.durationUs) ||
-      !Number.isSafeInteger(visualClip.startUs + visualClip.durationUs) ||
-      timelineClip.kind !== 'video' || timelineClip.id !== visualClip.id ||
-      timelineClip.startUs !== visualClip.startUs || timelineClip.durationUs !== visualClip.durationUs ||
-      timelineClip.assetId !== 'joy-caption-layer' || timelineClip.sourceInUs !== 0 ||
-      (timelineClip.playbackRate !== undefined && timelineClip.playbackRate !== 1) ||
-      (timelineClip.reversed !== undefined && timelineClip.reversed !== false) || timelineClip.timeRemap !== undefined) return false;
-  if (!isRecord(value.sourceWords) || !isRecord(value.placedWords) || !Array.isArray(value.placedSegments) || !Array.isArray(value.speakers)) return false;
+  if (
+    clip.kind !== 'video' ||
+    !isNonEmptyString(clip.id) ||
+    !isNonEmptyString(clip.assetId) ||
+    !isNonNegativeSafeInteger(clip.startUs) ||
+    !isPositiveInteger(clip.durationUs) ||
+    !isNonNegativeSafeInteger(clip.sourceInUs) ||
+    typeof rate !== 'number' ||
+    !isValidPlaybackRate(rate) ||
+    rate === 0 ||
+    clip.reversed === true ||
+    (clip.reversed !== undefined && clip.reversed !== false) ||
+    clip.timeRemap !== undefined ||
+    !isPositiveInteger(media.sourceEndUs) ||
+    media.sourceEndUs !== Math.round(clip.sourceInUs + clip.durationUs * rate) ||
+    media.sourceEndUs <= clip.sourceInUs ||
+    !Number.isSafeInteger(clip.startUs + clip.durationUs)
+  )
+    return false;
+  if (
+    (value.workerSource !== undefined &&
+      (value.workerSource as { assetId: string }).assetId !== clip.assetId) ||
+    asset.id !== clip.assetId ||
+    (asset.kind !== 'video' && asset.kind !== 'audio') ||
+    (asset.sha256 !== undefined &&
+      (typeof asset.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(asset.sha256))) ||
+    (asset.bytes !== undefined && !isPositiveInteger(asset.bytes)) ||
+    (asset.originalIdentity !== undefined &&
+      (!isRecord(asset.originalIdentity) ||
+        asset.originalIdentity.state !== 'unresolved-import' ||
+        !isUnresolvedImportAssetId(clip.assetId)))
+  )
+    return false;
+  if (
+    visualClip.kind !== 'caption' ||
+    !isNonEmptyString(visualClip.id) ||
+    visualClip.captionDocumentId !== value.documentId ||
+    !isNonNegativeSafeInteger(visualClip.startUs) ||
+    !isPositiveInteger(visualClip.durationUs) ||
+    !Number.isSafeInteger(visualClip.startUs + visualClip.durationUs) ||
+    timelineClip.kind !== 'video' ||
+    timelineClip.id !== visualClip.id ||
+    timelineClip.startUs !== visualClip.startUs ||
+    timelineClip.durationUs !== visualClip.durationUs ||
+    timelineClip.assetId !== 'joy-caption-layer' ||
+    timelineClip.sourceInUs !== 0 ||
+    (timelineClip.playbackRate !== undefined && timelineClip.playbackRate !== 1) ||
+    (timelineClip.reversed !== undefined && timelineClip.reversed !== false) ||
+    timelineClip.timeRemap !== undefined
+  )
+    return false;
+  if (
+    !isRecord(value.sourceWords) ||
+    !isRecord(value.placedWords) ||
+    !Array.isArray(value.placedSegments) ||
+    !Array.isArray(value.speakers)
+  )
+    return false;
 
   // Reuse the ordinary caption validator without recursively inspecting an association.
   const snapshotDiagnostics: ProjectDiagnostic[] = [];
-  const base = { id: value.documentId, language: value.language, direction: 'auto', speakers: value.speakers };
-  validateCaptionDocument({ ...base, words: value.sourceWords, segments: [] }, '', snapshotDiagnostics);
-  validateCaptionDocument({ ...base, words: value.placedWords, segments: value.placedSegments }, '', snapshotDiagnostics);
+  const base = {
+    id: value.documentId,
+    language: value.language,
+    direction: 'auto',
+    speakers: value.speakers,
+  };
+  validateCaptionDocument(
+    { ...base, words: value.sourceWords, segments: [] },
+    '',
+    snapshotDiagnostics,
+  );
+  validateCaptionDocument(
+    { ...base, words: value.placedWords, segments: value.placedSegments },
+    '',
+    snapshotDiagnostics,
+  );
   if (snapshotDiagnostics.length > 0) return false;
   const ids = Object.keys(value.sourceWords);
   if (ids.length !== Object.keys(value.placedWords).length) return false;
   if (value.version === 2) {
     if (rate !== 1 || !Array.isArray(value.fragments)) return false;
     const firstFragment = value.fragments[0];
-    if (!isRecord(firstFragment) || firstFragment.id !== clip.id || firstFragment.sourceInUs !== clip.sourceInUs) return false;
+    if (
+      !isRecord(firstFragment) ||
+      firstFragment.id !== clip.id ||
+      firstFragment.sourceInUs !== clip.sourceInUs
+    )
+      return false;
     let timelineEnd = clip.startUs as number;
     let sourceEnd = clip.sourceInUs as number;
     const seen = new Set<string>();
     for (const fragment of value.fragments) {
-      if (!isRecord(fragment) || fragment.kind !== 'video' || !isNonEmptyString(fragment.id) || seen.has(fragment.id) ||
-          fragment.assetId !== clip.assetId || !isNonNegativeSafeInteger(fragment.startUs) || fragment.startUs !== timelineEnd ||
-          !isPositiveInteger(fragment.durationUs) || !isNonNegativeSafeInteger(fragment.sourceInUs) || fragment.sourceInUs < sourceEnd ||
-          (fragment.playbackRate !== undefined && fragment.playbackRate !== 1) ||
-          (fragment.reversed !== undefined && fragment.reversed !== false) || fragment.timeRemap !== undefined ||
-          !Number.isSafeInteger(fragment.startUs + fragment.durationUs) || !Number.isSafeInteger(fragment.sourceInUs + fragment.durationUs) ||
-          fragment.sourceInUs + fragment.durationUs > media.sourceEndUs) return false;
+      if (
+        !isRecord(fragment) ||
+        fragment.kind !== 'video' ||
+        !isNonEmptyString(fragment.id) ||
+        seen.has(fragment.id) ||
+        fragment.assetId !== clip.assetId ||
+        !isNonNegativeSafeInteger(fragment.startUs) ||
+        fragment.startUs !== timelineEnd ||
+        !isPositiveInteger(fragment.durationUs) ||
+        !isNonNegativeSafeInteger(fragment.sourceInUs) ||
+        fragment.sourceInUs < sourceEnd ||
+        (fragment.playbackRate !== undefined && fragment.playbackRate !== 1) ||
+        (fragment.reversed !== undefined && fragment.reversed !== false) ||
+        fragment.timeRemap !== undefined ||
+        !Number.isSafeInteger(fragment.startUs + fragment.durationUs) ||
+        !Number.isSafeInteger(fragment.sourceInUs + fragment.durationUs) ||
+        fragment.sourceInUs + fragment.durationUs > media.sourceEndUs
+      )
+        return false;
       seen.add(fragment.id);
       timelineEnd = fragment.startUs + fragment.durationUs;
       sourceEnd = fragment.sourceInUs + fragment.durationUs;
@@ -1502,50 +1709,97 @@ export function isCaptionTranscriptSourceV1(value: unknown): value is CaptionTra
     for (const id of ids) {
       const original = value.sourceWords[id];
       const placed = value.placedWords[id];
-      if (!isRecord(original) || !isRecord(placed) || !isNonNegativeSafeInteger(original.startUs) || !isNonNegativeSafeInteger(original.endUs)) return false;
+      if (
+        !isRecord(original) ||
+        !isRecord(placed) ||
+        !isNonNegativeSafeInteger(original.startUs) ||
+        !isNonNegativeSafeInteger(original.endUs)
+      )
+        return false;
       const start = Math.max(original.startUs, clip.sourceInUs);
       const end = Math.min(original.endUs, media.sourceEndUs);
       if (end <= start) return false;
-      const index = value.fragments.findIndex((fragment) => isRecord(fragment) && typeof fragment.sourceInUs === 'number' &&
-        typeof fragment.durationUs === 'number' && start >= fragment.sourceInUs && start < fragment.sourceInUs + fragment.durationUs);
+      const index = value.fragments.findIndex(
+        (fragment) =>
+          isRecord(fragment) &&
+          typeof fragment.sourceInUs === 'number' &&
+          typeof fragment.durationUs === 'number' &&
+          start >= fragment.sourceInUs &&
+          start < fragment.sourceInUs + fragment.durationUs,
+      );
       if (index < 0 || !isRecord(value.fragments[index])) return false;
       const fragment = value.fragments[index] as Record<string, number>;
       let covered = fragment.sourceInUs! + fragment.durationUs!;
       let cursor = index;
       while (covered < end) {
         const next = value.fragments[++cursor];
-        if (!isRecord(next) || next.sourceInUs !== covered || typeof next.durationUs !== 'number') return false;
+        if (!isRecord(next) || next.sourceInUs !== covered || typeof next.durationUs !== 'number')
+          return false;
         covered += next.durationUs;
       }
-      const mappedStart = fragment.startUs! - (visualClip.startUs as number) + start - fragment.sourceInUs!;
+      const mappedStart =
+        fragment.startUs! - (visualClip.startUs as number) + start - fragment.sourceInUs!;
       const mappedEnd = mappedStart + end - start;
-      if (placed.startUs !== mappedStart || placed.endUs !== mappedEnd || mappedStart < 0 || mappedEnd > visualClip.durationUs ||
-          !sameJson({ ...original, startUs: mappedStart, endUs: mappedEnd }, placed)) return false;
+      if (
+        placed.startUs !== mappedStart ||
+        placed.endUs !== mappedEnd ||
+        mappedStart < 0 ||
+        mappedEnd > visualClip.durationUs ||
+        !sameJson({ ...original, startUs: mappedStart, endUs: mappedEnd }, placed)
+      )
+        return false;
     }
-    const used = value.placedSegments.flatMap((segment) => isRecord(segment) && Array.isArray(segment.wordIds) ? segment.wordIds : []);
-    return used.length === ids.length && new Set(used).size === ids.length && used.every((id) => typeof id === 'string' && Object.hasOwn(value.sourceWords as object, id));
+    const used = value.placedSegments.flatMap((segment) =>
+      isRecord(segment) && Array.isArray(segment.wordIds) ? segment.wordIds : [],
+    );
+    return (
+      used.length === ids.length &&
+      new Set(used).size === ids.length &&
+      used.every((id) => typeof id === 'string' && Object.hasOwn(value.sourceWords as object, id))
+    );
   }
   const offset = clip.startUs - visualClip.startUs;
   for (const id of ids) {
     const source = value.sourceWords[id];
     const placed = value.placedWords[id];
-    if (!isRecord(source) || !isRecord(placed) ||
-        !isNonNegativeSafeInteger(source.startUs) || !isNonNegativeSafeInteger(source.endUs)) return false;
+    if (
+      !isRecord(source) ||
+      !isRecord(placed) ||
+      !isNonNegativeSafeInteger(source.startUs) ||
+      !isNonNegativeSafeInteger(source.endUs)
+    )
+      return false;
     const start = Math.max(source.startUs, clip.sourceInUs);
     const end = Math.min(source.endUs, media.sourceEndUs);
-    if (end <= start || placed.startUs !== Math.round(offset + (start - clip.sourceInUs) / rate) ||
-        placed.endUs !== Math.round(offset + (end - clip.sourceInUs) / rate) ||
-        !isNonNegativeSafeInteger(placed.endUs) || placed.endUs > visualClip.durationUs ||
-        !sameJson({ ...source, startUs: placed.startUs, endUs: placed.endUs }, placed)) return false;
+    if (
+      end <= start ||
+      placed.startUs !== Math.round(offset + (start - clip.sourceInUs) / rate) ||
+      placed.endUs !== Math.round(offset + (end - clip.sourceInUs) / rate) ||
+      !isNonNegativeSafeInteger(placed.endUs) ||
+      placed.endUs > visualClip.durationUs ||
+      !sameJson({ ...source, startUs: placed.startUs, endUs: placed.endUs }, placed)
+    )
+      return false;
   }
-  const used = value.placedSegments.flatMap((segment) => isRecord(segment) && Array.isArray(segment.wordIds) ? segment.wordIds : []);
-  return used.length === ids.length && new Set(used).size === ids.length && used.every((id) => typeof id === 'string' && Object.hasOwn(value.sourceWords as object, id));
+  const used = value.placedSegments.flatMap((segment) =>
+    isRecord(segment) && Array.isArray(segment.wordIds) ? segment.wordIds : [],
+  );
+  return (
+    used.length === ids.length &&
+    new Set(used).size === ids.length &&
+    used.every((id) => typeof id === 'string' && Object.hasOwn(value.sourceWords as object, id))
+  );
 }
 
 function sameJson(left: unknown, right: unknown): boolean {
   const canonical = (value: unknown): unknown => {
     if (Array.isArray(value)) return value.map(canonical);
-    if (isRecord(value)) return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])]));
+    if (isRecord(value))
+      return Object.fromEntries(
+        Object.keys(value)
+          .sort()
+          .map((key) => [key, canonical(value[key])]),
+      );
     return value;
   };
   return JSON.stringify(canonical(left)) === JSON.stringify(canonical(right));
@@ -1805,7 +2059,12 @@ function validateVisualObject(
       );
     } else {
       if (value.textDocument !== undefined)
-        validateTextDocument(value.textDocument, `${path}.textDocument`, diagnostics, projectFontFamilies);
+        validateTextDocument(
+          value.textDocument,
+          `${path}.textDocument`,
+          diagnostics,
+          projectFontFamilies,
+        );
       if (value.textStyle !== undefined)
         validateTextStyle(value.textStyle, `${path}.textStyle`, diagnostics, projectFontFamilies);
     }
@@ -1846,9 +2105,15 @@ function validateTextDocument(
         diagnostics.push(
           diagnostic('PROJECT_SCHEMA_V1_TEXT', 'text runs require string text', path),
         );
-      else if (isRecord(run.style) && typeof run.style.fontFamily === 'string' &&
-          run.style.fontFamily.startsWith('joy-project-') && !projectFontFamilies.has(run.style.fontFamily)) {
-        diagnostics.push(diagnostic('PROJECT_SCHEMA_V1_TEXT', 'project font is not declared', path));
+      else if (
+        isRecord(run.style) &&
+        typeof run.style.fontFamily === 'string' &&
+        run.style.fontFamily.startsWith('joy-project-') &&
+        !projectFontFamilies.has(run.style.fontFamily)
+      ) {
+        diagnostics.push(
+          diagnostic('PROJECT_SCHEMA_V1_TEXT', 'project font is not declared', path),
+        );
       }
     }
   }
@@ -1868,8 +2133,12 @@ function isValidGradientAnchors(fill: Record<string, unknown>): boolean {
   return point(fill.start) && point(fill.end);
 }
 
-function validateTextStyle(value: unknown, path: string, diagnostics: ProjectDiagnostic[],
-  projectFontFamilies: ReadonlySet<string>): void {
+function validateTextStyle(
+  value: unknown,
+  path: string,
+  diagnostics: ProjectDiagnostic[],
+  projectFontFamilies: ReadonlySet<string>,
+): void {
   if (
     !isRecord(value) ||
     (!isContentFontFamily(value.fontFamily) &&

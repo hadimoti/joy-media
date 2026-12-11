@@ -9,7 +9,8 @@ describe('Dockview workspace separator surface', () => {
     expect(workspace).toBeDefined();
     expect(workspace).toContain('--dv-separator-border: var(--joy-bg-app);');
     expect(workspace).toContain('background: var(--joy-bg-app);');
-    expect(css).toContain('--joy-shell-gap: 6px;');
+    expect(css).toContain('--space-1: 4px;');
+    expect(css).toContain('--joy-shell-gap: var(--space-1);');
     expect(css).toContain('border: var(--joy-shell-gap) solid var(--joy-bg-app);');
   });
 });

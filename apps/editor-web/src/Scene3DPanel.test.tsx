@@ -172,7 +172,9 @@ describe('Scene3DPanel', () => {
     );
     let completeCapture: ((blob: Blob | null) => void) | undefined;
     vi.spyOn(HTMLCanvasElement.prototype, 'toBlob')
-      .mockImplementationOnce((callback) => { completeCapture = callback; })
+      .mockImplementationOnce((callback) => {
+        completeCapture = callback;
+      })
       .mockImplementation((callback) => callback(new Blob(['png'])));
     document.body.append(container);
     root = createRoot(container);
@@ -260,15 +262,24 @@ describe('Scene3DPanel', () => {
     addToTimeline.mockImplementationOnce(async (asset) => {
       buildThreeDRenderLayerInsertion({
         timeline: seed.timeline,
-        project: { ...seed.visual, pluginData: { ...seed.visual.pluginData,
-          'joy.3d.v1': { synthetic: savedScene } } },
+        project: {
+          ...seed.visual,
+          pluginData: { ...seed.visual.pluginData, 'joy.3d.v1': { synthetic: savedScene } },
+        },
         playheadUs: 0,
         token: 'collision',
-        asset: { assetId: asset.assetId, displayName: asset.displayName, bytes: asset.blob.size,
-          mimeType: 'image/png', scene: asset.scene },
+        asset: {
+          assetId: asset.assetId,
+          displayName: asset.displayName,
+          bytes: asset.blob.size,
+          mimeType: 'image/png',
+          scene: asset.scene,
+        },
       });
     });
-    await act(async () => { add.click(); });
+    await act(async () => {
+      add.click();
+    });
     expect(container.querySelector('.joy-code-3d-status')?.textContent).toMatch(/already.*import/i);
 
     const input = container.querySelector<HTMLInputElement>('input[type="file"]')!;
@@ -280,9 +291,13 @@ describe('Scene3DPanel', () => {
       input.dispatchEvent(new Event('change', { bubbles: true }));
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
     expect(add.disabled).toBe(false);
-    await act(async () => { add.click(); });
+    await act(async () => {
+      add.click();
+    });
     const reimported = addToTimeline.mock.calls.at(-1)![0].scene;
     expect(reimported.sceneId).not.toBe('synthetic');
     expect(reimported.sourceRefs).toEqual(['3d-allocation/0-new.glb']);
@@ -373,7 +388,9 @@ describe('Scene3DPanel', () => {
     });
 
     // Rename cube with Persian RTL title while shell stays LTR
-    const nameInput = container!.querySelector<HTMLInputElement>('[aria-label="Selected node name"]')!;
+    const nameInput = container!.querySelector<HTMLInputElement>(
+      '[aria-label="Selected node name"]',
+    )!;
     expect(nameInput.getAttribute('dir')).toBe('auto');
     await changeInput('Selected node name', 'مکعب اصلی');
 
@@ -392,7 +409,9 @@ describe('Scene3DPanel', () => {
       container!.querySelector<HTMLButtonElement>('[aria-label="Rotate gizmo"]')!.click();
     });
     expect(
-      container!.querySelector<HTMLButtonElement>('[aria-label="Rotate gizmo"]')?.getAttribute('aria-pressed'),
+      container!
+        .querySelector<HTMLButtonElement>('[aria-label="Rotate gizmo"]')
+        ?.getAttribute('aria-pressed'),
     ).toBe('true');
 
     // BL1: Create numeric cylinder (0.5 / 1.2 / height=3 / segs=16)
@@ -504,9 +523,13 @@ describe('Scene3DPanel', () => {
     // Undo / Redo verification on original session
     expect(session.canUndo).toBe(true);
     session.undo(); // undoes ambient intensity 0.9 -> 0.6
-    expect(session.visualProject.sceneDocuments![sceneId]!.nodes['ambient-light']?.light?.intensity).toBeCloseTo(0.6, 3);
+    expect(
+      session.visualProject.sceneDocuments![sceneId]!.nodes['ambient-light']?.light?.intensity,
+    ).toBeCloseTo(0.6, 3);
     session.redo();
-    expect(session.visualProject.sceneDocuments![sceneId]!.nodes['ambient-light']?.light?.intensity).toBeCloseTo(0.9, 3);
+    expect(
+      session.visualProject.sceneDocuments![sceneId]!.nodes['ambient-light']?.light?.intensity,
+    ).toBeCloseTo(0.9, 3);
   });
 
   it('matches Three.js SkinnedMesh world vertex positions against CPU LBS rasterizer (< 1e-4) across walk, idle, and gesture takes', () => {

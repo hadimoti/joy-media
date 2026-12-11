@@ -61,7 +61,14 @@ import { hasClipOwnedStillController } from './media-observation/clip-owned-stil
 import type { TimelineTrackView, TimelineViewport } from '@joy-media/timeline-engine';
 import { exportFrameCount, validateH264ExportDimensions } from '@joy-media/job-protocol';
 import { frameStartUs } from '@joy-media/project-schema';
-import { markedExportDependencies, markedExportOwnerMatches, markedFrameTime, planStudioMarkedExport, type MarkedExportOwner, type StudioMarkedRange } from './studio-marked-export.js';
+import {
+  markedExportDependencies,
+  markedExportOwnerMatches,
+  markedFrameTime,
+  planStudioMarkedExport,
+  type MarkedExportOwner,
+  type StudioMarkedRange,
+} from './studio-marked-export.js';
 import { runSelectedRangeQueue, selectedRootExportRanges } from './studio-selection-export.js';
 import type {
   CommandTransaction,
@@ -92,8 +99,15 @@ import { sessionProviderFor } from './joy-agent/provider-call.js';
 import { sourceTimeForTransitionSample } from './transition-source-time.js';
 import { seekUsForSource, type SeekFrameTiming } from './export-seek-target.js';
 import { markOverridesFromCommittedKeys } from './joy-agent/look-instance-operations.js';
-import { assertVisualObjectOwnerLocks, type VisualObjectTransaction } from '@joy-media/property-system';
-import { buildMediaFitTransaction, drawnAssetId, mediaFitSelection } from './media-fit-transform.js';
+import {
+  assertVisualObjectOwnerLocks,
+  type VisualObjectTransaction,
+} from '@joy-media/property-system';
+import {
+  buildMediaFitTransaction,
+  drawnAssetId,
+  mediaFitSelection,
+} from './media-fit-transform.js';
 import {
   evaluateCameraExpressionTransform,
   evaluateAudioBusAtTime,
@@ -353,7 +367,11 @@ import {
   type DroppedFilesTarget,
 } from './timeline-media-import.js';
 import { buildTimelineElementDocument } from './place-timeline-element.js';
-import { nextProfessionalTrackId, professionalTrackLabel, timelinePlaybackTracks } from './timeline-track-family.js';
+import {
+  nextProfessionalTrackId,
+  professionalTrackLabel,
+  timelinePlaybackTracks,
+} from './timeline-track-family.js';
 import { clipNameFromMedia, clipNameWithoutExtension } from './media-label.js';
 import { findFirstPartyScene } from '@joy-media/html-scene-runtime/first-party';
 import { nextTimelineMarkerId, nextTimelineMarkerLabel } from './timeline-marker-id.js';
@@ -499,15 +517,20 @@ import {
   loadAudioStateFromProject,
   withProjectAudio,
 } from './audio-session.js';
-import { AUDIO_LANE_MAX_VOICE_BYTES, AudioLaneMonitor, type AudioLaneMonitorInput } from './audio-lane-monitor.js';
+import {
+  AUDIO_LANE_MAX_VOICE_BYTES,
+  AudioLaneMonitor,
+  type AudioLaneMonitorInput,
+} from './audio-lane-monitor.js';
 import { audioOnlyPlacements, audioOnlySegment } from './audio-only-playback.js';
-import { connectPreviewMixSource, createPreviewMeteredOutput, createPreviewMixBus } from './preview-mix-bus.js';
+import {
+  connectPreviewMixSource,
+  createPreviewMeteredOutput,
+  createPreviewMixBus,
+} from './preview-mix-bus.js';
 import { PreviewMasterLimiter, type PreviewLimiterStatus } from './preview-master-limiter.js';
 import masterLimiterWorkletUrl from '../../../packages/audio-core/src/master-limiter-worklet.ts?worker&url';
-import {
-  clipAudioAudibleBySolo,
-  hasEligibleAudioClipSolo,
-} from './audio-solo-eligibility.js';
+import { clipAudioAudibleBySolo, hasEligibleAudioClipSolo } from './audio-solo-eligibility.js';
 import { createExportOccurrenceAudioBindings } from './export-occurrence-audio.js';
 import type { AudioState } from '@joy-media/commands';
 import { renderOfflineAudio } from '@joy-media/audio-core/offline';
@@ -668,7 +691,12 @@ import {
   nextVisibleDockPanel,
   saveViewMode,
 } from './dock-layout.js';
-import { SHORTCUT_STORAGE_KEY, parseShortcutOverrides, resolveCustomShortcut, type ShortcutOverrides } from './custom-shortcuts.js';
+import {
+  SHORTCUT_STORAGE_KEY,
+  parseShortcutOverrides,
+  resolveCustomShortcut,
+  type ShortcutOverrides,
+} from './custom-shortcuts.js';
 import { panelLabel, panelTabIconUrl } from './panel-tab-icons.js';
 import { PanelShell } from './PanelShell.js';
 import {
@@ -3003,18 +3031,21 @@ function EditorWorkspace({
     lease?.dispose();
   }, []);
   const playbackOperationRef = useRef(
-    new PlaybackOperationGate<{
-      readonly clip: RootTimelineVideoClip;
-      readonly mode: LivePlaybackMode;
-      readonly video: HTMLVideoElement;
-      readonly sourceUrl: string;
-    } | {
-      readonly mode: 'audio-only';
-      readonly context: AudioContext;
-      readonly contextStart: number;
-      readonly playheadUs: number;
-      readonly endUs: number;
-    }>(),
+    new PlaybackOperationGate<
+      | {
+          readonly clip: RootTimelineVideoClip;
+          readonly mode: LivePlaybackMode;
+          readonly video: HTMLVideoElement;
+          readonly sourceUrl: string;
+        }
+      | {
+          readonly mode: 'audio-only';
+          readonly context: AudioContext;
+          readonly contextStart: number;
+          readonly playheadUs: number;
+          readonly endUs: number;
+        }
+    >(),
   );
   /** Shared by Timeline + Dual Lens Time View so clip widths stay one layout. */
   const [timelineViewport, setTimelineViewport] = useState<TimelineViewport>({
@@ -3041,7 +3072,9 @@ function EditorWorkspace({
   const [wordTrimError, setWordTrimError] = useState<string>();
   const speechModelStatus = useSpeechModelStatus(mediaControlPlaneClient, projectId);
   const transcriptionControllerRef = useRef<AbortController | undefined>(undefined);
-  const transcriptAuthorityRef = useRef(new Map<string, { session: typeof session; projectId: string; associations: Set<string> }>());
+  const transcriptAuthorityRef = useRef(
+    new Map<string, { session: typeof session; projectId: string; associations: Set<string> }>(),
+  );
   const wordTrimBusyRef = useRef(false);
   useEffect(() => {
     transcriptionControllerRef.current?.abort();
@@ -3051,7 +3084,9 @@ function EditorWorkspace({
   const [exporting, setExporting] = useState(false);
   const [normalizeExportLoudness, setNormalizeExportLoudness] = useState(false);
   const [exportVideoFormat, setExportVideoFormat] = useState<'h264' | 'hevc' | 'vp9'>('h264');
-  const [exportFrameRateChoice, setExportFrameRateChoice] = useState<'preset' | 'project' | 'ntsc'>('preset');
+  const [exportFrameRateChoice, setExportFrameRateChoice] = useState<'preset' | 'project' | 'ntsc'>(
+    'preset',
+  );
   const [exportMarkedRange, setExportMarkedRange] = useState(false);
   const [exportSelectedRanges, setExportSelectedRanges] = useState(false);
   const selectionBatchRef = useRef<SelectionExportBatch | undefined>(undefined);
@@ -3309,11 +3344,19 @@ function EditorWorkspace({
   >([]);
   const [keyboardShortcutsOpen, setKeyboardShortcutsOpen] = useState(false);
   const [shortcutOverrides, setShortcutOverrides] = useState<ShortcutOverrides>(() => {
-    try { return parseShortcutOverrides(localStorage.getItem(SHORTCUT_STORAGE_KEY)); } catch { return {}; }
+    try {
+      return parseShortcutOverrides(localStorage.getItem(SHORTCUT_STORAGE_KEY));
+    } catch {
+      return {};
+    }
   });
   const changeShortcutOverrides = (next: ShortcutOverrides) => {
     setShortcutOverrides(next);
-    try { localStorage.setItem(SHORTCUT_STORAGE_KEY, JSON.stringify(next)); } catch { /* Storage may be unavailable. */ }
+    try {
+      localStorage.setItem(SHORTCUT_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      /* Storage may be unavailable. */
+    }
   };
   const shellDirection = 'ltr';
   // The editor's portals are attached to body. Keep their reading direction
@@ -3540,7 +3583,8 @@ function EditorWorkspace({
   const previewOutputRef = useRef<GainNode | null>(null);
   const previewMasterLimiterRef = useRef<PreviewMasterLimiter | null>(null);
   const previewLimiterSettingRef = useRef<AudioState['buses'][number]['masterLimiter']>(undefined);
-  const [previewLimiterStatus, setPreviewLimiterStatus] = useState<PreviewLimiterStatus>('disabled');
+  const [previewLimiterStatus, setPreviewLimiterStatus] =
+    useState<PreviewLimiterStatus>('disabled');
   const audioLaneMonitorRef = useRef<AudioLaneMonitor | null>(null);
   if (audioLaneMonitorRef.current === null) audioLaneMonitorRef.current = new AudioLaneMonitor();
   const previewAudioSourceRef = useRef<MediaElementAudioSourceNode | null>(null);
@@ -3550,8 +3594,15 @@ function EditorWorkspace({
   // Tap for the Monitor's level meter (T-M10); it only reads, never changes the output.
   const previewMeterAnalyserRef = useRef<AnalyserNode | null>(null);
   const readPreviewMeterAnalyser = useCallback(() => previewMeterAnalyserRef.current, []);
-  const readAudioTrackAnalyser = useCallback((compositionId: string, trackId: string) => audioLaneMonitorRef.current?.readTrackAnalyser(compositionId, trackId), []);
-  const readAudioLaneAnalyser = useCallback((clipId: string) => audioLaneMonitorRef.current?.readClipAnalyser(clipId), []);
+  const readAudioTrackAnalyser = useCallback(
+    (compositionId: string, trackId: string) =>
+      audioLaneMonitorRef.current?.readTrackAnalyser(compositionId, trackId),
+    [],
+  );
+  const readAudioLaneAnalyser = useCallback(
+    (clipId: string) => audioLaneMonitorRef.current?.readClipAnalyser(clipId),
+    [],
+  );
   const replacementGainNodeRef = useRef<GainNode | null>(null);
   const replacementPanNodeRef = useRef<StereoPannerNode | null>(null);
   const previewAudioDisposeTimerRef = useRef<number | undefined>(undefined);
@@ -3579,7 +3630,12 @@ function EditorWorkspace({
     const mixBus = previewMixBusRef.current;
     if (previewMasterLimiterRef.current === null) {
       previewMasterLimiterRef.current = new PreviewMasterLimiter(
-        audioContext, mixBus, masterLimiterWorkletUrl, setPreviewLimiterStatus, undefined, previewOutputRef.current,
+        audioContext,
+        mixBus,
+        masterLimiterWorkletUrl,
+        setPreviewLimiterStatus,
+        undefined,
+        previewOutputRef.current,
       );
       previewMasterLimiterRef.current.set(previewLimiterSettingRef.current);
     }
@@ -3648,7 +3704,8 @@ function EditorWorkspace({
     };
   }, [disposePreviewAudioGraph]);
 
-  const masterLimiter = (audioState.buses.find((bus) => bus.id === 'master') ?? audioState.buses[0])?.masterLimiter;
+  const masterLimiter = (audioState.buses.find((bus) => bus.id === 'master') ?? audioState.buses[0])
+    ?.masterLimiter;
   const limiterEnabled = masterLimiter?.enabled === true;
   const limiterCeiling = masterLimiter?.ceiling;
   const limiterReleaseUs = masterLimiter?.releaseUs;
@@ -4091,17 +4148,25 @@ function EditorWorkspace({
   useEffect(() => {
     let current = true;
     setCodecVerifierAvailable({ hevc: false, vp9: false });
-    const size = resolveExportSettings(exportPreset, { width: exportCanvas.width, height: exportCanvas.height });
-    void Promise.all([canVerifyDeliveryCodec('hevc', size.width, size.height),
-      canVerifyDeliveryCodec('vp9', size.width, size.height)]).then(([hevc, vp9]) => {
+    const size = resolveExportSettings(exportPreset, {
+      width: exportCanvas.width,
+      height: exportCanvas.height,
+    });
+    void Promise.all([
+      canVerifyDeliveryCodec('hevc', size.width, size.height),
+      canVerifyDeliveryCodec('vp9', size.width, size.height),
+    ]).then(([hevc, vp9]) => {
       if (current) setCodecVerifierAvailable({ hevc, vp9 });
     });
-    return () => { current = false; };
+    return () => {
+      current = false;
+    };
   }, [exportPreset, exportCanvas.width, exportCanvas.height]);
   const formatReadout = canvasFormatReadout(exportCanvas, exportPreset);
-  const codecWarning = exportVideoFormat !== 'h264' && !codecVerifierAvailable[exportVideoFormat]
-    ? `${exportVideoFormat.toUpperCase()} verification is unavailable or still being checked for this size.`
-    : undefined;
+  const codecWarning =
+    exportVideoFormat !== 'h264' && !codecVerifierAvailable[exportVideoFormat]
+      ? `${exportVideoFormat.toUpperCase()} verification is unavailable or still being checked for this size.`
+      : undefined;
   const exportPresetWarning =
     exportPresetMismatch === undefined
       ? undefined
@@ -4198,10 +4263,11 @@ function EditorWorkspace({
       const gain =
         (master?.mute ? 0 : (master?.gain ?? 1)) * (clipAudible ? (clipConfig?.gain ?? 1) : 0);
       const pan = Math.max(-1, Math.min(1, (master?.pan ?? 0) + (clipConfig?.pan ?? 0)));
-      const replacementActive = proxyAudioActiveRef.current || (
-        activeVideoClip !== undefined &&
-        clipConfig?.sourceAssetId !== undefined &&
-        clipConfig.sourceAssetId !== activeVideoClip.assetId);
+      const replacementActive =
+        proxyAudioActiveRef.current ||
+        (activeVideoClip !== undefined &&
+          clipConfig?.sourceAssetId !== undefined &&
+          clipConfig.sourceAssetId !== activeVideoClip.assetId);
       videoGain.gain.value = replacementActive ? 0 : gain;
       replacementGain.gain.value = replacementActive ? gain : 0;
       videoPan.pan.value = pan;
@@ -4512,7 +4578,12 @@ function EditorWorkspace({
           get: (assetId) => originalAssetCachePromise.then((cache) => cache.get(assetId)),
         },
       }),
-    [controlPlaneProject.controlPlaneProjectId, controlPlaneProjectReady, mediaResolverProject, projectId],
+    [
+      controlPlaneProject.controlPlaneProjectId,
+      controlPlaneProjectReady,
+      mediaResolverProject,
+      projectId,
+    ],
   );
   const invalidateMediaResolver = useCallback(
     () =>
@@ -4643,21 +4714,44 @@ function EditorWorkspace({
     },
     [mediaResolver, mediaResolverProject, session],
   );
-  const decodeAudioLane = useCallback<AudioLaneMonitorInput['decode']>(async (clip, assetId, sampleRate, signal) => {
-    const maximumStereoBytes = (clip.durationUs / 1_000_000) * sampleRate * 2 * Float32Array.BYTES_PER_ELEMENT;
-    if (maximumStereoBytes > AUDIO_LANE_MAX_VOICE_BYTES) return undefined;
-    const blob = await loadProjectAssetBlob(assetId, signal);
-    if (blob === undefined) return undefined;
-    const [{ decodeExportAudioWindow }, { prepareExportAudioChannels }] = await Promise.all([
-      import('./export-audio-window.js'), import('./export-audio.js'),
-    ]);
-    const timing = { sourceInUs: clip.sourceInUs, durationUs: clip.durationUs,
-      ...(clip.playbackRate === undefined ? {} : { playbackRate: clip.playbackRate }),
-      ...(clip.reversed === undefined ? {} : { reversed: clip.reversed }) };
-    const window = await decodeExportAudioWindow({ blob, clip: timing, outputSampleRate: sampleRate, label: assetId, signal });
-    if (window === undefined || signal.aborted) return undefined;
-    return { channels: prepareExportAudioChannels(window.channels, window.sampleRate, sampleRate, timing, window.firstSample), sampleRate };
-  }, [loadProjectAssetBlob]);
+  const decodeAudioLane = useCallback<AudioLaneMonitorInput['decode']>(
+    async (clip, assetId, sampleRate, signal) => {
+      const maximumStereoBytes =
+        (clip.durationUs / 1_000_000) * sampleRate * 2 * Float32Array.BYTES_PER_ELEMENT;
+      if (maximumStereoBytes > AUDIO_LANE_MAX_VOICE_BYTES) return undefined;
+      const blob = await loadProjectAssetBlob(assetId, signal);
+      if (blob === undefined) return undefined;
+      const [{ decodeExportAudioWindow }, { prepareExportAudioChannels }] = await Promise.all([
+        import('./export-audio-window.js'),
+        import('./export-audio.js'),
+      ]);
+      const timing = {
+        sourceInUs: clip.sourceInUs,
+        durationUs: clip.durationUs,
+        ...(clip.playbackRate === undefined ? {} : { playbackRate: clip.playbackRate }),
+        ...(clip.reversed === undefined ? {} : { reversed: clip.reversed }),
+      };
+      const window = await decodeExportAudioWindow({
+        blob,
+        clip: timing,
+        outputSampleRate: sampleRate,
+        label: assetId,
+        signal,
+      });
+      if (window === undefined || signal.aborted) return undefined;
+      return {
+        channels: prepareExportAudioChannels(
+          window.channels,
+          window.sampleRate,
+          sampleRate,
+          timing,
+          window.firstSample,
+        ),
+        sampleRate,
+      };
+    },
+    [loadProjectAssetBlob],
+  );
   useEffect(() => {
     ensurePreviewAudioGraph();
     const context = audioContextRef.current;
@@ -4913,27 +5007,38 @@ function EditorWorkspace({
   const proxyOwnerRef = useRef({ projectId, session, revision: nativeSave?.confirmedRevision });
   proxyOwnerRef.current = { projectId, session, revision: nativeSave?.confirmedRevision };
   const changedOriginalsRef = useRef({ projectId, session, assets: new Set<string>() });
-  if (changedOriginalsRef.current.projectId !== projectId || changedOriginalsRef.current.session !== session)
+  if (
+    changedOriginalsRef.current.projectId !== projectId ||
+    changedOriginalsRef.current.session !== session
+  )
     changedOriginalsRef.current = { projectId, session, assets: new Set<string>() };
   const previewOriginalLeasesRef = useRef(new PreviewOriginalLeases());
-  const activePreviewOriginalRef = useRef<{ assetId: string; key: string; check(): Promise<void> } | undefined>(undefined);
-  const stopChangedMonitorOriginal = useCallback((assetId: string) => {
-    playbackOperationRef.current.begin(false);
-    videoRef.current?.pause();
-    replacementAudioRef.current?.pause();
-    releaseMonitorProxy();
-    const active = activePreviewOriginalRef.current;
-    activePreviewOriginalRef.current = undefined;
-    if (active?.assetId === assetId) previewOriginalLeasesRef.current.remove(active.key);
-    changedOriginalsRef.current.assets.add(assetId);
-    invalidateMediaResolver();
-    clipFrameCacheRef.current.clear();
-    partnerStillSourceUrlRef.current.clear();
-    setPreviewVideoFrame(undefined);
-    stateRef.current = { ...stateRef.current, playing: false };
-    setState(activeState => ({ ...activeState, playing: false }));
-    showToast('The saved original changed or is unavailable. Reopen or relink it before playback.', 'error');
-  }, [invalidateMediaResolver, releaseMonitorProxy, showToast]);
+  const activePreviewOriginalRef = useRef<
+    { assetId: string; key: string; check(): Promise<void> } | undefined
+  >(undefined);
+  const stopChangedMonitorOriginal = useCallback(
+    (assetId: string) => {
+      playbackOperationRef.current.begin(false);
+      videoRef.current?.pause();
+      replacementAudioRef.current?.pause();
+      releaseMonitorProxy();
+      const active = activePreviewOriginalRef.current;
+      activePreviewOriginalRef.current = undefined;
+      if (active?.assetId === assetId) previewOriginalLeasesRef.current.remove(active.key);
+      changedOriginalsRef.current.assets.add(assetId);
+      invalidateMediaResolver();
+      clipFrameCacheRef.current.clear();
+      partnerStillSourceUrlRef.current.clear();
+      setPreviewVideoFrame(undefined);
+      stateRef.current = { ...stateRef.current, playing: false };
+      setState((activeState) => ({ ...activeState, playing: false }));
+      showToast(
+        'The saved original changed or is unavailable. Reopen or relink it before playback.',
+        'error',
+      );
+    },
+    [invalidateMediaResolver, releaseMonitorProxy, showToast],
+  );
   useLayoutEffect(() => {
     const leases = previewOriginalLeasesRef.current;
     let checking = false;
@@ -4941,18 +5046,28 @@ function EditorWorkspace({
       const active = activePreviewOriginalRef.current;
       if (!active || checking) return;
       checking = true;
-      void active.check().catch(() => {
-        if (activePreviewOriginalRef.current === active) stopChangedMonitorOriginal(active.assetId);
-      }).finally(() => { checking = false; });
+      void active
+        .check()
+        .catch(() => {
+          if (activePreviewOriginalRef.current === active)
+            stopChangedMonitorOriginal(active.assetId);
+        })
+        .finally(() => {
+          checking = false;
+        });
     }, 500);
-    return () => { clearInterval(timer); activePreviewOriginalRef.current = undefined; leases.clear(); };
+    return () => {
+      clearInterval(timer);
+      activePreviewOriginalRef.current = undefined;
+      leases.clear();
+    };
   }, [projectId, session, nativeSave?.confirmedRevision, stopChangedMonitorOriginal]);
   useLayoutEffect(() => {
     const operation = playbackOperationRef.current;
     if (proxyInterruptedRef.current) {
       proxyInterruptedRef.current = false;
       stateRef.current = { ...stateRef.current, playing: false };
-      setState(active => ({ ...active, playing: false }));
+      setState((active) => ({ ...active, playing: false }));
     }
     return () => {
       if (proxyLeaseRef.current === undefined) return;
@@ -4962,7 +5077,14 @@ function EditorWorkspace({
       replacementAudioRef.current?.pause();
       releaseMonitorProxy();
     };
-  }, [projectId, nativeSave?.confirmedRevision, proxyPlayback, session, session.projectRevisionId, releaseMonitorProxy]);
+  }, [
+    projectId,
+    nativeSave?.confirmedRevision,
+    proxyPlayback,
+    session,
+    session.projectRevisionId,
+    releaseMonitorProxy,
+  ]);
 
   const syncMediaToPlayhead = useCallback(
     async (playheadUs: number, play: boolean, epoch: number): Promise<boolean> => {
@@ -5013,9 +5135,15 @@ function EditorWorkspace({
         setPreviewVideoFrame(undefined);
         let placements: ReturnType<typeof audioOnlyPlacements>;
         try {
-          placements = play ? audioOnlyPlacements(session.timelineProject, session.visualProject) : undefined;
+          placements = play
+            ? audioOnlyPlacements(session.timelineProject, session.visualProject)
+            : undefined;
         } catch (error) {
-          if (operation.isCurrent(epoch)) showToast(`Audio playback failed: ${error instanceof Error ? error.message : String(error)}`, 'error');
+          if (operation.isCurrent(epoch))
+            showToast(
+              `Audio playback failed: ${error instanceof Error ? error.message : String(error)}`,
+              'error',
+            );
           return false;
         }
         const segment = audioOnlySegment(placements, playheadUs);
@@ -5029,19 +5157,40 @@ function EditorWorkspace({
             const context = audioContextRef.current;
             const output = previewMixBusRef.current;
             const monitor = audioLaneMonitorRef.current;
-            if (context === null || output === null || monitor === null) throw new Error('Audio playback is unavailable.');
+            if (context === null || output === null || monitor === null)
+              throw new Error('Audio playback is unavailable.');
             await context.resume();
             if (!operation.isCurrent(epoch)) return false;
             if (context.state !== 'running') throw new Error('Audio playback could not start.');
-            const input = { projectId, timeline: session.timelineProject, visual: session.visualProject,
-              audio: previewAudioStateRef.current, playheadUs: segment.startUs, playing: false,
-              seekRevision: audioMonitorSeekRevisionRef.current, context, output, decode: decodeAudioLane };
+            const input = {
+              projectId,
+              timeline: session.timelineProject,
+              visual: session.visualProject,
+              audio: previewAudioStateRef.current,
+              playheadUs: segment.startUs,
+              playing: false,
+              seekRevision: audioMonitorSeekRevisionRef.current,
+              context,
+              output,
+              decode: decodeAudioLane,
+            };
             await monitor.prepare(input, controller.signal, () => operation.isCurrent(epoch));
             if (!operation.isCurrent(epoch) || controller.signal.aborted) return false;
-            const contextStart = monitor.startPreparedProgram(input, controller.signal, () => operation.isCurrent(epoch));
+            const contextStart = monitor.startPreparedProgram(input, controller.signal, () =>
+              operation.isCurrent(epoch),
+            );
             if (!operation.isCurrent(epoch) || controller.signal.aborted) return false;
-            if (!operation.prepareMedia(epoch, { mode: 'audio-only', context, contextStart,
-              playheadUs: segment.startUs, endUs: segment.endUs }) || !operation.markMediaReady(epoch)) return false;
+            if (
+              !operation.prepareMedia(epoch, {
+                mode: 'audio-only',
+                context,
+                contextStart,
+                playheadUs: segment.startUs,
+                endUs: segment.endUs,
+              }) ||
+              !operation.markMediaReady(epoch)
+            )
+              return false;
             stateRef.current = { ...stateRef.current, playing: true, playheadUs: segment.startUs };
             setState((current) => ({ ...current, playing: true, playheadUs: segment.startUs }));
             window.requestAnimationFrame(() => {
@@ -5050,7 +5199,10 @@ function EditorWorkspace({
             return true;
           } catch (error) {
             if (operation.isCurrent(epoch) && !controller.signal.aborted)
-              showToast(`Audio playback failed: ${error instanceof Error ? error.message : String(error)}`, 'error');
+              showToast(
+                `Audio playback failed: ${error instanceof Error ? error.message : String(error)}`,
+                'error',
+              );
             return false;
           } finally {
             if (audioOnlyPrepareRef.current === controller) audioOnlyPrepareRef.current = null;
@@ -5074,18 +5226,37 @@ function EditorWorkspace({
       const savedRevision = nativeSave?.confirmedRevision;
       const matchesSavedDraft = nativeSave?.matchesSavedDraft;
       const ownerRevision = session.projectRevisionId;
-      const originalOwnerCurrent = () => operation.isCurrent(epoch) && session.projectRevisionId === ownerRevision &&
-        proxyOwnerRef.current.projectId === projectId && proxyOwnerRef.current.session === session &&
+      const originalOwnerCurrent = () =>
+        operation.isCurrent(epoch) &&
+        session.projectRevisionId === ownerRevision &&
+        proxyOwnerRef.current.projectId === projectId &&
+        proxyOwnerRef.current.session === session &&
         proxyOwnerRef.current.revision === savedRevision;
       let activeOriginal: { assetId: string; key: string; check(): Promise<void> } | undefined;
-      if (savedRevision !== undefined && matchesSavedDraft !== undefined && asset?.sha256 !== undefined &&
-          typeof asset.bytes === 'number' && window.joyDesktop?.channels.includes('desktop.media.project.folder.export-original')) {
-        const key = JSON.stringify([projectId, savedRevision, activeAssetId, asset.sha256, asset.bytes]);
+      if (
+        savedRevision !== undefined &&
+        matchesSavedDraft !== undefined &&
+        asset?.sha256 !== undefined &&
+        typeof asset.bytes === 'number' &&
+        window.joyDesktop?.channels.includes('desktop.media.project.folder.export-original')
+      ) {
+        const key = JSON.stringify([
+          projectId,
+          savedRevision,
+          activeAssetId,
+          asset.sha256,
+          asset.bytes,
+        ]);
         // A pending open belongs to its original playback epoch, even for the same asset.
         previewOriginalLeasesRef.current.cancelPendingExcept('');
         try {
           const lease = await previewOriginalLeasesRef.current.acquire(key, async () => {
-            if (!await matchesSavedDraft(savedRevision, () => readCompleteEditorSessionBundle(session))) return undefined;
+            if (
+              !(await matchesSavedDraft(savedRevision, () =>
+                readCompleteEditorSessionBundle(session),
+              ))
+            )
+              return undefined;
             if (!originalOwnerCurrent()) return undefined;
             const { openMonitorOriginal } = await import('./monitor-proxy-playback.js');
             if (!originalOwnerCurrent()) return undefined;
@@ -5096,7 +5267,8 @@ function EditorWorkspace({
             activeOriginal = { assetId: activeAssetId, key, check: lease.check };
             activePreviewOriginalRef.current = activeOriginal;
             await activeOriginal.check();
-            if (!originalOwnerCurrent() || activePreviewOriginalRef.current !== activeOriginal) return false;
+            if (!originalOwnerCurrent() || activePreviewOriginalRef.current !== activeOriginal)
+              return false;
           } else if (changedOriginalsRef.current.assets.has(activeAssetId)) {
             stopChangedMonitorOriginal(activeAssetId);
             return false;
@@ -5109,7 +5281,8 @@ function EditorWorkspace({
       const verifyMonitorOriginal = async () => {
         if (!activeOriginal) return;
         await activeOriginal.check();
-        if (!originalOwnerCurrent() || activePreviewOriginalRef.current !== activeOriginal) throw new Error('Playback owner changed');
+        if (!originalOwnerCurrent() || activePreviewOriginalRef.current !== activeOriginal)
+          throw new Error('Playback owner changed');
       };
       let source: Awaited<ReturnType<typeof mediaResolver.resolvePreview>>;
       if (changedOriginalsRef.current.assets.has(activeAssetId)) {
@@ -5119,23 +5292,34 @@ function EditorWorkspace({
           const { resolveRevalidatedPreview } = await import('./monitor-proxy-playback.js');
           if (!operation.isCurrent(epoch)) return false;
           source = await resolveRevalidatedPreview({
-            fork: mediaResolver.forkForProject(session.visualProject, undefined, revision), assetId: activeAssetId,
+            fork: mediaResolver.forkForProject(session.visualProject, undefined, revision),
+            assetId: activeAssetId,
             resolve: () => mediaResolver.resolvePreview(activeAssetId),
-            current: () => operation.isCurrent(epoch) && proxyOwnerRef.current.projectId === projectId &&
-              proxyOwnerRef.current.session === session && proxyOwnerRef.current.revision === revision,
+            current: () =>
+              operation.isCurrent(epoch) &&
+              proxyOwnerRef.current.projectId === projectId &&
+              proxyOwnerRef.current.session === session &&
+              proxyOwnerRef.current.revision === revision,
           });
         } catch {
           if (operation.isCurrent(epoch)) {
             invalidateMediaResolver();
             setPreviewVideoFrame(undefined);
-            showToast('The saved original changed or is unavailable. Reopen or relink it before playback.', 'error');
+            showToast(
+              'The saved original changed or is unavailable. Reopen or relink it before playback.',
+              'error',
+            );
           }
           return false;
         }
       } else source = await mediaResolver.resolvePreview(activeAssetId);
       if (!operation.isCurrent(epoch)) return false;
-      try { await verifyMonitorOriginal(); }
-      catch { if (originalOwnerCurrent()) stopChangedMonitorOriginal(activeAssetId); return false; }
+      try {
+        await verifyMonitorOriginal();
+      } catch {
+        if (originalOwnerCurrent()) stopChangedMonitorOriginal(activeAssetId);
+        return false;
+      }
       if (activeOriginal !== undefined) changedOriginalsRef.current.assets.delete(activeAssetId);
       const revision = nativeSave?.confirmedRevision;
       const sha256 = session.visualProject.assets[activeAssetId]?.sha256;
@@ -5144,12 +5328,24 @@ function EditorWorkspace({
       let verifyProxy: (() => Promise<void>) | undefined;
       let invalidateProxy: (() => void) | undefined;
       let proxySignal: AbortSignal | undefined;
-      if (play && proxyPlaybackRef.current && clip.reversed !== true && clip.playbackRate !== 0 &&
-          transition === undefined && revision !== undefined && matchesSavedDraft !== undefined && sha256 !== undefined) {
+      if (
+        play &&
+        proxyPlaybackRef.current &&
+        clip.reversed !== true &&
+        clip.playbackRate !== 0 &&
+        transition === undefined &&
+        revision !== undefined &&
+        matchesSavedDraft !== undefined &&
+        sha256 !== undefined
+      ) {
         const draftRevision = session.projectRevisionId;
-        const ownerCurrent = () => operation.isCurrent(epoch) && proxyPlaybackRef.current &&
-          session.projectRevisionId === draftRevision && proxyOwnerRef.current.projectId === projectId &&
-          proxyOwnerRef.current.session === session && proxyOwnerRef.current.revision === revision;
+        const ownerCurrent = () =>
+          operation.isCurrent(epoch) &&
+          proxyPlaybackRef.current &&
+          session.projectRevisionId === draftRevision &&
+          proxyOwnerRef.current.projectId === projectId &&
+          proxyOwnerRef.current.session === session &&
+          proxyOwnerRef.current.revision === revision;
         const { prepareMonitorProxy } = await import('./monitor-proxy-playback.js');
         if (!ownerCurrent()) return false;
         const onInvalid = () => {
@@ -5157,18 +5353,34 @@ function EditorWorkspace({
           stopChangedMonitorOriginal(activeAssetId);
         };
         invalidateProxy = onInvalid;
-        const result = await prepareMonitorProxy({ projectId, revision, assetId: activeAssetId, sha256,
-          fork: mediaResolver.forkForProject(session.visualProject, undefined, revision), video,
-          audio: replacementAudio, leaseRef: proxyLeaseRef, ownerCurrent,
+        const result = await prepareMonitorProxy({
+          projectId,
+          revision,
+          assetId: activeAssetId,
+          sha256,
+          fork: mediaResolver.forkForProject(session.visualProject, undefined, revision),
+          video,
+          audio: replacementAudio,
+          leaseRef: proxyLeaseRef,
+          ownerCurrent,
           validate: async (fork, signal, current) => {
-            await assertSavedProjectExportCurrent({ projectId, revision, isSessionCurrent: current,
-              matchesSavedDraft: saved => matchesSavedDraft(saved, () => readCompleteEditorSessionBundle(session)),
-              assertOriginalsCurrent: s => fork.assertExportOriginalsCurrent(s), signal });
+            await assertSavedProjectExportCurrent({
+              projectId,
+              revision,
+              isSessionCurrent: current,
+              matchesSavedDraft: (saved) =>
+                matchesSavedDraft(saved, () => readCompleteEditorSessionBundle(session)),
+              assertOriginalsCurrent: (s) => fork.assertExportOriginalsCurrent(s),
+              signal,
+            });
             await fork.assertLiveOriginalsCurrent(signal);
           },
           onInvalid,
         });
-        if (result.kind === 'invalid') { onInvalid(); return false; }
+        if (result.kind === 'invalid') {
+          onInvalid();
+          return false;
+        }
         if (result.kind === 'stale') return false;
         if (result.kind === 'ready') {
           proxyUrl = result.url;
@@ -5190,12 +5402,22 @@ function EditorWorkspace({
       );
       if (!operation.isCurrent(epoch)) return false;
       if (verifyProxy !== undefined) {
-        try { await verifyProxy(); } catch { invalidateProxy?.(); return false; }
+        try {
+          await verifyProxy();
+        } catch {
+          invalidateProxy?.();
+          return false;
+        }
       }
       if (!operation.isCurrent(epoch)) return false;
-      try { await verifyMonitorOriginal(); }
-      catch { if (originalOwnerCurrent()) stopChangedMonitorOriginal(activeAssetId); return false; }
-      let replacementSource = configuredReplacement ?? (proxyUrl === undefined ? undefined : { url: originalUrl! });
+      try {
+        await verifyMonitorOriginal();
+      } catch {
+        if (originalOwnerCurrent()) stopChangedMonitorOriginal(activeAssetId);
+        return false;
+      }
+      let replacementSource =
+        configuredReplacement ?? (proxyUrl === undefined ? undefined : { url: originalUrl! });
       proxyAudioActiveRef.current = proxyUrl !== undefined && configuredReplacement === undefined;
       playbackDiagnostics.current.start(clip.id, 'full');
       let sourceUrl = new URL(proxyUrl ?? source.url, window.location.href).href;
@@ -5206,34 +5428,47 @@ function EditorWorkspace({
         forgetPreviewMediaPresentation(video);
         setHtmlMediaSource(video, sourceUrl);
         if (play) {
-          const waitReady = () => new Promise<void>((resolve, reject) => {
-            const waitingFor = sourceUrl;
-            const signal = proxySignal;
-            const cleanup = () => {
-              video.removeEventListener('loadeddata', onLoaded);
-              video.removeEventListener('error', onError);
-              signal?.removeEventListener('abort', onAbort);
-            };
-            const onAbort = () => { cleanup(); reject(new DOMException('Playback cancelled', 'AbortError')); };
-            const onLoaded = () => {
-              cleanup();
-              if (signal?.aborted || video.src !== waitingFor) { reject(new DOMException('Playback cancelled', 'AbortError')); return; }
-              resolve();
-            };
-            const onError = () => {
-              cleanup();
-              reject(new Error(`Unable to load ${clip.assetId} for live playback`));
-            };
-            video.addEventListener('loadeddata', onLoaded, { once: true });
-            video.addEventListener('error', onError, { once: true });
-            signal?.addEventListener('abort', onAbort, { once: true });
-            if (signal?.aborted) onAbort();
-            else if (video.readyState >= 2 && video.src === waitingFor) onLoaded();
-          });
-          try { await waitReady(); }
-          catch (error) {
+          const waitReady = () =>
+            new Promise<void>((resolve, reject) => {
+              const waitingFor = sourceUrl;
+              const signal = proxySignal;
+              const cleanup = () => {
+                video.removeEventListener('loadeddata', onLoaded);
+                video.removeEventListener('error', onError);
+                signal?.removeEventListener('abort', onAbort);
+              };
+              const onAbort = () => {
+                cleanup();
+                reject(new DOMException('Playback cancelled', 'AbortError'));
+              };
+              const onLoaded = () => {
+                cleanup();
+                if (signal?.aborted || video.src !== waitingFor) {
+                  reject(new DOMException('Playback cancelled', 'AbortError'));
+                  return;
+                }
+                resolve();
+              };
+              const onError = () => {
+                cleanup();
+                reject(new Error(`Unable to load ${clip.assetId} for live playback`));
+              };
+              video.addEventListener('loadeddata', onLoaded, { once: true });
+              video.addEventListener('error', onError, { once: true });
+              signal?.addEventListener('abort', onAbort, { once: true });
+              if (signal?.aborted) onAbort();
+              else if (video.readyState >= 2 && video.src === waitingFor) onLoaded();
+            });
+          try {
+            await waitReady();
+          } catch (error) {
             if (proxyUrl === undefined || !operation.isCurrent(epoch)) throw error;
-            try { await verifyProxy?.(); } catch { invalidateProxy?.(); return false; }
+            try {
+              await verifyProxy?.();
+            } catch {
+              invalidateProxy?.();
+              return false;
+            }
             releaseMonitorProxy();
             proxyUrl = undefined;
             verifyProxy = undefined;
@@ -5265,10 +5500,16 @@ function EditorWorkspace({
               replacementAudio.removeEventListener('error', onError);
               signal?.removeEventListener('abort', onAbort);
             };
-            const onAbort = () => { cleanup(); reject(new DOMException('Playback cancelled', 'AbortError')); };
+            const onAbort = () => {
+              cleanup();
+              reject(new DOMException('Playback cancelled', 'AbortError'));
+            };
             const onLoaded = () => {
               cleanup();
-              if (signal?.aborted || replacementAudio.src !== replacementUrl) { reject(new DOMException('Playback cancelled', 'AbortError')); return; }
+              if (signal?.aborted || replacementAudio.src !== replacementUrl) {
+                reject(new DOMException('Playback cancelled', 'AbortError'));
+                return;
+              }
               resolve();
             };
             const onError = () => {
@@ -5279,7 +5520,8 @@ function EditorWorkspace({
             replacementAudio.addEventListener('error', onError, { once: true });
             signal?.addEventListener('abort', onAbort, { once: true });
             if (signal?.aborted) onAbort();
-            else if (replacementAudio.readyState >= 2 && replacementAudio.src === replacementUrl) onLoaded();
+            else if (replacementAudio.readyState >= 2 && replacementAudio.src === replacementUrl)
+              onLoaded();
           });
           if (!operation.isCurrent(epoch)) return false;
         }
@@ -5296,10 +5538,19 @@ function EditorWorkspace({
       lastMediaTimeUsRef.current = undefined;
       lastDiagnosticsObservedUsRef.current = undefined;
       if (play) {
-        try { await verifyMonitorOriginal(); }
-        catch { if (originalOwnerCurrent()) stopChangedMonitorOriginal(activeAssetId); return false; }
+        try {
+          await verifyMonitorOriginal();
+        } catch {
+          if (originalOwnerCurrent()) stopChangedMonitorOriginal(activeAssetId);
+          return false;
+        }
         if (verifyProxy !== undefined) {
-          try { await verifyProxy(); } catch { invalidateProxy?.(); return false; }
+          try {
+            await verifyProxy();
+          } catch {
+            invalidateProxy?.();
+            return false;
+          }
           if (!operation.isCurrent(epoch)) return false;
         }
         const mode: LivePlaybackMode =
@@ -5383,8 +5634,12 @@ function EditorWorkspace({
           video.src !== sourceUrl
         )
           return false;
-        try { await verifyMonitorOriginal(); }
-        catch { if (originalOwnerCurrent()) stopChangedMonitorOriginal(activeAssetId); return false; }
+        try {
+          await verifyMonitorOriginal();
+        } catch {
+          if (originalOwnerCurrent()) stopChangedMonitorOriginal(activeAssetId);
+          return false;
+        }
         if (decoder !== null) {
           const token = scheduler.current.requestToken();
           const frame = decoder.captureCurrentFrame(token);
@@ -5545,9 +5800,14 @@ function EditorWorkspace({
     };
     const currentLiveMedia = (epoch?: number) => {
       const live = playbackOperationRef.current.liveMedia;
-      if (live === undefined || live.owner.mode === 'audio-only' ||
-          (epoch !== undefined && live.epoch !== epoch) || live.owner.video !== video ||
-          video.src !== live.owner.sourceUrl) return undefined;
+      if (
+        live === undefined ||
+        live.owner.mode === 'audio-only' ||
+        (epoch !== undefined && live.epoch !== epoch) ||
+        live.owner.video !== video ||
+        video.src !== live.owner.sourceUrl
+      )
+        return undefined;
       return { epoch: live.epoch, owner: live.owner };
     };
     const advancePlaybackAfterClip = (ownerEpoch: number): void => {
@@ -5786,20 +6046,31 @@ function EditorWorkspace({
         const id = window.requestAnimationFrame(() => {
           if (pendingFrame?.epoch !== epoch) return;
           pendingFrame = undefined;
-          if (cancelled || !playbackOperationRef.current.isCurrent(epoch) || !playbackOperationRef.current.intendsToPlay) return;
+          if (
+            cancelled ||
+            !playbackOperationRef.current.isCurrent(epoch) ||
+            !playbackOperationRef.current.intendsToPlay
+          )
+            return;
           if (owner.context.state !== 'running') {
             stopPlaybackForEpoch(epoch);
             showToast('Audio playback stopped because the audio device is unavailable.', 'error');
             return;
           }
-          const nextUs = Math.min(owner.endUs, owner.playheadUs + Math.floor(Math.max(0, owner.context.currentTime - owner.contextStart) * 1_000_000));
+          const nextUs = Math.min(
+            owner.endUs,
+            owner.playheadUs +
+              Math.floor(Math.max(0, owner.context.currentTime - owner.contextStart) * 1_000_000),
+          );
           stateRef.current = { ...stateRef.current, playheadUs: nextUs };
           setState((active) => ({ ...active, playheadUs: nextUs }));
           if (nextUs >= owner.endUs) {
             const nextEpoch = playbackOperationRef.current.begin(true);
-            void syncMediaToPlayhead(nextUs, true, nextEpoch).then((ready) => {
-              if (!ready) stopPlaybackForEpoch(nextEpoch);
-            }).catch(() => stopPlaybackForEpoch(nextEpoch));
+            void syncMediaToPlayhead(nextUs, true, nextEpoch)
+              .then((ready) => {
+                if (!ready) stopPlaybackForEpoch(nextEpoch);
+              })
+              .catch(() => stopPlaybackForEpoch(nextEpoch));
           } else requestFrame();
         });
         pendingFrame = { epoch, id, kind: 'animation' };
@@ -5959,26 +6230,34 @@ function EditorWorkspace({
     }
     let audioStart: number | undefined;
     try {
-      audioStart = audioOnlySegment(audioOnlyPlacements(session.timelineProject, session.visualProject), current.playheadUs)?.startUs;
+      audioStart = audioOnlySegment(
+        audioOnlyPlacements(session.timelineProject, session.visualProject),
+        current.playheadUs,
+      )?.startUs;
     } catch (error) {
-      showToast(`Audio playback failed: ${error instanceof Error ? error.message : String(error)}`, 'error');
+      showToast(
+        `Audio playback failed: ${error instanceof Error ? error.message : String(error)}`,
+        'error',
+      );
       return;
     }
-    const startUs = audioStart ?? playbackStartForProject(
-      session.timelineProject,
-      session.visualProject,
-      current.playheadUs,
-      () => {
-        operation.begin(false);
-        videoRef.current?.pause();
-        replacementAudioRef.current?.pause();
-        freezeWallStartRef.current = undefined;
-        reverseWallStartRef.current = undefined;
-        stateRef.current = { ...stateRef.current, playing: false };
-        setState((active) => ({ ...active, playing: false }));
-        showToast(UNSUPPORTED_PLAYBACK_MESSAGE, 'error');
-      },
-    );
+    const startUs =
+      audioStart ??
+      playbackStartForProject(
+        session.timelineProject,
+        session.visualProject,
+        current.playheadUs,
+        () => {
+          operation.begin(false);
+          videoRef.current?.pause();
+          replacementAudioRef.current?.pause();
+          freezeWallStartRef.current = undefined;
+          reverseWallStartRef.current = undefined;
+          stateRef.current = { ...stateRef.current, playing: false };
+          setState((active) => ({ ...active, playing: false }));
+          showToast(UNSUPPORTED_PLAYBACK_MESSAGE, 'error');
+        },
+      );
     if (startUs === undefined) {
       operation.begin(false);
       stateRef.current = { ...current, playing: false };
@@ -6008,7 +6287,14 @@ function EditorWorkspace({
         stateRef.current = { ...stateRef.current, playing: false };
         setState((active) => ({ ...active, playing: false }));
       });
-  }, [abortPausedPreviewFrameWait, ensurePreviewAudioGraph, releaseMonitorProxy, session, showToast, syncMediaToPlayhead]);
+  }, [
+    abortPausedPreviewFrameWait,
+    ensurePreviewAudioGraph,
+    releaseMonitorProxy,
+    session,
+    showToast,
+    syncMediaToPlayhead,
+  ]);
   // Monitor transport (T-M10): one frame step, J K L, in and out, loop, timecode.
   const monitorRootComposition =
     session.timelineProject.compositions[session.timelineProject.rootCompositionId];
@@ -6028,25 +6314,54 @@ function EditorWorkspace({
   monitorTransportRef.current = monitorTransport;
   const currentExportOwner = useCallback((): MarkedExportOwner => {
     const current = trimOwnerRef.current;
-    return { projectId: current.projectId, session: current.session,
+    return {
+      projectId: current.projectId,
+      session: current.session,
       rootId: current.session.timelineProject.rootCompositionId,
-      projectRevision: current.session.projectRevisionId, historyRevision: current.session.historyCursorSequence,
-      savedRevision: current.revision };
+      projectRevision: current.session.projectRevisionId,
+      historyRevision: current.session.historyCursorSequence,
+      savedRevision: current.revision,
+    };
   }, []);
   useEffect(() => {
-    setMissingExportPrompt((prompt) => prompt !== undefined && !markedExportOwnerMatches(prompt.owner, currentExportOwner()) ? undefined : prompt);
+    setMissingExportPrompt((prompt) =>
+      prompt !== undefined && !markedExportOwnerMatches(prompt.owner, currentExportOwner())
+        ? undefined
+        : prompt,
+    );
     const batch = selectionBatchRef.current;
     if (batch !== undefined && !markedExportOwnerMatches(batch.owner, currentExportOwner())) {
       batch.controller.abort();
       selectionBatchRef.current = undefined;
       setExporting(false);
     }
-  }, [currentExportOwner, projectId, session, session.timelineProject.rootCompositionId, session.projectRevisionId, session.historyCursorSequence, nativeSave?.confirmedRevision]);
-  const monitorMarksOwnerRef = useRef({ projectId, session, rootId: session.timelineProject.rootCompositionId });
+  }, [
+    currentExportOwner,
+    projectId,
+    session,
+    session.timelineProject.rootCompositionId,
+    session.projectRevisionId,
+    session.historyCursorSequence,
+    nativeSave?.confirmedRevision,
+  ]);
+  const monitorMarksOwnerRef = useRef({
+    projectId,
+    session,
+    rootId: session.timelineProject.rootCompositionId,
+  });
   useEffect(() => {
     const owner = monitorMarksOwnerRef.current;
-    if (owner.projectId === projectId && owner.session === session && owner.rootId === session.timelineProject.rootCompositionId) return;
-    monitorMarksOwnerRef.current = { projectId, session, rootId: session.timelineProject.rootCompositionId };
+    if (
+      owner.projectId === projectId &&
+      owner.session === session &&
+      owner.rootId === session.timelineProject.rootCompositionId
+    )
+      return;
+    monitorMarksOwnerRef.current = {
+      projectId,
+      session,
+      rootId: session.timelineProject.rootCompositionId,
+    };
     monitorTransportRef.current.clearMarks();
     setExportMarkedRange(false);
     setExportSelectedRanges(false);
@@ -6181,41 +6496,61 @@ function EditorWorkspace({
     [session],
   );
 
-  const applyOriginalImageFit = useCallback((clipId: string, objectId: string, mode: 'fit' | 'fill') => {
-    void (async () => {
-      const project = session.visualProject;
-      const revision = nativeSave?.confirmedRevision;
-      const object = project.visualObjects[objectId];
-      const assetId = object === undefined ? undefined : drawnAssetId(project, object, clipId);
-      const fit = mediaFitSelection(project, object, clipId);
-      if (!fit?.requiresOriginalDimensions || fit.disabledReason || assetId === undefined) return;
-      if (revision === undefined) {
-        showToast('Save this Desktop project with its original image before using Fit or Fill.', 'error');
-        return;
-      }
-      const history = session.historyCursorSequence;
-      const resolver = mediaResolver.forkForProject(project, undefined, revision);
-      try {
-        const blob = await resolver.loadExportOriginalBlob(assetId);
-        const bitmap = await createImageBitmap(blob);
-        const dimensions = { width: bitmap.width, height: bitmap.height };
-        bitmap.close();
-        await resolver.assertExportOriginalsCurrent();
-        const owner = trimOwnerRef.current;
-        if (owner.session !== session || owner.projectId !== projectId || owner.revision !== revision ||
-            session.visualProject !== project || session.historyCursorSequence !== history ||
-            stateRef.current.selectedIds.length !== 1 || stateRef.current.selectedIds[0] !== clipId) return;
-        assertVisualObjectOwnerLocks({ visual: project, timeline: session.timelineProject }, objectId);
-        const resolved = mediaFitSelection(project, object, clipId, dimensions);
-        const transaction = resolved === undefined ? undefined : buildMediaFitTransaction(objectId, resolved, mode);
-        if (transaction !== undefined) dispatchProject(transaction);
-      } catch (error) {
-        showToast(`Could not use the saved original for Fit or Fill: ${error instanceof Error ? error.message : String(error)}`, 'error');
-      } finally {
-        resolver.clear();
-      }
-    })();
-  }, [session, nativeSave?.confirmedRevision, mediaResolver, projectId, showToast, dispatchProject]);
+  const applyOriginalImageFit = useCallback(
+    (clipId: string, objectId: string, mode: 'fit' | 'fill') => {
+      void (async () => {
+        const project = session.visualProject;
+        const revision = nativeSave?.confirmedRevision;
+        const object = project.visualObjects[objectId];
+        const assetId = object === undefined ? undefined : drawnAssetId(project, object, clipId);
+        const fit = mediaFitSelection(project, object, clipId);
+        if (!fit?.requiresOriginalDimensions || fit.disabledReason || assetId === undefined) return;
+        if (revision === undefined) {
+          showToast(
+            'Save this Desktop project with its original image before using Fit or Fill.',
+            'error',
+          );
+          return;
+        }
+        const history = session.historyCursorSequence;
+        const resolver = mediaResolver.forkForProject(project, undefined, revision);
+        try {
+          const blob = await resolver.loadExportOriginalBlob(assetId);
+          const bitmap = await createImageBitmap(blob);
+          const dimensions = { width: bitmap.width, height: bitmap.height };
+          bitmap.close();
+          await resolver.assertExportOriginalsCurrent();
+          const owner = trimOwnerRef.current;
+          if (
+            owner.session !== session ||
+            owner.projectId !== projectId ||
+            owner.revision !== revision ||
+            session.visualProject !== project ||
+            session.historyCursorSequence !== history ||
+            stateRef.current.selectedIds.length !== 1 ||
+            stateRef.current.selectedIds[0] !== clipId
+          )
+            return;
+          assertVisualObjectOwnerLocks(
+            { visual: project, timeline: session.timelineProject },
+            objectId,
+          );
+          const resolved = mediaFitSelection(project, object, clipId, dimensions);
+          const transaction =
+            resolved === undefined ? undefined : buildMediaFitTransaction(objectId, resolved, mode);
+          if (transaction !== undefined) dispatchProject(transaction);
+        } catch (error) {
+          showToast(
+            `Could not use the saved original for Fit or Fill: ${error instanceof Error ? error.message : String(error)}`,
+            'error',
+          );
+        } finally {
+          resolver.clear();
+        }
+      })();
+    },
+    [session, nativeSave?.confirmedRevision, mediaResolver, projectId, showToast, dispatchProject],
+  );
 
   const replaceVisualProject = useCallback(
     (next: JoyProjectV1) => {
@@ -6251,25 +6586,30 @@ function EditorWorkspace({
   const fontImportMountedRef = useRef(true);
   useEffect(() => {
     fontImportMountedRef.current = true;
-    return () => { fontImportMountedRef.current = false; };
+    return () => {
+      fontImportMountedRef.current = false;
+    };
   }, []);
-  const importTextProjectFont = useCallback(async (file: File, objectId: string, stillSelected: () => boolean) => {
-    const { importProjectFontForTextEditor } = await import('./project-font-import.js');
-    await importProjectFontForTextEditor({
-      file,
-      objectId,
-      stillSelected,
-      projectId,
-      session,
-      sessionRef,
-      saveAuthorityRef: nativeSaveForFontRef,
-      readDraft: () => readCompleteEditorSessionBundle(session),
-      mountedRef: fontImportMountedRef,
-      activeRef: fontImportActiveRef,
-      replaceVisualProject,
-      showToast,
-    });
-  }, [projectId, replaceVisualProject, session, showToast]);
+  const importTextProjectFont = useCallback(
+    async (file: File, objectId: string, stillSelected: () => boolean) => {
+      const { importProjectFontForTextEditor } = await import('./project-font-import.js');
+      await importProjectFontForTextEditor({
+        file,
+        objectId,
+        stillSelected,
+        projectId,
+        session,
+        sessionRef,
+        saveAuthorityRef: nativeSaveForFontRef,
+        readDraft: () => readCompleteEditorSessionBundle(session),
+        mountedRef: fontImportMountedRef,
+        activeRef: fontImportActiveRef,
+        replaceVisualProject,
+        showToast,
+      });
+    },
+    [projectId, replaceVisualProject, session, showToast],
+  );
   const replaceVisualProjectAndAudio = useCallback(
     (next: JoyProjectV1, nextAudio: AudioState) => {
       session.replaceVisualProject(withProjectAudio(next, nextAudio));
@@ -6292,13 +6632,23 @@ function EditorWorkspace({
       const mattes = readImageMatteMap(project);
       const activeStickerIds = new Set(
         Object.values(project.visualObjects)
-          .filter((object) => object.kind === 'image' && object.assetId !== undefined && (imageIds === undefined || imageIds.has(object.id)))
+          .filter(
+            (object) =>
+              object.kind === 'image' &&
+              object.assetId !== undefined &&
+              (imageIds === undefined || imageIds.has(object.id)),
+          )
           .map((object) => object.id),
       );
       targetCache.clearMissing(activeStickerIds);
       const prepared = await Promise.all(
         Object.values(project.visualObjects).map(async (object) => {
-          if (object.kind !== 'image' || object.assetId === undefined || (imageIds !== undefined && !imageIds.has(object.id))) return;
+          if (
+            object.kind !== 'image' ||
+            object.assetId === undefined ||
+            (imageIds !== undefined && !imageIds.has(object.id))
+          )
+            return;
           const assetRecord = project.assets[object.assetId];
           const bitmap = await targetCache.syncObject({
             objectId: object.id,
@@ -6446,7 +6796,10 @@ function EditorWorkspace({
                     return await mediaControlPlaneClient.registerAsset(...args);
                   } catch (reason) {
                     const message = reason instanceof Error ? reason.message : String(reason);
-                    if (message.includes('ASSET_EXISTS') || message.includes('Asset ID is already registered')) {
+                    if (
+                      message.includes('ASSET_EXISTS') ||
+                      message.includes('Asset ID is already registered')
+                    ) {
                       throw new Error(
                         'This 3D render media ID already exists in the library. Try adding the render again.',
                       );
@@ -6455,7 +6808,8 @@ function EditorWorkspace({
                   }
                 },
                 assets: (...args) => mediaControlPlaneClient.assets(...args),
-                uploadAssetOriginal: (...args) => mediaControlPlaneClient.uploadAssetOriginal(...args),
+                uploadAssetOriginal: (...args) =>
+                  mediaControlPlaneClient.uploadAssetOriginal(...args),
               },
             });
             if (persistedAsset.id !== asset.assetId) {
@@ -6522,32 +6876,35 @@ function EditorWorkspace({
     [addTreatmentLayer],
   );
 
-  const addCaptionLayer = useCallback((language: 'en-US' | 'fa-IR' = 'en-US') => {
-    try {
-      const insertion = buildCaptionLayerInsertion({
-        timeline: session.timelineProject,
-        project: session.visualProject,
-        token: createCaptionLayerToken(),
-        language,
-      });
-      // A new caption track is visible in the Monitor and the export at once; the CC panel's burn-in
-      // switch still turns it off. (Without this a caption exists but nothing draws it.)
-      const document =
-        insertion.project.pluginData[CAPTION_BURN_IN_KEY] === undefined
-          ? withCaptionBurnIn(insertion.project, true)
-          : insertion.project;
-      session.dispatchCompound(insertion.label, {
-        timeline: insertion.timeline,
-        document,
-      });
-      resyncTimelineMedia();
-      setState((current) => ({ ...current, selectedIds: [insertion.clipId] }));
-      setRevision((revision) => revision + 1);
-      showToast('CC captions layer added to the timeline.', 'success');
-    } catch (reason) {
-      showToast(reason instanceof Error ? reason.message : String(reason), 'error');
-    }
-  }, [resyncTimelineMedia, session, showToast]);
+  const addCaptionLayer = useCallback(
+    (language: 'en-US' | 'fa-IR' = 'en-US') => {
+      try {
+        const insertion = buildCaptionLayerInsertion({
+          timeline: session.timelineProject,
+          project: session.visualProject,
+          token: createCaptionLayerToken(),
+          language,
+        });
+        // A new caption track is visible in the Monitor and the export at once; the CC panel's burn-in
+        // switch still turns it off. (Without this a caption exists but nothing draws it.)
+        const document =
+          insertion.project.pluginData[CAPTION_BURN_IN_KEY] === undefined
+            ? withCaptionBurnIn(insertion.project, true)
+            : insertion.project;
+        session.dispatchCompound(insertion.label, {
+          timeline: insertion.timeline,
+          document,
+        });
+        resyncTimelineMedia();
+        setState((current) => ({ ...current, selectedIds: [insertion.clipId] }));
+        setRevision((revision) => revision + 1);
+        showToast('CC captions layer added to the timeline.', 'success');
+      } catch (reason) {
+        showToast(reason instanceof Error ? reason.message : String(reason), 'error');
+      }
+    },
+    [resyncTimelineMedia, session, showToast],
+  );
 
   const addHtmlSceneToSelectedClip = useCallback(
     (scenePackageId: string) => {
@@ -6728,7 +7085,11 @@ function EditorWorkspace({
         transcriptionOwnerRef.current.controlPlaneProjectId === capturedControlPlaneProjectId;
       const isProjectUnchanged = captureTranscriptProjectState(session);
       try {
-        assertTranscriptTarget(session.visualProject.captionDocuments[documentId], documentId, language);
+        assertTranscriptTarget(
+          session.visualProject.captionDocuments[documentId],
+          documentId,
+          language,
+        );
         // The clip the owner selected is the one to transcribe, wherever the playhead is; with nothing
         // selected, the clip under the playhead.
         const elementKinds = readTimelineElementKindMap(session.visualProject);
@@ -6744,14 +7105,21 @@ function EditorWorkspace({
           activeTimelineCompositionId,
           activeTimelineInstancePathRef.current,
         );
-        if (selectedView === undefined) throw new Error('The selected timeline instance is unavailable.');
+        if (selectedView === undefined)
+          throw new Error('The selected timeline instance is unavailable.');
         const candidates = selectedView.composition.tracks.flatMap((track) =>
           track.clips.flatMap((clip) =>
             clip.kind === 'video' &&
             (session.visualProject.assets[clip.assetId]?.kind === 'audio' ||
               session.visualProject.assets[clip.assetId]?.kind === 'video') &&
             !isControlTimelineElement(timelineElementKindForClip(clip, elementKinds))
-              ? [{ clip, audible: track.enabled && track.muted !== true && !mutedTrackIds.has(track.id), root: selectedView.instancePath.length === 0 }]
+              ? [
+                  {
+                    clip,
+                    audible: track.enabled && track.muted !== true && !mutedTrackIds.has(track.id),
+                    root: selectedView.instancePath.length === 0,
+                  },
+                ]
               : [],
           ),
         );
@@ -6798,7 +7166,14 @@ function EditorWorkspace({
             workerRequest: {
               projectId: capturedControlPlaneProjectId,
               assetId: clip.assetId,
-              ...(nativeSave?.confirmedRevision === undefined ? {} : { folderSource: { projectId: capturedProjectId, revision: nativeSave.confirmedRevision } }),
+              ...(nativeSave?.confirmedRevision === undefined
+                ? {}
+                : {
+                    folderSource: {
+                      projectId: capturedProjectId,
+                      revision: nativeSave.confirmedRevision,
+                    },
+                  }),
               request: {
                 schemaVersion: 1,
                 language,
@@ -6810,7 +7185,9 @@ function EditorWorkspace({
               },
             },
             signal: controller.signal,
-            onWorkerSource: (source) => { workerSource = source; },
+            onWorkerSource: (source) => {
+              workerSource = source;
+            },
             loadMedia: async () => {
               const source = await mediaResolver.resolve(clip.assetId);
               const response = await fetch(source.url, { signal: controller.signal });
@@ -6827,7 +7204,12 @@ function EditorWorkspace({
         const placed = buildSpeechCaptionCues(
           placeTranscriptOnTimeline(transcript, source.placement),
         );
-        const transcriptSource = createTranscriptSourceAssociation(source, transcript, placed, workerSource);
+        const transcriptSource = createTranscriptSourceAssociation(
+          source,
+          transcript,
+          placed,
+          workerSource,
+        );
         const document = prepareTranscriptInsertion(
           session.visualProject.captionDocuments[documentId],
           { ...placed, transcriptSource },
@@ -6837,21 +7219,32 @@ function EditorWorkspace({
           ...session.visualProject,
           captionDocuments: { ...session.visualProject.captionDocuments, [documentId]: document },
         };
-        if (transcriptSourceStatus({
-          projectId: capturedProjectId,
-          controlPlaneProjectId: capturedControlPlaneProjectId,
-          timeline: session.timelineProject,
-          visual: candidateVisual,
-          documentId,
-        }) !== 'source-unverified')
+        if (
+          transcriptSourceStatus({
+            projectId: capturedProjectId,
+            controlPlaneProjectId: capturedControlPlaneProjectId,
+            timeline: session.timelineProject,
+            visual: candidateVisual,
+            documentId,
+          }) !== 'source-unverified'
+        )
           throw new Error('The transcript source or caption changed. Please transcribe again.');
         session.dispatchVisualObjects({
           label: `Transcribe ${language}`,
           commands: [{ type: 'caption.replaceDocument', payload: { documentId, document } }],
         });
-        const committedAssociation = session.visualProject.captionDocuments[documentId]?.transcriptSource;
-        if (workerSource !== undefined && nativeSave?.confirmedRevision !== undefined && committedAssociation !== undefined)
-          transcriptAuthorityRef.current.set(documentId, { session, projectId: capturedProjectId, associations: new Set([JSON.stringify(committedAssociation)]) });
+        const committedAssociation =
+          session.visualProject.captionDocuments[documentId]?.transcriptSource;
+        if (
+          workerSource !== undefined &&
+          nativeSave?.confirmedRevision !== undefined &&
+          committedAssociation !== undefined
+        )
+          transcriptAuthorityRef.current.set(documentId, {
+            session,
+            projectId: capturedProjectId,
+            associations: new Set([JSON.stringify(committedAssociation)]),
+          });
         else transcriptAuthorityRef.current.delete(documentId);
         setTranscriptionError(undefined);
         setRevision((revision) => revision + 1);
@@ -6876,59 +7269,105 @@ function EditorWorkspace({
       timelineTrackFlags,
     ],
   );
-  const canTrimTranscriptWords = useCallback((documentId: string) => {
-    const authority = transcriptAuthorityRef.current.get(documentId);
-    const association = session.visualProject.captionDocuments[documentId]?.transcriptSource;
-    return authority !== undefined && authority.session === session && authority.projectId === projectId &&
-      association?.workerSource !== undefined && authority.associations.has(JSON.stringify(association));
-  }, [projectId, session]);
-
-  const trimTranscriptWord = useCallback(async (documentId: string, wordId: string) => {
-    if (wordTrimBusyRef.current) return;
-    wordTrimBusyRef.current = true;
-    let original: Awaited<ReturnType<typeof openSavedFolderExportOriginal>>;
-    try {
+  const canTrimTranscriptWords = useCallback(
+    (documentId: string) => {
       const authority = transcriptAuthorityRef.current.get(documentId);
-      const revision = nativeSave?.confirmedRevision;
-      const matchesSavedDraft = nativeSave?.matchesSavedDraft;
-      const visual = session.visualProject;
-      const timeline = session.timelineProject;
-      const association = visual.captionDocuments[documentId]?.transcriptSource;
-      const worker = association?.workerSource;
-      if (!authority || authority.session !== session || authority.projectId !== projectId ||
-          !authority.associations.has(JSON.stringify(association)) || !revision || !matchesSavedDraft || !worker ||
-          transcriptSourceStatus({ projectId, controlPlaneProjectId: controlPlaneProject.controlPlaneProjectId,
-            timeline, visual, documentId }) !== 'source-unverified')
-        throw new Error('Transcribe the saved source again before trimming.');
-      const asset = visual.assets[worker.assetId];
-      if (!asset || asset.sha256 !== worker.sha256 || asset.bytes !== worker.bytes ||
-          !(await matchesSavedDraft(revision, () => readCompleteEditorSessionBundle(session))))
-        throw new Error('Save the unchanged project before trimming.');
-      original = await openSavedFolderExportOriginal(projectId, revision, worker.assetId, asset);
-      if (!original) throw new Error('A verified saved original is required.');
-      await original.assertCurrent();
-      if (!(await matchesSavedDraft(revision, () => readCompleteEditorSessionBundle(session))))
-        throw new Error('The project changed before trimming.');
-      await original.assertCurrent();
-      if (trimOwnerRef.current.projectId !== projectId || trimOwnerRef.current.session !== session ||
-          trimOwnerRef.current.revision !== revision || session.visualProject !== visual || session.timelineProject !== timeline ||
+      const association = session.visualProject.captionDocuments[documentId]?.transcriptSource;
+      return (
+        authority !== undefined &&
+        authority.session === session &&
+        authority.projectId === projectId &&
+        association?.workerSource !== undefined &&
+        authority.associations.has(JSON.stringify(association))
+      );
+    },
+    [projectId, session],
+  );
+
+  const trimTranscriptWord = useCallback(
+    async (documentId: string, wordId: string) => {
+      if (wordTrimBusyRef.current) return;
+      wordTrimBusyRef.current = true;
+      let original: Awaited<ReturnType<typeof openSavedFolderExportOriginal>>;
+      try {
+        const authority = transcriptAuthorityRef.current.get(documentId);
+        const revision = nativeSave?.confirmedRevision;
+        const matchesSavedDraft = nativeSave?.matchesSavedDraft;
+        const visual = session.visualProject;
+        const timeline = session.timelineProject;
+        const association = visual.captionDocuments[documentId]?.transcriptSource;
+        const worker = association?.workerSource;
+        if (
+          !authority ||
+          authority.session !== session ||
+          authority.projectId !== projectId ||
+          !authority.associations.has(JSON.stringify(association)) ||
+          !revision ||
+          !matchesSavedDraft ||
+          !worker ||
+          transcriptSourceStatus({
+            projectId,
+            controlPlaneProjectId: controlPlaneProject.controlPlaneProjectId,
+            timeline,
+            visual,
+            documentId,
+          }) !== 'source-unverified'
+        )
+          throw new Error('Transcribe the saved source again before trimming.');
+        const asset = visual.assets[worker.assetId];
+        if (
+          !asset ||
+          asset.sha256 !== worker.sha256 ||
+          asset.bytes !== worker.bytes ||
+          !(await matchesSavedDraft(revision, () => readCompleteEditorSessionBundle(session)))
+        )
+          throw new Error('Save the unchanged project before trimming.');
+        original = await openSavedFolderExportOriginal(projectId, revision, worker.assetId, asset);
+        if (!original) throw new Error('A verified saved original is required.');
+        await original.assertCurrent();
+        if (!(await matchesSavedDraft(revision, () => readCompleteEditorSessionBundle(session))))
+          throw new Error('The project changed before trimming.');
+        await original.assertCurrent();
+        if (
+          trimOwnerRef.current.projectId !== projectId ||
+          trimOwnerRef.current.session !== session ||
+          trimOwnerRef.current.revision !== revision ||
+          session.visualProject !== visual ||
+          session.timelineProject !== timeline ||
           transcriptionOwnerRef.current.projectId !== projectId ||
-          transcriptionOwnerRef.current.controlPlaneProjectId !== controlPlaneProject.controlPlaneProjectId)
-        throw new Error('The project changed before trimming.');
-      const plan = buildCaptionWordRipple({ projectId, controlPlaneProjectId: controlPlaneProject.controlPlaneProjectId,
-        timeline, visual, documentId, wordId, token: crypto.randomUUID() });
-      session.dispatchCompound('Trim transcript word', { expectedVisualProject: visual, document: plan.document, timeline: plan.timeline });
-      const committedAssociation = session.visualProject.captionDocuments[documentId]?.transcriptSource;
-      if (committedAssociation !== undefined) authority.associations.add(JSON.stringify(committedAssociation));
-      setRevision((current) => current + 1);
-      setWordTrimError(undefined);
-    } catch (error) {
-      setWordTrimError(error instanceof Error ? error.message : 'The word could not be trimmed.');
-    } finally {
-      original?.release();
-      wordTrimBusyRef.current = false;
-    }
-  }, [controlPlaneProject.controlPlaneProjectId, nativeSave, projectId, session]);
+          transcriptionOwnerRef.current.controlPlaneProjectId !==
+            controlPlaneProject.controlPlaneProjectId
+        )
+          throw new Error('The project changed before trimming.');
+        const plan = buildCaptionWordRipple({
+          projectId,
+          controlPlaneProjectId: controlPlaneProject.controlPlaneProjectId,
+          timeline,
+          visual,
+          documentId,
+          wordId,
+          token: crypto.randomUUID(),
+        });
+        session.dispatchCompound('Trim transcript word', {
+          expectedVisualProject: visual,
+          document: plan.document,
+          timeline: plan.timeline,
+        });
+        const committedAssociation =
+          session.visualProject.captionDocuments[documentId]?.transcriptSource;
+        if (committedAssociation !== undefined)
+          authority.associations.add(JSON.stringify(committedAssociation));
+        setRevision((current) => current + 1);
+        setWordTrimError(undefined);
+      } catch (error) {
+        setWordTrimError(error instanceof Error ? error.message : 'The word could not be trimmed.');
+      } finally {
+        original?.release();
+        wordTrimBusyRef.current = false;
+      }
+    },
+    [controlPlaneProject.controlPlaneProjectId, nativeSave, projectId, session],
+  );
 
   const generateSpeech = useCallback(
     async (request: SpeechGenerationRequest) => {
@@ -7940,18 +8379,33 @@ function EditorWorkspace({
       const activeResolver = mediaResolver.forkForProject(visualProject, undefined, revision);
       resolver = activeResolver;
       const matchesSavedDraft = nativeSave?.matchesSavedDraft;
-      const assertCurrent = (signal: AbortSignal) => assertSavedProjectExportCurrent({
-        projectId, revision, signal,
-        isSessionCurrent: () => visualProject.id === projectId && timelineProject.id === projectId &&
-          session.visualProject.id === projectId && session.timelineProject.id === projectId &&
-          session.projectRevisionId === projectRevision && session.historyCursorSequence === historyRevision,
-        matchesSavedDraft: matchesSavedDraft === undefined ? undefined :
-          (savedRevision) => matchesSavedDraft(savedRevision, () => readCompleteEditorSessionBundle(session)),
-        assertOriginalsCurrent: (currentSignal) => activeResolver.assertExportOriginalsCurrent(currentSignal),
-      });
+      const assertCurrent = (signal: AbortSignal) =>
+        assertSavedProjectExportCurrent({
+          projectId,
+          revision,
+          signal,
+          isSessionCurrent: () =>
+            visualProject.id === projectId &&
+            timelineProject.id === projectId &&
+            session.visualProject.id === projectId &&
+            session.timelineProject.id === projectId &&
+            session.projectRevisionId === projectRevision &&
+            session.historyCursorSequence === historyRevision,
+          matchesSavedDraft:
+            matchesSavedDraft === undefined
+              ? undefined
+              : (savedRevision) =>
+                  matchesSavedDraft(savedRevision, () => readCompleteEditorSessionBundle(session)),
+          assertOriginalsCurrent: (currentSignal) =>
+            activeResolver.assertExportOriginalsCurrent(currentSignal),
+        });
       setExportStatus('Preparing PNG still…');
       await exportSavedStillPng({
-        visualProject, timelineProject, timeUs, signal: controller.signal, assertCurrent,
+        visualProject,
+        timelineProject,
+        timeUs,
+        signal: controller.signal,
+        assertCurrent,
         cspSafe: true,
         filename: `joy-still-${crypto.randomUUID()}.png`,
         download: triggerBrowserDownload,
@@ -7966,7 +8420,9 @@ function EditorWorkspace({
       });
       setExportStatus('PNG download started.');
     } catch (error) {
-      setExportStatus(`Still export failed: ${error instanceof Error ? error.message : String(error)}`);
+      setExportStatus(
+        `Still export failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
     } finally {
       resolver?.clear();
       if (exportAbortRef.current === controller) exportAbortRef.current = null;
@@ -7980,17 +8436,35 @@ function EditorWorkspace({
   const handleExport = useCallback(
     async (
       retryEntry?: ProjectExportProcessEntry,
-      options?: { readonly allowMissing?: boolean; readonly sourceRange?: StudioMarkedRange; readonly owner?: MarkedExportOwner; readonly batch?: SelectionExportBatch },
+      options?: {
+        readonly allowMissing?: boolean;
+        readonly sourceRange?: StudioMarkedRange;
+        readonly owner?: MarkedExportOwner;
+        readonly batch?: SelectionExportBatch;
+      },
     ) => {
       if (exportInFlightRef.current) return;
-      if (selectionBatchRef.current !== undefined && selectionBatchRef.current !== options?.batch) return;
-      if (options?.batch !== undefined && (options.batch.signal.aborted || !markedExportOwnerMatches(options.batch.owner, currentExportOwner()))) return;
-      if (options?.allowMissing && (options.owner === undefined || !markedExportOwnerMatches(options.owner, currentExportOwner()))) {
+      if (selectionBatchRef.current !== undefined && selectionBatchRef.current !== options?.batch)
+        return;
+      if (
+        options?.batch !== undefined &&
+        (options.batch.signal.aborted ||
+          !markedExportOwnerMatches(options.batch.owner, currentExportOwner()))
+      )
+        return;
+      if (
+        options?.allowMissing &&
+        (options.owner === undefined ||
+          !markedExportOwnerMatches(options.owner, currentExportOwner()))
+      ) {
         setExportStatus('The project changed; start the export again.');
         return;
       }
       const retryPreset = retryEntry?.presetId;
-      if (retryEntry?.manifest.sourceRange !== undefined && retryEntry.manifest.sourceRangeInput === undefined) {
+      if (
+        retryEntry?.manifest.sourceRange !== undefined &&
+        retryEntry.manifest.sourceRangeInput === undefined
+      ) {
         setExportStatus('This older range export cannot be safely retried. Start a new export.');
         return;
       }
@@ -7999,8 +8473,14 @@ function EditorWorkspace({
         return;
       }
       const activeExportPreset = retryPreset ?? options?.batch?.preset ?? exportPreset;
-      const audioNormalization = exportAudioNormalization(options?.batch?.normalize ?? normalizeExportLoudness, retryEntry?.manifest);
-      const videoCodec = exportVideoCodec(options?.batch?.codec ?? exportVideoFormat, retryEntry?.manifest);
+      const audioNormalization = exportAudioNormalization(
+        options?.batch?.normalize ?? normalizeExportLoudness,
+        retryEntry?.manifest,
+      );
+      const videoCodec = exportVideoCodec(
+        options?.batch?.codec ?? exportVideoFormat,
+        retryEntry?.manifest,
+      );
       const exportTimelineProject = structuredClone(session.timelineProject);
       // A let: the missing-clip check below may replace the transitions on this private copy.
       let exportVisualProject = structuredClone(session.visualProject);
@@ -8014,23 +8494,34 @@ function EditorWorkspace({
       });
       let frameRateRational: { readonly num: number; readonly den: number } | undefined;
       try {
-        frameRateRational = exportRequestedFrameRate(options?.batch?.rateChoice ?? exportFrameRateChoice,
-          exportTimelineProject.compositions[exportTimelineProject.rootCompositionId]?.frameRate, retryEntry?.manifest);
+        frameRateRational = exportRequestedFrameRate(
+          options?.batch?.rateChoice ?? exportFrameRateChoice,
+          exportTimelineProject.compositions[exportTimelineProject.rootCompositionId]?.frameRate,
+          retryEntry?.manifest,
+        );
       } catch (error) {
         setExportStatus(`Export failed: ${error instanceof Error ? error.message : String(error)}`);
         return;
       }
       const { width, height, videoBitrate, audio } = exportSettings;
-      const frameRate = frameRateRational === undefined ? exportSettings.frameRate : frameRateRational.num / frameRateRational.den;
+      const frameRate =
+        frameRateRational === undefined
+          ? exportSettings.frameRate
+          : frameRateRational.num / frameRateRational.den;
       const marks = monitorTransportRef.current.marks;
       let sourceRangeInput: StudioMarkedRange | undefined;
       let sourceRange: StudioMarkedRange | undefined;
-      if (retryEntry !== undefined) sourceRangeInput = retryEntry.manifest.sourceRangeInput ?? retryEntry.manifest.sourceRange;
+      if (retryEntry !== undefined)
+        sourceRangeInput = retryEntry.manifest.sourceRangeInput ?? retryEntry.manifest.sourceRange;
       else if (options?.batch !== undefined) sourceRangeInput = options.sourceRange;
       else if (options?.allowMissing) sourceRangeInput = options.sourceRange;
       else if (exportMarkedRange) {
         const owner = monitorMarksOwnerRef.current;
-        if (owner.projectId !== projectId || owner.session !== session || owner.rootId !== exportTimelineProject.rootCompositionId) {
+        if (
+          owner.projectId !== projectId ||
+          owner.session !== session ||
+          owner.rootId !== exportTimelineProject.rootCompositionId
+        ) {
           setExportStatus('Set Monitor In and Out marks for this project before exporting.');
           return;
         }
@@ -8101,19 +8592,37 @@ function EditorWorkspace({
       });
       const sourceProjectRevisionId = session.projectRevisionId;
       const sourceRevision = session.historyCursorSequence;
-      const promptOwner: MarkedExportOwner = { projectId, session, rootId: exportTimelineProject.rootCompositionId,
-        projectRevision: sourceProjectRevisionId, historyRevision: sourceRevision, savedRevision: savedExportRevision };
+      const promptOwner: MarkedExportOwner = {
+        projectId,
+        session,
+        rootId: exportTimelineProject.rootCompositionId,
+        projectRevision: sourceProjectRevisionId,
+        historyRevision: sourceRevision,
+        savedRevision: savedExportRevision,
+      };
       const isOwnerCurrent = () => markedExportOwnerMatches(promptOwner, currentExportOwner());
       const matchesSavedDraft = nativeSave?.matchesSavedDraft;
-      const assertExportCurrent = (signal: AbortSignal) => assertSavedProjectExportCurrent({
-        projectId, revision: savedExportRevision, signal,
-        isSessionCurrent: () => isOwnerCurrent() && exportVisualProject.id === projectId && exportTimelineProject.id === projectId &&
-          session.visualProject.id === projectId && session.timelineProject.id === projectId &&
-          session.projectRevisionId === sourceProjectRevisionId && session.historyCursorSequence === sourceRevision,
-        matchesSavedDraft: matchesSavedDraft === undefined ? undefined :
-          (savedRevision) => matchesSavedDraft(savedRevision, () => readCompleteEditorSessionBundle(session)),
-        assertOriginalsCurrent: (currentSignal) => exportMediaResolver.assertExportOriginalsCurrent(currentSignal),
-      });
+      const assertExportCurrent = (signal: AbortSignal) =>
+        assertSavedProjectExportCurrent({
+          projectId,
+          revision: savedExportRevision,
+          signal,
+          isSessionCurrent: () =>
+            isOwnerCurrent() &&
+            exportVisualProject.id === projectId &&
+            exportTimelineProject.id === projectId &&
+            session.visualProject.id === projectId &&
+            session.timelineProject.id === projectId &&
+            session.projectRevisionId === sourceProjectRevisionId &&
+            session.historyCursorSequence === sourceRevision,
+          matchesSavedDraft:
+            matchesSavedDraft === undefined
+              ? undefined
+              : (savedRevision) =>
+                  matchesSavedDraft(savedRevision, () => readCompleteEditorSessionBundle(session)),
+          assertOriginalsCurrent: (currentSignal) =>
+            exportMediaResolver.assertExportOriginalsCurrent(currentSignal),
+        });
       let selectedMimeType: ReturnType<typeof selectBrowserMp4MimeType>;
       try {
         selectedMimeType = selectBrowserMp4MimeType();
@@ -8144,27 +8653,58 @@ function EditorWorkspace({
       try {
         // Some downstream consumers still use bare clip IDs.
         // Reject collisions on the same saved snapshot before any of those decisions.
-        assertLegacyExportOccurrencesUnambiguous(indexExportOccurrences(
-          flattenRootTimelineVideoClips(exportTimelineProject, undefined, exportVisualProject),
-          savedExportRevision,
-        ));
+        assertLegacyExportOccurrencesUnambiguous(
+          indexExportOccurrences(
+            flattenRootTimelineVideoClips(exportTimelineProject, undefined, exportVisualProject),
+            savedExportRevision,
+          ),
+        );
         if (sourceRangeInput !== undefined) {
-          const all = flattenRootTimelineVideoClips(exportTimelineProject, undefined, exportVisualProject);
+          const all = flattenRootTimelineVideoClips(
+            exportTimelineProject,
+            undefined,
+            exportVisualProject,
+          );
           const kinds = readTimelineElementKindMap(exportVisualProject);
-          const end = all.filter((clip) => isExportDurationTimelineClip(
-            timelineElementKindForClip(clip, kinds), exportVisualProject.assets[clip.assetId]?.kind,
-          )).reduce((value, clip) => Math.max(value, clip.startUs + clip.durationUs), 0);
-          const fullDurationUs = end || exportTimelineProject.compositions[exportTimelineProject.rootCompositionId]?.durationUs || 30_000_000;
-          markedPlan = planStudioMarkedExport(fullDurationUs, frameRateRational ?? { num: frameRate, den: 1 }, sourceRangeInput, frameRateRational === undefined);
+          const end = all
+            .filter((clip) =>
+              isExportDurationTimelineClip(
+                timelineElementKindForClip(clip, kinds),
+                exportVisualProject.assets[clip.assetId]?.kind,
+              ),
+            )
+            .reduce((value, clip) => Math.max(value, clip.startUs + clip.durationUs), 0);
+          const fullDurationUs =
+            end ||
+            exportTimelineProject.compositions[exportTimelineProject.rootCompositionId]
+              ?.durationUs ||
+            30_000_000;
+          markedPlan = planStudioMarkedExport(
+            fullDurationUs,
+            frameRateRational ?? { num: frameRate, den: 1 },
+            sourceRangeInput,
+            frameRateRational === undefined,
+          );
           sourceRange = markedPlan.sourceRange;
-          if (retryEntry?.manifest.sourceRangeInput !== undefined &&
-              (retryEntry.manifest.sourceRange?.startUs !== sourceRange.startUs || retryEntry.manifest.sourceRange.endUs !== sourceRange.endUs))
+          if (
+            retryEntry?.manifest.sourceRangeInput !== undefined &&
+            (retryEntry.manifest.sourceRange?.startUs !== sourceRange.startUs ||
+              retryEntry.manifest.sourceRange.endUs !== sourceRange.endUs)
+          )
             throw new Error('The saved export range no longer matches the project frame grid.');
-          if (markedPlan.frameCount > 100_000) throw new Error('The marked export exceeds the frame verification limit.');
-          markedDependencies = await markedExportDependencies({ project: exportVisualProject, timeline: exportTimelineProject,
-            clips: all, hidden: hiddenClipIds(exportTimelineProject, exportVisualProject),
-            ...(savedExportRevision === undefined ? {} : { revision: savedExportRevision }), plan: markedPlan,
-            legacyPreset: frameRateRational === undefined, signal: abortController.signal, isCurrent: isOwnerCurrent });
+          if (markedPlan.frameCount > 100_000)
+            throw new Error('The marked export exceeds the frame verification limit.');
+          markedDependencies = await markedExportDependencies({
+            project: exportVisualProject,
+            timeline: exportTimelineProject,
+            clips: all,
+            hidden: hiddenClipIds(exportTimelineProject, exportVisualProject),
+            ...(savedExportRevision === undefined ? {} : { revision: savedExportRevision }),
+            plan: markedPlan,
+            legacyPreset: frameRateRational === undefined,
+            signal: abortController.signal,
+            isCurrent: isOwnerCurrent,
+          });
         }
         await assertExportCurrent(abortController.signal);
         missingClips = missingExportClips(
@@ -8191,9 +8731,13 @@ function EditorWorkspace({
         if (!isOwnerCurrent()) throw new Error('The project changed during export preparation.');
         if (markedDependencies !== undefined)
           missingClips = missingClips.flatMap((clip) => {
-            const missingVisualSource = clip.missingVisualSource && markedDependencies!.keys.has(clip.occurrenceKey);
-            const missingAudioSource = clip.missingAudioSource && markedDependencies!.audioKeys.has(clip.occurrenceKey);
-            return missingVisualSource || missingAudioSource ? [{ ...clip, missingVisualSource, missingAudioSource }] : [];
+            const missingVisualSource =
+              clip.missingVisualSource && markedDependencies!.keys.has(clip.occurrenceKey);
+            const missingAudioSource =
+              clip.missingAudioSource && markedDependencies!.audioKeys.has(clip.occurrenceKey);
+            return missingVisualSource || missingAudioSource
+              ? [{ ...clip, missingVisualSource, missingAudioSource }]
+              : [];
           });
       } catch (error) {
         options?.batch?.signal.removeEventListener('abort', abortBatchItem);
@@ -8245,7 +8789,11 @@ function EditorWorkspace({
       window.clearTimeout(exportToastTimerRef.current);
       setExportStatus('Building render manifest…');
       setExportProgress(0.02);
-      const entryId = retryEntry?.id ?? (options?.batch === undefined ? `export-${Date.now()}` : `${options.batch.id}-${options.batch.index + 1}`);
+      const entryId =
+        retryEntry?.id ??
+        (options?.batch === undefined
+          ? `export-${Date.now()}`
+          : `${options.batch.id}-${options.batch.index + 1}`);
       const attemptNonce =
         typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
           ? crypto.randomUUID().replaceAll('-', '').slice(0, 20)
@@ -8254,9 +8802,11 @@ function EditorWorkspace({
       // server asset/job identity from a crashed attempt.
       const attemptKey = `${entryId.replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 64)}-${attemptNonce}`;
       const startedAt = retryEntry?.startedAt ?? new Date().toISOString();
-      const exportFilename = retryEntry?.filename ?? (options?.batch === undefined
-        ? `joy-media-export-${Date.now()}.mp4`
-        : `joy-${options.batch.id}-${String(options.batch.index + 1).padStart(2, '0')}-${sourceRangeInput!.startUs}-${sourceRangeInput!.endUs}us.mp4`);
+      const exportFilename =
+        retryEntry?.filename ??
+        (options?.batch === undefined
+          ? `joy-media-export-${Date.now()}.mp4`
+          : `joy-${options.batch.id}-${String(options.batch.index + 1).padStart(2, '0')}-${sourceRangeInput!.startUs}-${sourceRangeInput!.endUs}us.mp4`);
       let retryManifest: ExportRetryManifest | undefined;
       let exportFingerprint: string | undefined;
       let retryInputsAccepted = retryEntry === undefined;
@@ -8307,9 +8857,13 @@ function EditorWorkspace({
       };
       try {
         await assertExportCurrent(abortController.signal);
-        if ((videoCodec === 'hevc' || videoCodec === 'vp9') &&
-          !(await canVerifyDeliveryCodec(videoCodec, width, height)))
-          throw new Error(`${videoCodec.toUpperCase()} export verification is unavailable on this device.`);
+        if (
+          (videoCodec === 'hevc' || videoCodec === 'vp9') &&
+          !(await canVerifyDeliveryCodec(videoCodec, width, height))
+        )
+          throw new Error(
+            `${videoCodec.toUpperCase()} export verification is unavailable on this device.`,
+          );
         if (retryEntry?.stagedAssetId !== undefined) {
           // The host may lack the original catalog witness after a restart.
           if (await cleanupStagedAsset(retryEntry.stagedAssetId)) stagedExportAssetId = undefined;
@@ -8325,7 +8879,13 @@ function EditorWorkspace({
         }
         const preparedImages = await prepareExportStickerImageCache(
           (cache, preparationSignal) =>
-            syncStickerBitmaps(exportVisualProject, cache, loadExportAssetBlob, preparationSignal, markedDependencies?.imageIds),
+            syncStickerBitmaps(
+              exportVisualProject,
+              cache,
+              loadExportAssetBlob,
+              preparationSignal,
+              markedDependencies?.imageIds,
+            ),
           abortController.signal,
         );
         const ownedImageCache = preparedImages.cache;
@@ -8345,20 +8905,44 @@ function EditorWorkspace({
           exportTimelineProject,
           undefined,
           exportVisualProject,
-        ).filter((clip) => markedDependencies === undefined ||
-          markedDependencies.keys.has(exportOccurrenceKey(clip.compositionPath, savedExportRevision)) ||
-          markedDependencies.audioKeys.has(exportOccurrenceKey(clip.compositionPath, savedExportRevision)));
-        if (allTimelineClips.some((clip) => clip.timeRemap !== undefined &&
-          (missingVisualOccurrences.has(exportOccurrenceKey(clip.compositionPath, savedExportRevision)) ||
-            missingAudioOccurrences.has(exportOccurrenceKey(clip.compositionPath, savedExportRevision)))))
+        ).filter(
+          (clip) =>
+            markedDependencies === undefined ||
+            markedDependencies.keys.has(
+              exportOccurrenceKey(clip.compositionPath, savedExportRevision),
+            ) ||
+            markedDependencies.audioKeys.has(
+              exportOccurrenceKey(clip.compositionPath, savedExportRevision),
+            ),
+        );
+        if (
+          allTimelineClips.some(
+            (clip) =>
+              clip.timeRemap !== undefined &&
+              (missingVisualOccurrences.has(
+                exportOccurrenceKey(clip.compositionPath, savedExportRevision),
+              ) ||
+                missingAudioOccurrences.has(
+                  exportOccurrenceKey(clip.compositionPath, savedExportRevision),
+                )),
+          )
+        )
           throw new Error('Time-remapped audio requires its original media to be available.');
         // Missing visuals keep their place in the duration (they render black) but have no source.
         const sourcedTimelineClips = filterMissingExportOccurrences(
-          allTimelineClips, missingVisualOccurrences, savedExportRevision,
+          allTimelineClips,
+          missingVisualOccurrences,
+          savedExportRevision,
         );
         const exportElementKinds = readTimelineElementKindMap(exportVisualProject);
         const playableTimelineClips = sourcedTimelineClips.filter((clip) => {
-          if (markedDependencies !== undefined && !markedDependencies.keys.has(exportOccurrenceKey(clip.compositionPath, savedExportRevision))) return false;
+          if (
+            markedDependencies !== undefined &&
+            !markedDependencies.keys.has(
+              exportOccurrenceKey(clip.compositionPath, savedExportRevision),
+            )
+          )
+            return false;
           const kind = timelineElementKindForClip(clip, exportElementKinds);
           const assetKind = exportVisualProject.assets[clip.assetId]?.kind;
           return isExportVisualTimelineClip(kind, assetKind);
@@ -8372,10 +8956,16 @@ function EditorWorkspace({
           (end, clip) => Math.max(end, clip.startUs + clip.durationUs),
           0,
         );
-        const durationUs = markedPlan?.durationUs ??
+        const durationUs =
+          markedPlan?.durationUs ??
           (contentEndUs > 0 ? contentEndUs : (compositionTimeline?.durationUs ?? 30_000_000));
-        const totalFrames = markedPlan?.frameCount ?? (frameRateRational === undefined ? Math.max(1, Math.round((durationUs / 1_000_000) * frameRate)) : exportFrameCount(durationUs, frameRateRational));
-        const manifest: BrowserExportManifest & Pick<ExportRetryManifest, 'audioNormalization' | 'videoCodec'> = Object.freeze({
+        const totalFrames =
+          markedPlan?.frameCount ??
+          (frameRateRational === undefined
+            ? Math.max(1, Math.round((durationUs / 1_000_000) * frameRate))
+            : exportFrameCount(durationUs, frameRateRational));
+        const manifest: BrowserExportManifest &
+          Pick<ExportRetryManifest, 'audioNormalization' | 'videoCodec'> = Object.freeze({
           width,
           height,
           frameRate,
@@ -8397,9 +8987,12 @@ function EditorWorkspace({
         });
         retryManifest = manifest;
         exportFingerprint = `${sourceProjectRevisionId}:${activeExportPreset}:${width}x${height}:${durationUs}:${frameRate}:${videoBitrate}:${audio.sampleRate}:${audio.channels}:${audio.bitrate}`;
-        if (frameRateRational !== undefined) exportFingerprint += `:${frameRateRational.num}/${frameRateRational.den}`;
-        if (sourceRange !== undefined) exportFingerprint += `:range:${sourceRange.startUs}-${sourceRange.endUs}`;
-        if (sourceRangeInput !== undefined) exportFingerprint += `:marks:${sourceRangeInput.startUs}-${sourceRangeInput.endUs}`;
+        if (frameRateRational !== undefined)
+          exportFingerprint += `:${frameRateRational.num}/${frameRateRational.den}`;
+        if (sourceRange !== undefined)
+          exportFingerprint += `:range:${sourceRange.startUs}-${sourceRange.endUs}`;
+        if (sourceRangeInput !== undefined)
+          exportFingerprint += `:marks:${sourceRangeInput.startUs}-${sourceRangeInput.endUs}`;
         if (audioNormalization !== undefined) exportFingerprint += `:${audioNormalization}`;
         if (videoCodec !== undefined) exportFingerprint += `:${videoCodec}`;
         if (
@@ -8415,8 +9008,11 @@ function EditorWorkspace({
           Record<string, VisualObjectV1>
         >;
         const exportHiddenClipIds = hiddenClipIds(exportTimelineProject, exportVisualProject);
-        const buildFrame = (timeUs: number, visibleObjects: readonly VisualObjectV1[],
-          nestedTransition?: ExportTransitionOccurrence) => {
+        const buildFrame = (
+          timeUs: number,
+          visibleObjects: readonly VisualObjectV1[],
+          nestedTransition?: ExportTransitionOccurrence,
+        ) => {
           const resolved: ResolvedObject[] = visibleObjects.map((object) => ({
             object,
             transform: evaluateCameraExpressionTransform(
@@ -8429,24 +9025,26 @@ function EditorWorkspace({
             ).transform,
           }));
           return withCaptionBurnInNodes(
-            buildRenderFrameIR(
-              compositionV1?.id ?? 'root',
-              timeUs,
-              width,
-              height,
-              resolved,
-              { ...renderFrameOptions(
+            buildRenderFrameIR(compositionV1?.id ?? 'root', timeUs, width, height, resolved, {
+              ...renderFrameOptions(
                 exportVisualProject,
                 exportTimelineProject,
                 timeUs,
                 exportImageSizes,
                 exportHiddenClipIds,
-              ), ...(nestedTransition === undefined ? {} : {
-                transitions: [nestedTransition.transition],
-                clipTimes: new Map([[nestedTransition.transition.rightClipId,
-                  { startUs: nestedTransition.rightStartUs }]]),
-              }) },
-            ),
+              ),
+              ...(nestedTransition === undefined
+                ? {}
+                : {
+                    transitions: [nestedTransition.transition],
+                    clipTimes: new Map([
+                      [
+                        nestedTransition.transition.rightClipId,
+                        { startUs: nestedTransition.rightStartUs },
+                      ],
+                    ]),
+                  }),
+            }),
             exportVisualProject,
             exportHiddenClipIds,
           );
@@ -8464,20 +9062,26 @@ function EditorWorkspace({
         const exportClips = filterMissingExportOccurrences(
           [...clipsByBoundary, ...transitionPartnerClips].filter(
             (clip, index, clips) =>
-              clips.findIndex((candidate) =>
-                exportOccurrenceKey(candidate.compositionPath, savedExportRevision) ===
-                exportOccurrenceKey(clip.compositionPath, savedExportRevision)) === index,
+              clips.findIndex(
+                (candidate) =>
+                  exportOccurrenceKey(candidate.compositionPath, savedExportRevision) ===
+                  exportOccurrenceKey(clip.compositionPath, savedExportRevision),
+              ) === index,
           ),
           missingVisualOccurrences,
           savedExportRevision,
         );
         const transitionOccurrences = indexExportOccurrences(exportClips, savedExportRevision);
-        const nestedParentPaths = [...new Map(exportClips
-          .filter((clip) => clip.compositionPath.length > 1)
-          .map((clip) => {
-            const path = clip.compositionPath.slice(0, -1);
-            return [exportOccurrenceKey(path, savedExportRevision), path] as const;
-          })).values()];
+        const nestedParentPaths = [
+          ...new Map(
+            exportClips
+              .filter((clip) => clip.compositionPath.length > 1)
+              .map((clip) => {
+                const path = clip.compositionPath.slice(0, -1);
+                return [exportOccurrenceKey(path, savedExportRevision), path] as const;
+              }),
+          ).values(),
+        ];
         const hasHtmlScenes = Object.values(exportVisualProject.visualObjects).some(
           (object) => object.kind === 'html-scene',
         );
@@ -8493,7 +9097,12 @@ function EditorWorkspace({
                 durationUs,
                 frameRate,
                 frameCount: totalFrames,
-                ...(markedPlan === undefined ? {} : { sampleTimeUs: (index: number) => markedFrameTime(markedPlan!, index, frameRateRational === undefined) }),
+                ...(markedPlan === undefined
+                  ? {}
+                  : {
+                      sampleTimeUs: (index: number) =>
+                        markedFrameTime(markedPlan!, index, frameRateRational === undefined),
+                    }),
               })
             : false;
         if (exportLacksVisualSource(exportClips.length, hasVisibleOverlays, missingVisualIds.size))
@@ -8501,17 +9110,30 @@ function EditorWorkspace({
         // Audio lanes use video leaves in the timeline model, but have no visual
         // boundary. Keep their mix inputs independent of visual preparation.
         const occurrenceAudio = createExportOccurrenceAudioBindings(
-          sourcedTimelineClips, savedExportRevision, exportAudioState, exportTimelineProject,
+          sourcedTimelineClips,
+          savedExportRevision,
+          exportAudioState,
+          exportTimelineProject,
         );
         const audioMixClips = selectExportAudioClips(
           filterMissingExportOccurrences(
-            sourcedTimelineClips, missingAudioOccurrences, savedExportRevision,
+            sourcedTimelineClips,
+            missingAudioOccurrences,
+            savedExportRevision,
           ),
           exportVisualProject.assets,
           {},
-          { allowRemappedForVerifiedEditorExport: true,
-            configForClip: (clip) => occurrenceAudio.get(occurrenceAudio.key(clip)).config },
-        ).filter((clip) => markedDependencies === undefined || markedDependencies.audioKeys.has(exportOccurrenceKey(clip.compositionPath, savedExportRevision)));
+          {
+            allowRemappedForVerifiedEditorExport: true,
+            configForClip: (clip) => occurrenceAudio.get(occurrenceAudio.key(clip)).config,
+          },
+        ).filter(
+          (clip) =>
+            markedDependencies === undefined ||
+            markedDependencies.audioKeys.has(
+              exportOccurrenceKey(clip.compositionPath, savedExportRevision),
+            ),
+        );
         // Keep each timeline occurrence through source preflight.
         const visualClips = new Set(exportClips);
         const audioClips = new Set(audioMixClips);
@@ -8523,7 +9145,9 @@ function EditorWorkspace({
             : (clipAudioConfig.sourceAssetId ?? clip.assetId);
           // If the user accepted a missing alternate audio source, this clip is omitted from the
           // audio mix. Preflight only its visual source so it can still be drawn normally.
-          const audioAssetId = missingAudioOccurrences.has(exportOccurrenceKey(clip.compositionPath, savedExportRevision))
+          const audioAssetId = missingAudioOccurrences.has(
+            exportOccurrenceKey(clip.compositionPath, savedExportRevision),
+          )
             ? visualAssetId
             : (clipAudioConfig.sourceAssetId ?? clip.assetId);
           return {
@@ -8539,16 +9163,18 @@ function EditorWorkspace({
           };
         });
         const exportClipPreflightByOccurrence = new Map(
-          exportClipPreflight.map((clip) => [
-            exportOccurrenceKey(clip.compositionPath, savedExportRevision), clip,
-          ] as const),
+          exportClipPreflight.map(
+            (clip) =>
+              [exportOccurrenceKey(clip.compositionPath, savedExportRevision), clip] as const,
+          ),
         );
         setExportStatus('Preflighting export media sources…');
         setExportProgress(0.04);
         const preflightSources = await preflightExportOccurrenceSources(
           exportClipPreflight,
           savedExportRevision,
-          (assetId) => preloadStage('resolving source', () => exportMediaResolver.resolveForExport(assetId)),
+          (assetId) =>
+            preloadStage('resolving source', () => exportMediaResolver.resolveForExport(assetId)),
         );
         recordExportEntry({
           id: entryId,
@@ -8611,7 +9237,8 @@ function EditorWorkspace({
             };
           };
         }> = [];
-        const { createSdrSourceChecker, openForwardExportFrameSource } = await import('./export-frame-source.js');
+        const { createSdrSourceChecker, openForwardExportFrameSource } =
+          await import('./export-frame-source.js');
         const checkSdrSource = createSdrSourceChecker();
         for (const clip of preparationClips) {
           const clipAudioConfig = occurrenceAudio.get(occurrenceAudio.key(clip)).config;
@@ -8630,7 +9257,9 @@ function EditorWorkspace({
           let stillFrame: ImageDataLike | undefined;
           let animatedFrameSource: AnimatedImageFrameSource | undefined;
           if (visualClips.has(clip) && assetKind !== 'audio' && assetKind !== 'image')
-            await preloadStage('checking source color', signal => checkSdrSource(source.url, signal));
+            await preloadStage('checking source color', (signal) =>
+              checkSdrSource(source.url, signal),
+            );
           try {
             if (visualClips.has(clip) && assetKind !== 'audio') {
               if (assetKind === 'image') {
@@ -8702,57 +9331,68 @@ function EditorWorkspace({
           // out of the mix, so it is silent without fetching or decoding anything.
           const clipTiming = { ...clip, playbackRate: normalizePlaybackRate(clip.playbackRate) };
           let channelData: readonly Float32Array[];
-          if (audioClips.has(clip) && (clip.isTrackMuted !== true || clip.timeRemap !== undefined)) {
+          if (
+            audioClips.has(clip) &&
+            (clip.isTrackMuted !== true || clip.timeRemap !== undefined)
+          ) {
             try {
               if (clip.timeRemap !== undefined) {
-                const { prepareSavedRemappedAudio } = await import('./export-saved-remapped-audio.js');
-                channelData = await preloadStage('decoding authored audio', (signal) =>
-                  prepareSavedRemappedAudio({
-                    clip, source: audioSource, revision: savedExportRevision,
-                    replacementAssetId: clipAudioConfig.sourceAssetId,
-                    outputSampleRate: audioContext.sampleRate, signal,
-                    assertCurrent: assertExportCurrent,
-                  }), EXPORT_AUDIO_DECODE_TIMEOUT_MS);
+                const { prepareSavedRemappedAudio } =
+                  await import('./export-saved-remapped-audio.js');
+                channelData = await preloadStage(
+                  'decoding authored audio',
+                  (signal) =>
+                    prepareSavedRemappedAudio({
+                      clip,
+                      source: audioSource,
+                      revision: savedExportRevision,
+                      replacementAssetId: clipAudioConfig.sourceAssetId,
+                      outputSampleRate: audioContext.sampleRate,
+                      signal,
+                      assertCurrent: assertExportCurrent,
+                    }),
+                  EXPORT_AUDIO_DECODE_TIMEOUT_MS,
+                );
               } else {
-              // A Blob points at the file on disk; arrayBuffer() would copy all of it into memory.
-              const authoredAudioBlob = await preloadStage(
-                'fetching authored audio bytes',
-                async (signal) => {
-                  const audioResponse = await fetch(audioSource.url, { signal });
-                  if (!audioResponse.ok)
-                    throw new Error(
-                      `Unable to fetch export audio for ${clipPreflight.audioAssetId}`,
-                    );
-                  return audioResponse.blob();
-                },
-              );
-              const decodedAudio = await preloadStage(
-                'decoding authored audio',
-                async (signal) => {
-                  // Loaded on demand, as the video frame source is.
-                  const { decodeExportAudioWindow } = await import('./export-audio-window.js');
-                  return decodeExportAudioWindow({
-                    blob: authoredAudioBlob,
-                    clip: clipTiming,
-                    outputSampleRate: audioContext.sampleRate,
-                    label:
-                      clipPreflight.audioAssetLabel ?? clipPreflight.audioAssetId ?? clip.assetId,
-                    signal,
-                  });
-                },
-                EXPORT_AUDIO_DECODE_TIMEOUT_MS,
-              );
-              // A source with no audio track is silent for its clip.
-              channelData =
-                decodedAudio === undefined
-                  ? silentExportAudioChannels(clipTiming, audioContext.sampleRate)
-                  : prepareExportAudioChannels(
-                      decodedAudio.channels,
-                      decodedAudio.sampleRate,
-                      audioContext.sampleRate,
-                      clipTiming,
-                      decodedAudio.firstSample,
-                    );
+                // A Blob points at the file on disk; arrayBuffer() would copy all of it into memory.
+                const authoredAudioBlob = await preloadStage(
+                  'fetching authored audio bytes',
+                  async (signal) => {
+                    const audioResponse = await fetch(audioSource.url, { signal });
+                    if (!audioResponse.ok)
+                      throw new Error(
+                        `Unable to fetch export audio for ${clipPreflight.audioAssetId}`,
+                      );
+                    return audioResponse.blob();
+                  },
+                );
+                const decodedAudio = await preloadStage(
+                  'decoding authored audio',
+                  async (signal) => {
+                    // Loaded on demand, as the video frame source is.
+                    const { decodeExportAudioWindow } = await import('./export-audio-window.js');
+                    return decodeExportAudioWindow({
+                      blob: authoredAudioBlob,
+                      clip: clipTiming,
+                      outputSampleRate: audioContext.sampleRate,
+                      label:
+                        clipPreflight.audioAssetLabel ?? clipPreflight.audioAssetId ?? clip.assetId,
+                      signal,
+                    });
+                  },
+                  EXPORT_AUDIO_DECODE_TIMEOUT_MS,
+                );
+                // A source with no audio track is silent for its clip.
+                channelData =
+                  decodedAudio === undefined
+                    ? silentExportAudioChannels(clipTiming, audioContext.sampleRate)
+                    : prepareExportAudioChannels(
+                        decodedAudio.channels,
+                        decodedAudio.sampleRate,
+                        audioContext.sampleRate,
+                        clipTiming,
+                        decodedAudio.firstSample,
+                      );
               }
             } catch (error) {
               if (error instanceof DOMException && error.name === 'AbortError') throw error;
@@ -8784,7 +9424,10 @@ function EditorWorkspace({
         const mediaForClip = new Map(
           exportMedia
             .filter((media) => visualClips.has(media.clip))
-            .map((media) => [exportOccurrenceKey(media.clip.compositionPath, savedExportRevision), media]),
+            .map((media) => [
+              exportOccurrenceKey(media.clip.compositionPath, savedExportRevision),
+              media,
+            ]),
         );
         // For a clip decoded forward-only whose source times went backwards: stop the forward
         // decoder and continue with a video element that is sought for each frame.
@@ -8817,8 +9460,9 @@ function EditorWorkspace({
               channelData: media.audio.channelData,
               startUs: media.clip.startUs,
               config: occurrenceAudio.get(occurrenceAudio.key(media.clip)).config,
-              effects: occurrenceAudio.get(occurrenceAudio.key(media.clip)).effects
-                .map((effect) => effect.effect),
+              effects: occurrenceAudio
+                .get(occurrenceAudio.key(media.clip))
+                .effects.map((effect) => effect.effect),
             })),
           occurrenceAudio.buses,
           {
@@ -8896,7 +9540,9 @@ function EditorWorkspace({
           }
         }
         if ((frameRateRational !== undefined || markedPlan !== undefined) && !offlineCapability.ok)
-          throw new Error(`Exact frame-rate export requires offline encoding: ${offlineCapability.reason}`);
+          throw new Error(
+            `Exact frame-rate export requires offline encoding: ${offlineCapability.reason}`,
+          );
         if (typeof window !== 'undefined') {
           (
             window as unknown as { __JOY_MEDIA_LAST_EXPORT_ROUTE__?: string }
@@ -8973,9 +9619,15 @@ function EditorWorkspace({
           // Offline export encodes the Pixi canvas directly; the recorder keeps the copy.
           canvas: offlineCapability.ok ? renderer.canvas : recorderCanvas,
           paintFrame: async (index: number) => {
-            const timeUs = markedPlan === undefined
-              ? Math.min(durationUs - 1, frameRateRational === undefined ? Math.floor((index * 1_000_000) / frameRate) : frameStartUs(index, frameRateRational))
-              : markedFrameTime(markedPlan, index, frameRateRational === undefined);
+            const timeUs =
+              markedPlan === undefined
+                ? Math.min(
+                    durationUs - 1,
+                    frameRateRational === undefined
+                      ? Math.floor((index * 1_000_000) / frameRate)
+                      : frameStartUs(index, frameRateRational),
+                  )
+                : markedFrameTime(markedPlan, index, frameRateRational === undefined);
             // A clip that ended more than a second ago (past any transition that holds its last
             // frame) no longer needs its hardware decoder. Long projects would otherwise keep one
             // decoder open per clip until the export finishes.
@@ -8995,11 +9647,21 @@ function EditorWorkspace({
             let nestedTransition: ExportTransitionOccurrence | undefined;
             if (rootTransition === undefined) {
               for (const candidate of transitionsWithoutMissingClips(
-                exportVisualProject.transitions ?? [], exportHiddenClipIds,
+                exportVisualProject.transitions ?? [],
+                exportHiddenClipIds,
               )) {
-                nestedTransition = nestedParentPaths.map((path) => exportTransitionOccurrenceAt(
-                  exportTimelineProject, candidate, path, transitionOccurrences, savedExportRevision, timeUs,
-                )).find((occurrence) => occurrence !== undefined);
+                nestedTransition = nestedParentPaths
+                  .map((path) =>
+                    exportTransitionOccurrenceAt(
+                      exportTimelineProject,
+                      candidate,
+                      path,
+                      transitionOccurrences,
+                      savedExportRevision,
+                      timeUs,
+                    ),
+                  )
+                  .find((occurrence) => occurrence !== undefined);
                 if (nestedTransition !== undefined) break;
               }
             }
@@ -9070,8 +9732,11 @@ function EditorWorkspace({
               const token = index + 1;
               let decoded: DecodedFrame | undefined;
               let intrinsic = { width: 0, height: 0 };
-              if (media.frameSource !== undefined &&
-                  getExportOccurrenceValue(seekFallbacks, media.clip, savedExportRevision) === undefined) {
+              if (
+                media.frameSource !== undefined &&
+                getExportOccurrenceValue(seekFallbacks, media.clip, savedExportRevision) ===
+                  undefined
+              ) {
                 decoded = await media.frameSource.frameAt(sourceUs, token, abortController.signal);
                 if (decoded !== undefined) intrinsic = media.frameSource.size();
               }
@@ -9108,23 +9773,40 @@ function EditorWorkspace({
               if (node !== undefined) nodes.push(node);
             }
             if (transition !== undefined) {
-              const resolved = nestedTransition ?? exportTransitionOccurrenceAt(
-                exportTimelineProject, transition, [], transitionOccurrences, savedExportRevision, timeUs,
-              );
+              const resolved =
+                nestedTransition ??
+                exportTransitionOccurrenceAt(
+                  exportTimelineProject,
+                  transition,
+                  [],
+                  transitionOccurrences,
+                  savedExportRevision,
+                  timeUs,
+                );
               for (const clipId of [transition.leftClipId, transition.rightClipId]) {
                 if (bitmaps.has(clipId)) continue;
                 const rootPartner = compositionTimeline?.tracks
-                  .find((track) => track.id === transition.trackId)?.clips.find((clip) => clip.id === clipId);
+                  .find((track) => track.id === transition.trackId)
+                  ?.clips.find((clip) => clip.id === clipId);
                 const partner =
                   resolved === undefined
-                    ? (rootTransition === undefined || rootPartner === undefined ? undefined : allTimelineClips.find(
-                        (clip) => clip.compositionPath[0] === clipId && clip.isTrackHidden !== true &&
-                          (rootPartner.kind === 'composition' || clip.compositionPath.length === 1),
-                      ))
-                    : (clipId === transition.leftClipId ? resolved.left : resolved.right);
+                    ? rootTransition === undefined || rootPartner === undefined
+                      ? undefined
+                      : allTimelineClips.find(
+                          (clip) =>
+                            clip.compositionPath[0] === clipId &&
+                            clip.isTrackHidden !== true &&
+                            (rootPartner.kind === 'composition' ||
+                              clip.compositionPath.length === 1),
+                        )
+                    : clipId === transition.leftClipId
+                      ? resolved.left
+                      : resolved.right;
                 if (
                   partner !== undefined &&
-                  hasRenderableExportMedia(getExportOccurrenceValue(mediaForClip, partner, savedExportRevision) ?? {})
+                  hasRenderableExportMedia(
+                    getExportOccurrenceValue(mediaForClip, partner, savedExportRevision) ?? {},
+                  )
                 ) {
                   const node = await captureExportClip(partner);
                   if (node !== undefined) nodes.push(node);
@@ -9424,11 +10106,12 @@ function EditorWorkspace({
         }
         await assertExportCurrent(abortController.signal);
         pendingExportUrl = URL.createObjectURL(durableBlob);
-        if (options?.batch === undefined) session.synchronizeVisualProject({
-          ...session.visualProject,
-          exportPreset: activeExportPreset,
-          updatedAt: new Date().toISOString(),
-        });
+        if (options?.batch === undefined)
+          session.synchronizeVisualProject({
+            ...session.visualProject,
+            exportPreset: activeExportPreset,
+            updatedAt: new Date().toISOString(),
+          });
         recordExportEntry({
           id: entryId,
           projectId,
@@ -9459,9 +10142,10 @@ function EditorWorkspace({
         pendingExportUrl = undefined;
         if (previousExport !== null && previousExport.url !== lastExportRef.current.url)
           exportUrlRetentionRef.current?.schedule(previousExport.url);
-        if (options?.batch === undefined) void exportCachePromise
-          .then((cache) => cache.prune(undefined, [entryId]))
-          .catch(() => undefined);
+        if (options?.batch === undefined)
+          void exportCachePromise
+            .then((cache) => cache.prune(undefined, [entryId]))
+            .catch(() => undefined);
         else options.batch.entryIds.push(entryId);
         setExportProgress(1);
         try {
@@ -9610,7 +10294,7 @@ function EditorWorkspace({
         exportInFlightRef.current = false;
         if (options?.batch === undefined) setExporting(false);
       }
-      return exportCompleted ? 'completed' as const : 'failed' as const;
+      return exportCompleted ? ('completed' as const) : ('failed' as const);
     },
     [
       audioState,
@@ -9631,54 +10315,101 @@ function EditorWorkspace({
       syncStickerBitmaps,
     ],
   );
-  const runSelectionExport = useCallback(async (batch: SelectionExportBatch, allowMissing = false) => {
-    if (selectionBatchRef.current !== batch || batch.running) return;
-    batch.running = true;
-    setExporting(true);
-    let confirmCurrent = allowMissing;
-    let outcome: 'completed' | 'prompt' | 'stopped';
-    try {
-      outcome = await runSelectedRangeQueue(batch,
-        () => selectionBatchRef.current === batch && markedExportOwnerMatches(batch.owner, currentExportOwner()),
-        async (range, index) => {
-          setExportStatus(`Exporting selected range ${index + 1} of ${batch.ranges.length}…`);
-          const result = await handleExport(undefined, { batch, sourceRange: range,
-            ...(confirmCurrent ? { allowMissing: true, owner: batch.owner } : {}) });
-          confirmCurrent = false;
-          return result;
-        });
-    } catch {
-      outcome = 'stopped';
-    } finally {
-      batch.running = false;
-    }
-    if (selectionBatchRef.current !== batch) return;
-    if (outcome === 'prompt') return;
-    if (selectionBatchRef.current === batch) selectionBatchRef.current = undefined;
-    setExporting(false);
-    if (batch.entryIds.length > 0) void exportCachePromise.then((cache) => cache.prune(undefined, [...batch.entryIds])).catch(() => undefined);
-    setExportStatus((previous) => outcome === 'completed' ? `Exported ${batch.entryIds.length} selected range${batch.entryIds.length === 1 ? '' : 's'}.`
-      : `${previous === undefined ? '' : `${previous} `}Selected-range export stopped after ${batch.entryIds.length} of ${batch.ranges.length} outputs.`);
-  }, [currentExportOwner, handleExport]);
+  const runSelectionExport = useCallback(
+    async (batch: SelectionExportBatch, allowMissing = false) => {
+      if (selectionBatchRef.current !== batch || batch.running) return;
+      batch.running = true;
+      setExporting(true);
+      let confirmCurrent = allowMissing;
+      let outcome: 'completed' | 'prompt' | 'stopped';
+      try {
+        outcome = await runSelectedRangeQueue(
+          batch,
+          () =>
+            selectionBatchRef.current === batch &&
+            markedExportOwnerMatches(batch.owner, currentExportOwner()),
+          async (range, index) => {
+            setExportStatus(`Exporting selected range ${index + 1} of ${batch.ranges.length}…`);
+            const result = await handleExport(undefined, {
+              batch,
+              sourceRange: range,
+              ...(confirmCurrent ? { allowMissing: true, owner: batch.owner } : {}),
+            });
+            confirmCurrent = false;
+            return result;
+          },
+        );
+      } catch {
+        outcome = 'stopped';
+      } finally {
+        batch.running = false;
+      }
+      if (selectionBatchRef.current !== batch) return;
+      if (outcome === 'prompt') return;
+      if (selectionBatchRef.current === batch) selectionBatchRef.current = undefined;
+      setExporting(false);
+      if (batch.entryIds.length > 0)
+        void exportCachePromise
+          .then((cache) => cache.prune(undefined, [...batch.entryIds]))
+          .catch(() => undefined);
+      setExportStatus((previous) =>
+        outcome === 'completed'
+          ? `Exported ${batch.entryIds.length} selected range${batch.entryIds.length === 1 ? '' : 's'}.`
+          : `${previous === undefined ? '' : `${previous} `}Selected-range export stopped after ${batch.entryIds.length} of ${batch.ranges.length} outputs.`,
+      );
+    },
+    [currentExportOwner, handleExport],
+  );
 
   const startRequestedExport = useCallback(() => {
-    if (!exportSelectedRanges) { void handleExport(); return; }
+    if (!exportSelectedRanges) {
+      void handleExport();
+      return;
+    }
     if (exportInFlightRef.current || selectionBatchRef.current !== undefined) return;
     try {
-      if (activeTimelineLocation.compositionId !== session.timelineProject.rootCompositionId || activeTimelineLocation.instancePath.length !== 0)
+      if (
+        activeTimelineLocation.compositionId !== session.timelineProject.rootCompositionId ||
+        activeTimelineLocation.instancePath.length !== 0
+      )
         throw new Error('Select clips on the root timeline before exporting selected ranges.');
-      const ranges = selectedRootExportRanges(session.timelineProject, session.visualProject, stateRef.current.selectedIds);
+      const ranges = selectedRootExportRanges(
+        session.timelineProject,
+        session.visualProject,
+        stateRef.current.selectedIds,
+      );
       const controller = new AbortController();
-      const batch: SelectionExportBatch = { owner: currentExportOwner(), ranges, controller, signal: controller.signal,
-        preset: exportPreset, codec: exportVideoFormat, normalize: normalizeExportLoudness, rateChoice: exportFrameRateChoice,
-        id: `selection-${crypto.randomUUID()}`, index: 0, entryIds: [], running: false };
+      const batch: SelectionExportBatch = {
+        owner: currentExportOwner(),
+        ranges,
+        controller,
+        signal: controller.signal,
+        preset: exportPreset,
+        codec: exportVideoFormat,
+        normalize: normalizeExportLoudness,
+        rateChoice: exportFrameRateChoice,
+        id: `selection-${crypto.randomUUID()}`,
+        index: 0,
+        entryIds: [],
+        running: false,
+      };
       selectionBatchRef.current = batch;
       void runSelectionExport(batch);
     } catch (error) {
       setExportStatus(`Export failed: ${error instanceof Error ? error.message : String(error)}`);
     }
-  }, [activeTimelineLocation, currentExportOwner, exportFrameRateChoice, exportPreset, exportSelectedRanges,
-    exportVideoFormat, handleExport, normalizeExportLoudness, runSelectionExport, session]);
+  }, [
+    activeTimelineLocation,
+    currentExportOwner,
+    exportFrameRateChoice,
+    exportPreset,
+    exportSelectedRanges,
+    exportVideoFormat,
+    handleExport,
+    normalizeExportLoudness,
+    runSelectionExport,
+    session,
+  ]);
 
   const cancelExport = useCallback(() => {
     const batch = selectionBatchRef.current;
@@ -9688,8 +10419,13 @@ function EditorWorkspace({
       selectionBatchRef.current = undefined;
       setMissingExportPrompt(undefined);
       setExporting(false);
-      if (batch.entryIds.length > 0) void exportCachePromise.then((cache) => cache.prune(undefined, [...batch.entryIds])).catch(() => undefined);
-      setExportStatus(`Selected-range export stopped after ${batch.entryIds.length} of ${batch.ranges.length} outputs.`);
+      if (batch.entryIds.length > 0)
+        void exportCachePromise
+          .then((cache) => cache.prune(undefined, [...batch.entryIds]))
+          .catch(() => undefined);
+      setExportStatus(
+        `Selected-range export stopped after ${batch.entryIds.length} of ${batch.ranges.length} outputs.`,
+      );
     }
   }, []);
   const issueAgentPanelCommand = useCallback(
@@ -10146,15 +10882,22 @@ function EditorWorkspace({
         case 'file.applyCliEditPlan':
           if (protectMonitorDraftNavigation()) return 'preserve-focus';
           if (nativeSave?.pairedTitle !== undefined) {
-            void runApplyCliEditPlan({ importPlan: nativeSave.pairedTitle.importPlan,
-              revision: nativeSave.confirmedRevision, readDraft: () => readCompleteEditorSessionBundle(session),
-              projection: { session, onProjected: bumpProjectRevision }, setStatus: setEditPlanStatus });
+            void runApplyCliEditPlan({
+              importPlan: nativeSave.pairedTitle.importPlan,
+              revision: nativeSave.confirmedRevision,
+              readDraft: () => readCompleteEditorSessionBundle(session),
+              projection: { session, onProjected: bumpProjectRevision },
+              setStatus: setEditPlanStatus,
+            });
           } else setEditPlanStatus('Edit plan import is unavailable.');
           break;
         case 'file.savedProjectTitle':
           if (protectMonitorDraftNavigation()) return 'preserve-focus';
           if (nativeSave?.pairedTitle !== undefined) setSavedTitleOpen(true);
-          else setEditPlanStatus('The title action is unavailable for this project. It requires an open, writable Desktop folder.');
+          else
+            setEditPlanStatus(
+              'The title action is unavailable for this project. It requires an open, writable Desktop folder.',
+            );
           break;
         case 'file.projectExport':
           void exportEditableProject();
@@ -10628,7 +11371,7 @@ function EditorWorkspace({
       if (job.state !== 'completed' || job.derivative === undefined)
         throw new Error('Mask result is not complete.');
       return importMaskResult({
-        current: () => importOwnerIsCurrent() ? current() : undefined,
+        current: () => (importOwnerIsCurrent() ? current() : undefined),
         derivative: async () => {
           const derivatives = await mediaControlPlaneClient.derivatives(
             controlPlaneProject.controlPlaneProjectId,
@@ -11241,24 +11984,70 @@ function EditorWorkspace({
       const playbackTracks = timelinePlaybackTracks(compositionId, audioTracks, visualProject);
       const trackRows = playbackTracks.flatMap(({ classic: track, family }) => {
         if (track === undefined) return [];
-        const bindings = context.audioState.buses.filter((bus) => bus.track?.compositionId === compositionId && bus.track.trackId === track.id);
-        const clipIds = new Set(Object.values(context.timelineProject.compositions).flatMap((composition) => composition.tracks.flatMap((item) => item.clips.map((clip) => clip.id))));
-        const conflict = bindings.length > 1 || bindings.some((bus) => bus.id === 'master' || context.audioState.buses.filter((item) => item.id === bus.id).length !== 1) || context.audioState.buses.some((bus) => bus.track === undefined && (bus.id === 'master' ? bus.inputs.some((id) => !clipIds.has(id)) : bus.inputs.length > 0));
-        const supported = family === 'audio' && track.clips.every((clip) => clip.kind === 'video' && clip.timeRemap === undefined && (clip.playbackRate ?? 1) !== 0 && ['audio', 'video'].includes(visualProject.assets[clip.assetId]?.kind ?? ''));
-        return [{ compositionId, trackId: track.id, label: track.name?.trim() || track.id, available: supported && !conflict }];
+        const bindings = context.audioState.buses.filter(
+          (bus) => bus.track?.compositionId === compositionId && bus.track.trackId === track.id,
+        );
+        const clipIds = new Set(
+          Object.values(context.timelineProject.compositions).flatMap((composition) =>
+            composition.tracks.flatMap((item) => item.clips.map((clip) => clip.id)),
+          ),
+        );
+        const conflict =
+          bindings.length > 1 ||
+          bindings.some(
+            (bus) =>
+              bus.id === 'master' ||
+              context.audioState.buses.filter((item) => item.id === bus.id).length !== 1,
+          ) ||
+          context.audioState.buses.some(
+            (bus) =>
+              bus.track === undefined &&
+              (bus.id === 'master'
+                ? bus.inputs.some((id) => !clipIds.has(id))
+                : bus.inputs.length > 0),
+          );
+        const supported =
+          family === 'audio' &&
+          track.clips.every(
+            (clip) =>
+              clip.kind === 'video' &&
+              clip.timeRemap === undefined &&
+              (clip.playbackRate ?? 1) !== 0 &&
+              ['audio', 'video'].includes(visualProject.assets[clip.assetId]?.kind ?? ''),
+          );
+        return [
+          {
+            compositionId,
+            trackId: track.id,
+            label: track.name?.trim() || track.id,
+            available: supported && !conflict,
+          },
+        ];
       });
       const clipIds = audioClips.map((clip) => clip.id);
       // Only root audio-lane leaves use AudioLaneMonitor. Visual/embedded and nested
       // preview paths need separate taps; do not attribute the master mix to them.
       let meterClipIds: readonly string[] = [];
       try {
-        const candidates = flattenRootTimelineVideoClips(context.timelineProject, 'audio', visualProject)
-          .filter((clip) => clip.compositionPath.length === 1 && clip.timeRemap === undefined &&
-            (clip.playbackRate ?? 1) !== 0 && ['audio', 'video'].includes(visualProject.assets[clip.assetId]?.kind ?? ''));
+        const candidates = flattenRootTimelineVideoClips(
+          context.timelineProject,
+          'audio',
+          visualProject,
+        ).filter(
+          (clip) =>
+            clip.compositionPath.length === 1 &&
+            clip.timeRemap === undefined &&
+            (clip.playbackRate ?? 1) !== 0 &&
+            ['audio', 'video'].includes(visualProject.assets[clip.assetId]?.kind ?? ''),
+        );
         const counts = new Map<string, number>();
         for (const clip of audioClips) counts.set(clip.id, (counts.get(clip.id) ?? 0) + 1);
-        meterClipIds = candidates.filter((clip) => counts.get(clip.id) === 1).map((clip) => clip.id);
-      } catch { /* Unsupported nested timing has no trustworthy clip meter. */ }
+        meterClipIds = candidates
+          .filter((clip) => counts.get(clip.id) === 1)
+          .map((clip) => clip.id);
+      } catch {
+        /* Unsupported nested timing has no trustworthy clip meter. */
+      }
 
       // Clip names for the mixer rows: the media name, or "Audio N" in AudioPanel.
       const audioClipLabels: Record<string, string> = {};
@@ -11483,7 +12272,9 @@ function EditorWorkspace({
       return withFeatureHub(
         <CaptionsPanel
           project={visualProject}
-          getImportProject={() => importOwnerIsCurrent() ? context.session.visualProject : undefined}
+          getImportProject={() =>
+            importOwnerIsCurrent() ? context.session.visualProject : undefined
+          }
           playheadUs={state.playheadUs}
           onSeek={context.seek}
           onDispatch={context.dispatchProject}
@@ -11863,214 +12654,213 @@ function EditorWorkspace({
       }
     };
 
-      // Start only after the chooser returns a nonempty selection. This
-      // object survives rerenders but cannot be reused by a later gesture.
-      const beginPickerBatch = (
-        files: readonly File[],
-        requireFolder = false,
-        librarySource?: { readonly witness: string; readonly asset: BrowserAsset },
-      ): TimelinePickerBatch => {
-        if (files.length === 0) throw new Error('No files were selected.');
-        const scope = beginScopedImport(new AbortController(), true, false);
-        if (requireFolder && scope.folderTarget === undefined) {
-          scope.controller.abort();
-          finishImportProgress(scope);
-          throw new Error('A saved project folder is required to import this library item.');
-        }
-        const publications = new Map<BrowserAsset, RetainedFolderPublication | undefined>();
-        let finished = false;
-        let placed = false;
-        const current = () => !finished && scope.current();
-        showImportProgress(scope, files[0]!.name, files.length);
-        const importFile = async (file: File, index: number): Promise<BrowserAsset> => {
-          if (!current() || files[index] !== file || placed)
-            throw new Error('The original picker batch is no longer current.');
-          updateImportProgress(
-            scope,
-            { ratio: 0, fileName: file.name, current: index + 1, total: files.length },
-            file.name,
-            files.length,
-            index + 1,
-          );
-          try {
-            const options = {
-              projectId: controlPlaneProject.controlPlaneProjectId,
-              projectTitle: controlPlaneProject.title,
-              file,
-              client: mediaControlPlaneClient,
-              originalAssetCache: originalAssetCachePromise,
-              onProgress: (progress: {
-                ratio: number;
-                fileName?: string;
-                current?: number;
-                total?: number;
-              }) =>
-                updateImportProgress(
-                  scope,
-                  { ...progress, fileName: file.name, current: index + 1, total: files.length },
-                  file.name,
-                  files.length,
-                  index + 1,
-                ),
-            };
-            let asset: BrowserAsset;
-            let publication: RetainedFolderPublication | undefined;
-            if (scope.folderTarget !== undefined) {
-              const result = librarySource === undefined
+    // Start only after the chooser returns a nonempty selection. This
+    // object survives rerenders but cannot be reused by a later gesture.
+    const beginPickerBatch = (
+      files: readonly File[],
+      requireFolder = false,
+      librarySource?: { readonly witness: string; readonly asset: BrowserAsset },
+    ): TimelinePickerBatch => {
+      if (files.length === 0) throw new Error('No files were selected.');
+      const scope = beginScopedImport(new AbortController(), true, false);
+      if (requireFolder && scope.folderTarget === undefined) {
+        scope.controller.abort();
+        finishImportProgress(scope);
+        throw new Error('A saved project folder is required to import this library item.');
+      }
+      const publications = new Map<BrowserAsset, RetainedFolderPublication | undefined>();
+      let finished = false;
+      let placed = false;
+      const current = () => !finished && scope.current();
+      showImportProgress(scope, files[0]!.name, files.length);
+      const importFile = async (file: File, index: number): Promise<BrowserAsset> => {
+        if (!current() || files[index] !== file || placed)
+          throw new Error('The original picker batch is no longer current.');
+        updateImportProgress(
+          scope,
+          { ratio: 0, fileName: file.name, current: index + 1, total: files.length },
+          file.name,
+          files.length,
+          index + 1,
+        );
+        try {
+          const options = {
+            projectId: controlPlaneProject.controlPlaneProjectId,
+            projectTitle: controlPlaneProject.title,
+            file,
+            client: mediaControlPlaneClient,
+            originalAssetCache: originalAssetCachePromise,
+            onProgress: (progress: {
+              ratio: number;
+              fileName?: string;
+              current?: number;
+              total?: number;
+            }) =>
+              updateImportProgress(
+                scope,
+                { ...progress, fileName: file.name, current: index + 1, total: files.length },
+                file.name,
+                files.length,
+                index + 1,
+              ),
+          };
+          let asset: BrowserAsset;
+          let publication: RetainedFolderPublication | undefined;
+          if (scope.folderTarget !== undefined) {
+            const result =
+              librarySource === undefined
                 ? await tryImportFolderMediaFile(
                     { ...options, folderTarget: scope.folderTarget },
                     scope.folderTarget,
                   )
                 : await importLibraryFolderAssetToProject(
-                      { ...options, files: [] },
-                      scope.folderTarget!,
-                      librarySource,
-                    );
-              if (result.kind !== 'imported')
-                throw new Error(
-                  'This Desktop picker requires a verified project folder. No shared library fallback.',
-                );
-              asset = result.asset;
-              publication = {
-                kind: 'confirmed',
-                projectId,
-                asset,
-                ...(result.cleanupWarning ? { cleanupWarning: true } : {}),
-              };
-              // Publication evidence is retained even if this gesture is now
-              // cancelled, unmounted or superseded. Never attach stale results.
-              if (!persistFolderPublication(publication))
-                throw new Error(
-                  'Verified original ' +
-                    asset.id +
-                    ' retained; receipt persistence needs reconciliation.',
-                );
-              if (librarySource !== undefined &&
-                  (asset.sha256 !== librarySource.asset.sha256 ||
-                   asset.bytes !== librarySource.asset.bytes ||
-                   asset.kind !== librarySource.asset.kind))
-                throw new Error('Library identity changed; the verified original was retained for reconciliation.');
-            } else {
-              asset = await importMediaFile(options);
-            }
-            assertImportAttachment(
-              scope,
+                    { ...options, files: [] },
+                    scope.folderTarget!,
+                    librarySource,
+                  );
+            if (result.kind !== 'imported')
+              throw new Error(
+                'This Desktop picker requires a verified project folder. No shared library fallback.',
+              );
+            asset = result.asset;
+            publication = {
+              kind: 'confirmed',
+              projectId,
               asset,
-              publication?.kind === 'confirmed' && publication.cleanupWarning === true,
-            );
-            if (!current()) throw new Error('The picker batch ended before attachment.');
-            publications.set(asset, publication);
-            return asset;
-          } catch (error) {
-            retainImportFailure(error, file.name);
-            throw error;
+              ...(result.cleanupWarning ? { cleanupWarning: true } : {}),
+            };
+            // Publication evidence is retained even if this gesture is now
+            // cancelled, unmounted or superseded. Never attach stale results.
+            if (!persistFolderPublication(publication))
+              throw new Error(
+                'Verified original ' +
+                  asset.id +
+                  ' retained; receipt persistence needs reconciliation.',
+              );
+            if (
+              librarySource !== undefined &&
+              (asset.sha256 !== librarySource.asset.sha256 ||
+                asset.bytes !== librarySource.asset.bytes ||
+                asset.kind !== librarySource.asset.kind)
+            )
+              throw new Error(
+                'Library identity changed; the verified original was retained for reconciliation.',
+              );
+          } else {
+            asset = await importMediaFile(options);
           }
-        };
-        const place: TimelinePickerBatch['place'] = (imported) => {
-          if (
-            !current() ||
-            placed ||
-            imported.length === 0 ||
-            imported.some((asset) => !publications.has(asset as BrowserAsset)) ||
-            new Set(imported).size !== imported.length
-          )
-            throw new Error('The picker batch identity changed; no media was attached.');
-          const composition = currentImportComposition(scope);
-          const assets = imported.map((asset) => asset as BrowserAsset);
-          const locked = new Set(
-            composition.tracks
-              .filter(
-                (track) =>
-                  track.locked === true ||
-                  latestImportPlacementRef.current.timelineTrackFlags.find(
-                    (flag) => flag.id === track.id,
-                  )?.locked === true,
-              )
-              .map((track) => track.id),
-          );
-          const clipIds = assets.map(
-            (asset, index) =>
-              (asset.kind === 'audio' ? 'voice' : 'clip') +
-              '-' +
-              asset.id +
-              '-' +
-              crypto.randomUUID() +
-              '-' +
-              index,
-          );
-          const transaction = buildTimelineMediaImportTransaction(
-            composition,
-            assets,
-            activeTimelinePlayheadUs,
-            locked,
-            (_asset, index) => clipIds[index]!,
-            requireFolder
-              ? { mode: 'first-free', startUs: activeTimelinePlayheadUs }
-              : undefined,
-          );
-          const placements = assets.map((asset, index) => ({
+          assertImportAttachment(
+            scope,
             asset,
-            clipId: clipIds[index]!,
-            frame: { width: composition.width, height: composition.height },
-          }));
-          for (const asset of assets) {
-            const publication = publications.get(asset);
-            assertImportAttachment(
-              scope,
-              asset,
-              publication?.kind === 'confirmed' && publication.cleanupWarning === true,
-            );
-          }
+            publication?.kind === 'confirmed' && publication.cleanupWarning === true,
+          );
           if (!current()) throw new Error('The picker batch ended before attachment.');
-          latestImportPlacementRef.current.dispatchMediaPlacement(placements, transaction);
-          placed = true;
-          for (const asset of assets) {
-            const publication = publications.get(asset);
-            if (
-              publication !== undefined &&
-              !persistFolderPublication(publication, true) &&
-              scope.canNotify()
-            )
-              context.showToast(
-                'Import attached; publication receipt persistence needs reconciliation.',
-                'error',
-              );
-            if (
-              publication?.kind === 'confirmed' &&
-              publication.cleanupWarning &&
-              scope.canNotify()
-            )
-              context.showToast('Verified original attached; staging cleanup is pending.', 'info');
-          }
-          if (scope.canNotify()) window.dispatchEvent(new Event(ASSET_LIBRARY_CHANGED_EVENT));
-        };
-        return {
-          current,
-          importFile,
-          place,
-          cancel: () => scope.controller.abort(),
-          finish: () => {
-            if (finished) return;
-            finished = true;
-            publications.clear();
-            // No per-file finally clears progress; the batch always releases.
-            if (scope.controller.signal.aborted && scope.canNotify())
-              context.showToast(
-                'Media import cancelled; confirmed originals, if any, were retained for reconciliation.',
-                'info',
-              );
-            finishImportProgress(scope);
-          },
-        };
+          publications.set(asset, publication);
+          return asset;
+        } catch (error) {
+          retainImportFailure(error, file.name);
+          throw error;
+        }
       };
-      const importOwnedLibraryFiles = async (
-        files: readonly File[],
-        librarySource?: { readonly witness: string; readonly asset: BrowserAsset },
-      ): Promise<void> => {
-        await runOwnedLibraryImport(files, (selected) =>
-          beginPickerBatch(selected, true, librarySource),
+      const place: TimelinePickerBatch['place'] = (imported) => {
+        if (
+          !current() ||
+          placed ||
+          imported.length === 0 ||
+          imported.some((asset) => !publications.has(asset as BrowserAsset)) ||
+          new Set(imported).size !== imported.length
+        )
+          throw new Error('The picker batch identity changed; no media was attached.');
+        const composition = currentImportComposition(scope);
+        const assets = imported.map((asset) => asset as BrowserAsset);
+        const locked = new Set(
+          composition.tracks
+            .filter(
+              (track) =>
+                track.locked === true ||
+                latestImportPlacementRef.current.timelineTrackFlags.find(
+                  (flag) => flag.id === track.id,
+                )?.locked === true,
+            )
+            .map((track) => track.id),
         );
+        const clipIds = assets.map(
+          (asset, index) =>
+            (asset.kind === 'audio' ? 'voice' : 'clip') +
+            '-' +
+            asset.id +
+            '-' +
+            crypto.randomUUID() +
+            '-' +
+            index,
+        );
+        const transaction = buildTimelineMediaImportTransaction(
+          composition,
+          assets,
+          activeTimelinePlayheadUs,
+          locked,
+          (_asset, index) => clipIds[index]!,
+          requireFolder ? { mode: 'first-free', startUs: activeTimelinePlayheadUs } : undefined,
+        );
+        const placements = assets.map((asset, index) => ({
+          asset,
+          clipId: clipIds[index]!,
+          frame: { width: composition.width, height: composition.height },
+        }));
+        for (const asset of assets) {
+          const publication = publications.get(asset);
+          assertImportAttachment(
+            scope,
+            asset,
+            publication?.kind === 'confirmed' && publication.cleanupWarning === true,
+          );
+        }
+        if (!current()) throw new Error('The picker batch ended before attachment.');
+        latestImportPlacementRef.current.dispatchMediaPlacement(placements, transaction);
+        placed = true;
+        for (const asset of assets) {
+          const publication = publications.get(asset);
+          if (
+            publication !== undefined &&
+            !persistFolderPublication(publication, true) &&
+            scope.canNotify()
+          )
+            context.showToast(
+              'Import attached; publication receipt persistence needs reconciliation.',
+              'error',
+            );
+          if (publication?.kind === 'confirmed' && publication.cleanupWarning && scope.canNotify())
+            context.showToast('Verified original attached; staging cleanup is pending.', 'info');
+        }
+        if (scope.canNotify()) window.dispatchEvent(new Event(ASSET_LIBRARY_CHANGED_EVENT));
       };
+      return {
+        current,
+        importFile,
+        place,
+        cancel: () => scope.controller.abort(),
+        finish: () => {
+          if (finished) return;
+          finished = true;
+          publications.clear();
+          // No per-file finally clears progress; the batch always releases.
+          if (scope.controller.signal.aborted && scope.canNotify())
+            context.showToast(
+              'Media import cancelled; confirmed originals, if any, were retained for reconciliation.',
+              'info',
+            );
+          finishImportProgress(scope);
+        },
+      };
+    };
+    const importOwnedLibraryFiles = async (
+      files: readonly File[],
+      librarySource?: { readonly witness: string; readonly asset: BrowserAsset },
+    ): Promise<void> => {
+      await runOwnedLibraryImport(files, (selected) =>
+        beginPickerBatch(selected, true, librarySource),
+      );
+    };
     if (api.id === 'timeline') {
       const selectedObjectId = resolveObjectIdForSelection(visualProject, state.selectedIds);
       const selectedObject =
@@ -12437,7 +13227,9 @@ function EditorWorkspace({
           attachmentProjectId={context.joyAgentRunProjectId}
           projectTitle={controlPlaneProject.title}
           onProjectAssetAttached={(asset) =>
-            context.replaceVisualProject(projectWithImportedAsset(context.session.visualProject, asset))
+            context.replaceVisualProject(
+              projectWithImportedAsset(context.session.visualProject, asset),
+            )
           }
           initialJoyCodeSessionId={
             context.joyCodeAttachmentOwner?.projectId === context.joyAgentRunProjectId
@@ -12740,7 +13532,9 @@ function EditorWorkspace({
             {(nativeSave?.notice !== undefined || nativeSave?.recoveryHint !== undefined) && (
               <div className="desktop-project-save-notice">
                 {nativeSave.notice !== undefined && <span role="status">{nativeSave.notice}</span>}
-                {nativeSave.recoveryHint !== undefined && <span role="status">{nativeSave.recoveryHint}</span>}
+                {nativeSave.recoveryHint !== undefined && (
+                  <span role="status">{nativeSave.recoveryHint}</span>
+                )}
                 <button className="ghost-button" type="button" onClick={nativeSave.reopen}>
                   Check saved revision
                 </button>
@@ -12869,9 +13663,15 @@ function EditorWorkspace({
                   <span className="header-disclosure-chevron">
                     <ChevronDownIcon />
                   </span>
-                  {codecWarning !== undefined && <span className="header-export-warning-badge" aria-hidden="true">!</span>}
+                  {codecWarning !== undefined && (
+                    <span className="header-export-warning-badge" aria-hidden="true">
+                      !
+                    </span>
+                  )}
                 </button>
-                <span className="sr-only" role="status">{codecWarning ?? ''}</span>
+                <span className="sr-only" role="status">
+                  {codecWarning ?? ''}
+                </span>
                 {formatMenu.open && (
                   <CanvasFormatPopover
                     popup={formatMenu}
@@ -12890,9 +13690,15 @@ function EditorWorkspace({
                       frameRateChoice: exportFrameRateChoice,
                       onFrameRateChoiceChange: setExportFrameRateChoice,
                       markedRange: exportMarkedRange,
-                      onMarkedRangeChange: (value) => { setExportMarkedRange(value); if (value) setExportSelectedRanges(false); },
+                      onMarkedRangeChange: (value) => {
+                        setExportMarkedRange(value);
+                        if (value) setExportSelectedRanges(false);
+                      },
                       selectedRanges: exportSelectedRanges,
-                      onSelectedRangesChange: (value) => { setExportSelectedRanges(value); if (value) setExportMarkedRange(false); },
+                      onSelectedRangesChange: (value) => {
+                        setExportSelectedRanges(value);
+                        if (value) setExportMarkedRange(false);
+                      },
                     }}
                   />
                 )}
@@ -12941,11 +13747,18 @@ function EditorWorkspace({
                   </span>
                 )}
               </button>
-              <button type="button" className="header-export-btn" disabled={exporting}
-                onClick={() => void handleStillExport()} aria-label="Export PNG: current frame"
-                title="Export the current frame of the saved project as PNG">
+              <button
+                type="button"
+                className="header-export-btn"
+                disabled={exporting}
+                onClick={() => void handleStillExport()}
+                aria-label="Export PNG: current frame"
+                title="Export the current frame of the saved project as PNG"
+              >
                 <ImageIcon />
-                <span className="header-export-label" aria-hidden="true">Export PNG</span>
+                <span className="header-export-label" aria-hidden="true">
+                  Export PNG
+                </span>
               </button>
               {exporting && (
                 <button
@@ -13160,13 +13973,13 @@ function EditorWorkspace({
               </div>
             )}
           </header>
-            {savedTitleOpen && nativeSave?.pairedTitle !== undefined && (
-              <PairedTitleProjectAction
-                save={nativeSave}
-                readDraft={() => readCompleteEditorSessionBundle(session)}
-                onClose={() => setSavedTitleOpen(false)}
-              />
-            )}
+          {savedTitleOpen && nativeSave?.pairedTitle !== undefined && (
+            <PairedTitleProjectAction
+              save={nativeSave}
+              readDraft={() => readCompleteEditorSessionBundle(session)}
+              onClose={() => setSavedTitleOpen(false)}
+            />
+          )}
           {monitorTextDraft.draft !== undefined && (
             <MonitorTextDraftControls controller={monitorTextDraft} />
           )}
@@ -13268,10 +14081,12 @@ function EditorWorkspace({
                 videoRef.current?.pause();
                 replacementAudioRef.current?.pause();
                 stateRef.current = { ...stateRef.current, playing: false };
-                setState(active => ({ ...active, playing: false }));
+                setState((active) => ({ ...active, playing: false }));
                 proxyPlaybackRef.current = enabled;
                 setProxyPlayback(enabled);
-                void syncMediaToPlayhead(stateRef.current.playheadUs, false, epoch).catch(() => undefined);
+                void syncMediaToPlayhead(stateRef.current.playheadUs, false, epoch).catch(
+                  () => undefined,
+                );
               },
               seek,
               toggleSelection: (id) =>
@@ -13498,9 +14313,17 @@ function EditorWorkspace({
                 const batch = missingExportPrompt.batch;
                 setMissingExportPrompt(undefined);
                 if (batch !== undefined) void runSelectionExport(batch, true);
-                else void handleExport(retryEntry, { allowMissing: true, owner, ...(sourceRange === undefined ? {} : { sourceRange }) });
+                else
+                  void handleExport(retryEntry, {
+                    allowMissing: true,
+                    owner,
+                    ...(sourceRange === undefined ? {} : { sourceRange }),
+                  });
               }}
-              onCancel={() => { if (missingExportPrompt.batch !== undefined) cancelExport(); setMissingExportPrompt(undefined); }}
+              onCancel={() => {
+                if (missingExportPrompt.batch !== undefined) cancelExport();
+                setMissingExportPrompt(undefined);
+              }}
             />
           )}
           {assetLibrarySettingsOpen && (
@@ -13568,7 +14391,10 @@ function EditorWorkspace({
                 </header>
                 <div className="shortcuts-list">
                   <Suspense fallback={<p role="status">Loading shortcut settings…</p>}>
-                    <ShortcutEditor overrides={shortcutOverrides} onChange={changeShortcutOverrides} />
+                    <ShortcutEditor
+                      overrides={shortcutOverrides}
+                      onChange={changeShortcutOverrides}
+                    />
                   </Suspense>
                 </div>
               </div>

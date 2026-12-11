@@ -81,9 +81,18 @@ describe('App final encoded export verification contract', () => {
     const offline = exportCallback.indexOf('browserExportResult = await exportOfflineMp4({');
     const recorder = exportCallback.indexOf('browserExportResult = await downloadBrowserMp4({');
     const stage = exportCallback.indexOf('const stagedBlob = browserExportResult.blob;');
-    const enqueue = exportCallback.indexOf('await mediaControlPlaneClient.enqueueRenderExport(', stage);
-    const derivative = exportCallback.indexOf('const remuxedBlob = await mediaControlPlaneClient.derivativeBytes(', enqueue);
-    const publish = exportCallback.indexOf('triggerBrowserDownload(durableBlob, exportResult.filename)', derivative);
+    const enqueue = exportCallback.indexOf(
+      'await mediaControlPlaneClient.enqueueRenderExport(',
+      stage,
+    );
+    const derivative = exportCallback.indexOf(
+      'const remuxedBlob = await mediaControlPlaneClient.derivativeBytes(',
+      enqueue,
+    );
+    const publish = exportCallback.indexOf(
+      'triggerBrowserDownload(durableBlob, exportResult.filename)',
+      derivative,
+    );
     expect(offline).toBeGreaterThanOrEqual(0);
     expect(recorder).toBeGreaterThan(offline);
     expect(exportCallback.slice(recorder, stage)).toContain('autoDownload: false');

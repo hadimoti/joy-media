@@ -179,52 +179,107 @@ export function ColorPanel({
       : project.colorGrade;
   const committed = v2From(source);
   const [draft, setDraft] = useState<ColorGradeV2>(committed);
-  const lutOwner = useRef({ project, session: editorContext?.session, target, selectedClipId, draftKey: JSON.stringify(draft) });
-  lutOwner.current = { project, session: editorContext?.session, target, selectedClipId, draftKey: JSON.stringify(draft) };
+  const lutOwner = useRef({
+    project,
+    session: editorContext?.session,
+    target,
+    selectedClipId,
+    draftKey: JSON.stringify(draft),
+  });
+  lutOwner.current = {
+    project,
+    session: editorContext?.session,
+    target,
+    selectedClipId,
+    draftKey: JSON.stringify(draft),
+  };
   const lutPicker = useRef<typeof lutOwner.current | undefined>(undefined);
   const lutMounted = useRef(true);
-  useEffect(() => { lutMounted.current = true; return () => { lutMounted.current = false; }; }, [editorContext?.session]);
-  const lutCurrent = (snapshot: typeof lutOwner.current) => lutMounted.current &&
-    lutOwner.current.project === snapshot.project && lutOwner.current.session === snapshot.session &&
-    lutOwner.current.target === snapshot.target && lutOwner.current.selectedClipId === snapshot.selectedClipId &&
+  useEffect(() => {
+    lutMounted.current = true;
+    return () => {
+      lutMounted.current = false;
+    };
+  }, [editorContext?.session]);
+  const lutCurrent = (snapshot: typeof lutOwner.current) =>
+    lutMounted.current &&
+    lutOwner.current.project === snapshot.project &&
+    lutOwner.current.session === snapshot.session &&
+    lutOwner.current.target === snapshot.target &&
+    lutOwner.current.selectedClipId === snapshot.selectedClipId &&
     lutOwner.current.draftKey === snapshot.draftKey &&
     snapshot.session?.visualProject === snapshot.project;
   const importCube = async (file: File) => {
     const snapshot = lutPicker.current;
     lutPicker.current = undefined;
-    if (snapshot === undefined || snapshot.session === undefined || (snapshot.target === 'clip' && snapshot.selectedClipId === undefined) || !lutCurrent(snapshot)) {
-      showToast?.('Select an available color target before importing a LUT.', 'error'); return;
+    if (
+      snapshot === undefined ||
+      snapshot.session === undefined ||
+      (snapshot.target === 'clip' && snapshot.selectedClipId === undefined) ||
+      !lutCurrent(snapshot)
+    ) {
+      showToast?.('Select an available color target before importing a LUT.', 'error');
+      return;
     }
     try {
       const { importOwnedCube, retainedCubeNotice } = await import('./owned-cube-import.js');
-      const { asset, cleanupWarning } = await importOwnedCube(file, snapshot.project.id, () => lutCurrent(snapshot));
+      const { asset, cleanupWarning } = await importOwnedCube(file, snapshot.project.id, () =>
+        lutCurrent(snapshot),
+      );
       if (!lutCurrent(snapshot)) throw new Error(retainedCubeNotice(asset.id, cleanupWarning));
       const next = { ...draft, lut: { assetId: asset.id, sha256: asset.sha256, intensity: 1 } };
-      const withAsset = { ...snapshot.project, assets: { ...snapshot.project.assets, [asset.id]: asset }, updatedAt: new Date().toISOString() };
-      try { onChange(snapshot.target === 'clip'
-        ? { ...withAsset, clipColorGrades: { ...withAsset.clipColorGrades, [snapshot.selectedClipId!]: next } }
-        : { ...withAsset, colorGrade: next }); }
-      catch { throw new Error(`Verified original ${asset.id} was stored; attachment was not confirmed${cleanupWarning ? '; staging cleanup pending' : ''}.`); }
+      const withAsset = {
+        ...snapshot.project,
+        assets: { ...snapshot.project.assets, [asset.id]: asset },
+        updatedAt: new Date().toISOString(),
+      };
+      try {
+        onChange(
+          snapshot.target === 'clip'
+            ? {
+                ...withAsset,
+                clipColorGrades: { ...withAsset.clipColorGrades, [snapshot.selectedClipId!]: next },
+              }
+            : { ...withAsset, colorGrade: next },
+        );
+      } catch {
+        throw new Error(
+          `Verified original ${asset.id} was stored; attachment was not confirmed${cleanupWarning ? '; staging cleanup pending' : ''}.`,
+        );
+      }
       setDraft(next);
-      if (cleanupWarning) showToast?.('Project LUT imported; staging cleanup needs attention.', 'info');
-    } catch (error) { showToast?.(error instanceof Error ? error.message : 'LUT import failed.', 'error'); }
+      if (cleanupWarning)
+        showToast?.('Project LUT imported; staging cleanup needs attention.', 'info');
+    } catch (error) {
+      showToast?.(error instanceof Error ? error.message : 'LUT import failed.', 'error');
+    }
   };
   const selectCube = async (assetId: string) => {
     const snapshot = lutOwner.current;
     const asset = snapshot.project.assets[assetId];
-    if (!asset || asset.kind !== 'lut' || typeof asset.sha256 !== 'string' || editorContext === undefined ||
-        (snapshot.target === 'clip' && snapshot.selectedClipId === undefined)) {
-      showToast?.('Select an available color target and project LUT.', 'error'); return;
+    if (
+      !asset ||
+      asset.kind !== 'lut' ||
+      typeof asset.sha256 !== 'string' ||
+      editorContext === undefined ||
+      (snapshot.target === 'clip' && snapshot.selectedClipId === undefined)
+    ) {
+      showToast?.('Select an available color target and project LUT.', 'error');
+      return;
     }
     try {
       const blob = await editorContext.loadProjectAssetBlob(assetId);
       if (!blob) throw new Error('The project LUT original is unavailable.');
       const { validateCubeBlob } = await import('./owned-cube-import.js');
-      if (await validateCubeBlob(blob) !== asset.sha256) throw new Error('The project LUT original changed.');
+      if ((await validateCubeBlob(blob)) !== asset.sha256)
+        throw new Error('The project LUT original changed.');
       if (!lutCurrent(snapshot)) throw new Error('The project or color target changed.');
       const next = { ...draft, lut: { assetId, sha256: asset.sha256, intensity: 1 } };
-      setDraft(next); commit(next);
-    } catch (error) { showToast?.(error instanceof Error ? error.message : 'LUT selection failed.', 'error'); }
+      setDraft(next);
+      commit(next);
+    } catch (error) {
+      showToast?.(error instanceof Error ? error.message : 'LUT selection failed.', 'error');
+    }
   };
   const committedKey = JSON.stringify(committed);
   const draftKey = useRef(committedKey);
@@ -653,11 +708,21 @@ export function ColorPanel({
             onToggleReference={toggleLutReferenceAnimation}
             onToggleAnimation={toggleNumericAnimation}
             canAnimate={onDispatch !== undefined}
-            customLuts={Object.values(project.assets).filter(asset => asset.kind === 'lut' &&
-              asset.descriptor?.mimeType === 'application/x-cube' && typeof asset.sha256 === 'string')}
-            onImportCube={file => { void importCube(file); }}
-            onBeginCubePick={() => { lutPicker.current = lutOwner.current; }}
-            onSelectCube={id => { void selectCube(id); }}
+            customLuts={Object.values(project.assets).filter(
+              (asset) =>
+                asset.kind === 'lut' &&
+                asset.descriptor?.mimeType === 'application/x-cube' &&
+                typeof asset.sha256 === 'string',
+            )}
+            onImportCube={(file) => {
+              void importCube(file);
+            }}
+            onBeginCubePick={() => {
+              lutPicker.current = lutOwner.current;
+            }}
+            onSelectCube={(id) => {
+              void selectCube(id);
+            }}
             {...(draft.lut?.assetId === undefined ||
             project.assets[draft.lut.assetId]?.displayName === undefined
               ? {}
@@ -847,22 +912,43 @@ export function LooksSection({
               <span className="look-card-note sr-only">{LOOK_NOTES[id]}</span>
             </button>
           ))}
-          {customLuts.map(asset => <button type="button" key={asset.id}
-            className={`look-card${customId === `asset:${asset.id}` ? ' is-active' : ''}`}
-            onClick={() => onSelectCube?.(asset.id)}>{asset.displayName}</button>)}
-          {customId !== undefined && !customLuts.some(asset => `asset:${asset.id}` === customId) && (
-            <div className="look-card look-option is-active">
-              <span className="look-thumb look-thumb--custom" />
-              <span className="look-card-label">{customLutName ?? 'Custom LUT'}</span>
-              <span className="look-card-note sr-only">A LUT file from the project library.</span>
-            </div>
-          )}
+          {customLuts.map((asset) => (
+            <button
+              type="button"
+              key={asset.id}
+              className={`look-card${customId === `asset:${asset.id}` ? ' is-active' : ''}`}
+              onClick={() => onSelectCube?.(asset.id)}
+            >
+              {asset.displayName}
+            </button>
+          ))}
+          {customId !== undefined &&
+            !customLuts.some((asset) => `asset:${asset.id}` === customId) && (
+              <div className="look-card look-option is-active">
+                <span className="look-thumb look-thumb--custom" />
+                <span className="look-card-label">{customLutName ?? 'Custom LUT'}</span>
+                <span className="look-card-note sr-only">A LUT file from the project library.</span>
+              </div>
+            )}
         </div>
       </PropertyRow>
-      {onImportCube !== undefined && <label>Import project LUT <input type="file" accept=".cube" aria-label="Import project LUT"
-        onClick={() => onBeginCubePick?.()}
-        onDrop={() => onBeginCubePick?.()}
-        onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; if (file) onImportCube(file); }} /></label>}
+      {onImportCube !== undefined && (
+        <label>
+          Import project LUT{' '}
+          <input
+            type="file"
+            accept=".cube"
+            aria-label="Import project LUT"
+            onClick={() => onBeginCubePick?.()}
+            onDrop={() => onBeginCubePick?.()}
+            onChange={(event) => {
+              const file = event.currentTarget.files?.[0];
+              event.currentTarget.value = '';
+              if (file) onImportCube(file);
+            }}
+          />
+        </label>
+      )}
       <PropertyRow
         label="LUT intensity"
         controlId="color-lut-intensity"

@@ -369,10 +369,26 @@ export const CREATIVE_SKILLS: readonly CreativeSkillManifest[] = Object.freeze([
     privacyRequirement: 'local-only',
     budget: { maxObservationRequests: 1, maxEvidenceItems: 128, maxRepairProposals: 1 },
     procedure: [
-      checkpoint('inspect-film-context', 'Inspect revision, tracks, capabilities, and fonts once.', 'inspect'),
-      checkpoint('stage-film-scene', 'Prepare fused scene placement, camera, timing, and captions.', 'propose'),
-      checkpoint('workprint-and-qc', 'Preview and inspect the synchronous workprint QC bundle.', 'preview'),
-      checkpoint('deliver-film-receipt', 'Verify decoded delivery output or record open findings.', 'verify'),
+      checkpoint(
+        'inspect-film-context',
+        'Inspect revision, tracks, capabilities, and fonts once.',
+        'inspect',
+      ),
+      checkpoint(
+        'stage-film-scene',
+        'Prepare fused scene placement, camera, timing, and captions.',
+        'propose',
+      ),
+      checkpoint(
+        'workprint-and-qc',
+        'Preview and inspect the synchronous workprint QC bundle.',
+        'preview',
+      ),
+      checkpoint(
+        'deliver-film-receipt',
+        'Verify decoded delivery output or record open findings.',
+        'verify',
+      ),
     ],
     postconditions: [
       'creates-prepared-change-only',

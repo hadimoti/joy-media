@@ -14,11 +14,17 @@ export function connectWindowsRenderLifeline(
   if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || realpathSync(path) !== path)
     return Promise.reject(new Error('Invalid renderer parent control file.'));
   const value: unknown = JSON.parse(readControl(path, 512).toString('utf8'));
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return Promise.reject(new Error('Invalid renderer parent control.'));
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    return Promise.reject(new Error('Invalid renderer parent control.'));
   const record = value as Record<string, unknown>;
-  if (Object.keys(record).sort().join(',') !== 'nonce,pipe,version' || record.version !== 1 ||
-      typeof record.pipe !== 'string' || !/^\\\\\.\\pipe\\joy-render-[a-f0-9]{48}$/u.test(record.pipe) ||
-      typeof record.nonce !== 'string' || !/^[a-f0-9]{64}$/u.test(record.nonce))
+  if (
+    Object.keys(record).sort().join(',') !== 'nonce,pipe,version' ||
+    record.version !== 1 ||
+    typeof record.pipe !== 'string' ||
+    !/^\\\\\.\\pipe\\joy-render-[a-f0-9]{48}$/u.test(record.pipe) ||
+    typeof record.nonce !== 'string' ||
+    !/^[a-f0-9]{64}$/u.test(record.nonce)
+  )
     return Promise.reject(new Error('Invalid renderer parent control.'));
   return new Promise((resolve, reject) => {
     const socket = createConnection(record.pipe as string);
@@ -39,7 +45,10 @@ export function connectWindowsRenderLifeline(
     let reply = '';
     const receive = (chunk: Buffer) => {
       reply += chunk.toString('utf8');
-      if (reply.length > 6 || (!'ready\n'.startsWith(reply))) { fail(); return; }
+      if (reply.length > 6 || !'ready\n'.startsWith(reply)) {
+        fail();
+        return;
+      }
       if (reply !== 'ready\n') return;
       socket.off('data', receive);
       socket.setTimeout(0);

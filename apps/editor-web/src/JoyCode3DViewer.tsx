@@ -316,7 +316,14 @@ export function JoyCode3DViewer({
     camera.lookAt(0, 0, 0);
     cameraRef.current = camera;
 
-    const orthoCamera = new THREE.OrthographicCamera(-2.5 * aspect, 2.5 * aspect, 2.5, -2.5, 0.1, 1000);
+    const orthoCamera = new THREE.OrthographicCamera(
+      -2.5 * aspect,
+      2.5 * aspect,
+      2.5,
+      -2.5,
+      0.1,
+      1000,
+    );
     orthoCamera.position.set(3, 2, 5);
     orthoCamera.lookAt(0, 0, 0);
     orthoCameraRef.current = orthoCamera;
@@ -656,7 +663,9 @@ export function JoyCode3DViewer({
         } catch {
           if (requestId === loadSeqRef.current) {
             setSourceRefs([]);
-            setStatus('Model loaded for this session only; local source persistence is unavailable.');
+            setStatus(
+              'Model loaded for this session only; local source persistence is unavailable.',
+            );
           }
         } finally {
           if (sourceWriteAbortRef.current === sourceWriteAbort) {
@@ -750,7 +759,12 @@ export function JoyCode3DViewer({
               sceneIdRef.current,
               savedScene,
             )
-          : captureAuthoredSceneSnapshot(authoringScene, camera, controlsRef.current, lightRef.current);
+          : captureAuthoredSceneSnapshot(
+              authoringScene,
+              camera,
+              controlsRef.current,
+              lightRef.current,
+            );
       const blob = await new Promise<Blob>((resolve, reject) => {
         renderer.domElement.toBlob((value) => {
           if (value === null) reject(new Error('The 3D render could not be captured.'));
@@ -799,7 +813,10 @@ export function JoyCode3DViewer({
               ? {
                   kind: 'cylinder' as const,
                   radiusTop: Math.max(0, Number.isFinite(cylRadiusTop) ? cylRadiusTop : 0.5),
-                  radiusBottom: Math.max(0, Number.isFinite(cylRadiusBottom) ? cylRadiusBottom : 0.5),
+                  radiusBottom: Math.max(
+                    0,
+                    Number.isFinite(cylRadiusBottom) ? cylRadiusBottom : 0.5,
+                  ),
                   height: clampPositive(cylHeight, 1.5),
                   radialSegments: Math.max(
                     3,
@@ -838,14 +855,20 @@ export function JoyCode3DViewer({
           const bytes = exportSceneDocumentToGlb(authoringScene);
           const filename = `${authoringScene.id}.glb`;
           onExportScene?.({ kind: 'glb', filename, bytes });
-          triggerBrowserDownload(new Blob([bytes as BlobPart], { type: 'model/gltf-binary' }), filename);
+          triggerBrowserDownload(
+            new Blob([bytes as BlobPart], { type: 'model/gltf-binary' }),
+            filename,
+          );
           setStatus(`Exported ${filename} (${bytes.byteLength} bytes)`);
         } else {
           const { gltfText } = exportSceneDocumentToStandaloneGltf(authoringScene);
           const bytes = new TextEncoder().encode(gltfText);
           const filename = `${authoringScene.id}.gltf`;
           onExportScene?.({ kind: 'gltf', filename, bytes, text: gltfText });
-          triggerBrowserDownload(new Blob([bytes as BlobPart], { type: 'model/gltf+json' }), filename);
+          triggerBrowserDownload(
+            new Blob([bytes as BlobPart], { type: 'model/gltf+json' }),
+            filename,
+          );
           setStatus(`Exported ${filename} (${bytes.byteLength} bytes)`);
         }
       } catch (err) {
@@ -874,7 +897,8 @@ export function JoyCode3DViewer({
     authoringScene.activeCameraNodeId !== null &&
     authoringScene.nodes[authoringScene.activeCameraNodeId]?.camera !== undefined
       ? authoringScene.activeCameraNodeId
-      : Object.values(authoringScene.nodes).find((n) => n.camera !== undefined)?.id) ?? 'main-camera';
+      : Object.values(authoringScene.nodes).find((n) => n.camera !== undefined)?.id) ??
+    'main-camera';
   const activeCameraNode = authoringScene.nodes[activeCameraId];
   const cameraFovDeg = activeCameraNode?.camera?.verticalFovDeg ?? 50;
   const cameraFocalMm =
@@ -1051,8 +1075,8 @@ export function JoyCode3DViewer({
         </span>
       </div>
       <p className="joy-code-3d-cue-note" data-testid="scene3d-camera-cue-distinction">
-        Prompt camera/lens cues are advisory for image generation only; controls below edit real
-        3D camera keyframes and lights saved in SceneDocumentV1.
+        Prompt camera/lens cues are advisory for image generation only; controls below edit real 3D
+        camera keyframes and lights saved in SceneDocumentV1.
       </p>
       <div className="joy-code-3d-workspace">
         {/* The frame carries the padding; the measured element (containerRef) has none,
@@ -1111,9 +1135,7 @@ export function JoyCode3DViewer({
                       onChange={(e) =>
                         setFramingPreset(
                           e.currentTarget.value as
-                            | 'full-body-three-quarter'
-                            | 'medium-reaction'
-                            | 'fit',
+                            'full-body-three-quarter' | 'medium-reaction' | 'fit',
                         )
                       }
                     >
@@ -1777,7 +1799,8 @@ export function restoreThreeDMaterialColors(
     if (existing !== undefined && existing !== color) return false;
     assignments.set(target, color);
   }
-  if ([...assignments].every(([target, color]) => `#${target.getHexString()}` === color)) return true;
+  if ([...assignments].every(([target, color]) => `#${target.getHexString()}` === color))
+    return true;
   // The v1 format has no material identities, so a reordered multicolor palette is ambiguous.
   if (new Set(assignments.values()).size > 1) return false;
   assignments.forEach((color, target) => target.set(color));

@@ -1,5 +1,8 @@
 /* global console */
-import { createJoyEditorOperationDescriptor, listJoyOperationSurfaces } from '@joy-media/agent-tools';
+import {
+  createJoyEditorOperationDescriptor,
+  listJoyOperationSurfaces,
+} from '@joy-media/agent-tools';
 import type { CliFlags } from '../cli.js';
 import { emitStructuredCliValue } from '../utils/logger.js';
 import { CommandFailure, emitJson, reportFailure, usageFailure } from '../utils/project-loader.js';

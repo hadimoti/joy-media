@@ -159,24 +159,7 @@ export function buildOrthographicProjectionMatrix(options: {
   const top = orthoHeight / 2;
   const right = top * aspect;
   const fn = 1 / (far - near);
-  return [
-    1 / right,
-    0,
-    0,
-    0,
-    0,
-    1 / top,
-    0,
-    0,
-    0,
-    0,
-    -2 * fn,
-    0,
-    0,
-    0,
-    -(far + near) * fn,
-    1,
-  ];
+  return [1 / right, 0, 0, 0, 0, 1 / top, 0, 0, 0, 0, -2 * fn, 0, 0, 0, -(far + near) * fn, 1];
 }
 
 export function resolveEffectiveVerticalFovDeg(camera: CameraProjectionInput): number {
@@ -224,11 +207,7 @@ function normalizeVec3(v: SceneVector3, fallback: SceneVector3): SceneVector3 {
 }
 
 function crossVec3(a: SceneVector3, b: SceneVector3): SceneVector3 {
-  return [
-    a[1] * b[2] - a[2] * b[1],
-    a[2] * b[0] - a[0] * b[2],
-    a[0] * b[1] - a[1] * b[0],
-  ];
+  return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 }
 
 /** Column-major camera-to-world matrix matching THREE.Matrix4.lookAt(eye, target, up). */
@@ -402,7 +381,11 @@ function slerpQuat(
   ];
 }
 
-export function trsToColumnMajorMat4(t: SceneVector3, rEuler: SceneVector3, s: SceneVector3): number[] {
+export function trsToColumnMajorMat4(
+  t: SceneVector3,
+  rEuler: SceneVector3,
+  s: SceneVector3,
+): number[] {
   const [qx, qy, qz, qw] = eulerXyzToQuat(rEuler);
   const x2 = qx + qx;
   const y2 = qy + qy;
@@ -452,10 +435,22 @@ export function mulMat4(a: readonly number[], b: readonly number[]): number[] {
 }
 
 export function invertMat4(m: readonly number[]): number[] {
-  const a00 = m[0]!, a01 = m[1]!, a02 = m[2]!, a03 = m[3]!;
-  const a10 = m[4]!, a11 = m[5]!, a12 = m[6]!, a13 = m[7]!;
-  const a20 = m[8]!, a21 = m[9]!, a22 = m[10]!, a23 = m[11]!;
-  const a30 = m[12]!, a31 = m[13]!, a32 = m[14]!, a33 = m[15]!;
+  const a00 = m[0]!,
+    a01 = m[1]!,
+    a02 = m[2]!,
+    a03 = m[3]!;
+  const a10 = m[4]!,
+    a11 = m[5]!,
+    a12 = m[6]!,
+    a13 = m[7]!;
+  const a20 = m[8]!,
+    a21 = m[9]!,
+    a22 = m[10]!,
+    a23 = m[11]!;
+  const a30 = m[12]!,
+    a31 = m[13]!,
+    a32 = m[14]!,
+    a33 = m[15]!;
   const b00 = a00 * a11 - a01 * a10;
   const b01 = a00 * a12 - a02 * a10;
   const b02 = a00 * a13 - a03 * a10;
@@ -520,11 +515,7 @@ function sampleTrackAtSeconds(track: SceneAnimationTrackV1, timeSec: number): Sc
   if (track.property === 'rotation') {
     return quatToEulerXyz(slerpQuat(eulerXyzToQuat(a), eulerXyzToQuat(b), alpha));
   }
-  return [
-    a[0] + (b[0] - a[0]) * alpha,
-    a[1] + (b[1] - a[1]) * alpha,
-    a[2] + (b[2] - a[2]) * alpha,
-  ];
+  return [a[0] + (b[0] - a[0]) * alpha, a[1] + (b[1] - a[1]) * alpha, a[2] + (b[2] - a[2]) * alpha];
 }
 
 /** Build a valid SceneAnimationClipV1 from camera path keyframes. */
@@ -532,7 +523,11 @@ export function buildCameraAnimationClip(
   clipId: string,
   cameraNodeId: string,
   keyframes: readonly CameraKeyframe3D[],
-  options: { readonly name?: string; readonly durationSec?: number; readonly up?: SceneVector3 } = {},
+  options: {
+    readonly name?: string;
+    readonly durationSec?: number;
+    readonly up?: SceneVector3;
+  } = {},
 ): SceneAnimationClipV1 {
   if (keyframes.length === 0) {
     throw new RangeError('At least one camera keyframe is required.');
@@ -553,7 +548,9 @@ export function buildCameraAnimationClip(
     positions.push(kf.position[0], kf.position[1], kf.position[2]);
     const rot =
       kf.rotationEuler ??
-      (kf.target !== undefined ? lookAtRotationEulerXyz(kf.position, kf.target, options.up) : [0, 0, 0]);
+      (kf.target !== undefined
+        ? lookAtRotationEulerXyz(kf.position, kf.target, options.up)
+        : [0, 0, 0]);
     rotations.push(rot[0], rot[1], rot[2]);
   }
   const interpolation = sorted.some((k) => k.interpolation === 'step') ? 'step' : 'linear';
@@ -640,7 +637,12 @@ export function upsertSceneCameraKeyframe(
 
   const preservedOtherTracks =
     existingClip?.tracks.filter(
-      (t) => !(t.targetKind === 'node' && t.targetId === cameraNodeId && (t.property === 'translation' || t.property === 'rotation')),
+      (t) =>
+        !(
+          t.targetKind === 'node' &&
+          t.targetId === cameraNodeId &&
+          (t.property === 'translation' || t.property === 'rotation')
+        ),
     ) ?? [];
   const mergedClip: SceneAnimationClipV1 = {
     ...cameraClip,
@@ -696,7 +698,10 @@ export function evaluateSceneCameraRigAtSeconds(
     options.animationId !== undefined
       ? allAnimations.filter((clip) => clip.id === options.animationId)
       : allAnimations;
-  const overrides = new Map<string, { translation?: SceneVector3; rotation?: SceneVector3; scale?: SceneVector3 }>();
+  const overrides = new Map<
+    string,
+    { translation?: SceneVector3; rotation?: SceneVector3; scale?: SceneVector3 }
+  >();
   for (const clip of activeAnimations) {
     for (const track of clip.tracks) {
       if (track.targetKind !== 'node') continue;
@@ -744,7 +749,9 @@ export function evaluateSceneCameraRigAtSeconds(
     projection: camNode.camera.projection ?? 'perspective',
     verticalFovDeg,
     focalLengthMm,
-    ...(camNode.camera.orthoHeight === undefined ? {} : { orthoHeight: camNode.camera.orthoHeight }),
+    ...(camNode.camera.orthoHeight === undefined
+      ? {}
+      : { orthoHeight: camNode.camera.orthoHeight }),
     aspect: options.aspect,
     near: camNode.camera.near,
     far: camNode.camera.far,
@@ -807,7 +814,8 @@ export function evaluateSceneCameraRigAtRationalFrame(
 
   const elapsedSec = Number(seqUsNum - startNum) / Number(fpsNum) / 1_000_000;
   const baseSec = clip.sourceInUs / 1_000_000;
-  const rawSourceSec = clip.reversed === true ? Math.max(0, baseSec - elapsedSec * rate) : baseSec + elapsedSec * rate;
+  const rawSourceSec =
+    clip.reversed === true ? Math.max(0, baseSec - elapsedSec * rate) : baseSec + elapsedSec * rate;
 
   let sourceSec = Math.max(0, rawSourceSec);
   const selectedAnim =
@@ -858,13 +866,7 @@ export function projectWorldPoint(
   const screenX = (ndcX * 0.5 + 0.5) * viewport.width;
   const screenY = (0.5 - ndcY * 0.5) * viewport.height;
   const visible =
-    cw > 0 &&
-    ndcX >= -1 &&
-    ndcX <= 1 &&
-    ndcY >= -1 &&
-    ndcY <= 1 &&
-    ndcZ >= -1 &&
-    ndcZ <= 1;
+    cw > 0 && ndcX >= -1 && ndcX <= 1 && ndcY >= -1 && ndcY <= 1 && ndcZ >= -1 && ndcZ <= 1;
   return {
     clip: [cx, cy, cz, cw],
     ndc: [ndcX, ndcY, ndcZ],

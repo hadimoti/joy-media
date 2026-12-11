@@ -5,7 +5,15 @@
  */
 
 import type { ColorGradeIR, EffectInstanceIR, NodeRect, Rgba } from '@joy-media/render-ir';
-import { bezierMaskAlpha, bezierMaskGeometry, chromaKeyColor, chromaKeyParams, log100ToSrgb, rectangleMaskAlpha, rectangleMaskGeometry } from '@joy-media/visual-effects';
+import {
+  bezierMaskAlpha,
+  bezierMaskGeometry,
+  chromaKeyColor,
+  chromaKeyParams,
+  log100ToSrgb,
+  rectangleMaskAlpha,
+  rectangleMaskGeometry,
+} from '@joy-media/visual-effects';
 import { applyColorGradeV2 } from './color-grade-math.js';
 import type { ParsedCubeLut } from './lut.js';
 
@@ -129,7 +137,7 @@ export function applyCpuEffectsToColor(
   let g = color.g;
   let b = color.b;
   let a = color.a;
-  if (effects.some(effect => effect.enabled && effect.kind === 'log100-input')) {
+  if (effects.some((effect) => effect.enabled && effect.kind === 'log100-input')) {
     r = clampByte(log100ToSrgb(r / 255) * 255);
     g = clampByte(log100ToSrgb(g / 255) * 255);
     b = clampByte(log100ToSrgb(b / 255) * 255);
@@ -138,20 +146,32 @@ export function applyCpuEffectsToColor(
     if (!effect.enabled) continue;
     switch (effect.kind) {
       case 'chroma-key': {
-        [r, g, b, a] = chromaKeyColor(r, g, b, a, chromaKeyParams(effect.params)).map(clampByte) as [number, number, number, number];
+        [r, g, b, a] = chromaKeyColor(r, g, b, a, chromaKeyParams(effect.params)).map(
+          clampByte,
+        ) as [number, number, number, number];
         break;
       }
       case 'bezier-mask': {
         if (box) {
           let geometry = bezierCache?.get(effect);
-          if (!geometry) { geometry = bezierMaskGeometry(effect.params, box.width, box.height); bezierCache?.set(effect, geometry); }
+          if (!geometry) {
+            geometry = bezierMaskGeometry(effect.params, box.width, box.height);
+            bezierCache?.set(effect, geometry);
+          }
           a = clampByte(a * bezierMaskAlpha(geometry, localX - box.x, localY - box.y));
         }
         break;
       }
       case 'rectangle-mask': {
-        if (box) a = clampByte(a * rectangleMaskAlpha(rectangleMaskGeometry(effect.params, box.width, box.height),
-          localX - box.x, localY - box.y));
+        if (box)
+          a = clampByte(
+            a *
+              rectangleMaskAlpha(
+                rectangleMaskGeometry(effect.params, box.width, box.height),
+                localX - box.x,
+                localY - box.y,
+              ),
+          );
         break;
       }
       case 'grain': {

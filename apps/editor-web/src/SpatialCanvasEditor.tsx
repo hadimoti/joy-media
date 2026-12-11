@@ -207,7 +207,9 @@ export function SpatialCanvasEditor({
                   setSelectedNodeId(undefined);
                   dispatchSafe({
                     label: `Switch canvas board to ${board.name}`,
-                    commands: [{ type: 'spatialCanvas.board.setActive', payload: { boardId: board.id } }],
+                    commands: [
+                      { type: 'spatialCanvas.board.setActive', payload: { boardId: board.id } },
+                    ],
                   });
                 }}
               >
@@ -235,7 +237,9 @@ export function SpatialCanvasEditor({
       )}
 
       {activeBoard === undefined ? (
-        <p className="spatial-canvas-empty">No spatial canvas boards yet. Create a board to start planning.</p>
+        <p className="spatial-canvas-empty">
+          No spatial canvas boards yet. Create a board to start planning.
+        </p>
       ) : (
         <>
           <div
@@ -372,14 +376,19 @@ export function SpatialCanvasEditor({
                 const fromNode = activeBoard.nodes.find((n) => n.id === edge.fromNodeId);
                 const toNode = activeBoard.nodes.find((n) => n.id === edge.toNodeId);
                 return (
-                  <li key={edge.id} data-edge-id={edge.id} data-stale={edgeState?.stale ? 'true' : 'false'}>
+                  <li
+                    key={edge.id}
+                    data-edge-id={edge.id}
+                    data-stale={edgeState?.stale ? 'true' : 'false'}
+                  >
                     <span>
                       <bdi dir="auto">{fromNode?.title ?? edge.fromNodeId}</bdi> →{' '}
                       <bdi dir="auto">{toNode?.title ?? edge.toNodeId}</bdi> ({edge.relation})
                     </span>
                     {edgeState?.stale === true && (
                       <span className="spatial-canvas-edge-stale" role="status">
-                        stale (v{edgeState.upstreamVersion} vs synced v{edgeState.syncedUpstreamVersion})
+                        stale (v{edgeState.upstreamVersion} vs synced v
+                        {edgeState.syncedUpstreamVersion})
                       </span>
                     )}
                     {edgeState?.stale === true && (

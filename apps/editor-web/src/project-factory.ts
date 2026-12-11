@@ -99,21 +99,41 @@ export function seedsForCatalogEntry(entry: ProjectCatalogEntry): {
     entry.visualProjectId === TIMELINE_ELEMENTS_SHOWCASE.id
   ) {
     const seeds = buildTimelineElementsShowcase(entry.title, entry.createdAt);
-    const compositions = Object.fromEntries(Object.entries(seeds.timeline.compositions).map(([id, composition]) => [id, {
-      ...composition,
-      tracks: composition.tracks.map((track) => ({ ...track, clips: track.clips.map((clip) =>
-        clip.kind === 'video' && SHARP_LOCAL_SAMPLE_IDS[clip.assetId] !== undefined
-          ? { ...clip, assetId: SHARP_LOCAL_SAMPLE_IDS[clip.assetId]! } : clip),
-      })),
-    }]));
-    const visualObjects = Object.fromEntries(Object.entries(seeds.visual.visualObjects).map(([id, object]) => [id,
-      'assetId' in object && object.assetId !== undefined && SHARP_LOCAL_SAMPLE_IDS[object.assetId] !== undefined
-        ? { ...object, assetId: SHARP_LOCAL_SAMPLE_IDS[object.assetId]! } : object,
-    ]));
+    const compositions = Object.fromEntries(
+      Object.entries(seeds.timeline.compositions).map(([id, composition]) => [
+        id,
+        {
+          ...composition,
+          tracks: composition.tracks.map((track) => ({
+            ...track,
+            clips: track.clips.map((clip) =>
+              clip.kind === 'video' && SHARP_LOCAL_SAMPLE_IDS[clip.assetId] !== undefined
+                ? { ...clip, assetId: SHARP_LOCAL_SAMPLE_IDS[clip.assetId]! }
+                : clip,
+            ),
+          })),
+        },
+      ]),
+    );
+    const visualObjects = Object.fromEntries(
+      Object.entries(seeds.visual.visualObjects).map(([id, object]) => [
+        id,
+        'assetId' in object &&
+        object.assetId !== undefined &&
+        SHARP_LOCAL_SAMPLE_IDS[object.assetId] !== undefined
+          ? { ...object, assetId: SHARP_LOCAL_SAMPLE_IDS[object.assetId]! }
+          : object,
+      ]),
+    );
     const assets = { ...seeds.visual.assets };
     for (const [legacyId, sharpId] of Object.entries(SHARP_LOCAL_SAMPLE_IDS)) {
       const sample = SHIPPED_SAMPLES.get(sharpId)!;
-      assets[sharpId] = { ...assets[legacyId]!, id: sharpId, sha256: sample.sha256, bytes: sample.bytes };
+      assets[sharpId] = {
+        ...assets[legacyId]!,
+        id: sharpId,
+        sha256: sample.sha256,
+        bytes: sample.bytes,
+      };
       delete assets[legacyId];
     }
     return {

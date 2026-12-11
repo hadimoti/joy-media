@@ -384,7 +384,9 @@ export function compileJoyCodeCompoundDraft(
           ...(sceneOp.lighting === undefined ? {} : { lighting: sceneOp.lighting }),
           ...(sceneOp.take === undefined ? {} : { take: sceneOp.take }),
           ...(sceneOp.playbackMode === undefined ? {} : { playbackMode: sceneOp.playbackMode }),
-          ...(sceneOp.loopDurationUs === undefined ? {} : { loopDurationUs: sceneOp.loopDurationUs }),
+          ...(sceneOp.loopDurationUs === undefined
+            ? {}
+            : { loopDurationUs: sceneOp.loopDurationUs }),
           ...(sceneOp.clipId === undefined ? {} : { clipId: sceneOp.clipId }),
           ...(sceneOp.newTrackId === undefined ? {} : { newTrackId: sceneOp.newTrackId }),
           ...(sceneOp.newTrackName === undefined ? {} : { newTrackName: sceneOp.newTrackName }),
@@ -392,7 +394,9 @@ export function compileJoyCodeCompoundDraft(
         let compiled;
         if (sceneOp.kind === 'scene.importAndPlace') {
           const imported =
-            sceneOp.glbPath !== undefined ? input.resolvedGlbImports?.get(sceneOp.glbPath) : undefined;
+            sceneOp.glbPath !== undefined
+              ? input.resolvedGlbImports?.get(sceneOp.glbPath)
+              : undefined;
           if (imported !== undefined) {
             compiled = compileSceneImportAndPlace({
               ...commonArgs,

@@ -16,30 +16,65 @@ import { compileJoyCodeCaptionOperation } from './joy-code-caption-operations.js
 import { withSpeechCaptionClipPlacement } from './speech-voice-placement.js';
 import { buildCaptionLayerInsertion, createCaptionLayerToken } from './caption-layer.js';
 
+async function waitForSpeechPanel(container: HTMLElement): Promise<void> {
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    if (container.querySelector('.speech-generation-panel') !== null) return;
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  }
+}
+
 describe('transcript word trim affordance', () => {
   it('only offers a word picker for session-authorized captions and invokes the chosen word', async () => {
     const project = structuredClone(INITIAL_EDITOR_PROJECT);
     const doc = project.captionDocuments['captions-fa']!;
-    Object.assign(doc, { transcriptSource: { media: { clip: { startUs: 0, durationUs: 4_000_000 } },
-      caption: { visualClip: { startUs: 0, durationUs: 4_000_000 } } } });
+    Object.assign(doc, {
+      transcriptSource: {
+        media: { clip: { startUs: 0, durationUs: 4_000_000 } },
+        caption: { visualClip: { startUs: 0, durationUs: 4_000_000 } },
+      },
+    });
     const firstWord = doc.segments.flatMap((segment) => segment.wordIds)[1]!;
     const onTrimWord = vi.fn(async () => undefined);
     const container = window.document.createElement('div');
     window.document.body.append(container);
     const root = createRoot(container);
-    const render = async (allowed: boolean) => act(async () => root.render(
-      <CaptionsPanel project={project} playheadUs={0} onSeek={() => undefined} onDispatch={() => undefined}
-        onTranscribe={async () => undefined} onTrimWord={onTrimWord} canTrimWords={() => allowed}
-        transcriptionError={undefined} onProjectChange={() => undefined} />));
+    const render = async (allowed: boolean) =>
+      act(async () =>
+        root.render(
+          <CaptionsPanel
+            project={project}
+            playheadUs={0}
+            onSeek={() => undefined}
+            onDispatch={() => undefined}
+            onTranscribe={async () => undefined}
+            onTrimWord={onTrimWord}
+            canTrimWords={() => allowed}
+            transcriptionError={undefined}
+            onProjectChange={() => undefined}
+          />,
+        ),
+      );
     await render(false);
-    expect([...container.querySelectorAll('summary')].some((item) => item.textContent === 'Trim a word')).toBe(false);
+    expect(
+      [...container.querySelectorAll('summary')].some((item) => item.textContent === 'Trim a word'),
+    ).toBe(false);
     await render(true);
-    expect([...container.querySelectorAll('summary')].some((item) => item.textContent === 'Trim a word')).toBe(true);
-    const button = [...container.querySelectorAll('button')].find((item) => item.getAttribute('aria-label') === `Trim word ${doc.words[firstWord]!.text}`);
+    expect(
+      [...container.querySelectorAll('summary')].some((item) => item.textContent === 'Trim a word'),
+    ).toBe(true);
+    const button = [...container.querySelectorAll('button')].find(
+      (item) => item.getAttribute('aria-label') === `Trim word ${doc.words[firstWord]!.text}`,
+    );
     expect(button).toBeDefined();
     await act(async () => button!.click());
     expect(onTrimWord).toHaveBeenCalledWith(doc.id, firstWord);
-    expect([...container.querySelectorAll('button')].some((item) => item.getAttribute('aria-label') === 'Trim word Welcome')).toBe(false);
+    expect(
+      [...container.querySelectorAll('button')].some(
+        (item) => item.getAttribute('aria-label') === 'Trim word Welcome',
+      ),
+    ).toBe(false);
     await act(async () => root.unmount());
     container.remove();
   });
@@ -51,39 +86,74 @@ describe('caption file import concurrency', () => {
   async function setup() {
     let project = structuredClone(INITIAL_EDITOR_PROJECT);
     const original = project.captionDocuments['captions-fa']!;
-    project = { ...project, captionDocuments: { ...project.captionDocuments,
-      [original.id]: { ...original, speakers: [],
-        words: Object.fromEntries(Object.entries(original.words).map(([id, word]) => {
-          const { confidence: _confidence, speakerId: _speakerId, ...plain } = word;
-          return [id, plain];
-        })),
-        segments: original.segments.map(({ speakerId: _speakerId, ...segment }) => segment),
-      } } };
+    project = {
+      ...project,
+      captionDocuments: {
+        ...project.captionDocuments,
+        [original.id]: {
+          ...original,
+          speakers: [],
+          words: Object.fromEntries(
+            Object.entries(original.words).map(([id, word]) => {
+              const { confidence: _confidence, speakerId: _speakerId, ...plain } = word;
+              return [id, plain];
+            }),
+          ),
+          segments: original.segments.map(({ speakerId: _speakerId, ...segment }) => segment),
+        },
+      },
+    };
     const dispatch = vi.fn();
     const container = window.document.createElement('div');
     window.document.body.append(container);
     const root = createRoot(container);
     let active = true;
-    const render = async () => act(async () => root.render(
-      <CaptionsPanel project={project} playheadUs={0} onSeek={() => undefined}
-        onDispatch={dispatch} onTranscribe={async () => undefined}
-        transcriptionError={undefined} onProjectChange={() => undefined}
-        getImportProject={() => active ? project : undefined} />,
-    ));
+    const render = async () =>
+      act(async () =>
+        root.render(
+          <CaptionsPanel
+            project={project}
+            playheadUs={0}
+            onSeek={() => undefined}
+            onDispatch={dispatch}
+            onTranscribe={async () => undefined}
+            transcriptionError={undefined}
+            onProjectChange={() => undefined}
+            getImportProject={() => (active ? project : undefined)}
+          />,
+        ),
+      );
     await render();
     const input = container.querySelector<HTMLInputElement>('input[type="file"]')!;
     const start = async () => {
       let resolve!: (text: string) => void;
       const file = new File([''], 'captions.srt');
-      Object.defineProperty(file, 'text', { value: () => new Promise<string>((done) => { resolve = done; }) });
+      Object.defineProperty(file, 'text', {
+        value: () =>
+          new Promise<string>((done) => {
+            resolve = done;
+          }),
+      });
       Object.defineProperty(input, 'files', { configurable: true, value: [file] });
       await act(async () => input.dispatchEvent(new Event('change', { bubbles: true })));
       return async () => act(async () => resolve(srt));
     };
-    return { container, input, dispatch, start, render, root,
-      get project() { return project; },
-      setProject(next: typeof project) { project = next; },
-      deactivate() { active = false; },
+    return {
+      container,
+      input,
+      dispatch,
+      start,
+      render,
+      root,
+      get project() {
+        return project;
+      },
+      setProject(next: typeof project) {
+        project = next;
+      },
+      deactivate() {
+        active = false;
+      },
     };
   }
 
@@ -91,8 +161,16 @@ describe('caption file import concurrency', () => {
     const fixture = await setup();
     const finish = await fixture.start();
     const old = fixture.project.captionDocuments['captions-fa']!;
-    fixture.setProject({ ...fixture.project, captionDocuments: { ...fixture.project.captionDocuments,
-      [old.id]: { ...old, segments: [...old.segments, { id: 'new', startUs: 0, endUs: 1, wordIds: [] }] } } });
+    fixture.setProject({
+      ...fixture.project,
+      captionDocuments: {
+        ...fixture.project.captionDocuments,
+        [old.id]: {
+          ...old,
+          segments: [...old.segments, { id: 'new', startUs: 0, endUs: 1, wordIds: [] }],
+        },
+      },
+    });
     await finish();
     expect(fixture.dispatch).not.toHaveBeenCalled();
     expect(fixture.container.querySelector('[role="alert"]')?.textContent).toContain('changed');
@@ -136,7 +214,9 @@ describe('caption file import concurrency', () => {
   it('preserves an unsaved draft created while reading', async () => {
     const fixture = await setup();
     const finish = await fixture.start();
-    const textarea = fixture.container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Caption text 1"]')!;
+    const textarea = fixture.container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Caption text 1"]',
+    )!;
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
       setter.call(textarea, 'Draft text');
@@ -154,47 +234,105 @@ describe('caption file import concurrency', () => {
     const fixture = await setup();
     const original = fixture.project.captionDocuments['captions-fa']!;
     const other = { ...original, id: 'other-language', language: 'en-US' };
-    fixture.setProject({ ...fixture.project, captionDocuments: { ...fixture.project.captionDocuments,
-      [original.id]: { ...original, direction: 'rtl', styleRef: 'style', animationRef: 'anim' },
-      [other.id]: other } });
+    fixture.setProject({
+      ...fixture.project,
+      captionDocuments: {
+        ...fixture.project.captionDocuments,
+        [original.id]: { ...original, direction: 'rtl', styleRef: 'style', animationRef: 'anim' },
+        [other.id]: other,
+      },
+    });
     await fixture.render();
     const finish = await fixture.start();
     const changedOther = { ...other, direction: 'ltr' as const };
-    fixture.setProject({ ...fixture.project, captionDocuments: { ...fixture.project.captionDocuments,
-      [other.id]: changedOther } });
+    fixture.setProject({
+      ...fixture.project,
+      captionDocuments: { ...fixture.project.captionDocuments, [other.id]: changedOther },
+    });
     await finish();
     const command = fixture.dispatch.mock.calls[0]![0].commands[0];
     expect(command.type).toBe('caption.replaceDocument');
-    expect(command.payload.document).toMatchObject({ direction: 'rtl', styleRef: 'style', animationRef: 'anim' });
+    expect(command.payload.document).toMatchObject({
+      direction: 'rtl',
+      styleRef: 'style',
+      animationRef: 'anim',
+    });
     expect(command.payload.document.provenance).toBeUndefined();
     const result = applyCaptionProjectCommand(fixture.project, command);
     expect(result.project.captionDocuments[other.id]).toEqual(changedOther);
-    expect(applyCaptionProjectCommand(result.project, result.inverse).project.captionDocuments[original.id])
-      .toEqual(fixture.project.captionDocuments[original.id]);
+    expect(
+      applyCaptionProjectCommand(result.project, result.inverse).project.captionDocuments[
+        original.id
+      ],
+    ).toEqual(fixture.project.captionDocuments[original.id]);
     await act(async () => fixture.root.unmount());
     fixture.container.remove();
   });
 
   it.each([
-    ['provenance', (doc: CaptionDocumentV1) => ({ ...doc, provenance: { providerId: 'p', modelId: 'm', createdAt: 'now' } })],
-    ['speakers', (doc: CaptionDocumentV1) => ({ ...doc, speakers: [{ id: 's', name: 'Speaker' }] })],
+    [
+      'provenance',
+      (doc: CaptionDocumentV1) => ({
+        ...doc,
+        provenance: { providerId: 'p', modelId: 'm', createdAt: 'now' },
+      }),
+    ],
+    [
+      'speakers',
+      (doc: CaptionDocumentV1) => ({ ...doc, speakers: [{ id: 's', name: 'Speaker' }] }),
+    ],
     ['document extension', (doc: CaptionDocumentV1) => ({ ...doc, futureMetadata: { value: 1 } })],
-    ['word confidence', (doc: CaptionDocumentV1) => ({ ...doc, words: { ...doc.words, w1: { ...doc.words.w1!, confidence: 0.8 } } })],
-    ['word speaker', (doc: CaptionDocumentV1) => ({ ...doc, words: { ...doc.words, w1: { ...doc.words.w1!, speakerId: 's' } } })],
-    ['word extension', (doc: CaptionDocumentV1) => ({ ...doc, words: { ...doc.words, w1: { ...doc.words.w1!, futureMetadata: true } } })],
-    ['segment speaker', (doc: CaptionDocumentV1) => ({ ...doc, segments: [{ ...doc.segments[0]!, speakerId: 's' }, ...doc.segments.slice(1)] })],
-    ['segment extension', (doc: CaptionDocumentV1) => ({ ...doc, segments: [{ ...doc.segments[0]!, futureMetadata: true }, ...doc.segments.slice(1)] })],
+    [
+      'word confidence',
+      (doc: CaptionDocumentV1) => ({
+        ...doc,
+        words: { ...doc.words, w1: { ...doc.words.w1!, confidence: 0.8 } },
+      }),
+    ],
+    [
+      'word speaker',
+      (doc: CaptionDocumentV1) => ({
+        ...doc,
+        words: { ...doc.words, w1: { ...doc.words.w1!, speakerId: 's' } },
+      }),
+    ],
+    [
+      'word extension',
+      (doc: CaptionDocumentV1) => ({
+        ...doc,
+        words: { ...doc.words, w1: { ...doc.words.w1!, futureMetadata: true } },
+      }),
+    ],
+    [
+      'segment speaker',
+      (doc: CaptionDocumentV1) => ({
+        ...doc,
+        segments: [{ ...doc.segments[0]!, speakerId: 's' }, ...doc.segments.slice(1)],
+      }),
+    ],
+    [
+      'segment extension',
+      (doc: CaptionDocumentV1) => ({
+        ...doc,
+        segments: [{ ...doc.segments[0]!, futureMetadata: true }, ...doc.segments.slice(1)],
+      }),
+    ],
   ] as const)('refuses replacement with %s and dispatches nothing', async (_label, addMetadata) => {
     const fixture = await setup();
     const original = fixture.project.captionDocuments['captions-fa']!;
     const target = addMetadata(original);
-    fixture.setProject({ ...fixture.project, captionDocuments: { ...fixture.project.captionDocuments, [original.id]: target } });
+    fixture.setProject({
+      ...fixture.project,
+      captionDocuments: { ...fixture.project.captionDocuments, [original.id]: target },
+    });
     await fixture.render();
     const finish = await fixture.start();
     await finish();
     expect(fixture.dispatch).not.toHaveBeenCalled();
     expect(fixture.project.captionDocuments[original.id]).toEqual(target);
-    expect(fixture.container.querySelector('[role="alert"]')?.textContent).toContain('new empty caption track');
+    expect(fixture.container.querySelector('[role="alert"]')?.textContent).toContain(
+      'new empty caption track',
+    );
     expect(fixture.input.files?.[0]?.name).toBe('captions.srt');
     await act(async () => fixture.root.unmount());
     fixture.container.remove();
@@ -221,15 +359,27 @@ it('shows an error when ASS cannot safely preserve caption control characters', 
   };
   const container = window.document.createElement('div');
   const root = createRoot(container);
-  await act(async () => root.render(
-    <CaptionsPanel project={project} playheadUs={0} onSeek={() => undefined}
-      onDispatch={() => undefined} onTranscribe={async () => undefined}
-      transcriptionError={undefined} onProjectChange={() => undefined} />,
-  ));
-  const button = [...container.querySelectorAll('button')].find(item => item.textContent === 'Export ASS');
+  await act(async () =>
+    root.render(
+      <CaptionsPanel
+        project={project}
+        playheadUs={0}
+        onSeek={() => undefined}
+        onDispatch={() => undefined}
+        onTranscribe={async () => undefined}
+        transcriptionError={undefined}
+        onProjectChange={() => undefined}
+      />,
+    ),
+  );
+  const button = [...container.querySelectorAll('button')].find(
+    (item) => item.textContent === 'Export ASS',
+  );
   expect(button).toBeDefined();
   await act(async () => button!.click());
-  expect(container.querySelector('[role="alert"]')?.textContent).toContain('cannot safely preserve');
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+    'cannot safely preserve',
+  );
   await act(async () => root.unmount());
 });
 
@@ -238,49 +388,85 @@ describe('CaptionsPanel empty state', () => {
     const container = document.createElement('div');
     document.body.append(container);
     const root = createRoot(container);
-    const session = new EditorSession(memoryStorage(), buildReferenceSpikeProject(), INITIAL_EDITOR_PROJECT);
+    const session = new EditorSession(
+      memoryStorage(),
+      buildReferenceSpikeProject(),
+      INITIAL_EDITOR_PROJECT,
+    );
     const originalDocuments = structuredClone(session.visualProject.captionDocuments);
     const beforeTimeline = structuredClone(session.timelineProject);
     const beforeVisual = structuredClone(session.visualProject);
     const created: { clipId: string; documentId: string }[] = [];
-    const render = () => root.render(
-      <CaptionsPanel project={session.visualProject} playheadUs={0} onSeek={() => undefined}
-        onDispatch={() => undefined} onTranscribe={async () => undefined}
-        transcriptionError={undefined} onProjectChange={() => undefined}
-        onCreateCaptionTrack={(language) => {
-          const insertion = buildCaptionLayerInsertion({
-            timeline: session.timelineProject, project: session.visualProject,
-            token: createCaptionLayerToken(), language,
-          });
-          session.dispatchCompound(insertion.label, { timeline: insertion.timeline, document: insertion.project });
-          created.push(insertion);
-          render();
-        }} />,
-    );
+    const render = () =>
+      root.render(
+        <CaptionsPanel
+          project={session.visualProject}
+          playheadUs={0}
+          onSeek={() => undefined}
+          onDispatch={() => undefined}
+          onTranscribe={async () => undefined}
+          transcriptionError={undefined}
+          onProjectChange={() => undefined}
+          onCreateCaptionTrack={(language) => {
+            const insertion = buildCaptionLayerInsertion({
+              timeline: session.timelineProject,
+              project: session.visualProject,
+              token: createCaptionLayerToken(),
+              language,
+            });
+            session.dispatchCompound(insertion.label, {
+              timeline: insertion.timeline,
+              document: insertion.project,
+            });
+            created.push(insertion);
+            render();
+          }}
+        />,
+      );
     await act(async () => render());
-    const select = container.querySelector<HTMLSelectElement>('[aria-label="New caption track language"]')!;
-    const add = () => container.querySelector<HTMLButtonElement>('[aria-label="Add caption track"]')!.click();
+    const select = container.querySelector<HTMLSelectElement>(
+      '[aria-label="New caption track language"]',
+    )!;
+    const add = () =>
+      container.querySelector<HTMLButtonElement>('[aria-label="Add caption track"]')!.click();
     await act(async () => add());
     const englishTimeline = structuredClone(session.timelineProject);
     const englishVisual = structuredClone(session.visualProject);
     expect(englishVisual.captionDocuments[created[0]!.documentId]).toMatchObject({
-      language: 'en-US', direction: 'ltr', words: {}, segments: [], speakers: [],
+      language: 'en-US',
+      direction: 'ltr',
+      words: {},
+      segments: [],
+      speakers: [],
     });
-    await act(async () => { select.value = 'fa-IR'; select.dispatchEvent(new Event('change', { bubbles: true })); });
+    await act(async () => {
+      select.value = 'fa-IR';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
     await act(async () => add());
     expect(session.visualProject.captionDocuments[created[1]!.documentId]).toMatchObject({
-      language: 'fa-IR', direction: 'rtl', words: {}, segments: [], speakers: [],
+      language: 'fa-IR',
+      direction: 'rtl',
+      words: {},
+      segments: [],
+      speakers: [],
     });
-    for (const [id, doc] of Object.entries(originalDocuments)) expect(session.visualProject.captionDocuments[id]).toEqual(doc);
+    for (const [id, doc] of Object.entries(originalDocuments))
+      expect(session.visualProject.captionDocuments[id]).toEqual(doc);
     expect(created[0]!.documentId).not.toBe(created[1]!.documentId);
     expect(created[0]!.clipId).not.toBe(created[1]!.clipId);
     for (const { clipId, documentId } of created) {
-      expect(session.visualProject.compositions.root!.tracks).toContainEqual(expect.objectContaining({
-        kind: 'caption', clips: [expect.objectContaining({ id: clipId, captionDocumentId: documentId })],
-      }));
-      expect(session.timelineProject.compositions.root!.tracks).toContainEqual(expect.objectContaining({
-        clips: [expect.objectContaining({ id: clipId })],
-      }));
+      expect(session.visualProject.compositions.root!.tracks).toContainEqual(
+        expect.objectContaining({
+          kind: 'caption',
+          clips: [expect.objectContaining({ id: clipId, captionDocumentId: documentId })],
+        }),
+      );
+      expect(session.timelineProject.compositions.root!.tracks).toContainEqual(
+        expect.objectContaining({
+          clips: [expect.objectContaining({ id: clipId })],
+        }),
+      );
     }
     session.undo();
     expect(session.timelineProject).toEqual(englishTimeline);
@@ -357,6 +543,7 @@ describe('CaptionsPanel empty state', () => {
       (button) => button.textContent === 'Generate',
     )!;
     await act(async () => generateTab.click());
+    await waitForSpeechPanel(container);
 
     // A voice does not need captions: the panel is there, and the caption-track prompt is not.
     expect(container.querySelector('.speech-generation-panel')).not.toBeNull();
@@ -668,6 +855,7 @@ describe('CaptionsPanel cue keyboard editing', () => {
       (button) => button.textContent === 'Generate',
     )!;
     await act(async () => generateTab.click());
+    await waitForSpeechPanel(container);
     const text = container.querySelector<HTMLTextAreaElement>('.speech-generation-panel textarea')!;
     // Built-in speech needs no reference rights; tick whichever consent boxes the panel currently shows.
     const checkboxes = [
@@ -836,6 +1024,7 @@ describe('CaptionsPanel cue keyboard editing', () => {
       (button) => button.textContent === 'Generate',
     )!;
     await act(async () => generateTab.click());
+    await waitForSpeechPanel(container);
     const text = container.querySelector<HTMLTextAreaElement>('.speech-generation-panel textarea')!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(

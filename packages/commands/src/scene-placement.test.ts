@@ -168,7 +168,9 @@ describe('SceneClipV1.take and unified scene placement compiler', () => {
       take: { animationId: 'turntable', loopDurationUs: 4_000_000 },
     });
     const camId = placedBundle.visual.sceneDocuments!['hero-glb']!.activeCameraNodeId!;
-    expect(placedBundle.visual.sceneDocuments!['hero-glb']!.nodes[camId]?.camera?.verticalFovDeg).toBe(40);
+    expect(
+      placedBundle.visual.sceneDocuments!['hero-glb']!.nodes[camId]?.camera?.verticalFovDeg,
+    ).toBe(40);
     expect(placedBundle.visual.pluginData['joy.timelineElementKinds']).toMatchObject({
       [compiled.clipId]: 'scene3d',
     });
@@ -186,7 +188,11 @@ describe('SceneClipV1.take and unified scene placement compiler', () => {
     const secondBundle = applyScenePlacementToBundle(placedBundle, placedExisting);
     expect(validateJoyProjectV1(secondBundle.visual)).toEqual([]);
     expect(Object.keys(secondBundle.visual.sceneClips ?? {})).toHaveLength(2);
-    expect(secondBundle.timeline.compositions[bundle.timeline.rootCompositionId]!.tracks.find((t) => t.id === compiled.trackId)!.clips).toHaveLength(2);
+    expect(
+      secondBundle.timeline.compositions[bundle.timeline.rootCompositionId]!.tracks.find(
+        (t) => t.id === compiled.trackId,
+      )!.clips,
+    ).toHaveLength(2);
   });
 
   it('builds deterministic MIT presets with fused staging and take in one commit', () => {
@@ -209,7 +215,9 @@ describe('SceneClipV1.take and unified scene placement compiler', () => {
     if (!scene) throw new Error('expected scene document');
     expect(scene.animations?.map((a) => a.id)).toContain('turntable');
     expect(scene.activeCameraNodeId).toBeDefined();
-    expect(Object.values(scene.nodes).filter((n) => n.light !== undefined).length).toBeGreaterThanOrEqual(3);
+    expect(
+      Object.values(scene.nodes).filter((n) => n.light !== undefined).length,
+    ).toBeGreaterThanOrEqual(3);
   });
 
   it('rejects missing, audio, locked, out-of-bounds, colliding track targets and unknown animation takes', () => {
@@ -226,16 +234,21 @@ describe('SceneClipV1.take and unified scene placement compiler', () => {
       compileScenePlacePreset({ ...baseCall, targetTrack: 'does-not-exist' }),
     ).toThrowError(expect.objectContaining({ code: 'SCENE_TRACK_MISSING' }));
 
-    expect(() =>
-      compileScenePlacePreset({ ...baseCall, targetTrack: 'audio-1' }),
-    ).toThrowError(expect.objectContaining({ code: 'SCENE_TRACK_FAMILY_MISMATCH' }));
+    expect(() => compileScenePlacePreset({ ...baseCall, targetTrack: 'audio-1' })).toThrowError(
+      expect.objectContaining({ code: 'SCENE_TRACK_FAMILY_MISMATCH' }),
+    );
 
     expect(() =>
       compileScenePlacePreset({ ...baseCall, targetTrack: 'track-locked' }),
     ).toThrowError(expect.objectContaining({ code: 'SCENE_TRACK_LOCKED' }));
 
     expect(() =>
-      compileScenePlacePreset({ ...baseCall, targetTrack: 'track-0', startUs: 1_000_000, durationUs: 4_000_000 }),
+      compileScenePlacePreset({
+        ...baseCall,
+        targetTrack: 'track-0',
+        startUs: 1_000_000,
+        durationUs: 4_000_000,
+      }),
     ).toThrowError(expect.objectContaining({ code: 'SCENE_TRACK_COLLISION' }));
 
     expect(() =>
@@ -243,20 +256,30 @@ describe('SceneClipV1.take and unified scene placement compiler', () => {
     ).toThrowError(expect.objectContaining({ code: 'SCENE_TIMING_INVALID' }));
 
     expect(() =>
-      compileScenePlacePreset({ ...baseCall, targetTrack: 'track-0', startUs: 5_000_000, durationUs: 0 }),
+      compileScenePlacePreset({
+        ...baseCall,
+        targetTrack: 'track-0',
+        startUs: 5_000_000,
+        durationUs: 0,
+      }),
     ).toThrowError(expect.objectContaining({ code: 'SCENE_TIMING_INVALID' }));
 
     expect(() =>
-      compileScenePlacePreset({ ...baseCall, targetTrack: 'track-0', startUs: 15_000_000, durationUs: 10_000_000 }),
+      compileScenePlacePreset({
+        ...baseCall,
+        targetTrack: 'track-0',
+        startUs: 15_000_000,
+        durationUs: 10_000_000,
+      }),
     ).toThrowError(expect.objectContaining({ code: 'SCENE_TIMING_INVALID' }));
 
     expect(() =>
       compileScenePlacePreset({ ...baseCall, take: { animationId: 'missing-take' } }),
     ).toThrowError(expect.objectContaining({ code: 'SCENE_ANIMATION_NOT_FOUND' }));
 
-    expect(() =>
-      compileScenePlacePreset({ ...baseCall, presetId: 'unknown-preset' }),
-    ).toThrowError(ScenePlacementError);
+    expect(() => compileScenePlacePreset({ ...baseCall, presetId: 'unknown-preset' })).toThrowError(
+      ScenePlacementError,
+    );
   });
 
   it('keeps sceneClips consistent across move, trim, duplicate, split, remove, and undo', () => {
@@ -278,7 +301,12 @@ describe('SceneClipV1.take and unified scene placement compiler', () => {
       commands: [
         {
           type: 'timeline.moveClip' as const,
-          payload: { compositionId: compId, trackId: compiled.trackId, clipId: compiled.clipId, newStartUs: 2_000_000 },
+          payload: {
+            compositionId: compId,
+            trackId: compiled.trackId,
+            clipId: compiled.clipId,
+            newStartUs: 2_000_000,
+          },
         },
       ],
     };
@@ -291,7 +319,12 @@ describe('SceneClipV1.take and unified scene placement compiler', () => {
       commands: [
         {
           type: 'timeline.trimClipEnd' as const,
-          payload: { compositionId: compId, trackId: compiled.trackId, clipId: compiled.clipId, newEndUs: 6_000_000 },
+          payload: {
+            compositionId: compId,
+            trackId: compiled.trackId,
+            clipId: compiled.clipId,
+            newEndUs: 6_000_000,
+          },
         },
       ],
     };
@@ -365,7 +398,9 @@ describe('SceneClipV1.take and unified scene placement compiler', () => {
 
     // Verify Undo on timeline history restores exact pre-move timeline state cleanly
     const undone = applyRecordedTransaction(movedTimeline.project, movedTimeline.record, 'undo');
-    expect(undone.compositions[compId]!.tracks.find((t) => t.id === compiled.trackId)!.clips[0]!.startUs).toBe(1_000_000);
+    expect(
+      undone.compositions[compId]!.tracks.find((t) => t.id === compiled.trackId)!.clips[0]!.startUs,
+    ).toBe(1_000_000);
   });
 
   it('rejects any take.animationId on a static GLB scene where animations is undefined', () => {
@@ -470,9 +505,9 @@ describe('SceneClipV1.take and unified scene placement compiler', () => {
       const camReaction = reactionScene.nodes[reactionScene.activeCameraNodeId!]!;
       // Medium reaction shot frames closer to the upper torso/face than full-body-three-quarter
       expect(camReaction.translation[1]).toBeGreaterThan(camDefault.translation[1]);
-      expect(
-        Math.hypot(camReaction.translation[0], camReaction.translation[2]),
-      ).toBeLessThan(Math.hypot(camDefault.translation[0], camDefault.translation[2]));
+      expect(Math.hypot(camReaction.translation[0], camReaction.translation[2])).toBeLessThan(
+        Math.hypot(camDefault.translation[0], camDefault.translation[2]),
+      );
     }
   });
 });

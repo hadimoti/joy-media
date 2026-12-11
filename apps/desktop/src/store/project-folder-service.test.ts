@@ -1,6 +1,16 @@
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -49,35 +59,68 @@ import type { ProjectHeadPort, ProjectDocumentPort } from '../main/media-channel
 class FakeWorker extends EventEmitter {
   readonly postMessage = vi.fn((_message: unknown) => {});
   readonly terminate = vi.fn(async () => 0);
-  asWorker(): Worker { return this as unknown as Worker; }
+  asWorker(): Worker {
+    return this as unknown as Worker;
+  }
 }
 
 describe('project folder worker client', () => {
   it.each([
-    ['this-attempt', true], ['unattributed', true], [undefined, false], ['unknown', false], ['extra', false],
+    ['this-attempt', true],
+    ['unattributed', true],
+    [undefined, false],
+    ['unknown', false],
+    ['extra', false],
   ])('ATTR- validates receipt attribution %s', async (attribution, valid) => {
     const worker = new FakeWorker();
     const client = new ProjectFolderWorkerClient(worker.asWorker());
-    const plan = createPreparedEditPlan('p', 'r1', '11111111-1111-1111-1111-111111111111', {
-      kind: 'timeline.setTrackLabelColor', compositionId: 'root', trackId: 'track-0', color: 'forest',
-    }, PREPARED_EDIT_POLICY);
+    const plan = createPreparedEditPlan(
+      'p',
+      'r1',
+      '11111111-1111-1111-1111-111111111111',
+      {
+        kind: 'timeline.setTrackLabelColor',
+        compositionId: 'root',
+        trackId: 'track-0',
+        color: 'forest',
+      },
+      PREPARED_EDIT_POLICY,
+    );
     const receipt = { projectId: 'p', baseRevision: 'r1', resultingRevision: 'r2' };
-    worker.postMessage.mockImplementation(message => {
+    worker.postMessage.mockImplementation((message) => {
       const request = message as ProjectFolderWorkerRequest;
       const attemptId = (request.payload as { attemptId: string }).attemptId;
       let value: object;
-      if (request.operation === 'prepared-color.inspect') value = { kind: 'ready', projectId: 'p', baseRevision: 'r1', attemptId };
-      else if (request.operation === 'prepared-color.apply') value = { kind: 'already-applied', projectId: 'p', currentRevision: 'r2', receipt };
-      else value = { kind: 'receipt-found', projectId: 'p', currentRevision: 'r2', receipt,
-        ...(attribution === undefined ? {} : { attribution: attribution === 'extra' ? 'this-attempt' : attribution }),
-        ...(attribution === 'extra' ? { extra: true } : {}) };
+      if (request.operation === 'prepared-color.inspect')
+        value = { kind: 'ready', projectId: 'p', baseRevision: 'r1', attemptId };
+      else if (request.operation === 'prepared-color.apply')
+        value = { kind: 'already-applied', projectId: 'p', currentRevision: 'r2', receipt };
+      else
+        value = {
+          kind: 'receipt-found',
+          projectId: 'p',
+          currentRevision: 'r2',
+          receipt,
+          ...(attribution === undefined
+            ? {}
+            : { attribution: attribution === 'extra' ? 'this-attempt' : attribution }),
+          ...(attribution === 'extra' ? { extra: true } : {}),
+        };
       worker.emit('message', { version: 1, requestId: request.requestId, ok: true, value });
     });
     const inspection = await client.inspectPreparedTrackColor('p', plan);
     if (inspection.kind !== 'ready') throw new Error('Expected ready');
     expect(await inspection.apply()).toMatchObject({ kind: 'already-applied', receipt });
-    if (valid) expect(await inspection.reconcile()).toMatchObject({ kind: 'receipt-found', attribution, receipt });
-    else await expect(inspection.reconcile()).rejects.toMatchObject({ code: 'paired-edit-unavailable' });
+    if (valid)
+      expect(await inspection.reconcile()).toMatchObject({
+        kind: 'receipt-found',
+        attribution,
+        receipt,
+      });
+    else
+      await expect(inspection.reconcile()).rejects.toMatchObject({
+        code: 'paired-edit-unavailable',
+      });
   });
 
   it('cancels a pending pairing immediately and targets the later offer by ID', async () => {
@@ -88,87 +131,171 @@ describe('project folder worker client', () => {
     const offer = worker.postMessage.mock.calls[0]![0] as ProjectFolderWorkerRequest;
     const { offerId } = offer.payload as { offerId: string };
     expect(offer).toMatchObject({
-      operation: 'paired-edit.offer', projectId: 'p',
+      operation: 'paired-edit.offer',
+      projectId: 'p',
       payload: { offerId, expectedRevision: 'r1', mode: 'prepared-title' },
     });
     controller.abort();
     await expect(pending).rejects.toThrow('paired-edit-unavailable');
     const revoke = worker.postMessage.mock.calls[1]![0] as ProjectFolderWorkerRequest;
     expect(revoke).toMatchObject({
-      operation: 'paired-edit.revoke', projectId: 'p', payload: { offerId },
+      operation: 'paired-edit.revoke',
+      projectId: 'p',
+      payload: { offerId },
     });
     worker.emit('message', {
-      version: 1, requestId: offer.requestId, ok: true,
+      version: 1,
+      requestId: offer.requestId,
+      ok: true,
       value: {
         kind: 'offer',
         handoff: {
-          version: 1, projectId: 'p', sessionId: offerId, port: 12345,
-          fingerprint: '0'.repeat(64), grant: 'a'.repeat(43),
+          version: 1,
+          projectId: 'p',
+          sessionId: offerId,
+          port: 12345,
+          fingerprint: '0'.repeat(64),
+          grant: 'a'.repeat(43),
         },
       },
     });
     worker.emit('message', {
-      version: 1, requestId: revoke.requestId, ok: true, value: { kind: 'revoked' },
+      version: 1,
+      requestId: revoke.requestId,
+      ok: true,
+      value: { kind: 'revoked' },
     });
     expect(worker.postMessage).toHaveBeenCalledTimes(2);
   });
 
-  it.each(['cancel', 'revoke', 'close'] as const)('suppresses a delayed proxy result after %s and disposes its record', async action => {
-    const worker = new FakeWorker();
-    const control = createProjectFolderControl(new ProjectFolderWorkerClient(worker.asWorker()));
-    const requests: Array<{ requestId: string; operation: string }> = [];
-    worker.postMessage.mockImplementation(message => { requests.push(message as { requestId: string; operation: string }); });
-    const reply = (index: number, value: unknown) => worker.emit('message', { version: 1, requestId: requests[index]!.requestId, ok: true, value });
-    const id = 'a'.repeat(32);
-    const start = control.proxy('p', { action: 'start', revision: 'r1', assetId: 'video', maxHeight: 360 });
-    reply(0, { kind: 'bound', value: { kind: 'started', jobId: id } });
-    expect(await start).toEqual({ kind: 'started', jobId: id });
-    const status = control.proxy('p', { action: 'status', revision: 'r1', jobId: id });
-    let closing: Promise<unknown> | undefined;
-    if (action === 'cancel') expect(await control.proxy('p', { action: 'cancel', revision: 'r1', jobId: id })).toEqual({ kind: 'cancelled' });
-    else if (action === 'revoke') await control.revokePreviewStreams();
-    else closing = control.close('p');
-    expect(requests[2]?.operation).toBe('media.proxy.dispose');
-    reply(1, { kind: 'bound', value: { kind: 'ready', data: new Uint8Array([1]), sourceSha256: 'b'.repeat(64), mimeType: 'video/mp4' } });
-    expect(await status).toEqual({ kind: 'unavailable' });
-    reply(2, { kind: 'released' });
-    if (closing) {
-      await new Promise(resolve => setImmediate(resolve));
-      expect(requests[3]?.operation).toBe('close');
-      reply(3, { kind: 'closed' });
-      await closing;
-    }
-    await new Promise(resolve => setImmediate(resolve));
-    expect(await control.proxy('p', { action: 'status', revision: 'r1', jobId: id })).toEqual({ kind: 'unavailable' });
-  });
+  it.each(['cancel', 'revoke', 'close'] as const)(
+    'suppresses a delayed proxy result after %s and disposes its record',
+    async (action) => {
+      const worker = new FakeWorker();
+      const control = createProjectFolderControl(new ProjectFolderWorkerClient(worker.asWorker()));
+      const requests: Array<{ requestId: string; operation: string }> = [];
+      worker.postMessage.mockImplementation((message) => {
+        requests.push(message as { requestId: string; operation: string });
+      });
+      const reply = (index: number, value: unknown) =>
+        worker.emit('message', {
+          version: 1,
+          requestId: requests[index]!.requestId,
+          ok: true,
+          value,
+        });
+      const id = 'a'.repeat(32);
+      const start = control.proxy('p', {
+        action: 'start',
+        revision: 'r1',
+        assetId: 'video',
+        maxHeight: 360,
+      });
+      reply(0, { kind: 'bound', value: { kind: 'started', jobId: id } });
+      expect(await start).toEqual({ kind: 'started', jobId: id });
+      const status = control.proxy('p', { action: 'status', revision: 'r1', jobId: id });
+      let closing: Promise<unknown> | undefined;
+      if (action === 'cancel')
+        expect(await control.proxy('p', { action: 'cancel', revision: 'r1', jobId: id })).toEqual({
+          kind: 'cancelled',
+        });
+      else if (action === 'revoke') await control.revokePreviewStreams();
+      else closing = control.close('p');
+      expect(requests[2]?.operation).toBe('media.proxy.dispose');
+      reply(1, {
+        kind: 'bound',
+        value: {
+          kind: 'ready',
+          data: new Uint8Array([1]),
+          sourceSha256: 'b'.repeat(64),
+          mimeType: 'video/mp4',
+        },
+      });
+      expect(await status).toEqual({ kind: 'unavailable' });
+      reply(2, { kind: 'released' });
+      if (closing) {
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(requests[3]?.operation).toBe('close');
+        reply(3, { kind: 'closed' });
+        await closing;
+      }
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(await control.proxy('p', { action: 'status', revision: 'r1', jobId: id })).toEqual({
+        kind: 'unavailable',
+      });
+    },
+  );
 
   it('releases a terminal proxy and rejects oversized status bytes', async () => {
     const worker = new FakeWorker();
     const control = createProjectFolderControl(new ProjectFolderWorkerClient(worker.asWorker()));
     const id = 'a'.repeat(32);
-    worker.postMessage.mockImplementation(message => {
+    worker.postMessage.mockImplementation((message) => {
       const request = message as { requestId: string; operation: string };
-      const value = request.operation === 'media.proxy.start' ? { kind: 'bound', value: { kind: 'started', jobId: id } } :
-        request.operation === 'media.proxy.status' ? { kind: 'bound', value: { kind: 'ready', data: new Uint8Array(8 * 1024 * 1024 + 1), sourceSha256: 'b'.repeat(64), mimeType: 'video/mp4' } } : { kind: 'released' };
+      const value =
+        request.operation === 'media.proxy.start'
+          ? { kind: 'bound', value: { kind: 'started', jobId: id } }
+          : request.operation === 'media.proxy.status'
+            ? {
+                kind: 'bound',
+                value: {
+                  kind: 'ready',
+                  data: new Uint8Array(8 * 1024 * 1024 + 1),
+                  sourceSha256: 'b'.repeat(64),
+                  mimeType: 'video/mp4',
+                },
+              }
+            : { kind: 'released' };
       worker.emit('message', { version: 1, requestId: request.requestId, ok: true, value });
     });
-    expect(await control.proxy('p', { action: 'start', revision: 'r', assetId: 'video', maxHeight: 360 })).toEqual({ kind: 'started', jobId: id });
-    expect(await control.proxy('p', { action: 'status', revision: 'r', jobId: id })).toEqual({ kind: 'unavailable' });
-    expect(await control.proxy('p', { action: 'release', revision: 'r', jobId: id })).toEqual({ kind: 'released' });
-    expect(await control.proxy('p', { action: 'status', revision: 'r', jobId: id })).toEqual({ kind: 'unavailable' });
+    expect(
+      await control.proxy('p', {
+        action: 'start',
+        revision: 'r',
+        assetId: 'video',
+        maxHeight: 360,
+      }),
+    ).toEqual({ kind: 'started', jobId: id });
+    expect(await control.proxy('p', { action: 'status', revision: 'r', jobId: id })).toEqual({
+      kind: 'unavailable',
+    });
+    expect(await control.proxy('p', { action: 'release', revision: 'r', jobId: id })).toEqual({
+      kind: 'released',
+    });
+    expect(await control.proxy('p', { action: 'status', revision: 'r', jobId: id })).toEqual({
+      kind: 'unavailable',
+    });
   });
 
   it('disposes a proxy start that returns after renderer revocation', async () => {
     const worker = new FakeWorker();
     const control = createProjectFolderControl(new ProjectFolderWorkerClient(worker.asWorker()));
-    const start = control.proxy('p', { action: 'start', revision: 'r1', assetId: 'video', maxHeight: 360 });
+    const start = control.proxy('p', {
+      action: 'start',
+      revision: 'r1',
+      assetId: 'video',
+      maxHeight: 360,
+    });
     const first = worker.postMessage.mock.calls[0]![0] as { requestId: string };
     await control.revokePreviewStreams();
-    worker.emit('message', { version: 1, requestId: first.requestId, ok: true, value: { kind: 'bound', value: { kind: 'started', jobId: 'a'.repeat(32) } } });
+    worker.emit('message', {
+      version: 1,
+      requestId: first.requestId,
+      ok: true,
+      value: { kind: 'bound', value: { kind: 'started', jobId: 'a'.repeat(32) } },
+    });
     expect(await start).toEqual({ kind: 'unavailable' });
-    const disposal = worker.postMessage.mock.calls[1]![0] as { requestId: string; operation: string };
+    const disposal = worker.postMessage.mock.calls[1]![0] as {
+      requestId: string;
+      operation: string;
+    };
     expect(disposal.operation).toBe('media.proxy.dispose');
-    worker.emit('message', { version: 1, requestId: disposal.requestId, ok: true, value: { kind: 'released' } });
+    worker.emit('message', {
+      version: 1,
+      requestId: disposal.requestId,
+      ok: true,
+      value: { kind: 'released' },
+    });
   });
 
   it('discards a font read completed after the renderer stops', async () => {
@@ -177,8 +304,12 @@ describe('project folder worker client', () => {
     const pending = control.readFont('project', 'font');
     const request = worker.postMessage.mock.calls[0]![0] as { requestId: string };
     await control.stopPreviewStreams();
-    worker.emit('message', { version: 1, requestId: request.requestId, ok: true,
-      value: { kind: 'bound', value: { kind: 'ready', data: new Uint8Array([1]) } } });
+    worker.emit('message', {
+      version: 1,
+      requestId: request.requestId,
+      ok: true,
+      value: { kind: 'bound', value: { kind: 'ready', data: new Uint8Array([1]) } },
+    });
     expect(await pending).toEqual({ kind: 'unavailable' });
   });
 
@@ -187,48 +318,64 @@ describe('project folder worker client', () => {
     const path = join(root, 'original.bin');
     const bytes = 33 * 1024 * 1024;
     writeFileSync(path, Buffer.alloc(bytes, 23));
-    const sha256 = 'b'.repeat(64), mimeType = 'audio/wav';
+    const sha256 = 'b'.repeat(64),
+      mimeType = 'audio/wav';
     const worker = new FakeWorker();
     const client = new ProjectFolderWorkerClient(worker.asWorker());
     const control = createProjectFolderControl(client);
     const resident = new Map<string, string>();
-    const draftId='folder-replacement-0123456789abcdef';
-    const draft={kind:'audio' as const,sha256,bytes,mimeType};
-    let draftPreparations=0;
+    const draftId = 'folder-replacement-0123456789abcdef';
+    const draft = { kind: 'audio' as const, sha256, bytes, mimeType };
+    let draftPreparations = 0;
     let sequence = 0;
     let maxResident = 0;
-    worker.postMessage.mockImplementation(message => {
-      const req = message as { requestId: string; operation: string; projectId: string; payload: { token?: string; assetId?: string } };
+    worker.postMessage.mockImplementation((message) => {
+      const req = message as {
+        requestId: string;
+        operation: string;
+        projectId: string;
+        payload: { token?: string; assetId?: string };
+      };
       let value: unknown = { kind: 'unavailable' };
       if (req.operation === 'media.preview') {
         if (resident.size < 8) {
-          if(req.payload.assetId===draftId){
-            expect(req.payload).toMatchObject({assetId:draftId,mode:'stream',draft});
+          if (req.payload.assetId === draftId) {
+            expect(req.payload).toMatchObject({ assetId: draftId, mode: 'stream', draft });
             draftPreparations++;
           }
-          const token = (++sequence).toString(16).padStart(48,'0');
+          const token = (++sequence).toString(16).padStart(48, '0');
           resident.set(token, req.payload.assetId!);
           maxResident = Math.max(maxResident, resident.size);
           value = { kind: 'bound', value: { kind: 'stream', token, bytes, sha256, mimeType } };
         }
       } else if (req.operation === 'media.preview.access' && resident.has(req.payload.token!)) {
-        value = { kind: 'bound', value: { kind: 'stream-access', token: req.payload.token, bytes, sha256, mimeType, path } };
+        value = {
+          kind: 'bound',
+          value: { kind: 'stream-access', token: req.payload.token, bytes, sha256, mimeType, path },
+        };
       } else if (req.operation === 'media.preview.release') {
-        resident.delete(req.payload.token!); value = { kind: 'released' };
+        resident.delete(req.payload.token!);
+        value = { kind: 'released' };
       }
       worker.emit('message', { version: 1, requestId: req.requestId, ok: true, value });
     });
     const tokens: string[] = [];
     const url = (token: string) => 'joy-media-app://renderer/_joy-folder-preview/' + token;
     const readRange = async (token: string) => {
-      const response = await control.servePreview(new Request(url(token), { headers: { range: 'bytes=3-5' } }));
+      const response = await control.servePreview(
+        new Request(url(token), { headers: { range: 'bytes=3-5' } }),
+      );
       expect(response.status).toBe(206);
       expect(response.headers.get('content-range')).toBe('bytes 3-5/' + bytes);
-      expect(new Uint8Array(await response.arrayBuffer())).toEqual(new Uint8Array([23,23,23]));
+      expect(new Uint8Array(await response.arrayBuffer())).toEqual(new Uint8Array([23, 23, 23]));
     };
     try {
-      for (let i=0; i<10; i++) {
-        const stream = await control.preview('p1', { assetId: i===0?draftId:'asset-'+i, mode: 'stream', ...(i===0?{draft}:{}) }) as { kind: string; token: string };
+      for (let i = 0; i < 10; i++) {
+        const stream = (await control.preview('p1', {
+          assetId: i === 0 ? draftId : 'asset-' + i,
+          mode: 'stream',
+          ...(i === 0 ? { draft } : {}),
+        })) as { kind: string; token: string };
         expect(stream).toMatchObject({ kind: 'stream', bytes, sha256, mimeType });
         expect(stream.token).toMatch(/^[a-f0-9]{48}$/u);
         tokens.push(stream.token);
@@ -240,8 +387,14 @@ describe('project folder worker client', () => {
       await readRange(tokens[0]!);
       expect([...resident.values()]).toContain(draftId);
       expect(draftPreparations).toBe(2);
-      expect((await control.servePreview(new Request(url(tokens[0]!), { method: 'HEAD' }))).headers.get('content-length')).toBe(String(bytes));
-      expect((await control.servePreview(new Request(url(tokens[0]!)+'?extra=1'))).status).toBe(404);
+      expect(
+        (await control.servePreview(new Request(url(tokens[0]!), { method: 'HEAD' }))).headers.get(
+          'content-length',
+        ),
+      ).toBe(String(bytes));
+      expect((await control.servePreview(new Request(url(tokens[0]!) + '?extra=1'))).status).toBe(
+        404,
+      );
       expect(await control.releasePreview('foreign', tokens[0]!)).toEqual({ kind: 'pending' });
       const active = await control.servePreview(new Request(url(tokens[0]!)));
       const reader = active.body!.getReader();
@@ -252,130 +405,287 @@ describe('project folder worker client', () => {
       await control.revokePreviewStreams();
       expect(resident.size).toBe(0);
       expect((await control.servePreview(new Request(url(tokens[9]!)))).status).toBe(404);
-      const fresh = await control.preview('p1', { assetId: 'asset-0', mode: 'stream' }) as { token: string };
+      const fresh = (await control.preview('p1', { assetId: 'asset-0', mode: 'stream' })) as {
+        token: string;
+      };
       await readRange(fresh.token);
       await control.revokePreviewStreams();
-    } finally { await control.stopPreviewStreams(); rmSync(root, { recursive: true, force: true }); }
+    } finally {
+      await control.stopPreviewStreams();
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('preserves explicit unbound or not-declared fallback with every resident reader active', async () => {
     const root = mkdtempSync(join(tmpdir(), 'joy-folder-stream-capacity-'));
-    const path = join(root,'original.bin'), bytes = 33 * 1024 * 1024;
-    writeFileSync(path,Buffer.alloc(bytes,23));
-    const sha256='b'.repeat(64), mimeType='audio/wav';
-    const worker=new FakeWorker(), client=new ProjectFolderWorkerClient(worker.asWorker());
-    const control=createProjectFolderControl(client);
-    let next=0;
-    worker.postMessage.mockImplementation(message => {
-      const req=message as { requestId: string; operation: string; projectId: string; payload: { token?: string; assetId?: string; mode?: string } };
-      let value: unknown={kind:'released'};
-      if(req.operation==='media.preview') {
-        if(req.payload.mode==='probe-stream') {
-          value=req.projectId==='legacy' ? {kind:'unbound'} : {kind:'bound',value:{kind:req.payload.assetId==='unsaved'?'not-declared':'available'}};
-        } else value={kind:'bound',value:{kind:'stream',token:(++next).toString(16).padStart(48,'0'),bytes,sha256,mimeType}};
-      } else if(req.operation==='media.preview.access') value={kind:'bound',value:{kind:'stream-access',token:req.payload.token,bytes,sha256,mimeType,path}};
-      worker.emit('message',{version:1,requestId:req.requestId,ok:true,value});
+    const path = join(root, 'original.bin'),
+      bytes = 33 * 1024 * 1024;
+    writeFileSync(path, Buffer.alloc(bytes, 23));
+    const sha256 = 'b'.repeat(64),
+      mimeType = 'audio/wav';
+    const worker = new FakeWorker(),
+      client = new ProjectFolderWorkerClient(worker.asWorker());
+    const control = createProjectFolderControl(client);
+    let next = 0;
+    worker.postMessage.mockImplementation((message) => {
+      const req = message as {
+        requestId: string;
+        operation: string;
+        projectId: string;
+        payload: { token?: string; assetId?: string; mode?: string };
+      };
+      let value: unknown = { kind: 'released' };
+      if (req.operation === 'media.preview') {
+        if (req.payload.mode === 'probe-stream') {
+          value =
+            req.projectId === 'legacy'
+              ? { kind: 'unbound' }
+              : {
+                  kind: 'bound',
+                  value: { kind: req.payload.assetId === 'unsaved' ? 'not-declared' : 'available' },
+                };
+        } else
+          value = {
+            kind: 'bound',
+            value: {
+              kind: 'stream',
+              token: (++next).toString(16).padStart(48, '0'),
+              bytes,
+              sha256,
+              mimeType,
+            },
+          };
+      } else if (req.operation === 'media.preview.access')
+        value = {
+          kind: 'bound',
+          value: { kind: 'stream-access', token: req.payload.token, bytes, sha256, mimeType, path },
+        };
+      worker.emit('message', { version: 1, requestId: req.requestId, ok: true, value });
     });
-    const readers: ReadableStreamDefaultReader<Uint8Array>[]=[];
+    const readers: ReadableStreamDefaultReader<Uint8Array>[] = [];
     try {
-      for(let i=0;i<8;i++){
-        const p=await control.preview('p1',{assetId:'asset-'+i,mode:'stream'}) as {token:string};
-        const response=await control.servePreview(new Request('joy-media-app://renderer/_joy-folder-preview/'+p.token));
+      for (let i = 0; i < 8; i++) {
+        const p = (await control.preview('p1', { assetId: 'asset-' + i, mode: 'stream' })) as {
+          token: string;
+        };
+        const response = await control.servePreview(
+          new Request('joy-media-app://renderer/_joy-folder-preview/' + p.token),
+        );
         expect(response.status).toBe(200);
-        const reader=response.body!.getReader();readers.push(reader);
+        const reader = response.body!.getReader();
+        readers.push(reader);
         expect((await reader.read()).done).toBe(false);
       }
-      expect(await control.preview('legacy',{assetId:'legacy',mode:'stream'})).toEqual({kind:'unbound'});
-      expect(await control.preview('p1',{assetId:'unsaved',mode:'stream'})).toEqual({kind:'not-declared'});
-      expect(await control.preview('p1',{assetId:'ninth',mode:'stream'})).toEqual({kind:'unavailable'});
+      expect(await control.preview('legacy', { assetId: 'legacy', mode: 'stream' })).toEqual({
+        kind: 'unbound',
+      });
+      expect(await control.preview('p1', { assetId: 'unsaved', mode: 'stream' })).toEqual({
+        kind: 'not-declared',
+      });
+      expect(await control.preview('p1', { assetId: 'ninth', mode: 'stream' })).toEqual({
+        kind: 'unavailable',
+      });
       expect(next).toBe(8);
     } finally {
-      await Promise.allSettled(readers.map(reader=>reader.cancel()));
+      await Promise.allSettled(readers.map((reader) => reader.cancel()));
       await control.revokePreviewStreams();
       await control.stopPreviewStreams();
-      rmSync(root,{recursive:true,force:true});
+      rmSync(root, { recursive: true, force: true });
     }
   });
 
   it('holds submitted recovery publication until its receipt settles, refuses late abort and new uploads', async () => {
-    const worker=new FakeWorker(),client=new ProjectFolderWorkerClient(worker.asWorker());
-    const control=createProjectFolderControl(client);
-    const token='a'.repeat(48);
-    const begin={action:'begin' as const,assetId:'large',expectedRevision:'r1',sha256:'b'.repeat(64),bytes:17*1024*1024};
-    const started=control.restoreStream('p1',begin);
-    const req=worker.postMessage.mock.calls[0]?.[0] as {requestId:string};
-    worker.emit('message',{version:1,requestId:req.requestId,ok:true,value:{kind:'bound',value:{kind:'begun',token,revision:begin.expectedRevision,sha256:begin.sha256,bytes:begin.bytes}}});
-    expect(await started).toMatchObject({kind:'begun',token});
-    const finish=control.restoreStream('p1',{action:'finish',token});
+    const worker = new FakeWorker(),
+      client = new ProjectFolderWorkerClient(worker.asWorker());
+    const control = createProjectFolderControl(client);
+    const token = 'a'.repeat(48);
+    const begin = {
+      action: 'begin' as const,
+      assetId: 'large',
+      expectedRevision: 'r1',
+      sha256: 'b'.repeat(64),
+      bytes: 17 * 1024 * 1024,
+    };
+    const started = control.restoreStream('p1', begin);
+    const req = worker.postMessage.mock.calls[0]?.[0] as { requestId: string };
+    worker.emit('message', {
+      version: 1,
+      requestId: req.requestId,
+      ok: true,
+      value: {
+        kind: 'bound',
+        value: {
+          kind: 'begun',
+          token,
+          revision: begin.expectedRevision,
+          sha256: begin.sha256,
+          bytes: begin.bytes,
+        },
+      },
+    });
+    expect(await started).toMatchObject({ kind: 'begun', token });
+    const finish = control.restoreStream('p1', { action: 'finish', token });
     expect(control.hasRecoveryPublication()).toBe(true);
-    let drained=false;
-    const closing=control.waitForRecoveryPublications().then(()=>{drained=true;});
-    expect(await control.restoreStream('p1',{action:'abort',token})).toEqual({kind:'unavailable'});
-    expect(await control.restoreStream('p2',begin)).toEqual({kind:'unavailable'});
+    let drained = false;
+    const closing = control.waitForRecoveryPublications().then(() => {
+      drained = true;
+    });
+    expect(await control.restoreStream('p1', { action: 'abort', token })).toEqual({
+      kind: 'unavailable',
+    });
+    expect(await control.restoreStream('p2', begin)).toEqual({ kind: 'unavailable' });
     expect(drained).toBe(false);
     expect(worker.postMessage).toHaveBeenCalledTimes(2);
-    const last=worker.postMessage.mock.calls[1]?.[0] as {requestId:string};
-    const receipt={kind:'restored',revision:'r1',sha256:begin.sha256,bytes:begin.bytes};
-    worker.emit('message',{version:1,requestId:last.requestId,ok:true,value:{kind:'bound',value:receipt}});
+    const last = worker.postMessage.mock.calls[1]?.[0] as { requestId: string };
+    const receipt = { kind: 'restored', revision: 'r1', sha256: begin.sha256, bytes: begin.bytes };
+    worker.emit('message', {
+      version: 1,
+      requestId: last.requestId,
+      ok: true,
+      value: { kind: 'bound', value: receipt },
+    });
     expect(await finish).toEqual(receipt);
     await closing;
     expect(drained).toBe(true);
     expect(control.hasRecoveryPublication()).toBe(false);
   });
 
-  it('scopes general import tokens to the import operation, not recovery or replacement',async()=>{
-    const worker=new FakeWorker(),client=new ProjectFolderWorkerClient(worker.asWorker()),control=createProjectFolderControl(client);
-    const token='a'.repeat(48),assetId='folder-import-'+'b'.repeat(32);
-    const begin={action:'begin-import' as const,assetId,expectedRevision:'r1',sha256:'c'.repeat(64),bytes:4,mediaKind:'audio' as const,displayName:'Test.wav',mimeType:'audio/wav'};
-    expect(await control.restoreStream('p1',begin)).toEqual({kind:'unavailable'});
-    expect(await control.restoreStream('p1',begin,true)).toEqual({kind:'unavailable'});
-    const pending=control.restoreStream('p1',begin,'import');
-    const req=worker.postMessage.mock.calls[0]?.[0] as {requestId:string};
-    worker.emit('message',{version:1,requestId:req.requestId,ok:true,value:{kind:'bound',value:{kind:'begun',token,revision:'r1',sha256:begin.sha256,bytes:4,assetId}}});
-    expect(await pending).toMatchObject({kind:'begun',assetId,token});
-    expect(await control.restoreStream('p1',{action:'finish',token},true)).toEqual({kind:'unavailable'});
-    expect(await control.restoreStream('p1',{action:'abort',token})).toEqual({kind:'unavailable'});
+  it('scopes general import tokens to the import operation, not recovery or replacement', async () => {
+    const worker = new FakeWorker(),
+      client = new ProjectFolderWorkerClient(worker.asWorker()),
+      control = createProjectFolderControl(client);
+    const token = 'a'.repeat(48),
+      assetId = 'folder-import-' + 'b'.repeat(32);
+    const begin = {
+      action: 'begin-import' as const,
+      assetId,
+      expectedRevision: 'r1',
+      sha256: 'c'.repeat(64),
+      bytes: 4,
+      mediaKind: 'audio' as const,
+      displayName: 'Test.wav',
+      mimeType: 'audio/wav',
+    };
+    expect(await control.restoreStream('p1', begin)).toEqual({ kind: 'unavailable' });
+    expect(await control.restoreStream('p1', begin, true)).toEqual({ kind: 'unavailable' });
+    const pending = control.restoreStream('p1', begin, 'import');
+    const req = worker.postMessage.mock.calls[0]?.[0] as { requestId: string };
+    worker.emit('message', {
+      version: 1,
+      requestId: req.requestId,
+      ok: true,
+      value: {
+        kind: 'bound',
+        value: { kind: 'begun', token, revision: 'r1', sha256: begin.sha256, bytes: 4, assetId },
+      },
+    });
+    expect(await pending).toMatchObject({ kind: 'begun', assetId, token });
+    expect(await control.restoreStream('p1', { action: 'finish', token }, true)).toEqual({
+      kind: 'unavailable',
+    });
+    expect(await control.restoreStream('p1', { action: 'abort', token })).toEqual({
+      kind: 'unavailable',
+    });
     expect(worker.postMessage).toHaveBeenCalledTimes(1);
-    const finish=control.restoreStream('p1',{action:'finish',token},'import');
-    const last=worker.postMessage.mock.calls[1]?.[0] as {requestId:string};
-    const receipt={kind:'added',revision:'r1',sha256:begin.sha256,bytes:4,assetId};
-    worker.emit('message',{version:1,requestId:last.requestId,ok:true,value:{kind:'bound',value:receipt}});
+    const finish = control.restoreStream('p1', { action: 'finish', token }, 'import');
+    const last = worker.postMessage.mock.calls[1]?.[0] as { requestId: string };
+    const receipt = { kind: 'added', revision: 'r1', sha256: begin.sha256, bytes: 4, assetId };
+    worker.emit('message', {
+      version: 1,
+      requestId: last.requestId,
+      ok: true,
+      value: { kind: 'bound', value: receipt },
+    });
     expect(await finish).toEqual(receipt);
   });
 
   it('prevents crossing exact recovery and replacement-stream token scopes', async () => {
-    const worker=new FakeWorker(),client=new ProjectFolderWorkerClient(worker.asWorker());
-    const control=createProjectFolderControl(client);
-    const token='a'.repeat(48),replacementId='folder-replacement-0123456789abcdef';
-    const begin={action:'begin-replacement' as const,assetId:'old',replacementId,expectedRevision:'r1',sha256:'b'.repeat(64),bytes:17*1024*1024,mimeType:'audio/wav'};
-    expect(await control.restoreStream('p1',begin)).toEqual({kind:'unavailable'});
-    const started=control.restoreStream('p1',begin,true);
-    const req=worker.postMessage.mock.calls[0]?.[0] as {requestId:string};
-    worker.emit('message',{version:1,requestId:req.requestId,ok:true,value:{kind:'bound',value:{kind:'begun',token,revision:'r1',sha256:begin.sha256,bytes:begin.bytes,replacementId}}});
-    expect(await started).toMatchObject({kind:'begun',token,replacementId});
-    expect(await control.restoreStream('p1',{action:'finish',token})).toEqual({kind:'unavailable'});
-    expect(await control.restoreStream('p1',{action:'abort',token})).toEqual({kind:'unavailable'});
+    const worker = new FakeWorker(),
+      client = new ProjectFolderWorkerClient(worker.asWorker());
+    const control = createProjectFolderControl(client);
+    const token = 'a'.repeat(48),
+      replacementId = 'folder-replacement-0123456789abcdef';
+    const begin = {
+      action: 'begin-replacement' as const,
+      assetId: 'old',
+      replacementId,
+      expectedRevision: 'r1',
+      sha256: 'b'.repeat(64),
+      bytes: 17 * 1024 * 1024,
+      mimeType: 'audio/wav',
+    };
+    expect(await control.restoreStream('p1', begin)).toEqual({ kind: 'unavailable' });
+    const started = control.restoreStream('p1', begin, true);
+    const req = worker.postMessage.mock.calls[0]?.[0] as { requestId: string };
+    worker.emit('message', {
+      version: 1,
+      requestId: req.requestId,
+      ok: true,
+      value: {
+        kind: 'bound',
+        value: {
+          kind: 'begun',
+          token,
+          revision: 'r1',
+          sha256: begin.sha256,
+          bytes: begin.bytes,
+          replacementId,
+        },
+      },
+    });
+    expect(await started).toMatchObject({ kind: 'begun', token, replacementId });
+    expect(await control.restoreStream('p1', { action: 'finish', token })).toEqual({
+      kind: 'unavailable',
+    });
+    expect(await control.restoreStream('p1', { action: 'abort', token })).toEqual({
+      kind: 'unavailable',
+    });
     expect(worker.postMessage).toHaveBeenCalledTimes(1);
-    const finish=control.restoreStream('p1',{action:'finish',token},true);
-    const last=worker.postMessage.mock.calls[1]?.[0] as {requestId:string};
-    const receipt={kind:'imported',revision:'r1',sha256:begin.sha256,bytes:begin.bytes,replacementId};
-    worker.emit('message',{version:1,requestId:last.requestId,ok:true,value:{kind:'bound',value:receipt}});
+    const finish = control.restoreStream('p1', { action: 'finish', token }, true);
+    const last = worker.postMessage.mock.calls[1]?.[0] as { requestId: string };
+    const receipt = {
+      kind: 'imported',
+      revision: 'r1',
+      sha256: begin.sha256,
+      bytes: begin.bytes,
+      replacementId,
+    };
+    worker.emit('message', {
+      version: 1,
+      requestId: last.requestId,
+      ok: true,
+      value: { kind: 'bound', value: receipt },
+    });
     expect(await finish).toEqual(receipt);
   });
 
   it('sends cooperative preview cancellation before waiting for ordinary shutdown', async () => {
-    const worker=new FakeWorker(), dispose=vi.fn(async()=>{});
-    const client=new ProjectFolderWorkerClient(worker.asWorker(),1000,dispose);
-    const pending=client.request('p1','media.preview',{assetId:'large',mode:'stream'});
-    const sent=worker.postMessage.mock.calls[0]?.[0] as {requestId:string};
-    const closing=client.shutdown();
-    expect(worker.postMessage.mock.calls[1]?.[0]).toEqual({kind:'cancel-preview-preparation'});
-    worker.emit('message',{version:1,requestId:sent.requestId,ok:true,value:{kind:'bound',value:{kind:'unavailable'}}});
+    const worker = new FakeWorker(),
+      dispose = vi.fn(async () => {});
+    const client = new ProjectFolderWorkerClient(worker.asWorker(), 1000, dispose);
+    const pending = client.request('p1', 'media.preview', { assetId: 'large', mode: 'stream' });
+    const sent = worker.postMessage.mock.calls[0]?.[0] as { requestId: string };
+    const closing = client.shutdown();
+    expect(worker.postMessage.mock.calls[1]?.[0]).toEqual({ kind: 'cancel-preview-preparation' });
+    worker.emit('message', {
+      version: 1,
+      requestId: sent.requestId,
+      ok: true,
+      value: { kind: 'bound', value: { kind: 'unavailable' } },
+    });
     await pending;
-    await vi.waitFor(()=>expect(worker.postMessage).toHaveBeenCalledTimes(3));
-    const shutdown=worker.postMessage.mock.calls[2]?.[0] as {requestId:string;operation:string};
+    await vi.waitFor(() => expect(worker.postMessage).toHaveBeenCalledTimes(3));
+    const shutdown = worker.postMessage.mock.calls[2]?.[0] as {
+      requestId: string;
+      operation: string;
+    };
     expect(shutdown.operation).toBe('shutdown');
-    worker.emit('message',{version:1,requestId:shutdown.requestId,ok:true,value:{kind:'closed'}});
+    worker.emit('message', {
+      version: 1,
+      requestId: shutdown.requestId,
+      ok: true,
+      value: { kind: 'closed' },
+    });
     await closing;
     expect(dispose).toHaveBeenCalledOnce();
   });
@@ -386,15 +696,30 @@ describe('project folder worker client', () => {
     const pending = client.request('project-1', 'head.read', {});
     const sent = worker.postMessage.mock.calls[0]?.[0] as { requestId: string };
     const shutdown = client.shutdown();
-    await expect(client.request('project-1', 'head.read', {})).rejects.toBeInstanceOf(ProjectFolderWorkerOutcomeUnknownError);
+    await expect(client.request('project-1', 'head.read', {})).rejects.toBeInstanceOf(
+      ProjectFolderWorkerOutcomeUnknownError,
+    );
     expect(worker.terminate).not.toHaveBeenCalled();
-    worker.emit('message', { version: 1, requestId: sent.requestId, ok: true, value: { revision: 'r1' } });
+    worker.emit('message', {
+      version: 1,
+      requestId: sent.requestId,
+      ok: true,
+      value: { revision: 'r1' },
+    });
     await expect(pending).resolves.toMatchObject({ ok: true, value: { revision: 'r1' } });
     await Promise.resolve();
-    const closing = worker.postMessage.mock.calls[1]?.[0] as { requestId: string; operation: string };
+    const closing = worker.postMessage.mock.calls[1]?.[0] as {
+      requestId: string;
+      operation: string;
+    };
     expect(closing.operation).toBe('shutdown');
     expect(worker.terminate).not.toHaveBeenCalled();
-    worker.emit('message', { version: 1, requestId: closing.requestId, ok: true, value: { kind: 'closed' } });
+    worker.emit('message', {
+      version: 1,
+      requestId: closing.requestId,
+      ok: true,
+      value: { kind: 'closed' },
+    });
     await shutdown;
     expect(worker.terminate).toHaveBeenCalledOnce();
   });
@@ -405,7 +730,9 @@ describe('project folder worker client', () => {
     const pending = client.request('project-1', 'head.commit', {});
     worker.emit('exit', 1);
     await expect(pending).rejects.toBeInstanceOf(ProjectFolderWorkerOutcomeUnknownError);
-    await expect(client.request('project-1', 'head.read', {})).rejects.toBeInstanceOf(ProjectFolderWorkerOutcomeUnknownError);
+    await expect(client.request('project-1', 'head.read', {})).rejects.toBeInstanceOf(
+      ProjectFolderWorkerOutcomeUnknownError,
+    );
     await expect(client.shutdown()).rejects.toBeInstanceOf(ProjectFolderWorkerOutcomeUnknownError);
   });
 
@@ -423,25 +750,45 @@ it('uses legacy data only for explicitly unbound IDs, never after worker failure
   const worker = new FakeWorker();
   const client = new ProjectFolderWorkerClient(worker.asWorker());
   const legacyRead = vi.fn(() => undefined);
-  const heads = { readHead: legacyRead, inspectHead: vi.fn(), commit: vi.fn(), purgeHead: vi.fn() } as unknown as ProjectHeadPort;
+  const heads = {
+    readHead: legacyRead,
+    inspectHead: vi.fn(),
+    commit: vi.fn(),
+    purgeHead: vi.fn(),
+  } as unknown as ProjectHeadPort;
   const docs = { get: vi.fn(), put: vi.fn() } as unknown as ProjectDocumentPort;
   const ports = createProjectFolderPorts(client, heads, docs);
 
   const unbound = ports.heads.readHead('old-project');
   let sent = worker.postMessage.mock.calls[0]?.[0] as { requestId: string };
-  worker.emit('message', { version: 1, requestId: sent.requestId, ok: true, value: { kind: 'unbound' } });
+  worker.emit('message', {
+    version: 1,
+    requestId: sent.requestId,
+    ok: true,
+    value: { kind: 'unbound' },
+  });
   await expect(unbound).resolves.toBeUndefined();
   expect(legacyRead).toHaveBeenCalledOnce();
 
   const failed = ports.heads.readHead('folder-project');
   sent = worker.postMessage.mock.calls[1]?.[0] as { requestId: string };
-  worker.emit('message', { version: 1, requestId: sent.requestId, ok: false, code: 'operation-failed' });
+  worker.emit('message', {
+    version: 1,
+    requestId: sent.requestId,
+    ok: false,
+    code: 'operation-failed',
+  });
   await expect(failed).rejects.toThrow('Project folder operation failed');
   expect(legacyRead).toHaveBeenCalledOnce();
   const shutdown = client.shutdown();
   const closing = worker.postMessage.mock.calls[2]?.[0] as { requestId: string; operation: string };
   expect(closing.operation).toBe('shutdown');
-  worker.emit('message', { version: 1, requestId: closing.requestId, ok: true, value: { kind: 'closed' } });
+  worker.emit('message', {
+    version: 1,
+    requestId: closing.requestId,
+    ok: true,
+    value: { kind: 'closed' },
+  });
   await shutdown;
 });
 
@@ -453,7 +800,12 @@ it('cleans the main-owned preview scratch after confirmed worker termination', a
   const client = new ProjectFolderWorkerClient(worker.asWorker(), 1000, dispose);
   const closing = client.shutdown();
   const sent = worker.postMessage.mock.calls[0]?.[0] as { requestId: string };
-  worker.emit('message', { version: 1, requestId: sent.requestId, ok: true, value: { kind: 'closed' } });
+  worker.emit('message', {
+    version: 1,
+    requestId: sent.requestId,
+    ok: true,
+    value: { kind: 'closed' },
+  });
   await closing;
   expect(dispose).toHaveBeenCalledOnce();
 });
@@ -470,24 +822,39 @@ it('retains reported cleanup phases and terminates after a failed acknowledgemen
   const client = new ProjectFolderWorkerClient(worker.asWorker(), 1000);
   const shutdown = client.shutdown();
   const sent = worker.postMessage.mock.calls[0]?.[0] as { requestId: string };
-  worker.emit('message', { version: 1, requestId: sent.requestId, ok: false, code: 'shutdown-failed',
-    failures: [{ projectId: 'p1', phase: 'folder' }, { phase: 'catalog' }] });
-  const error = await shutdown.catch(value => value);
+  worker.emit('message', {
+    version: 1,
+    requestId: sent.requestId,
+    ok: false,
+    code: 'shutdown-failed',
+    failures: [{ projectId: 'p1', phase: 'folder' }, { phase: 'catalog' }],
+  });
+  const error = await shutdown.catch((value) => value);
   expect(error).toBeInstanceOf(ProjectFolderWorkerOutcomeUnknownError);
   expect(error.failures).toEqual([{ projectId: 'p1', phase: 'folder' }, { phase: 'catalog' }]);
   expect(worker.terminate).toHaveBeenCalledOnce();
 });
 
-
 it('maps a late transactional legacy admission refusal to recovery', async () => {
   const worker = new FakeWorker();
   const client = new ProjectFolderWorkerClient(worker.asWorker());
-  const heads = { commit: vi.fn(() => { throw new ProjectFolderLegacyAdmissionError(); }) } as unknown as ProjectHeadPort;
+  const heads = {
+    commit: vi.fn(() => {
+      throw new ProjectFolderLegacyAdmissionError();
+    }),
+  } as unknown as ProjectHeadPort;
   const ports = createProjectFolderPorts(client, heads, {} as ProjectDocumentPort);
-  const pending = ports.heads.commit({ projectId: 'old-project' } as Parameters<ProjectHeadPort['commit']>[0]);
+  const pending = ports.heads.commit({ projectId: 'old-project' } as Parameters<
+    ProjectHeadPort['commit']
+  >[0]);
   const sent = worker.postMessage.mock.calls[0]?.[0] as { requestId: string };
-  worker.emit('message', { version: 1, requestId: sent.requestId, ok: true, value: { kind: 'unbound' } });
-  const error = await pending.catch(value => value);
+  worker.emit('message', {
+    version: 1,
+    requestId: sent.requestId,
+    ok: true,
+    value: { kind: 'unbound' },
+  });
+  const error = await pending.catch((value) => value);
   expect(error).toBeInstanceOf(ProjectFolderServiceError);
   expect(error.code).toBe('recovery');
 });
@@ -496,15 +863,32 @@ it('keeps folder permanent deletion refusal typed and never falls back to legacy
   const worker = new FakeWorker();
   const client = new ProjectFolderWorkerClient(worker.asWorker());
   const legacyPurge = vi.fn();
-  const ports = createProjectFolderPorts(client, { purgeHead: legacyPurge } as unknown as ProjectHeadPort, {} as ProjectDocumentPort);
+  const ports = createProjectFolderPorts(
+    client,
+    { purgeHead: legacyPurge } as unknown as ProjectHeadPort,
+    {} as ProjectDocumentPort,
+  );
   const refused = ports.heads.purgeHead('folder', 'r1', 1);
   const sent = worker.postMessage.mock.calls[0]?.[0] as { requestId: string };
-  worker.emit('message', { version: 1, requestId: sent.requestId, ok: false, code: 'folder-purge-unsupported' });
-  await expect(refused).rejects.toMatchObject({ name: 'ProjectFolderServiceError', code: 'folder-purge-unsupported' });
+  worker.emit('message', {
+    version: 1,
+    requestId: sent.requestId,
+    ok: false,
+    code: 'folder-purge-unsupported',
+  });
+  await expect(refused).rejects.toMatchObject({
+    name: 'ProjectFolderServiceError',
+    code: 'folder-purge-unsupported',
+  });
   expect(legacyPurge).not.toHaveBeenCalled();
   const legacy = ports.heads.purgeHead('legacy', null);
   const next = worker.postMessage.mock.calls[1]?.[0] as { requestId: string };
-  worker.emit('message', { version: 1, requestId: next.requestId, ok: true, value: { kind: 'unbound' } });
+  worker.emit('message', {
+    version: 1,
+    requestId: next.requestId,
+    ok: true,
+    value: { kind: 'unbound' },
+  });
   await expect(legacy).resolves.toBeUndefined();
   expect(legacyPurge).toHaveBeenCalledExactlyOnceWith('legacy', null, undefined);
 });
@@ -513,10 +897,15 @@ it('discards a font read after renderer revocation', async () => {
   const worker = new FakeWorker();
   const control = createProjectFolderControl(new ProjectFolderWorkerClient(worker.asWorker()));
   const pending = control.readFont('project', 'body');
-  const sent = worker.postMessage.mock.calls[0]![0] as {requestId:string};
+  const sent = worker.postMessage.mock.calls[0]![0] as { requestId: string };
   await control.revokePreviewStreams();
-  worker.emit('message',{version:1,requestId:sent.requestId,ok:true,value:{kind:'bound',value:{kind:'ready',data:new Uint8Array(12)}}});
-  expect(await pending).toEqual({kind:'unavailable'});
+  worker.emit('message', {
+    version: 1,
+    requestId: sent.requestId,
+    ok: true,
+    value: { kind: 'bound', value: { kind: 'ready', data: new Uint8Array(12) } },
+  });
+  expect(await pending).toEqual({ kind: 'unavailable' });
 });
 
 describe('PORT-03-T2 folder lifecycle, trash/restore, library rebuild, fingerprint relink, and saved versions', () => {
@@ -688,9 +1077,15 @@ describe('PORT-03-T2 folder lifecycle, trash/restore, library rebuild, fingerpri
     if (!renamedRestore.ok) throw new Error(`${renamedRestore.code}: ${renamedRestore.message}`);
     expect(renamedRestore.ok).toBe(true);
     expect(renamedRestore.value.restoredFolder).not.toBe(seeded.folder);
-    expect(readFileSync(join(renamedRestore.value.restoredFolder, 'fonts', 'vazirmatn.ttf'))).toEqual(fontBytes);
-    expect(readFileSync(join(renamedRestore.value.restoredFolder, 'luts', 'warm.cube'))).toEqual(lutBytes);
-    expect(readFileSync(join(renamedRestore.value.restoredFolder, 'captions', 'fa.srt'))).toEqual(capBytes);
+    expect(
+      readFileSync(join(renamedRestore.value.restoredFolder, 'fonts', 'vazirmatn.ttf')),
+    ).toEqual(fontBytes);
+    expect(readFileSync(join(renamedRestore.value.restoredFolder, 'luts', 'warm.cube'))).toEqual(
+      lutBytes,
+    );
+    expect(readFileSync(join(renamedRestore.value.restoredFolder, 'captions', 'fa.srt'))).toEqual(
+      capBytes,
+    );
     expect(readFileSync(join(seeded.folder, 'keep-existing.txt'), 'utf8')).toBe('do-not-clobber');
     rmSync(seeded.folder, { recursive: true, force: true });
 
@@ -733,7 +1128,12 @@ describe('PORT-03-T2 folder lifecycle, trash/restore, library rebuild, fingerpri
     expect(existsSync(activeProject.folder)).toBe(true);
 
     // Tampered manifest inside trashed entry MUST fail closed with zero deletion!
-    const extraUnexpected = join(projectsRoot, '.joy-trash', trashedAgain.value.trashId, 'unexpected.txt');
+    const extraUnexpected = join(
+      projectsRoot,
+      '.joy-trash',
+      trashedAgain.value.trashId,
+      'unexpected.txt',
+    );
     writeFileSync(extraUnexpected, 'tamper');
     const refuseTampered = permanentlyDeleteTrashedProjectFolder({
       projectsRoot,
@@ -800,7 +1200,11 @@ describe('PORT-03-T2 folder lifecycle, trash/restore, library rebuild, fingerpri
     mkdirSync(join(projectsRoot, 'NonProjectNotes'));
     const outsideTarget = join(root, 'outside-junction');
     mkdirSync(outsideTarget);
-    symlinkSync(outsideTarget, join(projectsRoot, 'Alias.joyproj'), process.platform === 'win32' ? 'junction' : 'dir');
+    symlinkSync(
+      outsideTarget,
+      join(projectsRoot, 'Alias.joyproj'),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
 
     const catBefore = new SqliteProjectFolderCatalog(catalogPath, { readOnly: true });
     const truthBefore = catBefore.listLibraryIndex();
@@ -822,14 +1226,16 @@ describe('PORT-03-T2 folder lifecycle, trash/restore, library rebuild, fingerpri
     const catAfter = new SqliteProjectFolderCatalog(catalogPath, { readOnly: true });
     try {
       const rebuiltIndex = catAfter.listLibraryIndex();
-      expect(rebuiltIndex.map((e) => ({
-        projectId: e.projectId,
-        title: e.title,
-        revision: e.revision,
-        coverAssetId: e.coverAssetId,
-        coverSha256: e.coverSha256,
-        folderRoot: e.folderRoot,
-      }))).toEqual(
+      expect(
+        rebuiltIndex.map((e) => ({
+          projectId: e.projectId,
+          title: e.title,
+          revision: e.revision,
+          coverAssetId: e.coverAssetId,
+          coverSha256: e.coverSha256,
+          folderRoot: e.folderRoot,
+        })),
+      ).toEqual(
         truthBefore.map((e) => ({
           projectId: e.projectId,
           title: e.title,
@@ -839,7 +1245,12 @@ describe('PORT-03-T2 folder lifecycle, trash/restore, library rebuild, fingerpri
           folderRoot: e.folderRoot,
         })),
       );
-      expect(catAfter.list().map((r) => r.projectId).sort()).toEqual(['proj-of009-en', 'proj-of009-fa']);
+      expect(
+        catAfter
+          .list()
+          .map((r) => r.projectId)
+          .sort(),
+      ).toEqual(['proj-of009-en', 'proj-of009-fa']);
     } finally {
       catAfter.close();
     }
@@ -993,19 +1404,39 @@ describe('PORT-03-T2 folder lifecycle, trash/restore, library rebuild, fingerpri
       label: 'V1 Pinned',
       pinned: true,
       maxVersions: 3,
-      previewFrame: { bytes: Buffer.from('preview-frame-v1'), mimeType: 'image/png', extension: 'png' },
+      previewFrame: {
+        bytes: Buffer.from('preview-frame-v1'),
+        mimeType: 'image/png',
+        extension: 'png',
+      },
     });
     expect(v1.ok).toBe(true);
     if (!v1.ok) throw new Error(v1.message);
 
     await editHeadTitle('V2 Title', 'edit-v2');
-    const v2 = await createSavedVersion({ projectFolder: seeded.folder, label: 'V2', maxVersions: 3 });
+    const v2 = await createSavedVersion({
+      projectFolder: seeded.folder,
+      label: 'V2',
+      maxVersions: 3,
+    });
     await editHeadTitle('V3 Title', 'edit-v3');
-    const v3 = await createSavedVersion({ projectFolder: seeded.folder, label: 'V3', maxVersions: 3 });
+    const v3 = await createSavedVersion({
+      projectFolder: seeded.folder,
+      label: 'V3',
+      maxVersions: 3,
+    });
     await editHeadTitle('V4 Title', 'edit-v4');
-    const v4 = await createSavedVersion({ projectFolder: seeded.folder, label: 'V4', maxVersions: 3 });
+    const v4 = await createSavedVersion({
+      projectFolder: seeded.folder,
+      label: 'V4',
+      maxVersions: 3,
+    });
     await editHeadTitle('V5 Title', 'edit-v5');
-    const v5 = await createSavedVersion({ projectFolder: seeded.folder, label: 'V5', maxVersions: 3 });
+    const v5 = await createSavedVersion({
+      projectFolder: seeded.folder,
+      label: 'V5',
+      maxVersions: 3,
+    });
 
     expect(v2.ok && v3.ok && v4.ok && v5.ok).toBe(true);
     if (!v2.ok || !v3.ok || !v4.ok || !v5.ok) throw new Error('Version creation failed');
@@ -1032,8 +1463,11 @@ describe('PORT-03-T2 folder lifecycle, trash/restore, library rebuild, fingerpri
       const opened = await openProjectFolder(seeded.folder, seeded.projectId, 'read-only');
       if (!opened.ok) throw new Error(opened.message);
       try {
-        const res = await withProjectFolderOperation(opened.value, seeded.projectId, false, (db) =>
-          readSavedProjectHeadFromDatabase(db, seeded.projectId)!.bundle.visual.title,
+        const res = await withProjectFolderOperation(
+          opened.value,
+          seeded.projectId,
+          false,
+          (db) => readSavedProjectHeadFromDatabase(db, seeded.projectId)!.bundle.visual.title,
         );
         if (!res.ok) throw new Error(res.message);
         return res.value;
@@ -1044,11 +1478,17 @@ describe('PORT-03-T2 folder lifecycle, trash/restore, library rebuild, fingerpri
     expect(await readTitle()).toBe('V1 Initial');
 
     // Restore the last two versions (V4 and V5) AND the preserved pre-restore edit 6!
-    const restoredV4 = await restoreSavedVersion({ projectFolder: seeded.folder, versionId: v4.value.version.versionId });
+    const restoredV4 = await restoreSavedVersion({
+      projectFolder: seeded.folder,
+      versionId: v4.value.version.versionId,
+    });
     expect(restoredV4.ok).toBe(true);
     expect(await readTitle()).toBe('V4 Title');
 
-    const restoredV5 = await restoreSavedVersion({ projectFolder: seeded.folder, versionId: v5.value.version.versionId });
+    const restoredV5 = await restoreSavedVersion({
+      projectFolder: seeded.folder,
+      versionId: v5.value.version.versionId,
+    });
     expect(restoredV5.ok).toBe(true);
     expect(await readTitle()).toBe('V5 Title');
 
@@ -1063,10 +1503,20 @@ describe('PORT-03-T2 folder lifecycle, trash/restore, library rebuild, fingerpri
     expect(listed.ok).toBe(true);
     if (listed.ok) {
       expect(listed.value.expiredVersions.map((e) => e.label)).toEqual(['V2', 'V3']);
-      expect(listed.value.versions.some((v) => v.versionId === v1.value.version.versionId)).toBe(true);
-      expect(listed.value.versions.some((v) => v.versionId === v4.value.version.versionId)).toBe(true);
-      expect(listed.value.versions.some((v) => v.versionId === v5.value.version.versionId)).toBe(true);
-      expect(listed.value.versions.some((v) => v.versionId === restoredV1.value.preservedCurrentVersion.versionId)).toBe(true);
+      expect(listed.value.versions.some((v) => v.versionId === v1.value.version.versionId)).toBe(
+        true,
+      );
+      expect(listed.value.versions.some((v) => v.versionId === v4.value.version.versionId)).toBe(
+        true,
+      );
+      expect(listed.value.versions.some((v) => v.versionId === v5.value.version.versionId)).toBe(
+        true,
+      );
+      expect(
+        listed.value.versions.some(
+          (v) => v.versionId === restoredV1.value.preservedCurrentVersion.versionId,
+        ),
+      ).toBe(true);
     }
   }, 30_000);
 
@@ -1087,11 +1537,24 @@ describe('PORT-03-T2 folder lifecycle, trash/restore, library rebuild, fingerpri
     });
     let seq = 0;
     const call = (operation: string, payload: unknown, scope = seeded.projectId) =>
-      runtime.dispatch({ version: 1, requestId: `w-${++seq}`, projectId: scope, operation, payload });
+      runtime.dispatch({
+        version: 1,
+        requestId: `w-${++seq}`,
+        projectId: scope,
+        operation,
+        payload,
+      });
 
     try {
-      const ver = await call('versions.create', { label: 'worker-v1', pinned: true, maxVersions: 2 });
-      expect(ver).toMatchObject({ ok: true, value: { kind: 'bound', value: { version: { label: 'worker-v1' } } } });
+      const ver = await call('versions.create', {
+        label: 'worker-v1',
+        pinned: true,
+        maxVersions: 2,
+      });
+      expect(ver).toMatchObject({
+        ok: true,
+        value: { kind: 'bound', value: { version: { label: 'worker-v1' } } },
+      });
 
       const trash = (await call('folder.trash', { reason: 'worker-test' })) as {
         ok: boolean;
@@ -1101,7 +1564,10 @@ describe('PORT-03-T2 folder lifecycle, trash/restore, library rebuild, fingerpri
       const trashId = trash.value.value.trashId;
 
       const restore = await call('folder.restore', { trashId });
-      expect(restore).toMatchObject({ ok: true, value: { kind: 'bound', value: { projectId: seeded.projectId } } });
+      expect(restore).toMatchObject({
+        ok: true,
+        value: { kind: 'bound', value: { projectId: seeded.projectId } },
+      });
 
       const rebuilt = await call('library.rebuild-index', {}, 'worker-control');
       expect(rebuilt).toMatchObject({ ok: true, value: { rebuiltCount: 1 } });
@@ -1121,7 +1587,10 @@ describe('PORT-03-T2 folder lifecycle, trash/restore, library rebuild, fingerpri
       title: 'Original Active Title',
     });
 
-    const conflictingTarget = join(projectsRoot, projectFolderName('Colliding Target', seeded.projectId));
+    const conflictingTarget = join(
+      projectsRoot,
+      projectFolderName('Colliding Target', seeded.projectId),
+    );
     const cat = new SqliteProjectFolderCatalog(catalogPath);
     try {
       const b = cat.get(seeded.projectId)!.binding!;
@@ -1146,7 +1615,13 @@ describe('PORT-03-T2 folder lifecycle, trash/restore, library rebuild, fingerpri
     });
     let seq = 0;
     const call = (operation: string, payload: unknown) =>
-      runtime.dispatch({ version: 1, requestId: `r-${++seq}`, projectId: seeded.projectId, operation, payload });
+      runtime.dispatch({
+        version: 1,
+        requestId: `r-${++seq}`,
+        projectId: seeded.projectId,
+        operation,
+        payload,
+      });
     try {
       const opened = (await call('head.read', {})) as {
         ok: boolean;
@@ -1158,7 +1633,10 @@ describe('PORT-03-T2 folder lifecycle, trash/restore, library rebuild, fingerpri
           };
         };
       };
-      expect(opened).toMatchObject({ ok: true, value: { kind: 'bound', value: { revision: seeded.revision } } });
+      expect(opened).toMatchObject({
+        ok: true,
+        value: { kind: 'bound', value: { revision: seeded.revision } },
+      });
 
       const binding = (await call('command.binding', {})) as {
         ok: boolean;
@@ -1201,9 +1679,17 @@ describe('PORT-03-T2 folder lifecycle, trash/restore, library rebuild, fingerpri
         ok: boolean;
         value: { kind: string; value: { bundle: ReturnType<typeof createEmptyEditorProject> } };
       };
-      expect(afterUndo.value.value.bundle.timeline.compositions['root']?.tracks[0]?.name).toBe('Visual 1');
+      expect(afterUndo.value.value.bundle.timeline.compositions['root']?.tracks[0]?.name).toBe(
+        'Visual 1',
+      );
     } finally {
-      await runtime.dispatch({ version: 1, requestId: 'shut', projectId: 'ctrl', operation: 'shutdown', payload: {} });
+      await runtime.dispatch({
+        version: 1,
+        requestId: 'shut',
+        projectId: 'ctrl',
+        operation: 'shutdown',
+        payload: {},
+      });
     }
   }, 30_000);
 
@@ -1365,7 +1851,11 @@ describe('PORT-03-T2 folder lifecycle, trash/restore, library rebuild, fingerpri
       projectFolder: seeded.folder,
       label: 'Stale Snap',
       expectedRevision: 'revision-does-not-exist',
-      previewFrame: { bytes: Buffer.from('stale-preview-bytes'), mimeType: 'image/png', extension: 'png' },
+      previewFrame: {
+        bytes: Buffer.from('stale-preview-bytes'),
+        mimeType: 'image/png',
+        extension: 'png',
+      },
     });
     expect(staleCreate.ok).toBe(false);
     if (!staleCreate.ok) expect(staleCreate.code).toBe('stale');
@@ -1373,8 +1863,18 @@ describe('PORT-03-T2 folder lifecycle, trash/restore, library rebuild, fingerpri
     expect(existsSync(previewsDir) ? readdirSync(previewsDir) : []).toEqual([]);
 
     // (b) When pinnedCount === maxVersions, creating an unpinned version refuses cleanly without self-eviction or bogus expirations
-    const p1 = await createSavedVersion({ projectFolder: seeded.folder, label: 'Pin 1', pinned: true, maxVersions: 2 });
-    const p2 = await createSavedVersion({ projectFolder: seeded.folder, label: 'Pin 2', pinned: true, maxVersions: 2 });
+    const p1 = await createSavedVersion({
+      projectFolder: seeded.folder,
+      label: 'Pin 1',
+      pinned: true,
+      maxVersions: 2,
+    });
+    const p2 = await createSavedVersion({
+      projectFolder: seeded.folder,
+      label: 'Pin 2',
+      pinned: true,
+      maxVersions: 2,
+    });
     expect(p1.ok && p2.ok).toBe(true);
 
     const overflowUnpinned = await createSavedVersion({
@@ -1382,7 +1882,11 @@ describe('PORT-03-T2 folder lifecycle, trash/restore, library rebuild, fingerpri
       label: 'Unpinned Overflow',
       pinned: false,
       maxVersions: 2,
-      previewFrame: { bytes: Buffer.from('should-not-remain'), mimeType: 'image/png', extension: 'png' },
+      previewFrame: {
+        bytes: Buffer.from('should-not-remain'),
+        mimeType: 'image/png',
+        extension: 'png',
+      },
     });
     expect(overflowUnpinned.ok).toBe(false);
     if (!overflowUnpinned.ok) expect(overflowUnpinned.code).toBe('invalid-input');
@@ -1404,7 +1908,16 @@ describe('PORT-03-T2 folder lifecycle, trash/restore, library rebuild, fingerpri
         `INSERT INTO joy_saved_versions
            (version_id, project_id, sequence_number, source_revision, label, pinned, kind, created_at, snapshot_sha256, bundle_json, preview_relative_path, preview_sha256, preview_bytes, preview_mime_type)
          VALUES (?, ?, 99, ?, ?, 0, 'manual', ?, ?, ?, NULL, ?, NULL, NULL)`,
-      ).run('ver-corrupt-bundle', seeded.projectId, seeded.revision, 'Bad Snap', '2026-12-09T00:00:00.000Z', badSha, badJson, badSha);
+      ).run(
+        'ver-corrupt-bundle',
+        seeded.projectId,
+        seeded.revision,
+        'Bad Snap',
+        '2026-12-09T00:00:00.000Z',
+        badSha,
+        badJson,
+        badSha,
+      );
       db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
     } finally {
       db.close();
@@ -1423,7 +1936,9 @@ describe('PORT-03-T2 folder lifecycle, trash/restore, library rebuild, fingerpri
     const listedAfterFailedRestore = await listSavedVersions(seeded.folder);
     expect(listedAfterFailedRestore.ok).toBe(true);
     if (listedAfterFailedRestore.ok) {
-      expect(listedAfterFailedRestore.value.versions.some((v) => v.kind === 'pre-restore-auto')).toBe(false);
+      expect(
+        listedAfterFailedRestore.value.versions.some((v) => v.kind === 'pre-restore-auto'),
+      ).toBe(false);
     }
   }, 30_000);
 
@@ -1481,13 +1996,18 @@ describe('PORT-03-T2 folder lifecycle, trash/restore, library rebuild, fingerpri
     // While trashed, catalog must still exclude legacy admission and report disposition === 'trashed'.
     const catDuringTrash = new SqliteProjectFolderCatalog(catalogPath, { readOnly: true });
     try {
-      expect(catDuringTrash.projectDisposition(projectId)).toMatchObject({ kind: 'trashed', trashId: trashed.value.trashId });
+      expect(catDuringTrash.projectDisposition(projectId)).toMatchObject({
+        kind: 'trashed',
+        trashId: trashed.value.trashId,
+      });
     } finally {
       catDuringTrash.close();
     }
     const admissionDb = new DatabaseSync(catalogPath, { readOnly: true });
     try {
-      expect(() => assertLegacyProjectAdmission(admissionDb, projectId)).toThrow(ProjectFolderLegacyAdmissionError);
+      expect(() => assertLegacyProjectAdmission(admissionDb, projectId)).toThrow(
+        ProjectFolderLegacyAdmissionError,
+      );
     } finally {
       admissionDb.close();
     }
@@ -1530,10 +2050,15 @@ describe('PORT-03-T2 folder lifecycle, trash/restore, library rebuild, fingerpri
     const catUnregister = new SqliteProjectFolderCatalog(catalogPath);
     try {
       expect(intentRecord).toBeDefined();
-      const unreg = catUnregister.unregister(projectId, restored.value.restoredFolder, intentRecord!.binding, {
-        allowPublishedMigration: true,
-        expectedBackupDigest: intentRecord!.backupDigest,
-      });
+      const unreg = catUnregister.unregister(
+        projectId,
+        restored.value.restoredFolder,
+        intentRecord!.binding,
+        {
+          allowPublishedMigration: true,
+          expectedBackupDigest: intentRecord!.backupDigest,
+        },
+      );
       expect(unreg.kind).toBe('unregistered');
     } finally {
       catUnregister.close();

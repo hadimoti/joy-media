@@ -39,7 +39,9 @@ describe('AssetLibraryPanel successful import contract', () => {
       panelSource.indexOf('const addAssetToTimeline'),
     );
 
-    expect(successPath).toContain('items: includeOwnedAsset(current.items, new Set(), imported).items');
+    expect(successPath).toContain(
+      'items: includeOwnedAsset(current.items, new Set(), imported).items',
+    );
     expect(successPath).toContain('const reveal = importedAssetRevealState(imported);');
     expect(successPath).not.toContain('setAssetSource');
     expect(successPath).toContain('setCategory(reveal.category);');
@@ -53,7 +55,7 @@ describe('AssetLibraryPanel successful import contract', () => {
 
   it('renders an add-to-timeline action for every rendered asset', () => {
     expect(panelSource).toContain('rendered.map((item) =>');
-    expect(panelSource).toContain('aria-label={`Add ${asset.displayName} to timeline`}');
+    expect(panelSource).toContain('`Add ${asset.displayName} to timeline`');
     expect(panelSource).not.toContain('<span>Add to timeline</span>');
   });
 
@@ -65,7 +67,7 @@ describe('AssetLibraryPanel successful import contract', () => {
     expect(callbackContract).toContain("readonly sha256: BrowserAsset['sha256'];");
     expect(callbackContract).toContain("readonly bytes: BrowserAsset['bytes'];");
     const cardAction = panelSource.slice(
-      panelSource.indexOf('aria-label={`Add ${asset.displayName}'),
+      panelSource.indexOf('`Add ${asset.displayName} to timeline`'),
     );
     expect(cardAction).toContain('sha256: asset.sha256,');
     expect(cardAction).toContain('bytes: asset.bytes,');
@@ -84,7 +86,7 @@ describe('AssetLibraryPanel successful import contract', () => {
     expect(refreshPath).toContain('The asset library needs the JOY Media desktop app.');
     expect(refreshPath).not.toContain('client.sharedCloudAssets()');
     expect(refreshPath).not.toContain('getStoredMediaToken');
-    expect(refreshPath).toContain('indexAssetLibraryCatalogs([{ source, assets }])');
+    expect(refreshPath).toMatch(/indexAssetLibraryCatalogs\(\[\s*\{\s*source,\s*assets\s*\},/);
     expect(refreshPath).toContain('items: indexedItems,');
     expect(refreshPath).toContain('client.derivatives(asset.projectId || projectId, asset.id)');
     expect(refreshPath).toContain('void Promise.all(');

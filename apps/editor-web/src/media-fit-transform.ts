@@ -57,11 +57,16 @@ export function mediaFitSelection(
 
   const assetId = drawnAssetId(project, object, selectedClipId);
   const asset = assetId === undefined ? undefined : project.assets[assetId];
-  const missingImageDimensions = asset?.kind === 'image' &&
+  const missingImageDimensions =
+    asset?.kind === 'image' &&
     (asset.descriptor?.width === undefined || asset.descriptor?.height === undefined);
   const requiresOriginalDimensions = missingImageDimensions && originalDimensions === undefined;
-  const sourceWidth = missingImageDimensions ? (originalDimensions?.width ?? 1) : asset?.descriptor?.width;
-  const sourceHeight = missingImageDimensions ? (originalDimensions?.height ?? 1) : asset?.descriptor?.height;
+  const sourceWidth = missingImageDimensions
+    ? (originalDimensions?.width ?? 1)
+    : asset?.descriptor?.width;
+  const sourceHeight = missingImageDimensions
+    ? (originalDimensions?.height ?? 1)
+    : asset?.descriptor?.height;
   if (
     (asset?.kind !== 'video' && asset?.kind !== 'image') ||
     sourceWidth === undefined ||

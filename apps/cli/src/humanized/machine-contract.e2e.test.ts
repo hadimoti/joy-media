@@ -5071,7 +5071,9 @@ describe('versioned machine interface at the normal process entry point', () => 
       result: {
         properties: {
           schemaVersion: { const: 1 },
-          type: { enum: ['started', 'progress', 'approval_required', 'completed', 'failed', 'cancelled'] },
+          type: {
+            enum: ['started', 'progress', 'approval_required', 'completed', 'failed', 'cancelled'],
+          },
         },
       },
     });

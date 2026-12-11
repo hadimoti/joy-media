@@ -21,8 +21,14 @@ describe('storyboard folder head serialization', () => {
         visual,
         lookInstances: emptyLookInstancesDocument(projectId),
       };
-      const seed = store.commit({ projectId, requestKey: 'seed', expectedRevision: null,
-        policyDigest: 'policy', operationDigest: 'seed', bundle });
+      const seed = store.commit({
+        projectId,
+        requestKey: 'seed',
+        expectedRevision: null,
+        policyDigest: 'policy',
+        operationDigest: 'seed',
+        bundle,
+      });
       const edited = {
         ...visual,
         storyboard: {
@@ -30,8 +36,14 @@ describe('storyboard folder head serialization', () => {
           cards: [{ ...card, caption: 'After', durationUs: 250 }],
         },
       };
-      const saved = store.commit({ projectId, requestKey: 'edit', expectedRevision: seed.resultingRevision,
-        policyDigest: 'policy', operationDigest: 'edit', bundle: { ...bundle, visual: edited } });
+      const saved = store.commit({
+        projectId,
+        requestKey: 'edit',
+        expectedRevision: seed.resultingRevision,
+        policyDigest: 'policy',
+        operationDigest: 'edit',
+        bundle: { ...bundle, visual: edited },
+      });
       store.close(); // Borrowed connection stays open, as in the folder worker.
 
       const reopened = readSavedProjectHeadFromDatabase(db, projectId);
@@ -40,9 +52,11 @@ describe('storyboard folder head serialization', () => {
       expect(reopened?.bundle.visual).toEqual(edited);
       expect(reopened?.bundle.visual).toMatchObject({
         futureProject: { keep: true },
-        storyboard: { version: 1, futureBoard: ['keep'], cards: [
-          { ...card, caption: 'After', durationUs: 250 },
-        ] },
+        storyboard: {
+          version: 1,
+          futureBoard: ['keep'],
+          cards: [{ ...card, caption: 'After', durationUs: 250 }],
+        },
       });
       expect(reopened?.bundle.timeline).toEqual(bundle.timeline);
     } finally {

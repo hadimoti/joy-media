@@ -63,7 +63,10 @@ interface InternalWindowBinding {
 }
 
 export interface JoyMcpStdioClient {
-  initialize(clientInfo: { readonly name: string; readonly version: string }): Promise<Record<string, unknown>>;
+  initialize(clientInfo: {
+    readonly name: string;
+    readonly version: string;
+  }): Promise<Record<string, unknown>>;
   listTools(): Promise<readonly { readonly name: string }[]>;
   callTool<T extends Record<string, unknown> = Record<string, unknown>>(
     name: string,
@@ -98,7 +101,10 @@ export function createDesktopSkillCoordinator() {
 
   const bindWindow = (input: DesktopWindowBindingInput): DesktopWindowBindingSnapshot => {
     if (!Number.isSafeInteger(input.windowId) || input.windowId <= 0) {
-      throw new DesktopSkillSessionError('WINDOW_NOT_IDENTIFIED', 'Desktop windowId must be a positive integer.');
+      throw new DesktopSkillSessionError(
+        'WINDOW_NOT_IDENTIFIED',
+        'Desktop windowId must be a positive integer.',
+      );
     }
     if (!isVerifiedJoyWindowTitle(input.title)) {
       throw new DesktopSkillSessionError(
@@ -110,7 +116,10 @@ export function createDesktopSkillCoordinator() {
       throw new DesktopSkillSessionError('PROJECT_MISMATCH', 'Bound projectId must not be empty.');
     }
     if (input.browserWindow.isDestroyed?.() === true) {
-      throw new DesktopSkillSessionError('WINDOW_NOT_IDENTIFIED', 'Target Desktop window is already destroyed.');
+      throw new DesktopSkillSessionError(
+        'WINDOW_NOT_IDENTIFIED',
+        'Target Desktop window is already destroyed.',
+      );
     }
 
     const existing = bindings.get(input.windowId);
@@ -147,10 +156,16 @@ export function createDesktopSkillCoordinator() {
     return snapshotOf(binding);
   };
 
-  const setWorkspaceState = (windowId: number, state: DesktopWorkspaceState): DesktopWindowBindingSnapshot => {
+  const setWorkspaceState = (
+    windowId: number,
+    state: DesktopWorkspaceState,
+  ): DesktopWindowBindingSnapshot => {
     const binding = bindings.get(windowId);
     if (binding === undefined || !binding.active) {
-      throw new DesktopSkillSessionError('WINDOW_NOT_IDENTIFIED', `No active Desktop binding for windowId ${windowId}.`);
+      throw new DesktopSkillSessionError(
+        'WINDOW_NOT_IDENTIFIED',
+        `No active Desktop binding for windowId ${windowId}.`,
+      );
     }
     binding.workspaceState = state;
     return snapshotOf(binding);
@@ -322,7 +337,9 @@ export function createJoyMcpStdioClient(options: {
       try {
         parsed = JSON.parse(line) as Record<string, unknown>;
       } catch {
-        rejectAll(new DesktopSkillSessionError('MCP_PROTOCOL_ERROR', `Malformed MCP JSON line: ${line}`));
+        rejectAll(
+          new DesktopSkillSessionError('MCP_PROTOCOL_ERROR', `Malformed MCP JSON line: ${line}`),
+        );
         return;
       }
       const id = parsed.id;
@@ -343,10 +360,14 @@ export function createJoyMcpStdioClient(options: {
     signal?: AbortSignal,
   ): Promise<Record<string, unknown>> => {
     if (signal?.aborted) {
-      return Promise.reject(new DesktopSkillSessionError('REQUEST_ABORTED', 'Request aborted before dispatch.'));
+      return Promise.reject(
+        new DesktopSkillSessionError('REQUEST_ABORTED', 'Request aborted before dispatch.'),
+      );
     }
     if (closed) {
-      return Promise.reject(new DesktopSkillSessionError('MCP_PROTOCOL_ERROR', 'MCP client is closed.'));
+      return Promise.reject(
+        new DesktopSkillSessionError('MCP_PROTOCOL_ERROR', 'MCP client is closed.'),
+      );
     }
     const id = nextId;
     nextId += 1;
@@ -357,7 +378,12 @@ export function createJoyMcpStdioClient(options: {
         if (entry !== undefined) {
           pending.delete(id);
           entry.cleanupAbort();
-          rejectPromise(new DesktopSkillSessionError('REQUEST_ABORTED', 'Request aborted by Desktop window lifecycle.'));
+          rejectPromise(
+            new DesktopSkillSessionError(
+              'REQUEST_ABORTED',
+              'Request aborted by Desktop window lifecycle.',
+            ),
+          );
         }
       };
       const cleanupAbort = (): void => {
@@ -381,9 +407,15 @@ export function createJoyMcpStdioClient(options: {
       });
       if ('error' in response) {
         const err = response.error as { readonly message?: string };
-        throw new DesktopSkillSessionError('MCP_PROTOCOL_ERROR', err.message ?? 'MCP initialize failed.');
+        throw new DesktopSkillSessionError(
+          'MCP_PROTOCOL_ERROR',
+          err.message ?? 'MCP initialize failed.',
+        );
       }
-      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`, 'utf8');
+      child.stdin.write(
+        `${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`,
+        'utf8',
+      );
       return (response.result as Record<string, unknown>) ?? {};
     },
 
@@ -391,7 +423,10 @@ export function createJoyMcpStdioClient(options: {
       const response = await sendRequest('tools/list', {});
       if ('error' in response) {
         const err = response.error as { readonly message?: string };
-        throw new DesktopSkillSessionError('MCP_PROTOCOL_ERROR', err.message ?? 'MCP tools/list failed.');
+        throw new DesktopSkillSessionError(
+          'MCP_PROTOCOL_ERROR',
+          err.message ?? 'MCP tools/list failed.',
+        );
       }
       const result = response.result as { readonly tools?: readonly { readonly name: string }[] };
       return result.tools ?? [];
@@ -402,10 +437,21 @@ export function createJoyMcpStdioClient(options: {
       args: Record<string, unknown>,
       callOptions?: { readonly signal?: AbortSignal },
     ): Promise<T> {
-      const response = await sendRequest('tools/call', { name, arguments: args }, callOptions?.signal);
+      const response = await sendRequest(
+        'tools/call',
+        { name, arguments: args },
+        callOptions?.signal,
+      );
       if ('error' in response) {
-        const err = response.error as { readonly message?: string; readonly data?: Record<string, unknown> };
-        throw new DesktopSkillSessionError('MCP_PROTOCOL_ERROR', err.message ?? 'MCP tool call failed.', err.data);
+        const err = response.error as {
+          readonly message?: string;
+          readonly data?: Record<string, unknown>;
+        };
+        throw new DesktopSkillSessionError(
+          'MCP_PROTOCOL_ERROR',
+          err.message ?? 'MCP tool call failed.',
+          err.data,
+        );
       }
       const result = response.result as {
         readonly isError?: boolean;
@@ -414,7 +460,8 @@ export function createJoyMcpStdioClient(options: {
       const text = result.content?.[0]?.text ?? '{}';
       const payload = JSON.parse(text) as Record<string, unknown>;
       if (result.isError === true) {
-        const errorCode = payload.code === 'REVISION_CONFLICT' ? 'REVISION_CONFLICT' : 'MCP_TOOL_ERROR';
+        const errorCode =
+          payload.code === 'REVISION_CONFLICT' ? 'REVISION_CONFLICT' : 'MCP_TOOL_ERROR';
         throw new DesktopSkillSessionError(
           errorCode,
           typeof payload.message === 'string' ? payload.message : `Tool ${name} failed.`,

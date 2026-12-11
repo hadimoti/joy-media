@@ -64,9 +64,10 @@ export function missingExportClips(
   for (const clip of projectedClips) {
     const occurrenceKey = exportOccurrenceKey(clip.compositionPath, options.ownerRevision);
     const scopedMissing = options.missingByOccurrence?.get(occurrenceKey);
-    const byAsset = scopedMissing === undefined
-      ? sharedByAsset
-      : new Map(scopedMissing.map((entry) => [entry.assetId, entry]));
+    const byAsset =
+      scopedMissing === undefined
+        ? sharedByAsset
+        : new Map(scopedMissing.map((entry) => [entry.assetId, entry]));
     const isIntrinsicText = intrinsicText.get(clip.id) === clip.assetId;
     const visualEntry = isIntrinsicText ? undefined : byAsset.get(clip.assetId);
     const explicitAudioAssetId = audioClipSources[clip.id]?.sourceAssetId;
@@ -96,16 +97,14 @@ export function missingExportOccurrenceKeys(
 ): ReadonlySet<string> {
   return new Set(
     clips
-      .filter((clip) => role === 'visual' ? clip.missingVisualSource : clip.missingAudioSource)
+      .filter((clip) => (role === 'visual' ? clip.missingVisualSource : clip.missingAudioSource))
       .map((clip) => clip.occurrenceKey),
   );
 }
 
-export function filterMissingExportOccurrences<T extends Pick<RootTimelineVideoClip, 'compositionPath'>>(
-  clips: readonly T[],
-  missingKeys: ReadonlySet<string>,
-  ownerRevision: string | undefined,
-): T[] {
+export function filterMissingExportOccurrences<
+  T extends Pick<RootTimelineVideoClip, 'compositionPath'>,
+>(clips: readonly T[], missingKeys: ReadonlySet<string>, ownerRevision: string | undefined): T[] {
   return clips.filter(
     (clip) => !missingKeys.has(exportOccurrenceKey(clip.compositionPath, ownerRevision)),
   );
@@ -131,7 +130,10 @@ export function missingExportAudioClipIds(
 }
 
 /** `hh:mm:ss:ff - hh:mm:ss:ff` for a listed clip, at the project's frame rate. */
-export function formatMissingExportRange(clip: Pick<MissingExportClip, 'startUs' | 'endUs'>, fps: number): string {
+export function formatMissingExportRange(
+  clip: Pick<MissingExportClip, 'startUs' | 'endUs'>,
+  fps: number,
+): string {
   return `${formatMonitorTimecode(clip.startUs, fps)} - ${formatMonitorTimecode(clip.endUs, fps)}`;
 }
 
@@ -175,10 +177,9 @@ export function exportHasVisibleOverlays(input: {
   readonly sampleTimeUs?: (index: number) => number;
 }): boolean {
   for (let index = 0; index < input.frameCount; index += 1) {
-    const timeUs = input.sampleTimeUs?.(index) ?? Math.min(
-      input.durationUs - 1,
-      Math.floor((index * 1_000_000) / input.frameRate),
-    );
+    const timeUs =
+      input.sampleTimeUs?.(index) ??
+      Math.min(input.durationUs - 1, Math.floor((index * 1_000_000) / input.frameRate));
     if (
       exportVisibleObjectsAt(input.project, input.timeline, timeUs, input.hiddenClipIds).some(
         (object) =>

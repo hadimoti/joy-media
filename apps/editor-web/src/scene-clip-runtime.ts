@@ -58,7 +58,9 @@ export function createEditableSceneClipStepper(
   options: { readonly root?: Object3D; readonly activeCameraNodeId?: string | null } = {},
 ): EditableSceneClipStepper {
   if (!validateSceneDocumentV1(sceneDoc)) {
-    throw new RangeError(`Invalid SceneDocumentV1 "${String((sceneDoc as { id?: unknown })?.id)}".`);
+    throw new RangeError(
+      `Invalid SceneDocumentV1 "${String((sceneDoc as { id?: unknown })?.id)}".`,
+    );
   }
 
   const root = options.root ?? new Group();
@@ -70,15 +72,26 @@ export function createEditableSceneClipStepper(
   const createdMaterials: MeshStandardMaterial[] = [];
   const createdSkeletons: Skeleton[] = [];
   const allSkins = [
-    ...(sceneDoc.rigs ?? []).map((r) => ({ meshNodeId: r.meshNodeId, joints: r.joints, weights: r.weights })),
-    ...(sceneDoc.skeletons ?? []).map((s) => ({ meshNodeId: s.meshNodeId, joints: s.joints, weights: s.weights })),
+    ...(sceneDoc.rigs ?? []).map((r) => ({
+      meshNodeId: r.meshNodeId,
+      joints: r.joints,
+      weights: r.weights,
+    })),
+    ...(sceneDoc.skeletons ?? []).map((s) => ({
+      meshNodeId: s.meshNodeId,
+      joints: s.joints,
+      weights: s.weights,
+    })),
   ];
   const skinByMeshNodeId = new Map(allSkins.map((s) => [s.meshNodeId, s]));
 
   const materialCache = new Map<string, MeshStandardMaterial>();
   for (const [matId, mat] of Object.entries(sceneDoc.materials)) {
     const threeMat = new MeshStandardMaterial({
-      color: (Math.round(mat.color[0] * 255) << 16) | (Math.round(mat.color[1] * 255) << 8) | Math.round(mat.color[2] * 255),
+      color:
+        (Math.round(mat.color[0] * 255) << 16) |
+        (Math.round(mat.color[1] * 255) << 8) |
+        Math.round(mat.color[2] * 255),
       metalness: mat.metallicFactor ?? 0,
       roughness: mat.roughnessFactor ?? 1,
       opacity: mat.alpha ?? 1,
@@ -105,7 +118,8 @@ export function createEditableSceneClipStepper(
         if (geomDef.uvs !== undefined) {
           geometry.setAttribute('uv', new Float32BufferAttribute(geomDef.uvs, 2));
         }
-        const hasColors = geomDef.colors !== undefined && geomDef.colors.length === geomDef.positions.length;
+        const hasColors =
+          geomDef.colors !== undefined && geomDef.colors.length === geomDef.positions.length;
         if (hasColors) {
           geometry.setAttribute('color', new Float32BufferAttribute(geomDef.colors!, 3));
         }
@@ -244,16 +258,34 @@ export function createEditableSceneClipStepper(
     for (const [nodeId, nodeState] of Object.entries(result.evaluated.nodes)) {
       const obj = nodeObjects.get(nodeId);
       if (obj === undefined) continue;
-      obj.position.set(nodeState.translation[0], nodeState.translation[1], nodeState.translation[2]);
-      obj.rotation.set(nodeState.rotationEuler[0], nodeState.rotationEuler[1], nodeState.rotationEuler[2], 'XYZ');
+      obj.position.set(
+        nodeState.translation[0],
+        nodeState.translation[1],
+        nodeState.translation[2],
+      );
+      obj.rotation.set(
+        nodeState.rotationEuler[0],
+        nodeState.rotationEuler[1],
+        nodeState.rotationEuler[2],
+        'XYZ',
+      );
       obj.scale.set(nodeState.scale[0], nodeState.scale[1], nodeState.scale[2]);
     }
     for (const [meshNodeId, rig] of Object.entries(result.evaluated.rigs)) {
       for (const [jointId, jointState] of Object.entries(rig.joints)) {
         const bone = jointObjects.get(`${meshNodeId}::${jointId}`);
         if (bone === undefined) continue;
-        bone.position.set(jointState.translation[0], jointState.translation[1], jointState.translation[2]);
-        bone.rotation.set(jointState.rotationEuler[0], jointState.rotationEuler[1], jointState.rotationEuler[2], 'XYZ');
+        bone.position.set(
+          jointState.translation[0],
+          jointState.translation[1],
+          jointState.translation[2],
+        );
+        bone.rotation.set(
+          jointState.rotationEuler[0],
+          jointState.rotationEuler[1],
+          jointState.rotationEuler[2],
+          'XYZ',
+        );
         bone.scale.set(jointState.scale[0], jointState.scale[1], jointState.scale[2]);
       }
     }
@@ -267,13 +299,17 @@ export function createEditableSceneClipStepper(
   return {
     seek(clip, frameIndex, frameRate): boolean {
       const result = evaluateSceneClipAtRationalFrame(sceneDoc, clip, frameIndex, frameRate, {
-        ...(options.activeCameraNodeId === undefined ? {} : { activeCameraNodeId: options.activeCameraNodeId }),
+        ...(options.activeCameraNodeId === undefined
+          ? {}
+          : { activeCameraNodeId: options.activeCameraNodeId }),
       });
       return applyEvaluation(result);
     },
     evaluateFrame(clip, frameIndex, frameRate): SceneClipFrameEvaluationResult {
       const result = evaluateSceneClipAtRationalFrame(sceneDoc, clip, frameIndex, frameRate, {
-        ...(options.activeCameraNodeId === undefined ? {} : { activeCameraNodeId: options.activeCameraNodeId }),
+        ...(options.activeCameraNodeId === undefined
+          ? {}
+          : { activeCameraNodeId: options.activeCameraNodeId }),
       });
       applyEvaluation(result);
       return result;
@@ -342,7 +378,9 @@ export function buildEditableSceneClipInsertion(
     token: input.token,
     ...(input.playbackMode === undefined ? {} : { playbackMode: input.playbackMode }),
     ...(input.loopDurationUs === undefined ? {} : { loopDurationUs: input.loopDurationUs }),
-    ...(input.activeCameraNodeId === undefined ? {} : { activeCameraNodeId: input.activeCameraNodeId }),
+    ...(input.activeCameraNodeId === undefined
+      ? {}
+      : { activeCameraNodeId: input.activeCameraNodeId }),
     ...(input.linkedClipId === undefined ? {} : { linkedClipId: input.linkedClipId }),
     ...(input.take === undefined ? {} : { take: input.take }),
   });
@@ -359,10 +397,7 @@ export function buildEditableSceneClipInsertion(
   };
 }
 
-type SceneSession = Pick<
-  EditorSession,
-  'timelineProject' | 'visualProject' | 'dispatchCompound'
->;
+type SceneSession = Pick<EditorSession, 'timelineProject' | 'visualProject' | 'dispatchCompound'>;
 
 export function addEditableSceneClipWithUndo(
   session: SceneSession,
@@ -398,7 +433,9 @@ export function mutateEditableSceneDocumentWithUndo(
   const cloned = structuredClone(existing);
   const nextScene = options.mutate(cloned);
   if (!validateSceneDocumentV1(nextScene) || nextScene.id !== options.sceneId) {
-    throw new RangeError(`Scene mutation for "${options.sceneId}" produced an invalid SceneDocumentV1.`);
+    throw new RangeError(
+      `Scene mutation for "${options.sceneId}" produced an invalid SceneDocumentV1.`,
+    );
   }
   const nextProject: JoyProjectV1 = {
     ...expectedVisualProject,
@@ -439,7 +476,9 @@ export function updateLinkedSceneClipWithUndo(
   const track = composition?.tracks.find((t) => t.id === current.trackId);
   const timelineClip = track?.clips.find((c) => c.id === options.clipId);
   if (composition === undefined || track === undefined || timelineClip === undefined) {
-    throw new Error(`Timeline clip "${options.clipId}" was not found in composition "${current.compositionId}".`);
+    throw new Error(
+      `Timeline clip "${options.clipId}" was not found in composition "${current.compositionId}".`,
+    );
   }
 
   const nextStartUs = options.patch.startUs ?? timelineClip.startUs;
@@ -494,7 +533,9 @@ export function updateLinkedSceneClipWithUndo(
         : {}),
   };
 
-  const universalItem = expectedVisualProject.universalTimeline?.items.find((i) => i.id === current.id);
+  const universalItem = expectedVisualProject.universalTimeline?.items.find(
+    (i) => i.id === current.id,
+  );
   const nextProjectWithClip: JoyProjectV1 = {
     ...expectedVisualProject,
     updatedAt: new Date().toISOString(),

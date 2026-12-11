@@ -345,58 +345,80 @@ export function AssetLibraryPanel({
           typeof catalog.libraryWitness === 'string' && catalog.libraryWitness.trim().length > 0
             ? catalog.libraryWitness
             : undefined;
-        const nextContext = catalogRoot === undefined || witness === undefined
-          ? undefined
-          : { projectId, root: catalogRoot, witness };
-        const source: AssetLibrarySource = nextContext ??
-          (catalogRoot === undefined ? {} : { root: catalogRoot });
-        const extraRoots = catalogRoot === undefined || !Array.isArray(librarySettings?.additionalDirectories)
-          ? []
-          : [...new Set(librarySettings.additionalDirectories.filter(
-              (root): root is string => typeof root === 'string' && root.trim().length > 0 && root !== catalogRoot,
-            ))];
-        const extraCatalogs = await Promise.all(extraRoots.map(async (directory) => {
-          try {
-            const extra = await withAssetTimelineTimeout(
-              getDesktopAssetLibraryCatalog(directory),
-              'Reading library',
-              3_000,
-            );
-            if (
-              extra.libraryRoot !== directory ||
-              typeof extra.libraryWitness !== 'string' ||
-              extra.libraryWitness.length === 0 ||
-              !Array.isArray(extra.assets)
-            ) return undefined;
-            const validAssets = extra.assets.filter((value): value is BrowserAsset => {
-              if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-              const item = value as Record<string, unknown>;
-              const descriptor = item['descriptor'];
-              if (!descriptor || typeof descriptor !== 'object' || Array.isArray(descriptor)) return false;
-              const mimeType = (descriptor as Record<string, unknown>)['mimeType'];
-              return typeof item['id'] === 'string' && /^joylib-[a-f0-9]{64}$/u.test(item['id']) &&
-                item['sha256'] === item['id'].slice('joylib-'.length) &&
-                (item['kind'] === 'image' || item['kind'] === 'audio' || item['kind'] === 'video') &&
-                typeof item['displayName'] === 'string' && typeof item['projectId'] === 'string' &&
-                Number.isSafeInteger(item['bytes']) && Number(item['bytes']) > 0 &&
-                typeof item['createdAt'] === 'number' && typeof mimeType === 'string' &&
-                mimeType.startsWith(`${String(item['kind'])}/`);
-            });
-            const idCounts = new Map<string, number>();
-            for (const asset of validAssets) idCounts.set(asset.id, (idCounts.get(asset.id) ?? 0) + 1);
-            return {
-              source: { root: directory, witness: extra.libraryWitness },
-              assets: validAssets.filter((asset) => idCounts.get(asset.id) === 1),
-            };
-          } catch {
-            return undefined;
-          }
-        }));
+        const nextContext =
+          catalogRoot === undefined || witness === undefined
+            ? undefined
+            : { projectId, root: catalogRoot, witness };
+        const source: AssetLibrarySource =
+          nextContext ?? (catalogRoot === undefined ? {} : { root: catalogRoot });
+        const extraRoots =
+          catalogRoot === undefined || !Array.isArray(librarySettings?.additionalDirectories)
+            ? []
+            : [
+                ...new Set(
+                  librarySettings.additionalDirectories.filter(
+                    (root): root is string =>
+                      typeof root === 'string' && root.trim().length > 0 && root !== catalogRoot,
+                  ),
+                ),
+              ];
+        const extraCatalogs = await Promise.all(
+          extraRoots.map(async (directory) => {
+            try {
+              const extra = await withAssetTimelineTimeout(
+                getDesktopAssetLibraryCatalog(directory),
+                'Reading library',
+                3_000,
+              );
+              if (
+                extra.libraryRoot !== directory ||
+                typeof extra.libraryWitness !== 'string' ||
+                extra.libraryWitness.length === 0 ||
+                !Array.isArray(extra.assets)
+              )
+                return undefined;
+              const validAssets = extra.assets.filter((value): value is BrowserAsset => {
+                if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+                const item = value as Record<string, unknown>;
+                const descriptor = item['descriptor'];
+                if (!descriptor || typeof descriptor !== 'object' || Array.isArray(descriptor))
+                  return false;
+                const mimeType = (descriptor as Record<string, unknown>)['mimeType'];
+                return (
+                  typeof item['id'] === 'string' &&
+                  /^joylib-[a-f0-9]{64}$/u.test(item['id']) &&
+                  item['sha256'] === item['id'].slice('joylib-'.length) &&
+                  (item['kind'] === 'image' ||
+                    item['kind'] === 'audio' ||
+                    item['kind'] === 'video') &&
+                  typeof item['displayName'] === 'string' &&
+                  typeof item['projectId'] === 'string' &&
+                  Number.isSafeInteger(item['bytes']) &&
+                  Number(item['bytes']) > 0 &&
+                  typeof item['createdAt'] === 'number' &&
+                  typeof mimeType === 'string' &&
+                  mimeType.startsWith(`${String(item['kind'])}/`)
+                );
+              });
+              const idCounts = new Map<string, number>();
+              for (const asset of validAssets)
+                idCounts.set(asset.id, (idCounts.get(asset.id) ?? 0) + 1);
+              return {
+                source: { root: directory, witness: extra.libraryWitness },
+                assets: validAssets.filter((asset) => idCounts.get(asset.id) === 1),
+              };
+            } catch {
+              return undefined;
+            }
+          }),
+        );
         if (requestId !== refreshSeqRef.current) return;
         const missingAdditionalRoot = extraCatalogs.some((entry) => entry === undefined);
         const indexedItems = indexAssetLibraryCatalogs([
           { source, assets },
-          ...extraCatalogs.filter((entry): entry is NonNullable<typeof entry> => entry !== undefined),
+          ...extraCatalogs.filter(
+            (entry): entry is NonNullable<typeof entry> => entry !== undefined,
+          ),
         ]);
         const previousContext = selectionContextRef.current;
         if (
@@ -408,8 +430,8 @@ export function AssetLibraryPanel({
           setSelectedAssetKeys(new Set());
         } else {
           const indexedKeys = new Set(indexedItems.map(assetLibraryItemKey));
-          setSelectedAssetKeys((current) =>
-            new Set([...current].filter((key) => indexedKeys.has(key))),
+          setSelectedAssetKeys(
+            (current) => new Set([...current].filter((key) => indexedKeys.has(key))),
           );
         }
         selectionContextRef.current = nextContext;
@@ -424,7 +446,11 @@ export function AssetLibraryPanel({
           items: indexedItems,
         });
         if (deleteNoticeAtStart === deleteNoticeSeqRef.current)
-          setStatus(missingAdditionalRoot ? 'An additional library is unavailable. Reconnect it and refresh.' : undefined);
+          setStatus(
+            missingAdditionalRoot
+              ? 'An additional library is unavailable. Reconnect it and refresh.'
+              : undefined,
+          );
         // The empty library shows its drop zone, which is the one way in. The
         // import drawer does not open on its own: one empty state, one message.
 
@@ -764,32 +790,35 @@ export function AssetLibraryPanel({
     [client, items, onAddToTimeline, originalAssetCache, projectId],
   );
 
-  const addAdditionalLibraryAsset = useCallback(async (item: AssetLibraryItem) => {
-    const witness = item.source?.witness;
-    if (!witness || onImportFilesToTimeline === undefined) {
-      setStatus('This library item is unavailable. Refresh and try again.');
-      return;
-    }
-    const generation = refreshSeqRef.current;
-    try {
-      setStatus(`Verifying ${item.asset.displayName} from its library…`);
-      if (item.asset.bytes > 32 * 1024 * 1024) {
-        if (onImportLibraryToTimeline === undefined)
-          throw new Error('Native folder import is unavailable.');
-        await onImportLibraryToTimeline(witness, item.asset);
-      } else {
-        const file = await readDesktopLibraryOriginal(witness, item.asset);
-        if (generation !== refreshSeqRef.current) {
-          setStatus('The libraries changed. Refresh and try again.');
-          return;
-        }
-        await onImportFilesToTimeline([file]);
+  const addAdditionalLibraryAsset = useCallback(
+    async (item: AssetLibraryItem) => {
+      const witness = item.source?.witness;
+      if (!witness || onImportFilesToTimeline === undefined) {
+        setStatus('This library item is unavailable. Refresh and try again.');
+        return;
       }
-      setStatus('Import request finished. See project notifications for its result.');
-    } catch (error) {
-      setStatus(`Could not import ${item.asset.displayName}: ${message(error)}`);
-    }
-  }, [onImportFilesToTimeline, onImportLibraryToTimeline]);
+      const generation = refreshSeqRef.current;
+      try {
+        setStatus(`Verifying ${item.asset.displayName} from its library…`);
+        if (item.asset.bytes > 32 * 1024 * 1024) {
+          if (onImportLibraryToTimeline === undefined)
+            throw new Error('Native folder import is unavailable.');
+          await onImportLibraryToTimeline(witness, item.asset);
+        } else {
+          const file = await readDesktopLibraryOriginal(witness, item.asset);
+          if (generation !== refreshSeqRef.current) {
+            setStatus('The libraries changed. Refresh and try again.');
+            return;
+          }
+          await onImportFilesToTimeline([file]);
+        }
+        setStatus('Import request finished. See project notifications for its result.');
+      } catch (error) {
+        setStatus(`Could not import ${item.asset.displayName}: ${message(error)}`);
+      }
+    },
+    [onImportFilesToTimeline, onImportLibraryToTimeline],
+  );
 
   const openPreview = useCallback(
     async (asset: BrowserAsset, assetDerivatives: readonly BrowserDerivative[]) => {
@@ -895,7 +924,9 @@ export function AssetLibraryPanel({
         context.projectId !== projectId
       ) {
         deleteNoticeSeqRef.current += 1;
-        setStatus(libraryIdentityError ?? 'Unable to verify the asset library. Refresh and try again.');
+        setStatus(
+          libraryIdentityError ?? 'Unable to verify the asset library. Refresh and try again.',
+        );
         return;
       }
       const ok = await confirmDialog({
@@ -984,9 +1015,10 @@ export function AssetLibraryPanel({
   }, [libraryRoot, onEditWithAi, selectedAssetKeys, visible]);
 
   const bulkDelete = useCallback(async () => {
-    const targets = visible.filter((item) =>
-      (item.source?.root === undefined || item.source.root === libraryRoot) &&
-      selectedAssetKeys.has(assetLibraryItemKey(item)),
+    const targets = visible.filter(
+      (item) =>
+        (item.source?.root === undefined || item.source.root === libraryRoot) &&
+        selectedAssetKeys.has(assetLibraryItemKey(item)),
     );
     if (targets.length === 0) return;
     const context = catalogContext;
@@ -997,7 +1029,9 @@ export function AssetLibraryPanel({
       context.projectId !== projectId
     ) {
       deleteNoticeSeqRef.current += 1;
-      setStatus(libraryIdentityError ?? 'Unable to verify the asset library. Refresh and try again.');
+      setStatus(
+        libraryIdentityError ?? 'Unable to verify the asset library. Refresh and try again.',
+      );
       return;
     }
     const ok = await confirmDialog({
@@ -1059,19 +1093,30 @@ export function AssetLibraryPanel({
         ? `${LIBRARY_ROOT_CHANGED} Deleted ${summary.removedCount} of ${targets.length} selected media items.`
         : summary.status,
     );
-  }, [catalogContext, client, libraryIdentityError, libraryRoot, projectId, refresh, selectedAssetKeys, visible]);
+  }, [
+    catalogContext,
+    client,
+    libraryIdentityError,
+    libraryRoot,
+    projectId,
+    refresh,
+    selectedAssetKeys,
+    visible,
+  ]);
 
   const visibleKeys = useMemo(
-    () => rendered
-      .filter((item) => item.source?.root === undefined || item.source.root === libraryRoot)
-      .map(assetLibraryItemKey),
+    () =>
+      rendered
+        .filter((item) => item.source?.root === undefined || item.source.root === libraryRoot)
+        .map(assetLibraryItemKey),
     [libraryRoot, rendered],
   );
   const allVisibleSelected =
     visibleKeys.length > 0 && visibleKeys.every((key) => selectedAssetKeys.has(key));
-  const selectedCount = visible.filter((item) =>
-    (item.source?.root === undefined || item.source.root === libraryRoot) &&
-    selectedAssetKeys.has(assetLibraryItemKey(item)),
+  const selectedCount = visible.filter(
+    (item) =>
+      (item.source?.root === undefined || item.source.root === libraryRoot) &&
+      selectedAssetKeys.has(assetLibraryItemKey(item)),
   ).length;
   const outsideResultsCount = selectedAssetKeys.size - selectedCount;
 
@@ -1556,7 +1601,9 @@ export function AssetLibraryPanel({
                     <input
                       type="checkbox"
                       checked={allVisibleSelected}
-                      aria-label={allVisibleSelected ? 'Clear visible selection' : 'Select all visible'}
+                      aria-label={
+                        allVisibleSelected ? 'Clear visible selection' : 'Select all visible'
+                      }
                       onChange={() => {
                         setSelectedAssetKeys((current) => {
                           const next = new Set(current);
@@ -1581,7 +1628,8 @@ export function AssetLibraryPanel({
                   const { asset, derivatives } = item;
                   const itemKey = assetLibraryItemKey(item);
                   const selected = selectedAssetKeys.has(itemKey);
-                  const isAdditional = item.source?.root !== undefined && item.source.root !== libraryRoot;
+                  const isAdditional =
+                    item.source?.root !== undefined && item.source.root !== libraryRoot;
                   const assetCollection = assetCollectionLabel(assetCollectionId(asset));
                   const detailHint = [
                     asset.kind,
@@ -1619,14 +1667,19 @@ export function AssetLibraryPanel({
                           { allowInteractiveTarget: true },
                         );
                       }}
-                      title={isAdditional
-                        ? `${asset.displayName} — ${detailHint}. Additional library: ${item.source?.root}. Use Add to copy the verified original into this project.`
-                        : `${asset.displayName} — ${detailHint}. Drag onto the timeline or Monitor. Ctrl inserts; Alt replaces a clip.`}
+                      title={
+                        isAdditional
+                          ? `${asset.displayName} — ${detailHint}. Additional library: ${item.source?.root}. Use Add to copy the verified original into this project.`
+                          : `${asset.displayName} — ${detailHint}. Drag onto the timeline or Monitor. Ctrl inserts; Alt replaces a clip.`
+                      }
                       // The editor's pointer drag above moves the card; the browser's own image drag
                       // would start first on the thumbnail and drop it as a skipped file.
                       onDragStart={(event) => event.preventDefault()}
                       onClick={(event) => {
-                        if (isAdditional || (event.target as HTMLElement).closest('button, input, label') !== null)
+                        if (
+                          isAdditional ||
+                          (event.target as HTMLElement).closest('button, input, label') !== null
+                        )
                           return;
                         if (asset.kind === 'video' || asset.kind === 'audio') {
                           void openPreview(asset, derivatives);
@@ -1668,7 +1721,10 @@ export function AssetLibraryPanel({
                       <strong className="asset-card-name" title={asset.displayName}>
                         {asset.displayName}
                       </strong>
-                      <span className="asset-card-collection" title={isAdditional ? item.source?.root : assetCollection}>
+                      <span
+                        className="asset-card-collection"
+                        title={isAdditional ? item.source?.root : assetCollection}
+                      >
                         {isAdditional ? `Library: ${item.source?.root}` : assetCollection}
                       </span>
                       <span className="asset-card-meta">
@@ -1688,16 +1744,21 @@ export function AssetLibraryPanel({
                             <AiEffectIcon />
                           </button>
                         )}
-                        {(onAddToTimeline !== undefined || (isAdditional && onImportFilesToTimeline !== undefined)) && (
+                        {(onAddToTimeline !== undefined ||
+                          (isAdditional && onImportFilesToTimeline !== undefined)) && (
                           <button
                             type="button"
                             className="icon-button asset-card-add"
-                            aria-label={isAdditional
-                              ? `Add ${asset.displayName} from ${item.source?.root} to timeline`
-                              : `Add ${asset.displayName} to timeline`}
-                            title={isAdditional
-                              ? 'Copy verified original into this project and add to timeline'
-                              : 'Add to timeline'}
+                            aria-label={
+                              isAdditional
+                                ? `Add ${asset.displayName} from ${item.source?.root} to timeline`
+                                : `Add ${asset.displayName} to timeline`
+                            }
+                            title={
+                              isAdditional
+                                ? 'Copy verified original into this project and add to timeline'
+                                : 'Add to timeline'
+                            }
                             data-guide="Add to timeline"
                             onClick={(event) => {
                               event.stopPropagation();
@@ -1725,16 +1786,18 @@ export function AssetLibraryPanel({
                             onRecover={(file) => void recoverOriginal(asset, file)}
                           />
                         )}
-                        {!isAdditional && <button
-                          type="button"
-                          className="icon-button"
-                          aria-label={`Delete ${asset.displayName}`}
-                          title="Delete"
-                          data-guide="Delete"
-                          onClick={() => void deleteAsset(item)}
-                        >
-                          <TrashIcon />
-                        </button>}
+                        {!isAdditional && (
+                          <button
+                            type="button"
+                            className="icon-button"
+                            aria-label={`Delete ${asset.displayName}`}
+                            title="Delete"
+                            data-guide="Delete"
+                            onClick={() => void deleteAsset(item)}
+                          >
+                            <TrashIcon />
+                          </button>
+                        )}
                       </div>
                     </li>
                   );

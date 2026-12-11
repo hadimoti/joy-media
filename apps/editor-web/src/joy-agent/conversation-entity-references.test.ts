@@ -223,7 +223,9 @@ describe('JOY conversation entity references', () => {
     expect(dupAssets).toHaveLength(2);
     expect(dupAssets.every((candidate) => candidate.duplicateName)).toBe(true);
     expect(dupAssets[0]!.insertText).not.toBe(dupAssets[1]!.insertText);
-    expect(candidates.some((candidate) => candidate.mentionKind === 'clip' && candidate.selected)).toBe(true);
+    expect(
+      candidates.some((candidate) => candidate.mentionKind === 'clip' && candidate.selected),
+    ).toBe(true);
     expect(candidates.some((candidate) => candidate.mentionKind === 'range')).toBe(true);
 
     const active = findActiveJoyAgentMentionQuery('برش @asset:تیزر', 'برش @asset:تیزر'.length);
@@ -238,10 +240,10 @@ describe('JOY conversation entity references', () => {
     );
     expect(inserted.nextText).toContain('@asset[تیزر\u200Cاصلی.mp4#asset-zwnj]');
 
-    const ambiguous = parseAndResolveJoyAgentPromptMentions(
-      'Use @asset[clip.mp4]',
-      { timeline, visual },
-    );
+    const ambiguous = parseAndResolveJoyAgentPromptMentions('Use @asset[clip.mp4]', {
+      timeline,
+      visual,
+    });
     expect(ambiguous.ambiguous).toHaveLength(1);
     expect(ambiguous.ambiguous[0]!.candidates.map((candidate) => candidate.id)).toEqual([
       'asset-dup-1',

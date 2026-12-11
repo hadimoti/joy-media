@@ -19,10 +19,7 @@ import { MCP_PROTOCOL_VERSION } from './mcp-stdio.js';
 const workspaceRoot = fileURLToPath(new URL('../../..', import.meta.url));
 const cliEntrypoint = fileURLToPath(new URL('../bin/joy-media.mjs', import.meta.url));
 
-async function startServer(
-  sandboxDir: string,
-  framing: 'ndjson' | 'content-length' = 'ndjson',
-) {
+async function startServer(sandboxDir: string, framing: 'ndjson' | 'content-length' = 'ndjson') {
   const child = spawn(
     process.execPath,
     [
@@ -312,7 +309,9 @@ describe('built joy-media mcp stdio process', () => {
         }),
       },
     });
-    expect((inspected.fonts as Array<{ family: string }>).some((f) => f.family === 'Vazirmatn Variable')).toBe(true);
+    expect(
+      (inspected.fonts as Array<{ family: string }>).some((f) => f.family === 'Vazirmatn Variable'),
+    ).toBe(true);
 
     // Reject GLB escaping allowedProjectRoots
     serverA.send({
@@ -512,7 +511,9 @@ describe('built joy-media mcp stdio process', () => {
       revision: revAfterUndo,
       scenes: [],
     });
-    expect((afterUndoInspect.clips as Array<{ id: string }>).some((c) => c.id === clipId)).toBe(false);
+    expect((afterUndoInspect.clips as Array<{ id: string }>).some((c) => c.id === clipId)).toBe(
+      false,
+    );
 
     // S5 MCP: confirm strictly 9 tools, geometry capability on joy_capabilities, and fused preset fallback + joy_undo
     serverB.send({ jsonrpc: '2.0', id: 11, method: 'tools/list', params: {} });

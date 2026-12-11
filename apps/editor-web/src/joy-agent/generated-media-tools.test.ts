@@ -597,8 +597,12 @@ describe('generate_media host bridge', () => {
 });
 
 describe('AI-05-T1 own media first (OF-084), local concept retrieval (OM3) & stock acquisition (OF-142)', () => {
-  const pngPayload = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 11, 22, 33, 44]);
-  const mp4Payload = new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32, 9, 8]);
+  const pngPayload = new Uint8Array([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 11, 22, 33, 44,
+  ]);
+  const mp4Payload = new Uint8Array([
+    0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32, 9, 8,
+  ]);
 
   it('OF-084: prioritizes owned local media and licensed offline audio with zero silent paid fallback', async () => {
     const ownedCandidate = assetLibraryItemToSearchCandidate({
@@ -690,7 +694,11 @@ describe('AI-05-T1 own media first (OF-084), local concept retrieval (OM3) & sto
     const motionSamplesFor = (activeStartUs: number, activeEndUs: number) => [
       { timeUs: 500_000, motionScore: 0.0, lumaDelta: 0.0 },
       { timeUs: activeStartUs + 250_000, motionScore: 0.62, lumaDelta: 0.14 },
-      { timeUs: Math.min(activeEndUs - 100_000, activeStartUs + 750_000), motionScore: 0.74, lumaDelta: 0.18 },
+      {
+        timeUs: Math.min(activeEndUs - 100_000, activeStartUs + 750_000),
+        motionScore: 0.74,
+        lumaDelta: 0.18,
+      },
     ];
 
     const clips: readonly LocalConceptClip[] = [
@@ -989,6 +997,10 @@ describe('AI-05-T1 own media first (OF-084), local concept retrieval (OM3) & sto
       },
       fetchImpl: fetchStub,
     });
-    expect(refusedCommunity).toMatchObject({ ok: false, code: 'ENDPOINT_REFUSED', networkCalls: 0 });
+    expect(refusedCommunity).toMatchObject({
+      ok: false,
+      code: 'ENDPOINT_REFUSED',
+      networkCalls: 0,
+    });
   });
 });

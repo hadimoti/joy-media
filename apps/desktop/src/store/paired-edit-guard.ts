@@ -148,9 +148,34 @@ export function validatePairedEditRequest(frame: string, scope: PairedEditScope)
   }
   if (!record(value) || value.version !== 1 || value.projectId !== scope.projectId) return false;
   if (value.verb === 'track-color') {
-    return exact(value, ['version', 'projectId', 'verb', 'expectedRevision', 'requestId', 'compositionId', 'trackId', 'color']) &&
-      validId(value.expectedRevision) && validId(value.requestId) && validId(value.compositionId) && validId(value.trackId) &&
-      typeof value.color === 'string' && ['default', 'violet', 'iris', 'caribbean', 'lavender', 'cerulean', 'forest', 'rose', 'mango'].includes(value.color);
+    return (
+      exact(value, [
+        'version',
+        'projectId',
+        'verb',
+        'expectedRevision',
+        'requestId',
+        'compositionId',
+        'trackId',
+        'color',
+      ]) &&
+      validId(value.expectedRevision) &&
+      validId(value.requestId) &&
+      validId(value.compositionId) &&
+      validId(value.trackId) &&
+      typeof value.color === 'string' &&
+      [
+        'default',
+        'violet',
+        'iris',
+        'caribbean',
+        'lavender',
+        'cerulean',
+        'forest',
+        'rose',
+        'mango',
+      ].includes(value.color)
+    );
   }
   if (value.verb === 'prepare') {
     return (

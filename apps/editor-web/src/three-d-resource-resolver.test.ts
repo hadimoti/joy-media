@@ -97,8 +97,12 @@ describe('SCENE-01-T3: offline project-relative 3D resource resolution, loss rep
   };
 
   it('refuses external URLs, traversal, and cross-project paths while emitting actionable missing-texture loss reports', () => {
-    const labelFile = new File(['png-bytes'], 'project-a/textures/label.png', { type: 'image/png' });
-    const otherProjectFile = new File(['secret'], 'project-b/textures/bump.png', { type: 'image/png' });
+    const labelFile = new File(['png-bytes'], 'project-a/textures/label.png', {
+      type: 'image/png',
+    });
+    const otherProjectFile = new File(['secret'], 'project-b/textures/bump.png', {
+      type: 'image/png',
+    });
     const createObjectUrl = vi.fn((file: Blob) => `blob:${(file as File).name}`);
     const revokeObjectUrl = vi.fn();
 
@@ -185,19 +189,19 @@ describe('SCENE-01-T3: offline project-relative 3D resource resolution, loss rep
       }),
     });
 
-    expect(session.visualProject.sceneDocuments?.['scene-product']?.materials.glass?.normalTexture).toBe(
-      'textures/bump-v2.png',
-    );
+    expect(
+      session.visualProject.sceneDocuments?.['scene-product']?.materials.glass?.normalTexture,
+    ).toBe('textures/bump-v2.png');
     session.undo();
-    expect(session.visualProject.sceneDocuments?.['scene-product']?.materials.glass?.normalTexture).toBe(
-      'textures/bump.png',
-    );
+    expect(
+      session.visualProject.sceneDocuments?.['scene-product']?.materials.glass?.normalTexture,
+    ).toBe('textures/bump.png');
     session.undo();
     expect(session.visualProject.sceneClips?.[inserted.clipId]).toBeUndefined();
     session.redo();
     session.redo();
-    expect(session.visualProject.sceneDocuments?.['scene-product']?.materials.glass?.normalTexture).toBe(
-      'textures/bump-v2.png',
-    );
+    expect(
+      session.visualProject.sceneDocuments?.['scene-product']?.materials.glass?.normalTexture,
+    ).toBe('textures/bump-v2.png');
   });
 });

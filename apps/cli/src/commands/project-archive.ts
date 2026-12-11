@@ -54,7 +54,10 @@ function readKeyFileStrict(keyFilePath: string): string {
     throw new CommandFailure('ARCHIVE_KEY_FILE_MISSING', `Key file does not exist: ${resolved}`);
   }
   if (stat.isSymbolicLink() || !stat.isFile()) {
-    throw new CommandFailure('ARCHIVE_KEY_FILE_INVALID', `Key file must be a non-symlink file: ${resolved}`);
+    throw new CommandFailure(
+      'ARCHIVE_KEY_FILE_INVALID',
+      `Key file must be a non-symlink file: ${resolved}`,
+    );
   }
   const keyText = readFileSync(resolved, 'utf8').trim();
   if (keyText.length === 0) {
@@ -127,7 +130,12 @@ export async function runProjectArchivePack(
     throw usageFailure(usage);
   }
 
-  if (flags.encrypt && flags.keyFile !== undefined && !flags.replace && existsSync(resolve(flags.keyFile))) {
+  if (
+    flags.encrypt &&
+    flags.keyFile !== undefined &&
+    !flags.replace &&
+    existsSync(resolve(flags.keyFile))
+  ) {
     throw new CommandFailure(
       'ARCHIVE_KEY_FILE_EXISTS',
       `Key output file already exists (pass --replace to overwrite): ${resolve(flags.keyFile)}`,
@@ -140,7 +148,10 @@ export async function runProjectArchivePack(
     if (targetProjectId !== undefined) {
       const check = await openProjectFolderDiscover(projectFolder, 'read-only');
       if (!check.ok) {
-        throw new CommandFailure(`PROJECT_FOLDER_${check.code.toUpperCase().replaceAll('-', '_')}`, check.message);
+        throw new CommandFailure(
+          `PROJECT_FOLDER_${check.code.toUpperCase().replaceAll('-', '_')}`,
+          check.message,
+        );
       }
       try {
         if (check.value.projectId !== targetProjectId) {
@@ -154,7 +165,10 @@ export async function runProjectArchivePack(
       }
     }
   } else {
-    const located = locateFolderProject(folderProfile(flags.sqlitePath).catalogPath, targetProjectId!);
+    const located = locateFolderProject(
+      folderProfile(flags.sqlitePath).catalogPath,
+      targetProjectId!,
+    );
     if (located === undefined) {
       throw new CommandFailure(
         'PROJECT_NOT_FOUND',
@@ -307,8 +321,10 @@ export async function runProjectArchiveUnpack(
   }
 
   const willRemix = Boolean(flags.remix || flags.project !== undefined);
-  const previewTargetProjectId = flags.project ?? (flags.remix ? '<generated-uuid>' : inspected.projectId);
-  const previewTitle = flags.name?.trim() || (willRemix ? `${inspected.title} (Copy)` : inspected.title);
+  const previewTargetProjectId =
+    flags.project ?? (flags.remix ? '<generated-uuid>' : inspected.projectId);
+  const previewTitle =
+    flags.name?.trim() || (willRemix ? `${inspected.title} (Copy)` : inspected.title);
 
   if (!flags.apply) {
     const prepared = {
@@ -335,13 +351,16 @@ export async function runProjectArchiveUnpack(
         `Ready to unpack ${inspected.title} (${inspected.entryCount} entries, ${inspected.assetCount} assets) into ${resolve(flags.projectsRoot)}.`,
       );
       logStep('Reviewed archive SHA-256', inspected.archiveDigestSha256);
-      logWarn('Re-run with --apply --expected-archive-digest <sha256> to extract and register the project.');
+      logWarn(
+        'Re-run with --apply --expected-archive-digest <sha256> to extract and register the project.',
+      );
     }
     return 0;
   }
 
   const catalogPath = folderProfile(flags.sqlitePath).catalogPath;
-  const effectiveTargetProjectId = flags.project ?? (willRemix ? randomUUID() : inspected.projectId);
+  const effectiveTargetProjectId =
+    flags.project ?? (willRemix ? randomUUID() : inspected.projectId);
   if (existsSync(catalogPath)) {
     const checkCatalog = new SqliteProjectFolderCatalog(catalogPath, { readOnly: true });
     const rawDb = new DatabaseSync(catalogPath, { readOnly: true });
@@ -384,7 +403,10 @@ export async function runProjectArchiveUnpack(
   try {
     const opened = await openProjectFolder(unpacked.folder, unpacked.projectId, 'read-only');
     if (!opened.ok) {
-      throw new CommandFailure(`PROJECT_FOLDER_${opened.code.toUpperCase().replaceAll('-', '_')}`, opened.message);
+      throw new CommandFailure(
+        `PROJECT_FOLDER_${opened.code.toUpperCase().replaceAll('-', '_')}`,
+        opened.message,
+      );
     }
     let bindingValue;
     try {
@@ -431,8 +453,13 @@ export async function runProjectArchiveUnpack(
   if (json) {
     emitJson(output);
   } else {
-    logSuccess(`Unpacked project ${output.title} (${output.projectId}) to ${c(output.folder, 'bold')}.`);
-    logStep('Verified entries', `${output.entryCount} entries, ${output.assetDigests.length} assets verified.`);
+    logSuccess(
+      `Unpacked project ${output.title} (${output.projectId}) to ${c(output.folder, 'bold')}.`,
+    );
+    logStep(
+      'Verified entries',
+      `${output.entryCount} entries, ${output.assetDigests.length} assets verified.`,
+    );
   }
   return 0;
 }

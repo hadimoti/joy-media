@@ -139,7 +139,9 @@ export function getSpeechEvaluationFixture(language: SpeechLanguage): SpeechEval
     : HUMAN_TIMED_SPEECH_EVAL_FIXTURES['en-US'];
 }
 
-export function getSpeechEvaluationThresholds(language: SpeechLanguage): SpeechEvaluationThresholds {
+export function getSpeechEvaluationThresholds(
+  language: SpeechLanguage,
+): SpeechEvaluationThresholds {
   return language === 'fa-IR'
     ? SPEECH_EVALUATION_THRESHOLDS['fa-IR']
     : SPEECH_EVALUATION_THRESHOLDS['en-US'];
@@ -168,7 +170,7 @@ export function buildEvaluationReferenceWav(fixture: SpeechEvaluationFixture): B
   for (const [wordIndex, word] of fixture.words.entries()) {
     const startSample = Math.max(0, Math.floor((word.startUs * sampleRate) / 1_000_000));
     const endSample = Math.min(totalSamples, Math.ceil((word.endUs * sampleRate) / 1_000_000));
-    const freqHz = 220 + ((wordIndex % 5) * 45);
+    const freqHz = 220 + (wordIndex % 5) * 45;
     for (let sample = startSample; sample < endSample; sample += 1) {
       const value = Math.round(9000 * Math.sin((2 * Math.PI * freqHz * sample) / sampleRate));
       buffer.writeInt16LE(value, 44 + sample * 2);
@@ -302,7 +304,10 @@ export async function transcribeWithConfiguredApi(
   try {
     payload = JSON.parse(rawText);
   } catch {
-    throw new SpeechWorkerError('INVALID_OUTPUT', 'Configured speech transcription did not return valid JSON');
+    throw new SpeechWorkerError(
+      'INVALID_OUTPUT',
+      'Configured speech transcription did not return valid JSON',
+    );
   }
 
   const normalized = normalizeConfiguredSttResponse(
@@ -389,7 +394,10 @@ function normalizeConfiguredSttResponse(
       startUs = Math.round(wordObj['start'] * 1_000_000);
       endUs = Math.round(wordObj['end'] * 1_000_000);
     } else {
-      throw new SpeechWorkerError('INVALID_OUTPUT', 'Configured STT word lacks valid timing bounds');
+      throw new SpeechWorkerError(
+        'INVALID_OUTPUT',
+        'Configured STT word lacks valid timing bounds',
+      );
     }
     if (startUs < previousEndUs && previousEndUs - startUs <= 100_000 && endUs > previousEndUs) {
       startUs = previousEndUs;
@@ -402,7 +410,10 @@ function normalizeConfiguredSttResponse(
       startUs < previousEndUs ||
       startUs > maxDurationUs + 500_000
     ) {
-      throw new SpeechWorkerError('INVALID_OUTPUT', 'Configured STT returned out-of-range word timing');
+      throw new SpeechWorkerError(
+        'INVALID_OUTPUT',
+        'Configured STT returned out-of-range word timing',
+      );
     }
     const confidence =
       typeof wordObj['confidence'] === 'number' &&
@@ -539,7 +550,11 @@ export function buildSpeechCaptionDocument(options: {
 }
 
 /** Read an ordinary non-symlink file via O_NOFOLLOW within a strict byte limit. */
-export function readBoundedRegularFile(filePath: string, maxBytes: number, label = 'Input file'): Buffer {
+export function readBoundedRegularFile(
+  filePath: string,
+  maxBytes: number,
+  label = 'Input file',
+): Buffer {
   const resolved = resolve(filePath);
   let before: BigIntStats;
   try {
@@ -611,13 +626,18 @@ export function hasStoredOperationReceipt(
   try {
     db.exec('PRAGMA busy_timeout = 5000');
     const exists =
-      db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'project_head_receipts'").get() !==
-      undefined;
+      db
+        .prepare(
+          "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'project_head_receipts'",
+        )
+        .get() !== undefined;
     if (!exists) return false;
     const keyDigest = createHash('sha256').update(requestKey, 'utf8').digest('hex');
     return (
       db
-        .prepare('SELECT 1 FROM project_head_receipts WHERE project_id = ? AND request_key_digest = ?')
+        .prepare(
+          'SELECT 1 FROM project_head_receipts WHERE project_id = ? AND request_key_digest = ?',
+        )
         .get(projectId, keyDigest) !== undefined
     );
   } finally {
@@ -658,7 +678,10 @@ export function commitSpeechCaptionTrack(options: {
   }
   const head = readSavedProjectHead(options.databasePath, options.projectId);
   if (head === undefined) {
-    throw new SpeechWorkerError('SOURCE_UNAVAILABLE', `Project '${options.projectId}' was not found`);
+    throw new SpeechWorkerError(
+      'SOURCE_UNAVAILABLE',
+      `Project '${options.projectId}' was not found`,
+    );
   }
 
   const visual = head.bundle.visual;
@@ -752,14 +775,17 @@ export function commitSpeechCaptionTrack(options: {
     );
   }
 
-  let visualTrack = options.trackId !== undefined
-    ? root.tracks.find((candidate) => candidate.id === options.trackId)
-    : root.tracks.find(
-        (candidate) =>
-          candidate.kind === 'caption' &&
-          !candidate.locked &&
-          !candidate.clips.some((clip) => clipStartUs < clip.startUs + clip.durationUs && clip.startUs < durationUs),
-      );
+  let visualTrack =
+    options.trackId !== undefined
+      ? root.tracks.find((candidate) => candidate.id === options.trackId)
+      : root.tracks.find(
+          (candidate) =>
+            candidate.kind === 'caption' &&
+            !candidate.locked &&
+            !candidate.clips.some(
+              (clip) => clipStartUs < clip.startUs + clip.durationUs && clip.startUs < durationUs,
+            ),
+        );
   let nextVisualTracks = root.tracks;
   if (visualTrack === undefined) {
     const usedIds = new Set(root.tracks.map((track) => track.id));
@@ -789,7 +815,10 @@ export function commitSpeechCaptionTrack(options: {
       );
     }
     if (visualTrack.locked) {
-      throw new SpeechWorkerError('INCOMPATIBLE_REQUEST', `Caption track '${visualTrack.id}' is locked`);
+      throw new SpeechWorkerError(
+        'INCOMPATIBLE_REQUEST',
+        `Caption track '${visualTrack.id}' is locked`,
+      );
     }
     if (
       visualTrack.clips.some(
@@ -928,12 +957,14 @@ export interface SpeechEvaluationReport {
   };
   readonly thresholds: SpeechEvaluationThresholds;
   readonly metrics?: SpeechEvaluationMetrics | undefined;
-  readonly checks?: {
-    readonly werPassed: boolean;
-    readonly meanEdgePassed: boolean;
-    readonly peakEdgePassed: boolean;
-    readonly zwnjPassed: boolean;
-  } | undefined;
+  readonly checks?:
+    | {
+        readonly werPassed: boolean;
+        readonly meanEdgePassed: boolean;
+        readonly peakEdgePassed: boolean;
+        readonly zwnjPassed: boolean;
+      }
+    | undefined;
   readonly passed: boolean;
   readonly telemetry: {
     readonly wallTimeMs: number;
@@ -1048,13 +1079,19 @@ export function evaluateTranscriptionAgainstReference(options: {
       ? hypTokens.length === 0
         ? 0
         : 1
-      : roundMetric((alignmentStrict.substitutions + alignmentStrict.deletions + alignmentStrict.insertions) / n);
+      : roundMetric(
+          (alignmentStrict.substitutions + alignmentStrict.deletions + alignmentStrict.insertions) /
+            n,
+        );
   const werIgnoringZwnj =
     n === 0
       ? hypTokens.length === 0
         ? 0
         : 1
-      : roundMetric((alignmentNoZwnj.substitutions + alignmentNoZwnj.deletions + alignmentNoZwnj.insertions) / n);
+      : roundMetric(
+          (alignmentNoZwnj.substitutions + alignmentNoZwnj.deletions + alignmentNoZwnj.insertions) /
+            n,
+        );
 
   const startErrorsMs: number[] = [];
   const endErrorsMs: number[] = [];
@@ -1063,7 +1100,9 @@ export function evaluateTranscriptionAgainstReference(options: {
   for (const [refIdx, refItem] of refTokens.entries()) {
     if (refItem.norm.includes(ZWNJ)) {
       zwnjExpectedTokens += 1;
-      const pairedHypIdx = alignmentStrict.matchedPairs.find((pair) => pair.refIndex === refIdx)?.hypIndex;
+      const pairedHypIdx = alignmentStrict.matchedPairs.find(
+        (pair) => pair.refIndex === refIdx,
+      )?.hypIndex;
       if (pairedHypIdx !== undefined && hypTokens[pairedHypIdx]!.norm.includes(ZWNJ)) {
         zwnjPreservedTokens += 1;
       }
@@ -1082,18 +1121,24 @@ export function evaluateTranscriptionAgainstReference(options: {
   const allEdgeErrorsMs = [...startErrorsMs, ...endErrorsMs];
   const meanStartEdgeErrorMs =
     startErrorsMs.length === 0 ? 0 : roundMetric(sum(startErrorsMs) / startErrorsMs.length);
-  const maxStartEdgeErrorMs = startErrorsMs.length === 0 ? 0 : roundMetric(Math.max(...startErrorsMs));
+  const maxStartEdgeErrorMs =
+    startErrorsMs.length === 0 ? 0 : roundMetric(Math.max(...startErrorsMs));
   const meanEndEdgeErrorMs =
     endErrorsMs.length === 0 ? 0 : roundMetric(sum(endErrorsMs) / endErrorsMs.length);
   const maxEndEdgeErrorMs = endErrorsMs.length === 0 ? 0 : roundMetric(Math.max(...endErrorsMs));
   const meanEdgeErrorMs =
     allEdgeErrorsMs.length === 0 ? 0 : roundMetric(sum(allEdgeErrorsMs) / allEdgeErrorsMs.length);
-  const maxEdgeErrorMs = allEdgeErrorsMs.length === 0 ? 0 : roundMetric(Math.max(...allEdgeErrorsMs));
+  const maxEdgeErrorMs =
+    allEdgeErrorsMs.length === 0 ? 0 : roundMetric(Math.max(...allEdgeErrorsMs));
 
   const thresholds = getSpeechEvaluationThresholds(options.fixture.language);
   const werPassed = wer <= thresholds.maxWer;
-  const meanEdgePassed = alignedEdgeValid(alignmentStrict.matchedPairs.length, n) && meanEdgeErrorMs <= thresholds.maxMeanEdgeErrorMs;
-  const peakEdgePassed = alignedEdgeValid(alignmentStrict.matchedPairs.length, n) && maxEdgeErrorMs <= thresholds.maxPeakEdgeErrorMs;
+  const meanEdgePassed =
+    alignedEdgeValid(alignmentStrict.matchedPairs.length, n) &&
+    meanEdgeErrorMs <= thresholds.maxMeanEdgeErrorMs;
+  const peakEdgePassed =
+    alignedEdgeValid(alignmentStrict.matchedPairs.length, n) &&
+    maxEdgeErrorMs <= thresholds.maxPeakEdgeErrorMs;
   const zwnjPassed = zwnjPreservationRate >= thresholds.minZwnjPreservationRate;
   const passed = werPassed && meanEdgePassed && peakEdgePassed && zwnjPassed;
 
@@ -1177,12 +1222,19 @@ export function loadEvaluationInputFile(
   readonly hypothesisWords?: readonly TimedReferenceWord[] | undefined;
   readonly audioPath?: string | undefined;
 } {
-  const rawBytes = readBoundedRegularFile(inputPath, CONFIGURED_STT_MAX_BYTES, 'Evaluation input file');
+  const rawBytes = readBoundedRegularFile(
+    inputPath,
+    CONFIGURED_STT_MAX_BYTES,
+    'Evaluation input file',
+  );
   let raw: unknown;
   try {
     raw = JSON.parse(rawBytes.toString('utf8')) as unknown;
   } catch {
-    throw new SpeechWorkerError('INCOMPATIBLE_REQUEST', 'Evaluation input must be valid UTF-8 JSON');
+    throw new SpeechWorkerError(
+      'INCOMPATIBLE_REQUEST',
+      'Evaluation input must be valid UTF-8 JSON',
+    );
   }
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
     throw new SpeechWorkerError('INCOMPATIBLE_REQUEST', 'Evaluation input JSON must be an object');
@@ -1518,7 +1570,8 @@ function readStoredOperationReceipt(
         | undefined;
       if (retired !== undefined) {
         if (
-          (lookup.expectedRevision !== undefined && retired.base_revision !== lookup.expectedRevision) ||
+          (lookup.expectedRevision !== undefined &&
+            retired.base_revision !== lookup.expectedRevision) ||
           retired.policy_digest_hash !== policyHash ||
           retired.operation_digest_hash !== opHash
         ) {

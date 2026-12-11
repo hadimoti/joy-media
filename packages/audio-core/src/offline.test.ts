@@ -27,35 +27,72 @@ describe('offline audio renderer', () => {
   };
 
   describe('root frame PCM placement', () => {
-    it.each([1, 2] as const)('mixes legacy and prepared clips in %i-channel output across unaligned ranges', (channels) => {
-      const legacy = new Float32Array([0.125, 0.25, 0.375, 0.5, 0.625]);
-      const left = new Float32Array([1, 2, 3]);
-      const right = new Float32Array([-1, -2, -3]);
-      const clips: AudioClipRenderSpec[] = [
-        { clipId: 'legacy', samples: legacy, channelData: [legacy, legacy], startUs: 375_000, config: defaultClipConfig, effects: [] },
-        { clipId: 'projected', samples: left, channelData: [left, right], startUs: 999_999,
-          rootFrame: { firstFrame: 2, sampleRate: 4 }, config: defaultClipConfig, effects: [] },
-      ];
-      const config: OfflineRenderConfig = { sampleRate: 4, channels, startUs: 125_000, endUs: 1_125_000 };
-      const result = renderOfflineAudio(clips, [], config);
-      const expectedLeft = [0, 0.125, 1.25, 2.375];
-      const expectedRight = [0, 0.125, -0.75, -1.625];
-      for (let i = 0; i < 4; i++) {
-        expect(result.channelData[0]![i]).toBeCloseTo(expectedLeft[i]!);
-        if (channels === 2) expect(result.channelData[1]![i]).toBeCloseTo(expectedRight[i]!);
-      }
-      const later = renderOfflineAudio(clips, [], { ...config, startUs: 625_000, endUs: 1_625_000 });
-      // The projected interval is [2, 5); the second range starts at frame 2.
-      expect(later.channelData[0]![0]).toBeCloseTo(1.25);
-      expect(later.channelData[0]![2]).toBeCloseTo(3.5);
-      expect(later.channelData[0]![3]).toBeCloseTo(0.625);
-    });
+    it.each([1, 2] as const)(
+      'mixes legacy and prepared clips in %i-channel output across unaligned ranges',
+      (channels) => {
+        const legacy = new Float32Array([0.125, 0.25, 0.375, 0.5, 0.625]);
+        const left = new Float32Array([1, 2, 3]);
+        const right = new Float32Array([-1, -2, -3]);
+        const clips: AudioClipRenderSpec[] = [
+          {
+            clipId: 'legacy',
+            samples: legacy,
+            channelData: [legacy, legacy],
+            startUs: 375_000,
+            config: defaultClipConfig,
+            effects: [],
+          },
+          {
+            clipId: 'projected',
+            samples: left,
+            channelData: [left, right],
+            startUs: 999_999,
+            rootFrame: { firstFrame: 2, sampleRate: 4 },
+            config: defaultClipConfig,
+            effects: [],
+          },
+        ];
+        const config: OfflineRenderConfig = {
+          sampleRate: 4,
+          channels,
+          startUs: 125_000,
+          endUs: 1_125_000,
+        };
+        const result = renderOfflineAudio(clips, [], config);
+        const expectedLeft = [0, 0.125, 1.25, 2.375];
+        const expectedRight = [0, 0.125, -0.75, -1.625];
+        for (let i = 0; i < 4; i++) {
+          expect(result.channelData[0]![i]).toBeCloseTo(expectedLeft[i]!);
+          if (channels === 2) expect(result.channelData[1]![i]).toBeCloseTo(expectedRight[i]!);
+        }
+        const later = renderOfflineAudio(clips, [], {
+          ...config,
+          startUs: 625_000,
+          endUs: 1_625_000,
+        });
+        // The projected interval is [2, 5); the second range starts at frame 2.
+        expect(later.channelData[0]![0]).toBeCloseTo(1.25);
+        expect(later.channelData[0]![2]).toBeCloseTo(3.5);
+        expect(later.channelData[0]![3]).toBeCloseTo(0.625);
+      },
+    );
 
     it.each([8_000, 44_100, 48_000])('uses exact integer root frames at %i Hz', (sampleRate) => {
       const samples = new Float32Array([0.25, 0.5]);
-      const clip: AudioClipRenderSpec = { clipId: 'projected', samples, startUs: 0,
-        rootFrame: { firstFrame: sampleRate + 1, sampleRate }, config: defaultClipConfig, effects: [] };
-      const result = renderOfflineAudio([clip], [], { sampleRate, channels: 1, startUs: 1_000_001, endUs: 1_001_001 });
+      const clip: AudioClipRenderSpec = {
+        clipId: 'projected',
+        samples,
+        startUs: 0,
+        rootFrame: { firstFrame: sampleRate + 1, sampleRate },
+        config: defaultClipConfig,
+        effects: [],
+      };
+      const result = renderOfflineAudio([clip], [], {
+        sampleRate,
+        channels: 1,
+        startUs: 1_000_001,
+        endUs: 1_001_001,
+      });
       expect(result.samples[0]).toBe(0);
       expect(result.samples[1]).toBeCloseTo(0.25);
       expect(result.samples[2]).toBeCloseTo(0.5);
@@ -64,22 +101,68 @@ describe('offline audio renderer', () => {
 
     it('rejects mismatched rates, unaligned channels and unsafe frame metadata', () => {
       const samples = new Float32Array([0.25, 0.5]);
-      const clip: AudioClipRenderSpec = { clipId: 'projected', samples, startUs: 0,
-        rootFrame: { firstFrame: 0, sampleRate: 4 }, config: defaultClipConfig, effects: [] };
+      const clip: AudioClipRenderSpec = {
+        clipId: 'projected',
+        samples,
+        startUs: 0,
+        rootFrame: { firstFrame: 0, sampleRate: 4 },
+        config: defaultClipConfig,
+        effects: [],
+      };
       for (const channels of [1, 2] as const) {
-        const config: OfflineRenderConfig = { sampleRate: 4, channels, startUs: 0, endUs: 1_000_000 };
-        expect(() => renderOfflineAudio([{ ...clip, rootFrame: { firstFrame: 0, sampleRate: 8 } }], [], config)).toThrow(/placement/i);
-        expect(() => renderOfflineAudio([{ ...clip, rootFrame: { firstFrame: Number.MAX_SAFE_INTEGER + 1, sampleRate: 4 } }], [], config)).toThrow(/placement/i);
-        expect(() => renderOfflineAudio([{ ...clip, rootFrame: { firstFrame: Number.MAX_SAFE_INTEGER, sampleRate: 4 } }], [], config)).toThrow(/placement/i);
-        expect(() => renderOfflineAudio([{ ...clip, channelData: [samples, new Float32Array(1)] }], [], config)).toThrow(/aligned/i);
+        const config: OfflineRenderConfig = {
+          sampleRate: 4,
+          channels,
+          startUs: 0,
+          endUs: 1_000_000,
+        };
+        expect(() =>
+          renderOfflineAudio(
+            [{ ...clip, rootFrame: { firstFrame: 0, sampleRate: 8 } }],
+            [],
+            config,
+          ),
+        ).toThrow(/placement/i);
+        expect(() =>
+          renderOfflineAudio(
+            [{ ...clip, rootFrame: { firstFrame: Number.MAX_SAFE_INTEGER + 1, sampleRate: 4 } }],
+            [],
+            config,
+          ),
+        ).toThrow(/placement/i);
+        expect(() =>
+          renderOfflineAudio(
+            [{ ...clip, rootFrame: { firstFrame: Number.MAX_SAFE_INTEGER, sampleRate: 4 } }],
+            [],
+            config,
+          ),
+        ).toThrow(/placement/i);
+        expect(() =>
+          renderOfflineAudio(
+            [{ ...clip, channelData: [samples, new Float32Array(1)] }],
+            [],
+            config,
+          ),
+        ).toThrow(/aligned/i);
       }
     });
 
     it('uses floor for a range beginning before root time zero', () => {
       const samples = new Float32Array([0.5]);
-      const clip: AudioClipRenderSpec = { clipId: 'projected', samples, startUs: 0,
-        rootFrame: { firstFrame: 0, sampleRate: 4 }, config: defaultClipConfig, effects: [] };
-      const result = renderOfflineAudio([clip], [], { sampleRate: 4, channels: 1, startUs: -125_000, endUs: 625_000 });
+      const clip: AudioClipRenderSpec = {
+        clipId: 'projected',
+        samples,
+        startUs: 0,
+        rootFrame: { firstFrame: 0, sampleRate: 4 },
+        config: defaultClipConfig,
+        effects: [],
+      };
+      const result = renderOfflineAudio([clip], [], {
+        sampleRate: 4,
+        channels: 1,
+        startUs: -125_000,
+        endUs: 625_000,
+      });
       expect([...result.samples]).toEqual([0, 0.5, 0]);
     });
   });
@@ -123,12 +206,14 @@ describe('offline audio renderer', () => {
         const sourceLeft = new Float32Array(left);
         const sourceRight = new Float32Array(right);
         const result = renderOfflineAudio(
-          [{
-            ...clip,
-            samples: sourceLeft,
-            channelData: [sourceLeft, sourceRight],
-            config: { ...clip.config, gain: 0.5 },
-          }],
+          [
+            {
+              ...clip,
+              samples: sourceLeft,
+              channelData: [sourceLeft, sourceRight],
+              config: { ...clip.config, gain: 0.5 },
+            },
+          ],
           [],
           { ...config, startUs: 1 },
         );
@@ -144,12 +229,14 @@ describe('offline audio renderer', () => {
       const left = new Float32Array([2, 0.5, 0.25, 0.25]);
       const right = new Float32Array([1, 0.25, 2, 0.125]);
       const result = renderOfflineAudio(
-        [{
-          ...clip,
-          samples: left,
-          channelData: [left, right],
-          effects: [{ kind: 'limiter', ceiling: 0, releaseUs: 10 }],
-        }],
+        [
+          {
+            ...clip,
+            samples: left,
+            channelData: [left, right],
+            effects: [{ kind: 'limiter', ceiling: 0, releaseUs: 10 }],
+          },
+        ],
         [],
         config,
       );
@@ -756,19 +843,39 @@ describe('offline audio renderer', () => {
         effects: [],
       }));
       const dialogue = {
-        id: 'dialogue', name: 'Dialogue', gain: 0.5, pan: 0, mute: false, solo: false,
-        inputs: ['one', 'two'], track: { compositionId: 'root', trackId: 'dialogue' },
+        id: 'dialogue',
+        name: 'Dialogue',
+        gain: 0.5,
+        pan: 0,
+        mute: false,
+        solo: false,
+        inputs: ['one', 'two'],
+        track: { compositionId: 'root', trackId: 'dialogue' },
       };
-      const master = { id: 'master', name: 'Master', gain: 0.5, pan: 0, mute: false, solo: false, inputs: [] };
+      const master = {
+        id: 'master',
+        name: 'Master',
+        gain: 0.5,
+        pan: 0,
+        mute: false,
+        solo: false,
+        inputs: [],
+      };
       const config: OfflineRenderConfig = {
-        sampleRate, channels: 2, startUs: 0, endUs: 1_000_000,
+        sampleRate,
+        channels: 2,
+        startUs: 0,
+        endUs: 1_000_000,
       };
       const base = renderOfflineAudio(clips, [master, dialogue], config);
       const processed = renderOfflineAudio(clips, [master, dialogue], {
         ...config,
-        busEffects: new Map([['dialogue', [
-          { kind: 'eq', bands: [{ frequency: 1000, gain: 6, q: 1, type: 'peaking' }] },
-        ]]]),
+        busEffects: new Map([
+          [
+            'dialogue',
+            [{ kind: 'eq', bands: [{ frequency: 1000, gain: 6, q: 1, type: 'peaking' }] }],
+          ],
+        ]),
       });
       expect(processed.peakLevel).toBeGreaterThan(base.peakLevel + 4);
     });

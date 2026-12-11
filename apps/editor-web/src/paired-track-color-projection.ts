@@ -22,7 +22,8 @@ export function preparePairedTrackColor(
   if (session.canRedo || (input.color !== 'default' && !isTimelineTrackLabelColor(input.color)))
     return undefined;
   const current = readCompleteEditorSessionBundle(session);
-  if (current === undefined || JSON.stringify(current) !== JSON.stringify(reviewed)) return undefined;
+  if (current === undefined || JSON.stringify(current) !== JSON.stringify(reviewed))
+    return undefined;
   const base = structuredClone(current);
   const command: SpikeCommand = {
     type: 'timeline.setTrackLabelColor',
@@ -44,7 +45,9 @@ export function preparePairedTrackColor(
       if (target === 'unsupported') return undefined;
       const before = JSON.stringify(local);
       const revision = session.projectRevisionId;
-      const isCurrent = () => !session.canRedo && session.projectRevisionId === revision &&
+      const isCurrent = () =>
+        !session.canRedo &&
+        session.projectRevisionId === revision &&
         JSON.stringify(readCompleteEditorSessionBundle(session)) === before;
       if (target === 'conflict') return { kind: 'conflict' as const, isCurrent };
       const expected = projectCommandBundle(local, command);
@@ -55,16 +58,19 @@ export function preparePairedTrackColor(
         apply() {
           if (!this.isCurrent()) return undefined;
           if (expected.visual === local.visual) session.dispatchTimeline(transaction);
-          else session.dispatchCompound(transaction.label, {
-            expectedVisualProject: local.visual,
-            timeline: transaction,
-            document: expected.visual,
-          });
+          else
+            session.dispatchCompound(transaction.label, {
+              expectedVisualProject: local.visual,
+              timeline: transaction,
+              document: expected.visual,
+            });
           const appliedRevision = session.projectRevisionId;
           const applied = JSON.stringify(expected);
-          const isCurrent = () => session.projectRevisionId === appliedRevision &&
+          const isCurrent = () =>
+            session.projectRevisionId === appliedRevision &&
             JSON.stringify(readCompleteEditorSessionBundle(session)) === applied;
-          if (!isCurrent()) throw new Error('Projected track color does not match its expected draft.');
+          if (!isCurrent())
+            throw new Error('Projected track color does not match its expected draft.');
           projection.onProjected();
           return isCurrent;
         },
@@ -80,26 +86,35 @@ function assessTrackColorTarget(
   input: TrackColorInput,
 ): 'unchanged' | 'conflict' | 'unsupported' {
   const tracks = (bundle: ProjectDocumentBundle) =>
-    bundle.timeline.compositions[input.compositionId]?.tracks.filter(track => track.id === input.trackId) ?? [];
+    bundle.timeline.compositions[input.compositionId]?.tracks.filter(
+      (track) => track.id === input.trackId,
+    ) ?? [];
   const rows = (bundle: ProjectDocumentBundle) =>
-    bundle.visual.timelineTrackDeck?.rows.filter(row =>
-      row.compositionId === input.compositionId && row.trackId === input.trackId) ?? [];
+    bundle.visual.timelineTrackDeck?.rows.filter(
+      (row) => row.compositionId === input.compositionId && row.trackId === input.trackId,
+    ) ?? [];
   const beforeTracks = tracks(base);
   const localTracks = tracks(local);
   const beforeRows = rows(base);
   const localRows = rows(local);
-  if (beforeTracks.length !== 1 || localTracks.length !== 1 ||
-      beforeRows.length > 1 || localRows.length > 1 ||
-      (beforeRows.length === 1 && localRows.length !== 1) ||
-      (beforeRows.length === 1 && beforeRows[0]!.labelColor !== beforeTracks[0]!.labelColor) ||
-      (localRows.length === 1 && localRows[0]!.labelColor !== localTracks[0]!.labelColor) ||
-      withoutColor(beforeTracks[0]!) !== withoutColor(localTracks[0]!) ||
-      (beforeRows.length === 1 && withoutColor(beforeRows[0]!) !== withoutColor(localRows[0]!)))
+  if (
+    beforeTracks.length !== 1 ||
+    localTracks.length !== 1 ||
+    beforeRows.length > 1 ||
+    localRows.length > 1 ||
+    (beforeRows.length === 1 && localRows.length !== 1) ||
+    (beforeRows.length === 1 && beforeRows[0]!.labelColor !== beforeTracks[0]!.labelColor) ||
+    (localRows.length === 1 && localRows[0]!.labelColor !== localTracks[0]!.labelColor) ||
+    withoutColor(beforeTracks[0]!) !== withoutColor(localTracks[0]!) ||
+    (beforeRows.length === 1 && withoutColor(beforeRows[0]!) !== withoutColor(localRows[0]!))
+  )
     return 'unsupported';
   if (beforeTracks[0]!.labelColor !== localTracks[0]!.labelColor) return 'conflict';
   if (beforeRows.length !== localRows.length) return 'unsupported';
   return JSON.stringify(beforeTracks[0]) === JSON.stringify(localTracks[0]) &&
-    JSON.stringify(beforeRows[0]) === JSON.stringify(localRows[0]) ? 'unchanged' : 'unsupported';
+    JSON.stringify(beforeRows[0]) === JSON.stringify(localRows[0])
+    ? 'unchanged'
+    : 'unsupported';
 }
 
 function withoutColor(value: object): string {

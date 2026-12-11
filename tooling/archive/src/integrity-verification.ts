@@ -1,10 +1,5 @@
 import { ArchiveEntryNames, isPortableArchiveEntryName } from './archive-entry-path.js';
-import {
-  sha256Hex,
-  verifyManifest,
-  type ArchiveEntry,
-  type ArchiveManifest,
-} from './manifest.js';
+import { sha256Hex, verifyManifest, type ArchiveEntry, type ArchiveManifest } from './manifest.js';
 
 /**
  * No-data-loss verification (JOY Media desktop migration, wave 6). Run this after export,
@@ -58,10 +53,12 @@ function hasSqliteMagicHeader(bytes: Uint8Array): boolean {
   if (bytes.byteLength < SQLITE_HEADER_PREFIX.byteLength) {
     return false;
   }
-  return Buffer.compare(
-    Buffer.from(bytes.subarray(0, SQLITE_HEADER_PREFIX.byteLength)),
-    SQLITE_HEADER_PREFIX,
-  ) === 0;
+  return (
+    Buffer.compare(
+      Buffer.from(bytes.subarray(0, SQLITE_HEADER_PREFIX.byteLength)),
+      SQLITE_HEADER_PREFIX,
+    ) === 0
+  );
 }
 
 export function verifyNoDataLoss(
@@ -94,7 +91,9 @@ export function verifyProjectArchiveSnapshotIntegrity(
 ): ProjectSnapshotIntegrityCheck {
   const issues: string[] = [];
   if (snapshotIntegrity.formatVersion !== 1) {
-    issues.push(`unsupported snapshotIntegrity formatVersion: ${String(snapshotIntegrity.formatVersion)}`);
+    issues.push(
+      `unsupported snapshotIntegrity formatVersion: ${String(snapshotIntegrity.formatVersion)}`,
+    );
   }
   if (snapshotIntegrity.projectId.trim().length === 0) {
     issues.push('snapshotIntegrity.projectId must not be empty');
@@ -137,7 +136,9 @@ export function verifyProjectArchiveSnapshotIntegrity(
       issues.push(`project database SHA-256 mismatch for ${snapshotIntegrity.projectSqliteEntry}`);
     }
     if (!hasSqliteMagicHeader(projectDbEntry.bytes)) {
-      issues.push(`project database header is not valid SQLite: ${snapshotIntegrity.projectSqliteEntry}`);
+      issues.push(
+        `project database header is not valid SQLite: ${snapshotIntegrity.projectSqliteEntry}`,
+      );
     }
   }
 
@@ -149,7 +150,9 @@ export function verifyProjectArchiveSnapshotIntegrity(
       issues.push(`anchor database SHA-256 mismatch for ${snapshotIntegrity.anchorSqliteEntry}`);
     }
     if (!hasSqliteMagicHeader(anchorDbEntry.bytes)) {
-      issues.push(`anchor database header is not valid SQLite: ${snapshotIntegrity.anchorSqliteEntry}`);
+      issues.push(
+        `anchor database header is not valid SQLite: ${snapshotIntegrity.anchorSqliteEntry}`,
+      );
     }
   }
 

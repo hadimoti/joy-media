@@ -17,7 +17,10 @@ import {
 } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { ProjectFolderLegacyAdmissionError, SqliteProjectStore } from '@joy-media/project-persistence/desktop';
+import {
+  ProjectFolderLegacyAdmissionError,
+  SqliteProjectStore,
+} from '@joy-media/project-persistence/desktop';
 import type { JoyProjectV1 } from '@joy-media/project-schema';
 import { FlagValidationError } from './flags.js';
 import { getDefaultSqlitePath } from './config.js';
@@ -60,7 +63,12 @@ export class CommandFailure extends Error {
   readonly code: string;
   readonly exitCode: 1 | 2;
 
-  constructor(code: string, message: string, exitCode: 1 | 2 = 1, readonly diagnostics?: MigrationDiagnostics) {
+  constructor(
+    code: string,
+    message: string,
+    exitCode: 1 | 2 = 1,
+    readonly diagnostics?: MigrationDiagnostics,
+  ) {
     super(message);
     this.code = code;
     this.exitCode = exitCode;
@@ -72,8 +80,10 @@ export function usageFailure(message: string): CommandFailure {
 }
 
 function folderAdmissionFailure(): CommandFailure {
-  return new CommandFailure('PROJECT_FOLDER_RECOVERY',
-    'Project routing changed. Refresh and retry; incomplete creation may require its original request.');
+  return new CommandFailure(
+    'PROJECT_FOLDER_RECOVERY',
+    'Project routing changed. Refresh and retry; incomplete creation may require its original request.',
+  );
 }
 
 export function errorMessage(err: unknown): string {
@@ -117,7 +127,8 @@ export function reportFailure(err: unknown, json: boolean, context: string): num
   logError(message);
   const diagnostics = err instanceof CommandFailure ? err.diagnostics : undefined;
   if (diagnostics?.recovery !== undefined) logError(`Recovery: ${diagnostics.recovery.action}`);
-  if (diagnostics?.backup !== undefined) logError(`Verified backup manifest SHA-256: ${diagnostics.backup.manifestSha256}`);
+  if (diagnostics?.backup !== undefined)
+    logError(`Verified backup manifest SHA-256: ${diagnostics.backup.manifestSha256}`);
   if (json) emitJson({ type: 'error', code, message, ...diagnostics });
   return exitCode;
 }

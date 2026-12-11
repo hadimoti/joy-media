@@ -265,9 +265,9 @@ test.describe('JOY Live Director creative recipes', () => {
     await page.getByRole('button', { name: 'Recipes', exact: true }).click();
 
     const rows = page.locator('.joy-code-recipes-list .joy-code-recipe');
-    await expect(rows).toHaveCount(8);
+    await expect(rows).toHaveCount(9);
 
-    for (const title of ['Watch and Map', 'Build Rough Cut']) {
+    for (const title of ['Watch and Map', 'Build Rough Cut', 'Film Craft']) {
       await expect(rows.filter({ hasText: title }).first()).not.toHaveClass(/is-unavailable/);
     }
     for (const title of [
@@ -322,7 +322,7 @@ test.describe('JOY Live Director creative recipes', () => {
     await expect(consent).toBeVisible();
     await expect(
       consent.getByText(
-        'This Joy Code request already sent project ids, asset names, counts and media observation details to your configured provider. Allow adds only the listed image samples.',
+        'This Joy Code request already sent project ids, asset names, counts and media observation details to your configured provider. Allow adds only the listed evidence samples.',
       ),
     ).toBeVisible();
     await expect(consent.getByText('fixture/joy-agent')).toBeVisible();

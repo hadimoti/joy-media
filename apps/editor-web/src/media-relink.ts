@@ -120,7 +120,8 @@ export async function verifyReplacementMedia(
   if (recorded === undefined) return { ok: false, reason: 'missing-integrity' };
   if (recorded.bytes !== undefined && file.size !== recorded.bytes)
     return { ok: false, reason: 'size-mismatch' };
-  if ((await sha256OfBlob(file, signal===undefined?{}:{signal})) !== recorded.sha256) return { ok: false, reason: 'hash-mismatch' };
+  if ((await sha256OfBlob(file, signal === undefined ? {} : { signal })) !== recorded.sha256)
+    return { ok: false, reason: 'hash-mismatch' };
   return { ok: true };
 }
 
@@ -138,9 +139,11 @@ export const RELINK_REFUSAL_MESSAGES: Readonly<
 > = {
   'unresolved-import':
     'This imported media has no verified original identity. Use “Use different file” to choose a replacement.',
-  'folder-restore-unconfirmed': 'Folder restoration could not be confirmed. Refresh the missing-media list and retry the same original if needed.',
+  'folder-restore-unconfirmed':
+    'Folder restoration could not be confirmed. Refresh the missing-media list and retry the same original if needed.',
   cancelled: 'Restore cancelled before publication.',
-  'folder-recovery-unavailable': 'Restoring a saved folder original is not supported by this preview route. Nothing was stored.',
+  'folder-recovery-unavailable':
+    'Restoring a saved folder original is not supported by this preview route. Nothing was stored.',
   'missing-integrity':
     'This media has no recorded checksum, so the replacement cannot be verified.',
   'size-mismatch':

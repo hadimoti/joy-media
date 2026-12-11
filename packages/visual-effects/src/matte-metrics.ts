@@ -75,7 +75,13 @@ export function applyChromaKeyBuffer(
   });
   const output = new Uint8Array(expectedLength);
   for (let i = 0; i < expectedLength; i += 4) {
-    const [r, g, b, a] = chromaKeyColor(rgba[i]!, rgba[i + 1]!, rgba[i + 2]!, rgba[i + 3]!, resolved);
+    const [r, g, b, a] = chromaKeyColor(
+      rgba[i]!,
+      rgba[i + 1]!,
+      rgba[i + 2]!,
+      rgba[i + 3]!,
+      resolved,
+    );
     output[i] = clampByte(r);
     output[i + 1] = clampByte(g);
     output[i + 2] = clampByte(b);
@@ -274,13 +280,15 @@ export function evaluateChromaKeyMatte(options: {
  * Generates a deterministic moving-edge chroma-key fixture with colorful
  * foreground regions, anti-aliased edge spill, and a manually labeled alpha matte.
  */
-export function createMovingEdgeChromaFixture(options: {
-  readonly width?: number;
-  readonly height?: number;
-  readonly screen?: ChromaScreen;
-  readonly frameIndex?: number;
-  readonly frames?: number;
-} = {}): MovingEdgeChromaFixture {
+export function createMovingEdgeChromaFixture(
+  options: {
+    readonly width?: number;
+    readonly height?: number;
+    readonly screen?: ChromaScreen;
+    readonly frameIndex?: number;
+    readonly frames?: number;
+  } = {},
+): MovingEdgeChromaFixture {
   const width = options.width ?? 96;
   const height = options.height ?? 72;
   const screen: ChromaScreen = options.screen ?? 'green';

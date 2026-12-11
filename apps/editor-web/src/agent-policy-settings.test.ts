@@ -37,29 +37,72 @@ function storage() {
 describe('AgentPolicyPreferences v2', () => {
   it('seeds only a proven fresh Desktop profile with scoped local edit grants', () => {
     const fresh = storage();
-    expect(bootstrapFreshDesktopAgentPolicy(fresh, { claimFreshAgentPolicy: () => true })).toBe(true);
+    expect(bootstrapFreshDesktopAgentPolicy(fresh, { claimFreshAgentPolicy: () => true })).toBe(
+      true,
+    );
     const policy = loadAgentPolicy(fresh);
-    expect(policy).toMatchObject({ executionMode: 'full-auto-limited', allowedCapabilities: ['timeline.read', 'timeline.write'],
-      maxCostPerRunUsd: 0, privacyMode: 'local-only', qualityCheck: { neverSendFramesToRemoteModel: true } });
+    expect(policy).toMatchObject({
+      executionMode: 'full-auto-limited',
+      allowedCapabilities: ['timeline.read', 'timeline.write'],
+      maxCostPerRunUsd: 0,
+      privacyMode: 'local-only',
+      qualityCheck: { neverSendFramesToRemoteModel: true },
+    });
     const engine = new ApprovalEngine(approvalPolicyForAgentPolicy(policy));
-    const step = { id: '1', description: 'edit', mode: 'command' as const, tool: 'trimClip', arguments: {},
-      dependsOn: [], expectedChange: 'edit', preconditions: [], requiresConfirmation: false };
+    const step = {
+      id: '1',
+      description: 'edit',
+      mode: 'command' as const,
+      tool: 'trimClip',
+      arguments: {},
+      dependsOn: [],
+      expectedChange: 'edit',
+      preconditions: [],
+      requiresConfirmation: false,
+    };
     const context = buildEditorContext(buildReferenceSpikeProject());
-    expect(engine.evaluateStep(step, context, { capabilities: ['timeline.write'], isReversible: true }).decision).toBe('auto-approved');
-    expect(engine.evaluateStep(step, context, { capabilities: ['provider.spend'], isReversible: true }).decision).toBe('blocked');
-    expect(engine.evaluateStep(step, context, { capabilities: ['filesystem.write'], isReversible: true }).decision).toBe('blocked');
+    expect(
+      engine.evaluateStep(step, context, { capabilities: ['timeline.write'], isReversible: true })
+        .decision,
+    ).toBe('auto-approved');
+    expect(
+      engine.evaluateStep(step, context, { capabilities: ['provider.spend'], isReversible: true })
+        .decision,
+    ).toBe('blocked');
+    expect(
+      engine.evaluateStep(step, context, { capabilities: ['filesystem.write'], isReversible: true })
+        .decision,
+    ).toBe('blocked');
   });
-  it.each([AGENT_POLICY_STORAGE_KEY, LEGACY_AGENT_SETTINGS_STORAGE_KEY])('never overwrites preexisting or malformed %s during bootstrap', key => {
-    const store = storage(); store.setItem(key, '{broken');
-    expect(bootstrapFreshDesktopAgentPolicy(store, { claimFreshAgentPolicy: () => true })).toBe(false);
-    expect(store.getItem(key)).toBe('{broken');
-  });
+  it.each([AGENT_POLICY_STORAGE_KEY, LEGACY_AGENT_SETTINGS_STORAGE_KEY])(
+    'never overwrites preexisting or malformed %s during bootstrap',
+    (key) => {
+      const store = storage();
+      store.setItem(key, '{broken');
+      expect(bootstrapFreshDesktopAgentPolicy(store, { claimFreshAgentPolicy: () => true })).toBe(
+        false,
+      );
+      expect(store.getItem(key)).toBe('{broken');
+    },
+  );
   it('keeps web and failed host/storage claims conservative', () => {
     const store = storage();
     expect(bootstrapFreshDesktopAgentPolicy(store, undefined)).toBe(false);
-    expect(bootstrapFreshDesktopAgentPolicy(store, { claimFreshAgentPolicy: () => false })).toBe(false);
+    expect(bootstrapFreshDesktopAgentPolicy(store, { claimFreshAgentPolicy: () => false })).toBe(
+      false,
+    );
     expect(store.getItem(AGENT_POLICY_STORAGE_KEY)).toBeNull();
-    expect(bootstrapFreshDesktopAgentPolicy({ ...store, setItem: () => { throw new Error('denied'); } }, { claimFreshAgentPolicy: () => true })).toBe(false);
+    expect(
+      bootstrapFreshDesktopAgentPolicy(
+        {
+          ...store,
+          setItem: () => {
+            throw new Error('denied');
+          },
+        },
+        { claimFreshAgentPolicy: () => true },
+      ),
+    ).toBe(false);
   });
   it.each([AGENT_POLICY_STORAGE_KEY, LEGACY_AGENT_SETTINGS_STORAGE_KEY])(
     'does not turn malformed saved policy %s into fresh authority',

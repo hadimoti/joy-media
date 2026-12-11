@@ -186,19 +186,33 @@ function makeBriefWithRevision(
 describe('CreativeBriefPanel', () => {
   it('keeps a synthetic storyboard ordered in project data without creating timeline clips', () => {
     const { visual, timeline } = createEmptyEditorProject({
-      projectId: 'storyboard-fixture', title: 'Storyboard', now: '2026-12-03T00:00:00Z',
-      width: 640, height: 360, fps: 30,
+      projectId: 'storyboard-fixture',
+      title: 'Storyboard',
+      now: '2026-12-03T00:00:00Z',
+      width: 640,
+      height: 360,
+      fps: 30,
     });
-    const saved = JSON.parse(JSON.stringify({
-      ...visual,
-      storyboard: { version: 1, cards: [
-        { id: 'first', durationUs: 1_000_000, caption: 'Opening' },
-        { id: 'second', durationUs: 2_000_000, caption: 'پایان' },
-      ] },
-    }));
+    const saved = JSON.parse(
+      JSON.stringify({
+        ...visual,
+        storyboard: {
+          version: 1,
+          cards: [
+            { id: 'first', durationUs: 1_000_000, caption: 'Opening' },
+            { id: 'second', durationUs: 2_000_000, caption: 'پایان' },
+          ],
+        },
+      }),
+    );
     expect(validateJoyProjectV1(saved)).toEqual([]);
-    expect(saved.storyboard.cards.map((card: { id: string }) => card.id)).toEqual(['first', 'second']);
-    expect(timeline.compositions.root!.tracks.every((track) => track.clips.length === 0)).toBe(true);
+    expect(saved.storyboard.cards.map((card: { id: string }) => card.id)).toEqual([
+      'first',
+      'second',
+    ]);
+    expect(timeline.compositions.root!.tracks.every((track) => track.clips.length === 0)).toBe(
+      true,
+    );
   });
 
   it('uses the versioned BYOK remote-processing disclosure', () => {
@@ -580,39 +594,90 @@ describe('CreativeBriefPanel', () => {
   });
 });
 
-
 it('edits and reorders existing storyboard cards through session history', () => {
-  (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  (
+    globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }
+  ).IS_REACT_ACT_ENVIRONMENT = true;
   const { visual, timeline } = createEmptyEditorProject({
-    projectId: 'synthetic-board', title: 'Fixture', now: '2026-12-03T00:00:00Z',
-    width: 640, height: 360, fps: 30,
+    projectId: 'synthetic-board',
+    title: 'Fixture',
+    now: '2026-12-03T00:00:00Z',
+    width: 640,
+    height: 360,
+    fps: 30,
   });
-  const original = { ...visual, futureProject: 'keep', storyboard: { version: 1 as const, futureBoard: true, cards: [
-    { id: 'a', caption: 'Opening', durationUs: 1_000_000, futureCard: 'keep' },
-    { id: 'b', caption: 'پایان', durationUs: 2_000_000 },
-  ] } };
+  const original = {
+    ...visual,
+    futureProject: 'keep',
+    storyboard: {
+      version: 1 as const,
+      futureBoard: true,
+      cards: [
+        { id: 'a', caption: 'Opening', durationUs: 1_000_000, futureCard: 'keep' },
+        { id: 'b', caption: 'پایان', durationUs: 2_000_000 },
+      ],
+    },
+  };
   const data = new Map<string, string>();
-  const session = new EditorSession({ getItem: (key) => data.get(key) ?? null,
-    setItem: (key, value) => { data.set(key, value); } }, timeline, original);
+  const session = new EditorSession(
+    {
+      getItem: (key) => data.get(key) ?? null,
+      setItem: (key, value) => {
+        data.set(key, value);
+      },
+    },
+    timeline,
+    original,
+  );
   const host = document.createElement('div');
   document.body.append(host);
   const root = createRoot(host);
   function Harness() {
     const [, update] = useState(0);
-    return <><StoryboardEditor board={session.visualProject.storyboard} onDispatch={(transaction) => {
-      session.dispatchVisualObjects(transaction); update((n) => n + 1);
-    }} /><button onClick={() => { session.undo(); update((n) => n + 1); }}>Undo</button>
-    <button onClick={() => { session.redo(); update((n) => n + 1); }}>Redo</button></>;
+    return (
+      <>
+        <StoryboardEditor
+          board={session.visualProject.storyboard}
+          onDispatch={(transaction) => {
+            session.dispatchVisualObjects(transaction);
+            update((n) => n + 1);
+          }}
+        />
+        <button
+          onClick={() => {
+            session.undo();
+            update((n) => n + 1);
+          }}
+        >
+          Undo
+        </button>
+        <button
+          onClick={() => {
+            session.redo();
+            update((n) => n + 1);
+          }}
+        >
+          Redo
+        </button>
+      </>
+    );
   }
   const button = (label: string) => {
-    const found = [...host.querySelectorAll('button')].find((element) => element.getAttribute('aria-label') === label || element.textContent === label);
+    const found = [...host.querySelectorAll('button')].find(
+      (element) => element.getAttribute('aria-label') === label || element.textContent === label,
+    );
     if (!found) throw new Error(`Missing button ${label}`);
     return found;
   };
   const change = (label: string, value: string) => {
-    const input = host.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[aria-label="${label}"]`);
+    const input = host.querySelector<HTMLInputElement | HTMLTextAreaElement>(
+      `[aria-label="${label}"]`,
+    );
     if (!input) throw new Error(`Missing input ${label}`);
-    const prototype = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const prototype =
+      input instanceof HTMLTextAreaElement
+        ? HTMLTextAreaElement.prototype
+        : HTMLInputElement.prototype;
     Object.getOwnPropertyDescriptor(prototype, 'value')!.set!.call(input, value);
     input.dispatchEvent(new Event('change', { bubbles: true }));
   };
@@ -621,14 +686,25 @@ it('edits and reorders existing storyboard cards through session history', () =>
     expect(button('Move card 1 earlier').disabled).toBe(true);
     expect(button('Move card 2 later').disabled).toBe(true);
     act(() => change('Duration in microseconds for card 1', '0'));
-    expect(host.querySelector<HTMLInputElement>('[aria-label="Duration in microseconds for card 1"]')?.checkValidity()).toBe(false);
+    expect(
+      host
+        .querySelector<HTMLInputElement>('[aria-label="Duration in microseconds for card 1"]')
+        ?.checkValidity(),
+    ).toBe(false);
     act(() => button('Save card 1').click());
     expect(session.visualProject.storyboard).toEqual(original.storyboard);
-    act(() => { change('Caption for card 1', 'شروع'); change('Duration in microseconds for card 1', '3000000'); });
+    act(() => {
+      change('Caption for card 1', 'شروع');
+      change('Duration in microseconds for card 1', '3000000');
+    });
     act(() => button('Save card 1').click());
     act(() => button('Move card 1 later').click());
     expect(session.visualProject.storyboard?.cards.map((card) => card.id)).toEqual(['b', 'a']);
-    expect(session.visualProject.storyboard?.cards[1]).toEqual({ ...original.storyboard.cards[0], caption: 'شروع', durationUs: 3_000_000 });
+    expect(session.visualProject.storyboard?.cards[1]).toEqual({
+      ...original.storyboard.cards[0],
+      caption: 'شروع',
+      durationUs: 3_000_000,
+    });
     expect(session.visualProject).toHaveProperty('futureProject', 'keep');
     expect(session.visualProject.storyboard).toHaveProperty('futureBoard', true);
     expect(session.timelineProject).toEqual(timeline);
@@ -639,7 +715,10 @@ it('edits and reorders existing storyboard cards through session history', () =>
     act(() => button('Redo').click());
     expect(session.visualProject.storyboard?.cards.map((card) => card.id)).toEqual(['b', 'a']);
     expect(session.visualProject.storyboard?.cards[1]?.caption).toBe('شروع');
-  } finally { act(() => root.unmount()); host.remove(); }
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
 });
 
 describe('storyboard promotion, character continuity & reusable templates (CANVAS-01-T2 / OF-088)', () => {
@@ -751,7 +830,9 @@ describe('storyboard promotion, character continuity & reusable templates (CANVA
     expect(promotion.skippedCardIds).toEqual(['card-note']);
     expect(promotion.promoted.map((p) => p.cardId)).toEqual(['card-1', 'card-2']);
 
-    const track0 = session.timelineProject.compositions.root!.tracks.find((t) => t.id === 'track-0')!;
+    const track0 = session.timelineProject.compositions.root!.tracks.find(
+      (t) => t.id === 'track-0',
+    )!;
     // All existing unrelated clips on track-0 stay untouched; promoted cuts follow cleanly.
     for (const origClip of track0Before.clips) {
       expect(track0.clips.find((c) => c.id === origClip.id)).toEqual(origClip);
@@ -785,8 +866,8 @@ describe('storyboard promotion, character continuity & reusable templates (CANVA
     // One unified Undo reverts both timeline clips and storyboard card links.
     session.undo();
     expect(
-      session.timelineProject.compositions.root!.tracks
-        .find((t) => t.id === 'track-0')!
+      session.timelineProject.compositions
+        .root!.tracks.find((t) => t.id === 'track-0')!
         .clips.map((c) => c.id),
     ).toEqual(track0Before.clips.map((c) => c.id));
     expect(session.visualProject.storyboard?.cards[0]?.linkedClipId).toBeUndefined();
@@ -970,9 +1051,27 @@ describe('storyboard promotion, character continuity & reusable templates (CANVA
               },
             ],
             edges: [
-              { id: 'ce-1', fromNodeId: 'node-char-mina', toNodeId: 'node-shot-1', relation: 'character-to-shot' as const, syncedUpstreamVersion: 1 },
-              { id: 'ce-2', fromNodeId: 'node-char-mina', toNodeId: 'node-shot-2', relation: 'character-to-shot' as const, syncedUpstreamVersion: 1 },
-              { id: 'ce-3', fromNodeId: 'node-char-mina', toNodeId: 'node-shot-3', relation: 'character-to-shot' as const, syncedUpstreamVersion: 1 },
+              {
+                id: 'ce-1',
+                fromNodeId: 'node-char-mina',
+                toNodeId: 'node-shot-1',
+                relation: 'character-to-shot' as const,
+                syncedUpstreamVersion: 1,
+              },
+              {
+                id: 'ce-2',
+                fromNodeId: 'node-char-mina',
+                toNodeId: 'node-shot-2',
+                relation: 'character-to-shot' as const,
+                syncedUpstreamVersion: 1,
+              },
+              {
+                id: 'ce-3',
+                fromNodeId: 'node-char-mina',
+                toNodeId: 'node-shot-3',
+                relation: 'character-to-shot' as const,
+                syncedUpstreamVersion: 1,
+              },
             ],
             storyboard: baseBoard,
           },
@@ -1083,7 +1182,9 @@ describe('storyboard promotion, character continuity & reusable templates (CANVA
       (t) => t.id === 'track-0',
     )!;
     expect(track0.clips.map((c) => c.id)).toHaveLength(6);
-    expect(finalReopened.visualProject.storyboard?.cards[0]?.characterRefs?.[0]).toEqual(characterRef);
+    expect(finalReopened.visualProject.storyboard?.cards[0]?.characterRefs?.[0]).toEqual(
+      characterRef,
+    );
 
     // Verify StoryboardEditor renders EN/FA captions with dir="auto", rational hint, linked cut, and character continuity badges.
     (
@@ -1105,7 +1206,9 @@ describe('storyboard promotion, character continuity & reusable templates (CANVA
           />,
         ),
       );
-      expect(host.querySelector('[aria-label="Caption for card 3"]')?.getAttribute('dir')).toBe('auto');
+      expect(host.querySelector('[aria-label="Caption for card 3"]')?.getAttribute('dir')).toBe(
+        'auto',
+      );
       expect(host.textContent).toContain('Rational: 1/1s');
       expect(host.textContent).toContain('مینا (طرح مرجع)');
       expect(host.textContent).toContain('Lead Character Artist');

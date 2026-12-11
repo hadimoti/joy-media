@@ -202,11 +202,33 @@ describe('DesktopProjectHeadLifecycle', () => {
     await controller.open(project, () => initial);
     const key = `${PROJECT_HEAD_BINDING_KEY_PREFIX}${project.id}`;
     const witness = storage.getItem(key);
-    await expect(controller.matchesConfirmedDraft('revision-1', () => initial, () => true)).resolves.toBe(true);
-    await expect(controller.matchesConfirmedDraft('revision-2', () => initial, () => true)).resolves.toBe(false);
-    await expect(controller.matchesConfirmedDraft('revision-1', () => dirty, () => true)).resolves.toBe(false);
+    await expect(
+      controller.matchesConfirmedDraft(
+        'revision-1',
+        () => initial,
+        () => true,
+      ),
+    ).resolves.toBe(true);
+    await expect(
+      controller.matchesConfirmedDraft(
+        'revision-2',
+        () => initial,
+        () => true,
+      ),
+    ).resolves.toBe(false);
+    await expect(
+      controller.matchesConfirmedDraft(
+        'revision-1',
+        () => dirty,
+        () => true,
+      ),
+    ).resolves.toBe(false);
     let live = initial;
-    const check = controller.matchesConfirmedDraft('revision-1', () => live, () => true);
+    const check = controller.matchesConfirmedDraft(
+      'revision-1',
+      () => live,
+      () => true,
+    );
     live = dirty;
     await expect(check).resolves.toBe(false);
     expect(storage.getItem(key)).toBe(witness);

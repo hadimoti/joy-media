@@ -1406,17 +1406,13 @@ export function buildCliHostDependencyReport(
   const ffprobe = probeTool('ffprobe');
 
   const linuxGlibcDetected =
-    platform === 'linux'
-      ? (options.probeLinuxGlibc ?? defaultProbeLinuxGlibc)()
-      : null;
+    platform === 'linux' ? (options.probeLinuxGlibc ?? defaultProbeLinuxGlibc)() : null;
   const linuxGlibcSatisfied =
     platform === 'linux'
       ? linuxGlibcDetected !== null && versionAtLeast(linuxGlibcDetected, MINIMUM_LINUX_GLIBC)
       : null;
   const linuxWebglLibsDetected =
-    platform === 'linux'
-      ? (options.probeLinuxWebglLibs ?? defaultProbeLinuxWebglLibs)()
-      : null;
+    platform === 'linux' ? (options.probeLinuxWebglLibs ?? defaultProbeLinuxWebglLibs)() : null;
 
   const headlessBackend = probeHeadlessRenderBackend({
     platform,
@@ -1501,7 +1497,8 @@ export function buildCliHostDependencyReport(
   }
 
   const companionMissing =
-    (options.companionNodePath !== undefined && (!cliNodeStatus.exists || !cliNodeStatus.executable)) ||
+    (options.companionNodePath !== undefined &&
+      (!cliNodeStatus.exists || !cliNodeStatus.executable)) ||
     (options.cliBundlePath !== undefined && !cliBundleStatus.exists) ||
     ((options.requireCompanion || options.renderHostPath !== undefined) &&
       (!renderHostStatus.exists || !renderHostStatus.executable));
@@ -1774,14 +1771,22 @@ function handleRenderHostReport(flags: CliFlags, json: boolean): number {
   } else {
     printBanner();
     logInfo(`Host target: ${report.targetKey} (ready=${String(report.ready)})`);
-    logStep('Backend', `${report.headlessBackend.backendKind} (${report.headlessBackend.displayServer})`);
-    logStep('ffmpeg / ffprobe', `${String(report.minimumDependencies.ffmpeg.available)} / ${String(report.minimumDependencies.ffprobe.available)}`);
+    logStep(
+      'Backend',
+      `${report.headlessBackend.backendKind} (${report.headlessBackend.displayServer})`,
+    );
+    logStep(
+      'ffmpeg / ffprobe',
+      `${String(report.minimumDependencies.ffmpeg.available)} / ${String(report.minimumDependencies.ffprobe.available)}`,
+    );
     for (const diag of report.diagnostics) {
       if (diag.severity === 'error') logError(`[${diag.code}] ${diag.message}`);
       else logWarn(`[${diag.code}] ${diag.message}`);
     }
   }
-  const webglSatisfied = flags.requireWebgl ? report.headlessBackend.webglAvailable && report.headlessBackend.ok : true;
+  const webglSatisfied = flags.requireWebgl
+    ? report.headlessBackend.webglAvailable && report.headlessBackend.ok
+    : true;
   return report.ready && webglSatisfied ? 0 : 1;
 }
 
@@ -1818,7 +1823,13 @@ function handleRenderHeadlessFixture(flags: CliFlags, json: boolean): number {
     scene = loadFixtureScene(spec);
   } catch (err) {
     const msg = errorMessage(err);
-    if (json) emitCliJsonDocument({ ok: false, errorCode: 'INVALID_FIXTURE', diagnostic: msg, networkRequestsAttempted: 0 });
+    if (json)
+      emitCliJsonDocument({
+        ok: false,
+        errorCode: 'INVALID_FIXTURE',
+        diagnostic: msg,
+        networkRequestsAttempted: 0,
+      });
     else logError(msg);
     return 1;
   }
@@ -1832,13 +1843,22 @@ function handleRenderHeadlessFixture(flags: CliFlags, json: boolean): number {
 
   if (!renderRes.ok) {
     if (json) emitCliJsonDocument(renderRes);
-    else logError(`[${renderRes.errorCode ?? 'HEADLESS_BACKEND_UNAVAILABLE'}] ${renderRes.diagnostic}`);
+    else
+      logError(
+        `[${renderRes.errorCode ?? 'HEADLESS_BACKEND_UNAVAILABLE'}] ${renderRes.diagnostic}`,
+      );
     return 1;
   }
 
   const dirError = prepareOutputDir(outDir);
   if (dirError !== null) {
-    if (json) emitCliJsonDocument({ ok: false, errorCode: 'OUTPUT_ERROR', diagnostic: dirError, networkRequestsAttempted: 0 });
+    if (json)
+      emitCliJsonDocument({
+        ok: false,
+        errorCode: 'OUTPUT_ERROR',
+        diagnostic: dirError,
+        networkRequestsAttempted: 0,
+      });
     else logError(dirError);
     return 1;
   }
@@ -1903,7 +1923,13 @@ function handleRenderHeadlessFixture(flags: CliFlags, json: boolean): number {
     return 0;
   } catch (err) {
     const msg = errorMessage(err);
-    if (json) emitCliJsonDocument({ ok: false, errorCode: 'OUTPUT_ERROR', diagnostic: msg, networkRequestsAttempted: 0 });
+    if (json)
+      emitCliJsonDocument({
+        ok: false,
+        errorCode: 'OUTPUT_ERROR',
+        diagnostic: msg,
+        networkRequestsAttempted: 0,
+      });
     else logError(msg);
     return 1;
   }
@@ -1915,16 +1941,30 @@ export async function handleRenderHeadlessProjectCommand(
 ): Promise<number> {
   const json = flags.json === true;
   if (args.length > 0) {
-    const msg = 'Usage: joy-media render headless --project <id> --out <file> [--preset <png|rgba|mp4|prores>] [--at <seconds>] [--sqlite-path <file>] [--project-folder <dir>]';
-    if (json) emitCliJsonDocument({ ok: false, errorCode: 'USAGE', diagnostic: msg, networkRequestsAttempted: 0 });
+    const msg =
+      'Usage: joy-media render headless --project <id> --out <file> [--preset <png|rgba|mp4|prores>] [--at <seconds>] [--sqlite-path <file>] [--project-folder <dir>]';
+    if (json)
+      emitCliJsonDocument({
+        ok: false,
+        errorCode: 'USAGE',
+        diagnostic: msg,
+        networkRequestsAttempted: 0,
+      });
     else logError(msg);
     return 2;
   }
   const projectId = flags.project;
   const outPathRaw = flags.out ?? flags.output;
   if (!outPathRaw || (!projectId && !flags.projectFolder)) {
-    const msg = 'render headless requires --out <file> and (--project <id> or --project-folder <dir>).';
-    if (json) emitCliJsonDocument({ ok: false, errorCode: 'USAGE', diagnostic: msg, networkRequestsAttempted: 0 });
+    const msg =
+      'render headless requires --out <file> and (--project <id> or --project-folder <dir>).';
+    if (json)
+      emitCliJsonDocument({
+        ok: false,
+        errorCode: 'USAGE',
+        diagnostic: msg,
+        networkRequestsAttempted: 0,
+      });
     else logError(msg);
     return 2;
   }
@@ -1941,7 +1981,13 @@ export async function handleRenderHeadlessProjectCommand(
             : undefined;
   if (format === undefined) {
     const msg = `Unsupported headless render format "${formatRaw}". Use png, rgba, mp4, or prores.`;
-    if (json) emitCliJsonDocument({ ok: false, errorCode: 'USAGE', diagnostic: msg, networkRequestsAttempted: 0 });
+    if (json)
+      emitCliJsonDocument({
+        ok: false,
+        errorCode: 'USAGE',
+        diagnostic: msg,
+        networkRequestsAttempted: 0,
+      });
     else logError(msg);
     return 2;
   }
@@ -2022,7 +2068,13 @@ export async function handleRenderHeadlessProjectCommand(
     return 0;
   } catch (err) {
     const msg = errorMessage(err);
-    if (json) emitCliJsonDocument({ ok: false, errorCode: 'RENDER_FAILED', diagnostic: msg, networkRequestsAttempted: 0 });
+    if (json)
+      emitCliJsonDocument({
+        ok: false,
+        errorCode: 'RENDER_FAILED',
+        diagnostic: msg,
+        networkRequestsAttempted: 0,
+      });
     else logError(msg);
     return 1;
   }

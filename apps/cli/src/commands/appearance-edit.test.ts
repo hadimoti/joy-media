@@ -230,13 +230,13 @@ describe('advertised appearance routes through saved plans', () => {
     });
   }
 
-  it('discovers exactly the advertised 33 effect IDs, parameter/keyframe metadata and prepared routes', async () => {
+  it('discovers exactly the advertised 37 effect IDs, parameter/keyframe metadata and prepared routes', async () => {
     const list = await invoke(['catalog', 'list', 'effects']);
     expect(list.code).toBe(0);
     expect(list.value.entries.map((entry: { id: string }) => entry.id).sort()).toEqual(
       [...allLibraryEffectIds()].sort(),
     );
-    expect(list.value.entries).toHaveLength(33);
+    expect(list.value.entries).toHaveLength(37);
     const shown = await invoke(['catalog', 'show', 'effects', 'monochrome']);
     expect(shown.value.entry.params).toContainEqual(
       expect.objectContaining({
@@ -263,16 +263,22 @@ describe('advertised appearance routes through saved plans', () => {
   it.each(listBuiltinEffects())(
     'adds, sets and removes $id through real saved plans with exact Undo',
     async (descriptor) => {
-      const parameter = descriptor.params.find((param) => param.type === 'number')!;
-      const nonNeutral = parameter.defaultValue === parameter.min ? parameter.max! : parameter.min!;
+      const parameter = descriptor.params.find((param) => param.type === 'number');
+      const nonNeutral =
+        parameter === undefined
+          ? undefined
+          : parameter.defaultValue === parameter.min
+            ? parameter.max!
+            : parameter.min!;
       const before = store.readHead(projectId)!.bundle;
       const added = await prepare([
         'effect.addClip',
         ...target,
         '--effect',
         descriptor.id,
-        '--params',
-        JSON.stringify({ [parameter.key]: nonNeutral }),
+        ...(parameter === undefined
+          ? []
+          : ['--params', JSON.stringify({ [parameter.key]: nonNeutral })]),
       ]);
       const applied = await apply(added.path);
       expect(await invoke(['edit', 'apply', added.path, '--apply'])).toEqual(applied);
@@ -283,26 +289,28 @@ describe('advertised appearance routes through saved plans', () => {
         id: added.plan.requestKey + '-effect',
         effectId: descriptor.id,
         enabled: true,
-        params: { [parameter.key]: nonNeutral },
+        params: parameter === undefined ? {} : { [parameter.key]: nonNeutral },
       });
       expect(afterAdd.timeline).toEqual(before.timeline);
-      const changed = await prepare([
-        'effect.setClipParam',
-        ...target,
-        '--effect-instance',
-        effects[0]!.id,
-        '--param',
-        parameter.key,
-        '--param-value',
-        JSON.stringify(parameter.defaultValue),
-      ]);
-      await apply(changed.path);
-      expect(
-        store.readHead(projectId)!.bundle.visual.visualObjects[objectId]!.effects![0]!.params[
-          parameter.key
-        ],
-      ).toEqual(parameter.defaultValue);
-      await undo(changed.path, afterAdd);
+      if (parameter !== undefined) {
+        const changed = await prepare([
+          'effect.setClipParam',
+          ...target,
+          '--effect-instance',
+          effects[0]!.id,
+          '--param',
+          parameter.key,
+          '--param-value',
+          JSON.stringify(parameter.defaultValue),
+        ]);
+        await apply(changed.path);
+        expect(
+          store.readHead(projectId)!.bundle.visual.visualObjects[objectId]!.effects![0]!.params[
+            parameter.key
+          ],
+        ).toEqual(parameter.defaultValue);
+        await undo(changed.path, afterAdd);
+      }
       const removed = await prepare([
         'effect.removeClip',
         ...target,

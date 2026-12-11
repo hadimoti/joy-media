@@ -110,8 +110,7 @@ function parseValidatedReconstructionEnvelope(options: {
     throw new Error('scene.reconstructFromImage payload is missing');
   }
   const rec = raw as Record<string, unknown>;
-  const imageAssetId =
-    typeof rec.imageAssetId === 'string' ? rec.imageAssetId : options.assetId;
+  const imageAssetId = typeof rec.imageAssetId === 'string' ? rec.imageAssetId : options.assetId;
   const normalizedPayload = { ...rec, imageAssetId };
   return parseSceneReconstructionJob({
     protocolVersion: WORKER_PROTOCOL_VERSION,
@@ -249,8 +248,7 @@ export async function runSceneReconstructionJob(options: {
       ...(job.payload.depthScale === undefined ? {} : { depthScale: job.payload.depthScale }),
     });
     sceneDoc = attachTurntableCameraOrbit(turntable.scene, job.payload);
-    triangleCount =
-      turntable.frontFaceCount + turntable.sideFaceCount + turntable.backFaceCount;
+    triangleCount = turntable.frontFaceCount + turntable.sideFaceCount + turntable.backFaceCount;
     estimatedUnseenSurfaces = true;
     artistReviewRequired = true;
   } else {

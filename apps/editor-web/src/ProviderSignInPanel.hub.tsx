@@ -557,7 +557,9 @@ export function ConnectionsHubView({
               key={option.id}
               type="button"
               className={
-                categoryFilter === option.id ? 'button-primary button-sm' : 'button-secondary button-sm'
+                categoryFilter === option.id
+                  ? 'button-primary button-sm'
+                  : 'button-secondary button-sm'
               }
               aria-pressed={categoryFilter === option.id}
               onClick={() => setCategoryFilter(option.id)}
@@ -662,7 +664,8 @@ export function ConnectionsHubView({
               {transferRecords.map((record) => (
                 <li key={record.recordId}>
                   <span>{record.host}</span> · <span>{record.modality}</span> ·{' '}
-                  <span>{record.payloadKind}</span> · <span>{formatBytesShort(record.bytesSent)}</span>
+                  <span>{record.payloadKind}</span> ·{' '}
+                  <span>{formatBytesShort(record.bytesSent)}</span>
                 </li>
               ))}
             </ul>
@@ -747,7 +750,8 @@ function ConnectionCategorySection({
                     Data transfer: {connection.dataEgressDisclosure.summary}
                   </span>
                   <span className="joy-provider-risk-notice">
-                    Terms ({connection.termsEvidence.sourceDate}): {connection.termsEvidence.riskNotice}
+                    Terms ({connection.termsEvidence.sourceDate}):{' '}
+                    {connection.termsEvidence.riskNotice}
                   </span>
                   {connection.failureReason !== undefined && (
                     <p role="alert" className="joy-settings-notice is-error">
@@ -793,10 +797,7 @@ function ConnectionCategorySection({
                           aria-label={`${connection.displayName} effort level`}
                           value={connection.effort}
                           onChange={(event) =>
-                            onSelectEffort?.(
-                              connection.id,
-                              event.currentTarget.value as EffortTier,
-                            )
+                            onSelectEffort?.(connection.id, event.currentTarget.value as EffortTier)
                           }
                         >
                           {EFFORT_OPTIONS.map((option) => (
@@ -821,7 +822,11 @@ function ConnectionCategorySection({
                           className={`joy-accordion-tag ${entry.supported ? 'is-success' : ''}`}
                           data-modality={capability}
                           data-supported={String(entry.supported)}
-                          title={entry.supported ? `${MODALITY_LABELS[capability]} supported` : entry.reason}
+                          title={
+                            entry.supported
+                              ? `${MODALITY_LABELS[capability]} supported`
+                              : entry.reason
+                          }
                         >
                           {MODALITY_LABELS[capability]}:{' '}
                           {entry.supported ? 'Supported' : `Unavailable (${entry.reason})`}
@@ -835,7 +840,9 @@ function ConnectionCategorySection({
                   {onSelectConnection !== undefined && (
                     <button
                       type="button"
-                      className={isSelected ? 'button-primary button-sm' : 'button-secondary button-sm'}
+                      className={
+                        isSelected ? 'button-primary button-sm' : 'button-secondary button-sm'
+                      }
                       disabled={connection.authState !== 'connected'}
                       onClick={() => onSelectConnection(connection.id)}
                     >

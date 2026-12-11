@@ -18,8 +18,12 @@ it('publishes only the bound operation and replays its exact catalog binding', (
   const root = mkdtempSync(join(tmpdir(), 'joy-migration-publication-'));
   const path = join(root, 'catalog.sqlite');
   const intent = {
-    projectId: 'legacy', operationId: 'operation', ownerToken: 'owner',
-    sourceIdentity: 'source', backupDigest: 'a'.repeat(64), root: join(root, 'legacy.joyproj'),
+    projectId: 'legacy',
+    operationId: 'operation',
+    ownerToken: 'owner',
+    sourceIdentity: 'source',
+    backupDigest: 'a'.repeat(64),
+    root: join(root, 'legacy.joyproj'),
   };
   const other = { projectId: 'other', root: join(root, 'other.joyproj'), binding };
   let catalog = new SqliteProjectFolderCatalog(path);
@@ -31,7 +35,9 @@ it('publishes only the bound operation and replays its exact catalog binding', (
     expect(catalog.completeMigration(intent, binding)).toBe(false);
     expect(catalog.advanceMigration(intent, 'bound', binding)).toBe(true);
     expect(catalog.completeMigration({ ...intent, ownerToken: 'rival' }, binding)).toBe(false);
-    expect(catalog.completeMigration(intent, { ...binding, root: { ...binding.root, ino: '99' } })).toBe(false);
+    expect(
+      catalog.completeMigration(intent, { ...binding, root: { ...binding.root, ino: '99' } }),
+    ).toBe(false);
     expect(catalog.projectDisposition(intent.projectId)).toEqual({ kind: 'pending' });
     expect(catalog.completeMigration(intent, binding)).toBe(true);
     catalog.close();
@@ -39,10 +45,13 @@ it('publishes only the bound operation and replays its exact catalog binding', (
     expect(catalog.reserveMigration(intent)).toBe('existing');
     expect(catalog.inspectMigration(intent)).toEqual({ kind: 'published', binding });
     expect(catalog.projectDisposition(intent.projectId)).toEqual({
-      kind: 'bound', record: { projectId: intent.projectId, root: intent.root, binding },
+      kind: 'bound',
+      record: { projectId: intent.projectId, root: intent.root, binding },
     });
     expect(catalog.completeMigration(intent, binding)).toBe(true);
-    expect(catalog.completeMigration({ ...intent, backupDigest: 'b'.repeat(64) }, binding)).toBe(false);
+    expect(catalog.completeMigration({ ...intent, backupDigest: 'b'.repeat(64) }, binding)).toBe(
+      false,
+    );
     expect(catalog.reserveMigration({ ...intent, operationId: 'rival' })).toBe('conflict');
     expect(catalog.unregister(intent.projectId, intent.root, binding).kind).toBe('conflict');
     expect(catalog.get(other.projectId)).toEqual(other);
@@ -56,8 +65,12 @@ it('reports inconsistent published state as recovery instead of a valid binding'
   const root = mkdtempSync(join(tmpdir(), 'joy-migration-publication-damaged-'));
   const path = join(root, 'catalog.sqlite');
   const intent = {
-    projectId: 'legacy', operationId: 'operation', ownerToken: 'owner',
-    sourceIdentity: 'source', backupDigest: 'a'.repeat(64), root: join(root, 'legacy.joyproj'),
+    projectId: 'legacy',
+    operationId: 'operation',
+    ownerToken: 'owner',
+    sourceIdentity: 'source',
+    backupDigest: 'a'.repeat(64),
+    root: join(root, 'legacy.joyproj'),
   };
   const catalog = new SqliteProjectFolderCatalog(path);
   const raw = new DatabaseSync(path);
@@ -82,8 +95,12 @@ it('rolls back the catalog pointer if recording publication fails', () => {
   const root = mkdtempSync(join(tmpdir(), 'joy-migration-atomic-'));
   const path = join(root, 'catalog.sqlite');
   const intent = {
-    projectId: 'legacy', operationId: 'operation', ownerToken: 'owner',
-    sourceIdentity: 'source', backupDigest: 'a'.repeat(64), root: join(root, 'legacy.joyproj'),
+    projectId: 'legacy',
+    operationId: 'operation',
+    ownerToken: 'owner',
+    sourceIdentity: 'source',
+    backupDigest: 'a'.repeat(64),
+    root: join(root, 'legacy.joyproj'),
   };
   const catalog = new SqliteProjectFolderCatalog(path);
   const raw = new DatabaseSync(path);
@@ -91,7 +108,9 @@ it('rolls back the catalog pointer if recording publication fails', () => {
     expect(catalog.reserveMigration(intent)).toBe('reserved');
     expect(catalog.advanceMigration(intent, 'fenced')).toBe(true);
     expect(catalog.advanceMigration(intent, 'bound', binding)).toBe(true);
-    raw.exec("CREATE TRIGGER fail_publish BEFORE UPDATE ON project_folder_migration_intents WHEN NEW.phase = 'published' BEGIN SELECT RAISE(ABORT, 'injected failure'); END");
+    raw.exec(
+      "CREATE TRIGGER fail_publish BEFORE UPDATE ON project_folder_migration_intents WHEN NEW.phase = 'published' BEGIN SELECT RAISE(ABORT, 'injected failure'); END",
+    );
     expect(() => catalog.completeMigration(intent, binding)).toThrow('injected failure');
     expect(catalog.get(intent.projectId)).toBeUndefined();
     expect(catalog.inspectMigration(intent)).toEqual({ kind: 'bound', binding });

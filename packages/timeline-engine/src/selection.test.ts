@@ -85,26 +85,41 @@ describe('OTIO cut subset', () => {
     ]);
     const imported = importOtioCuts(JSON.parse(JSON.stringify(exported.value)));
     if (!imported.ok) throw new Error('import refused');
-    expect(imported.value).toEqual(track.clips.map((clip) => ({
-      ...clip,
-      assetId: expect.stringMatching(/^unresolved-import-/),
-    })));
+    expect(imported.value).toEqual(
+      track.clips.map((clip) => ({
+        ...clip,
+        assetId: expect.stringMatching(/^unresolved-import-/),
+      })),
+    );
     expect(imported.losses.slice(2)).toMatchObject([
-      { code: 'reference-identity-unverified', referenceName: 'asset-a', assetId: imported.value[0]!.assetId },
-      { code: 'reference-identity-unverified', referenceName: 'asset-b', assetId: imported.value[1]!.assetId },
+      {
+        code: 'reference-identity-unverified',
+        referenceName: 'asset-a',
+        assetId: imported.value[0]!.assetId,
+      },
+      {
+        code: 'reference-identity-unverified',
+        referenceName: 'asset-b',
+        assetId: imported.value[1]!.assetId,
+      },
     ]);
     expect(imported.ok && imported.losses[0]?.code).toBe('media-unresolved');
   });
   it('groups repeated names only within one import and keeps separate imports isolated', () => {
     const clip = track.clips[0]!;
-    const exported = exportOtioCuts({ ...track, clips: [clip, { ...clip, id: 'repeated', startUs: clip.durationUs }] });
+    const exported = exportOtioCuts({
+      ...track,
+      clips: [clip, { ...clip, id: 'repeated', startUs: clip.durationUs }],
+    });
     if (!exported.ok) throw new Error('export refused');
     const first = importOtioCuts(exported.value);
     const second = importOtioCuts(exported.value);
     if (!first.ok || !second.ok) throw new Error('import refused');
     expect(first.value[0]!.assetId).toBe(first.value[1]!.assetId);
     expect(first.value[0]!.assetId).not.toBe(second.value[0]!.assetId);
-    expect(first.losses.filter((issue) => issue.code === 'reference-identity-unverified')).toHaveLength(1);
+    expect(
+      first.losses.filter((issue) => issue.code === 'reference-identity-unverified'),
+    ).toHaveLength(1);
   });
   it('refuses gaps, speed changes, unknown clip fields and unknown OTIO fields', () => {
     const clip = track.clips[0]!;
@@ -123,7 +138,11 @@ describe('OTIO cut subset', () => {
     if (!result.ok) throw new Error('export refused');
     const standard = JSON.parse(JSON.stringify(result.value));
     Object.assign(standard, { metadata: {}, name: 'Example', global_start_time: null });
-    for (const item of [standard.tracks, standard.tracks.children[0], ...standard.tracks.children[0].children])
+    for (const item of [
+      standard.tracks,
+      standard.tracks.children[0],
+      ...standard.tracks.children[0].children,
+    ])
       Object.assign(item, { metadata: {}, effects: [], markers: [], enabled: true, color: null });
     standard.tracks.source_range = null;
     standard.tracks.children[0].source_range = null;
@@ -134,10 +153,16 @@ describe('OTIO cut subset', () => {
     delete first.active_media_reference_key;
     expect(importOtioCuts(standard).ok).toBe(true);
     first.effects = [{ OTIO_SCHEMA: 'Effect.1' }];
-    expect(importOtioCuts(standard)).toMatchObject({ ok: false, losses: [{ path: expect.stringContaining('.effects') }] });
+    expect(importOtioCuts(standard)).toMatchObject({
+      ok: false,
+      losses: [{ path: expect.stringContaining('.effects') }],
+    });
     first.effects = [];
     first.source_range.duration.rate = 24;
-    expect(importOtioCuts(standard)).toMatchObject({ ok: false, losses: [{ path: expect.stringContaining('.rate') }] });
+    expect(importOtioCuts(standard)).toMatchObject({
+      ok: false,
+      losses: [{ path: expect.stringContaining('.rate') }],
+    });
   });
 });
 
@@ -208,7 +233,12 @@ describe('general OTIO, CapCut, and Jianying interchange round-trips (OF-108, OF
             startUs: 0,
             durationUs: 1_001_000,
             sourceInUs: 0,
-            title: { text: 'سلام می‌خواهم — 剪映测试', fontFamily: 'Vazirmatn Variable', fontSizePx: 64, direction: 'rtl' },
+            title: {
+              text: 'سلام می‌خواهم — 剪映测试',
+              fontFamily: 'Vazirmatn Variable',
+              fontSizePx: 64,
+              direction: 'rtl',
+            },
             transform: { x: 0, y: 270, scaleX: 1, scaleY: 1, rotationDeg: 0 },
           },
         ],
@@ -263,7 +293,10 @@ describe('general OTIO, CapCut, and Jianying interchange round-trips (OF-108, OF
         kind: 'chapter',
       });
       expect(imported.losses).toContainEqual(
-        expect.objectContaining({ code: 'media-unresolved', relinkHint: 'D:\\صدا\\موزیک_متن\\背景音乐.wav' }),
+        expect.objectContaining({
+          code: 'media-unresolved',
+          relinkHint: 'D:\\صدا\\موزیک_متن\\背景音乐.wav',
+        }),
       );
     }
   });
@@ -276,8 +309,13 @@ describe('general OTIO, CapCut, and Jianying interchange round-trips (OF-108, OF
     expect(capcutIn.ok).toBe(true);
     if (!capcutIn.ok) throw new Error('CapCut import failed');
     expect(capcutIn.variant).toBe('capcut');
-    expect(capcutIn.document.assets[0]?.relativePath).toBe('./media/پروژهٔ_آزمایشی/ویدیو_می‌خواهم_测试.mp4');
-    expect(capcutIn.document.tracks[0]?.clips[0]?.markers?.[0]).toMatchObject({ timeUs: 100_000, label: 'نشانگر_کلیپ' });
+    expect(capcutIn.document.assets[0]?.relativePath).toBe(
+      './media/پروژهٔ_آزمایشی/ویدیو_می‌خواهم_测试.mp4',
+    );
+    expect(capcutIn.document.tracks[0]?.clips[0]?.markers?.[0]).toMatchObject({
+      timeUs: 100_000,
+      label: 'نشانگر_کلیپ',
+    });
     expect(capcutIn.document.markers[0]).toMatchObject({ timeUs: 1_001_000, label: 'فصل_اصلی' });
     expect(capcutIn.document.tracks[1]?.clips[0]?.title?.text).toBe('سلام می‌خواهم — 剪映测试');
 
@@ -291,15 +329,25 @@ describe('general OTIO, CapCut, and Jianying interchange round-trips (OF-108, OF
     expect(jianyingIn.ok).toBe(true);
     if (!jianyingIn.ok) throw new Error('Jianying import failed');
     expect(jianyingIn.variant).toBe('jianying');
-    expect(jianyingIn.document.tracks[0]?.clips[0]?.transform).toMatchObject({ x: 160, y: -90, rotationDeg: 12 });
+    expect(jianyingIn.document.tracks[0]?.clips[0]?.transform).toMatchObject({
+      x: 160,
+      y: -90,
+      rotationDeg: 12,
+    });
     expect(jianyingIn.document.tracks[2]?.clips[0]?.gain).toBeCloseTo(0.25, 4);
 
-    const joyBundle = interchangeTimelineToJoyProject(jianyingIn.document, { projectId: 'xchg-joy-proj' });
+    const joyBundle = interchangeTimelineToJoyProject(jianyingIn.document, {
+      projectId: 'xchg-joy-proj',
+    });
     expect(validateSpikeProject(joyBundle.timeline)).toEqual([]);
     expect(validateJoyProjectV1(joyBundle.visual)).toEqual([]);
     expect(normalizeUniversalTimeline(joyBundle.visual).diagnostics).toEqual([]);
     const roundBack = joyProjectToInterchangeTimeline(joyBundle);
-    expect(roundBack.document.tracks[0]?.clips[0]?.transform).toMatchObject({ x: 160, y: -90, rotationDeg: 12 });
+    expect(roundBack.document.tracks[0]?.clips[0]?.transform).toMatchObject({
+      x: 160,
+      y: -90,
+      rotationDeg: 12,
+    });
     expect(roundBack.document.tracks[1]?.clips[0]?.title?.text).toBe('سلام می‌خواهم — 剪映测试');
   });
 });

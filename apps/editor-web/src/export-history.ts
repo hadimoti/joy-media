@@ -450,10 +450,10 @@ function isVerifiedReceiptConsistent(
   verification: Extract<FinalExportVerificationReceipt, { readonly status: 'verified' }>,
   manifest: ExportRetryManifest,
 ): boolean {
-  const expectedFrameCount = manifest.frameRateRational === undefined ? Math.max(
-    1,
-    Math.round((manifest.durationUs / 1_000_000) * manifest.frameRate),
-  ) : exportFrameCount(manifest.durationUs, manifest.frameRateRational);
+  const expectedFrameCount =
+    manifest.frameRateRational === undefined
+      ? Math.max(1, Math.round((manifest.durationUs / 1_000_000) * manifest.frameRate))
+      : exportFrameCount(manifest.durationUs, manifest.frameRateRational);
   const durationToleranceUs = Math.ceil(1_000_000 / manifest.frameRate);
   return (
     REQUIRED_FINAL_EXPORT_CHECK_KINDS.every((kind) => verification.checkKinds.includes(kind)) &&
@@ -497,16 +497,30 @@ function isRetryManifest(value: unknown): value is ExportRetryManifest {
   if (value === null || typeof value !== 'object') return false;
   const manifest = value as Partial<ExportRetryManifest>;
   try {
-    if (manifest.frameRateRational !== undefined) exportFrameRate(manifest.frameRateRational, manifest.frameRate);
-  } catch { return false; }
+    if (manifest.frameRateRational !== undefined)
+      exportFrameRate(manifest.frameRateRational, manifest.frameRate);
+  } catch {
+    return false;
+  }
   for (const range of [manifest.sourceRange, manifest.sourceRangeInput]) {
-    if (range !== undefined && (range === null || typeof range !== 'object' ||
-        !Number.isSafeInteger(range.startUs) || !Number.isSafeInteger(range.endUs) ||
-        range.startUs < 0 || range.endUs <= range.startUs)) return false;
+    if (
+      range !== undefined &&
+      (range === null ||
+        typeof range !== 'object' ||
+        !Number.isSafeInteger(range.startUs) ||
+        !Number.isSafeInteger(range.endUs) ||
+        range.startUs < 0 ||
+        range.endUs <= range.startUs)
+    )
+      return false;
   }
   if (manifest.sourceRangeInput !== undefined && manifest.sourceRange === undefined) return false;
-  if (manifest.sourceRangeInput !== undefined && manifest.sourceRange !== undefined &&
-      manifest.sourceRange.endUs - manifest.sourceRange.startUs !== manifest.durationUs) return false;
+  if (
+    manifest.sourceRangeInput !== undefined &&
+    manifest.sourceRange !== undefined &&
+    manifest.sourceRange.endUs - manifest.sourceRange.startUs !== manifest.durationUs
+  )
+    return false;
   return (
     Number.isSafeInteger(manifest.width) &&
     manifest.width! > 0 &&
@@ -516,7 +530,10 @@ function isRetryManifest(value: unknown): value is ExportRetryManifest {
     manifest.durationUs! > 0 &&
     Number.isFinite(manifest.frameRate) &&
     (manifest.audioNormalization === undefined || manifest.audioNormalization === 'ebu-r128') &&
-    (manifest.videoCodec === undefined || manifest.videoCodec === 'h264' || manifest.videoCodec === 'hevc' || manifest.videoCodec === 'vp9') &&
+    (manifest.videoCodec === undefined ||
+      manifest.videoCodec === 'h264' ||
+      manifest.videoCodec === 'hevc' ||
+      manifest.videoCodec === 'vp9') &&
     manifest.frameRate! > 0 &&
     manifest.frameRate! <= 120
   );

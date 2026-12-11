@@ -57,7 +57,10 @@ export interface MaskInspectorProps {
   readonly target: MaskTarget;
   readonly settings: MaskSettings;
   readonly onChange: (next: MaskSettings) => void;
-  readonly onApplyResult: (job: BrowserJob, current: () => MaskSettings | undefined) => Promise<string | undefined>;
+  readonly onApplyResult: (
+    job: BrowserJob,
+    current: () => MaskSettings | undefined,
+  ) => Promise<string | undefined>;
   readonly onClear: () => void;
   readonly client?: BrowserControlPlaneClient;
   readonly modelCatalog?: readonly VisionModelCatalogEntry[];
@@ -257,7 +260,8 @@ export function MaskInspector({
   const runtime = maskRuntimeStatus(target, workers);
   const runtimeState = runtime.state;
   const modelInventoryStatus = useMemo(
-    () => inspectMaskVisionModelInventory(workers, MASK_WORKER_FRESHNESS_MS, Date.now(), modelCatalog),
+    () =>
+      inspectMaskVisionModelInventory(workers, MASK_WORKER_FRESHNESS_MS, Date.now(), modelCatalog),
     [workers, modelCatalog],
   );
   const providerReady =
@@ -319,9 +323,14 @@ export function MaskInspector({
           const cancelGeneration = cancelGenerationRef.current;
           await callbacksRef.current.onApplyResult(job, () => {
             const latest = settingsRef.current;
-            return scopeRef.current === scope && !cancelPendingRef.current && cancelGenerationRef.current === cancelGeneration &&
-              latest.lastJob?.id === job.id && latest.lastJob.state !== 'canceled' &&
-              latest.lastJob.resultAssetId === undefined ? latest : undefined;
+            return scopeRef.current === scope &&
+              !cancelPendingRef.current &&
+              cancelGenerationRef.current === cancelGeneration &&
+              latest.lastJob?.id === job.id &&
+              latest.lastJob.state !== 'canceled' &&
+              latest.lastJob.resultAssetId === undefined
+              ? latest
+              : undefined;
           });
         }
         if (job.state !== 'queued' && job.state !== 'leased') pollingRef.current?.stop();
@@ -373,7 +382,8 @@ export function MaskInspector({
     patch({ motionTrack: { ...motionTrack, ...next } });
 
   const runLocalMotionTrack = async () => {
-    const canRunLocally = (trackFrames !== undefined && trackFrames.length > 0) || onTrackMotion !== undefined;
+    const canRunLocally =
+      (trackFrames !== undefined && trackFrames.length > 0) || onTrackMotion !== undefined;
     if (!canRunLocally) {
       setRuntimeError('No decoded frames available for local motion tracking.');
       return;
@@ -577,7 +587,10 @@ export function MaskInspector({
           }
         >
           <option value="auto">Auto · best installed</option>
-          <option value="sam3" disabled={!maskProviderReady('sam3', workers, undefined, modelCatalog)}>
+          <option
+            value="sam3"
+            disabled={!maskProviderReady('sam3', workers, undefined, modelCatalog)}
+          >
             SAM 3.1 · prompt + tracking
           </option>
           <option
@@ -593,7 +606,8 @@ export function MaskInspector({
             BiRefNet · fine edges
           </option>
         </select>
-        {(modelInventoryStatus.hasWorkerInventory || modelInventoryStatus.models.some((m) => m.revoked)) && (
+        {(modelInventoryStatus.hasWorkerInventory ||
+          modelInventoryStatus.models.some((m) => m.revoked)) && (
           <div className="mask-model-inventory" role="region" aria-label="Local model status">
             {modelInventoryStatus.models.map((model) => (
               <div
@@ -898,6 +912,7 @@ export function MaskInspector({
                 type="button"
                 className="icon-button"
                 aria-label="Cancel motion tracking"
+                title="Cancel motion tracking"
                 onClick={cancelLocalMotionTrack}
               >
                 <CloseIcon />
@@ -927,9 +942,7 @@ export function MaskInspector({
                       const nextX = event.currentTarget.valueAsNumber;
                       if (!Number.isFinite(nextX)) return;
                       const updated = trackedKeyframes.map((entry, idx) =>
-                        idx === index
-                          ? { ...entry, x: Math.min(1, Math.max(0, nextX)) }
-                          : entry,
+                        idx === index ? { ...entry, x: Math.min(1, Math.max(0, nextX)) } : entry,
                       );
                       patchMotionTrack({ keyframes: updated });
                     }}
@@ -945,9 +958,7 @@ export function MaskInspector({
                       const nextY = event.currentTarget.valueAsNumber;
                       if (!Number.isFinite(nextY)) return;
                       const updated = trackedKeyframes.map((entry, idx) =>
-                        idx === index
-                          ? { ...entry, y: Math.min(1, Math.max(0, nextY)) }
-                          : entry,
+                        idx === index ? { ...entry, y: Math.min(1, Math.max(0, nextY)) } : entry,
                       );
                       patchMotionTrack({ keyframes: updated });
                     }}

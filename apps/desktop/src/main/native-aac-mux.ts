@@ -84,8 +84,7 @@ export async function muxNativeAac(
     { stdio: 'ignore', detached: true },
   );
   const pid = child.pid;
-  const safePid =
-    pid !== undefined && Number.isSafeInteger(pid) && pid > 1 && pid !== process.pid;
+  const safePid = pid !== undefined && Number.isSafeInteger(pid) && pid > 1 && pid !== process.pid;
   let cleanupUnconfirmed = pid !== undefined && !safePid;
   let interrupted = false;
   let timedOut = false;

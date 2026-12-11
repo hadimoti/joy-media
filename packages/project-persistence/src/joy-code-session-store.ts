@@ -113,9 +113,17 @@ export interface ExternalAgentSlotSaveRequest {
 }
 
 export type ExternalAgentSlotSaveResult =
-  | { readonly status: 'committed'; readonly revision: string; readonly binding: ExternalAgentSlotBinding }
+  | {
+      readonly status: 'committed';
+      readonly revision: string;
+      readonly binding: ExternalAgentSlotBinding;
+    }
   | { readonly status: 'stale'; readonly actualRevision: string | null }
-  | { readonly status: 'invalid'; readonly code: 'INVALID_SLOT_BINDING' | 'SECRET_REJECTED'; readonly reason: string };
+  | {
+      readonly status: 'invalid';
+      readonly code: 'INVALID_SLOT_BINDING' | 'SECRET_REJECTED';
+      readonly reason: string;
+    };
 
 export type ExternalAgentSlotReadResult =
   | { readonly status: 'missing' }
@@ -1043,7 +1051,11 @@ export class SqliteJoyCodeSessionStore {
       ) {
         throw new Error('JOY_CODE_SESSION_READBACK_MISMATCH');
       }
-      return { status: 'committed', revision: request.revision, binding: readback.binding } as const;
+      return {
+        status: 'committed',
+        revision: request.revision,
+        binding: readback.binding,
+      } as const;
     });
   }
 

@@ -221,7 +221,12 @@ export function renderProjectFramePixels(
             id: 'mcp-active-captions',
             zIndex: 999,
             opacity: 1,
-            transform: { translateX: Math.round(width * 0.5), translateY: Math.round(height * 0.85), scaleX: 1, scaleY: 1 },
+            transform: {
+              translateX: Math.round(width * 0.5),
+              translateY: Math.round(height * 0.85),
+              scaleX: 1,
+              scaleY: 1,
+            },
             width: Math.round(width * 0.8),
             height: 48,
             color: { r: 255, g: 255, b: 255, a: 255 },
@@ -373,12 +378,7 @@ function encodeBitexactFfmpeg(
       if (settled) return;
       settled = true;
       cleanupTimers();
-      reject(
-        new HeadlessRenderError(
-          'RENDER_FAILED',
-          `FFmpeg failed to start: ${error.message}`,
-        ),
-      );
+      reject(new HeadlessRenderError('RENDER_FAILED', `FFmpeg failed to start: ${error.message}`));
     });
     child.on('close', (code) => {
       if (settled) return;
@@ -419,10 +419,7 @@ function assertNoSymlinkAncestors(targetPath: string): void {
     try {
       const stat = lstatSync(cursor);
       if (stat.isSymbolicLink()) {
-        throw new HeadlessRenderError(
-          'RENDER_FAILED',
-          `Refusing symlink ancestor at "${cursor}".`,
-        );
+        throw new HeadlessRenderError('RENDER_FAILED', `Refusing symlink ancestor at "${cursor}".`);
       }
     } catch (error) {
       if (error instanceof HeadlessRenderError) throw error;
@@ -506,14 +503,7 @@ export async function renderSavedProjectArtifact(
         height = frame.height;
         frames.push(Buffer.from(frame.pixels));
       }
-      await encodeBitexactFfmpeg(
-        frames,
-        width,
-        height,
-        req.format,
-        tempPath,
-        req.abortSignal,
-      );
+      await encodeBitexactFfmpeg(frames, width, height, req.format, tempPath, req.abortSignal);
       assertNotAborted(req.abortSignal);
       payload = readFileSync(tempPath);
     }

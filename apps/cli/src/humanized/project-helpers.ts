@@ -5,10 +5,11 @@
  * Everything goes through the real binary via the harness (a fresh process per
  * call), so "read back" always means "what a second invocation sees".
  */
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect } from 'vitest';
 import { validateJoyProjectV1 } from '@joy-media/project-schema';
+import { createDefaultProject } from '../utils/project-loader.js';
 import { describeRun, hasAnsi, type RunOptions, type RunResult, type Sandbox } from './harness.js';
 
 export interface ClipDoc {
@@ -31,8 +32,8 @@ export interface TrackDoc {
 export interface ShowDoc {
   id: string;
   title: string;
-  revision: number;
-  source: 'sqlite' | 'file';
+  revision: number | string;
+  source: 'sqlite' | 'file' | 'folder';
   path: string;
   width: number | null;
   height: number | null;
@@ -45,7 +46,7 @@ export interface ShowDoc {
 export interface ListEntry {
   id: string;
   title: string;
-  revision: number;
+  revision: number | string;
   updatedAt: string;
   clipCount: number;
   trackCount: number;
@@ -108,8 +109,45 @@ export async function createProject(
   extra: readonly string[] = [],
   options?: RunOptions,
 ): Promise<string> {
-  const r = expectOk(await sb.run(['project', 'create', name, ...extra, '--json'], options));
-  return singleJson<{ id: string }>(r).id;
+  let width: number | undefined;
+  let height: number | undefined;
+  let fps: number | undefined;
+  const forwarded: string[] = [];
+  for (let i = 0; i < extra.length; i += 1) {
+    const arg = extra[i]!;
+    if (arg === '--width' && i + 1 < extra.length) {
+      width = Number(extra[++i]);
+    } else if (arg.startsWith('--width=')) {
+      width = Number(arg.slice('--width='.length));
+    } else if (arg === '--height' && i + 1 < extra.length) {
+      height = Number(extra[++i]);
+    } else if (arg.startsWith('--height=')) {
+      height = Number(arg.slice('--height='.length));
+    } else if (arg === '--fps' && i + 1 < extra.length) {
+      fps = Number(extra[++i]);
+    } else if (arg.startsWith('--fps=')) {
+      fps = Number(arg.slice('--fps='.length));
+    } else {
+      forwarded.push(arg);
+    }
+  }
+  const seedFile = join(
+    sb.home,
+    `.seed-legacy-${process.pid}-${Math.random().toString(36).slice(2)}.json`,
+  );
+  writeFileSync(
+    seedFile,
+    JSON.stringify(createDefaultProject(name, { width, height, fps })),
+    'utf8',
+  );
+  try {
+    const r = expectOk(
+      await sb.run(['project', 'import', seedFile, ...forwarded, '--json'], options),
+    );
+    return singleJson<{ id: string }>(r).id;
+  } finally {
+    if (existsSync(seedFile)) unlinkSync(seedFile);
+  }
 }
 
 export async function showProject(

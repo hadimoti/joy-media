@@ -6,8 +6,7 @@ export function missingProjectFonts(
   return [
     ...new Set(
       families.filter(
-        (family) =>
-          family.startsWith('joy-project-') && (!declared.has(family) || !loaded(family)),
+        (family) => family.startsWith('joy-project-') && (!declared.has(family) || !loaded(family)),
       ),
     ),
   ];

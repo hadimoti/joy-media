@@ -827,9 +827,24 @@ export type TimelineEditGesture =
       readonly rightClipId: string;
       readonly frameIndex: number;
     }
-  | { readonly kind: 'slip'; readonly trackId: string; readonly clipId: string; readonly deltaFrames: number }
-  | { readonly kind: 'slide'; readonly trackId: string; readonly clipId: string; readonly deltaFrames: number }
-  | { readonly kind: 'speed'; readonly trackId: string; readonly clipId: string; readonly playbackRate: number }
+  | {
+      readonly kind: 'slip';
+      readonly trackId: string;
+      readonly clipId: string;
+      readonly deltaFrames: number;
+    }
+  | {
+      readonly kind: 'slide';
+      readonly trackId: string;
+      readonly clipId: string;
+      readonly deltaFrames: number;
+    }
+  | {
+      readonly kind: 'speed';
+      readonly trackId: string;
+      readonly clipId: string;
+      readonly playbackRate: number;
+    }
   | {
       readonly kind: 'freeze';
       readonly trackId: string;
@@ -864,7 +879,13 @@ export function compileTimelineEditGesture(
       case 'rippleTrim':
         return applyRippleTrim(project, target, gesture.clipId, gesture.edge, gesture.frameIndex);
       case 'roll':
-        return applyRollEdit(project, target, gesture.leftClipId, gesture.rightClipId, gesture.frameIndex);
+        return applyRollEdit(
+          project,
+          target,
+          gesture.leftClipId,
+          gesture.rightClipId,
+          gesture.frameIndex,
+        );
       case 'slip':
         return applySlipEdit(project, target, gesture.clipId, gesture.deltaFrames);
       case 'slide':
@@ -872,10 +893,17 @@ export function compileTimelineEditGesture(
       case 'speed':
         return applyRationalClipRate(project, target, gesture.clipId, gesture.playbackRate);
       case 'freeze':
-        return applyRationalFreezeFrame(project, target, gesture.clipId, gesture.frameIndex, gesture.holdFrames, {
-          freezeClipId: gesture.freezeClipId,
-          rightClipId: gesture.rightClipId,
-        });
+        return applyRationalFreezeFrame(
+          project,
+          target,
+          gesture.clipId,
+          gesture.frameIndex,
+          gesture.holdFrames,
+          {
+            freezeClipId: gesture.freezeClipId,
+            rightClipId: gesture.rightClipId,
+          },
+        );
       case 'multicamAngle':
         return applyMulticamAngleSwitch(
           project,
@@ -920,7 +948,9 @@ export function dispatchTimelineEditGesture(
   if (expectedRevisionId !== undefined && expectedRevisionId !== sink.projectRevisionId) {
     throw new TimelineGestureConflictError(expectedRevisionId, sink.projectRevisionId);
   }
-  return sink.dispatchTimeline(compileTimelineEditGesture(sink.timelineProject, compositionId, gesture));
+  return sink.dispatchTimeline(
+    compileTimelineEditGesture(sink.timelineProject, compositionId, gesture),
+  );
 }
 
 export interface TimelineMarquee {

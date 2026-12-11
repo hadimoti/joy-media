@@ -3,15 +3,32 @@ import { activePreparedExportClipsAt } from './export-media-readiness.js';
 import { getExportOccurrenceValue, setExportOccurrenceValue } from './export-occurrences.js';
 
 describe('prepared export occurrence lookup', () => {
-  const first = { id: 'leaf', compositionPath: ['first', 'inner', 'leaf'], startUs: 0, durationUs: 10 };
-  const second = { id: 'leaf', compositionPath: ['second', 'inner', 'leaf'], startUs: 0, durationUs: 10 };
+  const first = {
+    id: 'leaf',
+    compositionPath: ['first', 'inner', 'leaf'],
+    startUs: 0,
+    durationUs: 10,
+  };
+  const second = {
+    id: 'leaf',
+    compositionPath: ['second', 'inner', 'leaf'],
+    startUs: 0,
+    durationUs: 10,
+  };
   const key = (clip: typeof first) => JSON.stringify(['saved-a', clip.compositionPath]);
 
   it('selects only the prepared nested occurrence and rejects a stale revision', () => {
     const media = new Map([[key(second), { stillFrame: {} }]]);
     expect(activePreparedExportClipsAt([first, second], 5, media, () => 0, key)).toEqual([second]);
-    expect(activePreparedExportClipsAt([first, second], 5, media, () => 0,
-      (clip) => JSON.stringify(['saved-b', clip.compositionPath]))).toEqual([]);
+    expect(
+      activePreparedExportClipsAt(
+        [first, second],
+        5,
+        media,
+        () => 0,
+        (clip) => JSON.stringify(['saved-b', clip.compositionPath]),
+      ),
+    ).toEqual([]);
   });
 
   it('keeps prepared media and seek fallbacks separate for reused nested leaves', () => {
@@ -34,8 +51,15 @@ describe('prepared export occurrence lookup', () => {
     const prepared = new Map<string, { video: object }>();
     setExportOccurrenceValue(prepared, left, undefined, { video: {} });
     setExportOccurrenceValue(prepared, right, undefined, { video: {} });
-    expect(activePreparedExportClipsAt([left, right], 5, prepared, () => 0,
-      (clip) => JSON.stringify([null, clip.compositionPath]))).toEqual([left, right]);
+    expect(
+      activePreparedExportClipsAt(
+        [left, right],
+        5,
+        prepared,
+        () => 0,
+        (clip) => JSON.stringify([null, clip.compositionPath]),
+      ),
+    ).toEqual([left, right]);
     expect(getExportOccurrenceValue(prepared, right, undefined)).toBeDefined();
     expect(getExportOccurrenceValue(prepared, right, 'saved-a')).toBeUndefined();
   });

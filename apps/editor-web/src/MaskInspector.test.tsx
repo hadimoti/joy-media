@@ -9,7 +9,11 @@ import {
   type TrackerFrame,
   type VisionModelCatalogEntry,
 } from '@joy-media/visual-effects';
-import { createEmptyEditorProject, type JoyProjectV1, type VisualObjectV1 } from '@joy-media/project-schema';
+import {
+  createEmptyEditorProject,
+  type JoyProjectV1,
+  type VisualObjectV1,
+} from '@joy-media/project-schema';
 import { InspectorPanel } from './InspectorPanel.js';
 import {
   MaskInspector,
@@ -18,7 +22,12 @@ import {
   type LocalMotionTrackResult,
 } from './MaskInspector.js';
 import { inspectMaskVisionModelInventory } from './mask-model-status.js';
-import { defaultMaskSettings, readMaskSettings, writeMaskSettings, type MaskSettings } from './masking.js';
+import {
+  defaultMaskSettings,
+  readMaskSettings,
+  writeMaskSettings,
+  type MaskSettings,
+} from './masking.js';
 import type { BrowserControlPlaneClient } from './control-plane-client.js';
 import { importMaskResult } from './mask-result-import.js';
 
@@ -26,88 +35,220 @@ describe('MaskInspector', () => {
   it.each(['derivative', 'bytes', 'import'] as const)(
     'does not attach an in-flight %s after switching target or project',
     async (stage) => {
-      Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', { value: true, configurable: true });
+      Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', {
+        value: true,
+        configurable: true,
+      });
       let finish!: (value: string) => void;
-      const pending = new Promise<string>((resolve) => { finish = resolve; });
-      const derivative = vi.fn(() => stage === 'derivative' ? pending : Promise.resolve('derivative'));
-      const bytes = vi.fn(() => stage === 'bytes' ? pending : Promise.resolve('bytes'));
-      const imported = vi.fn(() => stage === 'import' ? pending : Promise.resolve('asset'));
+      const pending = new Promise<string>((resolve) => {
+        finish = resolve;
+      });
+      const derivative = vi.fn(() =>
+        stage === 'derivative' ? pending : Promise.resolve('derivative'),
+      );
+      const bytes = vi.fn(() => (stage === 'bytes' ? pending : Promise.resolve('bytes')));
+      const imported = vi.fn(() => (stage === 'import' ? pending : Promise.resolve('asset')));
       const attach = vi.fn(() => 'asset');
-      const job = { id: 'job', state: 'completed', progress: 100, derivative: { assetId: 'result' } };
-      const client = { workers: vi.fn().mockResolvedValue([]), jobs: vi.fn().mockResolvedValue([job]) } as unknown as BrowserControlPlaneClient;
+      const job = {
+        id: 'job',
+        state: 'completed',
+        progress: 100,
+        derivative: { assetId: 'result' },
+      };
+      const client = {
+        workers: vi.fn().mockResolvedValue([]),
+        jobs: vi.fn().mockResolvedValue([job]),
+      } as unknown as BrowserControlPlaneClient;
       const container = document.createElement('div');
       document.body.append(container);
       const root = createRoot(container);
       let projectId = 'project-a';
       let targetId = 'target-a';
-      let settings: MaskSettings = { ...defaultMaskSettings('image'), lastJob: { id: 'job', state: 'queued', progress: 0 } };
-      const render = () => root.render(<MaskInspector projectId={projectId} projectTitle="Test"
-        target={{ targetId, assetId: targetId, kind: 'image' }} settings={settings}
-        onChange={() => undefined} onClear={() => undefined} client={client}
-        onApplyResult={(_job, current) => importMaskResult({ current, derivative, bytes, import: imported, attach })} />);
+      let settings: MaskSettings = {
+        ...defaultMaskSettings('image'),
+        lastJob: { id: 'job', state: 'queued', progress: 0 },
+      };
+      const render = () =>
+        root.render(
+          <MaskInspector
+            projectId={projectId}
+            projectTitle="Test"
+            target={{ targetId, assetId: targetId, kind: 'image' }}
+            settings={settings}
+            onChange={() => undefined}
+            onClear={() => undefined}
+            client={client}
+            onApplyResult={(_job, current) =>
+              importMaskResult({ current, derivative, bytes, import: imported, attach })
+            }
+          />,
+        );
       try {
-        await act(async () => { render(); });
-        expect(stage === 'derivative' ? derivative : stage === 'bytes' ? bytes : imported).toHaveBeenCalled();
+        await act(async () => {
+          render();
+        });
+        expect(
+          stage === 'derivative' ? derivative : stage === 'bytes' ? bytes : imported,
+        ).toHaveBeenCalled();
         if (stage === 'bytes') projectId = 'project-b';
         else targetId = 'target-b';
         settings = defaultMaskSettings('image');
-        await act(async () => { render(); });
-        await act(async () => { finish('done'); await pending; });
+        await act(async () => {
+          render();
+        });
+        await act(async () => {
+          finish('done');
+          await pending;
+        });
         expect(attach).not.toHaveBeenCalled();
         if (stage === 'derivative') expect(bytes).not.toHaveBeenCalled();
         if (stage === 'bytes') expect(imported).not.toHaveBeenCalled();
-      } finally { act(() => root.unmount()); container.remove(); }
+      } finally {
+        act(() => root.unmount());
+        container.remove();
+      }
     },
   );
 
   it('uses the latest settings when an in-flight import attaches', async () => {
-    Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', { value: true, configurable: true });
+    Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', {
+      value: true,
+      configurable: true,
+    });
     let finish!: (value: string) => void;
-    const pending = new Promise<string>((resolve) => { finish = resolve; });
+    const pending = new Promise<string>((resolve) => {
+      finish = resolve;
+    });
     const attach = vi.fn(() => 'asset');
-    const client = { workers: vi.fn().mockResolvedValue([]), jobs: vi.fn().mockResolvedValue([
-      { id: 'job', state: 'completed', progress: 100, derivative: { assetId: 'result' } },
-    ]) } as unknown as BrowserControlPlaneClient;
+    const client = {
+      workers: vi.fn().mockResolvedValue([]),
+      jobs: vi
+        .fn()
+        .mockResolvedValue([
+          { id: 'job', state: 'completed', progress: 100, derivative: { assetId: 'result' } },
+        ]),
+    } as unknown as BrowserControlPlaneClient;
     const container = document.createElement('div');
     document.body.append(container);
     const root = createRoot(container);
-    let settings: MaskSettings = { ...defaultMaskSettings('image'), lastJob: { id: 'job', state: 'queued', progress: 0 } };
-    const render = () => root.render(<MaskInspector projectId="project" projectTitle="Test"
-      target={{ targetId: 'target', assetId: 'source', kind: 'image' }} settings={settings}
-      onChange={() => undefined} onClear={() => undefined} client={client}
-      onApplyResult={(_job, current) => importMaskResult({ current, derivative: async () => 'd', bytes: async () => 'b', import: () => pending, attach })} />);
+    let settings: MaskSettings = {
+      ...defaultMaskSettings('image'),
+      lastJob: { id: 'job', state: 'queued', progress: 0 },
+    };
+    const render = () =>
+      root.render(
+        <MaskInspector
+          projectId="project"
+          projectTitle="Test"
+          target={{ targetId: 'target', assetId: 'source', kind: 'image' }}
+          settings={settings}
+          onChange={() => undefined}
+          onClear={() => undefined}
+          client={client}
+          onApplyResult={(_job, current) =>
+            importMaskResult({
+              current,
+              derivative: async () => 'd',
+              bytes: async () => 'b',
+              import: () => pending,
+              attach,
+            })
+          }
+        />,
+      );
     try {
-      await act(async () => { render(); });
+      await act(async () => {
+        render();
+      });
       settings = { ...settings, invert: true, edge: { ...settings.edge, featherPx: 30 } };
-      await act(async () => { render(); });
-      await act(async () => { finish('asset'); await pending; });
-      expect(attach).toHaveBeenCalledWith('asset', expect.objectContaining({ invert: true, edge: expect.objectContaining({ featherPx: 30 }) }));
-    } finally { act(() => root.unmount()); container.remove(); }
+      await act(async () => {
+        render();
+      });
+      await act(async () => {
+        finish('asset');
+        await pending;
+      });
+      expect(attach).toHaveBeenCalledWith(
+        'asset',
+        expect.objectContaining({ invert: true, edge: expect.objectContaining({ featherPx: 30 }) }),
+      );
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
   });
 
   it('does not attach an import after cancellation begins', async () => {
-    Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', { value: true, configurable: true });
+    Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', {
+      value: true,
+      configurable: true,
+    });
     let finishImport!: (value: string) => void;
-    const pendingImport = new Promise<string>((resolve) => { finishImport = resolve; });
+    const pendingImport = new Promise<string>((resolve) => {
+      finishImport = resolve;
+    });
     let finishCancel!: (value: { id: string; state: 'canceled'; progress: number }) => void;
-    const pendingCancel = new Promise<{ id: string; state: 'canceled'; progress: number }>((resolve) => { finishCancel = resolve; });
+    const pendingCancel = new Promise<{ id: string; state: 'canceled'; progress: number }>(
+      (resolve) => {
+        finishCancel = resolve;
+      },
+    );
     const attach = vi.fn(() => 'asset');
-    const client = { workers: vi.fn().mockResolvedValue([]), cancel: vi.fn(() => pendingCancel), jobs: vi.fn().mockResolvedValue([
-      { id: 'job', state: 'completed', progress: 100, derivative: { assetId: 'result' } },
-    ]) } as unknown as BrowserControlPlaneClient;
-    const container = document.createElement('div'); document.body.append(container);
+    const client = {
+      workers: vi.fn().mockResolvedValue([]),
+      cancel: vi.fn(() => pendingCancel),
+      jobs: vi
+        .fn()
+        .mockResolvedValue([
+          { id: 'job', state: 'completed', progress: 100, derivative: { assetId: 'result' } },
+        ]),
+    } as unknown as BrowserControlPlaneClient;
+    const container = document.createElement('div');
+    document.body.append(container);
     const root = createRoot(container);
-    const settings: MaskSettings = { ...defaultMaskSettings('image'), lastJob: { id: 'job', state: 'queued', progress: 0 } };
+    const settings: MaskSettings = {
+      ...defaultMaskSettings('image'),
+      lastJob: { id: 'job', state: 'queued', progress: 0 },
+    };
     try {
-      await act(async () => { root.render(<MaskInspector projectId="project" projectTitle="Test"
-        target={{ targetId: 'target', assetId: 'source', kind: 'image' }} settings={settings}
-        onChange={() => undefined} onClear={() => undefined} client={client}
-        onApplyResult={(_job, current) => importMaskResult({ current, derivative: async () => 'd', bytes: async () => 'b', import: () => pendingImport, attach })} />); });
-      await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="Cancel mask job"]')!.click(); });
-      await act(async () => { finishImport('asset'); await pendingImport; });
+      await act(async () => {
+        root.render(
+          <MaskInspector
+            projectId="project"
+            projectTitle="Test"
+            target={{ targetId: 'target', assetId: 'source', kind: 'image' }}
+            settings={settings}
+            onChange={() => undefined}
+            onClear={() => undefined}
+            client={client}
+            onApplyResult={(_job, current) =>
+              importMaskResult({
+                current,
+                derivative: async () => 'd',
+                bytes: async () => 'b',
+                import: () => pendingImport,
+                attach,
+              })
+            }
+          />,
+        );
+      });
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>('[aria-label="Cancel mask job"]')!.click();
+      });
+      await act(async () => {
+        finishImport('asset');
+        await pendingImport;
+      });
       expect(attach).not.toHaveBeenCalled();
-      await act(async () => { finishCancel({ id: 'job', state: 'canceled', progress: 0 }); await pendingCancel; });
-    } finally { act(() => root.unmount()); container.remove(); }
+      await act(async () => {
+        finishCancel({ id: 'job', state: 'canceled', progress: 0 });
+        await pendingCancel;
+      });
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
   });
   it.each(['ensure', 'enqueue', 'cancel', 'poll'] as const)(
     'isolates an old %s reply after a target or project switch',
@@ -122,17 +263,15 @@ describe('MaskInspector', () => {
       });
       const job = { id: 'old-job', state: 'queued', progress: 0 } as const;
       const client = {
-        workers: vi
-          .fn()
-          .mockResolvedValue([
-            {
-              paired: true,
-              revoked: false,
-              lastSeenAt: Date.now(),
-              capabilities: ['mask.image'],
-              holdsAllLocalAssets: true,
-            },
-          ]),
+        workers: vi.fn().mockResolvedValue([
+          {
+            paired: true,
+            revoked: false,
+            lastSeenAt: Date.now(),
+            capabilities: ['mask.image'],
+            holdsAllLocalAssets: true,
+          },
+        ]),
         ensureProject: vi.fn(() => (stage === 'ensure' ? pending : Promise.resolve())),
         enqueueMask: vi.fn(() => (stage === 'enqueue' ? pending : Promise.resolve(job))),
         cancel: vi.fn(() => pending),
@@ -562,8 +701,19 @@ describe('MaskInspector', () => {
         cacheStatus: 'ready' as const,
         models: [
           { modelId: 'birefnet', version: '1.0', state: 'ready', license: 'MIT' },
-          { modelId: 'sam2-grounded', version: '2.1', state: 'failed', errorCode: 'DIGEST_MISMATCH' },
-          { modelId: 'sam3', version: '3.1', state: 'revoked', revoked: true, errorCode: 'MODEL_REVOKED' },
+          {
+            modelId: 'sam2-grounded',
+            version: '2.1',
+            state: 'failed',
+            errorCode: 'DIGEST_MISMATCH',
+          },
+          {
+            modelId: 'sam3',
+            version: '3.1',
+            state: 'revoked',
+            revoked: true,
+            errorCode: 'MODEL_REVOKED',
+          },
         ],
       },
     } as const;
@@ -591,7 +741,10 @@ describe('MaskInspector', () => {
     expect(maskProviderReady('sam2-grounded', [worker], worker.lastSeenAt + 100)).toBe(false);
     expect(maskProviderReady('sam3', [worker], worker.lastSeenAt + 100)).toBe(false);
 
-    Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', { value: true, configurable: true });
+    Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', {
+      value: true,
+      configurable: true,
+    });
     const client = {
       workers: vi.fn().mockResolvedValue([worker]),
       jobs: vi.fn().mockResolvedValue([]),
@@ -626,7 +779,10 @@ describe('MaskInspector', () => {
   });
 
   it('OF-060 / T2: selects quality tiers (fast, balanced, quality) and runs local 2D point and planar tracking with editable keyframes', async () => {
-    Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', { value: true, configurable: true });
+    Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', {
+      value: true,
+      configurable: true,
+    });
     const width = 48;
     const height = 48;
     const frames: TrackerFrame[] = [0, 1, 2].map((f) => {
@@ -681,9 +837,9 @@ describe('MaskInspector', () => {
       });
 
       // Switch quality tier to quality
-      const qualityBtn = [...container.querySelectorAll('[aria-label="Matte quality tier"] button')].find(
-        (b) => b.textContent === 'quality',
-      ) as HTMLButtonElement;
+      const qualityBtn = [
+        ...container.querySelectorAll('[aria-label="Matte quality tier"] button'),
+      ].find((b) => b.textContent === 'quality') as HTMLButtonElement;
       await act(async () => {
         qualityBtn.click();
       });
@@ -705,7 +861,10 @@ describe('MaskInspector', () => {
       // Edit Keyframe 0 X coordinate manually
       const kf0X = container.querySelector<HTMLInputElement>('[aria-label="Keyframe 0 X"]')!;
       await act(async () => {
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(kf0X, '0.75');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
+          kf0X,
+          '0.75',
+        );
         kf0X.dispatchEvent(new Event('input', { bubbles: true }));
         kf0X.dispatchEvent(new Event('change', { bubbles: true }));
       });
@@ -713,9 +872,9 @@ describe('MaskInspector', () => {
       expect(settings.motionTrack?.keyframes?.[0]?.x).toBe(0.75);
 
       // Switch to Planar 4-Corner mode and track planar quad
-      const planarBtn = [...container.querySelectorAll('[aria-label="Motion tracking mode"] button')].find(
-        (b) => b.textContent?.includes('Planar'),
-      ) as HTMLButtonElement;
+      const planarBtn = [
+        ...container.querySelectorAll('[aria-label="Motion tracking mode"] button'),
+      ].find((b) => b.textContent?.includes('Planar')) as HTMLButtonElement;
       await act(async () => {
         planarBtn.click();
       });
@@ -759,9 +918,7 @@ describe('MaskInspector', () => {
         captionDocuments: {},
         pluginData: {},
       };
-      const saved = JSON.parse(
-        JSON.stringify(writeMaskSettings(baseProject, 'clip-1', settings)),
-      );
+      const saved = JSON.parse(JSON.stringify(writeMaskSettings(baseProject, 'clip-1', settings)));
       const reopened = readMaskSettings(saved, 'clip-1', 'video');
       expect(reopened.qualityTier).toBe('quality');
       expect(reopened.motionTrack?.keyframes).toHaveLength(3);
@@ -773,7 +930,10 @@ describe('MaskInspector', () => {
   });
 
   it('cancels and isolates in-flight local motion tracking on target switch', async () => {
-    Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', { value: true, configurable: true });
+    Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', {
+      value: true,
+      configurable: true,
+    });
     let resolveTrack!: (res: LocalMotionTrackResult) => void;
     let capturedSignal!: AbortSignal;
     const pendingTrack = new Promise<LocalMotionTrackResult>((resolve) => {
@@ -825,7 +985,9 @@ describe('MaskInspector', () => {
       expect(capturedSignal.aborted).toBe(false);
 
       // Cancel active tracking
-      const cancelBtn = container.querySelector<HTMLButtonElement>('[aria-label="Cancel motion tracking"]')!;
+      const cancelBtn = container.querySelector<HTMLButtonElement>(
+        '[aria-label="Cancel motion tracking"]',
+      )!;
       await act(async () => {
         cancelBtn.click();
       });
@@ -863,7 +1025,10 @@ describe('MaskInspector', () => {
   });
 
   it('mounts InspectorPanel with Mask tab and runs local point + planar motion tracking at project frameRate', async () => {
-    Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', { value: true, configurable: true });
+    Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', {
+      value: true,
+      configurable: true,
+    });
     const fetchSpy = vi
       .spyOn(globalThis, 'fetch')
       .mockRejectedValue(new Error('offline control plane'));
@@ -958,9 +1123,9 @@ describe('MaskInspector', () => {
       expect(pointSettings.motionTrack?.keyframes?.length).toBeGreaterThanOrEqual(3);
       expect(pointSettings.motionTrack?.keyframes?.[2]?.timeUs).toBe(83_334);
 
-      const planarBtn = [...container.querySelectorAll('[aria-label="Motion tracking mode"] button')].find(
-        (b) => b.textContent?.includes('Planar'),
-      ) as HTMLButtonElement;
+      const planarBtn = [
+        ...container.querySelectorAll('[aria-label="Motion tracking mode"] button'),
+      ].find((b) => b.textContent?.includes('Planar')) as HTMLButtonElement;
       await act(async () => {
         planarBtn.click();
       });

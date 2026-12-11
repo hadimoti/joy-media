@@ -113,16 +113,32 @@ describe('resolveWorldTransform', () => {
 
 describe('setBipedVertexWeights', () => {
   const hierarchy: [BipedJointRole, BipedJointRole | null][] = [
-    ['hips', null], ['spine', 'hips'], ['head', 'spine'],
-    ['leftUpperArm', 'spine'], ['leftLowerArm', 'leftUpperArm'], ['leftHand', 'leftLowerArm'],
-    ['rightUpperArm', 'spine'], ['rightLowerArm', 'rightUpperArm'], ['rightHand', 'rightLowerArm'],
-    ['leftUpperLeg', 'hips'], ['leftLowerLeg', 'leftUpperLeg'], ['leftFoot', 'leftLowerLeg'],
-    ['rightUpperLeg', 'hips'], ['rightLowerLeg', 'rightUpperLeg'], ['rightFoot', 'rightLowerLeg'],
+    ['hips', null],
+    ['spine', 'hips'],
+    ['head', 'spine'],
+    ['leftUpperArm', 'spine'],
+    ['leftLowerArm', 'leftUpperArm'],
+    ['leftHand', 'leftLowerArm'],
+    ['rightUpperArm', 'spine'],
+    ['rightLowerArm', 'rightUpperArm'],
+    ['rightHand', 'rightLowerArm'],
+    ['leftUpperLeg', 'hips'],
+    ['leftLowerLeg', 'leftUpperLeg'],
+    ['leftFoot', 'leftLowerLeg'],
+    ['rightUpperLeg', 'hips'],
+    ['rightLowerLeg', 'rightUpperLeg'],
+    ['rightFoot', 'rightLowerLeg'],
   ];
   const rig: BipedRigV1 = {
-    version: 1, meshNodeId: 'mesh',
+    version: 1,
+    meshNodeId: 'mesh',
     joints: hierarchy.map(([role, parentId]) => ({
-      id: role, role, parentId, translation: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1],
+      id: role,
+      role,
+      parentId,
+      translation: [0, 0, 0],
+      rotation: [0, 0, 0],
+      scale: [1, 1, 1],
     })),
     weights: [[{ jointId: 'hips', weight: 1 }], [{ jointId: 'head', weight: 1 }]],
   };
@@ -130,9 +146,13 @@ describe('setBipedVertexWeights', () => {
 
   it('normalizes a replacement while preserving the input and other vertices', () => {
     const edited = setBipedVertexWeights(rig, 0, [
-      { jointId: 'hips', weight: 3 }, { jointId: 'spine', weight: 1 },
+      { jointId: 'hips', weight: 3 },
+      { jointId: 'spine', weight: 1 },
     ]);
-    expect(edited.weights[0]).toEqual([{ jointId: 'hips', weight: 0.75 }, { jointId: 'spine', weight: 0.25 }]);
+    expect(edited.weights[0]).toEqual([
+      { jointId: 'hips', weight: 0.75 },
+      { jointId: 'spine', weight: 0.25 },
+    ]);
     expect(edited.weights[1]).toEqual(rig.weights[1]);
     expect(rig.weights[0]).toEqual([{ jointId: 'hips', weight: 1 }]);
     expect(validateBipedRigsV1([edited], nodes)).toBe(true);
@@ -140,7 +160,8 @@ describe('setBipedVertexWeights', () => {
 
   it('handles large finite values without overflow', () => {
     const edited = setBipedVertexWeights(rig, 0, [
-      { jointId: 'hips', weight: Number.MAX_VALUE }, { jointId: 'spine', weight: Number.MAX_VALUE },
+      { jointId: 'hips', weight: Number.MAX_VALUE },
+      { jointId: 'spine', weight: Number.MAX_VALUE },
     ]);
     expect(edited.weights[0]?.map((entry) => entry.weight)).toEqual([0.5, 0.5]);
     expect(validateBipedRigsV1([edited], nodes)).toBe(true);
@@ -151,13 +172,22 @@ describe('setBipedVertexWeights', () => {
       expect(() => setBipedVertexWeights(rig, index, [{ jointId: 'hips', weight: 1 }])).toThrow();
     }
     for (const entries of [
-      [], [{ jointId: 'missing', weight: 1 }],
-      [{ jointId: 'hips', weight: 1 }, { jointId: 'hips', weight: 1 }],
-      [{ jointId: 'hips', weight: 0 }], [{ jointId: 'hips', weight: Infinity }],
+      [],
+      [{ jointId: 'missing', weight: 1 }],
+      [
+        { jointId: 'hips', weight: 1 },
+        { jointId: 'hips', weight: 1 },
+      ],
+      [{ jointId: 'hips', weight: 0 }],
+      [{ jointId: 'hips', weight: Infinity }],
       [{ jointId: 'hips', weight: NaN }],
-      [{ jointId: 'hips', weight: Number.MAX_VALUE }, { jointId: 'spine', weight: Number.MIN_VALUE }],
+      [
+        { jointId: 'hips', weight: Number.MAX_VALUE },
+        { jointId: 'spine', weight: Number.MIN_VALUE },
+      ],
       hierarchy.slice(0, 5).map(([jointId]) => ({ jointId, weight: 1 })),
-    ]) expect(() => setBipedVertexWeights(rig, 0, entries)).toThrow();
+    ])
+      expect(() => setBipedVertexWeights(rig, 0, entries)).toThrow();
     expect(rig.weights[0]).toEqual([{ jointId: 'hips', weight: 1 }]);
   });
 });
@@ -192,7 +222,9 @@ describe('biped humanoid LBS deformation, rest pose editing & retargetable clips
     expect(baseRig.joints.map((j) => j.id)).toEqual([...BIPED_HUMANOID_BONE_IDS]);
 
     // Find a vertex primarily influenced by leftElbow and correct its joint weights via rebalanceJointWeights
-    const elbowVertexIdx = baseRig.weights.findIndex((w) => w.some((inf) => inf.jointId === 'leftElbow'));
+    const elbowVertexIdx = baseRig.weights.findIndex((w) =>
+      w.some((inf) => inf.jointId === 'leftElbow'),
+    );
     expect(elbowVertexIdx).toBeGreaterThanOrEqual(0);
     const reweightedRig = rebalanceJointWeights(baseRig, elbowVertexIdx, 'leftShoulder', 0.65);
     const weightSum = reweightedRig.weights[elbowVertexIdx]!.reduce((s, e) => s + e.weight, 0);
@@ -205,7 +237,11 @@ describe('biped humanoid LBS deformation, rest pose editing & retargetable clips
     const reopenedMesh = reopened.meshes![built.meshId]!;
 
     // Compare LBS deformation across 3 distinct poses: rest, arm-raised (shoulder+elbow), stride (knee+shoulder)
-    const pose1 = deformBipedMeshLbs(reopenedMesh, reopenedRig, computePosedBipedWorldMatrices(reopenedRig, {}));
+    const pose1 = deformBipedMeshLbs(
+      reopenedMesh,
+      reopenedRig,
+      computePosedBipedWorldMatrices(reopenedRig, {}),
+    );
     const pose2 = deformBipedMeshLbs(
       reopenedMesh,
       reopenedRig,
@@ -223,8 +259,14 @@ describe('biped humanoid LBS deformation, rest pose editing & retargetable clips
         leftKnee: { rotation: [-0.85, 0, 0] },
       }),
     );
-    const diff12 = pose2.positions.reduce((acc, v, i) => acc + Math.abs(v - pose1.positions[i]!), 0);
-    const diff23 = pose3.positions.reduce((acc, v, i) => acc + Math.abs(v - pose2.positions[i]!), 0);
+    const diff12 = pose2.positions.reduce(
+      (acc, v, i) => acc + Math.abs(v - pose1.positions[i]!),
+      0,
+    );
+    const diff23 = pose3.positions.reduce(
+      (acc, v, i) => acc + Math.abs(v - pose2.positions[i]!),
+      0,
+    );
     expect(diff12).toBeGreaterThan(10);
     expect(diff23).toBeGreaterThan(10);
 
@@ -261,7 +303,11 @@ describe('biped humanoid LBS deformation, rest pose editing & retargetable clips
     const restShifted = updateBipedRestPose(rig, {
       leftShoulder: { translation: [0.28, 0.26, 0], rotation: [0, 0, 0.25] },
     });
-    const shiftedLbs = deformBipedMeshLbs(mesh, restShifted, computePosedBipedWorldMatrices(restShifted));
+    const shiftedLbs = deformBipedMeshLbs(
+      mesh,
+      restShifted,
+      computePosedBipedWorldMatrices(restShifted),
+    );
     const baseLbs = deformBipedMeshLbs(mesh, rig, computePosedBipedWorldMatrices(rig));
     expect(shiftedLbs.positions).not.toEqual(baseLbs.positions);
 

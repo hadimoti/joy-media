@@ -38,7 +38,9 @@ function loadPreloadForTest(argv: string[] = [], isMainFrame = true) {
   const localStorage = { getItem: vi.fn((): string | null => null) };
   const sandbox = {
     process: { argv, isMainFrame },
-    setTimeout: (callback: () => void) => { timers.push(callback); },
+    setTimeout: (callback: () => void) => {
+      timers.push(callback);
+    },
     require: (id: string) => (id === 'electron' ? electron : require(id)),
     module,
     window: {
@@ -64,7 +66,9 @@ function loadPreloadForTest(argv: string[] = [], isMainFrame = true) {
     dropListener: listeners.get('drop'),
     changeListener: listeners.get('change'),
     clickListener: listeners.get('click'),
-    expireClicks: () => { for (const timer of timers.splice(0)) timer(); },
+    expireClicks: () => {
+      for (const timer of timers.splice(0)) timer();
+    },
     ipcRenderer,
     localStorage,
   };
@@ -75,14 +79,25 @@ describe('preload channel allow-list', () => {
     const fresh = loadPreloadForTest();
     fresh.ipcRenderer.sendSync.mockReturnValueOnce(true);
     expect(fresh.api.claimFreshAgentPolicy()).toBe(true);
-    expect(fresh.ipcRenderer.sendSync).toHaveBeenLastCalledWith('joy-desktop-fresh-agent-policy', 'absent');
+    expect(fresh.ipcRenderer.sendSync).toHaveBeenLastCalledWith(
+      'joy-desktop-fresh-agent-policy',
+      'absent',
+    );
     fresh.localStorage.getItem.mockReturnValueOnce('{broken');
     fresh.ipcRenderer.sendSync.mockReturnValueOnce(false);
     expect(fresh.api.claimFreshAgentPolicy()).toBe(false);
-    expect(fresh.ipcRenderer.sendSync).toHaveBeenLastCalledWith('joy-desktop-fresh-agent-policy', 'existing');
-    fresh.localStorage.getItem.mockImplementationOnce(() => { throw new Error('unavailable'); });
+    expect(fresh.ipcRenderer.sendSync).toHaveBeenLastCalledWith(
+      'joy-desktop-fresh-agent-policy',
+      'existing',
+    );
+    fresh.localStorage.getItem.mockImplementationOnce(() => {
+      throw new Error('unavailable');
+    });
     fresh.api.claimFreshAgentPolicy();
-    expect(fresh.ipcRenderer.sendSync).toHaveBeenLastCalledWith('joy-desktop-fresh-agent-policy', 'unknown');
+    expect(fresh.ipcRenderer.sendSync).toHaveBeenLastCalledWith(
+      'joy-desktop-fresh-agent-policy',
+      'unknown',
+    );
     const subframe = loadPreloadForTest([], false);
     expect(subframe.api.claimFreshAgentPolicy()).toBe(false);
     expect(subframe.ipcRenderer.sendSync).not.toHaveBeenCalled();
@@ -90,8 +105,10 @@ describe('preload channel allow-list', () => {
   it('authorizes voiceover only during a trusted recorder click, once per click', () => {
     const { api, ipcRenderer, clickListener, expireClicks } = loadPreloadForTest();
     const button = { disabled: false };
-    const target = { closest: (selector: string) =>
-      selector === 'button[data-joy-voiceover-record="true"]' ? button : null };
+    const target = {
+      closest: (selector: string) =>
+        selector === 'button[data-joy-voiceover-record="true"]' ? button : null,
+    };
     expect(() => api.beginVoiceoverMicrophoneAccess()).toThrow(/recorder/i);
     clickListener?.({ isTrusted: false, target });
     expect(() => api.beginVoiceoverMicrophoneAccess()).toThrow(/recorder/i);
@@ -103,7 +120,8 @@ describe('preload channel allow-list', () => {
     expect(() => api.beginVoiceoverMicrophoneAccess()).toThrow(/recorder/i);
     api.endVoiceoverMicrophoneAccess('grant-1');
     expect(ipcRenderer.sendSync).toHaveBeenLastCalledWith('joy-desktop-voiceover-permission', {
-      action: 'cancel', id: 'grant-1',
+      action: 'cancel',
+      id: 'grant-1',
     });
     clickListener?.({ isTrusted: true, target });
     expireClicks();
@@ -126,10 +144,18 @@ describe('preload channel allow-list', () => {
     expect(disabled.ipcRenderer.invoke).not.toHaveBeenCalled();
     const { api, ipcRenderer } = loadPreloadForTest(['--joy-media-paired-title']);
     expect(api.channels).toContain(PAIRED_TITLE_CHANNEL);
-    const payload = { version: 1, projectId: 'p1', expectedRevision: 'r1', verb: 'prepare', title: 'Title' };
+    const payload = {
+      version: 1,
+      projectId: 'p1',
+      expectedRevision: 'r1',
+      verb: 'prepare',
+      title: 'Title',
+    };
     await api.invoke(PAIRED_TITLE_CHANNEL, payload);
     expect(ipcRenderer.invoke).toHaveBeenCalledWith('joy-desktop-ipc', {
-      origin: 'joy-media-app://renderer', channel: PAIRED_TITLE_CHANNEL, payload,
+      origin: 'joy-media-app://renderer',
+      channel: PAIRED_TITLE_CHANNEL,
+      payload,
     });
   });
   it('rejects a native exact-restore refusal through the actual preload bridge', async () => {

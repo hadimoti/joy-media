@@ -21,9 +21,13 @@ const playbackCaptureBlock = appSource.slice(
 
 describe('App loop and Space transport contract', () => {
   it('keeps paused still and transition capture on the existing non-video path', () => {
-    expect(appSource).toContain('placements = play ? audioOnlyPlacements(session.timelineProject, session.visualProject) : undefined;');
+    expect(appSource).toMatch(
+      /placements = play\s*\?\s*audioOnlyPlacements\(session\.timelineProject, session\.visualProject\)\s*:\s*undefined;/,
+    );
     expect(appSource).toContain('if (transition !== undefined && clip !== undefined && !play) {');
-    expect(appSource).toContain('await captureTransitionPartnerFrames(playheadUs).catch(() => undefined);');
+    expect(appSource).toContain(
+      'await captureTransitionPartnerFrames(playheadUs).catch(() => undefined);',
+    );
   });
   it('moves the authoritative playhead before loading the next or wrapped clip', () => {
     const target = boundaryBlock.indexOf('playbackNextForProject(');
@@ -97,6 +101,8 @@ describe('App loop and Space transport contract', () => {
   it('guards repeated Space and shortcut-owned controls', () => {
     expect(appSource).toContain("action === 'playback.toggle' && event.repeat");
     expect(appSource).toContain('isInteractiveTarget(event.target)');
-    expect(appSource).toContain('if (event.defaultPrevented || event.isComposing || keyboardShortcutsOpen) return;');
+    expect(appSource).toContain(
+      'if (event.defaultPrevented || event.isComposing || keyboardShortcutsOpen) return;',
+    );
   });
 });

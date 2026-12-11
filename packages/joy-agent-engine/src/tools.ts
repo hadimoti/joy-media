@@ -444,12 +444,15 @@ function runWithStageDeadline<T>(
       clearTimeout(timer);
       reject(new JoyAgentBudgetError('JOY_AGENT_TIMEOUT', 'aborted', 0));
     };
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      parentSignal?.removeEventListener('abort', onAbort);
-      reject(new JoyAgentBudgetError('JOY_AGENT_TIMEOUT', 'stage-deadline-exceeded', 0));
-    }, Math.max(1, deadlineMs));
+    const timer = setTimeout(
+      () => {
+        if (settled) return;
+        settled = true;
+        parentSignal?.removeEventListener('abort', onAbort);
+        reject(new JoyAgentBudgetError('JOY_AGENT_TIMEOUT', 'stage-deadline-exceeded', 0));
+      },
+      Math.max(1, deadlineMs),
+    );
     parentSignal?.addEventListener('abort', onAbort, { once: true });
     Promise.resolve()
       .then(operation)
@@ -489,10 +492,7 @@ export function createJoyAgentTools(
     DEFAULT_JOY_AGENT_LIMITS.toolPayloadBytes,
   );
   const guard = execution.guard ?? createJoyAgentRunBudgetGuard({ limits });
-  const runTool = async <T>(
-    toolId: JoyAgentToolName,
-    operation: () => Promise<T>,
-  ): Promise<T> => {
+  const runTool = async <T>(toolId: JoyAgentToolName, operation: () => Promise<T>): Promise<T> => {
     if (execution.abortSignal?.aborted === true) {
       throw new JoyAgentBudgetError('JOY_AGENT_TIMEOUT', 'aborted', 0);
     }

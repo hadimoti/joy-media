@@ -16,8 +16,15 @@ import { handleRenderJobCommand } from './render-jobs.js';
 import { readSavedProjectHead } from '@joy-media/project-persistence/desktop';
 import { resolveWindowsRenderRuntime } from '../utils/windows-render-runtime.js';
 
-const lifeline = vi.hoisted(() => ({ setChildPid: vi.fn(), disconnect: vi.fn(), close: vi.fn(async () => {}), confirmed: vi.fn(() => true) }));
-vi.mock('./windows-render-lifeline.js', () => ({ createWindowsRenderLifeline: vi.fn(async () => lifeline) }));
+const lifeline = vi.hoisted(() => ({
+  setChildPid: vi.fn(),
+  disconnect: vi.fn(),
+  close: vi.fn(async () => {}),
+  confirmed: vi.fn(() => true),
+}));
+vi.mock('./windows-render-lifeline.js', () => ({
+  createWindowsRenderLifeline: vi.fn(async () => lifeline),
+}));
 
 const files = vi.hoisted(() => ({ lstat: vi.fn(), readFile: vi.fn() }));
 const jobs = vi.hoisted(() => ({
@@ -27,21 +34,23 @@ const jobs = vi.hoisted(() => ({
 }));
 
 vi.mock('node:child_process', async (original) => ({
-  ...await original<typeof NodeChildProcess>(),
+  ...(await original<typeof NodeChildProcess>()),
   spawn: vi.fn(),
 }));
 vi.mock('node:fs/promises', async (original) => ({
-  ...await original<typeof NodeFsPromises>(),
+  ...(await original<typeof NodeFsPromises>()),
   lstat: files.lstat,
   readFile: files.readFile,
 }));
 vi.mock('node:fs', async (original) => ({
-  ...await original<typeof NodeFs>(),
+  ...(await original<typeof NodeFs>()),
   realpathSync: vi.fn((path: string) => path),
 }));
 vi.mock('node:sqlite', async (original) => ({
-  ...await original<typeof NodeSqlite>(),
-  DatabaseSync: vi.fn(function () { return jobs.database; }),
+  ...(await original<typeof NodeSqlite>()),
+  DatabaseSync: vi.fn(function () {
+    return jobs.database;
+  }),
 }));
 vi.mock('@joy-media/project-persistence/desktop', () => ({
   captureProjectFolderBinding: vi.fn(),
@@ -56,7 +65,11 @@ vi.mock('../utils/project-folder-route.js', () => ({
 }));
 vi.mock('../utils/project-loader.js', () => {
   class CommandFailure extends Error {
-    constructor(readonly code: string, message: string, readonly exitCode: 1 | 2 = 1) {
+    constructor(
+      readonly code: string,
+      message: string,
+      readonly exitCode: 1 | 2 = 1,
+    ) {
       super(message);
     }
   }
@@ -64,20 +77,22 @@ vi.mock('../utils/project-loader.js', () => {
     CommandFailure,
     emitJson: (value: unknown) => jobs.emitted.push(value),
     getDefaultSqlitePath: vi.fn(),
-    reportFailure: (error: unknown) => { throw error; },
+    reportFailure: (error: unknown) => {
+      throw error;
+    },
     usageFailure: (message: string) => new CommandFailure('USAGE', message, 2),
   };
 });
 vi.mock('../utils/windows-render-runtime.js', () => ({ resolveWindowsRenderRuntime: vi.fn() }));
 vi.mock('../utils/config.js', () => ({ getDefaultSqlitePath: vi.fn() }));
 vi.mock('../utils/logger.js', async (original) => ({
-  ...await original<typeof LoggerModule>(),
+  ...(await original<typeof LoggerModule>()),
   logError: vi.fn(),
   logStep: vi.fn(),
   logSuccess: vi.fn(),
 }));
 vi.mock('./render-encode.js', async (original) => ({
-  ...await original<typeof RenderEncodeModule>(),
+  ...(await original<typeof RenderEncodeModule>()),
   handleRenderEncodeCommand: vi.fn(),
 }));
 
@@ -105,15 +120,20 @@ function platform(value: NodeJS.Platform): void {
 function start(child: FakeRenderer) {
   vi.mocked(spawn).mockReturnValue(child as unknown as ChildProcess);
   const controller = new AbortController();
-  const outcome = runHeadlessRenderer(runtime, '/synthetic/request.json', controller.signal)
-    .then(() => undefined, (error: unknown) => error);
+  const outcome = runHeadlessRenderer(runtime, '/synthetic/request.json', controller.signal).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
   return { controller, outcome };
 }
 
 describe('synthetic renderer cancellation', () => {
   beforeEach(() => {
     vi.useFakeTimers();
-    lifeline.setChildPid.mockClear(); lifeline.disconnect.mockClear(); lifeline.close.mockClear(); lifeline.confirmed.mockReset().mockReturnValue(true);
+    lifeline.setChildPid.mockClear();
+    lifeline.disconnect.mockClear();
+    lifeline.close.mockClear();
+    lifeline.confirmed.mockReset().mockReturnValue(true);
     vi.spyOn(process, 'kill').mockReturnValue(true);
     files.lstat.mockResolvedValue({ isFile: () => true, size: 70 });
     files.readFile.mockResolvedValue(JSON.stringify({ version: 1, localProcessesStopped: true }));
@@ -133,10 +153,14 @@ describe('synthetic renderer cancellation', () => {
     async (os) => {
       platform(os);
       if (os === 'win32')
-        files.readFile.mockResolvedValue(JSON.stringify({
-          version: 1, kind: 'error', code: 'renderer_stopped',
-          message: 'The offscreen renderer was stopped.',
-        }));
+        files.readFile.mockResolvedValue(
+          JSON.stringify({
+            version: 1,
+            kind: 'error',
+            code: 'renderer_stopped',
+            message: 'The offscreen renderer was stopped.',
+          }),
+        );
       const child = new FakeRenderer();
       const { controller, outcome } = start(child);
       await Promise.resolve();
@@ -144,7 +168,9 @@ describe('synthetic renderer cancellation', () => {
       expect(vi.mocked(spawn).mock.calls.length).toBe(1);
       const [executable, args, options] = vi.mocked(spawn).mock.calls[0]!;
       expect(executable).toBe(runtime.executable);
-      expect(args).toContain(os === 'linux' ? '--joy-media-parent-pipe' : '--joy-media-parent-socket');
+      expect(args).toContain(
+        os === 'linux' ? '--joy-media-parent-pipe' : '--joy-media-parent-socket',
+      );
       expect(options.detached).toBe(os === 'linux');
       expect(options.stdio).toEqual(os === 'linux' ? ['pipe', 'ignore', 'ignore'] : 'ignore');
       expect(options.shell).toBe(false);
@@ -194,8 +220,8 @@ describe('synthetic renderer cancellation', () => {
     files.lstat.mockRejectedValue(Object.assign(new Error('missing'), { code: 'ENOENT' }));
     const child = new FakeRenderer();
     const { controller, outcome } = start(child);
-      await Promise.resolve();
-      await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
     controller.abort();
     child.close(1);
     expect(await outcome).toMatchObject({ code: 'renderer_cleanup_unconfirmed' });
@@ -213,37 +239,61 @@ describe('synthetic renderer cancellation', () => {
     else files.readFile.mockResolvedValue(JSON.stringify(receipt));
     const child = new FakeRenderer();
     const { controller, outcome } = start(child);
-      await Promise.resolve();
-      await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
     controller.abort();
     child.close(1);
     expect(await outcome).toMatchObject({ code: 'renderer_cleanup_unconfirmed' });
   });
 
   it.each([
-    { authenticated: true, receipt: { version: 1, kind: 'error', code: 'renderer_failed', localProcessesStopped: true }, expected: 'cancelled' },
-    { authenticated: false, receipt: { version: 1, kind: 'error', code: 'renderer_failed', localProcessesStopped: true }, expected: 'renderer_cleanup_unconfirmed' },
-    { authenticated: true, receipt: { version: 1, kind: 'error', code: 'renderer_cleanup_unconfirmed', localProcessesStopped: true }, expected: 'renderer_cleanup_unconfirmed' },
-    { authenticated: true, receipt: { version: 1, kind: 'error', code: '', localProcessesStopped: true }, expected: 'renderer_cleanup_unconfirmed' },
-  ])('checks authenticated raced cleanup: $expected', async ({ authenticated, receipt, expected }) => {
-    platform('win32');
-    lifeline.confirmed.mockReturnValue(authenticated);
-    files.readFile.mockResolvedValue(JSON.stringify(receipt));
-    const child = new FakeRenderer();
-    const { controller, outcome } = start(child);
-    await Promise.resolve();
-    await Promise.resolve();
-    controller.abort();
-    child.close(1);
-    expect(await outcome).toMatchObject({ code: expected });
-  });
+    {
+      authenticated: true,
+      receipt: { version: 1, kind: 'error', code: 'renderer_failed', localProcessesStopped: true },
+      expected: 'cancelled',
+    },
+    {
+      authenticated: false,
+      receipt: { version: 1, kind: 'error', code: 'renderer_failed', localProcessesStopped: true },
+      expected: 'renderer_cleanup_unconfirmed',
+    },
+    {
+      authenticated: true,
+      receipt: {
+        version: 1,
+        kind: 'error',
+        code: 'renderer_cleanup_unconfirmed',
+        localProcessesStopped: true,
+      },
+      expected: 'renderer_cleanup_unconfirmed',
+    },
+    {
+      authenticated: true,
+      receipt: { version: 1, kind: 'error', code: '', localProcessesStopped: true },
+      expected: 'renderer_cleanup_unconfirmed',
+    },
+  ])(
+    'checks authenticated raced cleanup: $expected',
+    async ({ authenticated, receipt, expected }) => {
+      platform('win32');
+      lifeline.confirmed.mockReturnValue(authenticated);
+      files.readFile.mockResolvedValue(JSON.stringify(receipt));
+      const child = new FakeRenderer();
+      const { controller, outcome } = start(child);
+      await Promise.resolve();
+      await Promise.resolve();
+      controller.abort();
+      child.close(1);
+      expect(await outcome).toMatchObject({ code: expected });
+    },
+  );
 
   it('targets only the live detached Linux renderer group after the grace period', async () => {
     platform('linux');
     const child = new FakeRenderer();
     const { controller, outcome } = start(child);
-      await Promise.resolve();
-      await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
     controller.abort();
     await vi.advanceTimersByTimeAsync(10_000);
     expect(process.kill).toHaveBeenCalledExactlyOnceWith(-42137, 'SIGKILL');
@@ -254,13 +304,18 @@ describe('synthetic renderer cancellation', () => {
 
   it('cannot accept a Linux cleanup receipt after forcing the renderer group', async () => {
     platform('linux');
-    files.readFile.mockResolvedValue(JSON.stringify({
-      version: 1, kind: 'error', code: 'renderer_stopped', localProcessesStopped: true,
-    }));
+    files.readFile.mockResolvedValue(
+      JSON.stringify({
+        version: 1,
+        kind: 'error',
+        code: 'renderer_stopped',
+        localProcessesStopped: true,
+      }),
+    );
     const child = new FakeRenderer();
     const { controller, outcome } = start(child);
-      await Promise.resolve();
-      await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
     controller.abort();
     await vi.advanceTimersByTimeAsync(10_000);
     child.close(0);
@@ -273,11 +328,13 @@ describe('synthetic renderer cancellation', () => {
 
   it('falls back to the child handle if Linux group signalling fails', async () => {
     platform('linux');
-    vi.mocked(process.kill).mockImplementation(() => { throw new Error('unavailable'); });
+    vi.mocked(process.kill).mockImplementation(() => {
+      throw new Error('unavailable');
+    });
     const child = new FakeRenderer();
     const { controller, outcome } = start(child);
-      await Promise.resolve();
-      await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
     controller.abort();
     await vi.advanceTimersByTimeAsync(10_000);
     expect(process.kill).toHaveBeenCalledExactlyOnceWith(-42137, 'SIGKILL');
@@ -311,8 +368,8 @@ describe('synthetic renderer cancellation', () => {
     platform('win32');
     const child = new FakeRenderer();
     const { controller, outcome } = start(child);
-      await Promise.resolve();
-      await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
     controller.abort();
     await vi.advanceTimersByTimeAsync(10_000);
     expect(process.kill).not.toHaveBeenCalled();
@@ -328,8 +385,8 @@ describe('synthetic renderer cancellation', () => {
     platform('darwin');
     const child = new FakeRenderer();
     const { controller, outcome } = start(child);
-      await Promise.resolve();
-      await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
     controller.abort();
     child.close(null);
     expect(await outcome).toMatchObject({ code: 'renderer_cleanup_unconfirmed' });
@@ -337,14 +394,18 @@ describe('synthetic renderer cancellation', () => {
 
   it('uses the Windows lifeline even when stdin is absent', async () => {
     platform('win32');
-    files.readFile.mockResolvedValue(JSON.stringify({
-      version: 1, kind: 'error', code: 'renderer_stopped',
-    }));
+    files.readFile.mockResolvedValue(
+      JSON.stringify({
+        version: 1,
+        kind: 'error',
+        code: 'renderer_stopped',
+      }),
+    );
     const child = new FakeRenderer();
     Object.defineProperty(child, 'stdin', { value: undefined });
     const { controller, outcome } = start(child);
-      await Promise.resolve();
-      await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
     controller.abort();
     child.close(0);
     expect(await outcome).toMatchObject({ code: 'cancelled' });
@@ -354,8 +415,8 @@ describe('synthetic renderer cancellation', () => {
     platform('win32');
     const child = new FakeRenderer();
     const { controller, outcome } = start(child);
-      await Promise.resolve();
-      await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
     controller.abort();
     child.emit('error', new Error('synthetic process error'));
     expect(await outcome).toMatchObject({ code: 'renderer_cleanup_unconfirmed' });
@@ -383,7 +444,11 @@ describe('synthetic renderer cancellation', () => {
 describe('synthetic background render jobs', () => {
   let db: DatabaseSync;
   const flags = {
-    project: 'project-1', sqlitePath: 'synthetic.sqlite', json: true, apply: false, oauth: false,
+    project: 'project-1',
+    sqlitePath: 'synthetic.sqlite',
+    json: true,
+    apply: false,
+    oauth: false,
   } as CliFlags;
 
   beforeEach(async () => {
@@ -432,34 +497,50 @@ describe('synthetic background render jobs', () => {
   it.each([true, false])(
     'preserves an unconfirmed cleanup error when cancellation is %s observed by the worker',
     async (observed) => {
-      const columns = db.prepare('PRAGMA table_info(local_render_jobs)').all().map((column) => column['name']);
+      const columns = db
+        .prepare('PRAGMA table_info(local_render_jobs)')
+        .all()
+        .map((column) => column['name']);
       vi.mocked(handleRenderEncodeCommand).mockImplementation(async (_args, renderFlags) => {
         requestCancellation();
         if (observed) expect(renderFlags.machine?.claimPublication?.()).toBe(false);
         emitStructuredCliValue({
-          version: 1, kind: 'error', code: 'renderer_cleanup_unconfirmed',
+          version: 1,
+          kind: 'error',
+          code: 'renderer_cleanup_unconfirmed',
           message: 'The renderer did not confirm that its local processes stopped.',
         });
         return 1;
       });
       expect(await handleRenderJobCommand(['_run', 'job-1'], flags)).toBe(0);
       expect(storedJob()).toMatchObject({
-        state: 'failed', error_code: 'RENDERER_CLEANUP_UNCONFIRMED', result_json: null,
+        state: 'failed',
+        error_code: 'RENDERER_CLEANUP_UNCONFIRMED',
+        result_json: null,
       });
       expect(await handleRenderJobCommand(['show', 'job-1'], flags)).toBe(0);
       expect(jobs.emitted.at(-1)).toMatchObject({
-        state: 'failed', failureCode: 'RENDERER_CLEANUP_UNCONFIRMED',
+        state: 'failed',
+        failureCode: 'RENDERER_CLEANUP_UNCONFIRMED',
       });
-      expect(db.prepare('PRAGMA table_info(local_render_jobs)').all().map((column) => column['name']))
-        .toEqual([...columns, 'range_start', 'range_end', 'cancellation_confirmed']);
+      expect(
+        db
+          .prepare('PRAGMA table_info(local_render_jobs)')
+          .all()
+          .map((column) => column['name']),
+      ).toEqual([...columns, 'range_start', 'range_end', 'cancellation_confirmed']);
     },
   );
 
   it('freezes a range, rejects key conflicts and forwards only stored bounds, including legacy rows', async () => {
     const output = resolve('synthetic.mp4');
-    db.prepare("UPDATE local_render_jobs SET output = ?, state = 'failed' WHERE id = 'job-1'").run(output);
+    db.prepare("UPDATE local_render_jobs SET output = ?, state = 'failed' WHERE id = 'job-1'").run(
+      output,
+    );
     vi.mocked(resolveWindowsRenderRuntime).mockReturnValue(runtime);
-    vi.mocked(readSavedProjectHead).mockReturnValue({ revision: 'rev-1' } as ReturnType<typeof readSavedProjectHead>);
+    vi.mocked(readSavedProjectHead).mockReturnValue({ revision: 'rev-1' } as ReturnType<
+      typeof readSavedProjectHead
+    >);
     const child = new FakeRenderer();
     Object.assign(child, { unref: vi.fn() });
     vi.mocked(spawn).mockImplementation(() => {
@@ -468,19 +549,47 @@ describe('synthetic background render jobs', () => {
     });
     const startFlags = { ...flags, output, idempotencyKey: 'key-1' };
     expect(await handleRenderJobCommand(['start'], startFlags)).toBe(0);
-    await expect(handleRenderJobCommand(['start'], { ...startFlags, start: 1, end: 2 }))
-      .rejects.toMatchObject({ code: 'REQUEST_CONFLICT' });
-    expect(await handleRenderJobCommand(['start'], { ...startFlags, idempotencyKey: 'key-2', start: 1, end: 2 })).toBe(0);
-    const row = db.prepare("SELECT id, range_start, range_end FROM local_render_jobs WHERE request_key = 'key-2'").get()!;
+    await expect(
+      handleRenderJobCommand(['start'], { ...startFlags, start: 1, end: 2 }),
+    ).rejects.toMatchObject({ code: 'REQUEST_CONFLICT' });
+    expect(
+      await handleRenderJobCommand(['start'], {
+        ...startFlags,
+        idempotencyKey: 'key-2',
+        start: 1,
+        end: 2,
+      }),
+    ).toBe(0);
+    const row = db
+      .prepare(
+        "SELECT id, range_start, range_end FROM local_render_jobs WHERE request_key = 'key-2'",
+      )
+      .get()!;
     expect(row).toMatchObject({ range_start: 1, range_end: 2 });
-    await expect(handleRenderJobCommand(['start'], { ...startFlags, idempotencyKey: 'key-2', start: 1, end: 3 }))
-      .rejects.toMatchObject({ code: 'REQUEST_CONFLICT' });
+    await expect(
+      handleRenderJobCommand(['start'], {
+        ...startFlags,
+        idempotencyKey: 'key-2',
+        start: 1,
+        end: 3,
+      }),
+    ).rejects.toMatchObject({ code: 'REQUEST_CONFLICT' });
     vi.mocked(handleRenderEncodeCommand).mockImplementation(async () => 1);
-    expect(await handleRenderJobCommand(['_run', String(row['id'])], { ...flags, start: 9, end: 10 })).toBe(0);
-    expect(vi.mocked(handleRenderEncodeCommand).mock.lastCall?.[1]).toMatchObject({ start: 1, end: 2 });
+    expect(
+      await handleRenderJobCommand(['_run', String(row['id'])], { ...flags, start: 9, end: 10 }),
+    ).toBe(0);
+    expect(vi.mocked(handleRenderEncodeCommand).mock.lastCall?.[1]).toMatchObject({
+      start: 1,
+      end: 2,
+    });
     db.prepare("UPDATE local_render_jobs SET state = 'queued' WHERE id = 'job-1'").run();
-    expect(await handleRenderJobCommand(['_run', 'job-1'], { ...flags, start: 9, end: 10 })).toBe(0);
-    expect(vi.mocked(handleRenderEncodeCommand).mock.lastCall?.[1]).toMatchObject({ start: undefined, end: undefined });
+    expect(await handleRenderJobCommand(['_run', 'job-1'], { ...flags, start: 9, end: 10 })).toBe(
+      0,
+    );
+    expect(vi.mocked(handleRenderEncodeCommand).mock.lastCall?.[1]).toMatchObject({
+      start: undefined,
+      end: undefined,
+    });
   });
 
   it('does not hide cleanup uncertainty behind a job control failure', async () => {
@@ -492,7 +601,10 @@ describe('synthetic background render jobs', () => {
       return 1;
     });
     expect(await handleRenderJobCommand(['_run', 'job-1'], flags)).toBe(0);
-    expect(storedJob()).toMatchObject({ state: 'failed', error_code: 'RENDERER_CLEANUP_UNCONFIRMED' });
+    expect(storedJob()).toMatchObject({
+      state: 'failed',
+      error_code: 'RENDERER_CLEANUP_UNCONFIRMED',
+    });
   });
 
   it('retains an ordinary renderer failure when cancellation arrives before finalization', async () => {
@@ -513,7 +625,9 @@ describe('synthetic background render jobs', () => {
     });
     expect(await handleRenderJobCommand(['_run', 'job-1'], flags)).toBe(0);
     expect(storedJob()).toMatchObject({
-      state: 'succeeded', error_code: null, result_json: JSON.stringify(result),
+      state: 'succeeded',
+      error_code: null,
+      result_json: JSON.stringify(result),
     });
     expect(await handleRenderJobCommand(['show', 'job-1'], flags)).toBe(0);
     expect(jobs.emitted.at(-1)).toMatchObject({ state: 'succeeded', result });
@@ -522,30 +636,41 @@ describe('synthetic background render jobs', () => {
   it.each([
     { exitCode: 0, kind: 'error' },
     { exitCode: 1, kind: 'progress' },
-  ])('does not treat an invalid cancellation result as confirmation: %s', async ({ exitCode, kind }) => {
-    vi.mocked(handleRenderEncodeCommand).mockImplementation(async () => {
-      requestCancellation();
-      emitStructuredCliValue({ version: 1, kind, code: 'cancelled' });
-      return exitCode;
-    });
-    expect(await handleRenderJobCommand(['_run', 'job-1'], flags)).toBe(0);
-    expect(storedJob()).toMatchObject({ state: 'failed' });
-  });
+  ])(
+    'does not treat an invalid cancellation result as confirmation: %s',
+    async ({ exitCode, kind }) => {
+      vi.mocked(handleRenderEncodeCommand).mockImplementation(async () => {
+        requestCancellation();
+        emitStructuredCliValue({ version: 1, kind, code: 'cancelled' });
+        return exitCode;
+      });
+      expect(await handleRenderJobCommand(['_run', 'job-1'], flags)).toBe(0);
+      expect(storedJob()).toMatchObject({ state: 'failed' });
+    },
+  );
 
-  it.each([true, false])('keeps confirmed cancellation when the request is %s observed', async (observed) => {
-    vi.mocked(handleRenderEncodeCommand).mockImplementation(async (_args, renderFlags) => {
-      requestCancellation();
-      if (observed) expect(renderFlags.machine?.claimPublication?.()).toBe(false);
-      emitStructuredCliValue({ version: 1, kind: 'error', code: 'cancelled' });
-      return 130;
-    });
-    expect(await handleRenderJobCommand(['_run', 'job-1'], flags)).toBe(0);
-    expect(storedJob()).toMatchObject({ state: 'cancelled', error_code: null, result_json: null });
-    expect(db.prepare('SELECT cancellation_confirmed FROM local_render_jobs').get())
-      .toMatchObject({ cancellation_confirmed: 1 });
-    expect(await handleRenderJobCommand(['show', 'job-1'], flags)).toBe(0);
-    expect(jobs.emitted.at(-1)).toMatchObject({ state: 'cancelled' });
-  });
+  it.each([true, false])(
+    'keeps confirmed cancellation when the request is %s observed',
+    async (observed) => {
+      vi.mocked(handleRenderEncodeCommand).mockImplementation(async (_args, renderFlags) => {
+        requestCancellation();
+        if (observed) expect(renderFlags.machine?.claimPublication?.()).toBe(false);
+        emitStructuredCliValue({ version: 1, kind: 'error', code: 'cancelled' });
+        return 130;
+      });
+      expect(await handleRenderJobCommand(['_run', 'job-1'], flags)).toBe(0);
+      expect(storedJob()).toMatchObject({
+        state: 'cancelled',
+        error_code: null,
+        result_json: null,
+      });
+      expect(
+        db.prepare('SELECT cancellation_confirmed FROM local_render_jobs').get(),
+      ).toMatchObject({ cancellation_confirmed: 1 });
+      expect(await handleRenderJobCommand(['show', 'job-1'], flags)).toBe(0);
+      expect(jobs.emitted.at(-1)).toMatchObject({ state: 'cancelled' });
+    },
+  );
 
   it('keeps an already queued cancellation without starting a renderer', async () => {
     expect(await handleRenderJobCommand(['cancel', 'job-1'], flags)).toBe(0);
@@ -570,28 +695,43 @@ describe('synthetic background render jobs', () => {
     db.prepare("UPDATE local_render_jobs SET state = 'cancelling', worker_pid = 12345").run();
     jobs.workerAlive = false;
     expect(await handleRenderJobCommand(['show', 'job-1'], flags)).toBe(0);
-    expect(jobs.emitted.at(-1)).toMatchObject({ state: 'interrupted', failureCode: 'OUTCOME_UNKNOWN' });
+    expect(jobs.emitted.at(-1)).toMatchObject({
+      state: 'interrupted',
+      failureCode: 'OUTCOME_UNKNOWN',
+    });
     expect(storedJob()).toMatchObject({ state: 'cancelling', error_code: null });
   });
 
   it('reports legacy cancelled rows as unknown before and after the compatible migration', async () => {
     db.prepare("UPDATE local_render_jobs SET state = 'cancelled', worker_pid = 12345").run();
     expect(await handleRenderJobCommand(['show', 'job-1'], flags)).toBe(0);
-    expect(jobs.emitted.at(-1)).toMatchObject({ state: 'interrupted', failureCode: 'OUTCOME_UNKNOWN' });
-    expect(await handleRenderJobCommand(['cancel', 'job-1'], flags)).toBe(0);
-    expect(jobs.emitted.at(-1)).toMatchObject({ state: 'interrupted', failureCode: 'OUTCOME_UNKNOWN' });
-    expect(storedJob()).toMatchObject({ state: 'cancelled', error_code: null });
-    expect(db.prepare('SELECT cancellation_confirmed FROM local_render_jobs').get())
-      .toMatchObject({ cancellation_confirmed: 0 });
-  });
-
-  it.each([false, true])('surfaces a saved cancellation error with confirmation marker %s', async (confirmed) => {
-    if (confirmed) await handleRenderJobCommand(['cancel', 'job-1'], flags);
-    db.prepare("UPDATE local_render_jobs SET state = 'cancelled', error_code = 'RENDERER_CLEANUP_UNCONFIRMED'")
-      .run();
-    expect(await handleRenderJobCommand(['show', 'job-1'], flags)).toBe(0);
     expect(jobs.emitted.at(-1)).toMatchObject({
-      state: 'failed', failureCode: 'RENDERER_CLEANUP_UNCONFIRMED',
+      state: 'interrupted',
+      failureCode: 'OUTCOME_UNKNOWN',
+    });
+    expect(await handleRenderJobCommand(['cancel', 'job-1'], flags)).toBe(0);
+    expect(jobs.emitted.at(-1)).toMatchObject({
+      state: 'interrupted',
+      failureCode: 'OUTCOME_UNKNOWN',
+    });
+    expect(storedJob()).toMatchObject({ state: 'cancelled', error_code: null });
+    expect(db.prepare('SELECT cancellation_confirmed FROM local_render_jobs').get()).toMatchObject({
+      cancellation_confirmed: 0,
     });
   });
+
+  it.each([false, true])(
+    'surfaces a saved cancellation error with confirmation marker %s',
+    async (confirmed) => {
+      if (confirmed) await handleRenderJobCommand(['cancel', 'job-1'], flags);
+      db.prepare(
+        "UPDATE local_render_jobs SET state = 'cancelled', error_code = 'RENDERER_CLEANUP_UNCONFIRMED'",
+      ).run();
+      expect(await handleRenderJobCommand(['show', 'job-1'], flags)).toBe(0);
+      expect(jobs.emitted.at(-1)).toMatchObject({
+        state: 'failed',
+        failureCode: 'RENDERER_CLEANUP_UNCONFIRMED',
+      });
+    },
+  );
 });

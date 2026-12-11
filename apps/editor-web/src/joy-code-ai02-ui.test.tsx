@@ -9,7 +9,10 @@ import { DEFAULT_AGENT_POLICY } from './agent-policy-settings.js';
 import { EditorSession } from './editor-session.js';
 import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
 import type { JoyAgentEngineClient } from './joy-agent/engine-client.js';
-import { JoyCodeEditPreviewDetails, buildJoyCodeEditBeforeAfterDetails } from './joy-code-edit-preview-card.js';
+import {
+  JoyCodeEditPreviewDetails,
+  buildJoyCodeEditBeforeAfterDetails,
+} from './joy-code-edit-preview-card.js';
 import { RunActions } from './AgentPanel.js';
 
 (
@@ -131,7 +134,9 @@ describe('Joy Code AI-02-T3 composer mentions, edit diff cards, and mixed EN/FA 
     expect(chipName.textContent).toBe('تیزر\u200Cاصلی.mp4');
     expect(chipName.getAttribute('dir')).toBe('auto');
 
-    const textarea = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Joy Code"]')!;
+    const textarea = container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Message Joy Code"]',
+    )!;
     expect(textarea.getAttribute('dir')).toBe('auto');
     expect(textarea.getAttribute('role')).toBe('combobox');
 
@@ -206,7 +211,13 @@ describe('Joy Code AI-02-T3 composer mentions, edit diff cards, and mixed EN/FA 
       root!.render(
         <div>
           <JoyCodeEditPreviewDetails details={details} beforeRevision="rev-1" afterLabel="rev-2" />
-          <RunActions rollbackAvailable canVerifiedUndo onVerifiedUndo={onUndo} canSave={false} onSave={() => undefined} />
+          <RunActions
+            rollbackAvailable
+            canVerifiedUndo
+            onVerifiedUndo={onUndo}
+            canSave={false}
+            onSave={() => undefined}
+          />
         </div>,
       );
     });
@@ -221,7 +232,13 @@ describe('Joy Code AI-02-T3 composer mentions, edit diff cards, and mixed EN/FA 
     // When subsequent revision disables verified undo, fail-closed notice is shown instead of unsafe undo.
     await act(async () => {
       root!.render(
-        <RunActions rollbackAvailable canVerifiedUndo={false} onVerifiedUndo={onUndo} canSave={false} onSave={() => undefined} />,
+        <RunActions
+          rollbackAvailable
+          canVerifiedUndo={false}
+          onVerifiedUndo={onUndo}
+          canSave={false}
+          onSave={() => undefined}
+        />,
       );
     });
     expect(container.querySelector('button.joy-code-undo-btn')).toBeNull();

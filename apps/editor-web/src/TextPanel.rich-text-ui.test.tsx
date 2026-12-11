@@ -28,18 +28,25 @@ describe('TextPanel rich text draft guard', () => {
       timelineProjectId: REFERENCE_PROJECT.id,
       visualProjectId: 'synthetic-text-project',
     });
-    const session = new EditorSession({ getItem: () => null, setItem: () => {} }, seeds.timeline, seeds.visual);
+    const session = new EditorSession(
+      { getItem: () => null, setItem: () => {} },
+      seeds.timeline,
+      seeds.visual,
+    );
     const original = session.visualProject.visualObjects['intro-title']!;
     const textDocument = {
       version: 1 as const,
-      blocks: [{
-        id: 'styled-block',
-        direction: 'rtl' as const,
-        runs: [
-          { text: 'سلام ', style: { highlightColor: '#ff0000' } },
-          { text: 'JOY', style: { fontWeight: 700 } },
-        ],
-      }, { id: 'second-block', runs: [{ text: 'Hello' }] }],
+      blocks: [
+        {
+          id: 'styled-block',
+          direction: 'rtl' as const,
+          runs: [
+            { text: 'سلام ', style: { highlightColor: '#ff0000' } },
+            { text: 'JOY', style: { fontWeight: 700 } },
+          ],
+        },
+        { id: 'second-block', runs: [{ text: 'Hello' }] },
+      ],
     };
     const project = {
       ...session.visualProject,
@@ -65,15 +72,27 @@ describe('TextPanel rich text draft guard', () => {
     document.body.append(container);
     const root = createRoot(container);
     try {
-      await act(async () => root.render(
-        <TextPanel project={project} session={session} selectedIds={['intro-title']} playheadUs={0}
-          onSelectClip={() => {}} onProjectChange={onProjectChange} onProjectRevision={() => {}} />,
-      ));
-      const edit = Array.from(container.querySelectorAll<HTMLButtonElement>('button'))
-        .find((button) => button.textContent?.trim() === 'Edit');
+      await act(async () =>
+        root.render(
+          <TextPanel
+            project={project}
+            session={session}
+            selectedIds={['intro-title']}
+            playheadUs={0}
+            onSelectClip={() => {}}
+            onProjectChange={onProjectChange}
+            onProjectRevision={() => {}}
+          />,
+        ),
+      );
+      const edit = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
+        (button) => button.textContent?.trim() === 'Edit',
+      );
       expect(edit?.disabled).toBe(false);
       await act(async () => edit!.click());
-      const textarea = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Text content"]');
+      const textarea = container.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="Text content"]',
+      );
       expect(textarea).not.toBeNull();
       await check({ container, textarea: textarea!, onProjectChange, project });
     } finally {
@@ -85,7 +104,10 @@ describe('TextPanel rich text draft guard', () => {
   async function editAndBlur(textarea: HTMLTextAreaElement, draft: string) {
     await act(async () => {
       textarea.focus();
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(textarea, draft);
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(
+        textarea,
+        draft,
+      );
       textarea.dispatchEvent(new Event('input', { bubbles: true }));
     });
     await act(async () => textarea.dispatchEvent(new FocusEvent('focusout', { bubbles: true })));
@@ -93,7 +115,10 @@ describe('TextPanel rich text draft guard', () => {
 
   async function changeSelect(select: HTMLSelectElement, value: string) {
     await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(select, value);
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(
+        select,
+        value,
+      );
       select.dispatchEvent(new Event('change', { bubbles: true }));
     });
   }
@@ -108,8 +133,9 @@ describe('TextPanel rich text draft guard', () => {
       await editAndBlur(textarea, draft);
       expect(textarea.value).toBe(draft);
       expect(textarea.getAttribute('aria-invalid')).toBe('true');
-      expect(container.querySelector('[role="alert"]')?.textContent)
-        .toContain('crosses styled text boundaries');
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+        'crosses styled text boundaries',
+      );
       expect(onProjectChange).not.toHaveBeenCalled();
       expect(project.visualObjects['intro-title']).toEqual(before);
     });
@@ -130,15 +156,20 @@ describe('TextPanel rich text draft guard', () => {
         textDocument: {
           ...document,
           blocks: [
-            { ...document.blocks[0], runs: [
-              { ...document.blocks[0]!.runs[0], text: 'سلامی ' },
-              document.blocks[0]!.runs[1],
-            ] },
+            {
+              ...document.blocks[0],
+              runs: [
+                { ...document.blocks[0]!.runs[0], text: 'سلامی ' },
+                document.blocks[0]!.runs[1],
+              ],
+            },
             document.blocks[1],
           ],
         },
       });
-      expect(updatedProject.visualObjects['intro-title']!.textDocument!.blocks[1]).toBe(document.blocks[1]);
+      expect(updatedProject.visualObjects['intro-title']!.textDocument!.blocks[1]).toBe(
+        document.blocks[1],
+      );
       expect(project.visualObjects['intro-title']).toBe(original);
     });
   });
@@ -147,7 +178,9 @@ describe('TextPanel rich text draft guard', () => {
     await withPanel(async ({ container, onProjectChange, project }) => {
       const original = project.visualObjects['intro-title']!;
       const originalDocument = original.textDocument!;
-      const spanSelect = container.querySelector<HTMLSelectElement>('select[aria-label="Text span"]');
+      const spanSelect = container.querySelector<HTMLSelectElement>(
+        'select[aria-label="Text span"]',
+      );
       const fontSelect = container.querySelector<HTMLSelectElement>(
         'select[aria-label="Selected span font"]',
       );
@@ -177,7 +210,9 @@ describe('TextPanel rich text draft guard', () => {
     await withPanel(async ({ container, onProjectChange, project }) => {
       const original = project.visualObjects['intro-title']!;
       const originalDocument = original.textDocument!;
-      const spanSelect = container.querySelector<HTMLSelectElement>('select[aria-label="Text span"]');
+      const spanSelect = container.querySelector<HTMLSelectElement>(
+        'select[aria-label="Text span"]',
+      );
       expect(spanSelect).not.toBeNull();
 
       await changeSelect(spanSelect!, '0:1');

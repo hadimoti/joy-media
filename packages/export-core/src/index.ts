@@ -15,26 +15,56 @@ export type DeliveryVideoCodec = 'h264' | 'hevc' | 'vp9';
 // Conservative VP9 constant-quality setting; this is not equivalent to x264 CRF.
 const VP9_CONSTANT_QUALITY_CRF = 16;
 
-function finalEncodeArgs(videoBitrate?: number, videoCodec: DeliveryVideoCodec = 'h264', h264Encoder: 'software' | 'nvenc' = 'software'): string[] {
+function finalEncodeArgs(
+  videoBitrate?: number,
+  videoCodec: DeliveryVideoCodec = 'h264',
+  h264Encoder: 'software' | 'nvenc' = 'software',
+): string[] {
   const bitrateIsValid =
     typeof videoBitrate === 'number' &&
     Number.isSafeInteger(videoBitrate) &&
     videoBitrate > 0 &&
     videoBitrate <= 300_000_000;
   if (videoCodec === 'h264' && h264Encoder === 'nvenc')
-    return ['-c:v', 'h264_nvenc', '-preset', 'p6', '-rc', 'vbr',
+    return [
+      '-c:v',
+      'h264_nvenc',
+      '-preset',
+      'p6',
+      '-rc',
+      'vbr',
       ...(bitrateIsValid ? ['-b:v', String(videoBitrate)] : ['-b:v', '0', '-cq', '16']),
-      '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', EXPORT_FINAL_ENCODE.audioBitrate];
+      '-pix_fmt',
+      'yuv420p',
+      '-c:a',
+      'aac',
+      '-b:a',
+      EXPORT_FINAL_ENCODE.audioBitrate,
+    ];
   return [
     '-c:v',
     videoCodec === 'hevc' ? 'libx265' : videoCodec === 'vp9' ? 'libvpx-vp9' : 'libx264',
-    ...(videoCodec === 'hevc' ? ['-tag:v', 'hvc1', '-profile:v', 'main', '-x265-params', 'pools=1:frame-threads=1:log-level=error'] : []),
+    ...(videoCodec === 'hevc'
+      ? [
+          '-tag:v',
+          'hvc1',
+          '-profile:v',
+          'main',
+          '-x265-params',
+          'pools=1:frame-threads=1:log-level=error',
+        ]
+      : []),
     ...(videoCodec === 'vp9' ? ['-tag:v', 'vp09', '-profile:v', '0'] : []),
     ...(bitrateIsValid
       ? ['-b:v', String(videoBitrate)]
-      : [...(videoCodec === 'vp9' ? ['-b:v', '0'] : []), '-crf',
-        String(videoCodec === 'vp9' ? VP9_CONSTANT_QUALITY_CRF : EXPORT_FINAL_ENCODE.crf)]),
-    ...(videoCodec === 'vp9' ? ['-deadline', 'good', '-cpu-used', '2'] : ['-preset', EXPORT_FINAL_ENCODE.preset]),
+      : [
+          ...(videoCodec === 'vp9' ? ['-b:v', '0'] : []),
+          '-crf',
+          String(videoCodec === 'vp9' ? VP9_CONSTANT_QUALITY_CRF : EXPORT_FINAL_ENCODE.crf),
+        ]),
+    ...(videoCodec === 'vp9'
+      ? ['-deadline', 'good', '-cpu-used', '2']
+      : ['-preset', EXPORT_FINAL_ENCODE.preset]),
     '-pix_fmt',
     'yuv420p',
     '-c:a',
@@ -57,7 +87,8 @@ export function browserRemuxArgs(
   h264Encoder: 'software' | 'nvenc' = 'software',
   frameRateRational?: { readonly num: number; readonly den: number },
 ): readonly string[] {
-  const rate = frameRateRational === undefined ? undefined : exportFrameRate(frameRateRational, frameRate);
+  const rate =
+    frameRateRational === undefined ? undefined : exportFrameRate(frameRateRational, frameRate);
   const rateExpr = rate === undefined ? String(frameRate) : `${rate.num}/${rate.den}`;
   // EBU R128 programme target; AAC encoding may shift the final true peak.
   const loudnessFilter = `loudnorm=I=-23:TP=-1:LRA=7,aresample=${audioSampleRate}`;
@@ -93,7 +124,9 @@ export function browserRemuxArgs(
     '-map',
     '0:a:0?',
     ...normalizeTimeline,
-    ...(frameCount === undefined && audioNormalization === 'ebu-r128' ? ['-af', loudnessFilter] : []),
+    ...(frameCount === undefined && audioNormalization === 'ebu-r128'
+      ? ['-af', loudnessFilter]
+      : []),
     ...finalEncodeArgs(videoBitrate, videoCodec, h264Encoder),
     '-threads:v',
     '4',
@@ -191,20 +224,44 @@ export function dimensionsForPreset(
   return fallback;
 }
 export function freezeManifest(manifest: RenderManifest): RenderManifest {
-  const rate = manifest.frameRateRational === undefined ? undefined : exportFrameRate(manifest.frameRateRational, manifest.frameRate);
+  const rate =
+    manifest.frameRateRational === undefined
+      ? undefined
+      : exportFrameRate(manifest.frameRateRational, manifest.frameRate);
   const range = manifest.sourceRange;
   const rangeInput = manifest.sourceRangeInput;
   for (const value of [range, rangeInput])
-    if (value !== undefined && (value === null || typeof value !== 'object' || !Number.isSafeInteger(value.startUs) || !Number.isSafeInteger(value.endUs) ||
-        value.startUs < 0 || value.endUs <= value.startUs)) throw new RangeError('render manifest source range is invalid');
-  if (rangeInput !== undefined && (range === undefined || range.endUs - range.startUs !== manifest.durationUs))
+    if (
+      value !== undefined &&
+      (value === null ||
+        typeof value !== 'object' ||
+        !Number.isSafeInteger(value.startUs) ||
+        !Number.isSafeInteger(value.endUs) ||
+        value.startUs < 0 ||
+        value.endUs <= value.startUs)
+    )
+      throw new RangeError('render manifest source range is invalid');
+  if (
+    rangeInput !== undefined &&
+    (range === undefined || range.endUs - range.startUs !== manifest.durationUs)
+  )
     throw new RangeError('render manifest source range differs from its duration');
-  if (manifest.videoCodec !== undefined && manifest.videoCodec !== 'h264' && manifest.videoCodec !== 'hevc' && manifest.videoCodec !== 'vp9')
+  if (
+    manifest.videoCodec !== undefined &&
+    manifest.videoCodec !== 'h264' &&
+    manifest.videoCodec !== 'hevc' &&
+    manifest.videoCodec !== 'vp9'
+  )
     throw new RangeError('render manifest video codec is invalid');
   if (manifest.audioNormalization !== undefined && manifest.audioNormalization !== 'ebu-r128')
     throw new RangeError('render manifest audio normalization is invalid');
-  if (manifest.audioNormalization === 'ebu-r128' &&
-    (manifest.audio == null || ![8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 64000, 88200, 96000].includes(manifest.audio.sampleRate)))
+  if (
+    manifest.audioNormalization === 'ebu-r128' &&
+    (manifest.audio == null ||
+      ![8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 64000, 88200, 96000].includes(
+        manifest.audio.sampleRate,
+      ))
+  )
     throw new RangeError('render manifest audio sample rate is invalid');
   if (
     !Number.isSafeInteger(manifest.revision) ||
@@ -222,9 +279,18 @@ export function freezeManifest(manifest: RenderManifest): RenderManifest {
   const dimensions = validateH264ExportDimensions(manifest.width, manifest.height);
   if (!dimensions.ok)
     throw new RangeError(`render manifest dimensions are invalid: ${dimensions.reason}`);
-  return Object.freeze({ ...manifest, ...(rate === undefined ? {} : { frameRateRational: rate }),
-    ...(range === undefined ? {} : { sourceRange: Object.freeze({ startUs: range.startUs, endUs: range.endUs }) }),
-    ...(rangeInput === undefined ? {} : { sourceRangeInput: Object.freeze({ startUs: rangeInput.startUs, endUs: rangeInput.endUs }) }) });
+  return Object.freeze({
+    ...manifest,
+    ...(rate === undefined ? {} : { frameRateRational: rate }),
+    ...(range === undefined
+      ? {}
+      : { sourceRange: Object.freeze({ startUs: range.startUs, endUs: range.endUs }) }),
+    ...(rangeInput === undefined
+      ? {}
+      : {
+          sourceRangeInput: Object.freeze({ startUs: rangeInput.startUs, endUs: rangeInput.endUs }),
+        }),
+  });
 }
 /** Arguments only: no shell interpolation or project-controlled executable paths. */
 export function ffmpegArgs(manifest: RenderManifest, outputPath: string): readonly string[] {
@@ -332,7 +398,11 @@ export interface ExportProbe {
   readonly videoStreamCount: number;
   readonly audioStreamCount: number;
 }
-export function verifyExport(outputPath: string, expectedVideoCodec: DeliveryVideoCodec = 'h264', expectedRate?: { readonly num: number; readonly den: number }): ExportProbe {
+export function verifyExport(
+  outputPath: string,
+  expectedVideoCodec: DeliveryVideoCodec = 'h264',
+  expectedRate?: { readonly num: number; readonly den: number },
+): ExportProbe {
   const result = spawnSync(
     'ffprobe',
     [
@@ -371,12 +441,20 @@ export function verifyExport(outputPath: string, expectedVideoCodec: DeliveryVid
   )
     throw new Error('export is missing required video/AAC streams');
   if (video.codec_name !== expectedVideoCodec || audio.codec_name !== 'aac')
-    throw new Error(`export codecs must be ${expectedVideoCodec}/aac, got ${video.codec_name}/${audio.codec_name}`);
-  if (expectedVideoCodec === 'hevc' &&
-    (video.codec_tag_string !== 'hvc1' || video.profile !== 'Main' || video.pix_fmt !== 'yuv420p'))
+    throw new Error(
+      `export codecs must be ${expectedVideoCodec}/aac, got ${video.codec_name}/${audio.codec_name}`,
+    );
+  if (
+    expectedVideoCodec === 'hevc' &&
+    (video.codec_tag_string !== 'hvc1' || video.profile !== 'Main' || video.pix_fmt !== 'yuv420p')
+  )
     throw new Error('HEVC export must use hvc1, Main profile and yuv420p');
-  if (expectedVideoCodec === 'vp9' &&
-    (video.codec_tag_string !== 'vp09' || video.profile !== 'Profile 0' || video.pix_fmt !== 'yuv420p'))
+  if (
+    expectedVideoCodec === 'vp9' &&
+    (video.codec_tag_string !== 'vp09' ||
+      video.profile !== 'Profile 0' ||
+      video.pix_fmt !== 'yuv420p')
+  )
     throw new Error('VP9 export must use vp09, Profile 0 and yuv420p');
   const durationSeconds = Number(parsed.format?.duration);
   if (!Number.isFinite(durationSeconds) || durationSeconds <= 0)
@@ -385,9 +463,14 @@ export function verifyExport(outputPath: string, expectedVideoCodec: DeliveryVid
   if (expectedRate !== undefined) {
     const matches = (value: string | undefined) => {
       const parts = /^(\d+)\/(\d+)$/.exec(value ?? '');
-      return parts !== null && BigInt(parts[1]!) * BigInt(expectedRate.den) === BigInt(parts[2]!) * BigInt(expectedRate.num);
+      return (
+        parts !== null &&
+        BigInt(parts[1]!) * BigInt(expectedRate.den) ===
+          BigInt(parts[2]!) * BigInt(expectedRate.num)
+      );
     };
-    if (!matches(video.r_frame_rate) || !matches(video.avg_frame_rate)) throw new Error('export frame rate differs from exact manifest cadence');
+    if (!matches(video.r_frame_rate) || !matches(video.avg_frame_rate))
+      throw new Error('export frame rate differs from exact manifest cadence');
   }
   return {
     videoCodec: expectedVideoCodec,
@@ -483,8 +566,15 @@ export function remuxBrowserMp4(
 
 /** Async Worker path: keep the event loop available for lease heartbeats while FFmpeg runs. */
 function isNvencStartupFailure(stderr: string): boolean {
-  if (/no space left on device|permission denied|input\/output error|error writing|invalid data found/iu.test(stderr)) return false;
-  return /(?:^|\n)(?:(?:\[[^\]\r\n]+ @ [^\]\r\n]+\]\s*)?Unknown encoder ['"]h264_nvenc['"]\s*$|\[h264_nvenc @ [^\]]+\] (?:Cannot load (?:nvcuda|libcuda|nvEncodeAPI|libnvidia-encode)[^\r\n]*|No (?:NVENC capable|capable) devices found[^\r\n]*|Driver does not support the required nvenc API version[^\r\n]*|Cannot init CUDA[^\r\n]*|dl_fn->cuda_dl->cuInit\(0\) failed -> CUDA_ERROR_NO_DEVICE[^\r\n]*))/imu.test(stderr);
+  if (
+    /no space left on device|permission denied|input\/output error|error writing|invalid data found/iu.test(
+      stderr,
+    )
+  )
+    return false;
+  return /(?:^|\n)(?:(?:\[[^\]\r\n]+ @ [^\]\r\n]+\]\s*)?Unknown encoder ['"]h264_nvenc['"]\s*$|\[h264_nvenc @ [^\]]+\] (?:Cannot load (?:nvcuda|libcuda|nvEncodeAPI|libnvidia-encode)[^\r\n]*|No (?:NVENC capable|capable) devices found[^\r\n]*|Driver does not support the required nvenc API version[^\r\n]*|Cannot init CUDA[^\r\n]*|dl_fn->cuda_dl->cuInit\(0\) failed -> CUDA_ERROR_NO_DEVICE[^\r\n]*))/imu.test(
+    stderr,
+  );
 }
 
 export async function remuxBrowserMp4Async(
@@ -516,24 +606,43 @@ export async function remuxBrowserMp4Async(
     dirname(outputPath),
     `.${basename(outputPath)}.${randomUUID()}.partial.mp4`,
   );
-  const useNvenc = options.h264Encoder === 'nvenc' && (options.videoCodec === undefined || options.videoCodec === 'h264');
+  const useNvenc =
+    options.h264Encoder === 'nvenc' &&
+    (options.videoCodec === undefined || options.videoCodec === 'h264');
   let ownedFile: { dev: number; ino: number } | undefined;
   const reserveTemporary = () => {
     const descriptor = openSync(temporaryPath, 'wx');
-    try { const stat = fstatSync(descriptor); ownedFile = { dev: stat.dev, ino: stat.ino }; }
-    finally { closeSync(descriptor); }
+    try {
+      const stat = fstatSync(descriptor);
+      ownedFile = { dev: stat.dev, ino: stat.ino };
+    } finally {
+      closeSync(descriptor);
+    }
   };
   const removeOwnedTemporary = () => {
     let stat: ReturnType<typeof lstatSync>;
-    try { stat = lstatSync(temporaryPath); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
-    if (ownedFile === undefined || !stat.isFile() || stat.dev !== ownedFile.dev || stat.ino !== ownedFile.ino)
+    try {
+      stat = lstatSync(temporaryPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+      throw error;
+    }
+    if (
+      ownedFile === undefined ||
+      !stat.isFile() ||
+      stat.dev !== ownedFile.dev ||
+      stat.ino !== ownedFile.ino
+    )
       throw new Error('The temporary render file changed ownership.');
     rmSync(temporaryPath);
     ownedFile = undefined;
   };
   const retainCleanupFailure = (primary: unknown, cleanup: unknown) => {
-    if (primary instanceof Error && Object.isExtensible(primary) && !Object.hasOwn(primary, 'cleanupFailure'))
+    if (
+      primary instanceof Error &&
+      Object.isExtensible(primary) &&
+      !Object.hasOwn(primary, 'cleanupFailure')
+    )
       Object.defineProperty(primary, 'cleanupFailure', { value: cleanup });
   };
   try {
@@ -542,8 +651,19 @@ export async function remuxBrowserMp4Async(
     if (useNvenc) reserveTemporary();
     const runAttempt = async (encoder: 'software' | 'nvenc') => {
       if (options.signal?.aborted || options.cancelled?.()) throw new Error('canceled');
-      const args = browserRemuxArgs(inputPath, temporaryPath, frameRate, frameCount, tagged,
-        options.videoBitrate, options.audioNormalization, options.audioSampleRate, options.videoCodec, encoder, options.frameRateRational);
+      const args = browserRemuxArgs(
+        inputPath,
+        temporaryPath,
+        frameRate,
+        frameCount,
+        tagged,
+        options.videoBitrate,
+        options.audioNormalization,
+        options.audioSampleRate,
+        options.videoCodec,
+        encoder,
+        options.frameRateRational,
+      );
       const child = spawn(
         options.ffmpegPath ?? 'ffmpeg',
         [...(options.ffmpegArgsPrefix ?? []), ...args],
@@ -551,13 +671,20 @@ export async function remuxBrowserMp4Async(
       );
       let stderr = '';
       child.stderr?.setEncoding('utf8');
-      child.stderr?.on('data', (chunk: string) => { stderr += chunk; });
-      const closed = new Promise<{ readonly code: number | null; readonly error?: Error }>((resolve) => {
-        child.once('error', (error: Error) => resolve({ code: null, error }));
-        child.once('close', (code: number | null) => resolve({ code }));
+      child.stderr?.on('data', (chunk: string) => {
+        stderr += chunk;
       });
+      const closed = new Promise<{ readonly code: number | null; readonly error?: Error }>(
+        (resolve) => {
+          child.once('error', (error: Error) => resolve({ code: null, error }));
+          child.once('close', (code: number | null) => resolve({ code }));
+        },
+      );
       let abort = false;
-      const terminate = (): void => { abort = true; child.kill(); };
+      const terminate = (): void => {
+        abort = true;
+        child.kill();
+      };
       options.signal?.addEventListener('abort', terminate, { once: true });
       const cancellationTimer = setInterval(() => {
         if (options.cancelled?.()) terminate();
@@ -567,7 +694,9 @@ export async function remuxBrowserMp4Async(
         if (abort || options.signal?.aborted || options.cancelled?.()) throw new Error('canceled');
         // A child that never started has no useful encoder failure evidence.
         if (outcome.error !== undefined)
-          throw new Error(`ffmpeg remux failed: ${outcome.error.message}`, { cause: outcome.error });
+          throw new Error(`ffmpeg remux failed: ${outcome.error.message}`, {
+            cause: outcome.error,
+          });
         return { code: outcome.code, stderr };
       } finally {
         clearInterval(cancellationTimer);
@@ -577,8 +706,9 @@ export async function remuxBrowserMp4Async(
     let attempt = await runAttempt(useNvenc ? 'nvenc' : 'software');
     if (attempt.code !== 0 && useNvenc && isNvencStartupFailure(attempt.stderr)) {
       if (options.signal?.aborted || options.cancelled?.()) throw new Error('canceled');
-      try { removeOwnedTemporary(); }
-      catch (cleanup) {
+      try {
+        removeOwnedTemporary();
+      } catch (cleanup) {
         const failure = new Error(`ffmpeg remux failed: ${attempt.stderr}`);
         retainCleanupFailure(failure, cleanup);
         throw failure;
@@ -590,7 +720,12 @@ export async function remuxBrowserMp4Async(
     if (attempt.code !== 0) throw new Error(`ffmpeg remux failed: ${attempt.stderr}`);
     if (useNvenc) {
       const stat = lstatSync(temporaryPath);
-      if (ownedFile === undefined || !stat.isFile() || stat.dev !== ownedFile.dev || stat.ino !== ownedFile.ino)
+      if (
+        ownedFile === undefined ||
+        !stat.isFile() ||
+        stat.dev !== ownedFile.dev ||
+        stat.ino !== ownedFile.ino
+      )
         throw new Error('The temporary render file changed ownership.');
     }
     const probe = verifyExport(temporaryPath, options.videoCodec);
@@ -599,8 +734,11 @@ export async function remuxBrowserMp4Async(
     return probe;
   } catch (error) {
     if (useNvenc) {
-      try { removeOwnedTemporary(); }
-      catch (cleanup) { retainCleanupFailure(error, cleanup); }
+      try {
+        removeOwnedTemporary();
+      } catch (cleanup) {
+        retainCleanupFailure(error, cleanup);
+      }
     } else if (existsSync(temporaryPath)) rmSync(temporaryPath, { force: true });
     throw error;
   }
@@ -648,7 +786,10 @@ export type {
   XmlElement,
 } from './interchange-model.js';
 export { exportFcpxmlTimeline, importFcpxmlTimeline } from './fcpxml-interchange.js';
-export type { FcpxmlTimelineExportResult, FcpxmlTimelineImportResult } from './fcpxml-interchange.js';
+export type {
+  FcpxmlTimelineExportResult,
+  FcpxmlTimelineImportResult,
+} from './fcpxml-interchange.js';
 export {
   exportXmemlTimeline,
   importXmemlTimeline,

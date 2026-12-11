@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { applyEq, applyCompressor, applyLimiter, applyStereoLimiter, applyGate } from './effects.js';
+import {
+  applyEq,
+  applyCompressor,
+  applyLimiter,
+  applyStereoLimiter,
+  applyGate,
+} from './effects.js';
 
 describe('audio effects', () => {
   describe('applyEq', () => {

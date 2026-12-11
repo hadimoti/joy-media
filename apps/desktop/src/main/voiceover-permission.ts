@@ -31,16 +31,27 @@ export function createVoiceoverPermission(options: {
 
   function trusted(event: FrameEvent): boolean {
     const window = options.currentWindow();
-    return !options.shuttingDown() && window !== undefined && !window.isDestroyed() &&
-      event.sender === window.webContents && event.senderFrame !== null &&
-      event.senderFrame === window.webContents.mainFrame && event.senderFrame.url === EDITOR_URL;
+    return (
+      !options.shuttingDown() &&
+      window !== undefined &&
+      !window.isDestroyed() &&
+      event.sender === window.webContents &&
+      event.senderFrame !== null &&
+      event.senderFrame === window.webContents.mainFrame &&
+      event.senderFrame.url === EDITOR_URL
+    );
   }
 
   return {
     begin(event: FrameEvent): string | undefined {
       if (!trusted(event) || event.senderFrame === null) return undefined;
       const id = newId();
-      grant = { id, contents: event.sender, frame: event.senderFrame, expiresAt: now() + GRANT_LIFETIME_MS };
+      grant = {
+        id,
+        contents: event.sender,
+        frame: event.senderFrame,
+        expiresAt: now() + GRANT_LIFETIME_MS,
+      };
       return id;
     },
     cancel(event: FrameEvent, id: unknown): void {
@@ -49,7 +60,11 @@ export function createVoiceoverPermission(options: {
     revoke(): void {
       grant = undefined;
     },
-    check(permission: string, requestingOrigin: string, details: { readonly requestingUrl?: string | undefined }): boolean {
+    check(
+      permission: string,
+      requestingOrigin: string,
+      details: { readonly requestingUrl?: string | undefined },
+    ): boolean {
       // A check must never grant media on its own: Chromium can use a positive
       // check without making a request, bypassing the one-shot consumption.
       return isPermissionGranted(permission, details.requestingUrl || requestingOrigin);
@@ -63,15 +78,22 @@ export function createVoiceoverPermission(options: {
         grant = undefined;
         return false;
       }
-      if (contents !== active.contents || details.isMainFrame !== true ||
-          !trusted({ sender: contents, senderFrame: active.frame }) ||
-          details.requestingUrl !== EDITOR_URL ||
-          (details.securityOrigin !== undefined && originOfPageUrl(details.securityOrigin) !== EDITOR_ORIGIN))
+      if (
+        contents !== active.contents ||
+        details.isMainFrame !== true ||
+        !trusted({ sender: contents, senderFrame: active.frame }) ||
+        details.requestingUrl !== EDITOR_URL ||
+        (details.securityOrigin !== undefined &&
+          originOfPageUrl(details.securityOrigin) !== EDITOR_ORIGIN)
+      )
         return false;
       // Consume even a malformed or mixed-media request from the authorized frame.
       grant = undefined;
-      return Array.isArray(details.mediaTypes) && details.mediaTypes.length === 1 &&
-        details.mediaTypes[0] === 'audio';
+      return (
+        Array.isArray(details.mediaTypes) &&
+        details.mediaTypes.length === 1 &&
+        details.mediaTypes[0] === 'audio'
+      );
     },
   };
 }

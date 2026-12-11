@@ -2524,7 +2524,8 @@ function pcmWavFixture(): Uint8Array {
   const bytes = new Uint8Array(54);
   const view = new DataView(bytes.buffer);
   const put = (offset: number, text: string): void => {
-    for (let index = 0; index < text.length; index += 1) bytes[offset + index] = text.charCodeAt(index);
+    for (let index = 0; index < text.length; index += 1)
+      bytes[offset + index] = text.charCodeAt(index);
   };
   put(0, 'RIFF');
   view.setUint32(4, bytes.byteLength - 8, true);
@@ -2549,7 +2550,12 @@ function pcmWavFixture(): Uint8Array {
 
 describe('provider broker: configured OpenAI-compatible speech', () => {
   it('uses the saved model and bounded stock-voice WAV request on the bound profile', async () => {
-    const profile = bound('speech-local', 'openai-compatible', 'http://127.0.0.1:1234/v1', 'tts-model');
+    const profile = bound(
+      'speech-local',
+      'openai-compatible',
+      'http://127.0.0.1:1234/v1',
+      'tts-model',
+    );
     const audio = pcmWavFixture();
     const { broker, sent } = harness({
       profiles: [profile],
@@ -2584,30 +2590,43 @@ describe('provider broker: configured OpenAI-compatible speech', () => {
       profiles: [custom],
       reply: () => new Response(new Uint8Array(48), { headers: { 'content-type': 'audio/wav' } }),
     });
-    expect(await malformed.broker.synthesizeSpeech({ profileId: custom.id, text: 'Hi', voice: 'alloy' }))
-      .toMatchObject({ ok: false, code: 'PROVIDER_INCOMPATIBLE' });
+    expect(
+      await malformed.broker.synthesizeSpeech({ profileId: custom.id, text: 'Hi', voice: 'alloy' }),
+    ).toMatchObject({ ok: false, code: 'PROVIDER_INCOMPATIBLE' });
     expect(malformed.sent).toHaveLength(1);
 
     const oversized = harness({
       profiles: [custom],
-      reply: () => new Response(null, {
-        headers: { 'content-type': 'audio/wav', 'content-length': String(MAX_PROVIDER_SPEECH_WAV_BYTES + 1) },
-      }),
+      reply: () =>
+        new Response(null, {
+          headers: {
+            'content-type': 'audio/wav',
+            'content-length': String(MAX_PROVIDER_SPEECH_WAV_BYTES + 1),
+          },
+        }),
     });
-    expect(await oversized.broker.synthesizeSpeech({ profileId: custom.id, text: 'Hi', voice: 'alloy' }))
-      .toMatchObject({ ok: false, code: 'RESPONSE_TOO_LARGE' });
+    expect(
+      await oversized.broker.synthesizeSpeech({ profileId: custom.id, text: 'Hi', voice: 'alloy' }),
+    ).toMatchObject({ ok: false, code: 'RESPONSE_TOO_LARGE' });
 
     const wrongProvider = harness({ profiles: [other] });
-    expect(await wrongProvider.broker.synthesizeSpeech({ profileId: other.id, text: 'Hi', voice: 'alloy' }))
-      .toMatchObject({ ok: false, code: 'REQUEST_INVALID' });
+    expect(
+      await wrongProvider.broker.synthesizeSpeech({
+        profileId: other.id,
+        text: 'Hi',
+        voice: 'alloy',
+      }),
+    ).toMatchObject({ ok: false, code: 'REQUEST_INVALID' });
     expect(wrongProvider.sent).toHaveLength(0);
 
     const wrongVoice = harness({ profiles: [custom] });
-    expect(await wrongVoice.broker.synthesizeSpeech({
-      profileId: custom.id,
-      text: 'Hi',
-      voice: 'not-stock' as 'alloy',
-    })).toMatchObject({ ok: false, code: 'REQUEST_INVALID' });
+    expect(
+      await wrongVoice.broker.synthesizeSpeech({
+        profileId: custom.id,
+        text: 'Hi',
+        voice: 'not-stock' as 'alloy',
+      }),
+    ).toMatchObject({ ok: false, code: 'REQUEST_INVALID' });
     expect(wrongVoice.sent).toHaveLength(0);
   });
 });

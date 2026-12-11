@@ -199,7 +199,10 @@ const ALLOWED_TARGET_KINDS: Readonly<
 const RELATION_ENDPOINT_RULES: Readonly<
   Record<
     CanvasWorkflowEdgeRelation,
-    { readonly from: readonly CanvasWorkflowNodeKind[]; readonly to: readonly CanvasWorkflowNodeKind[] }
+    {
+      readonly from: readonly CanvasWorkflowNodeKind[];
+      readonly to: readonly CanvasWorkflowNodeKind[];
+    }
   >
 > = {
   'note-to-reference': { from: ['note', 'text'], to: ['still', 'reference-image', 'shot', 'card'] },
@@ -212,8 +215,14 @@ const RELATION_ENDPOINT_RULES: Readonly<
     to: ['timeline-cut', 'shot'],
   },
   'audio-to-shot': { from: ['audio', 'note', 'text'], to: ['shot', 'timeline-cut', 'card'] },
-  'video-to-shot': { from: ['video', 'still', 'reference-image'], to: ['shot', 'timeline-cut', 'card'] },
-  'text-to-shot': { from: ['text', 'note'], to: ['shot', 'still', 'reference-image', 'timeline-cut', 'card'] },
+  'video-to-shot': {
+    from: ['video', 'still', 'reference-image'],
+    to: ['shot', 'timeline-cut', 'card'],
+  },
+  'text-to-shot': {
+    from: ['text', 'note'],
+    to: ['shot', 'still', 'reference-image', 'timeline-cut', 'card'],
+  },
   'character-to-shot': {
     from: ['character', 'still', 'reference-image'],
     to: ['shot', 'video', 'card', 'still', 'reference-image'],
@@ -267,7 +276,10 @@ export function validateCanvasWorkflowBoard(board: CanvasWorkflowBoard): {
   readonly order: readonly string[];
 } {
   if (board.id.trim() === '' || board.name.trim() === '') {
-    throw new WorkflowEngineError('canvas/invalid-board', 'canvas board id and name must be non-empty');
+    throw new WorkflowEngineError(
+      'canvas/invalid-board',
+      'canvas board id and name must be non-empty',
+    );
   }
   const byId = new Map<string, CanvasWorkflowNode>();
   for (const node of board.nodes) {
@@ -275,10 +287,16 @@ export function validateCanvasWorkflowBoard(board: CanvasWorkflowBoard): {
       throw new WorkflowEngineError('canvas/empty-node-id', 'canvas node id must be non-empty');
     }
     if (byId.has(node.id)) {
-      throw new WorkflowEngineError('canvas/duplicate-node-id', `duplicate canvas node "${node.id}"`);
+      throw new WorkflowEngineError(
+        'canvas/duplicate-node-id',
+        `duplicate canvas node "${node.id}"`,
+      );
     }
     if (!VALID_NODE_KINDS.has(node.kind)) {
-      throw new WorkflowEngineError('canvas/unknown-node-kind', `unknown canvas node kind "${String(node.kind)}"`);
+      throw new WorkflowEngineError(
+        'canvas/unknown-node-kind',
+        `unknown canvas node kind "${String(node.kind)}"`,
+      );
     }
     byId.set(node.id, node);
   }
@@ -294,7 +312,10 @@ export function validateCanvasWorkflowBoard(board: CanvasWorkflowBoard): {
 
   for (const edge of board.edges) {
     if (edgeIds.has(edge.id)) {
-      throw new WorkflowEngineError('canvas/duplicate-edge-id', `duplicate canvas edge "${edge.id}"`);
+      throw new WorkflowEngineError(
+        'canvas/duplicate-edge-id',
+        `duplicate canvas edge "${edge.id}"`,
+      );
     }
     edgeIds.add(edge.id);
     const from = byId.get(edge.fromNodeId);
@@ -350,7 +371,16 @@ export function validateCanvasWorkflowBoard(board: CanvasWorkflowBoard): {
 export function detectCanvasStaleness(board: CanvasWorkflowBoard): CanvasStalenessReport {
   const nodesById = new Map(board.nodes.map((node) => [node.id, node]));
   const edges: Record<string, CanvasEdgeStaleness> = {};
-  const directByNode = new Map<string, { edgeId: string; upstreamNodeId: string; upstreamVersion: number; syncedVersion: number; direct: boolean }[]>();
+  const directByNode = new Map<
+    string,
+    {
+      edgeId: string;
+      upstreamNodeId: string;
+      upstreamVersion: number;
+      syncedVersion: number;
+      direct: boolean;
+    }[]
+  >();
   const outgoing = new Map<string, string[]>();
 
   for (const node of board.nodes) {
@@ -400,7 +430,11 @@ export function detectCanvasStaleness(board: CanvasWorkflowBoard): CanvasStalene
         const key = `${nextId}:${dep.edgeId}:${dep.upstreamNodeId}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        if (!target.some((item) => item.edgeId === dep.edgeId && item.upstreamNodeId === dep.upstreamNodeId)) {
+        if (
+          !target.some(
+            (item) => item.edgeId === dep.edgeId && item.upstreamNodeId === dep.upstreamNodeId,
+          )
+        ) {
           target.push({ ...dep, direct: false });
           changed = true;
         }
@@ -465,9 +499,7 @@ export function compileCanvasBoardToWorkflow(board: CanvasWorkflowBoard): JoyWor
           ? {}
           : { characterAttribution: node.characterAttribution }),
         ...(node.characterRefs === undefined ? {} : { characterRefs: node.characterRefs }),
-        ...(node.storyboardCardId === undefined
-          ? {}
-          : { storyboardCardId: node.storyboardCardId }),
+        ...(node.storyboardCardId === undefined ? {} : { storyboardCardId: node.storyboardCardId }),
         incoming,
       },
     };

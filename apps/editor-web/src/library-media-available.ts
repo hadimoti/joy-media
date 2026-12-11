@@ -29,7 +29,8 @@ export async function withoutLibraryServedEntries(
   const served = await Promise.all(
     entries.map(async (entry) => {
       const { assetId, record } = entry;
-      if (requiresFolderRecovery(entry) || isUnresolvedImportedOriginal(assetId, record)) return false;
+      if (requiresFolderRecovery(entry) || isUnresolvedImportedOriginal(assetId, record))
+        return false;
       if (!LIBRARY_ASSET_ID.test(assetId)) return false;
       try {
         const response = await fetchFile(
