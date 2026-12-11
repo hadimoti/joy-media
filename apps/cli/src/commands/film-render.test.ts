@@ -792,7 +792,7 @@ describe('S4 film workprint, master & anti-stall qualification', () => {
           '--sqlite-path',
           sqlitePath,
           '--budget-ms',
-          '250',
+          '15',
           '--json',
         ],
         {

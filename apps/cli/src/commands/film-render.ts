@@ -460,7 +460,7 @@ async function runSpecInTerminableWorker(
           new FilmRenderCommandError('RENDER_TIMEOUT', 'Workprint render exceeded stage deadline.'),
         );
       },
-      Math.max(100, spec.deadlineMs),
+      Math.max(1, spec.deadlineMs),
     );
 
     const onAbort = (): void => {

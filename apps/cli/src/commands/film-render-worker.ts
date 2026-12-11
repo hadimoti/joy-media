@@ -117,8 +117,8 @@ export async function executeFilmRenderPipeline(
   hooks: ExecuteFilmRenderHooks = {},
 ): Promise<FilmRenderExecutionResult> {
   const startWallMs = Date.now();
-  const hardDeadlineAt = startWallMs + Math.max(1_000, spec.deadlineMs);
-  const remainingMs = (): number => Math.max(250, hardDeadlineAt - Date.now());
+  const hardDeadlineAt = startWallMs + Math.max(1, spec.deadlineMs);
+  const remainingMs = (): number => Math.max(1, hardDeadlineAt - Date.now());
   const outDir = dirname(spec.outputPath);
   mkdirSync(outDir, { recursive: true });
   const stageDir =
@@ -153,13 +153,17 @@ export async function executeFilmRenderPipeline(
       deadlineExceeded = true;
       localAbort.abort();
     },
-    Math.max(100, spec.deadlineMs),
+    Math.max(1, spec.deadlineMs),
   );
   deadlineTimer.unref?.();
 
   let activeChild: ReturnType<typeof spawnManagedTreeProcess> | undefined;
 
   try {
+    if (Date.now() >= hardDeadlineAt) {
+      deadlineExceeded = true;
+      localAbort.abort();
+    }
     if (localAbort.signal.aborted) {
       throw createAbortError();
     }
@@ -419,6 +423,10 @@ export async function executeFilmRenderPipeline(
     const encodeOutcome = await activeChild.exitPromise;
     localAbort.signal.removeEventListener('abort', onKill);
 
+    if (Date.now() >= hardDeadlineAt) {
+      deadlineExceeded = true;
+      localAbort.abort();
+    }
     if (localAbort.signal.aborted) {
       throw createAbortError();
     }
@@ -462,6 +470,10 @@ export async function executeFilmRenderPipeline(
       abortSignal: localAbort.signal,
     });
 
+    if (Date.now() >= hardDeadlineAt) {
+      deadlineExceeded = true;
+      localAbort.abort();
+    }
     if (localAbort.signal.aborted) {
       throw createAbortError();
     }
