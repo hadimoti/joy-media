@@ -22,6 +22,26 @@ import type {
 } from '@joy-media/motion-core';
 import type { PropertyAnimationCommand } from './property-animation-commands.js';
 import { applyPropertyAnimationCommand } from './property-animation-commands.js';
+import { applyStoryboardCommand } from './storyboard-commands.js';
+import type { StoryboardCommand } from './storyboard-commands.js';
+export type { StoryboardCommand, StoryboardCardValues } from './storyboard-commands.js';
+export {
+  attachCharacterRefToStoryboardCards,
+  duplicateStoryboardAsTemplate,
+} from './storyboard-commands.js';
+import { applySpatialCanvasCommand } from './spatial-canvas-commands.js';
+import type { SpatialCanvasCommand } from './spatial-canvas-commands.js';
+export type {
+  SpatialCanvasCommand,
+  SpatialCanvasEdgeStaleness,
+  SpatialCanvasNodeStalenessReason,
+  SpatialCanvasNodeStaleness,
+  SpatialCanvasBoardStaleness,
+} from './spatial-canvas-commands.js';
+export {
+  computeSpatialCanvasStaleness,
+  buildDuplicateSpatialCanvasBoard,
+} from './spatial-canvas-commands.js';
 
 export type ObjectKind = VisualObjectV1['kind'];
 export type ColorTarget =
@@ -154,6 +174,8 @@ type _VisualObjectCommand =
   | ClearEffectsCommand
   | ReplaceEffectCommand
   | PropertyAnimationCommand
+  | StoryboardCommand
+  | SpatialCanvasCommand
   | ColorCommand;
 export type ColorCommand = {
   readonly type: 'color.setGrade';
@@ -185,6 +207,28 @@ export function applyVisualObjectProjectCommand(
   command: VisualObjectCommand,
 ): VisualObjectProjectApplyResult {
   switch (command.type) {
+    case 'storyboard.card.edit':
+    case 'storyboard.card.insert':
+    case 'storyboard.card.remove':
+    case 'storyboard.cards.reorder':
+    case 'storyboard.board.replace':
+      return applyStoryboardCommand(project, command);
+    case 'spatialCanvas.board.create':
+    case 'spatialCanvas.board.remove':
+    case 'spatialCanvas.board.setActive':
+    case 'spatialCanvas.board.rename':
+    case 'spatialCanvas.board.setViewport':
+    case 'spatialCanvas.board.duplicate':
+    case 'spatialCanvas.board.replace':
+    case 'spatialCanvas.node.upsert':
+    case 'spatialCanvas.node.remove':
+    case 'spatialCanvas.node.restore':
+    case 'spatialCanvas.edge.connect':
+    case 'spatialCanvas.edge.disconnect':
+    case 'spatialCanvas.edge.sync':
+    case 'spatialCanvas.group.upsert':
+    case 'spatialCanvas.group.remove':
+      return applySpatialCanvasCommand(project, command);
     case 'caption.setSegmentText':
     case 'caption.setSegmentTiming':
     case 'caption.setWordTiming':
@@ -599,17 +643,21 @@ export class VisualObjectProjectHistory {
   }
 
   undo(): { readonly project: JoyProjectV1; readonly transaction: VisualObjectTransaction } {
-    const record = this.#undo.pop();
+    const record = this.#undo.at(-1);
     if (record === undefined) throw new RangeError('nothing to undo');
-    this.#present = applyVisualObjectProjectTransaction(this.#present, record.inverses);
+    const next = applyVisualObjectProjectTransaction(this.#present, record.inverses);
+    this.#undo.pop();
+    this.#present = next;
     this.#redo.push(record);
     return { project: this.#present, transaction: record.inverses };
   }
 
   redo(): { readonly project: JoyProjectV1; readonly transaction: VisualObjectTransaction } {
-    const record = this.#redo.pop();
+    const record = this.#redo.at(-1);
     if (record === undefined) throw new RangeError('nothing to redo');
-    this.#present = applyVisualObjectProjectTransaction(this.#present, record.transaction);
+    const next = applyVisualObjectProjectTransaction(this.#present, record.transaction);
+    this.#redo.pop();
+    this.#present = next;
     this.#undo.push(record);
     return { project: this.#present, transaction: record.transaction };
   }

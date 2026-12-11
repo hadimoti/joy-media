@@ -44,6 +44,21 @@ export interface SpikeProject {
   readonly id: ProjectId;
   readonly rootCompositionId: CompositionId;
   readonly compositions: Readonly<Record<CompositionId, Composition>>;
+  /** Explicit membership only; no link is inferred from media, timing, or proximity. */
+  readonly linkGroups?: readonly TimelineLinkGroup[];
+}
+
+/**
+ * IDs and membership are scoped to one composition. Legacy groups remain inert:
+ * a clip ID alone cannot establish the identity of the original member.
+ */
+export interface TimelineLinkGroup {
+  readonly id: string;
+  readonly compositionId: CompositionId;
+  readonly clipIds: readonly ClipId[];
+  /** Identity bindings are assertions, not proof of their own provenance. */
+  readonly identityVersion?: 1;
+  readonly memberIdentities?: readonly { readonly clipId: ClipId; readonly identity: string }[];
 }
 
 export interface Composition {
@@ -79,6 +94,8 @@ export interface Track {
 
 interface ClipBase {
   readonly id: ClipId;
+  /** Opaque incarnation assertion; trusted issuance and lifecycle are not yet provided. */
+  readonly linkIdentity?: string;
   readonly startUs: TimeUs;
   readonly durationUs: number;
 }
@@ -221,6 +238,8 @@ export interface ProjectDiagnostic {
 export function validateSpikeProject(project: SpikeProject): ProjectDiagnostic[] {
   const diagnostics: ProjectDiagnostic[] = [];
 
+  validateTimelineLinkGroups(project.linkGroups, diagnostics);
+
   const root = project.compositions[project.rootCompositionId];
   if (root === undefined) {
     diagnostics.push({
@@ -338,6 +357,65 @@ export function validateSpikeProject(project: SpikeProject): ProjectDiagnostic[]
 
   diagnostics.push(...detectCompositionCycles(project));
   return diagnostics;
+}
+
+function validateTimelineLinkGroups(value: unknown, diagnostics: ProjectDiagnostic[]): void {
+  if (value === undefined) return;
+  if (!Array.isArray(value)) {
+    diagnostics.push({
+      code: 'PROJECT_SCHEMA_BAD_LINK_GROUPS',
+      message: 'linkGroups must be an array',
+      path: 'linkGroups',
+    });
+    return;
+  }
+  const idsByComposition = new Map<string, Set<string>>();
+  const membersByComposition = new Map<string, Set<string>>();
+  const nonEmpty = (item: unknown): item is string =>
+    typeof item === 'string' && item.trim().length > 0;
+  value.forEach((group: unknown, index: number) => {
+    const path = `linkGroups.${index}`;
+    if (group === null || typeof group !== 'object' || Array.isArray(group)) {
+      diagnostics.push({
+        code: 'PROJECT_SCHEMA_BAD_LINK_GROUP', message: 'link group must be an object', path,
+      });
+      return;
+    }
+    const { id, compositionId, clipIds } = group as Record<string, unknown>;
+    if (
+      !nonEmpty(id) || !nonEmpty(compositionId) || !Array.isArray(clipIds) ||
+      clipIds.length < 2 || !clipIds.every(nonEmpty) || new Set(clipIds).size !== clipIds.length
+    ) {
+      diagnostics.push({
+        code: 'PROJECT_SCHEMA_BAD_LINK_GROUP',
+        message: 'link group needs an id, compositionId, and at least two distinct non-empty clipIds',
+        path,
+      });
+      return;
+    }
+    const ids = idsByComposition.get(compositionId) ?? new Set<string>();
+    if (ids.has(id)) {
+      diagnostics.push({
+        code: 'PROJECT_SCHEMA_DUPLICATE_LINK_GROUP',
+        message: 'duplicate link group id in composition',
+        path: `${path}.id`,
+      });
+    }
+    ids.add(id);
+    idsByComposition.set(compositionId, ids);
+    const members = membersByComposition.get(compositionId) ?? new Set<string>();
+    for (const clipId of clipIds as string[]) {
+      if (members.has(clipId)) {
+        diagnostics.push({
+          code: 'PROJECT_SCHEMA_LINK_MEMBER_CONFLICT',
+          message: 'clip belongs to multiple link groups in composition',
+          path: `${path}.clipIds`,
+        });
+      }
+      members.add(clipId);
+    }
+    membersByComposition.set(compositionId, members);
+  });
 }
 
 /** Nested compositions must not recurse (§19.6). */

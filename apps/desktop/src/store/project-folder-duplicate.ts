@@ -130,6 +130,12 @@ export async function duplicateSavedFolder(
       }
       return replay;
     }
+    if (disposition.kind === 'trashed') {
+      return refused('DUPLICATE_DESTINATION_CONFLICT');
+    }
+    if (catalog.projectDisposition(request.sourceProjectId).kind === 'trashed') {
+      return refused('DUPLICATE_SOURCE_UNAVAILABLE');
+    }
     let source: ProjectFolderHandle | undefined;
     try {
       source = await openBound(request.sourceProjectId);

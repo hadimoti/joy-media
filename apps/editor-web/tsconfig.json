@@ -45,6 +45,9 @@
       "path": "../../packages/captions-core"
     },
     {
+      "path": "../../packages/camera-core"
+    },
+    {
       "path": "../../packages/motion-core"
     },
     {

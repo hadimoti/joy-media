@@ -4,16 +4,24 @@ Use `joy-media --help --format json` to discover the versioned routes. Use
 `--format json` for one UTF-8 document or `--format ndjson` for one record per
 line. `--non-interactive` selects JSON by default. Existing calls with only
 `--json` retain their command-specific output and exit codes.
+Options including `--expected-revision`, `--dry-run`, and `--input` also
+select the versioned interface, even alongside `--json`. Pass `--format`
+explicitly to choose JSON or NDJSON.
 
 Each response includes `schemaVersion`, `requestId`, and `command`. Pass
 `--request-id` to correlate a request with your own logs. JOY generates an ID
-when omitted. NDJSON starts with `started`, may emit `progress` and
-`approval_required`, and ends with one `completed`, `failed`, or `cancelled`
-record. Sequence starts at 1 and increases by 1 per emitted record. Progress
+when omitted. An NDJSON response starts with `started`, may emit `progress` and
+`approval_required`, and normally ends with one `completed`, `failed`, or
+`cancelled` record. If the process or output stream ends prematurely, the
+terminal record, or even the entire response, can be missing. A `started`
+record alone does not establish whether a mutation occurred. Sequence starts
+at 1 and increases by 1 per emitted record. Progress
 can be coalesced when the consumer is slow. The terminal record contains the
 result or a safe error, matching the JSON response. Consumers may ignore new
-fields. A first interrupt during terminal output preserves the settled
-result and lets its record drain. A second interrupt forces process exit.
+fields. Approval refusals without a supported review command go directly to a
+terminal `failed` record with `APPROVAL_REQUIRED`. A first interrupt during
+terminal output preserves the settled result and lets its record drain. A
+second interrupt forces process exit.
 Read the [v1 response schema](../../apps/cli/src/cli-machine-v1.schema.json) in
 the repository or run `joy-media schema --format json` and use `result`.
 Use `capabilities list --format json` to discover registered operations and
@@ -39,11 +47,53 @@ message, retryability, and remediation. `STALE_REVISION` includes
 `currentRevision` when available. `APPROVAL_REQUIRED` supplies the review
 command. Requested successful results can contain local paths and text.
 
-Create a saved Desktop project with
-`joy-media project create "Demo" --native --format json` and take
-`result.projectId` and `result.revision` from the response. Supply the exact
-ID to every saved-project edit. Use `JOY_MEDIA_HOME` to isolate CLI data,
-or use `--sqlite-path` to select only the project database.
+Before starting a versioned folder or `--native` `project create`, choose and
+retain exactly one unique, nonempty, well-formed Unicode `--idempotency-key` of
+at most 256 characters. Missing, repeated, blank, or invalid keys are refused
+before creation. `--request-id` is a correlation ID and is not a recovery key.
+Do not use `--project` with versioned create. Legacy human output and `--json`
+alone retain their existing behavior, except that folder create also rejects
+keys containing unpaired Unicode surrogates to prevent identity collisions.
+
+Keep the key and the complete invocation independently of stdout, including
+the storage mode, title, dimensions, frame rate, duration, database and folder
+root. Prefer explicit paths so changes to defaults do not redirect recovery.
+Folder creation with `--sqlite-path` requires `--projects-root`; `--native`
+creation cannot be combined with `--projects-root`. Treat the
+key as private and never use credentials as keys.
+
+The project ID can be recovered from that key without a response. Hash the
+UTF-8 bytes of `joy-cli-folder-create-v1` for a folder create, or
+`joy-cli-native-create-v1` for a native create, followed by one zero byte and
+the UTF-8 bytes of the exact key. Prefix the first 32 lowercase hexadecimal
+characters of the SHA-256 digest with `project-`. Do not trim or normalize the
+key. A missing project in a catalog does not prove that an interrupted folder
+create left no pending intent or partial folder.
+
+If a terminal response is missing, creation may have completed. After the
+original process has stopped, inspect the original catalog and project before
+deciding whether to repeat the exact request with the same key and settings. A
+replay can return the original creation receipt; its revision is the creation
+revision, not necessarily the project's current revision. A native replay does
+not reconstruct the original track list; read the project for its current
+state. Within the same storage mode and catalog, once an identity is reserved
+or committed, reusing its key with different creation settings is refused.
+Avoid simultaneous requests with the same key; a competing in-flight native
+create can report a conflict even when the settings match.
+Folder creation can also report `PROJECT_CREATE_CONFLICT` when its derived
+project identity is already occupied by a legacy project or migration intent.
+Some interrupted folder states require manual recovery and are not recreated
+automatically. The CLI never automatically retries. A reported
+`PROJECT_CREATE_OUTCOME_UNKNOWN` may include `error.requestKey` and the
+matching `projectId`; if cancellation is reported during that failure, the
+cancellation record retains those details.
+
+For example, create a saved Desktop project with
+`joy-media project create "Demo" --native --idempotency-key CREATE_KEY --format json`
+and take `result.projectId` and `result.revision` from the response. Supply the
+exact ID to every saved-project edit. Use `JOY_MEDIA_HOME` to isolate CLI data,
+or use `--sqlite-path` to select the project database (with `--projects-root`
+for folder creation).
 
 ```text
 joy-media edit prepare text.insertTemplate clean-title "Opening" --start 0.2 --duration 1 --project PROJECT --expected-revision REVISION --format json
@@ -76,6 +126,10 @@ replace an existing output file.
 
 Run `joy-media verify export "output.mp4" --format json` to independently
 decode that file and obtain its SHA-256 and video and audio stream data.
+Each video track's `width` and `height` come from track metadata; the optional
+`firstDecodedFrame` dimensions come from the first decoded frame's display
+size. They do not establish the dimensions of every frame, pixel correctness,
+transparency, or the presence of an alpha channel.
 
 Use `timeline query` and `track list` with an explicit saved project ID.
 Pass `--limit 1..200` and reuse the returned `nextCursor` as `--cursor`.
@@ -124,7 +178,8 @@ continues after the initiating command exits. Use the same project and
 `job show`, `job list`, `job wait` or `job cancel` to inspect or stop it.
 A wait reports the saved terminal state separately from the status of the
 wait command itself. An exited worker reports `OUTCOME_UNKNOWN` immediately
-unless it accepted cancellation before publication. Older rows without a
+unless cancellation cleanup was confirmed. Older cancellation records without
+that evidence also report an unknown outcome. Older rows without a
 worker ID use the stale-heartbeat threshold. Repeating the same start key
 reads the tracked job and preserves the original delivery intent.
 Cancellation before publication can move the job to `cancelling` or

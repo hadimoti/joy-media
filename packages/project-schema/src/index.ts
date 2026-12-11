@@ -64,6 +64,19 @@ export {
 
 export type {
   JoyProjectV1,
+  StoryboardCharacterAttributionV1,
+  StoryboardCharacterRefV1,
+  StoryboardV1,
+  StoryboardCardV1,
+  SpatialCanvasNodeKindV1,
+  SpatialCanvasEdgeRelationV1,
+  SpatialCanvasViewportV1,
+  SpatialCanvasTimeRefV1,
+  SpatialCanvasNodeV1,
+  SpatialCanvasGroupV1,
+  SpatialCanvasEdgeV1,
+  SpatialCanvasBoardV1,
+  SpatialCanvasDocumentV1,
   CompositionV1,
   TrackV1,
   ClipV1,
@@ -73,6 +86,7 @@ export type {
   CaptionWordV1,
   CaptionSegmentV1,
   CaptionSpeakerV1,
+  CaptionTranscriptSourceV1,
   CaptionDocumentV1,
   AssetRecordV1,
   AssetDescriptorV1,
@@ -102,7 +116,148 @@ export type {
   EffectParamValue,
   EffectInstanceV1,
 } from './v1.js';
-export { NON_FILE_ASSET_KINDS, isUnresolvedImportAssetId } from './v1.js';
+export { NON_FILE_ASSET_KINDS, isUnresolvedImportAssetId, isCaptionTranscriptSourceV1 } from './v1.js';
+export type { SceneVector3, SceneNodeV1, SceneDocumentV1 } from './v1.js';
+export { isPortableSceneAssetPath, resolveSceneAssetReference, validateSceneDocumentV1 } from './v1.js';
+export type {
+  SceneTextureSlot,
+  SceneMeshGeometryV1,
+  SceneMaterialV1,
+  SceneSkeletonJointV1,
+  SceneSkeletonV1,
+  SceneAnimationInterpolationV1,
+  SceneAnimationTrackV1,
+  SceneAnimationClipV1,
+  SceneClipPlaybackMode,
+  SceneClipTakeV1,
+  SceneClipV1,
+} from './scene-validators.js';
+export {
+  SCENE_TEXTURE_SLOTS,
+  isValidSceneId,
+  validateSceneMeshesV1,
+  validateSceneMaterialExtensions,
+  validateSceneSkeletonsV1,
+  validateSceneAnimationsV1,
+  validateSceneClipV1,
+} from './scene-validators.js';
+export type {
+  LegacyThreeDSceneStateInput,
+  SceneMissingTextureLoss,
+  SceneInvalidResourceRef,
+  SceneResolvedTextureEntry,
+  SceneResourceResolutionReport,
+  SceneMigrationReport,
+  GlbExportOptions,
+  GlbAccessorSummary,
+  ParsedGlbPackage,
+  GlbIntakeCaps,
+  GlbSceneStagingOptions,
+  ExtractedGlbImageBlob,
+  GlbIntakePreflightResult,
+  SceneWorldBoundsV1,
+  GlbImportOptions,
+  GlbImportResult,
+} from './scene-interchange.js';
+export {
+  convertLegacyThreeDSceneStateToSceneDocument,
+  migrateProjectLegacyThreeDScenes,
+  classifySceneResourceUriRejection,
+  resolveSceneResources,
+  eulerXyzToQuaternion,
+  quaternionToEulerXyz,
+  sha256Hex,
+  decomposeGltfMatrix4ToTrs,
+  computeSceneWorldBounds,
+  applyDefaultSceneStaging,
+  preflightGlbIntake,
+  preflightGltfIntake,
+  exportSceneDocumentToGltf,
+  exportSceneDocumentToStandaloneGltf,
+  exportSceneDocumentToGlb,
+  parseGlbBinary,
+  validateParsedGltfStructure,
+  importGltfToSceneDocument,
+  importGlbToSceneDocument,
+} from './scene-interchange.js';
+export type {
+  SceneCubePrimitiveSpec,
+  SceneCylinderPrimitiveSpec,
+  ScenePlanePrimitiveSpec,
+  SceneSpherePrimitiveSpec,
+  ScenePrimitiveSpecV1,
+  ScenePrimitiveMeshV1,
+  EvaluatedNodeTransformV1,
+  BuiltinMitScenePresetId,
+} from './scene-primitives.js';
+export {
+  validateScenePrimitiveSpecV1,
+  createCubePrimitiveGeometry,
+  createCylinderPrimitiveGeometry,
+  createPlanePrimitiveGeometry,
+  createSpherePrimitiveGeometry,
+  computeSceneWorldMatrices,
+  createDefaultEditableSceneDocument,
+  addPrimitiveNodeToScene,
+  renameSceneNode,
+  reparentSceneNode,
+  updateSceneNodeTransform,
+  updateSceneMaterial,
+  updateSceneLight,
+  addPointLightToScene,
+  BUILTIN_MIT_SCENE_PRESET_IDS,
+  isBuiltinMitScenePresetId,
+  buildBuiltinMitPresetGeometryScene,
+} from './scene-primitives.js';
+export type {
+  BipedJointRole,
+  BipedHumanoidBoneId,
+  BipedJointV1,
+  BipedRigV1,
+  SinglePngHumanoidConsentV1,
+  HumanoidInferredSurfaceNoticeV1,
+  ConsentedHumanoidRgbaInput,
+  ConsentedHumanoidRigResult,
+} from './biped-rig.js';
+export {
+  validateBipedRigsV1,
+  BIPED_HUMANOID_BONE_IDS,
+  BIPED_HUMANOID_BONE_SPECS,
+  invertJointMat4,
+  computeBipedJointWorldMatrices,
+  computeBipedInverseBindMatrices,
+  createDefaultBipedJoints,
+  buildConsentedHumanoidRigFromRgba,
+  MAX_BIPED_RIGS,
+  MAX_BIPED_JOINTS,
+  MAX_BIPED_VERTICES,
+  MAX_VERTEX_INFLUENCES,
+  SKIN_WEIGHT_TOLERANCE,
+} from './biped-rig.js';
+export type { HumanoidArchetypeId, HumanoidDetailTier } from './humanoid-archetypes.js';
+export {
+  HUMANOID_ARCHETYPE_IDS,
+  isHumanoidArchetypeId,
+  buildCanonicalBipedMotionClip,
+  buildHumanoidArchetypeScene,
+  buildLegacyTubeMannequinScene,
+  computeSmoothAreaWeightedNormals,
+} from './humanoid-archetypes.js';
+export type {
+  Offline3dReconstructionClass,
+  Offline3dPreflightCode,
+  Offline3dBudgetPreflightInput,
+  Offline3dBudgetPreflightResult,
+} from './offline-3d-budget.js';
+export {
+  OFFLINE_3D_MAX_VERTICES,
+  OFFLINE_3D_MAX_JOINTS,
+  OFFLINE_3D_16GB_PROFILE,
+  GLB_INTAKE_CEILINGS,
+  Offline3dBudgetError,
+  evaluateOffline3dBudgetPreflight,
+  assertOffline3dBudgetPreflight,
+} from './offline-3d-budget.js';
 export type { CaptionClipStyleV2, CaptionClipStylePropertyId } from './caption-style.js';
 export {
   IDENTITY_CAPTION_CLIP_STYLE,
@@ -398,3 +553,11 @@ export {
   textTemplateStyleForCanvas,
 } from './text-template-catalog.js';
 export type { TextTemplateV1 } from './text-template-catalog.js';
+export { declaredProjectFontFamilies } from './project-font-family.js';
+export {
+  SPATIAL_CANVAS_NODE_KINDS,
+  SPATIAL_CANVAS_EDGE_RELATIONS,
+  isSpatialCanvasEdgeCompatible,
+  validateSpatialCanvasDocumentV1,
+  validateStoryboardData,
+} from './spatial-canvas.js';

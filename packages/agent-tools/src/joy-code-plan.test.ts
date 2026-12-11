@@ -480,4 +480,55 @@ describe('Joy Code plan contract', () => {
     expect(first).toEqual(second);
     expect(JSON.stringify(first)).toBe(JSON.stringify(second));
   });
+
+  it('rejects UNC and forward-slash UNC glbPath prefixes for scene.importAndPlace', () => {
+    for (const badPath of ['\\\\server\\share\\model.glb', '//server/share/model.glb']) {
+      const result = validateJoyCodeModelPlan(
+        validPlan({
+          operations: [
+            {
+              id: 'op-scene-unc',
+              dependsOn: [],
+              kind: 'scene.importAndPlace',
+              glbPath: badPath,
+              targetTrack: 'new-visual-track',
+              startUs: 0,
+              durationUs: 2_000_000,
+            },
+          ],
+        }),
+        CATALOGS,
+      );
+      expect(result.valid).toBe(false);
+      expect(result.errors.some((e) => e.code === 'invalid-glb-path')).toBe(true);
+    }
+  });
+
+  it('accepts proportioned-human and stylized-character presets with named camera framing specs', () => {
+    for (const [presetId, camera] of [
+      ['proportioned-human', 'full-body-three-quarter'],
+      ['stylized-character', 'medium-reaction'],
+    ] as const) {
+      const result = validateJoyCodeModelPlan(
+        validPlan({
+          operations: [
+            {
+              id: `op-place-${presetId}`,
+              dependsOn: [],
+              kind: 'scene.placePreset',
+              presetId,
+              targetTrack: 'new-visual-track',
+              startUs: 0,
+              durationUs: 2_400_000,
+              camera,
+              take: { animationId: 'gesture', loopDurationUs: 1_800_000 },
+            },
+          ],
+        }),
+        CATALOGS,
+      );
+      expect(result.valid).toBe(true);
+      expect(result.errors).toEqual([]);
+    }
+  });
 });

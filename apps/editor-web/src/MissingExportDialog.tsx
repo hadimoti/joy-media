@@ -67,7 +67,7 @@ export function MissingExportDialog({
         </p>
         <ul className="app-dialog-message" aria-label="Clips with missing media">
           {clips.map((clip) => (
-            <li key={clip.clipId}>
+            <li key={clip.occurrenceKey}>
               {clip.name} at {formatMissingExportRange(clip, fps)}
             </li>
           ))}

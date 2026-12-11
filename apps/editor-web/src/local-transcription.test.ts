@@ -53,6 +53,39 @@ const LONG_SPEECH = {
 } as const;
 
 describe('transcribeReferenceCaption (live + fixture fallback)', () => {
+  it.each(['SETUP_REQUIRED', 'SOURCE_UNAVAILABLE'] as const)(
+    'does not change byte sources on %s when fallback is disabled',
+    async (code) => {
+      const failure = new DesktopSpeechError(code, 'synthetic worker failure');
+      const loadMedia = vi.fn(async () => ({ media: new Blob(['synthetic']) }));
+      const transcribeSpeech = vi.fn();
+      const client = {
+        runLocalTranscription: vi.fn().mockRejectedValue(failure),
+        transcribeSpeech,
+      } as unknown as BrowserControlPlaneClient;
+      await expect(transcribeReferenceCaption('caption', 'en-US', client, {
+        workerRequest: {
+          projectId: 'project', assetId: 'asset',
+          request: { schemaVersion: 1, language: 'en-US', modelId: 'faster-whisper-large-v3-turbo' },
+        },
+        allowUnverifiedFallback: false,
+        loadMedia,
+      })).rejects.toBe(failure);
+      expect(loadMedia).not.toHaveBeenCalled();
+      expect(transcribeSpeech).not.toHaveBeenCalled();
+    },
+  );
+
+  it('requires a worker request when fallback is disabled', async () => {
+    const transcribeSpeech = vi.fn();
+    const client = { transcribeSpeech } as unknown as BrowserControlPlaneClient;
+    await expect(transcribeReferenceCaption('caption', 'en-US', client, {
+      allowUnverifiedFallback: false,
+      media: new Blob(['synthetic']),
+    })).rejects.toThrow('worker transcription request is required');
+    expect(transcribeSpeech).not.toHaveBeenCalled();
+  });
+
   it.each(['en-US', 'fa-IR'] as const)(
     'turns the segment-wide %s worker result into measured editable cues',
     async (language) => {
@@ -281,6 +314,7 @@ describe('transcribeReferenceCaption (live + fixture fallback)', () => {
     const client = {
       async runLocalTranscription() {
         return {
+          sourceInput: { version: 1, jobId: 'job-1', assetId: 'asset-1', sha256: 'a'.repeat(64), bytes: 10 },
           language: 'fa-IR',
           words: [{ text: 'Worker', startUs: 0, endUs: 400_000 }],
           speakers: [],
@@ -293,6 +327,7 @@ describe('transcribeReferenceCaption (live + fixture fallback)', () => {
       },
     } as unknown as BrowserControlPlaneClient;
 
+    const onWorkerSource = vi.fn();
     const document = await transcribeReferenceCaption('caption-fa', 'fa-IR', client, {
       workerRequest: {
         projectId: 'project-1',
@@ -300,10 +335,12 @@ describe('transcribeReferenceCaption (live + fixture fallback)', () => {
         request: { schemaVersion: 1, language: 'fa-IR', modelId: 'faster-whisper-large-v3-turbo' },
       },
       loadMedia,
+      onWorkerSource,
     });
 
     expect(Object.values(document.words).map((word) => word.text)).toEqual(['Worker']);
     expect(loadMedia).not.toHaveBeenCalled();
+    expect(onWorkerSource).toHaveBeenCalledWith(expect.objectContaining({ jobId: 'job-1', assetId: 'asset-1' }));
   });
 
   it('loads media once only when first-party setup is missing', async () => {

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   deriveFolderDuplicateBundle,
   folderDuplicateCanonicalJson,
@@ -11,9 +11,13 @@ import {
 } from '@joy-media/project-persistence';
 import {
   createFolderProject,
+  openProjectFolder,
   prepareFolderProjectPackage,
+  readSavedProjectHeadFromDatabase,
   readVerifiedSelectedProjectPackageFile,
   SqliteProjectFolderCatalog,
+  verifyCanonicalProjectIdPositions,
+  withProjectFolderOperation,
 } from '@joy-media/project-persistence/desktop';
 import { createProjectFolderWorkerRuntime } from './project-folder-worker.js';
 import { duplicateSavedFolder } from './project-folder-duplicate.js';
@@ -239,5 +243,238 @@ describe('ordinary native saved-folder duplicate', () => {
       await call('shutdown', {}, 'worker-control');
     }
     expect(inventory(source.root)).toEqual(before);
+  });
+
+  it('refuses trashed target or source projectId before opening bound folders or staging media (Batch A)', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-duplicate-trashed-'));
+    roots.push(root);
+    const projectsRoot = join(root, 'projects');
+    const scratch = join(root, 'scratch');
+    const catalogPath = join(root, 'profile.sqlite3');
+    mkdirSync(projectsRoot);
+    mkdirSync(scratch);
+
+    const catalog = new SqliteProjectFolderCatalog(catalogPath);
+    const openBound = vi.fn(async () => undefined);
+    try {
+      catalog.recordTrash({
+        trashId: 'trash-dup-1',
+        projectId: 'trashed-target',
+        originalRoot: join(projectsRoot, 'Orig-trashed-target.joyproj'),
+        trashedRoot: join(projectsRoot, '.joy-trash', 'trash-dup-1', 'Orig-trashed-target.joyproj'),
+        manifestSha256: 'a'.repeat(64),
+        trashedAt: '2026-12-10T00:00:00.000Z',
+        receiptJson: '{}',
+      });
+
+      const outcomeTargetTrashed = await duplicateSavedFolder(
+        { catalog, catalogPath, projectsRoot, scratchRoot: scratch, openBound },
+        {
+          version: 1,
+          sourceProjectId: 'source-id',
+          sourceRevision: 'r1',
+          projectId: 'trashed-target',
+          requestKey: 'req-trashed-target',
+          title: 'Copy Trashed',
+          bundleSha256: 'b'.repeat(64),
+        },
+      );
+      expect(outcomeTargetTrashed).toMatchObject({ kind: 'pending', code: 'DUPLICATE_DESTINATION_CONFLICT' });
+      expect(openBound).not.toHaveBeenCalled();
+      expect(readdirSync(scratch)).toEqual([]);
+
+      const outcomeSourceTrashed = await duplicateSavedFolder(
+        { catalog, catalogPath, projectsRoot, scratchRoot: scratch, openBound },
+        {
+          version: 1,
+          sourceProjectId: 'trashed-target',
+          sourceRevision: 'r1',
+          projectId: 'fresh-target',
+          requestKey: 'req-trashed-source',
+          title: 'Copy From Trashed',
+          bundleSha256: 'b'.repeat(64),
+        },
+      );
+      expect(outcomeSourceTrashed).toMatchObject({ kind: 'refused', code: 'DUPLICATE_SOURCE_UNAVAILABLE' });
+      expect(openBound).not.toHaveBeenCalled();
+      expect(readdirSync(scratch)).toEqual([]);
+    } finally {
+      catalog.close();
+    }
+  });
+
+  it('rewrites all nested projectId positions across deriveFolderDuplicateBundle and duplicateSavedFolder (Batch A)', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-duplicate-v1232-'));
+    roots.push(root);
+    const projectsRoot = join(root, 'projects');
+    const scratch = join(root, 'scratch');
+    const catalogPath = join(root, 'profile.sqlite3');
+    mkdirSync(projectsRoot);
+    mkdirSync(scratch);
+
+    const selected = readVerifiedSelectedProjectPackageFile(
+      join(process.cwd(), 'tests/desktop/fixtures/demo-project.json'),
+    );
+    const sourceId = 'source-rich-dup';
+    const plan = prepareFolderProjectPackage(selected.verified, {
+      projectId: sourceId,
+      requestKey: 'import-rich-source',
+      apply: true,
+      expectedPackageDigest: selected.verified.contentDigest,
+    });
+    const baseBundle = plan.commit.bundle;
+    const richBundle = {
+      ...baseBundle,
+      projectId: sourceId,
+      timeline: {
+        ...baseBundle.timeline,
+        projectId: sourceId,
+        compositions: Object.fromEntries(
+          Object.entries(baseBundle.timeline.compositions).map(([k, v]) => [k, { ...v, projectId: sourceId }]),
+        ),
+      },
+      visual: {
+        ...baseBundle.visual,
+        projectId: sourceId,
+        compositions: Object.fromEntries(
+          Object.entries(baseBundle.visual.compositions).map(([k, v]) => [k, { ...v, projectId: sourceId }]),
+        ),
+        assets: Object.fromEntries(
+          Object.entries(baseBundle.visual.assets).map(([k, v]) => [k, { ...v, projectId: sourceId }]),
+        ),
+        captionDocuments: {
+          'cap-1': {
+            id: 'cap-1',
+            projectId: sourceId,
+            language: 'en',
+            direction: 'ltr' as const,
+            speakers: [{ id: 's1', name: 'Host' }],
+            words: { w1: { id: 'w1', text: 'Hello', startUs: 0, endUs: 500_000 } },
+            segments: [{ id: 'seg1', startUs: 0, endUs: 500_000, wordIds: ['w1'] }],
+            transcriptSource: {
+              version: 1,
+              sourceBytes: 'unverified' as const,
+              projectId: sourceId,
+              editorProjectId: sourceId,
+              timelineProjectId: sourceId,
+              visualProjectId: sourceId,
+              controlPlaneProjectId: sourceId,
+              compositionId: 'root',
+              documentId: 'cap-1',
+              media: {
+                trackId: 'track-0',
+                clip: { id: 'v1', kind: 'video' as const, assetId: Object.keys(baseBundle.visual.assets)[0]!, startUs: 0, durationUs: 500_000, sourceInUs: 0 },
+                sourceEndUs: 500_000,
+                asset: Object.values(baseBundle.visual.assets)[0]!,
+              },
+              caption: {
+                visualTrackId: 'caption-track',
+                timelineTrackId: 'track-0',
+                visualClip: { id: 'c1', kind: 'caption' as const, captionDocumentId: 'cap-1', startUs: 0, durationUs: 500_000 },
+                timelineClip: { id: 'c1', kind: 'video' as const, assetId: 'joy-caption-layer', startUs: 0, durationUs: 500_000, sourceInUs: 0 },
+              },
+              language: 'en',
+              speakers: [{ id: 's1', name: 'Host' }],
+              sourceWords: { w1: { id: 'w1', text: 'Hello', startUs: 0, endUs: 500_000 } },
+              placedWords: { w1: { id: 'w1', text: 'Hello', startUs: 0, endUs: 500_000 } },
+              placedSegments: [{ id: 'seg1', startUs: 0, endUs: 500_000, wordIds: ['w1'] }],
+            },
+          },
+        },
+      },
+      lookInstances: { ...baseBundle.lookInstances, projectId: sourceId },
+      graph: {
+        schemaVersion: 1,
+        projectId: sourceId,
+        nodes: [{ id: 'trim-a', projectId: sourceId, type: 'transform.trim', schemaVersion: 1, label: 'Trim', inputs: [], outputs: [], config: {}, executionPolicy: { requiredCapabilities: [], requiresApproval: false } }],
+        edges: [],
+        groups: [{ id: 'g1', label: 'Grp', nodeIds: ['trim-a'], projectId: sourceId }],
+      },
+      artifacts: {
+        projectId: sourceId,
+        artifacts: {
+          a1: {
+            id: 'a1',
+            kind: 'script',
+            schemaVersion: 1,
+            revision: 1,
+            label: 'Art',
+            contentRef: { type: 'inline', value: 'x' },
+            binding: { type: 'none' },
+            provenance: { sourceArtifactIds: [], inputHashes: [], createdBy: { type: 'human', id: 'u1' }, projectId: sourceId },
+            createdAt: '2026-12-09T00:00:00.000Z',
+            updatedAt: '2026-12-09T00:00:00.000Z',
+            projectId: sourceId,
+          },
+        },
+        versions: {
+          a1: [
+            {
+              id: 'av1',
+              artifactId: 'a1',
+              revision: 1,
+              contentRef: { type: 'inline', value: 'x' },
+              provenance: { sourceArtifactIds: [], inputHashes: [], createdBy: { type: 'human', id: 'u1' }, projectId: sourceId },
+              createdAt: '2026-12-09T00:00:00.000Z',
+              projectId: sourceId,
+            },
+          ],
+        },
+      },
+    } as unknown as typeof baseBundle;
+
+    const seeded = await createFolderProject({
+      catalogPath,
+      projectsRoot,
+      title: plan.title,
+      commit: { ...plan.commit, bundle: richBundle },
+      originals: plan.originals,
+    });
+    if (!seeded.ok) throw new Error(seeded.message);
+
+    const reqBase = {
+      version: 1 as const,
+      sourceProjectId: sourceId,
+      sourceRevision: seeded.value.revision,
+      projectId: 'copy-rich-dup',
+      requestKey: 'copy-rich-req',
+      title: 'Copy Rich',
+    };
+    const expected = deriveFolderDuplicateBundle(richBundle, reqBase);
+    expect(verifyCanonicalProjectIdPositions(expected, 'copy-rich-dup')).toEqual({ ok: true, value: true });
+
+    const req: FolderDuplicateRequest = {
+      ...reqBase,
+      bundleSha256: sha(folderDuplicateCanonicalJson(expected)),
+    };
+    const catalog = new SqliteProjectFolderCatalog(catalogPath);
+    try {
+      const catRec = catalog.get(sourceId)!;
+      const opened = await openProjectFolder(catRec.root, sourceId, 'read-only', undefined, catRec.binding);
+      if (!opened.ok) throw new Error(opened.message);
+      try {
+        const outcome = await duplicateSavedFolder(
+          { catalog, catalogPath, projectsRoot, scratchRoot: scratch, openBound: async () => opened.value },
+          req,
+        );
+        expect(outcome).toMatchObject({ kind: 'created', projectId: 'copy-rich-dup', replayed: false });
+      } finally {
+        await opened.value.close();
+      }
+      const copyRec = catalog.get('copy-rich-dup')!;
+      const openedCopy = await openProjectFolder(copyRec.root, 'copy-rich-dup', 'read-only', undefined, copyRec.binding);
+      if (!openedCopy.ok) throw new Error(openedCopy.message);
+      try {
+        const check = await withProjectFolderOperation(openedCopy.value, 'copy-rich-dup', false, (db) => {
+          const head = readSavedProjectHeadFromDatabase(db, 'copy-rich-dup')!;
+          expect(verifyCanonicalProjectIdPositions(head.bundle, 'copy-rich-dup')).toEqual({ ok: true, value: true });
+        });
+        expect(check.ok).toBe(true);
+      } finally {
+        await openedCopy.value.close();
+      }
+    } finally {
+      catalog.close();
+    }
   });
 });

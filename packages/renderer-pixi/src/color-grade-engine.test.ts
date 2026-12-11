@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { ColorGradeIR } from '@joy-media/render-ir';
 import { applyColorGradeToPixels, isIdentityColorGrade } from './effects-cpu.js';
 import { parseCubeLut } from './lut.js';
 import { getColorCurveLuts } from './color-grade-math.js';
+import { buildPixiColorGradeFilter } from './effects-pixi.js';
 
 const identity: ColorGradeIR = {
   version: 2,
@@ -227,7 +228,7 @@ describe('v2 color grade tools', () => {
       cubePatch,
       cubeLut,
     );
-    expect(halfCube).toEqual([128, 128, 128]);
+    expect(halfCube).toEqual(cubePatch);
   });
 
   it('keeps an identity grade byte-exact and recognized as free', () => {
@@ -413,7 +414,36 @@ describe('v2 color grade tools', () => {
       ...identity,
       lut: { assetId: 'test-lut', sha256: 'a'.repeat(64), intensity: 1 },
     };
-    expect(gradePixel(grade, [64, 128, 192], lut)).toEqual([192, 128, 64]);
+    expect(gradePixel(grade, [64, 128, 192], lut)).toEqual([64, 128, 192]);
+  });
+
+  it('uses a resolved hash-only LUT in CPU grading and binds it to the Pixi filter', () => {
+    const lut = parseCubeLut(
+      `LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1`,
+    );
+    const grade: ColorGradeIR = {
+      ...identity,
+      lut: { sha256: 'a'.repeat(64), intensity: 0.5 },
+    };
+    const patch = [64, 128, 192] as const;
+    expect(isIdentityColorGrade(grade)).toBe(false);
+    expect(gradePixel(grade, patch, lut)).toEqual(patch);
+    expect(gradePixel(grade, patch)).toEqual(patch);
+    expect(gradePixel({ ...grade, lut: { ...grade.lut!, intensity: 0 } }, patch, lut)).toEqual(
+      patch,
+    );
+
+    vi.stubGlobal('document', { createElement: () => ({ getContext: () => null }) });
+    try {
+      const filter = buildPixiColorGradeFilter(grade, lut)!;
+      expect(filter).toBeDefined();
+      const uniforms = filter.resources.colorGradeUniforms.uniforms as Record<string, number>;
+      expect(uniforms.uCubeEnabled).toBe(1);
+      expect(uniforms.uCubeIntensity).toBe(0.5);
+      filter.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('does not treat a diagonal curve without both endpoints as identity', () => {

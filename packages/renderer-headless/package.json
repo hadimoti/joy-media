@@ -17,6 +17,8 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@joy-media/camera-core": "workspace:*",
+    "@joy-media/project-schema": "workspace:*",
     "@joy-media/render-ir": "workspace:*",
     "@joy-media/visual-effects": "workspace:*"
   }

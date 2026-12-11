@@ -1,0 +1,231 @@
+import { applyTransaction, type SpikeCommand } from '@joy-media/commands';
+import {
+  textDocumentFromString,
+  textTemplateById,
+  textTemplateStyleForCanvas,
+  universalTimelineForProject,
+} from '@joy-media/project-schema';
+import type { ProjectDocumentBundle } from './index.js';
+import type { ProjectHead } from './project-head-store.js';
+import { PreparedEditError } from './prepared-edit-execution.js';
+
+export interface TextInsertTemplateOperation {
+  readonly kind: 'text.insertTemplate';
+  readonly templateId: string;
+  readonly content: string;
+  readonly startUs: number;
+  readonly durationUs: number;
+  readonly placementPreset: 'center' | 'top' | 'bottom' | 'lower-third';
+}
+
+export function compileTitleInsertion(
+  head: ProjectHead,
+  operation: TextInsertTemplateOperation,
+  planId: string,
+): ProjectDocumentBundle {
+  const template = textTemplateById(operation.templateId);
+  if (template === undefined)
+    throw new PreparedEditError(
+      'EDIT_TEMPLATE_UNAVAILABLE',
+      'The requested text template is not in the local catalog.',
+    );
+  const timelineComposition =
+    head.bundle.timeline.compositions[head.bundle.timeline.rootCompositionId];
+  const visualComposition = head.bundle.visual.compositions[head.bundle.visual.rootCompositionId];
+  if (
+    timelineComposition === undefined ||
+    visualComposition === undefined ||
+    timelineComposition.id !== visualComposition.id
+  )
+    throw new PreparedEditError(
+      'EDIT_COMPOSITION_MISMATCH',
+      'The project timeline and visual document do not share a root composition.',
+    );
+  if (
+    operation.durationUs < 500_000 ||
+    operation.durationUs > 10_000_000 ||
+    operation.startUs + operation.durationUs > timelineComposition.durationUs
+  )
+    throw new PreparedEditError(
+      'EDIT_RANGE_INVALID',
+      'The title must fit within the composition and last between 0.5 and 10 seconds.',
+    );
+
+  const objectId = `text-${template.id}-${planId}-0`;
+  const clipId = `clip-${objectId}`;
+  const trackId = `text-track-${planId}`;
+  const visual = head.bundle.visual;
+  const metadataKeys = [
+    'joy.clipObjects',
+    'joy.timelineElementKinds',
+    'joy.clipMediaKinds',
+  ] as const;
+  const metadata = metadataKeys.map((key) => {
+    const value = visual.pluginData[key];
+    const record =
+      value === undefined
+        ? {}
+        : typeof value === 'object' && value !== null && !Array.isArray(value)
+          ? value
+          : undefined;
+    if (record === undefined)
+      throw new PreparedEditError(
+        'EDIT_TITLE_METADATA_MALFORMED',
+        'The saved clip metadata is opaque and cannot be safely extended.',
+      );
+    return record;
+  });
+  const [clipObjects, elementKinds] = metadata;
+  const universalItems = visual.universalTimeline?.items ?? [];
+  const allTracks = [
+    ...Object.values(head.bundle.timeline.compositions).flatMap(
+      (composition) => composition.tracks,
+    ),
+    ...Object.values(visual.compositions).flatMap((composition) => composition.tracks),
+  ];
+  if (
+    Object.hasOwn(visual.visualObjects, objectId) ||
+    Object.values(visual.visualObjects).some((object) => object.id === objectId) ||
+    allTracks.some(
+      (track) => track.id === trackId || track.clips.some((entry) => entry.id === clipId),
+    ) ||
+    universalItems.some(
+      (item) =>
+        item.id === clipId ||
+        item.trackId === trackId ||
+        (item.source.kind === 'object' && item.source.id === objectId),
+    ) ||
+    metadata.some((record) => Object.hasOwn(record, clipId)) ||
+    Object.values(clipObjects!).some((value) => value === objectId)
+  )
+    throw new PreparedEditError(
+      'EDIT_TITLE_ID_COLLISION',
+      'The generated title identifiers are already owned by saved project content.',
+    );
+  const trackOrder =
+    timelineComposition.tracks.reduce((highest, track) => Math.max(highest, track.order), -1) + 1;
+  const clip = {
+    id: clipId,
+    kind: 'video' as const,
+    assetId: `joy.text:${template.id}`,
+    startUs: operation.startUs,
+    durationUs: operation.durationUs,
+    sourceInUs: 0,
+  };
+  const timelineCommands: SpikeCommand[] = [
+    {
+      type: 'timeline.addTrack',
+      payload: {
+        compositionId: timelineComposition.id,
+        track: {
+          id: trackId,
+          kind: 'video',
+          family: 'visual',
+          name: 'Text',
+          order: trackOrder,
+          enabled: true,
+          clips: [],
+        },
+      },
+    },
+    {
+      type: 'timeline.insertClip',
+      payload: {
+        compositionId: timelineComposition.id,
+        trackId,
+        expectedFamily: 'visual',
+        clip,
+      },
+    },
+  ];
+  let timeline: ProjectHead['bundle']['timeline'];
+  try {
+    timeline = applyTransaction(head.bundle.timeline, {
+      label: `Add text ${template.label}`,
+      commands: timelineCommands,
+    }).project;
+  } catch (error) {
+    throw new PreparedEditError(
+      'EDIT_OPERATION_REJECTED',
+      error instanceof Error ? error.message : 'The edit was rejected by the shared command rules.',
+    );
+  }
+
+  const object = {
+    id: objectId,
+    kind: 'text' as const,
+    text: operation.content,
+    textDocument: textDocumentFromString(operation.content, `${objectId}-block`),
+    textStyle: textTemplateStyleForCanvas(
+      template.style,
+      visualComposition.width,
+      visualComposition.height,
+    ),
+    transform: {
+      x: visualComposition.width / 2,
+      y:
+        operation.placementPreset === 'top'
+          ? visualComposition.height * 0.2
+          : operation.placementPreset === 'bottom'
+            ? visualComposition.height * 0.8
+            : operation.placementPreset === 'lower-third'
+              ? visualComposition.height * 0.72
+              : visualComposition.height / 2,
+      scaleX: 1,
+      scaleY: 1,
+      rotationDeg: 0,
+      opacity: 1,
+      crop: { left: 0, top: 0, right: 0, bottom: 0 },
+    },
+  };
+  const normalized = universalTimelineForProject(head.bundle.visual);
+  const nextWithinTrackOrder =
+    normalized.items
+      .filter((item) => item.compositionId === visualComposition.id && item.trackId === trackId)
+      .reduce((highest, item) => Math.max(highest, item.withinTrackOrder), -1) + 1;
+  const updatedVisual = {
+    ...head.bundle.visual,
+    visualObjects: { ...head.bundle.visual.visualObjects, [objectId]: object },
+    compositions: {
+      ...head.bundle.visual.compositions,
+      [visualComposition.id]: {
+        ...visualComposition,
+        tracks: [
+          ...visualComposition.tracks,
+          {
+            id: trackId,
+            kind: 'video' as const,
+            family: 'visual' as const,
+            name: 'Text',
+            order: trackOrder,
+            enabled: true,
+            locked: false,
+            clips: [clip],
+          },
+        ],
+      },
+    },
+    pluginData: {
+      ...head.bundle.visual.pluginData,
+      ['joy.clipObjects']: { ...clipObjects, [clipId]: objectId },
+      ['joy.timelineElementKinds']: { ...elementKinds, [clipId]: 'text' },
+    },
+    universalTimeline: {
+      ...normalized,
+      items: [
+        ...normalized.items.filter((item) => item.id !== clipId),
+        {
+          id: clipId,
+          compositionId: visualComposition.id,
+          trackId,
+          elementKind: 'text' as const,
+          startUs: operation.startUs,
+          durationUs: operation.durationUs,
+          source: { kind: 'object' as const, id: objectId },
+          withinTrackOrder: nextWithinTrackOrder,
+        },
+      ],
+    },
+  };
+  return { ...head.bundle, timeline, visual: updatedVisual };
+}

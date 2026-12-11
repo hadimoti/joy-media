@@ -37,6 +37,10 @@ export function layoutTextSpanOffsets(
 
 interface ColoredTextSpan {
   readonly text: string;
+  readonly fontFamily?: string;
+  readonly fontSizePx?: number;
+  readonly fontWeight?: number;
+  readonly italic?: boolean;
   readonly color: {
     readonly r: number;
     readonly g: number;
@@ -80,8 +84,8 @@ function styledRunsForLine(
         const to = boundaries[index]!;
         const text = span.text.slice(from - spanStart, to - spanStart);
         runs.push({
+          ...span,
           text,
-          color: span.color,
           direction: urls.some((url) => from >= url.start && to <= url.end) ? 'ltr' : direction,
         });
       }

@@ -8,27 +8,217 @@ import { createMissingMediaHost } from './missing-media-host.js';
 import { createEmptyEditorProject } from '@joy-media/project-schema';
 import { withoutLibraryServedEntries } from './library-media-available.js';
 import { integrityClaims } from './media-identity.js';
+import { preflightExportClipSources, runExportPreloadStage } from './export-preload.js';
+import { prepareExportStickerImageCache } from './sticker-image-cache.js';
 
 const bytes = new TextEncoder().encode('verified saved original');
 const sha256 = createHash('sha256').update(bytes).digest('hex');
 const asset: AssetRecordV1 = { id: 'media-1', kind: 'audio', displayName: 'original.wav',
   bytes: bytes.length, sha256, descriptor: { mimeType: 'audio/wav' } };
+const imageAsset: AssetRecordV1 = { ...asset, id: 'image-1', kind: 'image',
+  displayName: 'original.png', descriptor: { mimeType: 'image/png' } };
 const identity = { sha256, bytes: bytes.length, mimeType: 'audio/wav' };
 const claims = integrityClaims(asset, undefined);
 const channel = 'desktop.media.project.folder.preview';
+const exportChannel = 'desktop.media.project.folder.export-original';
 function bridge(invoke: ReturnType<typeof vi.fn>, origin = 'joy-media-app://renderer') {
-  vi.stubGlobal('window', { location: { origin }, joyDesktop: { channels: [channel, 'desktop.media.project.folder.restore-original'], invoke } });
+  vi.stubGlobal('window', { location: { origin }, joyDesktop: { channels: [channel, exportChannel, 'desktop.media.project.folder.restore-original'], invoke } });
 }
-function resolver(get = vi.fn(async () => undefined as Blob | undefined)) {
+function resolver(get = vi.fn(async () => undefined as Blob | undefined), revision: string | null = 'saved-r1',
+  projectAsset: AssetRecordV1 = asset) {
   return new ProjectMediaResolver({
     projectId: 'cloud-scope-id', controlPlaneReady: false,
-    project: { id: 'native-project-id', assets: { [asset.id]: asset } } as unknown as JoyProjectV1,
+    ...(revision === null ? {} : { savedExportRevision: revision }),
+    project: { id: 'native-project-id', assets: { [projectAsset.id]: projectAsset } } as unknown as JoyProjectV1,
     client: { assets: vi.fn(async () => []) }, originalCache: { get },
   });
 }
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('folder preview consumers', () => {
+  it('uses the revision-bound export handle even after a verified preview has been cached', async () => {
+    const token = 'a'.repeat(48);
+    const opened = { kind: 'opened', ...identity, token, revision: 'saved-r1',
+      projectId: 'native-project-id', assetId: asset.id };
+    const invoke = vi.fn(async (name: string) => name === channel
+      ? { kind: 'ready', ...identity, data: bytes } : opened);
+    const get = vi.fn(async () => new Blob(['synthetic proxy']));
+    bridge(invoke);
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:verified-preview');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    const instance = resolver(get);
+    expect(await instance.resolve(asset.id)).toMatchObject({ url: 'blob:verified-preview' });
+    const url = 'joy-media-app://renderer/_joy-saved-folder-original/' + token;
+    expect(await instance.resolveForExport(asset.id)).toEqual({
+      source: 'desktop', mimeType: 'audio/wav', url, provenance: 'project-folder-original', savedRevision: 'saved-r1',
+    });
+    expect(invoke).toHaveBeenCalledWith(exportChannel,
+      { version: 1, action: 'open', projectId: 'native-project-id', assetId: asset.id, revision: 'saved-r1' });
+    const fetch = vi.fn().mockResolvedValueOnce(new Response(null, { headers: { 'content-length': String(bytes.length) } }))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }));
+    vi.stubGlobal('fetch', fetch);
+    await instance.assertExportOriginalsCurrent();
+    expect(fetch).toHaveBeenCalledWith(url, { method: 'HEAD', cache: 'no-store' });
+    await expect(instance.assertExportOriginalsCurrent()).rejects.toThrow('revoked');
+    expect(get).not.toHaveBeenCalled();
+    instance.clear();
+    expect(invoke).toHaveBeenLastCalledWith(exportChannel, { version: 1, action: 'release', projectId: 'native-project-id', token });
+    invoke.mockResolvedValue({ ...opened, sha256: 'b'.repeat(64) });
+    await expect(instance.resolveForExport(asset.id)).rejects.toThrow('saved folder original');
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('releases an export handle that arrives after resolver teardown', async () => {
+    let resolve!: (value: unknown) => void;
+    const response = new Promise<unknown>(done => { resolve = done; });
+    const token = 'c'.repeat(48);
+    const invoke = vi.fn((_name: string, payload: { action: string }) =>
+      payload.action === 'open' ? response : Promise.resolve({ kind: 'released' }));
+    bridge(invoke);
+    const instance = resolver();
+    const resolving = instance.resolveForExport(asset.id);
+    instance.clear();
+    resolve({ kind: 'opened', ...identity, token, revision: 'saved-r1',
+      projectId: 'native-project-id', assetId: asset.id });
+    await expect(resolving).rejects.toThrow('invalidated');
+    expect(invoke).toHaveBeenLastCalledWith(exportChannel, { version: 1, action: 'release', projectId: 'native-project-id', token });
+  });
+
+  it('keeps matching cached bytes available for preview but refuses them for final export', async () => {
+    const invoke = vi.fn(async () => ({ kind: 'unbound' }));
+    bridge(invoke);
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:cached-preview');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    const get = vi.fn(async () => new Blob([bytes], { type: 'audio/wav' }));
+    const instance = resolver(get);
+    expect(await instance.resolve(asset.id)).toMatchObject({ source: 'opfs', url: 'blob:cached-preview' });
+    await expect(instance.resolveForExport(asset.id)).rejects.toThrow('Final export requires a verified original');
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledWith(exportChannel,
+      { version: 1, action: 'open', projectId: 'native-project-id', assetId: asset.id, revision: 'saved-r1' });
+    instance.clear();
+  });
+
+  it.each(['matching cache', 'proxy cache', 'unknown source'])(
+    'does not consult an unbound %s for final export', async (kind) => {
+      bridge(vi.fn(async () => ({ kind: 'unbound' })));
+      const get = vi.fn(async () => kind === 'matching cache'
+        ? new Blob([bytes], { type: 'audio/wav' })
+        : kind === 'proxy cache' ? new Blob(['synthetic proxy']) : undefined);
+      const instance = resolver(get);
+      await expect(instance.resolveForExport(asset.id)).rejects.toThrow('Final export requires a verified original');
+      expect(get).not.toHaveBeenCalled();
+      instance.clear();
+    },
+  );
+
+  it('refuses unverified browser sources before fetching cached or reference bytes', async () => {
+    bridge(vi.fn(), 'https://editor.invalid');
+    const get = vi.fn(async () => new Blob([bytes], { type: 'audio/wav' }));
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    const instance = resolver(get);
+    await expect(instance.loadExportOriginalBlob(asset.id)).rejects.toThrow('Final export requires a verified original');
+    expect(get).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    instance.clear();
+  });
+
+  it('refuses an unverified alternate audio source through the generic export preflight', async () => {
+    const token = 'd'.repeat(48);
+    const invoke = vi.fn(async (_name: string, payload: { assetId?: string }) => payload.assetId === asset.id
+      ? { kind: 'opened', ...identity, token, revision: 'saved-r1', projectId: 'native-project-id', assetId: asset.id }
+      : { kind: 'unbound' });
+    bridge(invoke);
+    const instance = resolver();
+    const signal = new AbortController().signal;
+    await expect(preflightExportClipSources([{
+      clipId: 'clip-1', visualAssetId: asset.id, audioAssetId: 'other-audio', audioAssetLabel: 'Voiceover',
+    }], (id) => runExportPreloadStage('resolving source', () => instance.resolveForExport(id), signal)))
+      .rejects.toThrow(/audio asset "Voiceover".*Final export requires a verified original/u);
+    instance.clear();
+  });
+
+  it('keeps a saved-original authority refusal visible through generic preflight', async () => {
+    bridge(vi.fn(async () => ({ kind: 'busy' })));
+    const instance = resolver();
+    const signal = new AbortController().signal;
+    await expect(preflightExportClipSources([{ clipId: 'clip-1', visualAssetId: asset.id }],
+      (id) => runExportPreloadStage('resolving source', () => instance.resolveForExport(id), signal)))
+      .rejects.toThrow('saved folder original export capacity was reached');
+  });
+
+  it('uses a verified saved-original handle for generic preflight and image byte loading', async () => {
+    const token = 'e'.repeat(48);
+    const invoke = vi.fn(async () => ({ kind: 'opened', ...identity, mimeType: 'image/png', token, revision: 'saved-r1',
+      projectId: 'native-project-id', assetId: imageAsset.id }));
+    bridge(invoke);
+    const get = vi.fn(async () => new Blob(['synthetic proxy']));
+    const instance = resolver(get, 'saved-r1', imageAsset);
+    const url = 'joy-media-app://renderer/_joy-saved-folder-original/' + token;
+    const fetch = vi.fn(async () => new Response(bytes, { headers: { 'content-type': 'image/png' } }));
+    vi.stubGlobal('fetch', fetch);
+    const prepared = await preflightExportClipSources([{ clipId: 'clip-1', visualAssetId: imageAsset.id }],
+      (id) => instance.resolveForExport(id));
+    expect(prepared.get('clip-1')?.visualSource).toMatchObject({ url, provenance: 'project-folder-original' });
+    expect(await (await instance.loadExportOriginalBlob(imageAsset.id)).arrayBuffer()).toEqual(bytes.buffer);
+    expect(fetch).toHaveBeenCalledWith(url, undefined);
+    expect(get).not.toHaveBeenCalled();
+    instance.clear();
+  });
+
+  it('propagates an unverified image refusal through the export-owned sticker cache', async () => {
+    bridge(vi.fn(async () => ({ kind: 'unbound' })));
+    const get = vi.fn(async () => new Blob(['synthetic proxy']));
+    const instance = resolver(get, 'saved-r1', imageAsset);
+    await expect(prepareExportStickerImageCache(async (cache, signal) => {
+      await cache.syncObject({ objectId: 'image-1', assetId: imageAsset.id,
+        crop: { left: 0, top: 0, right: 0, bottom: 0 }, signal,
+        loadBlob: (id, currentSignal) => instance.loadExportOriginalBlob(id, currentSignal) });
+      return new Set(['image-1']);
+    })).rejects.toThrow('Final export requires a verified original');
+    expect(get).not.toHaveBeenCalled();
+    instance.clear();
+  });
+
+  it('reports a revoked saved-original stream while loading export bytes', async () => {
+    const token = 'f'.repeat(48);
+    bridge(vi.fn(async () => ({ kind: 'opened', ...identity, mimeType: 'image/png', token, revision: 'saved-r1',
+      projectId: 'native-project-id', assetId: imageAsset.id })));
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 404 })));
+    const instance = resolver(vi.fn(async () => undefined), 'saved-r1', imageAsset);
+    await expect(instance.loadExportOriginalBlob(imageAsset.id)).rejects.toThrow('saved original could not be read');
+    instance.clear();
+  });
+
+  it('discards export bytes if the resolver is cleared while a saved stream is loading', async () => {
+    const token = '1'.repeat(48);
+    bridge(vi.fn(async () => ({ kind: 'opened', ...identity, mimeType: 'image/png', token, revision: 'saved-r1',
+      projectId: 'native-project-id', assetId: imageAsset.id })));
+    let finish!: (response: Response) => void;
+    const fetch = vi.fn(() => new Promise<Response>((resolve) => { finish = resolve; }));
+    vi.stubGlobal('fetch', fetch);
+    const instance = resolver(vi.fn(async () => undefined), 'saved-r1', imageAsset);
+    const loading = instance.loadExportOriginalBlob(imageAsset.id);
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+    instance.clear();
+    finish(new Response(bytes));
+    await expect(loading).rejects.toThrow('invalidated');
+  });
+
+  it('requires a confirmed revision for a bound folder even when a storage inspection sees a head', async () => {
+    const inspectChannel = 'desktop.media.project.folder.import-stream';
+    const invoke = vi.fn(async () => ({ kind: 'ready', revision: 'unconfirmed-r2' }));
+    vi.stubGlobal('window', { location: { origin: 'joy-media-app://renderer' }, joyDesktop: {
+      channels: [exportChannel, channel, channel + '.release', inspectChannel], invoke,
+    } });
+    const get = vi.fn(async () => new Blob([bytes], { type: 'audio/wav' }));
+    const instance = resolver(get, null);
+    await expect(instance.resolveForExport(asset.id)).rejects.toThrow('confirmed saved revision');
+    expect(invoke).toHaveBeenCalledExactlyOnceWith(inspectChannel,
+      { version: 1, projectId: 'native-project-id', request: { action: 'inspect' } });
+    expect(get).not.toHaveBeenCalled();
+  });
   it('streams a replacement with its own identity and then previews the owned draft', async () => {
     const file=new Blob([new Uint8Array(33*1024*1024+7).fill(13)],{type:'audio/wav'});
     const digest='b'.repeat(64),token='a'.repeat(48),replacementId='folder-replacement-0123456789abcdef';

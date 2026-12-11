@@ -1,7 +1,11 @@
 /** Plugin package manifest and granular permission model (§24.2–§24.5). */
 
-import { checkPluginCompatibility } from './compatibility.js';
-import type { CompatibilityResult } from './compatibility.js';
+import {
+  checkEngineCompatibility,
+  checkPluginCompatibility,
+  isValidSemverRange,
+} from './compatibility.js';
+import type { CompatibilityResult, EngineCompatibilityResult } from './compatibility.js';
 
 export const PLUGIN_ENTRYPOINTS = ['ui', 'render', 'worker', 'server'] as const;
 export type PluginEntrypoint = (typeof PLUGIN_ENTRYPOINTS)[number];
@@ -28,6 +32,12 @@ export type PluginPermission =
   | 'asset.write.generated'
   | 'worker.compute'
   | 'ui.panel'
+  | 'ui.workbench'
+  | 'ui.element'
+  | 'cli.command'
+  | 'fs.project-read'
+  | 'fs.library-read'
+  | 'network.allowlist'
   | 'developer.full-access'
   | `network.connect:${string}`
   | `provider.invoke:${string}`
@@ -43,10 +53,19 @@ export interface PluginEntrypointMap {
 
 export interface PluginContributionsV1 {
   readonly panels?: readonly string[];
+  readonly workbenches?: readonly string[];
+  readonly customElements?: readonly string[];
+  readonly scripts?: readonly string[];
   readonly captionPacks?: readonly string[];
   readonly providerAdapters?: readonly string[];
   readonly commands?: readonly string[];
   readonly workflowNodes?: readonly string[];
+}
+
+export interface PluginDependencySpec {
+  readonly id: string;
+  readonly versionRange: string;
+  readonly optional?: boolean;
 }
 
 export interface PluginManifestV1 {
@@ -56,6 +75,9 @@ export interface PluginManifestV1 {
   readonly version: string;
   readonly publisher: string;
   readonly joyApi: string;
+  readonly joyEngineRange?: string;
+  readonly dependencies?: readonly PluginDependencySpec[];
+  readonly allowedOrigins?: readonly string[];
   readonly entrypoints?: PluginEntrypointMap;
   readonly contributes: PluginContributionsV1;
   readonly permissions: readonly PluginPermission[];
@@ -71,13 +93,55 @@ export interface ValidatedPluginManifest {
   readonly manifest?: PluginManifestV1;
   readonly issues: readonly PluginManifestIssue[];
   readonly compatibility?: CompatibilityResult;
+  readonly engineCompatibility?: EngineCompatibilityResult;
+}
+
+export interface ValidatePluginManifestOptions {
+  readonly hostApiVersion?: string;
+  readonly hostEngineVersion?: string;
 }
 
 const PLUGIN_ID = /^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*){1,}$/;
 const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
+const CONTRIBUTION_KEYS = [
+  'panels',
+  'workbenches',
+  'customElements',
+  'scripts',
+  'captionPacks',
+  'providerAdapters',
+  'commands',
+  'workflowNodes',
+] as const;
+
+const STATIC_PERMISSIONS: readonly string[] = [
+  'project.read.metadata',
+  'project.read.selection',
+  'project.read.transcript',
+  'project.command.timeline',
+  'project.command.caption',
+  'project.command.effect',
+  'asset.read.thumbnail',
+  'asset.read.proxy',
+  'asset.read.original',
+  'asset.write.generated',
+  'worker.compute',
+  'ui.panel',
+  'ui.workbench',
+  'ui.element',
+  'cli.command',
+  'fs.project-read',
+  'fs.library-read',
+  'network.allowlist',
+  'developer.full-access',
+];
+
 /** Validates untrusted plugin.json without throwing. */
-export function validatePluginManifest(value: unknown): ValidatedPluginManifest {
+export function validatePluginManifest(
+  value: unknown,
+  options: ValidatePluginManifestOptions = {},
+): ValidatedPluginManifest {
   const issues: PluginManifestIssue[] = [];
   if (!isRecord(value)) {
     return { issues: [issue('plugin/manifest-not-object', 'manifest must be an object', '$')] };
@@ -89,12 +153,22 @@ export function validatePluginManifest(value: unknown): ValidatedPluginManifest 
   validateString(value.version, 'version', SEMVER, 'a semver version', issues);
   validateString(value.publisher, 'publisher', undefined, 'a non-empty string', issues);
   validateString(value.joyApi, 'joyApi', undefined, 'a supported API range', issues);
+  const joyEngineRange = validateEngineRange(value.joyEngineRange, issues);
+  const dependencies = validateDependencies(
+    value.dependencies,
+    typeof value.id === 'string' ? value.id : undefined,
+    issues,
+  );
+  const allowedOrigins = validateAllowedOrigins(value.allowedOrigins, issues);
   const entrypoints = validateEntrypoints(value.entrypoints, issues);
   const contributes = validateContributions(value.contributes, issues);
   const permissions = validatePermissions(value.permissions, issues);
   const compatibility =
     typeof value.id === 'string' && typeof value.joyApi === 'string'
-      ? checkPluginCompatibility({ pluginId: value.id, joyApi: value.joyApi })
+      ? checkPluginCompatibility(
+          { pluginId: value.id, joyApi: value.joyApi },
+          options.hostApiVersion,
+        )
       : undefined;
   if (compatibility !== undefined && !compatibility.compatible) {
     issues.push(
@@ -105,10 +179,37 @@ export function validatePluginManifest(value: unknown): ValidatedPluginManifest 
       ),
     );
   }
+  const engineCompatibility =
+    typeof value.id === 'string' && joyEngineRange !== undefined
+      ? checkEngineCompatibility(
+          { pluginId: value.id, joyEngineRange },
+          options.hostEngineVersion,
+        )
+      : undefined;
+  if (engineCompatibility !== undefined && !engineCompatibility.compatible) {
+    issues.push(
+      issue(
+        'plugin/engine-incompatible',
+        engineCompatibility.reason ?? 'plugin JOY engine range is incompatible',
+        'joyEngineRange',
+      ),
+    );
+  }
   if (entrypoints !== undefined && entrypoints !== null)
     validateTierPermissions(entrypoints, permissions, issues);
-  if (issues.length > 0 || entrypoints === null || contributes === null || permissions === null) {
-    return { issues, ...(compatibility === undefined ? {} : { compatibility }) };
+  if (
+    issues.length > 0 ||
+    entrypoints === null ||
+    contributes === null ||
+    permissions === null ||
+    dependencies === null ||
+    allowedOrigins === null
+  ) {
+    return {
+      issues,
+      ...(compatibility === undefined ? {} : { compatibility }),
+      ...(engineCompatibility === undefined ? {} : { engineCompatibility }),
+    };
   }
   return {
     manifest: {
@@ -118,12 +219,16 @@ export function validatePluginManifest(value: unknown): ValidatedPluginManifest 
       version: value.version as string,
       publisher: value.publisher as string,
       joyApi: value.joyApi as string,
+      ...(joyEngineRange === undefined ? {} : { joyEngineRange }),
+      ...(dependencies === undefined ? {} : { dependencies }),
+      ...(allowedOrigins === undefined ? {} : { allowedOrigins }),
       ...(entrypoints === undefined ? {} : { entrypoints }),
       contributes,
       permissions,
     },
     issues,
     ...(compatibility === undefined ? {} : { compatibility }),
+    ...(engineCompatibility === undefined ? {} : { engineCompatibility }),
   };
 }
 
@@ -142,24 +247,175 @@ export function executionTierFor(
 export function isPluginPermission(value: unknown): value is PluginPermission {
   if (typeof value !== 'string') return false;
   return (
-    [
-      'project.read.metadata',
-      'project.read.selection',
-      'project.read.transcript',
-      'project.command.timeline',
-      'project.command.caption',
-      'project.command.effect',
-      'asset.read.thumbnail',
-      'asset.read.proxy',
-      'asset.read.original',
-      'asset.write.generated',
-      'worker.compute',
-      'ui.panel',
-      'developer.full-access',
-    ].includes(value) ||
+    STATIC_PERMISSIONS.includes(value) ||
     /^network\.connect:https:\/\/[^/]+$/.test(value) ||
     /^(provider\.invoke|worker\.files|secrets\.use):[^\s:][^\s]*$/.test(value)
   );
+}
+
+function validateEngineRange(value: unknown, issues: PluginManifestIssue[]): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || value.trim().length === 0 || !isValidSemverRange(value)) {
+    issues.push(
+      issue(
+        'plugin/engine-range-invalid',
+        'joyEngineRange must be a valid semver comparator range',
+        'joyEngineRange',
+      ),
+    );
+    return undefined;
+  }
+  return value.trim();
+}
+
+function validateDependencies(
+  value: unknown,
+  pluginId: string | undefined,
+  issues: PluginManifestIssue[],
+): readonly PluginDependencySpec[] | null | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) {
+    issues.push(
+      issue('plugin/dependencies-invalid', 'dependencies must be an array', 'dependencies'),
+    );
+    return null;
+  }
+  const seen = new Set<string>();
+  const specs: PluginDependencySpec[] = [];
+  for (const [index, raw] of value.entries()) {
+    if (!isRecord(raw)) {
+      issues.push(
+        issue(
+          'plugin/dependency-invalid',
+          'dependency entry must be an object',
+          `dependencies.${index}`,
+        ),
+      );
+      continue;
+    }
+    const id = raw.id;
+    const versionRange = raw.versionRange;
+    const optional = raw.optional;
+    if (typeof id !== 'string' || !PLUGIN_ID.test(id)) {
+      issues.push(
+        issue(
+          'plugin/dependency-invalid',
+          'dependency id must be a reverse-DNS identifier',
+          `dependencies.${index}.id`,
+        ),
+      );
+      continue;
+    }
+    if (pluginId !== undefined && id === pluginId) {
+      issues.push(
+        issue(
+          'plugin/dependency-self',
+          `plugin "${pluginId}" cannot depend on itself`,
+          `dependencies.${index}.id`,
+        ),
+      );
+      continue;
+    }
+    if (seen.has(id)) {
+      issues.push(
+        issue(
+          'plugin/dependency-duplicate',
+          `duplicate dependency "${id}"`,
+          `dependencies.${index}.id`,
+        ),
+      );
+      continue;
+    }
+    if (
+      typeof versionRange !== 'string' ||
+      versionRange.trim().length === 0 ||
+      !isValidSemverRange(versionRange)
+    ) {
+      issues.push(
+        issue(
+          'plugin/dependency-invalid',
+          `dependency "${id}" requires a valid semver versionRange`,
+          `dependencies.${index}.versionRange`,
+        ),
+      );
+      continue;
+    }
+    if (optional !== undefined && typeof optional !== 'boolean') {
+      issues.push(
+        issue(
+          'plugin/dependency-invalid',
+          'dependency optional flag must be boolean',
+          `dependencies.${index}.optional`,
+        ),
+      );
+      continue;
+    }
+    seen.add(id);
+    specs.push({
+      id,
+      versionRange: versionRange.trim(),
+      ...(optional === undefined ? {} : { optional }),
+    });
+  }
+  return specs;
+}
+
+function validateAllowedOrigins(
+  value: unknown,
+  issues: PluginManifestIssue[],
+): readonly string[] | null | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) {
+    issues.push(
+      issue('plugin/allowed-origins-invalid', 'allowedOrigins must be an array', 'allowedOrigins'),
+    );
+    return null;
+  }
+  const origins: string[] = [];
+  for (const [index, raw] of value.entries()) {
+    if (typeof raw !== 'string' || raw.includes('*')) {
+      issues.push(
+        issue(
+          'plugin/allowed-origin-invalid',
+          'allowed origin must be an explicit origin without wildcards',
+          `allowedOrigins.${index}`,
+        ),
+      );
+      continue;
+    }
+    try {
+      const parsed = new URL(raw);
+      const isHttps = parsed.protocol === 'https:';
+      const isLoopbackHttp =
+        parsed.protocol === 'http:' &&
+        (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost');
+      if (
+        (!isHttps && !isLoopbackHttp) ||
+        parsed.username !== '' ||
+        parsed.password !== '' ||
+        parsed.origin !== raw
+      ) {
+        issues.push(
+          issue(
+            'plugin/allowed-origin-invalid',
+            `origin "${raw}" must be a canonical https or loopback origin`,
+            `allowedOrigins.${index}`,
+          ),
+        );
+        continue;
+      }
+      origins.push(parsed.origin);
+    } catch {
+      issues.push(
+        issue(
+          'plugin/allowed-origin-invalid',
+          `origin "${raw}" is malformed`,
+          `allowedOrigins.${index}`,
+        ),
+      );
+    }
+  }
+  return origins;
 }
 
 function validateEntrypoints(
@@ -210,13 +466,7 @@ function validateContributions(
   const result: {
     -readonly [K in keyof PluginContributionsV1]?: readonly string[];
   } = {};
-  for (const key of [
-    'panels',
-    'captionPacks',
-    'providerAdapters',
-    'commands',
-    'workflowNodes',
-  ] as const) {
+  for (const key of CONTRIBUTION_KEYS) {
     const contribution = value[key];
     if (contribution === undefined) continue;
     if (
@@ -230,12 +480,34 @@ function validateContributions(
           `contributes.${key}`,
         ),
       );
-    } else result[key] = contribution;
+    } else if (
+      key === 'scripts' &&
+      contribution.some((item) => !isPackagePath(item))
+    ) {
+      issues.push(
+        issue(
+          'plugin/contribution-invalid',
+          'scripts entries must be package-relative .js paths',
+          'contributes.scripts',
+        ),
+      );
+    } else if (
+      key === 'customElements' &&
+      contribution.some((item) => !/^[a-z][a-z0-9._-]*-[a-z0-9._-]+$/.test(item))
+    ) {
+      issues.push(
+        issue(
+          'plugin/contribution-invalid',
+          'customElements entries must be safe kebab-case custom element names',
+          'contributes.customElements',
+        ),
+      );
+    } else {
+      result[key] = contribution;
+    }
   }
   for (const key of Object.keys(value)) {
-    if (
-      !['panels', 'captionPacks', 'providerAdapters', 'commands', 'workflowNodes'].includes(key)
-    ) {
+    if (!(CONTRIBUTION_KEYS as readonly string[]).includes(key)) {
       issues.push(
         issue('plugin/contribution-unknown', `unknown contribution "${key}"`, `contributes.${key}`),
       );
@@ -281,8 +553,21 @@ function validateTierPermissions(
   issues: PluginManifestIssue[],
 ): void {
   if (permissions === null) return;
+  if (
+    entrypoints.ui !== undefined &&
+    !permissions.includes('ui.panel') &&
+    !permissions.includes('ui.workbench') &&
+    !permissions.includes('ui.element')
+  ) {
+    issues.push(
+      issue(
+        'plugin/tier-permission-missing',
+        'ui entrypoint requires ui.panel, ui.workbench, or ui.element',
+        'permissions',
+      ),
+    );
+  }
   const required: Partial<Record<PluginEntrypoint, PluginPermission>> = {
-    ui: 'ui.panel',
     worker: 'worker.compute',
     server: 'developer.full-access',
   };
@@ -319,13 +604,22 @@ function validateString(
 }
 
 function isPackagePath(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    value.endsWith('.js') &&
-    !value.startsWith('/') &&
-    !value.includes('\\') &&
-    !value.split('/').some((part) => part === '' || part === '.' || part === '..')
-  );
+  if (
+    typeof value !== 'string' ||
+    !value.endsWith('.js') ||
+    value.startsWith('/') ||
+    /^[a-z]:/i.test(value) ||
+    value.includes('\\') ||
+    /[\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(value) ||
+    /[\uD800-\uDFFF]/u.test(value)
+  ) {
+    return false;
+  }
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 32 || code === 127) return false;
+  }
+  return !value.split('/').some((part) => part === '' || part === '.' || part === '..');
 }
 
 function issue(code: string, message: string, path: string): PluginManifestIssue {

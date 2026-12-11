@@ -2,17 +2,96 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { EditorSession } from './editor-session.js';
+import type * as THREE from 'three';
+import { buildPresetSceneDocument } from '@joy-media/commands';
+import {
+  computeSceneWorldMatrices,
+  importGltfToSceneDocument,
+  parseGlbBinary,
+  reparentSceneNode,
+  validateSceneDocumentV1,
+} from '@joy-media/project-schema';
+import { evaluateSceneWorldGeometry } from '@joy-media/renderer-headless';
+import { Group, PerspectiveCamera } from 'three';
+import type * as Viewer from './JoyCode3DViewer.js';
+import type { JoyCode3DExportArtifact, JoyCode3DRenderAsset } from './JoyCode3DViewer.js';
+import { EditorSession } from './editor-session.js';
 import { Scene3DPanel } from './Scene3DPanel.js';
+import { createEditableSceneClipStepper } from './scene-clip-runtime.js';
+import { readThreeMeshWorldPositions, syncSceneDocumentToThree } from './scene3d-authoring.js';
+import { buildTimelineElementsShowcase } from './timeline-elements-showcase.js';
+import { buildThreeDRenderLayerInsertion } from './three-d-render-layer.js';
 
-vi.mock('./JoyCode3DViewer.js', async () => {
-  const { useEffect } = await import('react');
+const fixture = vi.hoisted(() => ({
+  fail: false,
+  scene: undefined as THREE.Scene | undefined,
+  camera: undefined as THREE.Camera | undefined,
+}));
+
+vi.mock('three', async (importOriginal) => {
+  const three = await importOriginal<typeof THREE>();
   return {
-    JoyCode3DViewer: () => {
+    ...three,
+    WebGLRenderer: class {
+      domElement = document.createElement('canvas');
+      shadowMap = { enabled: false };
+      outputColorSpace = '';
+      setSize() {}
+      setPixelRatio() {}
+      render(scene: THREE.Scene, camera: THREE.Camera) {
+        fixture.scene = scene;
+        fixture.camera = camera;
+      }
+      dispose() {}
+    },
+  };
+});
+vi.mock('three/examples/jsm/controls/OrbitControls.js', async () => {
+  const { Vector3 } = await import('three');
+  return {
+    OrbitControls: class {
+      target = new Vector3();
+      enableDamping = false;
+      dampingFactor = 0;
+      update() {}
+      dispose() {}
+    },
+  };
+});
+vi.mock('three/examples/jsm/loaders/GLTFLoader.js', async () => {
+  const { BoxGeometry, DirectionalLight, Group, Mesh, MeshBasicMaterial } = await import('three');
+  return {
+    GLTFLoader: class {
+      manager = { setURLModifier() {} };
+      async parseAsync() {
+        const scene = new Group();
+        scene.add(new DirectionalLight(0x123456, 0.5));
+        scene.add(new Mesh(new BoxGeometry(1, 1, 1), new MeshBasicMaterial()));
+        return { scene };
+      }
+    },
+  };
+});
+vi.mock('./three-d-source-cache.js', () => ({
+  openThreeDSourceStore: async () => ({
+    get: async () => new Blob(['synthetic']),
+    put: async (_sceneId: string) => ['3d-allocation/0-new.glb'],
+  }),
+  sourceRefDisplayName: () => 'synthetic.glb',
+}));
+vi.mock('./three-d-resource-resolver.js', () => ({
+  createThreeDResourceResolver: () => ({ resolve: (url: string) => url, revokeAll() {} }),
+}));
+vi.mock('./JoyCode3DViewer.js', async (importOriginal) => {
+  const { createElement, useEffect } = await import('react');
+  const actual = await importOriginal<typeof Viewer>();
+  return {
+    ...actual,
+    JoyCode3DViewer: (props: Parameters<typeof actual.JoyCode3DViewer>[0]) => {
       useEffect(() => {
-        throw new Error('WebGL is unavailable');
+        if (fixture.fail) throw new Error('WebGL is unavailable');
       }, []);
-      return null;
+      return fixture.fail ? null : createElement(actual.JoyCode3DViewer, props);
     },
   };
 });
@@ -29,10 +108,17 @@ afterEach(async () => {
   container?.remove();
   root = undefined;
   container = undefined;
+  fixture.fail = false;
+  fixture.scene = undefined;
+  fixture.camera = undefined;
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe('Scene3DPanel', () => {
   it('keeps the panel mounted and reports a local fallback when the viewer fails', async () => {
+    fixture.fail = true;
+    await import('./JoyCode3DViewer.js');
     container = document.createElement('div');
     document.body.append(container);
     root = createRoot(container);
@@ -48,5 +134,450 @@ describe('Scene3DPanel', () => {
 
     expect(container.querySelector('.scene3d-panel[aria-label="3D Scene"]')).not.toBeNull();
     expect(container.querySelector('[role="status"]')?.textContent).toBe('3D preview unavailable.');
+  });
+
+  it('restores colors and freezes a delayed capture while retaining insertion behavior', async () => {
+    await import('./JoyCode3DViewer.js');
+    vi.stubGlobal(
+      'requestAnimationFrame',
+      vi.fn(() => 1),
+    );
+    vi.stubGlobal('cancelAnimationFrame', vi.fn());
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const savedScene = {
+      version: 1,
+      sceneId: 'synthetic',
+      sourceRefs: ['synthetic-ref'],
+      camera: { position: [3, 2, 5], target: [0, 0, 0], futureCamera: { keep: true } },
+      model: { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
+      light: { intensity: 2, color: '#336699' },
+      material: { colors: ['#aabbcc'], futureMaterial: ['keep'] },
+      futureScene: { keep: true },
+    };
+    container = document.createElement('div');
+    const addToTimeline = vi.fn(async (_asset: JoyCode3DRenderAsset) => undefined);
+    vi.stubGlobal(
+      'File',
+      class extends File {
+        override async arrayBuffer() {
+          return new ArrayBuffer(0);
+        }
+      },
+    );
+    let completeCapture: ((blob: Blob | null) => void) | undefined;
+    vi.spyOn(HTMLCanvasElement.prototype, 'toBlob')
+      .mockImplementationOnce((callback) => { completeCapture = callback; })
+      .mockImplementation((callback) => callback(new Blob(['png'])));
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => {
+      root?.render(
+        <Scene3DPanel
+          session={
+            {
+              visualProject: {
+                pluginData: {
+                  'joy.3d.v1': { synthetic: savedScene },
+                },
+              },
+            } as unknown as EditorSession
+          }
+          onAdd3DRender={addToTimeline}
+        />,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    const light = fixture.scene?.children.find(
+      (child) => child.type === 'DirectionalLight',
+    ) as THREE.DirectionalLight;
+    expect(light.intensity).toBe(2);
+    expect(light.color.getHexString()).toBe('336699');
+    const intensity = container.querySelector<HTMLInputElement>(
+      '[aria-label="Directional light intensity"]',
+    )!;
+    const color = container.querySelector<HTMLInputElement>(
+      '[aria-label="Directional light color"]',
+    )!;
+    expect(intensity.value).toBe('2');
+    expect(color.value).toBe('#336699');
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    await act(async () => {
+      setValue.call(intensity, '3.4');
+      intensity.dispatchEvent(new Event('input', { bubbles: true }));
+      setValue.call(color, '#ff8800');
+      color.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(light.intensity).toBe(3.4);
+    expect(light.color.getHexString()).toBe('ff8800');
+    const model = fixture.scene?.children.find((child) => child.userData.joyThreeDModel === true);
+    const importedLight = model?.children[0] as THREE.DirectionalLight;
+    const material = (model?.children[1] as THREE.Mesh).material as THREE.MeshBasicMaterial;
+    expect(importedLight.intensity).toBe(0.5);
+    expect(importedLight.color.getHexString()).toBe('123456');
+    expect(material.color.getHexString()).toBe('aabbcc');
+    expect(fixture.scene?.children.filter((child) => child.type === 'AmbientLight')).toHaveLength(
+      1,
+    );
+    const add = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Add current 3D view to timeline"]',
+    )!;
+    expect(add.disabled).toBe(false);
+    await act(async () => {
+      add.click();
+    });
+    expect(completeCapture).toBeDefined();
+    expect(addToTimeline).not.toHaveBeenCalled();
+    fixture.camera!.position.set(9, 9, 9);
+    model!.position.set(8, 8, 8);
+    light.intensity = 0.5;
+    light.color.set('#000000');
+    material.color.set('#ffffff');
+    savedScene.futureScene.keep = false;
+    await act(async () => {
+      completeCapture!(new Blob(['png'], { type: 'image/png' }));
+    });
+    expect(addToTimeline).toHaveBeenCalledOnce();
+    expect(addToTimeline.mock.calls[0]![0].scene).toMatchObject({
+      sceneId: 'synthetic',
+      sourceRefs: ['synthetic-ref'],
+      camera: { position: [3, 2, 5], futureCamera: { keep: true } },
+      model: { position: [0, 0, 0] },
+      light: { intensity: 3.4, color: '#ff8800' },
+      material: { colors: ['#aabbcc'], futureMaterial: ['keep'] },
+      futureScene: { keep: true },
+    });
+
+    const seed = buildTimelineElementsShowcase();
+    addToTimeline.mockImplementationOnce(async (asset) => {
+      buildThreeDRenderLayerInsertion({
+        timeline: seed.timeline,
+        project: { ...seed.visual, pluginData: { ...seed.visual.pluginData,
+          'joy.3d.v1': { synthetic: savedScene } } },
+        playheadUs: 0,
+        token: 'collision',
+        asset: { assetId: asset.assetId, displayName: asset.displayName, bytes: asset.blob.size,
+          mimeType: 'image/png', scene: asset.scene },
+      });
+    });
+    await act(async () => { add.click(); });
+    expect(container.querySelector('.joy-code-3d-status')?.textContent).toMatch(/already.*import/i);
+
+    const input = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    Object.defineProperty(input, 'files', {
+      configurable: true,
+      value: [new File(['model'], 'new.glb', { type: 'model/gltf-binary' })],
+    });
+    await act(async () => {
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    expect(add.disabled).toBe(false);
+    await act(async () => { add.click(); });
+    const reimported = addToTimeline.mock.calls.at(-1)![0].scene;
+    expect(reimported.sceneId).not.toBe('synthetic');
+    expect(reimported.sourceRefs).toEqual(['3d-allocation/0-new.glb']);
+    expect(reimported).not.toHaveProperty('futureScene');
+  });
+
+  it('SCENE-02-T1 (BL1 & OF-072): authors numeric cube/cylinder primitives, renames, parents, saves/reopens with world transforms, keyframes camera, edits PBR/lights & exports GLB/glTF', async () => {
+    await import('./JoyCode3DViewer.js');
+    vi.stubGlobal(
+      'requestAnimationFrame',
+      vi.fn(() => 1),
+    );
+    vi.stubGlobal('cancelAnimationFrame', vi.fn());
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+
+    const seed = buildTimelineElementsShowcase();
+    const kv = new Map<string, string>();
+    const createSession = (timeline = seed.timeline, visual = seed.visual) =>
+      new EditorSession(
+        {
+          getItem: (k) => kv.get(k) ?? null,
+          setItem: (k, v) => {
+            kv.set(k, v);
+          },
+          removeItem: (k) => {
+            kv.delete(k);
+          },
+        },
+        timeline,
+        visual,
+      );
+
+    const session = createSession();
+    const exportedArtifacts: JoyCode3DExportArtifact[] = [];
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+
+    const renderPanel = async (activeSession: EditorSession) => {
+      await act(async () => {
+        root?.render(
+          <Scene3DPanel
+            session={activeSession}
+            onAdd3DRender={vi.fn(async () => undefined)}
+            onExportScene={(artifact) => exportedArtifacts.push(artifact)}
+          />,
+        );
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    };
+
+    await renderPanel(session);
+
+    // Strictly LTR shell & OF-072 prompt-cue distinction banner
+    const shell = container.querySelector('.joy-code-3d');
+    expect(shell?.getAttribute('dir')).toBe('ltr');
+    const cueBanner = container.querySelector('[data-testid="scene3d-camera-cue-distinction"]');
+    expect(cueBanner?.textContent).toMatch(/image generation/i);
+    expect(cueBanner?.textContent).toMatch(/SceneDocumentV1/);
+
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    const setSelect = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!;
+    const changeInput = async (label: string, val: string) => {
+      const input = container!.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!;
+      expect(input).not.toBeNull();
+      await act(async () => {
+        setValue.call(input, val);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    };
+
+    // BL1: Create numeric cube (2 x 3 x 4)
+    await changeInput('Cube width', '2');
+    await changeInput('Cube height', '3');
+    await changeInput('Cube depth', '4');
+    await act(async () => {
+      container!.querySelector<HTMLButtonElement>('[aria-label="Add cube"]')!.click();
+    });
+
+    // Rename cube with Persian RTL title while shell stays LTR
+    const nameInput = container!.querySelector<HTMLInputElement>('[aria-label="Selected node name"]')!;
+    expect(nameInput.getAttribute('dir')).toBe('auto');
+    await changeInput('Selected node name', 'مکعب اصلی');
+
+    // Transform parent cube to [2, 0, 0], rotated 90 deg (pi/2) around Z
+    await changeInput('Position X', '2');
+    await changeInput('Rotation Z', String(Math.PI / 2));
+
+    // Edit PBR material on cube
+    await changeInput('Material base color', '#cc3322');
+    await changeInput('Material metallic', '0.8');
+    await changeInput('Material roughness', '0.25');
+    await changeInput('Material emissive color', '#110500');
+
+    // Toggle gizmo mode
+    await act(async () => {
+      container!.querySelector<HTMLButtonElement>('[aria-label="Rotate gizmo"]')!.click();
+    });
+    expect(
+      container!.querySelector<HTMLButtonElement>('[aria-label="Rotate gizmo"]')?.getAttribute('aria-pressed'),
+    ).toBe('true');
+
+    // BL1: Create numeric cylinder (0.5 / 1.2 / height=3 / segs=16)
+    await changeInput('Cylinder radius top', '0.5');
+    await changeInput('Cylinder radius bottom', '1.2');
+    await changeInput('Cylinder height', '3');
+    await changeInput('Cylinder radial segments', '16');
+    await act(async () => {
+      container!.querySelector<HTMLButtonElement>('[aria-label="Add cylinder"]')!.click();
+    });
+    await changeInput('Selected node name', 'Child Cylinder');
+
+    // Position cylinder at local [0, -1, 0] and parent under cube
+    await changeInput('Position Y', '-1');
+    const savedDocsBeforeParent = session.visualProject.sceneDocuments!;
+    const sceneId = Object.keys(savedDocsBeforeParent)[0]!;
+    const cubeNodeId = Object.values(savedDocsBeforeParent[sceneId]!.nodes).find(
+      (n) => n.name === 'مکعب اصلی',
+    )!.id;
+    const cylNodeId = Object.values(savedDocsBeforeParent[sceneId]!.nodes).find(
+      (n) => n.name === 'Child Cylinder',
+    )!.id;
+
+    await act(async () => {
+      const parentSelect = container!.querySelector<HTMLSelectElement>(
+        '[aria-label="Selected node parent"]',
+      )!;
+      setSelect.call(parentSelect, cubeNodeId);
+      parentSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+
+    // Verify cycle / self parenting is explicitly rejected
+    const docWithParent = session.visualProject.sceneDocuments![sceneId]!;
+    expect(() => reparentSceneNode(docWithParent, cubeNodeId, cubeNodeId)).toThrow(/itself/i);
+    expect(() => reparentSceneNode(docWithParent, cubeNodeId, cylNodeId)).toThrow(/cycle/i);
+
+    // OF-072: Set camera focal length + target + keyframe at 1.5s + directional & ambient light change
+    await changeInput('Camera focal length mm', '35');
+    await changeInput('Camera target X', '2');
+    await changeInput('Camera keyframe time', '1.5');
+    await act(async () => {
+      container!.querySelector<HTMLButtonElement>('[aria-label="Set camera keyframe"]')!.click();
+    });
+    await changeInput('Directional light intensity', '2.7');
+    await changeInput('Directional light color', '#ffd080');
+    await changeInput('Ambient light intensity', '0.9');
+
+    // Export GLB and standalone glTF cleanly
+    await act(async () => {
+      container!.querySelector<HTMLButtonElement>('[aria-label="Export GLB"]')!.click();
+      container!.querySelector<HTMLButtonElement>('[aria-label="Export GLTF"]')!.click();
+    });
+    expect(exportedArtifacts).toHaveLength(2);
+    const glbArtifact = exportedArtifacts.find((a) => a.kind === 'glb')!;
+    const gltfArtifact = exportedArtifacts.find((a) => a.kind === 'gltf')!;
+    const parsedGlb = parseGlbBinary(glbArtifact.bytes);
+    expect(parsedGlb.validationIssues).toEqual([]);
+    const reimportedGltf = importGltfToSceneDocument(
+      JSON.parse(gltfArtifact.text!) as Record<string, unknown>,
+    );
+    expect(reimportedGltf.scene.nodes[cylNodeId]?.parentId).toBe(cubeNodeId);
+
+    // Save, close (unmount), and reopen from serialized JSON
+    const serializedVisual = JSON.parse(JSON.stringify(session.visualProject));
+    const serializedTimeline = JSON.parse(JSON.stringify(session.timelineProject));
+    await act(async () => {
+      root?.unmount();
+    });
+    root = createRoot(container);
+    const reopenedSession = createSession(serializedTimeline, serializedVisual);
+    await renderPanel(reopenedSession);
+
+    const reopenedScene = reopenedSession.visualProject.sceneDocuments![sceneId]!;
+    expect(validateSceneDocumentV1(reopenedScene)).toBe(true);
+    expect(reopenedScene.nodes[cubeNodeId]?.name).toBe('مکعب اصلی');
+    expect(reopenedScene.nodes[cylNodeId]?.name).toBe('Child Cylinder');
+    expect(reopenedScene.nodes[cylNodeId]?.parentId).toBe(cubeNodeId);
+    expect(reopenedScene.meshes?.[reopenedScene.nodes[cubeNodeId]!.meshId!]?.primitive).toEqual({
+      kind: 'cube',
+      width: 2,
+      height: 3,
+      depth: 4,
+    });
+    expect(reopenedScene.meshes?.[reopenedScene.nodes[cylNodeId]!.meshId!]?.primitive).toEqual({
+      kind: 'cylinder',
+      radiusTop: 0.5,
+      radiusBottom: 1.2,
+      height: 3,
+      radialSegments: 16,
+    });
+    // OF-072 saved camera keyframe + actual light change verified after reopen
+    expect(
+      reopenedScene.animations?.[0]?.tracks.some(
+        (t) => t.targetId === 'main-camera' && t.timesSec.includes(1.5),
+      ),
+    ).toBe(true);
+    expect(reopenedScene.nodes['directional-light']?.light?.intensity).toBeCloseTo(2.7, 3);
+    expect(reopenedScene.nodes['ambient-light']?.light?.intensity).toBeCloseTo(0.9, 3);
+
+    // Exact world transform verification: cube at [2,0,0] rotated +90deg around Z maps child local [0,-1,0] -> world [3, 0, 0]
+    const worldTransforms = computeSceneWorldMatrices(reopenedScene);
+    expect(worldTransforms[cylNodeId]!.worldPosition[0]).toBeCloseTo(3, 4);
+    expect(worldTransforms[cylNodeId]!.worldPosition[1]).toBeCloseTo(0, 4);
+    const threeChildObj = fixture.scene?.getObjectByName('Child Cylinder');
+    expect(threeChildObj).toBeDefined();
+    expect(threeChildObj!.matrixWorld.elements[12]).toBeCloseTo(3, 4);
+    expect(threeChildObj!.matrixWorld.elements[13]).toBeCloseTo(0, 4);
+
+    // Undo / Redo verification on original session
+    expect(session.canUndo).toBe(true);
+    session.undo(); // undoes ambient intensity 0.9 -> 0.6
+    expect(session.visualProject.sceneDocuments![sceneId]!.nodes['ambient-light']?.light?.intensity).toBeCloseTo(0.6, 3);
+    session.redo();
+    expect(session.visualProject.sceneDocuments![sceneId]!.nodes['ambient-light']?.light?.intensity).toBeCloseTo(0.9, 3);
+  });
+
+  it('matches Three.js SkinnedMesh world vertex positions against CPU LBS rasterizer (< 1e-4) across walk, idle, and gesture takes', () => {
+    for (const presetId of ['proportioned-human', 'stylized-character'] as const) {
+      const sceneDoc = buildPresetSceneDocument(presetId, { sceneId: `parity-${presetId}` });
+      const meshNodeId = Object.values(sceneDoc.nodes).find((n) => n.meshId !== undefined)!.id;
+      const rootGroup = new Group();
+      const stepper = createEditableSceneClipStepper(sceneDoc);
+      const rate = { num: 24, den: 1 };
+
+      for (const takeId of ['idle', 'walk', 'gesture'] as const) {
+        for (const frameIndex of [0, 6, 12, 18, 22]) {
+          const timeSec = frameIndex / 24;
+          const synced = syncSceneDocumentToThree({
+            sceneDoc,
+            authoringRoot: rootGroup,
+            primaryAmbient: null,
+            primaryDirectional: null,
+            perspectiveCamera: new PerspectiveCamera(),
+            orthographicCamera: null,
+            aspect: 16 / 9,
+            timeSec,
+            animationId: takeId,
+          });
+          const viewerWorld = readThreeMeshWorldPositions(synced.objectByNodeId.get(meshNodeId))!;
+          expect(viewerWorld).not.toBeNull();
+
+          const clip = {
+            id: `clip-${takeId}`,
+            sceneId: sceneDoc.id,
+            compositionId: 'comp-main',
+            trackId: 't-3d',
+            startUs: 0,
+            durationUs: 3_000_000,
+            sourceInUs: 0,
+            playbackRate: 1,
+            playbackMode: 'loop' as const,
+            take: { animationId: takeId },
+          };
+          expect(stepper.seek(clip, frameIndex, rate)).toBe(true);
+          const stepperWorld = readThreeMeshWorldPositions(stepper.getObject(meshNodeId))!;
+          const cpuWorld = evaluateSceneWorldGeometry({
+            scene: sceneDoc,
+            frameIndex,
+            frameRate: rate,
+            clip,
+          }).meshes[meshNodeId]!.worldPositions;
+
+          expect(viewerWorld.length).toBe(cpuWorld.length);
+          let maxViewerDelta = 0;
+          let maxStepperDelta = 0;
+          for (let i = 0; i < cpuWorld.length; i += 3) {
+            // Editor viewer sync evaluates clamped source time at `timeSec` when timeSec <= clip duration, matching CPU world eval directly
+            const dv = Math.hypot(
+              viewerWorld[i]! - cpuWorld[i]!,
+              viewerWorld[i + 1]! - cpuWorld[i + 1]!,
+              viewerWorld[i + 2]! - cpuWorld[i + 2]!,
+            );
+            const ds = Math.hypot(
+              stepperWorld[i]! - cpuWorld[i]!,
+              stepperWorld[i + 1]! - cpuWorld[i + 1]!,
+              stepperWorld[i + 2]! - cpuWorld[i + 2]!,
+            );
+            if (dv > maxViewerDelta) maxViewerDelta = dv;
+            if (ds > maxStepperDelta) maxStepperDelta = ds;
+          }
+          expect(maxViewerDelta).toBeLessThan(1e-4);
+          expect(maxStepperDelta).toBeLessThan(1e-4);
+        }
+      }
+      stepper.dispose();
+    }
   });
 });

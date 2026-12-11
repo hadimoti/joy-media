@@ -72,8 +72,22 @@
         "message": { "type": "string" },
         "retryable": { "type": "boolean" },
         "remediation": { "type": "string" },
+        "requestKey": { "type": "string", "minLength": 1, "maxLength": 256 },
         "currentRevision": { "type": ["string", "null"] },
-        "review": { "$ref": "#/$defs/review" }
+        "review": { "$ref": "#/$defs/review" },
+        "recovery": {
+          "type": "object",
+          "required": ["operation", "action"],
+          "properties": {
+            "operation": { "enum": ["migration", "rollback", "media-resolution"] },
+            "action": { "type": "string" }
+          }
+        },
+        "backup": {
+          "type": "object",
+          "required": ["manifestSha256"],
+          "properties": { "manifestSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" } }
+        }
       }
     },
     "terminal": {

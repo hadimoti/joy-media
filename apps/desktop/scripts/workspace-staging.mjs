@@ -199,13 +199,21 @@ export function thirdPartyRuntimeClosure(owners, locate) {
   );
   while (pending.length > 0) {
     const { name, from, requiredBy } = pending.shift();
-    if (staged.has(name)) continue;
     const installed = locate(name, from);
     if (installed === undefined) {
       throw new Error(
         `${requiredBy} depends on ${name}, but no installed copy of it was found. ` +
           `Run 'pnpm install' before packaging.`,
       );
+    }
+    const previous = staged.get(name);
+    if (previous !== undefined) {
+      if (previous.dir !== installed.dir) {
+        throw new Error(
+          `${name} resolves to different installed copies; cannot flatten into staging`,
+        );
+      }
+      continue;
     }
     staged.set(name, { name, dir: installed.dir, manifest: installed.manifest });
     for (const dependency of thirdPartyDependencyNames(installed.manifest)) {
@@ -267,3 +275,15 @@ export function unresolvedThirdPartyImports(specifiers, stagedNames) {
     return !staged.has(name);
   });
 }
+
+export {
+  IsolatedInstallError,
+  WINDOWS_INSTALL_REQUIRED_FILES,
+  assertDisjointSandboxRoots,
+  assertIsolatedSandboxTarget,
+  installIsolatedWindowsApp,
+  snapshotDirectoryDigests,
+  uninstallIsolatedWindowsApp,
+  upgradeIsolatedWindowsApp,
+  validateWindowsInstallPayload,
+} from './isolated-install-lifecycle.mjs';

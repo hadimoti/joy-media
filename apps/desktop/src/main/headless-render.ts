@@ -1,6 +1,12 @@
 import { app, BrowserWindow, ipcMain, net, session } from 'electron';
 import { createHash } from 'node:crypto';
-import { muxNativeAac, NATIVE_AAC_UNAVAILABLE } from './native-aac-mux.js';
+import { assertProresDiskHeadroom, encodeNativeProres, PRORES_CLEANUP_UNCONFIRMED,
+  PRORES_FILE_LIMIT_BYTES, verifyNativeProres, type ProresPlan } from './native-prores.js';
+import {
+  muxNativeAac,
+  NATIVE_AAC_CLEANUP_UNCONFIRMED,
+  NATIVE_AAC_UNAVAILABLE,
+} from './native-aac-mux.js';
 import {
   closeSync,
   constants,
@@ -13,20 +19,27 @@ import {
   statSync,
 } from 'node:fs';
 import { appendFile, open, readFile, writeFile } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   readSavedProjectHead,
   readSavedProjectLifecycleFromDatabase,
   resolveNativeProjectOriginal,
   openProjectFolder,
+  captureProjectFolderBinding,
+  sameProjectFolderBinding,
   withProjectFolderOperation,
   materializeProjectFolderAsset,
   type ProjectFolderBinding,
   type ProjectFolderHandle,
 } from '@joy-media/project-persistence/desktop';
+import { normalizeRational, rational } from '@joy-media/project-schema';
 import { PACKAGED_RENDERER_ORIGIN, PACKAGED_RENDERER_SCHEME } from './window.js';
 import { localMediaResponse } from './local-media-response.js';
+import { assertHeadlessRenderOwner } from './headless-render-owner.js';
+import { connectWindowsRenderLifeline } from './windows-render-lifeline.js';
+import { printStoryboardHtmlToPdf } from './storyboard-print.js';
+import type { Socket } from 'node:net';
 
 export const HEADLESS_RENDER_ARGUMENT = '--joy-media-render-request=';
 const RENDER_PAGE = PACKAGED_RENDERER_ORIGIN + '/headless-render.html';
@@ -35,6 +48,9 @@ const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/;
 const MAX_MEDIA_BYTES = 128 * 1024 * 1024;
 const MAX_OUTPUT_BYTES = 512 * 1024 * 1024;
 const MAX_CHUNK_BYTES = 1024 * 1024;
+const MAX_PNG_SEQUENCE_FRAMES = 1800;
+const MAX_PNG_SEQUENCE_DURATION_US = 60_100_000;
+const MAX_PNG_SEQUENCE_PIXELS = 1920 * 1080;
 
 function readBoundedPrivateBytes(
   filePath: string,
@@ -89,6 +105,19 @@ interface RenderFolderScope {
   readonly binding: ProjectFolderBinding;
 }
 
+interface RenderRangeSeconds {
+  readonly startSeconds: number;
+  readonly endSeconds: number;
+}
+
+interface NativePngSequencePlan {
+  readonly width: number;
+  readonly height: number;
+  readonly frameCount: number;
+  readonly durationUs: number;
+  readonly rate: { readonly num: number; readonly den: number };
+}
+
 interface RenderRequest {
   readonly version: 1;
   readonly kind: 'render';
@@ -97,15 +126,30 @@ interface RenderRequest {
   readonly projectId: string;
   readonly expectedRevision: string;
   readonly preset: string;
+  readonly range?: RenderRangeSeconds;
+  readonly busId?: string;
 }
 
 interface SampleFrameRequest {
   readonly version: 1;
   readonly kind: 'sample-frame';
   readonly databasePath: string;
+  readonly folder?: RenderFolderScope;
   readonly projectId: string;
   readonly expectedRevision: string;
   readonly timeUs: number;
+}
+
+interface StoryboardPdfRequest {
+  readonly version: 1;
+  readonly kind: 'storyboard-pdf';
+  readonly databasePath: string;
+  readonly folder?: RenderFolderScope;
+  readonly projectId: string;
+  readonly expectedRevision: string;
+  readonly htmlPath: string;
+  readonly htmlBytes: number;
+  readonly htmlSha256: string;
 }
 
 interface VerifyExportRequest {
@@ -132,14 +176,25 @@ interface DecodeLookAudioRequest {
 type HeadlessRequest =
   | RenderRequest
   | SampleFrameRequest
+  | StoryboardPdfRequest
   | VerifyExportRequest
   | ProbeVideoRequest
   | DecodeLookAudioRequest;
 
 function readRequest(requestPath: string): HeadlessRequest {
   const request: unknown = JSON.parse(readBoundedPrivateBytes(requestPath, 8192).toString('utf8'));
-  if (isRecord(request) && 'folder' in request && request.kind !== undefined && request.kind !== 'render')
+  if (
+    isRecord(request) && 'folder' in request && request.kind !== undefined &&
+    !['render', 'sample-frame', 'storyboard-pdf'].includes(String(request.kind))
+  )
     throw new Error('Folder scope is supported only for encoding.');
+  if (
+    isRecord(request) &&
+    'range' in request &&
+    request.kind !== undefined &&
+    request.kind !== 'render'
+  )
+    throw new Error('A render range is supported only for encoding.');
   if (
     isRecord(request) &&
     request.version === 1 &&
@@ -219,15 +274,50 @@ function readRequest(requestPath: string): HeadlessRequest {
     'timeUs' in request &&
     Number.isSafeInteger(request.timeUs) &&
     (request.timeUs as number) >= 0
-  )
+  ) {
+    const folder = 'folder' in request ? parseRenderFolderScope(request.folder) : undefined;
     return {
       version: 1,
       kind: 'sample-frame',
       databasePath: request.databasePath,
+      ...(folder === undefined ? {} : { folder }),
       projectId: request.projectId,
       expectedRevision: request.expectedRevision,
       timeUs: request.timeUs as number,
     };
+  }
+  if (
+    request !== null && typeof request === 'object' &&
+    'version' in request && request.version === 1 &&
+    'kind' in request && request.kind === 'storyboard-pdf' &&
+    (Object.keys(request).length === 8 || Object.keys(request).length === 9) &&
+    Object.keys(request).every((key) =>
+      ['version', 'kind', 'databasePath', 'folder', 'projectId', 'expectedRevision', 'htmlPath', 'htmlBytes', 'htmlSha256'].includes(key),
+    ) &&
+    'databasePath' in request && typeof request.databasePath === 'string' &&
+    request.databasePath === resolve(request.databasePath) &&
+    'projectId' in request && typeof request.projectId === 'string' && ID.test(request.projectId) &&
+    'expectedRevision' in request && typeof request.expectedRevision === 'string' &&
+    request.expectedRevision.length > 0 && request.expectedRevision.length <= 256 &&
+    'htmlPath' in request && typeof request.htmlPath === 'string' &&
+    request.htmlPath === resolve(request.htmlPath) &&
+    'htmlBytes' in request && typeof request.htmlBytes === 'number' &&
+    Number.isSafeInteger(request.htmlBytes) && request.htmlBytes > 0 && request.htmlBytes <= 90 * 1024 * 1024 &&
+    'htmlSha256' in request && typeof request.htmlSha256 === 'string' && /^[a-f0-9]{64}$/u.test(request.htmlSha256)
+  ) {
+    const folder = 'folder' in request ? parseRenderFolderScope(request.folder) : undefined;
+    return {
+      version: 1,
+      kind: 'storyboard-pdf',
+      databasePath: request.databasePath,
+      ...(folder === undefined ? {} : { folder }),
+      projectId: request.projectId,
+      expectedRevision: request.expectedRevision,
+      htmlPath: request.htmlPath,
+      htmlBytes: request.htmlBytes,
+      htmlSha256: request.htmlSha256,
+    };
+  }
   if (
     !request ||
     typeof request !== 'object' ||
@@ -249,6 +339,13 @@ function readRequest(requestPath: string): HeadlessRequest {
   )
     throw new Error('Invalid offscreen render request.');
   const folder = 'folder' in request ? parseRenderFolderScope(request.folder) : undefined;
+  const range = 'range' in request ? parseRenderRangeSeconds(request.range) : undefined;
+  const rawBusId = 'busId' in request ? request.busId : undefined;
+  const busId = typeof rawBusId === 'string' ? rawBusId : undefined;
+  if (request.preset === 'audio-bus'
+      ? typeof busId !== 'string' || !ID.test(busId) || range === undefined
+      : rawBusId !== undefined)
+    throw new Error('Invalid saved audio bus render request.');
   return {
     version: 1,
     kind: 'render',
@@ -257,6 +354,8 @@ function readRequest(requestPath: string): HeadlessRequest {
     projectId: request.projectId,
     expectedRevision: request.expectedRevision,
     preset: request.preset,
+    ...(range === undefined ? {} : { range }),
+    ...(busId === undefined ? {} : { busId }),
   };
 }
 
@@ -278,6 +377,23 @@ function parseRenderFolderScope(value: unknown): RenderFolderScope {
   return { root: value.root, binding: binding as unknown as ProjectFolderBinding };
 }
 
+function parseRenderRangeSeconds(value: unknown): RenderRangeSeconds {
+  if (
+    !isRecord(value) ||
+    Object.keys(value).length !== 2 ||
+    !Number.isFinite(value.startSeconds) ||
+    !Number.isFinite(value.endSeconds) ||
+    (value.startSeconds as number) < 0 ||
+    (value.endSeconds as number) <= (value.startSeconds as number) ||
+    (value.endSeconds as number) > 86_400
+  )
+    throw new Error('Invalid offscreen render range.');
+  return {
+    startSeconds: value.startSeconds as number,
+    endSeconds: value.endSeconds as number,
+  };
+}
+
 function publicMessage(error: unknown): string {
   const message = error instanceof Error ? error.message : 'The offscreen renderer failed.';
   return message.replace(/\p{C}/gu, ' ').slice(0, 240);
@@ -296,7 +412,6 @@ function checkedVerification(value: unknown): Record<string, unknown> {
   for (const key of [
     'width',
     'height',
-    'frameRate',
     'durationUs',
     'decodedFrames',
     'decodedAudioFrames',
@@ -306,6 +421,9 @@ function checkedVerification(value: unknown): Record<string, unknown> {
     if (!Number.isSafeInteger(result[key]) || (result[key] as number) <= 0)
       throw new Error('The decoded export receipt is invalid.');
   }
+  if (typeof result['frameRate'] !== 'number' || !Number.isFinite(result['frameRate']) ||
+    result['frameRate'] <= 0 || result['frameRate'] > 120)
+    throw new Error('The decoded export receipt is invalid.');
   return result;
 }
 
@@ -333,6 +451,35 @@ function checkedExistingVerification(value: unknown): Record<string, unknown> {
     report.audioTracks.length !== report.audioTrackCount
   )
     throw new Error('The decoded MP4 verification report is invalid.');
+  return report;
+}
+
+function checkedExistingMovVerification(value: unknown): Record<string, unknown> {
+  if (value === null || typeof value !== 'object')
+    throw new Error('The decoded ProRes MOV verification report is missing.');
+  const report = value as Record<string, unknown>;
+  const videoTracks = report.videoTracks;
+  const audioTracks = report.audioTracks;
+  const video = Array.isArray(videoTracks) ? videoTracks[0] : undefined;
+  const audio = Array.isArray(audioTracks) ? audioTracks[0] : undefined;
+  if (
+    report.container !== 'mov' ||
+    !Number.isSafeInteger(report.durationUs) || (report.durationUs as number) < 1 ||
+    report.videoTrackCount !== 1 || !Number.isSafeInteger(report.decodedVideoFrames) ||
+    (report.decodedVideoFrames as number) < 1 || !Array.isArray(videoTracks) || videoTracks.length !== 1 ||
+    report.audioTrackCount !== 1 || !Number.isSafeInteger(report.decodedAudioFrames) ||
+    (report.decodedAudioFrames as number) < 1 || !Array.isArray(audioTracks) || audioTracks.length !== 1 ||
+    video === null || typeof video !== 'object' ||
+    video.codec !== 'prores' || video.codecTag !== 'ap4h' || video.pixelFormat !== 'yuva444p12le' ||
+    video.alphaDecoded !== true || video.decodedFrames !== report.decodedVideoFrames ||
+    !Number.isSafeInteger(video.width) || (video.width as number) < 1 ||
+    !Number.isSafeInteger(video.height) || (video.height as number) < 1 ||
+    typeof video.frameRate !== 'number' || !Number.isFinite(video.frameRate) || video.frameRate <= 0 ||
+    audio === null || typeof audio !== 'object' || audio.codec !== 'pcm_s24le' ||
+    audio.sampleRate !== 48000 || audio.channels !== 2 ||
+    audio.decodedFrames !== report.decodedAudioFrames
+  )
+    throw new Error('The decoded ProRes MOV verification report is invalid.');
   return report;
 }
 
@@ -373,7 +520,10 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
   let directory = dirname(requestPath);
   try {
     request = readRequest(requestPath);
-    if (request.kind === 'render' && request.folder !== undefined) {
+    if (
+      (request.kind === 'render' || request.kind === 'sample-frame' || request.kind === 'storyboard-pdf') &&
+      request.folder !== undefined
+    ) {
       const root = realpathSync(request.folder.root);
       directory = realpathSync(directory);
       const relation = relative(root, directory);
@@ -392,9 +542,14 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
   const chromiumProfile = join(directory, 'browser');
   app.setPath('userData', chromiumProfile);
   app.setPath('sessionData', chromiumProfile);
+  if (request.kind === 'storyboard-pdf') {
+    // The hidden print window closes before receipt settlement, so this worker owns app exit.
+    app.on('window-all-closed', () => undefined);
+  }
   app.commandLine.appendSwitch('disable-background-networking');
 
-  let outputPath = join(directory, 'encoded.mp4');
+  let outputPath = join(directory, request.kind === 'render' && request.preset === 'audio-bus'
+    ? 'audio-bus.f32' : 'encoded.mp4');
   const receiptPath = join(directory, 'result.json');
   let head: ReturnType<typeof readSavedProjectHead>;
   let renderFolder: ProjectFolderHandle | undefined;
@@ -405,11 +560,15 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
     Promise<{ bytes: Uint8Array<ArrayBuffer>; mimeType: string } | undefined>
   >();
   let completed = false;
+  let parentSocket: Socket | undefined;
   let nativeController: AbortController | undefined;
-  let nativeTask: Promise<void> | undefined;
+  let nativeTask: Promise<unknown> | undefined;
   let nativeReady = false;
   let nativeMissing = false;
   let nativeCleanupUnconfirmed = false;
+  let nativeProresVerification: Record<string, unknown> | undefined;
+  let nativePngSequencePlan: NativePngSequencePlan | undefined;
+  let nativePngSequenceReady = false;
   const settle = async (data: object, code: number) => {
     if (completed) return;
     completed = true;
@@ -418,49 +577,68 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
       () => undefined,
       (error: unknown) => error,
     );
-    const groupStuck =
+    const nativeCleanupError =
       cleanupError instanceof Error &&
-      cleanupError.message === 'Native AAC encoder process group did not terminate.';
+      (cleanupError.message === NATIVE_AAC_CLEANUP_UNCONFIRMED ||
+        cleanupError.message === PRORES_CLEANUP_UNCONFIRMED);
     const stoppedWithUnexpectedError =
       'code' in data &&
       data.code === 'renderer_stopped' &&
       cleanupError !== undefined &&
       !(
         cleanupError instanceof Error &&
-        cleanupError.message === 'The native AAC export was stopped.'
+        (cleanupError.message === 'The native AAC export was stopped.' ||
+          cleanupError.message === 'The native ProRes export was stopped.')
       );
     if (folderOpening !== undefined) await folderOpening.catch(() => undefined);
     await Promise.allSettled(assetResponses.values());
     try { await renderFolder?.close(); } catch { folderCleanupFailed = true; }
-    if (folderCleanupFailed || nativeCleanupUnconfirmed || groupStuck || stoppedWithUnexpectedError) {
+    if (folderCleanupFailed || nativeCleanupUnconfirmed || nativeCleanupError || stoppedWithUnexpectedError) {
       data = { version: 1, kind: 'error', code: 'renderer_cleanup_unconfirmed' };
       code = 1;
-    } else if (process.platform === 'linux') {
+    } else if (process.platform === 'linux' || process.platform === 'win32') {
       data = { ...data, localProcessesStopped: true };
     }
-    await writeFile(receiptPath, JSON.stringify(data), { flag: 'wx' }).catch(() => undefined);
-    app.exit(code);
+    let receiptWritten = true;
+    try {
+      await writeFile(receiptPath, JSON.stringify(data), { flag: 'wx' });
+    } catch {
+      receiptWritten = false;
+      console.error('The offscreen renderer could not write its result receipt.');
+    }
+    parentSocket?.destroy();
+    app.exit(receiptWritten ? code : 1);
   };
   const fail = (message: string, code = 'renderer_failed') =>
     settle({ version: 1, kind: 'error', code, message }, 1);
+  const stop = () => {
+    void fail('The offscreen renderer was stopped.', 'renderer_stopped');
+  };
   if (process.platform === 'linux') {
-    const stop = () => {
-      void fail('The offscreen renderer was stopped.', 'renderer_stopped');
-    };
     process.on('SIGINT', stop);
     process.on('SIGTERM', stop);
-    if (process.argv.includes('--joy-media-parent-pipe')) {
-      process.stdin.once('end', stop);
-      process.stdin.resume();
-    }
+  }
+  if (process.argv.includes('--joy-media-parent-pipe')) {
+    process.stdin.once('end', stop);
+    process.stdin.resume();
   }
 
-  void app
-    .whenReady()
+  const parentReady = process.argv.includes('--joy-media-parent-socket')
+    ? Promise.resolve().then(() => {
+        if (process.platform !== 'win32') throw new Error('Invalid renderer parent transport.');
+        return connectWindowsRenderLifeline(directory, readBoundedPrivateBytes, stop);
+      }).then(socket => { parentSocket = socket; })
+    : Promise.resolve();
+
+  void parentReady
+    .then(() => app.whenReady())
     .then(async () => {
       let lookAudioInput: Uint8Array<ArrayBuffer> | undefined;
       if (completed) return;
-      if (request.kind === 'render' && request.folder !== undefined) {
+      if (
+        (request.kind === 'render' || request.kind === 'sample-frame' || request.kind === 'storyboard-pdf') &&
+        request.folder !== undefined
+      ) {
         const scope = request.folder;
         folderOpening = (async () => {
           const opened = await openProjectFolder(scope.root, request.projectId, 'read-only', undefined, scope.binding);
@@ -475,17 +653,57 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
         })();
         await folderOpening;
         if (completed) return;
-      } else if (request.kind === 'render' || request.kind === 'sample-frame')
+      } else if (request.kind === 'render' || request.kind === 'sample-frame' || request.kind === 'storyboard-pdf')
         head = readSavedProjectHead(request.databasePath, request.projectId);
-      if (request.kind === 'render' || request.kind === 'sample-frame') {
+      if (request.kind === 'render' || request.kind === 'sample-frame' || request.kind === 'storyboard-pdf') {
         if (head === undefined) throw new Error('The saved project was not found.');
         if (head.revision !== request.expectedRevision)
           throw new Error('The saved project revision changed.');
+        if (request.kind === 'render' && request.preset === 'audio-bus') {
+          const bus = head.bundle.visual.audio?.buses.find((item) => item.id === request.busId);
+          const track = bus?.track;
+          const boundTracks = track === undefined
+            ? []
+            : head.bundle.timeline.compositions[track.compositionId]?.tracks.filter((item) => item.id === track.trackId) ?? [];
+          if (bus === undefined || bus.id === 'master' || track === undefined || boundTracks.length !== 1)
+            throw new Error('The selected saved audio bus is not bound to an active project track.');
+        }
         if (request.kind === 'sample-frame') {
           const root = head.bundle.timeline.compositions[head.bundle.timeline.rootCompositionId];
           if (root === undefined || request.timeUs >= root.durationUs)
             throw new Error('The requested sample time is outside the saved composition.');
           outputPath = join(directory, 'frame.png');
+        }
+        if (request.kind === 'storyboard-pdf') {
+          if (request.htmlPath !== join(directory, 'storyboard.html'))
+            throw new Error('The storyboard HTML is outside its private render directory.');
+          const pdf = await printStoryboardHtmlToPdf({
+            htmlPath: request.htmlPath,
+            htmlBytes: request.htmlBytes,
+            htmlSha256: request.htmlSha256,
+          }, directory);
+          let current: ReturnType<typeof readSavedProjectHead>;
+          if (request.folder !== undefined && renderFolder !== undefined) {
+            const binding = captureProjectFolderBinding(renderFolder);
+            const lifecycle = await withProjectFolderOperation(renderFolder, request.projectId, false, (db) =>
+              readSavedProjectLifecycleFromDatabase(db, request.projectId),
+            );
+            current = binding.ok && sameProjectFolderBinding(request.folder.binding, binding.value) &&
+              lifecycle.ok && lifecycle.value.kind === 'found' && lifecycle.value.state === 'active'
+              ? lifecycle.value.head
+              : undefined;
+          } else current = readSavedProjectHead(request.databasePath, request.projectId);
+          assertHeadlessRenderOwner(request.projectId, request.expectedRevision, current);
+          await writeFile(join(directory, 'storyboard.pdf'), pdf, { flag: 'wx' });
+          await settle({
+            version: 1,
+            kind: 'storyboard-pdf',
+            projectId: request.projectId,
+            revision: request.expectedRevision,
+            bytes: pdf.byteLength,
+            sha256: createHash('sha256').update(pdf).digest('hex'),
+          }, 0);
+          return;
         }
       } else if (request.kind === 'decode-look-audio') {
         head = undefined;
@@ -505,6 +723,15 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
         outputPath = join(directory, 'decoded.pcm');
       } else {
         head = undefined;
+        const isMovVerification =
+          request.kind === 'verify-export' && extname(request.inputPath).toLowerCase() === '.mov';
+        if (request.kind === 'verify-export' && !isMovVerification &&
+          extname(request.inputPath).toLowerCase() !== '.mp4')
+          throw new Error('The staged verification input must be an MP4 or MOV file.');
+        if (request.kind === 'verify-export' &&
+          (dirname(request.inputPath) !== directory ||
+            basename(request.inputPath) !== (isMovVerification ? 'input.mov' : 'input.mp4')))
+          throw new Error('The staged verification input is outside its private verification directory.');
         if (
           request.kind === 'probe-video' &&
           (dirname(request.inputPath) !== directory || basename(request.inputPath) !== 'input.mp4')
@@ -529,7 +756,25 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
           closeSync(descriptor);
         }
         if (signature.toString('ascii', 4) !== 'ftyp')
-          throw new Error('The input does not have an MP4 ftyp signature.');
+          throw new Error('The input does not have an MP4 or MOV ftyp signature.');
+        if (isMovVerification) {
+          nativeController = new AbortController();
+          const verifyTask = verifyNativeProres(request.inputPath, nativeController.signal);
+          nativeTask = verifyTask;
+          try {
+            const verification = await verifyTask;
+            if (completed) return;
+            const report = checkedExistingMovVerification(verification.report);
+            void settle({ version: 1, kind: 'verified-export', verification: report }, 0);
+          } catch (error) {
+            if (!completed)
+              void fail(publicMessage(error instanceof Error ? error : new Error(String(error))), 'decode_failed');
+          } finally {
+            nativeTask = undefined;
+            nativeController = undefined;
+          }
+          return;
+        }
       }
       const sandbox = session.fromPartition('joy-headless-render');
       sandbox.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
@@ -678,9 +923,20 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
 
       let outputBytes = 0;
       let appending = false;
+      let renderFinishing = false;
       let hash = createHash('sha256');
       let nativeAudioBytes = 0;
       let nativeInfo: { frames: number; sampleRate: number; bitrate: number } | undefined;
+      let proresPlan: ProresPlan | undefined;
+      let nextProresSpaceCheck = 0;
+      const checkProresSpace = (additional: number) => {
+        if (proresPlan === undefined) return;
+        const total = outputBytes + nativeAudioBytes + additional;
+        if (total >= nextProresSpaceCheck) {
+          assertProresDiskHeadroom(directory, additional);
+          nextProresSpaceCheck = total + 32 * 1024 * 1024;
+        }
+      };
       let audioAppending = false;
       let nativeFinishing = false;
       ipcMain.handle('joy.headless-render.request', (event) => {
@@ -703,7 +959,11 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
           kind: 'render',
           bundle: head.bundle,
           preset: request.preset,
-          nativeAac: process.platform === 'linux',
+          ...(request.range === undefined ? {} : { range: request.range }),
+          ...(request.preset === 'audio-bus' && request.busId !== undefined
+            ? { busId: request.busId, ownerRevision: head.revision }
+            : {}),
+          nativeAac: process.platform === 'linux' && request.preset !== 'audio-bus',
         };
       });
       ipcMain.handle('joy.headless-render.append', async (event, bytes: ArrayBuffer) => {
@@ -712,18 +972,28 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
           !(bytes instanceof ArrayBuffer) ||
           bytes.byteLength === 0 ||
           bytes.byteLength > MAX_CHUNK_BYTES ||
-          outputBytes + bytes.byteLength > MAX_OUTPUT_BYTES ||
+          outputBytes + bytes.byteLength > (proresPlan === undefined ? MAX_OUTPUT_BYTES : PRORES_FILE_LIMIT_BYTES) ||
+          renderFinishing ||
           appending ||
           nativeFinishing ||
-          nativeReady
+          nativeReady ||
+          nativePngSequenceReady
         )
-          throw new Error('The offscreen renderer returned an invalid output chunk.');
+          throw new Error(proresPlan !== undefined && bytes instanceof ArrayBuffer &&
+            outputBytes + bytes.byteLength > PRORES_FILE_LIMIT_BYTES
+            ? 'The ProRes PNG staging stream exceeded its 32 GiB limit.'
+            : 'The offscreen renderer returned an invalid output chunk.');
+        checkProresSpace(bytes.byteLength);
         appending = true;
         try {
           const buffer = Buffer.from(bytes);
           await appendFile(outputPath, buffer, { flag: outputBytes === 0 ? 'wx' : 'a' });
           hash.update(buffer);
           outputBytes += buffer.byteLength;
+        } catch (error) {
+          if (proresPlan !== undefined && (error as NodeJS.ErrnoException).code === 'ENOSPC')
+            throw new Error('The ProRes staging volume ran out of disk space.', { cause: error });
+          throw error;
         } finally {
           appending = false;
         }
@@ -747,6 +1017,72 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
         nativeInfo = { sampleRate: 48000, bitrate: 128000, frames: value.frames as number };
         outputPath = join(directory, 'video-only.mp4');
       });
+      ipcMain.handle('joy.headless-render.native-prores.begin', (event, value: unknown) => {
+        trusted(event);
+        if (request.kind !== 'render' || request.preset !== 'prores' || head === undefined ||
+          nativeInfo || outputBytes !== 0 || appending || !isRecord(value) || !isRecord(value.rate))
+          throw new Error('Invalid native ProRes request.');
+        const root = head.bundle.visual.compositions[head.bundle.visual.rootCompositionId];
+        const rate = head.bundle.timeline.compositions[head.bundle.timeline.rootCompositionId]?.frameRate;
+        if (root === undefined || rate === undefined || value.width !== root.width || value.height !== root.height ||
+          value.rate.num !== rate.num || value.rate.den !== rate.den ||
+          !Number.isSafeInteger(value.frameCount) || (value.frameCount as number) < 1 ||
+          (value.frameCount as number) > 72_000 || !Number.isSafeInteger(value.frames) ||
+          (value.frames as number) < 1 || (value.frames as number) > 600 * 48000 ||
+          !Number.isSafeInteger(value.durationUs) || (value.durationUs as number) < 1 ||
+          (value.durationUs as number) > 600_000_000)
+          throw new Error('Invalid native ProRes render plan.');
+        proresPlan = { width: root.width, height: root.height, frameCount: value.frameCount as number,
+          rate, durationUs: value.durationUs as number, audioFrames: value.frames as number };
+        assertProresDiskHeadroom(directory, (value.frames as number) * 8);
+        nativeInfo = { sampleRate: 48000, bitrate: 128000, frames: value.frames as number };
+        outputPath = join(directory, 'frames.pngstream');
+      });
+      ipcMain.handle('joy.headless-render.native-png-sequence.begin', (event, value: unknown) => {
+        trusted(event);
+        if (request.kind !== 'render' || request.preset !== 'png-sequence' || request.range === undefined ||
+          head === undefined || nativePngSequencePlan !== undefined || outputBytes !== 0 || appending ||
+          !isRecord(value) || !isRecord(value.rate))
+          throw new Error('Invalid native PNG sequence request.');
+        const root = head.bundle.visual.compositions[head.bundle.visual.rootCompositionId];
+        const rate = head.bundle.timeline.compositions[head.bundle.timeline.rootCompositionId]?.frameRate;
+        const normalizedRate = rate === undefined ? undefined : normalizeRational(rational(rate.num, rate.den));
+        const requestedRate = Number.isSafeInteger(value.rate.num) && (value.rate.num as number) > 0 &&
+          Number.isSafeInteger(value.rate.den) && (value.rate.den as number) > 0
+          ? normalizeRational(rational(value.rate.num as number, value.rate.den as number))
+          : undefined;
+        if (root === undefined || normalizedRate === undefined || requestedRate === undefined ||
+          value.width !== root.width || value.height !== root.height ||
+          root.width * root.height > MAX_PNG_SEQUENCE_PIXELS ||
+          requestedRate.num !== normalizedRate.num || requestedRate.den !== normalizedRate.den ||
+          !Number.isSafeInteger(value.frameCount) || (value.frameCount as number) < 1 ||
+          (value.frameCount as number) > MAX_PNG_SEQUENCE_FRAMES || !Number.isSafeInteger(value.durationUs) ||
+          (value.durationUs as number) < 1 || (value.durationUs as number) > MAX_PNG_SEQUENCE_DURATION_US)
+          throw new Error('The native PNG sequence plan exceeds its frame, duration, or canvas limits.');
+        if (Math.abs((value.durationUs as number) -
+            Math.round((value.frameCount as number) * requestedRate.den * 1_000_000 / requestedRate.num)) > 1)
+          throw new Error('The native PNG sequence duration differs from its frame cadence.');
+        nativePngSequencePlan = { width: root.width, height: root.height, frameCount: value.frameCount as number,
+          rate: requestedRate, durationUs: value.durationUs as number };
+        outputPath = join(directory, 'frames.pngstream');
+      });
+      ipcMain.handle('joy.headless-render.native-png-sequence.finish', (event) => {
+        trusted(event);
+        if (request.kind !== 'render' || request.preset !== 'png-sequence' ||
+          nativePngSequencePlan === undefined || nativePngSequenceReady || appending || outputBytes < 1)
+          throw new Error('The native PNG sequence is incomplete.');
+        nativePngSequenceReady = true;
+        return {
+          container: 'png-sequence',
+          width: nativePngSequencePlan.width,
+          height: nativePngSequencePlan.height,
+          frameCount: nativePngSequencePlan.frameCount,
+          frameRateNumerator: nativePngSequencePlan.rate.num,
+          frameRateDenominator: nativePngSequencePlan.rate.den,
+          durationUs: nativePngSequencePlan.durationUs,
+          range: request.range,
+        };
+      });
       ipcMain.handle('joy.headless-render.native-aac.append', async (event, bytes: ArrayBuffer) => {
         trusted(event);
         if (
@@ -762,12 +1098,17 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
           nativeAudioBytes + bytes.byteLength > nativeInfo.frames * 8
         )
           throw new Error('Invalid native AAC audio chunk.');
+        checkProresSpace(bytes.byteLength);
         audioAppending = true;
         try {
           await appendFile(join(directory, 'audio.f32'), Buffer.from(bytes), {
             flag: nativeAudioBytes === 0 ? 'wx' : 'a',
           });
           nativeAudioBytes += bytes.byteLength;
+        } catch (error) {
+          if (proresPlan !== undefined && (error as NodeJS.ErrnoException).code === 'ENOSPC')
+            throw new Error('The ProRes staging volume ran out of disk space.', { cause: error });
+          throw error;
         } finally {
           audioAppending = false;
         }
@@ -789,21 +1130,22 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
         const video = outputPath;
         const final = join(directory, 'encoded.mp4');
         nativeController = new AbortController();
-        nativeTask = muxNativeAac(
+        nativeTask = proresPlan === undefined ? muxNativeAac(
           video,
           join(directory, 'audio.f32'),
           final,
           nativeInfo.sampleRate,
           nativeInfo.bitrate,
           nativeController.signal,
-        );
+        ) : encodeNativeProres(video, join(directory, 'audio.f32'), final, proresPlan, nativeController.signal)
+          .then((verification) => { nativeProresVerification = verification; });
         try {
           await nativeTask;
         } catch (error) {
           nativeMissing = error instanceof Error && error.message === NATIVE_AAC_UNAVAILABLE;
           nativeCleanupUnconfirmed =
             error instanceof Error &&
-            error.message === 'Native AAC encoder process group did not terminate.';
+            (error.message === NATIVE_AAC_CLEANUP_UNCONFIRMED || error.message === PRORES_CLEANUP_UNCONFIRMED);
           throw error;
         } finally {
           nativeTask = undefined;
@@ -813,14 +1155,16 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
         const file = await open(final, constants.O_RDONLY | constants.O_NOFOLLOW);
         try {
           const info = await file.stat();
-          if (!info.isFile() || info.nlink !== 1 || info.size < 1 || info.size > MAX_OUTPUT_BYTES)
-            throw new Error('The native AAC output is invalid.');
+          const maxOutputBytes = proresPlan === undefined ? MAX_OUTPUT_BYTES : PRORES_FILE_LIMIT_BYTES;
+          if (!info.isFile() || info.nlink !== 1 || info.size < 1 || info.size > maxOutputBytes)
+            throw new Error(proresPlan === undefined ? 'The native AAC output is invalid.' : 'The ProRes output is invalid or exceeded its 32 GiB limit.');
           hash = createHash('sha256');
           let bytes = 0;
           for await (const chunk of file.createReadStream({ autoClose: false })) {
             const data = chunk as Buffer;
             bytes += data.length;
-            if (bytes > MAX_OUTPUT_BYTES) throw new Error('The native AAC output is too large.');
+            if (bytes > maxOutputBytes) throw new Error(proresPlan === undefined
+              ? 'The native AAC output is too large.' : 'The ProRes output exceeded its 32 GiB limit.');
             hash.update(data);
           }
           const after = await file.stat();
@@ -839,8 +1183,9 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
         }
         outputPath = final;
         nativeReady = true;
+        return nativeProresVerification;
       });
-      ipcMain.handle('joy.headless-render.finish', (event, verification: unknown) => {
+      ipcMain.handle('joy.headless-render.finish', async (event, verification: unknown) => {
         trusted(event);
         if (request.kind === 'decode-look-audio') {
           if (
@@ -937,14 +1282,84 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
           );
           return;
         }
-        if (outputBytes === 0 || appending || audioAppending || (nativeInfo && !nativeReady))
+        if (request.kind === 'render' && request.preset === 'audio-bus') {
+          if (outputBytes === 0 || appending || audioAppending || renderFinishing || nativeInfo)
+            throw new Error('The saved audio bus PCM stream is incomplete.');
+          if (head === undefined || request.range === undefined || request.busId === undefined)
+            throw new Error('The saved audio bus render request disappeared.');
+          const masterPresent = head.bundle.visual.audio?.buses.some((bus) => bus.id === 'master') === true;
+          const result = checkedAudioBusPcmVerification(verification, request, outputBytes, masterPresent);
+          const outputHash = hash.digest('hex');
+          renderFinishing = true;
+          let current: ReturnType<typeof readSavedProjectHead>;
+          if (renderFolder !== undefined) {
+            const lifecycle = await withProjectFolderOperation(renderFolder, request.projectId, false, (db) =>
+              readSavedProjectLifecycleFromDatabase(db, request.projectId),
+            );
+            current = lifecycle.ok && lifecycle.value.kind === 'found' && lifecycle.value.state === 'active'
+              ? lifecycle.value.head : undefined;
+          } else {
+            current = readSavedProjectHead(request.databasePath, request.projectId);
+          }
+          trusted(event);
+          assertHeadlessRenderOwner(request.projectId, head.revision, current);
+          void settle({
+            version: 1,
+            kind: 'audio-bus-pcm',
+            projectId: request.projectId,
+            revision: head.revision,
+            busId: request.busId,
+            range: request.range,
+            sampleRate: result.sampleRate,
+            channels: result.channels,
+            frames: result.frames,
+            durationUs: result.durationUs,
+            bytes: outputBytes,
+            sha256: outputHash,
+            verification: result,
+          }, 0);
+          return;
+        }
+        if (outputBytes === 0 || appending || audioAppending || renderFinishing || (nativeInfo && !nativeReady) ||
+          (request.preset === 'png-sequence' &&
+            (nativePngSequencePlan === undefined || !nativePngSequenceReady)))
           throw new Error('The encoded artifact is incomplete.');
         if (head === undefined) throw new Error('The saved project disappeared during encoding.');
-        const result = checkedVerification(verification);
+        if (request.preset === 'prores' && nativeProresVerification === undefined)
+          throw new Error('The verified ProRes output is missing.');
+        const result = request.preset === 'prores' && nativeProresVerification !== undefined
+          ? nativeProresVerification
+          : request.preset === 'png-sequence' && nativePngSequencePlan !== undefined
+            ? checkedNativePngSequenceVerification(verification, nativePngSequencePlan, request.range)
+            : checkedVerification(verification);
+        if (request.preset === 'custom' || request.preset === 'prores' || request.preset === 'png-sequence') {
+          const timeline = head.bundle.timeline;
+          const rate = timeline.compositions[timeline.rootCompositionId]?.frameRate;
+          const resultRate = request.preset === 'png-sequence'
+            ? (result['frameRateNumerator'] as number) / (result['frameRateDenominator'] as number)
+            : result['frameRate'] as number;
+          if (rate === undefined || !Number.isSafeInteger(rate.num) || rate.num <= 0 ||
+            !Number.isSafeInteger(rate.den) || rate.den <= 0 ||
+            Math.abs(resultRate - rate.num / rate.den) > 1e-9)
+            throw new Error('The decoded export frame rate differs from the saved composition.');
+        }
+        renderFinishing = true;
+        let current: ReturnType<typeof readSavedProjectHead>;
+        if (renderFolder !== undefined) {
+          const lifecycle = await withProjectFolderOperation(renderFolder, request.projectId, false, (db) =>
+            readSavedProjectLifecycleFromDatabase(db, request.projectId),
+          );
+          current = lifecycle.ok && lifecycle.value.kind === 'found' && lifecycle.value.state === 'active'
+            ? lifecycle.value.head : undefined;
+        } else {
+          current = readSavedProjectHead(request.databasePath, request.projectId);
+        }
+        trusted(event);
+        assertHeadlessRenderOwner(request.projectId, head.revision, current);
         void settle(
           {
             version: 1,
-            kind: 'encoded',
+            kind: request.preset === 'png-sequence' ? 'png-sequence' : 'encoded',
             projectId: request.projectId,
             revision: head.revision,
             preset: request.preset,
@@ -1025,4 +1440,90 @@ function checkedImportedVideo(value: unknown): {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function checkedNativePngSequenceVerification(
+  value: unknown,
+  expected: NativePngSequencePlan,
+  range: RenderRangeSeconds | undefined,
+): Record<string, unknown> {
+  if (
+    !isRecord(value) ||
+    range === undefined ||
+    value.container !== 'png-sequence' ||
+    value.width !== expected.width ||
+    value.height !== expected.height ||
+    value.frameCount !== expected.frameCount ||
+    value.frameRateNumerator !== expected.rate.num ||
+    value.frameRateDenominator !== expected.rate.den ||
+    value.durationUs !== expected.durationUs ||
+    !isRecord(value.range) ||
+    value.range.startSeconds !== range.startSeconds ||
+    value.range.endSeconds !== range.endSeconds
+  )
+    throw new Error('The PNG sequence render plan changed before it completed.');
+  return {
+    container: 'png-sequence',
+    width: expected.width,
+    height: expected.height,
+    frameCount: expected.frameCount,
+    frameRateNumerator: expected.rate.num,
+    frameRateDenominator: expected.rate.den,
+    durationUs: expected.durationUs,
+    range,
+  };
+}
+
+function checkedAudioBusPcmVerification(
+  value: unknown,
+  request: RenderRequest,
+  outputBytes: number,
+  masterPresent: boolean,
+): Record<string, unknown> {
+  const range = request.range;
+  const busId = request.busId;
+  if (range === undefined || busId === undefined)
+    throw new Error('The saved audio bus render request is incomplete.');
+  const startUs = Math.round(range.startSeconds * 1_000_000);
+  const endUs = Math.round(range.endSeconds * 1_000_000);
+  const durationUs = endUs - startUs;
+  const frames = Math.floor((durationUs * 48_000) / 1_000_000);
+  if (
+    !isRecord(value) ||
+    value.format !== 'f32le-interleaved' ||
+    value.busId !== busId ||
+    value.sampleRate !== 48_000 ||
+    value.channels !== 2 ||
+    value.frames !== frames ||
+    value.durationUs !== durationUs ||
+    value.startUs !== startUs ||
+    value.endUs !== endUs ||
+    value.bytes !== outputBytes ||
+    !isRecord(value.range) ||
+    value.range.startSeconds !== range.startSeconds ||
+    value.range.endSeconds !== range.endSeconds ||
+    !Number.isSafeInteger(startUs) ||
+    !Number.isSafeInteger(endUs) ||
+    durationUs < 1 ||
+    durationUs > 600_000_000 ||
+    frames < 1 ||
+    frames > 600 * 48_000 ||
+    outputBytes !== frames * 8
+  )
+    throw new Error('The saved audio bus PCM report does not match its selected revision and range.');
+  return {
+    container: 'f32le',
+    busId,
+    sampleRate: 48_000,
+    channels: 2,
+    frames,
+    durationUs,
+    range,
+    processing: {
+      selectedBusEffectsGainPanMute: true,
+      masterProcessingApplied: masterPresent,
+      otherBusesIncluded: false,
+      legacyUnboundBusesSupported: false,
+    },
+  };
 }

@@ -47,6 +47,8 @@ describe('versioned machine interface at the normal process entry point', () => 
       'create',
       'طرح synthetic',
       '--native',
+      '--idempotency-key',
+      'synthetic-native-create',
       '--width',
       '640',
       '--height',
@@ -1817,6 +1819,8 @@ describe('versioned machine interface at the normal process entry point', () => 
       'create',
       'Synthetic ten-minute project',
       '--native',
+      '--idempotency-key',
+      'synthetic-native-duration',
       '--duration',
       '600.125',
       '--sqlite-path',
@@ -4550,6 +4554,8 @@ describe('versioned machine interface at the normal process entry point', () => 
       'create',
       'Job lifecycle',
       '--native',
+      '--idempotency-key',
+      'job-lifecycle-create',
       ...database,
     ]);
     expect(created.code, created.all).toBe(0);
@@ -4629,7 +4635,9 @@ describe('versioned machine interface at the normal process entry point', () => 
     expect(knownExit.json()).toMatchObject({
       result: { state: 'interrupted', failureCode: 'OUTCOME_UNKNOWN' },
     });
-    expect(cancelledExit.json()).toMatchObject({ result: { state: 'cancelled' } });
+    expect(cancelledExit.json()).toMatchObject({
+      result: { state: 'interrupted', failureCode: 'OUTCOME_UNKNOWN' },
+    });
     expect(existsSync(sandbox.path('must stay empty.mp4'))).toBe(false);
   });
 
@@ -4973,7 +4981,7 @@ describe('versioned machine interface at the normal process entry point', () => 
               'apply',
               'undo',
             ],
-            scene: ['inspect'],
+            scene: ['inspect', 'import-glb', 'place-preset', 'generate-prop'],
             workflow: ['list', 'inspect'],
           },
         },
@@ -4982,5 +4990,90 @@ describe('versioned machine interface at the normal process entry point', () => 
     const legacy = await sandbox.run([sentinel, '--json']);
     expect(legacy.code).toBe(1);
     expect(legacy.json()).toMatchObject({ code: 'unknown_command' });
+  });
+
+  it('keeps skills/joy-media-cli/SKILL.md and RECIPES.md aligned with live CLI machine-contract & discovery envelopes', async () => {
+    const skillText = readFileSync(join(REPO_ROOT, 'skills', 'joy-media-cli', 'SKILL.md'), 'utf8');
+    const recipesText = readFileSync(
+      join(REPO_ROOT, 'skills', 'joy-media-cli', 'RECIPES.md'),
+      'utf8',
+    );
+    expect(skillText).toContain('RECIPES.md');
+    expect(skillText).toContain('joy-media skills install --local --dir <workspace> --json');
+    expect(skillText).toContain('joy-media capabilities list --format json');
+    expect(skillText).toContain('joy-media schema --format json');
+    expect(skillText).toContain('joy-media mcp');
+    expect(recipesText).toContain('$LASTEXITCODE');
+    expect(recipesText).toContain('rc=$?');
+
+    const installWorkspace = sandbox.path('installed-skill-ws');
+    mkdirSync(installWorkspace, { recursive: true });
+    const installed = await sandbox.run([
+      'skills',
+      'install',
+      '--local',
+      '--dir',
+      installWorkspace,
+      '--skill',
+      'joy-media-cli',
+      '--json',
+    ]);
+    expect(installed.code, installed.all).toBe(0);
+    expect(installed.stderr).toBe('');
+    expect(installed.json()).toMatchObject({
+      ok: true,
+      local: true,
+      installed: [
+        {
+          skill: 'joy-media-cli',
+          files: expect.arrayContaining([
+            expect.objectContaining({ name: 'RECIPES.md' }),
+            expect.objectContaining({ name: 'SKILL.md' }),
+          ]),
+        },
+      ],
+    });
+
+    const caps = await sandbox.run([
+      'capabilities',
+      'list',
+      '--format',
+      'json',
+      '--request-id',
+      'kit03.caps',
+    ]);
+    expect(caps.code, caps.all).toBe(0);
+    expect(caps.stderr).toBe('');
+    expect(caps.json()).toMatchObject({
+      schemaVersion: 1,
+      requestId: 'kit03.caps',
+      command: 'capabilities list',
+      ok: true,
+      exitCode: 0,
+      result: { kind: 'capability-inventory' },
+    });
+
+    const schemaRes = await sandbox.run([
+      'schema',
+      '--format',
+      'json',
+      '--request-id',
+      'kit03.schema',
+    ]);
+    expect(schemaRes.code, schemaRes.all).toBe(0);
+    expect(schemaRes.stderr).toBe('');
+    expect(schemaRes.json()).toMatchObject({
+      schemaVersion: 1,
+      requestId: 'kit03.schema',
+      command: 'schema',
+      ok: true,
+      exitCode: 0,
+      result: {
+        properties: {
+          schemaVersion: { const: 1 },
+          type: { enum: ['started', 'progress', 'approval_required', 'completed', 'failed', 'cancelled'] },
+        },
+      },
+    });
   });
 });

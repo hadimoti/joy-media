@@ -179,6 +179,111 @@ describe('timeline integration (caption clips → cues)', () => {
       ['clip-en', 'seg-en', 100_000],
     ]);
   });
+  it('keeps bilingual template styling when only one cue has animated clip properties', () => {
+    const binding = {
+      ownerKind: 'caption-clip' as const,
+      ownerId: 'clip-fa',
+      propertyId: 'opacity',
+      timeDomain: 'caption-clip-local' as const,
+    };
+    const styledDocuments = {
+      ...documents,
+      'doc-fa': { ...persianDocument, styleRef: 'joy-rtl-classic' },
+    };
+    const cues = captionCuesAt(captionComposition(), styledDocuments, 2_100_000, {
+      [canonicalBindingKey(binding)]: {
+        binding,
+        value: {
+          kind: 'scalar',
+          curve: { keyframes: [{ timeUs: 0, value: 0.5, interpolation: 'hold' }] },
+        },
+      },
+    });
+    expect(cues.find((cue) => cue.clipId === 'clip-en')?.style).toBeUndefined();
+    const nodes = layoutTemplatedCaptionNodes(cues, {
+      viewportWidth: 1080,
+      viewportHeight: 1920,
+    }) as readonly TextNode[];
+    const persian = nodes.find((node) => node.id.startsWith('caption:clip-fa:'))!;
+    const english = nodes.find((node) => node.id.startsWith('caption:clip-en:'))!;
+
+    expect(persian.opacity).toBe(0.5);
+    expect(persian.direction).toBe('rtl');
+    expect(persian.align).toBe('start');
+    expect(persian.transform.translateX).toBeGreaterThan(1080 / 2);
+    expect(persian.color).toEqual({ r: 250, g: 240, b: 220, a: 255 });
+    // RTL Classic has no plate; the default JOY Clean template does.
+    expect(persian.background).toBeUndefined();
+    expect(english.background).toEqual({ r: 10, g: 14, b: 26, a: 200 });
+  });
+  it('layers animated plate opacity over the template without changing other cues', () => {
+    const binding = {
+      ownerKind: 'caption-clip' as const,
+      ownerId: 'clip-en',
+      propertyId: 'plateOpacity',
+      timeDomain: 'caption-clip-local' as const,
+    };
+    const animations = {
+      [canonicalBindingKey(binding)]: {
+        binding,
+        value: {
+          kind: 'scalar' as const,
+          curve: {
+            keyframes: [
+              { timeUs: 0, value: 0, interpolation: 'hold' as const },
+              { timeUs: 200_000, value: 0.5, interpolation: 'hold' as const },
+            ],
+          },
+        },
+      },
+    };
+    const layout = { viewportWidth: 1080, viewportHeight: 1920 };
+    const hidden = layoutTemplatedCaptionNodes(
+      captionCuesAt(captionComposition(), documents, 2_100_000, animations),
+      layout,
+    ) as readonly TextNode[];
+    expect(hidden.find((node) => node.id.startsWith('caption:clip-en:'))?.background).toBeUndefined();
+    expect(hidden.find((node) => node.id.startsWith('caption:clip-fa:'))?.background).toEqual({
+      r: 10, g: 14, b: 26, a: 200,
+    });
+    const visible = layoutTemplatedCaptionNodes(
+      captionCuesAt(captionComposition(), documents, 2_300_000, animations),
+      layout,
+    ) as readonly TextNode[];
+    expect(visible.find((node) => node.id.startsWith('caption:clip-en:'))?.background).toEqual({
+      r: 10, g: 14, b: 26, a: 100,
+    });
+  });
+  it('uses the animated template as the base for animated color overrides', () => {
+    const templateBinding = {
+      ownerKind: 'caption-clip' as const,
+      ownerId: 'clip-fa',
+      propertyId: 'templateId',
+      timeDomain: 'caption-clip-local' as const,
+    };
+    const colorBinding = { ...templateBinding, propertyId: 'textColor' };
+    const cues = captionCuesAt(captionComposition(), documents, 2_100_000, {
+      [canonicalBindingKey(templateBinding)]: {
+        binding: templateBinding,
+        value: { kind: 'string', keys: [{ timeUs: 0, value: 'joy-rtl-classic' }] },
+      },
+      [canonicalBindingKey(colorBinding)]: {
+        binding: colorBinding,
+        value: { kind: 'string', keys: [{ timeUs: 0, value: '#123456' }] },
+      },
+    });
+    const nodes = layoutTemplatedCaptionNodes(cues, {
+      viewportWidth: 1080,
+      viewportHeight: 1920,
+    }) as readonly TextNode[];
+    const persian = nodes.find((node) => node.id.startsWith('caption:clip-fa:'))!;
+    expect(persian.align).toBe('start');
+    expect(persian.color).toEqual({ r: 18, g: 52, b: 86, a: 255 });
+    expect(persian.background).toBeUndefined();
+    expect(nodes.find((node) => node.id.startsWith('caption:clip-en:'))?.background).toEqual({
+      r: 10, g: 14, b: 26, a: 200,
+    });
+  });
   it('excludes disabled tracks, inactive clips, and missing documents without failing', () => {
     expect(captionCuesAt(captionComposition(), documents, 1_000_000)).toEqual([]);
     const late = captionCuesAt(captionComposition(), documents, 3_500_000);

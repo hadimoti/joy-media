@@ -766,3 +766,70 @@ class BrowserFinalEncodedExportDecodeAbortError extends Error {
     this.name = 'BrowserFinalEncodedExportDecodeAbortError';
   }
 }
+
+export interface EncodedStreamTimingEvaluationInput {
+  readonly frameRate: { readonly num: number; readonly den: number };
+  readonly expectedFrameCount: number;
+  readonly actualFrameCount: number;
+  readonly videoFirstPtsUs: number;
+  readonly videoEndPtsUs: number;
+  readonly audioFirstPtsUs?: number;
+  readonly audioPrimingSamples?: number;
+  readonly audioSampleRate?: number;
+}
+
+export interface EncodedStreamTimingEvaluation {
+  readonly frameDurationUs: number;
+  readonly expectedEndPtsUs: number;
+  readonly videoEndPtsErrorUs: number;
+  readonly primingCompensationUs: number;
+  readonly compensatedAudioStartUs: number | null;
+  readonly avSyncOffsetUs: number | null;
+  readonly avSyncWithinOneFrame: boolean;
+  readonly frameCountMatches: boolean;
+}
+
+export function evaluateEncodedStreamTiming(
+  input: EncodedStreamTimingEvaluationInput,
+): EncodedStreamTimingEvaluation {
+  const num = Math.max(1, input.frameRate.num);
+  const den = Math.max(1, input.frameRate.den);
+  const frameDurationUs = Math.round((1_000_000 * den) / num);
+  const expectedEndPtsUs = Math.round((input.expectedFrameCount * 1_000_000 * den) / num);
+  const videoEndPtsErrorUs = Math.abs(input.videoEndPtsUs - expectedEndPtsUs);
+  const frameCountMatches = input.actualFrameCount === input.expectedFrameCount;
+
+  if (input.audioFirstPtsUs === undefined) {
+    return {
+      frameDurationUs,
+      expectedEndPtsUs,
+      videoEndPtsErrorUs,
+      primingCompensationUs: 0,
+      compensatedAudioStartUs: null,
+      avSyncOffsetUs: null,
+      avSyncWithinOneFrame: true,
+      frameCountMatches,
+    };
+  }
+
+  const sampleRate = input.audioSampleRate && input.audioSampleRate > 0 ? input.audioSampleRate : 48_000;
+  const primingSamples = Math.max(0, input.audioPrimingSamples ?? 0);
+  const primingCompensationUs = Math.round((primingSamples * 1_000_000) / sampleRate);
+  // AAC encoder priming shifts initial audio PTS slightly negative/early (or adds padding offset);
+  // compensate signed offset and measure discrepancy against first displayed video frame PTS.
+  const compensatedAudioStartUs =
+    input.audioFirstPtsUs < input.videoFirstPtsUs
+      ? input.audioFirstPtsUs + primingCompensationUs
+      : Math.max(0, input.audioFirstPtsUs - primingCompensationUs);
+  const avSyncOffsetUs = Math.abs(compensatedAudioStartUs - input.videoFirstPtsUs);
+  return {
+    frameDurationUs,
+    expectedEndPtsUs,
+    videoEndPtsErrorUs,
+    primingCompensationUs,
+    compensatedAudioStartUs,
+    avSyncOffsetUs,
+    avSyncWithinOneFrame: avSyncOffsetUs <= frameDurationUs,
+    frameCountMatches,
+  };
+}

@@ -4,6 +4,7 @@ export const WORKER_PROTOCOL_VERSION = 1 as const;
 
 export type WorkerCapability =
   | 'asset.thumbnail'
+  | 'scene.reconstructFromImage'
   | 'render.export'
   /** Technical quality check of one file with ffmpeg filters (ADR-0045 layer 1). */
   | 'media.qc'

@@ -1,10 +1,12 @@
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -12,16 +14,24 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
+  IsolatedInstallError,
+  assertDisjointSandboxRoots,
+  assertIsolatedSandboxTarget,
   bareImportSpecifiers,
+  installIsolatedWindowsApp,
   locateInstalledPackage,
   missingEntryPoints,
   packageEntryPoints,
   packageNameOf,
   readWorkspacePackages,
+  snapshotDirectoryDigests,
   thirdPartyDependencyNames,
   thirdPartyRuntimeClosure,
+  uninstallIsolatedWindowsApp,
   unresolvedThirdPartyImports,
   unresolvedWorkspaceImports,
+  upgradeIsolatedWindowsApp,
+  validateWindowsInstallPayload,
   workspaceDependencyNames,
   workspaceImportSpecifiers,
   workspaceRuntimeClosure,
@@ -285,6 +295,30 @@ describe('the staged workspace packages of this repository', () => {
 });
 
 describe('third-party runtime packages', () => {
+  it('rejects conflicting installed copies of a flattened dependency', () => {
+    const owners = [
+      { name: 'first', dir: '/first', manifest: { dependencies: { shared: '^1' } } },
+      { name: 'second', dir: '/second', manifest: { dependencies: { shared: '^2' } } },
+    ];
+    expect(() =>
+      thirdPartyRuntimeClosure(owners, (_name, from) => ({
+        dir: `${from}/node_modules/shared`,
+        manifest: { name: 'shared' },
+      })),
+    ).toThrow(/shared.*different installed copies/);
+  });
+
+  it('accepts repeated requests resolving to the same flattened dependency', () => {
+    const owners = [
+      { name: 'first', dir: '/first', manifest: { dependencies: { shared: '^1' } } },
+      { name: 'second', dir: '/second', manifest: { dependencies: { shared: '^1' } } },
+    ];
+    const locate = () => ({ dir: '/store/shared', manifest: { name: 'shared' } });
+    expect(thirdPartyRuntimeClosure(owners, locate).map((entry) => entry.dir)).toEqual([
+      '/store/shared',
+    ]);
+  });
+
   it('lists the registry dependencies only, leaving out workspace packages and the Electron runtime', () => {
     expect(
       thirdPartyDependencyNames({
@@ -423,5 +457,183 @@ describe('bare imports', () => {
   it('names the package of a scoped or a plain specifier', () => {
     expect(packageNameOf('@scope/name/sub/path')).toBe('@scope/name');
     expect(packageNameOf('name/sub')).toBe('name');
+  });
+});
+
+function createDisposableWindowsPayload(root: string, version: string): string {
+  const payloadDir = join(root, `payload-v${version}`);
+  const files: Record<string, string> = {
+    'joy-media.exe': `MZ-JOY-MEDIA-${version}`,
+    'bin/joy-cli-node.exe': `MZ-NODE-X64-${version}`,
+    'bin/joy.cmd': `@echo off\r\nrem joy-v${version}\r\n`,
+    'bin/joy-media.cmd': `@echo off\r\nrem joy-media-v${version}\r\n`,
+    'resources/app/package.json': JSON.stringify(
+      { name: '@joy-media/desktop', version, main: 'dist/main/electron-entry.js' },
+      null,
+      2,
+    ),
+    'resources/app/renderer/headless-render.html': `<!doctype html><title>JOY ${version}</title>`,
+    'resources/app/cli/joy-media-bundle.mjs': `export const CLI_VERSION = ${JSON.stringify(version)};\n`,
+    'resources/app/worker/joy-worker.exe': `MZ-WORKER-X64-${version}`,
+  };
+  for (const [rel, content] of Object.entries(files)) {
+    const dest = join(payloadDir, ...rel.split('/'));
+    mkdirSync(resolve(dest, '..'), { recursive: true });
+    writeFileSync(dest, content, 'utf8');
+  }
+  return payloadDir;
+}
+
+describe('HOST-02-T1 (OF-001): isolated Windows x64 install, upgrade, rollback, and uninstall', () => {
+  it('refuses non-isolated, out-of-root, overlapping, and symlinked targets', () => {
+    const scratch = mkdtempSync(join(tmpdir(), 'joy-host02-t1-guard-'));
+    try {
+      const boundary = join(scratch, 'sandbox');
+      mkdirSync(boundary, { recursive: true });
+      const outside = join(scratch, 'outside-target');
+      mkdirSync(outside, { recursive: true });
+
+      expect(() => assertIsolatedSandboxTarget(outside, boundary)).toThrow(IsolatedInstallError);
+      expect(() =>
+        assertIsolatedSandboxTarget(join(boundary, '..', 'outside-target'), boundary),
+      ).toThrow(/escapes isolation boundary/);
+      expect(() => assertIsolatedSandboxTarget('C:\\', boundary)).toThrow(IsolatedInstallError);
+
+      const linkTarget = join(scratch, 'real-linked-dir');
+      mkdirSync(linkTarget, { recursive: true });
+      const junctionPath = join(boundary, 'linked-install');
+      symlinkSync(linkTarget, junctionPath, process.platform === 'win32' ? 'junction' : 'dir');
+      expect(() =>
+        assertIsolatedSandboxTarget(join(junctionPath, 'JOY Media'), boundary),
+      ).toThrow(/Symlink forbidden/);
+
+      expect(() =>
+        assertDisjointSandboxRoots(
+          boundary,
+          join(boundary, 'install'),
+          join(boundary, 'install', 'nested-profile'),
+          join(boundary, 'projects'),
+        ),
+      ).toThrow(/must be disjoint/);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('installs v1.1.2, rolls back interrupted update atomically, upgrades to v1.1.4, and uninstalls while preserving user SQLite & .joyproj media SHA-256s', () => {
+    const scratch = mkdtempSync(join(tmpdir(), 'joy-host02-t1-lifecycle-'));
+    try {
+      const boundary = join(scratch, 'isolated-root');
+      mkdirSync(boundary, { recursive: true });
+
+      const installRoot = join(boundary, 'programs', 'JOY Media');
+      const profileRoot = join(boundary, 'profile');
+      const projectsRoot = join(boundary, 'projects');
+      mkdirSync(profileRoot, { recursive: true });
+      mkdirSync(join(projectsRoot, 'demo.joyproj', 'media', 'originals'), { recursive: true });
+
+      // Disposable user SQLite + .joyproj + original media fixtures
+      writeFileSync(join(profileRoot, 'joy-media.sqlite3'), Buffer.from('SQLite format 3\0user-profile-db'));
+      writeFileSync(
+        join(projectsRoot, 'demo.joyproj', 'project.joy.sqlite3'),
+        Buffer.from('SQLite format 3\0joyproj-v112'),
+      );
+      writeFileSync(
+        join(projectsRoot, 'demo.joyproj', 'media', 'originals', 'clip-01.png'),
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4, 5, 6]),
+      );
+
+      const expectedProfileDigests = snapshotDirectoryDigests(profileRoot);
+      const expectedProjectsDigests = snapshotDirectoryDigests(projectsRoot);
+      expect(expectedProfileDigests.files).toHaveLength(1);
+      expect(expectedProjectsDigests.files).toHaveLength(2);
+
+      const payload112 = createDisposableWindowsPayload(scratch, '1.1.2');
+      const payload114 = createDisposableWindowsPayload(scratch, '1.1.4');
+      expect(validateWindowsInstallPayload(payload112).version).toBe('1.1.2');
+      expect(validateWindowsInstallPayload(payload114).version).toBe('1.1.4');
+
+      // 1. Clean isolated install of v1.1.2
+      const installRes = installIsolatedWindowsApp({
+        boundaryRoot: boundary,
+        installRoot,
+        profileRoot,
+        projectsRoot,
+        payloadRoot: payload112,
+      });
+      expect(installRes.ok).toBe(true);
+      expect(installRes.version).toBe('1.1.2');
+      expect(installRes.userDataPreserved).toBe(true);
+      expect(existsSync(join(installRoot, 'install-receipt.json'))).toBe(true);
+
+      const v112InstallSnapshot = snapshotDirectoryDigests(installRoot);
+
+      // 2. Interrupted mid-update simulation ('during-stage' and 'after-backup-swap') -> atomic rollback
+      for (const fault of ['during-stage', 'after-backup-swap'] as const) {
+        let caught: unknown;
+        try {
+          upgradeIsolatedWindowsApp({
+            boundaryRoot: boundary,
+            installRoot,
+            profileRoot,
+            projectsRoot,
+            payloadRoot: payload114,
+            expectedFromVersion: '1.1.2',
+            injectFault: fault,
+          });
+        } catch (err) {
+          caught = err;
+        }
+        expect(caught).toBeInstanceOf(IsolatedInstallError);
+        expect((caught as IsolatedInstallError).rolledBack).toBe(true);
+        expect((caught as IsolatedInstallError).details.restoredVersion).toBe('1.1.2');
+        expect(snapshotDirectoryDigests(installRoot)).toEqual(v112InstallSnapshot);
+        expect(snapshotDirectoryDigests(profileRoot)).toEqual(expectedProfileDigests);
+        expect(snapshotDirectoryDigests(projectsRoot)).toEqual(expectedProjectsDigests);
+        expect(
+          readdirSync(join(boundary, 'programs')).filter((n) => n.startsWith('.joy-upgrade-')),
+        ).toEqual([]);
+      }
+
+      // 3. Successful upgrade 1.1.2 -> 1.1.4
+      const upgradeRes = upgradeIsolatedWindowsApp({
+        boundaryRoot: boundary,
+        installRoot,
+        profileRoot,
+        projectsRoot,
+        payloadRoot: payload114,
+        expectedFromVersion: '1.1.2',
+      });
+      expect(upgradeRes).toMatchObject({
+        ok: true,
+        previousVersion: '1.1.2',
+        currentVersion: '1.1.4',
+        rolledBack: false,
+        userDataPreserved: true,
+      });
+      expect(
+        JSON.parse(readFileSync(join(installRoot, 'resources', 'app', 'package.json'), 'utf8')).version,
+      ).toBe('1.1.4');
+      expect(snapshotDirectoryDigests(profileRoot)).toEqual(expectedProfileDigests);
+      expect(snapshotDirectoryDigests(projectsRoot)).toEqual(expectedProjectsDigests);
+
+      // 4. Uninstall leaves user SQLite + .joyproj + original media SHA-256s 100% untouched
+      const uninstallRes = uninstallIsolatedWindowsApp({
+        boundaryRoot: boundary,
+        installRoot,
+        profileRoot,
+        projectsRoot,
+      });
+      expect(uninstallRes).toMatchObject({
+        ok: true,
+        installRootExists: false,
+        userDataPreserved: true,
+      });
+      expect(existsSync(installRoot)).toBe(false);
+      expect(snapshotDirectoryDigests(profileRoot)).toEqual(expectedProfileDigests);
+      expect(snapshotDirectoryDigests(projectsRoot)).toEqual(expectedProjectsDigests);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
   });
 });

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { sourceTimeAtVideoClipTime, type VideoClip } from '@joy-media/project-schema';
 import {
   createMonoAudioBuffer,
   createExportAudioBuffer,
@@ -64,6 +65,64 @@ describe('createMonoAudioBuffer', () => {
 });
 
 describe('export audio lanes and stereo source preparation', () => {
+  it('exposes the old PCM mismatch and rejects remapped audio at selection', () => {
+    const clip: VideoClip = {
+      id: 'remapped',
+      kind: 'video',
+      assetId: 'v',
+      startUs: 0,
+      durationUs: 1_000_000,
+      sourceInUs: 0,
+      timeRemap: {
+        version: 2,
+        direction: 'forward',
+        keyframes: [
+          { timeUs: 0, sourceTimeUs: 500_000, interpolation: 'hold' },
+          { timeUs: 500_000, sourceTimeUs: 1_000_000, interpolation: 'linear' },
+        ],
+      },
+    };
+    const pcm = new Float32Array([0, 1, 2, 3, 4, 5]);
+    const old = prepareExportAudioChannels([pcm], 4, 4, clip)[0]!;
+    const expected = Array.from(
+      { length: 4 },
+      (_, i) => pcm[Math.floor((sourceTimeAtVideoClipTime(clip, i * 250_000) * 4) / 1_000_000)],
+    );
+    expect([...old]).toEqual([0, 1, 2, 3]);
+    expect(expected).toEqual([2, 2, 2, 4]);
+    expect(() => selectExportAudioClips([clip], { v: { kind: 'video' } }, {})).toThrow(
+      /time.remap.*audio/i,
+    );
+  });
+
+  it('rejects reverse remaps and authored replacement audio, but permits non-audio visuals', () => {
+    const clip = {
+      id: 'reverse',
+      assetId: 'still',
+      timeRemap: {
+        version: 2 as const,
+        direction: 'reverse' as const,
+        keyframes: [
+          { timeUs: 0, sourceTimeUs: 1_000_000, interpolation: 'linear' as const },
+          { timeUs: 1_000_000, sourceTimeUs: 0, interpolation: 'linear' as const },
+        ],
+      },
+    };
+    expect(selectExportAudioClips([clip], { still: { kind: 'image' } }, {})).toEqual([]);
+    expect(() =>
+      selectExportAudioClips(
+        [clip],
+        { still: { kind: 'image' } },
+        {
+          reverse: { sourceAssetId: 'voice' },
+        },
+      ),
+    ).toThrow(/time.remap.*audio/i);
+    expect(() => selectExportAudioClips([clip], { still: { kind: 'audio' } }, {})).toThrow(
+      /time.remap.*audio/i,
+    );
+  });
+
   it('includes independent music and voice alongside visual audio and image replacements', () => {
     const clips = [
       { id: 'video', assetId: 'v' },

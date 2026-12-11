@@ -19,6 +19,7 @@ import type {
   BrowserSpectralDenoiseResult,
   BrowserWorker,
 } from './control-plane-client.js';
+import type { SpeechGenerationRequest } from './SpeechGenerationPanel.js';
 
 /**
  * The editor's client for the local desktop host (PLAN-v4 §6i). Each operation that the local
@@ -74,6 +75,8 @@ export interface SpeechWord {
 }
 
 export interface SpeechTranscript {
+  /** Worker observation only; not proof that the current original still matches. */
+  readonly sourceInput?: { readonly version: 1; readonly jobId: string; readonly assetId: string; readonly sha256: string; readonly bytes: number };
   readonly language: SpeechLanguage;
   readonly words: readonly SpeechWord[];
   readonly speakers: readonly [];
@@ -300,7 +303,7 @@ function asSpeechWords(value: unknown): readonly SpeechWord[] | undefined {
   return words;
 }
 
-function asSpeechTranscript(value: unknown, request: SpeechTranscribeV1): SpeechTranscript {
+function asSpeechTranscript(value: unknown, request: SpeechTranscribeV1, jobId: string, assetId: string): SpeechTranscript {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new Error('The desktop returned an invalid speech transcript');
   }
@@ -333,10 +336,23 @@ function asSpeechTranscript(value: unknown, request: SpeechTranscribeV1): Speech
   ) {
     throw new Error('The desktop returned an invalid speech transcript');
   }
+  const input = transcript['sourceInput'];
+  let sourceInput: SpeechTranscript['sourceInput'];
+  if (input !== undefined) {
+    if (typeof input !== 'object' || input === null || Array.isArray(input))
+      throw new Error('The desktop returned an invalid speech source receipt');
+    const source = input as Record<string, unknown>;
+    if (source['version'] !== 1 || source['jobId'] !== jobId || source['assetId'] !== assetId ||
+        typeof source['sha256'] !== 'string' || !/^[a-f0-9]{64}$/u.test(source['sha256']) ||
+        !Number.isSafeInteger(source['bytes']) || (source['bytes'] as number) < 1)
+      throw new Error('The desktop returned an invalid speech source receipt');
+    sourceInput = { version: 1, jobId, assetId, sha256: source['sha256'], bytes: source['bytes'] as number };
+  }
   return {
     language: request.language,
     words,
     speakers: [],
+    ...(sourceInput === undefined ? {} : { sourceInput }),
     provenance: {
       providerId: 'local',
       modelId: provenance['modelId'] as SpeechModel,
@@ -640,6 +656,7 @@ export class BrowserControlPlaneClient {
   async deleteAsset(
     _projectId: string,
     assetId: string,
+    witness?: string,
   ): Promise<{
     readonly id: string;
     readonly removed: boolean;
@@ -648,10 +665,13 @@ export class BrowserControlPlaneClient {
   }> {
     let removed: boolean;
     if (LIBRARY_ASSET_ID_PATTERN.test(assetId)) {
+      if (typeof witness !== 'string' || witness.trim().length === 0) {
+        throw new Error('Unable to verify the asset library. Refresh and try again.');
+      }
       const result = await call<{ readonly removed: boolean }>(
         this.bridge,
         'desktop.asset-library.remove-entry',
-        { id: assetId },
+        { id: assetId, witness },
       );
       removed = result.removed;
       registeredAssets.delete(assetId);
@@ -866,7 +886,8 @@ export class BrowserControlPlaneClient {
     consent: SpeechConsentRequest | undefined,
     signal: AbortSignal | undefined,
     onProgress: ((percent: number) => void) | undefined,
-  ): Promise<{ readonly editorJobId: string; readonly job: DesktopJobView }> {
+    folderSource?: { readonly projectId: string; readonly revision: string },
+  ): Promise<{ readonly editorJobId: string; readonly desktopJobId: string; readonly job: DesktopJobView }> {
     throwIfSpeechAborted(signal);
     let started: { readonly jobId: string };
     try {
@@ -874,6 +895,7 @@ export class BrowserControlPlaneClient {
         jobType,
         ...(refId === undefined ? {} : { refId }),
         payload,
+        ...(folderSource === undefined ? {} : { folderSource }),
         ...(consent === undefined ? {} : { consent }),
       });
     } catch (error) {
@@ -924,7 +946,7 @@ export class BrowserControlPlaneClient {
         if (Number.isFinite(job.progress)) {
           onProgress?.(Math.max(0, Math.min(100, job.progress)));
         }
-        if (job.status === 'done') return { editorJobId, job };
+        if (job.status === 'done') return { editorJobId, desktopJobId: started.jobId, job };
         if (job.status === 'failed') {
           const typed = speechErrorFrom({ code: job.errorCode, message: job.error });
           throw typed ?? new Error(job.error || 'The local speech job failed');
@@ -952,6 +974,7 @@ export class BrowserControlPlaneClient {
     request: SpeechTranscribeV1,
     signal?: AbortSignal,
     onProgress?: (percent: number) => void,
+    folderSource?: { readonly projectId: string; readonly revision: string },
   ): Promise<SpeechTranscript> {
     if (
       request.schemaVersion !== 1 ||
@@ -965,7 +988,7 @@ export class BrowserControlPlaneClient {
     ) {
       throw new Error('Invalid local speech transcription request');
     }
-    const { editorJobId } = await this.runSpeechJob(
+    const { editorJobId, desktopJobId } = await this.runSpeechJob(
       projectId,
       'speech.transcribe',
       assetId,
@@ -973,6 +996,7 @@ export class BrowserControlPlaneClient {
       undefined,
       signal,
       onProgress,
+      folderSource,
     );
     throwIfSpeechAborted(signal);
     let derivative: Blob;
@@ -988,7 +1012,7 @@ export class BrowserControlPlaneClient {
     } catch {
       throw new Error('The desktop returned an invalid speech transcript derivative');
     }
-    return asSpeechTranscript(parsed, request);
+    return asSpeechTranscript(parsed, request, desktopJobId, assetId);
   }
 
   async runLocalSynthesis(
@@ -1043,6 +1067,69 @@ export class BrowserControlPlaneClient {
       throw speechErrorFrom(error) ?? error;
     }
     return { audio, timing };
+  }
+
+  async runConfiguredSynthesis(
+    profileId: string,
+    text: string,
+    voice: string,
+    signal: AbortSignal,
+  ): Promise<Blob> {
+    const graphemeCount = Array.from(
+      new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text),
+    ).length;
+    if (
+      profileId.length === 0 ||
+      profileId.length > 128 ||
+      text.trim().length === 0 ||
+      graphemeCount > 1000 ||
+      new TextEncoder().encode(text).byteLength > 16 * 1024
+    ) {
+      throw new Error('Speech text must contain 1,000 graphemes or fewer and fit within 16 KiB');
+    }
+    throwIfSpeechAborted(signal);
+    const requestId = crypto.randomUUID();
+    const cancel = (): void => {
+      void call(this.bridge, 'desktop.provider.speech.cancel', { requestId }).catch(() => undefined);
+    };
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      const response = await call<{ readonly audio: unknown }>(
+        this.bridge,
+        'desktop.provider.speech.synthesize',
+        { requestId, profileId, text, voice },
+      );
+      throwIfSpeechAborted(signal);
+      if (!(response.audio instanceof Uint8Array) || response.audio.byteLength === 0 ||
+          response.audio.byteLength > 32 * 1024 * 1024) {
+        throw new Error('The configured provider did not return bounded WAV bytes');
+      }
+      const ownedBytes = new ArrayBuffer(response.audio.byteLength);
+      new Uint8Array(ownedBytes).set(response.audio);
+      return new Blob([ownedBytes], { type: 'audio/wav' });
+    } catch (error) {
+      if (signal.aborted) throw new DesktopSpeechError('CANCELED', 'Speech request canceled');
+      throw error;
+    } finally {
+      signal.removeEventListener('abort', cancel);
+    }
+  }
+
+  async runStudioSynthesis(
+    projectId: string,
+    request: SpeechGenerationRequest,
+  ): Promise<{ readonly audio: Blob; readonly timing?: SpeechSynthesisTiming }> {
+    if (request.route === 'local') {
+      return this.runLocalSynthesis(projectId, request.synthesis, request.options);
+    }
+    return {
+      audio: await this.runConfiguredSynthesis(
+        request.profileId,
+        request.text,
+        request.voice,
+        request.signal,
+      ),
+    };
   }
 
   async enqueueAssetThumbnail(

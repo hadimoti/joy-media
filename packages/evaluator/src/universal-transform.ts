@@ -5,9 +5,8 @@
  * expressions still win last. The local resolver is injected into the normal
  * parent/camera composition path, so a V2 transform does not lose parenting.
  */
-import { projectThroughCamera } from '@joy-media/camera-core';
+import { projectThroughCamera, worldDepth } from '@joy-media/camera-core';
 import {
-  parentChain,
   resolveObjectTransformWithExpressions,
   resolveWorldTransform,
   sampleCurve,
@@ -175,10 +174,11 @@ export function evaluateUniversalObjectTransform(
   let rotationDeg = v2Rotation.value;
   let alpha = v2Opacity.value;
   const positionZ =
-    expressionResolution.transform.positionZ ??
-    (values.positionZ.source === 'static' && object.transform.positionZ === undefined
-      ? undefined
-      : values.positionZ.value);
+    object.expressions?.positionZ !== undefined
+      ? expressionResolution.transform.positionZ
+      : values.positionZ.source === 'static' && object.transform.positionZ === undefined
+        ? undefined
+        : values.positionZ.value;
 
   // A legacy spatial path remains the authoritative position source until a
   // V2 position binding is authored. Expressions remain the final override.
@@ -290,12 +290,13 @@ function universalWorldDepth(
   timeUs: TimeUs,
   animations: NormalizedPropertyAnimationsV2 | undefined,
 ): number {
-  const object = objectsById[objectId];
-  if (object === undefined) return 0;
-  return [object, ...parentChain(objectId, objectsById)].reduce((depth, node) => {
-    const local = evaluateUniversalObjectTransform(node, objectsById, timeUs, animations);
-    return depth + (local.transform.positionZ ?? 0);
-  }, 0);
+  return worldDepth(
+    objectId,
+    objectsById,
+    timeUs,
+    (node, localTimeUs) =>
+      evaluateUniversalObjectTransform(node, objectsById, localTimeUs, animations).transform,
+  );
 }
 
 /** True only for the V2 bindings consumed by the transform render slice. */

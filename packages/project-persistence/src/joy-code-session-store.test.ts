@@ -7,10 +7,77 @@ import {
   deleteJoyCodeSessionProjectRowsInTransaction,
   SqliteJoyCodeSessionStore,
 } from './joy-code-session-store.js';
+import {
+  parseExternalAgentSlotConfig,
+  serializeExternalAgentSlotConfig,
+} from './external-agent-slot-store.js';
+import {
+  createJoyAgentTimelinePointer,
+  encodeJoyAgentPointerUri,
+  parseJoyAgentPointerUri,
+  resolveJoyAgentTimelinePointer,
+} from './joy-agent-pointer.js';
+import type { SpikeProject } from '@joy-media/project-schema';
 
 const payload = JSON.stringify({ schemaVersion: 3, sessions: [{ id: 'session-1' }] });
 
 describe('SqliteJoyCodeSessionStore', () => {
+  it('rolls back a project session and receipt when persisted bytes change during insertion', () => {
+    const db = new DatabaseSync(':memory:');
+    const store = new SqliteJoyCodeSessionStore(db);
+    try {
+      db.exec('CREATE TABLE project_heads (project_id TEXT PRIMARY KEY, revision TEXT NOT NULL)');
+      db.prepare('INSERT INTO project_heads VALUES (?, ?)').run('project-a', 'head-r1');
+      db.exec(`CREATE TRIGGER alter_project_session AFTER INSERT ON joy_code_session_project_records
+        BEGIN UPDATE joy_code_session_project_records SET payload = '{}' WHERE project_id = NEW.project_id; END;`);
+      const at = '2026-01-01T00:00:00Z';
+      const projectPayload = JSON.stringify({
+        schemaVersion: 3,
+        projectId: 'project-a',
+        revision: 1,
+        activeSessionId: 'session-a',
+        sessions: [
+          {
+            id: 'session-a',
+            createdAt: at,
+            updatedAt: at,
+            conversation: {
+              version: 1,
+              id: 'session-a',
+              status: 'draft',
+              messages: [],
+              updatedAt: at,
+            },
+          },
+        ],
+        events: [],
+      });
+      const request = {
+        projectId: 'project-a',
+        operationId: 'write-1',
+        expectedRevision: null,
+        expectedProjectRevision: 'head-r1',
+        revision: 'session-r1',
+        payload: projectPayload,
+      } as const;
+      expect(() => store.commitProject(request)).toThrow(/READBACK_MISMATCH/);
+      expect(
+        db.prepare('SELECT COUNT(*) AS count FROM joy_code_session_project_records').get(),
+      ).toEqual({ count: 0 });
+      expect(
+        db.prepare('SELECT COUNT(*) AS count FROM joy_code_session_project_receipts').get(),
+      ).toEqual({ count: 0 });
+      db.exec('DROP TRIGGER alter_project_session');
+      expect(store.commitProject(request)).toEqual({ status: 'committed', revision: 'session-r1' });
+      expect(store.readProjectInProjectScope('project-a', 'head-r1')).toMatchObject({
+        status: 'ready',
+        record: { revision: 'session-r1', payload: projectPayload },
+      });
+    } finally {
+      store.close();
+      db.close();
+    }
+  });
   it('persists a versioned record and replays the exact prior commit after reopen', () => {
     const directory = mkdtempSync(join(tmpdir(), 'joy-code-session-store-'));
     const filePath = join(directory, 'session-store.sqlite3');
@@ -377,6 +444,221 @@ describe('SqliteJoyCodeSessionStore', () => {
       expect(store.read('receipt-project', 'receipt-session')?.revision).toBe(expectedRevision);
     } finally {
       store.close();
+    }
+  });
+
+  it('persists external-agent slot bindings across Desktop SQLite and CLI config while rejecting secrets and tampering (OF-028)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'joy-ext-slot-'));
+    const dbPath = join(dir, 'sessions.sqlite');
+    const first = new SqliteJoyCodeSessionStore(dbPath);
+    try {
+      const secretResult = first.saveExternalAgentSlot({
+        projectId: 'project-ext',
+        expectedRevision: null,
+        revision: 'slot-r1',
+        binding: {
+          schemaVersion: 1,
+          slotId: 'workhorse',
+          agentId: 'codex',
+          providerId: 'codex-cli',
+          routeKind: 'cli-session',
+          transport: 'cli-stdio',
+          modelId: 'gpt-5-codex',
+          executablePath: 'C:/mock/sk-1234567890abcdefghijklmnop/codex.mjs',
+          source: 'desktop',
+          updatedAt: '2026-12-10T12:00:00.000Z',
+        },
+      });
+      expect(secretResult).toMatchObject({ status: 'invalid', code: 'SECRET_REJECTED' });
+
+      const saved = first.saveExternalAgentSlot({
+        projectId: 'project-ext',
+        expectedRevision: null,
+        revision: 'slot-r1',
+        binding: {
+          schemaVersion: 1,
+          slotId: 'workhorse',
+          agentId: 'codex',
+          providerId: 'codex-cli',
+          routeKind: 'cli-session',
+          transport: 'cli-stdio',
+          modelId: 'gpt-5-codex',
+          executablePath: 'C:/mock/bin/codex.mjs',
+          source: 'desktop',
+          updatedAt: '2026-12-10T12:00:00.000Z',
+        },
+      });
+      expect(saved.status).toBe('committed');
+
+      const stale = first.saveExternalAgentSlot({
+        projectId: 'project-ext',
+        expectedRevision: null,
+        revision: 'slot-r2',
+        binding: {
+          schemaVersion: 1,
+          slotId: 'workhorse',
+          agentId: 'claude-code',
+          providerId: 'claude-code-cli',
+          routeKind: 'cli-session',
+          transport: 'cli-stdio',
+          modelId: 'claude-sonnet-4',
+          source: 'cli',
+          updatedAt: '2026-12-10T12:01:00.000Z',
+        },
+      });
+      expect(stale).toEqual({ status: 'stale', actualRevision: 'slot-r1' });
+    } finally {
+      first.close();
+    }
+
+    const reopened = new SqliteJoyCodeSessionStore(dbPath);
+    try {
+      const read = reopened.readExternalAgentSlot('project-ext', 'workhorse');
+      expect(read.status).toBe('ready');
+      if (read.status !== 'ready') throw new Error('expected ready slot');
+      expect(read.binding).toMatchObject({
+        slotId: 'workhorse',
+        agentId: 'codex',
+        routeKind: 'cli-session',
+        modelId: 'gpt-5-codex',
+      });
+
+      const cliText = serializeExternalAgentSlotConfig([
+        { ...read.binding, source: 'cli' },
+      ]);
+      const parsedCli = parseExternalAgentSlotConfig(cliText);
+      expect(parsedCli.ok).toBe(true);
+      if (!parsedCli.ok) throw new Error(parsedCli.reason);
+      expect(parsedCli.slots.workhorse?.agentId).toBe('codex');
+      expect(parsedCli.slots.workhorse?.modelId).toBe('gpt-5-codex');
+    } finally {
+      reopened.close();
+    }
+
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.prepare('UPDATE joy_code_external_agent_slots SET payload = ? WHERE project_id = ?').run(
+        '{"tampered":true}',
+        'project-ext',
+      );
+      const tamperedStore = new SqliteJoyCodeSessionStore(db);
+      expect(tamperedStore.readExternalAgentSlot('project-ext', 'workhorse')).toEqual({
+        status: 'corrupt',
+      });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('disambiguates two same-named clips and round-trips canonical frame-region pointers across zoom and relaunch (OF-035)', () => {
+    const project: SpikeProject = {
+      schemaVersion: 0,
+      id: 'proj-same-name',
+      rootCompositionId: 'comp-main',
+      compositions: {
+        'comp-main': {
+          id: 'comp-main',
+          name: 'Main',
+          width: 1920,
+          height: 1080,
+          frameRate: { num: 30000, den: 1001 },
+          durationUs: 10_000_000,
+          tracks: [
+            {
+              id: 'track-v1',
+              kind: 'video',
+              family: 'visual',
+              name: 'Video 1',
+              order: 0,
+              enabled: true,
+              clips: [
+                {
+                  id: 'clip-interview-1',
+                  kind: 'video',
+                  assetId: 'asset-interview',
+                  startUs: 0,
+                  durationUs: 2_000_000,
+                  sourceInUs: 0,
+                },
+                {
+                  id: 'clip-interview-2',
+                  kind: 'video',
+                  assetId: 'asset-interview',
+                  startUs: 3_000_000,
+                  durationUs: 2_000_000,
+                  sourceInUs: 500_000,
+                },
+              ],
+            },
+          ],
+        },
+      },
+    };
+
+    // Both clips share the same display label "Interview" and assetId; user selects the SECOND clip.
+    const secondPointer = createJoyAgentTimelinePointer({
+      projectId: project.id,
+      compositionId: 'comp-main',
+      trackId: 'track-v1',
+      clipId: 'clip-interview-2',
+      clipLabel: 'Interview',
+      timebase: { fpsNum: 30000, fpsDen: 1001 },
+      frame: 107,
+      intervalEndFrame: 120,
+      frameRegion: { x: 0.25, y: 0.2, width: 0.4, height: 0.5 },
+    });
+    const encodedUri = encodeJoyAgentPointerUri(secondPointer);
+
+    // Simulate timeline zoom changes (purely UI px/s; pointer stays frame/rational-invariant) + full SQLite reopen.
+    const zoomLevelsPxPerSec = [40, 120, 480];
+    expect(zoomLevelsPxPerSec.map(() => encodeJoyAgentPointerUri(secondPointer))).toEqual([
+      encodedUri,
+      encodedUri,
+      encodedUri,
+    ]);
+
+    const dir = mkdtempSync(join(tmpdir(), 'joy-pointer-relaunch-'));
+    const dbPath = join(dir, 'sessions.sqlite');
+    const store1 = new SqliteJoyCodeSessionStore(dbPath);
+    try {
+      const sessionPayload = JSON.stringify({
+        schemaVersion: 1,
+        pointerUri: encodedUri,
+        selectedClipId: secondPointer.clipId,
+      });
+      expect(
+        store1.commit({
+          projectId: project.id,
+          sessionId: 'session-ptr',
+          operationId: 'save-ptr-1',
+          expectedRevision: null,
+          revision: 'ptr-rev-1',
+          payload: sessionPayload,
+        }).status,
+      ).toBe('committed');
+    } finally {
+      store1.close();
+    }
+
+    const store2 = new SqliteJoyCodeSessionStore(dbPath);
+    try {
+      const restored = store2.read(project.id, 'session-ptr');
+      expect(restored).toBeDefined();
+      const parsedPayload = JSON.parse(restored!.payload) as { pointerUri: string };
+      const parsedPointer = parseJoyAgentPointerUri(parsedPayload.pointerUri);
+      expect(parsedPointer).toBeDefined();
+      const resolved = resolveJoyAgentTimelinePointer(parsedPointer!, project);
+      expect(resolved.ok).toBe(true);
+      if (!resolved.ok) throw new Error(resolved.reason);
+      expect(resolved.clip.id).toBe('clip-interview-2');
+      expect(resolved.clip.id).not.toBe('clip-interview-1');
+      expect(resolved.pointer.frame).toBe(107);
+      expect(resolved.pointer.intervalEndFrame).toBe(120);
+      expect(resolved.pointer.timebase).toEqual({ fpsNum: 30000, fpsDen: 1001 });
+      expect(resolved.pointer.frameRegion).toEqual({ x: 0.25, y: 0.2, width: 0.4, height: 0.5 });
+      expect(resolved.exactFrameUs).toBe(secondPointer.timeUs);
+    } finally {
+      store2.close();
     }
   });
 });

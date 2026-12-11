@@ -52,6 +52,7 @@ import {
   type StagedExecutionReceiptWrite,
 } from './agent-idempotency-store.js';
 import { createExecutionReceipt, type ExecutionReceipt } from './execution-receipt.js';
+import { TimelineMediaCacheScope } from './timeline-media-cache-scope.js';
 
 export interface HistoryEntry {
   readonly id: string;
@@ -194,6 +195,7 @@ interface HistoryStackEntry {
   readonly label: string;
   readonly commandCount: number;
   readonly sequence: number;
+  readonly expectedVisualSnapshot?: string;
 }
 
 const timelineAdapter: PersistenceAdapter<SpikeProject, CommandTransaction> = {
@@ -244,12 +246,17 @@ const lookInstancesAdapter: PersistenceAdapter<LookInstancesDocument, never> = {
   apply: (document) => document,
 };
 
+// Shared with the fixture-only legacy recovery preflight; no session is opened.
+export { timelineAdapter, visualObjectAdapter, graphAdapter, artifactAdapter, lookInstancesAdapter };
+
 /**
  * Keeps the creative documents out of React state while still notifying the UI
  * after every durable local transaction. The two current schema slices retain
  * separate logs until timeline commands graduate to the v1 project document.
  */
 export class EditorSession {
+  /** Timeline previews are shared within this session and isolated from other projects or opens. */
+  readonly timelineMediaCacheScope = new TimelineMediaCacheScope();
   readonly #storage: BrowserKeyValueStore;
   readonly #writer: EditorSessionWriter | undefined;
   readonly #compoundJournalKey: string;
@@ -330,11 +337,11 @@ export class EditorSession {
     };
     recoverPreparedCompoundWrite(storage, this.#compoundJournalScope);
     this.#timelinePersistence = new LocalProjectPersistence(
-      new BrowserProjectStore(storage, TIMELINE_PROJECT_LOG_KEY),
+      new BrowserProjectStore(storage, TIMELINE_PROJECT_LOG_KEY, true),
       timelineAdapter,
     );
     this.#visualObjectPersistence = new LocalProjectPersistence(
-      new BrowserProjectStore(storage, VISUAL_OBJECT_PROJECT_LOG_KEY),
+      new BrowserProjectStore(storage, VISUAL_OBJECT_PROJECT_LOG_KEY, true),
       visualObjectAdapter,
     );
     // A missing log takes its canvas from the saved one, so the pair agrees.
@@ -350,7 +357,7 @@ export class EditorSession {
     // portrait here would make aspect-ratio changes disappear after refresh.
     const visualObjects = recoverOrInitialize(this.#visualObjectPersistence, seeds.visual);
     this.#lookInstancesPersistence = new LocalProjectPersistence(
-      new BrowserProjectStore(storage, LOOK_INSTANCES_LOG_KEY),
+      new BrowserProjectStore(storage, LOOK_INSTANCES_LOG_KEY, true),
       lookInstancesAdapter,
     );
     // A project that predates Look Instances has no log key. It loads as the
@@ -388,6 +395,7 @@ export class EditorSession {
     this.#lookInstancesRevision = lookInstances.revision;
     this.#timeline = new EditorCommandController(timeline.project);
     this.#visualObjects = new VisualObjectProjectHistory(visualObjects.project);
+    this.timelineMediaCacheScope.synchronizeAssets(visualObjects.project.assets);
     this.agentIdempotency = new BrowserAgentIdempotencyStore(storage, initialTimeline.id);
 
     this.graphEnabled = readDualLensFlags(storage).graphEnabled;
@@ -593,6 +601,7 @@ export class EditorSession {
     const project = this.#visualObjects.apply(transaction);
     this.#visualObjectRevision += 1;
     this.#record('visual-object', transaction.label, transaction.commands.length);
+    this.timelineMediaCacheScope.synchronizeAssets(project.assets);
     return project;
   }
 
@@ -680,6 +689,8 @@ export class EditorSession {
   dispatchCompound(
     label: string,
     parts: {
+      /** JSON snapshot precondition for the visual document; does not inspect media files. */
+      readonly expectedVisualProject?: JoyProjectV1;
       readonly document?: JoyProjectV1;
       readonly graph?: GraphTransaction;
       readonly artifacts?: ArtifactTransaction;
@@ -688,10 +699,11 @@ export class EditorSession {
     },
   ): void {
     this.#assertPersistenceReady();
+    const expectedVisualSnapshot = this.#checkCompoundVisualPrecondition(parts.expectedVisualProject);
     const prepared = this.#prepareCompound(parts);
     if (prepared.operations.length === 0) return;
     this.#commitPersistencePlans(prepared.persistencePlans);
-    this.#recordCompound(prepared.operations, label, prepared.commandCount);
+    this.#recordCompound(prepared.operations, label, prepared.commandCount, expectedVisualSnapshot);
   }
 
   /**
@@ -704,6 +716,8 @@ export class EditorSession {
   commitAgentCompound(
     label: string,
     parts: {
+      /** JSON snapshot precondition for the visual document; does not inspect media files. */
+      readonly expectedVisualProject?: JoyProjectV1;
       readonly document?: JoyProjectV1;
       readonly graph?: GraphTransaction;
       readonly artifacts?: ArtifactTransaction;
@@ -720,6 +734,7 @@ export class EditorSession {
     if (this.agentIdempotency.getExecutionReceipt(execution.executionId) !== undefined)
       throw new Error(`JOY_CODE_EXECUTION_EXISTS: ${execution.executionId}`);
 
+    const expectedVisualSnapshot = this.#checkCompoundVisualPrecondition(parts.expectedVisualProject);
     const prepared = this.#prepareCompound(parts);
     if (prepared.operations.length === 0)
       throw new Error(
@@ -746,7 +761,7 @@ export class EditorSession {
       ...prepared.persistencePlans,
       agentIdempotencyPersistencePlan(this.timelineProject.id, stagedReceipt),
     ]);
-    this.#recordCompound(prepared.operations, label, prepared.commandCount);
+    this.#recordCompound(prepared.operations, label, prepared.commandCount, expectedVisualSnapshot);
     return receipt;
   }
 
@@ -983,6 +998,7 @@ export class EditorSession {
     this.#snapshotUndo.push({ before, after: project });
     this.#snapshotRedo.length = 0;
     this.#record('document-snapshot', 'Replace project document', 0);
+    this.timelineMediaCacheScope.synchronizeAssets(project.assets);
     return project;
   }
 
@@ -1022,6 +1038,7 @@ export class EditorSession {
     const project = this.#visualObjectPersistence.saveSnapshot(next, false);
     this.#visualObjects.replacePresent(project);
     this.#visualObjectRevision += 1;
+    this.timelineMediaCacheScope.synchronizeAssets(project.assets);
     return project;
   }
 
@@ -1151,6 +1168,7 @@ export class EditorSession {
     if (operation === 'document-snapshot') {
       const record = this.#snapshotUndo.at(-1);
       if (record === undefined) throw missingHistoryRecord('Undo', operation);
+      this.#assertVisualSnapshotMatches(record.after, 'Undo');
       return {
         storageKey: VISUAL_OBJECT_PROJECT_LOG_KEY,
         projectId: record.before.id,
@@ -1262,6 +1280,8 @@ export class EditorSession {
     this.#assertPersistenceReady();
     const entry = this.#redo.at(-1);
     if (entry === undefined) return;
+    if (entry.expectedVisualSnapshot !== undefined)
+      this.#assertCompoundVisualSnapshot(entry.expectedVisualSnapshot);
     const plans = entry.operations.map((operation) => this.#redoPlan(operation));
     this.#commitPersistencePlans(plans);
     this.#redo.pop();
@@ -1272,6 +1292,7 @@ export class EditorSession {
     if (operation === 'document-snapshot') {
       const record = this.#snapshotRedo.at(-1);
       if (record === undefined) throw missingHistoryRecord('Redo', operation);
+      this.#assertVisualSnapshotMatches(record.before, 'Redo');
       return {
         storageKey: VISUAL_OBJECT_PROJECT_LOG_KEY,
         projectId: record.after.id,
@@ -1388,6 +1409,31 @@ export class EditorSession {
     };
   }
 
+  #assertVisualSnapshotMatches(expected: JoyProjectV1, direction: 'Undo' | 'Redo'): void {
+    if (JSON.stringify(this.#visualObjects.present) !== JSON.stringify(expected)) {
+      throw new PersistenceError(
+        'PERSISTENCE_HISTORY_CONFLICT',
+        `${direction} conflict: the visual document changed since this history snapshot`,
+      );
+    }
+  }
+
+  #checkCompoundVisualPrecondition(expected: JoyProjectV1 | undefined): string | undefined {
+    if (expected === undefined) return undefined;
+    const snapshot = JSON.stringify(expected);
+    this.#assertCompoundVisualSnapshot(snapshot);
+    return snapshot;
+  }
+
+  #assertCompoundVisualSnapshot(snapshot: string): void {
+    if (JSON.stringify(this.#visualObjects.present) !== snapshot) {
+      throw new PersistenceError(
+        'PERSISTENCE_HISTORY_CONFLICT',
+        'compound conflict: the visual document does not match the expected snapshot',
+      );
+    }
+  }
+
   #projectRevisionAfter(operations: readonly EditorOperation[]): ProjectRevisionId {
     return encodeProjectRevision(
       this.timelineProject.id,
@@ -1445,6 +1491,7 @@ export class EditorSession {
     if (plans.length === 1 && !plans[0]!.requiresJournal) {
       plans[0]!.persist();
       plans[0]!.commit();
+      this.timelineMediaCacheScope.synchronizeAssets(this.#visualObjects.present.assets);
       return;
     }
 
@@ -1498,6 +1545,7 @@ export class EditorSession {
 
     for (const plan of plans) plan.commit();
     bestEffortRemove(this.#storage, this.#compoundJournalKey);
+    this.timelineMediaCacheScope.synchronizeAssets(this.#visualObjects.present.assets);
   }
 
   #record(operation: EditorOperation, label: string, commandCount: number): void {
@@ -1508,8 +1556,15 @@ export class EditorSession {
     operations: readonly EditorOperation[],
     label: string,
     commandCount: number,
+    expectedVisualSnapshot?: string,
   ): void {
-    this.#undo.push({ operations, label, commandCount, sequence: ++this.#sequence });
+    this.#undo.push({
+      operations,
+      label,
+      commandCount,
+      sequence: ++this.#sequence,
+      ...(expectedVisualSnapshot === undefined ? {} : { expectedVisualSnapshot }),
+    });
     // Every per-bus redo stack is cleared, not just the one that was dispatched.
     // Clearing only the unified stack leaves the others holding records no
     // history entry refers to any more — harmless today because they sit below

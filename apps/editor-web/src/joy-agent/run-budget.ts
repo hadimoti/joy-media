@@ -366,3 +366,189 @@ function isSafeNonNegativeInteger(value: unknown): value is number {
 function isSafePositiveInteger(value: unknown): value is number {
   return isSafeNonNegativeInteger(value) && value > 0;
 }
+
+export interface JoyAgentRunFence {
+  readonly runId: string;
+  readonly expectedRevision: string;
+  readonly allowedStates: readonly ('running' | 'queued' | 'ready' | 'prepared')[];
+}
+
+export function isJoyAgentRunFenceValid(
+  fence: JoyAgentRunFence,
+  actual: {
+    readonly runId: string;
+    readonly revision: string;
+    readonly jobState: string;
+    readonly aborted?: boolean;
+  },
+): boolean {
+  return (
+    actual.aborted !== true &&
+    actual.runId === fence.runId &&
+    actual.revision === fence.expectedRevision &&
+    fence.allowedStates.includes(actual.jobState as JoyAgentRunFence['allowedStates'][number])
+  );
+}
+
+export function remainingJoyAgentRunBudgetMs(
+  state: JoyAgentRunBudgetStateV1,
+  atMs: number,
+): number {
+  const parsed = parseJoyAgentRunBudgetState(state);
+  if (!isSafeNonNegativeInteger(atMs) || atMs < parsed.lastDecisionAtMs) {
+    throw new Error('JOY_AGENT_INVALID_RUN_BUDGET');
+  }
+  if (parsed.cancellation !== undefined) return 0;
+  return Math.max(0, parsed.deadlineAtMs - atMs);
+}
+
+export function computeEffectiveStageDeadlineMs(
+  state: JoyAgentRunBudgetStateV1,
+  stageLimitMs: number,
+  atMs: number,
+): number {
+  const remaining = remainingJoyAgentRunBudgetMs(state, atMs);
+  if (!Number.isFinite(stageLimitMs) || stageLimitMs <= 0) return remaining;
+  return Math.max(0, Math.min(Math.floor(stageLimitMs), remaining));
+}
+
+export type JoyAgentSlotReservationDecision =
+  | {
+      readonly kind: 'continue';
+      readonly grantedSlots: number;
+      readonly remainingMs: number;
+      readonly state: JoyAgentRunBudgetStateV1;
+    }
+  | {
+      readonly kind: 'cancel';
+      readonly reason: JoyAgentRunBudgetCancellationReason;
+      readonly errorCode: 'BUDGET_EXHAUSTED' | 'TOOL_CALL_LIMIT_EXCEEDED';
+      readonly grantedSlots: 0;
+      readonly remainingMs: number;
+      readonly state: JoyAgentRunBudgetStateV1;
+    };
+
+/**
+ * Atomically reserve `count` tool slots before dispatching any handler in a
+ * parallel or batched turn. Rejects all requested slots if remaining budget
+ * cannot cover `count`.
+ */
+export function reserveJoyAgentRunBudgetToolSlots(
+  state: unknown,
+  count: number,
+  atMs: number,
+): JoyAgentSlotReservationDecision {
+  const parsedState = parseJoyAgentRunBudgetState(state);
+  if (!isSafePositiveInteger(atMs < 0 ? -1 : atMs) && !isSafeNonNegativeInteger(atMs)) {
+    throw new Error('JOY_AGENT_INVALID_RUN_BUDGET');
+  }
+  if (!isSafePositiveInteger(count) || atMs < parsedState.lastDecisionAtMs) {
+    throw new Error('JOY_AGENT_INVALID_RUN_BUDGET');
+  }
+  if (parsedState.cancellation !== undefined) {
+    return {
+      kind: 'cancel',
+      reason: parsedState.cancellation.reason,
+      errorCode: 'BUDGET_EXHAUSTED',
+      grantedSlots: 0,
+      remainingMs: 0,
+      state: parsedState,
+    };
+  }
+  if (atMs >= parsedState.deadlineAtMs) {
+    const expired = cancel(parsedState, 'wall-time-exhausted', parsedState.deadlineAtMs);
+    return {
+      kind: 'cancel',
+      reason: 'wall-time-exhausted',
+      errorCode: 'BUDGET_EXHAUSTED',
+      grantedSlots: 0,
+      remainingMs: 0,
+      state: expired.state,
+    };
+  }
+  const remainingMs = Math.max(0, parsedState.deadlineAtMs - atMs);
+  if (parsedState.usage.toolSteps + count > parsedState.budget.maxToolSteps) {
+    const exhausted = createState(
+      parsedState.budget,
+      parsedState.startedAtMs,
+      parsedState.deadlineAtMs,
+      atMs,
+      { ...parsedState.usage, toolSteps: parsedState.budget.maxToolSteps },
+      { reason: 'tool-steps-exhausted', atMs },
+    );
+    return {
+      kind: 'cancel',
+      reason: 'tool-steps-exhausted',
+      errorCode: 'TOOL_CALL_LIMIT_EXCEEDED',
+      grantedSlots: 0,
+      remainingMs,
+      state: exhausted,
+    };
+  }
+  const nextState = createState(
+    parsedState.budget,
+    parsedState.startedAtMs,
+    parsedState.deadlineAtMs,
+    atMs,
+    { ...parsedState.usage, toolSteps: parsedState.usage.toolSteps + count },
+  );
+  return {
+    kind: 'continue',
+    grantedSlots: count,
+    remainingMs,
+    state: nextState,
+  };
+}
+
+export class JoyAgentRunBudgetExhaustedError extends Error {
+  readonly code: 'BUDGET_EXHAUSTED' | 'TOOL_CALL_LIMIT_EXCEEDED';
+  readonly reason: JoyAgentRunBudgetCancellationReason;
+
+  constructor(
+    code: 'BUDGET_EXHAUSTED' | 'TOOL_CALL_LIMIT_EXCEEDED',
+    reason: JoyAgentRunBudgetCancellationReason,
+  ) {
+    super(`${code}: ${reason}`);
+    this.name = 'JoyAgentRunBudgetExhaustedError';
+    this.code = code;
+    this.reason = reason;
+  }
+}
+
+export function createJoyAgentRunBudgetLedger(
+  budget: JoyAgentRunBudgetV1,
+  startedAtMs: number,
+  now: () => number = () => Date.now(),
+) {
+  let current = createJoyAgentRunBudgetState(budget, startedAtMs);
+  const monotonicAt = (): number => Math.max(current.lastDecisionAtMs, Math.floor(now()));
+  return {
+    get state(): JoyAgentRunBudgetStateV1 {
+      return current;
+    },
+    remainingMs(): number {
+      return remainingJoyAgentRunBudgetMs(current, monotonicAt());
+    },
+    effectiveStageDeadlineMs(stageLimitMs: number): number {
+      return computeEffectiveStageDeadlineMs(current, stageLimitMs, monotonicAt());
+    },
+    reserveToolSlots(count = 1, stageLimitMs?: number): { readonly remainingMs: number; readonly stageDeadlineMs: number } {
+      const atMs = monotonicAt();
+      const decision = reserveJoyAgentRunBudgetToolSlots(current, count, atMs);
+      current = decision.state;
+      if (decision.kind === 'cancel') {
+        throw new JoyAgentRunBudgetExhaustedError(decision.errorCode, decision.reason);
+      }
+      const stageDeadlineMs =
+        stageLimitMs === undefined || !Number.isFinite(stageLimitMs) || stageLimitMs <= 0
+          ? decision.remainingMs
+          : Math.max(1, Math.min(Math.floor(stageLimitMs), decision.remainingMs));
+      return { remainingMs: decision.remainingMs, stageDeadlineMs };
+    },
+    cancel(): JoyAgentRunBudgetStateV1 {
+      const decision = consumeJoyAgentRunBudget(current, { kind: 'cancel', atMs: monotonicAt() });
+      current = decision.state;
+      return current;
+    },
+  };
+}

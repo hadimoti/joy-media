@@ -1,5 +1,12 @@
 import type { MaskJobPayload, MaskProvider, MaskSelectionMode } from '@joy-media/job-protocol';
 import type { JoyProjectV1, JsonValue } from '@joy-media/project-schema';
+import type {
+  NormalizedPoint2D,
+  PlanarQuad,
+  PortraitMatteTier,
+  TrackFrameStatus,
+  TrackingDirection,
+} from '@joy-media/visual-effects';
 
 export const MASKING_PLUGIN_KEY = 'joy.masking';
 export const VIDEO_MASK_SOURCE_PLUGIN_KEY = 'joy.videoMaskSource';
@@ -22,8 +29,33 @@ export interface MaskJobState {
   readonly resultAssetId?: string;
 }
 
+export interface MotionTrackKeyframeEntry {
+  readonly frameIndex: number;
+  readonly timeUs: number;
+  readonly x: number;
+  readonly y: number;
+  readonly scaleX?: number;
+  readonly scaleY?: number;
+  readonly rotationDeg?: number;
+  readonly confidence: number;
+  readonly status: TrackFrameStatus;
+  readonly outOfFrame: boolean;
+}
+
+export interface LocalMotionTrackSettings {
+  readonly mode: 'point' | 'planar';
+  readonly direction: TrackingDirection;
+  readonly status: 'idle' | 'running' | 'completed' | 'canceled' | 'failed';
+  readonly seedPoint?: NormalizedPoint2D;
+  readonly seedQuad?: PlanarQuad;
+  readonly keyframes?: readonly MotionTrackKeyframeEntry[];
+  readonly error?: string;
+}
+
 export interface MaskSettings extends MaskJobPayload {
   readonly lastJob?: MaskJobState;
+  readonly qualityTier?: PortraitMatteTier;
+  readonly motionTrack?: LocalMotionTrackSettings;
 }
 
 export function defaultMaskSettings(kind: MaskTarget['kind']): MaskSettings {
@@ -101,6 +133,10 @@ export function readMaskSettings(
   const lastState = oneOf(lastJob?.state, ['queued', 'leased', 'completed', 'failed', 'canceled'])
     ? (lastJob!.state as MaskJobState['state'])
     : undefined;
+  const qualityTier = oneOf(raw.qualityTier, ['fast', 'balanced', 'quality'])
+    ? (raw.qualityTier as PortraitMatteTier)
+    : undefined;
+  const motionTrack = parseMotionTrack(raw.motionTrack);
   return {
     schemaVersion: 1,
     provider,
@@ -130,6 +166,8 @@ export function readMaskSettings(
     output: oneOf(raw.output, ['matte', 'cutout'])
       ? (raw.output as 'matte' | 'cutout')
       : defaults.output,
+    ...(qualityTier === undefined ? {} : { qualityTier }),
+    ...(motionTrack === undefined ? {} : { motionTrack }),
     ...(kind === 'video'
       ? {
           video: {
@@ -216,7 +254,7 @@ export function maskJobPayload(
   settings: MaskSettings,
   output = settings.output,
   playheadUs?: number,
-): MaskJobPayload {
+): MaskJobPayload & { readonly qualityTier?: PortraitMatteTier } {
   return {
     schemaVersion: 1,
     provider: settings.provider,
@@ -229,6 +267,7 @@ export function maskJobPayload(
     edge: settings.edge,
     invert: settings.invert,
     output,
+    ...(settings.qualityTier === undefined ? {} : { qualityTier: settings.qualityTier }),
     ...(settings.video === undefined ? {} : { video: settings.video }),
   };
 }
@@ -249,4 +288,83 @@ function oneOf(value: unknown, choices: readonly string[]): value is string {
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
+}
+
+function parsePoint2D(value: unknown): NormalizedPoint2D | undefined {
+  const rec = record(value);
+  if (rec === undefined || !number(rec.x) || !number(rec.y)) return undefined;
+  return { x: clamp(rec.x, 0, 1), y: clamp(rec.y, 0, 1) };
+}
+
+function parsePlanarQuad(value: unknown): PlanarQuad | undefined {
+  const rec = record(value);
+  if (rec === undefined) return undefined;
+  const topLeft = parsePoint2D(rec.topLeft);
+  const topRight = parsePoint2D(rec.topRight);
+  const bottomRight = parsePoint2D(rec.bottomRight);
+  const bottomLeft = parsePoint2D(rec.bottomLeft);
+  if (!topLeft || !topRight || !bottomRight || !bottomLeft) return undefined;
+  return { topLeft, topRight, bottomRight, bottomLeft };
+}
+
+function parseMotionTrack(value: unknown): LocalMotionTrackSettings | undefined {
+  const rec = record(value);
+  if (rec === undefined) return undefined;
+  const mode = rec.mode === 'planar' ? 'planar' : rec.mode === 'point' ? 'point' : undefined;
+  if (mode === undefined) return undefined;
+  const direction = oneOf(rec.direction, ['forward', 'backward', 'both'])
+    ? (rec.direction as TrackingDirection)
+    : 'forward';
+  const status = oneOf(rec.status, ['idle', 'running', 'completed', 'canceled', 'failed'])
+    ? (rec.status as LocalMotionTrackSettings['status'])
+    : 'idle';
+  const seedPoint = parsePoint2D(rec.seedPoint);
+  const seedQuad = parsePlanarQuad(rec.seedQuad);
+  const keyframes = Array.isArray(rec.keyframes)
+    ? rec.keyframes.flatMap((entry): MotionTrackKeyframeEntry[] => {
+        const kf = record(entry);
+        if (
+          kf === undefined ||
+          !number(kf.frameIndex) ||
+          !number(kf.timeUs) ||
+          !number(kf.x) ||
+          !number(kf.y) ||
+          !number(kf.confidence)
+        ) {
+          return [];
+        }
+        const kfStatus = oneOf(kf.status, [
+          'tracked',
+          'low-confidence',
+          'out-of-frame',
+          'occluded',
+          'canceled',
+        ])
+          ? (kf.status as TrackFrameStatus)
+          : 'tracked';
+        return [
+          {
+            frameIndex: Math.max(0, Math.round(kf.frameIndex)),
+            timeUs: Math.max(0, Math.round(kf.timeUs)),
+            x: clamp(kf.x, 0, 1),
+            y: clamp(kf.y, 0, 1),
+            ...(number(kf.scaleX) ? { scaleX: kf.scaleX } : {}),
+            ...(number(kf.scaleY) ? { scaleY: kf.scaleY } : {}),
+            ...(number(kf.rotationDeg) ? { rotationDeg: kf.rotationDeg } : {}),
+            confidence: clamp(kf.confidence, 0, 1),
+            status: kfStatus,
+            outOfFrame: kf.outOfFrame === true,
+          },
+        ];
+      })
+    : undefined;
+  return {
+    mode,
+    direction,
+    status,
+    ...(seedPoint === undefined ? {} : { seedPoint }),
+    ...(seedQuad === undefined ? {} : { seedQuad }),
+    ...(keyframes === undefined ? {} : { keyframes: keyframes.slice(0, 10_000) }),
+    ...(typeof rec.error === 'string' ? { error: rec.error.slice(0, 500) } : {}),
+  };
 }

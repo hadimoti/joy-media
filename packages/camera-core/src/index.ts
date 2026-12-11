@@ -22,3 +22,33 @@ export {
   resolveObjectTransformThroughCameraWithExpressions,
   worldDepth,
 } from './scene.js';
+
+export type {
+  CameraProjectionInput,
+  CameraKeyframe3D,
+  SceneCameraClipTiming,
+  EvaluatedCameraRig3D,
+  ProjectedWorldPoint3D,
+} from './scene3d-camera.js';
+export {
+  DEFAULT_CAMERA_SENSOR_HEIGHT_MM,
+  focalLengthMmToVerticalFovDeg,
+  verticalFovDegToFocalLengthMm,
+  buildPerspectiveProjectionMatrix,
+  buildOrthographicProjectionMatrix,
+  resolveEffectiveVerticalFovDeg,
+  buildCameraProjectionMatrix,
+  buildLookAtWorldMatrix,
+  lookAtRotationEulerXyz,
+  orbitCameraPose,
+  eulerXyzToQuat,
+  quatToEulerXyz,
+  trsToColumnMajorMat4,
+  mulMat4,
+  invertMat4,
+  buildCameraAnimationClip,
+  upsertSceneCameraKeyframe,
+  evaluateSceneCameraRigAtSeconds,
+  evaluateSceneCameraRigAtRationalFrame,
+  projectWorldPoint,
+} from './scene3d-camera.js';

@@ -1,5 +1,12 @@
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
+import type { CanvasWorkflowBoard } from './canvas.js';
+import { detectCanvasStaleness, executeCanvasWorkflow } from './canvas.js';
 import type { JoyWorkflow, WorkflowEdge, WorkflowNode } from './definition.js';
 import { WORKFLOW_FORMAT_VERSION } from './definition.js';
 import type { NodeHandler, RunCheckpoint } from './runtime.js';
@@ -335,6 +342,45 @@ describe('executeWorkflow', () => {
     ).toThrow(WorkflowEngineError);
   });
 
+  it('rejects malformed success records before resume can skip completed workflow work', () => {
+    const wf = workflow([node('a'), node('b')], [{ from: 'a', to: 'b' }]);
+    let calls = 0;
+    const handlers = {
+      't.a': () => {
+        calls += 1;
+        return { ok: true as const, output: 'saved-result' };
+      },
+      't.b': ok(() => 'finished'),
+    };
+    const first = executeWorkflow({
+      workflow: wf,
+      runId: 'run-checkpoint',
+      projectRevision: 'rev-1',
+      workflowInputs: null,
+      handlers,
+    });
+    const malformedNodes: Record<string, unknown> = { ...first.checkpoint.nodes };
+    const savedA = { ...(malformedNodes['a'] as Record<string, unknown>) };
+    delete savedA['output'];
+    malformedNodes['a'] = savedA;
+    const malformed = {
+      ...first.checkpoint,
+      nodes: { ...malformedNodes, ghost: malformedNodes['a'] },
+    } as RunCheckpoint;
+
+    expect(() =>
+      executeWorkflow({
+        workflow: wf,
+        runId: 'run-checkpoint',
+        projectRevision: 'rev-1',
+        workflowInputs: null,
+        handlers,
+        resumeFrom: malformed,
+      }),
+    ).toThrow(WorkflowEngineError);
+    expect(calls).toBe(1);
+  });
+
   it('rejects invalid workflows and missing handlers with coded errors', () => {
     const cyclic = workflow(
       [node('a'), node('b')],
@@ -398,5 +444,251 @@ describe('executeWorkflow', () => {
     });
     expect(resumed.checkpoint.state).toBe('succeeded');
     expect(resumed.reusedNodeIds).toEqual(['a']);
+  });
+});
+
+describe('canvas workflow topological execution (CANVAS-01-T3)', () => {
+  const sampleBoard = (overrides: Partial<CanvasWorkflowBoard> = {}): CanvasWorkflowBoard => ({
+    id: 'board-storyboard-flow',
+    name: 'Episode 1 Storyboard',
+    nodes: [
+      {
+        id: 'note-beat',
+        kind: 'note',
+        title: 'Opening Beat',
+        body: 'شروع با شخصیت اصلی',
+        version: 1,
+      },
+      {
+        id: 'text-prompt',
+        kind: 'text',
+        title: 'VO Line',
+        body: 'Welcome to the studio',
+        version: 1,
+      },
+      {
+        id: 'still-ref',
+        kind: 'reference-image',
+        title: 'Hero Still',
+        version: 1,
+        assetId: 'asset-hero',
+        characterId: 'char-hero',
+        characterAttribution: { sourceAssetId: 'asset-hero', author: 'Studio Art', license: 'owned' },
+      },
+      {
+        id: 'audio-bed',
+        kind: 'audio',
+        title: 'Ambient Bed',
+        version: 1,
+        assetId: 'asset-audio',
+      },
+      {
+        id: 'video-plate',
+        kind: 'video',
+        title: 'Motion Plate',
+        version: 1,
+        assetId: 'asset-video',
+      },
+      {
+        id: 'shot-1',
+        kind: 'shot',
+        title: 'Shot 1',
+        version: 1,
+        timeRef: { startUs: 0, durationUs: 2_000_000, durationRational: { num: 2, den: 1 } },
+      },
+      {
+        id: 'cut-1',
+        kind: 'timeline-cut',
+        title: 'Timeline Cut 1',
+        version: 1,
+        timeRef: { startUs: 0, durationUs: 2_000_000, trackId: 'track-0', clipId: 'clip-1' },
+      },
+    ],
+    edges: [
+      { id: 'e1', fromNodeId: 'note-beat', toNodeId: 'still-ref', relation: 'note-to-reference', syncedUpstreamVersion: 1 },
+      { id: 'e2', fromNodeId: 'still-ref', toNodeId: 'shot-1', relation: 'reference-to-shot', syncedUpstreamVersion: 1 },
+      { id: 'e3', fromNodeId: 'text-prompt', toNodeId: 'shot-1', relation: 'text-to-shot', syncedUpstreamVersion: 1 },
+      { id: 'e4', fromNodeId: 'audio-bed', toNodeId: 'shot-1', relation: 'audio-to-shot', syncedUpstreamVersion: 1 },
+      { id: 'e5', fromNodeId: 'video-plate', toNodeId: 'shot-1', relation: 'video-to-shot', syncedUpstreamVersion: 1 },
+      { id: 'e6', fromNodeId: 'shot-1', toNodeId: 'cut-1', relation: 'shot-to-cut', syncedUpstreamVersion: 1 },
+    ],
+    ...overrides,
+  });
+
+  it('executes connected text/still/video/audio/shot/cut nodes topologically with deterministic offline receipts', () => {
+    const first = executeCanvasWorkflow({
+      board: sampleBoard(),
+      runId: 'canvas-run-1',
+      projectRevision: 'rev-10',
+    });
+    const second = executeCanvasWorkflow({
+      board: sampleBoard(),
+      runId: 'canvas-run-1',
+      projectRevision: 'rev-10',
+    });
+
+    expect(first.checkpoint.state).toBe('succeeded');
+    expect(first.staleness.hasStale).toBe(false);
+    expect(first.receipt.offline).toBe(true);
+    expect(first.receipt.order.indexOf('note-beat')).toBeLessThan(
+      first.receipt.order.indexOf('still-ref'),
+    );
+    expect(first.receipt.order.indexOf('still-ref')).toBeLessThan(
+      first.receipt.order.indexOf('shot-1'),
+    );
+    expect(first.receipt.order.indexOf('shot-1')).toBeLessThan(
+      first.receipt.order.indexOf('cut-1'),
+    );
+    expect(first.receipt.timelineCuts).toEqual([
+      {
+        nodeId: 'cut-1',
+        title: 'Timeline Cut 1',
+        timeRef: { startUs: 0, durationUs: 2_000_000, trackId: 'track-0', clipId: 'clip-1' },
+        upstreamInputs: ['shot-1'],
+      },
+    ]);
+    expect(first.receipt.characterAttribution).toEqual([
+      {
+        nodeId: 'still-ref',
+        characterId: 'char-hero',
+        assetId: 'asset-hero',
+        attribution: { sourceAssetId: 'asset-hero', author: 'Studio Art', license: 'owned' },
+      },
+    ]);
+    expect(first.receipt.receiptDigest).toMatch(/^[a-f0-9]{64}$/u);
+    expect(first.receipt.receiptDigest).toBe(second.receipt.receiptDigest);
+  });
+
+  it('detects stale inputs across edges, refuses stale execution when requested, and re-runs only affected downstream nodes on resume', () => {
+    const clean = executeCanvasWorkflow({
+      board: sampleBoard(),
+      runId: 'canvas-run-stale',
+      projectRevision: 'rev-1',
+    });
+
+    const editedBoard = sampleBoard({
+      nodes: sampleBoard().nodes.map((node) =>
+        node.id === 'note-beat' ? { ...node, body: 'Updated beat', version: 2 } : node,
+      ),
+    });
+
+    const staleness = detectCanvasStaleness(editedBoard);
+    expect(staleness.hasStale).toBe(true);
+    expect(staleness.edges['e1']).toMatchObject({
+      stale: true,
+      upstreamVersion: 2,
+      syncedUpstreamVersion: 1,
+    });
+    expect(staleness.nodes['still-ref']?.stale).toBe(true);
+    expect(staleness.nodes['still-ref']?.directStale).toBe(true);
+    expect(staleness.nodes['shot-1']?.stale).toBe(true);
+    expect(staleness.nodes['shot-1']?.transitiveStale).toBe(true);
+    expect(staleness.nodes['cut-1']?.stale).toBe(true);
+    expect(staleness.nodes['audio-bed']?.stale).toBe(false);
+
+    expect(() =>
+      executeCanvasWorkflow({
+        board: editedBoard,
+        runId: 'canvas-run-stale',
+        projectRevision: 'rev-1',
+        failOnStale: true,
+      }),
+    ).toThrow(/stale downstream nodes/i);
+
+    const resumed = executeCanvasWorkflow({
+      board: editedBoard,
+      runId: 'canvas-run-stale',
+      projectRevision: 'rev-1',
+      resumeFrom: clean.checkpoint,
+    });
+    expect(resumed.receipt.reusedNodeIds).toEqual(
+      expect.arrayContaining(['text-prompt', 'audio-bed', 'video-plate']),
+    );
+    expect(resumed.receipt.executedNodeIds).toEqual(
+      expect.arrayContaining(['note-beat', 'still-ref', 'shot-1', 'cut-1']),
+    );
+    expect(resumed.receipt.staleNodeIds).toEqual(['still-ref', 'shot-1', 'cut-1']);
+  });
+
+  it('refuses cyclic graphs, self-edges, missing endpoints, and incompatible edge directions', () => {
+    expect(() =>
+      executeCanvasWorkflow({
+        board: sampleBoard({
+          edges: [
+            ...sampleBoard().edges,
+            { id: 'cycle', fromNodeId: 'shot-1', toNodeId: 'shot-1', relation: 'shot-to-cut', syncedUpstreamVersion: 1 },
+          ],
+        }),
+        runId: 'bad-self',
+        projectRevision: 'rev-1',
+      }),
+    ).toThrow(/self-edge/i);
+
+    expect(() =>
+      executeCanvasWorkflow({
+        board: sampleBoard({
+          nodes: [
+            { id: 's1', kind: 'shot', title: 'S1', version: 1 },
+            { id: 's2', kind: 'shot', title: 'S2', version: 1 },
+          ],
+          edges: [
+            { id: 'c1', fromNodeId: 's1', toNodeId: 's2', relation: 'shot-to-cut', syncedUpstreamVersion: 1 },
+            { id: 'c2', fromNodeId: 's2', toNodeId: 's1', relation: 'shot-to-cut', syncedUpstreamVersion: 1 },
+          ],
+        }),
+        runId: 'bad-cycle',
+        projectRevision: 'rev-1',
+      }),
+    ).toThrow(/cycle/i);
+
+    expect(() =>
+      executeCanvasWorkflow({
+        board: sampleBoard({
+          edges: [
+            { id: 'bad-dir', fromNodeId: 'cut-1', toNodeId: 'note-beat', relation: 'dependency', syncedUpstreamVersion: 1 },
+          ],
+        }),
+        runId: 'bad-dir',
+        projectRevision: 'rev-1',
+      }),
+    ).toThrow(/incompatible edge/i);
+  });
+
+  it('executes canvas-validate and canvas-run through the workflow CLI binary', () => {
+    const packageDir = join(dirname(fileURLToPath(import.meta.url)), '..');
+    const bin = join(packageDir, 'bin', 'joy-workflow.mjs');
+    const built = existsSync(join(packageDir, 'dist', 'canvas.js'));
+    if (!built) return;
+
+    const dir = mkdtempSync(join(tmpdir(), 'joy-canvas-cli-'));
+    try {
+      const boardPath = join(dir, 'canvas.json');
+      const outDir = join(dir, 'out');
+      writeFileSync(boardPath, JSON.stringify(sampleBoard()));
+
+      const validated = spawnSync(process.execPath, [bin, 'canvas-validate', boardPath], {
+        encoding: 'utf8',
+      });
+      expect(validated.status).toBe(0);
+      expect(JSON.parse(validated.stdout)).toMatchObject({
+        ok: true,
+        boardId: 'board-storyboard-flow',
+      });
+
+      const ran = spawnSync(
+        process.execPath,
+        [bin, 'canvas-run', boardPath, '--out', outDir, '--run-id', 'cli-canvas-1'],
+        { encoding: 'utf8' },
+      );
+      expect(ran.status).toBe(0);
+      const outReceipt = JSON.parse(readFileSync(join(outDir, 'canvas-receipt.json'), 'utf8')) as {
+        offline: boolean;
+        receiptDigest: string;
+      };
+      expect(outReceipt.offline).toBe(true);
+      expect(outReceipt.receiptDigest).toMatch(/^[a-f0-9]{64}$/u);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

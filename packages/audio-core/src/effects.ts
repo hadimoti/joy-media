@@ -194,6 +194,66 @@ export function applyLimiter(
   return result;
 }
 
+/**
+ * Linked, instant-attack sample-peak limiter. The envelope persists between
+ * calls, so an explicitly selected master can process consecutive mix blocks.
+ * `ceiling` is in dBFS; this does not measure or limit intersample true peaks.
+ * Callers must supply finite PCM and ceiling, a finite nonnegative release in
+ * microseconds, and a finite positive sample rate.
+ */
+export class StereoPeakLimiter {
+  readonly #ceilingLinear: number;
+  readonly #releaseCoeff: number;
+  #envelope = 1;
+
+  constructor(ceiling: number, releaseUs: number, sampleRate: number) {
+    this.#ceilingLinear = Math.pow(10, ceiling / 20);
+    this.#releaseCoeff = Math.exp(-1 / ((releaseUs * sampleRate) / 1_000_000));
+  }
+
+  /** Returns new channels, applying one envelope to both inputs. */
+  process(left: Float32Array, right: Float32Array): [Float32Array, Float32Array] {
+    const outLeft = new Float32Array(left.length);
+    const outRight = new Float32Array(right.length);
+    this.processInto(left, right, outLeft, outRight);
+    return [outLeft, outRight];
+  }
+
+  /**
+   * Process into caller-owned output channels without allocating sample buffers.
+   * Outputs must not overlap either input or each other, and their lengths must
+   * match the corresponding inputs.
+   */
+  processInto(
+    left: Float32Array,
+    right: Float32Array,
+    outLeft: Float32Array,
+    outRight: Float32Array,
+  ): void {
+    if (outLeft.length !== left.length || outRight.length !== right.length)
+      throw new RangeError('limiter output lengths must match input lengths');
+    for (let i = 0; i < Math.max(left.length, right.length); i++) {
+      const peak = Math.max(Math.abs(left[i] ?? 0), Math.abs(right[i] ?? 0));
+      if (peak > this.#ceilingLinear)
+        this.#envelope = Math.min(this.#envelope, this.#ceilingLinear / peak);
+      if (i < left.length) outLeft[i] = left[i]! * this.#envelope;
+      if (i < right.length) outRight[i] = right[i]! * this.#envelope;
+      this.#envelope = this.#releaseCoeff * this.#envelope + (1 - this.#releaseCoeff);
+    }
+  }
+}
+
+/** Apply the same limiter envelope to both source channels to preserve their balance. */
+export function applyStereoLimiter(
+  left: Float32Array,
+  right: Float32Array,
+  ceiling: number,
+  releaseUs: number,
+  sampleRate: number,
+): [Float32Array, Float32Array] {
+  return new StereoPeakLimiter(ceiling, releaseUs, sampleRate).process(left, right);
+}
+
 export interface GateConfig {
   readonly threshold: number;
   readonly attackUs: number;

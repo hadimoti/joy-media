@@ -4,6 +4,8 @@ import {
   isAllowedIpcRequest,
   isApprovedProjectHeadChannel,
   isJoyCodeSessionChannel,
+  PAIRED_TITLE_CHANNEL,
+  SAVED_FOLDER_ORIGINAL_CHANNEL,
 } from '../ipc.js';
 import type { IpcChannel, IpcRequest } from '../ipc.js';
 import type { DerivativeKind, OpaqueFileRef } from '../file-boundary.js';
@@ -20,6 +22,14 @@ import type {
 } from '../store/local-database.js';
 import type { AssetLibraryDriveType } from '../store/asset-library-drive.js';
 import { EMPTY_ASSET_LIBRARY_COUNTS } from '../store/asset-library-counts.js';
+import {
+  ASSET_LIBRARY_IDENTITY_UNAVAILABLE,
+  ASSET_LIBRARY_IDENTITY_UNSUPPORTED,
+  ASSET_LIBRARY_ROOT_CHANGED,
+  readAssetLibraryCatalog,
+  readVerifiedAssetLibraryOriginal,
+  type AssetLibraryCatalogWitnesses,
+} from '../store/asset-library.js';
 import { LEGACY_PROVIDER_IDS } from '../store/migrations.js';
 import {
   clearAgentSlotsForProfile,
@@ -40,7 +50,6 @@ import type {
 } from './oauth/sign-in.js';
 import type { SignInAttemptContext, SignInAttempts } from './oauth/sign-in-attempts.js';
 import type { GenerationJobs } from './generation-jobs.js';
-import type { GenerationJobKind } from '../store/generation-job-store.js';
 import type { GenerationJobRecord } from '../store/generation-job-store.js';
 import { MEDIA_CHANNELS, type MediaChannel, type MediaResult } from './media-channel.js';
 import {
@@ -52,15 +61,25 @@ import {
   type AgentSlotId,
   type AgentSlotResult,
 } from '@joy-media/provider-sdk';
-import { evaluateEndpoint, normalizeBaseUrl } from '@joy-media/provider-sdk';
+import {
+  evaluateEndpoint,
+  normalizeBaseUrl,
+  redactDiagnosticText,
+  type SecretStore,
+} from '@joy-media/provider-sdk';
 import {
   isJoyCodeProjectSessionContract,
   validateJoyCodeProjectSessionRecord,
 } from '@joy-media/project-persistence';
-import type { SecretStore } from '@joy-media/provider-sdk';
+import {
+  clearElectronSecretRevocation,
+  recordElectronSecretRevocation,
+} from './secrets/electron-secret-store.js';
 import {
   endpointBindingDigest,
+  OPENAI_COMPATIBLE_SPEECH_VOICES,
   publicEndpointConfirmed,
+  type OpenAiCompatibleSpeechVoice,
   type ProviderBroker,
   type ProviderDraft,
 } from './providers/provider-broker.js';
@@ -99,6 +118,7 @@ export interface IpcHandlerDeps {
     directory: string,
   ) => Promise<AssetLibraryDriveType> | AssetLibraryDriveType;
   readonly localDatabase: LocalDatabase;
+  readonly assetLibraryWitnesses?: AssetLibraryCatalogWitnesses;
   readonly probeMedia: ProbeMedia;
   readonly secretStore: SecretStore;
   /** Every provider call goes through the broker (providers/provider-broker.ts). */
@@ -117,6 +137,11 @@ export interface IpcHandlerDeps {
   readonly signInAttempts?: Pick<SignInAttempts, 'start' | 'cancel' | 'reopen'>;
   /** Revokes a ChatGPT refresh token. Credentials stay in the main process. */
   readonly providerSignOut?: (record: ChatGptTokenRecord) => Promise<void>;
+  /** Optional provider session revocation hook for non-ChatGPT OAuth/CLI/session profiles. */
+  readonly revokeProviderSession?: (
+    profile: ProviderProfile,
+    rawSecret: string | null,
+  ) => Promise<void>;
   readonly handleWindowControl?: (
     action: 'minimize' | 'maximize' | 'fullscreen' | 'close' | 'is-maximized',
   ) => Promise<boolean | void> | boolean | void;
@@ -130,6 +155,7 @@ export interface IpcResult {
   readonly ok: boolean;
   readonly data?: unknown;
   readonly error?: string;
+  readonly code?: 'GENERATION_APPROVAL_UNAVAILABLE';
 }
 
 interface IpcHandlerContext {
@@ -155,6 +181,7 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
   const now = deps.now ?? (() => new Date().toISOString());
   const newId = deps.newId ?? (() => crypto.randomUUID());
   const agentRequests = deps.agentRequests ?? new AgentRequestRegistry();
+  const providerSpeechRequests = new Map<string, AbortController>();
 
   /** The kind of drive a folder is on, asked for gently: a failure means "unknown",
    * never a broken settings dialog. */
@@ -183,11 +210,16 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
   /** The library's settings plus the kind of drive it sits on. */
   const librarySettings = async (): Promise<AssetLibrarySettings> => {
     const info = deps.localDatabase.getAssetLibraryInfo();
-    return { ...info, driveType: await driveTypeOf(info.directory) };
+    return {
+      ...info,
+      driveType: await driveTypeOf(info.directory),
+      additionalDirectories: deps.localDatabase.getAssetLibraryDirectories().slice(1),
+    };
   };
 
   const handlers: Record<IpcChannel, IpcHandler> = {
     ...mediaChannelTable(deps.mediaChannel),
+    [PAIRED_TITLE_CHANNEL]: () => ({ ok: false, error: 'Title action requires the Desktop editor frame' }),
     'desktop.storage.flush': (): IpcResult => {
       if (deps.flushStorageData === undefined)
         return { ok: false, error: 'Storage flush is not available in this build' };
@@ -337,7 +369,9 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
           return {
             ok: false,
             error:
-              error instanceof OAuthFlowError ? error.message : 'The sign-in did not complete.',
+              error instanceof OAuthFlowError
+                ? redactDiagnosticText(error.message, [], deps.secretStore)
+                : 'The sign-in did not complete.',
           };
         }
       };
@@ -349,7 +383,10 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
       } catch (error) {
         return {
           ok: false,
-          error: error instanceof OAuthFlowError ? error.message : 'The sign-in did not complete.',
+          error:
+            error instanceof OAuthFlowError
+              ? redactDiagnosticText(error.message, [], deps.secretStore)
+              : 'The sign-in did not complete.',
         };
       }
     },
@@ -420,21 +457,12 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
       );
       return { ok: true, data: updated };
     },
-    'desktop.generation.start': async (payload): Promise<IpcResult> => {
-      const request = asGenerationStartRequest(payload);
-      if (request === undefined) return { ok: false, error: 'Invalid generation request' };
-      if (deps.generationJobs === undefined) {
-        return { ok: false, error: 'Generation is not available in this build' };
-      }
-      try {
-        return {
-          ok: true,
-          data: stripGenerationFilePath(await deps.generationJobs.start(request)),
-        };
-      } catch {
-        return { ok: false, error: 'The generation job could not be started' };
-      }
-    },
+    // Renderer consent is not proof of a bound, one-time approval and cost contract.
+    'desktop.generation.start': (): IpcResult => ({
+      ok: false,
+      code: 'GENERATION_APPROVAL_UNAVAILABLE',
+      error: 'Generation is unavailable until per-request cost approval is supported. No job was started.',
+    }),
     'desktop.generation.status': (payload): IpcResult => {
       const jobId = asJobId(payload);
       if (jobId === undefined) return { ok: false, error: 'Invalid generation job id' };
@@ -586,6 +614,7 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
         await deps.secretStore.delete(existing.secretHandleId).catch(() => undefined);
       }
       // A key saved again makes the profile usable again, without waiting for a restart.
+      clearElectronSecretRevocation(deps.localDatabase, secretHandleId);
       deps.localDatabase.clearProfileCredentialUnavailable(id);
       const versionOf = (handleId: string): string => deps.localDatabase.secretVersion(handleId);
       return { ok: true, data: listedProfile(profile, isBound(profile, versionOf)) };
@@ -643,6 +672,12 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
       const existing = deps.localDatabase.getProviderProfile(id);
       if (existing === undefined) return { ok: false, error: 'Unknown provider profile id' };
       await deps.secretStore.delete(existing.secretHandleId);
+      recordElectronSecretRevocation(
+        deps.localDatabase,
+        existing.secretHandleId,
+        'CREDENTIAL_DELETED',
+        now(),
+      );
       deps.localDatabase.deleteProviderProfile(id);
       // A slot that named the profile is left without one, so it cannot run until the owner picks another.
       clearAgentSlotsForProfile(deps.localDatabase, id);
@@ -670,43 +705,77 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
       if (id === undefined) return { ok: false, error: 'Invalid profile id' };
       const existing = deps.localDatabase.getProviderProfile(id);
       if (existing === undefined) return { ok: false, error: 'Unknown provider profile id' };
-      if (existing.provider !== 'chatgpt') {
-        return { ok: false, error: 'Remote sign-out is only available for ChatGPT profiles.' };
+
+      if (existing.provider === 'chatgpt') {
+        if (deps.providerSignOut === undefined) {
+          return { ok: false, error: 'ChatGPT sign-out is not available in this build.' };
+        }
+        let record: ChatGptTokenRecord | undefined;
+        try {
+          const stored = await deps.secretStore.get(existing.secretHandleId);
+          record = stored === null ? undefined : decodeTokenRecord(stored);
+        } catch {
+          return { ok: false, error: 'The saved ChatGPT connection could not be read.' };
+        }
+        if (record === undefined) {
+          return {
+            ok: false,
+            error: 'This profile has no valid ChatGPT authorization to revoke. It remains saved.',
+          };
+        }
+        try {
+          await deps.providerSignOut(record);
+        } catch {
+          return {
+            ok: false,
+            error: 'ChatGPT could not confirm sign-out. The saved connection was kept.',
+          };
+        }
+        try {
+          await deps.secretStore.delete(existing.secretHandleId);
+          recordElectronSecretRevocation(
+            deps.localDatabase,
+            existing.secretHandleId,
+            'SESSION_REVOKED',
+            now(),
+          );
+        } catch {
+          return {
+            ok: false,
+            error: 'ChatGPT access was revoked, but the local connection could not be removed.',
+          };
+        }
+        deps.localDatabase.deleteProviderProfile(id);
+        // A slot that named the profile is left without one, so it cannot run until the owner picks another.
+        clearAgentSlotsForProfile(deps.localDatabase, id);
+        return { ok: true };
       }
-      if (deps.providerSignOut === undefined) {
-        return { ok: false, error: 'ChatGPT sign-out is not available in this build.' };
+
+      const storedSecret = await deps.secretStore.get(existing.secretHandleId).catch(() => null);
+      if (deps.revokeProviderSession !== undefined) {
+        try {
+          await deps.revokeProviderSession(existing, storedSecret);
+        } catch (error) {
+          return {
+            ok: false,
+            error: redactDiagnosticText(
+              error instanceof Error
+                ? error.message
+                : 'Provider sign-out could not be confirmed. The saved connection was kept.',
+              storedSecret ? [storedSecret] : [],
+              deps.secretStore,
+            ),
+          };
+        }
       }
-      let record: ChatGptTokenRecord | undefined;
-      try {
-        const stored = await deps.secretStore.get(existing.secretHandleId);
-        record = stored === null ? undefined : decodeTokenRecord(stored);
-      } catch {
-        return { ok: false, error: 'The saved ChatGPT connection could not be read.' };
-      }
-      if (record === undefined) {
-        return {
-          ok: false,
-          error: 'This profile has no valid ChatGPT authorization to revoke. It remains saved.',
-        };
-      }
-      try {
-        await deps.providerSignOut(record);
-      } catch {
-        return {
-          ok: false,
-          error: 'ChatGPT could not confirm sign-out. The saved connection was kept.',
-        };
-      }
-      try {
-        await deps.secretStore.delete(existing.secretHandleId);
-      } catch {
-        return {
-          ok: false,
-          error: 'ChatGPT access was revoked, but the local connection could not be removed.',
-        };
-      }
+      await deps.secretStore.delete(existing.secretHandleId);
+      recordElectronSecretRevocation(
+        deps.localDatabase,
+        existing.secretHandleId,
+        'SESSION_REVOKED',
+        now(),
+      );
       deps.localDatabase.deleteProviderProfile(id);
-      // A slot that named the profile is left without one, so it cannot run until the owner picks another.
       clearAgentSlotsForProfile(deps.localDatabase, id);
       return { ok: true };
     },
@@ -723,9 +792,55 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
       const before =
         'profileId' in source ? deps.localDatabase.getProviderProfile(source.profileId) : undefined;
       const result = await deps.providerBroker.listModels(source);
-      if (!result.ok) return { ok: false, error: result.message };
+      if (!result.ok) {
+        return { ok: false, error: redactDiagnosticText(result.message, [], deps.secretStore) };
+      }
       if (before !== undefined) keepListedModels(deps.localDatabase, before, result.data);
       return { ok: true, data: result.data };
+    },
+    'desktop.provider.speech.synthesize': async (payload): Promise<IpcResult> => {
+      const request = asConfiguredSpeechRequest(payload);
+      if (request === undefined) return { ok: false, error: 'Invalid speech request' };
+      if (providerSpeechRequests.has(request.requestId)) {
+        return { ok: false, error: 'The speech request id is already in use' };
+      }
+      const profile = deps.localDatabase.getProviderProfile(request.profileId);
+      if (profile?.provider !== 'openai-compatible') {
+        return { ok: false, error: 'Choose a saved OpenAI-compatible profile' };
+      }
+      const profileState = deps.localDatabase
+        .listProfileStates()
+        .find((state) => state.profileId === profile.id)?.state;
+      if (profileState !== undefined && profileState !== 'active') {
+        return { ok: false, error: 'The selected provider profile is not active' };
+      }
+      if (!isBound(profile, (handleId) => deps.localDatabase.secretVersion(handleId))) {
+        return { ok: false, error: 'The selected provider profile is not bound to its credential' };
+      }
+      const controller = new AbortController();
+      providerSpeechRequests.set(request.requestId, controller);
+      try {
+        const result = await deps.providerBroker.synthesizeSpeech({
+          profileId: request.profileId,
+          text: request.text,
+          voice: request.voice,
+          signal: controller.signal,
+        });
+        if (!result.ok) return { ok: false, error: result.message };
+        return { ok: true, data: { audio: result.data.audio } };
+      } finally {
+        if (providerSpeechRequests.get(request.requestId) === controller) {
+          providerSpeechRequests.delete(request.requestId);
+        }
+      }
+    },
+    'desktop.provider.speech.cancel': (payload): IpcResult => {
+      const requestId = asSpeechRequestId(payload);
+      if (requestId === undefined) return { ok: false, error: 'Invalid speech request id' };
+      const controller = providerSpeechRequests.get(requestId);
+      if (controller === undefined) return { ok: true, data: { cancelled: false } };
+      controller.abort();
+      return { ok: true, data: { cancelled: true } };
     },
     'desktop.agent.request': async (payload): Promise<IpcResult> => {
       const request = asAgentRequest(payload);
@@ -842,6 +957,7 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
       if (typeof dir !== 'string' || dir.trim().length === 0) {
         return { ok: false, error: 'Directory path must be a non-empty string' };
       }
+      deps.assetLibraryWitnesses?.invalidate();
       deps.localDatabase.setAssetLibraryDirectory(dir.trim());
       return { ok: true, data: await librarySettings() };
     },
@@ -853,10 +969,33 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
       if (result.canceled || !result.path) {
         return { ok: true, data: null };
       }
+      deps.assetLibraryWitnesses?.invalidate();
       deps.localDatabase.setAssetLibraryDirectory(result.path);
       return { ok: true, data: await librarySettings() };
     },
+    'desktop.asset-library.add-directory': async () => {
+      if (!deps.showOpenDirectoryDialog) {
+        return { ok: false, error: 'Directory selection is unavailable in this environment' };
+      }
+      const result = await deps.showOpenDirectoryDialog();
+      if (result.canceled || !result.path) return { ok: true, data: null };
+      deps.localDatabase.addAssetLibraryDirectory(result.path);
+      deps.assetLibraryWitnesses?.invalidate();
+      return { ok: true, data: await librarySettings() };
+    },
+    'desktop.asset-library.remove-directory': async (payload) => {
+      if (typeof payload !== 'object' || payload === null || Array.isArray(payload) ||
+          Object.keys(payload).length !== 1 || typeof (payload as { directory?: unknown }).directory !== 'string')
+        return { ok: false, error: 'Invalid library root.' };
+      const directory = (payload as { directory: string }).directory;
+      if (!deps.localDatabase.getAssetLibraryDirectories().slice(1).includes(directory))
+        return { ok: false, error: 'Library root is not configured.' };
+      deps.localDatabase.removeAssetLibraryDirectory(directory);
+      deps.assetLibraryWitnesses?.invalidate();
+      return { ok: true, data: await librarySettings() };
+    },
     'desktop.asset-library.reset-directory': async () => {
+      deps.assetLibraryWitnesses?.invalidate();
       deps.localDatabase.resetAssetLibraryDirectory();
       return { ok: true, data: await librarySettings() };
     },
@@ -879,18 +1018,62 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
       }
       return { ok: true, data: { directory: dir } };
     },
-    'desktop.asset-library.get-catalog': async () => {
-      const dir = deps.localDatabase.getAssetLibraryDirectory();
-      const catalogPath = path.join(dir, 'catalog.json');
-      if (!fs.existsSync(catalogPath)) {
-        return {
-          ok: true,
-          data: { version: 1, counts: EMPTY_ASSET_LIBRARY_COUNTS, assets: [] },
-        };
-      }
+    'desktop.asset-library.read-original': async (payload) => {
+      if (typeof payload !== 'object' || payload === null || Array.isArray(payload) ||
+          Object.keys(payload).length !== 2 || typeof (payload as { witness?: unknown }).witness !== 'string' ||
+          typeof (payload as { assetId?: unknown }).assetId !== 'string')
+        return { ok: false, error: 'Invalid library original request.' };
+      const { witness, assetId } = payload as { witness: string; assetId: string };
+      const binding = deps.assetLibraryWitnesses?.resolve(witness);
+      if (!binding || binding.isValid?.() !== true) return { ok: false, error: 'Library root is unavailable.' };
       try {
-        const raw = fs.readFileSync(catalogPath, 'utf8');
-        const catalog: unknown = JSON.parse(raw);
+        return { ok: true, data: await readVerifiedAssetLibraryOriginal(binding, assetId) };
+      } catch {
+        return { ok: false, error: 'Library original is unavailable or changed.' };
+      }
+    },
+    'desktop.asset-library.get-catalog': async (payload) => {
+      if (payload !== undefined && (typeof payload !== 'object' || payload === null || Array.isArray(payload) ||
+          Object.keys(payload).length !== 1 || typeof (payload as { directory?: unknown }).directory !== 'string'))
+        return { ok: false, error: 'Invalid library root.' };
+      const dir = payload === undefined
+        ? deps.localDatabase.getAssetLibraryDirectory()
+        : (payload as { directory: string }).directory;
+      if (!deps.localDatabase.getAssetLibraryDirectories().includes(dir))
+        return { ok: false, error: 'Library root is not configured.' };
+      const catalogPath = path.join(dir, 'catalog.json');
+      try {
+        let read: Awaited<ReturnType<AssetLibraryCatalogWitnesses['beginRead']>> | undefined;
+        let identityError: string | undefined;
+        if (deps.assetLibraryWitnesses !== undefined) {
+          try {
+            read = await deps.assetLibraryWitnesses.beginRead(dir);
+          } catch (error) {
+            if (error instanceof Error && error.message === ASSET_LIBRARY_ROOT_CHANGED) throw error;
+            identityError = error instanceof Error && error.message === ASSET_LIBRARY_IDENTITY_UNSUPPORTED
+              ? ASSET_LIBRARY_IDENTITY_UNSUPPORTED
+              : ASSET_LIBRARY_IDENTITY_UNAVAILABLE;
+          }
+        }
+        const withIdentity = async (record: Record<string, unknown>): Promise<Record<string, unknown>> => {
+          const safe = { ...record };
+          delete safe['libraryWitness'];
+          delete safe['libraryIdentityError'];
+          safe['libraryRoot'] = dir;
+          if (read !== undefined) {
+            safe['libraryWitness'] = await deps.assetLibraryWitnesses!.finishRead(read);
+          } else if (identityError !== undefined) {
+            safe['libraryIdentityError'] = identityError;
+          }
+          return safe;
+        };
+        if (!fs.existsSync(catalogPath)) {
+          return {
+            ok: true,
+            data: await withIdentity({ version: 1, counts: EMPTY_ASSET_LIBRARY_COUNTS, assets: [] }),
+          };
+        }
+        const catalog = await readAssetLibraryCatalog(dir);
         if (
           typeof catalog === 'object' &&
           catalog !== null &&
@@ -918,7 +1101,7 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
               ).length;
             return {
               ok: true,
-              data: {
+              data: await withIdentity({
                 ...record,
                 assets,
                 counts: {
@@ -927,9 +1110,10 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
                   image: kindCount('image'),
                   video: kindCount('video'),
                 },
-              },
+              }),
             };
           }
+          return { ok: true, data: await withIdentity(record) };
         }
         return { ok: true, data: catalog };
       } catch (err: unknown) {
@@ -966,7 +1150,9 @@ function safeIsAllowedIpcRequest(
   try {
     if (
       (isJoyCodeSessionChannel(request.channel) || isApprovedProjectHeadChannel(request.channel) ||
-        request.channel === 'desktop.media.project.folder.package-import' || request.channel === 'desktop.media.project.folder.duplicate' || request.channel === 'desktop.media.project.folder.create' || request.channel === 'desktop.media.project.folder.close' || request.channel === 'desktop.media.project.folder.preview' || request.channel === 'desktop.media.project.folder.preview.release' || request.channel === 'desktop.media.project.folder.restore-original' || request.channel === 'desktop.media.project.folder.recovery' || request.channel === 'desktop.media.project.folder.import-dropped' || request.channel === 'desktop.media.project.folder.import-stream' || request.channel === 'desktop.media.project.folder.replacement-stream' || request.channel === 'desktop.media.project.folder.import-replacement') &&
+        request.channel === SAVED_FOLDER_ORIGINAL_CHANNEL ||
+        request.channel === 'desktop.media.project.folder.prores-preview' ||
+        request.channel === 'desktop.media.project.folder.package-import' || request.channel === 'desktop.media.project.folder.duplicate' || request.channel === 'desktop.media.project.folder.create' || request.channel === 'desktop.media.project.folder.close' || request.channel === 'desktop.media.project.folder.preview' || request.channel === 'desktop.media.project.folder.preview.release' || request.channel === 'desktop.media.project.folder.proxy' || request.channel === 'desktop.media.project.folder.restore-original' || request.channel === 'desktop.media.project.folder.recovery' || request.channel === 'desktop.media.project.folder.import-dropped' || request.channel === 'desktop.media.project.folder.import-stream' || request.channel === 'desktop.media.project.folder.font-read' || request.channel === 'desktop.media.project.folder.font-import' || request.channel === 'desktop.media.project.folder.replacement-stream' || request.channel === 'desktop.media.project.folder.import-replacement') &&
       request.origin !== 'joy-media-app://renderer'
     )
       return false;
@@ -1611,31 +1797,6 @@ function asJobId(value: unknown): string | undefined {
   return typeof candidate === 'string' && candidate.length > 0 ? candidate : undefined;
 }
 
-function asGenerationStartRequest(
-  value: unknown,
-):
-  | { readonly profileId: string; readonly kind: GenerationJobKind; readonly prompt: string }
-  | undefined {
-  if (typeof value !== 'object' || value === null) return undefined;
-  const candidate = value as Record<string, unknown>;
-  if (
-    typeof candidate.profileId !== 'string' ||
-    candidate.profileId.length === 0 ||
-    candidate.profileId.length > 128 ||
-    (candidate.kind !== 'image' && candidate.kind !== 'video') ||
-    typeof candidate.prompt !== 'string' ||
-    candidate.prompt.length === 0 ||
-    candidate.prompt.length > 10_000
-  ) {
-    return undefined;
-  }
-  return {
-    profileId: candidate.profileId,
-    kind: candidate.kind,
-    prompt: candidate.prompt,
-  };
-}
-
 /** The provider to sign in to, and the saved profile to update, when there is one. */
 /** The provider a cancel or reopen names: a sign-in provider and nothing else. */
 function asSignInProviderPayload(value: unknown): SignInProvider | undefined {
@@ -1664,6 +1825,49 @@ function asProfileId(value: unknown): string | undefined {
   if (typeof value !== 'object' || value === null) return undefined;
   const candidate = (value as { id?: unknown }).id;
   return typeof candidate === 'string' && candidate.length > 0 ? candidate : undefined;
+}
+
+interface ConfiguredSpeechRequest {
+  readonly requestId: string;
+  readonly profileId: string;
+  readonly text: string;
+  readonly voice: OpenAiCompatibleSpeechVoice;
+}
+
+function asConfiguredSpeechRequest(value: unknown): ConfiguredSpeechRequest | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  const candidate = value as Record<string, unknown>;
+  if (
+    Object.keys(candidate).length !== 4 ||
+    typeof candidate.requestId !== 'string' ||
+    !/^[A-Za-z0-9._:-]{1,128}$/.test(candidate.requestId) ||
+    typeof candidate.profileId !== 'string' ||
+    candidate.profileId.length === 0 ||
+    candidate.profileId.length > 128 ||
+    typeof candidate.text !== 'string' ||
+    candidate.text.trim().length === 0 ||
+    Buffer.byteLength(candidate.text, 'utf8') > 16 * 1024 ||
+    typeof candidate.voice !== 'string' ||
+    !(OPENAI_COMPATIBLE_SPEECH_VOICES as readonly string[]).includes(candidate.voice)
+  ) {
+    return undefined;
+  }
+  return {
+    requestId: candidate.requestId,
+    profileId: candidate.profileId,
+    text: candidate.text,
+    voice: candidate.voice as OpenAiCompatibleSpeechVoice,
+  };
+}
+
+function asSpeechRequestId(value: unknown): string | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  const candidate = value as Record<string, unknown>;
+  return Object.keys(candidate).length === 1 &&
+    typeof candidate.requestId === 'string' &&
+    /^[A-Za-z0-9._:-]{1,128}$/.test(candidate.requestId)
+    ? candidate.requestId
+    : undefined;
 }
 
 /**

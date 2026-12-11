@@ -7,6 +7,7 @@
  * backup directory with `?immutable=1` and never touches the source database.
  */
 import { Buffer } from 'node:buffer';
+import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   closeSync,
@@ -18,15 +19,17 @@ import {
   mkdirSync,
   mkdtempSync,
   openSync,
+  readFileSync,
   readSync,
   realpathSync,
   rmSync,
+  statfsSync,
   unlinkSync,
   writeSync,
   type BigIntStats,
   type Stats,
 } from 'node:fs';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, parse, resolve } from 'node:path';
 import { DatabaseSync, backup } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 
@@ -56,7 +59,9 @@ export type SqliteBackupErrorCode =
   | 'BACKUP_MANIFEST_INVALID'
   | 'BACKUP_CHECKSUM_MISMATCH'
   | 'BACKUP_SIZE_MISMATCH'
-  | 'BACKUP_INTEGRITY_FAILED';
+  | 'BACKUP_INTEGRITY_FAILED'
+  | 'BACKUP_DURABILITY_UNSUPPORTED'
+  | 'BACKUP_DURABILITY_FAILED';
 
 /** Typed, fail-closed error thrown when creating or verifying a pre-migration SQLite backup. */
 export class SqliteBackupError extends Error {
@@ -131,6 +136,8 @@ export interface PreMigrationSqliteBackupResult {
 
 export interface VerifyPreMigrationSqliteBackupOptions {
   readonly expectedManifestSha256?: string;
+  /** Test hook after the first artifact hash, before SQLite opens the path. */
+  readonly afterArtifactHash?: (context: { readonly artifactPath: string }) => void;
 }
 
 export interface VerifiedPreMigrationSqliteBackup {
@@ -162,11 +169,14 @@ export async function createPreMigrationSqliteBackup(
   const publishLock = acquireBackupPublishLock(backupDir);
   let keepPublishLockOnExit = false;
   let stageDir: string | undefined;
+  let stageIdentity: { readonly dev: bigint; readonly ino: bigint } | undefined;
 
   try {
     assertSafePublishTargets(finalDbPath, finalManifestPath);
 
     stageDir = mkdtempSync(join(backupDir, '.joy-backup-stage-'));
+    const stageStat = lstatSync(stageDir, { bigint: true });
+    stageIdentity = { dev: stageStat.dev, ino: stageStat.ino };
     const stagedDbPath = join(stageDir, PRE_MIGRATION_BACKUP_DB_FILENAME);
     const stagedManifestPath = join(stageDir, PRE_MIGRATION_BACKUP_MANIFEST_FILENAME);
 
@@ -176,8 +186,7 @@ export async function createPreMigrationSqliteBackup(
       busyTimeoutMs,
     );
     fsyncExistingFile(stagedDbPath);
-    const snapshotStats = verifySnapshotSqliteFile(stagedDbPath);
-    const snapshotFile = hashAndStatRegularFile(stagedDbPath, 'BACKUP_WRITE_FAILED');
+    const snapshotFile = inspectSnapshot(stagedDbPath, 'BACKUP_WRITE_FAILED');
 
     const manifest: SqliteBackupManifest = {
       format: PRE_MIGRATION_BACKUP_FORMAT,
@@ -186,7 +195,7 @@ export async function createPreMigrationSqliteBackup(
       source: {
         fileName: basenameOf(sourceDbPath),
         journalMode,
-        pageCount: snapshotStats.pageCount,
+        pageCount: snapshotFile.pageCount,
         pageSize,
         hadWalFile: sourceSidecar.hadWalFile,
         walBytes: sourceSidecar.walBytes,
@@ -206,6 +215,7 @@ export async function createPreMigrationSqliteBackup(
     const manifestSha256 = createHash('sha256').update(manifestBytes).digest('hex');
 
     const stagedDbIdentity = captureFileIdentity(stagedDbPath, 'BACKUP_WRITE_FAILED');
+    const stagedManifestIdentity = captureFileIdentity(stagedManifestPath, 'BACKUP_WRITE_FAILED');
 
     if (options.beforePublish !== undefined) {
       await options.beforePublish({
@@ -237,6 +247,13 @@ export async function createPreMigrationSqliteBackup(
         `Backup snapshot "${finalDbPath}" changed during publication; refusing publication.`,
         { artifactPath: finalDbPath });
     }
+    inspectSnapshot(finalDbPath, 'BACKUP_INTEGRITY_FAILED', snapshotFile);
+    readAndVerifyManifest(stagedManifestPath, manifestSha256);
+    if (!sameRegularFileIdentity(captureFileIdentity(stagedManifestPath, 'BACKUP_WRITE_FAILED'), stagedManifestIdentity)) {
+      throw new SqliteBackupError('BACKUP_TARGET_BUSY',
+        `Backup manifest "${stagedManifestPath}" changed during publication; refusing publication.`,
+        { artifactPath: stagedManifestPath });
+    }
     linkExclusiveOrThrow(stagedManifestPath, finalManifestPath, backupDir);
     keepPublishLockOnExit = false;
 
@@ -258,7 +275,16 @@ export async function createPreMigrationSqliteBackup(
   } finally {
     if (stageDir !== undefined) {
       try {
-        rmSync(stageDir, { recursive: true, force: true });
+        const current = lstatSync(stageDir, { bigint: true });
+        const realStage = realpathSync(stageDir);
+        const realBackup = realpathSync(backupDir);
+        const normalize = (path: string) => process.platform === 'win32' ? path.toLowerCase() : path;
+        if (stageIdentity !== undefined && stageIdentity.dev !== 0n && stageIdentity.ino !== 0n &&
+            current.isDirectory() && !current.isSymbolicLink() &&
+            current.dev === stageIdentity.dev && current.ino === stageIdentity.ino &&
+            normalize(dirname(realStage)) === normalize(realBackup)) {
+          rmSync(realStage, { recursive: true, force: true });
+        }
       } catch {
         // Best-effort stage cleanup.
       }
@@ -355,25 +381,9 @@ export function verifyPreMigrationSqliteBackup(
       );
     }
 
-    const actual = hashAndStatRegularFile(artifactPath, 'BACKUP_INTEGRITY_FAILED');
-    if (actual.bytes !== artifact.bytes) {
-      throw new SqliteBackupError(
-        'BACKUP_SIZE_MISMATCH',
-        `Backup artifact "${artifact.relativePath}" size mismatch: expected ${artifact.bytes} bytes, got ${actual.bytes} bytes.`,
-        { artifactPath },
-      );
-    }
-    if (actual.sha256 !== artifact.sha256) {
-      throw new SqliteBackupError(
-        'BACKUP_CHECKSUM_MISMATCH',
-        `Backup artifact "${artifact.relativePath}" SHA-256 mismatch: expected ${artifact.sha256}, got ${actual.sha256}.`,
-        { artifactPath },
-      );
-    }
-
     if (artifact.role === 'sqlite-database') {
       assertNoUnexpectedSidecars(artifactPath);
-      const checked = verifySnapshotSqliteFile(artifactPath);
+      const checked = inspectSnapshot(artifactPath, 'BACKUP_INTEGRITY_FAILED', artifact, options.afterArtifactHash);
       if (checked.pageCount !== manifest.source.pageCount) {
         throw new SqliteBackupError(
           'BACKUP_INTEGRITY_FAILED',
@@ -402,6 +412,380 @@ export function verifyPreMigrationSqliteBackup(
     manifest,
     pageCount,
   };
+}
+
+/**
+ * Require OS-acknowledged file and directory syncs before modifying a legacy source.
+ * A content verification alone does not persist directory entries. Accepts either
+ * an unambiguous ext4/XFS Linux root filesystem with no intervening mounts OR a
+ * qualified local fixed Windows NTFS volume with no symlinks/junctions/aliases;
+ * all other hosts or layouts fail closed.
+ */
+export function syncVerifiedPreMigrationBackupForFence(
+  backup: VerifiedPreMigrationSqliteBackup,
+): void {
+  const unsupported = (reason: string): never => {
+    throw new SqliteBackupError(
+      'BACKUP_DURABILITY_UNSUPPORTED',
+      `Backup directory durability is unsupported: ${reason}`,
+      { artifactPath: backup.backupDir },
+    );
+  };
+  if (process.platform === 'win32') {
+    syncVerifiedWindowsNtfsBackup(backup, unsupported);
+    return;
+  }
+  if (process.platform !== 'linux' ||
+      typeof constants.O_DIRECTORY !== 'number' || constants.O_DIRECTORY === 0 ||
+      typeof constants.O_NOFOLLOW !== 'number' || constants.O_NOFOLLOW === 0) {
+    unsupported(`no qualified directory-sync implementation for ${process.platform}.`);
+  }
+
+  const handles: number[] = [];
+  let failure: unknown;
+  let failed = false;
+  try {
+    const mountInfo = readFileSync('/proc/self/mountinfo', 'utf8');
+    const paths = [backup.backupDir, backup.snapshotDbPath, backup.manifestPath];
+    const fsType = requireSingleLinuxRootMount(mountInfo, paths, unsupported);
+    if (realpathSync(backup.backupDir) !== backup.backupDir) {
+      unsupported('the backup path contains a symbolic link or alias.');
+    }
+
+    const directories: Array<{ path: string; fd: number; stat: BigIntStats }> = [];
+    let path = backup.backupDir;
+    let openPath = path;
+    while (true) {
+      const fd = openSync(openPath, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+      handles.push(fd);
+      const stat = fstatSync(fd, { bigint: true });
+      if (!stat.isDirectory() || stat.dev === 0n || stat.ino === 0n ||
+          statfsSync(`/proc/self/fd/${fd}`, { bigint: true }).type !== fsType) {
+        unsupported(`cannot qualify the directory filesystem at "${path}".`);
+      }
+      directories.push({ path, fd, stat });
+      const parent = dirname(path);
+      if (parent === path) break;
+      openPath = `/proc/self/fd/${fd}/..`;
+      path = parent;
+    }
+
+    const rootDevice = directories[directories.length - 1]!.stat.dev;
+    if (directories.some((entry) => entry.stat.dev !== rootDevice)) {
+      unsupported('the backup path crosses a filesystem boundary.');
+    }
+    const backupFd = directories[0]!.fd;
+    const files: Array<{ path: string; fd: number; stat: BigIntStats }> = [];
+    for (const filePath of [backup.snapshotDbPath, backup.manifestPath]) {
+      if (dirname(filePath) !== backup.backupDir) unsupported('an artifact is outside the backup directory.');
+      const fd = openSync(`/proc/self/fd/${backupFd}/${basename(filePath)}`, constants.O_RDONLY | constants.O_NOFOLLOW);
+      handles.push(fd);
+      const stat = fstatSync(fd, { bigint: true });
+      if (!stat.isFile() || stat.dev !== rootDevice || stat.ino === 0n) {
+        unsupported(`cannot qualify backup artifact "${filePath}".`);
+      }
+      files.push({ path: filePath, fd, stat });
+    }
+
+    const assertUnchanged = () => {
+      if (realpathSync(backup.backupDir) !== backup.backupDir ||
+          readFileSync('/proc/self/mountinfo', 'utf8') !== mountInfo) {
+        throw new Error('Backup path or mount table changed during directory sync.');
+      }
+      for (const entry of [...directories, ...files]) {
+        const named = lstatSync(entry.path, { bigint: true });
+        const opened = fstatSync(entry.fd, { bigint: true });
+        const same = (stat: BigIntStats) =>
+          stat.dev === entry.stat.dev && stat.ino === entry.stat.ino &&
+          stat.birthtimeNs === entry.stat.birthtimeNs && stat.mtimeNs === entry.stat.mtimeNs &&
+          stat.ctimeNs === entry.stat.ctimeNs && stat.size === entry.stat.size;
+        if (named.isSymbolicLink() || !same(named) || !same(opened)) {
+          throw new Error(`Backup path "${entry.path}" changed during directory sync.`);
+        }
+      }
+    };
+    const reverify = () => {
+      const verified = verifyPreMigrationSqliteBackup(backup.backupDir, {
+        expectedManifestSha256: backup.manifestSha256,
+      });
+      if (verified.snapshotDbPath !== backup.snapshotDbPath || verified.manifestPath !== backup.manifestPath) {
+        throw new Error('Verified backup paths changed during directory sync.');
+      }
+      assertUnchanged();
+    };
+
+    reverify();
+    for (const entry of files) fsyncSync(entry.fd);
+    // Bottom-up includes the backup directory's own name and any new ancestors.
+    for (const entry of directories) fsyncSync(entry.fd);
+    reverify();
+    for (const entry of files) fsyncSync(entry.fd);
+    assertUnchanged();
+  } catch (error) {
+    failed = true;
+    failure = error;
+  } finally {
+    for (const fd of handles.reverse()) {
+      try {
+        closeSync(fd);
+      } catch (error) {
+        if (!failed) {
+          failed = true;
+          failure = error;
+        }
+      }
+    }
+  }
+  if (failed) {
+    if (failure instanceof SqliteBackupError) throw failure;
+    throw new SqliteBackupError(
+      'BACKUP_DURABILITY_FAILED',
+      `Cannot establish backup directory sync: ${(failure as Error)?.message ?? String(failure)}`,
+      { artifactPath: backup.backupDir, cause: failure },
+    );
+  }
+}
+
+export interface WindowsVolumeQualification {
+  readonly FileSystem?: string;
+  readonly DriveType?: number;
+}
+
+/** @internal Qualify Windows volume metadata for durable backup sync. */
+export function requireQualifiedWindowsNtfsVolume(
+  targetPath: string,
+  unsupported: (reason: string) => never,
+  lookupVolume?: (deviceId: string) => WindowsVolumeQualification | undefined,
+): string {
+  const resolved = resolve(targetPath);
+  const drive = parse(resolved).root;
+  if (!/^[A-Za-z]:\\$/u.test(drive)) {
+    return unsupported(`backup path "${targetPath}" is not on a local drive letter volume.`);
+  }
+  const device = drive.slice(0, 2).toUpperCase();
+  let volume: WindowsVolumeQualification | undefined;
+  try {
+    volume = lookupVolume
+      ? lookupVolume(device)
+      : (JSON.parse(
+          execFileSync(
+            'powershell.exe',
+            [
+              '-NoProfile',
+              '-NonInteractive',
+              '-Command',
+              `Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='${device}'" | Select-Object FileSystem,DriveType | ConvertTo-Json -Compress`,
+            ],
+            { encoding: 'utf8', timeout: 10_000 },
+          ),
+        ) as WindowsVolumeQualification);
+  } catch (error) {
+    return unsupported(`cannot inspect Windows volume "${device}": ${(error as Error).message}`);
+  }
+  if (volume?.DriveType !== 3 || volume.FileSystem !== 'NTFS') {
+    return unsupported(
+      `Windows volume "${device}" (${String(volume?.FileSystem ?? 'unknown')}, driveType=${String(volume?.DriveType ?? 'unknown')}) is not a local fixed NTFS filesystem.`,
+    );
+  }
+  return device;
+}
+
+function sameWindowsCanonicalPath(actual: string, expected: string): boolean {
+  return actual.toLowerCase() === resolve(expected).toLowerCase();
+}
+
+function syncVerifiedWindowsNtfsBackup(
+  backup: VerifiedPreMigrationSqliteBackup,
+  unsupported: (reason: string) => never,
+): void {
+  const resolvedBackupDir = resolve(backup.backupDir);
+  try {
+    if (!sameWindowsCanonicalPath(realpathSync.native(resolvedBackupDir), resolvedBackupDir)) {
+      unsupported('the backup path contains a symbolic link, junction, or path alias.');
+    }
+  } catch (error) {
+    if (error instanceof SqliteBackupError) throw error;
+    unsupported(`cannot resolve canonical backup directory: ${(error as Error).message}`);
+  }
+
+  requireQualifiedWindowsNtfsVolume(resolvedBackupDir, unsupported);
+
+  const handles: number[] = [];
+  let failure: unknown;
+  let failed = false;
+  try {
+    const ancestorStats: Array<{ path: string; stat: BigIntStats }> = [];
+    const syncDirectories: Array<{ path: string; fd: number; stat: BigIntStats }> = [];
+    let current = resolvedBackupDir;
+    let stopSyncWalk = false;
+    while (true) {
+      const stat = lstatSync(current, { bigint: true });
+      if (!stat.isDirectory() || stat.isSymbolicLink() || stat.dev === 0n || stat.ino === 0n ||
+          !sameWindowsCanonicalPath(realpathSync.native(current), current)) {
+        unsupported(`the backup directory path contains an unqualified directory or reparse point at "${current}".`);
+      }
+      ancestorStats.push({ path: current, stat });
+      if (!stopSyncWalk) {
+        try {
+          const fd = openSync(current, constants.O_RDWR);
+          handles.push(fd);
+          const fdStat = fstatSync(fd, { bigint: true });
+          if (!fdStat.isDirectory() || fdStat.dev !== stat.dev || fdStat.ino !== stat.ino) {
+            unsupported(`backup directory handle identity mismatch at "${current}".`);
+          }
+          syncDirectories.push({ path: current, fd, stat: fdStat });
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException)?.code;
+          if (current === resolvedBackupDir || (code !== 'EPERM' && code !== 'EACCES')) {
+            throw error;
+          }
+          // Pre-existing system ancestor roots (e.g., C:\Users, C:\) deny O_RDWR to standard users;
+          // backupDir and newly created ancestors beneath it were already opened and synced.
+          stopSyncWalk = true;
+        }
+      }
+      const parent = dirname(current);
+      if (parent === current) break;
+      current = parent;
+    }
+
+    if (syncDirectories.length === 0) {
+      unsupported('backup directory could not be opened for Windows flush.');
+    }
+    const rootDevice = ancestorStats[ancestorStats.length - 1]!.stat.dev;
+    if (ancestorStats.some((entry) => entry.stat.dev !== rootDevice)) {
+      unsupported('the backup path crosses a Windows volume boundary.');
+    }
+
+    const files: Array<{ path: string; fd: number; stat: BigIntStats }> = [];
+    for (const filePath of [backup.snapshotDbPath, backup.manifestPath]) {
+      const resolvedFile = resolve(filePath);
+      if (dirname(resolvedFile) !== resolvedBackupDir) {
+        unsupported('an artifact is outside the backup directory.');
+      }
+      const named = lstatSync(resolvedFile, { bigint: true });
+      if (named.isSymbolicLink() || !named.isFile() ||
+          !sameWindowsCanonicalPath(realpathSync.native(resolvedFile), resolvedFile)) {
+        unsupported(`backup artifact "${filePath}" is not a canonical regular file.`);
+      }
+      const fd = openSync(resolvedFile, constants.O_RDWR);
+      handles.push(fd);
+      const stat = fstatSync(fd, { bigint: true });
+      if (!stat.isFile() || stat.dev !== rootDevice || stat.ino === 0n) {
+        unsupported(`cannot qualify backup artifact "${filePath}".`);
+      }
+      files.push({ path: resolvedFile, fd, stat });
+    }
+
+    const assertUnchanged = () => {
+      if (!sameWindowsCanonicalPath(realpathSync.native(resolvedBackupDir), resolvedBackupDir)) {
+        throw new Error('Backup path canonical target changed during directory sync.');
+      }
+      // Owned targets (backupDir + backup files) must not change timestamps, size, or identity;
+      // shared ancestor directories (e.g. %TEMP%) must keep stable inode/dev/birthtime/canonical path.
+      const strictEntries = [syncDirectories[0]!, ...files];
+      for (const entry of strictEntries) {
+        const named = lstatSync(entry.path, { bigint: true });
+        const opened = fstatSync(entry.fd, { bigint: true });
+        const same = (stat: BigIntStats) =>
+          stat.dev === entry.stat.dev && stat.ino === entry.stat.ino &&
+          stat.birthtimeNs === entry.stat.birthtimeNs && stat.mtimeNs === entry.stat.mtimeNs &&
+          stat.ctimeNs === entry.stat.ctimeNs && stat.size === entry.stat.size;
+        if (named.isSymbolicLink() || !same(named) || !same(opened)) {
+          throw new Error(`Backup path "${entry.path}" changed during directory sync.`);
+        }
+      }
+      for (const entry of syncDirectories.slice(1)) {
+        const named = lstatSync(entry.path, { bigint: true });
+        const opened = fstatSync(entry.fd, { bigint: true });
+        const sameDirIdentity = (stat: BigIntStats) =>
+          stat.isDirectory() && stat.dev === entry.stat.dev && stat.ino === entry.stat.ino &&
+          stat.birthtimeNs === entry.stat.birthtimeNs;
+        if (named.isSymbolicLink() || !sameDirIdentity(named) || !sameDirIdentity(opened)) {
+          throw new Error(`Backup ancestor "${entry.path}" changed identity during directory sync.`);
+        }
+      }
+    };
+    const reverify = () => {
+      const verified = verifyPreMigrationSqliteBackup(backup.backupDir, {
+        expectedManifestSha256: backup.manifestSha256,
+      });
+      if (resolve(verified.snapshotDbPath) !== resolve(backup.snapshotDbPath) ||
+          resolve(verified.manifestPath) !== resolve(backup.manifestPath)) {
+        throw new Error('Verified backup paths changed during directory sync.');
+      }
+      assertUnchanged();
+    };
+
+    reverify();
+    for (const entry of files) fsyncSync(entry.fd);
+    for (const entry of syncDirectories) fsyncSync(entry.fd);
+    reverify();
+    for (const entry of files) fsyncSync(entry.fd);
+    assertUnchanged();
+  } catch (error) {
+    failed = true;
+    failure = error;
+  } finally {
+    for (const fd of handles.reverse()) {
+      try {
+        closeSync(fd);
+      } catch (error) {
+        if (!failed) {
+          failed = true;
+          failure = error;
+        }
+      }
+    }
+  }
+  if (failed) {
+    if (failure instanceof SqliteBackupError) throw failure;
+    throw new SqliteBackupError(
+      'BACKUP_DURABILITY_FAILED',
+      `Cannot establish Windows NTFS backup durability sync: ${(failure as Error)?.message ?? String(failure)}`,
+      { artifactPath: backup.backupDir, cause: failure },
+    );
+  }
+}
+
+/** @internal Parse Linux mount metadata; successful parsing is not a durability receipt. */
+export function requireSingleLinuxRootMount(
+  mountInfo: string,
+  paths: readonly string[],
+  unsupported: (reason: string) => never,
+): bigint {
+  const roots: Array<{ root: string; type: string }> = [];
+  const unescapeMountPath = (value: string) => {
+    if (/\\(?!040|011|012|134)/u.test(value)) {
+      return unsupported('the Linux mount table contains an invalid path escape.');
+    }
+    return value.replace(/\\(040|011|012|134)/gu, (_match, octal: string) =>
+      String.fromCharCode(parseInt(octal, 8)));
+  };
+  for (const line of mountInfo.split('\n')) {
+    if (line.length === 0) continue;
+    const parts = line.split(' - ');
+    const fields = parts[0]?.split(' ');
+    const type = parts[1]?.split(' ')[0];
+    if (parts.length !== 2 || fields === undefined || fields.length < 6 || !type) {
+      return unsupported('the Linux mount table cannot be interpreted.');
+    }
+    const root = unescapeMountPath(fields[3]!);
+    const mountPoint = unescapeMountPath(fields[4]!);
+    if (!root.startsWith('/') || !mountPoint.startsWith('/')) {
+      return unsupported('the Linux mount table contains a non-absolute path.');
+    }
+    if (mountPoint === '/') roots.push({ root, type });
+    else if (paths.some((path) => path === mountPoint || path.startsWith(`${mountPoint}/`))) {
+      return unsupported(`the backup path crosses mount point "${mountPoint}".`);
+    }
+  }
+  if (roots.length !== 1 || roots[0]!.root !== '/') {
+    return unsupported('the root filesystem is not an unambiguous filesystem root.');
+  }
+  if (roots[0]!.type === 'ext4') return 0xef53n;
+  if (roots[0]!.type === 'xfs') return 0x58465342n;
+  return unsupported(`the root filesystem "${roots[0]!.type}" is not qualified.`);
 }
 
 function normalizeInputPath(value: string, label: string): string {
@@ -817,7 +1201,20 @@ async function copySourceViaOnlineBackup(
         ? pageSizeRow!.page_size!
         : 4096;
 
-    const pagesTransferred = await backup(sourceDb, stagedDbPath);
+    let pagesTransferred: number;
+    try {
+      pagesTransferred = await backup(sourceDb, stagedDbPath);
+    } catch (writeError) {
+      if (writeError instanceof SqliteBackupError) throw writeError;
+      if (isBackupWriteCapacityOrIoError(writeError)) {
+        throw new SqliteBackupError(
+          'BACKUP_WRITE_FAILED',
+          `Failed to write verified backup snapshot to "${stagedDbPath}": ${(writeError as Error).message}. Inspect backup and temporary storage capacity and permissions.`,
+          { artifactPath: stagedDbPath, cause: writeError },
+        );
+      }
+      throw writeError;
+    }
     return { journalMode, pageSize, pagesTransferred };
   } catch (error) {
     if (error instanceof SqliteBackupError) throw error;
@@ -885,13 +1282,14 @@ function verifySnapshotSqliteFile(snapshotDbPath: string): { readonly pageCount:
   try {
     const immutableUri = `${pathToFileURL(snapshotDbPath).href}?immutable=1`;
     db = new DatabaseSync(immutableUri, { readOnly: true });
-    const check = db.prepare('PRAGMA quick_check').get() as
-      | { readonly quick_check?: string }
+    // quick_check does not compare index entries with their table rows.
+    const check = db.prepare('PRAGMA integrity_check').get() as
+      | { readonly integrity_check?: string }
       | undefined;
-    if (check?.quick_check !== 'ok') {
+    if (check?.integrity_check !== 'ok') {
       throw new SqliteBackupError(
         'BACKUP_INTEGRITY_FAILED',
-        `Backup SQLite database "${snapshotDbPath}" failed PRAGMA quick_check.`,
+        `Backup SQLite database "${snapshotDbPath}" failed PRAGMA integrity_check.`,
         { artifactPath: snapshotDbPath },
       );
     }
@@ -924,10 +1322,12 @@ function verifySnapshotSqliteFile(snapshotDbPath: string): { readonly pageCount:
   }
 }
 
-function hashAndStatRegularFile(
+function inspectSnapshot(
   filePath: string,
   errorCode: 'BACKUP_WRITE_FAILED' | 'BACKUP_INTEGRITY_FAILED',
-): { readonly sha256: string; readonly bytes: number } {
+  expected?: { readonly sha256: string; readonly bytes: number },
+  afterHash?: (context: { readonly artifactPath: string }) => void,
+): { readonly sha256: string; readonly bytes: number; readonly pageCount: number } {
   let fd: number | undefined;
   try {
     fd = openSync(filePath, openReadOnlyFlags());
@@ -939,8 +1339,32 @@ function hashAndStatRegularFile(
         { artifactPath: filePath },
       );
     }
+    const identity = identityFromBigIntStats(fstatSync(fd, { bigint: true }));
+    const assertIdentity = () => {
+      const current = lstatBigIntOrNull(filePath);
+      if (current === null || current.isSymbolicLink() || !current.isFile() ||
+          !sameRegularFileIdentity(identity, identityFromBigIntStats(current)) ||
+          !sameRegularFileIdentity(identity, identityFromBigIntStats(fstatSync(fd!, { bigint: true })))) {
+        throw new SqliteBackupError(errorCode, `Backup snapshot "${filePath}" changed during verification.`, { artifactPath: filePath });
+      }
+    };
+    assertIdentity();
     const sha256 = hashOpenFile(fd, stats.size, filePath, errorCode);
-    return { sha256, bytes: stats.size };
+    if (expected !== undefined && stats.size !== expected.bytes) {
+      throw new SqliteBackupError('BACKUP_SIZE_MISMATCH', `Backup snapshot "${filePath}" size changed.`, { artifactPath: filePath });
+    }
+    if (expected !== undefined && sha256 !== expected.sha256) {
+      throw new SqliteBackupError('BACKUP_CHECKSUM_MISMATCH', `Backup snapshot "${filePath}" SHA-256 mismatch.`, { artifactPath: filePath });
+    }
+    afterHash?.({ artifactPath: filePath });
+    assertIdentity();
+    const checked = verifySnapshotSqliteFile(filePath);
+    assertIdentity();
+    if (hashOpenFile(fd, stats.size, filePath, errorCode) !== sha256) {
+      throw new SqliteBackupError('BACKUP_CHECKSUM_MISMATCH', `Backup snapshot "${filePath}" changed during verification.`, { artifactPath: filePath });
+    }
+    assertIdentity();
+    return { sha256, bytes: stats.size, pageCount: checked.pageCount };
   } catch (error) {
     if (error instanceof SqliteBackupError) throw error;
     throw new SqliteBackupError(
@@ -1143,8 +1567,8 @@ function parseManifestRecord(parsed: unknown, manifestPath: string): SqliteBacku
   if (typeof source['hadWalFile'] !== 'boolean') invalid('source.hadWalFile must be a boolean.');
   if (!isNonNegativeSafeInt(source['walBytes'])) invalid('source.walBytes must be a non-negative integer.');
 
-  if (!Array.isArray(root['artifacts']) || root['artifacts'].length === 0) {
-    invalid('artifacts must be a non-empty array.');
+  if (!Array.isArray(root['artifacts']) || root['artifacts'].length !== 1) {
+    invalid('artifacts must contain exactly one SQLite database.');
   }
   const seenPaths = new Set<string>();
   const artifacts: SqliteBackupArtifactRecord[] = [];
@@ -1195,6 +1619,7 @@ function resolveArtifactPath(backupDir: string, relativePath: string): string {
     relativePath.includes('\0') ||
     relativePath.includes('/') ||
     relativePath.includes('\\') ||
+    relativePath.includes(':') ||
     relativePath === '.' ||
     relativePath === '..' ||
     isAbsolute(relativePath)
@@ -1234,6 +1659,24 @@ function assertNoUnexpectedSidecars(snapshotDbPath: string): void {
       { artifactPath: sidecarPath },
     );
   }
+}
+
+/** @internal Classify backup staging write/disk-full errors separately from corrupt source DBs. */
+export function isBackupWriteCapacityOrIoError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const candidate = error as { code?: unknown; errcode?: unknown; message?: unknown };
+  const code = typeof candidate.code === 'string' ? candidate.code.toUpperCase() : '';
+  if (code === 'ENOSPC' || code === 'EACCES' || code === 'EPERM' || code === 'EROFS' ||
+      code === 'EDQUOT' || code === 'EIO') {
+    return true;
+  }
+  const errcode = typeof candidate.errcode === 'number' ? candidate.errcode : undefined;
+  // SQLite extended/primary codes: 8=SQLITE_READONLY, 10=SQLITE_IOERR, 13=SQLITE_FULL (and extended *256+10).
+  if (errcode === 8 || errcode === 10 || errcode === 13 || (errcode !== undefined && (errcode & 0xff) === 10)) {
+    return true;
+  }
+  const msg = typeof candidate.message === 'string' ? candidate.message.toLowerCase() : '';
+  return /\b(database or disk is full|no space left|disk full|disk i\/o error|sqlite_full|sqlite_ioerr|enospc)\b/u.test(msg);
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {

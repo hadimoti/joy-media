@@ -1,6 +1,9 @@
 import { applyTransaction, type CommandTransaction } from '@joy-media/commands';
 import {
   addClassicCaptionTimelinePlacement,
+  canonicalBindingKey,
+  DEFAULT_TEXT_STYLE_V1,
+  type PropertyAnimationV2,
   validateUniversalTimelineDocument,
 } from '@joy-media/project-schema';
 import { captionCuesAt } from '@joy-media/captions-core';
@@ -70,7 +73,324 @@ function timelineWithIntroOnly(playbackRate?: number) {
   };
 }
 
+function projectWithEditableRtlTitle() {
+  const project = projectWithIntroPlacement();
+  const textDocument = {
+    version: 1 as const,
+    blocks: [
+      {
+        id: 'name',
+        direction: 'rtl' as const,
+        runs: [{ text: 'لیلا', style: { fontFamily: 'Vazirmatn Variable', fontWeight: 700 } }],
+      },
+      {
+        id: 'role',
+        direction: 'ltr' as const,
+        runs: [{ text: 'Editor', style: { fontFamily: 'Aptos' } }],
+      },
+    ],
+  };
+  const title = {
+    ...project.visualObjects['intro-title']!,
+    id: 'rtl-title',
+    text: 'لیلا\nEditor',
+    textDocument,
+    textStyle: { ...DEFAULT_TEXT_STYLE_V1, fontSizePx: 88 },
+    animations: {
+      x: {
+        keyframes: [
+          { timeUs: 60_000, value: 14, interpolation: 'linear' as const },
+          { timeUs: 460_000, value: 24, interpolation: 'linear' as const },
+        ],
+      },
+    },
+    spatialPath: {
+      keyframes: [
+        { timeUs: 80_000, point: { x: 10, y: 20 }, interpolation: 'linear' as const },
+        { timeUs: 680_000, point: { x: 30, y: 40 }, interpolation: 'linear' as const },
+      ],
+    },
+  };
+  const objectBinding = {
+    ownerKind: 'visual-object' as const,
+    ownerId: title.id,
+    propertyId: 'visual.transform.position',
+    timeDomain: 'composition' as const,
+  };
+  const clipBinding = {
+    ownerKind: 'clip' as const,
+    ownerId: 'intro',
+    propertyId: 'visual.transform.opacity',
+    timeDomain: 'clip-local' as const,
+  };
+  const objectAnimation: PropertyAnimationV2 = {
+    binding: objectBinding,
+    value: {
+      kind: 'vector',
+      curve: {
+        x: {
+          keyframes: [
+            { timeUs: 125_000, value: 14, interpolation: 'linear' },
+            { timeUs: 875_000, value: 24, interpolation: 'linear' },
+          ],
+        },
+        y: {
+          keyframes: [
+            { timeUs: 250_000, value: 28, interpolation: 'linear' },
+            { timeUs: 750_000, value: 32, interpolation: 'linear' },
+          ],
+        },
+      },
+    },
+  };
+  const clipAnimation: PropertyAnimationV2 = {
+    binding: clipBinding,
+    value: {
+      kind: 'scalar',
+      curve: {
+        keyframes: [
+          { timeUs: 325_000, value: 0.8, interpolation: 'linear' },
+          { timeUs: 925_000, value: 0.6, interpolation: 'linear' },
+        ],
+      },
+    },
+  };
+  return {
+    ...project,
+    visualObjects: { ...project.visualObjects, 'rtl-title': title },
+    pluginData: {
+      ...project.pluginData,
+      'joy.clipObjects': { intro: 'rtl-title' },
+      'joy.timelineElementKinds': { intro: 'text' },
+    },
+    propertyAnimations: {
+      [canonicalBindingKey(objectBinding)]: objectAnimation,
+      [canonicalBindingKey(clipBinding)]: clipAnimation,
+    },
+    universalTimeline: {
+      schemaVersion: 1 as const,
+      items: [
+        {
+          id: 'intro',
+          compositionId: 'root',
+          trackId: 'track-0',
+          elementKind: 'text' as const,
+          startUs: 0,
+          durationUs: 10_000_000,
+          source: { kind: 'object' as const, id: 'rtl-title' },
+          withinTrackOrder: 0,
+        },
+      ],
+    },
+  };
+}
+
 describe('shared timeline presentation preparation', () => {
+  it('duplicates an editable RTL title with its own object, runs, and placement source', () => {
+    const source = projectWithEditableRtlTitle();
+    const original = source.visualObjects['rtl-title']!;
+    const objectAnimation = Object.values(source.propertyAnimations ?? {}).find(
+      (animation) => animation.binding.ownerKind === 'visual-object',
+    )!;
+    const objectBinding = objectAnimation.binding;
+    const clipAnimation = Object.values(source.propertyAnimations ?? {}).find(
+      (animation) => animation.binding.ownerKind === 'clip',
+    )!;
+    const clipBinding = clipAnimation.binding;
+    const duplicate: CommandTransaction = {
+      label: 'duplicate rtl title',
+      commands: [
+        {
+          type: 'timeline.duplicateClip',
+          payload: {
+            compositionId: 'root',
+            trackId: 'track-0',
+            clipId: 'intro',
+            newClipId: 'intro-copy',
+          },
+        },
+      ],
+    };
+
+    const prepared = prepareTimelinePresentation(
+      source,
+      audioStateFromProject(source),
+      timelineWithIntroOnly(),
+      duplicate,
+    );
+    const objectId = readClipObjectMap(prepared.project)['intro-copy']!;
+    const copy = prepared.project.visualObjects[objectId]!;
+
+    expect(objectId).not.toBe(original.id);
+    expect({ ...copy, animations: original.animations, spatialPath: original.spatialPath }).toEqual(
+      {
+        ...original,
+        id: objectId,
+      },
+    );
+    expect(copy).not.toBe(original);
+    expect(copy.textDocument).not.toBe(original.textDocument);
+    expect(copy.textDocument?.blocks).not.toBe(original.textDocument?.blocks);
+    expect(copy.textDocument?.blocks[0]?.runs).not.toBe(original.textDocument?.blocks[0]?.runs);
+    expect(copy.transform).not.toBe(original.transform);
+    expect(copy.textStyle).not.toBe(original.textStyle);
+    expect(copy.animations?.x).not.toBe(original.animations?.x);
+    expect(copy.animations?.x?.keyframes).not.toBe(original.animations?.x?.keyframes);
+    expect(copy.animations?.x?.keyframes.map((key) => key.timeUs)).toEqual([
+      10_060_000, 10_460_000,
+    ]);
+    expect(copy.spatialPath).not.toBe(original.spatialPath);
+    expect(copy.spatialPath?.keyframes).not.toBe(original.spatialPath?.keyframes);
+    expect(copy.spatialPath?.keyframes.map((key) => key.timeUs)).toEqual([10_080_000, 10_680_000]);
+    expect(original.animations?.x?.keyframes.map((key) => key.timeUs)).toEqual([60_000, 460_000]);
+    expect(original.spatialPath?.keyframes.map((key) => key.timeUs)).toEqual([80_000, 680_000]);
+    expect(readClipObjectMap(prepared.project).intro).toBe(original.id);
+    const copiedObjectAnimation = {
+      ...objectAnimation,
+      binding: { ...objectBinding, ownerId: objectId },
+    };
+    const copiedObjectAnimationRecord =
+      prepared.project.propertyAnimations?.[canonicalBindingKey(copiedObjectAnimation.binding)];
+    expect(copiedObjectAnimationRecord?.binding).toEqual(copiedObjectAnimation.binding);
+    expect(copiedObjectAnimationRecord).not.toBe(objectAnimation);
+    expect(copiedObjectAnimationRecord?.value).not.toBe(objectAnimation.value);
+    if (
+      copiedObjectAnimationRecord?.value.kind !== 'vector' ||
+      objectAnimation.value.kind !== 'vector'
+    )
+      throw new Error('Expected a copied vector animation.');
+    const copiedXCurve = copiedObjectAnimationRecord.value.curve.x!;
+    const originalXCurve = objectAnimation.value.curve.x!;
+    expect(copiedXCurve).not.toBe(originalXCurve);
+    expect(copiedXCurve.keyframes).not.toBe(originalXCurve.keyframes);
+    expect(copiedXCurve.keyframes.map((key) => key.timeUs)).toEqual([10_125_000, 10_875_000]);
+    expect(copiedObjectAnimationRecord.value.curve.y?.keyframes.map((key) => key.timeUs)).toEqual([
+      10_250_000, 10_750_000,
+    ]);
+    expect(prepared.project.propertyAnimations?.[canonicalBindingKey(objectBinding)]).toEqual(
+      objectAnimation,
+    );
+    const copiedClipAnimation =
+      prepared.project.propertyAnimations?.[
+        canonicalBindingKey({ ...clipBinding, ownerId: 'intro-copy' })
+      ];
+    expect(copiedClipAnimation).toEqual({
+      ...clipAnimation,
+      binding: { ...clipBinding, ownerId: 'intro-copy' },
+    });
+    expect(copiedClipAnimation).not.toBe(clipAnimation);
+    expect(copiedClipAnimation?.value).not.toBe(clipAnimation.value);
+    if (copiedClipAnimation?.value.kind !== 'scalar')
+      throw new Error('Expected a copied scalar animation.');
+    expect(copiedClipAnimation.value.curve.keyframes.map((key) => key.timeUs)).toEqual([
+      325_000, 925_000,
+    ]);
+    expect(
+      prepared.project.universalTimeline?.items.find((item) => item.id === 'intro-copy'),
+    ).toMatchObject({
+      elementKind: 'text',
+      source: { kind: 'object', id: objectId },
+    });
+    expect(validateUniversalTimelineDocument(prepared.project.universalTimeline!)).toEqual([]);
+
+    const legacyPluginData = { ...source.pluginData };
+    Reflect.deleteProperty(legacyPluginData, 'joy.timelineElementKinds');
+    const legacySource = { ...source, pluginData: legacyPluginData };
+    const legacyDuplicate = prepareTimelinePresentation(
+      legacySource,
+      audioStateFromProject(legacySource),
+      timelineWithIntroOnly(),
+      duplicate,
+    );
+    const legacyCopyId = readClipObjectMap(legacyDuplicate.project)['intro-copy']!;
+    expect(legacyCopyId).not.toBe(original.id);
+    const legacyCopy = legacyDuplicate.project.visualObjects[legacyCopyId]!;
+    expect({
+      ...legacyCopy,
+      animations: original.animations,
+      spatialPath: original.spatialPath,
+    }).toEqual({
+      ...original,
+      id: legacyCopyId,
+    });
+    expect(
+      legacyDuplicate.project.universalTimeline?.items.find((item) => item.id === 'intro-copy'),
+    ).toMatchObject({ source: { kind: 'object', id: legacyCopyId } });
+
+    const explicitNonTextSource = {
+      ...source,
+      pluginData: {
+        ...source.pluginData,
+        'joy.timelineElementKinds': { intro: 'video' },
+      },
+    };
+    const explicitNonTextDuplicate = prepareTimelinePresentation(
+      explicitNonTextSource,
+      audioStateFromProject(explicitNonTextSource),
+      timelineWithIntroOnly(),
+      duplicate,
+    );
+    expect(readClipObjectMap(explicitNonTextDuplicate.project)['intro-copy']).toBe(original.id);
+  });
+
+  it('rejects an editable duplicate id already used on another track before cloning bindings', () => {
+    const source = projectWithEditableRtlTitle();
+    const original = source.visualObjects['rtl-title']!;
+    const originalBindings = readClipObjectMap(source);
+    const timeline = timelineWithIntroOnly();
+    const root = timeline.compositions[timeline.rootCompositionId]!;
+    const sourceTrack = root.tracks.find((track) => track.id === 'track-0')!;
+    const collisionTrack = root.tracks.find((track) => track.id === 'track-1')!;
+    const sourceClip = sourceTrack.clips.find((clip) => clip.id === 'intro')!;
+    const collidedTimeline = {
+      ...timeline,
+      compositions: {
+        ...timeline.compositions,
+        [root.id]: {
+          ...root,
+          tracks: root.tracks.map((track) =>
+            track.id === collisionTrack.id
+              ? { ...track, clips: [...track.clips, { ...sourceClip, id: 'intro-copy' }] }
+              : track,
+          ),
+        },
+      },
+    };
+    const duplicate: CommandTransaction = {
+      label: 'duplicate rtl title with colliding id',
+      commands: [
+        {
+          type: 'timeline.duplicateClip',
+          payload: {
+            compositionId: root.id,
+            trackId: sourceTrack.id,
+            clipId: 'intro',
+            newClipId: 'intro-copy',
+          },
+        },
+      ],
+    };
+
+    let error: unknown;
+    try {
+      prepareTimelinePresentation(
+        source,
+        audioStateFromProject(source),
+        collidedTimeline,
+        duplicate,
+      );
+    } catch (caught) {
+      error = caught;
+    }
+
+    expect(error).toMatchObject({ code: 'COMMAND_VALIDATION_DUPLICATE_ID' });
+    expect(source.visualObjects['rtl-title']).toBe(original);
+    expect(readClipObjectMap(source)).toEqual(originalBindings);
+    expect(readClipObjectMap(source)['intro-copy']).toBeUndefined();
+    expect(source.universalTimeline?.items.some((item) => item.id === 'intro-copy')).toBe(false);
+    expect(sourceTrack.clips.map((clip) => clip.id)).toEqual(['intro']);
+  });
+
   it('preserves split bindings and updates the universal placement item', () => {
     const transaction: CommandTransaction = {
       label: 'split intro',

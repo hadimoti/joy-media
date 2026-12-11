@@ -3,6 +3,8 @@ import { lstatSync } from 'node:fs';
 
 export const NATIVE_AAC_UNAVAILABLE =
   'FFmpeg is required on PATH for Linux AAC export. Install FFmpeg and ffprobe and retry.';
+export const NATIVE_AAC_CLEANUP_UNCONFIRMED =
+  'Native AAC encoder process cleanup could not be confirmed.';
 
 function groupAlive(pid: number): boolean {
   try {
@@ -81,14 +83,28 @@ export async function muxNativeAac(
     ],
     { stdio: 'ignore', detached: true },
   );
+  const pid = child.pid;
+  const safePid =
+    pid !== undefined && Number.isSafeInteger(pid) && pid > 1 && pid !== process.pid;
+  let cleanupUnconfirmed = pid !== undefined && !safePid;
   let interrupted = false;
   let timedOut = false;
   let killTimer: ReturnType<typeof setTimeout> | undefined;
+  const signalOwnedGroup = (kind: NodeJS.Signals) => {
+    // Once the leader has been reaped, the numeric group ID may be recycled.
+    if (!safePid || pid === undefined || child.exitCode !== null || child.signalCode !== null)
+      return;
+    try {
+      signalGroup(pid, kind);
+    } catch {
+      cleanupUnconfirmed = true;
+    }
+  };
   const terminate = () => {
     interrupted = true;
-    if (child.pid === undefined) return;
-    signalGroup(child.pid, 'SIGTERM');
-    killTimer ??= setTimeout(() => signalGroup(child.pid!, 'SIGKILL'), 2000);
+    if (!safePid) return;
+    signalOwnedGroup('SIGTERM');
+    killTimer ??= setTimeout(() => signalOwnedGroup('SIGKILL'), 2000);
   };
   const timer = setTimeout(() => {
     timedOut = true;
@@ -98,7 +114,6 @@ export async function muxNativeAac(
   if (signal.aborted) terminate();
   let error: NodeJS.ErrnoException | undefined;
   let code: number | null = null;
-  let groupStuck = false;
   try {
     code = await new Promise<number | null>((resolve) => {
       child.once('error', (caught: NodeJS.ErrnoException) => {
@@ -110,15 +125,18 @@ export async function muxNativeAac(
     clearTimeout(timer);
     if (killTimer) clearTimeout(killTimer);
     signal.removeEventListener('abort', terminate);
-    if (child.pid !== undefined && groupAlive(child.pid)) {
-      signalGroup(child.pid, 'SIGKILL');
+    if (safePid && pid !== undefined) {
+      // A remaining group may contain descendants or be an unrelated reused ID.
+      // Wait for it to disappear, but never signal it after the leader closes.
       const deadline = Date.now() + 4000;
-      while (groupAlive(child.pid) && Date.now() < deadline)
+      while (groupAlive(pid) && Date.now() < deadline)
         await new Promise((done) => setTimeout(done, 50));
-      groupStuck = groupAlive(child.pid);
+      cleanupUnconfirmed ||= groupAlive(pid);
+    } else if (pid === undefined && error === undefined) {
+      cleanupUnconfirmed = true;
     }
   }
-  if (groupStuck) throw new Error('Native AAC encoder process group did not terminate.');
+  if (cleanupUnconfirmed) throw new Error(NATIVE_AAC_CLEANUP_UNCONFIRMED);
   if (error?.code === 'ENOENT') throw new Error(NATIVE_AAC_UNAVAILABLE);
   if (error) throw new Error('The native AAC encoder could not start.');
   if (interrupted)

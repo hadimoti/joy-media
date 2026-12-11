@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { renderOfflineAudio } from './offline.js';
 import { PreviewStemCache, computeStemHash } from './stems.js';
+import type { AudioBus } from './graph.js';
 import type { PreviewStem } from './stems.js';
 
 describe('preview stem cache', () => {
@@ -147,5 +149,65 @@ describe('preview stem cache', () => {
       expect(hash).toBeDefined();
       expect(hash.length).toBeGreaterThan(0);
     });
+  });
+});
+
+describe('offline audio stem routing', () => {
+  it('routes dialogue, music, and SFX to their soloed mono buses', () => {
+    const clips = [
+      { clipId: 'dialogue-clip', value: 0.2 },
+      { clipId: 'music-clip', value: 0.4 },
+      { clipId: 'sfx-clip', value: 0.6 },
+    ].map(({ clipId, value }) => ({
+      clipId,
+      samples: new Float32Array([value]),
+      startUs: 0,
+      config: { gain: 1, pan: 0, mute: false, solo: false },
+      effects: [],
+    }));
+    const buses: AudioBus[] = [
+      {
+        id: 'dialogue',
+        name: 'Dialogue',
+        gain: 1,
+        pan: 0,
+        mute: false,
+        solo: false,
+        inputs: ['dialogue-clip'],
+      },
+      {
+        id: 'music',
+        name: 'Music',
+        gain: 1,
+        pan: 0,
+        mute: false,
+        solo: false,
+        inputs: ['music-clip'],
+      },
+      {
+        id: 'sfx',
+        name: 'SFX',
+        gain: 1,
+        pan: 0,
+        mute: false,
+        solo: false,
+        inputs: ['sfx-clip'],
+      },
+    ];
+    const config = { sampleRate: 1_000_000, channels: 1 as const, startUs: 0, endUs: 4 };
+
+    for (const [busId, expected] of [
+      ['dialogue', 0.2],
+      ['music', 0.4],
+      ['sfx', 0.6],
+    ] as const) {
+      const result = renderOfflineAudio(
+        clips,
+        buses.map((bus) => ({ ...bus, solo: bus.id === busId })),
+        config,
+      );
+      expect(result.samples[0]).toBeCloseTo(expected, 6);
+      expect(result.samples.slice(1).every((sample) => sample === 0)).toBe(true);
+    }
   });
 });

@@ -45,6 +45,11 @@ import {
   createPreMigrationSqliteBackup,
   verifyPreMigrationSqliteBackup,
 } from './desktop.js';
+import {
+  isBackupWriteCapacityOrIoError,
+  requireQualifiedWindowsNtfsVolume,
+  syncVerifiedPreMigrationBackupForFence,
+} from './sqlite-backup.js';
 
 const adapter: PersistenceAdapter<SpikeProject, CommandTransaction> = {
   projectId: (project) => project.id,
@@ -405,6 +410,68 @@ function sha256File(filePath: string): string {
   return createHash('sha256').update(readFileSync(filePath)).digest('hex');
 }
 
+function createIndexGapFixture(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE backup_items (id INTEGER PRIMARY KEY, value INTEGER NOT NULL);
+    INSERT INTO backup_items VALUES (1, 10), (2, 20);
+    CREATE INDEX backup_items_value_idx ON backup_items(value);
+  `);
+}
+
+function makeFixtureIndexInconsistent(dbPath: string): void {
+  // Only call on a closed, freshly created synthetic fixture with no WAL.
+  // Locate its index root using SQLite, then change the indexed value 10 to 11
+  // in the leaf record for row 1. The table and B-tree structure stay intact.
+  expect(existsSync(`${dbPath}-wal`)).toBe(false);
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  let rootPage: number;
+  try {
+    expect(db.prepare('SELECT id, value FROM backup_items NOT INDEXED ORDER BY id').all())
+      .toEqual([{ id: 1, value: 10 }, { id: 2, value: 20 }]);
+    const row = db.prepare(
+      "SELECT rootpage FROM sqlite_schema WHERE type = 'index' AND name = 'backup_items_value_idx'",
+    ).get();
+    expect(typeof row?.['rootpage']).toBe('number');
+    rootPage = row!['rootpage'] as number;
+  } finally {
+    db.close();
+  }
+
+  const bytes = readFileSync(dbPath);
+  const encodedPageSize = bytes.readUInt16BE(16);
+  const pageSize = encodedPageSize === 1 ? 65536 : encodedPageSize;
+  const pageOffset = (rootPage - 1) * pageSize;
+  expect(rootPage).toBeGreaterThan(1);
+  expect(pageOffset + pageSize).toBeLessThanOrEqual(bytes.length);
+  expect(bytes[pageOffset]).toBe(0x0a); // index B-tree leaf page
+  expect(bytes.readUInt16BE(pageOffset + 3)).toBe(2);
+  const record = Buffer.from([0x04, 0x03, 0x01, 0x09, 0x0a]);
+  const matches: number[] = [];
+  for (let i = 0; i < 2; i++) {
+    const offset = pageOffset + bytes.readUInt16BE(pageOffset + 8 + i * 2);
+    if (bytes.subarray(offset, offset + record.length).equals(record)) matches.push(offset);
+  }
+  expect(matches).toHaveLength(1);
+  bytes[matches[0]! + record.length - 1] = 11;
+  writeFileSync(dbPath, bytes);
+}
+
+function expectFixtureIndexGap(dbPath: string): void {
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    expect(db.prepare('SELECT id, value FROM backup_items NOT INDEXED ORDER BY id').all())
+      .toEqual([{ id: 1, value: 10 }, { id: 2, value: 20 }]);
+    expect(db.prepare('PRAGMA quick_check').get()?.['quick_check']).toBe('ok');
+    const problems = db.prepare('PRAGMA integrity_check').all();
+    expect(problems.some((row) =>
+      typeof row['integrity_check'] === 'string' &&
+      row['integrity_check'].includes('missing from index backup_items_value_idx'),
+    )).toBe(true);
+  } finally {
+    db.close();
+  }
+}
+
 describe('pre-migration SQLite/WAL backup snapshotter (PORT-02-T1)', () => {
   it('captures uncheckpointed WAL state via SHA-256 verified backup without mutating source or WAL', async () => {
     const root = mkdtempSync(join(tmpdir(), 'joy-media-wal-backup-'));
@@ -515,6 +582,81 @@ describe('pre-migration SQLite/WAL backup snapshotter (PORT-02-T1)', () => {
         // Ignore cleanup close error.
       }
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses to publish a WAL snapshot with missing index entries', async () => {
+    const root = mkdtempSync(join(process.platform === 'win32' ? 'C:\\jgp' : tmpdir(), 'joy-media-backup-index-wal-'));
+    const sourceDbPath = join(root, 'source.sqlite3');
+    const backupDir = join(root, 'backup');
+    let source: DatabaseSync | undefined;
+    try {
+      source = new DatabaseSync(sourceDbPath);
+      createIndexGapFixture(source);
+      source.close();
+      source = undefined;
+      makeFixtureIndexInconsistent(sourceDbPath);
+      source = new DatabaseSync(sourceDbPath);
+      source.exec(`
+        PRAGMA journal_mode = WAL;
+        PRAGMA wal_autocheckpoint = 0;
+        CREATE TABLE wal_fixture (value INTEGER);
+        INSERT INTO wal_fixture VALUES (1);
+      `);
+      expect(source.prepare('PRAGMA journal_mode').get()?.['journal_mode']).toBe('wal');
+      expect(existsSync(`${sourceDbPath}-wal`)).toBe(true);
+      expect(statSync(`${sourceDbPath}-wal`).size).toBeGreaterThan(32);
+      expect(existsSync(`${sourceDbPath}-shm`)).toBe(true);
+      expectFixtureIndexGap(sourceDbPath);
+      const sourceHash = sha256File(sourceDbPath);
+      const walHash = sha256File(`${sourceDbPath}-wal`);
+
+      await expect(createPreMigrationSqliteBackup({ sourceDbPath, backupDir }))
+        .rejects.toMatchObject({ code: 'BACKUP_INTEGRITY_FAILED' });
+
+      expect(sha256File(sourceDbPath)).toBe(sourceHash);
+      expect(sha256File(`${sourceDbPath}-wal`)).toBe(walHash);
+      expect(existsSync(join(backupDir, PRE_MIGRATION_BACKUP_DB_FILENAME))).toBe(false);
+      expect(existsSync(join(backupDir, PRE_MIGRATION_BACKUP_MANIFEST_FILENAME))).toBe(false);
+    } finally {
+      source?.close();
+    }
+  });
+
+  it('refuses a checksum-matching backup with missing index entries', async () => {
+    const root = mkdtempSync(join(process.platform === 'win32' ? 'C:\\jgp' : tmpdir(), 'joy-media-backup-index-verify-'));
+    const sourceDbPath = join(root, 'source.sqlite3');
+    try {
+      const source = new DatabaseSync(sourceDbPath);
+      try {
+        createIndexGapFixture(source);
+      } finally {
+        source.close();
+      }
+      const sourceHash = sha256File(sourceDbPath);
+      const created = await createPreMigrationSqliteBackup({
+        sourceDbPath,
+        backupDir: join(root, 'backup'),
+      });
+
+      makeFixtureIndexInconsistent(created.snapshotDbPath);
+      expectFixtureIndexGap(created.snapshotDbPath);
+
+      // Match both checksums to the altered snapshot so the SQLite check, not a
+      // checksum failure, must detect the missing index entries.
+      const manifest = JSON.parse(readFileSync(created.manifestPath, 'utf8')) as {
+        artifacts: Array<{ sha256: string; bytes: number }>;
+      };
+      manifest.artifacts[0]!.sha256 = sha256File(created.snapshotDbPath);
+      manifest.artifacts[0]!.bytes = statSync(created.snapshotDbPath).size;
+      writeFileSync(created.manifestPath, JSON.stringify(manifest, null, 2) + '\n');
+      const expectedManifestSha256 = sha256File(created.manifestPath);
+
+      expect(() => verifyPreMigrationSqliteBackup(created.backupDir, { expectedManifestSha256 }))
+        .toThrowError(expect.objectContaining({ code: 'BACKUP_INTEGRITY_FAILED' }));
+      expect(sha256File(sourceDbPath)).toBe(sourceHash);
+    } finally {
+      // Retain the synthetic fixture for inspection.
     }
   });
 
@@ -1013,6 +1155,40 @@ describe('pre-migration SQLite/WAL backup snapshotter (PORT-02-T1)', () => {
       expect(readFileSync(snapshotPath)).toEqual(partial);
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('syncs verified backup directories on fixed NTFS and classifies write/volume errors fail-closed', async () => {
+    expect(isBackupWriteCapacityOrIoError({ code: 'ENOSPC', message: 'no space left' })).toBe(true);
+    expect(isBackupWriteCapacityOrIoError({ errcode: 13, message: 'database or disk is full' })).toBe(true);
+    expect(isBackupWriteCapacityOrIoError({ errcode: 522, message: 'disk I/O error' })).toBe(true);
+    expect(isBackupWriteCapacityOrIoError({ code: 'SQLITE_CORRUPT', message: 'database disk image is malformed' })).toBe(false);
+
+    if (process.platform === 'win32') {
+      const refuse = (reason: string): never => {
+        throw new SqliteBackupError('BACKUP_DURABILITY_UNSUPPORTED', reason);
+      };
+      expect(() => requireQualifiedWindowsNtfsVolume('\\\\unc-host\\share\\backup', refuse)).toThrowError(
+        expect.objectContaining({ code: 'BACKUP_DURABILITY_UNSUPPORTED' }),
+      );
+      expect(() =>
+        requireQualifiedWindowsNtfsVolume('D:\\backup', refuse, () => ({ FileSystem: 'FAT32', DriveType: 2 })),
+      ).toThrowError(expect.objectContaining({ code: 'BACKUP_DURABILITY_UNSUPPORTED' }));
+
+      const root = mkdtempSync(join(tmpdir(), 'joy-backup-ntfs-sync-'));
+      try {
+        const sourceDbPath = join(root, 'source.sqlite3');
+        const store = new SqliteProjectStore<SpikeProject, CommandTransaction>(sourceDbPath);
+        new LocalProjectPersistence(store, adapter).initialize(emptySpikeProject());
+        store.close();
+        const backupDir = join(root, 'backup');
+        const created = await createPreMigrationSqliteBackup({ sourceDbPath, backupDir });
+        const verified = verifyPreMigrationSqliteBackup(backupDir, { expectedManifestSha256: created.manifestSha256 });
+        syncVerifiedPreMigrationBackupForFence(verified);
+        expect(verified.manifestSha256).toBe(created.manifestSha256);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
     }
   });
 });

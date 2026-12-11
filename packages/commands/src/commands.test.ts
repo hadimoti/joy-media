@@ -10,6 +10,8 @@ import {
 } from '@joy-media/test-fixtures';
 import type { SpikeCommand } from './commands.js';
 import { applyCommand, COMMAND_REGISTRY, CommandError } from './commands.js';
+import type { CommandEnvelope } from './index.js';
+import { applyCommandEnvelope, validateCommandEnvelope } from './index.js';
 
 const TARGET = { compositionId: 'root', trackId: 'track-0' } as const;
 
@@ -40,6 +42,340 @@ function clipsOf(
     durationUs: c.durationUs,
   }));
 }
+
+describe('command envelope', () => {
+  const envelope: CommandEnvelope = {
+    projectId: 'catalog-project',
+    expectedRevision: 'revision-base',
+    requestId: 'request-1',
+    actor: { type: 'human', id: 'editor' },
+    command: {
+      type: 'timeline.renameTrack',
+      payload: { ...TARGET, newName: 'Edited' },
+    },
+  };
+
+  it('applies a typed envelope through the existing command contract', () => {
+    const project = baseProject();
+    const result = applyCommandEnvelope(project, envelope);
+    expect(result).toEqual(applyCommand(project, envelope.command));
+    expect(applyCommand(result.project, result.inverse).project).toEqual(project);
+  });
+
+  it.each([
+    { ...envelope, projectId: '../other' },
+    { ...envelope, expectedRevision: '' },
+    { ...envelope, expectedRevision: null },
+    { ...envelope, requestId: '' },
+    { ...envelope, requestId: 'x'.repeat(257) },
+    { ...envelope, actor: undefined },
+    { ...envelope, actor: { type: 'unknown', id: 'actor' } },
+    { ...envelope, actor: { type: 'agent', id: '' } },
+    { ...envelope, actor: { type: 'human', id: '\ud800' } },
+  ])('rejects invalid identity metadata before applying a command', (invalid) => {
+    expectCode(
+      () => applyCommandEnvelope(baseProject(), invalid as CommandEnvelope),
+      'COMMAND_VALIDATION_INVALID_ENVELOPE',
+    );
+  });
+
+  it.each([
+    { type: 'timeline.setTrackMuted', payload: { ...TARGET, muted: 'false' } },
+    { type: 'timeline.setTrackMuted', payload: { ...TARGET, muted: null } },
+    { type: 'timeline.setTrackMuted', payload: { ...TARGET } },
+    { type: 'timeline.setTrackSolo', payload: { ...TARGET, solo: 'false' } },
+    { type: 'timeline.setTrackSolo', payload: { ...TARGET, solo: 0 } },
+    { type: 'timeline.setTrackSolo', payload: { ...TARGET } },
+    {
+      type: 'timeline.setTrackSolo',
+      payload: { ...TARGET, solo: false, restoreExplicitFalse: false },
+    },
+    {
+      type: 'timeline.setTrackSolo',
+      payload: { ...TARGET, solo: true, restoreExplicitFalse: true },
+    },
+  ])('rejects malformed mute and solo payloads before applying them', (command) => {
+    const project = baseProject();
+    const before = structuredClone(project);
+    expectCode(
+      () =>
+        applyCommandEnvelope(project, { ...envelope, command: command as unknown as SpikeCommand }),
+      'COMMAND_VALIDATION_INVALID_ENVELOPE',
+    );
+    expect(project).toEqual(before);
+  });
+
+  it.each([
+    { type: 'timeline.setTrackMuted', payload: { ...TARGET, muted: true } },
+    { type: 'timeline.setTrackMuted', payload: { ...TARGET, muted: false } },
+    { type: 'timeline.setTrackSolo', payload: { ...TARGET, solo: true } },
+    { type: 'timeline.setTrackSolo', payload: { ...TARGET, solo: false } },
+    {
+      type: 'timeline.setTrackSolo',
+      payload: { ...TARGET, solo: false, restoreExplicitFalse: true },
+    },
+  ] satisfies SpikeCommand[])('accepts typed mute and solo payloads', (command) => {
+    expect(() => applyCommandEnvelope(baseProject(), { ...envelope, command })).not.toThrow();
+  });
+
+  it.each([
+    { type: 'timeline.trimClipEnd', payload: { ...TARGET, clipId: 'clip-a', newEndUs: '1000000' } },
+    { type: 'timeline.trimClipEnd', payload: { ...TARGET, clipId: 'clip-a', newEndUs: null } },
+    {
+      type: 'timeline.splitClip',
+      payload: { ...TARGET, clipId: 'clip-a', atUs: '500000', newClipId: 'new' },
+    },
+    {
+      type: 'timeline.duplicateClip',
+      payload: { ...TARGET, clipId: 'clip-a', newClipId: 'new', newStartUs: null },
+    },
+    {
+      type: 'timeline.freezeFrame',
+      payload: {
+        ...TARGET, clipId: 'clip-a', atUs: 500000, holdUs: '1000000',
+        freezeClipId: 'freeze', rightClipId: 'right',
+      },
+    },
+    {
+      type: 'timeline.setClipRate',
+      payload: { ...TARGET, clipId: 'clip-a', playbackRate: 2, preserveSourceRange: 'false' },
+    },
+    { type: 'timeline.setTrackLocked', payload: { ...TARGET, locked: 'true' } },
+    { type: 'property.setTrackEnabled', payload: { ...TARGET, enabled: 'false' } },
+    { type: 'timeline.renameTrack', payload: { ...TARGET, newName: null } },
+    { type: 'timeline.renameTrack', payload: { compositionId: 'root', trackId: null } },
+    { type: 'timeline.removeClip', payload: { ...TARGET, clipId: 1 } },
+    { type: 'timeline.setClipAsset', payload: { ...TARGET, clipId: 'clip-a', assetId: 12 } },
+    {
+      type: 'timeline.insertClip',
+      payload: {
+        ...TARGET, clip: makeVideoClip('new', 2 * SECOND_US, SECOND_US), requireUnlocked: 'true',
+      },
+    },
+    {
+      type: 'timeline.insertClip',
+      payload: {
+        ...TARGET, clip: makeVideoClip('new', 2 * SECOND_US, SECOND_US), expectedFamily: 'video',
+      },
+    },
+    {
+      type: 'timeline.insertClip',
+      payload: { ...TARGET, clip: { ...makeVideoClip('new', 2 * SECOND_US, SECOND_US), assetId: null } },
+    },
+    {
+      type: 'timeline.insertClip',
+      payload: { ...TARGET, clip: { ...makeVideoClip('new', 2 * SECOND_US, SECOND_US), sourceInUs: '0' } },
+    },
+    { type: 'timeline.restoreTrackClips', payload: { ...TARGET, clips: [null] } },
+    { type: 'timeline.moveElements', payload: { compositionId: 'root', moves: [null] } },
+    { type: 'timeline.moveElements', payload: { compositionId: 'root', moves: [undefined] } },
+    { type: 'timeline.reorderTracks', payload: { compositionId: 'root', orders: [null] } },
+    {
+      type: 'timeline.createCompound',
+      payload: { ...TARGET, clipIds: 'clip-a', compoundCompositionId: 'child', compoundClipId: 'compound' },
+    },
+    { type: 'timeline.setTimeRemap', payload: { ...TARGET, clipId: 'clip-a', timeRemap: null } },
+    {
+      type: 'timeline.setTimeRemap',
+      payload: {
+        ...TARGET, clipId: 'clip-a',
+        timeRemap: {
+          version: 2, direction: 'sideways',
+          keyframes: [{ timeUs: 0, sourceTimeUs: 0, interpolation: 'linear' }],
+        },
+      },
+    },
+    {
+      type: 'timeline.setTimeRemap',
+      payload: {
+        ...TARGET, clipId: 'clip-a',
+        timeRemap: {
+          version: 2, direction: 'forward',
+          keyframes: [{ timeUs: 0, sourceTimeUs: 0, interpolation: 'cubic' }],
+        },
+      },
+    },
+  ])('rejects malformed timeline payloads before applying them', (command) => {
+    const project = baseProject();
+    const before = structuredClone(project);
+    expectCode(
+      () =>
+        applyCommandEnvelope(project, { ...envelope, command: command as unknown as SpikeCommand }),
+      'COMMAND_VALIDATION_INVALID_ENVELOPE',
+    );
+    expect(project).toEqual(before);
+  });
+
+  it.each([
+    { type: 'timeline.trimClipEnd', payload: { ...TARGET, clipId: 'clip-a', newEndUs: SECOND_US } },
+    {
+      type: 'timeline.setClipRate',
+      payload: { ...TARGET, clipId: 'clip-a', playbackRate: 2, preserveSourceRange: false },
+    },
+    { type: 'timeline.setClipRate', payload: { ...TARGET, clipId: 'clip-a', playbackRate: 2 } },
+    { type: 'timeline.setTrackLocked', payload: { ...TARGET } },
+    { type: 'property.setTrackEnabled', payload: { ...TARGET, enabled: false } },
+    {
+      type: 'timeline.insertClip',
+      payload: {
+        ...TARGET,
+        clip: makeVideoClip('new', 2 * SECOND_US, SECOND_US),
+        expectedFamily: 'visual',
+        requireUnlocked: false,
+      },
+    },
+    { type: 'timeline.restoreTrackClips', payload: { ...TARGET, clips: [] } },
+    {
+      type: 'timeline.setTimeRemap',
+      payload: {
+        ...TARGET, clipId: 'clip-a',
+        timeRemap: {
+          version: 2, direction: 'forward',
+          keyframes: [{ timeUs: 0, sourceTimeUs: 0, interpolation: 'linear' }],
+        },
+      },
+    },
+    {
+      type: 'timeline.setTimeRemap',
+      payload: {
+        ...TARGET, clipId: 'clip-a',
+        timeRemap: {
+          version: 2, direction: 'reverse',
+          keyframes: [{ timeUs: 0, sourceTimeUs: 0, interpolation: 'hold' }],
+        },
+      },
+    },
+    { type: 'timeline.setTimeRemap', payload: { ...TARGET, clipId: 'clip-a' } },
+  ] satisfies SpikeCommand[])('accepts valid timeline payloads and optional fields', (command) => {
+    expect(() => validateCommandEnvelope({ ...envelope, command })).not.toThrow();
+    expect(() => applyCommandEnvelope(baseProject(), { ...envelope, command })).not.toThrow();
+  });
+
+  it('preserves the requested trim and speed behavior for valid payloads', () => {
+    const trimmed = applyCommandEnvelope(baseProject(), {
+      ...envelope,
+      command: {
+        type: 'timeline.trimClipEnd',
+        payload: { ...TARGET, clipId: 'clip-a', newEndUs: SECOND_US },
+      },
+    });
+    expect(clipsOf(trimmed.project)[0]).toMatchObject({ durationUs: SECOND_US });
+
+    const rate = applyCommandEnvelope(baseProject(), {
+      ...envelope,
+      command: {
+        type: 'timeline.setClipRate',
+        payload: { ...TARGET, clipId: 'clip-a', playbackRate: 2, preserveSourceRange: false },
+      },
+    });
+    expect(clipsOf(rate.project)[0]).toMatchObject({ durationUs: 2 * SECOND_US });
+    expect(rate.project.compositions.root!.tracks[0]!.clips[0]).toMatchObject({ playbackRate: 2 });
+  });
+
+  it('honors an explicit lock guard after accepting a valid insertion payload', () => {
+    const project = applyCommand(baseProject(), {
+      type: 'timeline.setTrackLocked',
+      payload: { ...TARGET, locked: true },
+    }).project;
+    const command: SpikeCommand = {
+      type: 'timeline.insertClip',
+      payload: {
+        ...TARGET,
+        clip: makeVideoClip('new', 2 * SECOND_US, SECOND_US),
+        requireUnlocked: true,
+      },
+    };
+    expectCode(
+      () => applyCommandEnvelope(project, { ...envelope, command }),
+      'COMMAND_VALIDATION_TRACK_LOCKED',
+    );
+  });
+
+  it('preserves extra clip fields when validating an insertion', () => {
+    const clip = {
+      ...makeVideoClip('new', 2 * SECOND_US, SECOND_US),
+      extra: { synthetic: 'retained' },
+    };
+    const result = applyCommandEnvelope(baseProject(), {
+      ...envelope,
+      command: { type: 'timeline.insertClip', payload: { ...TARGET, clip } },
+    });
+    expect(result.project.compositions.root!.tracks[0]!.clips).toContainEqual(clip);
+  });
+
+  it('accepts the composition clip generated when undoing a removal', () => {
+    const compound = applyCommandEnvelope(baseProject(), {
+      ...envelope,
+      command: {
+        type: 'timeline.createCompound',
+        payload: {
+          ...TARGET,
+          clipIds: ['clip-a', 'clip-b'],
+          compoundCompositionId: 'child',
+          compoundClipId: 'compound',
+        },
+      },
+    });
+    const removed = applyCommandEnvelope(compound.project, {
+      ...envelope,
+      command: { type: 'timeline.removeClip', payload: { ...TARGET, clipId: 'compound' } },
+    });
+    const restored = applyCommandEnvelope(removed.project, {
+      ...envelope,
+      command: removed.inverse,
+    });
+    expect(restored.project).toEqual(compound.project);
+  });
+
+  it.each([
+    {
+      type: 'timeline.insertClip',
+      payload: { ...TARGET, clip: makeVideoClip('new', 2 * SECOND_US, SECOND_US) },
+    },
+    {
+      type: 'timeline.moveElements',
+      payload: {
+        compositionId: 'root',
+        moves: [
+          {
+            compositionId: 'root', sourceTrackId: 'track-0', targetTrackId: 'track-1',
+            clipId: 'clip-a', newStartUs: 0,
+          },
+          {
+            compositionId: 'root', sourceTrackId: 'track-0', targetTrackId: 'track-1',
+            clipId: 'clip-b', newStartUs: 3 * SECOND_US,
+          },
+        ],
+      },
+    },
+    {
+      type: 'timeline.createCompound',
+      payload: {
+        ...TARGET, clipIds: ['clip-a', 'clip-b'],
+        compoundCompositionId: 'child', compoundClipId: 'compound',
+      },
+    },
+    {
+      type: 'timeline.freezeFrame',
+      payload: {
+        ...TARGET, clipId: 'clip-a', atUs: SECOND_US, holdUs: SECOND_US,
+        freezeClipId: 'freeze', rightClipId: 'right',
+      },
+    },
+    {
+      type: 'timeline.addTrack',
+      payload: {
+        compositionId: 'root',
+        track: { id: 'track-2', kind: 'video', order: 2, enabled: true, clips: [] },
+      },
+    },
+  ] satisfies SpikeCommand[])('accepts valid commands and their generated inverses', (command) => {
+    const project = baseProject();
+    const result = applyCommandEnvelope(project, { ...envelope, command });
+    const restored = applyCommandEnvelope(result.project, { ...envelope, command: result.inverse });
+    expect(restored.project).toEqual(project);
+  });
+});
 
 describe('applyCommand', () => {
   it('rejects duplicate clip ids across tracks at the command boundary', () => {
@@ -75,6 +411,7 @@ describe('applyCommand', () => {
       'timeline.moveClip',
       'timeline.moveElement',
       'timeline.moveElements',
+      'timeline.moveLinkedGroup',
       'timeline.removeClip',
       'timeline.removeTrack',
       'timeline.renameTrack',

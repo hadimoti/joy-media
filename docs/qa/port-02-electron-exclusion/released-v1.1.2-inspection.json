@@ -1,0 +1,111 @@
+{
+  "release": "v1.1.2",
+  "sourceCommit": "2f8a793f6fc8e5b49c1b0a71c34aa61b4361665f",
+  "archiveSha256": "ff4a34dae07fc2ef9b814930bf98e74a36c9acde6c7052b9117eace4014f9801",
+  "files": {
+    "joy-media.exe": {
+      "size": 246116864,
+      "sha256": "06bc2d14cea11549b3a25a3f861e434b0654205f451759162b221e7b731209d6"
+    },
+    "resources/app/package.json": {
+      "size": 137,
+      "sha256": "94b0b966e67afdb2e64b258cefab98c1c6a30a982a184671387e1c68a37998af",
+      "manifest": {
+        "name": "@joy-media/desktop",
+        "version": "1.1.2",
+        "private": true,
+        "type": "module",
+        "main": "dist/main/electron-entry.js"
+      }
+    },
+    "resources/app/dist/main/electron-entry.js": {
+      "size": 35848,
+      "sha256": "77594731801766bcc5a0a5827bcb2605fa259199667cfabda89623a1a8689aad",
+      "lockExcerpt": [
+        {
+          "line": 184,
+          "text": "if (!app.requestSingleInstanceLock()) {"
+        },
+        {
+          "line": 185,
+          "text": "    app.quit();"
+        },
+        {
+          "line": 186,
+          "text": "}"
+        },
+        {
+          "line": 187,
+          "text": "else {"
+        },
+        {
+          "line": 188,
+          "text": "    let mainWindow;"
+        },
+        {
+          "line": 189,
+          "text": "    const paths = resolveDesktopPaths(app.getPath('userData'));"
+        },
+        {
+          "line": 190,
+          "text": "    mkdirSync(paths.mediaRoot, { recursive: true });"
+        },
+        {
+          "line": 191,
+          "text": "    const localDatabase = new LocalDatabase({ filePath: paths.databaseFile });"
+        }
+      ]
+    },
+    "resources/app/dist/main/window.js": {
+      "size": 6342,
+      "sha256": "f0108210c883ab670b11f0803a9b0f6fc8689c1ff9e1675930dccf34714fb289",
+      "originExcerpt": [
+        {
+          "line": 5,
+          "text": "export const PACKAGED_RENDERER_SCHEME = 'joy-media-app';"
+        },
+        {
+          "line": 6,
+          "text": "export const PACKAGED_RENDERER_ORIGIN = `${PACKAGED_RENDERER_SCHEME}://renderer`;"
+        },
+        {
+          "line": 7,
+          "text": "/** The dev-server origin the editor-web Vite server listens on. Must stay in the"
+        },
+        {
+          "line": 8,
+          "text": " * shared allow-list (`origin-policy.ts`) or the IPC bridge will reject every request. */"
+        },
+        {
+          "line": 9,
+          "text": "export const DEV_RENDERER_URL = 'http://localhost:5173';"
+        },
+        {
+          "line": 10,
+          "text": "if (!ALLOWED_EDITOR_ORIGINS.includes(DEV_RENDERER_URL)) {"
+        },
+        {
+          "line": 11,
+          "text": "    throw new Error(`${DEV_RENDERER_URL} must be an allowed editor origin`);"
+        },
+        {
+          "line": 12,
+          "text": "}"
+        },
+        {
+          "line": 13,
+          "text": "/** Picks what the BrowserWindow should load. Pure so it is unit-testable without Electron. */"
+        },
+        {
+          "line": 14,
+          "text": "export function resolveRendererTarget(isDev) {"
+        },
+        {
+          "line": 15,
+          "text": "    return isDev ? DEV_RENDERER_URL : `${PACKAGED_RENDERER_ORIGIN}/index.html`;"
+        }
+      ]
+    }
+  },
+  "note": "Archive inspected only; no executable launched."
+}

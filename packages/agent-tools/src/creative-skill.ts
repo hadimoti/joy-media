@@ -18,6 +18,7 @@ export const CREATIVE_SKILL_IDS = [
   'motion-and-transition-polish',
   'audio-balance',
   'verify-deliverable',
+  'film-craft',
 ] as const;
 
 export type CreativeSkillId = (typeof CREATIVE_SKILL_IDS)[number];
@@ -342,6 +343,43 @@ export const CREATIVE_SKILLS: readonly CreativeSkillManifest[] = Object.freeze([
     ],
     postconditions: ['returns-verification-status', 'creates-no-editor-change'],
     fixtureIds: ['encoded-output-title-audio'],
+  }),
+  skill({
+    id: 'film-craft',
+    version: 1,
+    title: 'Film Craft',
+    description:
+      'Make one short film from an open brief with fused staging, synced workprint review, one repair, and decoded master receipt.',
+    contextSelectors: ['overview', 'tracks', 'clips', 'assets', 'visual-objects', 'titles'],
+    requiredOperationKinds: [
+      'scene.importAndPlace',
+      'scene.placeScene',
+      'scene.placePreset',
+      'timeline.trimClip',
+      'timeline.moveClip',
+      'text.insertTemplate',
+      'text.setContent',
+      'motion.setKeyframe',
+      'caption.setSegmentText',
+      'caption.setSegmentTiming',
+      'transition.addAtJunction',
+    ],
+    requiredCapabilities: ['project-context', 'canonical-prepare', 'preview', 'approval'],
+    evidenceRequirements: ['composition-rendered', 'encoded-output'],
+    privacyRequirement: 'local-only',
+    budget: { maxObservationRequests: 1, maxEvidenceItems: 128, maxRepairProposals: 1 },
+    procedure: [
+      checkpoint('inspect-film-context', 'Inspect revision, tracks, capabilities, and fonts once.', 'inspect'),
+      checkpoint('stage-film-scene', 'Prepare fused scene placement, camera, timing, and captions.', 'propose'),
+      checkpoint('workprint-and-qc', 'Preview and inspect the synchronous workprint QC bundle.', 'preview'),
+      checkpoint('deliver-film-receipt', 'Verify decoded delivery output or record open findings.', 'verify'),
+    ],
+    postconditions: [
+      'creates-prepared-change-only',
+      'requires-human-approval',
+      'returns-verification-status',
+    ],
+    fixtureIds: ['film-craft-open-brief', 'film-craft-one-repair-breaker'],
   }),
 ]);
 

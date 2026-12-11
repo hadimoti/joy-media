@@ -5,12 +5,17 @@ from __future__ import annotations
 
 import argparse
 import array
+from contextlib import contextmanager
+import importlib
 import importlib.metadata
 import importlib.util
 import json
 import math
+import os
 import re
+import shutil
 import sys
+import tempfile
 import wave
 from pathlib import Path
 from typing import Any
@@ -138,18 +143,61 @@ def _load_engine(model_dir: Path) -> Any:
     return ChatterboxTTS.from_local(str(model_dir), "cuda" if torch.cuda.is_available() else "cpu")
 
 
-def _load_persian_engine(model_dir: Path, base_dir: Path) -> Any:
+@contextmanager
+def _persian_package_overlay(model_dir: Path, job_dir: Path):
+    """Keep the upstream source patch within the worker's private job directory."""
+    if any(name == "chatterbox" or name.startswith("chatterbox.") for name in sys.modules):
+        raise RuntimeError("Chatterbox was imported before Persian isolation")
+    spec = importlib.util.find_spec("chatterbox")
+    if spec is None or spec.origin is None or spec.submodule_search_locations is None:
+        raise RuntimeError("The installed Chatterbox package cannot be isolated")
+    source = Path(spec.origin).parent
+    if source.is_symlink() or not (source / "__init__.py").is_file():
+        raise RuntimeError("The installed Chatterbox package cannot be isolated")
+    # Do not follow package symlinks into other installed or user-owned directories.
+    for directory, dirs, files in os.walk(source, followlinks=False):
+        if any((Path(directory) / name).is_symlink() for name in (*dirs, *files)):
+            raise RuntimeError("Chatterbox package symlinks cannot be isolated")
+    job_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="chatterbox-overlay-", dir=job_dir) as temporary:
+        overlay = Path(temporary)
+        package = overlay / "chatterbox"
+        shutil.copytree(source, package, copy_function=shutil.copyfile,
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        old_path = sys.path[:]
+        try:
+            sys.path[:0] = [str(overlay), str(model_dir)]
+            importlib.invalidate_caches()
+            yield package.resolve()
+        finally:
+            sys.path[:] = old_path
+            for name in list(sys.modules):
+                if name == "chatterbox" or name.startswith("chatterbox."):
+                    del sys.modules[name]
+            importlib.invalidate_caches()
+
+
+def _assert_persian_patch_targets(package: Path) -> None:
+    for name in ("chatterbox", "chatterbox.mtl_tts",
+                 "chatterbox.models.t3.inference.alignment_stream_analyzer"):
+        module = importlib.import_module(name)
+        location = getattr(module, "__file__", None)
+        if not isinstance(location, str) or not Path(location).resolve().is_relative_to(package):
+            raise RuntimeError("Persian Chatterbox patch target is outside the private overlay")
+
+
+def _load_persian_engine(model_dir: Path, base_dir: Path, package: Path) -> Any:
     """Build the Persian multilingual engine from local checkpoint and English base files."""
     import torch
     from safetensors.torch import load_file
 
-    sys.path.insert(0, str(model_dir))
     engine_path = model_dir / "persian_tts_engine.py"
     spec = importlib.util.spec_from_file_location("joy_persian_tts_engine", engine_path)
     if spec is None or spec.loader is None:
         raise RuntimeError("Persian Chatterbox engine could not be loaded")
     pe = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = pe
+    _assert_persian_patch_targets(package)
     spec.loader.exec_module(pe)
     pe.patch_chatterbox_runtime()
 
@@ -246,8 +294,12 @@ def synthesize(request: dict[str, Any], output_dir: Path) -> None:
     ):
         raise FileNotFoundError(f"Staged reference audio is missing or empty: {reference_path}")
 
-    engine = _load_engine(model_dir) if language == "en-US" else _load_persian_engine(model_dir, resolved_base)
-    samples, sample_rate = _generate_audio(engine, text, language, reference_path)
+    if language == "en-US":
+        samples, sample_rate = _generate_audio(_load_engine(model_dir), text, language, reference_path)
+    else:
+        with _persian_package_overlay(model_dir, output_dir.parent) as package:
+            engine = _load_persian_engine(model_dir, resolved_base, package)
+            samples, sample_rate = _generate_audio(engine, text, language, reference_path)
     pcm = _pcm16(samples)
     duration_us = round(len(pcm) * 1_000_000 / sample_rate)
     if duration_us > MAX_SAFE_INTEGER:

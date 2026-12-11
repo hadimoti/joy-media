@@ -92,12 +92,18 @@ importers:
       '@joy-media/agent-tools':
         specifier: workspace:*
         version: link:../../packages/agent-tools
+      '@joy-media/archive':
+        specifier: workspace:*
+        version: link:../../tooling/archive
       '@joy-media/captions-core':
         specifier: workspace:*
         version: link:../../packages/captions-core
       '@joy-media/commands':
         specifier: workspace:*
         version: link:../../packages/commands
+      '@joy-media/export-core':
+        specifier: workspace:*
+        version: link:../../packages/export-core
       '@joy-media/expression-core':
         specifier: workspace:*
         version: link:../../packages/expression-core
@@ -122,9 +128,15 @@ importers:
       '@joy-media/provider-sdk':
         specifier: workspace:*
         version: link:../../packages/provider-sdk
+      '@joy-media/renderer-headless':
+        specifier: workspace:*
+        version: link:../../packages/renderer-headless
       '@joy-media/renderer-pixi':
         specifier: workspace:*
         version: link:../../packages/renderer-pixi
+      '@joy-media/timeline-engine':
+        specifier: workspace:*
+        version: link:../../packages/timeline-engine
       '@joy-media/transition-shaders':
         specifier: workspace:*
         version: link:../../packages/transition-shaders
@@ -140,6 +152,9 @@ importers:
       ai:
         specifier: 7.0.92
         version: 7.0.92(zod@4.6.6)
+      fflate:
+        specifier: 0.8.3
+        version: 0.8.3
     devDependencies:
       '@joy-media/evaluator':
         specifier: workspace:*
@@ -208,6 +223,9 @@ importers:
       '@joy-media/audio-core':
         specifier: workspace:*
         version: link:../../packages/audio-core
+      '@joy-media/camera-core':
+        specifier: workspace:*
+        version: link:../../packages/camera-core
       '@joy-media/captions-core':
         specifier: workspace:*
         version: link:../../packages/captions-core
@@ -329,6 +347,12 @@ importers:
       '@fontsource/noto-sans-arabic':
         specifier: 5.2.6
         version: 5.2.6
+      '@joy-media/camera-core':
+        specifier: workspace:*
+        version: link:../../packages/camera-core
+      '@joy-media/commands':
+        specifier: workspace:*
+        version: link:../../packages/commands
       '@joy-media/export-core':
         specifier: workspace:*
         version: link:../../packages/export-core
@@ -338,6 +362,9 @@ importers:
       '@joy-media/project-persistence':
         specifier: workspace:*
         version: link:../../packages/project-persistence
+      '@joy-media/project-schema':
+        specifier: workspace:*
+        version: link:../../packages/project-schema
       '@joy-media/render-ir':
         specifier: workspace:*
         version: link:../../packages/render-ir
@@ -348,15 +375,12 @@ importers:
         specifier: ^1.62.1
         version: 1.62.1
     devDependencies:
-      '@joy-media/commands':
-        specifier: workspace:*
-        version: link:../../packages/commands
       '@joy-media/playback-engine':
         specifier: workspace:*
         version: link:../../packages/playback-engine
-      '@joy-media/project-schema':
+      '@joy-media/renderer-headless':
         specifier: workspace:*
-        version: link:../../packages/project-schema
+        version: link:../../packages/renderer-headless
       '@joy-media/test-control-plane':
         specifier: workspace:*
         version: link:../../packages/test-control-plane
@@ -556,12 +580,12 @@ importers:
 
   packages/project-persistence:
     dependencies:
-      '@joy-media/plugin-sdk':
-        specifier: workspace:*
-        version: link:../plugin-sdk
       '@joy-media/commands':
         specifier: workspace:*
         version: link:../commands
+      '@joy-media/plugin-sdk':
+        specifier: workspace:*
+        version: link:../plugin-sdk
       '@joy-media/project-schema':
         specifier: workspace:*
         version: link:../project-schema
@@ -607,6 +631,12 @@ importers:
 
   packages/renderer-headless:
     dependencies:
+      '@joy-media/camera-core':
+        specifier: workspace:*
+        version: link:../camera-core
+      '@joy-media/project-schema':
+        specifier: workspace:*
+        version: link:../project-schema
       '@joy-media/render-ir':
         specifier: workspace:*
         version: link:../render-ir
@@ -701,7 +731,11 @@ importers:
 
   packages/workflow-engine: {}
 
-  tooling/archive: {}
+  tooling/archive:
+    dependencies:
+      '@joy-media/project-persistence':
+        specifier: workspace:*
+        version: link:../../packages/project-persistence
 
   tooling/benchmark:
     dependencies:
@@ -712,10 +746,11 @@ importers:
         specifier: workspace:*
         version: link:../../packages/timeline-engine
 
-  tooling/host-parity: {}
-
   tooling/golden-render:
     dependencies:
+      '@joy-media/camera-core':
+        specifier: workspace:*
+        version: link:../../packages/camera-core
       '@joy-media/captions-core':
         specifier: workspace:*
         version: link:../../packages/captions-core
@@ -725,6 +760,9 @@ importers:
       '@joy-media/html-scene-runtime':
         specifier: workspace:*
         version: link:../../packages/html-scene-runtime
+      '@joy-media/job-protocol':
+        specifier: workspace:*
+        version: link:../../packages/job-protocol
       '@joy-media/project-schema':
         specifier: workspace:*
         version: link:../../packages/project-schema
@@ -737,6 +775,11 @@ importers:
       '@joy-media/renderer-pixi':
         specifier: workspace:*
         version: link:../../packages/renderer-pixi
+      '@joy-media/worker':
+        specifier: workspace:*
+        version: link:../../apps/worker
+
+  tooling/host-parity: {}
 
 packages:
 

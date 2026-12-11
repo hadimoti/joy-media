@@ -357,7 +357,7 @@ export function AgentObservationConsent({
       <p id={descriptionId} className="agent-observation-consent__intro">
         This is a scoped, one-time review. This screen does not send media or store credentials.{' '}
         This Joy Code request already sent project ids, asset names, counts and media observation
-        details to your configured provider. Allow adds only the listed image samples.
+        details to your configured provider. Allow adds only the listed evidence samples.
       </p>
 
       <dl className="agent-observation-consent__scope" aria-label="Observation review scope">

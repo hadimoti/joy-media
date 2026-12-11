@@ -16,6 +16,7 @@ import { basename, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { LocalDatabase } from '../store/local-database.js';
+import type { DispatchJob } from './job-dispatch.js';
 import { createJobOrchestrator, type JobOrchestrator } from './job-orchestrator.js';
 import {
   MAX_AI_REQUEST_BYTES,
@@ -73,6 +74,7 @@ describe('local job API', () => {
   let holdAi: ((request: LocalAiRequest) => Promise<void>) | undefined;
   let currentWorkerRunNonce: string | undefined;
   let verifiedHellos: number;
+  let folderSource: ((job: DispatchJob) => Promise<{ stream: Readable; bytes: number; release: () => void }>) | undefined;
 
   beforeEach(async () => {
     dir = mkdtempSync(join(tmpdir(), 'joy-job-api-'));
@@ -90,6 +92,7 @@ describe('local job API', () => {
     holdAi = undefined;
     currentWorkerRunNonce = undefined;
     verifiedHellos = 0;
+    folderSource = undefined;
     orchestrator = createJobOrchestrator({ store: database.jobDispatch });
     api = await startLocalJobApi({
       orchestrator,
@@ -98,6 +101,10 @@ describe('local job API', () => {
         verifiedHellos += 1;
       },
       derivativeDirectory,
+      openFolderSpeechSource: async (job) => {
+        if (folderSource === undefined) throw new Error('folder source unavailable');
+        return folderSource(job);
+      },
       sourceSize: async () => {
         await holdSize?.();
         return reportedSourceSize;
@@ -840,6 +847,65 @@ describe('local job API', () => {
       },
     );
 
+    it('streams only the leased job-bound folder source and releases it', async () => {
+      let released = 0;
+      folderSource = async (job) => {
+        expect(job.refId).toBe('folder-asset');
+        expect(JSON.parse(job.payloadJson!).folderSource).toEqual({ projectId: 'project-1', revision: 'rev-1' });
+        return { stream: Readable.from([Buffer.from('folder-source')]), bytes: 13, release: () => { released++; } };
+      };
+      await postJson(`/v1/workers/${WORKER}/hello`, { capabilities: ['speech.transcribe'], assetIds: [] });
+      const submitted = orchestrator.submit({ jobType: 'speech.transcribe', refId: 'folder-asset', kind: 'speech.transcribe',
+        payload: { schemaVersion: 1, language: 'en-US', modelId: 'faster-whisper-large-v3-turbo',
+          folderSource: { projectId: 'project-1', revision: 'rev-1' } } });
+      if (!submitted.ok) throw new Error('submit failed');
+      const leasedResponse = await postJson(`/v1/workers/${WORKER}/leases`, { durationMs: 30_000 });
+      const leased = (await leasedResponse.json() as { data: { id: string; leaseToken: string } }).data;
+      const denied = await call(`/v1/workers/${WORKER}/jobs/${leased.id}/source`, { headers: { 'x-joy-lease-token': 'wrong' } });
+      expect(denied.status).toBe(409);
+      const response = await call(`/v1/workers/${WORKER}/jobs/${leased.id}/source`, { headers: { 'x-joy-lease-token': leased.leaseToken } });
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe('folder-source');
+      expect(released).toBe(1);
+    });
+
+    it('releases a folder source if its job is cancelled while opening', async () => {
+      let unblock!: () => void;
+      let opening!: () => void;
+      const opened = new Promise<void>((resolve) => { opening = resolve; });
+      const wait = new Promise<void>((resolve) => { unblock = resolve; });
+      let released = 0;
+      folderSource = async () => { opening(); await wait; return { stream: Readable.from(['data']), bytes: 4, release: () => { released++; } }; };
+      await postJson(`/v1/workers/${WORKER}/hello`, { capabilities: ['speech.transcribe'], assetIds: [] });
+      const submitted = orchestrator.submit({ jobType: 'speech.transcribe', refId: 'folder-asset', kind: 'speech.transcribe',
+        payload: { schemaVersion: 1, language: 'en-US', modelId: 'faster-whisper-large-v3-turbo', folderSource: { projectId: 'p', revision: 'r' } } });
+      if (!submitted.ok) throw new Error('submit failed');
+      const leaseResponse = await postJson(`/v1/workers/${WORKER}/leases`, { durationMs: 30_000 });
+      const lease = (await leaseResponse.json() as { data: { id: string; leaseToken: string } }).data;
+      const pending = call(`/v1/workers/${WORKER}/jobs/${lease.id}/source`, { headers: { 'x-joy-lease-token': lease.leaseToken } });
+      await opened;
+      orchestrator.requestCancel(lease.id);
+      unblock();
+      expect((await pending).status).toBe(409);
+      expect(released).toBe(1);
+    });
+
+    it.each(['match', 'mismatch', 'missing'])('checks folder receipt bytes at completion: %s', async (mode) => {
+      await postJson(`/v1/workers/${WORKER}/hello`, { capabilities: ['speech.transcribe'], assetIds: [] });
+      const submitted = orchestrator.submit({ jobType: 'speech.transcribe', refId: 'folder-asset', kind: 'speech.transcribe',
+        payload: { schemaVersion: 1, language: 'en-US', modelId: 'faster-whisper-large-v3-turbo',
+          folderSource: { projectId: 'project-1', revision: 'rev-1', assetId: 'folder-asset', sha256: 'a'.repeat(64), bytes: 123 } } });
+      if (!submitted.ok) throw new Error('submit failed');
+      const response = await postJson(`/v1/workers/${WORKER}/leases`, { durationMs: 30_000 });
+      const leased = (await response.json() as { data: { id: string; leaseToken: string } }).data;
+      const input = { version: 1, jobId: leased.id, assetId: 'folder-asset', sha256: mode === 'mismatch' ? 'b'.repeat(64) : 'a'.repeat(64), bytes: 123 };
+      const bytes = Buffer.from(JSON.stringify({ ...transcript, ...(mode === 'missing' ? {} : { sourceInput: input }) }));
+      const uploaded = await uploadSpeechDerivative(leased.id, leased.leaseToken, 'application/json', bytes);
+      const completed = await postJson(`/v1/workers/${WORKER}/jobs/${leased.id}/complete`, { leaseToken: leased.leaseToken,
+        result: { kind: 'speech.transcribe', sha256: uploaded.sha256, bytes: bytes.length, mimeType: 'application/json' } });
+      expect(completed.status).toBe(mode === 'match' ? 200 : 422);
+    });
+
     it('accepts JSON only for transcription and WAV only for synthesis', async () => {
       const transcription = await queueSpeechAndLease('speech.transcribe');
       expect(
@@ -921,6 +987,29 @@ describe('local job API', () => {
       expect(complete.status).toBe(200);
       expect(database.jobDispatch.get(jobId)).toMatchObject({ status: 'done' });
     });
+
+    it.each(['valid', 'missing', 'wrong-job', 'wrong-asset', 'bad-digest', 'bad-size', 'bad-version'])(
+      'checks an optional transcription source receipt on completion: %s', async (mode) => {
+        const leased = await queueSpeechAndLease('speech.transcribe');
+        const sourceInput = {
+          version: mode === 'bad-version' ? 2 : 1,
+          jobId: mode === 'wrong-job' ? 'other-job' : leased.jobId,
+          assetId: mode === 'wrong-asset' ? 'other-asset' : 'ref-1',
+          sha256: mode === 'bad-digest' ? 'bad' : 'a'.repeat(64),
+          bytes: mode === 'bad-size' ? 0 : 123,
+        };
+        const bytes = Buffer.from(JSON.stringify({ ...transcript, ...(mode === 'missing' ? {} : { sourceInput }) }));
+        const uploaded = await uploadSpeechDerivative(leased.jobId, leased.leaseToken, 'application/json', bytes);
+        expect(uploaded.response.status).toBe(200);
+        const complete = await postJson(`/v1/workers/${WORKER}/jobs/${leased.jobId}/complete`, {
+          leaseToken: leased.leaseToken,
+          result: { kind: 'speech.transcribe', sha256: uploaded.sha256, bytes: bytes.length, mimeType: 'application/json' },
+        });
+        expect(complete.status).toBe(mode === 'valid' || mode === 'missing' ? 200 : 422);
+        if (mode !== 'valid' && mode !== 'missing')
+          expect(database.jobDispatch.get(leased.jobId)).toMatchObject({ status: 'running', leaseToken: leased.leaseToken });
+      },
+    );
 
     it('requires valid synthesis timing metadata before completion', async () => {
       const leased = await queueSpeechAndLease('speech.synthesize');

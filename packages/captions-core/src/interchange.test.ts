@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { validateJoyProjectV1 } from '@joy-media/project-schema';
-import { formatSrt, formatWebVtt, parseSrt, parseWebVtt, segmentDisplayText } from './index.js';
+import {
+  formatAss,
+  formatSrt,
+  formatWebVtt,
+  parseSrt,
+  parseWebVtt,
+  segmentDisplayText,
+} from './index.js';
 
 const SRT = [
   '1',
@@ -229,5 +236,50 @@ describe('WebVTT import/export and round-trips', () => {
     };
     expect(formatSrt(edited)).toContain('سلام JOY!');
     expect(formatSrt(edited)).not.toContain('سلام دنیا');
+  });
+});
+
+describe('ASS export', () => {
+  it('preserves Persian UTF-8 cue text, line breaks, and centisecond cue timing', () => {
+    const parsed = parseSrt('1\n00:00:01,234 --> 00:00:02,345\nمی‌خواهم بروم\n', {
+      documentId: 'fa',
+    }).document;
+    const source = {
+      ...parsed,
+      segments: [{ ...parsed.segments[0]!, textOverride: 'می‌خواهم بروم\nخط دوم' }],
+    };
+
+    const output = formatAss(source);
+
+    expect(output).toContain('[V4+ Styles]');
+    expect(output).toContain(
+      'Dialogue: 0,0:00:01.23,0:00:02.35,Default,,0,0,0,,می‌خواهم بروم\\Nخط دوم',
+    );
+    expect(output.endsWith('\n')).toBe(true);
+  });
+
+  it('refuses ASS control syntax rather than changing authored text or formatting', () => {
+    const source = parseSrt('1\n00:00:00,000 --> 00:00:01,000\nplain\n', {
+      documentId: 'ass',
+    }).document;
+    const edited = {
+      ...source,
+      segments: [
+        {
+          ...source.segments[0]!,
+          textOverride: 'literal {\\i1} \u0633\u0644\u0627\u0645',
+        },
+      ],
+    };
+
+    expect(() => formatAss(edited)).toThrow('cannot safely preserve');
+  });
+
+  it('refuses cues that collapse at ASS centisecond precision', () => {
+    const source = parseSrt('1\n00:00:00,000 --> 00:00:01,000\ntext\n', {
+      documentId: 'short',
+    }).document;
+    const edited = { ...source, segments: [{ ...source.segments[0]!, startUs: 0, endUs: 1_000 }] };
+    expect(() => formatAss(edited)).toThrow('time precision');
   });
 });

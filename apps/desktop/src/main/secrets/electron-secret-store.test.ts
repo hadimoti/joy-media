@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { createElectronSecretStore } from './electron-secret-store.js';
+import { REDACTED_SECRET_MARKER } from '@joy-media/provider-sdk';
+import {
+  createElectronSecretStore,
+  getElectronSecretRevocation,
+  scrubElectronProcessArgs,
+} from './electron-secret-store.js';
 import type { SafeStorageLike } from './electron-secret-store.js';
 import { LocalDatabase } from '../../store/local-database.js';
 
@@ -67,6 +72,16 @@ describe('createElectronSecretStore', () => {
     );
   });
 
+  it('redacts longer rotated keys before their prefixes, including after deletion', async () => {
+    const { store } = setup();
+    await store.set('handle-1', 'synthetic-key');
+    await store.set('handle-1', 'synthetic-key-private');
+    await store.delete('handle-1');
+    expect(store.redact('synthetic-key-private synthetic-key', 'provider')).toBe(
+      '***REDACTED*** ***REDACTED***',
+    );
+  });
+
   it('redacts a value it has read (get) even without a set in this instance', async () => {
     const database = new LocalDatabase({ filePath: ':memory:' });
     const safeStorage = fakeSafeStorage();
@@ -87,5 +102,43 @@ describe('createElectronSecretStore', () => {
     const { store } = setup();
     await store.set('handle-1', '');
     expect(store.redact('nothing to see here', 'any')).toBe('nothing to see here');
+  });
+
+  it('persists SESSION_REVOKED and CREDENTIAL_DELETED tombstones, scrubs CLI args, and blocks post-revocation reuse across store reloads (AI-01 R2 Defect 2)', async () => {
+    const database = new LocalDatabase({ filePath: ':memory:' });
+    const safe = fakeSafeStorage(true);
+    const store1 = createElectronSecretStore(database, safe);
+
+    await store1.set('oauth-handle-xai', 'xai-oauth-token-1234567890');
+    await store1.revokeSession('oauth-handle-xai', '2026-12-10T01:00:00.000Z');
+    expect(getElectronSecretRevocation(database, 'oauth-handle-xai')).toBe('SESSION_REVOKED');
+
+    // A newly instantiated ElectronSecretStore sharing the database cannot reuse the revoked session
+    const store2 = createElectronSecretStore(database, safe);
+    expect(await store2.get('oauth-handle-xai')).toBeNull();
+    expect(await store2.acquireOrReason('oauth-handle-xai')).toMatchObject({
+      ok: false,
+      code: 'SESSION_REVOKED',
+    });
+
+    // Deleting a BYOK handle records CREDENTIAL_DELETED tombstone across store instances
+    await store1.set('byok-handle-openai', 'sk-proj-openai-live-987654321');
+    await store1.delete('byok-handle-openai');
+    expect(await store2.acquireOrReason('byok-handle-openai')).toMatchObject({
+      ok: false,
+      code: 'CREDENTIAL_DELETED',
+    });
+
+    // Subprocess CLI args scrubbing via scrubElectronProcessArgs leaves zero raw secrets
+    const scrubbed = scrubElectronProcessArgs(
+      ['worker', '-H', 'Authorization: Bearer xai-oauth-token-1234567890', '--api-key=sk-proj-openai-live-987654321'],
+      store1,
+    );
+    expect(scrubbed).toEqual([
+      'worker',
+      '-H',
+      `Authorization: ${REDACTED_SECRET_MARKER}`,
+      `--api-key=${REDACTED_SECRET_MARKER}`,
+    ]);
   });
 });

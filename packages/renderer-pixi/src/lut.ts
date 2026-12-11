@@ -46,7 +46,17 @@ export function parseCubeLut(source: string | Uint8Array): ParsedCubeLut {
     throw new Error(`expected ${expected / 3} LUT rows, got ${rows.length / 3}`);
   if (domainMin.some((value, index) => value >= domainMax[index]!))
     throw new Error('LUT domain is invalid');
-  return { size, domainMin, domainMax, data: Float32Array.from(rows) };
+  // Adobe .cube lists red fastest; CPU sampling and the GPU atlas use blue fastest.
+  // Normalize once on import so both consumers retain the same internal layout.
+  const data = new Float32Array(rows.length);
+  for (let r = 0; r < size; r++) for (let g = 0; g < size; g++) for (let b = 0; b < size; b++) {
+    const source = (b * size * size + g * size + r) * 3;
+    const target = (r * size * size + g * size + b) * 3;
+    data[target] = rows[source]!;
+    data[target + 1] = rows[source + 1]!;
+    data[target + 2] = rows[source + 2]!;
+  }
+  return { size, domainMin, domainMax, data };
 }
 
 function finite(value: string | undefined, label: string): number {

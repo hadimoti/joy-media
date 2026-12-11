@@ -1,10 +1,14 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   type ControlPlaneProjectBinding,
   getControlPlaneProjectBinding,
   upsertControlPlaneProjectBinding,
 } from './project-control-plane.js';
-import { syncProjectDocumentBinding, type SyncProjectDocument } from './project-document-sync.js';
+import {
+  syncProjectDocumentBinding,
+  watchProjectRevision,
+  type SyncProjectDocument,
+} from './project-document-sync.js';
 import type { JoyProjectV1 } from '@joy-media/project-schema';
 
 function memoryStorage() {
@@ -478,5 +482,45 @@ describe('project-document-sync', () => {
     const [, params] = (syncProjectDocument as unknown as { mock: { calls: unknown[][] } }).mock
       .calls[0]!;
     expect('lookInstances' in (params as object)).toBe(false);
+  });
+});
+
+describe('native revision polling', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('retries reads, reports a changed revision once, and stops polling', async () => {
+    vi.useFakeTimers();
+    const check = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('temporary'))
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+    const changed = vi.fn();
+    const stop = watchProjectRevision(check, changed, 10);
+    await vi.advanceTimersByTimeAsync(30);
+    expect(check).toHaveBeenCalledTimes(3);
+    expect(changed).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(check).toHaveBeenCalledTimes(3);
+    stop();
+  });
+
+  it('ignores a changed revision arriving after disposal', async () => {
+    vi.useFakeTimers();
+    let resolve!: (value: boolean) => void;
+    const changed = vi.fn();
+    const stop = watchProjectRevision(
+      () =>
+        new Promise<boolean>((done) => {
+          resolve = done;
+        }),
+      changed,
+      10,
+    );
+    await vi.advanceTimersByTimeAsync(10);
+    stop();
+    resolve(true);
+    await Promise.resolve();
+    expect(changed).not.toHaveBeenCalled();
   });
 });

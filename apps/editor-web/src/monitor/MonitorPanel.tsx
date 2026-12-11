@@ -12,6 +12,7 @@ import { EditorPanelContext, type EditorPanelContextValue } from '../editor-pane
 import { withVideoFrameNode } from '@joy-media/playback-engine';
 import type { EditorOverlayIR, RenderFrameIR } from '@joy-media/render-ir';
 import {
+  declaredProjectFontFamilies,
   textGradientAnchors,
   type TextGradientPointV1,
   type VisualObjectV1,
@@ -145,6 +146,7 @@ import { monitorContextTransformState } from './monitor-context-transform.js';
 import type { CropInsets } from '../media-fit-transform.js';
 import { MonitorCropBox } from './MonitorCropBox.js';
 import { MonitorTextInlineEditor } from './MonitorTextInlineEditor.js';
+import { missingProjectFonts } from '../project-font-visibility.js';
 import {
   hasMalformedMonitorVisualLayerOrder,
   hasOpaqueMonitorVisualLayerOrder,
@@ -329,6 +331,31 @@ function MonitorPanelContent({
     agentPreviewState.document.baseRevision === session.projectRevisionId
       ? agentPreviewState.document.preview
       : visualProject;
+  const [projectFontTick, setProjectFontTick] = useState(0);
+  useEffect(() => {
+    const changed = () => setProjectFontTick((value) => value + 1);
+    window.addEventListener('joy-project-fonts-changed', changed);
+    return () => window.removeEventListener('joy-project-fonts-changed', changed);
+  }, []);
+  const projectFontFamilies = declaredProjectFontFamilies(previewVisualProject);
+  const usedFontFamilies = Object.values(previewVisualProject.visualObjects).flatMap((object) =>
+    object.kind !== 'text'
+      ? []
+      : [
+          object.textStyle?.fontFamily ?? '',
+          ...(object.textDocument?.blocks ?? []).flatMap((block) =>
+            block.runs.map((run) => run.style?.fontFamily ?? ''),
+          ),
+        ],
+  );
+  const missingFonts = missingProjectFonts(usedFontFamilies, projectFontFamilies, (family) => {
+    let loaded = false;
+    if (typeof document !== 'undefined' && document.fonts)
+      document.fonts.forEach((face) => {
+        if (face.family === family && face.status === 'loaded') loaded = true;
+      });
+    return loaded;
+  });
   const colorLutResolver = useMemo(
     () =>
       createProjectColorLutResolver({
@@ -725,7 +752,8 @@ function MonitorPanelContent({
     const items = buildMonitorContextMenuItems({
       objectId: object.id,
       clipId,
-      canFit: mediaFit !== undefined && mediaFit.disabledReason === undefined,
+      canFit: mediaFit !== undefined && mediaFit.disabledReason === undefined &&
+        (!mediaFit.requiresOriginalDimensions || context.applyOriginalImageFit !== undefined),
       canCrop: monitorCropAvailable(object, previewVisualProject.assets[assetId ?? '']?.kind),
       missing,
       showTransformActions: transformableVisual,
@@ -772,6 +800,10 @@ function MonitorPanelContent({
           }
         } else if (action === 'fit' || action === 'fill') {
           if (mediaFit === undefined) return;
+          if (mediaFit.requiresOriginalDimensions) {
+            context.applyOriginalImageFit?.(clipId, targetId, action);
+            return;
+          }
           const transaction = buildMediaFitTransaction(targetId, mediaFit, action);
           if (transaction !== undefined) dispatchProject(transaction);
         } else if (action === 'centre' || action === 'reset') {
@@ -896,7 +928,7 @@ function MonitorPanelContent({
   paintRef.current = (): void => {
     const renderStartedAtMs = performance.now();
     const renderer = rendererRef.current;
-    if (renderer === null) return;
+    if (renderer === null || missingFonts.length > 0) return;
     const composition = previewVisualProject.compositions[previewVisualProject.rootCompositionId];
     if (composition === undefined) return;
     const cameraId = composition.activeCameraId;
@@ -1022,6 +1054,7 @@ function MonitorPanelContent({
     }
     applyClipGradesToTransitionBitmaps(
       gradedProject,
+      timelineProject,
       transition,
       state.playheadUs,
       videoBitmaps,
@@ -1208,6 +1241,7 @@ function MonitorPanelContent({
     livePatches,
     liveGrade,
     gradeBypassed,
+    projectFontTick,
     confirmedMissingAssetIds,
     offlineClipIds,
   ]);
@@ -1511,7 +1545,22 @@ function MonitorPanelContent({
         playing={state.playing}
         onContextMenu={openMonitorContextMenu}
       >
-        <div ref={containerRef} className="monitor-canvas" />
+        <div
+          ref={containerRef}
+          className="monitor-canvas"
+          style={missingFonts.length > 0 ? { visibility: 'hidden' } : undefined}
+        />
+        {missingFonts.length > 0 && (
+          <div
+            role="status"
+            style={{
+              position: 'absolute', inset: 0, zIndex: 20, background: '#171717', color: 'white',
+              display: 'grid', placeItems: 'center',
+            }}
+          >
+            Project font unavailable. Save the project or restore its font to preview this title.
+          </div>
+        )}
         {(mediaOfflineName !== undefined || projectMissingCount > 0) && (
           <MediaOfflineNote
             name={mediaOfflineName}
@@ -1553,6 +1602,7 @@ function MonitorPanelContent({
               overlay={editingTextOverlay}
               view={monitorView.view}
               controller={textDraft}
+              projectFontFamilies={projectFontFamilies}
             />
           )}
         {cropMode &&
@@ -1606,6 +1656,8 @@ function MonitorPanelContent({
         <TimelineContextMenu menu={contextMenu} onClose={() => setContextMenu(undefined)} />
       )}
       <MonitorTransport
+        proxyPlayback={context.proxyPlayback}
+        onProxyPlaybackChange={context.onProxyPlaybackChange}
         zoomDrawer={zoomDrawer}
         zoomFit={monitorView.fit}
         zoom={monitorView.view.zoom}

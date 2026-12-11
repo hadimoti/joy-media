@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import type { RenderFrameIR, RenderNode } from '@joy-media/render-ir';
 import { layoutTemplatedCaptionNodes, rtlStressCues } from '@joy-media/captions-core';
 import { visualObjectToRenderNode } from '@joy-media/visual-object-renderer';
@@ -7,7 +9,7 @@ import { createBrowserPixiRenderer, pixiTextDirectionOf } from '@joy-media/rende
 import { withCaptionBurnIn, withCaptionBurnInNodes } from './caption-burn-in.js';
 import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
 import { TEXT_TEMPLATES } from './text-template-catalog.js';
-import { textObjectWithDraftText } from './TextPanel.js';
+import { TextEditor, textObjectWithDraftText } from './TextPanel.js';
 import { resolveShellDirection } from './shell-direction.js';
 
 const harness = vi.hoisted(() => ({
@@ -161,6 +163,31 @@ afterEach(() => {
 });
 
 describe('browser text direction', () => {
+  it.each(['ltr', 'rtl', 'auto'] as const)(
+    'keeps the %s text direction in the editor and render node with mixed-script input',
+    (direction) => {
+      const template = TEXT_TEMPLATES.find((item) => item.id === 'rtl-editorial-title');
+      if (template === undefined) throw new Error('expected the RTL title template');
+      const transform = {
+        x: 540, y: 200, scaleX: 1, scaleY: 1, rotationDeg: 0, opacity: 1,
+        crop: { left: 0, top: 0, right: 0, bottom: 0 },
+      };
+      const draft = '\u200fمی\u200cخواهم JOY ۱۲۳\u200e';
+      const object = textObjectWithDraftText({
+        id: 'direction-input', kind: 'text', transform,
+        textDocument: template.document,
+        textStyle: { ...template.style, direction },
+      }, draft);
+      const markup = renderToStaticMarkup(createElement(TextEditor, { object, onChange: () => {} }));
+      const textarea = markup.match(/<textarea\b[^>]*>[\s\S]*?<\/textarea>/)?.[0];
+      expect(textarea).toBeDefined();
+      expect(textarea).toContain(`dir="${direction}"`);
+      expect(textarea).toContain(draft);
+      const node = visualObjectToRenderNode({ object, transform } as ResolvedObject);
+      expect(node).toMatchObject({ kind: 'text', text: draft, direction });
+    },
+  );
+
   it('preserves edited Persian and bidi controls through rendering across shell locale switches', async () => {
     const template = TEXT_TEMPLATES.find((item) => item.id === 'rtl-editorial-title');
     if (template === undefined) throw new Error('expected the RTL title template');

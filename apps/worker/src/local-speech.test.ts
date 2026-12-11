@@ -19,16 +19,35 @@ import { pathToFileURL } from 'node:url';
 import * as ChildProcess from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { createServer } from 'node:http';
 import { PassThrough } from 'node:stream';
-import { describe, expect, it, vi } from 'vitest';
+import { DatabaseSync } from 'node:sqlite';
 import {
+  emptyLookInstancesDocument,
+  frameStartUs,
+  rational,
+} from '@joy-media/project-schema';
+import {
+  ProjectHeadRequestConflictError,
+  readSavedProjectHead,
+  resolveNativeProjectOriginal,
+  SqliteProjectHeadStore,
+  StaleProjectHeadError,
+} from '@joy-media/project-persistence/desktop';
+import { describe, expect, it, vi } from 'vitest';
+import { WorkerRuntime } from './runtime.js';
+import {
+  inspectWavPcmFraming,
+  normalizeSpeechInputText,
   readSpeechDerivative,
   resolveSpeechRunnerRoot,
+  runConfiguredSpeechTts,
   runSpeechJob,
   speechAvailabilityFromEnvironment,
   type SpeechAvailability,
   type SpeechModelRunner,
 } from './local-speech.js';
+import { commitSynthesizedSpeechToProject } from './speech-project-placement.js';
 
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof ChildProcess>();
@@ -109,6 +128,35 @@ function availability(value: SpeechAvailability): SpeechAvailability {
 }
 
 describe('local speech worker runner', () => {
+  it.each([
+    { sourceBytes: 12 },
+    { sourceSha256: 'a'.repeat(64) },
+    { sourceBytes: 12, sourceSha256: 'a'.repeat(64) },
+    { sourceFd: 4, sourceBytes: 12 },
+    { sourceFd: 4, sourceSha256: 'a'.repeat(64) },
+    { sourceFd: -1, sourceBytes: 12, sourceSha256: 'a'.repeat(64) },
+    { sourceFd: 4, sourceBytes: 0, sourceSha256: 'a'.repeat(64) },
+    { sourceFd: 4, sourceBytes: 12, sourceSha256: 'invalid' },
+  ])('rejects partial or invalid held-source claims without falling back: %o', async (claim) => {
+    const downloadJobAsset = vi.fn(async () => undefined);
+    const progress = vi.fn(async () => undefined);
+    await expect(runSpeechJob({
+      jobId: 'synthetic-source-claim',
+      jobType: 'speech.transcribe',
+      payload: { schemaVersion: 1, language: 'en-US', modelId: 'faster-whisper-large-v3-turbo' },
+      availability: { transcribe: modelRunner(fixtureRunner(''), 'synthetic'), synthesis: {} },
+      derivativeDirectory: 'unused',
+      assetId: 'synthetic-asset',
+      sourcePath: 'unused',
+      downloadJobAsset,
+      cancelled: noCancel,
+      progress,
+      ...claim,
+    })).rejects.toMatchObject({ code: 'SOURCE_UNAVAILABLE' });
+    expect(downloadJobAsset).not.toHaveBeenCalled();
+    expect(progress).not.toHaveBeenCalled();
+  });
+
   it('reports unverified cleanup when an owned runner never closes after cancellation', async () => {
     const root = mkdtempSync(join(tmpdir(), 'joy-speech-cancel-stuck-'));
     const source = join(root, 'source.wav');
@@ -293,6 +341,34 @@ describe('local speech worker runner', () => {
     }
   });
 
+  it('uses an explicit local supervisor interpreter without replacing the model runner', () => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-speech-supervisor-'));
+    const runnerDir = join(root, 'runners');
+    const modelDir = join(root, 'kokoro');
+    const ttsPython = join(root, 'venv-python.exe');
+    const supervisorPython = join(root, 'base-python.exe');
+    mkdirSync(runnerDir);
+    mkdirSync(modelDir);
+    writeFileSync(join(runnerDir, 'synthesize_kokoro.py'), 'fixture');
+    writeFileSync(ttsPython, 'model runner');
+    writeFileSync(supervisorPython, 'process supervisor');
+    try {
+      const result = speechAvailabilityFromEnvironment({
+        JOY_MEDIA_SPEECH_TTS_PYTHON: ttsPython,
+        JOY_MEDIA_SPEECH_SUPERVISOR_PYTHON: supervisorPython,
+        JOY_MEDIA_SPEECH_RUNNER_DIR: runnerDir,
+        JOY_MEDIA_SPEECH_KOKORO_MODEL_PATH: modelDir,
+      });
+      expect(result.synthesis['kokoro-82m']?.runner).toEqual({
+        command: ttsPython,
+        prefixArgs: [join(runnerDir, 'synthesize_kokoro.py')],
+        supervisorPython,
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('checks the real Chatterbox files and gives Persian a setup reason when its base is absent', () => {
     const root = mkdtempSync(join(tmpdir(), 'joy-speech-chatterbox-layout-'));
     const runnerDir = join(root, 'runners');
@@ -378,7 +454,7 @@ describe('local speech worker runner', () => {
       "const fs=require('node:fs');const a=process.argv;",
       `fs.writeFileSync(${JSON.stringify(sttArgv0)},process.argv[0]);`,
       "const r=JSON.parse(fs.readFileSync(a[a.indexOf('--request')+1],'utf8'));const o=a[a.indexOf('--output-dir')+1];",
-      "fs.writeFileSync(o+'/transcript.json',JSON.stringify({language:r.language,words:[{text:'Hello',startUs:0,endUs:50000}],speakers:[],provenance:{providerId:'local',modelId:r.modelId,createdAt:new Date().toISOString()}}));",
+      "fs.writeFileSync(o+'/transcript.json',JSON.stringify({language:r.language,words:[{text:'Hello',startUs:0,endUs:50000}],speakers:[],sourceInput:{sha256:'forged',bytes:1},provenance:{providerId:'local',modelId:r.modelId,createdAt:new Date().toISOString()}}));",
     ].join('');
     const ttsScript = [
       "const fs=require('node:fs');const a=process.argv;",
@@ -557,27 +633,91 @@ describe('local speech worker runner', () => {
       synthesis: {},
     });
     try {
-      const result = await runSpeechJob({
-        jobId: 'stt-job',
-        jobType: 'speech.transcribe',
-        assetId: 'audio-1',
-        payload: {
-          schemaVersion: 1,
-          language: 'en-US',
-          modelId: 'faster-whisper-large-v3-turbo',
-        },
-        availability: config,
-        derivativeDirectory: derivatives,
-        downloadJobAsset: async (_id, _lease, path) => writeFileSync(path, readFileSync(staged)),
-        consent: { acknowledged: true, purpose: 'general' },
-        cancelled: noCancel,
-        progress: noProgress,
-      });
-      expect(result.kind).toBe('speech.transcribe');
+      const runtime = new WorkerRuntime(
+        { workerId: 'stt-worker', createdAt: '2026-11-22T00:00:00.000Z' },
+        { ffmpeg: false, ffprobe: false, comfy: false, mlDenoise: false, aiBroker: false, speech: config },
+        { derivativeDirectory: derivatives, downloadJobAsset: async (id, lease, path) => {
+          expect(id).toBe('stt-job');
+          expect(lease).toBe('test-lease');
+          writeFileSync(path, readFileSync(staged));
+        } },
+      );
+      const completed = await runtime.run({
+        id: 'stt-job', type: 'speech.transcribe', assetId: 'audio-1', leaseToken: 'test-lease',
+        payload: { schemaVersion: 1, language: 'en-US', modelId: 'faster-whisper-large-v3-turbo' },
+      }, { cancelled: noCancel, progress: noProgress });
+      expect(completed.state).toBe('completed');
+      if (completed.state !== 'completed' || completed.result.kind !== 'speech.transcribe') throw new Error('unexpected result');
+      const result = completed.result;
       expect(result.descriptor).toEqual({ mimeType: 'application/json' });
-      expect(readSpeechDerivative(derivatives, result).byteLength).toBe(result.bytes);
-      expect(readdirSync(derivatives)).toHaveLength(1);
+      const published = runtime.readDerivative(result);
+      expect(published.byteLength).toBe(result.bytes);
+      expect(JSON.parse(Buffer.from(published).toString('utf8')).sourceInput).toEqual({
+        version: 1, jobId: 'stt-job', assetId: 'audio-1',
+        sha256: createHash('sha256').update(readFileSync(staged)).digest('hex'),
+        bytes: readFileSync(staged).byteLength,
+      });
+      const inventory = readdirSync(derivatives);
+      expect(inventory.filter((name) => name === `${result.localRef}.json`)).toHaveLength(1);
+      expect(inventory.filter((name) => !name.startsWith('.joy-speech-stage-'))).toEqual([`${result.localRef}.json`]);
       expect(JSON.stringify(result)).not.toContain(staged);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('does not publish forged source metadata when a near-limit transcript cannot fit the receipt', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-speech-boundary-'));
+    const runner = fixtureRunner([
+      "const fs=require('node:fs');const a=process.argv;",
+      "const r=JSON.parse(fs.readFileSync(a[a.indexOf('--request')+1],'utf8'));const o=a[a.indexOf('--output-dir')+1];",
+      "const obj={language:r.language,words:[],speakers:[],provenance:{providerId:'local',modelId:r.modelId,createdAt:'2026-01-01T00:00:00.000Z'}};",
+      "for(let i=0;i<100000;i++) obj.words.push({text:'xxxxxxxxxx',startUs:i,endUs:i+1});",
+      "let n=obj.words.length;let base=Buffer.byteLength(JSON.stringify(obj));",
+      "while(base<8388500){const w={text:'x',startUs:n,endUs:n+1};const size=Buffer.byteLength(JSON.stringify(w))+1;if(base+size>8388500)break;obj.words.push(w);base+=size;n++;}",
+      "obj.words[obj.words.length-1].text+='x'.repeat(8388500-base);",
+      "obj.sourceInput={sha256:'forged',bytes:1};fs.writeFileSync(o+'/transcript.json',JSON.stringify(obj));",
+    ].join(''));
+    const runtime = new WorkerRuntime(
+      { workerId: 'stt-worker', createdAt: '2026-11-22T00:00:00.000Z' },
+      { ffmpeg: false, ffprobe: false, comfy: false, mlDenoise: false, aiBroker: false,
+        speech: availability({ transcribe: modelRunner(runner, root), synthesis: {} }) },
+      { derivativeDirectory: join(root, 'derivatives'), downloadJobAsset: async (_id, _lease, path) => writeFileSync(path, wavBytes()) },
+    );
+    try {
+      const completed = await runtime.run({ id: 'boundary-job', type: 'speech.transcribe', assetId: 'audio-1', leaseToken: 'lease',
+        payload: { schemaVersion: 1, language: 'en-US', modelId: 'faster-whisper-large-v3-turbo' } },
+      { cancelled: noCancel, progress: noProgress });
+      if (completed.state !== 'completed' || completed.result.kind !== 'speech.transcribe') throw new Error('unexpected result');
+      const output = runtime.readDerivative(completed.result);
+      expect(output.byteLength).toBeGreaterThan(8 * 1024 * 1024 - 200);
+      expect(JSON.parse(Buffer.from(output).toString('utf8'))).not.toHaveProperty('sourceInput');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it.each(['change', 'delete'])('refuses publication when the transcription runner does %s to its staged input', async (mode) => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-speech-input-change-'));
+    const runner = fixtureRunner([
+      "const fs=require('node:fs');const a=process.argv;",
+      "const r=JSON.parse(fs.readFileSync(a[a.indexOf('--request')+1],'utf8'));const o=a[a.indexOf('--output-dir')+1];",
+      mode === 'change' ? "fs.writeFileSync(r.sourcePath,Buffer.from('changed'));" : "fs.unlinkSync(r.sourcePath);",
+      "fs.writeFileSync(o+'/transcript.json',JSON.stringify({language:r.language,words:[],speakers:[],provenance:{providerId:'local',modelId:r.modelId,createdAt:new Date().toISOString()}}));",
+    ].join(''));
+    const runtime = new WorkerRuntime(
+      { workerId: 'stt-worker', createdAt: '2026-11-22T00:00:00.000Z' },
+      { ffmpeg: false, ffprobe: false, comfy: false, mlDenoise: false, aiBroker: false,
+        speech: availability({ transcribe: modelRunner(runner, root), synthesis: {} }) },
+      { derivativeDirectory: join(root, 'derivatives'), downloadJobAsset: async (_id, _lease, path) => writeFileSync(path, wavBytes()) },
+    );
+    try {
+      await expect(runtime.run({ id: 'stt-change', type: 'speech.transcribe', assetId: 'audio-1', leaseToken: 'lease',
+        payload: { schemaVersion: 1, language: 'en-US', modelId: 'faster-whisper-large-v3-turbo' } },
+      { cancelled: noCancel, progress: noProgress })).rejects.toMatchObject({
+        code: 'SOURCE_UNAVAILABLE', message: expect.not.stringContaining(root),
+      });
+      expect(existsSync(join(root, 'derivatives'))).toBe(false);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -957,4 +1097,911 @@ describe('local speech worker runner', () => {
       rmSync(root, { recursive: true, force: true });
     }
   }, 5000);
+});
+
+function createInitialSpeechProject(databasePath: string, projectId: string) {
+  const now = new Date('2026-12-09T10:00:00.000Z').toISOString();
+  const frameRate = rational(30000, 1001);
+  const store = new SqliteProjectHeadStore(databasePath);
+  try {
+    return store.commit({
+      projectId,
+      requestKey: `init-${projectId}`,
+      expectedRevision: null,
+      policyDigest: 'test-init-policy',
+      operationDigest: `init-${projectId}`,
+      bundle: {
+        timeline: {
+          schemaVersion: 0,
+          id: projectId,
+          rootCompositionId: 'comp-main',
+          compositions: {
+            'comp-main': {
+              id: 'comp-main',
+              name: 'Main',
+              width: 1920,
+              height: 1080,
+              frameRate,
+              durationUs: 20_000_000,
+              tracks: [],
+            },
+          },
+        },
+        visual: {
+          schemaVersion: 1,
+          id: projectId,
+          title: 'Speech Project',
+          createdAt: now,
+          updatedAt: now,
+          rootCompositionId: 'comp-main',
+          settings: { defaultLocale: 'en-US' },
+          compositions: {
+            'comp-main': {
+              id: 'comp-main',
+              name: 'Main',
+              width: 1920,
+              height: 1080,
+              pixelAspectRatio: { num: 1, den: 1 },
+              frameRate,
+              durationUs: 20_000_000,
+              background: '#000000',
+              tracks: [],
+            },
+          },
+          assets: {},
+          variables: {},
+          markers: [],
+          visualObjects: {},
+          captionDocuments: {},
+          pluginData: {},
+        },
+        lookInstances: emptyLookInstancesDocument(projectId),
+      },
+    });
+  } finally {
+    store.close();
+  }
+}
+
+describe('SOUND-02-T2 configured API TTS, WAV validation, cloning consent & rational placement', () => {
+  it('preserves Persian ZWNJ and enforces voice-cloning reference binding and mid-flight revocation', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-speech-zwnj-clone-'));
+    const derivatives = join(root, 'derivatives');
+    const refAudio = join(root, 'ref-fa.wav');
+    const refBytes = wavBytes(100);
+    const refSha256 = createHash('sha256').update(refBytes).digest('hex');
+    writeFileSync(refAudio, refBytes);
+    const persianText = 'سلام، من امروز می‌روم و نرم‌افزار می‌سازم.';
+
+    const runner = fixtureRunner(
+      [
+        "const fs=require('node:fs');const a=process.argv;const r=JSON.parse(fs.readFileSync(a[a.indexOf('--request')+1],'utf8'));const o=a[a.indexOf('--output-dir')+1];",
+        "fs.writeFileSync(o+'/received-request.json',JSON.stringify(r));",
+        "fs.writeFileSync(o+'/voice.wav',Buffer.from(process.env.FIXTURE_WAV,'base64'));",
+        "fs.writeFileSync(o+'/timings.json',JSON.stringify({durationUs:100000,timingSource:'native',words:[{text:'می‌روم',startUs:0,endUs:50000}]}));",
+      ].join(''),
+    );
+    const kokoroNoRun = fixtureRunner("process.exit(99);");
+    const previous = process.env.FIXTURE_WAV;
+    process.env.FIXTURE_WAV = wavBytes(100).toString('base64');
+    const config = availability({
+      synthesis: {
+        'kokoro-82m': modelRunner(kokoroNoRun, join(root, 'kokoro'), 'synthesize_kokoro.py'),
+        'chatterbox-fa': modelRunner(runner, join(root, 'chatterbox-fa'), 'synthesize_chatterbox.py'),
+      },
+    });
+    try {
+      // Reject Kokoro + reference audio before spawning runner (OF-076)
+      await expect(
+        runSpeechJob({
+          jobId: 'kokoro-ref-reject',
+          jobType: 'speech.synthesize',
+          sourcePath: refAudio,
+          payload: {
+            schemaVersion: 1,
+            language: 'en-US',
+            modelId: 'kokoro-82m',
+            text: 'Should reject cloning reference.',
+            purpose: 'general',
+          },
+          consent: { acknowledged: true, purpose: 'general' },
+          availability: config,
+          derivativeDirectory: derivatives,
+          cancelled: noCancel,
+          progress: noProgress,
+        }),
+      ).rejects.toMatchObject({ code: 'INCOMPATIBLE_REQUEST' });
+
+      // Reject mismatched reference SHA-256 cloning consent binding
+      await expect(
+        runSpeechJob({
+          jobId: 'clone-bad-digest',
+          jobType: 'speech.synthesize',
+          sourcePath: refAudio,
+          payload: {
+            schemaVersion: 1,
+            language: 'fa-IR',
+            modelId: 'chatterbox-fa',
+            text: persianText,
+            purpose: 'personal-noncommercial',
+            voiceId: 'speaker-hana',
+          },
+          consent: { acknowledged: true, purpose: 'personal-noncommercial' },
+          cloningConsent: {
+            acknowledged: true,
+            speakerId: 'speaker-hana',
+            referenceSha256: '0'.repeat(64),
+            scope: 'single-synthesis',
+          },
+          availability: config,
+          derivativeDirectory: derivatives,
+          cancelled: noCancel,
+          progress: noProgress,
+        }),
+      ).rejects.toMatchObject({ code: 'CONSENT_DENIED' });
+
+      // Revoke consent mid-flight (pre-runner allowed, post-runner revoked at synthesis time)
+      let probeCount = 0;
+      await expect(
+        runSpeechJob({
+          jobId: 'clone-midflight-revoke',
+          jobType: 'speech.synthesize',
+          sourcePath: refAudio,
+          payload: {
+            schemaVersion: 1,
+            language: 'fa-IR',
+            modelId: 'chatterbox-fa',
+            text: persianText,
+            purpose: 'personal-noncommercial',
+            voiceId: 'speaker-hana',
+          },
+          consent: { acknowledged: true, purpose: 'personal-noncommercial' },
+          cloningConsent: {
+            acknowledged: true,
+            speakerId: 'speaker-hana',
+            referenceSha256: refSha256,
+            scope: 'single-synthesis',
+          },
+          isConsentRevoked: () => {
+            probeCount += 1;
+            return probeCount >= 4;
+          },
+          availability: config,
+          derivativeDirectory: derivatives,
+          cancelled: noCancel,
+          progress: noProgress,
+        }),
+      ).rejects.toMatchObject({ code: 'CONSENT_DENIED' });
+      expect(existsSync(derivatives)).toBe(false);
+
+      // Succeed with valid bound reference consent + verify ZWNJ preservation
+      const okResult = await runSpeechJob({
+        jobId: 'fa-zwnj-ok',
+        jobType: 'speech.synthesize',
+        sourcePath: refAudio,
+        payload: {
+          schemaVersion: 1,
+          language: 'fa-IR',
+          modelId: 'chatterbox-fa',
+          text: persianText,
+          purpose: 'personal-noncommercial',
+          voiceId: 'speaker-hana',
+        },
+        consent: { acknowledged: true, purpose: 'personal-noncommercial' },
+        cloningConsent: {
+          acknowledged: true,
+          speakerId: 'speaker-hana',
+          referenceSha256: refSha256,
+          scope: 'single-synthesis',
+        },
+        availability: config,
+        derivativeDirectory: derivatives,
+        returnBytes: true,
+        cancelled: noCancel,
+        progress: noProgress,
+      });
+      expect(okResult.speech?.words[0]?.text).toBe('می‌روم');
+      expect(okResult.speech?.words[0]?.text.includes('\u200C')).toBe(true);
+      expect(okResult.data).toBeDefined();
+      expect(inspectWavPcmFraming(Buffer.from(okResult.data!)).durationUs).toBe(100000);
+    } finally {
+      if (previous === undefined) delete process.env.FIXTURE_WAV;
+      else process.env.FIXTURE_WAV = previous;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('runs OpenAI-compatible EN + FA (ZWNJ) loopback TTS, rejects bad WAV framing/mismatches, with zero silent fallback', async () => {
+    const requests: Array<{
+      url: string | undefined;
+      auth: string | undefined;
+      body: Record<string, unknown>;
+    }> = [];
+    let responseMode: 'valid-wav' | 'trailing-garbage' | 'bad-fmt' | 'http-503' = 'valid-wav';
+    const validAudio = wavBytes(200);
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
+      req.on('end', () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
+        requests.push({
+          url: req.url,
+          auth: req.headers.authorization,
+          body,
+        });
+        if (responseMode === 'http-503') {
+          res.statusCode = 503;
+          res.setHeader('content-type', 'application/json');
+          res.end(JSON.stringify({ error: { message: 'upstream unavailable' } }));
+          return;
+        }
+        if (responseMode === 'trailing-garbage') {
+          res.statusCode = 200;
+          res.setHeader('content-type', 'audio/wav');
+          res.end(Buffer.concat([validAudio, Buffer.from('EXTRA_GARBAGE')]));
+          return;
+        }
+        if (responseMode === 'bad-fmt') {
+          const broken = Buffer.from(validAudio);
+          broken.writeUInt16LE(3, 20); // IEEE float instead of PCM16
+          res.statusCode = 200;
+          res.setHeader('content-type', 'audio/wav');
+          res.end(broken);
+          return;
+        }
+        res.statusCode = 200;
+        res.setHeader('content-type', 'audio/wav');
+        res.end(validAudio);
+      });
+    });
+
+    await new Promise<void>((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
+    const address = server.address();
+    if (address === null || typeof address === 'string') throw new Error('Expected TCP port');
+    const baseUrl = `http://127.0.0.1:${address.port}/v1`;
+    const endpointOrigin = `http://127.0.0.1:${address.port}`;
+
+    try {
+      // EN TTS success
+      const enText = 'Hello from JOY Studio English TTS.';
+      const enNorm = normalizeSpeechInputText(enText);
+      const enResult = await runConfiguredSpeechTts({
+        text: enText,
+        language: 'en-US',
+        endpointUrl: baseUrl,
+        apiKey: 'secret-loopback-key',
+        modelId: 'tts-1',
+        voiceId: 'alloy',
+        transferConsent: {
+          acknowledged: true,
+          endpointOrigin,
+          textSha256: enNorm.sha256,
+        },
+      });
+      expect(enResult.executionMode).toBe('configured-api');
+      expect(enResult.durationUs).toBe(200000);
+      expect(enResult.wavFormat.sampleRate).toBe(24000);
+      expect(enResult.zwnjCount).toBe(0);
+      expect(requests[0]?.url).toBe('/v1/audio/speech');
+      expect(requests[0]?.auth).toBe('Bearer secret-loopback-key');
+
+      // FA ZWNJ TTS success
+      const faText = 'من امروز می‌روم و نرم‌افزار می‌نویسم.';
+      const faNorm = normalizeSpeechInputText(faText);
+      const faResult = await runConfiguredSpeechTts({
+        text: faText,
+        language: 'fa-IR',
+        endpointUrl: baseUrl,
+        modelId: 'custom-persian-tts',
+        voiceId: 'fa_expressive',
+        transferConsent: {
+          acknowledged: true,
+          endpointOrigin,
+          textSha256: faNorm.sha256,
+        },
+      });
+      expect(faResult.zwnjCount).toBe(3);
+      expect(requests[1]?.body['input']).toBe(faText);
+      expect((requests[1]?.body['input'] as string).includes('\u200C')).toBe(true);
+
+      // Incompatible combinations (OF-076)
+      await expect(
+        runConfiguredSpeechTts({
+          text: 'Mismatch test',
+          language: 'fa-IR',
+          endpointUrl: baseUrl,
+          modelId: 'tts-1',
+          voiceId: 'af_heart',
+          transferConsent: { acknowledged: true, endpointOrigin },
+        }),
+      ).rejects.toMatchObject({ code: 'INCOMPATIBLE_REQUEST' });
+      await expect(
+        runConfiguredSpeechTts({
+          text: 'Mismatch voice lang',
+          language: 'en-US',
+          endpointUrl: baseUrl,
+          modelId: 'custom-model',
+          voiceId: 'fa_expressive',
+          transferConsent: { acknowledged: true, endpointOrigin },
+        }),
+      ).rejects.toMatchObject({ code: 'INCOMPATIBLE_REQUEST' });
+      await expect(
+        runConfiguredSpeechTts({
+          text: 'Cloning unsupported on standard tts-1',
+          language: 'en-US',
+          endpointUrl: baseUrl,
+          modelId: 'tts-1',
+          voiceId: 'alloy',
+          referenceAudioSha256: 'a'.repeat(64),
+          transferConsent: { acknowledged: true, endpointOrigin },
+          cloningConsent: { acknowledged: true, referenceSha256: 'a'.repeat(64) },
+        }),
+      ).rejects.toMatchObject({ code: 'INCOMPATIBLE_REQUEST' });
+
+      // Consent / security rejections
+      await expect(
+        runConfiguredSpeechTts({
+          text: enText,
+          language: 'en-US',
+          endpointUrl: baseUrl,
+          modelId: 'tts-1',
+          voiceId: 'alloy',
+          transferConsent: {
+            acknowledged: true,
+            endpointOrigin: 'https://different-provider.example',
+          },
+        }),
+      ).rejects.toMatchObject({ code: 'CONSENT_DENIED' });
+      await expect(
+        runConfiguredSpeechTts({
+          text: enText,
+          language: 'en-US',
+          endpointUrl: 'http://remote.example.com/v1',
+          modelId: 'tts-1',
+          voiceId: 'alloy',
+          transferConsent: { acknowledged: true, endpointOrigin: 'http://remote.example.com' },
+        }),
+      ).rejects.toMatchObject({ code: 'INCOMPATIBLE_REQUEST' });
+
+      // Bad WAV framing rejections
+      responseMode = 'trailing-garbage';
+      await expect(
+        runConfiguredSpeechTts({
+          text: enText,
+          language: 'en-US',
+          endpointUrl: baseUrl,
+          modelId: 'tts-1',
+          voiceId: 'alloy',
+          transferConsent: { acknowledged: true, endpointOrigin },
+        }),
+      ).rejects.toMatchObject({ code: 'INVALID_OUTPUT' });
+
+      responseMode = 'bad-fmt';
+      await expect(
+        runConfiguredSpeechTts({
+          text: enText,
+          language: 'en-US',
+          endpointUrl: baseUrl,
+          modelId: 'tts-1',
+          voiceId: 'alloy',
+          transferConsent: { acknowledged: true, endpointOrigin },
+        }),
+      ).rejects.toMatchObject({ code: 'INVALID_OUTPUT' });
+
+      // Zero silent fallback: single attempt fails with NETWORK_ERROR and never falls back
+      const beforeFailRequests = requests.length;
+      responseMode = 'http-503';
+      await expect(
+        runConfiguredSpeechTts({
+          text: enText,
+          language: 'en-US',
+          endpointUrl: baseUrl,
+          apiKey: 'sk-do-not-leak-me-123456',
+          modelId: 'tts-1',
+          voiceId: 'alloy',
+          transferConsent: { acknowledged: true, endpointOrigin },
+        }),
+      ).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
+      expect(requests.length).toBe(beforeFailRequests + 1);
+    } finally {
+      await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
+    }
+  });
+
+  it('commits project-owned WAV and rational timeline audio clip surviving save/reopen', () => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-speech-placement-'));
+    const databasePath = join(root, 'projects.sqlite3');
+    const projectId = 'proj-speech-placement';
+    try {
+      const initialReceipt = createInitialSpeechProject(databasePath, projectId);
+      const wavEn = wavBytes(100); // 100ms = 100_000us
+      const wavFa = wavBytes(200); // 200ms = 200_000us
+
+      // Commit EN clip at exact frame 30 under 30000/1001
+      const commit1 = commitSynthesizedSpeechToProject({
+        databasePath,
+        projectId,
+        wavBytes: wavEn,
+        language: 'en-US',
+        modelId: 'kokoro-82m',
+        voiceId: 'af_heart',
+        executionMode: 'local',
+        text: 'Frame exact speech take.',
+        expectedRevision: initialReceipt.resultingRevision,
+        startFrameIndex: 30,
+        requestKey: 'place-en-1',
+      });
+      const expectedStart30 = frameStartUs(30, rational(30000, 1001));
+      expect(commit1.startUs).toBe(expectedStart30);
+      expect(commit1.frameIndex).toBe(30);
+      expect(commit1.trackId).toBe('Audio-1');
+      expect(existsSync(commit1.originalPath)).toBe(true);
+
+      // Overlapping Persian ZWNJ take at frame 30 allocates a second free audio track Audio-2
+      const commit2 = commitSynthesizedSpeechToProject({
+        databasePath,
+        projectId,
+        wavBytes: wavFa,
+        language: 'fa-IR',
+        modelId: 'chatterbox-fa',
+        voiceId: 'fa_expressive',
+        executionMode: 'configured-api',
+        endpointOrigin: 'http://127.0.0.1:8080',
+        text: 'من می‌روم',
+        expectedRevision: commit1.resultingRevision,
+        startFrameIndex: 30,
+        requestKey: 'place-fa-2',
+      });
+      expect(commit2.trackId).toBe('Audio-2');
+      expect(commit2.startUs).toBe(expectedStart30);
+
+      // Reopen fresh project head & verify project-owned original + local_assets + takes provenance
+      const reopened = readSavedProjectHead(databasePath, projectId);
+      expect(reopened).toBeDefined();
+      expect(reopened!.revision).toBe(commit2.resultingRevision);
+      const asset1 = reopened!.bundle.visual.assets[commit1.assetId];
+      const asset2 = reopened!.bundle.visual.assets[commit2.assetId];
+      expect(asset1?.sha256).toBe(commit1.sha256);
+      expect(asset2?.generationProvenance?.prompt).toBe('من می‌روم');
+      expect(resolveNativeProjectOriginal(databasePath, asset1!)).toMatchObject({
+        status: 'ready',
+        path: commit1.originalPath,
+      });
+      expect(resolveNativeProjectOriginal(databasePath, asset2!)).toMatchObject({
+        status: 'ready',
+        path: commit2.originalPath,
+      });
+      const takes = reopened!.bundle.visual.pluginData['joy.speech.takes'] as Record<
+        string,
+        Record<string, unknown>
+      >;
+      expect(takes[commit1.takeId]).toMatchObject({
+        sha256: commit1.sha256,
+        clipId: commit1.clipId,
+        trackId: 'Audio-1',
+        rationalStart: { frameIndex: 30, startUs: expectedStart30 },
+      });
+      expect(takes[commit2.takeId]).toMatchObject({
+        sha256: commit2.sha256,
+        clipId: commit2.clipId,
+        trackId: 'Audio-2',
+      });
+
+      const db = new DatabaseSync(databasePath, { readOnly: true });
+      try {
+        const rows = db.prepare('SELECT asset_id, sha256, internal FROM local_assets').all() as Array<{
+          asset_id: string;
+          sha256: string;
+          internal: number;
+        }>;
+        expect(rows).toEqual(
+          expect.arrayContaining([
+            { asset_id: commit1.assetId, sha256: commit1.sha256, internal: 0 },
+            { asset_id: commit2.assetId, sha256: commit2.sha256, internal: 0 },
+          ]),
+        );
+      } finally {
+        db.close();
+      }
+
+      // Stale revision fails cleanly
+      expect(() =>
+        commitSynthesizedSpeechToProject({
+          databasePath,
+          projectId,
+          wavBytes: wavEn,
+          language: 'en-US',
+          modelId: 'kokoro-82m',
+          voiceId: 'af_heart',
+          executionMode: 'local',
+          text: 'Stale revision check',
+          expectedRevision: initialReceipt.resultingRevision,
+          startFrameIndex: 90,
+        }),
+      ).toThrow(StaleProjectHeadError);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('prevents orphan files/rows on stale/missing/trashed commits, replays idempotent keys, handles gapped withinTrackOrder, and seeds undefined timelineTrackDeck', () => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-speech-cas-hardening-'));
+    const databasePath = join(root, 'projects.sqlite3');
+    const projectId = 'proj-speech-cas-hardening';
+    try {
+      // Seed project with existing Visual track + Audio track with gapped universalTimeline order (3),
+      // while leaving visual.timelineTrackDeck initially undefined.
+      const now = new Date('2026-12-09T12:00:00.000Z').toISOString();
+      const frameRate = rational(30000, 1001);
+      const store = new SqliteProjectHeadStore(databasePath);
+      let baseRev = '';
+      try {
+        const init = store.commit({
+          projectId,
+          requestKey: `init-${projectId}`,
+          expectedRevision: null,
+          policyDigest: 'test-init-policy',
+          operationDigest: `init-${projectId}`,
+          bundle: {
+            timeline: {
+              schemaVersion: 0,
+              id: projectId,
+              rootCompositionId: 'comp-main',
+              compositions: {
+                'comp-main': {
+                  id: 'comp-main',
+                  name: 'Main',
+                  width: 1920,
+                  height: 1080,
+                  frameRate,
+                  durationUs: 20_000_000,
+                  tracks: [
+                    {
+                      id: 'Visual-1',
+                      kind: 'video',
+                      family: 'visual',
+                      name: 'Visual 1',
+                      order: 0,
+                      enabled: true,
+                      clips: [],
+                    },
+                    {
+                      id: 'Audio-1',
+                      kind: 'video',
+                      family: 'audio',
+                      name: 'Audio 1',
+                      order: 1,
+                      enabled: true,
+                      clips: [
+                        {
+                          id: 'existing-audio-clip',
+                          kind: 'video',
+                          assetId: 'existing-audio-asset',
+                          startUs: 0,
+                          durationUs: 50_000,
+                          sourceInUs: 0,
+                        },
+                      ],
+                    },
+                  ],
+                },
+              },
+            },
+            visual: {
+              schemaVersion: 1,
+              id: projectId,
+              title: 'CAS Hardening Project',
+              createdAt: now,
+              updatedAt: now,
+              rootCompositionId: 'comp-main',
+              settings: { defaultLocale: 'en-US' },
+              compositions: {
+                'comp-main': {
+                  id: 'comp-main',
+                  name: 'Main',
+                  width: 1920,
+                  height: 1080,
+                  pixelAspectRatio: { num: 1, den: 1 },
+                  frameRate,
+                  durationUs: 20_000_000,
+                  background: '#000000',
+                  tracks: [
+                    {
+                      id: 'Visual-1',
+                      kind: 'video',
+                      family: 'visual',
+                      name: 'Visual 1',
+                      order: 0,
+                      enabled: true,
+                      locked: false,
+                      clips: [],
+                    },
+                    {
+                      id: 'Audio-1',
+                      kind: 'audio',
+                      family: 'audio',
+                      name: 'Audio 1',
+                      order: 1,
+                      enabled: true,
+                      locked: false,
+                      clips: [
+                        {
+                          id: 'existing-audio-clip',
+                          kind: 'video',
+                          assetId: 'existing-audio-asset',
+                          startUs: 0,
+                          durationUs: 50_000,
+                          sourceInUs: 0,
+                        },
+                      ],
+                    },
+                  ],
+                },
+              },
+              assets: {
+                'existing-audio-asset': {
+                  id: 'existing-audio-asset',
+                  kind: 'audio',
+                  displayName: 'existing.wav',
+                },
+              },
+              variables: {},
+              markers: [],
+              visualObjects: {},
+              captionDocuments: {},
+              universalTimeline: {
+                schemaVersion: 2,
+                items: [
+                  {
+                    id: 'existing-audio-clip',
+                    compositionId: 'comp-main',
+                    trackId: 'Audio-1',
+                    elementKind: 'audio',
+                    startUs: 0,
+                    durationUs: 50_000,
+                    source: { kind: 'asset', id: 'existing-audio-asset' },
+                    sourceInUs: 0,
+                    withinTrackOrder: 3, // Gapped order (> clips.length === 1)
+                  },
+                ],
+              },
+              pluginData: {},
+            },
+            lookInstances: emptyLookInstancesDocument(projectId),
+          },
+        });
+        baseRev = init.resultingRevision;
+      } finally {
+        store.close();
+      }
+
+      // 1. Stale non-replay attempt must reject BEFORE staging any .bin or local_assets row
+      const staleWav = wavBytes(100);
+      const staleSha = createHash('sha256').update(staleWav).digest('hex');
+      expect(() =>
+        commitSynthesizedSpeechToProject({
+          databasePath,
+          projectId,
+          wavBytes: staleWav,
+          language: 'en-US',
+          modelId: 'kokoro-82m',
+          voiceId: 'af_heart',
+          executionMode: 'local',
+          text: 'Should not leak on stale revision',
+          expectedRevision: 'revision-does-not-match',
+          startFrameIndex: 30,
+          requestKey: 'stale-attempt-1',
+        }),
+      ).toThrow(StaleProjectHeadError);
+      expect(existsSync(join(root, 'media', 'originals', `${staleSha}.bin`))).toBe(false);
+
+      // 2. Non-existent project must not create database or write any .bin
+      const ghostDb = join(root, 'ghost-dir', 'missing.sqlite3');
+      mkdirSync(join(root, 'ghost-dir'), { recursive: true });
+      expect(() =>
+        commitSynthesizedSpeechToProject({
+          databasePath: ghostDb,
+          projectId: 'missing-proj',
+          wavBytes: staleWav,
+          language: 'en-US',
+          modelId: 'kokoro-82m',
+          voiceId: 'af_heart',
+          executionMode: 'local',
+          text: 'Missing project',
+        }),
+      ).toThrow();
+      expect(existsSync(ghostDb)).toBe(false);
+      expect(existsSync(join(root, 'ghost-dir', 'media'))).toBe(false);
+
+      // 3. Disjoint placement on Audio-1 respects gapped withinTrackOrder (max 3 -> 4) + idempotent replay
+      const commitDisjoint = commitSynthesizedSpeechToProject({
+        databasePath,
+        projectId,
+        wavBytes: wavBytes(100),
+        language: 'en-US',
+        modelId: 'kokoro-82m',
+        voiceId: 'af_heart',
+        executionMode: 'local',
+        text: 'Gapped order clip',
+        expectedRevision: baseRev,
+        startFrameIndex: 30,
+        requestKey: 'idempotent-speech-key-1',
+      });
+      expect(commitDisjoint.replayed).toBe(false);
+      expect(commitDisjoint.trackId).toBe('Audio-1');
+
+      const afterDisjoint = readSavedProjectHead(databasePath, projectId);
+      const placedItem = afterDisjoint?.bundle.visual.universalTimeline?.items.find(
+        (item) => item.id === commitDisjoint.clipId,
+      );
+      expect(placedItem?.withinTrackOrder).toBe(4);
+
+      // Same-key replay WITH original expectedRevision returns replayed receipt without StaleProjectHeadError
+      const replayWithOldRev = commitSynthesizedSpeechToProject({
+        databasePath,
+        projectId,
+        wavBytes: wavBytes(100),
+        language: 'en-US',
+        modelId: 'kokoro-82m',
+        voiceId: 'af_heart',
+        executionMode: 'local',
+        text: 'Gapped order clip',
+        expectedRevision: baseRev,
+        startFrameIndex: 30,
+        requestKey: 'idempotent-speech-key-1',
+      });
+      expect(replayWithOldRev).toMatchObject({
+        replayed: true,
+        resultingRevision: commitDisjoint.resultingRevision,
+        trackId: 'Audio-1',
+        clipId: commitDisjoint.clipId,
+        takeId: commitDisjoint.takeId,
+      });
+
+      // Same-key replay WITHOUT expectedRevision also replays cleanly
+      const replayWithoutRev = commitSynthesizedSpeechToProject({
+        databasePath,
+        projectId,
+        wavBytes: wavBytes(100),
+        language: 'en-US',
+        modelId: 'kokoro-82m',
+        voiceId: 'af_heart',
+        executionMode: 'local',
+        text: 'Gapped order clip',
+        startFrameIndex: 30,
+        requestKey: 'idempotent-speech-key-1',
+      });
+      expect(replayWithoutRev.replayed).toBe(true);
+      expect(replayWithoutRev.resultingRevision).toBe(commitDisjoint.resultingRevision);
+
+      // Reusing same requestKey with different text/audio fails with ProjectHeadRequestConflictError
+      expect(() =>
+        commitSynthesizedSpeechToProject({
+          databasePath,
+          projectId,
+          wavBytes: wavBytes(100),
+          language: 'en-US',
+          modelId: 'kokoro-82m',
+          voiceId: 'af_heart',
+          executionMode: 'local',
+          text: 'CONFLICTING PAYLOAD',
+          expectedRevision: baseRev,
+          startFrameIndex: 30,
+          requestKey: 'idempotent-speech-key-1',
+        }),
+      ).toThrow(ProjectHeadRequestConflictError);
+
+      // 4. Overlapping clip forces Audio-2 track creation when timelineTrackDeck started undefined -> seeds ALL tracks
+      const commitOverlap = commitSynthesizedSpeechToProject({
+        databasePath,
+        projectId,
+        wavBytes: wavBytes(150),
+        language: 'fa-IR',
+        modelId: 'chatterbox-fa',
+        voiceId: 'fa_expressive',
+        executionMode: 'configured-api',
+        text: 'تست ترک جدید',
+        expectedRevision: commitDisjoint.resultingRevision,
+        startFrameIndex: 0,
+        requestKey: 'create-audio-2-deck',
+      });
+      expect(commitOverlap.trackId).toBe('Audio-2');
+      const afterOverlap = readSavedProjectHead(databasePath, projectId);
+      const deckTrackIds = afterOverlap?.bundle.visual.timelineTrackDeck?.rows.map((r) => r.trackId);
+      expect(deckTrackIds).toEqual(expect.arrayContaining(['Visual-1', 'Audio-1', 'Audio-2']));
+
+      // 5. Trashed project trigger rejects commitWithUndo -> compensating cleanup leaves zero orphan .bin / local_assets
+      const trashedWav = wavBytes(120);
+      const trashedSha = createHash('sha256').update(trashedWav).digest('hex');
+      const trashStore = new SqliteProjectHeadStore(databasePath);
+      try {
+        trashStore.transitionProjectLifecycle({
+          projectId,
+          action: 'trash',
+          expectedRevision: commitOverlap.resultingRevision,
+          expectedGeneration: 0,
+          requestKey: 'trash-proj-for-cleanup-test',
+          policyDigest: 'test-trash-policy',
+          operationDigest: 'test-trash-op',
+        });
+      } finally {
+        trashStore.close();
+      }
+      expect(() =>
+        commitSynthesizedSpeechToProject({
+          databasePath,
+          projectId,
+          wavBytes: trashedWav,
+          language: 'en-US',
+          modelId: 'kokoro-82m',
+          voiceId: 'af_heart',
+          executionMode: 'local',
+          text: 'Should compensate on trashed commit',
+          startFrameIndex: 90,
+          requestKey: 'trashed-commit-attempt',
+        }),
+      ).toThrow();
+      expect(existsSync(join(root, 'media', 'originals', `${trashedSha}.bin`))).toBe(false);
+      const roDb = new DatabaseSync(databasePath, { readOnly: true });
+      try {
+        const orphanRow = roDb
+          .prepare('SELECT 1 FROM local_assets WHERE sha256 = ?')
+          .get(trashedSha);
+        expect(orphanRow).toBeUndefined();
+      } finally {
+        roDb.close();
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('scrubs secrets from fetch exceptions and enforces mandatory cloning consent tuple in configured TTS', async () => {
+    const secret = 'custom-secret-token-xyz123';
+    const refSha = 'a'.repeat(64);
+    await expect(
+      runConfiguredSpeechTts({
+        text: 'Network exception redaction test',
+        language: 'en-US',
+        endpointUrl: 'https://api.example.com/v1',
+        apiKey: secret,
+        modelId: 'tts-1',
+        voiceId: 'alloy',
+        transferConsent: { acknowledged: true, endpointOrigin: 'https://api.example.com' },
+        fetchImpl: async () => {
+          throw new Error(`connect failed using Bearer ${secret} and sk-abcdefghijklmnop`);
+        },
+      }),
+    ).rejects.toMatchObject({
+      code: 'NETWORK_ERROR',
+      message: expect.not.stringContaining(secret),
+    });
+
+    // Missing speakerId, referenceSha256, or scope in cloningConsent must fail with CONSENT_DENIED
+    await expect(
+      runConfiguredSpeechTts({
+        text: 'Missing cloning fields',
+        language: 'fa-IR',
+        endpointUrl: 'http://127.0.0.1:8080/v1',
+        modelId: 'custom-clone-tts',
+        voiceId: 'speaker-hana',
+        referenceAudioSha256: refSha,
+        transferConsent: { acknowledged: true, endpointOrigin: 'http://127.0.0.1:8080' },
+        cloningConsent: { acknowledged: true, speakerId: 'speaker-hana', referenceSha256: refSha },
+      }),
+    ).rejects.toMatchObject({ code: 'CONSENT_DENIED' });
+
+    await expect(
+      runConfiguredSpeechTts({
+        text: 'Missing cloning speakerId',
+        language: 'fa-IR',
+        endpointUrl: 'http://127.0.0.1:8080/v1',
+        modelId: 'custom-clone-tts',
+        voiceId: 'speaker-hana',
+        referenceAudioSha256: refSha,
+        transferConsent: { acknowledged: true, endpointOrigin: 'http://127.0.0.1:8080' },
+        cloningConsent: { acknowledged: true, referenceSha256: refSha, scope: 'single-synthesis' },
+      }),
+    ).rejects.toMatchObject({ code: 'CONSENT_DENIED' });
+  });
 });

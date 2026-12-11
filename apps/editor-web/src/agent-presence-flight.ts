@@ -1,0 +1,410 @@
+import type { AgentPresenceState } from './agent-presence.js';
+import { semanticSurfaceSpec, verifyResolvedTargetGeometry } from './agent-surface-specs.js';
+import type {
+  JoyAgentRunTargetSurface,
+  JoyAgentTargetDiagnosticCode,
+} from './joy-agent/run-events.js';
+
+export interface Point2D {
+  readonly x: number;
+  readonly y: number;
+}
+
+export interface SurfaceLayoutRect {
+  readonly left: number;
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface ResolvedSurfaceAnchor {
+  readonly verified: true;
+  readonly surface: JoyAgentRunTargetSurface;
+  readonly element: HTMLElement;
+  readonly rect: SurfaceLayoutRect;
+  readonly anchor: Point2D;
+}
+
+export interface UnverifiedSurfaceAnchor {
+  readonly verified: false;
+  readonly surface: JoyAgentRunTargetSurface;
+  readonly diagnosticCode: JoyAgentTargetDiagnosticCode;
+  readonly reason: string;
+}
+
+export type SurfaceAnchorResolution = ResolvedSurfaceAnchor | UnverifiedSurfaceAnchor;
+
+export type FlightMotionPhase =
+  | 'idle'
+  | 'flying'
+  | 'arrived-wiggle'
+  | 'returning'
+  | 'settled'
+  | 'reduced-stationary';
+
+export interface WiggleTransform {
+  readonly dx: number;
+  readonly dy: number;
+  readonly rotateDeg: number;
+  readonly scale: number;
+}
+
+export const ZERO_WIGGLE_TRANSFORM: WiggleTransform = Object.freeze({
+  dx: 0,
+  dy: 0,
+  rotateDeg: 0,
+  scale: 1,
+});
+
+export const AGENT_PRESENCE_TIMING = Object.freeze({
+  FLIGHT_DURATION_MS: 280,
+  WIGGLE_DURATION_MS: 320,
+  RETURN_DURATION_MS: 260,
+  SETTLE_HIDE_DELAY_MS: 120,
+  REDUCED_MOTION_HOLD_MS: 180,
+  REVEAL_POLL_TIMEOUT_MS: 320,
+});
+
+const SURFACE_SELECTORS: Readonly<Record<JoyAgentRunTargetSurface, readonly string[]>> = {
+  composer: [
+    '[data-joy-surface="composer"]',
+    '.joy-code-compose-dock',
+    '[data-agent-section="composer"]',
+    '.joy-code-activity-status',
+    '.joy-code-composer',
+    '.panel-tab[data-panel-id="agent"]',
+    '.panel-tab[aria-label="Joy Code"]',
+  ],
+  timeline: [
+    '[data-joy-surface="timeline"]',
+    '.timeline-panel',
+    '.panel-tab[data-panel-id="timeline"]',
+    '.panel-tab[aria-label="Timeline"]',
+  ],
+  monitor: [
+    '[data-joy-surface="monitor"]',
+    '.monitor-panel',
+    '.monitor-canvas',
+    '.panel-tab[data-panel-id="monitor"]',
+    '.panel-tab[aria-label="Program Monitor"]',
+    '.panel-tab[aria-label="Monitor"]',
+  ],
+  captions: [
+    '[data-joy-surface="captions"]',
+    '.captions-panel',
+    'button[data-feature-tool="captions"][aria-selected="true"]',
+    '.panel-tab[data-panel-id="captions"]',
+    '.panel-tab[aria-label="Captions"]',
+  ],
+  inspector: [
+    '[data-joy-surface="inspector"]',
+    '.inspector-panel',
+    '.panel-tab[data-panel-id="inspector"]',
+    '.panel-tab[aria-label="Inspector"]',
+  ],
+  effects: [
+    '[data-joy-surface="effects"]',
+    '.feature-hub--enhance',
+    'button[data-feature-tool="transitions"][aria-selected="true"]',
+    '.panel-tab[data-panel-id="effects"]',
+    '.panel-tab[aria-label="Enhance"]',
+  ],
+  media: [
+    '[data-joy-surface="media"]',
+    '.feature-hub--create',
+    'button[data-feature-tool="media"][aria-selected="true"]',
+    '.panel-tab[data-panel-id="media"]',
+    '.panel-tab[aria-label="Create"]',
+    '.panel-tab[aria-label="Assets"]',
+  ],
+  scene3d: [
+    '[data-joy-surface="scene3d"]',
+    '.scene3d-panel',
+    '.panel-tab[data-panel-id="scene3d"]',
+    '.panel-tab[aria-label="3D Scene"]',
+  ],
+  flow: [
+    '[data-joy-surface="flow"]',
+    '.dual-lens-panel',
+    '.flow-panel',
+    '.panel-tab[data-panel-id="flow"]',
+    '.panel-tab[aria-label="Flow"]',
+    '.panel-tab[aria-label="Look"]',
+  ],
+  workflows: [
+    '[data-joy-surface="workflows"]',
+    '.workflows-panel',
+    '.panel-tab[data-panel-id="workflows"]',
+    '.panel-tab[aria-label="Workflows"]',
+  ],
+  jobs: [
+    '[data-joy-surface="jobs"]',
+    '.jobs-panel',
+    '.panel-tab[data-panel-id="jobs"]',
+    '.panel-tab[aria-label="Jobs"]',
+  ],
+};
+
+function isElementVisibleInLayout(element: HTMLElement): boolean {
+  if (!element.isConnected) return false;
+  let current: HTMLElement | null = element;
+  while (current !== null) {
+    if (current.hidden || current.hasAttribute('hidden')) return false;
+    if (current.style.display === 'none' || current.style.visibility === 'hidden') return false;
+    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+      const style = window.getComputedStyle(current);
+      if (style.display === 'none' || style.visibility === 'hidden') return false;
+    }
+    current = current.parentElement;
+  }
+  return true;
+}
+
+function isInactiveDockTabFallback(element: HTMLElement, selector: string): boolean {
+  if (!selector.includes('.panel-tab')) return false;
+  const dockTab = element.closest('.dv-tab');
+  if (dockTab === null) return false;
+  return !dockTab.classList.contains('dv-active-tab');
+}
+
+export function anchorPointForSurface(
+  rect: Pick<SurfaceLayoutRect, 'left' | 'top' | 'width' | 'height'>,
+  surface: JoyAgentRunTargetSurface,
+): Point2D {
+  if (surface === 'composer') {
+    const x = rect.left + Math.min(rect.width * 0.5, Math.max(24, rect.width - 24));
+    const y = rect.top + Math.min(rect.height * 0.5, Math.max(20, rect.height * 0.35));
+    return { x, y };
+  }
+  const x = rect.left + rect.width * 0.5;
+  const y = rect.top + Math.min(Math.max(20, rect.height * 0.28), Math.max(20, rect.height - 16));
+  return { x, y };
+}
+
+/**
+ * Sample live DOM geometry for a semantic target surface inside `root`.
+ * Refuses unmounted/hidden/zero-sized elements and never fabricates (0, 0).
+ */
+export function resolveSemanticSurfaceAnchor(
+  root: ParentNode | null | undefined,
+  surface: JoyAgentRunTargetSurface,
+): SurfaceAnchorResolution {
+  const label = semanticSurfaceSpec(surface).label;
+  if (!root || typeof root.querySelectorAll !== 'function') {
+    return {
+      verified: false,
+      surface,
+      diagnosticCode: 'unavailable',
+      reason: `${label} workspace root is not mounted.`,
+    };
+  }
+
+  const selectors = SURFACE_SELECTORS[surface];
+  let sawCandidateElement = false;
+
+  for (const selector of selectors) {
+    const matches = Array.from(root.querySelectorAll<HTMLElement>(selector));
+    for (const element of matches) {
+      if (isInactiveDockTabFallback(element, selector)) continue;
+      sawCandidateElement = true;
+      const visible = isElementVisibleInLayout(element);
+      const raw = element.getBoundingClientRect();
+      const check = verifyResolvedTargetGeometry(
+        {
+          left: raw.left,
+          top: raw.top,
+          width: raw.width,
+          height: raw.height,
+          visible,
+        },
+        surface,
+        true,
+      );
+      if (check.verified) {
+        return {
+          verified: true,
+          surface,
+          element,
+          rect: check.rect,
+          anchor: anchorPointForSurface(check.rect, surface),
+        };
+      }
+    }
+  }
+
+  if (sawCandidateElement) {
+    return {
+      verified: false,
+      surface,
+      diagnosticCode: 'unverified-target',
+      reason: `${label} tab or panel is collapsed/zero-sized in the current layout.`,
+    };
+  }
+
+  return {
+    verified: false,
+    surface,
+    diagnosticCode: 'unavailable',
+    reason: `${label} target element could not be mounted in the active view.`,
+  };
+}
+
+export function easeInOutCubic(progress: number): number {
+  const t = Math.max(0, Math.min(1, progress));
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+}
+
+export function interpolatePoint(from: Point2D, to: Point2D, progress: number): Point2D {
+  const eased = easeInOutCubic(progress);
+  return {
+    x: from.x + (to.x - from.x) * eased,
+    y: from.y + (to.y - from.y) * eased,
+  };
+}
+
+/**
+ * Bounded micro-arrival wiggle applied once the real JOY logo reaches a
+ * verified target surface.
+ */
+export function computeArrivalWiggle(
+  elapsedMs: number,
+  durationMs = AGENT_PRESENCE_TIMING.WIGGLE_DURATION_MS,
+): WiggleTransform {
+  if (durationMs <= 0 || elapsedMs <= 0 || elapsedMs >= durationMs) {
+    return ZERO_WIGGLE_TRANSFORM;
+  }
+  const progress = elapsedMs / durationMs;
+  const envelope = Math.sin(Math.PI * progress);
+  const cycles = progress * Math.PI * 4;
+  return {
+    dx: Math.sin(cycles) * 4 * envelope,
+    dy: Math.cos(cycles * 0.5) * 1.5 * envelope,
+    rotateDeg: Math.sin(cycles) * 6 * envelope,
+    scale: 1 + 0.08 * envelope,
+  };
+}
+
+export function prefersReducedMotion(win: Pick<Window, 'matchMedia'> | undefined): boolean {
+  if (!win || typeof win.matchMedia !== 'function') return false;
+  try {
+    return win.matchMedia('(prefers-reduced-motion: reduce)').matches === true;
+  } catch {
+    return false;
+  }
+}
+
+export function subscribeReducedMotion(
+  win: Pick<Window, 'matchMedia'> | undefined,
+  onChange: (reduced: boolean) => void,
+): () => void {
+  if (!win || typeof win.matchMedia !== 'function') return () => undefined;
+  let query: MediaQueryList;
+  try {
+    query = win.matchMedia('(prefers-reduced-motion: reduce)');
+  } catch {
+    return () => undefined;
+  }
+  const handler = (event: MediaQueryListEvent) => onChange(event.matches);
+  if (typeof query.addEventListener === 'function') {
+    query.addEventListener('change', handler);
+    return () => query.removeEventListener('change', handler);
+  }
+  if (typeof query.addListener === 'function') {
+    query.addListener(handler);
+    return () => query.removeListener(handler);
+  }
+  return () => undefined;
+}
+
+/**
+ * Run a DOM/React tab reveal callback without stealing the user's current
+ * keyboard focus (`document.activeElement`) or text cursor selection.
+ */
+export function preserveFocusDuring<T>(doc: Document | undefined, action: () => T): T {
+  const active =
+    doc !== undefined && doc.activeElement instanceof HTMLElement ? doc.activeElement : null;
+  const selection =
+    active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement
+      ? { start: active.selectionStart, end: active.selectionEnd }
+      : undefined;
+
+  const result = action();
+
+  const restore = () => {
+    if (!doc || !active || !active.isConnected) return;
+    if (doc.activeElement === active) return;
+    try {
+      active.focus({ preventScroll: true });
+      if (
+        selection !== undefined &&
+        (active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement) &&
+        selection.start !== null &&
+        selection.end !== null
+      ) {
+        active.setSelectionRange(selection.start, selection.end);
+      }
+    } catch {
+      // Ignore focus errors on unfocusable or detached elements.
+    }
+  };
+
+  restore();
+  if (typeof queueMicrotask === 'function') {
+    queueMicrotask(restore);
+  }
+  return result;
+}
+
+/**
+ * Ensure any overflow-collapsed tab button representing `surface` is scrolled
+ * horizontally into view without grabbing focus.
+ */
+export function scrollOverflowTargetTabIntoView(
+  root: ParentNode | null | undefined,
+  surface: JoyAgentRunTargetSurface,
+): boolean {
+  if (!root || typeof root.querySelector !== 'function') return false;
+  const spec = semanticSurfaceSpec(surface);
+  const candidateSelectors = [
+    `button[data-feature-tool="${surface}"]`,
+    ...(spec.featureTool === undefined ? [] : [`button[data-feature-tool="${spec.featureTool}"]`]),
+    `.panel-tab[data-panel-id="${spec.panelId}"]`,
+    `.panel-tab[aria-label="${spec.label}"]`,
+  ];
+
+  let scrolled = false;
+  for (const selector of candidateSelectors) {
+    const el = root.querySelector<HTMLElement>(selector);
+    if (el === null) continue;
+    if (typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+    scrolled = true;
+  }
+  return scrolled;
+}
+
+export function shouldRevealPresenceTarget(state: AgentPresenceState): boolean {
+  return (
+    state.status === 'active' &&
+    state.autoOpenTarget &&
+    state.targetSurface !== undefined &&
+    state.targetSurface !== 'composer'
+  );
+}
+
+export function formatPresenceStatusLabel(state: AgentPresenceState): string {
+  const surfaceLabel =
+    state.targetSurface !== undefined
+      ? semanticSurfaceSpec(state.targetSurface).label
+      : 'Joy Code';
+  if (state.stepLabel && state.stepLabel.trim().length > 0) {
+    return `${state.stepLabel} (${surfaceLabel})`;
+  }
+  if (state.status === 'completed') return 'Joy Code finished edits (Joy Code)';
+  if (state.status === 'cancelled') return 'Joy Code run stopped (Joy Code)';
+  if (state.status === 'failed') return 'Joy Code run failed (Joy Code)';
+  return `Joy Code active on ${surfaceLabel}`;
+}

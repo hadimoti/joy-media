@@ -124,6 +124,39 @@ describe('audio commands', () => {
   });
 
   describe('audioClip.setFade', () => {
+    it('preserves the selected source and other clip settings through fade edits and undo', () => {
+      const initial = {
+        ...DEFAULT_CLIP_CONFIG,
+        sourceAssetId: 'processed-voice',
+        fadeOutUs: 300_000,
+        extension: { label: 'keep' },
+      };
+      const base = createTestState();
+      const state: AudioState = { ...base, clips: { ...base.clips, 'clip-1': initial } };
+
+      const fadeIn = applyAudioCommand(state, {
+        type: 'audioClip.setFade',
+        payload: { clipId: 'clip-1', fadeInUs: 500_000 },
+      });
+      expect(fadeIn.state.clips['clip-1']).toStrictEqual({ ...initial, fadeInUs: 500_000 });
+
+      const fadeOut = applyAudioCommand(fadeIn.state, {
+        type: 'audioClip.setFade',
+        payload: { clipId: 'clip-1', fadeOutUs: 700_000 },
+      });
+      expect(fadeOut.state.clips['clip-1']).toStrictEqual({
+        ...initial,
+        fadeInUs: 500_000,
+        fadeOutUs: 700_000,
+      });
+
+      const undoFadeOut = applyAudioCommand(fadeOut.state, fadeOut.inverse);
+      expect(undoFadeOut.state.clips['clip-1']).toStrictEqual(fadeIn.state.clips['clip-1']);
+      const undoFadeIn = applyAudioCommand(undoFadeOut.state, fadeIn.inverse);
+      expect(undoFadeIn.state.clips['clip-1']).toStrictEqual(initial);
+      expect(state.clips['clip-1']).toStrictEqual(initial);
+    });
+
     it('sets fade in and inverts', () => {
       const state = createTestState();
       const command: AudioCommand = {

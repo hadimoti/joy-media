@@ -18,38 +18,23 @@ function sampleAxis(a1: number, a2: number, s: number): number {
   return ((a * s + b) * s + c) * s;
 }
 
-function sampleAxisSlope(a1: number, a2: number, s: number): number {
-  const c = 3 * a1;
-  const b = 3 * (a2 - a1) - c;
-  const a = 1 - c - b;
-  return (3 * a * s + 2 * b) * s + c;
-}
-
 /** Solves for the bezier parameter `s` whose x-axis value equals `x` in [0, 1]. */
 function solveForX(x1: number, x2: number, x: number): number {
   if (x <= 0) return 0;
   if (x >= 1) return 1;
-  // Newton-Raphson first — converges in a few steps for well-formed handles.
-  let s = x;
-  for (let i = 0; i < 8; i += 1) {
-    const error = sampleAxis(x1, x2, s) - x;
-    if (Math.abs(error) < 1e-7) return s;
-    const slope = sampleAxisSlope(x1, x2, s);
-    if (Math.abs(slope) < 1e-7) break;
-    s -= error / slope;
-  }
-  // Bisection fallback keeps us correct when the derivative vanishes.
+  // Reflect the second half to avoid cancellation near the right endpoint.
+  if (x > 0.5) return 1 - solveForX(1 - x2, 1 - x1, 1 - x);
+  // Converge in parameter space: an x-error tolerance alone is inaccurate
+  // where the x derivative is near zero but the y derivative is not.
   let low = 0;
   let high = 1;
-  s = x;
-  for (let i = 0; i < 32; i += 1) {
+  for (let i = 0; i < 48; i += 1) {
+    const s = (low + high) / 2;
     const value = sampleAxis(x1, x2, s);
-    if (Math.abs(value - x) < 1e-7) return s;
     if (value < x) low = s;
     else high = s;
-    s = (low + high) / 2;
   }
-  return s;
+  return (low + high) / 2;
 }
 
 /** Maps a normalized time fraction `t` in [0, 1] to an eased value fraction. */

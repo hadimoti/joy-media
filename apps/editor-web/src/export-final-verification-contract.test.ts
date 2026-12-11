@@ -77,6 +77,23 @@ describe('App final encoded export verification contract', () => {
     expect(download).toBeGreaterThan(completed);
   });
 
+  it('stages browser output without downloading and submits normalization to the Worker before publication', () => {
+    const offline = exportCallback.indexOf('browserExportResult = await exportOfflineMp4({');
+    const recorder = exportCallback.indexOf('browserExportResult = await downloadBrowserMp4({');
+    const stage = exportCallback.indexOf('const stagedBlob = browserExportResult.blob;');
+    const enqueue = exportCallback.indexOf('await mediaControlPlaneClient.enqueueRenderExport(', stage);
+    const derivative = exportCallback.indexOf('const remuxedBlob = await mediaControlPlaneClient.derivativeBytes(', enqueue);
+    const publish = exportCallback.indexOf('triggerBrowserDownload(durableBlob, exportResult.filename)', derivative);
+    expect(offline).toBeGreaterThanOrEqual(0);
+    expect(recorder).toBeGreaterThan(offline);
+    expect(exportCallback.slice(recorder, stage)).toContain('autoDownload: false');
+    expect(exportCallback.slice(enqueue, derivative)).toContain('{ audioNormalization }');
+    expect(derivative).toBeGreaterThan(enqueue);
+    expect(publish).toBeGreaterThan(derivative);
+    const offlineSource = readFileSync(new URL('./offline-mp4-export.ts', import.meta.url), 'utf8');
+    expect(offlineSource).not.toContain('triggerBrowserDownload(');
+  });
+
   it('derives structural expectations from the immutable manifest and refuses to invent creative predicates', () => {
     const frozenManifest = exportCallback.indexOf(
       'const finalEncodedVerificationManifest = Object.freeze({',

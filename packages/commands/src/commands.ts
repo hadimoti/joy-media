@@ -7,14 +7,15 @@
  * undo without patches. Commands that would produce an invalid project are
  * rejected with a coded error and leave state untouched.
  *
- * Spike simplifications (revisit in P01): single-track moves only, no overlap
- * allowed within a track, no actor/revision/idempotency envelope fields yet.
+ * Spike simplifications: single-track moves only, with no overlap allowed
+ * within a track. Existing callers may still apply bare commands locally.
  */
 
 import type {
   Clip,
   Composition,
   CompositionId,
+  CreativeActorRef,
   SpikeProject,
   TimeUs,
   Track,
@@ -49,11 +50,20 @@ export interface TrackTarget {
 
 export interface InsertClipPayload extends TrackTarget {
   readonly clip: Clip;
+  /** Inverse-only snapshot of membership removed with this clip. */
+  readonly restoreLinkGroup?: {
+    readonly group: NonNullable<SpikeProject['linkGroups']>[number];
+    readonly index: number;
+  };
   /** Resolved semantic family; old journals may omit this assertion. */
   readonly expectedFamily?: TimelineTrackFamily;
+  /** Reject insertion if the target track is locked at application time. */
+  readonly requireUnlocked?: boolean;
 }
 export interface RemoveClipPayload extends TrackTarget {
   readonly clipId: string;
+  /** Optional inverse guard; absent in direct removals and older records. */
+  readonly expectedClip?: Clip;
 }
 export interface MoveClipPayload extends TrackTarget {
   readonly clipId: string;
@@ -72,6 +82,13 @@ export interface MoveElementPayload {
 export interface MoveElementsPayload {
   readonly compositionId: CompositionId;
   readonly moves: readonly MoveElementPayload[];
+}
+/** Internal operation. Identity assertions require separately established provenance. */
+export interface MoveLinkedGroupPayload {
+  readonly compositionId: CompositionId;
+  readonly expectedGroup: NonNullable<SpikeProject['linkGroups']>[number];
+  readonly expectedMembers: readonly { readonly trackId: TrackId; readonly clip: Clip }[];
+  readonly deltaUs: number;
 }
 export interface ReorderTrackPayload {
   readonly compositionId: CompositionId;
@@ -204,6 +221,7 @@ export type SpikeCommand =
   | { readonly type: 'timeline.moveClip'; readonly payload: MoveClipPayload }
   | { readonly type: 'timeline.moveElement'; readonly payload: MoveElementPayload }
   | { readonly type: 'timeline.moveElements'; readonly payload: MoveElementsPayload }
+  | { readonly type: 'timeline.moveLinkedGroup'; readonly payload: MoveLinkedGroupPayload }
   | { readonly type: 'timeline.trimClipStart'; readonly payload: TrimClipStartPayload }
   | { readonly type: 'timeline.trimClipEnd'; readonly payload: TrimClipEndPayload }
   | { readonly type: 'timeline.splitClip'; readonly payload: SplitClipPayload }
@@ -235,6 +253,15 @@ export type SpikeCommand =
 
 export type SpikeCommandType = SpikeCommand['type'];
 
+/** A command against an existing opaque project-head revision. */
+export interface CommandEnvelope {
+  readonly projectId: string;
+  readonly expectedRevision: string;
+  readonly requestId: string;
+  readonly actor: CreativeActorRef;
+  readonly command: SpikeCommand;
+}
+
 /** Discoverable command registry used by UI/agent tooling; handlers remain pure below. */
 export const COMMAND_REGISTRY: Readonly<
   Record<SpikeCommandType, { readonly description: string; readonly internalOnly?: boolean }>
@@ -244,6 +271,7 @@ export const COMMAND_REGISTRY: Readonly<
   'timeline.moveClip': { description: 'Move a clip within its track.' },
   'timeline.moveElement': { description: 'Move an element between neutral tracks.' },
   'timeline.moveElements': { description: 'Move a selected clip group atomically.' },
+  'timeline.moveLinkedGroup': { description: 'Move an identity-bound linked group atomically.', internalOnly: true },
   'timeline.trimClipStart': { description: 'Trim a clip start and shift its source offset.' },
   'timeline.trimClipEnd': { description: 'Trim a clip end.' },
   'timeline.splitClip': { description: 'Split a clip into source-continuous halves.' },
@@ -303,9 +331,351 @@ export interface ApplyResult {
   readonly inverse: SpikeCommand;
 }
 
+/** Validate the shared envelope without changing the legacy bare-command API. */
+export function validateCommandEnvelope(envelope: CommandEnvelope): void {
+  const actor = envelope?.actor;
+  const command = envelope?.command;
+  if (
+    typeof envelope !== 'object' ||
+    envelope === null ||
+    typeof envelope.projectId !== 'string' ||
+    !/^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/u.test(envelope.projectId) ||
+    !isBoundedText(envelope.expectedRevision) ||
+    !isBoundedText(envelope.requestId) ||
+    typeof actor !== 'object' ||
+    actor === null ||
+    !['human', 'agent', 'plugin', 'system'].includes(actor.type) ||
+    !isBoundedText(actor.id) ||
+    typeof command !== 'object' ||
+    command === null ||
+    typeof command.type !== 'string' ||
+    !Object.prototype.hasOwnProperty.call(COMMAND_REGISTRY, command.type) ||
+    typeof command.payload !== 'object' ||
+    command.payload === null ||
+    Array.isArray(command.payload)
+  ) {
+    throw new CommandError('COMMAND_VALIDATION_INVALID_ENVELOPE', 'invalid command envelope');
+  }
+
+  if (!isCommandPayload(command)) {
+    throw new CommandError('COMMAND_VALIDATION_INVALID_ENVELOPE', 'invalid command envelope');
+  }
+  assertLinkAuthorityAvailable(command);
+}
+
+// Snapshots and identity strings are caller-controlled data, including in
+// serialized history. Until issuance and history provenance are durable, none
+// of the generic command APIs can authorize these operations.
+function assertLinkAuthorityAvailable(command: SpikeCommand): void {
+  if (command.type === 'timeline.moveLinkedGroup' ||
+      (command.type === 'timeline.insertClip' && command.payload.restoreLinkGroup !== undefined)) {
+    throw new CommandError(
+      'COMMAND_CONFLICT_LINK_AUTHORITY_UNAVAILABLE',
+      'linked group operation requires trusted identity provenance',
+    );
+  }
+}
+
+// Validate data used directly by handlers before coercion, truthiness, or a
+// nested property access can change the edit or let malformed data into a head.
+// State-dependent range, overlap, target, and inverse checks remain in handlers.
+function isCommandPayload(command: SpikeCommand): boolean {
+  const payload = command.payload as unknown as Record<string, unknown>;
+  if (typeof payload.compositionId !== 'string') return false;
+  const hasTrack = typeof payload.trackId === 'string';
+  const hasClip = hasTrack && typeof payload.clipId === 'string';
+  switch (command.type) {
+    case 'timeline.insertClip':
+      return (
+        hasTrack &&
+        isClipPayload(payload.clip) &&
+        (payload.restoreLinkGroup === undefined || isLinkGroupRestore(payload.restoreLinkGroup)) &&
+        isOptionalFamily(payload.expectedFamily) &&
+        isOptionalBoolean(payload.requireUnlocked)
+      );
+    case 'timeline.removeClip':
+      return hasClip && (payload.expectedClip === undefined || isClipPayload(payload.expectedClip));
+    case 'timeline.moveClip':
+    case 'timeline.trimClipStart':
+      return hasClip && isNonNegativeSafeInteger(payload.newStartUs);
+    case 'timeline.moveElement':
+      return isMoveElement(payload);
+    case 'timeline.moveElements':
+      return isArrayOf(payload.moves, isMoveElement);
+    case 'timeline.moveLinkedGroup':
+      return isMoveLinkedGroupPayload(payload);
+    case 'timeline.trimClipEnd':
+      return hasClip && isNonNegativeSafeInteger(payload.newEndUs);
+    case 'timeline.splitClip':
+      return hasClip && isNonNegativeSafeInteger(payload.atUs) && typeof payload.newClipId === 'string';
+    case 'timeline.joinClips':
+      return (
+        hasTrack &&
+        typeof payload.firstClipId === 'string' &&
+        typeof payload.secondClipId === 'string'
+      );
+    case 'timeline.duplicateClip':
+      return (
+        hasClip &&
+        typeof payload.newClipId === 'string' &&
+        (payload.newStartUs === undefined || isNonNegativeSafeInteger(payload.newStartUs))
+      );
+    case 'timeline.setClipRate':
+      return (
+        hasClip &&
+        typeof payload.playbackRate === 'number' &&
+        Number.isFinite(payload.playbackRate) &&
+        isOptionalBoolean(payload.preserveSourceRange)
+      );
+    case 'timeline.setClipAsset':
+      return hasClip && typeof payload.assetId === 'string';
+    case 'timeline.freezeFrame':
+      return (
+        hasClip &&
+        isNonNegativeSafeInteger(payload.atUs) &&
+        isNonNegativeSafeInteger(payload.holdUs) &&
+        payload.holdUs > 0 &&
+        typeof payload.freezeClipId === 'string' &&
+        typeof payload.rightClipId === 'string'
+      );
+    case 'timeline.toggleClipReverse':
+      return hasClip;
+    case 'timeline.setTimeRemap':
+      return hasClip && (payload.timeRemap === undefined || isTimeRemapPayload(payload.timeRemap));
+    case 'timeline.createCompound':
+      return (
+        hasTrack &&
+        isArrayOf(payload.clipIds, (id) => typeof id === 'string') &&
+        typeof payload.compoundCompositionId === 'string' &&
+        typeof payload.compoundClipId === 'string' &&
+        (payload.name === undefined || typeof payload.name === 'string')
+      );
+    case 'timeline.restoreCompound':
+      return (
+        hasTrack &&
+        typeof payload.compoundCompositionId === 'string' &&
+        typeof payload.compoundClipId === 'string' &&
+        isArrayOf(payload.clips, isClipPayload)
+      );
+    case 'timeline.restoreTrackClips':
+      return hasTrack && isArrayOf(payload.clips, isClipPayload);
+    case 'timeline.setCompositionDimensions':
+      return (
+        typeof payload.width === 'number' &&
+        typeof payload.height === 'number' &&
+        isCanvasDimension(payload.width) &&
+        isCanvasDimension(payload.height)
+      );
+    case 'timeline.addTrack':
+      return isTrackPayload(payload.track);
+    case 'timeline.removeTrack':
+      return hasTrack;
+    case 'timeline.reorderTrack':
+      return hasTrack && isNonNegativeSafeInteger(payload.newOrder);
+    case 'timeline.reorderTracks':
+      return isArrayOf(
+        payload.orders,
+        (entry) =>
+          isRecord(entry) &&
+          typeof entry.trackId === 'string' &&
+          isNonNegativeSafeInteger(entry.newOrder),
+      );
+    case 'timeline.renameTrack':
+      return hasTrack && (payload.newName === undefined || typeof payload.newName === 'string');
+    case 'timeline.setTrackFamily':
+      return hasTrack && isOptionalFamily(payload.family);
+    case 'timeline.setTrackLocked':
+      return hasTrack && isOptionalBoolean(payload.locked);
+    case 'timeline.setTrackMuted':
+      return hasTrack && typeof payload.muted === 'boolean';
+    case 'timeline.setTrackSolo':
+      return (
+        hasTrack &&
+        typeof payload.solo === 'boolean' &&
+        (payload.restoreExplicitFalse === undefined ||
+          (payload.restoreExplicitFalse === true && payload.solo === false))
+      );
+    case 'timeline.setTrackLabelColor':
+      return hasTrack && (payload.labelColor === undefined || typeof payload.labelColor === 'string');
+    case 'property.setTrackEnabled':
+      return hasTrack && typeof payload.enabled === 'boolean';
+    default:
+      return false;
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isArrayOf(value: unknown, predicate: (item: unknown) => boolean): boolean {
+  if (!Array.isArray(value)) return false;
+  for (const item of value) {
+    if (!predicate(item)) return false;
+  }
+  return true;
+}
+
+function isLinkGroupRestore(value: unknown): boolean {
+  if (!isRecord(value) || !isNonNegativeSafeInteger(value.index) || !isRecord(value.group)) {
+    return false;
+  }
+  const group = value.group;
+  return (
+    typeof group.id === 'string' &&
+    typeof group.compositionId === 'string' &&
+    isArrayOf(group.clipIds, (id) => typeof id === 'string')
+  );
+}
+
+function isNonNegativeSafeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isOptionalBoolean(value: unknown): boolean {
+  return value === undefined || typeof value === 'boolean';
+}
+
+function isOptionalFamily(value: unknown): boolean {
+  return value === undefined || value === 'visual' || value === 'audio';
+}
+
+function isMoveElement(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.compositionId === 'string' &&
+    typeof value.sourceTrackId === 'string' &&
+    typeof value.targetTrackId === 'string' &&
+    typeof value.clipId === 'string' &&
+    isNonNegativeSafeInteger(value.newStartUs) &&
+    isOptionalFamily(value.expectedFamily)
+  );
+}
+
+function isMoveLinkedGroupPayload(value: unknown): value is MoveLinkedGroupPayload {
+  return isRecord(value) && isBoundedText(value.compositionId) &&
+    isRecord(value.expectedGroup) && isBoundedText(value.expectedGroup.id) &&
+    isBoundedText(value.expectedGroup.compositionId) &&
+    isArrayOf(value.expectedGroup.clipIds, isBoundedText) &&
+    value.expectedGroup.identityVersion === 1 &&
+    isArrayOf(value.expectedGroup.memberIdentities, (member) => isRecord(member) &&
+      isBoundedText(member.clipId) && isBoundedText(member.identity)) &&
+    isArrayOf(value.expectedMembers, (member) => isRecord(member) &&
+      isBoundedText(member.trackId) && isClipPayload(member.clip)) &&
+    typeof value.deltaUs === 'number' && Number.isSafeInteger(value.deltaUs);
+}
+
+function isTimeRemapPayload(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    value.version === 2 &&
+    (value.direction === 'forward' || value.direction === 'reverse') &&
+    isArrayOf(
+      value.keyframes,
+      (keyframe) =>
+        isRecord(keyframe) &&
+        isNonNegativeSafeInteger(keyframe.timeUs) &&
+        isNonNegativeSafeInteger(keyframe.sourceTimeUs) &&
+        (keyframe.interpolation === 'hold' || keyframe.interpolation === 'linear'),
+    )
+  );
+}
+
+function isClipPayload(value: unknown): boolean {
+  if (
+    !isRecord(value) ||
+    typeof value.id !== 'string' ||
+    !isNonNegativeSafeInteger(value.startUs) ||
+    !isNonNegativeSafeInteger(value.durationUs) ||
+    value.durationUs === 0
+  ) return false;
+  if (value.kind === 'composition') {
+    return typeof value.compositionId === 'string' && isNonNegativeSafeInteger(value.childOffsetUs);
+  }
+  return (
+    value.kind === 'video' &&
+    typeof value.assetId === 'string' &&
+    isNonNegativeSafeInteger(value.sourceInUs) &&
+    isOptionalBoolean(value.reversed) &&
+    (value.playbackRate === undefined ||
+      (typeof value.playbackRate === 'number' && isValidPlaybackRate(value.playbackRate))) &&
+    (value.timeRemap === undefined || isTimeRemapPayload(value.timeRemap))
+  );
+}
+
+function isTrackPayload(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.id === 'string' &&
+    value.kind === 'video' &&
+    isNonNegativeSafeInteger(value.order) &&
+    typeof value.enabled === 'boolean' &&
+    isOptionalFamily(value.family) &&
+    (value.name === undefined || typeof value.name === 'string') &&
+    isOptionalBoolean(value.locked) &&
+    isOptionalBoolean(value.muted) &&
+    isOptionalBoolean(value.solo) &&
+    (value.labelColor === undefined || typeof value.labelColor === 'string') &&
+    isArrayOf(value.clips, isClipPayload)
+  );
+}
+
+function isBoundedText(value: unknown): value is string {
+  if (typeof value !== 'string' || value.trim().length === 0 || value.length > 256) return false;
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(++index);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return false;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Apply the command locally after metadata validation. This pure function does
+ * not compare revisions; durable writes must use a revision-checked store.
+ */
+export function applyCommandEnvelope(project: SpikeProject, envelope: CommandEnvelope): ApplyResult {
+  validateCommandEnvelope(envelope);
+  return applyCommand(project, envelope.command);
+}
+
 /** Applies one command, returning the next project and its inverse. Throws CommandError; never mutates. */
 export function applyCommand(project: SpikeProject, command: SpikeCommand): ApplyResult {
+  assertLinkAuthorityAvailable(command);
+  if (command.type === 'timeline.removeClip' && project.linkGroups?.some((group) =>
+    group.compositionId === command.payload.compositionId && group.clipIds.includes(command.payload.clipId))) {
+    // An inverse would need a trusted membership restore, which is unavailable.
+    throw new CommandError(
+      'COMMAND_CONFLICT_LINK_AUTHORITY_UNAVAILABLE',
+      'removing a linked member requires trusted identity provenance for undo',
+    );
+  }
   const result = applyCommandUnchecked(project, command);
+  // An old unresolved reference must never start referring to a newly created
+  // clip, and other edit paths must not leave a live member dangling. The
+  // retained references must keep their matching clips and track placement unchanged.
+  for (const group of project.linkGroups ?? []) {
+    const retained = result.project.linkGroups?.find(
+      (item) => item.compositionId === group.compositionId && item.id === group.id,
+    );
+    if (retained === undefined) continue;
+    const members = (state: SpikeProject, id: string) =>
+      (state.compositions[group.compositionId]?.tracks.flatMap((track) =>
+        track.clips.filter((clip) => clip.id === id).map((clip) => ({ trackId: track.id, clip })),
+      ) ?? []).sort((a, b) => a.trackId.localeCompare(b.trackId));
+    for (const id of group.clipIds) {
+      if (retained.clipIds.includes(id) && !sameClipState(members(project, id), members(result.project, id))) {
+        throw new CommandError(
+          'COMMAND_CONFLICT_LINK_MEMBER_LIFECYCLE',
+          `link group member "${id}" would acquire or lose a clip or change its track or state`,
+        );
+      }
+    }
+  }
   const diagnostics = validateSpikeProject(result.project);
   if (diagnostics.length > 0) {
     const first = diagnostics[0]!;
@@ -329,6 +699,8 @@ function applyCommandUnchecked(project: SpikeProject, command: SpikeCommand): Ap
       return applyMoveElement(project, command.payload);
     case 'timeline.moveElements':
       return applyMoveElements(project, command.payload);
+    case 'timeline.moveLinkedGroup':
+      return applyMoveLinkedGroup(project, command.payload);
     case 'timeline.trimClipStart':
       return applyTrimClipStart(project, command.payload);
     case 'timeline.trimClipEnd':
@@ -508,8 +880,32 @@ function withPlaybackRate(clip: VideoClip, playbackRate: number): VideoClip {
 
 // ---------- handlers ----------
 
+/** Compare all project-data fields without depending on object key order. */
+function sameClipState(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true;
+  if (typeof left !== 'object' || left === null || typeof right !== 'object' || right === null) {
+    return false;
+  }
+  if (Array.isArray(left) !== Array.isArray(right)) return false;
+  if (Array.isArray(left) && Array.isArray(right) && left.length !== right.length) return false;
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  if (leftKeys.length !== rightKeys.length) return false;
+  const leftRecord = left as Record<string, unknown>;
+  const rightRecord = right as Record<string, unknown>;
+  return leftKeys.every(
+    (key) => Object.hasOwn(rightRecord, key) && sameClipState(leftRecord[key], rightRecord[key]),
+  );
+}
+
 function applyInsertClip(project: SpikeProject, payload: InsertClipPayload): ApplyResult {
   const track = getTrack(project, payload);
+  if (payload.requireUnlocked === true && track.locked === true) {
+    throw new CommandError(
+      'COMMAND_VALIDATION_TRACK_LOCKED',
+      `insertClip: track "${track.id}" is locked`,
+    );
+  }
   assertExpectedFamily(track, payload.expectedFamily, 'insertClip');
   if (track.clips.some((c) => c.id === payload.clip.id)) {
     throw new CommandError(
@@ -519,14 +915,53 @@ function applyInsertClip(project: SpikeProject, payload: InsertClipPayload): App
   }
   assertClipRange(payload.clip.startUs, payload.clip.durationUs, 'insertClip');
   assertNoOverlap(track, payload.clip.startUs, payload.clip.durationUs, undefined, 'insertClip');
+  let next = withTrackClips(project, payload, [...track.clips, payload.clip]);
+  if (payload.restoreLinkGroup !== undefined) {
+    const { group, index } = payload.restoreLinkGroup;
+    if (
+      !isLinkGroupRestore(payload.restoreLinkGroup) ||
+      group.compositionId !== payload.compositionId ||
+      !group.clipIds.includes(payload.clip.id) ||
+      group.clipIds.length < 2 ||
+      new Set(group.clipIds).size !== group.clipIds.length
+    ) {
+      throw new CommandError(
+        'COMMAND_VALIDATION_BAD_LINK_GROUP_RESTORE',
+        'invalid link group restore',
+      );
+    }
+    const remaining = group.clipIds.filter((id) => id !== payload.clip.id);
+    if (remaining.length < 2) {
+      throw new CommandError(
+        'COMMAND_CONFLICT_LINK_GROUP_CHANGED',
+        'cannot restore a dissolved link group without verified member identity',
+      );
+    }
+    const expected = { ...group, clipIds: remaining };
+    const groups = [...(project.linkGroups ?? [])];
+    const currentIndex = groups.findIndex(
+      (item) => item.compositionId === group.compositionId && item.id === group.id,
+    );
+    const current = currentIndex < 0 ? undefined : groups[currentIndex];
+    if (!sameClipState(current, expected)) {
+      throw new CommandError(
+        'COMMAND_CONFLICT_LINK_GROUP_CHANGED',
+        'link group changed since clip removal',
+      );
+    }
+    if (currentIndex >= 0) groups[currentIndex] = group;
+    else groups.splice(Math.min(index, groups.length), 0, group);
+    next = { ...next, linkGroups: groups };
+  }
   return {
-    project: withTrackClips(project, payload, [...track.clips, payload.clip]),
+    project: next,
     inverse: {
       type: 'timeline.removeClip',
       payload: {
         compositionId: payload.compositionId,
         trackId: payload.trackId,
         clipId: payload.clip.id,
+        expectedClip: structuredClone(payload.clip),
       },
     },
   };
@@ -535,15 +970,55 @@ function applyInsertClip(project: SpikeProject, payload: InsertClipPayload): App
 function applyRemoveClip(project: SpikeProject, payload: RemoveClipPayload): ApplyResult {
   const track = getTrack(project, payload);
   const clip = getClip(track, payload.clipId);
+  if (payload.expectedClip !== undefined && !sameClipState(clip, payload.expectedClip)) {
+    throw new CommandError(
+      'COMMAND_CONFLICT_CLIP_CHANGED',
+      `removeClip: clip "${payload.clipId}" changed since insertion`,
+    );
+  }
+  const groupIndex = project.linkGroups?.findIndex(
+    (group) => group.compositionId === payload.compositionId && group.clipIds.includes(payload.clipId),
+  ) ?? -1;
+  const group = groupIndex < 0 ? undefined : project.linkGroups![groupIndex];
+  if (group !== undefined) {
+    const related = project.linkGroups!.filter((item) => item.compositionId === payload.compositionId);
+    if (related.filter((item) => item.id === group.id).length !== 1 ||
+        related.filter((item) => item.clipIds.includes(payload.clipId)).length !== 1) {
+      throw new CommandError('COMMAND_CONFLICT_LINK_MEMBER_LIFECYCLE', 'link group membership is ambiguous');
+    }
+    const matches = project.compositions[payload.compositionId]!.tracks.reduce(
+      (total, item) => total + item.clips.filter((itemClip) => itemClip.id === payload.clipId).length, 0,
+    );
+    if (matches !== 1) {
+      throw new CommandError('COMMAND_CONFLICT_LINK_MEMBER_LIFECYCLE', 'link member clip id is ambiguous');
+    }
+    if (group.clipIds.length === 2) {
+      throw new CommandError('COMMAND_CONFLICT_LINK_GROUP_METADATA', 'removing the clip would discard link group metadata');
+    }
+  }
+  let next = withTrackClips(
+    project,
+    payload,
+    track.clips.filter((c) => c.id !== payload.clipId),
+  );
+  if (group !== undefined) {
+    const remaining = group.clipIds.filter((id) => id !== payload.clipId);
+    const groups = [...project.linkGroups!];
+    groups[groupIndex] = { ...group, clipIds: remaining };
+    next = { ...next, linkGroups: groups };
+  }
   return {
-    project: withTrackClips(
-      project,
-      payload,
-      track.clips.filter((c) => c.id !== payload.clipId),
-    ),
+    project: next,
     inverse: {
       type: 'timeline.insertClip',
-      payload: { compositionId: payload.compositionId, trackId: payload.trackId, clip },
+      payload: {
+        compositionId: payload.compositionId,
+        trackId: payload.trackId,
+        clip,
+        ...(group === undefined
+          ? {}
+          : { restoreLinkGroup: { group: structuredClone(group), index: groupIndex } }),
+      },
     },
   };
 }
@@ -623,6 +1098,86 @@ function applyMoveElement(project: SpikeProject, payload: MoveElementPayload): A
         newStartUs: clip.startUs,
       },
     },
+  };
+}
+
+function applyMoveLinkedGroup(project: SpikeProject, payload: MoveLinkedGroupPayload): ApplyResult {
+  // Keep this private handler closed even if a future caller bypasses the
+  // generic entry point; matching snapshots do not establish authority.
+  assertLinkAuthorityAvailable({ type: 'timeline.moveLinkedGroup', payload });
+  const conflict = (message: string): never => {
+    throw new CommandError('COMMAND_CONFLICT_LINK_GROUP_IDENTITY', `moveLinkedGroup: ${message}`);
+  };
+  if (!isMoveLinkedGroupPayload(payload)) return conflict('group identity bindings and member snapshots are required');
+  const composition = project.compositions[payload.compositionId];
+  if (composition === undefined || payload.expectedGroup.compositionId !== payload.compositionId) {
+    return conflict('composition does not match');
+  }
+  const groups = (project.linkGroups ?? []).filter((group) =>
+    group.compositionId === payload.compositionId && group.id === payload.expectedGroup.id);
+  if (groups.length !== 1 || !sameClipState(groups[0], payload.expectedGroup)) {
+    return conflict('group changed or is ambiguous');
+  }
+  const group = groups[0]!;
+  const identities = group.memberIdentities!;
+  const ids = new Set(group.clipIds);
+  const tokens = new Set(identities.map((entry) => entry.identity));
+  if (ids.size < 2 || ids.size !== group.clipIds.length || identities.length !== ids.size ||
+      tokens.size !== ids.size || new Set(identities.map((entry) => entry.clipId)).size !== ids.size ||
+      identities.some((entry) => !ids.has(entry.clipId)) || payload.expectedMembers.length !== ids.size ||
+      new Set(payload.expectedMembers.map((entry) => entry.clip.id)).size !== ids.size ||
+      payload.expectedMembers.some((entry) => !ids.has(entry.clip.id))) {
+    return conflict('membership or identity bindings are incomplete or ambiguous');
+  }
+  if ((project.linkGroups ?? []).some((other) => other !== group &&
+      other.compositionId === payload.compositionId && other.clipIds.some((id) => ids.has(id)))) {
+    return conflict('member belongs to another group');
+  }
+  if (new Set(composition.tracks.map((track) => track.id)).size !== composition.tracks.length) {
+    return conflict('track identity is ambiguous');
+  }
+  const allClips = composition.tracks.flatMap((track) => track.clips.map((clip) => ({ track, clip })));
+  const prepared = payload.expectedMembers.map(({ trackId, clip: expected }) => {
+    const matches = allClips.filter(({ clip }) => clip.id === expected.id);
+    const binding = identities.find((entry) => entry.clipId === expected.id)!;
+    if (matches.length !== 1 || matches[0]!.track.id !== trackId ||
+        !sameClipState(matches[0]!.clip, expected) || expected.linkIdentity !== binding.identity ||
+        allClips.filter(({ clip }) => clip.linkIdentity === binding.identity).length !== 1) {
+      return conflict(`member "${expected.id}" changed or has unverifiable identity`);
+    }
+    const { track, clip } = matches[0]!;
+    if (track.locked !== undefined && track.locked !== false) {
+      throw new CommandError('COMMAND_CONFLICT_TRACK_LOCKED', `moveLinkedGroup: track "${track.id}" is locked or invalid`);
+    }
+    const startUs = clip.startUs + payload.deltaUs;
+    assertClipRange(startUs, clip.durationUs, 'moveLinkedGroup');
+    return { trackId, clip, moved: { ...clip, startUs } as Clip };
+  });
+  const replacements = new Map(prepared.map(({ clip, moved }) => [clip.id, moved]));
+  const touchedTracks = new Set(prepared.map(({ trackId }) => trackId));
+  const tracks = composition.tracks.map((track) => {
+    if (!touchedTracks.has(track.id)) return track;
+    const clips = track.clips.map((clip) => replacements.get(clip.id) ?? clip);
+    const ordered = [...clips].sort((a, b) => a.startUs - b.startUs);
+    for (let index = 1; index < ordered.length; index += 1) {
+      const previous = ordered[index - 1]!;
+      const current = ordered[index]!;
+      if (current.startUs < previous.startUs + previous.durationUs) {
+        throw new CommandError('COMMAND_VALIDATION_OVERLAP',
+          `moveLinkedGroup: clip "${current.id}" overlaps "${previous.id}" on track "${track.id}"`);
+      }
+    }
+    return { ...track, clips };
+  });
+  return {
+    project: { ...project, compositions: { ...project.compositions,
+      [payload.compositionId]: { ...composition, tracks } } },
+    inverse: { type: 'timeline.moveLinkedGroup', payload: {
+      compositionId: payload.compositionId,
+      expectedGroup: structuredClone(group),
+      expectedMembers: prepared.map(({ trackId, moved }) => ({ trackId, clip: structuredClone(moved) })),
+      deltaUs: -payload.deltaUs,
+    } },
   };
 }
 

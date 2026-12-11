@@ -192,6 +192,9 @@ export async function createProjectPackageFromBundle(
       status === 'embedded' && blob !== undefined && asset.descriptor === undefined
         ? { ...asset, descriptor: { mimeType: blob.type || 'application/octet-stream' } }
         : asset;
+    if (asset.kind === 'lut' && asset.descriptor?.mimeType === 'application/x-cube' &&
+        typeof asset.sha256 === 'string' && typeof asset.bytes === 'number' && status !== 'embedded')
+      throw new Error(`The project LUT “${asset.displayName}” could not be included in this package.`);
     media.push({
       asset: exportedAsset,
       status,
@@ -290,6 +293,13 @@ export async function importProjectPackage(
       'This package contains duplicate media IDs. Re-export it from the source project.',
     );
   const manifestById = new Map(pkg.media.map((media) => [media.asset.id, media]));
+  for (const asset of Object.values(pkg.documents.visual.assets)) {
+    if (asset.kind !== 'lut' || asset.descriptor?.mimeType !== 'application/x-cube' ||
+        typeof asset.sha256 !== 'string' || typeof asset.bytes !== 'number') continue;
+    const media = manifestById.get(asset.id);
+    if (media?.status !== 'embedded' || media.dataBase64 === undefined || options.assetWriter === undefined)
+      throw new Error(`The project LUT “${asset.displayName}” cannot be restored from this package.`);
+  }
   const unresolvedIds = new Set<string>();
   for (const sourceId of new Set([...documentAssetIds, ...manifestAssetIds])) {
     const record = Object.hasOwn(pkg.documents.visual.assets, sourceId)

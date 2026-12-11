@@ -76,8 +76,21 @@ describe('BrowserControlPlaneClient on the local desktop channels', () => {
     });
     const client = new BrowserControlPlaneClient(bridge);
 
-    await expect(client.deleteAsset('project-1', id)).resolves.toMatchObject({ removed: false });
-    expect(calls).toEqual([{ channel: 'desktop.asset-library.remove-entry', payload: { id } }]);
+    await expect(client.deleteAsset('project-1', id, 'fixture-witness')).resolves.toMatchObject({
+      removed: false,
+    });
+    expect(calls).toEqual([
+      { channel: 'desktop.asset-library.remove-entry', payload: { id, witness: 'fixture-witness' } },
+    ]);
+  });
+
+  it('does not call catalog removal when the library root is missing', async () => {
+    const { bridge, calls } = fakeBridge({});
+    const client = new BrowserControlPlaneClient(bridge);
+    await expect(client.deleteAsset('project-1', `joylib-${'a'.repeat(64)}`)).rejects.toThrow(
+      /verify the asset library/i,
+    );
+    expect(calls).toEqual([]);
   });
 
   it('saves a project document and maps each outcome to the editor contract', async () => {

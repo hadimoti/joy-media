@@ -50,6 +50,8 @@ function lookupFolderProject(catalogPath: string, projectId: string): ProjectFol
   }
   if (disposition.kind === 'pending')
     throw new CommandFailure('PROJECT_FOLDER_RECOVERY', 'Project creation is incomplete. Retry the original creation request to recover it.');
+  if (disposition.kind === 'trashed')
+    throw new CommandFailure('PROJECT_TRASHED', 'This folder project is currently in trash. Restore it first.');
   return disposition.kind === 'bound' ? disposition.record : undefined;
 }
 

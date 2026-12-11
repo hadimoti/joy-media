@@ -10,7 +10,7 @@ import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
 import { join } from 'node:path';
 import { resolveNativeProjectOriginal } from '@joy-media/project-persistence/desktop';
 import { IPC_CHANNELS as MAIN_IPC_CHANNELS } from '../ipc.js';
-import { createAssetLibrary } from '../store/asset-library.js';
+import { createAssetLibrary, createAssetLibraryCatalogWitnesses } from '../store/asset-library.js';
 import { LocalDatabase } from '../store/local-database.js';
 import { createJobOrchestrator } from '../jobs/job-orchestrator.js';
 import type { DispatchJob } from '../jobs/job-dispatch.js';
@@ -19,6 +19,7 @@ import {
   MAX_LOCAL_ORIGINAL_BYTES,
   MAX_ORIGINAL_CHUNK_BYTES,
 } from './local-originals.js';
+import type { FolderTicketTarget } from './dropped-media-import.js';
 import {
   createMediaChannelHandlers,
   MEDIA_CHANNELS,
@@ -28,6 +29,7 @@ import {
 } from './media-channel.js';
 import type { AssetLibraryPort } from '../store/asset-library.js';
 import { ProjectFolderServiceError } from '../store/project-folder-worker-protocol.js';
+import type { FolderRecoveryRequest } from '../store/project-folder-recovery.js';
 
 const tempDirs: string[] = [];
 const require = createRequire(import.meta.url);
@@ -56,6 +58,7 @@ function setup(
       | 'folderProjects'
       | 'folderPackageImport'
       | 'droppedMediaImports'
+      | 'assetLibraryWitnesses'
     >
   > = {},
   filePath = ':memory:',
@@ -156,11 +159,66 @@ describe('publicJobError', () => {
 });
 
 describe('desktop.media channels', () => {
+  it('mints library tickets only from a witnessed catalog and an explicit native project', async () => {
+    const binding = { directory: 'fixture-root', dev: 1n, ino: 2n, birthtimeNs: 3n };
+    const witnesses = {
+      beginRead: async () => { throw new Error('unused'); },
+      finishRead: async () => '',
+      resolve: (token: string) => token === 'witness' ? binding : undefined,
+      invalidate: () => undefined,
+    };
+    const ticket = {
+      kind: 'local-file' as const,
+      id: 'ticket-1',
+      displayName: 'clip.mp4',
+      mediaKind: 'video' as const,
+      mimeType: 'video/mp4',
+      sourceIndex: 0,
+    };
+    const prepareLibraryFolderSource = vi.fn(async () => ticket);
+    const { handlers, db } = setup(undefined, undefined, {
+      assetLibraryWitnesses: witnesses,
+      folderProjects: {
+        create: async () => ({ kind: 'pending' }),
+        close: async () => ({ kind: 'closed' }),
+        restoreStream: async () => ({}),
+      },
+      droppedMediaImports: {
+        prepareLibraryFolderSource,
+        importTicket: async () => ({ ok: false, error: 'unused' }),
+        cancel: async () => ({ ok: false }),
+        revokeTickets: () => undefined,
+      },
+    });
+    const invoke = handlers['desktop.media.project.folder.import-dropped'];
+    const payload = {
+      version: 1,
+      action: 'prepare-library',
+      witness: 'witness',
+      assetId: 'joylib-' + 'a'.repeat(64),
+      projectId: 'native',
+    };
+    try {
+      expect(await invoke({ ...payload, path: 'C:/private' })).toMatchObject({ ok: false });
+      expect(await invoke({ ...payload, witness: 'forged' })).toMatchObject({ ok: false });
+      expect(await invoke({ ...payload, projectId: '../wrong' })).toMatchObject({ ok: false });
+      expect(prepareLibraryFolderSource).not.toHaveBeenCalled();
+      expect(await invoke(payload)).toEqual({ ok: true, data: ticket });
+      expect(prepareLibraryFolderSource).toHaveBeenCalledWith(
+        binding,
+        payload.assetId,
+        'native',
+      );
+    } finally {
+      db.close();
+    }
+  });
+
   it('binds folder dropped tickets to the native project and revision without caller paths',async()=>{
     const restoreStream=vi.fn(async()=>({kind:'unavailable'}));
     const cancelFolderImports=vi.fn();
     const close=vi.fn(async()=>({kind:'closed'}));
-    const importTicket=vi.fn(async(_id:string,_descriptor:unknown,scope?:import('./dropped-media-import.js').FolderTicketTarget)=>{
+    const importTicket=vi.fn(async(_id:string,_descriptor:unknown,scope?:FolderTicketTarget)=>{
       expect(scope?.projectId).toBe('native');expect(scope?.expectedRevision).toBe('r1');
       await scope?.request({action:'abort',token:'a'.repeat(48)});
       return {ok:false as const,error:'Refused'};
@@ -220,7 +278,8 @@ describe('desktop.media channels', () => {
 
   it('declares every media channel once', () => {
     expect(new Set(MEDIA_CHANNELS).size).toBe(MEDIA_CHANNELS.length);
-    expect(MEDIA_CHANNELS).toHaveLength(59);
+    expect(MEDIA_CHANNELS).toHaveLength(64);
+    expect(MEDIA_CHANNELS).toContain('desktop.media.project.folder.prores-preview');
     expect(MEDIA_CHANNELS).toContain('desktop.media.project.folder.duplicate');
     expect(MEDIA_CHANNELS).toContain('desktop.media.project.folder.package-import');
     expect(MEDIA_CHANNELS).toContain('desktop.media.project.folder.import-dropped');
@@ -812,6 +871,26 @@ describe('desktop.media channels', () => {
       }),
     ).resolves.toMatchObject({ ok: false, error: 'SOURCE_UNAVAILABLE' });
     expect(db.jobDispatch.get('job-1')).toBeUndefined();
+  });
+
+  it('admits a saved folder transcription with a server-authored binding', async () => {
+    const token = 'a'.repeat(48);
+    const openSavedOriginal = vi.fn(async (projectId: string, request: { assetId: string; revision: string }) => ({
+      kind: 'opened', projectId, ...request, token, sha256: 'b'.repeat(64), bytes: 123, mimeType: 'audio/wav',
+    }));
+    const releaseSavedOriginal = vi.fn(async () => undefined);
+    const { db, handlers } = setup(undefined, undefined, { folderProjects: {
+      create: async () => ({}), close: async () => ({}), openSavedOriginal, releaseSavedOriginal,
+    } });
+    db.jobDispatch.savePresence({ workerId: 'worker-1', capabilities: ['speech.transcribe'], lastHelloAt: 'T0' });
+    const result = await handlers['desktop.media.speech.run']({ jobType: 'speech.transcribe', refId: 'folder-asset',
+      folderSource: { projectId: 'project-1', revision: 'rev-1' },
+      payload: { schemaVersion: 1, language: 'en-US', modelId: 'faster-whisper-large-v3-turbo' } });
+    expect(result).toMatchObject({ ok: true, data: { jobId: 'job-1' } });
+    expect(JSON.parse(db.jobDispatch.get('job-1')!.payloadJson!).folderSource).toEqual({
+      projectId: 'project-1', revision: 'rev-1', assetId: 'folder-asset', sha256: 'b'.repeat(64), bytes: 123,
+    });
+    expect(releaseSavedOriginal).toHaveBeenCalledWith('project-1', token);
   });
 
   it('queues transcription only for a staged registered local source', async () => {
@@ -1480,20 +1559,43 @@ describe('desktop.media channels', () => {
       removeInternalAsset: async () => ({ removed: false }),
       removeInternalEntries: async () => undefined,
     };
-    const { handlers } = setup(library);
+    const binding = { directory: 'fixture-root', dev: 1n, ino: 2n, birthtimeNs: 3n };
+    const witnesses = {
+      beginRead: async () => { throw new Error('not used'); },
+      finishRead: async () => 'fixture-witness',
+      resolve: (token: string) => token === 'fixture-witness' ? binding : undefined,
+      invalidate: () => undefined,
+    };
+    const { handlers } = setup(library, undefined, { assetLibraryWitnesses: witnesses });
     const id = `joylib-${'a'.repeat(64)}`;
 
-    await expect(handlers['desktop.asset-library.remove-entry']({ id })).resolves.toEqual({
+    await expect(
+      handlers['desktop.asset-library.remove-entry']({ id, witness: 'fixture-witness' }),
+    ).resolves.toEqual({
       ok: true,
       data: { removed: true },
     });
-    expect(removeEntry).toHaveBeenCalledWith(id);
+    expect(removeEntry).toHaveBeenCalledWith(id, binding);
     await expect(
       handlers['desktop.asset-library.remove-entry']({ id: '../catalog.json' }),
     ).resolves.toMatchObject({
       ok: false,
       error: expect.stringMatching(/Invalid asset library entry id/),
     });
+    expect(removeEntry).toHaveBeenCalledTimes(1);
+    await expect(handlers['desktop.asset-library.remove-entry']({ id })).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringMatching(/library.*identity/i),
+    });
+    await expect(
+      handlers['desktop.asset-library.remove-entry']({ id, witness: ' ' }),
+    ).resolves.toMatchObject({ ok: false });
+    await expect(
+      handlers['desktop.asset-library.remove-entry']({ id, expectedRoot: 'fixture-root' }),
+    ).resolves.toMatchObject({ ok: false });
+    await expect(
+      handlers['desktop.asset-library.remove-entry']({ id, witness: 'fixture-root' }),
+    ).resolves.toMatchObject({ ok: false, error: expect.stringMatching(/folder changed/i) });
     expect(removeEntry).toHaveBeenCalledTimes(1);
   });
 
@@ -1509,12 +1611,49 @@ describe('desktop.media channels', () => {
       removeInternalEntries: async () => undefined,
     };
     const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    const { handlers } = setup(library);
+    const binding = { directory: 'fixture-root', dev: 1n, ino: 2n, birthtimeNs: 3n };
+    const { handlers } = setup(library, undefined, { assetLibraryWitnesses: {
+      beginRead: async () => { throw new Error('not used'); },
+      finishRead: async () => 'fixture-witness',
+      resolve: () => binding,
+      invalidate: () => undefined,
+    } });
 
     await expect(
-      handlers['desktop.asset-library.remove-entry']({ id: `joylib-${'d'.repeat(64)}` }),
+      handlers['desktop.asset-library.remove-entry']({
+        id: `joylib-${'d'.repeat(64)}`,
+        witness: 'fixture-witness',
+      }),
     ).resolves.toEqual({ ok: false, error: 'Catalog removal failed' });
     expect(log).toHaveBeenCalledWith('Catalog removal failed', error);
+  });
+
+  it('reports a changed library root from the store without retrying the removal', async () => {
+    const removeEntry = vi.fn(async () => {
+      throw new Error('The asset library folder changed. Refresh and try again.');
+    });
+    const library: AssetLibraryPort = {
+      addAsset: async () => ({ ok: true }),
+      removeEntry,
+      removeInternalAsset: async () => ({ removed: false }),
+      removeInternalEntries: async () => undefined,
+    };
+    const binding = { directory: 'fixture-root', dev: 1n, ino: 2n, birthtimeNs: 3n };
+    const { handlers } = setup(library, undefined, { assetLibraryWitnesses: {
+      beginRead: async () => { throw new Error('not used'); },
+      finishRead: async () => 'fixture-witness',
+      resolve: () => binding,
+      invalidate: () => undefined,
+    } });
+    const id = `joylib-${'a'.repeat(64)}`;
+    await expect(
+      handlers['desktop.asset-library.remove-entry']({ id, witness: 'fixture-witness' }),
+    ).resolves.toEqual({
+      ok: false,
+      error: 'The asset library folder changed. Refresh and try again.',
+    });
+    expect(removeEntry).toHaveBeenCalledOnce();
+    expect(removeEntry).toHaveBeenCalledWith(id, binding);
   });
 
   it('refuses a render before the Worker has reported the capability', () => {
@@ -1818,6 +1957,16 @@ describe('desktop.media channels', () => {
     expect(result).toEqual({ ok: false, error: 'Derivative file is not available' });
   });
 
+  it('does not expose a transcription derivative before job completion', async () => {
+    const { db, handlers } = setup();
+    const job = { ...finishedDerivativeJob('unfinished-transcript', 'unused', 3, 'a'.repeat(64)),
+      jobType: 'speech.transcribe', status: 'running' } as DispatchJob;
+    db.jobDispatch.insert(job);
+    for (const channel of ['desktop.media.derivative.bytes', 'desktop.media.derivative.transfer.begin'] as const) {
+      expect(await handlers[channel]({ jobId: job.id })).toEqual({ ok: false, error: 'No derivative for this job' });
+    }
+  });
+
   it('streams a derivative in bounded chunks and verifies its hash before finish', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'joy-media-derivative-transfer-'));
     try {
@@ -1980,6 +2129,24 @@ describe('desktop.media channels', () => {
     } finally { db.close(); }
   });
 
+  it('validates proxy IPC scope and bounds worker replies', async () => {
+    const proxy = vi.fn(async () => ({ kind: 'ready', data: new Uint8Array(8 * 1024 * 1024 + 1), sourceSha256: 'b'.repeat(64), mimeType: 'video/mp4', path: 'secret' }));
+    const { handlers, db } = setup(undefined, undefined, { folderProjects: {
+      create: async () => ({ kind: 'pending' }), close: async () => ({ kind: 'closed' }), proxy,
+    } });
+    try {
+      const invoke = handlers['desktop.media.project.folder.proxy'];
+      const status = { version: 1, projectId: 'p1', action: 'status', revision: 'r1', jobId: 'a'.repeat(32) };
+      expect(await invoke({ ...status, path: 'untrusted' })).toMatchObject({ ok: false });
+      expect(await invoke({ ...status, jobId: '../unsafe' })).toMatchObject({ ok: false });
+      expect(await invoke({ version: 1, projectId: 'p1', action: 'start', revision: 'r1', assetId: '../unsafe', maxHeight: 360 })).toMatchObject({ ok: false });
+      expect(proxy).not.toHaveBeenCalled();
+      expect(await invoke(status)).toEqual({ ok: true, data: { kind: 'unavailable' } });
+      proxy.mockResolvedValueOnce({ kind: 'ready', data: new Uint8Array([1]), sourceSha256: 'b'.repeat(64), mimeType: 'video/mp4', path: 'secret' });
+      expect(await invoke(status)).toEqual({ ok: true, data: { kind: 'ready', data: new Uint8Array([1]), sourceSha256: 'b'.repeat(64), mimeType: 'video/mp4' } });
+    } finally { db.close(); }
+  });
+
   it('returns a bounded versioned saved-folder media preview through the native port', async () => {
     const data = new Uint8Array([1, 2, 3]);
     const identity = { bytes: data.length, sha256: createHash('sha256').update(data).digest('hex'), mimeType: 'audio/wav' };
@@ -1995,6 +2162,53 @@ describe('desktop.media channels', () => {
       expect(await handlers['desktop.media.project.folder.preview']({ ...payload, mode: 'read' }))
         .toEqual({ ok: true, data: { kind: 'ready', ...identity, data } });
       expect(preview).toHaveBeenCalledWith('p1', { assetId: 'a1', mode: 'read' });
+    } finally { db.close(); }
+  });
+
+  it('limits ProRes preview IPC to a saved identity and strips private paths', async () => {
+    const token = 'a'.repeat(48), sha256 = 'b'.repeat(64);
+    const openProresPreview = vi.fn(async () => ({ kind: 'ready', token, sourceSha256: sha256,
+      sha256: 'c'.repeat(64), bytes: 10, mimeType: 'video/webm', path: 'private' }));
+    const releaseProresPreview = vi.fn(async () => undefined);
+    const { handlers, db } = setup(undefined, undefined, { folderProjects: {
+      create: async () => ({}), close: async () => ({}), openProresPreview, releaseProresPreview,
+    } });
+    try {
+      const invoke = handlers['desktop.media.project.folder.prores-preview'];
+      const request = { version: 1, action: 'open', projectId: 'p1', assetId: 'a1', revision: 'r1', sha256 };
+      expect(await invoke({ ...request, path: 'private' })).toMatchObject({ ok: false });
+      expect(openProresPreview).not.toHaveBeenCalled();
+      expect(await invoke(request)).toEqual({ ok: true, data: { kind: 'ready', token, sourceSha256: sha256,
+        sha256: 'c'.repeat(64), bytes: 10, mimeType: 'video/webm' } });
+      expect(await invoke({ version: 1, action: 'release', projectId: 'p1', token }))
+        .toEqual({ ok: true, data: { kind: 'released' } });
+      expect(releaseProresPreview).toHaveBeenCalledWith('p1', token);
+    } finally { db.close(); }
+  });
+
+  it('admits only the saved export identity and exposes only an opaque handle', async () => {
+    const projectId = 'p1', assetId = 'asset', revision = 'r1', token = '1'.repeat(48);
+    const identity = { projectId, assetId, revision, token, bytes: 3, sha256: 'b'.repeat(64), mimeType: 'audio/wav' };
+    const openSavedOriginal = vi.fn(async () => ({ kind: 'opened', ...identity, path: 'private-path' }));
+    const releaseSavedOriginal = vi.fn(async () => undefined);
+    const { handlers, db } = setup(undefined, undefined, { folderProjects: {
+      create: async () => ({ kind: 'pending' }), close: async () => ({ kind: 'closed' }),
+      openSavedOriginal, releaseSavedOriginal,
+    } });
+    try {
+      const invoke = handlers['desktop.media.project.folder.export-original'];
+      const request = { version: 1, action: 'open', projectId, assetId, revision };
+      expect(await invoke({ ...request, path: '../private.wav' })).toMatchObject({ ok: false });
+      expect(await invoke({ ...request, draft: { bytes: 3 } })).toMatchObject({ ok: false });
+      expect(await invoke({ ...request, assetId: 'C:\\private.wav' })).toMatchObject({ ok: false });
+      expect(openSavedOriginal).not.toHaveBeenCalled();
+      expect(await invoke(request)).toEqual({ ok: true, data: { kind: 'opened', ...identity } });
+      expect(openSavedOriginal).toHaveBeenCalledWith(projectId, { assetId, revision });
+      openSavedOriginal.mockResolvedValueOnce({ kind: 'opened', ...identity, revision: 'r2', path: 'private' });
+      expect(await invoke(request)).toEqual({ ok: true, data: { kind: 'unavailable' } });
+      expect(await invoke({ version: 1, action: 'release', projectId, token }))
+        .toEqual({ ok: true, data: { kind: 'released' } });
+      expect(releaseSavedOriginal).toHaveBeenCalledWith(projectId, token);
     } finally { db.close(); }
   });
 
@@ -2970,6 +3184,7 @@ describe('desktop.media channels', () => {
       createAssetLibrary({
         directory: () => libraryDirectory,
         registrations: database.localAssets,
+        catalogWitnesses: createAssetLibraryCatalogWitnesses(() => libraryDirectory),
       }),
     );
     const removeInternalAsset = handlers['desktop.media.asset.remove-internal'];
@@ -3060,5 +3275,28 @@ it('reports folder permanent deletion as unsupported rather than purged', async 
       ok: true, data: { version: 1, projectId: 'folder', kind: 'folder-purge-unsupported' },
     });
     expect(purgeHead).toHaveBeenCalledExactlyOnceWith('folder', 'r1', 1);
+  } finally { db.close(); }
+});
+
+it('scopes font IPC to exact requests and verifies worker bytes and upload mode', async () => {
+  const bytes = new Uint8Array([0,1,0,0,0,0,0,0,0,0,0,0]);
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  const readFont = vi.fn(async () => ({ kind: 'ready', sha256, bytes: bytes.length, mimeType: 'font/ttf', data: bytes }));
+  const restoreStream = vi.fn(async (_projectId: string, request: FolderRecoveryRequest) =>
+    request.action === 'begin-font-import' ? { kind: 'begun', token: 'a'.repeat(48), revision: request.expectedRevision,
+      sha256: request.sha256, bytes: request.bytes, assetId: request.assetId } : {kind:'unavailable'});
+  const { handlers, db } = setup(undefined, undefined, { folderProjects: { create: async()=>({}), close: async()=>({}), readFont, restoreStream } });
+  try {
+    const read = handlers['desktop.media.project.folder.font-read'];
+    expect(await read({version:1,projectId:'project',fontId:'body',path:'C:/secret'})).toMatchObject({ok:false});
+    expect(await read({version:1,projectId:'project',fontId:'https://example.invalid/font'})).toMatchObject({ok:false});
+    expect(readFont).not.toHaveBeenCalled();
+    expect(await read({version:1,projectId:'project',fontId:'body'})).toMatchObject({ok:true,data:{kind:'ready',sha256}});
+    bytes[0]=9;
+    expect(await read({version:1,projectId:'project',fontId:'body'})).toEqual({ok:true,data:{kind:'unavailable'}});
+    const request = {action:'begin-font-import',assetId:'folder-import-'+ 'b'.repeat(32),expectedRevision:'r1',sha256,bytes:12,displayName:'font.ttf',mimeType:'font/ttf'};
+    expect(await handlers['desktop.media.project.folder.import-stream']({version:1,projectId:'project',request})).toMatchObject({ok:false});
+    expect(await handlers['desktop.media.project.folder.font-import']({version:1,projectId:'project',request})).toMatchObject({ok:true,data:{kind:'begun',assetId:request.assetId}});
+    expect(restoreStream).toHaveBeenCalledWith('project',request,'font');
   } finally { db.close(); }
 });

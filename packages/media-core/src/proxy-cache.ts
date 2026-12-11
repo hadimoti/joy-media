@@ -6,6 +6,7 @@ export interface ProxyJobRequest {
   readonly sourceContentHash: string;
   readonly profile: ProxyProfile;
 }
+
 export class ProxyCache {
   readonly #entries = new Map<
     string,

@@ -6,6 +6,15 @@ This package is the desktop host for JOY Media: a real Electron main/preload boo
 deliberately does not contain editor, timeline, rendering, or agent logic: those remain in
 `apps/editor-web` and shared packages.
 
+## Explicit managed profiles
+
+Launch the Desktop executable with `--joy-new-profile=<name>` to create a new isolated managed
+profile. Names use letters, numbers, `_` and `-`; an existing name is never replaced. Reopen it
+with `--joy-profile=<name>`. Its first policy bootstrap grants local timeline read/write only,
+with local-only privacy and no provider spending, filesystem, export or plugin capability.
+Normal launches and existing profiles keep their saved or conservative defaults. The current
+Joy Code model proposal flow still requires an Apply action; this option does not bypass it.
+
 ## Layout
 
 - `src/origin-policy.ts`, `src/ipc.ts`, `src/file-boundary.ts`, `src/worker-status.ts`,

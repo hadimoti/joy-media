@@ -33,12 +33,6 @@ function editorChunk(id: string): string | undefined {
   }
   if (moduleId.includes('/node_modules/dockview/')) return 'dockview';
   if (
-    moduleId.endsWith('/apps/editor-web/src/keyboard-shortcuts.ts') ||
-    moduleId.endsWith('/apps/editor-web/src/custom-shortcuts.ts')
-  ) {
-    return 'joy-shortcuts';
-  }
-  if (
     moduleId.includes('/node_modules/pixi.js/') ||
     moduleId.includes('/node_modules/earcut/') ||
     moduleId.includes('/node_modules/eventemitter3/')
@@ -50,6 +44,22 @@ function editorChunk(id: string): string | undefined {
   // and editing-command surface. Keeping it independently cacheable avoids
   // making every editor-shell release invalidate the main entry chunk.
   if (moduleId.includes('/apps/editor-web/src/TimelinePanel')) return 'joy-timeline';
+  // Original and preview media resolution is shared by the shell and monitor.
+  if (moduleId.endsWith('/apps/editor-web/src/project-media-resolver.ts')) return 'joy-media-resolver';
+  // Font readiness is a project-schema leaf; keep the export gate out of the shell entry.
+  if (moduleId.endsWith('/apps/editor-web/src/font-readiness.ts')) return 'joy-font-readiness';
+
+  // The observation bridge and its static dependencies are used by the shell
+  // without importing it back. Keep them eager in a separate chunk.
+  if (moduleId.endsWith('/apps/editor-web/src/joy-agent/observation-tool-adapter.ts')) {
+    return 'joy-observation';
+  }
+
+  // Export history and receipt validation are used by the shell but have no
+  // runtime dependency back to it; keep them together in a small chunk.
+  if (/\/apps\/editor-web\/src\/export-(history|final-verification)\.ts$/.test(moduleId)) {
+    return 'joy-export-history';
+  }
 
   // Keep the large Dockview panel implementations out of the application
   // bootstrap. They are still eagerly available to the shell, but their code
@@ -57,10 +67,23 @@ function editorChunk(id: string): string | undefined {
   // the entry chunk over the release budget whenever a panel grows.
   // Joy Code grew past the shared budget on its own (T-B06, T-B07, T-C05), so it has its own chunk.
   if (moduleId.includes('/apps/editor-web/src/AgentPanel')) return 'joy-panels-agent';
+  if (moduleId.includes('/apps/editor-web/src/WorkflowsPanel')) return 'joy-panels-workflows';
   if (
-    ['InspectorPanel', 'AssetLibraryPanel', 'AudioPanel', 'MotionPanel', 'ColorPanel'].some(
-      (panel) => moduleId.includes(`/apps/editor-web/src/${panel}`),
-    )
+    moduleId.includes('/apps/editor-web/src/PluginsPanel') ||
+    moduleId.endsWith('/apps/editor-web/src/plugin-host.ts')
+  )
+    return 'joy-panels-plugins';
+  if (
+    [
+      'InspectorPanel',
+      'AssetLibraryPanel',
+      'AudioPanel',
+      'MotionPanel',
+      'ColorPanel',
+      'EffectsPanel',
+      'TransitionsPanel',
+    ].some((panel) => moduleId.includes(`/apps/editor-web/src/${panel}`)) ||
+    moduleId.endsWith('/apps/editor-web/src/owned-library-import.ts')
   )
     return 'joy-panels-core';
   if (
@@ -78,6 +101,10 @@ function editorChunk(id: string): string | undefined {
   const packageMatch = moduleId.match(/\/packages\/([^/]+)\//);
   const packageName = packageMatch?.[1];
   if (packageName === undefined) return undefined;
+  // This shared leaf calls timeline commands. Keep it with editing so the
+  // platform/schema chunk does not acquire a cycle back into command code.
+  if (packageName === 'project-persistence' && /\/project-command-projection\.[cm]?[jt]s(?:\?|$)/.test(moduleId))
+    return 'joy-editing';
   // Render IR is consumed by both playback/editing and the renderers. Keeping
   // it in the renderer chunk creates a rendering -> editing -> rendering
   // Rollup cycle once visual-object-renderer imports the evaluator.
@@ -118,32 +145,39 @@ function editorChunk(id: string): string | undefined {
 function bundlePolicy(): Plugin {
   return {
     name: 'joy-bundle-policy',
-    generateBundle(_options, bundle) {
-      const oversized: string[] = [];
-      for (const output of Object.values(bundle)) {
-        if (output.type !== 'chunk') continue;
-        const outputBytes = Buffer.byteLength(output.code);
-        if (outputBytes > CHUNK_BUDGET_KIB * 1024) {
-          oversized.push(`${output.fileName} (${(outputBytes / 1024).toFixed(1)} KiB)`);
+    generateBundle: {
+      // Vite rewrites preload dependencies in its own generateBundle hook,
+      // after renderChunk minification. Check the finished code after it.
+      order: 'post',
+      handler(_options, bundle) {
+        const oversized: string[] = [];
+        for (const output of Object.values(bundle)) {
+          if (output.type !== 'chunk') continue;
+          const outputBytes = Buffer.byteLength(output.code);
+          if (outputBytes > CHUNK_BUDGET_KIB * 1024) {
+            oversized.push(
+              `${output.fileName} (${outputBytes} bytes, ${(outputBytes / 1024).toFixed(1)} KiB)`,
+            );
+          }
+          if (process.env.JOY_BUNDLE_ANALYZE !== '1') continue;
+          const modules = Object.entries(output.modules)
+            .map(([id, details]) => ({ id, bytes: details.renderedLength }))
+            .sort((left, right) => right.bytes - left.bytes)
+            .slice(0, 15);
+          this.info(
+            `${output.fileName} (${outputBytes} bytes)\n${modules
+              .map(({ id, bytes }) => `  ${bytes.toString().padStart(8)} ${id}`)
+              .join('\n')}`,
+          );
         }
-        if (process.env.JOY_BUNDLE_ANALYZE !== '1') continue;
-        const modules = Object.entries(output.modules)
-          .map(([id, details]) => ({ id, bytes: details.renderedLength }))
-          .sort((left, right) => right.bytes - left.bytes)
-          .slice(0, 15);
-        this.info(
-          `${output.fileName} (${outputBytes} bytes)\n${modules
-            .map(({ id, bytes }) => `  ${bytes.toString().padStart(8)} ${id}`)
-            .join('\n')}`,
-        );
-      }
-      if (oversized.length > 0) {
-        this.error(
-          `Editor chunks exceed the ${CHUNK_BUDGET_KIB} KiB budget:\n${oversized
-            .map((chunk) => `  - ${chunk}`)
-            .join('\n')}`,
-        );
-      }
+        if (oversized.length > 0) {
+          this.error(
+            `Editor chunks exceed the ${CHUNK_BUDGET_KIB} KiB budget:\n${oversized
+              .map((chunk) => `  - ${chunk}`)
+              .join('\n')}`,
+          );
+        }
+      },
     },
   };
 }

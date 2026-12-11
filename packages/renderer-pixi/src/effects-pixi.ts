@@ -9,10 +9,12 @@ import {
   ColorMatrixFilter,
   Filter,
   GlProgram,
+  Matrix,
   NoiseFilter,
   Texture,
 } from 'pixi.js';
-import type { ColorGradeIR, EffectInstanceIR } from '@joy-media/render-ir';
+import type { Container, Sprite } from 'pixi.js';
+import type { ColorGradeIR, EffectInstanceIR, NodeRect } from '@joy-media/render-ir';
 import { isIdentityColorGrade } from './effects-cpu.js';
 import {
   colorCurvesKey,
@@ -23,6 +25,10 @@ import type { ParsedCubeLut } from './lut.js';
 import {
   createBrightnessContrastFilter,
   normalizeBrightnessContrastParams,
+  rectangleMaskGeometry,
+  bezierMaskGeometry,
+  BEZIER_MASK_POINTS,
+  chromaKeyParams,
 } from '@joy-media/visual-effects';
 import { createCreativeEffectFilter } from './creative-effects.js';
 import {
@@ -88,6 +94,69 @@ uniform sampler2D uTexture;
 uniform vec4 uInputSize;
 uniform vec4 uOutputFrame;
 `;
+
+const LOG100_INPUT_FRAG = `${EFFECT_FRAG_HEADER}
+vec3 toSrgb(vec3 code) {
+  vec3 linear = (pow(vec3(10.0), 2.0 * (clamp(code, 0.0, 1.0) - 1.0)) - 0.01) / 0.99;
+  return mix(12.92 * linear, 1.055 * pow(max(linear, 0.0), vec3(1.0 / 2.4)) - 0.055,
+    step(vec3(0.0031308), linear));
+}
+void main() {
+  vec4 color = texture(uTexture, vTextureCoord);
+  vec3 straight = color.a > 0.0 ? color.rgb / color.a : vec3(0.0);
+  finalColor = vec4(clamp(toSrgb(straight), 0.0, 1.0) * color.a, color.a);
+}`;
+
+const CHROMA_KEY_FRAG = `${EFFECT_FRAG_HEADER}
+uniform float uBlue; uniform float uSimilarity; uniform float uBlend; uniform float uSpill;
+void main() {
+  vec4 source = texture(uTexture, vTextureCoord);
+  vec3 rgb = source.a > 0.0 ? source.rgb / source.a : vec3(0.0);
+  vec3 key = uBlue > 0.5 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
+  float distance = length(rgb - key) / sqrt(3.0);
+  float matte = uBlend == 0.0 ? (distance > uSimilarity ? 1.0 : 0.0) : clamp((distance - uSimilarity) / uBlend, 0.0, 1.0);
+  if (uBlue > 0.5) rgb.b -= uSpill * max(rgb.b - max(rgb.r, rgb.g), 0.0);
+  else rgb.g -= uSpill * max(rgb.g - max(rgb.r, rgb.b), 0.0);
+  float alpha = source.a * matte;
+  finalColor = vec4(rgb * alpha, alpha);
+}`;
+
+const RECTANGLE_MASK_FRAG = `${EFFECT_FRAG_HEADER}
+uniform mat3 uMaskMatrix;
+uniform float uBoxX; uniform float uBoxY;
+uniform float uCenterX; uniform float uCenterY;
+uniform float uHalfWidth; uniform float uHalfHeight; uniform float uFeather;
+void main() {
+  vec2 local = (uMaskMatrix * vec3(vTextureCoord, 1.0)).xy;
+  local -= vec2(uBoxX, uBoxY);
+  float edge = min(uHalfWidth - abs(local.x-uCenterX), uHalfHeight - abs(local.y-uCenterY));
+  float alpha = edge <= 0.0 ? 0.0 : (uFeather <= 0.0 ? 1.0 : smoothstep(0.0, uFeather, edge));
+  finalColor = texture(uTexture, vTextureCoord) * alpha;
+}`;
+
+const BEZIER_MASK_FRAG = `${EFFECT_FRAG_HEADER}
+uniform mat3 uMaskMatrix;
+uniform float uBoxX; uniform float uBoxY; uniform float uFeather;
+uniform vec2 uPoints[${BEZIER_MASK_POINTS}];
+void main() {
+  vec2 p = (uMaskMatrix * vec3(vTextureCoord, 1.0)).xy - vec2(uBoxX, uBoxY);
+  bool inside = false;
+  float nearest = 1.0e20;
+  for (int i = 0; i < ${BEZIER_MASK_POINTS}; i++) {
+    vec2 a = uPoints[i]; vec2 b = i == ${BEZIER_MASK_POINTS - 1} ? uPoints[0] : uPoints[i + 1];
+    vec2 d = b - a;
+    float t = clamp(dot(p - a, d) / max(dot(d, d), 1.0e-12), 0.0, 1.0);
+    nearest = min(nearest, length(p - a - t*d));
+    if ((a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) * d.x / d.y) inside = !inside;
+  }
+  float alpha = !inside || nearest <= 0.0 ? 0.0 : (uFeather <= 0.0 ? 1.0 : smoothstep(0.0, uFeather, nearest));
+  finalColor = texture(uTexture, vTextureCoord) * alpha;
+}`;
+
+export interface MaskFilterSpace {
+  readonly box: NodeRect;
+  readonly layer: Container;
+}
 
 /**
  * Bloom (T-V04): a bright-pass blur added back onto the picture. Only pixels brighter than the
@@ -429,12 +498,12 @@ void main() {
 }`;
 
 /** Build Pixi filters for a node's effect stack (enabled only). */
-export function buildPixiEffectFilters(effects: readonly EffectInstanceIR[] | undefined): Filter[] {
+export function buildPixiEffectFilters(effects: readonly EffectInstanceIR[] | undefined, space?: MaskFilterSpace): Filter[] {
   if (effects === undefined || effects.length === 0) return [];
   const filters: Filter[] = [];
   for (const effect of effects) {
     if (!effect.enabled) continue;
-    const built = filterForEffect(effect);
+    const built = filterForEffect(effect, space);
     if (built !== undefined) filters.push(...built);
   }
   return filters;
@@ -736,8 +805,52 @@ export function applyColorGradeMatrix(filter: ColorMatrixFilter, grade: ColorGra
   }
 }
 
-function filterForEffect(effect: EffectInstanceIR): Filter[] | undefined {
+function filterForEffect(effect: EffectInstanceIR, space?: MaskFilterSpace): Filter[] | undefined {
   switch (effect.kind) {
+    case 'chroma-key': {
+      const params = chromaKeyParams(effect.params);
+      const uniforms = Object.fromEntries(Object.entries({ uBlue: Number(params.blue), uSimilarity: params.similarity,
+        uBlend: params.blend, uSpill: params.spill }).map(([key, value]) => [key, { value, type: 'f32' as const }]));
+      return [new Filter({ glProgram: GlProgram.from({ vertex: DEFAULT_FILTER_VERT, fragment: CHROMA_KEY_FRAG,
+        name: 'joy-chroma-key' }), resources: { effectUniforms: uniforms } })];
+    }
+    case 'log100-input':
+      return [new Filter({ glProgram: GlProgram.from({ vertex: DEFAULT_FILTER_VERT,
+        fragment: LOG100_INPUT_FRAG, name: 'joy-log100-input' }) })];
+    case 'rectangle-mask':
+    case 'bezier-mask': {
+      if (!space) return undefined;
+      const { box, layer } = space;
+      const rectangle = effect.kind === 'rectangle-mask' ? rectangleMaskGeometry(effect.params, box.width, box.height) : undefined;
+      const bezier = effect.kind === 'bezier-mask' ? bezierMaskGeometry(effect.params, box.width, box.height) : undefined;
+      const matrixValue = new Float32Array(9);
+      const uniforms = {
+        uMaskMatrix: { value: matrixValue, type: 'mat3x3<f32>' as const },
+        ...(bezier === undefined ? {} : { uPoints: { value: bezier.points, type: 'vec2<f32>' as const, size: BEZIER_MASK_POINTS } }),
+        ...Object.fromEntries(Object.entries({
+        uBoxX: box.x, uBoxY: box.y, uFeather: bezier?.feather ?? rectangle!.feather,
+        ...(rectangle === undefined ? {} : { uCenterX: rectangle.centerX, uCenterY: rectangle.centerY,
+          uHalfWidth: rectangle.halfWidth, uHalfHeight: rectangle.halfHeight }),
+        }).map(([key, value]) => [key, { value, type: 'f32' as const }])),
+      };
+      const filter = new Filter({ glProgram: GlProgram.from({ vertex: DEFAULT_FILTER_VERT,
+        fragment: bezier === undefined ? RECTANGLE_MASK_FRAG : BEZIER_MASK_FRAG,
+        name: bezier === undefined ? 'joy-rectangle-mask' : 'joy-bezier-mask' }), resources: { effectUniforms: uniforms } });
+      const matrix = new Matrix();
+      // The public sprite-matrix helper maps filter input UVs to an object's
+      // local pixels, even inside stacked and nested filters. A unit texture
+      // avoids adding a visible or bounds-changing child to the layer.
+      const reference = { get worldTransform() { return layer.worldTransform; },
+        get renderGroup() { return layer.renderGroup; }, get parentRenderGroup() { return layer.parentRenderGroup; },
+        texture: { orig: { width: 1, height: 1 } }, anchor: { x: 0, y: 0 } } as unknown as Sprite;
+      const apply = filter.apply.bind(filter);
+      filter.apply = (manager, input, output, clear) => {
+        manager.calculateSpriteMatrix(matrix, reference);
+        matrixValue.set(matrix.toArray(true));
+        apply(manager, input, output, clear);
+      };
+      return [filter];
+    }
     case 'blur':
     case 'gaussian-blur': {
       const plan = gaussianBlurPlan(effect.params.amount);

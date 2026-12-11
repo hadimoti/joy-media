@@ -110,7 +110,14 @@ export function createProjectColorLutResolver(
   };
 
   const prepareProjectColorLuts = async (): Promise<void> => {
-    await Promise.all(collectProjectColorLutReferences(options.project).map(prepareReference));
+    const references = collectProjectColorLutReferences(options.project);
+    await Promise.all(references.map(prepareReference));
+    for (const reference of references) {
+      const asset = options.project.assets[reference.assetId];
+      if (asset?.descriptor?.mimeType === 'application/x-cube' && typeof asset.bytes === 'number' &&
+          !ready.has(referenceKey(reference)))
+        throw new Error(`Project LUT “${asset.displayName}” is unavailable or invalid; restore it before export.`);
+    }
   };
 
   return { resolveColorLut, prepareProjectColorLuts };

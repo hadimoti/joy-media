@@ -1,6 +1,12 @@
+import {
+  computeExportContentEndUs,
+  headlessFrameTimestampUs,
+  planHeadlessFrames,
+} from './export-frame-range.js';
 import { renderOfflineAudio } from '@joy-media/audio-core/offline';
 import { evaluateAudioBusAtTime, evaluateAudioClipAtTime } from '@joy-media/evaluator';
-import { normalizePlaybackRate } from '@joy-media/project-schema';
+import { normalizePlaybackRate, normalizeRational, rational, type Rational } from '@joy-media/project-schema';
+import { registerHeadlessProjectFonts } from './headless-project-fonts.js';
 import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
 import {
   ALL_FORMATS,
@@ -15,7 +21,7 @@ import { audioStateFromProject } from './timeline-presentation.js';
 import { prepareExportAudioChannels, selectExportAudioClips } from './export-audio.js';
 import { decodeExportAudioWindow } from './export-audio-window.js';
 import {
-  isExportDurationTimelineClip,
+  assertScene3dBindingsValid,
   missingColorLutExportDependencies,
 } from './export-media-readiness.js';
 import { isExportPresetId, resolveExportSettings } from './export-presets.js';
@@ -23,19 +29,33 @@ import { createIsolatedCompositionCapture } from './media-observation/isolated-c
 import { createOfflineAacTrack } from './offline-aac-track.js';
 import { shouldUseNativeAacFallback } from './headless-render-chunks.js';
 import { detectOfflineMp4Capability, exportOfflineMp4 } from './offline-mp4-export.js';
-import { readTimelineElementKindMap, timelineElementKindForClip } from './timeline-element-kind.js';
+import { readTimelineElementKindMap } from './timeline-element-kind.js';
 import { flattenRootTimelineVideoClips } from './timeline-nested-playback.js';
+import { assertLegacyExportOccurrencesUnambiguous, indexExportOccurrences } from './export-occurrences.js';
+import { createExportOccurrenceAudioBindings } from './export-occurrence-audio.js';
+import { collectDecodedVideoEvidence } from './decoded-video-evidence.js';
 import type { ResolvedExportSettings } from './export-presets.js';
 
 interface HeadlessRenderInput {
   readonly bundle: ProjectDocumentBundle;
   readonly preset: string;
+  readonly range?: { readonly startSeconds: number; readonly endSeconds: number };
   readonly loadAsset: (id: string, signal: AbortSignal) => Promise<Blob | undefined>;
   readonly signal: AbortSignal;
   readonly prepareNativeAac?: (
     audio: { sampleRate: number; bitrate: number },
     durationUs: number,
   ) => Promise<void>;
+  readonly nativeProres?: (input: {
+    readonly width: number; readonly height: number; readonly frameCount: number;
+    readonly rate: Rational; readonly durationUs: number; readonly channels: readonly Float32Array[];
+    readonly frame: (index: number) => Promise<Blob>;
+  }) => Promise<Record<string, unknown>>;
+  readonly nativePngSequence?: (input: {
+    readonly width: number; readonly height: number; readonly frameCount: number;
+    readonly rate: Rational; readonly durationUs: number;
+    readonly frame: (index: number) => Promise<Blob>;
+  }) => Promise<Record<string, unknown>>;
   readonly nativeAacMux?: (
     video: Blob,
     channels: readonly Float32Array[],
@@ -47,41 +67,54 @@ interface HeadlessRenderInput {
 const SECOND_US = 1_000_000;
 const MAX_SECONDS = 600;
 const MAX_PIXELS = 1920 * 1080;
-const DEFAULT_AUDIO_CONFIG = { gain: 1, pan: 0, mute: false, solo: false } as const;
+
+export function headlessOutputRate(preset: string, presetRate: number, rootRate?: Rational): Rational {
+  if (preset === 'png-sequence') {
+    if (rootRate === undefined) throw new Error('The saved composition frame rate is missing.');
+    return normalizeRational(rational(rootRate.num, rootRate.den));
+  }
+  if (preset === 'custom') {
+    if (rootRate === undefined) throw new Error('The saved composition frame rate is missing.');
+    return rational(rootRate.num, rootRate.den);
+  }
+  return rational(presetRate, 1);
+}
+
+export { planHeadlessFrames } from './export-frame-range.js';
 
 export async function renderHeadlessMp4({
   bundle,
   preset,
+  range,
   loadAsset,
   signal,
   nativeAacMux,
   prepareNativeAac,
+  nativeProres,
+  nativePngSequence,
 }: HeadlessRenderInput) {
   const { timeline, visual } = bundle;
   const root = visual.compositions[visual.rootCompositionId];
   if (root === undefined) throw new Error('The saved composition is missing.');
-  if (!isExportPresetId(preset)) throw new Error('Unknown MP4 preset.');
+  const isProres = preset === 'prores';
+  const isPngSequence = preset === 'png-sequence';
+  const isNativePng = isProres || isPngSequence;
+  if (!isNativePng && !isExportPresetId(preset)) throw new Error('Unknown MP4 preset.');
   if (root.width * root.height > MAX_PIXELS || root.width % 2 !== 0 || root.height % 2 !== 0)
     throw new Error(
       'The offscreen renderer requires even canvas dimensions up to 2,073,600 pixels.',
     );
   if (missingColorLutExportDependencies(visual).length > 0)
     throw new Error('The project has a missing color LUT dependency.');
-  const settings = resolveExportSettings(preset, root);
+  const presetSettings = resolveExportSettings(isNativePng ? 'custom' : preset as Parameters<typeof resolveExportSettings>[0], root);
+  const rate = headlessOutputRate(isNativePng ? 'custom' : preset, presetSettings.frameRate,
+    timeline.compositions[timeline.rootCompositionId]?.frameRate);
+  const settings = { ...presetSettings, frameRate: rate.num / rate.den };
   const clips = flattenRootTimelineVideoClips(timeline, undefined, visual);
+  assertLegacyExportOccurrencesUnambiguous(indexExportOccurrences(clips, undefined));
   const elementKinds = readTimelineElementKindMap(visual);
-  if (clips.some((clip) => timelineElementKindForClip(clip, elementKinds) === 'scene3d'))
-    throw new Error('This offscreen renderer cannot yet encode 3D scene objects.');
-  const contentEndUs = clips.reduce(
-    (end, clip) =>
-      isExportDurationTimelineClip(
-        timelineElementKindForClip(clip, elementKinds),
-        visual.assets[clip.assetId]?.kind,
-      )
-        ? Math.max(end, clip.startUs + clip.durationUs)
-        : end,
-    0,
-  );
+  assertScene3dBindingsValid(visual, timeline, clips);
+  const contentEndUs = computeExportContentEndUs(clips, visual, elementKinds, timeline);
   const hasDocumentVisual =
     Object.values(visual.visualObjects).some(
       (object) =>
@@ -89,13 +122,18 @@ export async function renderHeadlessMp4({
         object.kind === 'shape' ||
         object.kind === 'html-scene' ||
         object.kind === 'image',
-    ) || Object.values(visual.captionDocuments).some((document) => document.segments.length > 0);
+    ) ||
+    Object.keys(visual.sceneClips ?? {}).length > 0 ||
+    Object.values(visual.captionDocuments).some((document) => document.segments.length > 0);
   if (contentEndUs === 0 && !hasDocumentVisual)
     throw new Error('The project has no playable media or visible objects.');
-  const durationUs = contentEndUs || root.durationUs;
+  const fullDurationUs = contentEndUs || root.durationUs;
+  if (fullDurationUs <= 0)
+    throw new Error('The offscreen renderer requires a positive program duration.');
+  const { firstFrame, frameCount, durationUs, sourceRange } = planHeadlessFrames(fullDurationUs, rate, range,
+    preset !== 'custom' && !isNativePng);
   if (durationUs <= 0 || durationUs > MAX_SECONDS * SECOND_US)
     throw new Error(`The offscreen renderer supports programs up to ${MAX_SECONDS} seconds.`);
-  const frameCount = Math.max(1, Math.round((durationUs / SECOND_US) * settings.frameRate));
   const manifest = { ...settings, durationUs };
   const capabilityInput = {
     width: settings.width,
@@ -108,14 +146,16 @@ export async function renderHeadlessMp4({
     audioBitrate: settings.audio.bitrate,
     allowSoftwareFallback: true,
   };
-  let capability = await detectOfflineMp4Capability(capabilityInput);
+  let capability = isNativePng ? undefined : await detectOfflineMp4Capability(capabilityInput);
   let useNativeAac = false;
-  if (shouldUseNativeAacFallback(capability, nativeAacMux !== undefined)) {
+  if (capability && shouldUseNativeAacFallback(capability, nativeAacMux !== undefined)) {
     capability = await detectOfflineMp4Capability({ ...capabilityInput, needsAudio: false });
     useNativeAac = capability.ok;
   }
   signal.throwIfAborted();
-  if (!capability.ok) throw new Error('The local H.264/AAC encoder is unavailable.');
+  if (!isNativePng && !capability?.ok) throw new Error('The local H.264/AAC encoder is unavailable.');
+  if (isProres && !nativeProres) throw new Error('The native ProRes encoder is unavailable.');
+  if (isPngSequence && !nativePngSequence) throw new Error('The native PNG sequence renderer is unavailable.');
   if (useNativeAac) {
     if (!prepareNativeAac) throw new Error('The native AAC route is unavailable.');
     await prepareNativeAac(settings.audio, durationUs);
@@ -129,15 +169,58 @@ export async function renderHeadlessMp4({
     loadProjectAssetBlob: assetLoader,
     cspSafe: true,
     requireCustomLuts: true,
+    rejectExplicitHdr: isNativePng ? 'srgb' : 'bt709',
+    width: settings.width,
+    height: settings.height,
   });
+  let releaseFonts: () => void = () => undefined;
   try {
+    releaseFonts = await registerHeadlessProjectFonts(visual, loadAsset, signal);
     const { snapshot, readiness } = capture.composition;
     const ready = await readiness.check(snapshot, signal);
     if (ready.font !== 'ready') throw new Error('A project font could not be loaded.');
     if (ready.asset !== 'ready')
       throw new Error('A custom color LUT could not be loaded or verified.');
-    const channelData = await mixAudio(bundle, clips, assetLoader, settings, durationUs, signal);
-    const canvas = await capture.paintFrame(0, signal);
+    // The headless request does not yet carry a verified owner revision.
+    const channelData = isPngSequence ? [] : await mixHeadlessAudio(
+      bundle,
+      clips,
+      assetLoader,
+      settings,
+      durationUs,
+      signal,
+      undefined,
+      sourceRange,
+    );
+    const sourceTimeForFrame = (frame: number) =>
+      headlessFrameTimestampUs(
+        frame,
+        rate,
+        fullDurationUs,
+        preset === 'custom' || isNativePng,
+        range !== undefined,
+      );
+    const canvas = await capture.paintFrame(sourceTimeForFrame(firstFrame), signal);
+    if (isNativePng) {
+      const frame = async (index: number): Promise<Blob> => {
+        if (index > 0) await capture.paintFrame(sourceTimeForFrame(firstFrame + index), signal);
+        const png = await new Promise<Blob>((resolve, reject) => canvas.toBlob(
+          (blob) => blob ? resolve(blob) : reject(new Error(isProres
+            ? 'A ProRes frame could not be encoded as PNG.' : 'A PNG sequence frame could not be encoded.')), 'image/png'));
+        if (png.size < 1 || png.size > 32 * 1024 * 1024)
+          throw new Error(isProres ? 'A ProRes PNG frame is invalid.' : 'A PNG sequence frame is invalid.');
+        return png;
+      };
+      if (isProres) {
+        const verification = await nativeProres!({ width: settings.width, height: settings.height, frameCount,
+          rate, durationUs, channels: channelData, frame });
+        return { blob: undefined, verification };
+      }
+      const verification = await nativePngSequence!({ width: settings.width, height: settings.height,
+        frameCount, rate, durationUs, frame });
+      return { blob: undefined, verification };
+    }
+    if (!capability?.ok) throw new Error('The local H.264/AAC encoder is unavailable.');
     const result = await exportOfflineMp4({
       manifest,
       frameCount,
@@ -156,10 +239,7 @@ export async function renderHeadlessMp4({
           }),
       paintFrame: async (index) => {
         if (index > 0)
-          await capture.paintFrame(
-            Math.min(durationUs - 1, Math.floor((index * SECOND_US) / settings.frameRate)),
-            signal,
-          );
+          await capture.paintFrame(sourceTimeForFrame(firstFrame + index), signal);
       },
     });
     if (result.blob === undefined || result.blob.size === 0)
@@ -170,26 +250,69 @@ export async function renderHeadlessMp4({
     const verification = await decodeCompleteMp4(blob, manifest, frameCount, signal);
     return { blob, verification };
   } finally {
+    releaseFonts();
     capture.release();
   }
 }
 
-async function mixAudio(
-  { visual }: ProjectDocumentBundle,
+export async function mixHeadlessAudio(
+  { visual, timeline }: ProjectDocumentBundle,
   clips: ReturnType<typeof flattenRootTimelineVideoClips>,
   loadAsset: (id: string) => Promise<Blob | undefined>,
-  settings: ResolvedExportSettings,
+  settings: { readonly audio: { readonly sampleRate: number } },
   durationUs: number,
   signal: AbortSignal,
+  ownerRevision: string | undefined,
+  sourceRange?: { readonly startUs: number; readonly endUs: number },
+  selectedBusId?: string,
 ): Promise<readonly Float32Array[]> {
   const state = audioStateFromProject(visual);
+  const occurrenceAudio = createExportOccurrenceAudioBindings(clips, ownerRevision, state, timeline);
+  const selectedBus = selectedBusId === undefined
+    ? undefined
+    : occurrenceAudio.buses.find((candidate) => candidate.id === selectedBusId);
+  if (selectedBusId !== undefined &&
+      (selectedBus === undefined || selectedBus.id === 'master' || selectedBus.track === undefined ||
+        selectedBus.inputs.length === 0))
+    throw new Error('The selected saved audio bus has no active track-bound inputs.');
+  const selectedInputs = selectedBus === undefined ? undefined : new Set(selectedBus.inputs);
+  const savedMaster = selectedBus === undefined
+    ? undefined
+    : occurrenceAudio.buses.find((bus) => bus.id === 'master');
+  const buses = selectedBus === undefined
+    ? occurrenceAudio.buses
+    : [
+        { ...selectedBus, solo: true },
+        ...(savedMaster === undefined ? [] : [{ ...savedMaster, solo: false }]),
+      ];
+  const busEffects = selectedBus === undefined
+    ? undefined
+    : new Map<string, typeof state.effects[number]['effect'][]>();
+  if (selectedBus !== undefined && busEffects !== undefined) {
+    for (const instance of state.effects) {
+      if (instance.targetId !== selectedBus.id && instance.targetId !== 'master') continue;
+      const effects = busEffects.get(instance.targetId) ?? [];
+      effects.push(instance.effect);
+      busEffects.set(instance.targetId, effects);
+    }
+  }
   const sampleRate = settings.audio.sampleRate;
   const inputs: Parameters<typeof renderOfflineAudio>[0][number][] = [];
-  for (const clip of selectExportAudioClips(clips, visual.assets, state.clips)) {
+  for (const clip of selectExportAudioClips(clips, visual.assets, {}, {
+    configForClip: (clip) => occurrenceAudio.get(occurrenceAudio.key(clip)).config,
+  })) {
     signal.throwIfAborted();
     if (clip.isTrackMuted === true) continue;
-    const config = state.clips[clip.id] ?? DEFAULT_AUDIO_CONFIG;
-    const id = state.clips[clip.id]?.sourceAssetId ?? clip.assetId;
+    if (
+      sourceRange !== undefined &&
+      (clip.startUs >= sourceRange.endUs || clip.startUs + clip.durationUs <= sourceRange.startUs)
+    )
+      continue;
+    const occurrenceKey = occurrenceAudio.key(clip);
+    if (selectedInputs !== undefined && !selectedInputs.has(occurrenceKey)) continue;
+    const binding = occurrenceAudio.get(occurrenceKey);
+    const config = binding.config;
+    const id = config.sourceAssetId ?? clip.assetId;
     const blob = await loadAsset(id);
     if (blob === undefined) throw new Error('An authored audio source is missing.');
     const timing = { ...clip, playbackRate: normalizePlaybackRate(clip.playbackRate) };
@@ -214,30 +337,33 @@ async function mixAudio(
     const samples = channelData[0];
     if (samples === undefined) throw new Error('An authored audio source has no channels.');
     inputs.push({
-      clipId: clip.id,
+      clipId: occurrenceKey,
       samples,
       channelData,
       startUs: clip.startUs,
       config,
-      effects: state.effects
-        .filter((effect) => effect.targetId === clip.id)
-        .map((effect) => effect.effect),
+      effects: binding.effects.map((effect) => effect.effect),
     });
   }
-  return renderOfflineAudio(inputs, state.buses, {
+  return renderOfflineAudio(inputs, buses, {
     sampleRate,
     channels: 2,
-    startUs: 0,
-    endUs: durationUs,
+    startUs: sourceRange?.startUs ?? 0,
+    endUs: sourceRange?.endUs ?? durationUs,
+    ...(busEffects === undefined ? {} : { busEffects }),
     automation: {
-      clipAt: (clipId, timeUs, fallback) => {
+      clipAt: (occurrenceKey, timeUs, fallback) => {
+        const clipId = occurrenceAudio.get(occurrenceKey).clip.id;
         const config = visual.audio?.clips[clipId];
         return config === undefined
           ? fallback
-          : evaluateAudioClipAtTime(config, clipId, visual.propertyAnimations, {
-              compositionTimeUs: timeUs,
-              audioTimelineTimeUs: timeUs,
-            });
+          : occurrenceAudio.applyAutomation(
+              occurrenceKey,
+              evaluateAudioClipAtTime(config, clipId, visual.propertyAnimations, {
+                compositionTimeUs: timeUs,
+                audioTimelineTimeUs: timeUs,
+              }),
+            );
       },
       busAt: (busId, timeUs, fallback) => {
         const bus = visual.audio?.buses.find((candidate) => candidate.id === busId);
@@ -250,6 +376,50 @@ async function mixAudio(
       },
     },
   }).channelData;
+}
+
+export async function renderHeadlessAudioBus(input: {
+  readonly bundle: ProjectDocumentBundle;
+  readonly busId: string;
+  readonly range: { readonly startSeconds: number; readonly endSeconds: number };
+  readonly ownerRevision: string;
+  readonly loadAsset: (id: string, signal: AbortSignal) => Promise<Blob | undefined>;
+  readonly signal: AbortSignal;
+}): Promise<{
+  readonly busId: string;
+  readonly sampleRate: number;
+  readonly frames: number;
+  readonly durationUs: number;
+  readonly startUs: number;
+  readonly endUs: number;
+  readonly channels: readonly Float32Array[];
+}> {
+  const { visual, timeline } = input.bundle;
+  const root = timeline.compositions[timeline.rootCompositionId];
+  if (root === undefined) throw new Error('The saved audio timeline is unavailable.');
+  const startUs = Math.round(input.range.startSeconds * SECOND_US);
+  const endUs = Math.round(input.range.endSeconds * SECOND_US);
+  if (!Number.isSafeInteger(startUs) || !Number.isSafeInteger(endUs) || startUs < 0 || endUs <= startUs ||
+      endUs > root.durationUs || endUs - startUs > MAX_SECONDS * SECOND_US)
+    throw new Error('The saved audio bus range is outside the project duration or export limit.');
+  const clips = flattenRootTimelineVideoClips(timeline, undefined, visual);
+  assertLegacyExportOccurrencesUnambiguous(indexExportOccurrences(clips, input.ownerRevision));
+  const sampleRate = 48_000;
+  const channels = await mixHeadlessAudio(
+    input.bundle,
+    clips,
+    (id) => input.loadAsset(id, input.signal),
+    { audio: { sampleRate } },
+    root.durationUs,
+    input.signal,
+    input.ownerRevision,
+    { startUs, endUs },
+    input.busId,
+  );
+  const frames = channels[0]?.length ?? 0;
+  if (channels.length !== 2 || frames < 1 || channels.some((channel) => channel.length !== frames))
+    throw new Error('The selected saved audio bus produced an invalid PCM range.');
+  return { busId: input.busId, sampleRate, frames, durationUs: endUs - startUs, startUs, endUs, channels };
 }
 
 async function decodeCompleteMp4(
@@ -286,7 +456,7 @@ async function decodeCompleteMp4(
     )
       throw new Error('Encoded MP4 streams did not match the planned output.');
 
-    const decodedFrames = await decodeVideoTrack(video, signal, manifest.frameRate);
+    const { decodedFrames } = await decodeVideoTrack(video, signal, manifest.frameRate);
     const decodedAudioFrames = await decodeAudioTrack(audio, signal);
     if (
       decodedFrames !== frameCount ||
@@ -323,6 +493,7 @@ export interface ExistingMp4Verification {
     readonly height: number;
     readonly decodedFrames: number;
     readonly frameRate: number;
+    readonly firstDecodedFrame?: { readonly width: number; readonly height: number };
   }[];
   readonly audioTrackCount: number;
   readonly decodedAudioFrames: number;
@@ -390,7 +561,7 @@ export async function verifyExistingMp4(
       )
         throw new Error('An MP4 video track has invalid codec, dimensions, or timing.');
       await verifyReadablePackets(track, signal);
-      const decodedFrames = await decodeVideoTrack(track, signal);
+      const { decodedFrames, firstDecodedFrame } = await decodeVideoTrack(track, signal);
       if (decodedFrames === 0) throw new Error('An MP4 video track decoded no frames.');
       decodedVideoFrames += decodedFrames;
       videoTracks.push({
@@ -399,6 +570,7 @@ export async function verifyExistingMp4(
         height,
         decodedFrames,
         frameRate: Math.round((decodedFrames / trackDuration) * 1000) / 1000,
+        ...(firstDecodedFrame !== undefined && { firstDecodedFrame }),
       });
     }
 
@@ -458,22 +630,8 @@ async function decodeVideoTrack(
   track: InputVideoTrack,
   signal: AbortSignal,
   expectedFrameRate?: number,
-): Promise<number> {
-  let decodedFrames = 0;
-  for await (const frame of new VideoSampleSink(track).samples()) {
-    try {
-      signal.throwIfAborted();
-      if (
-        expectedFrameRate !== undefined &&
-        Math.abs(frame.timestamp - decodedFrames / expectedFrameRate) > 0.002
-      )
-        throw new Error('Decoded video cadence did not match the planned output.');
-      decodedFrames += 1;
-    } finally {
-      frame.close();
-    }
-  }
-  return decodedFrames;
+): ReturnType<typeof collectDecodedVideoEvidence> {
+  return collectDecodedVideoEvidence(new VideoSampleSink(track).samples(), signal, expectedFrameRate);
 }
 
 async function decodeAudioTrack(track: InputAudioTrack, signal: AbortSignal): Promise<number> {

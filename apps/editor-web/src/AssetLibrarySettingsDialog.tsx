@@ -5,6 +5,8 @@ import { CheckIcon, CloseIcon, InfoIcon, RefreshIcon, WarningIcon } from './icon
 import {
   isDesktopHost,
   getDesktopAssetLibrarySettings,
+  addDesktopAssetLibraryDirectory,
+  removeDesktopAssetLibraryDirectory,
   setDesktopAssetLibraryDirectory,
   selectDesktopAssetLibraryDirectory,
   resetDesktopAssetLibraryDirectory,
@@ -112,6 +114,35 @@ export function AssetLibrarySettingsDialog({
         kind: 'error',
         message: err instanceof Error ? err.message : 'Failed to set directory',
       });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleAddLibrary = async () => {
+    setSaving(true);
+    setNotice(undefined);
+    try {
+      const updated = await addDesktopAssetLibraryDirectory();
+      if (updated !== null) {
+        setSettings(updated);
+        onDirectoryChanged?.();
+      }
+    } catch (err: unknown) {
+      setNotice({ kind: 'error', message: err instanceof Error ? err.message : 'Could not add library folder.' });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRemoveLibrary = async (directory: string) => {
+    setSaving(true);
+    setNotice(undefined);
+    try {
+      setSettings(await removeDesktopAssetLibraryDirectory(directory));
+      onDirectoryChanged?.();
+    } catch (err: unknown) {
+      setNotice({ kind: 'error', message: err instanceof Error ? err.message : 'Could not remove library folder.' });
     } finally {
       setSaving(false);
     }
@@ -230,6 +261,29 @@ export function AssetLibrarySettingsDialog({
                     Change Folder…
                   </button>
                 </div>
+
+                <section aria-label="Additional library folders">
+                  <h3>Additional library folders</h3>
+                  <p>Search these folders alongside the primary library. Removing a folder does not delete its files.</p>
+                  <ul>
+                    {(settings?.additionalDirectories ?? []).map((directory) => (
+                      <li key={directory}>
+                        <span>{directory}</span>{' '}
+                        <button
+                          type="button"
+                          aria-label={`Remove library folder ${directory}`}
+                          disabled={saving || loading}
+                          onClick={() => void handleRemoveLibrary(directory)}
+                        >
+                          Remove
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                  <button type="button" disabled={saving || loading} onClick={() => void handleAddLibrary()}>
+                    Add library folder…
+                  </button>
+                </section>
 
                 <div className="asset-library-storage-actions">
                   <button

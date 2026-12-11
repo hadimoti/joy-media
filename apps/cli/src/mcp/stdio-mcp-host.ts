@@ -1,0 +1,2198 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, lstatSync, mkdirSync, realpathSync } from 'node:fs';
+import { dirname, isAbsolute, join, normalize, parse, relative, resolve, sep } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
+import {
+  createJoyMcpServer,
+  JOY_CODE_OPERATION_KINDS,
+  JOY_MCP_ERROR_CODES,
+  JOY_MCP_HOST_VERSION,
+  JOY_MCP_MAX_MESSAGE_BYTES,
+  JoyMcpError,
+  scrubMcpSecrets,
+  validateConfinedPathSyntax,
+  type JoyMcpEditReceipt,
+  type JoyMcpGeometrySidecarCapability,
+  type JoyMcpHostAdapter,
+  type JoyMcpJobCancelReceipt,
+  type JoyMcpProjectInspection,
+  type JoyMcpProjectQuery,
+  type JoyMcpProjectSnapshot,
+  type JoyMcpRenderReceipt,
+  type JoyMcpTargetKind,
+  type JoyMcpTargetsDiscoveryResult,
+  type JoyMcpUndoReceipt,
+} from '@joy-media/agent-tools';
+import { ScenePlacementError } from '@joy-media/commands';
+import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
+import {
+  openProjectFolder,
+  openProjectFolderDiscover,
+  PREPARED_EDIT_POLICY,
+  readSavedProjectHeadFromDatabase,
+  SqliteProjectHeadStore,
+  StaleProjectHeadError,
+  type ProjectFolderHandle,
+  type ProjectHead,
+} from '@joy-media/project-persistence/desktop';
+import { CONTENT_FONT_CATALOG } from '@joy-media/project-schema';
+import { compileMcpEditorOperation } from '../commands/edit-cmd.js';
+import {
+  deliverOrStatusFilmJob,
+  FilmRenderCommandError,
+  runWorkprintRender,
+  submitMasterRenderJob,
+  WORKPRINT_IN_APP_STAGE_LIMIT_MS,
+} from '../commands/film-render.js';
+import {
+  executeScenePlacementWithIntakeStore,
+  precheckScenePlacementReplayOrRevision,
+  resolveScenePlacementIntakeOutsideTx,
+  SceneIdempotencyConflictFailure,
+  SceneRevisionConflictFailure,
+  type SceneIntakeCommitReceipt,
+  type ScenePlacementOperationSpec,
+} from '../commands/scene-intake-store.js';
+import {
+  discoverGeometrySidecar,
+  toMcpGeometrySidecarCapability,
+} from '../scene-sidecar/discovery.js';
+import { getDefaultSqlitePath } from '../utils/config.js';
+import { locateFolderProject } from '../utils/project-folder-route.js';
+import { CommandFailure } from '../utils/project-loader.js';
+import { HeadlessRenderError, renderSavedProjectArtifact } from './headless-project-render.js';
+
+export interface JoyStdioMcpHostOptions {
+  readonly sqlitePath?: string | undefined;
+  readonly allowedProjectRoots?: readonly string[] | undefined;
+  readonly allowedOutputRoots?: readonly string[] | undefined;
+  readonly hostVersion?: string | undefined;
+}
+
+interface ActiveRenderJob {
+  readonly jobId: string;
+  readonly projectId: string;
+  readonly outputPath: string;
+  readonly controller: AbortController;
+  readonly completionPromise: Promise<void>;
+  readonly isFilmJob?: boolean;
+  status: 'running' | 'completed' | 'canceled' | 'failed';
+}
+
+function stableJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map((item) => stableJson(item)).join(',')}]`;
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record)
+    .filter((k) => record[k] !== undefined)
+    .sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableJson(record[k])}`).join(',')}}`;
+}
+
+function sha256Hex(value: string): string {
+  return createHash('sha256').update(value, 'utf8').digest('hex');
+}
+
+function canonicalRootPath(rawRoot: string): string {
+  const resolved = resolve(rawRoot);
+  if (!existsSync(resolved)) {
+    mkdirSync(resolved, { recursive: true });
+  }
+  const st = lstatSync(resolved);
+  if (st.isSymbolicLink()) {
+    throw new JoyMcpError(
+      JOY_MCP_ERROR_CODES.MCP_PATH_CONFINEMENT_VIOLATION,
+      `Configured MCP root must not be a symlink: "${resolved}".`,
+      'protocol',
+      -32602,
+    );
+  }
+  return realpathSync.native(resolved);
+}
+
+function isPathInsideRoot(candidatePath: string, rootPath: string, allowEqual: boolean): boolean {
+  const rel = relative(rootPath, candidatePath);
+  if (rel === '') return allowEqual;
+  if (isAbsolute(rel)) return false;
+  const firstSegment = rel.split(/[\\/]+/u)[0];
+  return firstSegment !== '..';
+}
+
+function assertNoSymlinkSegments(startRoot: string, targetPath: string): string {
+  const rel = relative(startRoot, targetPath);
+  if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    throw new JoyMcpError(
+      JOY_MCP_ERROR_CODES.MCP_PATH_CONFINEMENT_VIOLATION,
+      `Path escapes configured confinement root.`,
+      'protocol',
+      -32602,
+    );
+  }
+  const segments = rel === '' ? [] : rel.split(/[\\/]+/u).filter(Boolean);
+  let cursor = startRoot;
+  let deepestExisting = startRoot;
+
+  for (const segment of segments) {
+    if (segment === '.' || segment === '..') {
+      throw new JoyMcpError(
+        JOY_MCP_ERROR_CODES.MCP_PATH_CONFINEMENT_VIOLATION,
+        'Traversal segments are not permitted.',
+        'protocol',
+        -32602,
+      );
+    }
+    cursor = join(cursor, segment);
+    try {
+      const stat = lstatSync(cursor);
+      if (stat.isSymbolicLink()) {
+        throw new JoyMcpError(
+          JOY_MCP_ERROR_CODES.MCP_PATH_CONFINEMENT_VIOLATION,
+          'Symlinks and junctions are not permitted in confined MCP paths.',
+          'protocol',
+          -32602,
+        );
+      }
+      deepestExisting = cursor;
+    } catch (error) {
+      if (error instanceof JoyMcpError) throw error;
+      const errCode = (error as NodeJS.ErrnoException).code;
+      if (errCode !== 'ENOENT') {
+        throw new JoyMcpError(
+          JOY_MCP_ERROR_CODES.MCP_PATH_CONFINEMENT_VIOLATION,
+          `Path validation failed (${errCode ?? 'IO'}).`,
+          'protocol',
+          -32602,
+        );
+      }
+      // Remaining segments do not exist yet; verify deepest existing ancestor is confined,
+      // and continue checking just in case.
+      break;
+    }
+  }
+
+  const realExisting = realpathSync.native(deepestExisting);
+  if (!isPathInsideRoot(realExisting, startRoot, true)) {
+    throw new JoyMcpError(
+      JOY_MCP_ERROR_CODES.MCP_PATH_CONFINEMENT_VIOLATION,
+      'Resolved path escapes configured confinement root.',
+      'protocol',
+      -32602,
+    );
+  }
+  const remainder = relative(deepestExisting, targetPath);
+  const canonicalTarget = remainder === '' ? realExisting : join(realExisting, remainder);
+  if (
+    canonicalTarget.toLowerCase().endsWith('.joyproj') === false &&
+    parse(canonicalTarget).base === ''
+  ) {
+    throw new JoyMcpError(
+      JOY_MCP_ERROR_CODES.MCP_PATH_CONFINEMENT_VIOLATION,
+      'Invalid target path.',
+      'protocol',
+      -32602,
+    );
+  }
+  return canonicalTarget;
+}
+
+function resolveConfinedNodePath(
+  rawPath: string,
+  allowedRoots: readonly string[],
+  rootKind: 'project' | 'output',
+): string {
+  validateConfinedPathSyntax(rawPath, allowedRoots, rootKind);
+  if (allowedRoots.length === 0) {
+    throw new JoyMcpError(
+      JOY_MCP_ERROR_CODES.MCP_PATH_CONFINEMENT_VIOLATION,
+      `No ${rootKind} confinement roots are configured.`,
+      'protocol',
+      -32602,
+    );
+  }
+  const candidate = isAbsolute(rawPath) ? normalize(rawPath) : resolve(allowedRoots[0]!, rawPath);
+
+  for (const root of allowedRoots) {
+    const allowEqual = rootKind === 'project';
+    if (isPathInsideRoot(candidate, root, allowEqual)) {
+      const confined = assertNoSymlinkSegments(root, candidate);
+      if (rootKind === 'output') {
+        if (confined === root) {
+          throw new JoyMcpError(
+            JOY_MCP_ERROR_CODES.MCP_PATH_CONFINEMENT_VIOLATION,
+            'Output path must specify a file inside the output root.',
+            'protocol',
+            -32602,
+          );
+        }
+        const segments = relative(root, confined).split(/[\\/]+/u);
+        if (segments.some((seg) => seg.toLowerCase().endsWith('.joyproj'))) {
+          throw new JoyMcpError(
+            JOY_MCP_ERROR_CODES.MCP_PATH_CONFINEMENT_VIOLATION,
+            'Render outputs cannot be written inside a .joyproj folder.',
+            'protocol',
+            -32602,
+          );
+        }
+      }
+      return confined;
+    }
+  }
+
+  throw new JoyMcpError(
+    JOY_MCP_ERROR_CODES.MCP_PATH_CONFINEMENT_VIOLATION,
+    `Path escapes configured ${rootKind} confinement roots.`,
+    'protocol',
+    -32602,
+  );
+}
+
+function ensureHostSqlite(sqlitePath: string): DatabaseSync {
+  mkdirSync(dirname(sqlitePath), { recursive: true });
+  const db = new DatabaseSync(sqlitePath);
+  db.exec('PRAGMA busy_timeout = 5000;');
+  db.exec('PRAGMA journal_mode = WAL;');
+  ensureMcpTables(db);
+  return db;
+}
+
+function ensureMcpTables(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS mcp_opened_folders (
+      project_id TEXT PRIMARY KEY,
+      folder_root TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS mcp_operation_receipts (
+      project_id TEXT NOT NULL,
+      tool_name TEXT NOT NULL,
+      idempotency_key TEXT NOT NULL,
+      request_digest TEXT NOT NULL,
+      receipt_json TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (project_id, tool_name, idempotency_key)
+    );
+    CREATE TABLE IF NOT EXISTS mcp_undo_stack (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      project_id TEXT NOT NULL,
+      applied_revision TEXT NOT NULL,
+      base_revision TEXT NOT NULL,
+      base_bundle_json TEXT NOT NULL,
+      undone INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS mcp_render_jobs (
+      job_id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL,
+      idempotency_key TEXT NOT NULL,
+      request_digest TEXT NOT NULL,
+      status TEXT NOT NULL,
+      receipt_json TEXT NOT NULL,
+      error_code TEXT,
+      error_message TEXT,
+      created_at INTEGER NOT NULL,
+      UNIQUE (project_id, idempotency_key)
+    );
+  `);
+}
+
+function buildSnapshot(
+  head: ProjectHead,
+  sourceKind: JoyMcpProjectSnapshot['sourceKind'],
+): JoyMcpProjectSnapshot {
+  const { visual } = head.bundle;
+  const rootComp = visual.compositions[visual.rootCompositionId];
+  const tracks = rootComp?.tracks ?? [];
+  const clipsCount = tracks.reduce((sum, track) => sum + track.clips.length, 0);
+  const fps =
+    rootComp && rootComp.frameRate.den > 0
+      ? Math.round((rootComp.frameRate.num / rootComp.frameRate.den) * 1000) / 1000
+      : 30;
+  return {
+    projectId: head.projectId,
+    title: visual.title,
+    revision: head.revision,
+    sourceKind,
+    summary: {
+      width: rootComp?.width ?? 1920,
+      height: rootComp?.height ?? 1080,
+      fps,
+      durationUs: rootComp?.durationUs ?? 0,
+      tracksCount: tracks.length,
+      clipsCount,
+      captionsCount: Object.keys(visual.captionDocuments).length,
+      scenesCount: Object.keys(visual.sceneDocuments ?? {}).length,
+      assetsCount: Object.keys(visual.assets).length,
+      visualObjectsCount: Object.keys(visual.visualObjects).length,
+    },
+  };
+}
+
+function buildInspection(
+  head: ProjectHead,
+  sourceKind: JoyMcpProjectSnapshot['sourceKind'],
+  geometryCapability: JoyMcpGeometrySidecarCapability,
+): JoyMcpProjectInspection {
+  const { visual, timeline } = head.bundle;
+  const rootComp = visual.compositions[visual.rootCompositionId];
+  const tlComp = timeline.compositions[timeline.rootCompositionId];
+  const tracksSource = tlComp?.tracks ?? rootComp?.tracks ?? [];
+  const snapshot = buildSnapshot(head, sourceKind);
+  const tracks = tracksSource.map((track) => ({
+    id: track.id,
+    name: track.name ?? track.id,
+    family: (track.family === 'audio' || track.kind === 'audio' ? 'audio' : 'visual') as
+      | 'visual'
+      | 'audio',
+    enabled: track.enabled,
+    locked: track.locked === true,
+    clipCount: track.clips.length,
+  }));
+  const clips = tracksSource.flatMap((track) =>
+    track.clips.map((clip) => ({
+      id: clip.id,
+      compositionId: tlComp?.id ?? visual.rootCompositionId,
+      trackId: track.id,
+      kind: clip.kind,
+      startUs: clip.startUs,
+      durationUs: clip.durationUs,
+    })),
+  );
+  const visualObjects = Object.values(visual.visualObjects).map((obj) => ({
+    id: obj.id,
+    kind: obj.kind,
+    ...(obj.text === undefined ? {} : { text: obj.text }),
+  }));
+  const captionClipByDoc = new Map<string, string>();
+  for (const comp of Object.values(visual.compositions)) {
+    for (const track of comp.tracks) {
+      for (const clip of track.clips) {
+        if (clip.kind === 'caption') {
+          captionClipByDoc.set(clip.captionDocumentId, clip.id);
+        }
+      }
+    }
+  }
+  const captions = Object.values(visual.captionDocuments).map((doc) => {
+    const clipId = captionClipByDoc.get(doc.id);
+    return {
+      documentId: doc.id,
+      ...(clipId === undefined ? {} : { clipId }),
+      segmentCount: doc.segments.length,
+    };
+  });
+  const scenes = Object.values(visual.sceneDocuments ?? {}).map((scene) => ({
+    sceneId: scene.id,
+    nodeCount: Object.keys(scene.nodes).length,
+  }));
+  const assets = Object.values(visual.assets).map((asset) => ({
+    id: asset.id,
+    kind: asset.kind,
+    displayName: asset.displayName,
+  }));
+
+  const fonts = CONTENT_FONT_CATALOG.map((font) => ({
+    id: font.family.toLowerCase().replace(/[^a-z0-9]+/gu, '-').replace(/^-|-$/gu, ''),
+    family: font.family,
+    label: font.label,
+    rtlCapable: font.scripts.includes('Persian') || font.scripts.includes('Arabic'),
+  }));
+
+  return {
+    ...snapshot,
+    composition: {
+      id: rootComp?.id ?? visual.rootCompositionId,
+      width: snapshot.summary.width,
+      height: snapshot.summary.height,
+      fps: snapshot.summary.fps,
+      durationUs: snapshot.summary.durationUs,
+    },
+    tracks,
+    clips,
+    visualObjects,
+    captions,
+    scenes,
+    assets,
+    capabilities: {
+      supportedOperations: [...JOY_CODE_OPERATION_KINDS],
+      renderPresets: ['png', 'rgba', 'mp4', 'prores'],
+      supports3dScenes: true,
+      supportsHtmlScenes: true,
+      geometry: geometryCapability,
+    },
+    sidecars: {
+      geometry: geometryCapability,
+    },
+    fonts,
+  };
+}
+
+function formatSceneReceiptForMcp(receipt: SceneIntakeCommitReceipt): JoyMcpEditReceipt {
+  return {
+    projectId: receipt.projectId,
+    previousRevision: receipt.previousRevision,
+    revision: receipt.revision,
+    receiptId: receipt.receiptId,
+    operationKind: receipt.operationKind,
+    sceneId: receipt.sceneId,
+    clipId: receipt.clipId,
+    objectId: receipt.objectId,
+    trackId: receipt.trackId,
+    ...(receipt.sourceSha256 === undefined ? {} : { sourceSha256: receipt.sourceSha256 }),
+    ...(receipt.mode === undefined ? {} : { mode: receipt.mode }),
+    ...(receipt.substitutedPreset === undefined ? {} : { substitutedPreset: receipt.substitutedPreset }),
+    ...(receipt.fallbackReason === undefined ? {} : { fallbackReason: receipt.fallbackReason }),
+    ...(receipt.probesAttempted === undefined ? {} : { probesAttempted: receipt.probesAttempted }),
+    ...(receipt.capabilityTier === undefined ? {} : { capabilityTier: receipt.capabilityTier }),
+    replayed: receipt.replayed,
+  };
+}
+
+function buildTargetsDiscovery(
+  head: ProjectHead,
+  kind: JoyMcpTargetKind,
+  offset: number,
+  limit: number,
+): JoyMcpTargetsDiscoveryResult {
+  const { visual, timeline } = head.bundle;
+  const tlComp = timeline.compositions[timeline.rootCompositionId];
+  const rootComp = visual.compositions[visual.rootCompositionId];
+  const tracksSource = tlComp?.tracks ?? rootComp?.tracks ?? [];
+  const compId = tlComp?.id ?? visual.rootCompositionId;
+  const include = (targetKind: Exclude<JoyMcpTargetKind, 'all'>): boolean =>
+    kind === 'all' || kind === targetKind;
+
+  const captionClipByDoc = new Map<string, string>();
+  for (const comp of Object.values(visual.compositions)) {
+    for (const track of comp.tracks) {
+      for (const clip of track.clips) {
+        if (clip.kind === 'caption') {
+          captionClipByDoc.set(clip.captionDocumentId, clip.id);
+        }
+      }
+    }
+  }
+
+  const allTracks = include('tracks')
+    ? tracksSource.map((track) => ({
+        id: track.id,
+        compositionId: compId,
+        name: track.name ?? track.id,
+        family: (track.family === 'audio' || track.kind === 'audio' ? 'audio' : 'visual') as
+          | 'visual'
+          | 'audio',
+        enabled: track.enabled,
+        locked: track.locked === true,
+      }))
+    : [];
+  const allClips = include('clips')
+    ? tracksSource.flatMap((track) =>
+        track.clips.map((clip) => ({
+          id: clip.id,
+          compositionId: compId,
+          trackId: track.id,
+          kind: clip.kind,
+          startUs: clip.startUs,
+          durationUs: clip.durationUs,
+        })),
+      )
+    : [];
+  const allObjects = include('objects')
+    ? Object.values(visual.visualObjects).map((obj) => ({
+        id: obj.id,
+        kind: obj.kind,
+        ...(obj.text === undefined ? {} : { text: obj.text }),
+      }))
+    : [];
+  const allMarkers = include('markers')
+    ? visual.markers.map((marker) => ({
+        id: marker.id,
+        label: marker.label,
+        timeUs: marker.timeUs,
+      }))
+    : [];
+  const allCaptions = include('captions')
+    ? Object.values(visual.captionDocuments).map((doc) => {
+        const clipId = captionClipByDoc.get(doc.id);
+        return {
+          ...(clipId === undefined ? {} : { clipId }),
+          documentId: doc.id,
+          segments: doc.segments.map((seg) => ({
+            id: seg.id,
+            startUs: seg.startUs,
+            endUs: seg.endUs,
+            text:
+              seg.textOverride ??
+              seg.wordIds
+                .map((wordId) => doc.words[wordId]?.text ?? '')
+                .filter(Boolean)
+                .join(' '),
+          })),
+        };
+      })
+    : [];
+  const allScenes = include('scenes')
+    ? Object.values(visual.sceneDocuments ?? {}).map((scene) => ({
+        sceneId: scene.id,
+        nodes: Object.values(scene.nodes).map((node) => ({
+          id: node.id,
+          name: node.name,
+          kind: node.camera ? 'camera' : node.meshId ? 'mesh' : 'group',
+        })),
+      }))
+    : [];
+
+  const slicedTracks = allTracks.slice(offset, offset + limit);
+  const slicedClips = allClips.slice(offset, offset + limit);
+  const slicedObjects = allObjects.slice(offset, offset + limit);
+  const slicedMarkers = allMarkers.slice(offset, offset + limit);
+  const slicedCaptions = allCaptions.slice(offset, offset + limit);
+  const slicedScenes = allScenes.slice(offset, offset + limit);
+  const hasMore =
+    allTracks.length > offset + limit ||
+    allClips.length > offset + limit ||
+    allObjects.length > offset + limit ||
+    allMarkers.length > offset + limit ||
+    allCaptions.length > offset + limit ||
+    allScenes.length > offset + limit;
+
+  return {
+    projectId: head.projectId,
+    revision: head.revision,
+    kind,
+    offset,
+    limit,
+    tracks: slicedTracks,
+    clips: slicedClips,
+    objects: slicedObjects,
+    markers: slicedMarkers,
+    captions: slicedCaptions,
+    scenes: slicedScenes,
+    ...(hasMore ? { nextOffset: offset + limit } : {}),
+  };
+}
+
+function translateHostError(error: unknown): never {
+  if (error instanceof JoyMcpError) throw error;
+  if (error instanceof SceneIdempotencyConflictFailure) {
+    throw new JoyMcpError(
+      JOY_MCP_ERROR_CODES.IDEMPOTENCY_CONFLICT,
+      scrubMcpSecrets(error.message),
+      'tool',
+      -32002,
+    );
+  }
+  if (error instanceof SceneRevisionConflictFailure) {
+    throw new JoyMcpError(
+      JOY_MCP_ERROR_CODES.REVISION_CONFLICT,
+      scrubMcpSecrets(error.message),
+      'tool',
+      -32002,
+      { expectedRevision: error.expectedRevision, actualRevision: error.actualRevision },
+    );
+  }
+  if (error instanceof ScenePlacementError) {
+    throw new JoyMcpError(
+      JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+      scrubMcpSecrets(error.message),
+      'tool',
+      -32002,
+      { reasonCode: error.code },
+    );
+  }
+  if (error instanceof CommandFailure) {
+    const mappedCode =
+      error.code === 'SCENE_PATH_CONFINEMENT_VIOLATION' || error.code === 'SCENE_PATH_UNSAFE'
+        ? JOY_MCP_ERROR_CODES.MCP_PATH_CONFINEMENT_VIOLATION
+        : JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED;
+    throw new JoyMcpError(
+      mappedCode,
+      scrubMcpSecrets(error.message),
+      mappedCode === JOY_MCP_ERROR_CODES.MCP_PATH_CONFINEMENT_VIOLATION ? 'protocol' : 'tool',
+      -32002,
+      { reasonCode: error.code },
+    );
+  }
+  if (error instanceof FilmRenderCommandError) {
+    if (error.code === 'REVISION_CONFLICT') {
+      throw new JoyMcpError(
+        JOY_MCP_ERROR_CODES.REVISION_CONFLICT,
+        scrubMcpSecrets(error.message),
+        'tool',
+        -32002,
+        error.details,
+      );
+    }
+    if (error.code === 'IDEMPOTENCY_CONFLICT') {
+      throw new JoyMcpError(
+        JOY_MCP_ERROR_CODES.IDEMPOTENCY_CONFLICT,
+        scrubMcpSecrets(error.message),
+        'tool',
+        -32002,
+      );
+    }
+    if (error.code === 'JOB_NOT_FOUND') {
+      throw new JoyMcpError(
+        JOY_MCP_ERROR_CODES.JOB_NOT_FOUND,
+        scrubMcpSecrets(error.message),
+        'tool',
+        -32002,
+      );
+    }
+    if (error.code === 'JOB_CANCELED') {
+      throw new JoyMcpError(
+        JOY_MCP_ERROR_CODES.JOB_CANCELED,
+        scrubMcpSecrets(error.message),
+        'tool',
+        -32002,
+      );
+    }
+    if (
+      error.code === 'WORKPRINT_RANGE_EXCEEDED' ||
+      error.code === 'RENDER_PIXEL_CEILING_EXCEEDED' ||
+      error.code === 'USAGE'
+    ) {
+      throw new JoyMcpError(
+        JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+        scrubMcpSecrets(error.message),
+        'tool',
+        -32002,
+        { reasonCode: error.code },
+      );
+    }
+    throw new JoyMcpError(
+      JOY_MCP_ERROR_CODES.RENDER_FAILED,
+      scrubMcpSecrets(error.message),
+      'tool',
+      -32002,
+      { reasonCode: error.code },
+    );
+  }
+  if (error instanceof HeadlessRenderError) {
+    if (error.code === 'RENDER_CANCELED') {
+      throw new JoyMcpError(
+        JOY_MCP_ERROR_CODES.JOB_CANCELED,
+        scrubMcpSecrets(error.message),
+        'tool',
+        -32002,
+      );
+    }
+    throw new JoyMcpError(
+      JOY_MCP_ERROR_CODES.RENDER_FAILED,
+      scrubMcpSecrets(error.message),
+      'tool',
+      -32002,
+    );
+  }
+  const msg = error instanceof Error ? error.message : String(error);
+  throw new JoyMcpError(
+    JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+    scrubMcpSecrets(msg),
+    'tool',
+    -32002,
+  );
+}
+
+export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): JoyMcpHostAdapter {
+  const sqlitePath = resolve(options.sqlitePath ?? getDefaultSqlitePath({ provision: true }));
+  const rawProjectRoots =
+    options.allowedProjectRoots && options.allowedProjectRoots.length > 0
+      ? options.allowedProjectRoots
+      : [dirname(sqlitePath)];
+  const rawOutputRoots =
+    options.allowedOutputRoots && options.allowedOutputRoots.length > 0
+      ? options.allowedOutputRoots
+      : [join(dirname(sqlitePath), 'mcp-outputs')];
+
+  const allowedProjectRoots = rawProjectRoots.map((root) => canonicalRootPath(root));
+  const allowedOutputRoots = rawOutputRoots.map((root) => canonicalRootPath(root));
+  const activeJobs = new Map<string, ActiveRenderJob>();
+
+  interface ReadOnlyProjectHeadStore {
+    readHead(id: string): ProjectHead | undefined;
+  }
+
+  async function withProjectStore<T>(
+    query: { readonly projectId?: string; readonly projectPath?: string },
+    mode: 'read-only',
+    fn: (ctx: {
+      readonly projectId: string;
+      readonly projectPath?: string;
+      readonly headDb: DatabaseSync;
+      readonly hostDb: DatabaseSync;
+      readonly store: ReadOnlyProjectHeadStore;
+    }) => Promise<T> | T,
+  ): Promise<T>;
+  async function withProjectStore<T>(
+    query: { readonly projectId?: string; readonly projectPath?: string },
+    mode: 'write',
+    fn: (ctx: {
+      readonly projectId: string;
+      readonly projectPath?: string;
+      readonly headDb: DatabaseSync;
+      readonly hostDb: DatabaseSync;
+      readonly store: SqliteProjectHeadStore;
+    }) => Promise<T> | T,
+  ): Promise<T>;
+  async function withProjectStore<T>(
+    query: { readonly projectId?: string; readonly projectPath?: string },
+    mode: 'read-only' | 'write',
+    fn:
+      | ((ctx: {
+          readonly projectId: string;
+          readonly projectPath?: string;
+          readonly headDb: DatabaseSync;
+          readonly hostDb: DatabaseSync;
+          readonly store: ReadOnlyProjectHeadStore;
+        }) => Promise<T> | T)
+      | ((ctx: {
+          readonly projectId: string;
+          readonly projectPath?: string;
+          readonly headDb: DatabaseSync;
+          readonly hostDb: DatabaseSync;
+          readonly store: SqliteProjectHeadStore;
+        }) => Promise<T> | T),
+  ): Promise<T> {
+    const hostDb = ensureHostSqlite(sqlitePath);
+    let openedFolder: ProjectFolderHandle | undefined;
+    let folderDb: DatabaseSync | undefined;
+
+    try {
+      let resolvedFolderPath: string | undefined;
+      let projectId = query.projectId;
+
+      if (query.projectPath !== undefined) {
+        const confined = resolveConfinedNodePath(query.projectPath, allowedProjectRoots, 'project');
+        const discovered = await openProjectFolderDiscover(confined, mode);
+        if (!discovered.ok) {
+          throw new JoyMcpError(
+            JOY_MCP_ERROR_CODES.PROJECT_NOT_FOUND,
+            scrubMcpSecrets(discovered.message),
+            'tool',
+            -32002,
+          );
+        }
+        openedFolder = discovered.value;
+        resolvedFolderPath = openedFolder.root;
+        if (projectId !== undefined && projectId !== openedFolder.projectId) {
+          throw new JoyMcpError(
+            JOY_MCP_ERROR_CODES.PROJECT_NOT_FOUND,
+            `Project folder contains "${openedFolder.projectId}", not "${projectId}".`,
+            'tool',
+            -32002,
+          );
+        }
+        projectId = openedFolder.projectId;
+        hostDb
+          .prepare(
+            `INSERT INTO mcp_opened_folders (project_id, folder_root)
+             VALUES (?, ?)
+             ON CONFLICT(project_id) DO UPDATE SET folder_root = excluded.folder_root`,
+          )
+          .run(projectId, resolvedFolderPath);
+      } else if (projectId !== undefined) {
+        const mapped = hostDb
+          .prepare('SELECT folder_root FROM mcp_opened_folders WHERE project_id = ?')
+          .get(projectId) as { readonly folder_root?: string } | undefined;
+        const catalogFolder = locateFolderProject(sqlitePath, projectId);
+        const candidateFolder = mapped?.folder_root ?? catalogFolder;
+        if (candidateFolder !== undefined) {
+          const confined = resolveConfinedNodePath(candidateFolder, allowedProjectRoots, 'project');
+          const opened = await openProjectFolder(confined, projectId, mode);
+          if (!opened.ok) {
+            throw new JoyMcpError(
+              JOY_MCP_ERROR_CODES.PROJECT_NOT_FOUND,
+              scrubMcpSecrets(opened.message),
+              'tool',
+              -32002,
+            );
+          }
+          openedFolder = opened.value;
+          resolvedFolderPath = openedFolder.root;
+        }
+      }
+
+      if (projectId === undefined) {
+        throw new JoyMcpError(
+          JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
+          'Missing projectId or projectPath.',
+          'protocol',
+          -32602,
+        );
+      }
+
+      if (openedFolder !== undefined) {
+        if (mode === 'read-only') {
+          const immutableUri = `${pathToFileURL(openedFolder.databasePath).href}?immutable=1`;
+          folderDb = new DatabaseSync(immutableUri, { readOnly: true });
+          const readOnlyStore: ReadOnlyProjectHeadStore = {
+            readHead: (id: string) => readSavedProjectHeadFromDatabase(folderDb!, id),
+          };
+          return await (
+            fn as (ctx: {
+              readonly projectId: string;
+              readonly projectPath?: string;
+              readonly headDb: DatabaseSync;
+              readonly hostDb: DatabaseSync;
+              readonly store: ReadOnlyProjectHeadStore;
+            }) => Promise<T> | T
+          )({
+            projectId,
+            ...(resolvedFolderPath === undefined ? {} : { projectPath: resolvedFolderPath }),
+            headDb: folderDb,
+            hostDb,
+            store: readOnlyStore,
+          });
+        }
+
+        folderDb = new DatabaseSync(openedFolder.databasePath);
+        folderDb.exec('PRAGMA busy_timeout = 5000;');
+        ensureMcpTables(folderDb);
+        const store = new SqliteProjectHeadStore({ database: folderDb });
+        return await fn({
+          projectId,
+          ...(resolvedFolderPath === undefined ? {} : { projectPath: resolvedFolderPath }),
+          headDb: folderDb,
+          hostDb,
+          store,
+        });
+      }
+
+      const store = new SqliteProjectHeadStore({ database: hostDb });
+      return await fn({
+        projectId,
+        headDb: hostDb,
+        hostDb,
+        store,
+      });
+    } finally {
+      try {
+        folderDb?.close();
+      } catch {
+        // ignore close cleanup errors
+      }
+      if (openedFolder !== undefined && !openedFolder.closed) {
+        await openedFolder.close();
+      }
+      try {
+        hostDb.close();
+      } catch {
+        // ignore close cleanup errors
+      }
+    }
+  }
+
+  return {
+    hostVersion: options.hostVersion ?? JOY_MCP_HOST_VERSION,
+    available: true,
+    platform: process.platform,
+    allowedProjectRoots,
+    allowedOutputRoots,
+
+    resolveConfinedPath(rawPath: string, rootKind: 'project' | 'output'): string {
+      return resolveConfinedNodePath(
+        rawPath,
+        rootKind === 'project' ? allowedProjectRoots : allowedOutputRoots,
+        rootKind,
+      );
+    },
+
+    async getGeometrySidecarCapability(): Promise<JoyMcpGeometrySidecarCapability> {
+      const discovery = await discoverGeometrySidecar({
+        projectRoots: [...allowedProjectRoots, ...allowedOutputRoots],
+      });
+      return toMcpGeometrySidecarCapability(discovery);
+    },
+
+    async openProject(query: JoyMcpProjectQuery): Promise<JoyMcpProjectSnapshot> {
+      try {
+        return await withProjectStore(query, 'read-only', ({ projectId, projectPath, store }) => {
+          const head = store.readHead(projectId);
+          if (head === undefined) {
+            throw new JoyMcpError(
+              JOY_MCP_ERROR_CODES.PROJECT_NOT_FOUND,
+              `Project "${projectId}" was not found.`,
+              'tool',
+              -32002,
+            );
+          }
+          return buildSnapshot(head, projectPath ? 'joyproj-folder' : 'sqlite-native');
+        });
+      } catch (error) {
+        translateHostError(error);
+      }
+    },
+
+    async inspectProject(query: JoyMcpProjectQuery): Promise<JoyMcpProjectInspection> {
+      try {
+        const geometryDiscovery = await discoverGeometrySidecar({
+          projectRoots: [...allowedProjectRoots, ...allowedOutputRoots],
+        });
+        const geometryCapability = toMcpGeometrySidecarCapability(geometryDiscovery);
+        return await withProjectStore(query, 'read-only', ({ projectId, projectPath, store }) => {
+          const head = store.readHead(projectId);
+          if (head === undefined) {
+            throw new JoyMcpError(
+              JOY_MCP_ERROR_CODES.PROJECT_NOT_FOUND,
+              `Project "${projectId}" was not found.`,
+              'tool',
+              -32002,
+            );
+          }
+          return buildInspection(
+            head,
+            projectPath ? 'joyproj-folder' : 'sqlite-native',
+            geometryCapability,
+          );
+        });
+      } catch (error) {
+        translateHostError(error);
+      }
+    },
+
+    async discoverTargets(
+      query: JoyMcpProjectQuery & {
+        readonly kind: JoyMcpTargetKind;
+        readonly offset: number;
+        readonly limit: number;
+      },
+    ): Promise<JoyMcpTargetsDiscoveryResult> {
+      try {
+        return await withProjectStore(query, 'read-only', ({ projectId, store }) => {
+          const head = store.readHead(projectId);
+          if (head === undefined) {
+            throw new JoyMcpError(
+              JOY_MCP_ERROR_CODES.PROJECT_NOT_FOUND,
+              `Project "${projectId}" was not found.`,
+              'tool',
+              -32002,
+            );
+          }
+          return buildTargetsDiscovery(head, query.kind, query.offset, query.limit);
+        });
+      } catch (error) {
+        translateHostError(error);
+      }
+    },
+
+    async applyEdit(input): Promise<JoyMcpEditReceipt> {
+      try {
+        if (input.operation.kind.startsWith('scene.')) {
+          const op = input.operation as unknown as ScenePlacementOperationSpec;
+          if (op.kind === 'scene.importAndPlace') {
+            if (typeof op.glbPath === 'string') {
+              validateConfinedPathSyntax(op.glbPath, allowedProjectRoots, 'project');
+            }
+            if (typeof op.scultaSource === 'string') {
+              validateConfinedPathSyntax(op.scultaSource, allowedProjectRoots, 'project');
+            }
+          }
+          const needsAsyncIntake =
+            op.kind === 'scene.importAndPlace' &&
+            (op.scultaSource !== undefined ||
+              op.scultaInlineSource !== undefined ||
+              op.presetFallback !== undefined);
+          let resolvedIntake:
+            | Awaited<ReturnType<typeof resolveScenePlacementIntakeOutsideTx>>
+            | undefined;
+          if (needsAsyncIntake) {
+            const replayCheck = await withProjectStore(
+              { projectId: input.projectId },
+              'read-only',
+              ({ projectId, headDb, store }) =>
+                precheckScenePlacementReplayOrRevision({
+                  projectId,
+                  headDb,
+                  store: store as unknown as SqliteProjectHeadStore,
+                  toolName: 'joy_edit',
+                  idempotencyKey: input.idempotencyKey,
+                  expectedRevision: input.expectedRevision,
+                  operation: op,
+                }),
+            );
+            if (replayCheck.kind === 'replay') {
+              return formatSceneReceiptForMcp(replayCheck.receipt);
+            }
+            resolvedIntake = await resolveScenePlacementIntakeOutsideTx({
+              operation: op,
+              allowedGlbRoots: allowedProjectRoots,
+              projectRoots: [...allowedProjectRoots, ...allowedOutputRoots],
+            });
+          }
+          return await withProjectStore(
+            { projectId: input.projectId },
+            'write',
+            ({ projectId, projectPath, headDb, store }) => {
+              const receipt = executeScenePlacementWithIntakeStore({
+                projectId,
+                store,
+                headDb,
+                storageRoot: projectPath ?? dirname(sqlitePath),
+                ...(projectPath === undefined ? {} : { projectFolderRoot: projectPath }),
+                allowedGlbRoots: allowedProjectRoots,
+                toolName: 'joy_edit',
+                idempotencyKey: input.idempotencyKey,
+                expectedRevision: input.expectedRevision,
+                operation: op,
+                ...(resolvedIntake?.preloadedGlb === undefined
+                  ? {}
+                  : { preloadedGlb: resolvedIntake.preloadedGlb }),
+                ...(resolvedIntake?.sidecarMetadata === undefined
+                  ? {}
+                  : { sidecarMetadata: resolvedIntake.sidecarMetadata }),
+              });
+              return formatSceneReceiptForMcp(receipt);
+            },
+          );
+        }
+        return await withProjectStore(
+          { projectId: input.projectId },
+          'write',
+          ({ projectId, headDb, store }) => {
+            const requestDigest = sha256Hex(
+              stableJson({
+                expectedRevision: input.expectedRevision,
+                operation: input.operation,
+              }),
+            );
+            const existingRow = headDb
+              .prepare(
+                `SELECT request_digest, receipt_json FROM mcp_operation_receipts
+                 WHERE project_id = ? AND tool_name = 'joy_edit' AND idempotency_key = ?`,
+              )
+              .get(projectId, input.idempotencyKey) as
+              | { readonly request_digest: string; readonly receipt_json: string }
+              | undefined;
+            if (existingRow !== undefined) {
+              if (existingRow.request_digest !== requestDigest) {
+                throw new JoyMcpError(
+                  JOY_MCP_ERROR_CODES.IDEMPOTENCY_CONFLICT,
+                  `idempotencyKey "${input.idempotencyKey}" was already used with different joy_edit arguments.`,
+                  'tool',
+                  -32002,
+                );
+              }
+              const prior = JSON.parse(existingRow.receipt_json) as JoyMcpEditReceipt;
+              return { ...prior, replayed: true };
+            }
+
+            const head = store.readHead(projectId);
+            if (head === undefined) {
+              throw new JoyMcpError(
+                JOY_MCP_ERROR_CODES.PROJECT_NOT_FOUND,
+                `Project "${projectId}" was not found.`,
+                'tool',
+                -32002,
+              );
+            }
+            if (head.revision !== input.expectedRevision) {
+              throw new JoyMcpError(
+                JOY_MCP_ERROR_CODES.REVISION_CONFLICT,
+                `Expected revision "${input.expectedRevision}", but current saved revision is "${head.revision}".`,
+                'tool',
+                -32002,
+                { expectedRevision: input.expectedRevision, actualRevision: head.revision },
+              );
+            }
+
+            const nextBundle = compileMcpEditorOperation(head, input.operation, input.idempotencyKey);
+            const baseBundleJson = JSON.stringify(head.bundle);
+            const operationDigest = sha256Hex(stableJson(input.operation));
+            let receiptOut: JoyMcpEditReceipt | undefined;
+
+            try {
+              const committed = store.commitWithUndo(
+                {
+                  projectId,
+                  requestKey: `mcp-edit:${input.idempotencyKey}`,
+                  expectedRevision: input.expectedRevision,
+                  bundle: nextBundle,
+                  policyDigest: PREPARED_EDIT_POLICY,
+                  operationDigest,
+                },
+                undefined,
+                undefined,
+                (txDb) => {
+                  const row = txDb
+                    .prepare('SELECT revision FROM project_heads WHERE project_id = ?')
+                    .get(projectId) as { readonly revision: string } | undefined;
+                  const resultingRevision = row?.revision ?? '';
+                  const receipt: JoyMcpEditReceipt = {
+                    projectId,
+                    previousRevision: input.expectedRevision,
+                    revision: resultingRevision,
+                    receiptId: `rcpt-${resultingRevision}`,
+                    operationKind: input.operation.kind,
+                    replayed: false,
+                  };
+                  receiptOut = receipt;
+                  txDb
+                    .prepare(
+                      `INSERT INTO mcp_undo_stack
+                       (project_id, applied_revision, base_revision, base_bundle_json, undone)
+                       VALUES (?, ?, ?, ?, 0)`,
+                    )
+                    .run(projectId, resultingRevision, head.revision, baseBundleJson);
+                  txDb
+                    .prepare(
+                      `INSERT INTO mcp_operation_receipts
+                       (project_id, tool_name, idempotency_key, request_digest, receipt_json, created_at)
+                       VALUES (?, 'joy_edit', ?, ?, ?, ?)`,
+                    )
+                    .run(
+                      projectId,
+                      input.idempotencyKey,
+                      requestDigest,
+                      JSON.stringify(receipt),
+                      Date.now(),
+                    );
+                },
+              );
+              return (
+                receiptOut ?? {
+                  projectId,
+                  previousRevision: committed.baseRevision ?? input.expectedRevision,
+                  revision: committed.resultingRevision,
+                  receiptId: `rcpt-${committed.resultingRevision}`,
+                  operationKind: input.operation.kind,
+                  replayed: false,
+                }
+              );
+            } catch (error) {
+              if (error instanceof StaleProjectHeadError) {
+                const actualRevision = store.readHead(projectId)?.revision ?? null;
+                throw new JoyMcpError(
+                  JOY_MCP_ERROR_CODES.REVISION_CONFLICT,
+                  `Concurrent edit conflict: expected "${input.expectedRevision}", actual is "${actualRevision}".`,
+                  'tool',
+                  -32002,
+                  { expectedRevision: input.expectedRevision, actualRevision },
+                );
+              }
+              throw error;
+            }
+          },
+        );
+      } catch (error) {
+        translateHostError(error);
+      }
+    },
+
+    async undoEdit(input): Promise<JoyMcpUndoReceipt> {
+      try {
+        return await withProjectStore(
+          { projectId: input.projectId },
+          'write',
+          ({ projectId, headDb, store }) => {
+            const requestDigest = sha256Hex(stableJson({ expectedRevision: input.expectedRevision }));
+            const existingRow = headDb
+              .prepare(
+                `SELECT request_digest, receipt_json FROM mcp_operation_receipts
+                 WHERE project_id = ? AND tool_name = 'joy_undo' AND idempotency_key = ?`,
+              )
+              .get(projectId, input.idempotencyKey) as
+              | { readonly request_digest: string; readonly receipt_json: string }
+              | undefined;
+            if (existingRow !== undefined) {
+              if (existingRow.request_digest !== requestDigest) {
+                throw new JoyMcpError(
+                  JOY_MCP_ERROR_CODES.IDEMPOTENCY_CONFLICT,
+                  `idempotencyKey "${input.idempotencyKey}" was already used with different joy_undo arguments.`,
+                  'tool',
+                  -32002,
+                );
+              }
+              const prior = JSON.parse(existingRow.receipt_json) as JoyMcpUndoReceipt;
+              return { ...prior, replayed: true };
+            }
+
+            const head = store.readHead(projectId);
+            if (head === undefined) {
+              throw new JoyMcpError(
+                JOY_MCP_ERROR_CODES.PROJECT_NOT_FOUND,
+                `Project "${projectId}" was not found.`,
+                'tool',
+                -32002,
+              );
+            }
+            if (head.revision !== input.expectedRevision) {
+              throw new JoyMcpError(
+                JOY_MCP_ERROR_CODES.REVISION_CONFLICT,
+                `Expected revision "${input.expectedRevision}", but current saved revision is "${head.revision}".`,
+                'tool',
+                -32002,
+                { expectedRevision: input.expectedRevision, actualRevision: head.revision },
+              );
+            }
+
+            const stackRow = headDb
+              .prepare(
+                `SELECT seq, base_revision, base_bundle_json FROM mcp_undo_stack
+                 WHERE project_id = ? AND applied_revision = ? AND undone = 0
+                 ORDER BY seq DESC LIMIT 1`,
+              )
+              .get(projectId, input.expectedRevision) as
+              | { readonly seq: number; readonly base_revision: string; readonly base_bundle_json: string }
+              | undefined;
+
+            let baseRevision: string | undefined = stackRow?.base_revision;
+            let baseBundle: ProjectDocumentBundle | undefined =
+              stackRow === undefined
+                ? undefined
+                : (JSON.parse(stackRow.base_bundle_json) as ProjectDocumentBundle);
+
+            if (baseBundle === undefined || baseRevision === undefined) {
+              const nativeUndo = store.readUndoHead(projectId, input.expectedRevision);
+              if (nativeUndo !== undefined) {
+                baseRevision = nativeUndo.revision;
+                baseBundle = nativeUndo.bundle;
+              }
+            }
+
+            if (baseBundle === undefined || baseRevision === undefined) {
+              throw new JoyMcpError(
+                JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+                `No undo snapshot is available for revision "${input.expectedRevision}".`,
+                'tool',
+                -32002,
+              );
+            }
+
+            let receiptOut: JoyMcpUndoReceipt | undefined;
+            try {
+              const committed = store.commitWithUndo(
+                {
+                  projectId,
+                  requestKey: `mcp-undo:${input.idempotencyKey}`,
+                  expectedRevision: input.expectedRevision,
+                  bundle: baseBundle,
+                  policyDigest: 'joy-media-mcp-undo-v1',
+                  operationDigest: sha256Hex(`undo:${input.expectedRevision}:${baseRevision}`),
+                },
+                undefined,
+                undefined,
+                (txDb) => {
+                  const row = txDb
+                    .prepare('SELECT revision FROM project_heads WHERE project_id = ?')
+                    .get(projectId) as { readonly revision: string } | undefined;
+                  const resultingRevision = row?.revision ?? '';
+                  const receipt: JoyMcpUndoReceipt = {
+                    projectId,
+                    previousRevision: input.expectedRevision,
+                    revision: resultingRevision,
+                    undoneRevision: input.expectedRevision,
+                    restoredRevision: baseRevision,
+                    receiptId: `undo-${resultingRevision}`,
+                    replayed: false,
+                  };
+                  receiptOut = receipt;
+                  if (stackRow !== undefined) {
+                    txDb
+                      .prepare('UPDATE mcp_undo_stack SET undone = 1 WHERE seq = ?')
+                      .run(stackRow.seq);
+                  }
+                  txDb
+                    .prepare(
+                      `INSERT INTO mcp_operation_receipts
+                       (project_id, tool_name, idempotency_key, request_digest, receipt_json, created_at)
+                       VALUES (?, 'joy_undo', ?, ?, ?, ?)`,
+                    )
+                    .run(
+                      projectId,
+                      input.idempotencyKey,
+                      requestDigest,
+                      JSON.stringify(receipt),
+                      Date.now(),
+                    );
+                },
+              );
+              return (
+                receiptOut ?? {
+                  projectId,
+                  previousRevision: input.expectedRevision,
+                  revision: committed.resultingRevision,
+                  undoneRevision: input.expectedRevision,
+                  restoredRevision: baseRevision,
+                  receiptId: `undo-${committed.resultingRevision}`,
+                  replayed: false,
+                }
+              );
+            } catch (error) {
+              if (error instanceof StaleProjectHeadError) {
+                const actualRevision = store.readHead(projectId)?.revision ?? null;
+                throw new JoyMcpError(
+                  JOY_MCP_ERROR_CODES.REVISION_CONFLICT,
+                  `Concurrent undo conflict: expected "${input.expectedRevision}", actual is "${actualRevision}".`,
+                  'tool',
+                  -32002,
+                  { expectedRevision: input.expectedRevision, actualRevision },
+                );
+              }
+              throw error;
+            }
+          },
+        );
+      } catch (error) {
+        translateHostError(error);
+      }
+    },
+
+    async renderProject(input): Promise<JoyMcpRenderReceipt> {
+      try {
+        if (input.deliver === true && input.jobId !== undefined) {
+          await withProjectStore({ projectId: input.projectId }, 'read-only', ({ projectId, store }) => {
+            const head = store.readHead(projectId);
+            if (head === undefined) {
+              throw new JoyMcpError(
+                JOY_MCP_ERROR_CODES.PROJECT_NOT_FOUND,
+                `Project "${projectId}" was not found.`,
+                'tool',
+                -32002,
+              );
+            }
+            if (head.revision !== input.expectedRevision) {
+              throw new JoyMcpError(
+                JOY_MCP_ERROR_CODES.REVISION_CONFLICT,
+                `Expected revision "${input.expectedRevision}", but current saved revision is "${head.revision}".`,
+                'tool',
+                -32002,
+                { expectedRevision: input.expectedRevision, actualRevision: head.revision },
+              );
+            }
+          });
+          const delivered = await deliverOrStatusFilmJob({
+            sqlitePath,
+            jobId: input.jobId,
+            deliver: true,
+            ...(input.maxWaitMs === undefined ? {} : { maxWaitMs: input.maxWaitMs }),
+            expectedRevision: input.expectedRevision,
+          });
+          if (delivered.projectId !== input.projectId) {
+            throw new JoyMcpError(
+              JOY_MCP_ERROR_CODES.JOB_NOT_FOUND,
+              `Render job "${input.jobId}" does not belong to project "${input.projectId}".`,
+              'tool',
+              -32002,
+            );
+          }
+          if ('outputSha256' in delivered) {
+            const confinedOut = resolveConfinedNodePath(
+              delivered.outputPath,
+              allowedOutputRoots,
+              'output',
+            );
+            const outputBytes = existsSync(confinedOut)
+              ? (await import('node:fs')).statSync(confinedOut).size
+              : undefined;
+            const receipt: JoyMcpRenderReceipt = {
+              jobId: delivered.jobId,
+              status: 'completed',
+              projectId: delivered.projectId,
+              revision: delivered.revision,
+              preset: 'master',
+              format: 'mp4',
+              outputPath: confinedOut,
+              outputSha256: delivered.outputSha256,
+              sha256: delivered.sha256,
+              ...(outputBytes === undefined ? {} : { bytes: outputBytes }),
+              dimensions: delivered.dimensions,
+              frameCount: delivered.frameCount,
+              rate: delivered.rate,
+              durationUs: delivered.durationUs,
+              videoEndPtsUs: delivered.videoEndPtsUs,
+              audioChannels: delivered.audioChannels,
+              audioSampleRate: delivered.audioSampleRate,
+              audioPeakDb: delivered.audioPeakDb,
+              avSyncOffsetUs: delivered.avSyncOffsetUs,
+              primingCompensationUs: delivered.primingCompensationUs,
+              avSyncWithinOneFrame: delivered.avSyncWithinOneFrame,
+              samplePts: delivered.samplePts,
+              coverage: delivered.coverage,
+              checkedFrames: delivered.checkedFrames,
+              contactSheetPath: delivered.contactSheetPath,
+              seamFrames: delivered.seamFrames,
+              textCrops: delivered.textCrops,
+              compositor: delivered.compositor,
+              encoder: delivered.encoder,
+              maxQueueDepth: delivered.maxQueueDepth,
+              requestDigest: delivered.requestDigest,
+              elapsedMs: delivered.elapsedMs,
+              replayed: delivered.replayed,
+            };
+            const db = ensureHostSqlite(sqlitePath);
+            try {
+              db.prepare(
+                "UPDATE mcp_render_jobs SET status = 'completed', receipt_json = ? WHERE job_id = ?",
+              ).run(JSON.stringify(receipt), delivered.jobId);
+            } finally {
+              db.close();
+            }
+            const active = activeJobs.get(delivered.jobId);
+            if (active !== undefined) {
+              active.status = 'completed';
+              activeJobs.delete(delivered.jobId);
+            }
+            return receipt;
+          }
+          throw new JoyMcpError(
+            JOY_MCP_ERROR_CODES.RENDER_FAILED,
+            `Master job "${input.jobId}" did not reach decoded delivery.`,
+            'tool',
+            -32002,
+          );
+        }
+
+        const confinedOut = resolveConfinedNodePath(
+          input.outputPath ?? '',
+          allowedOutputRoots,
+          'output',
+        );
+        const isFilmPreset = input.preset === 'workprint' || input.preset === 'master';
+        const requestDigest = sha256Hex(
+          stableJson(
+            isFilmPreset
+              ? {
+                  expectedRevision: input.expectedRevision,
+                  preset: input.preset,
+                  format: input.format,
+                  outputPath: confinedOut,
+                  startUs: input.startUs ?? null,
+                  endUs: input.endUs ?? null,
+                  width: input.width ?? null,
+                  height: input.height ?? null,
+                  quality: input.quality ?? null,
+                  rate: input.rate ?? null,
+                  proofFrameIndex: input.proofFrameIndex ?? null,
+                  strictRange: input.strictRange === true,
+                }
+              : {
+                  expectedRevision: input.expectedRevision,
+                  preset: input.preset,
+                  format: input.format,
+                  outputPath: confinedOut,
+                  timeUs: input.timeUs ?? 0,
+                },
+          ),
+        );
+
+        const loaded = await withProjectStore(
+          { projectId: input.projectId },
+          'read-only',
+          ({ projectId, projectPath, hostDb, store }) => {
+            const existingJob = hostDb
+              .prepare(
+                `SELECT status, request_digest, receipt_json, error_code, error_message
+                 FROM mcp_render_jobs WHERE project_id = ? AND idempotency_key = ?`,
+              )
+              .get(projectId, input.idempotencyKey) as
+              | {
+                  readonly status: string;
+                  readonly request_digest: string;
+                  readonly receipt_json: string;
+                  readonly error_code: string | null;
+                  readonly error_message: string | null;
+                }
+              | undefined;
+            if (existingJob !== undefined) {
+              if (existingJob.request_digest !== requestDigest) {
+                throw new JoyMcpError(
+                  JOY_MCP_ERROR_CODES.IDEMPOTENCY_CONFLICT,
+                  `idempotencyKey "${input.idempotencyKey}" was already used with different joy_render arguments.`,
+                  'tool',
+                  -32002,
+                );
+              }
+              if (existingJob.status === 'canceled') {
+                throw new JoyMcpError(
+                  JOY_MCP_ERROR_CODES.JOB_CANCELED,
+                  existingJob.error_message ?? 'Render job was canceled.',
+                  'tool',
+                  -32002,
+                );
+              }
+              if (existingJob.status === 'failed') {
+                throw new JoyMcpError(
+                  JOY_MCP_ERROR_CODES.RENDER_FAILED,
+                  existingJob.error_message ?? 'Render job failed.',
+                  'tool',
+                  -32002,
+                );
+              }
+              const parsed = JSON.parse(existingJob.receipt_json) as JoyMcpRenderReceipt;
+              return { replay: { ...parsed, replayed: true } as JoyMcpRenderReceipt };
+            }
+
+            const head = store.readHead(projectId);
+            if (head === undefined) {
+              throw new JoyMcpError(
+                JOY_MCP_ERROR_CODES.PROJECT_NOT_FOUND,
+                `Project "${projectId}" was not found.`,
+                'tool',
+                -32002,
+              );
+            }
+            if (head.revision !== input.expectedRevision) {
+              throw new JoyMcpError(
+                JOY_MCP_ERROR_CODES.REVISION_CONFLICT,
+                `Expected revision "${input.expectedRevision}", but current saved revision is "${head.revision}".`,
+                'tool',
+                -32002,
+                { expectedRevision: input.expectedRevision, actualRevision: head.revision },
+              );
+            }
+
+            if (isFilmPreset) {
+              return { head, projectPath, jobId: '', initialReceipt: undefined as unknown as JoyMcpRenderReceipt };
+            }
+
+            const jobId = `job-${randomUUID().replace(/-/g, '').slice(0, 16)}`;
+            const initialReceipt: JoyMcpRenderReceipt = {
+              jobId,
+              status: 'running',
+              projectId,
+              revision: head.revision,
+              preset: input.preset,
+              format: input.format,
+              outputPath: confinedOut,
+              replayed: false,
+            };
+            hostDb
+              .prepare(
+                `INSERT INTO mcp_render_jobs
+                 (job_id, project_id, idempotency_key, request_digest, status, receipt_json, created_at)
+                 VALUES (?, ?, ?, ?, 'running', ?, ?)`,
+              )
+              .run(
+                jobId,
+                projectId,
+                input.idempotencyKey,
+                requestDigest,
+                JSON.stringify(initialReceipt),
+                Date.now(),
+              );
+            return { head, projectPath, jobId, initialReceipt };
+          },
+        );
+
+        if ('replay' in loaded && loaded.replay !== undefined) {
+          return loaded.replay;
+        }
+
+        if (input.preset === 'workprint') {
+          const wp = await runWorkprintRender({
+            sqlitePath,
+            projectId: loaded.head.projectId,
+            ...(loaded.projectPath === undefined ? {} : { projectFolder: loaded.projectPath }),
+            outputPath: confinedOut,
+            expectedRevision: loaded.head.revision,
+            quality: input.quality ?? 'standard',
+            ...(input.startUs === undefined ? {} : { startSec: input.startUs / 1_000_000 }),
+            ...(input.endUs === undefined ? {} : { endSec: input.endUs / 1_000_000 }),
+            ...(input.width === undefined ? {} : { width: input.width }),
+            ...(input.height === undefined ? {} : { height: input.height }),
+            ...(input.rate === undefined ? {} : { rateSpec: input.rate }),
+            ...(input.proofFrameIndex === undefined ? {} : { proofFrameIndex: input.proofFrameIndex }),
+            ...(input.strictRange === undefined ? {} : { strictRange: input.strictRange }),
+            stageLimitMs: WORKPRINT_IN_APP_STAGE_LIMIT_MS,
+          });
+          const wpBytes = existsSync(wp.workprintPath)
+            ? (await import('node:fs')).statSync(wp.workprintPath).size
+            : undefined;
+          const wpReceipt: JoyMcpRenderReceipt = {
+            jobId: wp.jobId,
+            status: 'completed',
+            projectId: wp.projectId,
+            revision: wp.revision,
+            preset: 'workprint',
+            format: 'mp4',
+            outputPath: wp.workprintPath,
+            workprintPath: wp.workprintPath,
+            workprintSha256: wp.workprintSha256,
+            sha256: wp.workprintSha256,
+            ...(wpBytes === undefined ? {} : { bytes: wpBytes }),
+            contactSheetPath: wp.contactSheetPath,
+            seamFrames: wp.seamFrames,
+            textCrops: wp.textCrops,
+            audioPeakDb: wp.audioPeakDb,
+            proofFrame: wp.proofFrame,
+            frameCount: wp.frameCount,
+            rate: wp.rate,
+            durationUs: wp.durationUs,
+            elapsedMs: wp.elapsedMs,
+            omittedSeams: wp.omittedSeams,
+            dimensions: wp.dimensions,
+            videoEndPtsUs: wp.videoEndPtsUs,
+            audioChannels: wp.audioChannels,
+            audioSampleRate: wp.audioSampleRate,
+            avSyncOffsetUs: wp.avSyncOffsetUs,
+            primingCompensationUs: wp.primingCompensationUs,
+            avSyncWithinOneFrame: wp.avSyncWithinOneFrame,
+            compositor: wp.compositor,
+            encoder: wp.encoder,
+            maxQueueDepth: wp.maxQueueDepth,
+            excerptOnly: wp.excerptOnly,
+            coveredRangeUs: wp.coveredRangeUs,
+            programSeamInventory: wp.programSeamInventory,
+            requestDigest,
+            replayed: wp.replayed,
+          };
+          const db = ensureHostSqlite(sqlitePath);
+          try {
+            db.prepare(
+              `INSERT OR REPLACE INTO mcp_render_jobs
+               (job_id, project_id, idempotency_key, request_digest, status, receipt_json, created_at)
+               VALUES (?, ?, ?, ?, 'completed', ?, ?)`,
+            ).run(
+              wpReceipt.jobId,
+              loaded.head.projectId,
+              input.idempotencyKey,
+              requestDigest,
+              JSON.stringify(wpReceipt),
+              Date.now(),
+            );
+          } finally {
+            db.close();
+          }
+          return wpReceipt;
+        }
+
+        if (input.preset === 'master') {
+          const submitted = await submitMasterRenderJob({
+            sqlitePath,
+            projectId: loaded.head.projectId,
+            ...(loaded.projectPath === undefined ? {} : { projectFolder: loaded.projectPath }),
+            outputPath: confinedOut,
+            expectedRevision: loaded.head.revision,
+            idempotencyKey: input.idempotencyKey,
+            ...(input.startUs === undefined ? {} : { startSec: input.startUs / 1_000_000 }),
+            ...(input.endUs === undefined ? {} : { endSec: input.endUs / 1_000_000 }),
+            ...(input.width === undefined ? {} : { width: input.width }),
+            ...(input.height === undefined ? {} : { height: input.height }),
+            ...(input.rate === undefined ? {} : { rateSpec: input.rate }),
+            ...(input.proofFrameIndex === undefined ? {} : { proofFrameIndex: input.proofFrameIndex }),
+          });
+          const masterReceipt: JoyMcpRenderReceipt = {
+            jobId: submitted.jobId,
+            status: submitted.status,
+            projectId: submitted.projectId,
+            revision: submitted.revision,
+            preset: 'master',
+            format: 'mp4',
+            outputPath: submitted.outputPath,
+            requestDigest: submitted.requestDigest,
+            replayed: submitted.replayed,
+            ...(submitted.errorCode === undefined ? {} : { errorCode: submitted.errorCode }),
+            ...(submitted.errorMessage === undefined ? {} : { errorMessage: submitted.errorMessage }),
+          };
+          const db = ensureHostSqlite(sqlitePath);
+          try {
+            db.prepare(
+              `INSERT OR REPLACE INTO mcp_render_jobs
+               (job_id, project_id, idempotency_key, request_digest, status, receipt_json, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            ).run(
+              masterReceipt.jobId,
+              loaded.head.projectId,
+              input.idempotencyKey,
+              requestDigest,
+              masterReceipt.status,
+              JSON.stringify(masterReceipt),
+              Date.now(),
+            );
+          } finally {
+            db.close();
+          }
+          if (masterReceipt.status === 'running') {
+            activeJobs.set(masterReceipt.jobId, {
+              jobId: masterReceipt.jobId,
+              projectId: loaded.head.projectId,
+              outputPath: confinedOut,
+              controller: new AbortController(),
+              completionPromise: Promise.resolve(),
+              isFilmJob: true,
+              status: 'running',
+            });
+          }
+          return masterReceipt;
+        }
+
+        const { head, jobId, initialReceipt } = loaded;
+        const controller = new AbortController();
+
+        const updateJobRow = (
+          status: 'completed' | 'canceled' | 'failed',
+          receipt: JoyMcpRenderReceipt,
+          errorCode?: string,
+          errorMessage?: string,
+        ) => {
+          const db = ensureHostSqlite(sqlitePath);
+          try {
+            db.prepare(
+              `UPDATE mcp_render_jobs
+               SET status = ?, receipt_json = ?, error_code = ?, error_message = ?
+               WHERE job_id = ?`,
+            ).run(
+              status,
+              JSON.stringify(receipt),
+              errorCode ?? null,
+              errorMessage ?? null,
+              jobId,
+            );
+          } finally {
+            db.close();
+          }
+        };
+
+        const runRender = async (): Promise<JoyMcpRenderReceipt> => {
+          try {
+            const result = await renderSavedProjectArtifact({
+              project: head.bundle.visual,
+              projectId: head.projectId,
+              revision: head.revision,
+              preset: input.preset,
+              format: input.format,
+              outputPath: confinedOut,
+              ...(input.timeUs === undefined ? {} : { timeUs: input.timeUs }),
+              ...(input.async === true ? { asyncYieldMs: 120 } : {}),
+              abortSignal: controller.signal,
+            });
+            const completedReceipt: JoyMcpRenderReceipt = {
+              jobId,
+              status: 'completed',
+              projectId: head.projectId,
+              revision: head.revision,
+              preset: input.preset,
+              format: input.format,
+              outputPath: result.outputPath,
+              bytes: result.bytes,
+              sha256: result.sha256,
+              replayed: false,
+            };
+            const jobEntry = activeJobs.get(jobId);
+            if (jobEntry !== undefined) jobEntry.status = 'completed';
+            updateJobRow('completed', completedReceipt);
+            return completedReceipt;
+          } catch (error) {
+            const jobEntry = activeJobs.get(jobId);
+            const isCanceled =
+              controller.signal.aborted ||
+              (error instanceof HeadlessRenderError && error.code === 'RENDER_CANCELED');
+            const status = isCanceled ? 'canceled' : 'failed';
+            if (jobEntry !== undefined) jobEntry.status = status;
+            const message = scrubMcpSecrets(error instanceof Error ? error.message : String(error));
+            updateJobRow(
+              status,
+              initialReceipt,
+              isCanceled ? JOY_MCP_ERROR_CODES.JOB_CANCELED : JOY_MCP_ERROR_CODES.RENDER_FAILED,
+              message,
+            );
+            throw error;
+          }
+        };
+
+        if (input.async === true) {
+          const completionPromise = runRender().then(
+            () => undefined,
+            () => undefined,
+          );
+          activeJobs.set(jobId, {
+            jobId,
+            projectId: head.projectId,
+            outputPath: confinedOut,
+            controller,
+            completionPromise,
+            status: 'running',
+          });
+          return initialReceipt;
+        }
+
+        const completionPromiseRef: ActiveRenderJob = {
+          jobId,
+          projectId: head.projectId,
+          outputPath: confinedOut,
+          controller,
+          completionPromise: Promise.resolve(),
+          status: 'running',
+        };
+        activeJobs.set(jobId, completionPromiseRef);
+        try {
+          return await runRender();
+        } finally {
+          activeJobs.delete(jobId);
+        }
+      } catch (error) {
+        translateHostError(error);
+      }
+    },
+
+    async cancelJob({ jobId }): Promise<JoyMcpJobCancelReceipt> {
+      try {
+        const active = activeJobs.get(jobId);
+        if (active !== undefined) {
+          if (active.status === 'canceled') {
+            return {
+              jobId,
+              status: 'canceled',
+              outputPath: active.outputPath,
+              partialFilePresent: false,
+              alreadyCanceled: true,
+            };
+          }
+          if (active.status === 'completed') {
+            throw new JoyMcpError(
+              JOY_MCP_ERROR_CODES.JOB_NOT_CANCELLABLE,
+              `Job "${jobId}" has already completed.`,
+              'tool',
+              -32002,
+            );
+          }
+          if (active.isFilmJob === true) {
+            await deliverOrStatusFilmJob({ sqlitePath, jobId, cancel: true });
+          } else {
+            active.controller.abort();
+            await active.completionPromise;
+          }
+          active.status = 'canceled';
+          if (active.isFilmJob === true) {
+            const db = ensureHostSqlite(sqlitePath);
+            try {
+              db.prepare("UPDATE mcp_render_jobs SET status = 'canceled' WHERE job_id = ?").run(jobId);
+            } finally {
+              db.close();
+            }
+          }
+          const partialStillThere = existsSync(active.outputPath);
+          if (partialStillThere) {
+            throw new JoyMcpError(
+              JOY_MCP_ERROR_CODES.RENDER_FAILED,
+              `Canceled job "${jobId}" left an output artifact behind.`,
+              'tool',
+              -32002,
+            );
+          }
+          return {
+            jobId,
+            status: 'canceled',
+            outputPath: active.outputPath,
+            partialFilePresent: false,
+          };
+        }
+
+        const db = ensureHostSqlite(sqlitePath);
+        try {
+          const row = db
+            .prepare('SELECT status, receipt_json FROM mcp_render_jobs WHERE job_id = ?')
+            .get(jobId) as { readonly status: string; readonly receipt_json: string } | undefined;
+          if (row === undefined) {
+            throw new JoyMcpError(
+              JOY_MCP_ERROR_CODES.JOB_NOT_FOUND,
+              `Render job "${jobId}" was not found.`,
+              'tool',
+              -32002,
+            );
+          }
+          const receipt = JSON.parse(row.receipt_json) as JoyMcpRenderReceipt;
+          if (row.status === 'canceled') {
+            return {
+              jobId,
+              status: 'canceled',
+              outputPath: receipt.outputPath,
+              partialFilePresent: false,
+              alreadyCanceled: true,
+            };
+          }
+          if (row.status === 'completed') {
+            throw new JoyMcpError(
+              JOY_MCP_ERROR_CODES.JOB_NOT_CANCELLABLE,
+              `Job "${jobId}" has already completed.`,
+              'tool',
+              -32002,
+            );
+          }
+          db.prepare("UPDATE mcp_render_jobs SET status = 'canceled' WHERE job_id = ?").run(jobId);
+          if (jobId.startsWith('film-')) {
+            await deliverOrStatusFilmJob({ sqlitePath, jobId, cancel: true });
+          }
+          return {
+            jobId,
+            status: 'canceled',
+            outputPath: receipt.outputPath,
+            partialFilePresent: false,
+          };
+        } finally {
+          db.close();
+        }
+      } catch (error) {
+        translateHostError(error);
+      }
+    },
+  };
+}
+
+type FrameMode = 'ndjson' | 'content-length';
+
+const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
+
+function decodeUtf8Strict(slice: Buffer): string {
+  return UTF8_DECODER.decode(slice);
+}
+
+const CONTENT_LENGTH_PREFIX_RE = /^\s*content-length\s*:/iu;
+const CONTENT_LENGTH_HEADER_RE = /^content-length\s*:\s*(\d+)\s*$/iu;
+
+export async function serveStdioMcp(
+  input: NodeJS.ReadableStream,
+  output: NodeJS.WritableStream,
+  options: JoyStdioMcpHostOptions = {},
+): Promise<void> {
+  const adapter = createNodeJoyMcpAdapter(options);
+  const server = createJoyMcpServer(adapter);
+
+  let buffer: Buffer = Buffer.alloc(0);
+  let writeChain = Promise.resolve();
+  let handshakeChain = Promise.resolve();
+  const inFlight = new Set<Promise<void>>();
+
+  const writeFrame = (payload: string, mode: FrameMode): void => {
+    writeChain = writeChain.then(
+      () =>
+        new Promise<void>((resolveWrite, rejectWrite) => {
+          const text =
+            mode === 'content-length'
+              ? `Content-Length: ${Buffer.byteLength(payload, 'utf8')}\r\n\r\n${payload}`
+              : `${payload}\n`;
+          output.write(text, 'utf8', (err) => {
+            if (err) rejectWrite(err);
+            else resolveWrite();
+          });
+        }),
+    );
+  };
+
+  const dispatchMessage = (rawMessage: string, mode: FrameMode): void => {
+    const runTask = async () => {
+      try {
+        const response = await server.handleRawMessage(rawMessage);
+        if (response !== null) {
+          writeFrame(JSON.stringify(response), mode);
+        }
+      } catch {
+        const fallback = {
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32603, message: 'Internal error' },
+        };
+        writeFrame(JSON.stringify(fallback), mode);
+      }
+    };
+
+    if (server.getState() !== 'ready') {
+      const chained = handshakeChain.then(runTask);
+      handshakeChain = chained;
+      inFlight.add(chained);
+      void chained.finally(() => inFlight.delete(chained));
+    } else {
+      const task = handshakeChain.then(runTask);
+      inFlight.add(task);
+      void task.finally(() => inFlight.delete(task));
+    }
+  };
+
+  const drainBuffer = (): void => {
+    while (buffer.length > 0) {
+      // Skip leading blank lines for ndjson streams
+      while (buffer.length > 0 && (buffer[0] === 0x0a || buffer[0] === 0x0d)) {
+        buffer = buffer.subarray(1);
+      }
+      if (buffer.length === 0) break;
+
+      const probeText = buffer.subarray(0, Math.min(buffer.length, 64)).toString('utf8');
+      if (CONTENT_LENGTH_PREFIX_RE.test(probeText)) {
+        let sepIndex = buffer.indexOf('\r\n\r\n');
+        let sepLength = 4;
+        if (sepIndex < 0) {
+          sepIndex = buffer.indexOf('\n\n');
+          sepLength = 2;
+        }
+        if (sepIndex < 0) {
+          if (buffer.length > 16_384) {
+            buffer = Buffer.alloc(0);
+            writeFrame(
+              JSON.stringify({
+                jsonrpc: '2.0',
+                id: null,
+                error: {
+                  code: -32600,
+                  message: 'Malformed MCP Content-Length header.',
+                  data: { code: JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS },
+                },
+              }),
+              'content-length',
+            );
+          }
+          break;
+        }
+        const headerBlock = buffer.subarray(0, sepIndex).toString('utf8');
+        let contentLength: number | undefined;
+        for (const line of headerBlock.split(/\r?\n/u)) {
+          const match = CONTENT_LENGTH_HEADER_RE.exec(line.trim());
+          if (match?.[1] !== undefined) {
+            contentLength = Number.parseInt(match[1], 10);
+          }
+        }
+        if (
+          contentLength === undefined ||
+          !Number.isSafeInteger(contentLength) ||
+          contentLength < 0
+        ) {
+          buffer = buffer.subarray(sepIndex + sepLength);
+          writeFrame(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: null,
+              error: {
+                code: -32600,
+                message: 'Invalid Content-Length header.',
+                data: { code: JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS },
+              },
+            }),
+            'content-length',
+          );
+          continue;
+        }
+        if (contentLength > JOY_MCP_MAX_MESSAGE_BYTES) {
+          const totalNeeded = sepIndex + sepLength + contentLength;
+          buffer = buffer.length >= totalNeeded ? buffer.subarray(totalNeeded) : Buffer.alloc(0);
+          writeFrame(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: null,
+              error: {
+                code: -32600,
+                message: 'MCP message exceeds 4 MiB limit.',
+                data: { code: JOY_MCP_ERROR_CODES.MCP_MESSAGE_TOO_LARGE },
+              },
+            }),
+            'content-length',
+          );
+          continue;
+        }
+        const bodyStart = sepIndex + sepLength;
+        const bodyEnd = bodyStart + contentLength;
+        if (buffer.length < bodyEnd) break;
+        const bodySlice = buffer.subarray(bodyStart, bodyEnd);
+        buffer = buffer.subarray(bodyEnd);
+        let bodyText: string;
+        try {
+          bodyText = decodeUtf8Strict(bodySlice);
+        } catch {
+          writeFrame(
+            JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }),
+            'content-length',
+          );
+          continue;
+        }
+        dispatchMessage(bodyText, 'content-length');
+        continue;
+      }
+
+      const newlineIndex = buffer.indexOf(0x0a);
+      if (newlineIndex < 0) {
+        if (buffer.length > JOY_MCP_MAX_MESSAGE_BYTES) {
+          buffer = Buffer.alloc(0);
+          writeFrame(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: null,
+              error: {
+                code: -32600,
+                message: 'MCP message exceeds 4 MiB limit.',
+                data: { code: JOY_MCP_ERROR_CODES.MCP_MESSAGE_TOO_LARGE },
+              },
+            }),
+            'ndjson',
+          );
+        }
+        break;
+      }
+      const rawSlice = buffer.subarray(0, newlineIndex);
+      buffer = buffer.subarray(newlineIndex + 1);
+      if (rawSlice.byteLength > JOY_MCP_MAX_MESSAGE_BYTES) {
+        writeFrame(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: null,
+            error: {
+              code: -32600,
+              message: 'MCP message exceeds 4 MiB limit.',
+              data: { code: JOY_MCP_ERROR_CODES.MCP_MESSAGE_TOO_LARGE },
+            },
+          }),
+          'ndjson',
+        );
+        continue;
+      }
+      let decodedLine: string;
+      try {
+        decodedLine = decodeUtf8Strict(rawSlice);
+      } catch {
+        writeFrame(
+          JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }),
+          'ndjson',
+        );
+        continue;
+      }
+      const lineText = decodedLine.replace(/\r$/u, '');
+      if (lineText.trim().length === 0) continue;
+      dispatchMessage(lineText, 'ndjson');
+    }
+  };
+
+  await new Promise<void>((resolveStream, rejectStream) => {
+    input.on('data', (chunk: Buffer | Uint8Array | string) => {
+      const piece =
+        typeof chunk === 'string'
+          ? Buffer.from(chunk, 'utf8')
+          : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+      buffer = buffer.length === 0 ? piece : Buffer.concat([buffer, piece]);
+      drainBuffer();
+    });
+    input.on('end', () => {
+      if (buffer.length > 0) {
+        const rawTail = buffer;
+        buffer = Buffer.alloc(0);
+        if (rawTail.byteLength > JOY_MCP_MAX_MESSAGE_BYTES) {
+          writeFrame(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: null,
+              error: {
+                code: -32600,
+                message: 'MCP message exceeds 4 MiB limit.',
+                data: { code: JOY_MCP_ERROR_CODES.MCP_MESSAGE_TOO_LARGE },
+              },
+            }),
+            'ndjson',
+          );
+        } else {
+          try {
+            const trailing = decodeUtf8Strict(rawTail).trim();
+            if (trailing.length > 0 && !CONTENT_LENGTH_PREFIX_RE.test(trailing)) {
+              dispatchMessage(trailing, 'ndjson');
+            }
+          } catch {
+            writeFrame(
+              JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }),
+              'ndjson',
+            );
+          }
+        }
+      }
+      resolveStream();
+    });
+    input.on('error', rejectStream);
+  });
+
+  while (inFlight.size > 0) {
+    await Promise.allSettled([...inFlight]);
+  }
+  await writeChain;
+}

@@ -48,6 +48,7 @@ class VerifyExportError extends Error {
     readonly code: string,
     message: string,
     readonly exitCode = 1,
+    readonly frameCount?: { readonly expectedFrames: number; readonly decodedVideoFrames: number },
   ) {
     super(message);
   }
@@ -61,29 +62,50 @@ export async function handleVerifyExportCommand(args: string[], flags: CliFlags)
       args.length !== 2 ||
       args[0] !== 'export' ||
       args[1] === undefined ||
-      extname(args[1]).toLowerCase() !== '.mp4' ||
+      !['.mp4', '.mov'].includes(extname(args[1]).toLowerCase()) ||
       flags.apply ||
       flags.replace
     )
-      throw new VerifyExportError('usage', 'Use verify export <file.mp4> [--json].', 2);
+      throw new VerifyExportError(
+        'usage',
+        'Use verify export <file.mp4|file.mov> [--expected-frames <positive-integer>] [--json].',
+        2,
+      );
+
+    const expectedFrames =
+      flags.expectedFrames === undefined ? undefined : Number(flags.expectedFrames);
+    if (
+      flags.expectedFrames !== undefined &&
+      (!/^\d+$/.test(flags.expectedFrames) ||
+        expectedFrames === undefined ||
+        !Number.isSafeInteger(expectedFrames) ||
+        expectedFrames <= 0)
+    )
+      throw new VerifyExportError(
+        'usage',
+        '--expected-frames must be a positive safe integer.',
+        2,
+      );
 
     const requestedPath = resolve(args[1]);
+    const inputExtension = extname(requestedPath).toLowerCase();
+    const containerName = inputExtension === '.mov' ? 'MOV' : 'MP4';
     const inputPath = await realpath(requestedPath).catch(() => undefined);
     if (inputPath === undefined)
-      throw new VerifyExportError('input_missing', 'The MP4 file could not be opened.');
+      throw new VerifyExportError('input_missing', `The ${containerName} file could not be opened.`);
     const before = await digestInput(inputPath, signal, true);
     const runtime = resolveRuntime();
     const directory = await mkdtemp(join(tmpdir(), VERIFY_DIR_PREFIX));
     try {
       // Decode a private snapshot so a same-size file replacement during range reads
       // cannot make the verifier report facts for bytes it did not hash.
-      const snapshotPath = await realpath(directory).then((dir) => join(dir, 'input.mp4'));
+      const snapshotPath = await realpath(directory).then((dir) => join(dir, `input${inputExtension}`));
       await copyFile(inputPath, snapshotPath, constants.COPYFILE_EXCL).catch(() => {
-        throw new VerifyExportError('snapshot_failed', 'Could not stage the MP4 for verification.');
+        throw new VerifyExportError('snapshot_failed', `Could not stage the ${containerName} for verification.`);
       });
       const snapshot = await digestInput(snapshotPath, signal);
       if (snapshot.sha256 !== before.sha256 || snapshot.bytes !== before.bytes)
-        throw new VerifyExportError('input_changed', 'The MP4 file changed before verification.');
+        throw new VerifyExportError('input_changed', `The ${containerName} file changed before verification.`);
       const requestPath = join(directory, 'request.json');
       await writeFile(
         requestPath,
@@ -96,11 +118,21 @@ export async function handleVerifyExportCommand(args: string[], flags: CliFlags)
       const after = await digestInput(inputPath, signal);
       const snapshotAfter = await digestInput(snapshotPath, signal);
       if (!sameInput(before, after) || !sameInput(snapshot, snapshotAfter))
-        throw new VerifyExportError('input_changed', 'The MP4 file changed during verification.');
+        throw new VerifyExportError('input_changed', `The ${containerName} file changed during verification.`);
       if (!isVerificationReport(result.verification))
         throw new VerifyExportError(
           'invalid_report',
-          'The decoded MP4 verification report is invalid.',
+          `The decoded ${containerName} verification report is invalid.`,
+        );
+      const actualFrames = Number(result.verification.decodedVideoFrames);
+      const mismatch =
+        expectedFrames === undefined ? undefined : getFrameCountMismatch(actualFrames, expectedFrames);
+      if (mismatch !== undefined)
+        throw new VerifyExportError(
+          'frame_count_mismatch',
+          `Decoded video frame count ${mismatch.actual} does not match expected count ${mismatch.expected}.`,
+          1,
+          { expectedFrames: mismatch.expected, decodedVideoFrames: mismatch.actual },
         );
       const record: VerificationRecord = {
         version: 1,
@@ -123,10 +155,23 @@ export async function handleVerifyExportCommand(args: string[], flags: CliFlags)
         ? error
         : new VerifyExportError('verification_failed', 'The MP4 could not be fully decoded.');
     if (flags.json)
-      printJson({ version: 1, kind: 'error', code: failure.code, message: failure.message });
+      printJson({
+        version: 1,
+        kind: 'error',
+        code: failure.code,
+        message: failure.message,
+        ...(failure.code === 'frame_count_mismatch' ? failure.frameCount : {}),
+      });
     else logError(failure.message);
     return failure.exitCode;
   }
+}
+
+export function getFrameCountMismatch(
+  actual: number,
+  expected: number,
+): { readonly actual: number; readonly expected: number } | undefined {
+  return actual === expected ? undefined : { actual, expected };
 }
 
 async function digestInput(
@@ -231,11 +276,11 @@ function sameInput(left: InputDigest, right: InputDigest): boolean {
   );
 }
 
-function isVerificationReport(value: unknown): value is Record<string, unknown> {
+export function isVerificationReport(value: unknown): value is Record<string, unknown> {
   if (value === null || typeof value !== 'object') return false;
   const report = value as Record<string, unknown>;
   if (
-    report.container !== 'mp4' ||
+    (report.container !== 'mp4' && report.container !== 'mov') ||
     !isPositiveInteger(report.durationUs) ||
     !isPositiveInteger(report.videoTrackCount) ||
     !isPositiveInteger(report.decodedVideoFrames) ||
@@ -254,7 +299,11 @@ function isVerificationReport(value: unknown): value is Record<string, unknown> 
       !isPositiveInteger(track.width) ||
       !isPositiveInteger(track.height) ||
       !isPositiveInteger(track.decodedFrames) ||
-      !isPositiveNumber(track.frameRate)
+      !isPositiveNumber(track.frameRate) ||
+      (track.firstDecodedFrame !== undefined &&
+        (!isRecord(track.firstDecodedFrame) ||
+          !isPositiveInteger(track.firstDecodedFrame.width) ||
+          !isPositiveInteger(track.firstDecodedFrame.height)))
     )
       return Number.NaN;
     return sum + track.decodedFrames;
@@ -265,12 +314,191 @@ function isVerificationReport(value: unknown): value is Record<string, unknown> 
       typeof track.codec !== 'string' ||
       !isPositiveInteger(track.sampleRate) ||
       !isPositiveInteger(track.channels) ||
-      !isNonNegativeInteger(track.decodedFrames)
+      !isPositiveInteger(track.decodedFrames)
     )
       return Number.NaN;
     return sum + track.decodedFrames;
   }, 0);
-  return videoFrames === report.decodedVideoFrames && audioFrames === report.decodedAudioFrames;
+  if (videoFrames !== report.decodedVideoFrames || audioFrames !== report.decodedAudioFrames)
+    return false;
+  if (report.container === 'mov') {
+    const video = report.videoTracks[0];
+    const audio = report.audioTracks[0];
+    return (
+      report.videoTrackCount === 1 &&
+      report.audioTrackCount === 1 &&
+      isRecord(video) &&
+      video.codec === 'prores' &&
+      video.codecTag === 'ap4h' &&
+      video.pixelFormat === 'yuva444p12le' &&
+      video.alphaDecoded === true &&
+      isRecord(audio) &&
+      audio.codec === 'pcm_s24le' &&
+      audio.sampleRate === 48000 &&
+      audio.channels === 2 &&
+      isPositiveInteger(report.decodedAudioFrames)
+    );
+  }
+  return true;
+}
+
+export interface MasterDeliveryCertificationEvidence {
+  readonly preset: 'workprint' | 'master' | (string & {});
+  readonly revision: string;
+  readonly currentRevision: string;
+  readonly excerptOnly?: boolean;
+  readonly coveredRangeUs?: readonly [number, number];
+  readonly requestedRangeUs?: readonly [number, number];
+  readonly sha256?: string;
+  readonly decodedVideoFrames?: number;
+  readonly audioChannels?: number;
+  readonly audioPeakDb?: number | null;
+  readonly listened?: boolean;
+  readonly verification?: unknown;
+  readonly openFindings?: readonly {
+    readonly id: string;
+    readonly type: string;
+    readonly evidenceDigest?: string;
+    readonly reason: string;
+  }[];
+  readonly status?: 'completed' | 'failed' | 'cancelled' | 'running';
+  readonly errorCode?: string;
+  readonly errorMessage?: string;
+}
+
+export interface MasterDeliveryCertificationResult {
+  readonly certified: boolean;
+  readonly deliveryTier: 'verified-master' | 'delivered-with-open-findings' | 'workprint-only' | 'rejected';
+  readonly reasonCode?: string;
+  readonly reason?: string;
+  readonly audio: {
+    readonly present: boolean;
+    readonly measured: boolean;
+    readonly listened: boolean;
+    readonly peakDb: number | null;
+    readonly hasHeadroom: boolean | null;
+    readonly note: string;
+  };
+  readonly openFindings: readonly {
+    readonly id: string;
+    readonly type: string;
+    readonly evidenceDigest?: string;
+    readonly reason: string;
+  }[];
+}
+
+const SHA256_HEX = /^[a-f0-9]{64}$/;
+
+export function evaluateMasterDeliveryCertification(
+  evidence: MasterDeliveryCertificationEvidence,
+): MasterDeliveryCertificationResult {
+  const openFindings = evidence.openFindings ?? [];
+  const hasAudio = typeof evidence.audioChannels === 'number' && evidence.audioChannels > 0;
+  const peakDb =
+    hasAudio && typeof evidence.audioPeakDb === 'number' && Number.isFinite(evidence.audioPeakDb)
+      ? evidence.audioPeakDb
+      : null;
+  const listened = evidence.listened === true;
+  const audio = {
+    present: hasAudio,
+    measured: hasAudio && peakDb !== null,
+    listened,
+    peakDb,
+    hasHeadroom: peakDb === null ? null : peakDb <= -1,
+    note: !hasAudio
+      ? 'No audio track was decoded; output is silent.'
+      : listened
+        ? 'Audio peak measured from decoded PCM and human listening was recorded.'
+        : 'Audio peak and sync were measured from decoded PCM; measurement is not human listening.',
+  };
+
+  const reject = (
+    deliveryTier: 'workprint-only' | 'rejected',
+    reasonCode: string,
+    reason: string,
+  ): MasterDeliveryCertificationResult => ({
+    certified: false,
+    deliveryTier,
+    reasonCode,
+    reason,
+    audio,
+    openFindings,
+  });
+
+  if (evidence.status === 'failed' || evidence.status === 'cancelled') {
+    return reject(
+      'rejected',
+      evidence.errorCode ?? 'RENDER_FAILED',
+      evidence.errorMessage ?? 'Render did not produce a completed artifact.',
+    );
+  }
+  if (evidence.preset === 'workprint' || evidence.excerptOnly === true) {
+    return reject(
+      'workprint-only',
+      'EXCERPT_CANNOT_CERTIFY_MASTER',
+      'Workprint or excerptOnly output never certifies a verified-master deliverable.',
+    );
+  }
+  if (evidence.revision.trim().length === 0 || evidence.revision !== evidence.currentRevision) {
+    return reject(
+      'rejected',
+      'STALE_REVISION',
+      `Delivery evidence revision "${evidence.revision}" does not match current project revision "${evidence.currentRevision}".`,
+    );
+  }
+  if (typeof evidence.sha256 !== 'string' || !SHA256_HEX.test(evidence.sha256)) {
+    return reject(
+      'rejected',
+      'MISSING_ARTIFACT_SHA256',
+      'Closed artifact SHA-256 digest is required before certifying verified-master.',
+    );
+  }
+  if (evidence.requestedRangeUs !== undefined) {
+    const cov = evidence.coveredRangeUs;
+    const req = evidence.requestedRangeUs;
+    if (
+      cov === undefined ||
+      !Number.isFinite(cov[0]) ||
+      !Number.isFinite(cov[1]) ||
+      cov[0] > req[0] ||
+      cov[1] < req[1]
+    ) {
+      return reject(
+        'rejected',
+        'INCOMPLETE_RANGE',
+        'Decoded coverage does not span the full requested range.',
+      );
+    }
+  }
+  if (evidence.verification !== undefined && !isVerificationReport(evidence.verification)) {
+    return reject('rejected', 'INVALID_DECODED_REPORT', 'Decoded MP4/MOV verification report is invalid.');
+  }
+  if (
+    evidence.verification === undefined &&
+    (!Number.isSafeInteger(evidence.decodedVideoFrames) || (evidence.decodedVideoFrames ?? 0) <= 0)
+  ) {
+    return reject(
+      'rejected',
+      'MISSING_DECODED_VIDEO_FRAMES',
+      'Positive decoded video frame count is required before certifying verified-master.',
+    );
+  }
+  if (openFindings.length > 0) {
+    return {
+      certified: false,
+      deliveryTier: 'delivered-with-open-findings',
+      reasonCode: 'OPEN_FINDINGS_REMAIN',
+      reason: 'Master file decoded cleanly, but unresolved QC findings remain open in the receipt.',
+      audio,
+      openFindings,
+    };
+  }
+  return {
+    certified: true,
+    deliveryTier: 'verified-master',
+    audio,
+    openFindings: [],
+  };
 }
 
 async function readResult(path: string, exit: number | null): Promise<Record<string, unknown>> {

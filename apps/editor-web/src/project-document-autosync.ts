@@ -81,6 +81,7 @@ interface ProjectAutosyncEntry {
 export class ProjectDocumentAutosync {
   private readonly entries = new Map<string, ProjectAutosyncEntry>();
   private stopped = false;
+  private bootstrapGeneration = 0;
 
   constructor(private readonly options: ProjectDocumentAutosyncOptions) {}
 
@@ -94,17 +95,23 @@ export class ProjectDocumentAutosync {
     binding: ControlPlaneProjectBinding,
     load: LoadProjectDocument,
     ownerKey: string,
+    signal?: AbortSignal,
   ): Promise<ProjectDocumentBootstrapResult> {
+    const generation = ++this.bootstrapGeneration;
+    const isCurrent = () => !this.stopped && !signal?.aborted && generation === this.bootstrapGeneration;
+    if (!isCurrent()) return { kind: 'cancelled' };
     let result: ProjectHydrationResult;
     try {
-      result = await hydrateProjectDocument(session, binding, load);
+      result = await hydrateProjectDocument(session, binding, load, isCurrent);
     } catch (error: unknown) {
+      if (!isCurrent()) return { kind: 'cancelled' };
       if (this.options.isDocumentMissing?.(error) === true) return { kind: 'missing' };
       throw error;
     }
 
-    const entry = this.entryFor(binding, ownerKey);
+    if (!isCurrent() || result.kind === 'cancelled') return { kind: 'cancelled' };
     if (result.kind === 'missing') return result;
+    const entry = this.entryFor(binding, ownerKey);
     this.clearTimer(entry);
     entry.queued = undefined;
     entry.failures = 0;

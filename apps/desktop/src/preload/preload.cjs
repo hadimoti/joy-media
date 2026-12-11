@@ -17,7 +17,28 @@ const {
 const IPC_ENDPOINT = 'joy-desktop-ipc';
 const DROP_AUTH_WINDOW_MS = 2000;
 const TEST_API_BASE_ARGUMENT = '--joy-media-test-api-base-url=';
+const enabledChannels = Object.freeze(IPC_CHANNELS.filter(
+  (channel) => channel !== 'desktop.media.project.folder.paired-title' ||
+    process.argv.includes('--joy-media-paired-title'),
+));
 let authorizedDrop;
+let voiceoverClick = false;
+let voiceoverClickSerial = 0;
+
+// Only a real activation of the recorder button can arm the synchronous bridge.
+// Clear the marker at the end of the event turn, even if the renderer never uses it.
+window.addEventListener('click', (event) => {
+  voiceoverClick = false;
+  const serial = ++voiceoverClickSerial;
+  if (process.isMainFrame !== true || event.isTrusted !== true ||
+      !event.target || typeof event.target.closest !== 'function') return;
+  const button = event.target.closest('button[data-joy-voiceover-record="true"]');
+  if (!button || button.disabled) return;
+  voiceoverClick = true;
+  setTimeout(() => {
+    if (voiceoverClickSerial === serial) voiceoverClick = false;
+  }, 0);
+}, true);
 
 /** @param {unknown} file */
 function droppedFileEntry(file) {
@@ -59,25 +80,49 @@ function sameDroppedFiles(expected, received) {
     return true;
   });
 }
-// The editor must consume this capture-phase authorization from its drop handler.
+function captureAuthorizedFiles(files) {
+  authorizedDrop = undefined;
+  const list = Array.from(files ?? []);
+  if (list.length === 0 || list.length > 512) return;
+  authorizedDrop = {
+    entries: list.map(droppedFileEntry),
+    expiresAt: Date.now() + DROP_AUTH_WINDOW_MS,
+  };
+}
+
+// The editor must consume this capture-phase authorization from its drop or file-picker handler.
 window.addEventListener(
   'drop',
   (event) => {
     authorizedDrop = undefined;
-    if (event.isTrusted !== true || !event.dataTransfer) return;
-    const files = Array.from(event.dataTransfer.files ?? []);
-    if (files.length === 0 || files.length > 512) return;
-    authorizedDrop = {
-      entries: files.map(droppedFileEntry),
-      expiresAt: Date.now() + DROP_AUTH_WINDOW_MS,
-    };
+    if (process.isMainFrame !== true || event.isTrusted !== true || !event.dataTransfer) return;
+    captureAuthorizedFiles(event.dataTransfer.files);
+  },
+  true,
+);
+
+window.addEventListener(
+  'change',
+  (event) => {
+    const target = event.target;
+    if (
+      process.isMainFrame !== true ||
+      event.isTrusted !== true ||
+      !target ||
+      typeof target.tagName !== 'string' ||
+      target.tagName.toUpperCase() !== 'INPUT' ||
+      target.type !== 'file'
+    ) {
+      return;
+    }
+    captureAuthorizedFiles(target.files);
   },
   true,
 );
 
 /** @param {string} channel @param {unknown} [payload] */
 async function invoke(channel, payload) {
-  if (!IPC_CHANNELS.includes(channel)) {
+  if (!enabledChannels.includes(channel)) {
     throw new Error(`Blocked IPC channel: ${channel}`);
   }
   const request = { origin: window.location.origin, channel, payload };
@@ -89,8 +134,25 @@ async function invoke(channel, payload) {
 }
 
 contextBridge.exposeInMainWorld('joyDesktop', {
-  channels: IPC_CHANNELS,
+  channels: enabledChannels,
   invoke,
+  beginVoiceoverMicrophoneAccess() {
+    if (process.isMainFrame !== true || !voiceoverClick)
+      throw new Error('Microphone access requires a trusted recorder action');
+    voiceoverClick = false;
+    const result = ipcRenderer.sendSync('joy-desktop-voiceover-permission', { action: 'begin' });
+    if (!result || result.ok !== true || typeof result.grant !== 'string' || !result.grant)
+      throw new Error('Microphone access is unavailable in this window');
+    return result.grant;
+  },
+  endVoiceoverMicrophoneAccess(id) {
+    if (typeof id !== 'string' || !id) return;
+    try {
+      ipcRenderer.sendSync('joy-desktop-voiceover-permission', { action: 'cancel', id });
+    } catch {
+      // Main also revokes on navigation, renderer exit, and grant expiry.
+    }
+  },
   profileSettings(request) {
     const result = ipcRenderer.sendSync('joy-desktop-profile-settings', request);
     if (!result || result.ok !== true) {
@@ -105,6 +167,16 @@ contextBridge.exposeInMainWorld('joyDesktop', {
     }
     return result.data;
   },
+  claimFreshAgentPolicy() {
+    if (process.isMainFrame !== true) return false;
+    let state = 'unknown';
+    try {
+      state = window.localStorage.getItem('joy-media.agent-policy.v2') === null &&
+        window.localStorage.getItem('joy-media.agent-settings.v1') === null ? 'absent' : 'existing';
+    } catch { /* An unreadable policy is never fresh authority. */ }
+    try { return ipcRenderer.sendSync('joy-desktop-fresh-agent-policy', state) === true; }
+    catch { return false; }
+  },
   async importDroppedFiles(files) {
     if (!Array.isArray(files) || files.length > 512) {
       throw new Error('Dropped media list is invalid');
@@ -117,7 +189,7 @@ contextBridge.exposeInMainWorld('joyDesktop', {
       Date.now() >= drop.expiresAt ||
       !sameDroppedFiles(drop.entries, entries)
     ) {
-      throw new Error('Dropped files must come from the current trusted drop event');
+      throw new Error('Dropped files must come from the current trusted drop or file-picker event');
     }
     const result = await ipcRenderer.invoke(DROP_FILES_ENDPOINT, entries);
     if (!result || result.ok !== true) {

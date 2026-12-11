@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "joy-media-local": {
+      "command": "node",
+      "args": ["./apps/cli/bin/joy-media.mjs", "mcp"]
+    }
+  }
+}

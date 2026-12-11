@@ -1,7 +1,9 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
+import { assertLegacyProjectAdmission, ProjectFolderLegacyAdmissionError } from './project-folder-admission.js';
 import { SqliteProjectFolderCatalog } from './project-folder-catalog.js';
 
 const binding = { version: 1 as const, scheme: 'win32-ntfs-dev-ino' as const, root: {dev:'1',ino:'2',birthtimeNs:'11'}, assets: {dev:'1',ino:'3',birthtimeNs:'12'}, database: {dev:'1',ino:'4',birthtimeNs:'13'}, anchor: {dev:'1',ino:'5',birthtimeNs:'14'} };
@@ -134,4 +136,146 @@ it('distinguishes seed-only and incomplete creation from an unbound legacy ID', 
     expect(catalog.completeCreate(intent, 'r1', binding)).toBe(true);
     expect(catalog.projectDisposition('pending')).toMatchObject({ kind: 'bound', record: { projectId: 'pending', binding } });
   } finally { catalog.close(); }
+});
+
+it('preserves PORT-02 migration_intent provenance across trash/restore, blocks legacy admission & duplicate create while trashed, and relocates library index atomically', () => {
+  const root = mkdtempSync(join(tmpdir(), 'joy-folder-trash-batch-a-'));
+  roots.push(root);
+  const dbPath = join(root, 'catalog.sqlite');
+  const catalog = new SqliteProjectFolderCatalog(dbPath);
+  const projectId = 'migrated-proj-1';
+  const origRoot = join(root, 'orig.joyproj');
+  const trashedRoot = join(root, '.joy-trash', 'trash-1', 'orig.joyproj');
+  const restoredRoot = join(root, 'restored-collided.joyproj');
+  const newBinding = {
+    ...binding,
+    root: { dev: '1', ino: '22', birthtimeNs: '21' },
+    database: { dev: '1', ino: '44', birthtimeNs: '41' },
+  };
+  try {
+    const intent = {
+      projectId,
+      operationId: 'op-mig-1',
+      ownerToken: 'owner-tok-1',
+      sourceIdentity: 'legacy-db-id-1',
+      backupDigest: 'e'.repeat(64),
+      root: origRoot,
+    };
+    expect(catalog.reserveMigration(intent)).toBe('reserved');
+    expect(catalog.advanceMigration(intent, 'fenced')).toBe(true);
+    expect(catalog.advanceMigration(intent, 'bound', binding)).toBe(true);
+    expect(catalog.completeMigration(intent, binding)).toBe(true);
+
+    catalog.upsertLibraryIndex({
+      projectId,
+      folderRoot: origRoot,
+      title: 'Migrated Project',
+      revision: 'rev-1',
+      updatedAt: '2026-12-09T10:00:00.000Z',
+      coverAssetId: null,
+      coverSha256: null,
+      coverRelativePath: null,
+      lifecycleState: 'active',
+      binding,
+    });
+
+    // Single-transaction relocate + libraryIndexUpdate
+    const movedRoot = join(root, 'moved.joyproj');
+    expect(
+      catalog.relocate({
+        projectId,
+        expectedOldRoot: origRoot,
+        expectedOldBinding: binding,
+        newRoot: movedRoot,
+        newBinding,
+        libraryIndexUpdate: { title: 'Moved Title', revision: 'rev-2', updatedAt: '2026-12-09T11:00:00.000Z' },
+      }),
+    ).toEqual({ kind: 'relocated' });
+    expect(catalog.listLibraryIndex()[0]).toMatchObject({
+      folderRoot: movedRoot,
+      title: 'Moved Title',
+      revision: 'rev-2',
+    });
+
+    // Trash migrated project -> captures migration_intent_json & clears live locators
+    expect(
+      catalog.recordTrash({
+        trashId: 'trash-1',
+        projectId,
+        originalRoot: movedRoot,
+        trashedRoot,
+        manifestSha256: 'a'.repeat(64),
+        trashedAt: '2026-12-09T12:00:00.000Z',
+        receiptJson: '{"trashId":"trash-1"}',
+      }),
+    ).toEqual({ kind: 'recorded' });
+
+    expect(catalog.projectDisposition(projectId)).toEqual({
+      kind: 'trashed',
+      trashId: 'trash-1',
+      originalRoot: movedRoot,
+      trashedRoot,
+    });
+    expect(catalog.register({ projectId, root: join(root, 'new.joyproj'), binding })).toEqual({ kind: 'conflict' });
+    expect(catalog.reserveCreateSeed(projectId, 'a'.repeat(64), 'b'.repeat(64))).toEqual({ kind: 'conflict' });
+    expect(
+      catalog.reserveCreate({
+        projectId,
+        requestKeyDigest: 'a'.repeat(64),
+        operationDigest: 'b'.repeat(64),
+        token: 'tok',
+        root: join(root, 'new.joyproj'),
+      }),
+    ).toBe('conflict');
+    expect(
+      catalog.reserveMigration({
+        ...intent,
+        operationId: 'op-mig-2',
+        root: join(root, 'new.joyproj'),
+      }),
+    ).toBe('conflict');
+
+    // Legacy admission must also reject trashed projectId while in trash!
+    const rawDb = new DatabaseSync(dbPath);
+    try {
+      rawDb.exec('BEGIN IMMEDIATE');
+      expect(() => assertLegacyProjectAdmission(rawDb, projectId)).toThrow(ProjectFolderLegacyAdmissionError);
+      rawDb.exec('ROLLBACK');
+    } finally {
+      rawDb.close();
+    }
+
+    // Restore to non-clobbering path -> restores PORT-02 migration_intent provenance with updated folder_root/binding
+    expect(
+      catalog.restoreTrash(
+        'trash-1',
+        { projectId, root: restoredRoot, binding },
+        {
+          projectId,
+          folderRoot: restoredRoot,
+          title: 'Moved Title',
+          revision: 'rev-2',
+          updatedAt: '2026-12-09T13:00:00.000Z',
+          coverAssetId: null,
+          coverSha256: null,
+          coverRelativePath: null,
+          lifecycleState: 'active',
+          binding,
+        },
+      ),
+    ).toEqual({ kind: 'restored' });
+    expect(catalog.projectDisposition(projectId)).toMatchObject({ kind: 'bound', record: { root: restoredRoot } });
+    expect(catalog.getMigrationIntentRecord(projectId)).toMatchObject({
+      projectId,
+      operationId: 'op-mig-1',
+      ownerToken: 'owner-tok-1',
+      sourceIdentity: 'legacy-db-id-1',
+      backupDigest: 'e'.repeat(64),
+      root: restoredRoot,
+      phase: 'published',
+      binding,
+    });
+  } finally {
+    catalog.close();
+  }
 });

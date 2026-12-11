@@ -71,7 +71,7 @@ export type {
   CaptionImportOptions,
   CaptionImportResult,
 } from './interchange.js';
-export { formatSrt, formatWebVtt, parseSrt, parseWebVtt } from './interchange.js';
+export { formatAss, formatSrt, formatWebVtt, parseSrt, parseWebVtt } from './interchange.js';
 
 export type { CaptionLine, CaptionTemplate, TemplatedCaptionLayoutOptions } from './styling.js';
 export {
@@ -162,7 +162,12 @@ export interface CaptionCue {
   readonly segment: CaptionSegmentV1;
   /** Document-local time (clip-relative) that produced this cue. */
   readonly documentTimeUs: TimeUs;
+  /** Resolved appearance from the persisted style and active property animations. */
   readonly style?: CaptionClipStyleV2;
+  /** Persisted clip-level style before animation sampling. */
+  readonly clipStyle?: CaptionClipStyleV2;
+  /** Only properties animated for this clip, so templates remain the base style. */
+  readonly animatedStyle?: Partial<CaptionClipStyleV2>;
 }
 
 /**
@@ -190,6 +195,16 @@ export function captionCuesAt(
       const document = captionDocuments[clip.captionDocumentId];
       if (document === undefined) continue;
       const documentTimeUs = timeUs - clip.startUs;
+      const animatedStyle =
+        animations === undefined
+          ? undefined
+          : resolveCaptionClipAnimationStyleAtTime(clip.id, documentTimeUs, animations);
+      const hasAnimatedStyle =
+        animatedStyle !== undefined && Object.keys(animatedStyle).length > 0;
+      const style =
+        clip.style === undefined && !hasAnimatedStyle
+          ? undefined
+          : { ...(clip.style ?? IDENTITY_CAPTION_CLIP_STYLE), ...animatedStyle };
       for (const segment of activeCaptionSegments(document, documentTimeUs)) {
         cues.push({
           clipId: clip.id,
@@ -197,16 +212,9 @@ export function captionCuesAt(
           document,
           segment,
           documentTimeUs,
-          ...(clip.style === undefined && animations === undefined
-            ? {}
-            : {
-                style: resolveCaptionClipStyleAtTime(
-                  clip.id,
-                  clip.style,
-                  documentTimeUs,
-                  animations,
-                ),
-              }),
+          ...(style === undefined ? {} : { style }),
+          ...(clip.style === undefined ? {} : { clipStyle: clip.style }),
+          ...(hasAnimatedStyle ? { animatedStyle } : {}),
         });
       }
     }
@@ -222,7 +230,17 @@ export function resolveCaptionClipStyleAtTime(
 ): CaptionClipStyleV2 {
   const base = style ?? IDENTITY_CAPTION_CLIP_STYLE;
   if (animations === undefined) return base;
-  const next = { ...base };
+  const animatedStyle = resolveCaptionClipAnimationStyleAtTime(clipId, timeUs, animations);
+  return { ...base, ...animatedStyle };
+}
+
+function resolveCaptionClipAnimationStyleAtTime(
+  clipId: string,
+  timeUs: TimeUs,
+  animations: NormalizedPropertyAnimationsV2 | undefined,
+): Partial<CaptionClipStyleV2> {
+  const animatedStyle: { -readonly [K in keyof CaptionClipStyleV2]?: CaptionClipStyleV2[K] } = {};
+  if (animations === undefined) return animatedStyle;
   for (const propertyId of [
     'positionX',
     'positionY',
@@ -245,7 +263,7 @@ export function resolveCaptionClipStyleAtTime(
     if (animation?.value.kind !== 'scalar') continue;
     try {
       const value = sampleAnimationValue(animation.value, timeUs);
-      if (typeof value === 'number' && Number.isFinite(value)) next[propertyId] = value;
+      if (typeof value === 'number' && Number.isFinite(value)) animatedStyle[propertyId] = value;
     } catch {
       // Invalid persisted animation data is ignored; static style remains safe.
     }
@@ -271,19 +289,19 @@ export function resolveCaptionClipStyleAtTime(
       const value = sampleAnimationValue(animation.value, timeUs);
       if (typeof value === 'string') {
         if (propertyId === 'align' && (value === 'start' || value === 'center' || value === 'end'))
-          next.align = value;
+          animatedStyle.align = value;
         else if (value.length > 0) {
-          if (propertyId === 'textColor') next.textColor = value;
-          else if (propertyId === 'plateColor') next.plateColor = value;
-          else if (propertyId === 'highlightColor') next.highlightColor = value;
-          else if (propertyId === 'templateId') next.templateId = value;
+          if (propertyId === 'textColor') animatedStyle.textColor = value;
+          else if (propertyId === 'plateColor') animatedStyle.plateColor = value;
+          else if (propertyId === 'highlightColor') animatedStyle.highlightColor = value;
+          else if (propertyId === 'templateId') animatedStyle.templateId = value;
         }
       }
     } catch {
       // Invalid persisted animation data is ignored; static style remains safe.
     }
   }
-  return next;
+  return animatedStyle;
 }
 
 export interface CaptionLayoutOptions {

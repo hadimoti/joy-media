@@ -216,7 +216,7 @@ export class LocalProjectPersistence<P, T> {
       const revision = this.latestRevision(projectId) + 1;
       this.store.writeTransaction(projectId, {
         payload: transaction,
-        checksum: checksum(transaction),
+        checksum: legacyPersistenceChecksum(transaction),
         revision,
       });
       if (revision % this.snapshotEvery === 0) {
@@ -242,7 +242,7 @@ export class LocalProjectPersistence<P, T> {
       throw new PersistenceError('PERSISTENCE_NOT_FOUND', `project "${projectId}" not found`);
 
     const verified = snapshots.find((candidate) => {
-      if (checksum(candidate.payload) !== candidate.checksum) {
+      if (legacyPersistenceChecksum(candidate.payload) !== candidate.checksum) {
         warnings.push(`ignored snapshot revision ${candidate.revision}: checksum failed`);
         return false;
       }
@@ -269,7 +269,7 @@ export class LocalProjectPersistence<P, T> {
     for (const entry of this.store
       .transactions(projectId)
       .filter((transaction) => transaction.revision > revision)) {
-      if (checksum(entry.payload) !== entry.checksum) {
+      if (legacyPersistenceChecksum(entry.payload) !== entry.checksum) {
         warnings.push(`stopped before revision ${entry.revision}: transaction checksum failed`);
         break;
       }
@@ -335,11 +335,11 @@ export class ProjectLockManager {
 }
 
 function snapshot<P>(project: P, revision: number, schemaVersion: number): StoredSnapshot<P> {
-  return { payload: project, checksum: checksum(project), revision, schemaVersion };
+  return { payload: project, checksum: legacyPersistenceChecksum(project), revision, schemaVersion };
 }
 
-/** Stable enough for versioned JSON contracts; cryptographic integrity arrives with storage encryption. */
-function checksum(value: unknown): string {
+/** @internal Legacy FNV-1a over JSON.stringify UTF-16 code units, not a cryptographic digest. */
+export function legacyPersistenceChecksum(value: unknown): string {
   const text = JSON.stringify(value);
   let hash = 0x811c9dc5;
   for (let index = 0; index < text.length; index++) {

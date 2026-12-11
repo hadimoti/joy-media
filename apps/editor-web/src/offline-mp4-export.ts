@@ -18,6 +18,7 @@ import {
   VideoSampleSource,
 } from 'mediabunny';
 import type { VideoEncodingConfig } from 'mediabunny';
+import { exportFrameRate } from '@joy-media/job-protocol';
 import {
   isAbandonedExportStage,
   createCanvasExportVideoFrame,
@@ -522,6 +523,7 @@ export async function exportOfflineMp4(
 ): Promise<BrowserExportResult> {
   const { manifest, frameCount } = source;
   const { width, height, frameRate } = manifest;
+  const exactRate = manifest.frameRateRational === undefined ? undefined : exportFrameRate(manifest.frameRateRational, frameRate);
   if (!Number.isSafeInteger(frameCount) || frameCount < 1)
     throw new RangeError('frameCount must be a positive integer');
   if (!Number.isSafeInteger(width) || width < 1)
@@ -602,16 +604,17 @@ export async function exportOfflineMp4(
       throwIfAborted(signal);
       await source.paintFrame(index);
       throwIfAborted(signal);
+      const time = exactRate === undefined ? index / frameRate : (index * exactRate.den) / exactRate.num;
       const frame = createCanvasExportVideoFrame(
         source.canvas,
         {
-          timestamp: Math.round((index / frameRate) * 1_000_000),
+          timestamp: Math.round(time * 1_000_000),
           duration: Math.round(frameDuration * 1_000_000),
         },
         VideoFrameCtor,
       );
       const sample = new VideoSampleCtor(frame, {
-        timestamp: index / frameRate,
+        timestamp: time,
         duration: frameDuration,
       });
       const addAndClose = videoSource.add(sample).finally(() => sample.close());
@@ -619,7 +622,7 @@ export async function exportOfflineMp4(
       throwIfAborted(signal);
       source.onProgress?.(index + 1, frameCount);
       if (source.audio !== undefined)
-        await raceAbort(source.audio.feedUntil((index + 1) / frameRate), abortPromise, inFlight);
+        await raceAbort(source.audio.feedUntil(exactRate === undefined ? (index + 1) / frameRate : ((index + 1) * exactRate.den) / exactRate.num), abortPromise, inFlight);
       throwIfAborted(signal);
     }
 

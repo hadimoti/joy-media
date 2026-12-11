@@ -382,6 +382,8 @@ export interface JobOrchestrator {
   ): void;
   fail(workerId: string, jobId: string, leaseToken: string, error: string): void;
   requestCancel(jobId: string): CancelResult;
+  shutdownActiveJobs(reason?: string): readonly DispatchJob[];
+  recoverInterrupted(reason?: string): readonly DispatchJob[];
   expireLeases(): number;
   get(jobId: string): DispatchJob | undefined;
 }
@@ -471,6 +473,23 @@ export function createJobOrchestrator(options: JobOrchestratorOptions): JobOrche
       leaseExpiresAt: undefined,
       updatedAt: now(),
     });
+  }
+
+  function terminateActiveJobs(reason: string): readonly DispatchJob[] {
+    const terminated = store.transaction(() => {
+      const active = store.activeJobs?.() ?? [];
+      const resolvedReason = reason.slice(0, MAX_ERROR_LENGTH);
+      const results: DispatchJob[] = [];
+      for (const job of active) {
+        const patch = job.jobType.startsWith('speech.') ? { derivative: undefined } : {};
+        finish(job, 'cancelled', resolvedReason, patch);
+        const updated = store.get(job.id);
+        if (updated !== undefined) results.push(updated);
+      }
+      return results;
+    });
+    retrySpeechDerivativeCleanup();
+    return terminated;
   }
 
   return {
@@ -762,6 +781,14 @@ export function createJobOrchestrator(options: JobOrchestratorOptions): JobOrche
       const expiredCount = store.transaction(expireLeasesWithin);
       retrySpeechDerivativeCleanup();
       return expiredCount;
+    },
+
+    shutdownActiveJobs(reason = 'INTERRUPTED: graceful shutdown') {
+      return terminateActiveJobs(reason);
+    },
+
+    recoverInterrupted(reason = 'INTERRUPTED: recovered after restart') {
+      return terminateActiveJobs(reason);
     },
 
     get(jobId) {

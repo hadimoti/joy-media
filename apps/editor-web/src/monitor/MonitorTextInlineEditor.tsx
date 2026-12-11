@@ -203,8 +203,10 @@ export function MonitorTextInlineEditor({
   overlay,
   view,
   controller,
+  projectFontFamilies,
 }: {
   readonly object: VisualObjectV1;
+  readonly projectFontFamilies?: ReadonlySet<string>;
   readonly overlay: MonitorOverlay;
   readonly view: MonitorViewState;
   readonly controller: MonitorTextDraftController;
@@ -249,7 +251,9 @@ export function MonitorTextInlineEditor({
         border: '2px solid var(--joy-accent)',
         borderRadius: '2px',
         color: fill,
-        fontFamily: resolveContentFontFamily(font.fontFamily),
+        fontFamily: projectFontFamilies?.has(font.fontFamily)
+          ? font.fontFamily
+          : resolveContentFontFamily(font.fontFamily),
         fontSize: `${font.fontSizePx}px`,
         fontWeight: font.fontWeight,
         fontStyle: font.italic ? 'italic' : 'normal',

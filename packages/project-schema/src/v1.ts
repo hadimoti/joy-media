@@ -1,6 +1,6 @@
 /** Production-facing v1 project document subset (WP-01.1). */
 
-import type { CompositionId, ProjectDiagnostic, TimelineTrackFamily, TrackId } from './model.js';
+import type { CompositionId, ProjectDiagnostic, TimelineLinkGroup, TimelineTrackFamily, TrackId, VideoClip } from './model.js';
 import type { Rational, TimeUs } from './time.js';
 import { clipTimeRange, rational } from './time.js';
 import { isValidPlaybackRate, MAX_PLAYBACK_RATE, MIN_PLAYBACK_RATE } from './model.js';
@@ -15,6 +15,50 @@ import type { UniversalTimelineDocument } from './universal-timeline.js';
 import { validateUniversalTimelineDocument } from './universal-timeline.js';
 import type { TimelineTrackDeckDocument } from './timeline-track-deck.js';
 import { validateTimelineTrackDeckDocument } from './timeline-track-deck.js';
+import { validateBipedRigsV1 } from './biped-rig.js';
+import type { BipedRigV1 } from './biped-rig.js';
+import {
+  isPortableSceneAssetPath,
+  isValidSceneId,
+  MALFORMED_UNICODE,
+  MAX_SCENE_MATERIALS,
+  MAX_SCENE_NODES,
+  resolveSceneAssetReference,
+  validateSceneAnimationsV1,
+  validateSceneClipV1,
+  validateSceneMaterialExtensions,
+  validateSceneMeshesV1,
+  validateSceneSkeletonsV1,
+  type SceneAnimationClipV1,
+  type SceneClipV1,
+  type SceneMaterialV1,
+  type SceneMeshGeometryV1,
+  type SceneSkeletonV1,
+  type SceneVector3,
+} from './scene-validators.js';
+export { isPortableSceneAssetPath, resolveSceneAssetReference };
+export type { SceneVector3 };
+import type {
+  SpatialCanvasDocumentV1,
+  StoryboardV1,
+} from './spatial-canvas.js';
+import { validateSpatialCanvasDocumentV1, validateStoryboardData } from './spatial-canvas.js';
+
+export type {
+  StoryboardCharacterAttributionV1,
+  StoryboardCharacterRefV1,
+  StoryboardCardV1,
+  StoryboardV1,
+  SpatialCanvasNodeKindV1,
+  SpatialCanvasEdgeRelationV1,
+  SpatialCanvasViewportV1,
+  SpatialCanvasTimeRefV1,
+  SpatialCanvasNodeV1,
+  SpatialCanvasGroupV1,
+  SpatialCanvasEdgeV1,
+  SpatialCanvasBoardV1,
+  SpatialCanvasDocumentV1,
+} from './spatial-canvas.js';
 
 export type EffectParamValue =
   | number
@@ -42,7 +86,19 @@ export interface JoyProjectV1 {
   readonly rootCompositionId: CompositionId;
   readonly settings: { readonly defaultLocale: string };
   readonly compositions: Readonly<Record<CompositionId, CompositionV1>>;
+  /** Preserved inert timeline link metadata; it does not enable linked edits. */
+  readonly linkGroups?: readonly TimelineLinkGroup[];
   readonly assets: Readonly<Record<string, AssetRecordV1>>;
+  readonly storyboard?: StoryboardV1;
+  readonly spatialCanvas?: SpatialCanvasDocumentV1;
+  /** Editable 3D scenes, independent of the evaluated frame render IR. */
+  readonly sceneDocuments?: Readonly<Record<string, SceneDocumentV1>>;
+  /** Live timeline SceneClip bindings referencing `sceneDocuments`. */
+  readonly sceneClips?: Readonly<Record<string, SceneClipV1>>;
+  /** Font declarations bind to a specific asset identity; they do not establish storage ownership. */
+  readonly projectFonts?: Readonly<
+    Record<string, { readonly assetId: string; readonly sha256: string }>
+  >;
   readonly variables: Readonly<Record<string, JsonValue>>;
   readonly markers: readonly MarkerV1[];
   /** Visual objects are first-class project data, addressed globally by id. */
@@ -345,6 +401,43 @@ export interface CaptionSpeakerV1 {
   readonly name: string;
 }
 
+/**
+ * Evidence captured when a transcript was placed. The asset record is metadata,
+ * not proof of the bytes read by the speech worker. It cannot authorize a trim.
+ * Snapshots remain in the document after later edits so staleness is detectable.
+ */
+export interface CaptionTranscriptSourceV1 {
+  readonly version: 1 | 2;
+  /** Version 2 records all current contiguous timeline fragments of the same source. */
+  readonly fragments?: readonly VideoClip[];
+  readonly sourceBytes: 'unverified';
+  /** Worker observation; independently verify the saved original before use. */
+  readonly workerSource?: { readonly version: 1; readonly jobId: string; readonly assetId: string; readonly sha256: string; readonly bytes: number };
+  readonly editorProjectId: string;
+  readonly timelineProjectId: string;
+  readonly visualProjectId: string;
+  readonly controlPlaneProjectId: string;
+  readonly compositionId: string;
+  readonly documentId: string;
+  readonly media: {
+    readonly trackId: string;
+    readonly clip: VideoClip;
+    readonly sourceEndUs: TimeUs;
+    readonly asset: Pick<AssetRecordV1, 'id' | 'kind' | 'sha256' | 'bytes' | 'originalIdentity'>;
+  };
+  readonly caption: {
+    readonly visualTrackId: string;
+    readonly timelineTrackId: string;
+    readonly visualClip: CaptionClipV1;
+    readonly timelineClip: VideoClip;
+  };
+  readonly language: string;
+  readonly speakers: readonly CaptionSpeakerV1[];
+  readonly sourceWords: Readonly<Record<string, CaptionWordV1>>;
+  readonly placedWords: Readonly<Record<string, CaptionWordV1>>;
+  readonly placedSegments: readonly CaptionSegmentV1[];
+}
+
 export interface CaptionDocumentV1 {
   readonly id: string;
   /** BCP-47 language tag, e.g. "fa-IR". */
@@ -357,6 +450,8 @@ export interface CaptionDocumentV1 {
   /** Style/animation registries land with WP-03.3; references stay stable now. */
   readonly styleRef?: string;
   readonly animationRef?: string;
+  /** Historical placement evidence; absent for captions without a known source. */
+  readonly transcriptSource?: CaptionTranscriptSourceV1;
   /** Normalized provider/model record; never provider-specific runtime data. */
   readonly provenance?: {
     readonly providerId: string;
@@ -446,6 +541,15 @@ export interface ProjectAudioBusV1 {
   readonly mute: boolean;
   readonly solo: boolean;
   readonly inputs: readonly string[];
+  readonly track?: { readonly compositionId: string; readonly trackId: string };
+  /** Persisted sample-peak limiter setting for the selected master bus. */
+  readonly masterLimiter?: {
+    readonly enabled: boolean;
+    /** Sample-peak ceiling in dBFS, from -120 through 0. */
+    readonly ceiling: number;
+    /** Non-negative whole microseconds. */
+    readonly releaseUs: number;
+  };
 }
 
 export interface ProjectAudioEffectV1 {
@@ -501,6 +605,104 @@ export type ExportPresetId =
 
 export type JsonValue =
   null | boolean | number | string | readonly JsonValue[] | { readonly [key: string]: JsonValue };
+
+export interface SceneNodeV1 {
+  readonly id: string;
+  readonly parentId: string | null;
+  readonly name: string;
+  readonly translation: SceneVector3;
+  readonly rotation: SceneVector3;
+  readonly scale: SceneVector3;
+  readonly model?: string;
+  readonly meshId?: string;
+  readonly materialId?: string;
+  readonly camera?: {
+    readonly verticalFovDeg: number;
+    readonly near: number;
+    readonly far: number;
+    readonly projection?: 'perspective' | 'orthographic';
+    readonly orthoHeight?: number;
+    readonly focalLengthMm?: number;
+    readonly sensorHeightMm?: number;
+    readonly target?: SceneVector3;
+  };
+  readonly light?: { readonly kind: 'ambient' | 'point' | 'directional'; readonly color: SceneVector3; readonly intensity: number };
+}
+export interface SceneDocumentV1 {
+  readonly version: 1;
+  readonly id: string;
+  readonly activeCameraNodeId?: string | null;
+  readonly nodes: Readonly<Record<string, SceneNodeV1>>;
+  readonly materials: Readonly<Record<string, SceneMaterialV1>>;
+  readonly meshes?: Readonly<Record<string, SceneMeshGeometryV1>>;
+  readonly rigs?: readonly BipedRigV1[];
+  readonly skeletons?: readonly SceneSkeletonV1[];
+  readonly animations?: readonly SceneAnimationClipV1[];
+}
+
+/** Validate known v1 fields without stripping unknown data; unsupported versions fail closed. */
+export function validateSceneDocumentV1(value: unknown): boolean {
+  if (!isRecord(value) || value.version !== 1 || !isValidSceneId(value.id) ||
+      !isRecord(value.nodes) || !isRecord(value.materials)) return false;
+  const nodeIds = Object.keys(value.nodes);
+  const materialIds = Object.keys(value.materials);
+  if (nodeIds.length > MAX_SCENE_NODES || materialIds.length > MAX_SCENE_MATERIALS) return false;
+  if (value.meshes !== undefined && !validateSceneMeshesV1(value.meshes)) return false;
+  const meshesRecord = isRecord(value.meshes) ? value.meshes : undefined;
+  const vector = (v: unknown): boolean => Array.isArray(v) && v.length === 3 &&
+    v.every((n: unknown) => typeof n === 'number' && Number.isFinite(n));
+  for (const id of nodeIds) {
+    const node = value.nodes[id];
+    if (!isValidSceneId(id) || !isRecord(node) || node.id !== id ||
+        !isNonEmptyString(node.name) || MALFORMED_UNICODE.test(node.name) || (node.parentId !== null &&
+        (typeof node.parentId !== 'string' || !Object.hasOwn(value.nodes, node.parentId))) ||
+        !vector(node.translation) || !vector(node.rotation) || !vector(node.scale) ||
+        (node.model !== undefined && (!isPortableSceneAssetPath(node.model) || !/\.(gltf|glb)$/i.test(node.model))) ||
+        (node.meshId !== undefined && (typeof node.meshId !== 'string' || meshesRecord === undefined || !Object.hasOwn(meshesRecord, node.meshId))) ||
+        (node.materialId !== undefined && (typeof node.materialId !== 'string' || !Object.hasOwn(value.materials, node.materialId)))) return false;
+    if (node.camera !== undefined && (!isRecord(node.camera) ||
+        typeof node.camera.verticalFovDeg !== 'number' || !Number.isFinite(node.camera.verticalFovDeg) ||
+        node.camera.verticalFovDeg <= 0 || node.camera.verticalFovDeg >= 180 ||
+        typeof node.camera.near !== 'number' || !Number.isFinite(node.camera.near) || node.camera.near <= 0 ||
+        typeof node.camera.far !== 'number' || !Number.isFinite(node.camera.far) || node.camera.far <= node.camera.near ||
+        (node.camera.projection !== undefined && node.camera.projection !== 'perspective' && node.camera.projection !== 'orthographic') ||
+        (node.camera.orthoHeight !== undefined && (typeof node.camera.orthoHeight !== 'number' || !Number.isFinite(node.camera.orthoHeight) || node.camera.orthoHeight <= 0)) ||
+        (node.camera.focalLengthMm !== undefined && (typeof node.camera.focalLengthMm !== 'number' || !Number.isFinite(node.camera.focalLengthMm) || node.camera.focalLengthMm <= 0)) ||
+        (node.camera.sensorHeightMm !== undefined && (typeof node.camera.sensorHeightMm !== 'number' || !Number.isFinite(node.camera.sensorHeightMm) || node.camera.sensorHeightMm <= 0)) ||
+        (node.camera.target !== undefined && !vector(node.camera.target)))) return false;
+    if (node.light !== undefined && (!isRecord(node.light) ||
+        !['ambient', 'point', 'directional'].includes(String(node.light.kind)) || !vector(node.light.color) ||
+        typeof node.light.intensity !== 'number' || !Number.isFinite(node.light.intensity) || node.light.intensity < 0)) return false;
+  }
+  if (value.activeCameraNodeId !== undefined && value.activeCameraNodeId !== null) {
+    if (typeof value.activeCameraNodeId !== 'string' || !Object.hasOwn(value.nodes, value.activeCameraNodeId)) {
+      return false;
+    }
+    const camNode = value.nodes[value.activeCameraNodeId];
+    if (!isRecord(camNode) || camNode.camera === undefined) return false;
+  }
+  // Every node is fully checked above; mark completed paths so each edge is visited once.
+  const completed = new Set<string>();
+  for (const id of nodeIds) {
+    const path = new Set<string>();
+    let current: string | null = id;
+    while (current !== null && !completed.has(current)) {
+      if (path.has(current)) return false;
+      path.add(current);
+      current = (value.nodes[current] as { parentId: string | null }).parentId;
+    }
+    for (const visited of path) completed.add(visited);
+  }
+  for (const id of materialIds) {
+    const material = value.materials[id];
+    if (!isValidSceneId(id) || !isRecord(material) || !vector(material.color) ||
+        !validateSceneMaterialExtensions(material)) return false;
+  }
+  if (value.rigs !== undefined && !validateBipedRigsV1(value.rigs, value.nodes)) return false;
+  if (value.skeletons !== undefined && !validateSceneSkeletonsV1(value.skeletons, value.nodes)) return false;
+  if (value.animations !== undefined && !validateSceneAnimationsV1(value.animations, value.nodes, value.rigs, value.skeletons)) return false;
+  return true;
+}
 
 /** Runtime diagnostics for untrusted JSON; this boundary is intentionally dependency-free. */
 export function validateJoyProjectV1(value: unknown): ProjectDiagnostic[] {
@@ -565,6 +767,112 @@ export function validateJoyProjectV1(value: unknown): ProjectDiagnostic[] {
     for (const [assetId, asset] of Object.entries(value.assets))
       validateAsset(asset, `assets.${assetId}`, assetId, diagnostics);
   }
+  if (value.storyboard !== undefined) {
+    diagnostics.push(...validateStoryboardData(value.storyboard, value.assets, 'storyboard'));
+  }
+  if (value.spatialCanvas !== undefined) {
+    diagnostics.push(
+      ...validateSpatialCanvasDocumentV1(value.spatialCanvas, value.assets, 'spatialCanvas'),
+    );
+  }
+  const projectFontFamilies = new Set<string>();
+  if (value.projectFonts !== undefined) {
+    if (!isRecord(value.projectFonts)) {
+      diagnostics.push(
+        diagnostic(
+          'PROJECT_SCHEMA_V1_PROJECT_FONT',
+          'projectFonts must be an object',
+          'projectFonts',
+        ),
+      );
+    } else {
+      for (const [fontId, font] of Object.entries(value.projectFonts)) {
+        const asset =
+          isRecord(font) &&
+          typeof font.assetId === 'string' &&
+          isRecord(value.assets) &&
+          Object.hasOwn(value.assets, font.assetId)
+            ? value.assets[font.assetId]
+            : undefined;
+        if (
+          !isNonEmptyString(fontId) ||
+          !isRecord(font) ||
+          !isJsonValue(font) ||
+          (Object.hasOwn(font, 'url') && font.url !== undefined) ||
+          !isNonEmptyString(font.assetId) ||
+          typeof font.sha256 !== 'string' ||
+          !/^[a-f0-9]{64}$/.test(font.sha256) ||
+          !isRecord(asset) ||
+          asset.id !== font.assetId ||
+          asset.kind !== 'other' ||
+          asset.sha256 !== font.sha256 ||
+          !Number.isSafeInteger(asset.bytes) ||
+          Number(asset.bytes) < 12 ||
+          Number(asset.bytes) > 20 * 1024 * 1024 ||
+          isUnresolvedImportAssetId(font.assetId) ||
+          asset.originalIdentity !== undefined ||
+          !isRecord(asset.descriptor) ||
+          !['font/ttf', 'font/otf', 'font/woff', 'font/woff2'].includes(
+            String(asset.descriptor.mimeType),
+          )
+        ) {
+          diagnostics.push(
+            diagnostic(
+              'PROJECT_SCHEMA_V1_PROJECT_FONT',
+              'font must reference an identified, bounded font asset',
+              `projectFonts.${fontId}`,
+            ),
+          );
+        } else {
+          projectFontFamilies.add(`joy-project-${font.sha256}`);
+        }
+      }
+    }
+  }
+  // Older documents need not contain audio or a limiter. Validate only the
+  // optional limiter here; existing audio graphs retain their legacy handling.
+  if (isRecord(value.audio) && Array.isArray(value.audio.buses)) {
+    value.audio.buses.forEach((bus: unknown, index: number) => {
+      if (!isRecord(bus)) return;
+      if (bus.track !== undefined && (!isRecord(bus.track) || !isNonEmptyString(bus.track.compositionId) || !isNonEmptyString(bus.track.trackId))) {
+        diagnostics.push(diagnostic('PROJECT_SCHEMA_V1_AUDIO_TRACK', 'track binding must contain non-empty composition and track ids', `audio.buses.${index}.track`));
+      }
+      if (bus.masterLimiter === undefined) return;
+      const limiter = bus.masterLimiter;
+      const path = `audio.buses.${index}.masterLimiter`;
+      if (!isRecord(limiter)) {
+        diagnostics.push(
+          diagnostic('PROJECT_SCHEMA_V1_MASTER_LIMITER', 'master limiter must be an object', path),
+        );
+        return;
+      }
+      if (typeof limiter.enabled !== 'boolean')
+        diagnostics.push(
+          diagnostic('PROJECT_SCHEMA_V1_MASTER_LIMITER', 'enabled must be a boolean', `${path}.enabled`),
+        );
+      if (
+        typeof limiter.ceiling !== 'number' ||
+        !Number.isFinite(limiter.ceiling) ||
+        limiter.ceiling < -120 ||
+        limiter.ceiling > 0
+      )
+        diagnostics.push(
+          diagnostic(
+            'PROJECT_SCHEMA_V1_MASTER_LIMITER',
+            'ceiling must be finite and between -120 and 0 dBFS',
+            `${path}.ceiling`,
+          ),
+        );
+      if (!Number.isSafeInteger(limiter.releaseUs) || Number(limiter.releaseUs) < 0)
+        diagnostics.push(
+          diagnostic(
+            'PROJECT_SCHEMA_V1_MASTER_LIMITER',
+            'releaseUs must be a non-negative safe integer',
+            `${path}.releaseUs`,
+          ),
+        );
+    });
+  }
   if (value.colorGrade !== undefined)
     validateColorGrade(value.colorGrade, 'colorGrade', diagnostics);
   if (value.clipColorGrades !== undefined) {
@@ -599,7 +907,7 @@ export function validateJoyProjectV1(value: unknown): ProjectDiagnostic[] {
     );
   else {
     for (const [objectId, object] of Object.entries(value.visualObjects))
-      validateVisualObject(object, `visualObjects.${objectId}`, diagnostics);
+      validateVisualObject(object, `visualObjects.${objectId}`, diagnostics, projectFontFamilies);
     validateObjectParenting(value.visualObjects, diagnostics);
     if (isRecord(value.compositions))
       validateActiveCameras(value.compositions, value.visualObjects, diagnostics);
@@ -620,6 +928,26 @@ export function validateJoyProjectV1(value: unknown): ProjectDiagnostic[] {
     diagnostics.push(
       diagnostic('PROJECT_SCHEMA_V1_PLUGIN_DATA', 'pluginData must be an object', 'pluginData'),
     );
+  if (value.sceneDocuments !== undefined) {
+    if (!isRecord(value.sceneDocuments) || Object.entries(value.sceneDocuments).some(
+      ([id, scene]) => !validateSceneDocumentV1(scene) || !isRecord(scene) || scene.id !== id,
+    )) diagnostics.push(diagnostic('PROJECT_SCHEMA_V1_SCENES', 'scene documents must be valid v1 scenes keyed by id', 'sceneDocuments'));
+  }
+  if (value.sceneClips !== undefined) {
+    const sceneDocs = isRecord(value.sceneDocuments) ? value.sceneDocuments : undefined;
+    if (
+      !isRecord(value.sceneClips) ||
+      Object.entries(value.sceneClips).some(([id, clip]) => !validateSceneClipV1(clip, id, sceneDocs))
+    ) {
+      diagnostics.push(
+        diagnostic(
+          'PROJECT_SCHEMA_V1_SCENE_CLIPS',
+          'sceneClips must be valid v1 scene clips referencing valid sceneDocuments',
+          'sceneClips',
+        ),
+      );
+    }
+  }
   if (value.universalTimeline !== undefined) {
     diagnostics.push(...validateUniversalTimelineDocument(value.universalTimeline));
   }
@@ -862,8 +1190,8 @@ function validateAsset(
   if (
     value.originalIdentity !== undefined &&
     (!isRecord(value.originalIdentity) ||
+      !isJsonValue(value.originalIdentity) ||
       value.originalIdentity.state !== 'unresolved-import' ||
-      Object.keys(value.originalIdentity).length !== 1 ||
       !isUnresolvedImportAssetId(assetId))
   ) {
     diagnostics.push(
@@ -969,6 +1297,14 @@ function validateCaptionDocument(
         'PROJECT_SCHEMA_V1_CAPTION_DOCUMENT',
         'caption direction must be ltr, rtl, or auto',
         path,
+      ),
+    );
+  if (value.transcriptSource !== undefined && !isCaptionTranscriptSourceV1(value.transcriptSource))
+    diagnostics.push(
+      diagnostic(
+        'PROJECT_SCHEMA_V1_CAPTION_TRANSCRIPT_SOURCE',
+        'transcript source evidence is malformed',
+        `${path}.transcriptSource`,
       ),
     );
   const speakerIds = new Set<string>();
@@ -1091,6 +1427,130 @@ function validateCaptionDocument(
   }
 }
 
+/** Structural validation only: historical evidence may legitimately be stale. */
+export function isCaptionTranscriptSourceV1(value: unknown): value is CaptionTranscriptSourceV1 {
+  if (!isRecord(value) || !isJsonValue(value) || (value.version !== 1 && value.version !== 2) || value.sourceBytes !== 'unverified') return false;
+  if ((value.version === 1 && value.fragments !== undefined) ||
+      (value.version === 2 && (!Array.isArray(value.fragments) || value.fragments.length < 1 || value.fragments.length > 256))) return false;
+  if (![value.editorProjectId, value.timelineProjectId, value.visualProjectId, value.controlPlaneProjectId, value.compositionId, value.documentId, value.language].every(isNonEmptyString)) return false;
+  if (value.workerSource !== undefined) {
+    const source = value.workerSource;
+    if (!isRecord(source) || source.version !== 1 || !isNonEmptyString(source.jobId) ||
+        !isNonEmptyString(source.assetId) || typeof source.sha256 !== 'string' ||
+        !/^[a-f0-9]{64}$/.test(source.sha256) || !isPositiveInteger(source.bytes)) return false;
+  }
+  if (!isRecord(value.media) || !isRecord(value.caption)) return false;
+  const { media, caption } = value;
+  if (!isNonEmptyString(media.trackId) || !isRecord(media.clip) || !isRecord(media.asset)) return false;
+  if (!isNonEmptyString(caption.visualTrackId) || !isNonEmptyString(caption.timelineTrackId) ||
+      !isRecord(caption.visualClip) || !isRecord(caption.timelineClip)) return false;
+  const clip = media.clip;
+  const visualClip = caption.visualClip;
+  const timelineClip = caption.timelineClip;
+  const asset = media.asset;
+  const rate = clip.playbackRate === undefined ? 1 : clip.playbackRate;
+  if (clip.kind !== 'video' || !isNonEmptyString(clip.id) || !isNonEmptyString(clip.assetId) ||
+      !isNonNegativeSafeInteger(clip.startUs) || !isPositiveInteger(clip.durationUs) ||
+      !isNonNegativeSafeInteger(clip.sourceInUs) || typeof rate !== 'number' || !isValidPlaybackRate(rate) || rate === 0 ||
+      clip.reversed === true || (clip.reversed !== undefined && clip.reversed !== false) || clip.timeRemap !== undefined ||
+      !isPositiveInteger(media.sourceEndUs) || media.sourceEndUs !== Math.round(clip.sourceInUs + clip.durationUs * rate) ||
+      media.sourceEndUs <= clip.sourceInUs || !Number.isSafeInteger(clip.startUs + clip.durationUs)) return false;
+  if ((value.workerSource !== undefined && (value.workerSource as { assetId: string }).assetId !== clip.assetId) ||
+      asset.id !== clip.assetId || (asset.kind !== 'video' && asset.kind !== 'audio') ||
+      (asset.sha256 !== undefined && (typeof asset.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(asset.sha256))) ||
+      (asset.bytes !== undefined && !isPositiveInteger(asset.bytes)) ||
+      (asset.originalIdentity !== undefined && (!isRecord(asset.originalIdentity) || asset.originalIdentity.state !== 'unresolved-import' ||
+        !isUnresolvedImportAssetId(clip.assetId)))) return false;
+  if (visualClip.kind !== 'caption' || !isNonEmptyString(visualClip.id) || visualClip.captionDocumentId !== value.documentId ||
+      !isNonNegativeSafeInteger(visualClip.startUs) || !isPositiveInteger(visualClip.durationUs) ||
+      !Number.isSafeInteger(visualClip.startUs + visualClip.durationUs) ||
+      timelineClip.kind !== 'video' || timelineClip.id !== visualClip.id ||
+      timelineClip.startUs !== visualClip.startUs || timelineClip.durationUs !== visualClip.durationUs ||
+      timelineClip.assetId !== 'joy-caption-layer' || timelineClip.sourceInUs !== 0 ||
+      (timelineClip.playbackRate !== undefined && timelineClip.playbackRate !== 1) ||
+      (timelineClip.reversed !== undefined && timelineClip.reversed !== false) || timelineClip.timeRemap !== undefined) return false;
+  if (!isRecord(value.sourceWords) || !isRecord(value.placedWords) || !Array.isArray(value.placedSegments) || !Array.isArray(value.speakers)) return false;
+
+  // Reuse the ordinary caption validator without recursively inspecting an association.
+  const snapshotDiagnostics: ProjectDiagnostic[] = [];
+  const base = { id: value.documentId, language: value.language, direction: 'auto', speakers: value.speakers };
+  validateCaptionDocument({ ...base, words: value.sourceWords, segments: [] }, '', snapshotDiagnostics);
+  validateCaptionDocument({ ...base, words: value.placedWords, segments: value.placedSegments }, '', snapshotDiagnostics);
+  if (snapshotDiagnostics.length > 0) return false;
+  const ids = Object.keys(value.sourceWords);
+  if (ids.length !== Object.keys(value.placedWords).length) return false;
+  if (value.version === 2) {
+    if (rate !== 1 || !Array.isArray(value.fragments)) return false;
+    const firstFragment = value.fragments[0];
+    if (!isRecord(firstFragment) || firstFragment.id !== clip.id || firstFragment.sourceInUs !== clip.sourceInUs) return false;
+    let timelineEnd = clip.startUs as number;
+    let sourceEnd = clip.sourceInUs as number;
+    const seen = new Set<string>();
+    for (const fragment of value.fragments) {
+      if (!isRecord(fragment) || fragment.kind !== 'video' || !isNonEmptyString(fragment.id) || seen.has(fragment.id) ||
+          fragment.assetId !== clip.assetId || !isNonNegativeSafeInteger(fragment.startUs) || fragment.startUs !== timelineEnd ||
+          !isPositiveInteger(fragment.durationUs) || !isNonNegativeSafeInteger(fragment.sourceInUs) || fragment.sourceInUs < sourceEnd ||
+          (fragment.playbackRate !== undefined && fragment.playbackRate !== 1) ||
+          (fragment.reversed !== undefined && fragment.reversed !== false) || fragment.timeRemap !== undefined ||
+          !Number.isSafeInteger(fragment.startUs + fragment.durationUs) || !Number.isSafeInteger(fragment.sourceInUs + fragment.durationUs) ||
+          fragment.sourceInUs + fragment.durationUs > media.sourceEndUs) return false;
+      seen.add(fragment.id);
+      timelineEnd = fragment.startUs + fragment.durationUs;
+      sourceEnd = fragment.sourceInUs + fragment.durationUs;
+    }
+    if (sourceEnd !== media.sourceEndUs) return false;
+    for (const id of ids) {
+      const original = value.sourceWords[id];
+      const placed = value.placedWords[id];
+      if (!isRecord(original) || !isRecord(placed) || !isNonNegativeSafeInteger(original.startUs) || !isNonNegativeSafeInteger(original.endUs)) return false;
+      const start = Math.max(original.startUs, clip.sourceInUs);
+      const end = Math.min(original.endUs, media.sourceEndUs);
+      if (end <= start) return false;
+      const index = value.fragments.findIndex((fragment) => isRecord(fragment) && typeof fragment.sourceInUs === 'number' &&
+        typeof fragment.durationUs === 'number' && start >= fragment.sourceInUs && start < fragment.sourceInUs + fragment.durationUs);
+      if (index < 0 || !isRecord(value.fragments[index])) return false;
+      const fragment = value.fragments[index] as Record<string, number>;
+      let covered = fragment.sourceInUs! + fragment.durationUs!;
+      let cursor = index;
+      while (covered < end) {
+        const next = value.fragments[++cursor];
+        if (!isRecord(next) || next.sourceInUs !== covered || typeof next.durationUs !== 'number') return false;
+        covered += next.durationUs;
+      }
+      const mappedStart = fragment.startUs! - (visualClip.startUs as number) + start - fragment.sourceInUs!;
+      const mappedEnd = mappedStart + end - start;
+      if (placed.startUs !== mappedStart || placed.endUs !== mappedEnd || mappedStart < 0 || mappedEnd > visualClip.durationUs ||
+          !sameJson({ ...original, startUs: mappedStart, endUs: mappedEnd }, placed)) return false;
+    }
+    const used = value.placedSegments.flatMap((segment) => isRecord(segment) && Array.isArray(segment.wordIds) ? segment.wordIds : []);
+    return used.length === ids.length && new Set(used).size === ids.length && used.every((id) => typeof id === 'string' && Object.hasOwn(value.sourceWords as object, id));
+  }
+  const offset = clip.startUs - visualClip.startUs;
+  for (const id of ids) {
+    const source = value.sourceWords[id];
+    const placed = value.placedWords[id];
+    if (!isRecord(source) || !isRecord(placed) ||
+        !isNonNegativeSafeInteger(source.startUs) || !isNonNegativeSafeInteger(source.endUs)) return false;
+    const start = Math.max(source.startUs, clip.sourceInUs);
+    const end = Math.min(source.endUs, media.sourceEndUs);
+    if (end <= start || placed.startUs !== Math.round(offset + (start - clip.sourceInUs) / rate) ||
+        placed.endUs !== Math.round(offset + (end - clip.sourceInUs) / rate) ||
+        !isNonNegativeSafeInteger(placed.endUs) || placed.endUs > visualClip.durationUs ||
+        !sameJson({ ...source, startUs: placed.startUs, endUs: placed.endUs }, placed)) return false;
+  }
+  const used = value.placedSegments.flatMap((segment) => isRecord(segment) && Array.isArray(segment.wordIds) ? segment.wordIds : []);
+  return used.length === ids.length && new Set(used).size === ids.length && used.every((id) => typeof id === 'string' && Object.hasOwn(value.sourceWords as object, id));
+}
+
+function sameJson(left: unknown, right: unknown): boolean {
+  const canonical = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(canonical);
+    if (isRecord(value)) return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])]));
+    return value;
+  };
+  return JSON.stringify(canonical(left)) === JSON.stringify(canonical(right));
+}
+
 function validateCaptionRange(
   value: Record<string, unknown>,
   path: string,
@@ -1109,6 +1569,7 @@ function validateVisualObject(
   value: unknown,
   path: string,
   diagnostics: ProjectDiagnostic[],
+  projectFontFamilies: ReadonlySet<string>,
 ): void {
   if (!isRecord(value) || !isNonEmptyString(value.id)) {
     diagnostics.push(diagnostic('PROJECT_SCHEMA_V1_VISUAL_OBJECT', 'object id is required', path));
@@ -1344,9 +1805,9 @@ function validateVisualObject(
       );
     } else {
       if (value.textDocument !== undefined)
-        validateTextDocument(value.textDocument, `${path}.textDocument`, diagnostics);
+        validateTextDocument(value.textDocument, `${path}.textDocument`, diagnostics, projectFontFamilies);
       if (value.textStyle !== undefined)
-        validateTextStyle(value.textStyle, `${path}.textStyle`, diagnostics);
+        validateTextStyle(value.textStyle, `${path}.textStyle`, diagnostics, projectFontFamilies);
     }
   }
 }
@@ -1355,6 +1816,7 @@ function validateTextDocument(
   value: unknown,
   path: string,
   diagnostics: ProjectDiagnostic[],
+  projectFontFamilies: ReadonlySet<string>,
 ): void {
   if (
     !isRecord(value) ||
@@ -1384,6 +1846,10 @@ function validateTextDocument(
         diagnostics.push(
           diagnostic('PROJECT_SCHEMA_V1_TEXT', 'text runs require string text', path),
         );
+      else if (isRecord(run.style) && typeof run.style.fontFamily === 'string' &&
+          run.style.fontFamily.startsWith('joy-project-') && !projectFontFamilies.has(run.style.fontFamily)) {
+        diagnostics.push(diagnostic('PROJECT_SCHEMA_V1_TEXT', 'project font is not declared', path));
+      }
     }
   }
 }
@@ -1402,10 +1868,12 @@ function isValidGradientAnchors(fill: Record<string, unknown>): boolean {
   return point(fill.start) && point(fill.end);
 }
 
-function validateTextStyle(value: unknown, path: string, diagnostics: ProjectDiagnostic[]): void {
+function validateTextStyle(value: unknown, path: string, diagnostics: ProjectDiagnostic[],
+  projectFontFamilies: ReadonlySet<string>): void {
   if (
     !isRecord(value) ||
-    !isContentFontFamily(value.fontFamily) ||
+    (!isContentFontFamily(value.fontFamily) &&
+      !(typeof value.fontFamily === 'string' && projectFontFamilies.has(value.fontFamily))) ||
     !Number.isFinite(value.fontSizePx) ||
     (value.fontSizePx as number) <= 0 ||
     (value.maxWidth !== undefined &&

@@ -7,7 +7,9 @@ import {
 import { EMPTY_AUDIO_STATE } from './audio-session.js';
 import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
 import { AudioLaneMonitor, type AudioLaneMonitorInput } from './audio-lane-monitor.js';
+import { connectPreviewMixSource, createPreviewMixBus } from './preview-mix-bus.js';
 import { flattenRootTimelineVideoClips } from './timeline-nested-playback.js';
+import { audioOnlyPlacements, audioOnlySegment } from './audio-only-playback.js';
 
 function setup() {
   const timeline = buildReferenceSpikeProject();
@@ -58,6 +60,8 @@ function setup() {
     readonly buffer: { copyToChannel: ReturnType<typeof vi.fn> };
   }[] = [];
   const startGainValues: number[] = [];
+  const splitters: { connect: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> }[] = [];
+  const analysers: { fftSize: number; disconnect: ReturnType<typeof vi.fn>; getFloatTimeDomainData: ReturnType<typeof vi.fn> }[] = [];
   let latestBuffer = { copyToChannel: vi.fn() };
   let latestNodes: (typeof nodes)[number] | undefined;
   const context = {
@@ -88,6 +92,8 @@ function setup() {
     }),
     createGain: vi.fn(() => latestNodes!.gain),
     createStereoPanner: vi.fn(() => latestNodes!.pan),
+    createChannelSplitter: vi.fn(() => { const splitter = { connect: vi.fn(), disconnect: vi.fn() }; splitters.push(splitter); return splitter; }),
+    createAnalyser: vi.fn(() => { const analyser = { fftSize: 2048, disconnect: vi.fn(), getFloatTimeDomainData: vi.fn() }; analysers.push(analyser); return analyser; }),
   } as unknown as AudioContext;
   const audio = {
     ...EMPTY_AUDIO_STATE,
@@ -109,10 +115,250 @@ function setup() {
     context,
     decode,
   };
-  return { input, nodes, decode, clip, startGainValues };
+  return { input, nodes, decode, clip, startGainValues, splitters, analysers };
 }
 
 describe('AudioLaneMonitor', () => {
+  it('keeps audio-only gaps and gives visual video its existing transport', () => {
+    const { input, clip } = setup();
+    const root = input.timeline.compositions.root!;
+    const audioTrack = root.tracks.find((track) => track.family === 'audio')!;
+    const second = { ...clip, id: 'second', startUs: 5_000_000, durationUs: 1_000_000 };
+    const timeline = { ...input.timeline, compositions: { ...input.timeline.compositions,
+      root: { ...root, tracks: [{ ...audioTrack, clips: [clip, second] }] } } };
+    const placements = audioOnlyPlacements(timeline, INITIAL_EDITOR_PROJECT);
+    expect(audioOnlySegment(placements, 0)).toEqual({ startUs: 0, endUs: 6_000_000 });
+    expect(audioOnlySegment(placements, 3_000_000)).toEqual({ startUs: 3_000_000, endUs: 6_000_000 });
+    expect(audioOnlySegment(placements, 6_000_000)).toEqual({ startUs: 1_000_000, endUs: 6_000_000 });
+    expect(audioOnlyPlacements(input.timeline, INITIAL_EDITOR_PROJECT)).toBeUndefined();
+  });
+  it('prepares the active voice before the clock starts and reports unavailable audio', async () => {
+    const { input, nodes, decode } = setup();
+    const monitor = new AudioLaneMonitor();
+    await monitor.prepare(input, new AbortController().signal, () => true);
+    expect(decode).toHaveBeenCalledOnce();
+    expect(nodes).toHaveLength(0);
+    monitor.startPreparedProgram(input, new AbortController().signal, () => true);
+    expect(nodes).toHaveLength(1);
+    monitor.sync(input);
+    expect(decode).toHaveBeenCalledOnce();
+    monitor.dispose();
+    await expect(monitor.prepare({ ...input, decode: async () => undefined },
+      new AbortController().signal, () => true)).rejects.toThrow(/unavailable/);
+  });
+
+  it('schedules overlapping voices on one context clock without restarting the spanning voice', async () => {
+    const { input, nodes, clip } = setup();
+    const root = input.timeline.compositions.root!;
+    const audioTrack = root.tracks.find((track) => track.family === 'audio')!;
+    const long = { ...clip, id: 'long', startUs: 0, durationUs: 12_000_000 };
+    const short = { ...clip, id: 'short', startUs: 3_000_000, durationUs: 3_000_000 };
+    const timeline = { ...input.timeline, compositions: { ...input.timeline.compositions,
+      root: { ...root, durationUs: 12_000_000, tracks: [{ ...audioTrack, clips: [long, short] }] } } };
+    const program = { ...input, timeline, playheadUs: 0, audio: { ...input.audio, clips: {} } };
+    const monitor = new AudioLaneMonitor();
+    const signal = new AbortController().signal;
+    await monitor.prepare(program, signal, () => true);
+    expect(monitor.startPreparedProgram(program, signal, () => true)).toBe(10.1);
+    expect(nodes).toHaveLength(2);
+    expect(nodes[0]!.source.start).toHaveBeenCalledWith(10.1, 0, 12);
+    expect(nodes[1]!.source.start).toHaveBeenCalledWith(13.1, 0, 3);
+    Object.defineProperty(program.context, 'currentTime', { value: 13.1, configurable: true });
+    monitor.sync({ ...program, playheadUs: 3_000_000 });
+    expect(nodes[0]!.source.stop).not.toHaveBeenCalled();
+    expect(nodes).toHaveLength(2);
+    monitor.dispose();
+  });
+
+  it('does not finish scheduling after a pause interrupts its owner', async () => {
+    const { input, nodes } = setup();
+    const monitor = new AudioLaneMonitor();
+    const signal = new AbortController().signal;
+    await monitor.prepare(input, signal, () => true);
+    let checks = 0;
+    expect(() => monitor.startPreparedProgram(input, signal, () => ++checks === 1)).toThrow(/stale/);
+    expect(nodes[0]!.source.stop).toHaveBeenCalled();
+  });
+
+  it('chooses its anchor after expensive voice construction', async () => {
+    const { input, nodes } = setup();
+    const monitor = new AudioLaneMonitor();
+    const signal = new AbortController().signal;
+    await monitor.prepare(input, signal, () => true);
+    const createAnalyser = vi.mocked(input.context.createAnalyser);
+    const original = createAnalyser.getMockImplementation()!;
+    createAnalyser.mockImplementation(() => {
+      Object.defineProperty(input.context, 'currentTime', { value: 10.5, configurable: true });
+      return original();
+    });
+    expect(monitor.startPreparedProgram(input, signal, () => true)).toBe(10.6);
+    expect(nodes[0]!.source.start).toHaveBeenCalledWith(10.6, 0.5, 1.5);
+  });
+
+  it('cleans every owned voice if the context passes a scheduled start', async () => {
+    const { input, nodes, clip } = setup();
+    const root = input.timeline.compositions.root!;
+    const audioTrack = root.tracks.find((track) => track.family === 'audio')!;
+    const second = { ...clip, id: 'second', startUs: 4_000_000 };
+    const timeline = { ...input.timeline, compositions: { ...input.timeline.compositions,
+      root: { ...root, tracks: [{ ...audioTrack, clips: [clip, second] }] } } };
+    const program = { ...input, timeline, audio: { ...input.audio, clips: {} } };
+    const monitor = new AudioLaneMonitor();
+    const signal = new AbortController().signal;
+    await monitor.prepare(program, signal, () => true);
+    const createSource = vi.mocked(program.context.createBufferSource);
+    const original = createSource.getMockImplementation()!;
+    createSource.mockImplementation(() => {
+      const source = original();
+      if (nodes.length === 1) vi.mocked(source.start).mockImplementation(() => {
+        Object.defineProperty(program.context, 'currentTime', { value: 99, configurable: true });
+      });
+      return source;
+    });
+    expect(() => monitor.startPreparedProgram(program, signal, () => true)).toThrow(/scheduled in time/);
+    expect(nodes).toHaveLength(2);
+    expect(nodes.every((node) => node.source.disconnect.mock.calls.length > 0)).toBe(true);
+    expect(nodes[1]!.source.start).not.toHaveBeenCalled();
+  });
+
+  it('prepares muted audio so it can be unmuted without losing its voice', async () => {
+    const { input, decode, clip, nodes } = setup();
+    const monitor = new AudioLaneMonitor();
+    const muted = { ...input, audio: { ...input.audio, clips: {
+      [clip.id]: { gain: 1, pan: 0, mute: true, solo: false },
+    } } };
+    const signal = new AbortController().signal;
+    await monitor.prepare(muted, signal, () => true);
+    monitor.startPreparedProgram(muted, signal, () => true);
+    expect(decode).toHaveBeenCalledOnce();
+    expect(nodes[0]!.gain.gain.value).toBe(0);
+    monitor.sync({ ...muted, audio: { ...muted.audio, clips: { [clip.id]: { gain: 1, pan: 0, mute: false, solo: false } } } });
+    expect(nodes[0]!.gain.gain.value).toBeGreaterThan(0);
+  });
+
+  it('does not cache a decode that completes after the transport changes', async () => {
+    const { input, decode } = setup();
+    let settle!: (value: Awaited<ReturnType<typeof decode>>) => void;
+    const delayed = vi.fn(() => new Promise<Awaited<ReturnType<typeof decode>>>((resolve) => { settle = resolve; }));
+    const monitor = new AudioLaneMonitor();
+    let current = true;
+    const preparing = monitor.prepare({ ...input, decode: delayed }, new AbortController().signal, () => current);
+    current = false;
+    settle(await decode());
+    await preparing;
+    await monitor.prepare(input, new AbortController().signal, () => true);
+    expect(decode).toHaveBeenCalledTimes(2);
+  });
+  it('routes lane voices to the shared bus across seek and disposes them without disconnecting the bus', async () => {
+    const { input, nodes } = setup();
+    const bus = { gain: { value: 1 }, connect: vi.fn(), disconnect: vi.fn() };
+    const output = createPreviewMixBus({
+      destination: input.context.destination,
+      createGain: () => bus,
+    } as unknown as AudioContext);
+    const video = { connect: vi.fn() } as unknown as AudioNode;
+    const replacement = { connect: vi.fn() } as unknown as AudioNode;
+    const analyser = { label: 'meter' } as unknown as AnalyserNode;
+    connectPreviewMixSource(video, output);
+    connectPreviewMixSource(replacement, output);
+    const monitor = new AudioLaneMonitor();
+    monitor.sync({ ...input, output });
+    await vi.waitFor(() => expect(nodes).toHaveLength(1));
+    expect(nodes[0]!.pan.connect).toHaveBeenCalledWith(output);
+    expect(nodes[0]!.pan.connect).not.toHaveBeenCalledWith(analyser);
+    expect(nodes[0]!.pan.connect).not.toHaveBeenCalledWith(input.context.destination);
+    expect(video.connect).toHaveBeenCalledWith(output);
+    expect(replacement.connect).toHaveBeenCalledWith(output);
+    expect(bus.connect).toHaveBeenCalledOnce();
+    expect(bus.connect).toHaveBeenCalledWith(input.context.destination);
+    monitor.sync({ ...input, output, playheadUs: 1_510_000, seekRevision: 1 });
+    await vi.waitFor(() => expect(nodes).toHaveLength(2));
+    expect(nodes[0]!.source.stop).toHaveBeenCalledOnce();
+    expect(nodes[1]!.pan.connect).toHaveBeenCalledWith(output);
+    expect(nodes[1]!.source.start).toHaveBeenCalledWith(10.01, 0.51);
+    monitor.dispose();
+    expect(nodes[1]!.source.stop).toHaveBeenCalledOnce();
+    expect(nodes[1]!.pan.disconnect).toHaveBeenCalledOnce();
+    expect(bus.disconnect).not.toHaveBeenCalled();
+  });
+
+  it('exposes a passive stereo tap for the root clip and clears it on mute, seek and stop', async () => {
+    const { input, nodes, clip, splitters, analysers } = setup();
+    const bus = {} as AudioNode;
+    const monitor = new AudioLaneMonitor();
+    expect(monitor.readClipAnalyser(clip.id)).toBeNull();
+    monitor.sync({ ...input, output: bus });
+    await vi.waitFor(() => expect(nodes).toHaveLength(1));
+    expect(monitor.readClipAnalyser(clip.id)).toMatchObject({ left: analysers[0], right: analysers[1] });
+    expect(nodes[0]!.pan.connect).toHaveBeenCalledWith(bus);
+    expect(nodes[0]!.pan.connect).toHaveBeenCalledWith(splitters[0]);
+    expect(splitters[0]!.connect).toHaveBeenCalledWith(analysers[0], 0);
+    expect(splitters[0]!.connect).toHaveBeenCalledWith(analysers[1], 1);
+    const muted = { ...input.audio, clips: { [clip.id]: { ...input.audio.clips[clip.id]!, mute: true } } };
+    monitor.sync({ ...input, output: bus, audio: muted });
+    expect(monitor.readClipAnalyser(clip.id)).toBeNull();
+    monitor.sync({ ...input, output: bus, seekRevision: 1 });
+    await vi.waitFor(() => expect(nodes).toHaveLength(2));
+    expect(splitters[0]!.disconnect).toHaveBeenCalledOnce();
+    expect(analysers[0]!.disconnect).toHaveBeenCalledOnce();
+    expect(analysers[1]!.disconnect).toHaveBeenCalledOnce();
+    monitor.sync({ ...input, output: bus, playing: false });
+    expect(monitor.readClipAnalyser(clip.id)).toBeNull();
+    expect(splitters[1]!.disconnect).toHaveBeenCalledOnce();
+    expect(monitor.readClipAnalyser('other')).toBeNull();
+    monitor.dispose();
+  });
+
+  it('keeps audio playing and reports an unavailable meter when the tap cannot be created', async () => {
+    const { input, nodes, clip } = setup();
+    vi.mocked(input.context.createChannelSplitter).mockImplementationOnce(() => { throw new Error('unsupported'); });
+    const monitor = new AudioLaneMonitor();
+    monitor.sync(input);
+    await vi.waitFor(() => expect(nodes).toHaveLength(1));
+    expect(nodes[0]!.source.start).toHaveBeenCalledOnce();
+    expect(monitor.readClipAnalyser(clip.id)).toBeUndefined();
+    monitor.dispose();
+  });
+
+  it('restarts an active voice if its output changes', async () => {
+    const { input, nodes } = setup();
+    const first = { label: 'first' } as unknown as AudioNode;
+    const second = { label: 'second' } as unknown as AudioNode;
+    const monitor = new AudioLaneMonitor();
+    monitor.sync({ ...input, output: first });
+    await vi.waitFor(() => expect(nodes).toHaveLength(1));
+    monitor.sync({ ...input, output: second });
+    await vi.waitFor(() => expect(nodes).toHaveLength(2));
+    expect(nodes[0]!.source.stop).toHaveBeenCalledOnce();
+    expect(nodes[1]!.pan.connect).toHaveBeenCalledWith(second);
+    monitor.dispose();
+  });
+
+  it('does not start an in-flight decode on the old output after a routing change', async () => {
+    const { input, nodes } = setup();
+    const first = { label: 'first' } as unknown as AudioNode;
+    const second = { label: 'second' } as unknown as AudioNode;
+    let finishFirst!: (value: { channels: Float32Array[]; sampleRate: number }) => void;
+    const decode = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<{ channels: Float32Array[]; sampleRate: number }>((resolve) => {
+            finishFirst = resolve;
+          }),
+      )
+      .mockResolvedValue({ channels: [new Float32Array([0.25])], sampleRate: 2 });
+    const monitor = new AudioLaneMonitor();
+    monitor.sync({ ...input, output: first, decode });
+    monitor.sync({ ...input, output: second, decode });
+    finishFirst({ channels: [new Float32Array([0.25])], sampleRate: 2 });
+    await vi.waitFor(() => expect(nodes).toHaveLength(1));
+    expect(decode).toHaveBeenCalledTimes(2);
+    expect(nodes[0]!.pan.connect).toHaveBeenCalledWith(second);
+    expect(nodes[0]!.pan.connect).not.toHaveBeenCalledWith(first);
+    monitor.dispose();
+  });
+
   it('decodes the same-source clip window, starts at the current timeline offset, and applies gain/pan', async () => {
     const { input, nodes, decode, clip } = setup();
     const monitor = new AudioLaneMonitor();
@@ -576,4 +822,60 @@ describe('AudioLaneMonitor', () => {
     expect(nodes[0]!.source.stop).toHaveBeenCalledOnce();
     monitor.dispose();
   });
+
+  it.each(['active', 'pending'] as const)(
+    'stops %s audio on a refused clipped remap projection',
+    async (phase) => {
+      const { input, nodes, clip } = setup();
+      const root = input.timeline.compositions.root!;
+      const audioTrack = root.tracks.find((track) => track.id === 'A1')!;
+      const remapped = {
+        ...clip,
+        timeRemap: {
+          version: 2 as const,
+          direction: 'forward' as const,
+          keyframes: [{ timeUs: 0, sourceTimeUs: 3_000_000, interpolation: 'hold' as const }],
+        },
+      };
+      const timeline = {
+        ...input.timeline,
+        compositions: {
+          root: {
+            ...root,
+            tracks: [
+              {
+                ...root.tracks[0]!,
+                clips: [makeCompositionClip('compound', 1_000_000, 1_000_000, 'child', 1_500_000)],
+              },
+            ],
+          },
+          child: { ...root, id: 'child', tracks: [{ ...audioTrack, clips: [remapped] }] },
+        },
+      };
+      const monitor = new AudioLaneMonitor();
+      let finishDecode!: (value: { channels: Float32Array[]; sampleRate: number }) => void;
+      const waiting = new Promise<{ channels: Float32Array[]; sampleRate: number }>((resolve) => {
+        finishDecode = resolve;
+      });
+      const pendingDecode = vi.fn((_clip, _assetId, _rate, _signal: AbortSignal) => waiting);
+      try {
+        monitor.sync(phase === 'pending' ? { ...input, decode: pendingDecode } : input);
+        if (phase === 'active') await vi.waitFor(() => expect(nodes).toHaveLength(1));
+        monitor.sync({ ...input, timeline });
+        if (phase === 'active') {
+          expect(nodes[0]!.source.stop).toHaveBeenCalledOnce();
+        } else {
+          expect(pendingDecode.mock.calls[0]![3].aborted).toBe(true);
+          finishDecode({ channels: [new Float32Array(2)], sampleRate: 2 });
+          await waiting;
+          await Promise.resolve();
+          expect(nodes).toHaveLength(0);
+        }
+        monitor.sync({ ...input, timeline });
+        expect(nodes).toHaveLength(phase === 'active' ? 1 : 0);
+      } finally {
+        monitor.dispose();
+      }
+    },
+  );
 });

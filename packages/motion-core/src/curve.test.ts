@@ -9,6 +9,7 @@ import {
   scaleCurveValues,
   setKeyframe,
 } from './curve.js';
+import { sampleAnimationValue } from './property-sampling.js';
 
 const curve: AnimationCurveV1 = {
   keyframes: [
@@ -47,6 +48,28 @@ describe('sampleCurve', () => {
       })),
     };
     expect(sampleCurve(manyKeys, 54_500)).toBeCloseTo(54.5, 6);
+  });
+
+  it('resolves flat Bézier time handles near both segment endpoints', () => {
+    const startFlat: AnimationCurveV1 = {
+      keyframes: [
+        { timeUs: 0, value: 0, interpolation: 'bezier', bezier: { x1: 0, y1: 1, x2: 0, y2: 1 } },
+        { timeUs: 1_000_000_000, value: 100, interpolation: 'linear' },
+      ],
+    };
+    const endFlat: AnimationCurveV1 = {
+      keyframes: [
+        { timeUs: 0, value: 0, interpolation: 'bezier', bezier: { x1: 1, y1: 0, x2: 1, y2: 0 } },
+        { timeUs: 1_000_000_000, value: 100, interpolation: 'linear' },
+      ],
+    };
+    // x = s³ = 8 / 1e9 at s = 0.002; y = 1 - (1 - s)³.
+    const expected = 100 * (1 - 0.998 ** 3);
+    expect(sampleCurve(startFlat, 8)).toBeCloseTo(expected, 7);
+    expect(sampleAnimationValue({ kind: 'scalar', curve: startFlat }, 8)).toBeCloseTo(expected, 7);
+    expect(sampleCurve(endFlat, 999_999_992)).toBeCloseTo(100 - expected, 7);
+    expect(sampleCurve(startFlat, 0)).toBe(0);
+    expect(sampleCurve(endFlat, 1_000_000_000)).toBe(100);
   });
 });
 

@@ -29,3 +29,5 @@ export function runTimelineViewportBenchmark(
     visibleTrackIds: visible.map((track) => track.id),
   };
 }
+
+export * from './release-bundle.js';

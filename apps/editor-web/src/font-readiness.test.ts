@@ -31,4 +31,25 @@ describe('content font readiness', () => {
       }),
     ).rejects.toBeInstanceOf(FontReadinessError);
   });
+
+  it('requires project font declarations and a loaded registered face', async () => {
+    const family = `joy-project-${'a'.repeat(64)}`;
+    const options = {
+      projectFontFamilies: new Set([family]),
+      platform: {
+        check: () => true,
+        hasRegisteredFont: () => false,
+        ready: Promise.resolve(),
+      },
+    };
+    await expect(waitForContentFonts([family], options)).rejects.toBeInstanceOf(FontReadinessError);
+    await expect(waitForContentFonts([family], {
+      ...options,
+      platform: { ...options.platform, hasRegisteredFont: () => true },
+    })).resolves.toBeUndefined();
+    await expect(waitForContentFonts([family], {
+      ...options,
+      projectFontFamilies: new Set<string>(),
+    })).rejects.toBeInstanceOf(FontReadinessError);
+  });
 });

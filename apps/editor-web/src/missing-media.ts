@@ -123,7 +123,10 @@ export async function deriveMissingMedia(
 ): Promise<readonly MissingMediaEntry[]> {
   const candidates = Object.entries(assets).filter(
     ([assetId, record]) =>
-      !NON_FILE_ASSET_KINDS.has(record.kind) || isUnresolvedImportedOriginal(assetId, record),
+      !NON_FILE_ASSET_KINDS.has(record.kind) ||
+      (record.kind === 'lut' && record.descriptor?.mimeType === 'application/x-cube' &&
+        typeof record.sha256 === 'string' && typeof record.bytes === 'number') ||
+      isUnresolvedImportedOriginal(assetId, record),
   );
   const unresolved = candidates.map(([assetId, record]) =>
     isUnresolvedImportedOriginal(assetId, record),

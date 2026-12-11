@@ -1,5 +1,8 @@
 import importlib.metadata
+import importlib
+from contextlib import nullcontext
 import json
+import sys
 import tempfile
 import unittest
 import wave
@@ -90,7 +93,8 @@ class ChatterboxRunnerTests(unittest.TestCase):
         self.request.update(language="fa-IR", modelId="chatterbox-fa", nonCommercial=True,
                             referencePath=str(self.reference), basePath=str(base), text="سلام دنیا")
         engine = FakePersian()
-        with self._patch_version(), patch.object(runner, "_load_persian_engine", return_value=engine):
+        with self._patch_version(), patch.object(runner, "_persian_package_overlay", return_value=nullcontext(self.root)), \
+                patch.object(runner, "_load_persian_engine", return_value=engine):
             runner.synthesize(self.request, self.output)
         self.assertEqual(engine.args, ("سلام دنیا", str(self.reference), 0.45, 7, False))
         self.assertEqual(json.loads((self.output / "timings.json").read_text())["timingSource"], "unavailable")
@@ -100,8 +104,49 @@ class ChatterboxRunnerTests(unittest.TestCase):
         self._persian_files(base)
         self.request.update(language="fa-IR", modelId="chatterbox-fa", nonCommercial=True,
                             referencePath=str(self.reference))
-        with self._patch_version(), patch.object(runner, "_load_persian_engine", return_value=FakePersian()):
+        with self._patch_version(), patch.object(runner, "_persian_package_overlay", return_value=nullcontext(self.root)), \
+                patch.object(runner, "_load_persian_engine", return_value=FakePersian()):
             runner.synthesize(self.request, self.output)
+
+    def test_persian_patch_is_confined_to_private_copy_and_cleaned(self):
+        package = self.root / "installed" / "chatterbox"
+        files = [package / "__init__.py", package / "mtl_tts.py",
+                 package / "models" / "__init__.py", package / "models" / "t3" / "__init__.py",
+                 package / "models" / "t3" / "inference" / "__init__.py",
+                 package / "models" / "t3" / "inference" / "alignment_stream_analyzer.py"]
+        for path in files:
+            touch(path, b"# original\n")
+        before = {p: p.read_bytes() for p in files}
+        with patch.object(sys, "path", [str(package.parent), *sys.path]):
+            with runner._persian_package_overlay(self.model, self.root) as copied:
+                runner._assert_persian_patch_targets(copied)
+                for name in ("chatterbox.mtl_tts", "chatterbox.models.t3.inference.alignment_stream_analyzer"):
+                    module = importlib.import_module(name)
+                    Path(module.__file__).write_text("# patched\n")
+                self.assertEqual({p: p.read_bytes() for p in files}, before)
+            self.assertFalse(copied.exists())
+            self.assertFalse(any(name == "chatterbox" or name.startswith("chatterbox.") for name in sys.modules))
+            with self.assertRaisesRegex(ValueError, "generation failed"):
+                with runner._persian_package_overlay(self.model, self.root) as failed_copy:
+                    raise ValueError("generation failed")
+            self.assertFalse(failed_copy.exists())
+        self.assertEqual({p: p.read_bytes() for p in files}, before)
+
+    def test_foreign_and_preloaded_patch_targets_fail_closed(self):
+        package = self.root / "installed" / "chatterbox"
+        for relative in ("__init__.py", "mtl_tts.py", "models/__init__.py", "models/t3/__init__.py",
+                         "models/t3/inference/__init__.py", "models/t3/inference/alignment_stream_analyzer.py"):
+            touch(package / relative, b"# original\n")
+        with patch.object(sys, "path", [str(package.parent), *sys.path]):
+            with runner._persian_package_overlay(self.model, self.root) as copied:
+                module = importlib.import_module("chatterbox.mtl_tts")
+                module.__file__ = str(package / "mtl_tts.py")
+                with self.assertRaisesRegex(RuntimeError, "outside the private overlay"):
+                    runner._assert_persian_patch_targets(copied)
+                with self.assertRaisesRegex(RuntimeError, "imported before Persian isolation"):
+                    with runner._persian_package_overlay(self.model, self.root):
+                        pass
+            self.assertFalse(copied.exists())
 
     def test_persian_requires_consent_reference_tokenizer_and_base_files(self):
         self._persian_files(self.root / "chatterbox-english")

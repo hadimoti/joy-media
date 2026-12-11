@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyEq, applyCompressor, applyLimiter, applyGate } from './effects.js';
+import { applyEq, applyCompressor, applyLimiter, applyStereoLimiter, applyGate } from './effects.js';
 
 describe('audio effects', () => {
   describe('applyEq', () => {
@@ -143,6 +143,36 @@ describe('audio effects', () => {
       const inputRms = Math.sqrt(samples.reduce((sum, s) => sum + s * s, 0) / samples.length);
       const outputRms = Math.sqrt(output.reduce((sum, s) => sum + s * s, 0) / output.length);
       expect(outputRms).toBeCloseTo(inputRms, 1);
+    });
+  });
+
+  describe('applyStereoLimiter', () => {
+    it('links both channels to the loudest peak and releases together', () => {
+      const left = new Float32Array([2, 0.5, 0.5]);
+      const right = new Float32Array([0.5, -0.25, -0.25]);
+      const [outLeft, outRight] = applyStereoLimiter(left, right, 0, 1_000_000, 1);
+
+      expect(outLeft[0]).toBeCloseTo(1);
+      expect(outRight[0]).toBeCloseTo(0.25);
+      expect(outLeft[1]).toBeGreaterThan(0.25);
+      expect(outLeft[1]).toBeLessThan(0.5);
+      expect(outLeft[2]).toBeGreaterThan(outLeft[1]!);
+      for (let i = 0; i < left.length; i++) {
+        expect(outRight[i]! / right[i]!).toBeCloseTo(outLeft[i]! / left[i]!);
+        expect(Math.abs(outLeft[i]!)).toBeLessThanOrEqual(1);
+        expect(Math.abs(outRight[i]!)).toBeLessThanOrEqual(1);
+      }
+      expect(Array.from(left)).toEqual([2, 0.5, 0.5]);
+      expect(Array.from(right)).toEqual([0.5, -0.25, -0.25]);
+    });
+
+    it('preserves distinct channels below the ceiling', () => {
+      const left = new Float32Array([0.25, -0.5]);
+      const right = new Float32Array([-0.125, 0.375]);
+      const [outLeft, outRight] = applyStereoLimiter(left, right, 0, 80_000, 48_000);
+
+      expect(Array.from(outLeft)).toEqual(Array.from(left));
+      expect(Array.from(outRight)).toEqual(Array.from(right));
     });
   });
 

@@ -1,7 +1,7 @@
 import { createReadStream, statSync } from 'node:fs';
 import { Readable } from 'node:stream';
 
-function parseByteRange(header: string, size: number): { start: number; end: number } | undefined {
+export function parseByteRange(header: string, size: number): { start: number; end: number } | undefined {
   const match = /^bytes=(\d*)-(\d*)$/u.exec(header);
   if (match === null || size === 0) return undefined;
   const [, first, last] = match;

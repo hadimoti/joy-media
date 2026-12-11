@@ -1,6 +1,7 @@
 /** Stable public API surface frozen for Plugin SDK v1 (§24.6). */
 
 export const PLUGIN_API_VERSION = '1.0.0' as const;
+export const JOY_ENGINE_VERSION = '1.1.4' as const;
 
 /**
  * Extension capabilities intentionally available in v1. New capabilities must

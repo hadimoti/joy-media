@@ -110,6 +110,8 @@ export const MAX_WORKER_REQUEST_BYTES = 1024 * 1024;
 /** The largest request the editor may send: the observation batch limit (MAX_MULTIMODAL_REQUEST_BYTES). */
 export const MAX_AGENT_REQUEST_BYTES = 32 * 1024 * 1024;
 export const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+/** Provider speech audio is read as a bounded WAV before it leaves the Desktop process. */
+export const MAX_PROVIDER_SPEECH_WAV_BYTES = 32 * 1024 * 1024;
 const COMPLETE_TIMEOUT_MS = 120_000;
 /** Long enough for a local model that is still loading. */
 const CONTROL_TIMEOUT_MS = 30_000;
@@ -153,6 +155,16 @@ export interface BrokerFailure {
 }
 
 export type BrokerResult<T> = { readonly ok: true; readonly data: T } | BrokerFailure;
+
+export const OPENAI_COMPATIBLE_SPEECH_VOICES = [
+  'alloy',
+  'echo',
+  'fable',
+  'onyx',
+  'nova',
+  'shimmer',
+] as const;
+export type OpenAiCompatibleSpeechVoice = (typeof OPENAI_COMPATIBLE_SPEECH_VOICES)[number];
 
 /** The non-secret part of a saved profile, as the broker reads it. */
 export interface BrokerProfile {
@@ -256,6 +268,13 @@ export interface ProviderBroker {
     /** Ends the provider call when the caller has gone, so a request nobody reads is not paid for. */
     readonly signal?: AbortSignal | undefined;
   }): Promise<BrokerResult<{ readonly text: string }>>;
+  /** One OpenAI-compatible TTS request. The saved profile supplies the model, endpoint and credential. */
+  synthesizeSpeech(request: {
+    readonly profileId: string;
+    readonly text: string;
+    readonly voice: OpenAiCompatibleSpeechVoice;
+    readonly signal?: AbortSignal | undefined;
+  }): Promise<BrokerResult<{ readonly audio: Uint8Array }>>;
   /** The redacted connectivity probe the settings dialog shows. Never throws. */
   probe(profileId: string): Promise<DirectProviderProbeReport>;
   listModels(
@@ -438,7 +457,7 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
     return reply;
   }
 
-  /** Sends the current route, and the legacy route only when the current one is missing on this account. */
+  /** Never switch to a different model after a failed generation request. */
   async function onRoute(
     endpoint: Endpoint,
     prepare: (route: GenerationRoute) => PreparedCall,
@@ -446,11 +465,7 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
     maxResponseBytes = MAX_RESPONSE_BYTES,
   ): Promise<{ readonly route: GenerationRoute; readonly text: string }> {
     const first = await generationReply(endpoint, prepare('current'), signal, maxResponseBytes);
-    if (replyFailure(first.status, first.text)?.code !== 'ROUTE_MISSING') {
-      return { route: 'current', text: checkedText(first) };
-    }
-    const legacy = await generationReply(endpoint, prepare('legacy'), signal, maxResponseBytes);
-    return { route: 'legacy', text: checkedText(legacy) };
+    return { route: 'current', text: checkedText(first) };
   }
 
   /**
@@ -754,6 +769,97 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
         await assertChatGptModelListed(endpoint);
         const text = await run(endpoint, parsed.body, completeMs, limit, request.signal);
         return { ok: true, data: { text } };
+      } catch (error) {
+        return failureOf(error);
+      }
+    },
+
+    async synthesizeSpeech(request) {
+      try {
+        const requestText = checkedSpeechText(request.text);
+        if (!isOpenAiCompatibleSpeechVoice(request.voice)) {
+          throw new BrokerError('REQUEST_INVALID', 'Choose a supported stock speech voice.');
+        }
+        const savedProfile = deps.store.getProfile(request.profileId);
+        if (savedProfile === undefined) {
+          throw new BrokerError('PROFILE_NOT_FOUND', 'Unknown provider profile');
+        }
+        if (savedProfile.provider !== 'openai-compatible') {
+          throw new BrokerError(
+            'REQUEST_INVALID',
+            'Choose a saved OpenAI-compatible profile for speech generation.',
+          );
+        }
+        const endpoint = await resolveProfile(request.profileId);
+        if (endpoint.provider !== 'openai-compatible') {
+          throw new BrokerError(
+            'REQUEST_INVALID',
+            'Choose a saved OpenAI-compatible profile for speech generation.',
+          );
+        }
+        const model = safeModelId(endpoint.modelId);
+        const url = `${endpoint.baseUrl.replace(/\/+$/, '')}/audio/speech`;
+        const body = JSON.stringify({
+          model,
+          input: requestText,
+          voice: request.voice,
+          response_format: 'wav',
+        });
+        if (Buffer.byteLength(body, 'utf8') > 20 * 1024) {
+          throw new BrokerError('REQUEST_TOO_LARGE', 'The speech request is too large.');
+        }
+        const call: PreparedCall = {
+          method: 'POST',
+          url,
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'audio/wav',
+            ...(endpoint.apiKey === undefined ? {} : { Authorization: `Bearer ${endpoint.apiKey}` }),
+          },
+          body,
+        };
+        const audio = await exchange(
+          deps.fetch,
+          call,
+          completeMs,
+          screenedOf(endpoint),
+          request.signal,
+          async (response) => {
+            if (response.status === 401 || response.status === 403) {
+              throw new BrokerError(
+                'AUTH_FAILED',
+                `The provider rejected the credentials (HTTP ${response.status}).`,
+              );
+            }
+            if (response.status === 402) {
+              throw new BrokerError('BILLING_REQUIRED', BILLING_REQUIRED_MESSAGE);
+            }
+            if (response.status === 429) {
+              throw new BrokerError('RATE_LIMITED', USAGE_LIMIT_MESSAGE);
+            }
+            if (!response.ok) {
+              throw new BrokerError(
+                'PROVIDER_HTTP_ERROR',
+                `The provider returned HTTP ${response.status}.`,
+              );
+            }
+            const mimeType = ((response.headers.get('content-type') ?? '').split(';')[0] ?? '')
+              .trim()
+              .toLowerCase();
+            if (!['audio/wav', 'audio/x-wav', 'audio/wave'].includes(mimeType)) {
+              throw new BrokerError('PROVIDER_INCOMPATIBLE', 'The provider did not return WAV audio.');
+            }
+            const bytes = await readBoundedBytes(response, MAX_PROVIDER_SPEECH_WAV_BYTES);
+            if (!isPcmWav(bytes)) {
+              throw new BrokerError(
+                'PROVIDER_INCOMPATIBLE',
+                'The provider reply is not a valid PCM WAV file.',
+              );
+            }
+            return bytes;
+          },
+        );
+        return { ok: true, data: { audio } };
       } catch (error) {
         return failureOf(error);
       }
@@ -1630,6 +1736,104 @@ async function readBounded(response: Response, limit: number): Promise<string> {
     chunks.push(next.value);
   }
   return new TextDecoder().decode(Buffer.concat(chunks));
+}
+
+function checkedSpeechText(value: unknown): string {
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new BrokerError('REQUEST_INVALID', 'Enter text to synthesize.');
+  }
+  const graphemes = Array.from(
+    new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(value),
+  ).length;
+  if (graphemes > 1000 || Buffer.byteLength(value, 'utf8') > 16 * 1024) {
+    throw new BrokerError('REQUEST_TOO_LARGE', 'Speech text must fit within 1,000 characters and 16 KiB.');
+  }
+  return value;
+}
+
+function isOpenAiCompatibleSpeechVoice(value: unknown): value is OpenAiCompatibleSpeechVoice {
+  return (OPENAI_COMPATIBLE_SPEECH_VOICES as readonly unknown[]).includes(value);
+}
+
+async function readBoundedBytes(response: Response, limit: number): Promise<Uint8Array> {
+  const announced = Number(response.headers.get('content-length') ?? '0');
+  if (Number.isFinite(announced) && announced > limit) {
+    throw new BrokerError('RESPONSE_TOO_LARGE', 'The provider WAV exceeds the 32 MiB limit.');
+  }
+  if (response.body === null) return new Uint8Array();
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const next = await reader.read();
+    if (next.done) break;
+    total += next.value.byteLength;
+    if (total > limit) {
+      await reader.cancel();
+      throw new BrokerError('RESPONSE_TOO_LARGE', 'The provider WAV exceeds the 32 MiB limit.');
+    }
+    chunks.push(next.value);
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
+}
+
+function isPcmWav(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < 44 || bytes.byteLength > MAX_PROVIDER_SPEECH_WAV_BYTES) return false;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const ascii = (offset: number, size: number): string => {
+    let value = '';
+    for (let index = 0; index < size; index += 1) value += String.fromCharCode(bytes[offset + index]!);
+    return value;
+  };
+  if (ascii(0, 4) !== 'RIFF' || ascii(8, 4) !== 'WAVE' || view.getUint32(4, true) + 8 !== bytes.byteLength) {
+    return false;
+  }
+  let format: { readonly channels: number; readonly sampleRate: number; readonly byteRate: number; readonly blockAlign: number; readonly bits: number } | undefined;
+  let dataBytes: number | undefined;
+  let offset = 12;
+  while (offset + 8 <= bytes.byteLength) {
+    const name = ascii(offset, 4);
+    const chunkBytes = view.getUint32(offset + 4, true);
+    const start = offset + 8;
+    const end = start + chunkBytes;
+    if (end > bytes.byteLength) return false;
+    if (name === 'fmt ') {
+      if (format !== undefined || chunkBytes < 16 || view.getUint16(start, true) !== 1) return false;
+      format = {
+        channels: view.getUint16(start + 2, true),
+        sampleRate: view.getUint32(start + 4, true),
+        byteRate: view.getUint32(start + 8, true),
+        blockAlign: view.getUint16(start + 12, true),
+        bits: view.getUint16(start + 14, true),
+      };
+    } else if (name === 'data') {
+      if (dataBytes !== undefined) return false;
+      dataBytes = chunkBytes;
+    }
+    offset = end + (chunkBytes % 2);
+    if (offset > bytes.byteLength) return false;
+  }
+  if (offset !== bytes.byteLength || format === undefined || dataBytes === undefined || dataBytes === 0) {
+    return false;
+  }
+  const sampleBytes = format.bits / 8;
+  return (
+    format.channels >= 1 &&
+    format.channels <= 2 &&
+    format.sampleRate >= 8_000 &&
+    format.sampleRate <= 192_000 &&
+    [8, 16, 24, 32].includes(format.bits) &&
+    format.blockAlign === format.channels * sampleBytes &&
+    format.byteRate === format.sampleRate * format.blockAlign &&
+    dataBytes % format.blockAlign === 0 &&
+    dataBytes / format.blockAlign > 0
+  );
 }
 
 /** `localhost` is trusted only when every address it resolves to is this computer (PLAN-v4 §6a). */

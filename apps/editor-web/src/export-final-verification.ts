@@ -3,6 +3,7 @@ import type {
   FinalEncodedExportExpectation,
   FinalEncodedExportVerificationResult,
 } from './media-observation/render-verification.js';
+import { exportFrameCount, exportFramePtsUs, exportFrameRate } from '@joy-media/job-protocol';
 
 /**
  * This receipt schema version intentionally matches the lazily loaded
@@ -93,8 +94,10 @@ export interface FinalExportVerificationManifest {
   readonly width: number;
   readonly height: number;
   readonly frameRate: number;
+  readonly frameRateRational?: { readonly num: number; readonly den: number };
   readonly durationUs: number;
   readonly frameCount: number;
+  readonly videoCodec?: 'h264' | 'hevc' | 'vp9';
 }
 
 const MAX_EXPECTED_PRESENTATION_PTS = 100_000;
@@ -130,7 +133,7 @@ export function createFinalEncodedExportExpectation(
       // browser decoder exposes packet microseconds by truncating the MP4
       // time-base value, so use that same identity conversion rather than
       // rounding to a nearby, but different, PTS.
-      Math.trunc(index * frameDurationUs),
+      frozen.frameRateRational === undefined ? Math.trunc(index * frameDurationUs) : exportFramePtsUs(index, frozen.frameRateRational),
     ),
   );
 
@@ -140,11 +143,8 @@ export function createFinalEncodedExportExpectation(
     height: frozen.height,
     durationUs: frozen.durationUs,
     expectedVideoPtsUs,
-    // The Worker uses H.264 externally, while the final browser decoder's
-    // stable public token for that MP4 stream is `avc`. Keep this seam
-    // explicit: the verifier compares its decoder contract, not FFmpeg's
-    // encoder naming.
-    videoCodec: 'avc',
+    // Mediabunny names H.264 `avc`, and uses `hevc` and `vp9` directly.
+    videoCodec: frozen.videoCodec === 'hevc' || frozen.videoCodec === 'vp9' ? frozen.videoCodec : 'avc',
     audioCodec: 'aac',
     videoStreamCount: 1,
     audioStreamCount: 1,
@@ -282,13 +282,15 @@ function normalizeManifest(
     input.frameRate > 120 ||
     !isPositiveSafeInteger(input.durationUs) ||
     !isPositiveSafeInteger(input.frameCount) ||
+    (input.videoCodec !== undefined && input.videoCodec !== 'h264' && input.videoCodec !== 'hevc' && input.videoCodec !== 'vp9') ||
     input.frameCount > MAX_EXPECTED_PRESENTATION_PTS
   )
     throw new RangeError('Final export verification manifest is outside the bounded contract.');
-  const expectedFrameCount = Math.max(
+  if (input.frameRateRational !== undefined) exportFrameRate(input.frameRateRational, input.frameRate);
+  const expectedFrameCount = input.frameRateRational === undefined ? Math.max(
     1,
     Math.round((input.durationUs / 1_000_000) * input.frameRate),
-  );
+  ) : exportFrameCount(input.durationUs, input.frameRateRational);
   if (input.frameCount !== expectedFrameCount)
     throw new RangeError('Final export verification frame count differs from its manifest.');
   return Object.freeze({ ...input });

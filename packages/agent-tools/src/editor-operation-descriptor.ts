@@ -28,11 +28,31 @@ export interface JoyEditorOperationDescriptor {
   readonly preparedCli?: {
     readonly planVersion: 1;
     readonly scope: 'saved-native-project';
+    /** Whether terminal Studio lists the route; targets still require runtime validation. */
+    readonly terminalStudio: 'listed' | 'not-listed';
     readonly prepare: string;
     readonly coverage?: string;
     readonly apply: string;
     readonly undo: string;
+    /** Desktop menu route that consumes this same prepared plan through main-process IPC. */
+    readonly desktop?: JoyDesktopPreparedRoute;
   };
+}
+
+/** OPS-02: the Desktop surfaces bound to a registered prepared CLI route. */
+export interface JoyDesktopPreparedRoute {
+  readonly menu: 'file.applyCliEditPlan' | 'file.savedProjectTitle';
+  readonly ipc: 'prepared-plan-import' | 'paired-title-action';
+  readonly verbs: readonly ('prepare' | 'apply' | 'undo')[];
+}
+
+/** One row per registered id: which surfaces can run it today. */
+export interface JoyOperationSurfaces {
+  readonly id: string;
+  readonly editor: 'approval-preview' | 'not-supported';
+  readonly terminalStudio: boolean;
+  readonly deterministicCli: 'prepared-native' | 'not-supported';
+  readonly desktop?: JoyDesktopPreparedRoute['menu'];
 }
 
 export interface JoyEditorOperationDescriptorContract {
@@ -115,7 +135,7 @@ const COMPOUND_PREVIEW_RESULT_SCHEMA: JsonSchema = {
           items: {
             type: 'object',
             properties: {
-              kind: { enum: ['timeline', 'text', 'caption', 'transition', 'motion'] },
+              kind: { enum: ['timeline', 'text', 'caption', 'transition', 'motion', 'scene'] },
               operationId: { type: 'string' },
               summary: { type: 'string' },
               affectedIds: { type: 'array', items: { type: 'string' } },
@@ -181,7 +201,8 @@ interface PreparedCliArguments {
   readonly coverage?: string;
 }
 
-const PREPARED_CLI: Readonly<Record<string, PreparedCliArguments>> = {
+// Entries in this group are also offered by terminal Studio.
+const STUDIO_PREPARED_CLI: Readonly<Record<string, PreparedCliArguments>> = {
   'motion.setKeyframe': {
     args: '--object <root-object-id> --property <opacity|x|y|scaleX|scaleY|rotationDeg> --at <seconds> --value <number>',
     coverage:
@@ -242,21 +263,40 @@ const PREPARED_CLI: Readonly<Record<string, PreparedCliArguments>> = {
   },
 };
 
+// Desktop never parses display commands; it imports or pairs the same prepared plan.
+const DESKTOP_PREPARED_ROUTES: Readonly<Record<string, JoyDesktopPreparedRoute>> = {
+  'timeline.setTrackLabelColor': {
+    menu: 'file.applyCliEditPlan',
+    ipc: 'prepared-plan-import',
+    verbs: ['apply'],
+  },
+  'text.insertTemplate': {
+    menu: 'file.savedProjectTitle',
+    ipc: 'paired-title-action',
+    verbs: ['prepare', 'apply', 'undo'],
+  },
+};
+
 function preparedCliRoute(
   id: string,
   prepared: PreparedCliArguments,
+  terminalStudio: 'listed' | 'not-listed',
 ): NonNullable<JoyEditorOperationDescriptor['preparedCli']> {
+  const desktop = DESKTOP_PREPARED_ROUTES[id];
   return {
     planVersion: 1,
     scope: 'saved-native-project',
+    terminalStudio,
     prepare: `joy-media edit prepare ${id} ${prepared.args} --project <catalog-id> --json`,
     ...(prepared.coverage === undefined ? {} : { coverage: prepared.coverage }),
     apply: 'joy-media edit apply <plan.json> --project <catalog-id> --apply --json',
     undo: 'joy-media edit undo <plan.json> --project <catalog-id> --apply --json',
+    ...(desktop === undefined ? {} : { desktop }),
   };
 }
 
-const NATIVE_ONLY_CLI = [
+// Each entry in this group is explicitly offered by terminal Studio.
+const STUDIO_NATIVE_ONLY_CLI = [
   [
     'transition.setPreset',
     '<transition-id> --preset <catalog-id>',
@@ -507,8 +547,25 @@ const NATIVE_ONLY_CLI = [
   ['timeline.reorderTracks', '<track-id>...', 'Reorder the complete saved root track deck.'],
 ] as const;
 
+const NATIVE_ONLY_CLI = [
+  ...STUDIO_NATIVE_ONLY_CLI.map(([id, args, description]) => ({
+    id,
+    args,
+    description,
+    terminalStudio: 'listed' as const,
+  })),
+  {
+    id: 'timeline.setTrackLabelColor',
+    args: '<track-id> <violet|iris|caribbean|lavender|cerulean|forest|rose|mango|default>',
+    description:
+      'Set or clear one saved root track label color in a catalog-bound folder with saved command history.',
+    // Terminal Studio opens the legacy profile directly, without a folder lease.
+    terminalStudio: 'not-listed' as const,
+  },
+] as const;
+
 function descriptorFor(definition: JoyEditorOperationDefinition): JoyEditorOperationDescriptor {
-  const prepared = PREPARED_CLI[definition.kind];
+  const prepared = STUDIO_PREPARED_CLI[definition.kind];
   return {
     id: definition.kind,
     domain: definition.domain,
@@ -529,7 +586,7 @@ function descriptorFor(definition: JoyEditorOperationDefinition): JoyEditorOpera
     ...(prepared === undefined
       ? {}
       : {
-          preparedCli: preparedCliRoute(definition.kind, prepared),
+          preparedCli: preparedCliRoute(definition.kind, prepared, 'listed'),
         }),
   };
 }
@@ -643,10 +700,10 @@ export function createJoyEditorOperationDescriptor(): JoyEditorOperationDescript
         example: 'joy-media assets list --kind audio --json',
       },
     ],
-    nativeOnlyCli: NATIVE_ONLY_CLI.map(([id, args, description]) => ({
+    nativeOnlyCli: NATIVE_ONLY_CLI.map(({ id, args, description, terminalStudio }) => ({
       id,
       description,
-      preparedCli: preparedCliRoute(id, { args }),
+      preparedCli: preparedCliRoute(id, { args }, terminalStudio),
     })),
     deliveryCli: [
       {
@@ -735,6 +792,57 @@ export function createJoyEditorOperationDescriptor(): JoyEditorOperationDescript
       },
     ],
   };
+}
+
+/** Studio uses the same registered native routes without parsing display commands. */
+export function listJoyPreparedCliOperations(): readonly {
+  readonly id: string;
+  readonly usage: string;
+}[] {
+  const descriptor = createJoyEditorOperationDescriptor();
+  const nativeArguments = new Map<string, string>(NATIVE_ONLY_CLI.map(({ id, args }) => [id, args]));
+  return [...descriptor.operations, ...descriptor.nativeOnlyCli].flatMap(({ id, preparedCli }) => {
+    if (preparedCli?.terminalStudio !== 'listed') return [];
+    const usage = STUDIO_PREPARED_CLI[id]?.args ?? nativeArguments.get(id);
+    if (usage === undefined) throw new Error(`missing prepared CLI arguments: ${id}`);
+    return [{ id, usage }];
+  });
+}
+
+/**
+ * OPS-02 parity matrix derived only from the descriptor, so Desktop, terminal Studio,
+ * the CLI and agent tools cannot drift into separate operation lists.
+ */
+export function listJoyOperationSurfaces(): readonly JoyOperationSurfaces[] {
+  const descriptor = createJoyEditorOperationDescriptor();
+  const rows: JoyOperationSurfaces[] = [];
+  const seen = new Set<string>();
+  const add = (
+    id: string,
+    editor: JoyOperationSurfaces['editor'],
+    deterministicCli: JoyOperationSurfaces['deterministicCli'],
+    prepared: JoyEditorOperationDescriptor['preparedCli'],
+  ): void => {
+    if (seen.has(id)) throw new Error(`duplicate registered operation id: ${id}`);
+    seen.add(id);
+    rows.push({
+      id,
+      editor,
+      terminalStudio: prepared?.terminalStudio === 'listed',
+      deterministicCli,
+      ...(prepared?.desktop === undefined ? {} : { desktop: prepared.desktop.menu }),
+    });
+  };
+  for (const operation of descriptor.operations)
+    add(
+      operation.id,
+      operation.availability.editor,
+      operation.availability.deterministicCli,
+      operation.preparedCli,
+    );
+  for (const route of descriptor.nativeOnlyCli)
+    add(route.id, 'not-supported', 'prepared-native', route.preparedCli);
+  return rows;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

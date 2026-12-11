@@ -1,18 +1,42 @@
 import { describe, expect, it } from 'vitest';
-import { mkdtempSync, rmSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import {
+  chmodSync,
+  mkdtempSync,
+  mkdirSync,
+  rmSync,
+  existsSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+
+function removeHonestFixture(dir: string): void {
+  const actual = realpathSync(dir);
+  if (dirname(actual) !== realpathSync(tmpdir()) || !basename(actual).startsWith('joy-render-honest-'))
+    throw new Error('Refusing to remove an unexpected render fixture');
+  rmSync(actual, { recursive: true, force: true });
+}
 import { Writable } from 'node:stream';
 import { runCli } from '../cli.js';
 import {
+  buildCliHostDependencyReport,
   handleRenderCommand,
   isRenderPresetId,
   MANIFEST_ONLY_MESSAGE,
   MAX_CLIP_DURATION_US,
+  parseLdconfigWebglLibs,
   planRender,
   RENDER_PRESETS,
   runHeadlessRender,
   safeFileStem,
+  SUPPORTED_CLI_HOST_TARGETS,
+  verifyRenderChecksumManifest,
+  writeRenderChecksumManifest,
 } from './render-cmd.js';
 import { createDefaultProject, saveProject } from '../utils/project-loader.js';
 
@@ -403,9 +427,13 @@ describe('runHeadlessRender writes an honest, atomic, deterministic manifest', (
       expect(result.exitCode).toBe(0);
       expect(result.mediaProduced).toBe(false);
       expect(result.manifestWritten).toBe(true);
+      expect(result.manifestSha256).toMatch(/^[a-f0-9]{64}$/);
       expect(readdirSync(dir)).toEqual(['honest-1.mp4.manifest.json']);
 
-      const manifest = JSON.parse(readFileSync(result.artifactPath, 'utf8'));
+      const manifestBytes = readFileSync(result.artifactPath);
+      expect(result.manifestSha256).toBe(createHash('sha256').update(manifestBytes).digest('hex'));
+
+      const manifest = JSON.parse(manifestBytes.toString('utf8'));
       expect(manifest).toMatchObject({
         mediaProduced: false,
         mediaFile: null,
@@ -421,10 +449,11 @@ describe('runHeadlessRender writes an honest, atomic, deterministic manifest', (
         type: 'complete',
         mediaProduced: false,
         manifestWritten: true,
+        manifestSha256: result.manifestSha256,
         message: MANIFEST_ONLY_MESSAGE,
       });
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      removeHonestFixture(dir);
     }
   });
 
@@ -523,6 +552,315 @@ describe('runHeadlessRender writes an honest, atomic, deterministic manifest', (
       expect(events.map((e) => e.type)).toEqual(['error']);
       expect(events[0].code).toBe('output');
       expect(readFileSync(file, 'utf8')).toBe('keep me');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('HOST-02-T3 (JOY-45): CLI host readiness diagnostics & render checksum manifests', () => {
+  it('reports x64 platform readiness and minimum offline dependencies on win32-x64 and linux-x64', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'joy-host02-t3-deps-'));
+    try {
+      const cliBundle = join(dir, 'joy-media-bundle.mjs');
+      const cliNode = join(dir, 'joy-cli-node');
+      const renderHost = join(dir, 'joy-render-host');
+      writeFileSync(cliBundle, 'export const v = "1.1.4";\n');
+      writeFileSync(cliNode, 'node-binary');
+      writeFileSync(renderHost, 'electron-binary');
+      chmodSync(cliNode, 0o755);
+      chmodSync(renderHost, 0o755);
+
+      const linuxReady = buildCliHostDependencyReport({
+        platform: 'linux',
+        arch: 'x64',
+        nodeVersion: '24.22.3',
+        env: {},
+        requireCompanion: true,
+        cliBundlePath: cliBundle,
+        companionNodePath: cliNode,
+        renderHostPath: renderHost,
+        probeTool: (tool) => ({ available: true, version: `${tool} 7.1` }),
+        probeLinuxGlibc: () => '2.39',
+        probeLinuxWebglLibs: () => ['libnss3', 'libgbm1', 'libasound2', 'libgtk-3', 'libegl-mesa'],
+        headlessBackendOptions: {
+          runtime: { executable: renderHost, args: [] },
+          probeWebglHost: () => ({
+            available: true,
+            hardware: false,
+            renderer: 'ANGLE (Google, SwiftShader)',
+            vendor: 'Google Inc.',
+          }),
+        },
+      });
+      expect(linuxReady).toMatchObject({
+        schemaVersion: 1,
+        format: 'joy-media-cli-host-readiness',
+        networkRequestsAttempted: 0,
+        platform: 'linux',
+        arch: 'x64',
+        targetKey: 'linux-x64',
+        supportedPlatform: true,
+        supportedTargets: SUPPORTED_CLI_HOST_TARGETS,
+        ready: true,
+        minimumDependencies: {
+          node: { satisfied: true, major: 24 },
+          ffmpeg: { available: true },
+          ffprobe: { available: true },
+          linuxGlibc: { detected: '2.39', satisfied: true },
+        },
+        headlessBackend: {
+          ok: true,
+          backendKind: 'software-webgl',
+          displayServer: 'headless-no-display',
+        },
+      });
+      expect(linuxReady.companions.cliBundle.sha256).toMatch(/^[a-f0-9]{64}$/);
+      expect(linuxReady.companions.cliNode.sha256).toMatch(/^[a-f0-9]{64}$/);
+      expect(linuxReady.companions.renderHost.sha256).toMatch(/^[a-f0-9]{64}$/);
+
+      const winReady = buildCliHostDependencyReport({
+        platform: 'win32',
+        arch: 'x64',
+        nodeVersion: '22.16.0',
+        probeTool: (tool) => ({ available: true, version: `${tool} 7.1` }),
+        headlessBackendOptions: { runtime: undefined },
+      });
+      expect(winReady).toMatchObject({
+        supportedPlatform: true,
+        targetKey: 'win32-x64',
+        ready: true,
+        headlessBackend: { backendKind: 'cpu-headless' },
+      });
+      expect(winReady.diagnostics.map((d) => d.code)).toContain('RENDER_HOST_COMPANION_ABSENT');
+      expect(winReady.diagnostics.find((d) => d.code === 'RENDER_HOST_COMPANION_ABSENT')?.severity).toBe('warn');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('parses realistic ldconfig -p ELF SONAME output for Linux WebGL system libraries', () => {
+    const realisticLdconfig = [
+      '428 libs found in cache `/etc/ld.so.cache\'',
+      '\tlibnss3.so (libc6,x86-64) => /lib/x86_64-linux-gnu/libnss3.so',
+      '\tlibgtk-3.so.0 (libc6,x86-64) => /lib/x86_64-linux-gnu/libgtk-3.so.0',
+      '\tlibgbm.so.1 (libc6,x86-64) => /lib/x86_64-linux-gnu/libgbm.so.1',
+      '\tlibasound.so.2 (libc6,x86-64) => /lib/x86_64-linux-gnu/libasound.so.2',
+      '\tlibEGL_mesa.so.0 (libc6,x86-64) => /lib/x86_64-linux-gnu/libEGL_mesa.so.0',
+      '\tlibEGL.so.1 (libc6,x86-64) => /lib/x86_64-linux-gnu/libEGL.so.1',
+    ].join('\n');
+    expect(parseLdconfigWebglLibs(realisticLdconfig)).toEqual([
+      'libnss3',
+      'libgbm1',
+      'libasound2',
+      'libgtk-3',
+      'libegl-mesa',
+    ]);
+  });
+
+  it('emits clear offline diagnostics when ffmpeg, ffprobe, glibc, node, or companions fail', () => {
+    const report = buildCliHostDependencyReport({
+      platform: 'linux',
+      arch: 'arm64',
+      nodeVersion: '20.11.0',
+      requireCompanion: true,
+      cliBundlePath: '/nonexistent/joy-media-bundle.mjs',
+      companionNodePath: '/nonexistent/joy-cli-node',
+      renderHostPath: '/nonexistent/joy-render-host',
+      probeTool: () => ({ available: false, version: null }),
+      probeLinuxGlibc: () => '2.31',
+      probeLinuxWebglLibs: () => ['libnss3'],
+      headlessBackendOptions: { runtime: undefined },
+    });
+
+    expect(report.ready).toBe(false);
+    expect(report.supportedPlatform).toBe(false);
+    expect(report.networkRequestsAttempted).toBe(0);
+    const codes = report.diagnostics.map((d) => d.code);
+    expect(codes).toEqual(
+      expect.arrayContaining([
+        'UNSUPPORTED_HOST_PLATFORM',
+        'UNSUPPORTED_NODE_VERSION',
+        'MISSING_FFMPEG',
+        'MISSING_FFPROBE',
+        'LINUX_GLIBC_TOO_OLD',
+        'LINUX_WEBGL_LIBS_PARTIAL',
+        'MISSING_COMPANION_BINARY',
+      ]),
+    );
+    const ffmpegDiag = report.diagnostics.find((d) => d.code === 'MISSING_FFMPEG')!;
+    expect(ffmpegDiag.remediation).toMatch(/never downloads/i);
+  });
+
+  it('writes and verifies SHA-256 render checksum manifests and detects tampering or unsafe paths', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'joy-host02-t3-manifest-'));
+    try {
+      const outDir = join(dir, 'render-out');
+      mkdirSync(outDir, { recursive: true });
+      const project = createDefaultProject('Checksum Manifest Project', { id: 'checksum-proj-1' });
+      const root = project.compositions['root'] as unknown as {
+        tracks: Array<{ id: string; clips: unknown[] }>;
+      };
+      root.tracks[0]!.clips.push({
+        id: 'clip-1',
+        kind: 'video',
+        assetId: 'asset-1',
+        startUs: 0,
+        durationUs: 1_000_000,
+        sourceInUs: 0,
+      });
+
+      const capture = new StringWritable();
+      const restore = redirectStdout(capture);
+      let renderResult;
+      try {
+        renderResult = await runHeadlessRender({
+          project,
+          preset: 'mp4',
+          outDir,
+          concurrency: 1,
+          json: true,
+          allowMissing: true,
+        });
+      } finally {
+        restore();
+      }
+      expect(renderResult.exitCode).toBe(0);
+
+      const frameRawPath = join(outDir, 'frame-000.rgba');
+      writeFileSync(frameRawPath, Buffer.from([1, 2, 3, 4, 5, 6, 7, 8]));
+
+      const readiness = buildCliHostDependencyReport({
+        platform: 'linux',
+        arch: 'x64',
+        nodeVersion: '24.22.3',
+        probeTool: (tool) => ({ available: true, version: `${tool} 7.1` }),
+        probeLinuxGlibc: () => '2.39',
+        headlessBackendOptions: { runtime: undefined },
+      });
+
+      const checksumPath = join(outDir, 'checksum-proj-1.checksums.json');
+      const written = writeRenderChecksumManifest({
+        manifestPath: checksumPath,
+        baseDir: outDir,
+        projectId: project.id,
+        dependencyReport: readiness,
+        artifacts: [
+          { path: renderResult.artifactPath, role: 'render-plan-manifest' },
+          { path: frameRawPath, role: 'headless-frame-rgba' },
+        ],
+      });
+      expect(written.manifestSha256).toMatch(/^[a-f0-9]{64}$/);
+      expect(written.manifest.artifacts).toHaveLength(2);
+      expect(written.manifest.networkRequestsAttempted).toBe(0);
+
+      const verified = verifyRenderChecksumManifest(checksumPath, outDir);
+      expect(verified.ok).toBe(true);
+      expect(verified.verifiedCount).toBe(2);
+      expect(verified.mismatches).toEqual([]);
+
+      // Detect tampered artifact bytes
+      writeFileSync(frameRawPath, Buffer.from([9, 9, 9, 9, 5, 6, 7, 8]));
+      const tampered = verifyRenderChecksumManifest(checksumPath, outDir);
+      expect(tampered.ok).toBe(false);
+      expect(tampered.mismatches[0]).toMatch(/Digest mismatch/);
+
+      // Reject symlinked artifact during manifest write
+      const outside = join(dir, 'outside.bin');
+      writeFileSync(outside, 'secret');
+      const linked = join(outDir, 'linked.bin');
+      symlinkSync(outside, linked);
+      expect(() =>
+        writeRenderChecksumManifest({
+          manifestPath: join(outDir, 'bad.checksums.json'),
+          baseDir: outDir,
+          artifacts: [{ path: linked, role: 'bad' }],
+        }),
+      ).toThrow(/Refusing symlink/);
+
+      // Reject symlinked ancestor BEFORE mkdirSync creates subdirectories inside target
+      const realTargetDir = join(dir, 'real-target-dir');
+      mkdirSync(realTargetDir, { recursive: true });
+      const linkedAncestor = join(dir, 'linked-ancestor');
+      symlinkSync(realTargetDir, linkedAncestor, process.platform === 'win32' ? 'junction' : 'dir');
+      expect(() =>
+        writeRenderChecksumManifest({
+          manifestPath: join(linkedAncestor, 'nested', 'sub', 'bad.checksums.json'),
+          baseDir: outDir,
+          artifacts: [{ path: renderResult.artifactPath, role: 'render-plan-manifest' }],
+        }),
+      ).toThrow(/Refusing symlink ancestor/);
+      expect(existsSync(join(realTargetDir, 'nested'))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('exposes --host-report and --headless-fixture + --checksum-manifest end-to-end through runCli', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'joy-host02-cli-e2e-'));
+    try {
+      const reportCap = new StringWritable();
+      const restoreReport = redirectStdout(reportCap);
+      let reportCode: number;
+      try {
+        reportCode = await runCli(['render', '--host-report', '--json']);
+      } finally {
+        restoreReport();
+      }
+      expect([0, 1]).toContain(reportCode);
+      const reportJson = JSON.parse(reportCap.text());
+      expect(reportJson).toMatchObject({
+        schemaVersion: 1,
+        format: 'joy-media-cli-host-readiness',
+        networkRequestsAttempted: 0,
+      });
+
+      const outDir = join(dir, 'out');
+      const checksumPath = join(outDir, 'cli-fixture.checksums.json');
+      const renderCap = new StringWritable();
+      const restoreRender = redirectStdout(renderCap);
+      let renderCode: number;
+      try {
+        renderCode = await runCli([
+          'render',
+          '--headless-fixture',
+          'default-cube',
+          '--out',
+          outDir,
+          '--checksum-manifest',
+          checksumPath,
+          '--json',
+        ]);
+      } finally {
+        restoreRender();
+      }
+      expect(renderCode).toBe(0);
+      const renderJson = JSON.parse(renderCap.text());
+      expect(renderJson).toMatchObject({
+        ok: true,
+        width: 64,
+        height: 64,
+        backend: { backendKind: 'cpu-headless', webglAvailable: false },
+        checksumManifestPath: checksumPath,
+        networkRequestsAttempted: 0,
+      });
+      expect(verifyRenderChecksumManifest(checksumPath, outDir).ok).toBe(true);
+
+      // Fail closed via CLI when --require-webgl is set and no WebGL host is present
+      const failCap = new StringWritable();
+      const restoreFail = redirectStdout(failCap);
+      let failCode: number;
+      try {
+        failCode = await runCli(['render', '--headless-fixture', 'default-cube', '--require-webgl', '--json']);
+      } finally {
+        restoreFail();
+      }
+      expect(failCode).toBe(1);
+      expect(JSON.parse(failCap.text())).toMatchObject({
+        ok: false,
+        errorCode: 'HEADLESS_BACKEND_UNAVAILABLE',
+        networkRequestsAttempted: 0,
+      });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

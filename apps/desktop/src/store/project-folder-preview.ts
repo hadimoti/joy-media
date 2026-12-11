@@ -36,7 +36,7 @@ export type FolderReplacementResult =
 export interface FolderPreviewRequest {
   readonly assetId: string;
   readonly mode: 'probe' | 'read' | 'probe-stream' | 'stream' | 'probe-recovery';
-  readonly draft?: { readonly kind: 'audio' | 'video' | 'image'; readonly sha256: string; readonly bytes: number; readonly mimeType: string };
+  readonly draft?: { readonly kind: 'audio' | 'video' | 'image' | 'lut'; readonly sha256: string; readonly bytes: number; readonly mimeType: string };
 }
 type Identity = { readonly sha256: string; readonly bytes: number; readonly mimeType: string };
 export type FolderPreviewResult =
@@ -56,11 +56,12 @@ export function parseFolderPreviewRequest(value: unknown): FolderPreviewRequest 
   if (input.draft !== undefined) {
     const d = input.draft as Record<string, unknown> | null;
     if (! /^(?:folder-replacement-[a-f0-9]{16}|folder-import-[a-f0-9]{32})$/u.test(input.assetId) || !d || typeof d !== 'object' || Array.isArray(d) ||
-        Object.keys(d).length !== 4 || (d.kind !== 'audio' && d.kind !== 'video' && d.kind !== 'image') ||
+        Object.keys(d).length !== 4 || (d.kind !== 'audio' && d.kind !== 'video' && d.kind !== 'image' && d.kind !== 'lut') ||
         typeof d.sha256 !== 'string' || !HASH.test(d.sha256) || typeof d.bytes !== 'number' ||
         !Number.isSafeInteger(d.bytes) || d.bytes < 1 || d.bytes > MAX_FOLDER_ORIGINAL_BYTES ||
         typeof d.mimeType !== 'string' || !/^[a-z]+\/[a-z0-9.+-]+$/iu.test(d.mimeType) ||
-        !d.mimeType.toLowerCase().startsWith(d.kind + '/')) return undefined;
+        (d.kind === 'lut' ? d.mimeType !== 'application/x-cube' || d.bytes > MAX_FOLDER_PREVIEW_BYTES :
+          !d.mimeType.toLowerCase().startsWith(d.kind + '/'))) return undefined;
     return { assetId: input.assetId, mode: input.mode, draft: { kind: d.kind, sha256: d.sha256, bytes: d.bytes, mimeType: d.mimeType } };
   }
   return { assetId: input.assetId, mode: input.mode };
@@ -92,14 +93,15 @@ export async function readFolderPreview(
     originalIdentity: undefined,
   };
   if (asset.id !== request.assetId || asset.originalIdentity?.state === 'unresolved-import' ||
-      isUnresolvedImportAssetId(asset.id) || !['audio', 'video', 'image'].includes(asset.kind) ||
+      isUnresolvedImportAssetId(asset.id) || !['audio', 'video', 'image', 'lut'].includes(asset.kind) ||
       typeof asset.sha256 !== 'string' || !HASH.test(asset.sha256) ||
       typeof asset.bytes !== 'number' || !Number.isSafeInteger(asset.bytes) ||
       asset.bytes < 1 || asset.bytes > (streaming || recoveryProbe ? MAX_FOLDER_ORIGINAL_BYTES : MAX_FOLDER_PREVIEW_BYTES) ||
       (streaming && asset.bytes <= MAX_FOLDER_PREVIEW_BYTES) || (recoveryProbe && asset.bytes <= MAX_FOLDER_RESTORE_BYTES)) return unavailable;
   const mime = asset.descriptor?.mimeType;
   const mimeType = typeof mime === 'string' && /^[a-z]+\/[a-z0-9.+-]+$/iu.test(mime) &&
-    mime.toLowerCase().startsWith(asset.kind + '/') ? mime : 'application/octet-stream';
+    (asset.kind === 'lut' ? mime === 'application/x-cube' : mime.toLowerCase().startsWith(asset.kind + '/')) ? mime : 'application/octet-stream';
+  if (asset.kind === 'lut' && (mimeType !== 'application/x-cube' || asset.bytes > MAX_FOLDER_PREVIEW_BYTES)) return unavailable;
   const identity = { sha256: asset.sha256, bytes: asset.bytes, mimeType };
   const scratch = await realpath(previewScratchRoot ?? tmpdir());
   const root = await realpath(handle.root);

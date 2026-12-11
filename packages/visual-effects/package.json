@@ -13,6 +13,14 @@
     "./blur-contract": {
       "types": "./dist/blur-contract.d.ts",
       "default": "./dist/blur-contract.js"
+    },
+    "./vidstab": {
+      "types": "./dist/vidstab-runner.d.ts",
+      "default": "./dist/vidstab-runner.js"
+    },
+    "./model-inventory": {
+      "types": "./dist/model-inventory-node.d.ts",
+      "default": "./dist/model-inventory-node.js"
     }
   },
   "scripts": {

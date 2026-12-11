@@ -6,3 +6,4 @@ export * from './http.js';
 export * from './pkce.js';
 export * from './loopback.js';
 export * from './is-record.js';
+export * from './session-revocation.js';

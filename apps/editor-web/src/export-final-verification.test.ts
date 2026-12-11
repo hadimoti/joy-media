@@ -12,6 +12,21 @@ const checkedAt = '2026-09-06T01:02:03.000Z';
 const decoderVersion = 'joy-browser-final-encoded-export-decoder-v1';
 
 describe('final export verification integration helpers', () => {
+  it('expects the exact 30000/1001 presentation grid', () => {
+    const expected = createFinalEncodedExportExpectation({ width: 64, height: 64,
+      frameRate: 30000 / 1001, frameRateRational: { num: 30000, den: 1001 },
+      durationUs: 1_001_000, frameCount: 30 });
+    expect(expected.expectedVideoPtsUs.slice(0, 4)).toEqual([0, 33366, 66733, 100100]);
+    expect(() => createFinalEncodedExportExpectation({ width: 64, height: 64,
+      frameRate: 30, frameRateRational: { num: 30000, den: 1001 }, durationUs: 1_001_000, frameCount: 30 })).toThrow();
+  });
+  it('requires the HEVC decoder token for a frozen HEVC request', () => {
+    const expected = createFinalEncodedExportExpectation({ width: 64, height: 64, frameRate: 30,
+      durationUs: 1_000_000, frameCount: 30, videoCodec: 'hevc' });
+    expect(expected.videoCodec).toBe('hevc');
+    expect(createFinalEncodedExportExpectation({ width: 64, height: 64, frameRate: 30,
+      durationUs: 1_000_000, frameCount: 30, videoCodec: 'vp9' }).videoCodec).toBe('vp9');
+  });
   it('derives a bounded structural final-MP4 contract from the immutable export manifest', () => {
     const expected = createFinalEncodedExportExpectation({
       width: 1080,

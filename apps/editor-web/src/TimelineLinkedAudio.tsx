@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { timeToPixel, type TimelineViewport } from '@joy-media/timeline-engine';
 import { TimelineElementMedia } from './TimelineElementVisual.js';
 import { linkedAudioStrips, stackLinkedAudioStrips } from './timeline-linked-audio.js';
@@ -7,6 +7,7 @@ import {
   decodeTimelineWaveform,
   getCachedWaveformPeaks,
   loadTimelineAssetBlob,
+  TimelineMediaCacheScope,
 } from './timeline-media-cache.js';
 
 /**
@@ -21,32 +22,66 @@ import {
 export function useAssetsWithAudio(
   assetIds: readonly string[],
   loadAssetBlob: ((assetId: string) => Promise<Blob | undefined>) | undefined,
+  cacheScope: TimelineMediaCacheScope,
 ): ReadonlyMap<string, boolean> {
-  const [known, setKnown] = useState<ReadonlyMap<string, boolean>>(() => new Map());
+  const [state, setState] = useState<{
+    readonly scope: TimelineMediaCacheScope;
+    readonly known: ReadonlyMap<string, { readonly key: string; readonly hasAudio: boolean }>;
+  }>(() => ({ scope: cacheScope, known: new Map() }));
   const idsKey = useMemo(() => [...new Set(assetIds)].sort().join('\n'), [assetIds]);
+  const readVersions = () => JSON.stringify(
+    idsKey === '' ? [] : idsKey.split('\n').map((id) => [id, cacheScope.assetKey(id)]),
+  );
+  const versionKey = useSyncExternalStore(cacheScope.subscribe, readVersions, readVersions);
 
   useEffect(() => {
     if (loadAssetBlob === undefined || idsKey === '') return;
     let current = true;
+    const controller = new AbortController();
     void (async () => {
       for (const assetId of idsKey.split('\n')) {
         if (!current) return;
-        const blob = await loadTimelineAssetBlob(assetId, loadAssetBlob);
-        if (!current || blob === undefined) continue;
-        const peaks = await getCachedWaveformPeaks(assetId, () => decodeTimelineWaveform(blob));
-        if (!current) return;
-        const hasAudio = peaks !== undefined && peaks.length > 0;
-        setKnown((previous) =>
-          previous.get(assetId) === hasAudio ? previous : new Map(previous).set(assetId, hasAudio),
+        const key = cacheScope.assetKey(assetId);
+        const blob = await loadTimelineAssetBlob(
+          cacheScope,
+          assetId,
+          loadAssetBlob,
+          controller.signal,
         );
+        if (!current || cacheScope.assetKey(assetId) !== key) return;
+        if (blob === undefined) continue;
+        const peaks = await getCachedWaveformPeaks(
+          cacheScope,
+          assetId,
+          (signal) => decodeTimelineWaveform(blob, signal),
+          controller.signal,
+        );
+        if (!current || cacheScope.assetKey(assetId) !== key) return;
+        const hasAudio = peaks !== undefined && peaks.length > 0;
+        setState((previous) => {
+          if (cacheScope.assetKey(assetId) !== key) return previous;
+          const known = previous.scope === cacheScope ? previous.known : new Map();
+          const existing = known.get(assetId);
+          if (existing?.key === key && existing.hasAudio === hasAudio) return previous;
+          return { scope: cacheScope, known: new Map(known).set(assetId, { key, hasAudio }) };
+        });
       }
     })();
     return () => {
       current = false;
+      controller.abort();
     };
-  }, [idsKey, loadAssetBlob]);
+  }, [cacheScope, idsKey, loadAssetBlob, versionKey]);
 
-  return known;
+  return useMemo(() => {
+    const known = new Map<string, boolean>();
+    const observed = new Map<string, string>(JSON.parse(versionKey) as [string, string][]);
+    if (state.scope === cacheScope)
+      for (const [id, value] of state.known)
+        if (value.key === cacheScope.assetKey(id) && (!observed.has(id) || observed.get(id) === value.key))
+          known.set(id, value.hasAudio);
+    return known;
+  }, [cacheScope, state, versionKey]);
 }
 
 /** A clip counts as near when it touches the visible span or lies within one screen width of it. */
@@ -70,13 +105,17 @@ export function TimelineLinkedAudioStrips({
   viewport,
   loadAssetBlob,
   visibleRangeUs,
+  cacheScope,
 }: {
   readonly inputs: LinkedAudioLaneInputs;
   readonly viewport: TimelineViewport;
   readonly loadAssetBlob?: ((assetId: string) => Promise<Blob | undefined>) | undefined;
+  readonly cacheScope?: TimelineMediaCacheScope;
   /** The time span on screen. Only clips in (or near) it are probed; undefined probes every clip. */
   readonly visibleRangeUs?: { readonly startUs: number; readonly endUs: number } | undefined;
 }) {
+  const [localCacheScope] = useState(() => new TimelineMediaCacheScope());
+  const mediaCacheScope = cacheScope ?? localCacheScope;
   const rangeStartUs = visibleRangeUs?.startUs;
   const rangeEndUs = visibleRangeUs?.endUs;
   const assetIds = useMemo(() => {
@@ -88,7 +127,7 @@ export function TimelineLinkedAudioStrips({
       .filter((clip) => clipIsNearRange(clip.startUs, clip.durationUs, range))
       .map((clip) => clip.assetId);
   }, [inputs.videoClips, rangeStartUs, rangeEndUs]);
-  const withAudio = useAssetsWithAudio(assetIds, loadAssetBlob);
+  const withAudio = useAssetsWithAudio(assetIds, loadAssetBlob, mediaCacheScope);
   const strips = useMemo(
     () =>
       linkedAudioStrips({
@@ -135,6 +174,7 @@ export function TimelineLinkedAudioStrips({
             }}
           >
             <TimelineElementMedia
+              cacheScope={mediaCacheScope}
               kind="audio"
               widthPx={widthPx}
               pixelsPerSecond={viewport.pixelsPerSecond}

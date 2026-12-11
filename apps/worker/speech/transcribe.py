@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import wave
 from typing import Any, Dict, List, Optional, Tuple
 
 # Import Torch first on Windows for the CUDA 12 DLLs
@@ -218,11 +219,13 @@ def decode_window_wav(
 ) -> bool:
     """Extract a bounded audio window to WAV (16kHz mono pcm_s16le).
 
-    Returns True if audio samples were decoded, False if EOF / empty.
+    Returns True for audio and False for a successfully decoded empty window.
+    Raises on decoder failure or invalid output.
     """
     cmd = [
         ffmpeg_bin,
         "-y",
+        "-xerror",
         "-ss",
         f"{start_s:.6f}",
         "-t",
@@ -245,18 +248,19 @@ def decode_window_wav(
         check=False,
     )
     if result.returncode != 0:
-        if output_wav.is_file() and output_wav.stat().st_size > 44:
-            return True
-        return False
+        raise RuntimeError(f"FFmpeg audio decode failed (exit {result.returncode})")
 
-    if not output_wav.is_file():
-        return False
-
-    # A standard WAV header is 44 bytes. Anything <= 44 bytes has 0 audio data.
-    if output_wav.stat().st_size <= 44:
-        return False
-
-    return True
+    try:
+        with wave.open(str(output_wav), "rb") as wav:
+            if (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) != (1, 2, SAMPLE_RATE):
+                raise ValueError("Unexpected decoded audio format")
+            frames = wav.getnframes()
+            samples = wav.readframes(frames)
+            if len(samples) != frames * 2:
+                raise ValueError("Truncated decoded audio")
+            return frames > 0
+    except (OSError, EOFError, wave.Error) as err:
+        raise RuntimeError("Invalid FFmpeg audio output") from err
 
 
 def emit_progress(percent: float) -> None:

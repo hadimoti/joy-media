@@ -26,9 +26,11 @@ import {
   type ProviderMediaCapabilityModality,
 } from './provider-capabilities.js';
 import {
+  computeEffectiveStageDeadlineMs,
   consumeJoyAgentRunBudget,
   createJoyAgentRunBudgetState,
   DEFAULT_JOY_AGENT_RUN_BUDGET,
+  reserveJoyAgentRunBudgetToolSlots,
   type JoyAgentRunBudgetCancellationReason,
   type JoyAgentRunBudgetStateV1,
 } from './run-budget.js';
@@ -1316,6 +1318,19 @@ function consumeBudget(
   }
 }
 
+function reserveBudgetSlots(active: ActiveRun, count: number): void {
+  if (count <= 0) return;
+  const atMs = active.now();
+  const decision = reserveJoyAgentRunBudgetToolSlots(active.budget, count, atMs);
+  active.budget = decision.state;
+  if (decision.kind === 'cancel') {
+    active.budgetCancellation = decision.reason;
+    active.controller.abort();
+    hostRpc.cancelRun(active.rpcRun);
+    throw budgetError(decision.reason);
+  }
+}
+
 function abortForCancellation(active: ActiveRun, userInitiated: boolean): void {
   if (userInitiated) active.cancelledByUser = true;
   try {
@@ -1728,8 +1743,6 @@ async function run(request: JoyAgentRunRequest): Promise<void> {
         exchange,
         async (method, args: HostRpcJson) => {
           consumeBudget(active, 'check');
-          const remainingMs = active.budget.deadlineAtMs - active.now();
-          if (remainingMs <= 0) consumeBudget(active, 'check');
           const maxMethodDeadlineMs =
             method === 'qc_report_read' ||
             method === 'media_frames_view' ||
@@ -1738,9 +1751,15 @@ async function run(request: JoyAgentRunRequest): Promise<void> {
             method === 'generate_media'
               ? HOST_RPC_MAX_DEADLINE_MS
               : HOST_RPC_DEFAULT_DEADLINE_MS;
+          const boundedDeadlineMs = computeEffectiveStageDeadlineMs(
+            active.budget,
+            maxMethodDeadlineMs,
+            active.now(),
+          );
+          if (boundedDeadlineMs <= 0) consumeBudget(active, 'check');
           try {
             const hostResult = await hostRpc.call(active.rpcRun, method, args, {
-              deadlineMs: Math.max(1, Math.min(maxMethodDeadlineMs, remainingMs)),
+              deadlineMs: Math.max(1, boundedDeadlineMs),
             });
             return hostResult;
           } catch (error) {
@@ -1765,13 +1784,17 @@ async function run(request: JoyAgentRunRequest): Promise<void> {
           // same validated V1 budget consumed by the Worker hooks below.
           maxToolCalls: active.budget.budget.maxToolSteps,
           allowedToolNames: toolCatalog.allowedToolNames,
+          reserveToolSlots: (count) => reserveBudgetSlots(active, count),
           onToolCall: (name) => {
-            consumeBudget(active, 'tool-step');
+            consumeBudget(active, 'check');
             emit(active, name === 'validate_proposal' ? 'planning' : 'inspecting');
           },
           onRepairAttempt: () => consumeBudget(active, 'repair-attempt'),
         },
       );
+      if (controller.signal.aborted || runs.get(request.runId) !== active || active.budgetCancellation !== undefined) {
+        throw new JoyAgentWorkerError('JOY_AGENT_ABORTED', 'Late completion fenced');
+      }
       if (outcome.kind === 'prepared') {
         active.prepared = true;
         emit(active, 'previewing', {

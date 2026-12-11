@@ -1,4 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  DEFAULT_VISION_MODEL_CATALOG,
+  trackPlanarQuadSequence,
+  trackPointSequence,
+  type PlanarQuad,
+  type PortraitMatteTier,
+  type RationalFrameRate,
+  type TrackerFrame,
+  type VisionModelCatalogEntry,
+} from '@joy-media/visual-effects';
 import type { BrowserJob, BrowserWorker } from './control-plane-client.js';
 import { BrowserControlPlaneClient } from './control-plane-client.js';
 import { BoundedPollingLoop } from './bounded-polling.js';
@@ -14,7 +24,32 @@ import {
   TrackMaskIcon,
   TrashIcon,
 } from './icons.js';
-import { maskJobPayload, type MaskSettings, type MaskTarget } from './masking.js';
+import {
+  maskJobPayload,
+  type LocalMotionTrackSettings,
+  type MaskSettings,
+  type MaskTarget,
+  type MotionTrackKeyframeEntry,
+} from './masking.js';
+import {
+  inspectMaskVisionModelInventory,
+  verifyWorkerModelAgainstCatalog,
+  visionModelStateBadge,
+} from './mask-model-status.js';
+
+export interface LocalMotionTrackRequest {
+  readonly mode: 'point' | 'planar';
+  readonly direction: 'forward' | 'backward' | 'both';
+  readonly seedPoint: { readonly x: number; readonly y: number };
+  readonly seedQuad: PlanarQuad;
+  readonly seedTimeUs?: number;
+  readonly frameRate?: RationalFrameRate;
+}
+
+export interface LocalMotionTrackResult {
+  readonly status: 'completed' | 'canceled';
+  readonly keyframes: readonly MotionTrackKeyframeEntry[];
+}
 
 export interface MaskInspectorProps {
   readonly projectId: string;
@@ -22,9 +57,16 @@ export interface MaskInspectorProps {
   readonly target: MaskTarget;
   readonly settings: MaskSettings;
   readonly onChange: (next: MaskSettings) => void;
-  readonly onApplyResult: (job: BrowserJob, settings: MaskSettings) => Promise<string>;
+  readonly onApplyResult: (job: BrowserJob, current: () => MaskSettings | undefined) => Promise<string | undefined>;
   readonly onClear: () => void;
   readonly client?: BrowserControlPlaneClient;
+  readonly modelCatalog?: readonly VisionModelCatalogEntry[];
+  readonly trackFrames?: readonly TrackerFrame[];
+  readonly frameRate?: RationalFrameRate;
+  readonly onTrackMotion?: (
+    request: LocalMotionTrackRequest,
+    signal: AbortSignal,
+  ) => Promise<LocalMotionTrackResult>;
 }
 
 export type MaskRuntimeState = 'ready' | 'source-missing' | 'model-missing' | 'offline';
@@ -61,7 +103,10 @@ export function maskProviderReady(
   provider: Exclude<MaskSettings['provider'], 'auto'>,
   workers: readonly BrowserWorker[],
   nowMs = Date.now(),
+  catalog: readonly VisionModelCatalogEntry[] = DEFAULT_VISION_MODEL_CATALOG,
 ): boolean {
+  const catalogEntry = catalog.find((entry) => entry.modelId === provider);
+  if (catalogEntry?.revoked === true) return false;
   const current = freshPairedWorkers(workers, nowMs);
   const inventories = current
     .map((worker) => worker.modelInventory)
@@ -70,9 +115,10 @@ export function maskProviderReady(
         inventory !== undefined,
     );
   if (inventories.length === 0) return true;
-  return inventories.some((inventory) =>
-    inventory.models.some((model) => model.modelId === provider && model.state === 'ready'),
-  );
+  return inventories.some((inventory) => {
+    const item = inventory.models.find((model) => model.modelId === provider);
+    return verifyWorkerModelAgainstCatalog(item, catalogEntry) === 'ready';
+  });
 }
 
 /**
@@ -137,12 +183,17 @@ export function MaskInspector({
   onApplyResult,
   onClear,
   client: suppliedClient,
+  modelCatalog = DEFAULT_VISION_MODEL_CATALOG,
+  trackFrames,
+  frameRate,
+  onTrackMotion,
 }: MaskInspectorProps) {
   const client = useMemo(() => suppliedClient ?? new BrowserControlPlaneClient(), [suppliedClient]);
   const [workers, setWorkers] = useState<readonly BrowserWorker[]>([]);
   const [runtimeError, setRuntimeError] = useState<string | undefined>(undefined);
   const [running, setRunning] = useState(false);
   const [canceling, setCanceling] = useState(false);
+  const [trackingBusy, setTrackingBusy] = useState(false);
   const [pointDraft, setPointDraft] = useState({ x: 0.5, y: 0.5 });
   const [pointLabel, setPointLabel] = useState<'foreground' | 'background'>('foreground');
   const appliedJobRef = useRef<string | undefined>(
@@ -150,8 +201,30 @@ export function MaskInspector({
   );
   const settingsRef = useRef(settings);
   const callbacksRef = useRef({ onChange, onApplyResult });
+  const scopeRef = useRef<object>({});
+  const cancelGenerationRef = useRef(0);
+  const cancelPendingRef = useRef(false);
+  const trackAbortRef = useRef<AbortController | undefined>(undefined);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const scope = {};
+    scopeRef.current = scope;
+    appliedJobRef.current = undefined;
+    cancelPendingRef.current = false;
+    trackAbortRef.current?.abort();
+    trackAbortRef.current = undefined;
+    setRunning(false);
+    setCanceling(false);
+    setTrackingBusy(false);
+    setRuntimeError(undefined);
+    return () => {
+      if (scopeRef.current === scope) scopeRef.current = {};
+      trackAbortRef.current?.abort();
+      trackAbortRef.current = undefined;
+    };
+  }, [projectId, target.targetId, target.assetId, target.kind, target.objectId, target.clipId]);
+
+  useLayoutEffect(() => {
     settingsRef.current = settings;
     callbacksRef.current = { onChange, onApplyResult };
     if (settings.lastJob?.resultAssetId !== undefined) appliedJobRef.current = settings.lastJob.id;
@@ -183,22 +256,38 @@ export function MaskInspector({
 
   const runtime = maskRuntimeStatus(target, workers);
   const runtimeState = runtime.state;
+  const modelInventoryStatus = useMemo(
+    () => inspectMaskVisionModelInventory(workers, MASK_WORKER_FRESHNESS_MS, Date.now(), modelCatalog),
+    [workers, modelCatalog],
+  );
   const providerReady =
-    settings.provider === 'auto' ? true : maskProviderReady(settings.provider, workers);
+    settings.provider === 'auto'
+      ? true
+      : maskProviderReady(settings.provider, workers, undefined, modelCatalog);
   const autoNeedsSam =
     settings.provider === 'auto' && ['prompt', 'points', 'box'].includes(settings.selection.mode);
   const autoSamReady =
-    maskProviderReady('sam2-grounded', workers) || maskProviderReady('sam3', workers);
+    maskProviderReady('sam2-grounded', workers, undefined, modelCatalog) ||
+    maskProviderReady('sam3', workers, undefined, modelCatalog);
 
   useEffect(() => {
     const jobId = settings.lastJob?.id;
     if (jobId === undefined || settings.lastJob?.resultAssetId !== undefined) return;
+    const scope = scopeRef.current;
     let cancelled = false;
     const pollingRef: { current?: BoundedPollingLoop } = {};
     const poll = async () => {
       try {
         const job = (await client.jobs(projectId)).find((candidate) => candidate.id === jobId);
-        if (cancelled || job === undefined) return;
+        if (
+          cancelled ||
+          scopeRef.current !== scope ||
+          job === undefined ||
+          settingsRef.current.lastJob?.id !== jobId ||
+          cancelPendingRef.current ||
+          settingsRef.current.lastJob.state === 'canceled'
+        )
+          return;
         const current = settingsRef.current;
         const next: MaskSettings = {
           ...current,
@@ -221,16 +310,24 @@ export function MaskInspector({
         if (
           job.state === 'completed' &&
           job.derivative !== undefined &&
+          !cancelPendingRef.current &&
           appliedJobRef.current !== job.id
         ) {
           appliedJobRef.current = job.id;
           // The apply callback writes the imported result and the link in one project update. A second change
           // from here would rebuild the project from a render that predates it and drop the link.
-          await callbacksRef.current.onApplyResult(job, next);
+          const cancelGeneration = cancelGenerationRef.current;
+          await callbacksRef.current.onApplyResult(job, () => {
+            const latest = settingsRef.current;
+            return scopeRef.current === scope && !cancelPendingRef.current && cancelGenerationRef.current === cancelGeneration &&
+              latest.lastJob?.id === job.id && latest.lastJob.state !== 'canceled' &&
+              latest.lastJob.resultAssetId === undefined ? latest : undefined;
+          });
         }
         if (job.state !== 'queued' && job.state !== 'leased') pollingRef.current?.stop();
       } catch (error) {
-        if (!cancelled) setRuntimeError(error instanceof Error ? error.message : String(error));
+        if (!cancelled && scopeRef.current === scope)
+          setRuntimeError(error instanceof Error ? error.message : String(error));
         throw error;
       }
     };
@@ -247,13 +344,130 @@ export function MaskInspector({
       document.removeEventListener('visibilitychange', syncVisibility);
       polling.stop();
     };
-  }, [client, projectId, settings.lastJob?.id, settings.lastJob?.resultAssetId]);
+  }, [
+    client,
+    projectId,
+    target.targetId,
+    target.assetId,
+    target.kind,
+    target.objectId,
+    target.clipId,
+    settings.lastJob?.id,
+    settings.lastJob?.resultAssetId,
+  ]);
 
   const patch = (next: Partial<MaskSettings>) => onChange({ ...settings, ...next });
   const patchSelection = (next: Partial<MaskSettings['selection']>) =>
     patch({ selection: { ...settings.selection, ...next } });
   const patchEdge = (next: Partial<MaskSettings['edge']>) =>
     patch({ edge: { ...settings.edge, ...next } });
+  const box = settings.selection.box ?? { x: 0.2, y: 0.2, width: 0.6, height: 0.6 };
+  const motionTrack: LocalMotionTrackSettings = settings.motionTrack ?? {
+    mode: 'point',
+    direction: settings.video?.direction ?? 'forward',
+    status: 'idle',
+    seedPoint: { x: 0.5, y: 0.5 },
+    seedQuad: quadFromBox(box),
+  };
+  const patchMotionTrack = (next: Partial<LocalMotionTrackSettings>) =>
+    patch({ motionTrack: { ...motionTrack, ...next } });
+
+  const runLocalMotionTrack = async () => {
+    const canRunLocally = (trackFrames !== undefined && trackFrames.length > 0) || onTrackMotion !== undefined;
+    if (!canRunLocally) {
+      setRuntimeError('No decoded frames available for local motion tracking.');
+      return;
+    }
+    trackAbortRef.current?.abort();
+    const controller = new AbortController();
+    trackAbortRef.current = controller;
+    const scope = scopeRef.current;
+    const seedPoint = motionTrack.seedPoint ?? { x: 0.5, y: 0.5 };
+    const seedQuad = motionTrack.seedQuad ?? quadFromBox(box);
+    const direction = settings.video?.direction ?? motionTrack.direction;
+    setTrackingBusy(true);
+    setRuntimeError(undefined);
+    try {
+      let result: LocalMotionTrackResult;
+      if (onTrackMotion !== undefined) {
+        result = await onTrackMotion(
+          {
+            mode: motionTrack.mode,
+            direction,
+            seedPoint,
+            seedQuad,
+            ...(target.playheadUs === undefined ? {} : { seedTimeUs: target.playheadUs }),
+            ...(frameRate === undefined ? {} : { frameRate }),
+          },
+          controller.signal,
+        );
+      } else if (motionTrack.mode === 'planar') {
+        const tracked = trackPlanarQuadSequence(trackFrames!, {
+          seedQuad,
+          direction,
+          ...(frameRate === undefined ? {} : { frameRate }),
+          signal: controller.signal,
+        });
+        result = {
+          status: tracked.status,
+          keyframes: tracked.keyframes.map((k) => ({
+            frameIndex: k.frameIndex,
+            timeUs: k.timeUs,
+            x: k.center.x,
+            y: k.center.y,
+            scaleX: k.scaleX,
+            scaleY: k.scaleY,
+            rotationDeg: k.rotationDeg,
+            confidence: k.confidence,
+            status: k.status,
+            outOfFrame: k.outOfFrame,
+          })),
+        };
+      } else {
+        const tracked = trackPointSequence(trackFrames!, {
+          seedPoint,
+          direction,
+          ...(frameRate === undefined ? {} : { frameRate }),
+          signal: controller.signal,
+        });
+        result = {
+          status: tracked.status,
+          keyframes: tracked.keyframes,
+        };
+      }
+
+      if (scopeRef.current !== scope) return;
+      const latest = settingsRef.current;
+      const latestTrack = latest.motionTrack ?? motionTrack;
+      callbacksRef.current.onChange({
+        ...latest,
+        motionTrack: {
+          ...latestTrack,
+          mode: motionTrack.mode,
+          direction,
+          status: result.status,
+          seedPoint,
+          seedQuad,
+          keyframes: result.keyframes,
+        },
+      });
+    } catch (error) {
+      if (scopeRef.current === scope) {
+        const msg = error instanceof Error ? error.message : String(error);
+        setRuntimeError(msg);
+      }
+    } finally {
+      if (trackAbortRef.current === controller) trackAbortRef.current = undefined;
+      if (scopeRef.current === scope) setTrackingBusy(false);
+    }
+  };
+
+  const cancelLocalMotionTrack = () => {
+    trackAbortRef.current?.abort();
+    trackAbortRef.current = undefined;
+    setTrackingBusy(false);
+    patchMotionTrack({ status: 'canceled' });
+  };
   const queue = async (output: 'matte' | 'cutout') => {
     if (runtimeState !== 'ready') return;
     if (!providerReady) {
@@ -274,8 +488,10 @@ export function MaskInspector({
     }
     setRunning(true);
     setRuntimeError(undefined);
+    const scope = scopeRef.current;
     try {
       await client.ensureProject(projectId, projectTitle);
+      if (scopeRef.current !== scope) return;
       const id = maskJobId(target.targetId);
       const job = await client.enqueueMask(
         projectId,
@@ -286,27 +502,33 @@ export function MaskInspector({
           Record<string, unknown>
         >,
       );
+      if (scopeRef.current !== scope) return;
       appliedJobRef.current = undefined;
-      onChange({
-        ...settings,
+      callbacksRef.current.onChange({
+        ...settingsRef.current,
         output,
         lastJob: { id: job.id, state: job.state, progress: job.progress },
       });
     } catch (error) {
-      setRuntimeError(error instanceof Error ? error.message : String(error));
+      if (scopeRef.current === scope)
+        setRuntimeError(error instanceof Error ? error.message : String(error));
     } finally {
-      setRunning(false);
+      if (scopeRef.current === scope) setRunning(false);
     }
   };
   const cancel = async () => {
     const job = settings.lastJob;
     if (job === undefined || (job.state !== 'queued' && job.state !== 'leased')) return;
+    cancelGenerationRef.current += 1;
+    cancelPendingRef.current = true;
     setCanceling(true);
     setRuntimeError(undefined);
+    const scope = scopeRef.current;
     try {
       const canceled = await client.cancel(projectId, job.id);
-      onChange({
-        ...settings,
+      if (scopeRef.current !== scope || settingsRef.current.lastJob?.id !== job.id) return;
+      callbacksRef.current.onChange({
+        ...settingsRef.current,
         lastJob: {
           id: canceled.id,
           state: canceled.state,
@@ -315,14 +537,23 @@ export function MaskInspector({
         },
       });
     } catch (error) {
-      setRuntimeError(error instanceof Error ? error.message : String(error));
+      if (scopeRef.current === scope)
+        setRuntimeError(error instanceof Error ? error.message : String(error));
     } finally {
-      setCanceling(false);
+      if (scopeRef.current === scope) {
+        cancelPendingRef.current = false;
+        setCanceling(false);
+      }
     }
   };
 
   const points = settings.selection.points ?? [];
-  const box = settings.selection.box ?? { x: 0.2, y: 0.2, width: 0.6, height: 0.6 };
+  const qualityTier: PortraitMatteTier = settings.qualityTier ?? 'balanced';
+  const trackedKeyframes = motionTrack.keyframes ?? [];
+  const trackedOutOfFrameCount = trackedKeyframes.filter((kf) => kf.outOfFrame).length;
+  const trackedLowConfCount = trackedKeyframes.filter(
+    (kf) => !kf.outOfFrame && kf.status !== 'tracked',
+  ).length;
   return (
     <div className="mask-inspector" aria-label="Mask controls">
       <section className="inspector-section mask-runtime-section">
@@ -346,16 +577,43 @@ export function MaskInspector({
           }
         >
           <option value="auto">Auto · best installed</option>
-          <option value="sam3" disabled={!maskProviderReady('sam3', workers)}>
+          <option value="sam3" disabled={!maskProviderReady('sam3', workers, undefined, modelCatalog)}>
             SAM 3.1 · prompt + tracking
           </option>
-          <option value="sam2-grounded" disabled={!maskProviderReady('sam2-grounded', workers)}>
+          <option
+            value="sam2-grounded"
+            disabled={!maskProviderReady('sam2-grounded', workers, undefined, modelCatalog)}
+          >
             SAM 2.1 + Grounding DINO
           </option>
-          <option value="birefnet" disabled={!maskProviderReady('birefnet', workers)}>
+          <option
+            value="birefnet"
+            disabled={!maskProviderReady('birefnet', workers, undefined, modelCatalog)}
+          >
             BiRefNet · fine edges
           </option>
         </select>
+        {(modelInventoryStatus.hasWorkerInventory || modelInventoryStatus.models.some((m) => m.revoked)) && (
+          <div className="mask-model-inventory" role="region" aria-label="Local model status">
+            {modelInventoryStatus.models.map((model) => (
+              <div
+                key={model.modelId}
+                className={`mask-model-row mask-model-row--${model.state}`}
+                title={`${model.recoveryAction} Source: ${model.sourceUrl}`}
+              >
+                <span className="mask-model-name">{model.displayName}</span>
+                <span className="mask-model-license">{model.license}</span>
+                <span className="mask-model-badge">{visionModelStateBadge(model.state)}</span>
+              </div>
+            ))}
+            {modelInventoryStatus.hasIssues && (
+              <p className="mask-model-recovery" role="status">
+                {modelInventoryStatus.features.find((f) => f.state !== 'ready')?.recoveryAction ??
+                  'Local model verification required; automatic downloads disabled.'}
+              </p>
+            )}
+          </div>
+        )}
       </section>
 
       <section className="inspector-section">
@@ -521,6 +779,21 @@ export function MaskInspector({
             Invert
           </label>
         </div>
+        <div className="mask-quality-row">
+          <span className="mask-field-label">Quality</span>
+          <div className="mask-segmented" role="group" aria-label="Matte quality tier">
+            {(['fast', 'balanced', 'quality'] as const).map((tier) => (
+              <button
+                key={tier}
+                type="button"
+                aria-pressed={qualityTier === tier}
+                onClick={() => patch({ qualityTier: tier })}
+              >
+                {tier}
+              </button>
+            ))}
+          </div>
+        </div>
       </section>
 
       {target.kind === 'video' && settings.video !== undefined && (
@@ -551,6 +824,139 @@ export function MaskInspector({
               patch({ video: { ...settings.video!, temporalConsistency } })
             }
           />
+          <div className="mask-segmented" role="group" aria-label="Motion tracking mode">
+            {(['point', 'planar'] as const).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                aria-pressed={motionTrack.mode === mode}
+                onClick={() => patchMotionTrack({ mode })}
+              >
+                {mode === 'point' ? '2D Point' : 'Planar 4-Corner'}
+              </button>
+            ))}
+          </div>
+          {motionTrack.mode === 'point' && (
+            <div className="mask-coordinate-editor">
+              <label className="mask-motion-coordinate">
+                <span>Seed X</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  aria-label="Track seed X"
+                  value={Math.round((motionTrack.seedPoint?.x ?? 0.5) * 100) / 100}
+                  onChange={(event) => {
+                    const next = event.currentTarget.valueAsNumber;
+                    if (Number.isFinite(next)) {
+                      patchMotionTrack({
+                        seedPoint: {
+                          x: Math.min(1, Math.max(0, next)),
+                          y: motionTrack.seedPoint?.y ?? 0.5,
+                        },
+                      });
+                    }
+                  }}
+                />
+              </label>
+              <label className="mask-motion-coordinate">
+                <span>Seed Y</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  aria-label="Track seed Y"
+                  value={Math.round((motionTrack.seedPoint?.y ?? 0.5) * 100) / 100}
+                  onChange={(event) => {
+                    const next = event.currentTarget.valueAsNumber;
+                    if (Number.isFinite(next)) {
+                      patchMotionTrack({
+                        seedPoint: {
+                          x: motionTrack.seedPoint?.x ?? 0.5,
+                          y: Math.min(1, Math.max(0, next)),
+                        },
+                      });
+                    }
+                  }}
+                />
+              </label>
+            </div>
+          )}
+          <div className="mask-action-row">
+            <button
+              type="button"
+              className="icon-button icon-button-labeled"
+              disabled={trackingBusy}
+              onClick={() => void runLocalMotionTrack()}
+            >
+              <TrackMaskIcon /> {motionTrack.mode === 'point' ? 'Track Point' : 'Track Planar'}
+            </button>
+            {trackingBusy && (
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="Cancel motion tracking"
+                onClick={cancelLocalMotionTrack}
+              >
+                <CloseIcon />
+              </button>
+            )}
+            {trackedKeyframes.length > 0 && (
+              <span className="mask-point-count" role="status">
+                {trackedKeyframes.length} keys
+                {trackedOutOfFrameCount > 0 ? ` · ${trackedOutOfFrameCount} out-of-frame` : ''}
+                {trackedLowConfCount > 0 ? ` · ${trackedLowConfCount} low-conf` : ''}
+              </span>
+            )}
+          </div>
+          {trackedKeyframes.length > 0 && (
+            <div className="mask-track-keyframes" aria-label="Tracked keyframes">
+              {trackedKeyframes.slice(0, 6).map((kf, index) => (
+                <div key={kf.frameIndex} className="mask-track-key-row">
+                  <span>f{kf.frameIndex}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    aria-label={`Keyframe ${kf.frameIndex} X`}
+                    value={Math.round(kf.x * 1000) / 1000}
+                    onChange={(event) => {
+                      const nextX = event.currentTarget.valueAsNumber;
+                      if (!Number.isFinite(nextX)) return;
+                      const updated = trackedKeyframes.map((entry, idx) =>
+                        idx === index
+                          ? { ...entry, x: Math.min(1, Math.max(0, nextX)) }
+                          : entry,
+                      );
+                      patchMotionTrack({ keyframes: updated });
+                    }}
+                  />
+                  <input
+                    type="number"
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    aria-label={`Keyframe ${kf.frameIndex} Y`}
+                    value={Math.round(kf.y * 1000) / 1000}
+                    onChange={(event) => {
+                      const nextY = event.currentTarget.valueAsNumber;
+                      if (!Number.isFinite(nextY)) return;
+                      const updated = trackedKeyframes.map((entry, idx) =>
+                        idx === index
+                          ? { ...entry, y: Math.min(1, Math.max(0, nextY)) }
+                          : entry,
+                      );
+                      patchMotionTrack({ keyframes: updated });
+                    }}
+                  />
+                  <span className="mask-track-key-status">{kf.status}</span>
+                </div>
+              ))}
+            </div>
+          )}
         </section>
       )}
 
@@ -753,5 +1159,18 @@ function nextMaskBox(
     y,
     width: Math.max(0.001, Math.min(draft.width, 1 - x)),
     height: Math.max(0.001, Math.min(draft.height, 1 - y)),
+  };
+}
+
+function quadFromBox(box: NonNullable<MaskSettings['selection']['box']>): PlanarQuad {
+  const x0 = Math.min(1, Math.max(0, box.x));
+  const y0 = Math.min(1, Math.max(0, box.y));
+  const x1 = Math.min(1, Math.max(x0 + 0.001, box.x + box.width));
+  const y1 = Math.min(1, Math.max(y0 + 0.001, box.y + box.height));
+  return {
+    topLeft: { x: x0, y: y0 },
+    topRight: { x: x1, y: y0 },
+    bottomRight: { x: x1, y: y1 },
+    bottomLeft: { x: x0, y: y1 },
   };
 }

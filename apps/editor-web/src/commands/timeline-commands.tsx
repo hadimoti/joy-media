@@ -9,7 +9,18 @@ import {
   type Clip,
   type Track,
 } from '@joy-media/project-schema';
-import type { SpikeCommand } from '@joy-media/commands';
+import type { CommandTransaction, SpikeCommand } from '@joy-media/commands';
+import {
+  applyMulticamAngleSwitch,
+  applyRationalClipRate,
+  applyRationalFreezeFrame,
+  applyRippleTrim,
+  applyRollEdit,
+  applySlideEdit,
+  applySlipEdit,
+  type MulticamGroup,
+  type RationalTrimEdge,
+} from '@joy-media/timeline-engine';
 import { nextProfessionalTrackId } from '../timeline-track-family.js';
 
 export interface CommandContext {
@@ -796,4 +807,153 @@ function formatTimecode(us: number): string {
   const s = totalSec % 60;
   const frames = Math.floor((us % 1_000_000) / 33333); // ~30fps
   return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}:${frames.toString().padStart(2, '0')}`;
+}
+
+// ---------- EDIT-01-T3: timeline edit gestures on the shared OPS-01 Undo stack ----------
+
+/** Frame-exact timeline gestures. Frame indices are on the composition's rational grid. */
+export type TimelineEditGesture =
+  | {
+      readonly kind: 'rippleTrim';
+      readonly trackId: string;
+      readonly clipId: string;
+      readonly edge: RationalTrimEdge;
+      readonly frameIndex: number;
+    }
+  | {
+      readonly kind: 'roll';
+      readonly trackId: string;
+      readonly leftClipId: string;
+      readonly rightClipId: string;
+      readonly frameIndex: number;
+    }
+  | { readonly kind: 'slip'; readonly trackId: string; readonly clipId: string; readonly deltaFrames: number }
+  | { readonly kind: 'slide'; readonly trackId: string; readonly clipId: string; readonly deltaFrames: number }
+  | { readonly kind: 'speed'; readonly trackId: string; readonly clipId: string; readonly playbackRate: number }
+  | {
+      readonly kind: 'freeze';
+      readonly trackId: string;
+      readonly clipId: string;
+      readonly frameIndex: number;
+      readonly holdFrames: number;
+      readonly freezeClipId: string;
+      readonly rightClipId: string;
+    }
+  | {
+      readonly kind: 'multicamAngle';
+      readonly trackId: string;
+      readonly clipId: string;
+      readonly frameIndex: number;
+      readonly group: MulticamGroup;
+      readonly angleCompositionId: string;
+      readonly newClipId: string;
+    };
+
+/**
+ * Compile one gesture into one replayable transaction. It keeps no history of its
+ * own: the caller dispatches the result on the shared editor stack.
+ */
+export function compileTimelineEditGesture(
+  project: SpikeProject,
+  compositionId: string,
+  gesture: TimelineEditGesture,
+): CommandTransaction {
+  const target = { compositionId, trackId: gesture.trackId };
+  const result = (() => {
+    switch (gesture.kind) {
+      case 'rippleTrim':
+        return applyRippleTrim(project, target, gesture.clipId, gesture.edge, gesture.frameIndex);
+      case 'roll':
+        return applyRollEdit(project, target, gesture.leftClipId, gesture.rightClipId, gesture.frameIndex);
+      case 'slip':
+        return applySlipEdit(project, target, gesture.clipId, gesture.deltaFrames);
+      case 'slide':
+        return applySlideEdit(project, target, gesture.clipId, gesture.deltaFrames);
+      case 'speed':
+        return applyRationalClipRate(project, target, gesture.clipId, gesture.playbackRate);
+      case 'freeze':
+        return applyRationalFreezeFrame(project, target, gesture.clipId, gesture.frameIndex, gesture.holdFrames, {
+          freezeClipId: gesture.freezeClipId,
+          rightClipId: gesture.rightClipId,
+        });
+      case 'multicamAngle':
+        return applyMulticamAngleSwitch(
+          project,
+          target,
+          gesture.group,
+          gesture.clipId,
+          gesture.frameIndex,
+          gesture.angleCompositionId,
+          gesture.newClipId,
+        );
+    }
+  })();
+  return { label: result.record.label, commands: result.record.commands };
+}
+
+/**
+ * The OPS-01 editor session surface a gesture needs. `EditorSession` satisfies it,
+ * so gestures land on the same Undo/Redo stack, durable log and project revision
+ * as every other edit.
+ */
+export interface TimelineEditSink {
+  readonly timelineProject: SpikeProject;
+  readonly projectRevisionId: string;
+  dispatchTimeline(transaction: CommandTransaction): SpikeProject;
+}
+
+export class TimelineGestureConflictError extends Error {
+  readonly code = 'PROJECT_REVISION_CONFLICT';
+  constructor(expected: string, actual: string) {
+    super(`timeline gesture expected revision ${expected} but the project is at ${actual}`);
+    this.name = 'TimelineGestureConflictError';
+  }
+}
+
+/** Compile against the live project and dispatch as one shared history step. */
+export function dispatchTimelineEditGesture(
+  sink: TimelineEditSink,
+  compositionId: string,
+  gesture: TimelineEditGesture,
+  expectedRevisionId?: string,
+): SpikeProject {
+  if (expectedRevisionId !== undefined && expectedRevisionId !== sink.projectRevisionId) {
+    throw new TimelineGestureConflictError(expectedRevisionId, sink.projectRevisionId);
+  }
+  return sink.dispatchTimeline(compileTimelineEditGesture(sink.timelineProject, compositionId, gesture));
+}
+
+export interface TimelineMarquee {
+  readonly startUs: number;
+  readonly endUs: number;
+  readonly trackIds: readonly string[];
+}
+
+/**
+ * Clips a marquee touches, in track then time order. `add` unions with the current
+ * selection and `toggle` flips membership. Selection is view state; the edits it
+ * feeds (delete, nudge, gestures) go through the shared stack.
+ */
+export function marqueeSelectClipIds(
+  composition: SpikeProject['compositions'][string],
+  marquee: TimelineMarquee,
+  current: readonly string[] = [],
+  mode: 'replace' | 'add' | 'toggle' = 'replace',
+): string[] {
+  const startUs = Math.min(marquee.startUs, marquee.endUs);
+  const endUs = Math.max(marquee.startUs, marquee.endUs);
+  const rows = new Set(marquee.trackIds);
+  const hit = [...composition.tracks]
+    .filter((track) => rows.has(track.id))
+    .sort((left, right) => left.order - right.order)
+    .flatMap((track) =>
+      [...track.clips]
+        .filter((clip) => clip.startUs < endUs && clip.startUs + clip.durationUs > startUs)
+        .sort((left, right) => left.startUs - right.startUs)
+        .map((clip) => clip.id),
+    );
+  if (mode === 'replace') return hit;
+  if (mode === 'add') return [...current, ...hit.filter((id) => !current.includes(id))];
+  const hitSet = new Set(hit);
+  return [...current.filter((id) => !hitSet.has(id)), ...hit.filter((id) => !current.includes(id))];
 }

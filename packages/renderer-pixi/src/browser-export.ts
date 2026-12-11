@@ -22,6 +22,7 @@ export interface BrowserExportManifest {
   readonly width: number;
   readonly height: number;
   readonly frameRate: number;
+  readonly frameRateRational?: { readonly num: number; readonly den: number };
   readonly durationUs: number;
   readonly videoBitrate?: number;
   readonly audio?: {

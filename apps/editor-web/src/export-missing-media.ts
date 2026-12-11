@@ -9,10 +9,12 @@ import { formatMonitorTimecode } from './monitor/monitor-timecode.js';
 import {
   flattenRootTimelineVideoClips,
   timelineClipOccurrencesAt,
+  type RootTimelineVideoClip,
 } from './timeline-nested-playback.js';
 import { isBoundObjectActive } from '@joy-media/visual-object-renderer';
 import { seedVisibilityBindings } from './sticker-bindings.js';
 import { intrinsicTextPresentations } from './asset-uses.js';
+import { exportOccurrenceKey, indexExportOccurrences } from './export-occurrences.js';
 
 /**
  * One timeline clip, as the export sees it, whose file is missing from this profile (T-R04).
@@ -20,6 +22,8 @@ import { intrinsicTextPresentations } from './asset-uses.js';
  */
 export interface MissingExportClip {
   readonly clipId: string;
+  readonly compositionPath: readonly string[];
+  readonly occurrenceKey: string;
   readonly assetId: string;
   /** The file's name, as the project records it. */
   readonly name: string;
@@ -46,12 +50,23 @@ export function missingExportClips(
   missing: readonly MissingMediaEntry[],
   audioClipSources: ExportAudioClipSources = {},
   visualProject?: JoyProjectV1,
+  options: {
+    readonly ownerRevision?: string | undefined;
+    /** Override the asset-wide missing list for an occurrence when scoped availability is known. */
+    readonly missingByOccurrence?: ReadonlyMap<string, readonly MissingMediaEntry[]>;
+  } = {},
 ): readonly MissingExportClip[] {
-  if (missing.length === 0) return [];
-  const byAsset = new Map(missing.map((entry) => [entry.assetId, entry]));
+  const projectedClips = flattenRootTimelineVideoClips(project, undefined, visualProject);
+  indexExportOccurrences(projectedClips, options.ownerRevision);
+  const sharedByAsset = new Map(missing.map((entry) => [entry.assetId, entry]));
   const intrinsicText = intrinsicTextPresentations(project, visualProject);
   const clips: MissingExportClip[] = [];
-  for (const clip of flattenRootTimelineVideoClips(project, undefined, visualProject)) {
+  for (const clip of projectedClips) {
+    const occurrenceKey = exportOccurrenceKey(clip.compositionPath, options.ownerRevision);
+    const scopedMissing = options.missingByOccurrence?.get(occurrenceKey);
+    const byAsset = scopedMissing === undefined
+      ? sharedByAsset
+      : new Map(scopedMissing.map((entry) => [entry.assetId, entry]));
     const isIntrinsicText = intrinsicText.get(clip.id) === clip.assetId;
     const visualEntry = isIntrinsicText ? undefined : byAsset.get(clip.assetId);
     const explicitAudioAssetId = audioClipSources[clip.id]?.sourceAssetId;
@@ -61,6 +76,8 @@ export function missingExportClips(
     if (entry === undefined) continue;
     clips.push({
       clipId: clip.id,
+      compositionPath: clip.compositionPath,
+      occurrenceKey,
       assetId: entry.assetId,
       name: entry.record.displayName,
       missingVisualSource: visualEntry !== undefined,
@@ -70,6 +87,28 @@ export function missingExportClips(
     });
   }
   return clips;
+}
+
+/** Occurrence keys keep repeated nested clips and their root-time ranges independent. */
+export function missingExportOccurrenceKeys(
+  clips: readonly MissingExportClip[],
+  role: 'visual' | 'audio',
+): ReadonlySet<string> {
+  return new Set(
+    clips
+      .filter((clip) => role === 'visual' ? clip.missingVisualSource : clip.missingAudioSource)
+      .map((clip) => clip.occurrenceKey),
+  );
+}
+
+export function filterMissingExportOccurrences<T extends Pick<RootTimelineVideoClip, 'compositionPath'>>(
+  clips: readonly T[],
+  missingKeys: ReadonlySet<string>,
+  ownerRevision: string | undefined,
+): T[] {
+  return clips.filter(
+    (clip) => !missingKeys.has(exportOccurrenceKey(clip.compositionPath, ownerRevision)),
+  );
 }
 
 /** The ids of the listed clips, for leaving them out of the export's source preparation. */
@@ -92,7 +131,7 @@ export function missingExportAudioClipIds(
 }
 
 /** `hh:mm:ss:ff - hh:mm:ss:ff` for a listed clip, at the project's frame rate. */
-export function formatMissingExportRange(clip: MissingExportClip, fps: number): string {
+export function formatMissingExportRange(clip: Pick<MissingExportClip, 'startUs' | 'endUs'>, fps: number): string {
   return `${formatMonitorTimecode(clip.startUs, fps)} - ${formatMonitorTimecode(clip.endUs, fps)}`;
 }
 
@@ -133,9 +172,10 @@ export function exportHasVisibleOverlays(input: {
   readonly durationUs: number;
   readonly frameRate: number;
   readonly frameCount: number;
+  readonly sampleTimeUs?: (index: number) => number;
 }): boolean {
   for (let index = 0; index < input.frameCount; index += 1) {
-    const timeUs = Math.min(
+    const timeUs = input.sampleTimeUs?.(index) ?? Math.min(
       input.durationUs - 1,
       Math.floor((index * 1_000_000) / input.frameRate),
     );

@@ -22,6 +22,7 @@ import type { JoyProjectV1 } from '@joy-media/project-schema';
 import { FlagValidationError } from './flags.js';
 import { getDefaultSqlitePath } from './config.js';
 import { emitStructuredCliValue, logError } from './logger.js';
+import type { MigrationDiagnostics } from './migration-diagnostics.js';
 
 export { getDefaultSqlitePath };
 
@@ -59,7 +60,7 @@ export class CommandFailure extends Error {
   readonly code: string;
   readonly exitCode: 1 | 2;
 
-  constructor(code: string, message: string, exitCode: 1 | 2 = 1) {
+  constructor(code: string, message: string, exitCode: 1 | 2 = 1, readonly diagnostics?: MigrationDiagnostics) {
     super(message);
     this.code = code;
     this.exitCode = exitCode;
@@ -114,7 +115,10 @@ export function reportFailure(err: unknown, json: boolean, context: string): num
     message = `Unexpected error (during "${context}"): ${errorMessage(err)}`;
   }
   logError(message);
-  if (json) emitJson({ type: 'error', code, message });
+  const diagnostics = err instanceof CommandFailure ? err.diagnostics : undefined;
+  if (diagnostics?.recovery !== undefined) logError(`Recovery: ${diagnostics.recovery.action}`);
+  if (diagnostics?.backup !== undefined) logError(`Verified backup manifest SHA-256: ${diagnostics.backup.manifestSha256}`);
+  if (json) emitJson({ type: 'error', code, message, ...diagnostics });
   return exitCode;
 }
 

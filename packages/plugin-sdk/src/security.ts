@@ -1,10 +1,12 @@
-/** Verification, update approval, tier gate, and safe-mode policy (§24.5, §29.7). */
+/** Verification, update approval, tier gate, sandbox, and safe-mode policy (§24.5, §29.7). */
 
 import { createHash, sign, verify } from 'node:crypto';
 import { validatePluginManifest } from './manifest.js';
 import type { PluginManifestV1, PluginPermission } from './manifest.js';
 export type { PluginExecutionDecision, PluginExecutionPolicy } from './policy.js';
 export { decidePluginExecution } from './policy.js';
+export * from './sandbox.js';
+export * from './sandbox-node.js';
 
 export interface PluginPackageSignatureV1 {
   readonly algorithm: 'ed25519';
@@ -38,17 +40,27 @@ export interface PluginPermissionDiff {
   readonly requiresApproval: boolean;
 }
 
-/** Canonical content hash: sorted package paths, delimiters, and original bytes. */
+/** SHA-256 over a domain tag followed by sorted, 64-bit length-framed UTF-8 paths and file bytes.
+ * This format intentionally invalidates signatures made with the legacy delimiter-based hash.
+ */
 export function hashPluginPackage(files: Readonly<Record<string, Uint8Array>>): string {
   const digest = createHash('sha256');
+  digest.update('\0joy-media/plugin-package/sha256/length-framed/v1\0', 'utf8');
+  const updateLength = (length: number) => {
+    const frame = Buffer.alloc(8);
+    frame.writeBigUInt64BE(BigInt(length));
+    digest.update(frame);
+  };
   for (const path of Object.keys(files).sort()) {
     if (!isPackageFilePath(path)) throw new RangeError(`invalid plugin package path "${path}"`);
     if (path === 'signature.json')
       throw new RangeError('signature.json must not be part of signed files');
-    digest.update(path, 'utf8');
-    digest.update('\0', 'utf8');
-    digest.update(files[path]!);
-    digest.update('\0', 'utf8');
+    const pathBytes = Buffer.from(path, 'utf8');
+    const contents = files[path]!;
+    updateLength(pathBytes.length);
+    digest.update(pathBytes);
+    updateLength(contents.byteLength);
+    digest.update(contents);
   }
   return digest.digest('hex');
 }
@@ -140,6 +152,9 @@ function isPackageFilePath(value: string): boolean {
   return (
     value.length > 0 &&
     !value.startsWith('/') &&
+    !/^[a-z]:/i.test(value) &&
+    !value.includes('\0') &&
+    Buffer.from(value, 'utf8').toString('utf8') === value &&
     !value.includes('\\') &&
     !value.split('/').some((part) => part === '' || part === '.' || part === '..')
   );

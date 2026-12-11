@@ -1,6 +1,7 @@
 import { hasEffect, registerEffect } from '../EffectRegistry.js';
 import type { EffectDescriptor } from '../types.js';
 import { CREATIVE_PIXEL_DESCRIPTORS } from './creativePixel.js';
+import { BEZIER_MASK_DEFAULTS } from '../bezier-mask.js';
 
 export const brightnessContrastDescriptor: EffectDescriptor = {
   id: 'brightness-contrast',
@@ -87,7 +88,7 @@ export const vibranceDescriptor: EffectDescriptor = {
     },
   ],
   tags: ['color', 'vibrance', 'grade'],
-  backend: { pixiPreview: true, headless: true, ffmpeg: false, deterministic: true },
+  backend: { pixiPreview: true, headless: true, ffmpeg: true, deterministic: true },
   cost: 'low',
 };
 
@@ -109,7 +110,7 @@ export const vignetteDescriptor: EffectDescriptor = {
     },
   ],
   tags: ['artistic', 'vignette', 'frame'],
-  backend: { pixiPreview: true, headless: false, ffmpeg: false, deterministic: true },
+  backend: { pixiPreview: true, headless: false, ffmpeg: true, deterministic: true },
   cost: 'medium',
 };
 
@@ -185,7 +186,7 @@ export const bloomDescriptor: EffectDescriptor = {
     },
   ],
   tags: ['blur', 'bloom', 'glow', 'light'],
-  backend: { pixiPreview: true, headless: false, ffmpeg: false, deterministic: true },
+  backend: { pixiPreview: true, headless: false, ffmpeg: true, deterministic: true },
   cost: 'medium',
 };
 
@@ -239,7 +240,7 @@ export const glowDescriptor: EffectDescriptor = {
     },
   ],
   tags: ['blur', 'glow', 'light'],
-  backend: { pixiPreview: true, headless: false, ffmpeg: false, deterministic: true },
+  backend: { pixiPreview: true, headless: false, ffmpeg: true, deterministic: true },
   cost: 'medium',
 };
 
@@ -264,7 +265,7 @@ export const noiseDescriptor: EffectDescriptor = {
   backend: {
     pixiPreview: true,
     headless: true,
-    ffmpeg: false,
+    ffmpeg: true,
     deterministic: false,
     notes: 'Seed-based; non-deterministic without fixed seed',
   },
@@ -289,7 +290,7 @@ export const posterizeDescriptor: EffectDescriptor = {
     },
   ],
   tags: ['artistic', 'posterize', 'stylize'],
-  backend: { pixiPreview: true, headless: true, ffmpeg: false, deterministic: true },
+  backend: { pixiPreview: true, headless: true, ffmpeg: true, deterministic: true },
   cost: 'low',
 };
 
@@ -311,7 +312,7 @@ export const pixelateDescriptor: EffectDescriptor = {
     },
   ],
   tags: ['stylize', 'pixelate', 'mosaic'],
-  backend: { pixiPreview: true, headless: true, ffmpeg: false, deterministic: true },
+  backend: { pixiPreview: true, headless: true, ffmpeg: true, deterministic: true },
   cost: 'medium',
 };
 
@@ -364,7 +365,7 @@ export const colorOverlayDescriptor: EffectDescriptor = {
     },
   ],
   tags: ['color', 'overlay', 'tint', 'grade'],
-  backend: { pixiPreview: true, headless: true, ffmpeg: false, deterministic: true },
+  backend: { pixiPreview: true, headless: true, ffmpeg: true, deterministic: true },
   cost: 'low',
 };
 
@@ -406,7 +407,7 @@ export const curvesDescriptor: EffectDescriptor = {
     },
   ],
   tags: ['color', 'curves', 'grade'],
-  backend: { pixiPreview: true, headless: false, ffmpeg: false, deterministic: true },
+  backend: { pixiPreview: true, headless: false, ffmpeg: true, deterministic: true },
   cost: 'medium',
 };
 
@@ -623,7 +624,7 @@ export const crtDescriptor: EffectDescriptor = {
     },
   ],
   tags: ['stylize', 'crt', 'retro', 'vintage'],
-  backend: { pixiPreview: true, headless: false, ffmpeg: false, deterministic: true },
+  backend: { pixiPreview: true, headless: false, ffmpeg: true, deterministic: true },
   cost: 'medium',
 };
 
@@ -645,7 +646,7 @@ export const edgeDetectDescriptor: EffectDescriptor = {
     },
   ],
   tags: ['stylize', 'edge', 'outline'],
-  backend: { pixiPreview: true, headless: false, ffmpeg: false, deterministic: true },
+  backend: { pixiPreview: true, headless: false, ffmpeg: true, deterministic: true },
   cost: 'low',
 };
 
@@ -667,7 +668,7 @@ export const embossDescriptor: EffectDescriptor = {
     },
   ],
   tags: ['stylize', 'emboss', 'relief'],
-  backend: { pixiPreview: true, headless: false, ffmpeg: false, deterministic: true },
+  backend: { pixiPreview: true, headless: false, ffmpeg: true, deterministic: true },
   cost: 'low',
 };
 
@@ -689,7 +690,7 @@ export const mosaicDescriptor: EffectDescriptor = {
     },
   ],
   tags: ['stylize', 'mosaic', 'censor'],
-  backend: { pixiPreview: true, headless: true, ffmpeg: false, deterministic: true },
+  backend: { pixiPreview: true, headless: true, ffmpeg: true, deterministic: true },
   cost: 'low',
 };
 
@@ -731,11 +732,64 @@ export const unsharpMaskDescriptor: EffectDescriptor = {
     },
   ],
   tags: ['stylize', 'sharpen', 'detail'],
-  backend: { pixiPreview: true, headless: true, ffmpeg: false, deterministic: true },
+  backend: { pixiPreview: true, headless: true, ffmpeg: true, deterministic: true },
   cost: 'medium',
 };
 
+export const chromaKeyDescriptor: EffectDescriptor = {
+  id: 'chroma-key', label: 'Chroma Key', category: 'stylize',
+  description: 'Remove a green or blue screen with adjustable similarity, softness and spill suppression.',
+  params: [
+    { key: 'screen', label: 'Screen', type: 'enum', defaultValue: 'green', options: [{ label: 'Green', value: 'green' }, { label: 'Blue', value: 'blue' }], animatable: false },
+    { key: 'similarity', label: 'Similarity', type: 'number', defaultValue: 0.1, min: 0, max: 1, step: 0.01, animatable: true },
+    { key: 'blend', label: 'Softness', type: 'number', defaultValue: 0.1, min: 0, max: 1, step: 0.01, animatable: true },
+    { key: 'spill', label: 'Spill suppression', type: 'number', defaultValue: 0, min: 0, max: 1, step: 0.01, animatable: true },
+  ],
+  tags: ['chroma', 'key', 'green', 'blue', 'alpha'],
+  backend: { pixiPreview: true, headless: true, ffmpeg: true, deterministic: true }, cost: 'low',
+};
+
+export const rectangleMaskDescriptor: EffectDescriptor = {
+  id: 'rectangle-mask', label: 'Feathered Rectangle Mask', category: 'stylize',
+  description: 'Reveal a local rectangle with a soft inner edge.',
+  params: [
+    { key: 'x', label: 'Center X', type: 'number', defaultValue: 0.5, min: 0, max: 1, step: 0.01, animatable: true },
+    { key: 'y', label: 'Center Y', type: 'number', defaultValue: 0.5, min: 0, max: 1, step: 0.01, animatable: true },
+    { key: 'width', label: 'Width', type: 'number', defaultValue: 0.5, min: 0, max: 1, step: 0.01, animatable: true },
+    { key: 'height', label: 'Height', type: 'number', defaultValue: 0.5, min: 0, max: 1, step: 0.01, animatable: true },
+    { key: 'feather', label: 'Feather', type: 'number', defaultValue: 0.05, min: 0, max: 0.5, step: 0.01, animatable: true },
+  ],
+  tags: ['mask', 'rectangle', 'feather', 'alpha'],
+  backend: { pixiPreview: true, headless: true, ffmpeg: false, deterministic: true }, cost: 'low',
+};
+
+export const bezierMaskDescriptor: EffectDescriptor = {
+  id: 'bezier-mask', label: 'Bézier Mask', category: 'stylize',
+  description: 'A closed four-anchor cubic path with editable handles and a soft inner edge.',
+  params: [
+    ...rectangleMaskDescriptor.params,
+    ...BEZIER_MASK_DEFAULTS.flatMap((defaults, index) => defaults.map((defaultValue, field) => ({
+      key: `p${index + 1}${['x', 'y', 'inX', 'inY', 'outX', 'outY'][field]}`,
+      label: `Point ${index + 1} ${['X', 'Y', 'In X', 'In Y', 'Out X', 'Out Y'][field]}`,
+      type: 'number' as const, defaultValue, min: -1, max: 2, step: 0.01, animatable: true,
+    }))),
+  ],
+  tags: ['mask', 'bezier', 'path', 'feather', 'alpha'],
+  backend: { pixiPreview: true, headless: true, ffmpeg: false, deterministic: true }, cost: 'medium',
+};
+
+export const log100InputDescriptor: EffectDescriptor = {
+  id: 'log100-input', label: 'Log 100 Input → sRGB', category: 'color',
+  description: 'Declare ITU Log 100 input with BT.709 primaries and matrix. Converts before creative grading; the 1% floor maps to black. Not S-Log3 or HDR.',
+  params: [], tags: ['input', 'log100', 'technical', 'bt709'],
+  backend: { pixiPreview: true, headless: true, ffmpeg: false, deterministic: true }, cost: 'low',
+};
+
 const ALL_DESCRIPTORS: readonly EffectDescriptor[] = [
+  chromaKeyDescriptor,
+  log100InputDescriptor,
+  rectangleMaskDescriptor,
+  bezierMaskDescriptor,
   brightnessContrastDescriptor,
   hueSaturationDescriptor,
   vibranceDescriptor,

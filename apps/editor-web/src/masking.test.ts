@@ -27,6 +27,7 @@ describe('durable masking state', () => {
     const settings = {
       ...defaultMaskSettings('video'),
       provider: 'sam2-grounded' as const,
+      qualityTier: 'quality' as const,
       selection: {
         mode: 'points' as const,
         points: [
@@ -37,7 +38,9 @@ describe('durable masking state', () => {
     };
     const persisted = writeMaskSettings(project(), 'clip-1', settings);
     expect(readMaskSettings(persisted, 'clip-1', 'video')).toMatchObject(settings);
-    expect(maskJobPayload(settings, 'cutout', 2_500_000).selection.timeUs).toBe(2_500_000);
+    const jobPayload = maskJobPayload(settings, 'cutout', 2_500_000);
+    expect(jobPayload.selection.timeUs).toBe(2_500_000);
+    expect(jobPayload.qualityTier).toBe('quality');
     const linked = writeVideoMaskSource(persisted, 'clip-1', 'mask-video-1');
     expect(readVideoMaskSourceMap(linked)).toEqual({ 'clip-1': 'mask-video-1' });
     expect(readVideoMaskSourceMap(writeVideoMaskSource(linked, 'clip-1', undefined))).toEqual({});

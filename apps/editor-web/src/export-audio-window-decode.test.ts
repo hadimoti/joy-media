@@ -1,7 +1,12 @@
 import { ALL_FORMATS, AudioSampleSink, BlobSource, Input } from 'mediabunny';
 import { describe, expect, it } from 'vitest';
-import { prepareExportAudioChannels } from './export-audio.js';
-import { decodeExportAudioWindow } from './export-audio-window.js';
+import {
+  prepareExportAudioChannels,
+  remappedAudioSourceWindow,
+  renderRemappedAudio,
+} from './export-audio.js';
+import type { VideoClip } from '@joy-media/project-schema';
+import { decodeExportAudioWindow, decodeStrictExportAudioWindow } from './export-audio-window.js';
 
 // Real decoding, no mocks: mediabunny decodes this PCM file in plain JavaScript, so it runs in Node.
 
@@ -123,5 +128,55 @@ describe('decodeExportAudioWindow on a real PCM file', () => {
     windowed.forEach((channel, index) =>
       expect(maxDifference(channel, whole[index]!)).toBeLessThanOrEqual(1e-6),
     );
+  });
+});
+
+it('decodes exact remap coverage from synthetic PCM and detects the EOF boundary', async () => {
+  const blob = toneWav();
+  const signal = new AbortController().signal;
+  const clip: VideoClip = {
+    id: 'fixture',
+    kind: 'video',
+    assetId: 'fixture',
+    startUs: 0,
+    sourceInUs: 0,
+    durationUs: 100_000,
+    timeRemap: {
+      version: 2,
+      direction: 'forward',
+      keyframes: [
+        { timeUs: 0, sourceTimeUs: 10_000_000, interpolation: 'linear' },
+        { timeUs: 100_000, sourceTimeUs: 10_100_000, interpolation: 'linear' },
+      ],
+    },
+  };
+  const decoded = await decodeStrictExportAudioWindow({
+    blob,
+    sourceWindow: (rate) => remappedAudioSourceWindow(clip, rate, RATE),
+    label: 'synthetic.wav',
+    signal,
+  });
+  expect(decoded.status).toBe('complete');
+  if (decoded.status !== 'complete') throw new Error('expected complete');
+  const result = await renderRemappedAudio(
+    decoded.channels,
+    decoded.sampleRate,
+    RATE,
+    clip,
+    decoded.firstSample,
+    signal,
+  );
+  const whole = await decodeWhole(blob);
+  const reference = await renderRemappedAudio(whole, RATE, RATE, clip, 0, signal);
+  result.forEach((channel, index) => expect(maxDifference(channel, reference[index]!)).toBe(0));
+  const pastEnd = await decodeStrictExportAudioWindow({
+    blob,
+    sourceWindow: () => ({ startSample: FRAMES - 1, endSample: FRAMES + 1 }),
+    label: 'synthetic.wav',
+    signal,
+  });
+  expect(pastEnd).toMatchObject({
+    status: 'incomplete',
+    missing: [{ startSample: FRAMES, endSample: FRAMES + 1, reason: 'eof' }],
   });
 });

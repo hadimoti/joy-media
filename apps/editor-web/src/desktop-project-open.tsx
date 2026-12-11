@@ -8,7 +8,20 @@ import {
 } from './project-catalog.js';
 import type { ProjectWriterHandle, ProjectWriterStorage } from './project-writer.js';
 import type { ProjectHeadLifecycle } from './project-head-lifecycle.js';
+import { watchProjectRevision } from './project-document-sync.js';
+import {
+  getPairedTitleBridge,
+  invokePairedTitle,
+  invokePreparedPlanImport,
+  registerPreparedPlanMount,
+  revokePreparedPlanImport,
+  type PairedTitleInput,
+  type PairedTitleStatus,
+  type PreparedPlanReply,
+} from './paired-title-client.js';
+import { startDesktopSavedProjectFonts, supportsDesktopSavedProjectFonts } from './saved-project-fonts.js';
 import type { AdoptedNativeDraftSession } from './native-editor-draft-adoption.js';
+import { preparePairedTrackColor, type PairedTrackColorProjection } from './paired-track-color-projection.js';
 import {
   hydrateLegacyEditorSessionDraft,
   hydrateNativeEditorSessionDraft,
@@ -24,34 +37,102 @@ type OpenState =
   | { readonly kind: 'legacy' }
   | {
       readonly kind: 'native';
+      readonly projectId: string;
       readonly requestSave: () => void;
       readonly confirmedRevision: string;
+      readonly canReopen: () => boolean;
+      readonly matchesSavedDraft: (revision: string, readDraft: () => ProjectDocumentBundle | undefined) => Promise<boolean>;
       readonly beginApprovedWrite: () => (() => void) | undefined;
       readonly acceptProjectedHead: (
         bundle: ProjectDocumentBundle,
         revision: string,
+        isProjectionCurrent: () => boolean,
       ) => Promise<boolean>;
       readonly notice?: string;
+      readonly recoveryHint?: string;
       readonly draft?: AdoptedNativeDraftSession;
+      readonly runPairedTitle: RunPairedTitle;
+      readonly runPreparedPlanImport: RunPreparedPlanImport;
     }
   | {
       readonly kind: 'recovery';
       readonly bundle: ProjectDocumentBundle;
       readonly localBundle?: ProjectDocumentBundle;
+      readonly openSaved?: () => Promise<void>;
     }
   | { readonly kind: 'error' };
 
 export interface DesktopProjectSaveStatus {
   readonly requestSave: () => void;
   readonly confirmedRevision: string;
+  readonly matchesSavedDraft?: (revision: string, readDraft: () => ProjectDocumentBundle | undefined) => Promise<boolean>;
   readonly beginApprovedWrite: () => (() => void) | undefined;
   readonly acceptProjectedHead: (
     bundle: ProjectDocumentBundle,
     revision: string,
+    isProjectionCurrent: () => boolean,
   ) => Promise<boolean>;
   readonly notice?: string;
+  readonly recoveryHint?: string;
   readonly reopen: () => void;
+  readonly pairedTitle?: {
+    readonly status: PairedTitleStatus | undefined;
+    readonly run: RunPairedTitle;
+    readonly importPlan: RunPreparedPlanImport;
+  };
 }
+
+export type PairedTitleRunResult = 'prepared' | 'draft' | 'check-revision' | 'unavailable' |
+  'rejected' | 'cancelled' | 'busy' | 'applied' | 'undone' | 'stale' | 'unknown' | 'conflict' | 'redo-blocked' | 'already-applied';
+
+type RunPairedTitle = (
+  input: PairedTitleInput,
+  expectedRevision: string,
+  readDraft: () => ProjectDocumentBundle | undefined,
+  projection?: PairedTrackColorProjection,
+) => Promise<PairedTitleRunResult>;
+
+export type PreparedPlanImportResult =
+  | { kind: 'rejected'; reason: Extract<PreparedPlanReply, { kind: 'rejected' }>['reason'] }
+  | { kind: 'applied' | 'applied-recovery-required' | 'already-applied' | 'already-applied-head-moved' | 'receipt-unattributed' |
+      'cancelled' | 'stale' | 'busy' | 'unavailable' | 'unknown' | 'draft' | 'redo-blocked' | 'check-revision' };
+
+export function preparedPlanImportMessage(result: PreparedPlanImportResult): string | undefined {
+  switch (result.kind) {
+    case 'applied': return 'Edit plan applied.';
+    case 'already-applied': return 'This edit plan was already applied.';
+    case 'already-applied-head-moved': return 'This edit plan was already applied, but the saved project changed. Check saved revision.';
+    case 'cancelled': return undefined;
+    case 'rejected':
+      switch (result.reason) {
+        case 'invalid-plan': return 'This edit plan is invalid.';
+        case 'too-large': return 'This edit plan is too large.';
+        case 'not-a-file': return 'Choose a regular edit plan file.';
+        case 'unreadable': return 'The edit plan could not be read.';
+        case 'wrong-project': return 'This edit plan belongs to another project.';
+        case 'operation-rejected': return 'This edit plan cannot be applied.';
+        case 'unsafe-path': return 'Choose a plan file stored directly on a local drive.';
+        case 'request-conflict': return 'This edit plan conflicts with an earlier request.';
+        case 'request-retired': return 'This edit plan was already used and retired. Prepare a new plan.';
+        case 'project-trashed': return 'This project is in the trash.';
+        case 'project-changed': return 'The project folder changed. Reopen the project.';
+      }
+    case 'draft': return 'Wait for your draft to save before applying the edit plan.';
+    case 'redo-blocked': return 'Finish or clear Redo before applying the edit plan.';
+    case 'busy': return 'Another project operation is in progress.';
+    case 'unavailable': return 'Edit plan import is unavailable.';
+    case 'check-revision': case 'stale': return 'The saved revision changed. Check saved revision.';
+    case 'unknown': return 'The edit plan outcome could not be confirmed. Check saved revision.';
+    case 'applied-recovery-required': return 'Edit plan saved. Check saved revision to recover your local edits.';
+    case 'receipt-unattributed': return 'An edit plan receipt was found. Check saved revision to recover your local edits.';
+  }
+}
+
+type RunPreparedPlanImport = (
+  expectedRevision: string,
+  readDraft: () => ProjectDocumentBundle | undefined,
+  projection: PairedTrackColorProjection,
+) => Promise<PreparedPlanImportResult>;
 
 interface DesktopProjectOpenGateProps {
   readonly entry: ProjectCatalogEntry;
@@ -59,6 +140,7 @@ interface DesktopProjectOpenGateProps {
   readonly storage: ProjectWriterStorage;
   readonly writer: ProjectWriterHandle;
   readonly assetBlobLoader?: CreateProjectPackageOptions['assetBlobLoader'];
+  readonly preventReopen?: () => boolean;
   readonly onBack: () => void;
   readonly children: (
     nativeSave?: DesktopProjectSaveStatus,
@@ -73,19 +155,36 @@ export function DesktopProjectOpenGate({
   storage,
   writer,
   assetBlobLoader,
+  preventReopen,
   onBack,
   children,
 }: DesktopProjectOpenGateProps) {
   const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<OpenState>({ kind: 'checking' });
   const [downloading, setDownloading] = useState(false);
+  const [openingSaved, setOpeningSaved] = useState(false);
   const [notice, setNotice] = useState<string>();
+  const [titleStatus, setTitleStatus] = useState<PairedTitleStatus>();
+  const titleBridge = getPairedTitleBridge();
+
+  const fontRevision = state.kind === 'native' && state.projectId === entry.id && state.notice === undefined
+    ? state.confirmedRevision
+    : undefined;
+  useEffect(() => {
+    const bridge = window.joyDesktop;
+    if (fontRevision === undefined || !bridge ||
+        !supportsDesktopSavedProjectFonts(window.location.origin, bridge.channels)) return;
+    return startDesktopSavedProjectFonts(bridge, entry.id, fontRevision);
+  }, [entry.id, fontRevision]);
 
   useEffect(() => {
     let active = true;
+    setOpeningSaved(false);
     let lifecycle: ProjectHeadLifecycle | undefined;
+    let stopWatching: (() => void) | undefined;
     let adoptedDraft: AdoptedNativeDraftSession | undefined;
     let adoptedDraftUnavailable = false;
+    let revokeMount: (() => void) | undefined;
     const isWriterCurrent = () => {
       if (!active) return false;
       try {
@@ -169,6 +268,35 @@ export function DesktopProjectOpenGate({
         ) {
           const bundle = result.kind === 'conflict' ? result.headBundle : result.bundle;
           const localBundle = result.kind === 'conflict' ? result.localBundle : undefined;
+          const openSaved = result.kind === 'bound' && result.localState === 'unavailable'
+            ? async () => {
+                setOpeningSaved(true);
+                setNotice(undefined);
+                let verifyLifecycle: ProjectHeadLifecycle | undefined;
+                try {
+                  if (!isWriterCurrent() || !await current.verifyProjectedHead(bundle, result.revision, isWriterCurrent))
+                    throw new Error('Saved revision changed');
+                  const draft = adoption.adoptNativeEditorSessionDraft(storage, entry, bundle, writer,
+                    { preservePrevious: true });
+                  if (!isWriterCurrent() || draft.bundle === undefined) throw new Error('Draft unavailable');
+                  verifyLifecycle = await createLifecycle(entry.id);
+                  if (verifyLifecycle === undefined || !isWriterCurrent()) throw new Error('Verification unavailable');
+                  const verified = await verifyLifecycle.open(entry, () => draft.bundle, isWriterCurrent);
+                  if (!isWriterCurrent() || verified.kind !== 'bound' || verified.projectId !== entry.id ||
+                      verified.revision !== result.revision || verified.localState !== 'matched' ||
+                      !await verifyLifecycle.verifyProjectedHead(bundle, result.revision, isWriterCurrent))
+                    throw new Error('Saved revision changed');
+                  if (!isWriterCurrent()) throw new Error('Writer changed');
+                  lifecycle = verifyLifecycle;
+                  mountNative(verifyLifecycle, verified.revision, draft);
+                  verifyLifecycle = undefined;
+                } catch {
+                  verifyLifecycle?.cancel();
+                  if (isWriterCurrent()) setNotice('Could not open this saved revision. Your recovery package remains available; return to the Library and reopen the project.');
+                } finally {
+                  if (active) setOpeningSaved(false);
+                }
+              } : undefined;
           if (
             hydrateNativeEditorSessionDraft(storage, entry, bundle, writer).bundle === undefined
           ) {
@@ -178,6 +306,7 @@ export function DesktopProjectOpenGate({
               kind: 'recovery',
               bundle,
               ...(localBundle === undefined ? {} : { localBundle }),
+              ...(openSaved === undefined ? {} : { openSaved }),
             });
           }
           return;
@@ -206,11 +335,24 @@ export function DesktopProjectOpenGate({
           draft?: AdoptedNativeDraftSession,
           initialNotice?: string,
         ): void {
+          let mountId = crypto.randomUUID();
+          const mountBridge = getPairedTitleBridge();
+          let registration = mountBridge === undefined ? Promise.resolve(false) :
+            registerPreparedPlanMount(mountBridge, entry.id, mountId, initialRevision);
+          revokeMount = () => {
+            const bridge = getPairedTitleBridge();
+            if (bridge !== undefined) void revokePreparedPlanImport(bridge, entry.id, mountId).catch(() => undefined);
+          };
           let queued = false;
           let saving = false;
           let reconciling = false;
           let approvedWrite = false;
           let stopped = false;
+          let revisionCheckFailed = false;
+          let savedRevision = initialRevision;
+          let pairedProjection: PairedTrackColorProjection | undefined;
+          const revisionCheckNotice =
+            'The saved revision could not be checked. Your local edits are kept while checking again.';
           const reportFailure = (message: string) => {
             if (!isWriterCurrent()) return;
             stopped = true;
@@ -219,6 +361,7 @@ export function DesktopProjectOpenGate({
             );
           };
           const setConfirmedRevision = (confirmedRevision: string) => {
+            savedRevision = confirmedRevision;
             setState((current) =>
               current.kind === 'native' && current.confirmedRevision !== confirmedRevision
                 ? { ...current, confirmedRevision }
@@ -226,7 +369,7 @@ export function DesktopProjectOpenGate({
             );
           };
           const drain = async () => {
-            if (saving || reconciling || approvedWrite || stopped) return;
+            if (saving || reconciling || approvedWrite || stopped || revisionCheckFailed) return;
             saving = true;
             try {
               while (queued && isWriterCurrent()) {
@@ -254,17 +397,266 @@ export function DesktopProjectOpenGate({
               saving = false;
             }
           };
+          stopWatching = watchProjectRevision(
+            async () => {
+              if (!isWriterCurrent() || saving || reconciling || approvedWrite || stopped)
+                return false;
+              reconciling = true;
+              try {
+                const changed = await nativeLifecycle.hasExternalRevision(isWriterCurrent);
+                if (changed) stopped = true;
+                if (revisionCheckFailed && isWriterCurrent()) {
+                  setState((current) => {
+                    if (!isWriterCurrent() || current.kind !== 'native') return current;
+                    const { recoveryHint, ...withoutHint } = current;
+                    if (changed || current.notice !== revisionCheckNotice) return withoutHint;
+                    const { notice, ...withoutNotice } = withoutHint;
+                    return initialNotice === undefined
+                      ? withoutNotice
+                      : { ...withoutNotice, notice: initialNotice };
+                  });
+                }
+                revisionCheckFailed = false;
+                return changed;
+              } catch {
+                if (isWriterCurrent() && !revisionCheckFailed) {
+                  // Keep queued work fenced until a retry observes the head.
+                  revisionCheckFailed = true;
+                  setState((current) =>
+                    isWriterCurrent() && current.kind === 'native'
+                      ? { ...current, notice: revisionCheckNotice }
+                      : current,
+                  );
+                }
+                return false;
+              } finally {
+                reconciling = false;
+                if (queued && !stopped && !revisionCheckFailed) void drain();
+              }
+            },
+            () =>
+              reportFailure(
+                'A newer saved revision is available. Your local edits are kept. Open the project again to recover or load it.',
+              ),
+          );
           setState({
             kind: 'native',
+            projectId: entry.id,
             confirmedRevision: initialRevision,
+            canReopen: () => isWriterCurrent() && pairedProjection?.session.canRedo !== true,
+            matchesSavedDraft: async (revision, readDraft) => {
+              if (
+                !isWriterCurrent() || stopped || saving || queued || reconciling ||
+                approvedWrite || revisionCheckFailed || revision !== savedRevision
+              ) return false;
+              const matches = await nativeLifecycle.matchesConfirmedDraft(revision, readDraft, isWriterCurrent);
+              return matches && isWriterCurrent() && !stopped && !saving && !queued &&
+                !reconciling && !approvedWrite && !revisionCheckFailed && revision === savedRevision;
+            },
             ...(draft === undefined ? {} : { draft }),
             ...(initialNotice === undefined ? {} : { notice: initialNotice }),
             requestSave: () => {
               queued = true;
               void drain();
             },
+            runPairedTitle: async (input, expectedRevision, readDraft, projection) => {
+              const bridge = getPairedTitleBridge();
+              if (bridge === undefined || !isWriterCurrent()) return 'unavailable';
+              if (input.verb === 'track-color' && projection !== undefined) {
+                pairedProjection = projection;
+                if (projection.session.canRedo) return 'redo-blocked';
+              }
+              if (stopped || revisionCheckFailed || expectedRevision !== savedRevision)
+                return 'check-revision';
+              if (reconciling || approvedWrite) return 'busy';
+              if (saving || queued) return 'draft';
+              approvedWrite = true;
+              try {
+                // Capture the reviewed base before the asynchronous hash. The
+                // session can change after that check resolves but before this
+                // caller resumes; it must not become the command's new base.
+                const reviewed = readDraft();
+                const prepared = input.verb === 'track-color' && projection !== undefined && reviewed !== undefined
+                  ? preparePairedTrackColor(projection, input, reviewed)
+                  : undefined;
+                const clean = await nativeLifecycle.matchesConfirmedDraft(
+                  expectedRevision, readDraft, isWriterCurrent,
+                );
+                if (!isWriterCurrent()) return 'unavailable';
+                if (!clean) return 'draft';
+                if (input.verb === 'track-color' && projection?.session.canRedo) return 'redo-blocked';
+                if (queued) return 'draft';
+                const reply = await invokePairedTitle(bridge, entry.id, expectedRevision, input);
+                if (!isWriterCurrent()) return reply.kind;
+                switch (reply.kind) {
+                  case 'prepared':
+                    if (input.verb === 'prepare') {
+                      setTitleStatus({ kind: 'prepared', revision: expectedRevision, title: input.title });
+                    }
+                    break;
+                  case 'applied':
+                  case 'undone':
+                    setTitleStatus(reply.kind === 'applied' && input.verb !== 'track-color' ? reply : undefined);
+                    if (reply.kind === 'applied' && input.verb === 'track-color' && prepared !== undefined) {
+                      let accepted = false;
+                      try {
+                        const local = prepared.capture();
+                        const current = () => isWriterCurrent() && !stopped && approvedWrite &&
+                          local !== undefined && local.isCurrent();
+                        if (local !== undefined && current() &&
+                            await nativeLifecycle.verifyProjectedHead(prepared.saved, reply.revision, current) &&
+                            current()) {
+                          if (local.kind === 'conflict') {
+                            reportFailure('Track color conflict. The saved color and your local edit are kept. Check saved revision to recover both.');
+                            return 'conflict';
+                          }
+                          const projectedCurrent = local.apply();
+                          if (projectedCurrent !== undefined) {
+                            const confirmationCurrent = () => isWriterCurrent() && !stopped && approvedWrite &&
+                              projectedCurrent();
+                            if (confirmationCurrent() && await nativeLifecycle.confirmProjectedHead(
+                              prepared.saved, reply.revision, confirmationCurrent,
+                            ) && confirmationCurrent()) {
+                              setConfirmedRevision(reply.revision);
+                              if (local.hadLocalEdits) queued = true;
+                              accepted = true;
+                            }
+                          }
+                        }
+                      } catch {
+                        // Keep both the local draft and saved command available for recovery.
+                      }
+                      if (accepted) break;
+                    }
+                    reportFailure(reply.kind === 'applied'
+                      ? input.verb === 'track-color'
+                        ? 'Track color saved. Check saved revision to load it or recover local edits.'
+                        : 'Title applied to the saved project. Check saved revision to load it or recover local edits.'
+                      : 'Title undone in the saved project. Check saved revision to load it or recover local edits.');
+                    break;
+                  case 'stale':
+                  case 'unknown':
+                    setTitleStatus(undefined);
+                    reportFailure(reply.kind === 'stale'
+                      ? 'The saved revision changed. Check saved revision to load it or recover local edits.'
+                      : input.verb === 'track-color'
+                        ? 'The track color outcome could not be confirmed. Check saved revision before editing again. Your local edits are kept.'
+                        : 'The title outcome could not be confirmed. Check saved revision before editing again. Your local edits are kept.');
+                    break;
+                  case 'rejected':
+                    if (input.verb !== 'prepare') setTitleStatus(undefined);
+                    break;
+                }
+                return reply.kind;
+              } catch {
+                return 'unavailable';
+              } finally {
+                approvedWrite = false;
+                if (queued && !stopped) void drain();
+              }
+            },
+            runPreparedPlanImport: async (expectedRevision, readDraft, projection) => {
+              const bridge = getPairedTitleBridge();
+              if (bridge === undefined || !isWriterCurrent()) return { kind: 'unavailable' };
+              pairedProjection = projection;
+              if (projection.session.canRedo) return { kind: 'redo-blocked' };
+              if (stopped || revisionCheckFailed || expectedRevision !== savedRevision) return { kind: 'check-revision' };
+              if (reconciling || approvedWrite) return { kind: 'busy' };
+              if (saving || queued) return { kind: 'draft' };
+              approvedWrite = true;
+              try {
+                let registered = await registration;
+                if (!isWriterCurrent() || stopped) return { kind: 'unavailable' };
+                const reviewed = readDraft();
+                const clean = await nativeLifecycle.matchesConfirmedDraft(expectedRevision, readDraft, isWriterCurrent);
+                if (!isWriterCurrent()) return { kind: 'unavailable' };
+                if (!clean || reviewed === undefined) return { kind: 'draft' };
+                if (projection.session.canRedo) return { kind: 'redo-blocked' };
+                if (queued) return { kind: 'draft' };
+                let reply: PreparedPlanReply = registered
+                  ? await invokePreparedPlanImport(bridge, entry.id, mountId, expectedRevision)
+                  : { kind: 'remount-required' };
+                if (reply.kind === 'remount-required' && isWriterCurrent() && !stopped) {
+                  await revokePreparedPlanImport(bridge, entry.id, mountId).catch(() => undefined);
+                  if (!isWriterCurrent() || stopped) return { kind: 'unavailable' };
+                  mountId = crypto.randomUUID();
+                  registration = registerPreparedPlanMount(bridge, entry.id, mountId, savedRevision);
+                  registered = await registration;
+                  if (!registered || !isWriterCurrent() || stopped) return { kind: 'unavailable' };
+                  reply = await invokePreparedPlanImport(bridge, entry.id, mountId, expectedRevision);
+                }
+                if (reply.kind === 'remount-required') return { kind: 'unavailable' };
+                if (!isWriterCurrent()) return reply.kind === 'applied' || reply.kind === 'applied-head-moved'
+                  ? { kind: 'applied-recovery-required' }
+                  : reply.kind === 'rejected' ? reply : { kind: reply.kind };
+                if (reply.kind === 'applied-head-moved') {
+                  revisionCheckFailed = true;
+                  setState((current) => current.kind === 'native'
+                    ? { ...current, recoveryHint: 'The saved project changed. Check saved revision.' }
+                    : current);
+                  reportFailure('Edit plan saved, but the saved project changed. Check saved revision to recover your local edits.');
+                  return { kind: 'applied-recovery-required' };
+                }
+                if (reply.kind === 'applied') {
+                  let accepted = false;
+                  try {
+                    const prepared = preparePairedTrackColor(projection, { verb: 'track-color',
+                      compositionId: reply.plan.compositionId, trackId: reply.plan.trackId, color: reply.plan.color }, reviewed);
+                    const local = prepared?.capture();
+                    const current = () => isWriterCurrent() && !stopped && approvedWrite &&
+                      local !== undefined && local.isCurrent();
+                    if (prepared !== undefined && local !== undefined && current() &&
+                        await nativeLifecycle.verifyProjectedHead(prepared.saved, reply.revision, current) && current()) {
+                      if (local.kind === 'conflict') {
+                        reportFailure('Track color conflict. The saved color and your local edit are kept. Check saved revision to recover both.');
+                        return { kind: 'applied-recovery-required' };
+                      }
+                      const projectedCurrent = local.apply();
+                      if (projectedCurrent !== undefined) {
+                        const confirmationCurrent = () => isWriterCurrent() && !stopped && approvedWrite && projectedCurrent();
+                        if (confirmationCurrent() && await nativeLifecycle.confirmProjectedHead(
+                          prepared.saved, reply.revision, confirmationCurrent,
+                        ) && confirmationCurrent()) {
+                          setConfirmedRevision(reply.revision);
+                          if (local.hadLocalEdits) queued = true;
+                          accepted = true;
+                        }
+                      }
+                    }
+                  } catch {
+                    // Keep both the local draft and saved command available for recovery.
+                  }
+                  if (!accepted) {
+                    reportFailure('Track color saved. Check saved revision to load it or recover local edits.');
+                    return { kind: 'applied-recovery-required' };
+                  }
+                  return { kind: 'applied' };
+                } else if (reply.kind === 'already-applied' && reply.revision !== savedRevision) {
+                  revisionCheckFailed = true;
+                  setState((current) => current.kind === 'native'
+                    ? { ...current, recoveryHint: 'The saved project changed. Check saved revision.' }
+                    : current);
+                  return { kind: 'already-applied-head-moved' };
+                } else if (reply.kind === 'receipt-unattributed') {
+                  reportFailure('An edit plan receipt was found. Check saved revision to recover your local edits.');
+                } else if (reply.kind === 'stale' || reply.kind === 'unknown') {
+                  reportFailure(reply.kind === 'stale'
+                    ? 'The saved revision changed. Check saved revision to load it or recover local edits.'
+                    : 'The track color outcome could not be confirmed. Check saved revision before editing again. Your local edits are kept.');
+                }
+                return reply.kind === 'rejected' ? reply : { kind: reply.kind };
+              } catch {
+                return { kind: 'unavailable' };
+              } finally {
+                approvedWrite = false;
+                if (queued && !stopped) void drain();
+              }
+            },
             beginApprovedWrite: () => {
-              if (!isWriterCurrent() || saving || reconciling || approvedWrite || stopped)
+              if (
+                !isWriterCurrent() || saving || reconciling || approvedWrite || stopped ||
+                revisionCheckFailed
+              )
                 return undefined;
               approvedWrite = true;
               let released = false;
@@ -275,19 +667,28 @@ export function DesktopProjectOpenGate({
                 if (queued) void drain();
               };
             },
-            acceptProjectedHead: async (bundle, revision) => {
+            acceptProjectedHead: async (bundle, revision, isProjectionCurrent) => {
               if (!isWriterCurrent() || stopped || reconciling || saving || !approvedWrite)
                 return false;
+              // Keep the browser projection fenced until the native witness is written.
+              const isConfirmationCurrent = () => {
+                if (!isWriterCurrent() || stopped || !approvedWrite) return false;
+                try {
+                  return isProjectionCurrent();
+                } catch {
+                  return false;
+                }
+              };
               reconciling = true;
               let accepted = false;
               try {
                 const verified = await nativeLifecycle.confirmProjectedHead(
                   bundle,
                   revision,
-                  isWriterCurrent,
+                  isConfirmationCurrent,
                 );
                 if (!isWriterCurrent()) return false;
-                if (verified) {
+                if (verified && isConfirmationCurrent()) {
                   accepted = true;
                   setConfirmedRevision(revision);
                   return true;
@@ -313,11 +714,28 @@ export function DesktopProjectOpenGate({
     void open();
     return () => {
       active = false;
+      revokeMount?.();
+      stopWatching?.();
       lifecycle?.cancel();
     };
   }, [attempt, createLifecycle, entry, storage, writer]);
 
   const reopen = () => {
+    let blockedDraft = false;
+    try {
+      blockedDraft = preventReopen?.() === true;
+    } catch {
+      blockedDraft = true;
+    }
+    if (blockedDraft || (state.kind === 'native' && !state.canReopen())) {
+      setState((current) => current.kind !== 'native' ? current : {
+        ...current,
+        notice: blockedDraft
+          ? 'Finish your pending editor draft before checking the saved revision. Your local work is kept.'
+          : 'Finish your pending Redo before checking the saved revision. Your local work is kept.',
+      });
+      return;
+    }
     setState({ kind: 'checking' });
     setAttempt((current) => current + 1);
   };
@@ -327,9 +745,14 @@ export function DesktopProjectOpenGate({
       {
         requestSave: state.requestSave,
         confirmedRevision: state.confirmedRevision,
+        matchesSavedDraft: state.matchesSavedDraft,
         beginApprovedWrite: state.beginApprovedWrite,
         acceptProjectedHead: state.acceptProjectedHead,
+        ...(titleBridge === undefined ? {} : {
+          pairedTitle: { status: titleStatus, run: state.runPairedTitle, importPlan: state.runPreparedPlanImport },
+        }),
         ...(state.notice === undefined ? {} : { notice: state.notice }),
+        ...(state.recoveryHint === undefined ? {} : { recoveryHint: state.recoveryHint }),
         reopen,
       },
       state.draft,
@@ -396,14 +819,22 @@ export function DesktopProjectOpenGate({
             </button>
           )}
           {state.kind === 'recovery' && (
+            <>
+            {state.openSaved !== undefined && (
+              <button type="button" className="primary-button" disabled={openingSaved || downloading}
+                onClick={() => void state.openSaved?.()}>
+                {openingSaved ? 'Opening saved revision…' : 'Open saved revision'}
+              </button>
+            )}
             <button
               type="button"
-              className="primary-button"
-              disabled={downloading}
+              className={state.openSaved === undefined ? 'primary-button' : 'ghost-button'}
+              disabled={downloading || openingSaved}
               onClick={() => void downloadRecoveryPackage(state.bundle)}
             >
               {downloading ? 'Preparing recovery package…' : 'Download editable recovery package'}
             </button>
+            </>
           )}
           {localBundle !== undefined && (
             <button

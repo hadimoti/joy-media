@@ -10,8 +10,13 @@ import {
 } from './attended-receipt.ts';
 import type { LOCAL_ONLY_ATTENDED_SCENARIOS } from './gate.ts';
 import {
+  CHATTERBOX_MIT_DIGEST,
   evaluateReleaseGate,
+  ISOLATED_LIFECYCLE_RECEIPT_SCHEMA,
+  KIT01_BINDING_SCHEMA,
+  LOCAL_RC_EVIDENCE_SCHEMA,
   readAttendedEvidence,
+  SANDBOX_WAIVER_SCHEMA,
   type ReleaseAttendedEvidence,
   type ReleaseGateInput,
 } from './gate.ts';
@@ -427,6 +432,164 @@ describe('readAttendedEvidence', () => {
         `${createHash('sha256').update(bytes).digest('hex')}  joy-media-setup.exe\n`,
       );
       expect(readAttendedEvidence(root, CANDIDATE)?.bindingProblems).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('supports fail-closed local-rc evidence with KIT-01 and isolated-lifecycle binding while rejecting tampered/mismatched receipts', () => {
+    const lockHash = 'd'.repeat(64);
+    const pluginHash = 'e'.repeat(64);
+    const mcpHash = 'f'.repeat(64);
+    const source = {
+      commitSha: CANDIDATE,
+      treeHash: 'b'.repeat(40),
+      lockfileSha256: lockHash,
+      worktreeClean: false,
+    };
+    const validLocalRc = {
+      schema: LOCAL_RC_EVIDENCE_SCHEMA,
+      candidateSha: CANDIDATE,
+      headSha: CANDIDATE,
+      lockfileSha256: lockHash,
+      candidateVersion: '1.1.4',
+      releaseProfile: 'local-only' as const,
+      layeredWorktreeAllowed: true,
+      sandboxHypervisorUsed: false as const,
+      commandProfile: 'local-rc' as const,
+      kit01Binding: {
+        schema: KIT01_BINDING_SCHEMA,
+        version: '1.1.4',
+        mcpServerName: 'joy-media',
+        toolsCount: 9,
+        pluginJsonSha256: pluginHash,
+        mcpJsonSha256: mcpHash,
+      },
+      of121LowDiskRecovery: {
+        verified: true as const,
+        stagedCleanupVerified: true as const,
+        sourcePreservedVerified: true as const,
+      },
+      of122RightsSbom: {
+        verified: true as const,
+        chatterboxMitSha256: CHATTERBOX_MIT_DIGEST,
+        separatedCategories: 4 as const,
+      },
+      recordedAt: '2026-12-10T20:40:00.000Z',
+    };
+    const validIsolated = {
+      schema: ISOLATED_LIFECYCLE_RECEIPT_SCHEMA,
+      candidateSha: CANDIDATE,
+      candidateVersion: '1.1.4',
+      fromVersions: ['1.1.2'],
+      isolatedRootDisjoint: true,
+      cleanInstallPassed: true,
+      upgradeFrom112Passed: true,
+      faultRollbackPassed: true,
+      uninstallPassed: true,
+      windowsCliMcpPassed: true,
+      wsl2CliSmokePassed: true,
+      unrelatedDriftCount: 0,
+      beforeSha256: '1'.repeat(64),
+      afterUpgradeSha256: '2'.repeat(64),
+      recordedAt: '2026-12-10T20:40:00.000Z',
+    };
+    const waiver = {
+      schema: SANDBOX_WAIVER_SCHEMA,
+      candidateSha: CANDIDATE,
+      owner: 'Hadi',
+      decidedAt: '2026-12-10T20:40:00.000Z',
+      ownerWords: 'Isolated host lifecycle tested without Windows Sandbox VM hypervisor.',
+      reason:
+        'Local RC workstation uses isolated directory install/upgrade instead of WDAGUtilityAccount.',
+    };
+    const localRcAttended: ReleaseAttendedEvidence = {
+      candidateSha: CANDIDATE,
+      setupSha256: '',
+      receipts: {},
+      sandboxLifecycle: undefined,
+      sandboxUpgrade: undefined,
+      sandboxWaiver: waiver,
+      localRc: validLocalRc,
+      isolatedLifecycle: validIsolated,
+      candidateVersion: '1.1.4',
+      bindingProblems: [],
+    };
+    const baseInput = (overrides: Partial<ReleaseAttendedEvidence>): ReleaseGateInput => ({
+      ...input({
+        profile: 'local-only',
+        sourceProvenance: source,
+        staticAssetInventory: {
+          assets: [
+            {
+              path: 'assets/transition-preview-frame-a.svg',
+              kind: 'required-transition-frame',
+              mimeType: 'image/svg+xml',
+              signature: '<svg',
+              size: 100,
+            },
+          ],
+          htmlEntryPoints: ['index.html'],
+          htmlReferences: [],
+          summary: {
+            publicAssetCount: 35,
+            copiedSourceAssetCount: 35,
+            builtAssetCount: 1,
+            requiredTransitionFrameCount: 2,
+            effectPreviewCount: 33,
+            effectMotionPreviewCount: 0,
+          },
+        },
+        attendedEvidence: { ...localRcAttended, ...overrides },
+      }),
+    });
+
+    const okResult = evaluateReleaseGate(baseInput({}), NOW);
+    expect(okResult.passed).toBe(true);
+    expect(okResult.checks.find((c) => c.id === 'source-provenance')?.status).toBe('passed');
+    expect(okResult.checks.find((c) => c.id === 'attended-journey')?.status).toBe('passed');
+    expect(okResult.checks.find((c) => c.id === 'lifecycle-evidence')?.status).toBe('waived');
+
+    // Lockfile mismatch fails closed on source-provenance
+    const staleLock = evaluateReleaseGate(
+      baseInput({ localRc: { ...validLocalRc, lockfileSha256: '9'.repeat(64) } }),
+      NOW,
+    );
+    expect(staleLock.passed).toBe(false);
+    expect(staleLock.checks.find((c) => c.id === 'source-provenance')?.status).toBe('failed');
+
+    // Missing or drifting isolated lifecycle fails closed on attended-journey
+    const badDrift = evaluateReleaseGate(
+      baseInput({ isolatedLifecycle: { ...validIsolated, unrelatedDriftCount: 1 } }),
+      NOW,
+    );
+    expect(badDrift.passed).toBe(false);
+    expect(badDrift.checks.find((c) => c.id === 'attended-journey')?.status).toBe('failed');
+
+    // Tampered KIT-01 plugin or .mcp.json hash detected by readAttendedEvidence
+    const root = mkdtempSync(join(tmpdir(), 'joy-localrc-read-'));
+    try {
+      const folder = join(root, 'docs', 'release', 'attended', CANDIDATE);
+      mkdirSync(folder, { recursive: true });
+      mkdirSync(join(root, 'apps', 'desktop'), { recursive: true });
+      mkdirSync(join(root, '.codex-plugin'), { recursive: true });
+      writeFileSync(
+        join(root, 'apps', 'desktop', 'package.json'),
+        JSON.stringify({ version: '1.1.4' }),
+      );
+      writeFileSync(
+        join(root, '.codex-plugin', 'plugin.json'),
+        JSON.stringify({ name: 'joy-media', version: '1.1.3' }),
+      );
+      writeFileSync(
+        join(root, '.mcp.json'),
+        JSON.stringify({ mcpServers: { 'joy-media': { command: 'node' } } }),
+      );
+      writeFileSync(join(folder, 'local-rc.json'), JSON.stringify(validLocalRc));
+      writeFileSync(join(folder, 'isolated-lifecycle.json'), JSON.stringify(validIsolated));
+      const read = readAttendedEvidence(root, CANDIDATE);
+      expect(read?.bindingProblems?.join(';')).toMatch(/does not match desktop 1\.1\.4/u);
+      expect(read?.bindingProblems?.join(';')).toMatch(/SHA-256 changed/u);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

@@ -2,9 +2,17 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { buildEditorContext } from '@joy-media/agent-tools';
+import {
+  ApprovalEngine,
+  analyseShortenIntro,
+  buildEditorContext,
+  createAutoApplyLowRiskPolicy,
+  createToolRegistry,
+  runPlanAtomically,
+} from '@joy-media/agent-tools';
 import { buildReferenceSpikeProject } from '@joy-media/test-fixtures';
-import { AgentPanel } from './AgentPanel.js';
+import { AgentPanel, RunActions } from './AgentPanel.js';
+import { createAgentCommandBus } from './agent-command-bus.js';
 import {
   createJoyCodeSessionProject,
   joyCodeLocalSessionIndexKey,
@@ -20,6 +28,9 @@ import {
   joyCodeConversationKey,
   saveJoyCodeConversation,
 } from './joy-code-conversation.js';
+import { ExternalAgentCoexistenceController } from './joy-agent/external-agent-coexistence.js';
+import type { JoyAgentEngineClient } from './joy-agent/engine-client.js';
+import type { ByokSessionStatus } from './joy-agent/protocol.js';
 
 (
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -109,6 +120,59 @@ afterEach(() => {
 });
 
 describe('AgentPanel project sessions', () => {
+  it('does not expose run Undo when a human edit follows a synthetic agent transaction', () => {
+    const session = new EditorSession(
+      memoryStorage(),
+      buildReferenceSpikeProject(),
+      INITIAL_EDITOR_PROJECT,
+    );
+    const baseProject = session.timelineProject;
+    const baseRevision = session.projectRevisionId;
+    const analysed = analyseShortenIntro(baseProject, { byUs: 2_000_000 });
+    if (!analysed.ok) throw new Error(analysed.reason);
+    const bus = createAgentCommandBus(session);
+    const result = runPlanAtomically(analysed.plan, {
+      registry: createToolRegistry(),
+      approvalEngine: new ApprovalEngine(createAutoApplyLowRiskPolicy()),
+      actor: { type: 'agent', id: 'synthetic-agent' },
+      projectId: baseProject.id,
+      baseRevision,
+      baseProject,
+      contextFor: (project) => buildEditorContext(project),
+      currentRevision: () => session.projectRevisionId,
+      idempotency: session.agentIdempotency,
+      commit: (transaction) => bus.dispatchTimeline(transaction.commands, transaction.label),
+    });
+    expect(result.committed).toBe(true);
+    session.dispatchVisualObjects({
+      label: 'Human moves title',
+      commands: [
+        {
+          type: 'object.setTransformProperty',
+          payload: { objectId: 'intro-title', key: 'x', value: 32 },
+        },
+      ],
+    });
+    const revision = session.projectRevisionId;
+    const entries = session.historyEntries;
+    expect(entries.at(-1)?.label).toBe('Human moves title');
+
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    act(() =>
+      root?.render(
+        <RunActions rollbackAvailable={result.committed} canSave onSave={() => undefined} />,
+      ),
+    );
+    expect(container.textContent).toContain('Run Undo is unavailable');
+    expect([...container.querySelectorAll('button')].map((button) => button.textContent)).toEqual([
+      'Save workflow',
+    ]);
+    expect(session.projectRevisionId).toBe(revision);
+    expect(session.historyEntries).toEqual(entries);
+  });
+
   it('requires confirmation and verifies recovery from the unchanged Browser index', async () => {
     const storage = memoryStorage();
     const projectId = buildReferenceSpikeProject().id;
@@ -453,6 +517,32 @@ describe('AgentPanel project sessions', () => {
     expect(messageBox().value).toBe('draft for session two');
   });
 
+  it('preserves an unflushed draft when switching sessions', async () => {
+    const storage = memoryStorage();
+    mount(storage);
+    const first = sessionSelect().value;
+    const create = [...container!.querySelectorAll('button')].find(
+      (button) => button.textContent === 'New session',
+    )!;
+    await act(async () => create.click());
+    const second = sessionSelect().value;
+    typeDraft('draft before switching');
+    await act(async () => {
+      sessionSelect().value = first;
+      sessionSelect().dispatchEvent(new window.Event('change', { bubbles: true }));
+    });
+    const key = joyCodeLocalSessionIndexKey(buildReferenceSpikeProject().id);
+    const saved = JSON.parse(storage.getItem(key)!);
+    expect(saved.sessions.find((entry: { id: string }) => entry.id === second).draft).toBe(
+      'draft before switching',
+    );
+    await act(async () => {
+      sessionSelect().value = second;
+      sessionSelect().dispatchEvent(new window.Event('change', { bubbles: true }));
+    });
+    expect(messageBox().value).toBe('draft before switching');
+  });
+
   it('keeps the current composer available when native session transport fails', async () => {
     const storage = memoryStorage();
     const projectId = buildReferenceSpikeProject().id;
@@ -555,10 +645,11 @@ describe('AgentPanel project sessions', () => {
     expect(container?.textContent).toContain('Native session save conflicted or failed');
   });
 
-  it('locks the composer and session controls while a native session transition is pending', async () => {
+  it('preserves queued outgoing draft input while creating a native session', async () => {
     const storage = memoryStorage();
     const projectId = buildReferenceSpikeProject().id;
     let commits = 0;
+    let nativeRecord: Parameters<JoyCodeProjectSessionNativeHost['commitProject']>[0]['record'] | undefined;
     let signalSecondCommit!: () => void;
     let releaseSecondCommit!: () => void;
     const secondCommitStarted = new Promise<void>((resolve) => {
@@ -585,6 +676,7 @@ describe('AgentPanel project sessions', () => {
           signalSecondCommit();
           await secondCommitGate;
         }
+        nativeRecord = request.record;
         return { schemaVersion: 1, status: 'committed', indexRevision: request.indexRevision };
       },
     };
@@ -603,10 +695,336 @@ describe('AgentPanel project sessions', () => {
     expect(sessionSelect().disabled).toBe(true);
     expect(messageBox().readOnly).toBe(true);
     expect(sessionSelect().value).toBe(firstSession);
+    typeDraft('queued outgoing draft');
     await act(async () => {
       releaseSecondCommit();
       await new Promise((resolve) => window.setTimeout(resolve, 0));
     });
     expect(sessionSelect().value).not.toBe(firstSession);
+    const saved = JSON.parse(storage.getItem(joyCodeLocalSessionIndexKey(projectId))!);
+    expect(saved.sessions.find((entry: { id: string }) => entry.id === firstSession).draft).toBe(
+      'queued outgoing draft',
+    );
+    expect(nativeRecord?.sessions.find((entry) => entry.id === firstSession)?.draft).toBe(
+      'queued outgoing draft',
+    );
+    await act(async () => {
+      sessionSelect().value = firstSession;
+      sessionSelect().dispatchEvent(new window.Event('change', { bubbles: true }));
+    });
+    expect(messageBox().value).toBe('queued outgoing draft');
+  });
+
+  it('enforces CAS revision conflict, verified non-overlapping rebase, idempotency, and exact inverse with human edits (JOY-12)', () => {
+    const storage = memoryStorage();
+    const project = buildReferenceSpikeProject();
+    const session = new EditorSession(storage, project, INITIAL_EDITOR_PROJECT);
+    const compId = project.rootCompositionId;
+    const bridge = new ExternalAgentCoexistenceController(session, {
+      agentId: 'codex',
+      slotId: 'workhorse',
+      routeKind: 'cli-session',
+      modelId: 'gpt-5-codex',
+    });
+
+    const initialInspect = bridge.handleLocalTransportRequest({
+      method: 'inspectProject',
+    }) as { revision: string; activeAgent: { agentId: string } };
+    expect(initialInspect.activeAgent.agentId).toBe('codex');
+    const staleRevision = initialInspect.revision;
+
+    // Interleave a human edit on track-0 (intro trimmed from 10s -> 8s).
+    session.dispatchTimeline({
+      label: 'Human trims intro',
+      commands: [
+        {
+          type: 'timeline.trimClipEnd',
+          payload: { compositionId: compId, trackId: 'track-0', clipId: 'intro', newEndUs: 8_000_000 },
+        },
+      ],
+    });
+    const afterHumanRevision = session.projectRevisionId;
+    expect(afterHumanRevision).not.toBe(staleRevision);
+
+    // 1. Strict CAS rejects stale expectedRevision with REVISION_CONFLICT.
+    const strictConflict = bridge.handleLocalTransportRequest({
+      method: 'applyCommands',
+      params: {
+        requestId: 'req-strict',
+        idempotencyKey: 'idem-strict-1',
+        expectedRevision: staleRevision,
+        label: 'External trim b-roll-a',
+        conflictPolicy: 'reject',
+        commands: [
+          {
+            type: 'timeline.trimClipEnd',
+            payload: {
+              compositionId: compId,
+              trackId: 'track-1',
+              clipId: 'b-roll-a',
+              newEndUs: 12_000_000,
+            },
+          },
+        ],
+      },
+    });
+    expect(strictConflict).toMatchObject({
+      ok: false,
+      status: 'conflict',
+      code: 'REVISION_CONFLICT',
+      expectedRevision: staleRevision,
+      currentRevision: afterHumanRevision,
+    });
+
+    // 2. Overlapping edit against human-modified clip 'intro' also fails closed under rebase.
+    const overlapConflict = bridge.handleLocalTransportRequest({
+      method: 'applyCommands',
+      params: {
+        requestId: 'req-overlap',
+        idempotencyKey: 'idem-overlap-1',
+        expectedRevision: staleRevision,
+        label: 'External conflicting trim intro',
+        conflictPolicy: 'rebase-non-overlapping',
+        commands: [
+          {
+            type: 'timeline.trimClipEnd',
+            payload: {
+              compositionId: compId,
+              trackId: 'track-0',
+              clipId: 'intro',
+              newEndUs: 6_000_000,
+            },
+          },
+        ],
+      },
+    });
+    expect(overlapConflict).toMatchObject({
+      ok: false,
+      status: 'conflict',
+      code: 'REVISION_CONFLICT',
+      overlappingEntityIds: ['intro'],
+    });
+
+    // 3. Disjoint non-overlapping edit on track-1 ('b-roll-a') rebases cleanly and preserves human edit!
+    const rebased = bridge.applyCommands({
+      requestId: 'req-rebase-ok',
+      idempotencyKey: 'idem-rebase-ok',
+      expectedRevision: staleRevision,
+      label: 'External trim b-roll-a',
+      conflictPolicy: 'rebase-non-overlapping',
+      commands: [
+        {
+          type: 'timeline.trimClipEnd',
+          payload: {
+            compositionId: compId,
+            trackId: 'track-1',
+            clipId: 'b-roll-a',
+            newEndUs: 12_000_000,
+          },
+        },
+      ],
+    });
+    expect(rebased.ok).toBe(true);
+    if (!rebased.ok) throw new Error(rebased.reason);
+    expect(rebased.status).toBe('rebased');
+    expect(rebased.preservedHumanEntityIds).toContain('intro');
+    expect(rebased.inverses).toHaveLength(1);
+    expect(rebased.receipt.resultRevision).toBe(session.projectRevisionId);
+
+    // 4. Same idempotency key replays exact receipt without mutating state.
+    const replayed = bridge.applyCommands({
+      requestId: 'req-rebase-ok',
+      idempotencyKey: 'idem-rebase-ok',
+      expectedRevision: staleRevision,
+      label: 'External trim b-roll-a',
+      conflictPolicy: 'rebase-non-overlapping',
+      commands: [
+        {
+          type: 'timeline.trimClipEnd',
+          payload: {
+            compositionId: compId,
+            trackId: 'track-1',
+            clipId: 'b-roll-a',
+            newEndUs: 12_000_000,
+          },
+        },
+      ],
+    });
+    expect(replayed).toMatchObject({
+      ok: true,
+      status: 'replayed',
+      idempotentReplay: true,
+      receipt: rebased.receipt,
+    });
+
+    // 5. Verify exact inverse restores 'b-roll-a' to 15s while keeping human's 'intro' at 8s!
+    const undone = bridge.undoTurn(rebased.receipt.executionId);
+    expect(undone.ok).toBe(true);
+    const comp = session.timelineProject.compositions[compId]!;
+    const intro = comp.tracks[0]!.clips.find((c) => c.id === 'intro');
+    const bRollA = comp.tracks[1]!.clips.find((c) => c.id === 'b-roll-a');
+    expect(intro?.durationUs).toBe(8_000_000);
+    expect(bRollA?.durationUs).toBe(15_000_000);
+  });
+
+  it('undoes a turn, switches agent/model in the same session, and continues cleanly in LTR shell (OF-032)', () => {
+    const storage = memoryStorage();
+    const project = buildReferenceSpikeProject();
+    const session = new EditorSession(storage, project, INITIAL_EDITOR_PROJECT);
+    const compId = project.rootCompositionId;
+    const bridge = new ExternalAgentCoexistenceController(session, {
+      agentId: 'codex',
+      slotId: 'workhorse',
+      routeKind: 'cli-session',
+      modelId: 'gpt-5-codex',
+    });
+
+    let currentStatus: ByokSessionStatus = {
+      provider: 'openai-compatible',
+      modelId: 'gpt-5-codex',
+      capability: 'tool-loop',
+    };
+    const fakeClient: JoyAgentEngineClient = {
+      async configure(cfg) {
+        currentStatus = {
+          provider: cfg.provider,
+          modelId: cfg.modelId,
+          capability: 'tool-loop',
+        };
+        return currentStatus;
+      },
+      async testConnection() {
+        return currentStatus;
+      },
+      async probeMediaCapabilities() {
+        return { modelId: currentStatus.modelId, image: 'unavailable', audio: 'unavailable', video: 'unavailable', modalities: [] };
+      },
+      startRun() {
+        throw new Error('not needed');
+      },
+      async cancel() {},
+      clear() {},
+      dispose() {},
+      getStatus: () => currentStatus,
+      getMediaCapabilities: () => undefined,
+      async registerObservationReviewLease() {
+        return undefined;
+      },
+      async sendApprovedImageObservation() {
+        throw new Error('not needed');
+      },
+    };
+
+    const renderPanel = (connectionId: string, modelId: string) => {
+      if (container === undefined) {
+        container = document.createElement('div');
+        document.body.append(container);
+        root = createRoot(container);
+      }
+      act(() =>
+        root?.render(
+          <AgentPanel
+            project={session.timelineProject}
+            selectedClipIds={[]}
+            playheadUs={0}
+            agentContext={buildEditorContext(session.timelineProject)}
+            onUndo={() => session.undo()}
+            session={session}
+            settings={DEFAULT_AGENT_POLICY}
+            storage={storage as never}
+            joyAgentEngineClient={fakeClient}
+            activeConnectionRoute={{
+              connectionId,
+              category: 'subscription-oauth',
+              routeKind: 'cli-session',
+              baseUrl: `local://${connectionId}`,
+            }}
+          />,
+        ),
+      );
+      expect(container.querySelector('.joy-code-drop-target')?.getAttribute('dir')).toBe('ltr');
+      const composer = container.querySelector('.joy-code-composer');
+      expect(composer?.getAttribute('dir')).toBe('ltr');
+      expect(composer?.getAttribute('data-active-agent-id')).toBe(connectionId);
+      expect(composer?.getAttribute('data-active-model-id')).toBe(modelId);
+    };
+
+    const revBeforeTurn1 = session.projectRevisionId;
+    renderPanel('ext-codex', 'gpt-5-codex');
+
+    // Turn 1 on Codex (gpt-5-codex): trims 'intro' to 7s.
+    const turn1 = bridge.applyCommands({
+      requestId: 'turn-1',
+      idempotencyKey: 'turn-1-idem',
+      expectedRevision: revBeforeTurn1,
+      label: 'Codex shorten intro',
+      commands: [
+        {
+          type: 'timeline.trimClipEnd',
+          payload: { compositionId: compId, trackId: 'track-0', clipId: 'intro', newEndUs: 7_000_000 },
+        },
+      ],
+    });
+    expect(turn1.ok).toBe(true);
+    if (!turn1.ok) throw new Error(turn1.reason);
+    const revAfterTurn1 = session.projectRevisionId;
+    expect(revAfterTurn1).not.toBe(revBeforeTurn1);
+    renderPanel('ext-codex', 'gpt-5-codex');
+    expect(container!.querySelector('.joy-code-composer')?.getAttribute('data-project-revision')).toBe(
+      revAfterTurn1,
+    );
+
+    // Undo Turn 1 cleanly.
+    const undoRes = bridge.undoTurn(turn1.receipt.executionId);
+    expect(undoRes.ok).toBe(true);
+    const revAfterUndo = session.projectRevisionId;
+    expect(
+      session.timelineProject.compositions[compId]!.tracks[0]!.clips.find((c) => c.id === 'intro')
+        ?.durationUs,
+    ).toBe(10_000_000);
+
+    // Switch model & agent in the SAME project session (Claude Code / claude-sonnet-4).
+    const switched = bridge.switchAgent({
+      agentId: 'claude-code',
+      slotId: 'creative',
+      routeKind: 'cli-session',
+      modelId: 'claude-sonnet-4',
+    });
+    currentStatus = {
+      provider: 'openai-compatible',
+      modelId: 'claude-sonnet-4',
+      capability: 'tool-loop',
+    };
+    renderPanel('ext-claude-code', 'claude-sonnet-4');
+    expect(switched.agentId).toBe('claude-code');
+    expect(switched.modelId).toBe('claude-sonnet-4');
+    expect(container!.querySelector('.joy-code-composer')?.getAttribute('data-project-revision')).toBe(
+      revAfterUndo,
+    );
+
+    // Continue with Turn 2 on the newly selected model/agent.
+    const turn2 = bridge.applyCommands({
+      requestId: 'turn-2',
+      idempotencyKey: 'turn-2-idem',
+      expectedRevision: revAfterUndo,
+      label: 'Claude shorten intro differently',
+      commands: [
+        {
+          type: 'timeline.trimClipEnd',
+          payload: { compositionId: compId, trackId: 'track-0', clipId: 'intro', newEndUs: 8_500_000 },
+        },
+      ],
+    });
+    expect(turn2.ok).toBe(true);
+    if (!turn2.ok) throw new Error(turn2.reason);
+    expect(turn2.turn.agent).toMatchObject({ agentId: 'claude-code', modelId: 'claude-sonnet-4' });
+    expect(
+      session.timelineProject.compositions[compId]!.tracks[0]!.clips.find((c) => c.id === 'intro')
+        ?.durationUs,
+    ).toBe(8_500_000);
+    renderPanel('ext-claude-code', 'claude-sonnet-4');
+    expect(container!.querySelector('.joy-code-composer')?.getAttribute('data-project-revision')).toBe(
+      session.projectRevisionId,
+    );
   });
 });

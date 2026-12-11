@@ -15,6 +15,7 @@
     "@fontsource/noto-sans-arabic": "5.2.6",
     "@joy-media/agent-tools": "workspace:*",
     "@joy-media/audio-core": "workspace:*",
+    "@joy-media/camera-core": "workspace:*",
     "@joy-media/captions-core": "workspace:*",
     "@joy-media/commands": "workspace:*",
     "@joy-media/evaluator": "workspace:*",

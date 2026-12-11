@@ -7,6 +7,56 @@ import { buildTimelineElementsShowcase } from './timeline-elements-showcase.js';
 import { normalizeUniversalTimeline } from '@joy-media/project-schema';
 
 describe('buildCaptionLayerInsertion', () => {
+  it.each([1, 2] as const)('retains v%i universal metadata and existing items without mutating inputs', (version) => {
+    const { timeline, visual } = buildTimelineElementsShowcase();
+    const existing = {
+      id: 'existing-item', compositionId: 'root', trackId: 'existing-track',
+      elementKind: 'caption' as const, startUs: 10, durationUs: 20,
+      source: { kind: 'caption' as const, id: 'existing-document' }, withinTrackOrder: 0,
+      futureItem: { keep: true },
+    };
+    const project = {
+      ...visual,
+      pluginData: { ...visual.pluginData, 'joy.timelineElementKinds': { extra: { future: true } } },
+      timelineTrackDeck: { schemaVersion: 1 as const, rows: [], futureDeck: { keep: true } },
+      universalTimeline: { schemaVersion: version, items: [existing], futureDocument: { keep: true } },
+    };
+    const before = structuredClone({ timeline, project });
+    const result = buildCaptionLayerInsertion({ timeline, project, token: 'test' });
+    expect(result.project.universalTimeline).toEqual({
+      schemaVersion: version, futureDocument: { keep: true },
+      items: [existing, expect.objectContaining({ id: 'caption-test' })],
+    });
+    expect(result.project.captionDocuments).toMatchObject(project.captionDocuments);
+    expect(result.project.compositions.root!.tracks.slice(0, project.compositions.root!.tracks.length))
+      .toEqual(project.compositions.root!.tracks);
+    expect(result.project.timelineTrackDeck).toMatchObject({ futureDeck: { keep: true } });
+    expect(result.project.pluginData['joy.timelineElementKinds']).toMatchObject({ extra: { future: true } });
+    expect({ timeline, project }).toEqual(before);
+  });
+
+  it.each(['document', 'visual track', 'visual clip', 'classic track', 'classic clip', 'controller', 'deck', 'universal item', 'universal track', 'kind map', 'object map'])(
+    'rejects a %s collision without changing either input', (collision) => {
+      const { timeline, visual } = buildTimelineElementsShowcase();
+      const project = structuredClone(visual);
+      const classic = structuredClone(timeline);
+      const visualTrack = project.compositions.root!.tracks[0]!;
+      const classicTrack = classic.compositions.root!.tracks[0]!;
+      if (collision === 'document') Object.assign(project.captionDocuments, { 'captions-test': { id: 'captions-test', language: 'en-US', direction: 'auto', speakers: [], words: {}, segments: [] } });
+      if (collision === 'visual track') Object.assign(visualTrack, { id: 'caption-track-test' });
+      if (collision === 'visual clip') Object.assign(visualTrack.clips[0]!, { id: 'caption-test' });
+      if (collision === 'classic track') Object.assign(classicTrack, { id: 'Captions-test' });
+      if (collision === 'classic clip') Object.assign(classicTrack.clips[0]!, { id: 'caption-test' });
+      if (collision === 'controller') Object.assign(project.visualObjects, { 'caption-controller-test': Object.values(project.visualObjects)[0] });
+      if (collision === 'deck') Object.assign(project, { timelineTrackDeck: { schemaVersion: 1, rows: [{ compositionId: 'root', trackId: 'Captions-test', family: 'visual', name: 'existing', order: 0, enabled: true, locked: false }] } });
+      if (collision === 'universal item' || collision === 'universal track') Object.assign(project, { universalTimeline: { schemaVersion: 2, items: [{ id: collision === 'universal item' ? 'caption-test' : 'other', compositionId: 'root', trackId: collision === 'universal track' ? 'Captions-test' : 'other', elementKind: 'caption', startUs: 0, durationUs: 1, source: { kind: 'caption', id: 'other' }, withinTrackOrder: 0 }] } });
+      if (collision === 'kind map') Object.assign(project.pluginData, { 'joy.timelineElementKinds': { 'caption-test': 'text' } });
+      if (collision === 'object map') Object.assign(project.pluginData, { 'joy.clipObjects': { 'caption-test': 'existing' } });
+      const before = structuredClone({ timeline: classic, project });
+      expect(() => buildCaptionLayerInsertion({ timeline: classic, project, token: 'test' })).toThrow();
+      expect({ timeline: classic, project }).toEqual(before);
+    },
+  );
   it('creates the CC visual document and Classic timeline lane atomically', () => {
     const { timeline, visual } = buildTimelineElementsShowcase();
     const sceneKinds = visual.pluginData['joy.timelineElementKinds'];

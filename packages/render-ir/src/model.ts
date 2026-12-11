@@ -447,6 +447,11 @@ function composeTransform(parent: Transform2D, child: Transform2D): Transform2D 
 }
 
 function assertRgba(color: Rgba, label: string): void {
+  for (const channel of ['r', 'g', 'b', 'a'] as const) {
+    if (!Object.prototype.hasOwnProperty.call(color, channel)) {
+      throw new RangeError(`${label}.${channel} must be an integer in [0, 255]`);
+    }
+  }
   for (const [channel, value] of Object.entries(color)) {
     if (!Number.isInteger(value) || value < 0 || value > 255) {
       throw new RangeError(`${label}.${channel} must be an integer in [0, 255]`);

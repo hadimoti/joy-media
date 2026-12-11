@@ -3,6 +3,7 @@ import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SpeechLibraryReference } from './speech-library-reference.js';
+import type { DesktopProviderProfile } from './desktop-client.js';
 import {
   SpeechGenerationPanel,
   type SpeechGenerationPanelProps,
@@ -147,9 +148,12 @@ describe('SpeechGenerationPanel', () => {
     await setCheckbox('permission', true);
     await act(async () => view.querySelector<HTMLFormElement>('form')!.requestSubmit());
     expect(onGenerate).toHaveBeenCalledOnce();
-    expect(onGenerate.mock.calls[0]?.[1]).toMatchObject({
-      referenceAssetId: selected.id,
-      consent: { acknowledged: true, purpose: 'personal-noncommercial' },
+    expect(onGenerate.mock.calls[0]?.[0]).toMatchObject({
+      route: 'local',
+      options: {
+        referenceAssetId: selected.id,
+        consent: { acknowledged: true, purpose: 'personal-noncommercial' },
+      },
     });
   });
 
@@ -413,12 +417,19 @@ describe('SpeechGenerationPanel', () => {
     expect(view.querySelector<HTMLSelectElement>('select[name="referenceAssetId"]')!.value).toBe(
       '',
     );
+    await setCheckbox('I have permission');
     await act(async () =>
       view
         .querySelector('form')!
         .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })),
     );
-    expect(onGenerate.mock.calls[0]?.[1].referenceAssetId).toBeUndefined();
+    const generatedRequest = onGenerate.mock.calls[0]?.[0];
+    expect(generatedRequest?.route).toBe('local');
+    expect(
+      generatedRequest?.route === 'local'
+        ? generatedRequest.options.referenceAssetId
+        : undefined,
+    ).toBeUndefined();
   });
 
   it('requires fresh consent and drops the reference when model status changes the effective engine', async () => {
@@ -484,12 +495,14 @@ describe('SpeechGenerationPanel', () => {
       form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })),
     );
     expect(onGenerate).toHaveBeenCalledTimes(1);
-    const [request, options] = onGenerate.mock.calls[0]!;
-    expect(request).toMatchObject({ schemaVersion: 1, language: 'en-US', modelId: 'kokoro-82m' });
-    expect(options).toMatchObject({
-      consent: { acknowledged: true, purpose: 'general' },
+    const [request] = onGenerate.mock.calls[0]!;
+    expect(request).toMatchObject({
+      route: 'local',
+      synthesis: { schemaVersion: 1, language: 'en-US', modelId: 'kokoro-82m' },
+      options: { consent: { acknowledged: true, purpose: 'general' } },
     });
-    expect(options.signal).toBeInstanceOf(AbortSignal);
+    if (request.route !== 'local') throw new Error('expected local synthesis');
+    expect(request.options.signal).toBeInstanceOf(AbortSignal);
   });
 
   it('sends explicitly acknowledged Persian purpose unchanged through the actual form', async () => {
@@ -514,19 +527,132 @@ describe('SpeechGenerationPanel', () => {
       form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })),
     );
     expect(onGenerate).toHaveBeenCalledTimes(1);
-    const [request, options] = onGenerate.mock.calls[0]!;
+    const [request] = onGenerate.mock.calls[0]!;
     expect(request).toMatchObject({
-      language: 'fa-IR',
-      modelId: 'chatterbox-fa',
-      text: persianText,
-      purpose: 'personal-noncommercial',
-    });
-    expect(options).toMatchObject({
-      referenceAssetId: 'asset-voice-one',
-      consent: { acknowledged: true, purpose: 'personal-noncommercial' },
+      route: 'local',
+      synthesis: {
+        language: 'fa-IR',
+        modelId: 'chatterbox-fa',
+        text: persianText,
+        purpose: 'personal-noncommercial',
+      },
+      options: {
+        referenceAssetId: 'asset-voice-one',
+        consent: { acknowledged: true, purpose: 'personal-noncommercial' },
+      },
     });
     const consentLabel = view.querySelector('input[type="checkbox"]')?.closest('label');
     expect(consentLabel?.textContent).toContain('personal, non-commercial use only');
+  });
+
+  it('sends only the selected text, bound profile and stock voice on the configured provider route', async () => {
+    const active: DesktopProviderProfile = {
+      id: 'tts-profile',
+      name: 'Loopback TTS',
+      provider: 'openai-compatible',
+      baseUrl: 'http://127.0.0.1:1234/v1',
+      modelId: 'tts-model',
+      createdAt: 'T0',
+      updatedAt: 'T0',
+      bound: true,
+      state: 'active',
+    };
+    const inactive: DesktopProviderProfile = {
+      ...active,
+      id: 'old-profile',
+      state: 'credential-unavailable',
+    };
+    const unbound: DesktopProviderProfile = { ...active, id: 'unbound-profile', bound: false };
+    const onGenerate = vi.fn<SpeechGenerationPanelProps['onGenerate']>(async () => ({
+      availability: 'ready',
+    }));
+    const view = await render(
+      makeProps({
+        onGenerate,
+        onLoadConfiguredProfiles: async () => [active, inactive, unbound],
+      }),
+    );
+
+    await setValue(view.querySelector<HTMLSelectElement>('select[name="speechRoute"]')!, 'configured-provider');
+    await setValue(view.querySelector<HTMLSelectElement>('select[name="language"]')!, 'fa-IR');
+    const profileSelect = view.querySelector<HTMLSelectElement>('select[name="providerProfile"]')!;
+    expect([...profileSelect.options].map((option) => option.value)).toContain(active.id);
+    expect([...profileSelect.options].map((option) => option.value)).not.toContain(inactive.id);
+    expect([...profileSelect.options].map((option) => option.value)).not.toContain(unbound.id);
+    await setValue(profileSelect, active.id);
+    await setValue(view.querySelector<HTMLSelectElement>('select[name="providerVoice"]')!, 'nova');
+    const text = '\u0645\u06cc\u200c\u0631\u0648\u0645';
+    await setValue(view.querySelector<HTMLTextAreaElement>('textarea[name="text"]')!, text);
+    expect(view.querySelector('select[name="referenceAssetId"]')).toBeNull();
+    expect(view.textContent).toContain('Reference audio is never sent.');
+    await setCheckbox('I authorize sending this text');
+    await act(async () => view.querySelector<HTMLFormElement>('form')!.requestSubmit());
+
+    expect(onGenerate).toHaveBeenCalledOnce();
+    const request = onGenerate.mock.calls[0]?.[0];
+    expect(request).toMatchObject({
+      route: 'configured-provider',
+      profileId: active.id,
+      text,
+      voice: 'nova',
+    });
+    if (request?.route !== 'configured-provider') throw new Error('expected configured route');
+    expect(request.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it('requires fresh configured-provider consent after text edits and IME composition', async () => {
+    const active: DesktopProviderProfile = {
+      id: 'tts-profile',
+      name: 'Loopback TTS',
+      provider: 'openai-compatible',
+      baseUrl: 'http://127.0.0.1:1234/v1',
+      modelId: 'tts-model',
+      createdAt: 'T0',
+      updatedAt: 'T0',
+      bound: true,
+      state: 'active',
+    };
+    const view = await render(
+      makeProps({ onLoadConfiguredProfiles: async () => [active] }),
+    );
+    await setValue(
+      view.querySelector<HTMLSelectElement>('select[name="speechRoute"]')!,
+      'configured-provider',
+    );
+    await setValue(
+      view.querySelector<HTMLSelectElement>('select[name="providerProfile"]')!,
+      active.id,
+    );
+    const text = view.querySelector<HTMLTextAreaElement>('textarea[name="text"]')!;
+    const consent = view.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    const generate = view.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+
+    await setValue(text, 'First text');
+    await setCheckbox('I authorize sending this text');
+    expect(consent.checked).toBe(true);
+    expect(generate.disabled).toBe(false);
+
+    await setValue(text, 'Edited text');
+    expect(consent.checked).toBe(false);
+    expect(generate.disabled).toBe(true);
+
+    await setCheckbox('I authorize sending this text');
+    await act(async () => {
+      text.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    });
+    await act(async () => {
+      text.value = 'Edited text after composition';
+      text.dispatchEvent(
+        new CompositionEvent('compositionend', {
+          bubbles: true,
+          data: ' after composition',
+        }),
+      );
+    });
+
+    expect(text.value).toBe('Edited text after composition');
+    expect(consent.checked).toBe(false);
+    expect(generate.disabled).toBe(true);
   });
 
   it('requires fresh consent when the selected reference asset changes', async () => {
@@ -624,11 +750,13 @@ describe('SpeechGenerationPanel', () => {
     );
 
     expect(onGenerate).toHaveBeenCalledTimes(1);
-    expect(onGenerate.mock.calls[0]?.[1].referenceAssetId).toBe('asset-voice-one');
+    const request = onGenerate.mock.calls[0]?.[0];
+    expect(request).toMatchObject({ route: 'local', options: { referenceAssetId: 'asset-voice-one' } });
     expect(view.textContent).toContain('Generating');
     await clickButton('Cancel generation');
     expect(view.textContent).toContain('Cancellation requested. Check Jobs for the final status.');
-    expect(onGenerate.mock.calls[0]?.[1].signal.aborted).toBe(true);
+    if (request?.route !== 'local') throw new Error('expected local synthesis');
+    expect(request.options.signal.aborted).toBe(true);
     await act(async () => finish?.({ availability: 'ready' }));
   });
 

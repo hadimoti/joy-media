@@ -1,10 +1,21 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { Fragment, act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SIGN_IN_WAIT_MS } from '@joy-media/provider-sdk';
+import {
+  SIGN_IN_WAIT_MS,
+  createConnectionDescriptor,
+} from '@joy-media/provider-sdk';
+import { DEFAULT_AGENT_POLICY } from './agent-policy-settings.js';
+import { AppDialogHost } from './AppDialogs.js';
+import { JoyAgentSettingsDialog } from './JoyAgentSettingsDialog.js';
 import { ProviderSignInPanel } from './ProviderSignInPanel.js';
+import type { JoyAgentEngineClient } from './joy-agent/engine-client.js';
+import {
+  AgentRunUsageLedger,
+  TransferControlGuard,
+} from './joy-agent/transfer-controls.js';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -103,9 +114,30 @@ describe('ProviderSignInPanel', () => {
     input.dispatchEvent(new Event('input', { bubbles: true }));
   }
 
-  it('renders nothing outside the desktop app', () => {
+  it('renders Connections Hub safely on non-desktop web hosts while guarding Electron browser OAuth accordions (AI-01 R2 Defect 1)', async () => {
     global.window = undefined;
-    expect(renderToStaticMarkup(<ProviderSignInPanel onSignedIn={() => undefined} />)).toBe('');
+    const markup = renderToStaticMarkup(<ProviderSignInPanel onSignedIn={() => undefined} />);
+    expect(markup).toContain('Connections Hub');
+    expect(markup).toContain('Local loopback model runtime');
+    expect(markup).not.toContain('Toggle ChatGPT connection routes');
+    expect(markup).not.toContain('Toggle Kimi connection routes');
+
+    // Interactive category filters work on web hosts (window present without joyDesktop)
+    global.window = originalWindow;
+    if (typeof global.window === 'object' && global.window !== null) {
+      delete (global.window as { joyDesktop?: unknown }).joyDesktop;
+    }
+    root = createRoot(container);
+    await act(async () => {
+      root?.render(<ProviderSignInPanel onSignedIn={() => undefined} />);
+    });
+    const localFilterBtn = [
+      ...container.querySelectorAll<HTMLButtonElement>('.joy-connections-category-filters button'),
+    ].find((b) => b.textContent?.trim() === 'Local endpoints');
+    expect(localFilterBtn).toBeDefined();
+    await act(async () => localFilterBtn?.click());
+    expect(container.querySelector('section[aria-label="Local model endpoints"]')).not.toBeNull();
+    expect(container.querySelector('section[aria-label="API-key connections (BYOK)"]')).toBeNull();
   });
 
   it('shows only the three OAuth provider accordions and no API-key-only provider', () => {
@@ -521,5 +553,333 @@ describe('ProviderSignInPanel', () => {
 
     expect(route('Kimi', 'API-key').textContent).toContain('Enter a model ID before saving.');
     expect(invoke).not.toHaveBeenCalledWith('desktop.provider-profile.save', expect.anything());
+  });
+
+  it('clears a synthetic API key when its route is closed before save', async () => {
+    const invoke = installDesktopBridge();
+    await mount();
+    await openAccordion('Kimi');
+
+    const key = route('Kimi', 'API-key').querySelector<HTMLInputElement>(
+      'input[aria-label="Kimi API key"]',
+    );
+    if (key === null) throw new Error('Expected Kimi API key field');
+    await act(async () => setInputValue(key, 'synthetic-unsaved-key-canary'));
+    expect(key.value).toBe('synthetic-unsaved-key-canary');
+
+    const toggle = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Toggle Kimi connection routes"]',
+    );
+    if (toggle === null) throw new Error('Expected Kimi routes toggle');
+    await act(async () => toggle.click());
+
+    expect(container.textContent).not.toContain('synthetic-unsaved-key-canary');
+    expect(invoke).not.toHaveBeenCalledWith('desktop.provider-profile.save', expect.anything());
+    await act(async () => toggle.click());
+    const reopened = route('Kimi', 'API-key').querySelector<HTMLInputElement>(
+      'input[aria-label="Kimi API key"]',
+    );
+    expect(reopened?.value).toBe('');
+  });
+
+  it('renders Connections Hub categories, model/effort controls, 6 modalities, disclosures, logout/delete actions, transfer privacy, and per-run cost summary without JOY account login (AI-01-T3)', async () => {
+    installDesktopBridge();
+    const onSelectModel = vi.fn();
+    const onSelectEffort = vi.fn();
+    const onLogout = vi.fn();
+    const onDeleteCredentials = vi.fn();
+    const onToggleFullOriginal = vi.fn();
+    const onRevokeTransfers = vi.fn();
+
+    const guard = new TransferControlGuard({
+      runId: 'run-ui-1',
+      projectId: 'proj-ui-1',
+      allowRemoteTransfer: true,
+    });
+    guard.authorizeAndRecordTransfer({
+      runId: 'run-ui-1',
+      host: 'api.openai.com',
+      modality: 'frame',
+      payloadKind: 'excerpt',
+      bytes: 16_384,
+      assetIds: ['asset-a'],
+      now: '2026-12-09T14:00:00.000Z',
+    });
+
+    const ledger = new AgentRunUsageLedger();
+    ledger.recordJobDispatch({
+      runId: 'run-ui-1',
+      requestId: 'req-1',
+      idempotencyKey: 'idem-1',
+      connectionId: 'openai-byok',
+      routeKind: 'paid',
+      capability: 'image',
+      modelId: 'gpt-4o',
+      estimatedCostUsd: 0.05,
+      outcome: 'succeeded',
+    });
+    // Retry keeps billableJobs at 1
+    ledger.recordJobDispatch({
+      runId: 'run-ui-1',
+      requestId: 'req-2',
+      idempotencyKey: 'idem-1',
+      connectionId: 'openai-byok',
+      routeKind: 'paid',
+      capability: 'image',
+      modelId: 'gpt-4o',
+      estimatedCostUsd: 0.05,
+      outcome: 'succeeded',
+    });
+
+    const connections = [
+      createConnectionDescriptor({
+        id: 'openai-byok',
+        category: 'api-key',
+        routeKind: 'api-key',
+        providerId: 'openai',
+        displayName: 'OpenAI Key',
+        baseUrl: 'https://api.openai.com/v1',
+        modelId: 'gpt-4o',
+        availableModels: ['gpt-4o', 'gpt-4.1'],
+        effort: 'medium',
+        advertisedCapabilities: ['text', 'speech', 'image', 'search'],
+      }),
+      createConnectionDescriptor({
+        id: 'chatgpt-oauth',
+        category: 'subscription-oauth',
+        routeKind: 'oauth',
+        providerId: 'chatgpt',
+        displayName: 'ChatGPT Plus',
+        baseUrl: 'https://api.openai.com/v1',
+        modelId: 'gpt-5-codex',
+        availableModels: ['gpt-5-codex', 'o3'],
+        effort: 'high',
+        advertisedCapabilities: ['text', 'search'],
+      }),
+      createConnectionDescriptor({
+        id: 'local-ollama',
+        category: 'local-endpoint',
+        routeKind: 'local-loopback',
+        providerId: 'openai-compatible',
+        displayName: 'Local Ollama',
+        baseUrl: 'http://127.0.0.1:11434/v1',
+        modelId: 'qwen2.5:7b',
+        availableModels: ['qwen2.5:7b'],
+        effort: 'low',
+        advertisedCapabilities: ['text'],
+      }),
+    ];
+
+    root = createRoot(container);
+    await act(async () => {
+      root?.render(
+        <ProviderSignInPanel
+          onSignedIn={vi.fn()}
+          connectionsHub={{
+            connections,
+            selectedConnectionId: 'chatgpt-oauth',
+            onSelectConnection: vi.fn(),
+            onSelectModel,
+            onSelectEffort,
+            onLogout,
+            onDeleteCredentials,
+            transferSummary: guard.getSummary(),
+            transferRecords: guard.getTransferRecords(),
+            onToggleFullOriginal,
+            onRevokeTransfers,
+            usageSummary: ledger.getRunSummary('run-ui-1'),
+          }}
+        />,
+      );
+    });
+
+    const hub = container.querySelector<HTMLElement>('.joy-connections-hub');
+    expect(hub).not.toBeNull();
+    expect(hub?.getAttribute('dir')).toBe('ltr');
+    expect(hub?.textContent).not.toMatch(/JOY Account|Community login|Joy Pro/i);
+
+    // Three separate categories
+    expect(
+      container.querySelector('section[aria-label="API-key connections (BYOK)"]')?.textContent,
+    ).toContain('OpenAI Key');
+    expect(
+      container.querySelector('section[aria-label="Subscription, OAuth, and CLI connections"]')
+        ?.textContent,
+    ).toContain('ChatGPT Plus');
+    expect(
+      container.querySelector('section[aria-label="Local model endpoints"]')?.textContent,
+    ).toContain('Local Ollama');
+
+    // All 6 modality badges rendered with explicit unavailable reasons
+    const chatGptCard = container.querySelector('article[data-connection-id="chatgpt-oauth"]');
+    expect(chatGptCard?.querySelectorAll('[data-modality]')).toHaveLength(6);
+    expect(chatGptCard?.textContent).toContain('OpenAI refuses image and video tools');
+
+    // Model and effort selectors work
+    const modelSelect = container.querySelector<HTMLSelectElement>(
+      'select[aria-label="OpenAI Key model"]',
+    );
+    if (modelSelect === null) throw new Error('Expected OpenAI Key model selector');
+    modelSelect.value = 'gpt-4.1';
+    await act(async () => modelSelect.dispatchEvent(new Event('change', { bubbles: true })));
+    expect(onSelectModel).toHaveBeenCalledWith('openai-byok', 'gpt-4.1');
+
+    const effortSelect = container.querySelector<HTMLSelectElement>(
+      'select[aria-label="OpenAI Key effort level"]',
+    );
+    if (effortSelect === null) throw new Error('Expected OpenAI Key effort selector');
+    effortSelect.value = 'high';
+    await act(async () => effortSelect.dispatchEvent(new Event('change', { bubbles: true })));
+    expect(onSelectEffort).toHaveBeenCalledWith('openai-byok', 'high');
+
+    // Logout & delete credentials buttons
+    const logoutBtn = [...(chatGptCard?.querySelectorAll('button') ?? [])].find(
+      (b) => b.textContent?.trim() === 'Log out',
+    );
+    await act(async () => logoutBtn?.click());
+    expect(onLogout).toHaveBeenCalledWith('chatgpt-oauth');
+
+    const openAiCard = container.querySelector('article[data-connection-id="openai-byok"]');
+    const deleteBtn = [...(openAiCard?.querySelectorAll('button') ?? [])].find(
+      (b) => b.textContent?.trim() === 'Delete credentials',
+    );
+    await act(async () => deleteBtn?.click());
+    expect(onDeleteCredentials).toHaveBeenCalledWith('openai-byok');
+
+    // Excerpt-by-default & transfer controls + usage ledger visible
+    const transferPanel = container.querySelector(
+      'section[aria-label="Transfer controls and privacy"]',
+    );
+    expect(transferPanel?.textContent).toContain('Excerpt-only by default');
+    expect(transferPanel?.textContent).toContain('api.openai.com');
+    expect(transferPanel?.textContent).toContain('16.0 KiB');
+
+    const optInCheckbox = transferPanel?.querySelector<HTMLInputElement>('input[type="checkbox"]');
+    expect(optInCheckbox?.checked).toBe(false);
+    await act(async () => optInCheckbox?.click());
+    expect(onToggleFullOriginal).toHaveBeenCalledWith(true);
+
+    const revokeBtn = [...(transferPanel?.querySelectorAll('button') ?? [])].find(
+      (b) => b.textContent?.trim() === 'Revoke transfer consent',
+    );
+    await act(async () => revokeBtn?.click());
+    expect(onRevokeTransfers).toHaveBeenCalledTimes(1);
+
+    const usagePanel = container.querySelector(
+      'section[aria-label="Per-run usage and cost ledger"]',
+    );
+    expect(usagePanel?.textContent).toContain('1 billable job');
+    expect(usagePanel?.textContent).toContain('1 retry');
+    expect(usagePanel?.textContent).toContain('$0.05');
+  });
+
+  it('mounts ConnectionsHubView inside JoyAgentSettingsDialog on both desktop and web hosts with LTR layout and transfer controls (AI-01 R2 Defect 1)', async () => {
+    const fakeEngineClient: JoyAgentEngineClient = {
+      configure: vi.fn().mockResolvedValue({
+        provider: 'openrouter',
+        modelId: 'openrouter/verified-model',
+        capability: 'tool-loop',
+      }),
+      testConnection: vi.fn().mockResolvedValue({
+        provider: 'openrouter',
+        modelId: 'openrouter/verified-model',
+        capability: 'tool-loop',
+      }),
+      probeMediaCapabilities: vi.fn().mockResolvedValue({
+        modelId: 'openrouter/verified-model',
+        image: 'supported',
+        audio: 'unavailable',
+        video: 'supported',
+        modalities: ['image', 'video'],
+      }),
+      startRun: vi.fn(),
+      cancel: vi.fn().mockResolvedValue(undefined),
+      clear: vi.fn(),
+      dispose: vi.fn(),
+      getStatus: () => ({
+        provider: 'openrouter',
+        modelId: 'openrouter/verified-model',
+        capability: 'tool-loop',
+      }),
+      getMediaCapabilities: () => undefined,
+      registerObservationReviewLease: vi.fn(),
+      sendApprovedImageObservation: vi.fn(),
+    } as unknown as JoyAgentEngineClient;
+
+    // 1. Desktop host inside JoyAgentSettingsDialog
+    global.window = originalWindow;
+    installDesktopBridge();
+    root = createRoot(container);
+    await act(async () => {
+      root?.render(
+        <Fragment>
+          <JoyAgentSettingsDialog
+            policy={DEFAULT_AGENT_POLICY}
+            onPolicyChange={vi.fn()}
+            engineClient={fakeEngineClient}
+            status={{
+              provider: 'openrouter',
+              modelId: 'openrouter/verified-model',
+              capability: 'tool-loop',
+            }}
+            onClose={vi.fn()}
+          />
+          <AppDialogHost />
+        </Fragment>,
+      );
+      await Promise.resolve();
+    });
+
+    const desktopHub = container.querySelector<HTMLElement>('.joy-connections-hub');
+    expect(desktopHub).not.toBeNull();
+    expect(desktopHub?.getAttribute('dir')).toBe('ltr');
+    expect(desktopHub?.textContent).toContain('Local loopback model runtime');
+    expect(container.querySelector('section[aria-label="Transfer controls and privacy"]')).not.toBeNull();
+    expect(container.querySelector('section[aria-label="Per-run usage and cost ledger"]')).not.toBeNull();
+
+    // Toggle full-original transfer opt-in then revoke inside live dialog wiring
+    const transferOptIn = container.querySelector<HTMLInputElement>(
+      'section[aria-label="Transfer controls and privacy"] input[type="checkbox"]',
+    );
+    expect(transferOptIn).not.toBeNull();
+    expect(transferOptIn?.checked).toBe(false);
+    await act(async () => transferOptIn?.click());
+    expect(transferOptIn?.checked).toBe(true);
+
+    const revokeBtn = [
+      ...container.querySelectorAll<HTMLButtonElement>(
+        'section[aria-label="Transfer controls and privacy"] button',
+      ),
+    ].find((b) => b.textContent?.trim() === 'Revoke transfer consent');
+    expect(revokeBtn).toBeDefined();
+    await act(async () => revokeBtn?.click());
+    expect(container.querySelector('section[aria-label="Transfer controls and privacy"]')?.textContent).toContain(
+      'Transfer consent revoked',
+    );
+
+    // 2. Web / non-desktop host (window present without joyDesktop) inside JoyAgentSettingsDialog
+    await act(async () => root?.unmount());
+    delete (global.window as { joyDesktop?: unknown }).joyDesktop;
+    root = createRoot(container);
+    await act(async () => {
+      root?.render(
+        <Fragment>
+          <JoyAgentSettingsDialog
+            policy={DEFAULT_AGENT_POLICY}
+            onPolicyChange={vi.fn()}
+            engineClient={fakeEngineClient}
+            onClose={vi.fn()}
+          />
+          <AppDialogHost />
+        </Fragment>,
+      );
+      await Promise.resolve();
+    });
+
+    const webHub = container.querySelector<HTMLElement>('.joy-connections-hub');
+    expect(webHub).not.toBeNull();
+    expect(webHub?.getAttribute('dir')).toBe('ltr');
+    expect(webHub?.textContent).toContain('Local loopback model runtime');
+    expect(container.querySelector('.joy-provider-signin-panel button[aria-controls]')).toBeNull();
   });
 });

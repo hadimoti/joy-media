@@ -39,6 +39,7 @@ export type ProjectHydrationResult =
   | { readonly kind: 'hydrated'; readonly revisionId: ProjectRevisionId }
   | { readonly kind: 'unchanged'; readonly revisionId: ProjectRevisionId }
   | { readonly kind: 'local-changed'; readonly revisionId: ProjectRevisionId }
+  | { readonly kind: 'cancelled' }
   | { readonly kind: 'missing' };
 
 /**
@@ -50,9 +51,11 @@ export async function hydrateProjectDocument(
   session: ProjectHydrationSession,
   binding: Pick<ControlPlaneProjectBinding, 'editorProjectId' | 'controlPlaneProjectId'>,
   load: LoadProjectDocument,
+  isCurrent: () => boolean = () => true,
 ): Promise<ProjectHydrationResult> {
   const localRevision = session.projectRevisionId;
   const remote = await load();
+  if (!isCurrent()) return { kind: 'cancelled' };
   if (remote === undefined) return { kind: 'missing' };
   if (remote.projectId !== binding.controlPlaneProjectId) {
     throw new Error(

@@ -1,0 +1,8 @@
+{
+  "schema": "joy-media.sandbox-waiver/1",
+  "candidateSha": "819714127efc08cf8fdfb7b1ef4a27abc15ebaee",
+  "owner": "Hadi",
+  "decidedAt": "2026-12-10T21:09:34.820Z",
+  "ownerWords": "REL-01 (local release gate, upgrade/rollback, golden smoke journeys, SBOM/licenses/SHA256SUMS, and reconcile any remaining Planned rows in coverage-tracker.tsv) + Batch C Tier-3 review (KIT-01, REL-01) -> 37/37. ... Stop strictly after REL-01 (do not run optional external publication REL-02 or KIT-05).",
+  "reason": "Workstation executes automated isolated host clean-install, direct v1.1.2->v1.1.4 upgrade, fault rollback, Windows CLI/MCP, WSL2 Ubuntu-24.04 smoke, and uninstall checks rather than Windows Sandbox WDAGUtilityAccount hypervisor VM."
+}

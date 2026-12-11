@@ -36,16 +36,38 @@ export interface QcRepairLoopDeps {
   readonly maxRounds: number;
   /** Findings from a check the host already ran; skips the first full check. */
   readonly initialFindings?: readonly QcRepairFinding[];
+  /**
+   * When true, stops the loop immediately if a re-check reproduces an open
+   * finding whose canonical evidence digest matches a pre-repair finding.
+   */
+  readonly stopOnSameEvidenceHash?: boolean;
 }
 
 export type QcRepairLoopStop =
   | 'clean'
   | 'rounds-used'
+  | 'same-evidence-hash'
   | 'nothing-repairable'
   | 'declined'
   | 'apply-failed'
   | 'check-failed'
   | 'cancelled';
+
+export interface QcRepairOpenFindingReceipt {
+  readonly id: string;
+  readonly type: string;
+  readonly startUs: number;
+  readonly endUs: number;
+  readonly evidenceDigest: string;
+  readonly reason: string;
+}
+
+export type QcRepairDisposition =
+  | 'clean'
+  | 'open-findings-after-budget'
+  | 'circuit-broken-same-evidence'
+  | 'unsupported-open-findings'
+  | 'blocked-or-declined';
 
 export interface QcRepairRound {
   readonly round: number;
@@ -58,9 +80,12 @@ export interface QcRepairRound {
 
 export interface QcRepairLoopResult {
   readonly stop: QcRepairLoopStop;
+  readonly terminationReason: QcRepairLoopStop;
+  readonly repairDisposition: QcRepairDisposition;
   readonly rounds: readonly QcRepairRound[];
   readonly initialFindings: readonly QcRepairFinding[];
   readonly remainingFindings: readonly QcRepairFinding[];
+  readonly openFindings: readonly QcRepairOpenFindingReceipt[];
   /** The terminal plan when nothing is repairable, so unsupported reasons are still reported. */
   readonly proposedPlan?: QcRepairPlan;
   /** Plain reason when the loop stopped on a failure. */
@@ -68,6 +93,69 @@ export interface QcRepairLoopResult {
 }
 
 export const MAX_QC_FIX_ROUNDS = 3;
+
+function fnv1a32(seed: number, text: string): number {
+  let hash = seed >>> 0;
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash >>> 0;
+}
+
+function canonicalMeasuredValue(value: unknown): string {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return 'nan';
+    return String(Math.round(value * 1_000) / 1_000);
+  }
+  if (typeof value === 'string') return value.trim();
+  if (typeof value === 'boolean') return value ? 'true' : 'false';
+  if (Array.isArray(value)) return `[${value.map(canonicalMeasuredValue).join(',')}]`;
+  if (value !== null && typeof value === 'object') {
+    const rec = value as Record<string, unknown>;
+    const entries = Object.keys(rec)
+      .sort()
+      .map((k) => `${k}:${canonicalMeasuredValue(rec[k])}`);
+    return `{${entries.join(',')}}`;
+  }
+  return '';
+}
+
+/**
+ * Deterministic canonical digest combining finding type, target/frame locator,
+ * and quantized metrics or crop hash for same-evidence circuit breaking.
+ */
+export function computeQcFindingEvidenceDigest(finding: QcRepairFinding): string {
+  const m = finding.measured;
+  const targetId =
+    m === undefined
+      ? ''
+      : typeof m.targetId === 'string'
+        ? m.targetId
+        : typeof m.objectId === 'string'
+          ? m.objectId
+          : typeof m.clipId === 'string'
+            ? m.clipId
+            : typeof m.trackId === 'string'
+              ? m.trackId
+              : '';
+  const frameLocator =
+    m !== undefined && typeof m.frameIndex === 'number' && Number.isFinite(m.frameIndex)
+      ? `f:${Math.round(m.frameIndex)}`
+      : `us:${Math.round(finding.startUs)}-${Math.round(finding.endUs)}`;
+  const cropOrMetric =
+    m === undefined
+      ? ''
+      : typeof m.cropHash === 'string'
+        ? `crop:${m.cropHash}`
+        : typeof m.evidenceHash === 'string'
+          ? `ev:${m.evidenceHash}`
+          : canonicalMeasuredValue(m);
+  const payload = `${finding.type}|${targetId}|${frameLocator}|${cropOrMetric}`;
+  const hi = fnv1a32(0x811c9dc5, payload).toString(16).padStart(8, '0');
+  const lo = fnv1a32(0x9e3779b9, `${payload.length}:${payload}`).toString(16).padStart(8, '0');
+  return `qcev1-${hi}${lo}`;
+}
 
 export async function runQcRepairLoop(
   deps: QcRepairLoopDeps,
@@ -95,28 +183,47 @@ export async function runQcRepairLoop(
     const plan = deps.propose(open);
     if (plan.edits.length === 0)
       return done('nothing-repairable', rounds, initial, open, undefined, plan);
+    const repaired = new Set(plan.repairedTypes);
+    const preRepairDigests = new Set(
+      open.filter((finding) => repaired.has(finding.type)).map(computeQcFindingEvidenceDigest),
+    );
     const approved = await deps.approve(plan, round, signal);
     if (signal.aborted) return done('cancelled', rounds, initial, open);
     if (!approved) {
       rounds.push({ round, plan, approved: false, applied: false, findingsAfter: open });
-      return done('declined', rounds, initial, open);
+      return done('declined', rounds, initial, open, undefined, plan);
     }
     const applied = deps.apply(plan);
     if (!applied.ok) {
       rounds.push({ round, plan, approved: true, applied: false, findingsAfter: open });
-      return done('apply-failed', rounds, initial, open, applied.message);
+      return done('apply-failed', rounds, initial, open, applied.message, plan);
     }
     const rechecked = await deps.check(plan.changedRanges, signal);
     if (signal.aborted) return done('cancelled', rounds, initial, open);
     if (!rechecked.ok) {
       rounds.push({ round, plan, approved: true, applied: true, findingsAfter: open });
-      return done('check-failed', rounds, initial, open, rechecked.message);
+      return done('check-failed', rounds, initial, open, rechecked.message, plan);
     }
     open = mergeAfterRecheck(open, plan, rechecked.findings);
     rounds.push({ round, plan, approved: true, applied: true, findingsAfter: open });
-    const repaired = new Set(plan.repairedTypes);
-    if (!open.some((finding) => repaired.has(finding.type)))
-      return done('clean', rounds, initial, open);
+    const remainingRepaired = open.filter((finding) => repaired.has(finding.type));
+    if (remainingRepaired.length === 0)
+      return done('clean', rounds, initial, open, undefined, plan);
+    if (
+      deps.stopOnSameEvidenceHash === true &&
+      remainingRepaired.some((finding) =>
+        preRepairDigests.has(computeQcFindingEvidenceDigest(finding)),
+      )
+    ) {
+      return done(
+        'same-evidence-hash',
+        rounds,
+        initial,
+        open,
+        'Recheck reproduced the identical evidence digest; circuit breaker stopped further repair.',
+        plan,
+      );
+    }
   }
   return done('rounds-used', rounds, initial, open);
 }
@@ -153,6 +260,52 @@ function overlaps(range: QcRepairRange, finding: QcRepairRange): boolean {
   return finding.startUs < range.endUs && finding.endUs > range.startUs;
 }
 
+function buildOpenFindingReceipts(
+  remainingFindings: readonly QcRepairFinding[],
+  stop: QcRepairLoopStop,
+  proposedPlan?: QcRepairPlan,
+): readonly QcRepairOpenFindingReceipt[] {
+  const notRepairableReasons = new Map(
+    (proposedPlan?.notRepairable ?? []).map((entry) => [entry.findingId, entry.reason]),
+  );
+  return Object.freeze(
+    remainingFindings.map((finding) => {
+      const explicitReason = notRepairableReasons.get(finding.id);
+      const fallbackReason =
+        stop === 'same-evidence-hash'
+          ? 'Circuit breaker stopped repair after recheck matched the same evidence digest.'
+          : stop === 'rounds-used'
+            ? 'Repair budget reached; finding remains open.'
+            : 'Finding remains open in receipt.';
+      return Object.freeze({
+        id: finding.id,
+        type: finding.type,
+        startUs: finding.startUs,
+        endUs: finding.endUs,
+        evidenceDigest: computeQcFindingEvidenceDigest(finding),
+        reason: explicitReason ?? fallbackReason,
+      });
+    }),
+  );
+}
+
+function classifyDisposition(
+  stop: QcRepairLoopStop,
+  remainingFindings: readonly QcRepairFinding[],
+): QcRepairDisposition {
+  if (stop === 'same-evidence-hash') return 'circuit-broken-same-evidence';
+  if (stop === 'nothing-repairable') return 'unsupported-open-findings';
+  if (
+    stop === 'declined' ||
+    stop === 'apply-failed' ||
+    stop === 'check-failed' ||
+    stop === 'cancelled'
+  ) {
+    return 'blocked-or-declined';
+  }
+  return remainingFindings.length > 0 ? 'open-findings-after-budget' : 'clean';
+}
+
 function done(
   stop: QcRepairLoopStop,
   rounds: readonly QcRepairRound[],
@@ -163,9 +316,12 @@ function done(
 ): QcRepairLoopResult {
   return {
     stop,
+    terminationReason: stop,
+    repairDisposition: classifyDisposition(stop, remainingFindings),
     rounds,
     initialFindings,
     remainingFindings,
+    openFindings: buildOpenFindingReceipts(remainingFindings, stop, proposedPlan),
     ...(proposedPlan === undefined ? {} : { proposedPlan }),
     ...(message === undefined ? {} : { message }),
   };

@@ -2,6 +2,7 @@ import {
   isFinalExportVerificationReceipt,
   type FinalExportVerificationReceipt,
 } from './export-final-verification.js';
+import { exportFrameCount, exportFrameRate } from '@joy-media/job-protocol';
 
 /**
  * Session export history for the header processes menu. Metadata persists in
@@ -67,6 +68,8 @@ interface ProjectExportProcessEntryBase extends Omit<ExportProcessEntry, 'status
   readonly workerJobId?: string;
   readonly derivativeId?: string;
   readonly stagedAssetId?: string;
+  /** At least one internal catalog cleanup could not be confirmed. */
+  readonly internalCleanupUnconfirmed?: true;
   /** Sanitized final-Blob verification result, never decoded media or URLs. */
   readonly verification?: FinalExportVerificationReceipt;
 }
@@ -77,6 +80,11 @@ export interface ExportRetryManifest {
   readonly height: number;
   readonly durationUs: number;
   readonly frameRate: number;
+  readonly frameRateRational?: { readonly num: number; readonly den: number };
+  readonly sourceRange?: { readonly startUs: number; readonly endUs: number };
+  readonly sourceRangeInput?: { readonly startUs: number; readonly endUs: number };
+  readonly audioNormalization?: 'ebu-r128';
+  readonly videoCodec?: 'h264' | 'hevc' | 'vp9';
 }
 
 export type ProjectExportProcessEntry = ProjectExportProcessEntryBase &
@@ -432,7 +440,8 @@ function hasProjectEntryBaseFields(value: Partial<ProjectExportProcessEntry>): b
     (value.producer === undefined || value.producer === 'browser-staged-preview-export') &&
     (value.workerJobId === undefined || typeof value.workerJobId === 'string') &&
     (value.derivativeId === undefined || typeof value.derivativeId === 'string') &&
-    (value.stagedAssetId === undefined || typeof value.stagedAssetId === 'string')
+    (value.stagedAssetId === undefined || typeof value.stagedAssetId === 'string') &&
+    (value.internalCleanupUnconfirmed === undefined || value.internalCleanupUnconfirmed === true)
   );
 }
 
@@ -441,10 +450,10 @@ function isVerifiedReceiptConsistent(
   verification: Extract<FinalExportVerificationReceipt, { readonly status: 'verified' }>,
   manifest: ExportRetryManifest,
 ): boolean {
-  const expectedFrameCount = Math.max(
+  const expectedFrameCount = manifest.frameRateRational === undefined ? Math.max(
     1,
     Math.round((manifest.durationUs / 1_000_000) * manifest.frameRate),
-  );
+  ) : exportFrameCount(manifest.durationUs, manifest.frameRateRational);
   const durationToleranceUs = Math.ceil(1_000_000 / manifest.frameRate);
   return (
     REQUIRED_FINAL_EXPORT_CHECK_KINDS.every((kind) => verification.checkKinds.includes(kind)) &&
@@ -487,6 +496,17 @@ function isProjectExportProcessStatus(value: unknown): value is ProjectExportPro
 function isRetryManifest(value: unknown): value is ExportRetryManifest {
   if (value === null || typeof value !== 'object') return false;
   const manifest = value as Partial<ExportRetryManifest>;
+  try {
+    if (manifest.frameRateRational !== undefined) exportFrameRate(manifest.frameRateRational, manifest.frameRate);
+  } catch { return false; }
+  for (const range of [manifest.sourceRange, manifest.sourceRangeInput]) {
+    if (range !== undefined && (range === null || typeof range !== 'object' ||
+        !Number.isSafeInteger(range.startUs) || !Number.isSafeInteger(range.endUs) ||
+        range.startUs < 0 || range.endUs <= range.startUs)) return false;
+  }
+  if (manifest.sourceRangeInput !== undefined && manifest.sourceRange === undefined) return false;
+  if (manifest.sourceRangeInput !== undefined && manifest.sourceRange !== undefined &&
+      manifest.sourceRange.endUs - manifest.sourceRange.startUs !== manifest.durationUs) return false;
   return (
     Number.isSafeInteger(manifest.width) &&
     manifest.width! > 0 &&
@@ -495,6 +515,8 @@ function isRetryManifest(value: unknown): value is ExportRetryManifest {
     Number.isSafeInteger(manifest.durationUs) &&
     manifest.durationUs! > 0 &&
     Number.isFinite(manifest.frameRate) &&
+    (manifest.audioNormalization === undefined || manifest.audioNormalization === 'ebu-r128') &&
+    (manifest.videoCodec === undefined || manifest.videoCodec === 'h264' || manifest.videoCodec === 'hevc' || manifest.videoCodec === 'vp9') &&
     manifest.frameRate! > 0 &&
     manifest.frameRate! <= 120
   );

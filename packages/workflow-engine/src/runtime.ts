@@ -139,6 +139,94 @@ function effectiveRetry(workflow: JoyWorkflow, node: WorkflowNode): RetryPolicy 
   return node.retry ?? workflow.policy.defaultRetry;
 }
 
+function validateResumeCheckpoint(checkpoint: RunCheckpoint, workflow: JoyWorkflow): void {
+  const invalid = (message: string): never => {
+    throw new WorkflowEngineError('workflow/invalid-checkpoint', message);
+  };
+  if (typeof checkpoint !== 'object' || checkpoint === null || Array.isArray(checkpoint)) {
+    return invalid('checkpoint must be an object');
+  }
+  const validStates: readonly WorkflowRunState[] = [
+    'succeeded',
+    'failed',
+    'canceled',
+    'waiting_for_manual_intervention',
+    'waiting_for_input',
+  ];
+  if (!validStates.includes(checkpoint.state)) {
+    return invalid('checkpoint has an unknown run state');
+  }
+  if (
+    typeof checkpoint.nodes !== 'object' ||
+    checkpoint.nodes === null ||
+    Array.isArray(checkpoint.nodes)
+  ) {
+    return invalid('checkpoint nodes must be an object');
+  }
+
+  const expectedIds = new Set(workflow.nodes.map(({ id }) => id));
+  const savedIds = Object.keys(checkpoint.nodes);
+  if (savedIds.length !== expectedIds.size || savedIds.some((id) => !expectedIds.has(id))) {
+    return invalid('checkpoint nodes do not match the workflow definition');
+  }
+
+  for (const node of workflow.nodes) {
+    const saved = checkpoint.nodes[node.id];
+    if (
+      saved === undefined ||
+      saved === null ||
+      typeof saved !== 'object' ||
+      typeof saved.runKey !== 'string' ||
+      saved.runKey.length === 0 ||
+      !Number.isSafeInteger(saved.attempts) ||
+      saved.attempts < 0 ||
+      typeof saved.deterministic !== 'boolean' ||
+      saved.deterministic !== node.deterministic
+    ) {
+      return invalid(`checkpoint node "${node.id}" has an invalid record`);
+    }
+
+    switch (saved.state) {
+      case 'succeeded':
+        if (saved.attempts < 1 || !Object.prototype.hasOwnProperty.call(saved, 'output')) {
+          return invalid(`succeeded checkpoint node "${node.id}" is missing its result`);
+        }
+        break;
+      case 'failed':
+        if (
+          saved.attempts < 1 ||
+          typeof saved.failureCode !== 'string' ||
+          saved.failureCode.length === 0
+        ) {
+          return invalid(`failed checkpoint node "${node.id}" is missing its failure code`);
+        }
+        break;
+      case 'waiting_for_input':
+        if (
+          saved.attempts < 1 ||
+          saved.pendingRequest === undefined ||
+          saved.pendingRequest === null ||
+          typeof saved.pendingRequest !== 'object' ||
+          Array.isArray(saved.pendingRequest) ||
+          !HUMAN_INPUT_REQUEST_KINDS.includes(saved.pendingRequest.kind) ||
+          typeof saved.pendingRequest.prompt !== 'string'
+        ) {
+          return invalid(`waiting checkpoint node "${node.id}" is missing its request`);
+        }
+        break;
+      case 'pending':
+      case 'skipped':
+      case 'canceled':
+        if (saved.attempts !== 0) {
+          return invalid(`unstarted checkpoint node "${node.id}" has attempts`);
+        }
+        break;
+      default:
+        return invalid(`checkpoint node "${node.id}" has an unknown state`);
+    }
+  }
+}
+
 function toCheckpointNodes(
   records: ReadonlyMap<string, MutableNodeRecord>,
 ): Record<string, NodeCheckpoint> {
@@ -227,6 +315,7 @@ export function executeWorkflow(options: ExecuteWorkflowOptions): ExecuteWorkflo
     );
   }
   if (resumeFrom !== undefined) {
+    validateResumeCheckpoint(resumeFrom, workflow);
     if (resumeFrom.checkpointVersion !== CHECKPOINT_VERSION) {
       throw new WorkflowEngineError(
         'workflow/unsupported-checkpoint-version',

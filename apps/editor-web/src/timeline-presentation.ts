@@ -11,9 +11,17 @@ import {
   CLASSIC_CLIP_OBJECT_MAP_KEY,
   normalizeUniversalTimeline,
 } from '@joy-media/project-schema';
-import { removeClipPropertyAnimations } from '@joy-media/property-system';
+import {
+  removeClipPropertyAnimations,
+  restoreClipPropertyAnimations,
+} from '@joy-media/property-system';
 import { buildDerivedClipPresentation } from './speed-ramp.js';
-import { readTimelineElementKindMap } from './timeline-element-kind.js';
+import { captureTimelineClipState, shiftTimelineClipState } from './timeline-clip-clipboard.js';
+import { readClipObjectMap, writeClipObjectMap } from './sticker-bindings.js';
+import {
+  readTimelineElementKindMap,
+  TIMELINE_ELEMENT_KIND_PLUGIN_KEY,
+} from './timeline-element-kind.js';
 import { canPlaceTimelineElement } from './timeline-track-family.js';
 import { updateUniversalTimelineForTransaction } from './universal-placement.js';
 
@@ -33,6 +41,96 @@ function recordString(value: unknown, key: string): string | undefined {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const entry = (value as Record<string, unknown>)[key];
   return typeof entry === 'string' ? entry : undefined;
+}
+
+function editableTextObjectIdForClip(project: JoyProjectV1, clipId: string): string | undefined {
+  const sourceObjectId = readClipObjectMap(project)[clipId];
+  const boundObject =
+    sourceObjectId === undefined ? undefined : project.visualObjects[sourceObjectId];
+  if (
+    sourceObjectId === undefined ||
+    boundObject?.kind !== 'text' ||
+    boundObject.id !== sourceObjectId
+  )
+    return undefined;
+
+  const rawKinds = project.pluginData[TIMELINE_ELEMENT_KIND_PLUGIN_KEY];
+  const kinds =
+    rawKinds !== null && typeof rawKinds === 'object' && !Array.isArray(rawKinds)
+      ? (rawKinds as Record<string, unknown>)
+      : undefined;
+  if (rawKinds !== undefined && kinds === undefined) return undefined;
+  const hasKind = kinds !== undefined && Object.hasOwn(kinds, clipId);
+  const canonicalItems =
+    project.universalTimeline?.items.filter((item) => item.id === clipId) ?? [];
+  const canonicalTextBinding =
+    canonicalItems.length === 1 &&
+    canonicalItems[0]!.elementKind === 'text' &&
+    canonicalItems[0]!.source.kind === 'object' &&
+    canonicalItems[0]!.source.id === sourceObjectId;
+  if (hasKind ? kinds![clipId] !== 'text' : !canonicalTextBinding) return undefined;
+  return sourceObjectId;
+}
+
+function cloneEditableTextBinding(
+  project: JoyProjectV1,
+  sourceClipId: string,
+  targetClipId: string,
+  shiftUs: number,
+): { readonly project: JoyProjectV1; readonly objectId?: string } {
+  const sourceObjectId = editableTextObjectIdForClip(project, sourceClipId);
+  if (sourceObjectId === undefined) return { project };
+
+  const state = shiftTimelineClipState(captureTimelineClipState(project, sourceClipId), shiftUs);
+  const source = state.object;
+  if (source?.kind !== 'text' || source.id !== sourceObjectId) return { project };
+
+  const baseId = `${source.id}-copy-${targetClipId}`;
+  let objectId = baseId;
+  let suffix = 2;
+  while (
+    Object.hasOwn(project.visualObjects, objectId) ||
+    Object.values(project.visualObjects).some((candidate) => candidate.id === objectId)
+  ) {
+    objectId = `${baseId}-${suffix++}`;
+  }
+  const object = { ...source, id: objectId };
+  let nextProject = writeClipObjectMap(
+    { ...project, visualObjects: { ...project.visualObjects, [objectId]: object } },
+    { ...readClipObjectMap(project), [targetClipId]: objectId },
+  );
+  nextProject = restoreClipPropertyAnimations(
+    nextProject,
+    state.animations.filter((animation) => animation.binding.ownerKind === 'visual-object'),
+    { clipId: targetClipId, objectId },
+  );
+  return { project: nextProject, objectId };
+}
+
+function updateDuplicatedTextPlacement(
+  project: JoyProjectV1,
+  clipId: string,
+  objectId: string,
+): JoyProjectV1 {
+  const document = project.universalTimeline;
+  if (document === undefined) return project;
+  let changed = false;
+  const items = document.items.map((item) => {
+    if (item.id !== clipId) return item;
+    changed = true;
+    return {
+      ...item,
+      elementKind: 'text' as const,
+      source: { kind: 'object' as const, id: objectId },
+    };
+  });
+  return changed
+    ? {
+        ...project,
+        universalTimeline: { ...document, items },
+        updatedAt: new Date().toISOString(),
+      }
+    : project;
 }
 
 /** Keeps the saved caption cue clip aligned with its exact Classic CC lane move. */
@@ -156,6 +254,10 @@ export function prepareTimelinePresentation(
   // containing more than one removal cannot orphan clip-owned state. The
   // timeline command transaction is still committed atomically by the caller.
   for (const command of transaction.commands) {
+    let duplicatedTextObjectId: string | undefined;
+    let duplicatedTextClipId: string | undefined;
+    let pendingEditableTextDuplicate:
+      { readonly sourceClipId: string; readonly targetClipId: string } | undefined;
     const commandTransaction: CommandTransaction = {
       label: transaction.label,
       commands: [command],
@@ -177,14 +279,21 @@ export function prepareTimelinePresentation(
         break;
       }
       case 'timeline.duplicateClip': {
-        const presentation = buildDerivedClipPresentation(
-          preparedProject,
-          preparedAudio,
-          command.payload.clipId,
-          [command.payload.newClipId],
-        );
-        preparedProject = presentation.project;
-        preparedAudio = presentation.audio;
+        if (editableTextObjectIdForClip(preparedProject, command.payload.clipId) !== undefined) {
+          pendingEditableTextDuplicate = {
+            sourceClipId: command.payload.clipId,
+            targetClipId: command.payload.newClipId,
+          };
+        } else {
+          const presentation = buildDerivedClipPresentation(
+            preparedProject,
+            preparedAudio,
+            command.payload.clipId,
+            [command.payload.newClipId],
+          );
+          preparedProject = presentation.project;
+          preparedAudio = presentation.audio;
+        }
         break;
       }
       case 'timeline.freezeFrame': {
@@ -227,12 +336,64 @@ export function prepareTimelinePresentation(
     }
     // Keep source ranges and derived-clip lookup truthful for later commands
     // in the same transaction (for example move → split or split → split).
+    const timelineBeforeCommand = scratchTimeline;
+    if (
+      pendingEditableTextDuplicate !== undefined &&
+      findClip(timelineBeforeCommand, pendingEditableTextDuplicate.targetClipId) !== undefined
+    ) {
+      throw new CommandError(
+        'COMMAND_VALIDATION_DUPLICATE_ID',
+        `duplicateClip: new clip id "${pendingEditableTextDuplicate.targetClipId}" already exists`,
+      );
+    }
     scratchTimeline = applyTransaction(scratchTimeline, commandTransaction).project;
+    if (pendingEditableTextDuplicate !== undefined) {
+      const { sourceClipId, targetClipId } = pendingEditableTextDuplicate;
+      const sourceBefore = findClip(timelineBeforeCommand, sourceClipId);
+      const targetBefore = findClip(timelineBeforeCommand, targetClipId);
+      const sourceAfter = findClip(scratchTimeline, sourceClipId);
+      const targetAfter = findClip(scratchTimeline, targetClipId);
+      if (
+        sourceBefore === undefined ||
+        targetBefore !== undefined ||
+        sourceAfter === undefined ||
+        targetAfter === undefined
+      ) {
+        continue;
+      }
+
+      const presentation = buildDerivedClipPresentation(
+        preparedProject,
+        preparedAudio,
+        sourceClipId,
+        [targetClipId],
+      );
+      const cloned = cloneEditableTextBinding(
+        presentation.project,
+        sourceClipId,
+        targetClipId,
+        targetAfter.startUs - sourceBefore.startUs,
+      );
+      if (cloned.objectId === undefined) {
+        throw new Error('Placed editable text duplicate could not be independently bound.');
+      }
+      preparedProject = cloned.project;
+      preparedAudio = presentation.audio;
+      duplicatedTextObjectId = cloned.objectId;
+      duplicatedTextClipId = targetClipId;
+    }
     preparedProject = updateUniversalTimelineForTransaction(
       preparedProject,
       commandTransaction,
       scratchTimeline,
     );
+    if (duplicatedTextObjectId !== undefined && duplicatedTextClipId !== undefined) {
+      preparedProject = updateDuplicatedTextPlacement(
+        preparedProject,
+        duplicatedTextClipId,
+        duplicatedTextObjectId,
+      );
+    }
   }
   return { project: preparedProject, audio: preparedAudio };
 }

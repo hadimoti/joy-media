@@ -807,3 +807,182 @@ function relativeLuminance(color: TimelineQcRgba): number {
 function contrast(left: number, right: number): number {
   return (Math.max(left, right) + 0.05) / (Math.min(left, right) + 0.05);
 }
+
+export const DEFAULT_MAX_WORKPRINT_SEAM_FRAMES = 12;
+export const DEFAULT_MAX_WORKPRINT_TEXT_CROPS = 2;
+
+export type WorkprintSeamReason =
+  | 'first'
+  | 'last'
+  | 'cut-out'
+  | 'cut-in'
+  | 'proof'
+  | 'fastest-motion'
+  | 'smallest-text';
+
+export interface WorkprintSeamEntry {
+  readonly frameIndex: number;
+  readonly reason: WorkprintSeamReason;
+}
+
+export interface WorkprintSeamSelectionInput {
+  readonly frameCount: number;
+  readonly cutFrameIndices?: readonly number[];
+  readonly proofFrameIndex?: number;
+  readonly fastestMotionFrameIndex?: number;
+  readonly smallestTextFrameIndex?: number;
+  readonly maxSeamFrames?: number;
+}
+
+export interface WorkprintSeamSelectionResult {
+  readonly selected: readonly WorkprintSeamEntry[];
+  readonly omittedSeams: readonly WorkprintSeamEntry[];
+  readonly proofFrameIndex: number;
+}
+
+const SEAM_PRIORITY: Readonly<Record<WorkprintSeamReason, number>> = {
+  first: 0,
+  last: 1,
+  proof: 2,
+  'cut-out': 3,
+  'cut-in': 4,
+  'fastest-motion': 5,
+  'smallest-text': 6,
+};
+
+/**
+ * Deterministic host-side seam selector: guarantees <= 12 unique seam frames,
+ * preserving first, last, and proof frames while reporting any overflow candidates
+ * in `omittedSeams`.
+ */
+export function selectWorkprintSeamFrames(
+  input: WorkprintSeamSelectionInput,
+): WorkprintSeamSelectionResult {
+  const frameCount = Math.max(1, Math.floor(input.frameCount));
+  const cap = Math.max(1, Math.min(DEFAULT_MAX_WORKPRINT_SEAM_FRAMES, input.maxSeamFrames ?? DEFAULT_MAX_WORKPRINT_SEAM_FRAMES));
+  const defaultProof = Math.min(frameCount - 1, Math.floor(frameCount / 2));
+  const rawProof = input.proofFrameIndex;
+  const proofFrameIndex =
+    rawProof !== undefined && Number.isSafeInteger(rawProof)
+      ? Math.max(0, Math.min(frameCount - 1, rawProof))
+      : defaultProof;
+
+  const byFrame = new Map<number, WorkprintSeamReason>();
+  const record = (frameIndex: number, reason: WorkprintSeamReason): void => {
+    if (!Number.isSafeInteger(frameIndex) || frameIndex < 0 || frameIndex >= frameCount) return;
+    const prev = byFrame.get(frameIndex);
+    if (prev === undefined || SEAM_PRIORITY[reason] < SEAM_PRIORITY[prev]) {
+      byFrame.set(frameIndex, reason);
+    }
+  };
+
+  record(0, 'first');
+  record(frameCount - 1, 'last');
+  record(proofFrameIndex, 'proof');
+
+  const sortedCuts = [...new Set(input.cutFrameIndices ?? [])]
+    .filter((idx) => Number.isSafeInteger(idx) && idx > 0 && idx < frameCount)
+    .sort((a, b) => a - b);
+  for (const cutIdx of sortedCuts) {
+    record(cutIdx - 1, 'cut-out');
+    record(cutIdx, 'cut-in');
+  }
+
+  if (input.fastestMotionFrameIndex !== undefined) {
+    record(input.fastestMotionFrameIndex, 'fastest-motion');
+  }
+  if (input.smallestTextFrameIndex !== undefined) {
+    record(input.smallestTextFrameIndex, 'smallest-text');
+  }
+
+  const allCandidates: WorkprintSeamEntry[] = [...byFrame.entries()]
+    .map(([frameIndex, reason]) => ({ frameIndex, reason }))
+    .sort((a, b) => a.frameIndex - b.frameIndex);
+
+  if (allCandidates.length <= cap) {
+    return { selected: allCandidates, omittedSeams: [], proofFrameIndex };
+  }
+
+  const anchorIndices = new Set<number>([0, frameCount - 1, proofFrameIndex]);
+  const anchors = allCandidates
+    .filter((entry) => anchorIndices.has(entry.frameIndex))
+    .slice(0, cap);
+  const kept = new Set<number>(anchors.map((a) => a.frameIndex));
+  const remainingPool = allCandidates
+    .filter((entry) => !kept.has(entry.frameIndex))
+    .sort((a, b) => SEAM_PRIORITY[a.reason] - SEAM_PRIORITY[b.reason] || a.frameIndex - b.frameIndex);
+
+  const slotsLeft = Math.max(0, cap - anchors.length);
+  for (const candidate of remainingPool.slice(0, slotsLeft)) {
+    kept.add(candidate.frameIndex);
+  }
+
+  const selected = allCandidates.filter((entry) => kept.has(entry.frameIndex));
+  const omittedSeams = allCandidates.filter((entry) => !kept.has(entry.frameIndex));
+  return { selected, omittedSeams, proofFrameIndex };
+}
+
+export interface WorkprintTextCropCandidate {
+  readonly id: string;
+  readonly frameIndex: number;
+  readonly xNorm: number;
+  readonly yNorm: number;
+  readonly widthNorm: number;
+  readonly heightNorm: number;
+  readonly fontSizePx?: number;
+}
+
+export interface WorkprintTextCropSpec {
+  readonly id: string;
+  readonly frameIndex: number;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export function selectWorkprintTextCrops(
+  candidates: readonly WorkprintTextCropCandidate[],
+  frameWidth: number,
+  frameHeight: number,
+  maxCrops = DEFAULT_MAX_WORKPRINT_TEXT_CROPS,
+): readonly WorkprintTextCropSpec[] {
+  const limit = Math.max(0, Math.min(DEFAULT_MAX_WORKPRINT_TEXT_CROPS, maxCrops));
+  if (limit === 0 || frameWidth < 2 || frameHeight < 2) return [];
+
+  const uniqueById = new Map<string, WorkprintTextCropCandidate>();
+  for (const candidate of candidates) {
+    if (candidate.widthNorm <= 0 || candidate.heightNorm <= 0) continue;
+    const prev = uniqueById.get(candidate.id);
+    const candArea = candidate.widthNorm * candidate.heightNorm;
+    const prevArea = prev === undefined ? Infinity : prev.widthNorm * prev.heightNorm;
+    if (prev === undefined || candArea < prevArea) {
+      uniqueById.set(candidate.id, candidate);
+    }
+  }
+
+  const ranked = [...uniqueById.values()]
+    .sort(
+      (a, b) =>
+        (a.fontSizePx ?? a.heightNorm * frameHeight) -
+          (b.fontSizePx ?? b.heightNorm * frameHeight) ||
+        a.widthNorm * a.heightNorm - b.widthNorm * b.heightNorm ||
+        a.frameIndex - b.frameIndex ||
+        a.id.localeCompare(b.id),
+    )
+    .slice(0, limit);
+
+  return ranked.map((box) => {
+    const padX = 12;
+    const padY = 8;
+    const rawX = Math.floor(box.xNorm * frameWidth) - padX;
+    const rawY = Math.floor(box.yNorm * frameHeight) - padY;
+    const rawW = Math.ceil(box.widthNorm * frameWidth) + padX * 2;
+    const rawH = Math.ceil(box.heightNorm * frameHeight) + padY * 2;
+    const x = Math.max(0, Math.min(frameWidth - 2, rawX));
+    const y = Math.max(0, Math.min(frameHeight - 2, rawY));
+    const width = Math.max(2, Math.min(frameWidth - x, rawW));
+    const height = Math.max(2, Math.min(frameHeight - y, rawH));
+    return { id: box.id, frameIndex: box.frameIndex, x, y, width, height };
+  });
+}

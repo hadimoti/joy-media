@@ -259,6 +259,22 @@ export function resolveTransitionUniforms(
   }
   return resolved;
 }
+
+/** Resolve a stored component key to its effective vector default or override. */
+export function transitionComponentValue(
+  type: string,
+  params: Readonly<Record<string, TransitionParamValue>>,
+  key: string,
+): number | undefined {
+  const component = parseTransitionComponentKey(key);
+  if (component === undefined) return undefined;
+  const uniform = resolveTransitionUniforms(type, params).find(
+    (item) => item.name === component.name,
+  );
+  return uniform === undefined || typeof uniform.value === 'number'
+    ? undefined
+    : uniform.value[component.index];
+}
 /**
  * Wrap a gl-transitions `transition(vec2)` body for Pixi v8 Filter usage.
  * Expects uniforms: uTexture (from), uTextureTo (to), uProgress, uRatio, plus params.

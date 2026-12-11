@@ -1,6 +1,16 @@
-import { applyTransaction, type CommandTransaction, type SpikeCommand } from '@joy-media/commands';
+import {
+  applyScenePlacementToBundle,
+  applyTransaction,
+  compileSceneImportAndPlace,
+  compileScenePlaceExisting,
+  compileScenePlacePreset,
+  ScenePlacementError,
+  type CommandTransaction,
+  type SpikeCommand,
+} from '@joy-media/commands';
 import {
   canonicalBindingKey,
+  type GlbImportResult,
   type JoyProjectV1,
   type LookInstancesDocument,
   type PropertyBindingV2,
@@ -42,10 +52,11 @@ export interface JoyCodeCompoundCompilerInput {
    * the draft are byte-identical to before.
    */
   readonly lookInstances?: LookInstancesDocument;
+  readonly resolvedGlbImports?: ReadonlyMap<string, GlbImportResult>;
 }
 
 export interface JoyCodeCompoundGroup {
-  readonly kind: 'timeline' | 'text' | 'caption' | 'transition' | 'motion';
+  readonly kind: 'timeline' | 'text' | 'caption' | 'transition' | 'motion' | 'scene';
   readonly operationId: string;
   readonly summary: string;
   readonly affectedIds: readonly string[];
@@ -353,6 +364,96 @@ export function compileJoyCodeCompoundDraft(
         summary: result.summary,
         affectedIds: result.affectedIds,
       });
+      continue;
+    }
+    if (operation.kind.startsWith('scene.')) {
+      try {
+        const sceneOp = operation as Extract<
+          JoyCodePlanOperationV1,
+          { kind: 'scene.importAndPlace' | 'scene.placeScene' | 'scene.placePreset' }
+        >;
+        const commonArgs = {
+          timeline,
+          project: document,
+          ...(sceneOp.compositionId === undefined ? {} : { compositionId: sceneOp.compositionId }),
+          targetTrack: sceneOp.targetTrack,
+          startUs: sceneOp.startUs,
+          durationUs: sceneOp.durationUs,
+          ...(sceneOp.sourceInUs === undefined ? {} : { sourceInUs: sceneOp.sourceInUs }),
+          ...(sceneOp.camera === undefined ? {} : { camera: sceneOp.camera }),
+          ...(sceneOp.lighting === undefined ? {} : { lighting: sceneOp.lighting }),
+          ...(sceneOp.take === undefined ? {} : { take: sceneOp.take }),
+          ...(sceneOp.playbackMode === undefined ? {} : { playbackMode: sceneOp.playbackMode }),
+          ...(sceneOp.loopDurationUs === undefined ? {} : { loopDurationUs: sceneOp.loopDurationUs }),
+          ...(sceneOp.clipId === undefined ? {} : { clipId: sceneOp.clipId }),
+          ...(sceneOp.newTrackId === undefined ? {} : { newTrackId: sceneOp.newTrackId }),
+          ...(sceneOp.newTrackName === undefined ? {} : { newTrackName: sceneOp.newTrackName }),
+        };
+        let compiled;
+        if (sceneOp.kind === 'scene.importAndPlace') {
+          const imported =
+            sceneOp.glbPath !== undefined ? input.resolvedGlbImports?.get(sceneOp.glbPath) : undefined;
+          if (imported !== undefined) {
+            compiled = compileSceneImportAndPlace({
+              ...commonArgs,
+              imported,
+              ...(sceneOp.sceneId === undefined ? {} : { sceneId: sceneOp.sceneId }),
+            });
+          } else if (
+            sceneOp.presetFallback !== undefined &&
+            sceneOp.scultaSource === undefined &&
+            sceneOp.scultaInlineSource === undefined
+          ) {
+            compiled = compileScenePlacePreset({
+              ...commonArgs,
+              presetId: sceneOp.presetFallback,
+              ...(sceneOp.sceneId === undefined ? {} : { sceneId: sceneOp.sceneId }),
+            });
+          } else {
+            return {
+              ok: false,
+              error: {
+                code: 'JOY_CODE_SCENE_IMPORT_HOST_REQUIRED',
+                message: 'GLB files must be resolved via host intake before compiling.',
+                operationId: operation.id,
+              },
+            };
+          }
+        } else if (sceneOp.kind === 'scene.placeScene') {
+          compiled = compileScenePlaceExisting({
+            ...commonArgs,
+            sceneId: sceneOp.sceneId,
+            ...(sceneOp.activeCameraNodeId === undefined
+              ? {}
+              : { activeCameraNodeId: sceneOp.activeCameraNodeId }),
+          });
+        } else {
+          compiled = compileScenePlacePreset({
+            ...commonArgs,
+            presetId: sceneOp.presetId,
+            ...(sceneOp.sceneId === undefined ? {} : { sceneId: sceneOp.sceneId }),
+          });
+        }
+        const nextBundle = applyScenePlacementToBundle({ timeline, visual: document }, compiled);
+        timeline = nextBundle.timeline;
+        document = nextBundle.visual;
+        commands.push(...compiled.timeline.commands);
+        groups.push({
+          kind: 'scene',
+          operationId: operation.id,
+          summary: compiled.label,
+          affectedIds: [compiled.sceneId, compiled.clipId, compiled.trackId],
+        });
+      } catch (error) {
+        return {
+          ok: false,
+          error: {
+            code: error instanceof ScenePlacementError ? error.code : 'JOY_CODE_SCENE_REJECTED',
+            message: error instanceof Error ? error.message : 'scene placement rejected',
+            operationId: operation.id,
+          },
+        };
+      }
       continue;
     }
     const result = compileJoyCodeTransitionOperation({

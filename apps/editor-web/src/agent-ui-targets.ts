@@ -2,6 +2,27 @@ import type { FeatureToolId } from './feature-architecture.js';
 import type { PanelId } from './workspace.js';
 import type { JoyAgentCapability, JoyAgentEntityKind, JoyAgentTarget } from './agent-presence.js';
 import type { JoyAgentTaskKind } from './joy-agent/protocol.js';
+import type {
+  JoyAgentRunTargetSurface,
+  JoyAgentTargetDiagnosticCode,
+} from './joy-agent/run-events.js';
+import {
+  isVerifiedTargetRect,
+  semanticSurfaceSpec,
+  verifyResolvedTargetGeometry,
+  type JoyAgentSemanticSurfaceSpec,
+  type TargetGeometryCandidate,
+  type TargetGeometryVerification,
+} from './agent-surface-specs.js';
+
+export {
+  isVerifiedTargetRect,
+  semanticSurfaceSpec,
+  verifyResolvedTargetGeometry,
+  type JoyAgentSemanticSurfaceSpec,
+  type TargetGeometryCandidate,
+  type TargetGeometryVerification,
+};
 
 export type JoyAgentToolName =
   | 'read_project'
@@ -133,6 +154,33 @@ export function targetForJoyAgentTask(taskKind: JoyAgentTaskKind): JoyAgentTarge
   return TASK_TARGETS[taskKind];
 }
 
+/** Uncommitted model activity does not establish a visit to an editor surface. */
+export function targetsForUncommittedJoyCodeActivity(): readonly JoyAgentTarget[] {
+  return [{ panelId: 'agent', sectionId: 'composer' }];
+}
+
+const OPERATION_KINDS = new Set([
+  'timeline.trimClip',
+  'timeline.splitClip',
+  'timeline.moveClip',
+  'timeline.removeClip',
+  'timeline.insertExistingAsset',
+  'text.insertTemplate',
+  'text.setContent',
+  'text.setTemplate',
+  'motion.setKeyframe',
+  'motion.removeKeyframe',
+  'caption.setSegmentText',
+  'caption.setSegmentTiming',
+  'caption.setTemplate',
+  'caption.setBurnIn',
+  'transition.addAtJunction',
+  'transition.remove',
+  'scene.importAndPlace',
+  'scene.placeScene',
+  'scene.placePreset',
+]);
+
 /**
  * Resolve targets from validated JOY operations, never from prompt keywords.
  * The operation compiler remains the authority for whether the IDs exist;
@@ -152,6 +200,7 @@ export function targetsForJoyCodeOperations(
   };
   for (const operation of operations) {
     const kind = operation.kind;
+    if (!OPERATION_KINDS.has(kind)) continue;
     if (kind.startsWith('timeline.')) {
       const clipId = typeof operation.clipId === 'string' ? operation.clipId : undefined;
       add({
@@ -197,6 +246,13 @@ export function targetsForJoyCodeOperations(
       });
     } else if (kind.startsWith('transition.')) {
       add({ panelId: 'effects', sectionId: 'transitions' });
+    } else if (kind.startsWith('scene.')) {
+      const sceneId = typeof operation.sceneId === 'string' ? operation.sceneId : undefined;
+      add({
+        panelId: 'scene3d',
+        sectionId: 'scene3d',
+        ...(sceneId ? { entity: { kind: 'scene', id: sceneId } } : {}),
+      });
     }
   }
   return targets;
@@ -288,4 +344,309 @@ export function trustedFeatureToolForRequest(
 
 export function agentTargetMap(): Readonly<Record<string, AgentUiTargetMap>> {
   return TOOL_TARGETS;
+}
+
+export function semanticSurfaceForTarget(
+  target: Pick<JoyAgentTarget, 'panelId' | 'sectionId'>,
+): JoyAgentRunTargetSurface {
+  if (target.panelId === 'agent') return 'composer';
+  if (target.panelId === 'timeline') return 'timeline';
+  if (target.panelId === 'monitor') return 'monitor';
+  if (target.panelId === 'inspector') return 'inspector';
+  if (target.panelId === 'effects') return 'effects';
+  if (target.panelId === 'scene3d') return 'scene3d';
+  if (target.panelId === 'flow') return 'flow';
+  if (target.panelId === 'workflows') return 'workflows';
+  if (target.panelId === 'jobs') return 'jobs';
+  if (target.panelId === 'media' && target.sectionId === 'captions') return 'captions';
+  return 'media';
+}
+
+export function targetForSemanticSurface(surface: JoyAgentRunTargetSurface): JoyAgentTarget {
+  const spec = semanticSurfaceSpec(surface);
+  return { panelId: spec.panelId, sectionId: spec.sectionId };
+}
+
+const OPERATION_STEP_LABELS: Readonly<Record<string, string>> = {
+  'timeline.trimClip': 'Trimming clip in Timeline',
+  'timeline.splitClip': 'Splitting clip in Timeline',
+  'timeline.moveClip': 'Moving clip in Timeline',
+  'timeline.removeClip': 'Removing clip in Timeline',
+  'timeline.insertExistingAsset': 'Inserting asset in Timeline',
+  'text.insertTemplate': 'Inserting title template in Inspector',
+  'text.setContent': 'Updating title text in Inspector',
+  'text.setTemplate': 'Styling title template in Inspector',
+  'motion.setKeyframe': 'Setting motion keyframe in Inspector',
+  'motion.removeKeyframe': 'Removing motion keyframe in Inspector',
+  'caption.setSegmentText': 'Updating caption text in Captions',
+  'caption.setSegmentTiming': 'Adjusting caption timing in Captions',
+  'caption.setTemplate': 'Styling captions in Captions',
+  'caption.setBurnIn': 'Configuring caption burn-in in Captions',
+  'transition.addAtJunction': 'Adding transition in Enhance',
+  'transition.remove': 'Removing transition in Enhance',
+  'scene.importAndPlace': 'Importing and placing 3D scene',
+  'scene.placeScene': 'Placing saved 3D scene on timeline',
+  'scene.placePreset': 'Placing built-in 3D scene preset',
+};
+
+const TOOL_STEP_LABELS: Readonly<Record<string, string>> = {
+  read_project: 'Inspecting project in Joy Code',
+  read_selection: 'Inspecting selection in Inspector',
+  read_timeline: 'Inspecting cuts in Timeline',
+  read_timeline_track: 'Inspecting track in Timeline',
+  read_inspector: 'Inspecting properties in Inspector',
+  read_assets: 'Scanning media in Assets',
+  read_brief: 'Reviewing Creative Brief',
+  read_scene_3d: 'Inspecting 3D scene',
+  create_media: 'Opening Assets',
+  create_text: 'Preparing text tools',
+  create_captions: 'Inspecting Captions',
+  create_audio: 'Inspecting Audio',
+  create_templates: 'Browsing Templates',
+  enhance_motion: 'Adjusting Motion',
+  enhance_transitions: 'Preparing Transitions',
+  enhance_effects: 'Applying Effects',
+  enhance_filters: 'Applying Filters',
+  enhance_color: 'Adjusting Color',
+  enhance_adjust: 'Fine-tuning Adjustments',
+  inspect_visual: 'Editing Visual properties in Inspector',
+  inspect_enhance: 'Editing Enhance properties in Inspector',
+  inspect_mask: 'Editing Mask in Inspector',
+  inspect_adjust: 'Editing Adjustments in Inspector',
+  inspect_effects: 'Editing Effects in Inspector',
+  inspect_audio: 'Editing Audio in Inspector',
+  inspect_speed: 'Editing Speed in Inspector',
+  propose_timeline: 'Staging Timeline edits',
+  propose_track: 'Staging Track edits',
+  propose_document: 'Staging Inspector property edits',
+  propose_asset: 'Staging Asset edits',
+  propose_brief: 'Updating Creative Brief',
+  propose_scene_3d: 'Staging 3D Scene edits',
+  preview_changes: 'Verifying frame in Monitor',
+  submit_plan: 'Submitting verified plan in Joy Code',
+};
+
+export interface ValidatedOperationStep {
+  readonly surface: JoyAgentRunTargetSurface;
+  readonly target: JoyAgentTarget;
+  readonly operationKind: string;
+  readonly stepLabel: string;
+  readonly verified: boolean;
+  readonly diagnosticCode?: JoyAgentTargetDiagnosticCode;
+  readonly diagnosticReason?: string;
+}
+
+export type OperationDispatchRejectionReason =
+  | 'uncommitted-activity'
+  | 'unknown-operation-kind'
+  | 'unknown-tool'
+  | 'empty-dispatch';
+
+export interface ValidatedOperationDispatchResult {
+  readonly accepted: boolean;
+  readonly reason?: OperationDispatchRejectionReason;
+  readonly steps: readonly ValidatedOperationStep[];
+  readonly targets: readonly JoyAgentTarget[];
+  readonly surfaces: readonly JoyAgentRunTargetSurface[];
+  readonly rejectedKinds: readonly string[];
+}
+
+export interface JoyAgentOperationDispatchInput {
+  readonly source:
+    | 'active-dispatch'
+    | 'committed-operation'
+    | 'host-tool'
+    | 'preview-render'
+    | 'model-text'
+    | 'uncommitted-proposal';
+  readonly toolName?: string;
+  readonly operations?: readonly { readonly kind: string; readonly [key: string]: unknown }[];
+  readonly snapshot?: AgentTargetSnapshot;
+  readonly entityIds?: readonly string[];
+  /** Deliberately ignored: model input must never choose its own UI route. */
+  readonly panelId?: unknown;
+  readonly sectionId?: unknown;
+  readonly selector?: unknown;
+}
+
+function toSet(values: ReadonlySet<string> | readonly string[] | undefined): ReadonlySet<string> | undefined {
+  if (values === undefined) return undefined;
+  return values instanceof Set ? values : new Set(values);
+}
+
+/**
+ * Derive verified semantic surface visits strictly from active/committed
+ * operation dispatches, validated host tools, or preview renders.
+ * Uncommitted model text, uncommitted proposals, and unknown/invented kinds
+ * are explicitly rejected and never produce UI surface visits.
+ */
+export function resolveValidatedOperationDispatch(
+  input: JoyAgentOperationDispatchInput,
+): ValidatedOperationDispatchResult {
+  if (input.source === 'model-text' || input.source === 'uncommitted-proposal') {
+    return {
+      accepted: false,
+      reason: 'uncommitted-activity',
+      steps: [],
+      targets: targetsForUncommittedJoyCodeActivity(),
+      surfaces: ['composer'],
+      rejectedKinds: [],
+    };
+  }
+
+  if (input.source === 'preview-render') {
+    const target: JoyAgentTarget = { panelId: 'monitor', sectionId: 'preview' };
+    return {
+      accepted: true,
+      steps: [
+        {
+          surface: 'monitor',
+          target,
+          operationKind: 'render.preview',
+          stepLabel: 'Previewing edits in Monitor',
+          verified: true,
+        },
+      ],
+      targets: [target],
+      surfaces: ['monitor'],
+      rejectedKinds: [],
+    };
+  }
+
+  if (input.operations && input.operations.length > 0) {
+    const clipSet = toSet(input.snapshot?.clipIds);
+    const rejectedKinds: string[] = [];
+    const steps: ValidatedOperationStep[] = [];
+    const targets: JoyAgentTarget[] = [];
+    const surfaces: JoyAgentRunTargetSurface[] = [];
+    const seenStepKeys = new Set<string>();
+
+    for (const op of input.operations) {
+      if (!OPERATION_KINDS.has(op.kind)) {
+        rejectedKinds.push(op.kind);
+        continue;
+      }
+
+      const opTargets = targetsForJoyCodeOperations([op]).slice(1);
+      const target = opTargets[0];
+      if (target === undefined) {
+        rejectedKinds.push(op.kind);
+        continue;
+      }
+
+      const surface = semanticSurfaceForTarget(target);
+      const referencedClipId =
+        op.kind.startsWith('timeline.') && typeof op.clipId === 'string'
+          ? op.clipId
+          : op.kind.startsWith('caption.') && typeof op.captionClipId === 'string'
+            ? op.captionClipId
+            : undefined;
+      const missingInSnapshot =
+        referencedClipId !== undefined && clipSet !== undefined && !clipSet.has(referencedClipId);
+      const stepLabel =
+        OPERATION_STEP_LABELS[op.kind] ??
+        `Applying ${op.kind} in ${semanticSurfaceSpec(surface).label}`;
+
+      if (missingInSnapshot) {
+        steps.push({
+          surface,
+          target,
+          operationKind: op.kind,
+          stepLabel,
+          verified: false,
+          diagnosticCode: 'unverified-target',
+          diagnosticReason: `Referenced clip "${referencedClipId}" does not exist in snapshot.`,
+        });
+        continue;
+      }
+
+      const key = `${surface}:${op.kind}:${target.entity?.id ?? ''}`;
+      if (seenStepKeys.has(key)) continue;
+      seenStepKeys.add(key);
+
+      steps.push({
+        surface,
+        target,
+        operationKind: op.kind,
+        stepLabel,
+        verified: true,
+      });
+      targets.push(target);
+      if (surfaces[surfaces.length - 1] !== surface) {
+        surfaces.push(surface);
+      }
+    }
+
+    if (steps.length === 0) {
+      return {
+        accepted: false,
+        reason: rejectedKinds.length > 0 ? 'unknown-operation-kind' : 'empty-dispatch',
+        steps: [],
+        targets: targetsForUncommittedJoyCodeActivity(),
+        surfaces: [],
+        rejectedKinds,
+      };
+    }
+
+    return {
+      accepted: true,
+      steps,
+      targets,
+      surfaces,
+      rejectedKinds,
+    };
+  }
+
+  if (typeof input.toolName === 'string' && input.toolName.length > 0) {
+    const mappedTool = TOOL_TARGETS[input.toolName];
+    if (!mappedTool) {
+      return {
+        accepted: false,
+        reason: 'unknown-tool',
+        steps: [],
+        targets: targetsForUncommittedJoyCodeActivity(),
+        surfaces: [],
+        rejectedKinds: [input.toolName],
+      };
+    }
+    const resolvedTargets = mapAgentToolToTargets(
+      {
+        tool: input.toolName,
+        ...(input.entityIds === undefined ? {} : { entityIds: input.entityIds }),
+      },
+      input.snapshot,
+    );
+    const primaryTarget = resolvedTargets[0] ?? {
+      panelId: mappedTool.panelId,
+      ...(mappedTool.sectionId === undefined ? {} : { sectionId: mappedTool.sectionId }),
+    };
+    const surface = semanticSurfaceForTarget(primaryTarget);
+    const stepLabel =
+      TOOL_STEP_LABELS[input.toolName] ?? `Inspecting ${semanticSurfaceSpec(surface).label}`;
+
+    return {
+      accepted: true,
+      steps: [
+        {
+          surface,
+          target: primaryTarget,
+          operationKind: `tool.${input.toolName}`,
+          stepLabel,
+          verified: true,
+        },
+      ],
+      targets: resolvedTargets,
+      surfaces: [surface],
+      rejectedKinds: [],
+    };
+  }
+
+  return {
+    accepted: false,
+    reason: 'empty-dispatch',
+    steps: [],
+    targets: targetsForUncommittedJoyCodeActivity(),
+    surfaces: [],
+    rejectedKinds: [],
+  };
 }

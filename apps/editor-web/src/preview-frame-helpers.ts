@@ -7,7 +7,10 @@ import type {
   VideoClip,
 } from '@joy-media/project-schema';
 import { evaluateColorGradeAtTime } from '@joy-media/evaluator';
-import { isColorLutReferenceAvailable } from '@joy-media/project-schema';
+import {
+  declaredProjectFontFamilies,
+  isColorLutReferenceAvailable,
+} from '@joy-media/project-schema';
 import {
   clipTimesFromTracks,
   isTransitionActive,
@@ -16,11 +19,13 @@ import {
   type ClipTimingLookup,
 } from '@joy-media/visual-object-renderer';
 import { applyColorGradeToPixels, type ParsedCubeLut } from '@joy-media/renderer-pixi';
+import { applyLog100ToRgba } from '@joy-media/visual-effects';
 import {
   flattenRootTimelineVideoClips,
   rootTimelineVideoClipById,
+  flattenRootTimelineVideoClipsForFrameSampling,
 } from './timeline-nested-playback.js';
-import { effectsByObjectIdAt } from './adjustment-render.js';
+import { effectInstancesForTimelineClip, effectsByObjectIdAt } from './adjustment-render.js';
 import { stickerImageCache } from './editor-runtime-singletons.js';
 import { readClipObjectMap } from './sticker-bindings.js';
 import { monitorVisualLayerFractions } from './monitor/monitor-layer-order.js';
@@ -39,6 +44,7 @@ export function renderFrameOptions(
     Record<string, { readonly width: number; readonly height: number }>
   >,
   hiddenClipIds?: ReadonlySet<string>,
+  sampleClippedRemaps = false,
 ): BuildRenderFrameOptions {
   const outputGrade =
     project.colorGrade !== undefined &&
@@ -57,9 +63,10 @@ export function renderFrameOptions(
       : project.colorGrade;
   const background = compositionBackground(project);
   return {
+    projectFontFamilies: declaredProjectFontFamilies(project),
     ...(background === undefined ? {} : { background }),
     effectsByObjectId: effectsByObjectIdAt(project, timeline, timeUs),
-    clipGradesByImageId: clipGradesByImageIdAt(project, timeline, timeUs),
+    clipGradesByImageId: clipGradesByImageIdAt(project, timeline, timeUs, sampleClippedRemaps),
     propertyAnimations: project.propertyAnimations,
     ...(outputGrade !== undefined ? { colorGrade: outputGrade } : {}),
     ...(project.transitions !== undefined
@@ -94,11 +101,15 @@ function clipGradesByImageIdAt(
   project: JoyProjectV1,
   timeline: SpikeProject,
   timeUs: number,
+  sampleClippedRemaps: boolean,
 ): Readonly<Record<string, ColorGradeIR>> {
   if (Object.keys(project.clipColorGrades ?? {}).length === 0) return {};
   const bindings = readClipObjectMap(project);
   const activeClipsByImage = new Map<string, VideoClip | undefined>();
-  for (const clip of flattenRootTimelineVideoClips(timeline, 'visual', project)) {
+  const clips = sampleClippedRemaps
+    ? flattenRootTimelineVideoClipsForFrameSampling(timeline, project, 'visual')
+    : flattenRootTimelineVideoClips(timeline, 'visual', project);
+  for (const clip of clips) {
     if (
       clip.isTrackHidden === true ||
       timeUs < clip.startUs ||
@@ -253,10 +264,11 @@ export function bitmapWithData(bitmap: ImageDataLike, data: Uint8ClampedArray): 
 /**
  * Transition inputs are uploaded as independent textures, so they do not
  * pass through the ordinary video-frame layer filters. Apply each source
- * clip's grade to a private bitmap copy before the transition blends it.
+ * clip's technical input and grade to a private bitmap before blending.
  */
 export function applyClipGradesToTransitionBitmaps(
   project: JoyProjectV1,
+  timeline: SpikeProject,
   transition: TransitionV1 | undefined,
   timeUs: number,
   bitmaps: Map<string, ImageDataLike>,
@@ -264,14 +276,19 @@ export function applyClipGradesToTransitionBitmaps(
 ): void {
   if (transition === undefined) return;
   for (const clipId of [transition.leftClipId, transition.rightClipId]) {
-    const clip = findVideoClipById(project, clipId);
+    const clip = findVideoClipById(timeline, clipId);
     const bitmap = bitmaps.get(clipId);
     if (clip === undefined || bitmap === undefined) continue;
     const grade = colorGradeForClipAtTime(project, clip, timeUs);
-    if (grade === undefined) continue;
+    const log100 = effectInstancesForTimelineClip(project, timeline, clipId, timeUs)
+      .some(effect => effect.enabled && effect.effectId === 'log100-input');
+    if (!log100 && grade === undefined) continue;
     const data = new Uint8ClampedArray(bitmap.data);
-    const normalizedGrade = normalizeColorGrade(grade);
-    applyColorGradeToPixels(data, normalizedGrade, resolveColorLut?.(normalizedGrade));
+    if (log100) applyLog100ToRgba(data);
+    if (grade !== undefined) {
+      const normalizedGrade = normalizeColorGrade(grade);
+      applyColorGradeToPixels(data, normalizedGrade, resolveColorLut?.(normalizedGrade));
+    }
     bitmaps.set(clipId, bitmapWithData(bitmap, data));
   }
 }

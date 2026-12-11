@@ -209,19 +209,21 @@ export function layoutTemplatedCaptionNodes(
   const nodes: TextNode[] = [];
   let bottomY = 0; // consumed height above the bottom safe line, across cues
   for (const [cueIndex, cue] of [...cues].reverse().entries()) {
+    const clipStyle =
+      cue.clipStyle !== undefined || cue.animatedStyle !== undefined
+        ? { ...cue.clipStyle, ...cue.animatedStyle }
+        : cue.style;
     const baseTemplate = resolveCaptionTemplate(
-      cue.style?.templateId ?? cue.document.styleRef,
+      clipStyle?.templateId ?? cue.document.styleRef,
       options.templates,
     );
-    const clipStyle = cue.style;
+    const plateBaseColor = parseCaptionColor(clipStyle?.plateColor) ?? baseTemplate.plateColor;
+    const plateOpacity = clipStyle?.plateOpacity;
     const plateColor =
-      clipStyle === undefined
-        ? baseTemplate.plateColor
-        : clipStyle.plateOpacity > 0
-          ? withAlpha(
-              parseCaptionColor(clipStyle.plateColor) ?? baseTemplate.plateColor,
-              clipStyle.plateOpacity,
-            )
+      plateOpacity === undefined
+        ? plateBaseColor
+        : plateOpacity > 0
+          ? withAlpha(plateBaseColor, plateOpacity)
           : undefined;
     const template: CaptionTemplate = {
       ...baseTemplate,
@@ -230,7 +232,6 @@ export function layoutTemplatedCaptionNodes(
       textColor: parseCaptionColor(clipStyle?.textColor) ?? baseTemplate.textColor,
       activeWordColor: parseCaptionColor(clipStyle?.highlightColor) ?? baseTemplate.activeWordColor,
       align: clipStyle?.align ?? baseTemplate.align,
-      ...(plateColor === undefined ? {} : { plateColor }),
     };
     const align = template.align;
 
@@ -303,7 +304,7 @@ export function layoutTemplatedCaptionNodes(
         maxWidth: usableWidth,
         fontSizePx,
         ...(clipStyle?.tracking === undefined ? {} : { tracking: clipStyle.tracking }),
-        ...(template.plateColor === undefined ? {} : { background: template.plateColor }),
+        ...(plateColor === undefined ? {} : { background: plateColor }),
         ...karaokeSpans(line, sourceTokens, activeIndex, template),
       });
     }

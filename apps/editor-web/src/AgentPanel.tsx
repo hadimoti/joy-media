@@ -12,6 +12,7 @@ import {
 import { TimelineContextMenu, type TimelineContextMenuState } from './TimelineContextMenu.js';
 import { buildReadOnlyTextMenuItems, buildTextFieldMenuItems } from './text-field-menu.js';
 import type { SpikeProject } from '@joy-media/project-schema';
+import type { JoyCodeAttachmentOwner } from './joy-code-attachment-chips.js';
 import type {
   AgentEditPlan,
   ApprovalDecision,
@@ -136,9 +137,30 @@ import { PanelShell } from './PanelShell.js';
 import joyCodeStateUrl from './brand-assets/joycode-state.gif';
 import joyCodeStateStillUrl from './brand-assets/joycode-state-static.png';
 import { lookEntityOptions } from './look-entities.js';
+import {
+  CONNECTIONS_HUB_STORAGE_KEY,
+  findRegistryRegion,
+  loadConnectionsHubSnapshot,
+  type ConnectionCategory,
+  type ConnectionRouteKind,
+  type ConnectionsHubStorage,
+} from '@joy-media/provider-sdk';
 import type { AgentPolicyPreferences } from './agent-policy-settings.js';
-import { approvalPolicyForAgentPolicy } from './agent-policy-settings.js';
-import { openJoyCodeOpfsAssetCache } from './joycode-opfs-assets.js';
+import {
+  AgentRunRevocationGuard,
+  approvalPolicyForAgentPolicy,
+  revokeActiveAgentRunPolicy,
+} from './agent-policy-settings.js';
+import type {
+  RunUsageSummary,
+  TransferControlSummary,
+  UsageRouteKind,
+} from './joy-agent/transfer-controls.js';
+import {
+  AgentRunUsageLedger,
+  TransferControlGuard,
+  isLoopbackOrLocalHost,
+} from './joy-agent/transfer-controls.js';
 import { matchJoyCodeIntentId, type JoyCodeThreadStatus } from './joy-code-history.js';
 import {
   addJoyCodeConversationMessage,
@@ -159,7 +181,6 @@ import {
   PlusIcon,
   SaveIcon,
   SettingsGearIcon,
-  UndoIcon,
 } from './icons.js';
 import { CreativeBriefPanel } from './CreativeBriefPanel.js';
 import { JoyCodeReadinessSlot } from './joy-code-connect-model-card.js';
@@ -230,7 +251,11 @@ import {
   revokeJoyAgentComposerHostLease,
   type JoyAgentComposerHostLease,
 } from './joy-agent/composer-host-lease.js';
-import type { JoyAgentPhase, JoyAgentSafeEvent } from './joy-agent/protocol.js';
+import type {
+  ByokSessionStatus,
+  JoyAgentPhase,
+  JoyAgentSafeEvent,
+} from './joy-agent/protocol.js';
 import type { HostRpcHandlerContext } from './joy-agent/host-rpc.js';
 import {
   createJoyAgentRunController,
@@ -240,6 +265,7 @@ import {
 import {
   JOY_AGENT_SCOPED_RUN_EVENT_VERSION,
   JOY_AGENT_RUN_ERROR_CODES,
+  createJoyAgentLiveActivityTracker,
   isTerminalJoyAgentRunState,
   type JoyAgentActiveRunState,
   type JoyAgentRunArtifactReference,
@@ -311,10 +337,29 @@ import {
   type LivingLooksEntityOption,
   type LivingLooksRunInput,
 } from './LivingLooksPanel.js';
+import type { BrowserAsset } from './control-plane-client.js';
+import { DroppedImportProgress, type DroppedImportProgressState } from './DroppedImportProgress.js';
 import {
+  desktopAttachmentIntakeAvailable,
+  runJoyCodeAttachmentIntake,
+  type JoyCodeAttachmentIntakeScope,
+} from './joy-code-attachment-intake.js';
+import {
+  buildJoyCodeEditBeforeAfterDetails,
+  JoyCodeEditPreviewDetails,
+  type JoyCodeCommittedEditSummary,
+} from './joy-code-edit-preview-card.js';
+import {
+  applyJoyAgentMentionSelection,
+  buildJoyAgentMentionCandidates,
   deriveJoyAgentConversationEntityReferences,
+  filterJoyAgentMentionCandidates,
+  findActiveJoyAgentMentionQuery,
+  isJoyAgentConversationReferenceFollowUp,
+  parseAndResolveJoyAgentPromptMentions,
   resolveJoyAgentConversationEntityReference,
   type JoyAgentConversationEntityReference,
+  type JoyAgentMentionCandidate,
 } from './joy-agent/conversation-entity-references.js';
 import {
   PreparedChangeStore,
@@ -328,7 +373,17 @@ import {
 import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
 import { canonicalJson } from '@joy-media/workflow-engine';
 import type { createDesktopJoyCodeNativeApprovalHost } from './desktop-joy-code-native-approval-host.js';
-import { inferJoyAgentTaskKind, targetForJoyAgentTask } from './agent-ui-targets.js';
+import {
+  inferJoyAgentTaskKind,
+  semanticSurfaceForTarget,
+  semanticSurfaceSpec,
+  targetsForUncommittedJoyCodeActivity,
+} from './agent-ui-targets.js';
+import {
+  createJoyAgentPresenceBridge,
+  instrumentJoyAgentHostRpcMethods,
+  type JoyAgentPresenceBridge,
+} from './joy-agent/presence-dispatch-bridge.js';
 import type { JoyCodeJobState, JoyCodeMessagePart } from './joy-code-history.js';
 
 /** Every edit this panel commits is attributed to the built-in JOY engine. */
@@ -343,15 +398,12 @@ export interface AgentPanelNativeApproval {
   readonly acceptProjectedHead: (
     bundle: ProjectDocumentBundle,
     revision: string,
+    isProjectionCurrent: () => boolean,
   ) => Promise<boolean>;
 }
 const MAX_COMPOSER_PROMPT_CHARS = 8_000;
 const CREDENTIAL_LIKE_PROMPT =
   /(?:bearer\s+[A-Za-z0-9._~-]{16,}|(?:api[_-]?key|secret|token)\s*[:=]\s*\S{12,}|sk-[A-Za-z0-9_-]{20,})/i;
-// The Persian alternatives are anchored on non-letter boundaries so a short
-// pronoun such as این is not matched inside an ordinary word like اینکه.
-const CONVERSATION_REFERENCE_WORD =
-  /\b(?:that|this|same|previous|it)\b|(?<![\p{L}\p{M}])(?:همان|همین|این|آن|قبلی|اون|همونو|همینو)(?![\p{L}\p{M}])/iu;
 const CONVERSATION_TITLE_WORD =
   /\b(?:title|heading|text)\b|(?<![\p{L}\p{M}])(?:عنوان|تیتر|متن)(?![\p{L}\p{M}])/iu;
 const CONVERSATION_REFERENCE_AMBIGUOUS_MESSAGE =
@@ -391,6 +443,12 @@ interface GenerationPollScope {
   readonly sessionId: string;
   readonly scopeEpoch: number;
   readonly conversationId: string;
+}
+
+interface JoyCodePickerScope {
+  readonly scope: GenerationPollScope;
+  readonly draftEpoch: number;
+  readonly owner: JoyCodeAttachmentOwner;
 }
 
 /** A Worker approval event held until the staged preview has actually rendered. */
@@ -561,18 +619,53 @@ interface LastRun {
   readonly intent: AgentIntent;
   readonly plan: AgentEditPlan;
   readonly executionResult: ExecutionResult;
-  readonly reverted: boolean;
   readonly savedWorkflowId?: string;
   /** The table entry for a failed run. The card shows its sentence, never the engine's errors. */
   readonly failureKey?: JoyCodeMessageKey | undefined;
 }
 
+/** The runner's transaction ID is not bound to editor history; never call general Undo here unless verified. */
+export function RunActions({
+  rollbackAvailable,
+  canVerifiedUndo,
+  onVerifiedUndo,
+  canSave,
+  onSave,
+}: {
+  readonly rollbackAvailable: boolean;
+  readonly canVerifiedUndo?: boolean;
+  readonly onVerifiedUndo?: () => void;
+  readonly canSave: boolean;
+  readonly onSave: () => void;
+}) {
+  return (
+    <div className="joy-code-run-actions">
+      {rollbackAvailable &&
+        (canVerifiedUndo === true && onVerifiedUndo !== undefined ? (
+          <button type="button" className="joy-code-undo-btn" onClick={onVerifiedUndo}>
+            Undo edit
+          </button>
+        ) : (
+          <span>Run Undo is unavailable because its history entry cannot be verified.</span>
+        ))}
+      {canSave && (
+        <button type="button" onClick={onSave}>
+          <SaveIcon />
+          Save workflow
+        </button>
+      )}
+    </div>
+  );
+}
+
 export interface JoyAgentAttachedAsset {
   readonly assetId: string;
-  readonly kind: 'image' | 'video' | 'markdown';
+  readonly kind: 'image' | 'video' | 'audio' | 'markdown';
   readonly displayName: string;
-  /** Present when the file lives under OPFS joy-media-assets/joycode/. */
-  readonly source?: 'joycode-folder';
+  /** Present when the file lives under OPFS joy-media-assets/joycode/ or project folder storage. */
+  readonly source?: 'joycode-folder' | 'project-folder';
+  /** Identity verified from a cached read at attachment time, not a transfer receipt. */
+  readonly verifiedIdentity?: { readonly sha256: string; readonly bytes: number };
 }
 
 export type AgentPanelCommandType = 'stop' | 'select-capability';
@@ -717,6 +810,161 @@ function runErrorCodeForAgentError(value: unknown): JoyAgentRunErrorCode | undef
     : undefined;
 }
 
+export interface ActiveAgentConnectionRoute {
+  readonly connectionId?: string | undefined;
+  readonly baseUrl?: string | undefined;
+  readonly category?: ConnectionCategory | undefined;
+  readonly routeKind?: ConnectionRouteKind | undefined;
+}
+
+class NativeOutcomeHandledError extends Error {
+  constructor() {
+    super('JOY_CODE_NATIVE_OUTCOME_HANDLED');
+  }
+}
+
+function readConnectionsHubSnapshotSafe(storage: ProjectWriterStorage | undefined) {
+  const candidates: Array<{ getItem(key: string): string | null; setItem(key: string, value: string): void }> = [];
+  if (storage !== undefined) {
+    candidates.push({
+      getItem: (key) => storage.getItem(key),
+      setItem: (key, value) => storage.setItem(key, value),
+    });
+  }
+  try {
+    if (typeof window !== 'undefined' && window.localStorage !== undefined) {
+      candidates.push(window.localStorage);
+    }
+  } catch {
+    // Ignore storage denial in restricted contexts.
+  }
+  for (const store of candidates) {
+    try {
+      if (store.getItem(CONNECTIONS_HUB_STORAGE_KEY) !== null) {
+        return loadConnectionsHubSnapshot(store as ConnectionsHubStorage);
+      }
+    } catch {
+      // Ignore malformed/denied candidate and continue failing closed.
+    }
+  }
+  return undefined;
+}
+
+function resolveActiveUsageRouteInfo(input: {
+  readonly status: ByokSessionStatus | undefined;
+  readonly storage: ProjectWriterStorage | undefined;
+  readonly activeConnectionRoute?: ActiveAgentConnectionRoute | undefined;
+}): {
+  readonly connectionId: string;
+  readonly host: string;
+  readonly isLocalEndpoint: boolean;
+  readonly routeKind: UsageRouteKind;
+} {
+  const statusRecord = input.status as
+    | (ByokSessionStatus & {
+        readonly baseUrl?: unknown;
+        readonly category?: unknown;
+        readonly routeKind?: unknown;
+        readonly connectionId?: unknown;
+      })
+    | undefined;
+  const snapshot = readConnectionsHubSnapshotSafe(input.storage);
+  const rawBaseUrl =
+    input.activeConnectionRoute?.baseUrl ??
+    (typeof statusRecord?.baseUrl === 'string' && statusRecord.baseUrl.trim().length > 0
+      ? statusRecord.baseUrl.trim()
+      : undefined);
+  const rawCategory =
+    input.activeConnectionRoute?.category ??
+    (statusRecord?.category === 'api-key' ||
+    statusRecord?.category === 'subscription-oauth' ||
+    statusRecord?.category === 'local-endpoint'
+      ? statusRecord.category
+      : undefined);
+  const rawRouteKind =
+    input.activeConnectionRoute?.routeKind ??
+    (statusRecord?.routeKind === 'api-key' ||
+    statusRecord?.routeKind === 'oauth' ||
+    statusRecord?.routeKind === 'cli-session' ||
+    statusRecord?.routeKind === 'local-loopback' ||
+    statusRecord?.routeKind === 'local-worker'
+      ? statusRecord.routeKind
+      : undefined);
+
+  let host = input.status?.provider ?? 'provider-generation';
+  if (rawBaseUrl !== undefined) {
+    if (rawBaseUrl.trim().toLowerCase() === 'local://worker') {
+      host = 'local://worker';
+    } else {
+      try {
+        host = new URL(rawBaseUrl).host;
+      } catch {
+        host = rawBaseUrl;
+      }
+    }
+  }
+
+  const connectionId =
+    input.activeConnectionRoute?.connectionId ??
+    (typeof statusRecord?.connectionId === 'string' && statusRecord.connectionId.length > 0
+      ? statusRecord.connectionId
+      : undefined) ??
+    snapshot?.selectedConnectionId ??
+    input.status?.provider ??
+    'provider-generation';
+
+  if (
+    input.status === undefined ||
+    input.status.capability === 'untested' ||
+    input.status.capability === 'incompatible'
+  ) {
+    return { connectionId, host, isLocalEndpoint: false, routeKind: 'disabled' };
+  }
+
+  const selectedLower = (snapshot?.selectedConnectionId ?? connectionId).toLowerCase();
+  const oauthRegionMatch =
+    rawBaseUrl !== undefined &&
+    (['chatgpt', 'kimi', 'xai'] as const).some(
+      (oauthProvider) => findRegistryRegion(oauthProvider, rawBaseUrl)?.route === 'oauth',
+    );
+  const isSubscriptionRoute =
+    rawCategory === 'subscription-oauth' ||
+    rawRouteKind === 'oauth' ||
+    rawRouteKind === 'cli-session' ||
+    oauthRegionMatch ||
+    (input.status.provider !== 'openrouter' &&
+      (selectedLower.startsWith('oauth-') ||
+        selectedLower.startsWith('cli-') ||
+        selectedLower.startsWith('chatgpt') ||
+        selectedLower.startsWith('kimi') ||
+        selectedLower.startsWith('xai')));
+  if (isSubscriptionRoute) {
+    return { connectionId, host, isLocalEndpoint: false, routeKind: 'subscription' };
+  }
+
+  const declaredLocal =
+    rawCategory === 'local-endpoint' ||
+    rawRouteKind === 'local-loopback' ||
+    rawRouteKind === 'local-worker';
+  const hostIsLoopback = rawBaseUrl !== undefined && isLoopbackOrLocalHost(host);
+  const implicitLocalSelected =
+    rawBaseUrl === undefined &&
+    rawCategory === undefined &&
+    rawRouteKind === undefined &&
+    (selectedLower === 'local-runtime-default' ||
+      selectedLower.startsWith('local-') ||
+      input.status.modelId.toLowerCase().startsWith('local-'));
+  const isLocalEndpoint =
+    (declaredLocal && (rawBaseUrl === undefined || hostIsLoopback)) ||
+    hostIsLoopback ||
+    implicitLocalSelected;
+  if (isLocalEndpoint) {
+    return { connectionId, host, isLocalEndpoint: true, routeKind: 'local' };
+  }
+
+  return { connectionId, host, isLocalEndpoint: false, routeKind: 'paid' };
+}
+
 /**
  * Joy Code — a conversational shell over the guarded JOY Agent Engine.
  * Deterministic timeline intents remain available offline; other prompts use
@@ -732,10 +980,11 @@ export function AgentPanel({
   onProjectRevision,
   onQcAudioApplied,
   session,
-  attachedAssets = [],
+  attachedAssetsForOwner,
   onDetachAsset,
   onAttachAsset,
   settings,
+  activeConnectionRoute,
   command,
   creativeBriefOptedIn = false,
   creativeBriefRunner,
@@ -751,6 +1000,11 @@ export function AgentPanel({
   storage,
   nativeProjectSessionHostFactory,
   onJoyCodeSessionIdentityChange,
+  initialJoyCodeSessionId,
+  attachmentProjectId,
+  projectTitle,
+  onProjectAssetAttached,
+  onJoyCodeAttachmentOwnerChange,
   nativeApprovalRequired,
   nativeApproval,
   onOpenSettings,
@@ -768,10 +1022,14 @@ export function AgentPanel({
   /** Syncs the mixer state after an already-committed QC compound transaction. */
   readonly onQcAudioApplied?: (audio: AudioState) => void;
   readonly session: EditorSession;
-  readonly attachedAssets?: readonly JoyAgentAttachedAsset[];
-  readonly onDetachAsset?: (assetId: string) => void;
-  readonly onAttachAsset?: (asset: JoyAgentAttachedAsset) => void;
+  readonly attachedAssetsForOwner?: (
+    owner: JoyCodeAttachmentOwner,
+  ) => readonly JoyAgentAttachedAsset[];
+  readonly onDetachAsset?: (assetId: string, owner: JoyCodeAttachmentOwner) => void;
+  readonly onAttachAsset?: (asset: JoyAgentAttachedAsset, owner: JoyCodeAttachmentOwner) => void;
   readonly settings: AgentPolicyPreferences;
+  /** Optional active connection metadata used for local vs subscription vs paid usage attribution. */
+  readonly activeConnectionRoute?: ActiveAgentConnectionRoute;
   readonly command?: AgentPanelCommand;
   readonly creativeBriefOptedIn?: boolean;
   readonly creativeBriefRunner?: (
@@ -804,6 +1062,12 @@ export function AgentPanel({
     JoyCodeProjectSessionNativeHost | undefined
   >;
   readonly onJoyCodeSessionIdentityChange?: (sessionId: string) => void;
+  readonly initialJoyCodeSessionId?: string;
+  /** Catalog identity; the session contract itself uses the timeline project ID. */
+  readonly attachmentProjectId?: string;
+  readonly projectTitle?: string;
+  readonly onProjectAssetAttached?: (asset: BrowserAsset) => void;
+  readonly onJoyCodeAttachmentOwnerChange?: (owner: JoyCodeAttachmentOwner | undefined) => void;
   readonly nativeApprovalRequired?: boolean;
   readonly nativeApproval?: AgentPanelNativeApproval;
   readonly onOpenSettings?: () => void;
@@ -868,9 +1132,54 @@ export function AgentPanel({
   const thinkingTimerRef = useRef<number | undefined>(undefined);
   const messagesScrollRef = useRef<HTMLDivElement>(null);
   const attachInputRef = useRef<HTMLInputElement>(null);
+  const pickerScopeRef = useRef<JoyCodePickerScope | undefined>(undefined);
+  const handlePickerCancel = useCallback(() => {
+    pickerScopeRef.current = undefined;
+  }, []);
+  const setAttachInputRef = useCallback(
+    (input: HTMLInputElement | null) => {
+      attachInputRef.current?.removeEventListener('cancel', handlePickerCancel);
+      attachInputRef.current = input;
+      if (input === null) pickerScopeRef.current = undefined;
+      else input.addEventListener('cancel', handlePickerCancel);
+    },
+    [handlePickerCancel],
+  );
   const joyCodeDropTargetRef = useRef<HTMLDivElement>(null);
+  const composerTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const mentionListboxId = useId();
+  const [composerCursor, setComposerCursor] = useState(0);
+  const [activeMentionIndex, setActiveMentionIndex] = useState(0);
+  const [mentionDismissedQuery, setMentionDismissedQuery] = useState<string | undefined>(undefined);
   const [pending, setPending] = useState<PendingPlan | undefined>(undefined);
   const [lastRun, setLastRun] = useState<LastRun | undefined>(undefined);
+  const [committedEdit, setCommittedEdit] = useState<JoyCodeCommittedEditSummary | undefined>(
+    undefined,
+  );
+  const [attachImportProgress, setAttachImportProgress] = useState<
+    DroppedImportProgressState | undefined
+  >(undefined);
+  const intakeAbortControllerRef = useRef<AbortController | undefined>(undefined);
+  const intakeScopeRef = useRef<JoyCodeAttachmentIntakeScope | undefined>(undefined);
+  const cancelAttachmentIntake = useCallback((cancellingUi = true) => {
+    const controller = intakeAbortControllerRef.current;
+    if (controller === undefined) {
+      setAttachImportProgress(undefined);
+      return;
+    }
+    if (!controller.signal.aborted) {
+      if (cancellingUi) {
+        setAttachImportProgress((current) =>
+          current === undefined ? undefined : { ...current, cancelling: true },
+        );
+      } else {
+        setAttachImportProgress(undefined);
+      }
+      controller.abort();
+    } else if (!cancellingUi) {
+      setAttachImportProgress(undefined);
+    }
+  }, []);
   const [thinkingThreadId, setThinkingThreadId] = useState<string | undefined>(undefined);
   const [agentPhase, setAgentPhase] = useState<JoyAgentPhase | undefined>(undefined);
   const [agentRunId, setAgentRunId] = useState<string | undefined>(undefined);
@@ -883,6 +1192,7 @@ export function AgentPanel({
   const [textMenu, setTextMenu] = useState<TimelineContextMenuState | undefined>(undefined);
   const [attachError, setAttachError] = useState<string | undefined>(undefined);
   const [attaching, setAttaching] = useState(false);
+  const attachingRef = useRef(false);
   const engineStatus = joyAgentEngineClient?.getStatus();
   const capability = engineStatus?.capability;
   const privacyMode = settings.privacyMode;
@@ -911,7 +1221,8 @@ export function AgentPanel({
     if (loaded.status === 'ready') return loaded.record;
     if (loaded.status === 'corrupt' && loaded.fallback !== undefined) return loaded.fallback;
     const now = new Date().toISOString();
-    const id = globalThis.crypto?.randomUUID?.() ?? `session-${Date.now()}`;
+    const id =
+      initialJoyCodeSessionId ?? globalThis.crypto?.randomUUID?.() ?? `session-${Date.now()}`;
     return createJoyCodeSessionProject(project.id, id, now);
   });
   const sessionContractRef = useRef(sessionContract);
@@ -919,6 +1230,23 @@ export function AgentPanel({
   const [sessionTransition, setSessionTransition] = useState(false);
   const sessionTransitionRef = useRef(false);
   const sessionScopeEpochRef = useRef(0);
+  const attachmentProjectRef = useRef(attachmentProjectId ?? project.id);
+  useLayoutEffect(() => {
+    // A catalog switch can keep the same timeline ID; invalidate in-flight intake either way.
+    attachmentProjectRef.current = attachmentProjectId ?? project.id;
+    sessionScopeEpochRef.current += 1;
+    cancelAttachmentIntake(false);
+    setCommittedEdit(undefined);
+  }, [attachmentProjectId, cancelAttachmentIntake, project.id]);
+  useLayoutEffect(
+    () => () => {
+      // Invalidate copies even when no native session host is configured.
+      sessionScopeEpochRef.current += 1;
+      pickerScopeRef.current = undefined;
+      cancelAttachmentIntake(false);
+    },
+    [cancelAttachmentIntake],
+  );
   const nativeSessionHostRef = useRef<JoyCodeProjectSessionNativeHost | undefined>(undefined);
   const nativeRecoveryHostRef = useRef<JoyCodeProjectSessionNativeHost | undefined>(undefined);
   const nativeIndexRevisionRef = useRef<string | null | undefined>(undefined);
@@ -985,6 +1313,34 @@ export function AgentPanel({
   const activeSession = sessionContract.sessions.find(
     (candidate) => candidate.id === sessionContract.activeSessionId,
   );
+  const attachmentOwner = useMemo(
+    () =>
+      sessionContract.projectId === project.id
+        ? { projectId: attachmentProjectId ?? project.id, sessionId: sessionContract.activeSessionId }
+        : undefined,
+    [attachmentProjectId, project.id, sessionContract.activeSessionId, sessionContract.projectId],
+  );
+  const attachedAssets = useMemo(
+    () => (attachmentOwner === undefined ? [] : (attachedAssetsForOwner?.(attachmentOwner) ?? [])),
+    [attachedAssetsForOwner, attachmentOwner],
+  );
+  useLayoutEffect(() => {
+    onJoyCodeAttachmentOwnerChange?.(
+      sessionTransition || sessionContract.projectId !== project.id
+        ? undefined
+        : {
+            projectId: attachmentProjectId ?? project.id,
+            sessionId: sessionContract.activeSessionId,
+          },
+    );
+  }, [
+    onJoyCodeAttachmentOwnerChange,
+    attachmentProjectId,
+    project.id,
+    sessionContract.activeSessionId,
+    sessionContract.projectId,
+    sessionTransition,
+  ]);
   const [draft, setDraft] = useState(() => activeSession?.draft ?? '');
   const draftRef = useRef(draft);
   draftRef.current = draft;
@@ -1282,6 +1638,10 @@ export function AgentPanel({
   latestSettingsRef.current = settings;
   const latestSessionRef = useRef(session);
   latestSessionRef.current = session;
+  const latestAgentContextRef = useRef(agentContext);
+  latestAgentContextRef.current = agentContext;
+  const latestProjectIdRef = useRef(project.id);
+  latestProjectIdRef.current = project.id;
   const activeModelRunIdRef = useRef<string | undefined>(undefined);
   /** The request each failure card's "Try again" re-runs, saved when the failure happens. */
   const [retryTargets] = useState(createJoyCodeRetryTargets);
@@ -1300,6 +1660,25 @@ export function AgentPanel({
   });
   const modelChangeSetIdRef = useRef<string | undefined>(undefined);
   const deferredPreviewApprovalRef = useRef<DeferredPreviewApproval | undefined>(undefined);
+  const presenceBridgeRef = useRef<JoyAgentPresenceBridge | undefined>(undefined);
+  const liveActivityTrackerRef = useRef(createJoyAgentLiveActivityTracker(project.id));
+  const handoffTimersRef = useRef<Set<number>>(new Set());
+  const clearTrackedPresenceTimers = useCallback((): void => {
+    for (const timerId of handoffTimersRef.current) {
+      window.clearTimeout(timerId);
+    }
+    handoffTimersRef.current.clear();
+  }, []);
+  const scheduleTrackedHandoff = useCallback(
+    (expectedRunId: string, delayMs: number): void => {
+      const timerId = window.setTimeout(() => {
+        handoffTimersRef.current.delete(timerId);
+        agentPresenceStore?.completeHandoff(expectedRunId);
+      }, delayMs);
+      handoffTimersRef.current.add(timerId);
+    },
+    [agentPresenceStore],
+  );
   const [modelChangeSetId, setModelChangeSetId] = useState<string | undefined>(undefined);
   const modelRunnerRef = useRef(new JoyCodeCompoundRunner());
   // The lease and candidate remain in private refs. React receives only a
@@ -1808,7 +2187,6 @@ export function AgentPanel({
         }
       }
       cancelRunLifecycle(invocation.scope.runId, display);
-      agentPresenceStore?.clear();
       clearAgentPreviewForSourceRun(invocation.scope.runId);
       setRecipeRunningId(undefined);
       if (activeModelRunIdRef.current === invocation.scope.runId)
@@ -1817,7 +2195,6 @@ export function AgentPanel({
       return true;
     },
     [
-      agentPresenceStore,
       agentPreviewStore,
       cancelRunLifecycle,
       clearAgentPreviewForSourceRun,
@@ -1884,7 +2261,10 @@ export function AgentPanel({
         at: new Date().toISOString(),
         display: deferred.display,
       });
-      agentPresenceStore?.dispatch(deferred.presence);
+      agentPresenceStore?.dispatch({
+        ...deferred.presence,
+        seq: Math.max(deferred.presence.seq, (agentPresenceStore?.getState().seq ?? -1) + 1),
+      });
       setAgentPhase('awaiting-approval');
     }
     deferredPreviewApprovalRef.current = undefined;
@@ -1913,14 +2293,21 @@ export function AgentPanel({
       qcAdapterRef.current?.dispose();
       qcAdapterRef.current = undefined;
       settleObservationReviewWaiter(new Error('JOY observation review was interrupted.'));
+      clearTrackedPresenceTimers();
       preparedChangesRef.current.clear();
     };
-  }, [cancelRecipeInvocation, revokeActiveComposerHostLease, settleObservationReviewWaiter]);
+  }, [
+    cancelRecipeInvocation,
+    clearTrackedPresenceTimers,
+    revokeActiveComposerHostLease,
+    settleObservationReviewWaiter,
+  ]);
 
   useEffect(() => {
     const previous = sessionScopeRef.current;
+    const projectChanged = previous.projectId !== project.id;
     const scopeChanged =
-      previous.projectId !== project.id ||
+      projectChanged ||
       previous.session !== session ||
       previous.revision !== session.projectRevisionId;
     if (!scopeChanged) return;
@@ -1980,7 +2367,41 @@ export function AgentPanel({
     preparedChanges.clear();
     agentPreviewStore?.clear();
     setModelChangeSetId(undefined);
-    agentPresenceStore?.clear();
+    if (projectChanged) {
+      clearTrackedPresenceTimers();
+      liveActivityTrackerRef.current.resetForProjectSwitch(project.id);
+      agentPresenceStore?.resetForProjectSwitch(project.id);
+      presenceBridgeRef.current = undefined;
+    } else {
+      const interruptedRunId = runIdToCancel ?? recipeInvocation?.scope.runId;
+      if (interruptedRunId !== undefined) {
+        if (presenceBridgeRef.current?.runId === interruptedRunId) {
+          presenceBridgeRef.current.emitTerminal({
+            status: 'cancelled',
+            revision: session.historyCursorSequence,
+            stepLabel: 'Run interrupted by workspace change — returning to Joy Code',
+          });
+        } else if (agentPresenceStore?.getState().runId === interruptedRunId) {
+          agentPresenceStore.dispatch({
+            protocolVersion: 1,
+            projectId: project.id,
+            runId: interruptedRunId,
+            seq: Math.max(0, (agentPresenceStore.getState().seq ?? -1) + 1),
+            at: new Date().toISOString(),
+            revision: session.historyCursorSequence,
+            kind: 'cancelled',
+            phase: 'cancelled',
+            targets: [],
+            stepLabel: 'Run interrupted by workspace change — returning to Joy Code',
+            operationKind: 'run.cancel',
+            targetSurface: 'composer',
+            autoOpenTarget: false,
+            canStop: false,
+          });
+        }
+        scheduleTrackedHandoff(interruptedRunId, 800);
+      }
+    }
     sessionScopeRef.current = {
       projectId: project.id,
       session,
@@ -1990,13 +2411,16 @@ export function AgentPanel({
     agentPresenceStore,
     agentPreviewStore,
     cancelRecipeInvocation,
+    clearTrackedPresenceTimers,
     discardObservationReview,
     joyAgentEngineClient,
     preparedChanges,
     project.id,
     revokeActiveComposerHostLease,
     runController,
+    scheduleTrackedHandoff,
     session,
+    session.historyCursorSequence,
     session.projectRevisionId,
   ]);
 
@@ -2069,6 +2493,25 @@ export function AgentPanel({
     () => new ApprovalEngine(approvalPolicyForAgentPolicy(settings)),
     [settings],
   );
+  const activeRevocationGuardRef = useRef<AgentRunRevocationGuard | undefined>(undefined);
+  const activeTransferGuardRef = useRef<TransferControlGuard | undefined>(undefined);
+  const usageLedgerRef = useRef<AgentRunUsageLedger | undefined>(undefined);
+  if (usageLedgerRef.current === undefined) usageLedgerRef.current = new AgentRunUsageLedger(storage);
+  const [runTransferSummary, setRunTransferSummary] = useState<TransferControlSummary | undefined>(
+    undefined,
+  );
+  const [runUsageSummary, setRunUsageSummary] = useState<RunUsageSummary | undefined>(undefined);
+  const autoAppliedChangeSetRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const guard = activeRevocationGuardRef.current;
+    if (guard !== undefined) {
+      const nextState = guard.updatePolicy(settings);
+      if (nextState.revoked && activeTransferGuardRef.current?.runId === guard.runId) {
+        activeTransferGuardRef.current.revokeConsent(nextState.reason ?? 'policy-updated');
+        setRunTransferSummary(activeTransferGuardRef.current.getSummary());
+      }
+    }
+  }, [settings]);
   // Internal runner records retain a threadId field for compatibility with
   // plans and audit entries. It is now the stable project conversation ID.
   const activeThread = conversation;
@@ -2087,6 +2530,88 @@ export function AgentPanel({
     modelView !== undefined &&
     runLifecycle.run?.scope.runId === sourceRunIdForPreparedPlan(modelView.planId) &&
     runLifecycle.run.state === 'committing';
+  const activeMentionQuery = useMemo(
+    () => findActiveJoyAgentMentionQuery(draft, Math.min(composerCursor, draft.length)),
+    [draft, composerCursor],
+  );
+  const mentionCandidates = useMemo(
+    () =>
+      buildJoyAgentMentionCandidates({
+        source: {
+          timeline: session.timelineProject,
+          visual: session.visualProject,
+        },
+        attachedAssets,
+        selectedClipIds,
+        playheadUs,
+        ...(activeMentionQuery?.kindFilter === 'range' && activeMentionQuery.searchQuery.length > 0
+          ? { customRangeQuery: activeMentionQuery.searchQuery }
+          : {}),
+      }),
+    [
+      session.timelineProject,
+      session.visualProject,
+      attachedAssets,
+      selectedClipIds,
+      playheadUs,
+      activeMentionQuery,
+    ],
+  );
+  const filteredMentionCandidates = useMemo(
+    () => filterJoyAgentMentionCandidates(mentionCandidates, activeMentionQuery),
+    [mentionCandidates, activeMentionQuery],
+  );
+  const mentionMenuOpen =
+    composerCapability === 'edit' &&
+    !sessionTransition &&
+    activeMentionQuery !== undefined &&
+    mentionDismissedQuery !== activeMentionQuery.rawQuery &&
+    filteredMentionCandidates.length > 0;
+  const clampedMentionIndex = mentionMenuOpen
+    ? Math.min(activeMentionIndex, filteredMentionCandidates.length - 1)
+    : 0;
+  const activeMentionCandidate = mentionMenuOpen
+    ? filteredMentionCandidates[clampedMentionIndex]
+    : undefined;
+  const selectMentionCandidate = useCallback(
+    (candidate: JoyAgentMentionCandidate) => {
+      if (activeMentionQuery === undefined) return;
+      const applied = applyJoyAgentMentionSelection(draft, activeMentionQuery, candidate);
+      draftEditEpochRef.current += 1;
+      if (
+        intakeScopeRef.current !== undefined &&
+        intakeScopeRef.current.draftEpoch !== draftEditEpochRef.current
+      ) {
+        cancelAttachmentIntake(false);
+      }
+      setDraft(applied.nextText);
+      setComposerCursor(applied.nextCursorIndex);
+      setActiveMentionIndex(0);
+      setMentionDismissedQuery(undefined);
+      window.requestAnimationFrame(() => {
+        const element = composerTextareaRef.current;
+        if (element !== null) {
+          element.focus();
+          element.setSelectionRange(applied.nextCursorIndex, applied.nextCursorIndex);
+        }
+      });
+    },
+    [activeMentionQuery, cancelAttachmentIntake, draft],
+  );
+  const activeModelPreviewDetails = useMemo(() => {
+    if (modelView === undefined) return [];
+    const previewDraft = preparedChanges.getPreviewDraft(modelView.changeSetId);
+    if (previewDraft === undefined) return [];
+    return buildJoyCodeEditBeforeAfterDetails({
+      beforeTimeline: session.timelineProject,
+      beforeVisual: session.visualProject,
+      ...(previewDraft.timeline === undefined
+        ? {}
+        : { afterTimelineTransaction: previewDraft.timeline }),
+      afterVisual: previewDraft.document,
+      groups: modelView.groups,
+    });
+  }, [modelView, preparedChanges, session.timelineProject, session.visualProject]);
   const candidateId = modelView?.changeSetId;
   const candidateBrowserRevision = modelView?.baseRevision;
   const nativeHost = nativeApproval?.host;
@@ -2373,7 +2898,9 @@ export function AgentPanel({
             ? loaded.fallback
             : createJoyCodeSessionProject(
                 project.id,
-                globalThis.crypto?.randomUUID?.() ?? `session-${Date.now()}`,
+                initialJoyCodeSessionId ??
+                  globalThis.crypto?.randomUUID?.() ??
+                  `session-${Date.now()}`,
                 new Date().toISOString(),
               );
       sessionContractRef.current = nextContract;
@@ -2400,6 +2927,7 @@ export function AgentPanel({
     }
   }, [
     conversation,
+    initialJoyCodeSessionId,
     nativeProjectSessionHostFactory,
     nativeReadyVersion,
     persistLocalSessionContract,
@@ -2449,6 +2977,7 @@ export function AgentPanel({
       return;
     sessionTransitionRef.current = true;
     const transitionEpoch = ++sessionScopeEpochRef.current;
+    cancelAttachmentIntake(false);
     invalidatePendingGenerationApprovals();
     const startedDraftEpoch = draftEditEpochRef.current;
     let acknowledged: JoyCodeProjectSessionContract | undefined;
@@ -2499,6 +3028,7 @@ export function AgentPanel({
       setDraft(selected.draft ?? '');
       setPending(undefined);
       setLastRun(undefined);
+      setCommittedEdit(undefined);
       setAgentRunId(undefined);
       try {
         persistLocalSessionContract(preservedForOldSession);
@@ -2556,6 +3086,8 @@ export function AgentPanel({
     if (sessionTransitionRef.current) return;
     sessionTransitionRef.current = true;
     const transitionEpoch = ++sessionScopeEpochRef.current;
+    const startedDraftEpoch = draftEditEpochRef.current;
+    cancelAttachmentIntake(false);
     invalidatePendingGenerationApprovals();
     setSessionTransition(true);
     cancelActiveSessionRun('JOY run cancelled after starting a new session.');
@@ -2575,14 +3107,32 @@ export function AgentPanel({
       )
         return;
       mirrorConfirmedSession(next);
-      sessionContractRef.current = next;
-      setSessionContract(next);
+      const preserved = draftEditEpochRef.current === startedDraftEpoch ? next : {
+        ...next,
+        sessions: next.sessions.map((entry) =>
+          entry.id === current.activeSessionId ? { ...entry, draft: draftRef.current } : entry,
+        ),
+      };
+      sessionContractRef.current = preserved;
+      setSessionContract(preserved);
       const selected = next.sessions.find((entry) => entry.id === next.activeSessionId)!;
       conversationRef.current = selected.conversation;
       setConversationState(selected.conversation);
       setDraft('');
       setPending(undefined);
       setLastRun(undefined);
+      setCommittedEdit(undefined);
+      if (preserved !== next) {
+        try {
+          persistLocalSessionContract(preserved);
+          await commitNativeSessionContract(preserved);
+          mirrorConfirmedSession(preserved);
+        } catch {
+          setSessionPersistenceNotice(
+            'The new session is active, but the outgoing draft could not be fully saved. Keep this panel open and copy the draft before continuing.',
+          );
+        }
+      }
     } catch {
       setAttachError('A new session could not be created.');
     } finally {
@@ -2606,6 +3156,7 @@ export function AgentPanel({
     }
     sessionTransitionRef.current = true;
     const transitionEpoch = ++sessionScopeEpochRef.current;
+    cancelAttachmentIntake(false);
     invalidatePendingGenerationApprovals();
     setSessionTransition(true);
     const now = new Date().toISOString();
@@ -2962,9 +3513,72 @@ export function AgentPanel({
       );
       return;
     }
+    const routeInfo = resolveActiveUsageRouteInfo({
+      status: joyAgentEngineClient?.getStatus(),
+      storage,
+      activeConnectionRoute,
+    });
+    const genTransfer = activeTransferGuardRef.current;
+    if (genTransfer !== undefined) {
+      const verdict = genTransfer.authorizeAndRecordTransfer({
+        runId: genTransfer.runId,
+        host: routeInfo.host,
+        modality: 'text',
+        payloadKind: 'excerpt',
+        bytes: pendingRequest.request.prompt.length,
+        assetIds: [],
+        isLocalEndpoint: routeInfo.isLocalEndpoint,
+      });
+      setRunTransferSummary(genTransfer.getSummary());
+      if (!verdict.allowed) {
+        appendMessage(
+          activeThread.id,
+          'assistant',
+          'Transfer consent or privacy policy blocked this generation request.',
+        );
+        return;
+      }
+    }
+    const activeGenRevocationGuard = activeRevocationGuardRef.current;
+    if (
+      activeGenRevocationGuard?.isRevoked() === true ||
+      activeGenRevocationGuard?.isRevoked(['provider.spend']) === true
+    ) {
+      appendMessage(
+        activeThread.id,
+        'assistant',
+        'Current safety policy or run revocation blocked this generation request.',
+      );
+      return;
+    }
+    if (routeInfo.routeKind === 'disabled' && joyAgentEngineClient?.getStatus() !== undefined) {
+      appendMessage(
+        activeThread.id,
+        'assistant',
+        'The configured model route is disabled. No generation job was started.',
+      );
+      return;
+    }
+    const ledgerRunId = activeModelRunIdRef.current ?? requestId;
     try {
       const jobId = await adapter.start(pendingRequest.request, pendingRequest.context);
-      if (!stillCurrent()) {
+      const cancelledAfterStart =
+        !stillCurrent() || activeRevocationGuardRef.current?.isRevoked() === true;
+      const genEntry = usageLedgerRef.current?.recordJobDispatch({
+        runId: ledgerRunId,
+        requestId,
+        idempotencyKey: requestId,
+        connectionId: routeInfo.connectionId,
+        routeKind: routeInfo.routeKind,
+        capability: pendingRequest.request.kind,
+        modelId: joyAgentEngineClient?.getStatus()?.modelId ?? 'unknown',
+        estimatedCostUsd: 0,
+        outcome: cancelledAfterStart ? 'cancelled' : 'succeeded',
+      });
+      if (genEntry !== undefined) {
+        setRunUsageSummary(usageLedgerRef.current?.getRunSummary(genEntry.runId));
+      }
+      if (cancelledAfterStart) {
         if (adapter.cancel !== undefined) void adapter.cancel(jobId).catch(() => undefined);
         return;
       }
@@ -2982,12 +3596,28 @@ export function AgentPanel({
         ],
       );
       startGenerationPolling(jobId, pendingRequest.request.kind, messageId, startedAt, scope);
-    } catch {
+    } catch (error) {
+      const failedEntry = usageLedgerRef.current?.recordJobDispatch({
+        runId: ledgerRunId,
+        requestId,
+        idempotencyKey: requestId,
+        connectionId: routeInfo.connectionId,
+        routeKind: routeInfo.routeKind,
+        capability: pendingRequest.request.kind,
+        modelId: joyAgentEngineClient?.getStatus()?.modelId ?? 'unknown',
+        estimatedCostUsd: 0,
+        outcome: activeRevocationGuardRef.current?.isRevoked() === true ? 'cancelled' : 'failed',
+      });
+      if (failedEntry !== undefined) {
+        setRunUsageSummary(usageLedgerRef.current?.getRunSummary(failedEntry.runId));
+      }
       if (!stillCurrent()) return;
       appendMessage(
         activeThread.id,
         'assistant',
-        'JOY could not start generation. Nothing was sent to your provider.',
+        error instanceof Error && error.name === 'GENERATION_APPROVAL_UNAVAILABLE'
+          ? error.message
+          : 'JOY could not start generation. Nothing was sent to your provider.',
       );
     }
   }
@@ -3163,7 +3793,32 @@ export function AgentPanel({
       void joyAgentEngineClient?.cancel(sourceRunId);
     }
     if (activeModelRunIdRef.current === sourceRunId) activeModelRunIdRef.current = undefined;
-    if (agentPresenceStore?.getState().runId === sourceRunId) agentPresenceStore.clear();
+    if (presenceBridgeRef.current?.runId === sourceRunId) {
+      presenceBridgeRef.current.emitTerminal({
+        status: 'cancelled',
+        revision: latestSessionRef.current.historyCursorSequence,
+        stepLabel: 'Stopped by local-only policy — returning to Joy Code',
+      });
+      scheduleTrackedHandoff(sourceRunId, 800);
+    } else if (agentPresenceStore?.getState().runId === sourceRunId) {
+      agentPresenceStore.dispatch({
+        protocolVersion: 1,
+        projectId: project.id,
+        runId: sourceRunId,
+        seq: Math.max(0, (agentPresenceStore.getState().seq ?? -1) + 1),
+        at: new Date().toISOString(),
+        revision: latestSessionRef.current.historyCursorSequence,
+        kind: 'cancelled',
+        phase: 'cancelled',
+        targets: [],
+        stepLabel: 'Stopped by local-only policy — returning to Joy Code',
+        operationKind: 'run.cancel',
+        targetSurface: 'composer',
+        autoOpenTarget: false,
+        canStop: false,
+      });
+      scheduleTrackedHandoff(sourceRunId, 800);
+    }
     setAgentPhase('cancelled');
     if (hadPreparedPreview)
       appendFailureRef.current(
@@ -3179,8 +3834,10 @@ export function AgentPanel({
     discardPreparedModelChange,
     joyAgentEngineClient,
     preparedChanges,
+    project.id,
     runController,
     runLifecycle.run,
+    scheduleTrackedHandoff,
     settings.privacyMode,
   ]);
 
@@ -3225,7 +3882,32 @@ export function AgentPanel({
     if (!cancelRecipeInvocation(sourceRunId, display)) cancelRunLifecycle(sourceRunId, display);
     void joyAgentEngineClient?.cancel(sourceRunId);
     if (activeModelRunIdRef.current === sourceRunId) activeModelRunIdRef.current = undefined;
-    if (agentPresenceStore?.getState().runId === sourceRunId) agentPresenceStore.clear();
+    if (presenceBridgeRef.current?.runId === sourceRunId) {
+      presenceBridgeRef.current.emitTerminal({
+        status: 'cancelled',
+        revision: latestSessionRef.current.historyCursorSequence,
+        stepLabel: 'Stopped by policy change — returning to Joy Code',
+      });
+      scheduleTrackedHandoff(sourceRunId, 800);
+    } else if (agentPresenceStore?.getState().runId === sourceRunId) {
+      agentPresenceStore.dispatch({
+        protocolVersion: 1,
+        projectId: project.id,
+        runId: sourceRunId,
+        seq: Math.max(0, (agentPresenceStore.getState().seq ?? -1) + 1),
+        at: new Date().toISOString(),
+        revision: latestSessionRef.current.historyCursorSequence,
+        kind: 'cancelled',
+        phase: 'cancelled',
+        targets: [],
+        stepLabel: 'Stopped by policy change — returning to Joy Code',
+        operationKind: 'run.cancel',
+        targetSurface: 'composer',
+        autoOpenTarget: false,
+        canStop: false,
+      });
+      scheduleTrackedHandoff(sourceRunId, 800);
+    }
     setAgentPhase('cancelled');
     appendFailureRef.current(
       conversationRef.current.id,
@@ -3240,8 +3922,10 @@ export function AgentPanel({
     joyAgentEngineClient,
     modelChangeSetId,
     preparedChanges,
+    project.id,
     runController,
     runLifecycle.run,
+    scheduleTrackedHandoff,
     settings,
   ]);
 
@@ -3273,21 +3957,45 @@ export function AgentPanel({
         throw new JoyAgentTaskError('cancelled', 'Another JOY run already owns the workspace.');
       }
       activeModelRunIdRef.current = runId;
+      activeRevocationGuardRef.current = new AgentRunRevocationGuard({
+        runId,
+        policy: latestSettingsRef.current,
+        context: latestAgentContextRef.current,
+      });
+      const activeTransferGuard = new TransferControlGuard({
+        runId,
+        projectId: latestProjectIdRef.current,
+        allowRemoteTransfer: latestSettingsRef.current.privacyMode !== 'local-only',
+        neverSendFramesToRemoteModel: latestSettingsRef.current.qualityCheck.neverSendFramesToRemoteModel,
+      });
+      activeTransferGuardRef.current = activeTransferGuard;
       setAgentRunId(runId);
       setAgentPhase('connecting');
-      agentPresenceStore?.beginRun(runId, latestSessionRef.current.historyCursorSequence);
-      agentPresenceStore?.dispatch({
-        protocolVersion: 1,
+      clearTrackedPresenceTimers();
+      const briefBridge = createJoyAgentPresenceBridge({
+        projectId: latestProjectIdRef.current,
         runId,
-        seq: 0,
-        at: new Date().toISOString(),
+        store: agentPresenceStore,
+        tracker: liveActivityTrackerRef.current,
+      });
+      presenceBridgeRef.current = briefBridge;
+      briefBridge.begin(
+        latestSessionRef.current.historyCursorSequence,
+        new Date().toISOString(),
+        'Preparing Creative Brief',
+      );
+      briefBridge.emitActivity({
         revision: latestSessionRef.current.historyCursorSequence,
-        kind: 'activity',
         phase: 'connecting',
+        stepLabel: 'Connecting Creative Brief',
+        operationKind: 'brief.start',
+        targetSurface: 'composer',
         targets: [CREATIVE_BRIEF_TARGET],
+        autoOpenTarget: false,
+        canStop: true,
       });
     },
-    [agentPresenceStore, joyAgentEngineClient],
+    [agentPresenceStore, clearTrackedPresenceTimers, joyAgentEngineClient],
   );
   const handleCreativeBriefRunEvent = useCallback(
     (runId: string, event: JoyAgentSafeEvent): void => {
@@ -3301,40 +4009,82 @@ export function AgentPanel({
       )
         return;
       setAgentPhase(event.phase);
-      agentPresenceStore?.dispatch({
-        protocolVersion: 1,
-        runId,
-        seq: event.seq,
-        at: event.at,
-        revision: latestSessionRef.current.historyCursorSequence,
-        kind: event.phase === 'planning' || event.phase === 'previewing' ? 'preview' : 'activity',
-        phase: event.phase,
-        targets: [CREATIVE_BRIEF_TARGET],
-        ...(event.progress === undefined ? {} : { progress: event.progress }),
-      });
+      const bridge = presenceBridgeRef.current;
+      if (bridge?.runId === runId) {
+        bridge.emitActivity({
+          seqHint: event.seq,
+          revision: latestSessionRef.current.historyCursorSequence,
+          phase: event.phase,
+          kind: event.phase === 'planning' || event.phase === 'previewing' ? 'preview' : 'activity',
+          at: event.at,
+          stepLabel: 'Drafting Creative Brief',
+          operationKind: 'brief.progress',
+          targetSurface: 'composer',
+          targets: [CREATIVE_BRIEF_TARGET],
+          autoOpenTarget: false,
+          canStop: true,
+          ...(event.progress === undefined ? {} : { progress: event.progress }),
+        });
+      } else {
+        agentPresenceStore?.dispatch({
+          protocolVersion: 1,
+          projectId: latestProjectIdRef.current,
+          runId,
+          seq: Math.max(event.seq, (agentPresenceStore?.getState().seq ?? -1) + 1),
+          at: event.at,
+          revision: latestSessionRef.current.historyCursorSequence,
+          kind: event.phase === 'planning' || event.phase === 'previewing' ? 'preview' : 'activity',
+          phase: event.phase,
+          targets: [CREATIVE_BRIEF_TARGET],
+          stepLabel: 'Drafting Creative Brief',
+          operationKind: 'brief.progress',
+          targetSurface: 'composer',
+          canStop: true,
+          ...(event.progress === undefined ? {} : { progress: event.progress }),
+        });
+      }
     },
     [agentPresenceStore],
   );
   const handleCreativeBriefRunTerminal = useCallback(
     (runId: string, status: 'completed' | 'failed' | 'cancelled'): void => {
       if (activeModelRunIdRef.current !== runId) return;
-      const current = agentPresenceStore?.getState();
-      const phase = status;
-      agentPresenceStore?.dispatch({
-        protocolVersion: 1,
-        runId,
-        seq: Math.max(0, current?.runId === runId ? current.seq + 1 : 0),
-        at: new Date().toISOString(),
-        revision: latestSessionRef.current.historyCursorSequence,
-        kind: status,
-        phase,
-        targets: [CREATIVE_BRIEF_TARGET],
-      });
+      const bridge = presenceBridgeRef.current;
+      if (bridge?.runId === runId) {
+        bridge.emitTerminal({
+          status,
+          revision: latestSessionRef.current.historyCursorSequence,
+          stepLabel:
+            status === 'completed'
+              ? 'Creative Brief completed'
+              : status === 'cancelled'
+                ? 'Creative Brief stopped'
+                : 'Creative Brief failed',
+          operationKind: `brief.${status}`,
+          targets: [CREATIVE_BRIEF_TARGET],
+        });
+      } else {
+        const current = agentPresenceStore?.getState();
+        agentPresenceStore?.dispatch({
+          protocolVersion: 1,
+          projectId: latestProjectIdRef.current,
+          runId,
+          seq: Math.max(0, current?.runId === runId ? current.seq + 1 : 0),
+          at: new Date().toISOString(),
+          revision: latestSessionRef.current.historyCursorSequence,
+          kind: status,
+          phase: status,
+          targets: [CREATIVE_BRIEF_TARGET],
+          targetSurface: 'composer',
+          canStop: false,
+        });
+      }
+      scheduleTrackedHandoff(runId, 800);
       activeModelRunIdRef.current = undefined;
       setAgentRunId((currentRunId) => (currentRunId === runId ? undefined : currentRunId));
       setAgentPhase(status);
     },
-    [agentPresenceStore],
+    [agentPresenceStore, scheduleTrackedHandoff],
   );
   const runCreativeBriefForPanel = useCallback(
     (requestText: string, options?: CreativeBriefRunOptions): Promise<CreativeBriefV1> => {
@@ -3413,16 +4163,22 @@ export function AgentPanel({
 
   function plan(intent: AgentIntent, threadId: string) {
     const runId = makeJoyCodeId('run');
-    agentPresenceStore?.beginRun(runId, session.historyCursorSequence);
+    agentPresenceStore?.beginRun(runId, session.historyCursorSequence, project.id);
     agentPresenceStore?.dispatch({
       protocolVersion: 1,
+      projectId: project.id,
       runId,
       seq: 0,
       at: new Date().toISOString(),
       revision: session.historyCursorSequence,
       kind: 'activity',
       phase: 'planning',
-      targets: [{ panelId: 'timeline', sectionId: 'timeline' }],
+      targets: targetsForUncommittedJoyCodeActivity(),
+      stepLabel: 'Planning edit in Joy Code',
+      operationKind: 'plan.draft',
+      targetSurface: 'composer',
+      autoOpenTarget: false,
+      canStop: true,
     });
     const baseRevision = session.projectRevisionId;
     const baseProject = project;
@@ -3493,6 +4249,7 @@ export function AgentPanel({
     });
     agentPresenceStore?.dispatch({
       protocolVersion: 1,
+      projectId: project.id,
       runId,
       seq: 1,
       at: new Date().toISOString(),
@@ -3500,6 +4257,11 @@ export function AgentPanel({
       kind: 'approval-required',
       phase: 'awaiting-approval',
       targets: [{ panelId: 'timeline', sectionId: 'timeline' }],
+      stepLabel: 'Awaiting approval in Joy Code',
+      operationKind: 'proposal.awaiting_approval',
+      targetSurface: 'composer',
+      autoOpenTarget: false,
+      canStop: true,
     });
     setLastRun(undefined);
     updateThreadStatus(threadId, 'planning');
@@ -3605,12 +4367,35 @@ export function AgentPanel({
         timeline: session.timelineProject,
         visual: session.visualProject,
       };
+      const mentionResolution = parseAndResolveJoyAgentPromptMentions(
+        body,
+        entityReferenceSource,
+        attachedAssets,
+      );
+      if (mentionResolution.ambiguous.length > 0 || mentionResolution.unresolved.length > 0) {
+        const lines: string[] = [];
+        for (const item of mentionResolution.ambiguous) {
+          const choices = item.candidates
+            .map((candidate) => `${candidate.label} (${candidate.disambiguator})`)
+            .join(', ');
+          lines.push(`Multiple ${item.kind}s match ${item.rawToken}: ${choices}.`);
+        }
+        for (const item of mentionResolution.unresolved) {
+          lines.push(`Could not find ${item.kind} ${item.rawToken} in the current project.`);
+        }
+        appendMessage(threadId, 'assistant', lines.join(' '));
+        return;
+      }
+      const mentionedClipIds = mentionResolution.mentions
+        .filter((mention) => mention.kind === 'clip')
+        .map((mention) => mention.id);
+      const effectiveSelectedClipIds = [...new Set([...selectedClipIds, ...mentionedClipIds])];
       const storedEntityReferences = conversation.recentEntityReferences ?? [];
       // A generic request can naturally contain “it” (for example, “start an
       // edit, then stop it”). Treat pronouns as a constrained follow-up only
       // when this project has an actual durable entity reference to resolve.
       const isReferenceFollowUp =
-        storedEntityReferences.length > 0 && CONVERSATION_REFERENCE_WORD.test(body);
+        storedEntityReferences.length > 0 && isJoyAgentConversationReferenceFollowUp(body);
       const referenceCandidates = CONVERSATION_TITLE_WORD.test(body)
         ? storedEntityReferences.filter((reference) => reference.entityKind === 'visual-text')
         : storedEntityReferences;
@@ -3644,7 +4429,6 @@ export function AgentPanel({
         selectedEntityReference === undefined ? currentEntityReferences : [selectedEntityReference];
       const runId = makeJoyCodeId('run');
       const taskKind = inferJoyAgentTaskKind(body);
-      const taskTarget = targetForJoyAgentTask(taskKind);
       // A prepared preview intentionally keeps its host RPC queue alive until
       // the owner approves or rejects it. A new prompt supersedes that
       // authority, so close the prior queue before changing the active token.
@@ -3656,10 +4440,34 @@ export function AgentPanel({
       discardObservationReview();
       discardPreparedModelChange();
       activeModelRunIdRef.current = runId;
+      activeRevocationGuardRef.current = new AgentRunRevocationGuard({
+        runId,
+        policy: latestSettingsRef.current,
+        context: latestAgentContextRef.current,
+      });
+      const activeTransferGuard = new TransferControlGuard({
+        runId,
+        projectId: latestProjectIdRef.current,
+        allowRemoteTransfer: latestSettingsRef.current.privacyMode !== 'local-only',
+        neverSendFramesToRemoteModel: latestSettingsRef.current.qualityCheck.neverSendFramesToRemoteModel,
+      });
+      activeTransferGuardRef.current = activeTransferGuard;
       setAgentRunId(runId);
       proposalTargetsRef.current.delete(runId);
       agentPreviewStore?.clear();
-      agentPresenceStore?.beginRun(runId, session.historyCursorSequence);
+      clearTrackedPresenceTimers();
+      const presenceBridge = createJoyAgentPresenceBridge({
+        projectId: project.id,
+        runId,
+        store: agentPresenceStore,
+        tracker: liveActivityTrackerRef.current,
+      });
+      presenceBridgeRef.current = presenceBridge;
+      presenceBridge.begin(
+        session.historyCursorSequence,
+        new Date().toISOString(),
+        'Connecting to Joy Code',
+      );
       setThinkingThreadId(threadId);
       setAgentPhase('connecting');
       void (async () => {
@@ -3667,11 +4475,18 @@ export function AgentPanel({
         let lifecycleRun: JoyAgentRunIterator['run'] | undefined;
         let activeObservationRun: JoyAgentRunIterator['run'] | undefined;
         let activeComposerHostLease: JoyAgentComposerHostLease | undefined;
+        let runDispatched = false;
+        let runOutcome: 'succeeded' | 'failed' | 'cancelled' = 'succeeded';
+        const routeInfo = resolveActiveUsageRouteInfo({
+          status: connectionStatus,
+          storage,
+          activeConnectionRoute,
+        });
         try {
           const baseRevision = session.projectRevisionId;
           const contextInput: JoyAgentContextSnapshotInput = buildJoyAgentContextInput({
             session,
-            selectedClipIds,
+            selectedClipIds: effectiveSelectedClipIds,
             playheadUs,
             conversationMessages: conversation.messages.slice(-8).map((message) => ({
               role: message.role,
@@ -4053,7 +4868,14 @@ export function AgentPanel({
             clearAgentPreviewForSourceRun(runId);
             proposalTargetsRef.current.delete(runId);
             activeModelRunIdRef.current = undefined;
-            agentPresenceStore?.clear();
+            presenceBridge.emitTerminal({
+              status: receiptExists ? 'failed' : 'cancelled',
+              revision: latestSessionRef.current.historyCursorSequence,
+              stepLabel: receiptExists
+                ? 'Connection changed while verifying'
+                : 'Run cancelled on connection change',
+            });
+            window.setTimeout(() => agentPresenceStore?.completeHandoff(runId), 800);
             setAgentPhase(receiptExists ? 'failed' : 'cancelled');
             appendMessage(threadId, 'assistant', display);
           };
@@ -4079,50 +4901,55 @@ export function AgentPanel({
                     return requestId;
                   },
                 };
+          const rawHostMethods = createJoyAgentHostRpcMethodsForSnapshot(
+            contextInput,
+            createJoyAgentProposalStagingHandler({
+              runId,
+              baseRevision,
+              contextProjectId: contextInput.projectId,
+              capturedSession: session,
+              latestSessionRef,
+              hasHostAuthority: (rpcRun) =>
+                activeComposerHostLease !== undefined &&
+                activeComposerHostLease.run.runId === rpcRun.runId &&
+                activeComposerHostLease.run.epoch === rpcRun.epoch &&
+                isJoyAgentComposerHostLeaseCurrent(activeComposerHostLease),
+              isRunCurrent: () => activeModelRunIdRef.current === runId,
+              selectedEntityReference,
+              preparedChanges,
+              currentPreparedAuthority,
+              agentPreviewStore,
+              proposalTargetsRef,
+              onStaged: (changeSetId) => {
+                stagedChangeSetId = changeSetId;
+              },
+            }),
+            observationBridge?.tools,
+            observationBridge === undefined
+              ? undefined
+              : async (result) => {
+                  await registerObservationReviewCandidate(
+                    undefined,
+                    observationBridge!,
+                    result.observationId,
+                  );
+                },
+            async () => {
+              const catalog = await getDesktopAssetLibraryCatalog();
+              return catalog.assets.map((asset) => asset as JoyAgentLibraryEntry);
+            },
+            qcAdapter,
+            generationRpcAdapter,
+          );
           const host =
             !structured && generationRpcAdapter === undefined
               ? undefined
               : {
-                  methods: createJoyAgentHostRpcMethodsForSnapshot(
-                    contextInput,
-                    createJoyAgentProposalStagingHandler({
-                      runId,
-                      baseRevision,
-                      contextProjectId: contextInput.projectId,
-                      capturedSession: session,
-                      latestSessionRef,
-                      hasHostAuthority: (rpcRun) =>
-                        activeComposerHostLease !== undefined &&
-                        activeComposerHostLease.run.runId === rpcRun.runId &&
-                        activeComposerHostLease.run.epoch === rpcRun.epoch &&
-                        isJoyAgentComposerHostLeaseCurrent(activeComposerHostLease),
-                      isRunCurrent: () => activeModelRunIdRef.current === runId,
-                      selectedEntityReference,
-                      preparedChanges,
-                      currentPreparedAuthority,
-                      agentPreviewStore,
-                      proposalTargetsRef,
-                      onStaged: (changeSetId) => {
-                        stagedChangeSetId = changeSetId;
-                      },
-                    }),
-                    observationBridge?.tools,
-                    observationBridge === undefined
-                      ? undefined
-                      : async (result) => {
-                          await registerObservationReviewCandidate(
-                            undefined,
-                            observationBridge!,
-                            result.observationId,
-                          );
-                        },
-                    async () => {
-                      const catalog = await getDesktopAssetLibraryCatalog();
-                      return catalog.assets.map((asset) => asset as JoyAgentLibraryEntry);
-                    },
-                    qcAdapter,
-                    generationRpcAdapter,
-                  ),
+                  methods: instrumentJoyAgentHostRpcMethods(rawHostMethods, {
+                    bridge: presenceBridge,
+                    getRevision: () => latestSessionRef.current.historyCursorSequence,
+                    isRunCurrent: () => activeModelRunIdRef.current === runId,
+                  }),
                   ...(structured
                     ? {
                         allowedToolNames: [
@@ -4148,6 +4975,22 @@ export function AgentPanel({
           const contextSnapshot = structured
             ? undefined
             : createJoyAgentContextSnapshot(contextInput);
+          const egressCheck = activeTransferGuard.authorizeAndRecordTransfer({
+            runId,
+            host: routeInfo.host,
+            modality: 'text',
+            payloadKind: 'excerpt',
+            bytes: JSON.stringify(contextSnapshot ?? body).length,
+            assetIds: [],
+            isLocalEndpoint: routeInfo.isLocalEndpoint,
+          });
+          setRunTransferSummary(activeTransferGuard.getSummary());
+          if (!egressCheck.allowed) {
+            throw new Error('Transfer controls blocked outbound request under current privacy policy.');
+          }
+          if (routeInfo.routeKind === 'disabled') {
+            throw new Error('Configured connection route is disabled before run dispatch.');
+          }
           const runIterator = joyAgentEngineClient.startRun(
             {
               runId,
@@ -4160,6 +5003,7 @@ export function AgentPanel({
             host,
             { onConnectionCleared: terminalizeConnectionReset },
           );
+          runDispatched = true;
           lifecycleRun = runIterator.run;
           activeObservationRun = runIterator.run;
           try {
@@ -4178,12 +5022,16 @@ export function AgentPanel({
             // this run synchronously. Late worker events are display-only at
             // best and must not create a new prepared change or clear a newer
             // preview.
-            if (activeModelRunIdRef.current !== runId) continue;
+            if (activeModelRunIdRef.current !== runId) {
+              if (activeRevocationGuardRef.current?.isRevoked() === true) {
+                runOutcome = 'cancelled';
+              }
+              continue;
+            }
             const terminal =
               event.phase === 'completed' ||
               event.phase === 'failed' ||
               event.phase === 'cancelled';
-            let preparedProposalTargets: readonly JoyAgentTarget[] | undefined;
             let preparedChangeArtifact: JoyAgentRunArtifactReference | undefined;
             if (event.proposal !== undefined) {
               const prepared = preparedChanges.getView(event.proposal.changeSetId);
@@ -4206,7 +5054,6 @@ export function AgentPanel({
                 id: prepared.changeSetId,
                 version: event.seq,
               };
-              preparedProposalTargets = proposalTargetsRef.current.get(prepared.planId);
               setPreparedModelChange(prepared.changeSetId);
               appendMessage(
                 threadId,
@@ -4214,7 +5061,6 @@ export function AgentPanel({
                 `${event.proposal.summary} (${event.proposal.operationCount} bounded operation${event.proposal.operationCount === 1 ? '' : 's'}) is ready for JOY validation.`,
               );
             }
-            const proposalTargets = preparedProposalTargets;
             const lifecycleErrorCode = runErrorCodeForAgentError(event.errorCode);
             const expectedPreviewBundleRunId = `${runId}.epoch-${event.runEpoch}`;
             const stagedPreviewBundle = agentPreviewStore?.getBundle();
@@ -4266,10 +5112,14 @@ export function AgentPanel({
                 ...(lifecycleErrorCode === undefined ? {} : { errorCode: lifecycleErrorCode }),
               });
             }
+            const stagedPlanTargets = proposalTargetsRef.current.get(expectedPreviewBundleRunId);
+            const approvalTargets = stagedPlanTargets ?? targetsForUncommittedJoyCodeActivity();
+            const presenceSeq = presenceBridge.nextSeq(event.seq);
             const presenceEvent: JoyAgentPresenceEvent = {
               protocolVersion: 1,
+              projectId: project.id,
               runId,
-              seq: event.seq,
+              seq: presenceSeq,
               at: event.at,
               revision: session.historyCursorSequence,
               kind: terminal
@@ -4282,14 +5132,28 @@ export function AgentPanel({
               phase: event.phase,
               ...(event.errorCode === undefined ? {} : { errorCode: event.errorCode }),
               targets:
-                proposalTargets ??
-                (event.phase === 'previewing' || event.phase === 'awaiting-approval'
-                  ? [
-                      { panelId: 'agent', sectionId: 'composer' },
-                      taskTarget,
-                      { panelId: 'timeline', sectionId: 'timeline' },
-                    ]
-                  : [{ panelId: 'agent', sectionId: 'composer' }, taskTarget]),
+                event.phase === 'awaiting-approval'
+                  ? approvalTargets
+                  : targetsForUncommittedJoyCodeActivity(),
+              stepLabel:
+                event.phase === 'awaiting-approval'
+                  ? 'Awaiting approval in Joy Code'
+                  : event.phase === 'completed'
+                    ? 'Completed edits — returning to Joy Code'
+                    : event.phase === 'cancelled'
+                      ? 'Stopped run — returning to Joy Code'
+                      : event.phase === 'failed'
+                        ? 'Run failed — returning to Joy Code'
+                        : 'Thinking in Joy Code',
+              operationKind:
+                event.phase === 'awaiting-approval'
+                  ? 'proposal.awaiting_approval'
+                  : terminal
+                    ? `run.${event.phase}`
+                    : `run.${event.phase}`,
+              targetSurface: 'composer',
+              autoOpenTarget: false,
+              canStop: !terminal && event.phase !== 'awaiting-approval',
               ...(event.proposal === undefined
                 ? {}
                 : {
@@ -4302,6 +5166,15 @@ export function AgentPanel({
             };
             if (event.phase === 'awaiting-approval') {
               if (awaitingPreviewRender) {
+                presenceBridge.emitPreviewRender({
+                  revision: session.historyCursorSequence,
+                  at: event.at,
+                  preview: {
+                    revision: session.historyCursorSequence,
+                    summaryCode: 'joy-agent-proposal',
+                    targetCount: event.proposal?.operationCount ?? 1,
+                  },
+                });
                 deferredPreviewApprovalRef.current = {
                   run: runIterator.run,
                   threadId,
@@ -4325,8 +5198,14 @@ export function AgentPanel({
             // compiler has accepted the proposal. This keeps the activity
             // rail truthful when provider validation succeeds but a local
             // adapter rejects the draft.
-            if (!awaitingPreviewRender) agentPresenceStore?.dispatch(presenceEvent);
+            if (!awaitingPreviewRender) {
+              agentPresenceStore?.dispatch(presenceEvent);
+              if (terminal) {
+                window.setTimeout(() => agentPresenceStore?.completeHandoff(runId), 800);
+              }
+            }
             if (event.phase === 'completed') {
+              runOutcome = 'succeeded';
               activeModelRunIdRef.current = undefined;
               const generationHandoff = generationHandoffFromResult(event.result);
               const pendingGeneration =
@@ -4337,7 +5216,13 @@ export function AgentPanel({
                 pendingGeneration !== undefined &&
                 pendingGeneration.request.kind === generationHandoff?.mediaKind
               ) {
-                setGenerationCostRequest(pendingGeneration);
+                const unavailableReason = generationAdapterRef.current?.unavailableReason;
+                if (unavailableReason === undefined) {
+                  setGenerationCostRequest(pendingGeneration);
+                } else {
+                  pendingGenerationRequestsRef.current.delete(pendingGeneration.requestId);
+                  appendMessage(threadId, 'assistant', unavailableReason);
+                }
               }
               const resultText = boundedAgentResultText(event.result);
               if (pendingGeneration === undefined) {
@@ -4352,6 +5237,7 @@ export function AgentPanel({
               }
             }
             if (event.phase === 'failed') {
+              runOutcome = 'failed';
               // The run error code picks the entry; an unknown or missing code gets the generic one.
               // The engine's own text is never shown: it can carry paths or provider payloads.
               const failureCode = runErrorCodeForAgentError(event.errorCode);
@@ -4362,6 +5248,7 @@ export function AgentPanel({
                 failedPrompt,
               );
             }
+            if (event.phase === 'cancelled') runOutcome = 'cancelled';
             if (event.phase === 'cancelled')
               appendMessage(threadId, 'assistant', 'JOY run cancelled. No edits were applied.');
             if (event.phase === 'failed' || event.phase === 'cancelled') {
@@ -4375,6 +5262,11 @@ export function AgentPanel({
             }
           }
         } catch (error) {
+          runOutcome =
+            activeRevocationGuardRef.current?.isRevoked() === true ||
+            activeModelRunIdRef.current !== runId
+              ? 'cancelled'
+              : 'failed';
           if (activeModelRunIdRef.current !== runId) return;
           revokeActiveComposerHostLease(runId);
           revokeStagedChange();
@@ -4387,18 +5279,16 @@ export function AgentPanel({
               display: 'JOY run failed safely.',
             });
           activeModelRunIdRef.current = undefined;
-          agentPresenceStore?.dispatch({
-            protocolVersion: 1,
-            runId,
-            seq: Math.max(0, (agentPresenceStore?.getState().seq ?? -1) + 1),
-            at: new Date().toISOString(),
+          presenceBridge.emitTerminal({
+            status: 'failed',
             revision: session.historyCursorSequence,
-            kind: 'failed',
-            phase: 'failed',
+            at: new Date().toISOString(),
+            stepLabel: 'Run failed — returning to Joy Code',
             targets: proposalTargetsRef.current.get(runId) ?? [
               { panelId: 'agent', sectionId: 'composer' },
             ],
           });
+          scheduleTrackedHandoff(runId, 800);
           appendFailure(
             threadId,
             joyCodeKeyForThrown(error),
@@ -4407,6 +5297,22 @@ export function AgentPanel({
           );
           setAgentPhase('failed');
         } finally {
+          if (runDispatched) {
+            const finalOutcome =
+              activeRevocationGuardRef.current?.isRevoked() === true ? 'cancelled' : runOutcome;
+            usageLedgerRef.current?.recordJobDispatch({
+              runId,
+              requestId: `${runId}-run`,
+              idempotencyKey: runId,
+              connectionId: routeInfo.connectionId,
+              routeKind: routeInfo.routeKind,
+              capability: taskKind,
+              modelId: connectionStatus.modelId,
+              estimatedCostUsd: 0,
+              outcome: finalOutcome,
+            });
+            setRunUsageSummary(usageLedgerRef.current?.getRunSummary(runId));
+          }
           if (activeComposerHostLease !== undefined) {
             revokeJoyAgentComposerHostLease(activeComposerHostLease);
             if (activeComposerHostLeaseRef.current === activeComposerHostLease)
@@ -4452,8 +5358,52 @@ export function AgentPanel({
     });
     appendMessage(pending.threadId, 'assistant', 'Rejected. No timeline changes were applied.');
     updateThreadStatus(pending.threadId, 'draft');
+    const rejectedRunId = pending.runId;
     setPending(undefined);
-    clearAgentPreviewForSourceRun(pending.runId);
+    clearAgentPreviewForSourceRun(rejectedRunId);
+    dispatchTerminalPresence(rejectedRunId, 'cancelled', 'Rejected proposal — returning to Joy Code');
+  }
+
+  function dispatchTerminalPresence(
+    targetRunId: string,
+    status: 'cancelled' | 'failed',
+    stepLabel: string,
+  ) {
+    if (presenceBridgeRef.current?.runId === targetRunId) {
+      presenceBridgeRef.current.emitTerminal({
+        status,
+        revision: session.historyCursorSequence,
+        stepLabel,
+      });
+    } else if (agentPresenceStore?.getState().runId === targetRunId) {
+      agentPresenceStore.dispatch({
+        protocolVersion: 1,
+        projectId: project.id,
+        runId: targetRunId,
+        seq: Math.max(0, (agentPresenceStore.getState().seq ?? -1) + 1),
+        at: new Date().toISOString(),
+        revision: session.historyCursorSequence,
+        kind: status,
+        phase: status,
+        targets: [],
+        stepLabel,
+        operationKind: status === 'cancelled' ? 'run.cancel' : 'run.fail',
+        targetSurface: 'composer',
+        autoOpenTarget: false,
+        canStop: false,
+      });
+    } else {
+      agentPresenceStore?.clear();
+    }
+    scheduleTrackedHandoff(targetRunId, 800);
+  }
+
+  function dispatchStopPresence(stoppedRunId: string) {
+    dispatchTerminalPresence(
+      stoppedRunId,
+      'cancelled',
+      'Stopped Joy Code run — returning to composer',
+    );
   }
 
   function stopActiveRun(
@@ -4461,6 +5411,13 @@ export function AgentPanel({
     source: 'agent-menu-stop' | 'composer-stop' = 'composer-stop',
   ) {
     if (!isExpectedJoyAgentRun(expectedRunId, pending?.runId ?? activeRunId)) return;
+    if (activeRevocationGuardRef.current?.runId === expectedRunId) {
+      revokeActiveAgentRunPolicy(activeRevocationGuardRef.current, 'stop-pressed');
+    }
+    if (activeTransferGuardRef.current?.runId === expectedRunId) {
+      activeTransferGuardRef.current.revokeConsent('User pressed Stop');
+      setRunTransferSummary(activeTransferGuardRef.current.getSummary());
+    }
     const current = runController.getSnapshot().run;
     if (
       nativeApprovalRequired &&
@@ -4482,7 +5439,7 @@ export function AgentPanel({
       updateThreadStatus(pending.threadId, 'draft');
       setPending(undefined);
       clearAgentPreviewForSourceRun(pending.runId);
-      agentPresenceStore?.clear();
+      dispatchStopPresence(pending.runId);
       setAgentPhase('cancelled');
       return;
     }
@@ -4497,7 +5454,7 @@ export function AgentPanel({
     discardPreparedModelChange(expectedRunId);
     setAgentPhase('cancelled');
     clearAgentPreviewForSourceRun(expectedRunId);
-    agentPresenceStore?.clear();
+    dispatchStopPresence(expectedRunId);
   }
 
   async function runRecipe(skillId: string): Promise<void> {
@@ -4534,6 +5491,19 @@ export function AgentPanel({
     recipeRunScopeRef.current = scope;
     recipeStagedChangeSetRef.current = undefined;
     activeModelRunIdRef.current = scope.runId;
+    clearTrackedPresenceTimers();
+    const recipeBridge = createJoyAgentPresenceBridge({
+      projectId: project.id,
+      runId: scope.runId,
+      store: agentPresenceStore,
+      tracker: liveActivityTrackerRef.current,
+    });
+    presenceBridgeRef.current = recipeBridge;
+    recipeBridge.begin(
+      session.historyCursorSequence,
+      new Date().toISOString(),
+      `Running recipe — ${entry.skill.title}`,
+    );
     setRecipeRunningId(skillId);
     setAgentPhase('connecting');
     // The "Run recipe" message is added only when the run really starts (its
@@ -4553,7 +5523,19 @@ export function AgentPanel({
         onEvent: (checkpoint) => {
           if (recipeRunScopeRef.current?.runId !== scope.runId) return;
           runAnnouncer.observe(checkpoint);
-          if (checkpoint.state === 'started') setAgentPhase('planning');
+          if (checkpoint.state === 'started') {
+            setAgentPhase('planning');
+            recipeBridge.emitActivity({
+              revision: latestSessionRef.current.historyCursorSequence,
+              phase: 'planning',
+              stepLabel: `Preparing recipe — ${entry.skill.title}`,
+              operationKind: 'recipe.plan',
+              targetSurface: 'composer',
+              targets: targetsForUncommittedJoyCodeActivity(),
+              autoOpenTarget: false,
+              canStop: true,
+            });
+          }
         },
       });
       if (recipeRunScopeRef.current?.runId !== scope.runId) return;
@@ -4561,6 +5543,7 @@ export function AgentPanel({
         appendFailure(threadId, 'recipe-unavailable');
         cancelRunLifecycle(scope.runId, 'Recipe unavailable.');
         setAgentPhase('cancelled');
+        dispatchTerminalPresence(scope.runId, 'cancelled', 'Recipe unavailable — returning to Joy Code');
         if (activeModelRunIdRef.current === scope.runId) activeModelRunIdRef.current = undefined;
         return;
       }
@@ -4573,6 +5556,7 @@ export function AgentPanel({
         );
         cancelRunLifecycle(scope.runId, 'Recipe blocked.');
         setAgentPhase('failed');
+        dispatchTerminalPresence(scope.runId, 'failed', 'Recipe blocked — returning to Joy Code');
         if (activeModelRunIdRef.current === scope.runId) activeModelRunIdRef.current = undefined;
         return;
       }
@@ -4589,6 +5573,7 @@ export function AgentPanel({
           appendFailure(threadId, 'stale-authority', 'stale-authority', failedRecipe);
           cancelRunLifecycle(scope.runId, 'Recipe preview authority lost.');
           setAgentPhase('failed');
+          dispatchTerminalPresence(scope.runId, 'failed', 'Recipe preview lost — returning to Joy Code');
           if (activeModelRunIdRef.current === scope.runId) activeModelRunIdRef.current = undefined;
           return;
         }
@@ -4603,6 +5588,19 @@ export function AgentPanel({
         });
         setPreparedModelChange(prepared.changeSetId);
         setAgentPhase('awaiting-approval');
+        recipeBridge.emitActivity({
+          revision: latestSessionRef.current.historyCursorSequence,
+          phase: 'awaiting-approval',
+          kind: 'approval-required',
+          stepLabel: 'Awaiting approval in Joy Code',
+          operationKind: 'proposal.awaiting_approval',
+          targetSurface: 'composer',
+          targets:
+            proposalTargetsRef.current.get(prepared.planId) ??
+            targetsForUncommittedJoyCodeActivity(),
+          autoOpenTarget: false,
+          canStop: false,
+        });
         appendMessage(
           threadId,
           'assistant',
@@ -4613,12 +5611,20 @@ export function AgentPanel({
       appendMessage(threadId, 'assistant', `“${result.skill.title}” completed.\n${artifactLines}`);
       acceptRunLifecycle(lifecycleRun, 'completed', { display: 'Recipe completed.' });
       setAgentPhase('completed');
+      recipeBridge.emitTerminal({
+        status: 'completed',
+        revision: latestSessionRef.current.historyCursorSequence,
+        stepLabel: `Recipe “${result.skill.title}” completed`,
+        operationKind: 'recipe.complete',
+      });
+      scheduleTrackedHandoff(scope.runId, 800);
       if (activeModelRunIdRef.current === scope.runId) activeModelRunIdRef.current = undefined;
     } catch (error) {
       if (recipeRunScopeRef.current?.runId !== scope.runId) return;
       appendFailure(threadId, joyCodeKeyForThrown(error), joyCodeCodeOfThrown(error), failedRecipe);
       cancelRunLifecycle(scope.runId, 'Recipe run failed.');
       setAgentPhase('failed');
+      dispatchTerminalPresence(scope.runId, 'failed', 'Recipe run failed — returning to Joy Code');
       if (activeModelRunIdRef.current === scope.runId) activeModelRunIdRef.current = undefined;
     } finally {
       if (recipeInvocationRef.current?.scope.runId === scope.runId) {
@@ -4702,6 +5708,29 @@ export function AgentPanel({
     recipeRunScopeRef.current = scope;
     recipeStagedChangeSetRef.current = undefined;
     activeModelRunIdRef.current = scope.runId;
+    clearTrackedPresenceTimers();
+    const lookBridge = createJoyAgentPresenceBridge({
+      projectId: project.id,
+      runId: scope.runId,
+      store: agentPresenceStore,
+      tracker: liveActivityTrackerRef.current,
+    });
+    presenceBridgeRef.current = lookBridge;
+    lookBridge.begin(
+      session.historyCursorSequence,
+      new Date().toISOString(),
+      `Preparing Look — ${definition.title}`,
+    );
+    lookBridge.emitActivity({
+      revision: session.historyCursorSequence,
+      phase: 'planning',
+      stepLabel: `Staging Look — ${definition.title}`,
+      operationKind: 'look.prepare',
+      targetSurface: 'composer',
+      targets: targetsForUncommittedJoyCodeActivity(),
+      autoOpenTarget: false,
+      canStop: true,
+    });
     setLookRunningId(definition.id);
     setAgentPhase('planning');
     appendMessage(threadId, 'user', `${verb} Look — ${definition.title}`);
@@ -4722,12 +5751,14 @@ export function AgentPanel({
         lookController.signal.throwIfAborted();
         if (!isRecipeAuthorityCurrent(scope)) {
           cancelRecipeInvocation(scope.runId, 'Look audio authority changed.');
+          dispatchTerminalPresence(scope.runId, 'cancelled', 'Look authority changed — returning to Joy Code');
           return;
         }
         if (loaded.kind !== 'ready') {
           appendFailure(threadId, 'audio-not-prepared', 'AUDIO_PREPARE_FAILED', failedLook);
           cancelRecipeInvocation(scope.runId, 'Look audio was not prepared.');
           setAgentPhase('failed');
+          dispatchTerminalPresence(scope.runId, 'failed', 'Look audio failed — returning to Joy Code');
           return;
         }
         const baked = bakeLookFromAudio({
@@ -4742,6 +5773,7 @@ export function AgentPanel({
           appendFailure(threadId, 'look-no-operations', 'NO_AUDIO_BINDING', failedLook);
           cancelRecipeInvocation(scope.runId, 'Look audio has no driven binding.');
           setAgentPhase('failed');
+          dispatchTerminalPresence(scope.runId, 'failed', 'Look binding failed — returning to Joy Code');
           return;
         }
         preparedCompileInput = { ...lookCompileInput, audioBakes: baked.audioBakes };
@@ -4794,6 +5826,7 @@ export function AgentPanel({
         );
         cancelRecipeInvocation(scope.runId, 'Look blocked.');
         setAgentPhase('failed');
+        dispatchTerminalPresence(scope.runId, 'failed', 'Look blocked — returning to Joy Code');
         if (activeModelRunIdRef.current === scope.runId) activeModelRunIdRef.current = undefined;
         return;
       }
@@ -4803,6 +5836,7 @@ export function AgentPanel({
         appendFailure(threadId, 'stale-authority', 'stale-authority', failedLook);
         cancelRecipeInvocation(scope.runId, 'Look preview authority lost.');
         setAgentPhase('failed');
+        dispatchTerminalPresence(scope.runId, 'failed', 'Look preview lost — returning to Joy Code');
         if (activeModelRunIdRef.current === scope.runId) activeModelRunIdRef.current = undefined;
         return;
       }
@@ -4816,6 +5850,19 @@ export function AgentPanel({
       });
       setPreparedModelChange(prepared.changeSetId);
       setAgentPhase('awaiting-approval');
+      lookBridge.emitActivity({
+        revision: latestSessionRef.current.historyCursorSequence,
+        phase: 'awaiting-approval',
+        kind: 'approval-required',
+        stepLabel: 'Awaiting approval in Joy Code',
+        operationKind: 'proposal.awaiting_approval',
+        targetSurface: 'composer',
+        targets:
+          proposalTargetsRef.current.get(prepared.planId) ??
+          targetsForUncommittedJoyCodeActivity(),
+        autoOpenTarget: false,
+        canStop: false,
+      });
       appendMessage(
         threadId,
         'assistant',
@@ -4826,6 +5873,7 @@ export function AgentPanel({
       appendFailure(threadId, joyCodeKeyForThrown(error), joyCodeCodeOfThrown(error), failedLook);
       cancelRecipeInvocation(scope.runId, 'Look run failed.');
       setAgentPhase('failed');
+      dispatchTerminalPresence(scope.runId, 'failed', 'Look run failed — returning to Joy Code');
       if (activeModelRunIdRef.current === scope.runId) activeModelRunIdRef.current = undefined;
     } finally {
       setLookRunningId((current) => (current === definition.id ? undefined : current));
@@ -4891,6 +5939,19 @@ export function AgentPanel({
     recipeRunScopeRef.current = scope;
     recipeStagedChangeSetRef.current = undefined;
     activeModelRunIdRef.current = scope.runId;
+    clearTrackedPresenceTimers();
+    const agentLookBridge = createJoyAgentPresenceBridge({
+      projectId: project.id,
+      runId: scope.runId,
+      store: agentPresenceStore,
+      tracker: liveActivityTrackerRef.current,
+    });
+    presenceBridgeRef.current = agentLookBridge;
+    agentLookBridge.begin(
+      session.historyCursorSequence,
+      new Date().toISOString(),
+      'Connecting Look assistant',
+    );
     setLookRunningId(AGENT_LOOK_RUN_ID);
     setAgentPhase('connecting');
     appendMessage(threadId, 'user', `Look — ${trimmed}`);
@@ -4933,7 +5994,19 @@ export function AgentPanel({
           scope,
           prompt: trimmed,
           signal: lookController.signal,
-          onRunStart: () => setAgentPhase('planning'),
+          onRunStart: () => {
+            setAgentPhase('planning');
+            agentLookBridge.emitActivity({
+              revision: latestSessionRef.current.historyCursorSequence,
+              phase: 'planning',
+              stepLabel: 'Planning Look adjustments',
+              operationKind: 'look.plan',
+              targetSurface: 'composer',
+              targets: targetsForUncommittedJoyCodeActivity(),
+              autoOpenTarget: false,
+              canStop: true,
+            });
+          },
         },
       );
       if (recipeRunScopeRef.current?.runId !== scope.runId) return;
@@ -4942,6 +6015,7 @@ export function AgentPanel({
         appendFailure(threadId, joyCodeKeyForRunError(result.code), result.code, failedAgentLook);
         cancelRecipeInvocation(scope.runId, 'Look request failed.');
         setAgentPhase('failed');
+        dispatchTerminalPresence(scope.runId, 'failed', 'Look request failed — returning to Joy Code');
         if (activeModelRunIdRef.current === scope.runId) activeModelRunIdRef.current = undefined;
         return;
       }
@@ -4949,6 +6023,13 @@ export function AgentPanel({
         appendMessage(threadId, 'assistant', result.text);
         acceptRunLifecycle(lifecycleRun, 'completed', { display: 'Look request completed.' });
         setAgentPhase('completed');
+        agentLookBridge.emitTerminal({
+          status: 'completed',
+          revision: latestSessionRef.current.historyCursorSequence,
+          stepLabel: 'Look request completed',
+          operationKind: 'look.answer',
+        });
+        scheduleTrackedHandoff(scope.runId, 800);
         if (activeModelRunIdRef.current === scope.runId) activeModelRunIdRef.current = undefined;
         return;
       }
@@ -4958,6 +6039,7 @@ export function AgentPanel({
         appendFailure(threadId, 'stale-authority', 'stale-authority', failedAgentLook);
         cancelRecipeInvocation(scope.runId, 'Look preview authority lost.');
         setAgentPhase('failed');
+        dispatchTerminalPresence(scope.runId, 'failed', 'Look preview lost — returning to Joy Code');
         if (activeModelRunIdRef.current === scope.runId) activeModelRunIdRef.current = undefined;
         return;
       }
@@ -4970,6 +6052,19 @@ export function AgentPanel({
       });
       setPreparedModelChange(prepared.changeSetId);
       setAgentPhase('awaiting-approval');
+      agentLookBridge.emitActivity({
+        revision: latestSessionRef.current.historyCursorSequence,
+        phase: 'awaiting-approval',
+        kind: 'approval-required',
+        stepLabel: 'Awaiting approval in Joy Code',
+        operationKind: 'proposal.awaiting_approval',
+        targetSurface: 'composer',
+        targets:
+          proposalTargetsRef.current.get(prepared.planId) ??
+          targetsForUncommittedJoyCodeActivity(),
+        autoOpenTarget: false,
+        canStop: false,
+      });
       // Name the affected Look instance id(s) in the thread so a follow-up agent
       // turn ("now soften the entrance") can target them via conversation
       // context without the raw ids being exposed through the Worker boundary.
@@ -4993,6 +6088,7 @@ export function AgentPanel({
       );
       cancelRecipeInvocation(scope.runId, 'Look run failed.');
       setAgentPhase('failed');
+      dispatchTerminalPresence(scope.runId, 'failed', 'Look run failed — returning to Joy Code');
       if (activeModelRunIdRef.current === scope.runId) activeModelRunIdRef.current = undefined;
     } finally {
       setLookRunningId((current) => (current === AGENT_LOOK_RUN_ID ? undefined : current));
@@ -5022,14 +6118,105 @@ export function AgentPanel({
     }
     setAgentPhase('cancelled');
     appendMessage(activeThread.id, 'assistant', 'JOY preview rejected. No edits were applied.');
-    agentPresenceStore?.clear();
+    dispatchStopPresence(sourceRunId);
   }
 
-  async function applyModelDraft() {
+  useEffect(() => {
+    if (
+      !canApproveModelDraft ||
+      modelView === undefined ||
+      latestSettingsRef.current.executionMode !== 'full-auto-limited'
+    ) {
+      return;
+    }
+    if (autoAppliedChangeSetRef.current === modelView.changeSetId) return;
+    const isReversibleLocal =
+      modelView.externalEffects.length === 0 &&
+      modelView.consentScopes.every((scope) => scope === 'local-project-write');
+    const decision = approvalEngine.evaluateStep(
+      {
+        id: modelView.changeSetId,
+        description: 'Auto-apply eligible reversible project edit',
+        mode: 'command',
+        tool: 'apply_prepared_edit',
+        arguments: { changeSetId: modelView.changeSetId, planId: modelView.planId },
+        dependsOn: [],
+        expectedChange: modelView.groups.map((group) => group.summary).join('; '),
+        preconditions: [],
+        requiresConfirmation: !isReversibleLocal,
+      },
+      agentContext,
+      {
+        capabilities:
+          modelView.externalEffects.length > 0
+            ? ['timeline.write', 'provider.spend']
+            : ['timeline.write'],
+        isReversible: isReversibleLocal,
+      },
+    );
+    if (decision.decision !== 'auto-approved') return;
+    const sourceRunId = sourceRunIdForPreparedPlan(modelView.planId);
+    if (
+      activeRevocationGuardRef.current?.runId === sourceRunId &&
+      activeRevocationGuardRef.current.isRevoked(['timeline.write'])
+    ) {
+      return;
+    }
+    autoAppliedChangeSetRef.current = modelView.changeSetId;
+    void applyModelDraft({ autoApprovedByPolicy: true });
+  });
+
+  async function applyModelDraft(options?: { readonly autoApprovedByPolicy?: boolean }) {
     const changeSetId = modelChangeSetIdRef.current;
     const prepared = changeSetId === undefined ? undefined : preparedChanges.getView(changeSetId);
     if (changeSetId === undefined || prepared === undefined || !canApproveModelDraft) return;
+    const previewDraftForCard = preparedChanges.getPreviewDraft(changeSetId);
+    const beforeTimelineForCard = session.timelineProject;
+    const beforeVisualForCard = session.visualProject;
+    const beforeRevisionForCard = String(session.projectRevisionId);
     const sourceRunId = sourceRunIdForPreparedPlan(prepared.planId);
+    const activeGuard =
+      activeRevocationGuardRef.current?.runId === sourceRunId
+        ? activeRevocationGuardRef.current
+        : undefined;
+    if (activeGuard !== undefined && activeGuard.isRevoked(['timeline.write'])) {
+      cancelRunLifecycle(sourceRunId, 'JOY run was revoked before applying edits.');
+      setAgentPhase('cancelled');
+      return;
+    }
+    const isReversibleLocal =
+      prepared.externalEffects.length === 0 &&
+      prepared.consentScopes.every((scope) => scope === 'local-project-write');
+    const draftStep = {
+      id: prepared.changeSetId,
+      description: 'Apply prepared project edit',
+      mode: 'command' as const,
+      tool: 'apply_prepared_edit',
+      arguments: { changeSetId: prepared.changeSetId, planId: prepared.planId },
+      dependsOn: [],
+      expectedChange: prepared.groups.map((group) => group.summary).join('; '),
+      preconditions: [],
+      requiresConfirmation: !isReversibleLocal,
+    };
+    const draftScope = {
+      capabilities:
+        prepared.externalEffects.length > 0
+          ? (['timeline.write', 'provider.spend'] as const)
+          : (['timeline.write'] as const),
+      isReversible: isReversibleLocal,
+    };
+    const approvalDecision = approvalEngine.evaluateStep(draftStep, agentContext, draftScope);
+    if (approvalDecision.decision === 'blocked') {
+      appendMessage(
+        activeThread.id,
+        'assistant',
+        'Current safety policy blocks applying this edit.',
+      );
+      return;
+    }
+    if (options?.autoApprovedByPolicy === true && approvalDecision.decision !== 'auto-approved') {
+      return;
+    }
     const lifecycleRecord = runController.getSnapshot().run;
     const lifecycleRun =
       lifecycleRecord?.scope.runId === sourceRunId && lifecycleRecord.state === 'awaiting-approval'
@@ -5055,6 +6242,77 @@ export function AgentPanel({
       return;
     }
     setAgentPhase('applying');
+    const approvedTargets = (proposalTargetsRef.current.get(prepared.planId) ?? []).filter(
+      (target) => target.panelId !== 'agent',
+    );
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const stepDelayMs = reducedMotion ? 0 : 180;
+    const waitCancelableStep = (ms: number): Promise<boolean> =>
+      new Promise((resolve) => {
+        const timerId = window.setTimeout(() => {
+          handoffTimersRef.current.delete(timerId);
+          resolve(
+            latestProjectIdRef.current === project.id &&
+              activeGuard?.isRevoked(['timeline.write']) !== true,
+          );
+        }, ms);
+        handoffTimersRef.current.add(timerId);
+      });
+    for (let index = 0; index < approvedTargets.length; index += 1) {
+      if (
+        latestProjectIdRef.current !== project.id ||
+        activeGuard?.isRevoked(['timeline.write']) === true
+      ) {
+        releaseApprovedWrite?.();
+        cancelRunLifecycle(sourceRunId, 'JOY run was revoked before applying edits.');
+        setAgentPhase('cancelled');
+        dispatchTerminalPresence(sourceRunId, 'cancelled', 'Run revoked — returning to Joy Code');
+        return;
+      }
+      const target = approvedTargets[index]!;
+      const surface = semanticSurfaceForTarget(target);
+      const stepLabel = `Applying approved edits in ${semanticSurfaceSpec(surface).label}`;
+      if (presenceBridgeRef.current?.runId === sourceRunId) {
+        presenceBridgeRef.current.emitActivity({
+          revision: session.historyCursorSequence,
+          phase: 'applying',
+          stepLabel,
+          operationKind: 'prepared.apply',
+          targetSurface: surface,
+          targets: [target],
+          autoOpenTarget: true,
+          canStop: true,
+        });
+      } else {
+        agentPresenceStore?.dispatch({
+          protocolVersion: 1,
+          projectId: project.id,
+          runId: sourceRunId,
+          seq: Math.max(0, (agentPresenceStore?.getState().seq ?? -1) + 1),
+          at: new Date().toISOString(),
+          revision: session.historyCursorSequence,
+          kind: 'activity',
+          phase: 'applying',
+          targets: [target],
+          stepLabel,
+          operationKind: 'prepared.apply',
+          targetSurface: surface,
+          autoOpenTarget: true,
+          canStop: true,
+        });
+      }
+      const stillActive = await waitCancelableStep(stepDelayMs);
+      if (!stillActive) {
+        releaseApprovedWrite?.();
+        cancelRunLifecycle(sourceRunId, 'JOY run was cancelled while stepping targets.');
+        setAgentPhase('cancelled');
+        dispatchTerminalPresence(sourceRunId, 'cancelled', 'Run cancelled — returning to Joy Code');
+        return;
+      }
+    }
     let outcome: PreparedJoyCodeApplyOutcome;
     try {
       const authority = currentPreparedAuthority(prepared.hostRunId);
@@ -5077,7 +6335,8 @@ export function AgentPanel({
         const canDispatch = () =>
           isRunCurrent() &&
           session.projectRevisionId === authority.revision &&
-          canonicalJson(latestSettingsRef.current) === policy;
+          canonicalJson(latestSettingsRef.current) === policy &&
+          !(activeGuard?.isRevoked(['timeline.write']) === true);
         const recordNativeOutcome = (display: string) => {
           if (!isRunCurrent()) return;
           acceptRunLifecycle(lifecycleRun, 'failed', { display });
@@ -5088,55 +6347,76 @@ export function AgentPanel({
           setAgentPhase('failed');
           appendMessage(activeThread.id, 'assistant', display);
         };
-        const { commitApprovedJoyCodeNativeEdit } =
-          await import('./joy-code-native-edit-coordinator.js');
-        if (!canDispatch()) {
-          recordNativeOutcome('The active review changed. Review a fresh preview before applying.');
-          return;
-        }
-        const approval = preparedChanges.approve(prepared.changeSetId, authority);
-        const committed = await commitApprovedJoyCodeNativeEdit({
-          runner: modelRunnerRef.current,
-          session,
-          preparedChanges,
-          approval,
-          authority,
-          nativeProjectId: nativeApproval.catalogProjectId,
-          nativeBaseRevision: nativeApprovalBase.nativeRevision,
-          isCurrent: canDispatch,
-          assertNativeBinding: (source, native, bundle) =>
-            host.assertNativeBinding(source, native, bundle),
-          submit: (request) => host.submit(request, canDispatch),
-          confirmCurrentNativeHead: (receipt) => host.confirmCurrentNativeHead(receipt),
-          onBrowserProjected: (revision) => {
-            if (!isRunCurrent() || session.projectRevisionId !== revision) return;
-            projectedApprovalRef.current = { changeSetId, revision };
-            sessionScopeRef.current = { projectId: project.id, session, revision };
-          },
-        });
-        if (committed.kind === 'applied') {
-          const accepted = await nativeApproval.acceptProjectedHead(
-            committed.request.bundle,
-            committed.receipt.resultingRevision,
-          );
-          if (!accepted || session.projectRevisionId !== committed.browser.revisionId) {
-            recordNativeOutcome(
-              `The approved edit was saved as revision ${committed.receipt.resultingRevision}. Reopen the project to recover the updated draft.`,
-            );
-            return;
+        const executeNativeStep = async (
+          commitIfActive?: <R>(
+            fn: () => R,
+          ) => { readonly committed: true; readonly value: R } | { readonly committed: false },
+        ): Promise<PreparedJoyCodeApplyOutcome> => {
+          const { commitApprovedJoyCodeNativeEdit } =
+            await import('./joy-code-native-edit-coordinator.js');
+          if (!canDispatch()) {
+            if (activeGuard?.isRevoked(['timeline.write']) === true) {
+              throw new Error('JOY_CODE_CANCELLED_BEFORE_COMMIT');
+            }
+            recordNativeOutcome('The active review changed. Review a fresh preview before applying.');
+            throw new NativeOutcomeHandledError();
           }
-          if (!isRunCurrent()) return;
-          outcome = { result: committed.browser, recoveredFromReceipt: false };
-        } else if (committed.kind === 'replayed') {
-          if (!isRunCurrent()) return;
-          const receipt = getDurableReceiptForPreparedChange(session, prepared);
-          if (receipt === undefined)
-            throw new Error('JOY_CODE_VERIFICATION_FAILED: missing durable receipt');
-          outcome = {
-            result: { applied: false, replayed: true, revisionId: committed.revisionId, receipt },
-            recoveredFromReceipt: false,
-          };
-        } else {
+          const approval = preparedChanges.approve(prepared.changeSetId, authority);
+          const committed = await commitApprovedJoyCodeNativeEdit({
+            runner: modelRunnerRef.current,
+            session,
+            preparedChanges,
+            approval,
+            authority,
+            nativeProjectId: nativeApproval.catalogProjectId,
+            nativeBaseRevision: nativeApprovalBase.nativeRevision,
+            isCurrent: canDispatch,
+            assertNativeBinding: (source, native, bundle) =>
+              host.assertNativeBinding(source, native, bundle),
+            submit: (request) => {
+              if (commitIfActive === undefined) return host.submit(request, canDispatch);
+              const gate = commitIfActive(() => host.submit(request, canDispatch));
+              if (!gate.committed) {
+                return Promise.resolve({ kind: 'cancelled' as const });
+              }
+              return gate.value;
+            },
+            confirmCurrentNativeHead: (receipt) => host.confirmCurrentNativeHead(receipt),
+            onBrowserProjected: (revision) => {
+              if (!isRunCurrent() || session.projectRevisionId !== revision) return;
+              projectedApprovalRef.current = { changeSetId, revision };
+              sessionScopeRef.current = { projectId: project.id, session, revision };
+            },
+          });
+          if (committed.kind === 'applied') {
+            const accepted = await nativeApproval.acceptProjectedHead(
+              committed.request.bundle,
+              committed.receipt.resultingRevision,
+              () => isRunCurrent() && session.projectRevisionId === committed.browser.revisionId,
+            );
+            if (!accepted || session.projectRevisionId !== committed.browser.revisionId) {
+              recordNativeOutcome(
+                `The approved edit was saved as revision ${committed.receipt.resultingRevision}. Reopen the project to recover the updated draft.`,
+              );
+              throw new NativeOutcomeHandledError();
+            }
+            if (!isRunCurrent()) {
+              throw new NativeOutcomeHandledError();
+            }
+            return { result: committed.browser, recoveredFromReceipt: false };
+          }
+          if (committed.kind === 'replayed') {
+            if (!isRunCurrent()) {
+              throw new NativeOutcomeHandledError();
+            }
+            const receipt = getDurableReceiptForPreparedChange(session, prepared);
+            if (receipt === undefined)
+              throw new Error('JOY_CODE_VERIFICATION_FAILED: missing durable receipt');
+            return {
+              result: { applied: false, replayed: true, revisionId: committed.revisionId, receipt },
+              recoveredFromReceipt: false,
+            };
+          }
           if (committed.kind === 'projection-pending') {
             recordNativeOutcome(
               `The approved edit was saved as revision ${committed.receipt.resultingRevision}. Reopen the project to recover the updated draft.`,
@@ -5149,6 +6429,9 @@ export function AgentPanel({
             committed.kind === 'cancelled' ||
             (committed.kind === 'not-committed' && committed.result.kind === 'cancelled')
           ) {
+            if (activeGuard?.isRevoked(['timeline.write']) === true) {
+              throw new Error('JOY_CODE_CANCELLED_BEFORE_COMMIT');
+            }
             recordNativeOutcome(
               'The active review changed. Review a fresh preview before applying.',
             );
@@ -5157,16 +6440,98 @@ export function AgentPanel({
               'The approved save could not be confirmed. Reopen the project to check the saved receipt.',
             );
           }
-          return;
+          throw new NativeOutcomeHandledError();
+        };
+
+        if (activeGuard !== undefined) {
+          try {
+            const guarded = await activeGuard.dispatchStep({
+              step: draftStep,
+              scope: draftScope,
+              idempotencyKey: prepared.changeSetId,
+              confirmed: options?.autoApprovedByPolicy !== true,
+              undo: {
+                undoEntryId: prepared.executionId,
+                inverseOperation: 'restore-prior-revision',
+                revisionBefore: session.historyCursorSequence,
+                revisionAfter: session.historyCursorSequence + 1,
+              },
+              execute: ({ commitIfActive }) => executeNativeStep(commitIfActive),
+            });
+            if (!guarded.applied) {
+              if (guarded.status === 'aborted-revoked') {
+                cancelRunLifecycle(sourceRunId, 'JOY run was revoked before applying edits.');
+                setAgentPhase('cancelled');
+                dispatchTerminalPresence(sourceRunId, 'cancelled', 'Run revoked — returning to Joy Code');
+              }
+              return;
+            }
+            outcome = guarded.result;
+          } catch (nativeErr) {
+            if (nativeErr instanceof NativeOutcomeHandledError) return;
+            throw nativeErr;
+          }
+        } else {
+          try {
+            outcome = await executeNativeStep();
+          } catch (nativeErr) {
+            if (nativeErr instanceof NativeOutcomeHandledError) return;
+            throw nativeErr;
+          }
         }
       } else {
-        outcome = applyPreparedJoyCodeChange({
-          session,
-          preparedChanges,
-          prepared,
-          authority,
-          runner: modelRunnerRef.current,
-        });
+        if (activeGuard !== undefined && activeGuard.isRevoked(['timeline.write'])) {
+          cancelRunLifecycle(sourceRunId, 'JOY run was revoked before applying edits.');
+          setAgentPhase('cancelled');
+          dispatchTerminalPresence(sourceRunId, 'cancelled', 'Run revoked — returning to Joy Code');
+          return;
+        }
+        if (activeGuard !== undefined) {
+          const guarded = await activeGuard.dispatchStep({
+            step: draftStep,
+            scope: draftScope,
+            idempotencyKey: prepared.changeSetId,
+            confirmed: options?.autoApprovedByPolicy !== true,
+            undo: {
+              undoEntryId: prepared.executionId,
+              inverseOperation: 'restore-prior-revision',
+              revisionBefore: session.historyCursorSequence,
+              revisionAfter: session.historyCursorSequence + 1,
+            },
+            execute: ({ commitIfActive }) => {
+              const gate = commitIfActive(() =>
+                applyPreparedJoyCodeChange({
+                  session,
+                  preparedChanges,
+                  prepared,
+                  authority,
+                  runner: modelRunnerRef.current,
+                }),
+              );
+              if (!gate.committed) {
+                throw new Error('JOY_CODE_CANCELLED_BEFORE_COMMIT');
+              }
+              return gate.value;
+            },
+          });
+          if (!guarded.applied) {
+            if (guarded.status === 'aborted-revoked') {
+              cancelRunLifecycle(sourceRunId, 'JOY run was revoked before applying edits.');
+              setAgentPhase('cancelled');
+              dispatchTerminalPresence(sourceRunId, 'cancelled', 'Run revoked — returning to Joy Code');
+            }
+            return;
+          }
+          outcome = guarded.result;
+        } else {
+          outcome = applyPreparedJoyCodeChange({
+            session,
+            preparedChanges,
+            prepared,
+            authority,
+            runner: modelRunnerRef.current,
+          });
+        }
       }
     } catch (error) {
       if (
@@ -5183,6 +6548,7 @@ export function AgentPanel({
       if (lifecycleRun !== undefined)
         acceptRunLifecycle(lifecycleRun, 'failed', { display: 'JOY apply failed safely.' });
       setAgentPhase('failed');
+      dispatchTerminalPresence(sourceRunId, 'failed', 'Apply failed — returning to Joy Code');
       appendFailure(activeThread.id, joyCodeKeyForThrown(error), joyCodeCodeOfThrown(error));
       return;
     } finally {
@@ -5218,7 +6584,31 @@ export function AgentPanel({
           },
         ],
       });
+    sessionScopeRef.current = {
+      ...sessionScopeRef.current,
+      revision: latestSessionRef.current.projectRevisionId,
+    };
     if (!applied.replayed || outcome.recoveredFromReceipt) onProjectRevision?.();
+    if (!applied.replayed) {
+      const committedDetails = buildJoyCodeEditBeforeAfterDetails({
+        beforeTimeline: beforeTimelineForCard,
+        beforeVisual: beforeVisualForCard,
+        afterTimeline: session.timelineProject,
+        ...(previewDraftForCard?.timeline === undefined
+          ? {}
+          : { afterTimelineTransaction: previewDraftForCard.timeline }),
+        afterVisual: previewDraftForCard?.document ?? session.visualProject,
+        groups: prepared.groups,
+      });
+      setCommittedEdit({
+        threadId: activeThread.id,
+        executionId: applied.receipt.executionId,
+        title: prepared.groups.map((group) => group.summary).join(' · ') || 'Approved JOY edit',
+        beforeRevision: beforeRevisionForCard,
+        resultRevision: String(applied.receipt.resultRevision),
+        details: committedDetails,
+      });
+    }
     const completionTargets = proposalTargetsRef.current.get(prepared.planId) ?? [
       { panelId: 'agent', sectionId: 'composer' },
     ];
@@ -5246,17 +6636,35 @@ export function AgentPanel({
         ],
       });
     void joyAgentEngineClient?.cancel(sourceRunIdForPreparedPlan(prepared.planId));
-    agentPresenceStore?.dispatch({
-      protocolVersion: 1,
-      runId: sourceRunIdForPreparedPlan(prepared.planId),
-      seq: Math.max(0, (agentPresenceStore?.getState().seq ?? -1) + 1),
-      at: new Date().toISOString(),
-      revision: session.historyCursorSequence,
-      kind: 'completed',
-      phase: 'completed',
-      targets: completionTargets,
-    });
-    window.setTimeout(() => agentPresenceStore?.completeHandoff(), 1200);
+    const completedRunId = sourceRunIdForPreparedPlan(prepared.planId);
+    if (presenceBridgeRef.current?.runId === completedRunId) {
+      presenceBridgeRef.current.emitTerminal({
+        status: 'completed',
+        revision: session.historyCursorSequence,
+        stepLabel: 'Approved edits applied — returning to Joy Code',
+        operationKind: 'run.complete',
+        targets: completionTargets,
+      });
+    } else {
+      agentPresenceStore?.dispatch({
+        protocolVersion: 1,
+        projectId: project.id,
+        runId: completedRunId,
+        seq: Math.max(0, (agentPresenceStore?.getState().seq ?? -1) + 1),
+        at: new Date().toISOString(),
+        revision: session.historyCursorSequence,
+        kind: 'completed',
+        phase: 'completed',
+        targets: completionTargets,
+        stepLabel: 'Approved edits applied — returning to Joy Code',
+        operationKind: 'run.complete',
+        targetSurface: 'composer',
+        autoOpenTarget: false,
+        canStop: false,
+      });
+    }
+    const completedTimer = window.setTimeout(() => agentPresenceStore?.completeHandoff(completedRunId), 1200);
+    handoffTimersRef.current.add(completedTimer);
   }
 
   function isTerminalPreparedChangeError(error: unknown): boolean {
@@ -5285,13 +6693,19 @@ export function AgentPanel({
     if (intent === undefined) return;
     agentPresenceStore?.dispatch({
       protocolVersion: 1,
+      projectId: project.id,
       runId: pending.runId,
-      seq: 2,
+      seq: Math.max(2, (agentPresenceStore?.getState().seq ?? -1) + 1),
       at: new Date().toISOString(),
       revision: session.historyCursorSequence,
       kind: 'activity',
       phase: 'applying',
       targets: [{ panelId: 'timeline', sectionId: 'timeline' }],
+      stepLabel: 'Applying edit in Timeline',
+      operationKind: 'plan.apply',
+      targetSurface: 'timeline',
+      autoOpenTarget: true,
+      canStop: true,
     });
     auditRef.current.record({
       planId: agentPlan.planId,
@@ -5318,11 +6732,22 @@ export function AgentPanel({
               },
             }
           : {}),
-        commit: (transaction) =>
-          agentContext.dispatch?.dispatchTimeline(transaction.commands, transaction.label) ?? {
+        commit: (transaction) => {
+          const result = agentContext.dispatch?.dispatchTimeline(
+            transaction.commands,
+            transaction.label,
+          ) ?? {
             success: false,
             error: 'no command bus bound to this panel',
-          },
+          };
+          if (result.success) {
+            sessionScopeRef.current = {
+              ...sessionScopeRef.current,
+              revision: latestSessionRef.current.projectRevisionId,
+            };
+          }
+          return result;
+        },
       });
     } catch (error) {
       if (!(error instanceof RevisionConflictError)) throw error;
@@ -5364,9 +6789,9 @@ export function AgentPanel({
         intent,
         plan: agentPlan,
         executionResult: failedResult,
-        reverted: false,
         failureKey,
       });
+      dispatchTerminalPresence(pending.runId, 'failed', 'Plan execution conflict — returning to Joy Code');
       return;
     }
     const executionResult = toExecutionResult(atomic);
@@ -5397,21 +6822,30 @@ export function AgentPanel({
       intent,
       plan: agentPlan,
       executionResult,
-      reverted: false,
       ...(failureKey === undefined ? {} : { failureKey }),
     });
     clearAgentPreviewForSourceRun(pending.runId);
     agentPresenceStore?.dispatch({
       protocolVersion: 1,
+      projectId: project.id,
       runId: pending.runId,
-      seq: 3,
+      seq: Math.max(3, (agentPresenceStore?.getState().seq ?? -1) + 1),
       at: new Date().toISOString(),
       revision: session.historyCursorSequence,
       kind: executionResult.success ? 'completed' : 'failed',
       phase: executionResult.success ? 'completed' : 'failed',
       targets: [{ panelId: 'timeline', sectionId: 'timeline' }],
+      stepLabel: executionResult.success
+        ? 'Applied edit — returning to Joy Code'
+        : 'Plan execution failed',
+      operationKind: executionResult.success ? 'run.complete' : 'run.fail',
+      targetSurface: 'composer',
+      autoOpenTarget: false,
+      canStop: false,
       ...(executionResult.success ? {} : { errorCode: 'JOY_AGENT_INVALID_PROPOSAL' as const }),
     });
+    const completedPendingRunId = pending.runId;
+    scheduleTrackedHandoff(completedPendingRunId, 800);
   }
 
   function saveLastRunAsWorkflow() {
@@ -5425,20 +6859,6 @@ export function AgentPanel({
     });
     appendMessage(lastRun.threadId, 'assistant', `Saved as workflow ${recorded.workflow.id}.`);
     setLastRun({ ...lastRun, savedWorkflowId: recorded.workflow.id });
-  }
-
-  function undoLastRun() {
-    if (lastRun === undefined) return;
-    onUndo();
-    auditRef.current.record({
-      planId: lastRun.executionResult.planId,
-      action: 'revert-completed',
-      userId: 'local-owner',
-      metadata: { transactionLabel: lastRun.executionResult.transactionLabel },
-    });
-    appendMessage(lastRun.threadId, 'assistant', 'The complete run was reverted with one Undo.');
-    updateThreadStatus(lastRun.threadId, 'draft');
-    setLastRun({ ...lastRun, reverted: true });
   }
 
   const pendingChanges = useMemo(() => {
@@ -5477,6 +6897,12 @@ export function AgentPanel({
     (modelView !== undefined && activeThread !== undefined) ||
     qcFrameConsent !== undefined;
   const hasDecisionCards = hasApprovalCards || observationReviewDisplay !== undefined;
+  const activeStepLabel =
+    presenceState.runId !== undefined &&
+    presenceState.runId === (activeRunId ?? presenceState.runId) &&
+    presenceState.status === 'active'
+      ? presenceState.stepLabel
+      : undefined;
   const activityStatus =
     runLifecycle.state === 'cancel-requested'
       ? 'Stopping…'
@@ -5485,9 +6911,11 @@ export function AgentPanel({
         : liveAgentPhase === 'awaiting-approval'
           ? 'Awaiting approval'
           : isProcessing
-            ? liveAgentPhase === undefined
-              ? 'Thinking…'
-              : `${liveAgentPhase[0]!.toUpperCase()}${liveAgentPhase.slice(1).replaceAll('-', ' ')}…`
+            ? activeStepLabel !== undefined
+              ? activeStepLabel
+              : liveAgentPhase === undefined
+                ? 'Thinking…'
+                : `${liveAgentPhase[0]!.toUpperCase()}${liveAgentPhase.slice(1).replaceAll('-', ' ')}…`
             : observationReviewDisplay !== undefined &&
                 observationReviewUi.status === 'transferring'
               ? 'Reviewing images…'
@@ -5639,32 +7067,84 @@ export function AgentPanel({
     }
   };
 
-  const uploadJoyCodeFiles = async (fileList: FileList | null) => {
+  const uploadJoyCodeFiles = async (files: readonly File[], picker: JoyCodePickerScope) => {
     if (
       sessionTransitionRef.current ||
-      fileList === null ||
-      fileList.length === 0 ||
+      attachingRef.current ||
+      files.length === 0 ||
       onAttachAsset === undefined
-    )
+    ) {
+      if (attachInputRef.current !== null) attachInputRef.current.value = '';
       return;
+    }
+    const isCurrent = () =>
+      !sessionTransitionRef.current &&
+      attachmentProjectRef.current === picker.owner.projectId &&
+      sessionContractRef.current.projectId === picker.scope.projectId &&
+      isCurrentGenerationScope(picker.scope) &&
+      draftEditEpochRef.current === picker.draftEpoch &&
+      intakeScopeRef.current !== undefined &&
+      intakeScopeRef.current.conversationId === conversationRef.current.id &&
+      intakeScopeRef.current.draftEpoch === draftEditEpochRef.current;
+    if (
+      sessionTransitionRef.current ||
+      attachmentProjectRef.current !== picker.owner.projectId ||
+      sessionContractRef.current.projectId !== picker.scope.projectId ||
+      !isCurrentGenerationScope(picker.scope) ||
+      draftEditEpochRef.current !== picker.draftEpoch
+    ) {
+      if (attachInputRef.current !== null) attachInputRef.current.value = '';
+      return;
+    }
+    intakeAbortControllerRef.current?.abort();
+    const controller = new AbortController();
+    intakeAbortControllerRef.current = controller;
+    const intakeScope: JoyCodeAttachmentIntakeScope = {
+      projectId: picker.scope.projectId,
+      catalogProjectId: picker.owner.projectId,
+      sessionId: picker.owner.sessionId,
+      conversationId: picker.scope.conversationId,
+      draftEpoch: picker.draftEpoch,
+      scopeEpoch: picker.scope.scopeEpoch,
+    };
+    intakeScopeRef.current = intakeScope;
+    attachingRef.current = true;
     setAttaching(true);
     setAttachError(undefined);
     try {
-      const cache = await openJoyCodeOpfsAssetCache();
-      for (const file of Array.from(fileList)) {
-        const meta = await cache.put(file);
-        onAttachAsset({
-          assetId: meta.assetId,
-          kind: meta.kind,
-          displayName: meta.displayName,
-          source: 'joycode-folder',
-        });
+      const result = await runJoyCodeAttachmentIntake({
+        files,
+        scope: intakeScope,
+        owner: picker.owner,
+        isScopeCurrent: isCurrent,
+        signal: controller.signal,
+        projectTitle: projectTitle ?? 'JOY Project',
+        nativeApprovalRequired: nativeApprovalRequired === true,
+        onProgress: (progress) => {
+          if (!isCurrent() || intakeAbortControllerRef.current !== controller) return;
+          setAttachImportProgress(progress);
+        },
+        onAttachAsset,
+        ...(onProjectAssetAttached === undefined
+          ? {}
+          : { onProjectAssetImported: onProjectAssetAttached }),
+      });
+      if (!isCurrent() || intakeAbortControllerRef.current !== controller) return;
+      if (!result.cancelled && result.diagnostic !== undefined) {
+        setAttachError(result.diagnostic);
       }
     } catch (error) {
+      if (!isCurrent()) return;
       // The thrown text is never shown: the console gets a plain code, the chat the table sentence.
       reportJoyCodeFailure(joyCodeCodeOfThrown(error));
       setAttachError(joyCodeMessageByKey(joyCodeKeyForThrown(error)).sentence);
     } finally {
+      if (intakeAbortControllerRef.current === controller) {
+        intakeAbortControllerRef.current = undefined;
+        intakeScopeRef.current = undefined;
+        setAttachImportProgress(undefined);
+      }
+      attachingRef.current = false;
       setAttaching(false);
       if (attachInputRef.current !== null) attachInputRef.current.value = '';
     }
@@ -5678,16 +7158,23 @@ export function AgentPanel({
       onDrop: (payload: EditorPointerDragPayload) => {
         if (
           sessionTransitionRef.current ||
+          sessionContractRef.current.projectId !== generationProjectRef.current ||
           payload.kind !== 'media' ||
           onAttachAsset === undefined ||
           (payload.asset.kind !== 'image' && payload.asset.kind !== 'video')
         )
           return;
-        onAttachAsset({
-          assetId: payload.asset.assetId,
-          kind: payload.asset.kind,
-          displayName: payload.asset.displayName,
-        });
+        onAttachAsset(
+          {
+            assetId: payload.asset.assetId,
+            kind: payload.asset.kind,
+            displayName: payload.asset.displayName,
+          },
+          {
+            projectId: attachmentProjectRef.current,
+            sessionId: sessionContractRef.current.activeSessionId,
+          },
+        );
       },
     });
   }, [onAttachAsset]);
@@ -5697,16 +7184,38 @@ export function AgentPanel({
       <div
         ref={joyCodeDropTargetRef}
         className="joy-code-drop-target"
+        dir="ltr"
         data-editor-pointer-dnd-root=""
         data-editor-pointer-dnd-target="joy-code-attach"
         onDragOver={(event) => {
-          if (!event.dataTransfer.types.includes(JOY_MEDIA_ASSET_DND)) return;
+          if (
+            !event.dataTransfer.types.includes(JOY_MEDIA_ASSET_DND) &&
+            !event.dataTransfer.types.includes('Files')
+          )
+            return;
           event.preventDefault();
           event.dataTransfer.dropEffect = 'copy';
         }}
         onDrop={(event) => {
           event.preventDefault();
-          if (sessionTransitionRef.current || onAttachAsset === undefined) return;
+          if (
+            sessionTransitionRef.current ||
+            sessionContractRef.current.projectId !== project.id ||
+            onAttachAsset === undefined
+          )
+            return;
+          const files = Array.from(event.dataTransfer.files ?? []);
+          if (files.length > 0) {
+            void uploadJoyCodeFiles(files, {
+              scope: currentGenerationScope(),
+              draftEpoch: draftEditEpochRef.current,
+              owner: {
+                projectId: attachmentProjectRef.current,
+                sessionId: sessionContractRef.current.activeSessionId,
+              },
+            });
+            return;
+          }
           const raw = event.dataTransfer.getData(JOY_MEDIA_ASSET_DND);
           if (!raw) return;
           try {
@@ -5715,24 +7224,45 @@ export function AgentPanel({
               kind: string;
               displayName?: string;
             };
-            if (asset.kind !== 'image' && asset.kind !== 'video') return;
-            onAttachAsset({
-              assetId: asset.assetId,
-              kind: asset.kind,
-              displayName: asset.displayName ?? asset.assetId,
-            });
+            if (
+              (asset.kind !== 'image' && asset.kind !== 'video') ||
+              typeof asset.assetId !== 'string' ||
+              asset.assetId.length === 0 ||
+              (asset.displayName !== undefined && typeof asset.displayName !== 'string')
+            )
+              return;
+            onAttachAsset(
+              {
+                assetId: asset.assetId,
+                kind: asset.kind,
+                displayName: asset.displayName ?? asset.assetId,
+              },
+              {
+                projectId: attachmentProjectRef.current,
+                sessionId: sessionContractRef.current.activeSessionId,
+              },
+            );
           } catch {
             /* Ignore malformed asset payloads. */
           }
         }}
       >
         <section
+          dir="ltr"
           className={`joy-code-composer is-${composerCapability} ${
             liveAgentBusy ? 'is-agent-busy' : ''
           } ${looksActivityOpen ? 'is-activity-open' : ''}`}
           aria-label="Joy Code composer"
           aria-busy={liveAgentBusy}
           data-agent-phase={liveAgentPhase}
+          data-agent-execution-mode={settings.executionMode}
+          data-project-revision={session.projectRevisionId}
+          data-active-agent-id={
+            activeConnectionRoute?.connectionId ?? joyAgentEngineClient?.getStatus()?.provider ?? ''
+          }
+          data-active-model-id={joyAgentEngineClient?.getStatus()?.modelId ?? ''}
+          data-usage-billable-jobs={runUsageSummary?.billableJobs ?? 0}
+          data-transfer-remote-bytes={runTransferSummary?.totalRemoteBytesSent ?? 0}
           data-agent-processing={isProcessing ? 'true' : undefined}
         >
           <div
@@ -6174,29 +7704,63 @@ export function AgentPanel({
                   </strong>
                   <span>{lastRun.intent.label}</span>
                 </div>
-                <div className="joy-code-run-actions">
-                  {lastRun.executionResult.rollbackAvailable && !lastRun.reverted && (
-                    <button type="button" onClick={undoLastRun}>
-                      <UndoIcon />
-                      Undo run
-                    </button>
-                  )}
-                  {lastRun.executionResult.success && lastRun.savedWorkflowId === undefined && (
-                    <button type="button" onClick={saveLastRunAsWorkflow}>
-                      <SaveIcon />
-                      Save workflow
-                    </button>
-                  )}
-                </div>
+                <RunActions
+                  rollbackAvailable={lastRun.executionResult.rollbackAvailable}
+                  canSave={lastRun.executionResult.success && lastRun.savedWorkflowId === undefined}
+                  onSave={saveLastRunAsWorkflow}
+                />
                 {!lastRun.executionResult.success && (
                   <p className="agent-error">{joyCodeMessageByKey(lastRun.failureKey).sentence}</p>
                 )}
-                {lastRun.reverted && <p>Reverted.</p>}
                 {lastRun.savedWorkflowId !== undefined && (
                   <p>
                     Saved with ID <bdi>{lastRun.savedWorkflowId}</bdi>.
                   </p>
                 )}
+              </section>
+            )}
+            {committedEdit !== undefined && committedEdit.threadId === activeThread?.id && (
+              <section
+                className="joy-code-run-card is-success joy-code-committed-card"
+                aria-label="Committed Joy Code edit"
+              >
+                <div>
+                  <strong>{committedEdit.undone ? 'Edit undone' : 'Edit applied'}</strong>
+                  <span dir="auto">{committedEdit.title}</span>
+                </div>
+                <JoyCodeEditPreviewDetails
+                  details={committedEdit.details}
+                  beforeRevision={committedEdit.beforeRevision}
+                  afterLabel={committedEdit.undone ? 'Reverted' : committedEdit.resultRevision}
+                />
+                <RunActions
+                  rollbackAvailable={
+                    committedEdit.undone !== true &&
+                    session.canUndo &&
+                    session.projectRevisionId === committedEdit.resultRevision
+                  }
+                  canVerifiedUndo={
+                    session.canUndo &&
+                    committedEdit.undone !== true &&
+                    session.projectRevisionId === committedEdit.resultRevision &&
+                    !sessionTransition
+                  }
+                  onVerifiedUndo={() => {
+                    if (
+                      sessionTransitionRef.current ||
+                      !session.canUndo ||
+                      session.projectRevisionId !== committedEdit.resultRevision
+                    ) {
+                      return;
+                    }
+                    onUndo();
+                    setCommittedEdit((current) =>
+                      current === undefined ? undefined : { ...current, undone: true },
+                    );
+                  }}
+                  canSave={false}
+                  onSave={() => undefined}
+                />
               </section>
             )}
           </div>
@@ -6212,6 +7776,12 @@ export function AgentPanel({
                 aria-label="Joy Code status"
                 aria-live="polite"
                 aria-atomic="true"
+                data-project-id={project.id}
+                data-run-id={presenceState.runId ?? activeRunId ?? ''}
+                data-seq={String(presenceState.seq)}
+                data-target-surface={presenceState.targetSurface ?? 'composer'}
+                data-operation-kind={presenceState.operationKind ?? ''}
+                data-can-stop={String(liveAgentBusy && activeRunId !== undefined)}
               >
                 <picture>
                   <source media="(prefers-reduced-motion: reduce)" srcSet={joyCodeStateStillUrl} />
@@ -6384,6 +7954,11 @@ export function AgentPanel({
                       </span>
                     </div>
                     <p>{modelView.groups.map((group) => group.summary).join(' · ')}</p>
+                    <JoyCodeEditPreviewDetails
+                      details={activeModelPreviewDetails}
+                      beforeRevision={modelView.baseRevision}
+                      afterLabel="Preview (staged)"
+                    />
                     <p>
                       Applying this local edit adds no provider cost. BYOK model spend is unknown;
                       the dollar limit cannot cap provider billing. Requests are limited to four
@@ -6563,18 +8138,30 @@ export function AgentPanel({
                     onOpenSettings={onOpenSettings}
                   />
                 )}
+                {attachImportProgress !== undefined && (
+                  <DroppedImportProgress
+                    progress={attachImportProgress}
+                    onCancel={() => cancelAttachmentIntake(true)}
+                  />
+                )}
                 {attachedAssets.length > 0 && (
                   <ul className="joy-code-attachments" aria-label="Attached media">
                     {attachedAssets.map((asset) => (
                       <li key={asset.assetId}>
                         <span>{asset.kind}</span>
-                        <strong title={asset.assetId}>{asset.displayName}</strong>
+                        <strong dir="auto" title={asset.assetId}>
+                          {asset.displayName}
+                        </strong>
                         {onDetachAsset !== undefined && (
                           <button
                             type="button"
                             aria-label={`Detach ${asset.displayName}`}
                             title={`Detach ${asset.displayName}`}
-                            onClick={() => onDetachAsset(asset.assetId)}
+                            disabled={sessionTransition}
+                            onClick={() => {
+                              if (attachmentOwner !== undefined && !sessionTransitionRef.current)
+                                onDetachAsset(asset.assetId, attachmentOwner);
+                            }}
                           >
                             <CloseIcon />
                           </button>
@@ -6583,47 +8170,147 @@ export function AgentPanel({
                     ))}
                   </ul>
                 )}
+                {attachedAssets.length > 0 && (
+                  <p className="empty-hint">
+                    These chips last for this editor session. They are not sent with prompts yet.
+                  </p>
+                )}
                 {attachError !== undefined && (
                   <p className="joy-code-attach-error" role="alert">
                     {attachError}
                   </p>
                 )}
                 <input
-                  ref={attachInputRef}
+                  ref={setAttachInputRef}
                   type="file"
                   className="sr-only"
-                  accept="image/*,.md,text/markdown,text/plain"
+                  accept={
+                    desktopAttachmentIntakeAvailable()
+                      ? 'image/*,video/*,audio/*,.mp4,.mov,.webm,.mkv,.avi,.m4v,.mp3,.wav,.aac,.flac,.m4a,.ogg,.md,text/markdown,text/plain'
+                      : 'image/*,.md,text/markdown,text/plain'
+                  }
                   multiple
                   aria-hidden="true"
                   tabIndex={-1}
                   onChange={(event) => {
-                    void uploadJoyCodeFiles(event.currentTarget.files);
+                    const picker = pickerScopeRef.current;
+                    pickerScopeRef.current = undefined;
+                    if (picker === undefined) {
+                      event.currentTarget.value = '';
+                      return;
+                    }
+                    void uploadJoyCodeFiles(Array.from(event.currentTarget.files ?? []), picker);
                   }}
                 />
+                {mentionMenuOpen && (
+                  <ul
+                    id={mentionListboxId}
+                    className="joy-code-mention-listbox"
+                    role="listbox"
+                    aria-label="Project entity mentions"
+                  >
+                    {filteredMentionCandidates.map((candidate, index) => {
+                      const selected = index === clampedMentionIndex;
+                      return (
+                        <li
+                          key={candidate.id}
+                          id={`${mentionListboxId}-${candidate.id}`}
+                          role="option"
+                          aria-selected={selected}
+                          className={selected ? 'is-active' : undefined}
+                          onMouseDown={(event) => {
+                            event.preventDefault();
+                            selectMentionCandidate(candidate);
+                          }}
+                        >
+                          <span className="joy-code-mention-kind">@{candidate.mentionKind}</span>
+                          <span className="joy-code-mention-label" dir="auto">
+                            {candidate.label}
+                          </span>
+                          <span className="joy-code-mention-meta" dir="auto">
+                            {candidate.disambiguator}
+                          </span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
                 <div className="joy-code-input">
                   <button
                     type="button"
                     className="icon-button joy-code-attach"
-                    aria-label="Attach image or Markdown"
-                    title="Attach image or Markdown"
+                    aria-label={
+                      desktopAttachmentIntakeAvailable()
+                        ? 'Attach media or Markdown'
+                        : 'Attach image or Markdown'
+                    }
+                    title={
+                      desktopAttachmentIntakeAvailable()
+                        ? 'Attach media or Markdown'
+                        : 'Attach image or Markdown'
+                    }
                     disabled={sessionTransition || attaching || onAttachAsset === undefined}
-                    onClick={() => attachInputRef.current?.click()}
+                    onClick={() => {
+                      if (sessionTransitionRef.current || pickerScopeRef.current !== undefined)
+                        return;
+                      pickerScopeRef.current = {
+                        scope: currentGenerationScope(),
+                        draftEpoch: draftEditEpochRef.current,
+                        owner: {
+                          projectId: attachmentProjectRef.current,
+                          sessionId: sessionContractRef.current.activeSessionId,
+                        },
+                      };
+                      attachInputRef.current?.click();
+                    }}
                   >
                     <PlusIcon />
                   </button>
                   <textarea
+                    ref={composerTextareaRef}
                     rows={3}
                     value={draft}
                     dir="auto"
                     aria-label="Message Joy Code"
                     placeholder="Describe the timeline edit you want…"
                     readOnly={sessionTransition}
+                    role="combobox"
+                    aria-autocomplete="list"
+                    aria-haspopup="listbox"
+                    aria-expanded={mentionMenuOpen}
+                    aria-controls={mentionMenuOpen ? mentionListboxId : undefined}
+                    aria-activedescendant={
+                      activeMentionCandidate === undefined
+                        ? undefined
+                        : `${mentionListboxId}-${activeMentionCandidate.id}`
+                    }
                     onChange={(event) => {
                       // Native UI marks the field read-only during a transition.
                       // Still preserve a queued input event from a browser/test
                       // already in flight so it remains attached to session A.
                       draftEditEpochRef.current += 1;
-                      setDraft(event.currentTarget.value);
+                      if (
+                        intakeScopeRef.current !== undefined &&
+                        intakeScopeRef.current.draftEpoch !== draftEditEpochRef.current
+                      ) {
+                        cancelAttachmentIntake(false);
+                      }
+                      const nextValue = event.currentTarget.value;
+                      const nextCursor = event.currentTarget.selectionStart ?? nextValue.length;
+                      setDraft(nextValue);
+                      setComposerCursor(nextCursor);
+                      setActiveMentionIndex(0);
+                      setMentionDismissedQuery(undefined);
+                    }}
+                    onClick={(event) => {
+                      setComposerCursor(
+                        event.currentTarget.selectionStart ?? event.currentTarget.value.length,
+                      );
+                    }}
+                    onSelect={(event) => {
+                      setComposerCursor(
+                        event.currentTarget.selectionStart ?? event.currentTarget.value.length,
+                      );
                     }}
                     onContextMenu={(event) => {
                       event.preventDefault();
@@ -6636,6 +8323,41 @@ export function AgentPanel({
                     onKeyDown={(event) => {
                       if (sessionTransitionRef.current) {
                         event.preventDefault();
+                        return;
+                      }
+                      if (mentionMenuOpen) {
+                        if (event.key === 'ArrowDown') {
+                          event.preventDefault();
+                          setActiveMentionIndex(
+                            (current) => (current + 1) % filteredMentionCandidates.length,
+                          );
+                          return;
+                        }
+                        if (event.key === 'ArrowUp') {
+                          event.preventDefault();
+                          setActiveMentionIndex(
+                            (current) =>
+                              (current - 1 + filteredMentionCandidates.length) %
+                              filteredMentionCandidates.length,
+                          );
+                          return;
+                        }
+                        if ((event.key === 'Enter' && !event.shiftKey) || event.key === 'Tab') {
+                          if (activeMentionCandidate !== undefined) {
+                            event.preventDefault();
+                            selectMentionCandidate(activeMentionCandidate);
+                            return;
+                          }
+                        }
+                        if (event.key === 'Escape') {
+                          event.preventDefault();
+                          setMentionDismissedQuery(activeMentionQuery?.rawQuery);
+                          return;
+                        }
+                      }
+                      if (event.key === 'Escape' && attachImportProgress !== undefined) {
+                        event.preventDefault();
+                        cancelAttachmentIntake(true);
                         return;
                       }
                       if (event.key === 'Enter' && !event.shiftKey) {

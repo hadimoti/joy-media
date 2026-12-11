@@ -17,6 +17,51 @@ import {
 import { EMPTY_AUDIO_STATE } from './audio-session.js';
 import { applyAudioCommand } from '@joy-media/commands';
 
+describe('Mixer preview meters', () => {
+  it('measures stereo peaks, clears on silence, and labels unsupported or unavailable paths', async () => {
+    vi.useFakeTimers();
+    const reactEnv = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+    const previousReactEnv = reactEnv.IS_REACT_ACT_ENVIRONMENT;
+    reactEnv.IS_REACT_ACT_ENVIRONMENT = true;
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const analyser = (sample: number) => ({ fftSize: 8,
+      getFloatTimeDomainData: (target: Float32Array) => target.fill(sample) }) as unknown as AnalyserNode;
+    let current: { left: AnalyserNode; right: AnalyserNode; position: 'pre-track' | 'post-master' } | null | undefined = { left: analyser(0), right: analyser(0.5), position: 'pre-track' };
+    const read = vi.fn(() => current);
+    const render = async () => act(async () => root.render(<AudioPanel clipIds={['audio', 'video']}
+      clipLabels={{ audio: 'Voice', video: 'Picture' }} meterClipIds={['audio']} meterScope="project"
+      readClipAnalyser={read} audioState={EMPTY_AUDIO_STATE} onAudioChange={() => undefined} />));
+    try {
+      await render();
+      const mix = [...container.querySelectorAll('button')].find((button) => button.textContent === 'Mix');
+      expect(mix).toBeDefined();
+      await act(async () => mix!.click());
+      let meter = container.querySelector('[role="meter"][aria-label="Preview level Voice"]');
+      expect(meter?.getAttribute('aria-valuenow')).toBe('90');
+      expect(meter?.getAttribute('title')).toContain('before track and master');
+      current = { left: analyser(0), right: analyser(0.5), position: 'post-master' };
+      await act(async () => vi.advanceTimersByTime(100));
+      expect(meter?.getAttribute('title')).toContain('after master');
+      expect(container.textContent).toContain('Preview meter unavailable');
+      current = null;
+      await act(async () => vi.advanceTimersByTime(100));
+      meter = container.querySelector('[role="meter"][aria-label="Preview level Voice"]');
+      expect(meter?.getAttribute('aria-valuenow')).toBe('0');
+      current = undefined;
+      await act(async () => vi.advanceTimersByTime(100));
+      expect(container.querySelector('[role="meter"][aria-label="Preview level Voice"]')).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+      vi.useRealTimers();
+      if (previousReactEnv === undefined) delete reactEnv.IS_REACT_ACT_ENVIRONMENT;
+      else reactEnv.IS_REACT_ACT_ENVIRONMENT = previousReactEnv;
+    }
+  });
+});
+
 describe('AudioPanel Enhance workspace', () => {
   it('skips retired reasoning providers and keeps OpenRouter', () => {
     const providers: readonly BrowserReasoningProvider[] = [

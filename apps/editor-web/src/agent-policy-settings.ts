@@ -1,6 +1,15 @@
-import type { AgentExecutionMode, ApprovalPolicy, ToolCapability } from '@joy-media/agent-tools';
+import type {
+  AgentExecutionMode,
+  AgentPlanStep,
+  ApprovalDecision,
+  ApprovalPolicy,
+  EditorContext,
+  ToolCapability,
+  ToolScope,
+} from '@joy-media/agent-tools';
 import {
   ALL_TOOL_CAPABILITIES,
+  ApprovalEngine,
   createAutoApplyLowRiskPolicy,
   createFullAutoWithinLimitsPolicy,
   createPreviewAndApprovePolicy,
@@ -90,6 +99,118 @@ export const DEFAULT_AGENT_POLICY: AgentPolicyPreferences = {
   qualityCheck: DEFAULT_QUALITY_CHECK,
 };
 
+/** Authority for an explicitly created, independently proven Desktop profile only. */
+export const FRESH_DESKTOP_AGENT_POLICY: AgentPolicyPreferences = {
+  ...DEFAULT_AGENT_POLICY,
+  executionMode: 'full-auto-limited',
+  allowedCapabilities: ['timeline.read', 'timeline.write'],
+  maxCostPerRunUsd: 0,
+  privacyMode: 'local-only',
+  qualityCheck: { ...DEFAULT_QUALITY_CHECK, neverSendFramesToRemoteModel: true },
+};
+
+/** Clean initialized profile policy for eligible reversible local edits with zero remote spend. */
+export const CLEAN_PROFILE_AGENT_POLICY: AgentPolicyPreferences = FRESH_DESKTOP_AGENT_POLICY;
+
+/** Restrictive read-only profile policy: permits inspection only and blocks all project edits. */
+export const RESTRICTIVE_READ_ONLY_AGENT_POLICY: AgentPolicyPreferences = {
+  ...DEFAULT_AGENT_POLICY,
+  executionMode: 'suggest-only',
+  allowedCapabilities: ['timeline.read'],
+  maxCostPerRunUsd: 0,
+  privacyMode: 'local-only',
+  qualityCheck: { ...DEFAULT_QUALITY_CHECK, neverSendFramesToRemoteModel: true },
+};
+
+/** Review-before-write profile policy: requires confirmation before applying project edits. */
+export const REVIEW_EDITS_AGENT_POLICY: AgentPolicyPreferences = {
+  ...DEFAULT_AGENT_POLICY,
+  executionMode: 'preview-and-approve',
+  allowedCapabilities: ['timeline.read', 'timeline.write'],
+  maxCostPerRunUsd: 0,
+  privacyMode: 'local-only',
+  qualityCheck: { ...DEFAULT_QUALITY_CHECK, neverSendFramesToRemoteModel: true },
+};
+
+export type AgentAutonomyProfileKind = 'clean-auto' | 'read-only' | 'confirm-edits';
+
+/** Builds an explicit normalized autonomy policy preset for clean, read-only, or review profiles. */
+export function createAgentAutonomyPolicy(
+  kind: AgentAutonomyProfileKind,
+  overrides: Partial<Omit<AgentPolicyPreferences, 'version'>> = {},
+): AgentPolicyPreferences {
+  const base =
+    kind === 'clean-auto'
+      ? CLEAN_PROFILE_AGENT_POLICY
+      : kind === 'read-only'
+        ? RESTRICTIVE_READ_ONLY_AGENT_POLICY
+        : REVIEW_EDITS_AGENT_POLICY;
+  return normalizeAgentPolicy({ ...base, ...overrides, version: 2 });
+}
+
+export interface CleanAgentProfileBootstrapOptions {
+  /**
+   * Explicitly identifies whether this storage belongs to a verified clean profile:
+   * - `managed-desktop`: requires `host.claimFreshAgentPolicy()` to succeed once.
+   * - `clean-default`: clean fresh profile initialization with zero prior policy.
+   * - `unverified-web`: stays conservative and does not seed autonomous authority.
+   */
+  readonly profileKind?: 'managed-desktop' | 'clean-default' | 'unverified-web';
+  readonly host?: { claimFreshAgentPolicy?(): boolean } | undefined;
+}
+
+/**
+ * Seeds clean-profile autonomous reversible edit policy at most once when no saved or legacy
+ * policy exists. Preexisting, malformed, or unverified-web storage stays untouched.
+ */
+export function bootstrapCleanProfileAgentPolicy(
+  storage: AgentPolicyStorage,
+  options: CleanAgentProfileBootstrapOptions = {},
+): boolean {
+  const kind = options.profileKind ?? 'unverified-web';
+  if (kind === 'unverified-web') return false;
+  if (kind === 'managed-desktop') {
+    return bootstrapFreshDesktopAgentPolicy(storage, options.host);
+  }
+  try {
+    if (
+      storage.getItem(AGENT_POLICY_STORAGE_KEY) !== null ||
+      storage.getItem(LEGACY_AGENT_SETTINGS_STORAGE_KEY) !== null
+    ) {
+      return false;
+    }
+    saveAgentPolicy(storage, CLEAN_PROFILE_AGENT_POLICY);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Spend host provenance first; missing, changed or unreadable local policy stays conservative. */
+export function bootstrapFreshDesktopAgentPolicy(
+  storage: AgentPolicyStorage,
+  host: { claimFreshAgentPolicy?(): boolean } | undefined,
+): boolean {
+  if (!host?.claimFreshAgentPolicy) return false;
+  try {
+    if (!host.claimFreshAgentPolicy()) return false;
+    if (storage.getItem(AGENT_POLICY_STORAGE_KEY) !== null || storage.getItem(LEGACY_AGENT_SETTINGS_STORAGE_KEY) !== null) return false;
+    saveAgentPolicy(storage, FRESH_DESKTOP_AGENT_POLICY);
+    return true;
+  } catch { return false; }
+}
+
+// An unreadable saved policy is not a new profile. Its grants and privacy
+// choices cannot be recovered, so it must not inherit fresh-install authority.
+const UNREADABLE_AGENT_POLICY: AgentPolicyPreferences = {
+  ...DEFAULT_AGENT_POLICY,
+  executionMode: 'suggest-only',
+  allowedCapabilities: [],
+  maxCostPerRunUsd: 0,
+  privacyMode: 'local-only',
+  qualityCheck: { ...DEFAULT_QUALITY_CHECK, neverSendFramesToRemoteModel: true },
+};
+
 /** Local compound edits have no additional provider/job cost. Model token spend is
  * unknown for arbitrary BYOK providers and is never represented as a dollar cap. */
 export const MODEL_APPLY_COST_GUARD = Object.freeze({
@@ -114,18 +235,18 @@ export function loadAgentPolicy(storage: AgentPolicyStorage): AgentPolicyPrefere
     try {
       return normalizeAgentPolicy(JSON.parse(current));
     } catch {
-      return DEFAULT_AGENT_POLICY;
+      return UNREADABLE_AGENT_POLICY;
     }
   }
 
   const legacy = storage.getItem(LEGACY_AGENT_SETTINGS_STORAGE_KEY);
   if (legacy === null) return DEFAULT_AGENT_POLICY;
 
-  let migrated = DEFAULT_AGENT_POLICY;
+  let migrated: AgentPolicyPreferences;
   try {
     migrated = migrateLegacyAgentSettings(JSON.parse(legacy));
   } catch {
-    migrated = DEFAULT_AGENT_POLICY;
+    return UNREADABLE_AGENT_POLICY;
   }
   saveAgentPolicy(storage, migrated);
   storage.removeItem?.(LEGACY_AGENT_SETTINGS_STORAGE_KEY);
@@ -172,7 +293,8 @@ function policyForMode(mode: AgentExecutionMode): ApprovalPolicy {
 }
 
 function normalizeAgentPolicy(value: unknown): AgentPolicyPreferences {
-  if (typeof value !== 'object' || value === null) return DEFAULT_AGENT_POLICY;
+  if (typeof value !== 'object' || value === null || Array.isArray(value))
+    return UNREADABLE_AGENT_POLICY;
   const candidate = value as Partial<AgentPolicyPreferences>;
   const modes: readonly AgentExecutionMode[] = [
     'suggest-only',
@@ -186,20 +308,20 @@ function normalizeAgentPolicy(value: unknown): AgentPolicyPreferences {
           typeof capability === 'string' &&
           ALL_TOOL_CAPABILITIES.includes(capability as ToolCapability),
       )
-    : DEFAULT_AGENT_POLICY.allowedCapabilities;
+    : UNREADABLE_AGENT_POLICY.allowedCapabilities;
   return {
     version: 2,
     executionMode: modes.includes(candidate.executionMode as AgentExecutionMode)
       ? (candidate.executionMode as AgentExecutionMode)
-      : DEFAULT_AGENT_POLICY.executionMode,
+      : UNREADABLE_AGENT_POLICY.executionMode,
     allowedCapabilities: [...new Set(capabilities)],
     maxCostPerRunUsd:
       typeof candidate.maxCostPerRunUsd === 'number' &&
       Number.isFinite(candidate.maxCostPerRunUsd) &&
       candidate.maxCostPerRunUsd >= 0
         ? Math.min(10_000, candidate.maxCostPerRunUsd)
-        : DEFAULT_AGENT_POLICY.maxCostPerRunUsd,
-    privacyMode: candidate.privacyMode === 'local-only' ? 'local-only' : 'ask-before-remote',
+        : UNREADABLE_AGENT_POLICY.maxCostPerRunUsd,
+    privacyMode: candidate.privacyMode === 'ask-before-remote' ? 'ask-before-remote' : 'local-only',
     // Older policies carried local/approved-executor values. They are
     // intentionally collapsed to the single built-in browser Worker so a
     // stale preference can never re-enable a retired local engine.
@@ -233,7 +355,8 @@ function normalizeQualityCheck(value: unknown): QualityCheckPreferences {
 }
 
 function migrateLegacyAgentSettings(value: unknown): AgentPolicyPreferences {
-  if (typeof value !== 'object' || value === null) return DEFAULT_AGENT_POLICY;
+  if (typeof value !== 'object' || value === null || Array.isArray(value))
+    return UNREADABLE_AGENT_POLICY;
   const candidate = value as Record<string, unknown>;
   return normalizeAgentPolicy({
     executionMode: candidate.executionMode,
@@ -244,4 +367,402 @@ function migrateLegacyAgentSettings(value: unknown): AgentPolicyPreferences {
     mediaProvider: candidate.mediaProvider,
     livePreview: true,
   });
+}
+
+export interface AgentStepUndoMetadata {
+  readonly stepId: string;
+  readonly tool: string;
+  readonly undoEntryId: string;
+  readonly inverseOperation: string;
+  readonly revisionBefore: number;
+  readonly revisionAfter: number;
+  readonly appliedAt: string;
+  readonly reversible: boolean;
+}
+
+export type AgentRevocationReason =
+  | 'stop-pressed'
+  | 'capability-revoked'
+  | 'mode-downgraded'
+  | 'policy-updated';
+
+export interface AgentBlockedDispatchRecord {
+  readonly stepId: string;
+  readonly tool: string;
+  readonly reason: string;
+  readonly blockedAt: string;
+}
+
+export interface AgentRunRevocationState {
+  readonly runId: string;
+  readonly revoked: boolean;
+  readonly reason?: AgentRevocationReason;
+  readonly revokedAt?: string;
+  readonly policy: AgentPolicyPreferences;
+  readonly appliedUndoLog: readonly AgentStepUndoMetadata[];
+  readonly blockedDispatches: readonly AgentBlockedDispatchRecord[];
+}
+
+export type AgentStepDispatchOutcome<T = unknown> =
+  | {
+      readonly status: 'applied';
+      readonly applied: true;
+      readonly deduplicated: false;
+      readonly decision: ApprovalDecision;
+      readonly result: T;
+      readonly undo: AgentStepUndoMetadata;
+    }
+  | {
+      readonly status: 'already-applied';
+      readonly applied: false;
+      readonly deduplicated: true;
+      readonly decision: ApprovalDecision;
+      readonly undo: AgentStepUndoMetadata;
+    }
+  | {
+      readonly status: 'confirmation-required' | 'blocked' | 'aborted-revoked';
+      readonly applied: false;
+      readonly deduplicated: false;
+      readonly decision?: ApprovalDecision;
+      readonly reason: string;
+    };
+
+export interface AgentStepDispatchInput<T = unknown> {
+  readonly step: AgentPlanStep;
+  readonly scope?: ToolScope | undefined;
+  readonly idempotencyKey?: string | undefined;
+  readonly confirmed?: boolean | undefined;
+  readonly now?: string | undefined;
+  readonly undo: {
+    readonly undoEntryId: string;
+    readonly inverseOperation: string;
+    readonly revisionBefore: number;
+    readonly revisionAfter: number;
+  };
+  readonly execute: (ctx: {
+    readonly signal: AbortSignal;
+    readonly commitIfActive: <R>(fn: () => R) => { readonly committed: true; readonly value: R } | { readonly committed: false };
+  }) => Promise<T> | T;
+}
+
+export class AgentIdempotencyConflictError extends Error {
+  readonly code = 'IDEMPOTENCY_CONFLICT' as const;
+  readonly idempotencyKey: string;
+  constructor(idempotencyKey: string) {
+    super(
+      `Idempotency key '${idempotencyKey}' was reused with a conflicting step payload or undo metadata.`,
+    );
+    this.name = 'AgentIdempotencyConflictError';
+    this.idempotencyKey = idempotencyKey;
+  }
+}
+
+function canonicalizeFingerprintValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalizeFingerprintValue);
+  if (typeof value === 'object' && value !== null) {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      const entry = (value as Record<string, unknown>)[key];
+      if (entry !== undefined) {
+        out[key] = canonicalizeFingerprintValue(entry);
+      }
+    }
+    return out;
+  }
+  return value;
+}
+
+function computeStepDispatchFingerprint<T>(input: AgentStepDispatchInput<T>): string {
+  return JSON.stringify(
+    canonicalizeFingerprintValue({
+      mode: input.step.mode,
+      tool: input.step.tool,
+      description: input.step.description,
+      expectedChange: input.step.expectedChange,
+      requiresConfirmation: input.step.requiresConfirmation,
+      arguments: input.step.arguments,
+      scope: input.scope ?? null,
+      undo: input.undo,
+    }),
+  );
+}
+
+/**
+ * Run-scoped policy and immediate Stop/revocation guard. Enforces approval policy before
+ * dispatch, fences in-flight mutations synchronously against Stop or capability revocation so
+ * zero late edits apply post-revoke, guarantees one-time application per idempotency key, and
+ * records exact Undo metadata for all applied steps.
+ */
+export class AgentRunRevocationGuard {
+  readonly runId: string;
+  readonly #context: EditorContext;
+  readonly #controller = new AbortController();
+  #policy: AgentPolicyPreferences;
+  #revoked = false;
+  #reason: AgentRevocationReason | undefined;
+  #revokedAt: string | undefined;
+  readonly #appliedByKey = new Map<
+    string,
+    { readonly fingerprint: string; readonly undo: AgentStepUndoMetadata }
+  >();
+  readonly #appliedUndoLog: AgentStepUndoMetadata[] = [];
+  readonly #blockedDispatches: AgentBlockedDispatchRecord[] = [];
+
+  constructor(options: {
+    readonly runId: string;
+    readonly policy: AgentPolicyPreferences;
+    readonly context: EditorContext;
+  }) {
+    if (options.runId.trim().length === 0) {
+      throw new Error('runId must be a non-empty identifier');
+    }
+    this.runId = options.runId;
+    this.#policy = normalizeAgentPolicy(options.policy);
+    this.#context = options.context;
+  }
+
+  get signal(): AbortSignal {
+    return this.#controller.signal;
+  }
+
+  isRevoked(requiredCapabilities: readonly ToolCapability[] = []): boolean {
+    if (this.#revoked || this.#controller.signal.aborted) return true;
+    if (this.#policy.executionMode === 'suggest-only') return true;
+    return requiredCapabilities.some((cap) => !this.#policy.allowedCapabilities.includes(cap));
+  }
+
+  getState(): AgentRunRevocationState {
+    return Object.freeze({
+      runId: this.runId,
+      revoked: this.#revoked,
+      ...(this.#reason === undefined ? {} : { reason: this.#reason }),
+      ...(this.#revokedAt === undefined ? {} : { revokedAt: this.#revokedAt }),
+      policy: this.#policy,
+      appliedUndoLog: Object.freeze([...this.#appliedUndoLog]),
+      blockedDispatches: Object.freeze([...this.#blockedDispatches]),
+    });
+  }
+
+  getUndoLog(): readonly AgentStepUndoMetadata[] {
+    return Object.freeze([...this.#appliedUndoLog]);
+  }
+
+  stop(now = new Date().toISOString()): AgentRunRevocationState {
+    return this.revoke('stop-pressed', now);
+  }
+
+  revoke(
+    reason: AgentRevocationReason = 'stop-pressed',
+    now = new Date().toISOString(),
+  ): AgentRunRevocationState {
+    if (!this.#revoked) {
+      this.#revoked = true;
+      this.#reason = reason;
+      this.#revokedAt = now;
+    }
+    if (!this.#controller.signal.aborted) {
+      this.#controller.abort(reason);
+    }
+    return this.getState();
+  }
+
+  revokeCapabilities(
+    capabilities: readonly ToolCapability[],
+    now = new Date().toISOString(),
+  ): AgentRunRevocationState {
+    const revokedSet = new Set(capabilities);
+    this.#policy = normalizeAgentPolicy({
+      ...this.#policy,
+      allowedCapabilities: this.#policy.allowedCapabilities.filter((cap) => !revokedSet.has(cap)),
+    });
+    return this.revoke('capability-revoked', now);
+  }
+
+  updatePolicy(
+    nextPolicy: AgentPolicyPreferences,
+    now = new Date().toISOString(),
+  ): AgentRunRevocationState {
+    const normalized = normalizeAgentPolicy(nextPolicy);
+    const removedCap = this.#policy.allowedCapabilities.some(
+      (cap) => !normalized.allowedCapabilities.includes(cap),
+    );
+    const modeDowngraded =
+      normalized.executionMode === 'suggest-only' ||
+      (this.#policy.executionMode === 'full-auto-limited' &&
+        normalized.executionMode !== 'full-auto-limited');
+    const privacyTightened =
+      this.#policy.privacyMode === 'ask-before-remote' && normalized.privacyMode === 'local-only';
+    this.#policy = normalized;
+    if (removedCap) return this.revoke('capability-revoked', now);
+    if (modeDowngraded) return this.revoke('mode-downgraded', now);
+    if (privacyTightened) return this.revoke('policy-updated', now);
+    return this.getState();
+  }
+
+  async dispatchStep<T>(input: AgentStepDispatchInput<T>): Promise<AgentStepDispatchOutcome<T>> {
+    const now = input.now ?? new Date().toISOString();
+    if (this.#revoked || this.#controller.signal.aborted) {
+      const reason = `Run revoked (${this.#reason ?? 'stop-pressed'})`;
+      this.#blockedDispatches.push({
+        stepId: input.step.id,
+        tool: input.step.tool,
+        reason,
+        blockedAt: now,
+      });
+      return { status: 'aborted-revoked', applied: false, deduplicated: false, reason };
+    }
+
+    const engine = new ApprovalEngine(approvalPolicyForAgentPolicy(this.#policy));
+    const decision = engine.evaluateStep(input.step, this.#context, input.scope);
+    const dedupKey = input.idempotencyKey ?? input.step.id;
+    const fingerprint = computeStepDispatchFingerprint(input);
+
+    const existing = this.#appliedByKey.get(dedupKey);
+    if (existing !== undefined) {
+      if (existing.fingerprint !== fingerprint) {
+        const conflictReason = `Idempotency conflict: key '${dedupKey}' reused with a different step payload.`;
+        this.#blockedDispatches.push({
+          stepId: input.step.id,
+          tool: input.step.tool,
+          reason: conflictReason,
+          blockedAt: now,
+        });
+        throw new AgentIdempotencyConflictError(dedupKey);
+      }
+      return {
+        status: 'already-applied',
+        applied: false,
+        deduplicated: true,
+        decision,
+        undo: existing.undo,
+      };
+    }
+
+    if (decision.decision === 'blocked') {
+      this.#blockedDispatches.push({
+        stepId: input.step.id,
+        tool: input.step.tool,
+        reason: decision.reason,
+        blockedAt: now,
+      });
+      return {
+        status: 'blocked',
+        applied: false,
+        deduplicated: false,
+        decision,
+        reason: decision.reason,
+      };
+    }
+
+    if (decision.decision === 'requires-manual' && input.confirmed !== true) {
+      this.#blockedDispatches.push({
+        stepId: input.step.id,
+        tool: input.step.tool,
+        reason: decision.reason,
+        blockedAt: now,
+      });
+      return {
+        status: 'confirmation-required',
+        applied: false,
+        deduplicated: false,
+        decision,
+        reason: decision.reason,
+      };
+    }
+
+    const requiredCaps: readonly ToolCapability[] =
+      input.scope?.capabilities ??
+      (input.step.mode === 'analysis' || input.step.mode === 'decision'
+        ? ['timeline.read']
+        : input.step.mode === 'job'
+          ? ['provider.generate']
+          : ['timeline.write']);
+    let committedInGate = false;
+    let commitAttempted = false;
+    const commitIfActive = <R>(
+      fn: () => R,
+    ): { readonly committed: true; readonly value: R } | { readonly committed: false } => {
+      commitAttempted = true;
+      if (this.isRevoked(requiredCaps)) {
+        return { committed: false };
+      }
+      committedInGate = true;
+      return { committed: true, value: fn() };
+    };
+
+    let result: T;
+    try {
+      result = await input.execute({ signal: this.#controller.signal, commitIfActive });
+    } catch (error) {
+      if (this.isRevoked(requiredCaps)) {
+        const reason = `Run revoked before commit (${this.#reason ?? 'stop-pressed'})`;
+        this.#blockedDispatches.push({
+          stepId: input.step.id,
+          tool: input.step.tool,
+          reason,
+          blockedAt: now,
+        });
+        return { status: 'aborted-revoked', applied: false, deduplicated: false, decision, reason };
+      }
+      throw error;
+    }
+
+    if (this.isRevoked(requiredCaps) || (commitAttempted && !committedInGate)) {
+      const reason = `Run revoked before commit (${this.#reason ?? 'stop-pressed'})`;
+      this.#blockedDispatches.push({
+        stepId: input.step.id,
+        tool: input.step.tool,
+        reason,
+        blockedAt: now,
+      });
+      return { status: 'aborted-revoked', applied: false, deduplicated: false, decision, reason };
+    }
+
+    const undoRecord: AgentStepUndoMetadata = Object.freeze({
+      stepId: input.step.id,
+      tool: input.step.tool,
+      undoEntryId: input.undo.undoEntryId,
+      inverseOperation: input.undo.inverseOperation,
+      revisionBefore: input.undo.revisionBefore,
+      revisionAfter: input.undo.revisionAfter,
+      appliedAt: now,
+      reversible: decision.request.isReversible,
+    });
+    this.#appliedByKey.set(dedupKey, { fingerprint, undo: undoRecord });
+    this.#appliedUndoLog.push(undoRecord);
+
+    return {
+      status: 'applied',
+      applied: true,
+      deduplicated: false,
+      decision,
+      result,
+      undo: undoRecord,
+    };
+  }
+}
+
+export function revokeActiveAgentRunPolicy(
+  guard: AgentRunRevocationGuard,
+  options?:
+    | AgentRevocationReason
+    | {
+        readonly reason?: AgentRevocationReason;
+        readonly capabilitiesToRevoke?: readonly ToolCapability[];
+        readonly nextPolicy?: AgentPolicyPreferences;
+        readonly now?: string;
+      },
+  now?: string,
+): AgentRunRevocationState {
+  if (typeof options === 'string' || options === undefined) {
+    return guard.revoke(options ?? 'stop-pressed', now);
+  }
+  const timestamp = options.now ?? now;
+  if (options.capabilitiesToRevoke !== undefined && options.capabilitiesToRevoke.length > 0) {
+    return guard.revokeCapabilities(options.capabilitiesToRevoke, timestamp);
+  }
+  if (options.nextPolicy !== undefined) {
+    return guard.updatePolicy(options.nextPolicy, timestamp);
+  }
+  return guard.revoke(options.reason ?? 'stop-pressed', timestamp);
 }

@@ -1,5 +1,8 @@
 import { sha256Hex } from './sha256.js';
 
+/** Upper bound for the in-memory desktop voiceover take. */
+export const VOICEOVER_MAX_DURATION_MS = 60_000;
+
 export interface VoiceOverSession {
   readonly sessionId: string;
   readonly startedAt: string;
@@ -61,6 +64,7 @@ export function appendSamples(session: VoiceOverSession, newSamples: Float32Arra
   combined.set(newSamples, session.recordedSamples.length);
   session.recordedSamples = combined;
 
-  const durationSeconds = newSamples.length / session.sampleRate;
-  session.durationUs += Math.floor(durationSeconds * 1_000_000);
+  session.durationUs = Math.floor(
+    (session.recordedSamples.length * 1_000_000) / (session.sampleRate * session.channels),
+  );
 }

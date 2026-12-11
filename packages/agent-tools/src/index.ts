@@ -23,10 +23,17 @@ export type {
   OperationEvidence,
 } from './editor-operation-registry.js';
 export { assertJoyEditorOperationDefinitions } from './editor-operation-definition.js';
-export { createJoyEditorOperationDescriptor } from './editor-operation-descriptor.js';
+export { discoverReadOnlyClipTargets } from './read-only-target-discovery.js';
+export {
+  createJoyEditorOperationDescriptor,
+  listJoyOperationSurfaces,
+  listJoyPreparedCliOperations,
+} from './editor-operation-descriptor.js';
 export type {
+  JoyDesktopPreparedRoute,
   JoyEditorOperationDescriptor,
   JoyEditorOperationDescriptorContract,
+  JoyOperationSurfaces,
 } from './editor-operation-descriptor.js';
 
 export type {
@@ -438,3 +445,34 @@ export {
   type TextContentEditResult,
   type TextStyleEditOperation,
 } from './editor-text-content.js';
+export {
+  JOY_MCP_DEFAULT_PROTOCOL_VERSION,
+  JOY_MCP_ERROR_CODES,
+  JOY_MCP_HOST_VERSION,
+  JOY_MCP_MAX_MESSAGE_BYTES,
+  JOY_MCP_SUPPORTED_PROTOCOL_VERSIONS,
+  JOY_MCP_TOOL_NAMES,
+  JoyMcpError,
+  createJoyMcpServer,
+  scrubMcpSecrets,
+  utf8ByteLength,
+  validateConfinedPathSyntax,
+  validateJoyMcpOperation,
+  type JoyMcpEditReceipt,
+  type JoyMcpErrorCode,
+  type JoyMcpGeometrySidecarCapability,
+  type JoyMcpHostAdapter,
+  type JoyMcpJobCancelReceipt,
+  type JoyMcpProjectInspection,
+  type JoyMcpProjectQuery,
+  type JoyMcpProjectSnapshot,
+  type JoyMcpProtocolVersion,
+  type JoyMcpRenderFormat,
+  type JoyMcpRenderPreset,
+  type JoyMcpRenderReceipt,
+  type JoyMcpServer,
+  type JoyMcpTargetKind,
+  type JoyMcpTargetsDiscoveryResult,
+  type JoyMcpToolDefinition,
+  type JoyMcpUndoReceipt,
+} from './mcp-server.js';

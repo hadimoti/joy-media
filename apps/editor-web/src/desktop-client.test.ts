@@ -16,6 +16,7 @@ import {
   resetDesktopAssetLibraryDirectory,
   openDesktopAssetLibraryDirectory,
   getDesktopAssetLibraryCatalog,
+  readDesktopLibraryOriginal,
   resolveDesktopAssetUrl,
   prepareDesktopDroppedFiles,
   onDesktopDroppedImportProgress,
@@ -24,7 +25,62 @@ import {
 } from './desktop-client.js';
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   delete window.joyDesktop;
+});
+
+describe('readDesktopLibraryOriginal', () => {
+  it('returns a File only after the root-bound bytes match the catalog identity', async () => {
+    const bytes = new Uint8Array([97, 98, 99]);
+    const sha256 = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
+    const asset = {
+      id: `joylib-${sha256}`,
+      kind: 'video',
+      sha256,
+      bytes: bytes.length,
+      displayName: 'clip.mp4',
+      descriptor: { mimeType: 'video/mp4' },
+    };
+    const invoke = vi.fn().mockResolvedValue({
+      data: bytes,
+      sha256,
+      kind: 'video',
+      mimeType: 'video/mp4',
+      displayName: 'clip.mp4',
+    });
+    vi.stubGlobal('window', {
+      location: { origin: 'joy-media-app://renderer' },
+      joyDesktop: { channels: ['desktop.asset-library.read-original'], invoke },
+    });
+    const file = await readDesktopLibraryOriginal('root-witness', asset);
+
+    expect(file).toBeInstanceOf(File);
+    expect(file.name).toBe('clip.mp4');
+    expect(file.size).toBe(bytes.byteLength);
+    expect(file.type).toBe('video/mp4');
+    expect(invoke).toHaveBeenCalledWith('desktop.asset-library.read-original', {
+      witness: 'root-witness',
+      assetId: asset.id,
+    });
+  });
+
+  it('rejects files over the bounded IPC limit before reading', async () => {
+    const invoke = vi.fn();
+    vi.stubGlobal('window', {
+      location: { origin: 'joy-media-app://renderer' },
+      joyDesktop: { channels: ['desktop.asset-library.read-original'], invoke },
+    });
+
+    await expect(readDesktopLibraryOriginal('root-witness', {
+      id: `joylib-${'a'.repeat(64)}`,
+      kind: 'video',
+      sha256: 'a'.repeat(64),
+      bytes: 32 * 1024 * 1024 + 1,
+      displayName: 'large.mp4',
+      descriptor: { mimeType: 'video/mp4' },
+    })).rejects.toThrow('unavailable or changed');
+    expect(invoke).not.toHaveBeenCalled();
+  });
 });
 
 describe('isDesktopHost', () => {

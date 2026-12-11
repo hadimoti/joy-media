@@ -1,4 +1,8 @@
-import { describe, expect, it } from 'vitest';
+// @vitest-environment jsdom
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import { describe, expect, it, vi } from 'vitest';
+import { ScopeCanvas } from './ColorPanel.js';
 import {
   computeHistogram,
   computeParadeColumns,
@@ -146,5 +150,62 @@ describe('scope maths', () => {
       'B',
       'Mg',
     ]);
+  });
+});
+
+describe('scope canvas consumer', () => {
+  it('waits for a visible size instead of growing its buffer on a high-density display', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('devicePixelRatio', 2);
+    let visible = false;
+    const getBounds = vi
+      .spyOn(HTMLCanvasElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(
+        () => ({ width: visible ? 200 : 0, height: visible ? 100 : 0 }) as DOMRect,
+      );
+    const context = new Proxy(
+      { fillRect: vi.fn() },
+      {
+        get: (target, property) =>
+          property in target ? target[property as keyof typeof target] : vi.fn(),
+      },
+    );
+    const getContext = vi
+      .spyOn(HTMLCanvasElement.prototype, 'getContext')
+      .mockReturnValue(context as never);
+    const readPixels = vi.fn(() => patchFrame());
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(createElement(ScopeCanvas, { readMonitorPixels: readPixels }));
+      });
+      const canvas = container.querySelector('canvas')!;
+      await act(async () => {
+        vi.advanceTimersByTime(252);
+      });
+      expect([canvas.width, canvas.height]).toEqual([420, 180]);
+      expect(getContext).not.toHaveBeenCalled();
+      expect(readPixels).not.toHaveBeenCalled();
+
+      visible = true;
+      await act(async () => {
+        vi.advanceTimersByTime(84);
+      });
+      expect([canvas.width, canvas.height]).toEqual([400, 200]);
+      expect(readPixels).toHaveBeenCalledOnce();
+      expect(context.fillRect).toHaveBeenCalled();
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+      getBounds.mockRestore();
+      getContext.mockRestore();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
   });
 });

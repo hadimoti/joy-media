@@ -13,8 +13,44 @@ import type {
   ProviderV2,
 } from '@joy-media/provider-sdk';
 
-export type { TTSRequestWithConsent } from './consent-tts.js';
-export { synthesizeWithConsent, VoiceConsentError } from './consent-tts.js';
+export type {
+  EnrollClonedVoiceParams,
+  TTSRequestWithConsent,
+  VerifyVoiceCloningConsentParams,
+  VoiceCloningConsentBinding,
+  VoiceCloningConsentStore,
+  VoiceCloningScope,
+} from './consent-tts.js';
+export {
+  createVoiceCloningConsentStore,
+  synthesizeWithConsent,
+  VoiceConsentError,
+} from './consent-tts.js';
+export type {
+  ChatterboxLicenseMetadata,
+  NoticeReconciliationInput,
+  NoticeReconciliationResult,
+  VerifiedWeightEntryResult,
+  VerifyWeightManifestOptions,
+  WeightEntryStatus,
+  WeightManifest,
+  WeightManifestEntry,
+  WeightManifestVerificationResult,
+  WeightRole,
+} from './chatterbox-manifest.js';
+export {
+  createPersianChatterboxManifest,
+  PERSIAN_CHATTERBOX_CHECKPOINT_COMMIT,
+  PERSIAN_CHATTERBOX_CHECKPOINT_FILENAME,
+  PERSIAN_CHATTERBOX_CHECKPOINT_SHA256,
+  PERSIAN_CHATTERBOX_CHECKPOINT_SIZE_BYTES,
+  PERSIAN_CHATTERBOX_LICENSE_METADATA,
+  PERSIAN_CHATTERBOX_MIT_ATTRIBUTION_TEXT,
+  PERSIAN_CHATTERBOX_MIT_COMMIT,
+  PERSIAN_CHATTERBOX_MIT_NOTICE_SHA256,
+  reconcilePersianChatterboxLicenseNotice,
+  verifyWeightManifest,
+} from './chatterbox-manifest.js';
 
 export type TTSEngine =
   'fish-speech' | 'f5-tts' | 'kokoro' | 'chatterbox' | 'elevenlabs' | 'edge-tts' | 'piper';

@@ -6,6 +6,7 @@ import { logError } from './utils/logger.js';
 import { signalMachineCommand, usesMachineContract } from './machine-command.js';
 import { signalSpeechCommand } from './commands/speech-command.js';
 import { signalLinuxRender } from './commands/render-encode.js';
+import { signalRenderPlan } from './commands/render-cmd.js';
 
 let exiting = false;
 let versionedOutput = false;
@@ -92,6 +93,7 @@ function installSignalHandlers(): void {
       if (versionedOutput) signalMachineCommand(sig);
       return;
     }
+    if (signalRenderPlan(sig)) return;
     if (versionedOutput) {
       machineSignalsReceived += 1;
       if (machineSignalsReceived > 1) {
@@ -141,6 +143,18 @@ export function trackLongRunning<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 export async function main(argv: string[] = process.argv.slice(2)): Promise<void> {
+  if (argv[0] === 'mcp') {
+    try {
+      const { parseMcpCliArgs, serveMcp } = await import('./mcp-stdio.js');
+      const mcpOptions = parseMcpCliArgs(argv.slice(1));
+      await serveMcp(process.stdin, process.stdout, mcpOptions);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      process.stderr.write(`MCP server stopped: ${msg}\n`);
+      process.exitCode = msg.startsWith('Usage:') ? 2 : 1;
+    }
+    return;
+  }
   versionedOutput = usesMachineContract(argv);
   installStreamErrorHandlers();
   installSignalHandlers();

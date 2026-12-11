@@ -1,5 +1,6 @@
 import { MediaUnavailableError } from './media-unavailable-error.js';
 import { setHtmlMediaSource } from '@joy-media/playback-engine';
+import { exportOccurrenceKey } from './export-occurrences.js';
 
 export const EXPORT_PRELOAD_TIMEOUT_MS = 15_000;
 /** Decoding one clip's audio window can take longer than the seeks the other stages wait for. */
@@ -7,6 +8,7 @@ export const EXPORT_AUDIO_DECODE_TIMEOUT_MS = 60_000;
 
 export type ExportPreloadStage =
   | 'resolving source'
+  | 'checking source color'
   | 'loading detached video'
   | 'seeking video'
   | 'fetching authored audio bytes'
@@ -142,6 +144,32 @@ export async function preflightExportClipSources<T>(
   clips: readonly ExportClipSourcePreflight[],
   resolveSource: (assetId: string) => Promise<T>,
 ): Promise<ReadonlyMap<string, ExportClipPreflightSources<T>>> {
+  return preflightSources(clips, resolveSource, (clip) => clip.clipId);
+}
+
+/** Preflight each occurrence separately, scoped to the saved snapshot. */
+export async function preflightExportOccurrenceSources<T>(
+  clips: readonly (ExportClipSourcePreflight & { readonly compositionPath: readonly string[] })[],
+  ownerRevision: string | undefined,
+  resolveSource: (assetId: string) => Promise<T>,
+): Promise<ReadonlyMap<string, ExportClipPreflightSources<T>>> {
+  return preflightSources(clips, resolveSource, (clip) =>
+    exportOccurrenceKey(clip.compositionPath, ownerRevision),
+  );
+}
+
+async function preflightSources<T, C extends ExportClipSourcePreflight>(
+  clips: readonly C[],
+  resolveSource: (assetId: string) => Promise<T>,
+  keyFor: (clip: C) => string,
+): Promise<ReadonlyMap<string, ExportClipPreflightSources<T>>> {
+  const keys = new Set<string>();
+  for (const clip of clips) {
+    const key = keyFor(clip);
+    if (keys.has(key))
+      throw new Error(`Ambiguous export occurrences for clip "${clip.clipId}".`);
+    keys.add(key);
+  }
   const prepared = new Map<string, ExportClipPreflightSources<T>>();
   // Every clip whose media is missing is listed, so the owner sees all of them at once.
   const missingClips: ExportClipSourcePreflight[] = [];
@@ -161,12 +189,12 @@ export async function preflightExportClipSources<T>(
     }
     const audioAssetId = clip.audioAssetId ?? clip.visualAssetId;
     if (audioAssetId === clip.visualAssetId) {
-      prepared.set(clip.clipId, { visualSource, audioSource: visualSource });
+      prepared.set(keyFor(clip), { visualSource, audioSource: visualSource });
       continue;
     }
     try {
       const audioSource = await resolveSource(audioAssetId);
-      prepared.set(clip.clipId, { visualSource, audioSource });
+      prepared.set(keyFor(clip), { visualSource, audioSource });
     } catch (error) {
       if (isMissingMediaFailure(error)) {
         missingClips.push(clip);
@@ -271,9 +299,15 @@ export function seekDetachedVideo(
   video: HTMLVideoElement,
   timeUs: number,
   signal: AbortSignal,
+  toleranceUs = 1_000,
 ): Promise<void> {
+  signal.throwIfAborted();
   const seconds = timeUs / 1_000_000;
-  if (Math.abs(video.currentTime - seconds) < 0.001) return Promise.resolve();
+  if (
+    video.currentTime === seconds ||
+    Math.abs(video.currentTime - seconds) < toleranceUs / 1_000_000
+  )
+    return Promise.resolve();
   return runExportPreloadStage(
     'seeking video',
     (stageSignal) =>

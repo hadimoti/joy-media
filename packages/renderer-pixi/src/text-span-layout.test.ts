@@ -1,13 +1,40 @@
 import { describe, expect, it } from 'vitest';
 import {
   layoutTextSpanOffsets,
-  type layoutWrappedTextSpans,
+  layoutWrappedTextSpans,
   serializeTextSpanLayoutRuntimeSource,
 } from './text-span-layout.js';
 import { wrapTextByWords } from './text-direction.js';
 
 type Direction = 'ltr' | 'rtl';
 type Alignment = 'left' | 'center' | 'right' | 'start' | 'end';
+
+it('preserves font overrides when splitting an RTL line around a URL', () => {
+  const text = 'سلام https://joy.example';
+  const span = {
+    text,
+    color: { r: 1, g: 2, b: 3, a: 255 },
+    fontFamily: 'Inter',
+    fontSizePx: 24,
+    fontWeight: 700,
+    italic: true,
+  };
+  const [runs] = layoutWrappedTextSpans(
+    text,
+    [span],
+    [text],
+    ['rtl'],
+    ['right'],
+    (value) => value.length,
+  );
+  expect(runs).toHaveLength(2);
+  expect(
+    runs?.every(
+      (run) =>
+        run.fontFamily === 'Inter' && run.fontSizePx === 24 && run.fontWeight === 700 && run.italic,
+    ),
+  ).toBe(true);
+});
 
 describe('layoutTextSpanOffsets', () => {
   it.each([

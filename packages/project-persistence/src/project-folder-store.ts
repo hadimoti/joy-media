@@ -1,12 +1,12 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
-import { closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, statfsSync } from 'node:fs';
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, statfsSync } from 'node:fs';
 import { basename, join, parse, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { folderError, type FolderResult, type ProjectFolderHandle } from './project-folder-contract.js';
 
-const ID = /^[^\u0000-\u001f]{1,256}$/u;
+const ID = /^[\u0020-\u{10ffff}]{1,256}$/u;
 type Identity = {dev:bigint; ino:bigint; birthtimeNs:bigint};
 const states = new WeakMap<ProjectFolderHandle, FolderHandle>();
 interface ReadGuard { close():Promise<void> }
@@ -145,12 +145,22 @@ function safeTitle(title:string):string {
     .replace(/\s+/gu,' ').trim().replace(/[. ]+$/u,'').slice(0,80).trim();
   return !base?'Project':/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu.test(base)?'_'+base:base;
 }
-export interface ProjectFolderCreation { readonly token:string; readonly operationDigest:string }
+export interface ProjectFolderCreation { readonly token:string; readonly operationDigest:string; readonly stagedMarker?:boolean }
 export function projectFolderName(title:string,projectId:string):string {
   return safeTitle(title)+'-'+createHash('sha256').update(projectId).digest('hex').slice(0,16)+'.joyproj';
 }
 function validCreation(c:ProjectFolderCreation|undefined):boolean {
-  return c===undefined || (typeof c.token==='string' && ID.test(c.token) && typeof c.operationDigest==='string' && ID.test(c.operationDigest));
+  return c===undefined || (typeof c.token==='string' && ID.test(c.token) && typeof c.operationDigest==='string' && ID.test(c.operationDigest) &&
+    (c.stagedMarker===undefined || typeof c.stagedMarker==='boolean'));
+}
+function matchesCreationMarker(db:DatabaseSync, creation:ProjectFolderCreation):boolean {
+  const marker=db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='joy_folder_creation'").get();
+  if (!marker) return false;
+  const columns=db.prepare('PRAGMA table_info(joy_folder_creation)').all().map(column=>column['name']);
+  if (creation.stagedMarker && !columns.includes('marker_kind')) return false;
+  const rows=db.prepare('SELECT token,operation_digest'+(creation.stagedMarker?',marker_kind':'')+' FROM joy_folder_creation').all();
+  return rows.length===1 && rows[0]?.['token']===creation.token && rows[0]?.['operation_digest']===creation.operationDigest &&
+    (!creation.stagedMarker || rows[0]?.['marker_kind']==='staged-migration-v1');
 }
 type PublishResult = 'ok'|'exists'|'unsupported'|'io';
 function publishStage(stage:string,target:string,parentFd?:number):PublishResult {
@@ -202,7 +212,24 @@ export async function createProjectFolder(parent:string,title:string,projectId:s
     const anchor=new DatabaseSync(join(stagedAssets,'.anchor.sqlite'));
     try { anchor.exec('PRAGMA journal_mode=WAL; CREATE TABLE joy_anchor (version INTEGER NOT NULL); INSERT INTO joy_anchor VALUES (1)'); } finally { anchor.close(); }
     const db=new DatabaseSync(join(stagedRoot,'project.sqlite'));
-    try { db.exec('PRAGMA journal_mode=WAL; CREATE TABLE joy_folder_assets (asset_id TEXT PRIMARY KEY, kind TEXT NOT NULL, display_name TEXT NOT NULL, sha256 TEXT NOT NULL, bytes INTEGER NOT NULL, relative_path TEXT NOT NULL)'); } finally { db.close(); }
+    try {
+      db.exec('PRAGMA journal_mode=WAL; CREATE TABLE joy_folder_assets (asset_id TEXT PRIMARY KEY, kind TEXT NOT NULL, display_name TEXT NOT NULL, sha256 TEXT NOT NULL, bytes INTEGER NOT NULL, relative_path TEXT NOT NULL)');
+      if (creation?.stagedMarker) {
+        const synchronous=db.prepare('PRAGMA synchronous').get()?.['synchronous'];
+        if (synchronous!==2 && synchronous!==3) throw new Error('Migration marker requires durable SQLite settings');
+        db.exec('BEGIN IMMEDIATE; CREATE TABLE joy_folder_creation (token TEXT NOT NULL, operation_digest TEXT NOT NULL, marker_kind TEXT NOT NULL)');
+        db.prepare('INSERT INTO joy_folder_creation VALUES (?,?,?)').run(creation.token,creation.operationDigest,'staged-migration-v1');
+        db.exec('COMMIT');
+      }
+    } finally { db.close(); }
+    if (creation?.stagedMarker) {
+      // Crash recovery authenticates this marker from the checkpointed base file.
+      const check=new DatabaseSync(immutablePath(join(stagedRoot,'project.sqlite')),{readOnly:true});
+      try {
+        if (check.prepare('PRAGMA quick_check').get()?.['quick_check']!=='ok' || !matchesCreationMarker(check,creation))
+          return creationRecovery(stage,projectId,creation);
+      } finally { check.close(); }
+    }
     const stagedIds=[stage,join(stage,'assets'),join(stage,'project.sqlite'),join(stage,'assets','.anchor.sqlite')].map(identity);
     if(!equal(stagedIds[0]!,initial) || (stageFd!==undefined && !equal(fstatSync(stageFd,{bigint:true}),stagedIds[0]!)) ||
       (assetsFd!==undefined && !equal(fstatSync(assetsFd,{bigint:true}),stagedIds[1]!))) return creationRecovery(stage,projectId,creation);
@@ -223,9 +250,9 @@ export async function createProjectFolder(parent:string,title:string,projectId:s
     return await attach(root,projectId,'write',true,creation,onReserved,bindingFromIdentities(stagedIds));
   } catch { return creationRecovery(published?root:stage || root,projectId,creation); }
   finally {
-    if(assetsFd!==undefined) { try {closeSync(assetsFd)} catch {} }
-    if(stageFd!==undefined) { try {closeSync(stageFd)} catch {} }
-    if(parentFd!==undefined) { try {closeSync(parentFd)} catch {} }
+    if(assetsFd!==undefined) { try {closeSync(assetsFd)} catch { /* best-effort cleanup */ } }
+    if(stageFd!==undefined) { try {closeSync(stageFd)} catch { /* best-effort cleanup */ } }
+    if(parentFd!==undefined) { try {closeSync(parentFd)} catch { /* best-effort cleanup */ } }
   }
 }
 async function attach(root:string,projectId:string|undefined,mode:'read-only'|'write',initialize:boolean,creation?:ProjectFolderCreation,onReserved?:(binding:ProjectFolderBinding)=>Promise<void>|void,expectedBinding?:ProjectFolderBinding,resume=false):Promise<FolderResult<ProjectFolderHandle>> {
@@ -287,25 +314,36 @@ async function attach(root:string,projectId:string|undefined,mode:'read-only'|'w
     if (!before.every((x,i)=>equal(x,after[i]!))) return folderError('unsafe-path','Project folder changed during open');
     if (initialize) {
       if (projectId===undefined) return folderError('invalid-input','Project ID is required');
+      if (resume && creation?.stagedMarker && projectDb.prepare('PRAGMA quick_check').get()?.['quick_check']!=='ok')
+        return folderError('damaged','Recovered migration folder failed integrity check');
       const metadata=projectDb.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='joy_folder_metadata'").get();
-      if (metadata) return folderError('changed','Folder metadata already exists; inspect its saved receipt');
+      if (metadata && !(resume && creation?.stagedMarker)) return folderError('changed','Folder metadata already exists; inspect its saved receipt');
       if (resume) {
         if (!creation || !expectedBinding) return folderError('invalid-input','Reserved creation identity is required');
-        const marker=projectDb.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='joy_folder_creation'").get();
-        if (!marker) return creationRecovery(root,projectId,creation);
-        const rows=projectDb.prepare('SELECT token,operation_digest FROM joy_folder_creation').all() as {token:string;operation_digest:string}[];
-        if (rows.length!==1 || rows[0]?.token!==creation.token || rows[0]?.operation_digest!==creation.operationDigest)
+        if (!matchesCreationMarker(projectDb,creation))
           return folderError('wrong-project','Creation marker does not match the reserved operation');
       } else {
+        if (creation?.stagedMarker) {
+          if (!matchesCreationMarker(projectDb,creation))
+            return folderError('wrong-project','Creation marker does not match the reserved operation');
+        }
         if (onReserved) await onReserved(bindingFromIdentities(after));
         if (!paths.map(identity).every((entry,i)=>equal(entry,after[i]!))) return folderError('changed','Folder binding changed during reservation');
-        projectDb.exec('BEGIN IMMEDIATE; CREATE TABLE joy_folder_creation (token TEXT NOT NULL, operation_digest TEXT NOT NULL)');
-        if (creation) projectDb.prepare('INSERT INTO joy_folder_creation VALUES (?,?)').run(creation.token,creation.operationDigest);
+        if (!creation?.stagedMarker) {
+          projectDb.exec('BEGIN IMMEDIATE; CREATE TABLE joy_folder_creation (token TEXT NOT NULL, operation_digest TEXT NOT NULL)');
+          if (creation) projectDb.prepare('INSERT INTO joy_folder_creation VALUES (?,?)').run(creation.token,creation.operationDigest);
+          projectDb.exec('COMMIT');
+        }
+      }
+      if (metadata) {
+        const rows=projectDb.prepare('SELECT version,project_id FROM joy_folder_metadata').all() as {version:number;project_id:string}[];
+        if (rows.length!==1 || rows[0]?.version!==1 || rows[0]?.project_id!==projectId)
+          return folderError('wrong-project','Existing migration metadata does not match the reserved operation');
+      } else {
+        projectDb.exec('BEGIN IMMEDIATE; CREATE TABLE joy_folder_metadata (version INTEGER NOT NULL, project_id TEXT NOT NULL)');
+        projectDb.prepare('INSERT INTO joy_folder_metadata VALUES (1,?)').run(projectId);
         projectDb.exec('COMMIT');
       }
-      projectDb.exec('BEGIN IMMEDIATE; CREATE TABLE joy_folder_metadata (version INTEGER NOT NULL, project_id TEXT NOT NULL)');
-      projectDb.prepare('INSERT INTO joy_folder_metadata VALUES (1,?)').run(projectId);
-      projectDb.exec('COMMIT');
     } else {
       const check=projectDb.prepare('PRAGMA quick_check').get() as {quick_check:string};
       if (check.quick_check !== 'ok') return folderError('damaged','Project database failed integrity check');
@@ -315,10 +353,7 @@ async function attach(root:string,projectId:string|undefined,mode:'read-only'|'w
       if (projectId!==undefined && rows[0].project_id!==projectId) return folderError('wrong-project','Project ID does not match folder');
       projectId=rows[0].project_id;
       if (creation) {
-        const has=projectDb.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='joy_folder_creation'").get();
-        if (!has) return folderError('wrong-project','Creation identity does not match folder');
-        const intent=projectDb.prepare('SELECT token,operation_digest FROM joy_folder_creation').all() as {token:string;operation_digest:string}[];
-        if (intent.length!==1 || intent[0]?.token!==creation.token || intent[0]?.operation_digest!==creation.operationDigest)
+        if (!matchesCreationMarker(projectDb,creation))
           return folderError('wrong-project','Creation identity does not match folder');
       }
     }
@@ -336,11 +371,11 @@ async function attach(root:string,projectId:string|undefined,mode:'read-only'|'w
     return {ok:true,value:handle};
   } catch { return initialize && projectId!==undefined ? creationRecovery(root,projectId,creation) : folderError('damaged','Project folder is incomplete or cannot be read'); }
   finally {
-    if (projectDb) { try { projectDb.close(); } catch {} }
-    if (lease) { try { lease.close(); } catch {} }
-    if (guard) { try { await guard.close(); } catch {} }
-    if (assetsFd!==undefined) { try { closeSync(assetsFd); } catch {} }
-    if (rootFd!==undefined) { try { closeSync(rootFd); } catch {} }
+    if (projectDb) { try { projectDb.close(); } catch { /* best-effort cleanup */ } }
+    if (lease) { try { lease.close(); } catch { /* best-effort cleanup */ } }
+    if (guard) { try { await guard.close(); } catch { /* best-effort cleanup */ } }
+    if (assetsFd!==undefined) { try { closeSync(assetsFd); } catch { /* best-effort cleanup */ } }
+    if (rootFd!==undefined) { try { closeSync(rootFd); } catch { /* best-effort cleanup */ } }
   }
 }
 export async function openProjectFolder(root:string,projectId:string,mode:'read-only'|'write',creation?:ProjectFolderCreation,expectedBinding?:ProjectFolderBinding):Promise<FolderResult<ProjectFolderHandle>> {
@@ -438,25 +473,32 @@ async function preflightReservation(root:string,projectId:string,creation:Projec
     guard=await acquireGuard(anchorPath,'read-only',ids[3]!);
     if(!guard) return creationRecovery(root,projectId,creation);
     if(!paths.map(identity).every((entry,i)=>equal(entry,ids[i]!))) return folderError('changed','Folder binding changed during recovery inspection');
-    for(const file of [databasePath,anchorPath])
-      if(['-wal','-shm','-journal'].some(suffix=>existsNoFollow(file+suffix))) return creationRecovery(root,projectId,creation);
+    for(const file of [databasePath,anchorPath]) {
+      if (existsNoFollow(file+'-journal')) return creationRecovery(root,projectId,creation);
+      for (const suffix of ['-wal','-shm']) {
+        const sidecar=file+suffix;
+        if (!existsNoFollow(sidecar)) continue;
+        if (!creation.stagedMarker) return creationRecovery(root,projectId,creation);
+        const info=lstatSync(sidecar);
+        if (!info.isFile() || info.isSymbolicLink()) return creationRecovery(root,projectId,creation);
+      }
+    }
     db=new DatabaseSync(immutablePath(databasePath),{readOnly:true});
     const check=db.prepare('PRAGMA quick_check').get() as {quick_check:string};
     const marker=db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='joy_folder_creation'").get();
     const metadata=db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='joy_folder_metadata'").get();
     if(check.quick_check!=='ok' || !marker) return creationRecovery(root,projectId,creation);
-    if(metadata) return folderError('changed','Folder metadata already exists; inspect its saved receipt');
-    const rows=db.prepare('SELECT token,operation_digest FROM joy_folder_creation').all() as {token:string;operation_digest:string}[];
-    if(rows.length!==1 || rows[0]?.token!==creation.token || rows[0]?.operation_digest!==creation.operationDigest)
+    if(metadata && !creation.stagedMarker) return folderError('changed','Folder metadata already exists; inspect its saved receipt');
+    if(!matchesCreationMarker(db,creation))
       return folderError('wrong-project','Creation marker does not match the reserved operation');
     if(!paths.map(identity).every((entry,i)=>equal(entry,ids[i]!))) return folderError('changed','Folder binding changed during recovery inspection');
     return {ok:true,value:true};
   } catch { return creationRecovery(root,projectId,creation); }
   finally {
-    if(db) { try { db.close(); } catch {} }
-    if(guard) { try { await guard.close(); } catch {} }
-    if(assetsFd!==undefined) { try { closeSync(assetsFd); } catch {} }
-    if(rootFd!==undefined) { try { closeSync(rootFd); } catch {} }
+    if(db) { try { db.close(); } catch { /* best-effort cleanup */ } }
+    if(guard) { try { await guard.close(); } catch { /* best-effort cleanup */ } }
+    if(assetsFd!==undefined) { try { closeSync(assetsFd); } catch { /* best-effort cleanup */ } }
+    if(rootFd!==undefined) { try { closeSync(rootFd); } catch { /* best-effort cleanup */ } }
   }
 }
 
@@ -470,6 +512,23 @@ export async function resumeProjectFolder(root:string,projectId:string,creation:
   const preflight=await preflightReservation(absolute,projectId,creation,expectedBinding);
   if(!preflight.ok) return preflight;
   return attach(absolute,projectId,'write',true,creation,undefined,expectedBinding,true);
+}
+
+/** Recover a published migration skeleton whose owner marker predates publication. */
+export async function resumeUnboundMigrationFolder(root:string,projectId:string,creation:ProjectFolderCreation,
+  onReserved:(binding:ProjectFolderBinding)=>Promise<void>|void):Promise<FolderResult<ProjectFolderHandle>> {
+  if (!root || !ID.test(projectId) || !validCreation(creation) || creation.stagedMarker!==true)
+    return folderError('invalid-input','A staged migration owner is required');
+  const absolute=resolve(root);
+  if (!qualified(absolute)) return folderError('unsupported','This drive is not qualified for project access');
+  try {
+    const paths=[absolute,join(absolute,'assets'),join(absolute,'project.sqlite'),join(absolute,'assets','.anchor.sqlite')];
+    const binding=bindingFromIdentities(paths.map(identity));
+    const check=await preflightReservation(absolute,projectId,creation,binding);
+    if (!check.ok) return check;
+    await onReserved(binding);
+    return await resumeProjectFolder(absolute,projectId,creation,binding);
+  } catch { return creationRecovery(absolute,projectId,creation); }
 }
 
 export function captureProjectFolderBinding(handle:ProjectFolderHandle):FolderResult<ProjectFolderBinding> {

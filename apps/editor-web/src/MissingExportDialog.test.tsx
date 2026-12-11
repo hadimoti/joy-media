@@ -11,6 +11,8 @@ import type { MissingExportClip } from './export-missing-media.js';
 const clips: readonly MissingExportClip[] = [
   {
     clipId: 'clip-1',
+    compositionPath: ['clip-1'],
+    occurrenceKey: JSON.stringify([null, ['clip-1']]),
     assetId: 'asset-1',
     name: 'intro.mp4',
     missingVisualSource: true,
@@ -20,6 +22,8 @@ const clips: readonly MissingExportClip[] = [
   },
   {
     clipId: 'clip-2',
+    compositionPath: ['clip-2'],
+    occurrenceKey: JSON.stringify([null, ['clip-2']]),
     assetId: 'asset-1',
     name: 'intro.mp4',
     missingVisualSource: true,

@@ -24,8 +24,21 @@ import {
 import { applyCreativeEffect, type PixelOrigin } from './creative-effects.js';
 import { applyGaussianBlur } from './blur-pixels.js';
 import { gaussianBlurPlan } from '@joy-media/visual-effects/blur-contract';
+import { applyLog100ToRgba, bezierMaskAlpha, bezierMaskGeometry, chromaKeyColor, chromaKeyParams, rectangleMaskAlpha, rectangleMaskGeometry } from '@joy-media/visual-effects';
 
 export const PACKAGE_NAME = '@joy-media/renderer-headless' as const;
+export {
+  evaluateSceneWorldGeometry,
+  renderHeadlessScene3D,
+  type EvaluateSceneWorldGeometryOptions,
+  type EvaluatedMeshNodeWorldGeometry,
+  type EvaluatedSceneWorldGeometryResult,
+  type SceneTextureImage,
+  type RenderHeadlessScene3DClipOptions,
+  type RenderHeadlessScene3DOptions,
+  type ProjectedSceneNodeSample,
+  type HeadlessScene3DRenderResult,
+} from './scene3d-raster.js';
 
 export interface HeadlessFrame {
   readonly width: number;
@@ -82,7 +95,7 @@ export function renderHeadlessFrame(frame: RenderFrameIR): HeadlessFrame {
       y: -padding,
       frameWidth: width,
       frameHeight: height,
-    });
+    }, node);
     const nodePixels =
       padding === 0 ? layerPixels : cropFilteredLayer(layerPixels, width, height, padding, node);
     compositeNode(pixels, nodePixels, width, height, node.opacity);
@@ -326,16 +339,55 @@ export function applyHeadlessEffects(
   height: number,
   effects: readonly EffectInstanceIR[] | undefined,
   origin: PixelOrigin = { x: 0, y: 0 },
+  node?: VisualRenderNode,
 ): EffectDiagnostic[] {
   if (!effects || effects.length === 0) return [];
   const diagnostics: EffectDiagnostic[] = [];
 
+  const input = effects.find(effect => effect.enabled && effect.kind === 'log100-input');
+  if (input !== undefined) applyLog100ToRgba(pixels);
   for (const effect of effects) {
     if (!effect.enabled) {
       diagnostics.push({ instanceId: effect.id, effectId: effect.kind, status: 'bypassed' });
       continue;
     }
     switch (effect.kind) {
+      case 'log100-input':
+        diagnostics.push({ instanceId: effect.id, effectId: effect.kind, status: effect === input ? 'applied' : 'bypassed' });
+        break;
+      case 'chroma-key': {
+        const params = chromaKeyParams(effect.params);
+        for (let i = 0; i < pixels.length; i += 4) {
+          const color = chromaKeyColor(pixels[i]!, pixels[i + 1]!, pixels[i + 2]!, pixels[i + 3]!, params);
+          for (let channel = 0; channel < 4; channel++) pixels[i + channel] = Math.round(color[channel]!);
+        }
+        diagnostics.push({ instanceId: effect.id, effectId: effect.kind, status: 'applied' });
+        break;
+      }
+      case 'rectangle-mask':
+      case 'bezier-mask': {
+        if (!node || node.kind === 'transition') {
+          diagnostics.push({ instanceId: effect.id, effectId: effect.kind, status: 'unsupported' });
+          break;
+        }
+        const direction = node.kind === 'text'
+          ? resolveParagraphTextDirections(node.text, node.direction ?? 'auto')[0] ?? 'ltr' : 'ltr';
+        const fullBox = node.kind === 'text'
+          ? textPlateBounds(node.text.length * 4, 5, node.align, node.background === undefined ? 0 : 1, direction)
+          : { x: 0, y: 0, width: node.width, height: node.height };
+        const box = cropNodeBox(fullBox, node.transform.crop);
+        const rectangle = effect.kind === 'rectangle-mask' ? rectangleMaskGeometry(effect.params, fullBox.width, fullBox.height) : undefined;
+        const bezier = effect.kind === 'bezier-mask' ? bezierMaskGeometry(effect.params, fullBox.width, fullBox.height) : undefined;
+        for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+          const local = frameToLocalPoint(node.transform, box, { x: x + origin.x + 0.5, y: y + origin.y + 0.5 });
+          const index = (y * width + x) * 4 + 3;
+          const alpha = bezier === undefined ? rectangleMaskAlpha(rectangle!, local.x - fullBox.x, local.y - fullBox.y)
+            : bezierMaskAlpha(bezier, local.x - fullBox.x, local.y - fullBox.y);
+          pixels[index] = Math.round(pixels[index]! * alpha);
+        }
+        diagnostics.push({ instanceId: effect.id, effectId: effect.kind, status: 'applied' });
+        break;
+      }
       case 'brightness-contrast': {
         const brightness = (effect.params.brightness ?? 0) * 255;
         const contrast = (effect.params.contrast ?? 0) + 1;
@@ -368,10 +420,17 @@ export function applyHeadlessEffects(
       case 'grain': {
         const amount = effect.params.amount ?? 0.2;
         const n = Math.round(amount * 255);
-        pixelOp(pixels, (r, g, b) => {
-          const noise = (Math.random() - 0.5) * 2 * n;
-          return [clamp(r + noise), clamp(g + noise), clamp(b + noise)];
-        });
+        const rawSeed = effect.params.seed ?? 0;
+        const seed = Number.isFinite(rawSeed) ? Math.trunc(rawSeed) : 0;
+        for (let index = 0; index < pixels.length; index += 4) {
+          const pixel = index / 4;
+          const x = (pixel % width) + origin.x;
+          const y = Math.floor(pixel / width) + origin.y;
+          const noise = (hashNoise(seed, x, y) - 0.5) * 2 * n;
+          pixels[index] = clamp(pixels[index]! + noise);
+          pixels[index + 1] = clamp(pixels[index + 1]! + noise);
+          pixels[index + 2] = clamp(pixels[index + 2]! + noise);
+        }
         diagnostics.push({ instanceId: effect.id, effectId: effect.kind, status: 'applied' });
         break;
       }
@@ -495,6 +554,17 @@ function applyHueSaturation(
 
 function clamp(v: number): number {
   return Math.round(Math.max(0, Math.min(255, v)));
+}
+
+/** Stable per-frame-coordinate noise so CPU renders are repeatable across runs. */
+function hashNoise(seed: number, x: number, y: number): number {
+  let value = (seed ^ Math.imul(x, 0x9e3779b1) ^ Math.imul(y, 0x85ebca6b)) >>> 0;
+  value ^= value >>> 16;
+  value = Math.imul(value, 0x7feb352d);
+  value ^= value >>> 15;
+  value = Math.imul(value, 0x846ca68b);
+  value ^= value >>> 16;
+  return value / 0x1_0000_0000;
 }
 
 const BITMAP: Readonly<Record<string, readonly string[]>> = {

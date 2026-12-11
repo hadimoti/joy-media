@@ -1,6 +1,10 @@
+import { eligibleCaptionWordIds } from './caption-word-ripple.js';
 import {
+  lazy,
+  Suspense,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent,
@@ -8,11 +12,9 @@ import {
 } from 'react';
 import type {
   CaptionClipStyleV2,
-  CaptionClipV1,
   CaptionDocumentV1,
   CaptionWordV1,
   JoyProjectV1,
-  TrackV1,
 } from '@joy-media/project-schema';
 import {
   canonicalBindingKey,
@@ -23,6 +25,7 @@ import {
   applyCaptionTemplateToClipStyle,
   captionSlots,
   DEFAULT_CAPTION_TEMPLATE_ID,
+  formatAss,
   formatSrt,
   formatWebVtt,
   JOY_CAPTION_TEMPLATES,
@@ -51,19 +54,38 @@ import {
   type CaptionCueEdit,
 } from '@joy-media/captions-core';
 import './CaptionsTranscript.css';
-import { SpeechGenerationPanel } from './SpeechGenerationPanel.js';
 import type {
   SpeechModelStatus,
-  SpeechGenerationOptions,
+  SpeechGenerationRequest,
   SpeechReferenceAsset,
 } from './SpeechGenerationPanel.js';
 import type { SpeechLibraryReference } from './speech-library-reference.js';
-import type { SpeechSynthesizeV1 } from '@joy-media/job-protocol';
 import type { SpeechSynthesisTiming } from './local-media-client.js';
+import type { DesktopProviderProfile } from './desktop-client.js';
 import { buildSpeechCaptionCues } from './speech-caption-cues.js';
 import { speechCaptionPlacement } from './speech-voice-placement.js';
 
+const SpeechGenerationPanel = lazy(async () => {
+  const module = await import('./SpeechGenerationPanel.js');
+  return { default: module.SpeechGenerationPanel };
+});
+
 type CaptionsTab = 'transcript' | 'style' | 'generate';
+
+// Replacement deliberately discards old cue content, but must not discard metadata
+// whose relationship to the imported cues cannot be established.
+function hasImportSensitiveMetadata(document: CaptionDocumentV1): boolean {
+  const hasOtherKeys = (value: object, allowed: readonly string[]) =>
+    Object.keys(value).some((key) => !allowed.includes(key));
+  return (
+    hasOtherKeys(document, ['id', 'language', 'direction', 'speakers', 'words', 'segments', 'styleRef', 'animationRef']) ||
+    document.speakers.length > 0 ||
+    Object.values(document.words).some((word) =>
+      hasOtherKeys(word, ['id', 'text', 'startUs', 'endUs'])) ||
+    document.segments.some((segment) =>
+      hasOtherKeys(segment, ['id', 'startUs', 'endUs', 'wordIds', 'textOverride']))
+  );
+}
 
 const TEMPLATE_ICONS: Readonly<
   Record<string, { readonly Icon: () => ReactElement; readonly label: string }>
@@ -82,62 +104,6 @@ const TEMPLATE_ICONS: Readonly<
   },
 };
 
-function createCaptionSlotProject(project: JoyProjectV1): JoyProjectV1 {
-  const compositionId = project.rootCompositionId;
-  const composition = project.compositions[compositionId];
-  if (composition === undefined) return project;
-
-  const token =
-    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-      ? crypto.randomUUID()
-      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-  const documentId = `captions-${token}`;
-  const document: CaptionDocumentV1 = {
-    id: documentId,
-    language: 'en-US',
-    direction: 'auto',
-    speakers: [],
-    words: {},
-    segments: [],
-  };
-  const clip: CaptionClipV1 = {
-    id: `caption-clip-${token}`,
-    kind: 'caption',
-    startUs: 0,
-    durationUs: Math.max(1_000_000, composition.durationUs),
-    captionDocumentId: documentId,
-  };
-  const existingTrack = composition.tracks.find(
-    (track) => track.kind === 'caption' && track.enabled && !track.locked,
-  );
-  const nextTrack: TrackV1 =
-    existingTrack !== undefined
-      ? { ...existingTrack, clips: [...existingTrack.clips, clip] }
-      : {
-          id: `caption-track-${token}`,
-          kind: 'caption',
-          name: 'Captions',
-          order: composition.tracks.reduce((max, track) => Math.max(max, track.order), -1) + 1,
-          enabled: true,
-          locked: false,
-          clips: [clip],
-        };
-  const tracks =
-    existingTrack === undefined
-      ? [...composition.tracks, nextTrack]
-      : composition.tracks.map((track) => (track.id === existingTrack.id ? nextTrack : track));
-
-  return {
-    ...project,
-    updatedAt: new Date().toISOString(),
-    captionDocuments: { ...project.captionDocuments, [documentId]: document },
-    compositions: {
-      ...project.compositions,
-      [compositionId]: { ...composition, tracks },
-    },
-  };
-}
-
 /**
  * Transcript-first caption editing (WP-03.2/03.3). Every durable change goes
  * through the shared v1 command history; text edits write display overrides
@@ -151,29 +117,37 @@ export function CaptionsPanel({
   onSeek,
   onDispatch,
   onTranscribe,
+  onTrimWord,
+  canTrimWords,
+  wordTrimError,
   transcriptionError,
   onProjectChange,
   onCreateCaptionTrack,
   speechModelStatus,
+  onLoadConfiguredSpeechProfiles,
   onGenerateSpeech,
   onLoadSpeechLibraryReferences,
   onImportSpeechLibraryReference,
   onAddSpeechCaptions,
   onOpenLocalAssets,
+  getImportProject,
 }: {
   readonly project: JoyProjectV1;
   readonly playheadUs: number;
   readonly onSeek: (timeUs: number) => void;
   readonly onDispatch: (transaction: VisualObjectTransaction) => void;
   readonly onTranscribe: (documentId: string, language: 'fa-IR' | 'en-US') => Promise<void>;
+  readonly onTrimWord?: (documentId: string, wordId: string) => Promise<void>;
+  readonly canTrimWords?: (documentId: string) => boolean;
+  readonly wordTrimError?: string | undefined;
   readonly transcriptionError: string | undefined;
   readonly onProjectChange: (next: JoyProjectV1) => void;
   /** When supplied, creates the visual document and Classic timeline CC lane as one undo step. */
-  readonly onCreateCaptionTrack?: () => void;
+  readonly onCreateCaptionTrack?: (language: 'en-US' | 'fa-IR') => void;
   readonly speechModelStatus?: readonly SpeechModelStatus[];
+  readonly onLoadConfiguredSpeechProfiles?: () => Promise<readonly DesktopProviderProfile[]>;
   readonly onGenerateSpeech?: (
-    request: SpeechSynthesizeV1,
-    options: SpeechGenerationOptions,
+    request: SpeechGenerationRequest,
   ) => Promise<{
     availability: 'ready' | 'setup-required';
     timing?: SpeechSynthesisTiming;
@@ -192,10 +166,13 @@ export function CaptionsPanel({
     clipEndUs: number,
   ) => void;
   readonly onOpenLocalAssets?: () => void;
+  /** Returns the live project only while this editor still owns the selection. */
+  readonly getImportProject?: () => JoyProjectV1 | undefined;
 }) {
   const generatedSpeechStartUsRef = useRef<number | undefined>(undefined);
   const [query, setQuery] = useState('');
   const [activeTab, setActiveTab] = useState<CaptionsTab>('transcript');
+  const [newTrackLanguage, setNewTrackLanguage] = useState<'en-US' | 'fa-IR'>('en-US');
   const composition = project.compositions[project.rootCompositionId];
   if (composition === undefined) throw new Error('captions root composition is unavailable');
   const slots = captionSlots(composition, project.captionDocuments);
@@ -246,24 +223,29 @@ export function CaptionsPanel({
         </button>
       }
     >
+      {activeTab !== 'generate' && (
+        <div className="caption-track-create">
+          <label>
+            New track language
+            <select aria-label="New caption track language" value={newTrackLanguage}
+              onChange={(event) => setNewTrackLanguage(event.target.value as 'en-US' | 'fa-IR')}>
+              <option value="en-US">English</option>
+              <option value="fa-IR">Persian</option>
+            </select>
+          </label>
+          <button type="button" className="icon-button icon-button-labeled"
+            aria-label="Add caption track" title="Add caption track"
+            disabled={onCreateCaptionTrack === undefined}
+            onClick={() => onCreateCaptionTrack?.(newTrackLanguage)}>
+            <PlusIcon /> Add caption track
+          </button>
+        </div>
+      )}
       {idle && activeTab !== 'generate' ? (
         <div className="caption-empty-state">
           <p className="empty-hint">
             Add a caption track to begin editing, importing, or transcribing captions.
           </p>
-          <button
-            type="button"
-            className="icon-button icon-button-labeled"
-            aria-label="Add caption track"
-            title="Add caption track"
-            onClick={() => {
-              if (onCreateCaptionTrack !== undefined) onCreateCaptionTrack();
-              else onProjectChange(createCaptionSlotProject(project));
-            }}
-          >
-            <PlusIcon />
-            Add caption track
-          </button>
         </div>
       ) : (
         <>
@@ -279,16 +261,24 @@ export function CaptionsPanel({
               onSeek={onSeek}
               onDispatch={onDispatch}
               onTranscribe={onTranscribe}
+              onTrimWord={onTrimWord}
+              canTrimWords={canTrimWords?.(slot.document.id) === true}
+              wordTrimError={wordTrimError}
               project={project}
               transcriptionError={transcriptionError}
+              getImportProject={getImportProject}
             />
           ))}
           {activeTab === 'generate' &&
             speechModelStatus !== undefined &&
             onGenerateSpeech !== undefined &&
             onAddSpeechCaptions !== undefined && (
-              <SpeechGenerationPanel
+              <Suspense fallback={<p className="speech-setup-hint" role="status">Loading speech controls…</p>}>
+                <SpeechGenerationPanel
                 modelStatus={speechModelStatus}
+                {...(onLoadConfiguredSpeechProfiles === undefined
+                  ? {}
+                  : { onLoadConfiguredProfiles: onLoadConfiguredSpeechProfiles })}
                 {...(onLoadSpeechLibraryReferences === undefined
                   ? {}
                   : { onLoadLibraryReferences: onLoadSpeechLibraryReferences })}
@@ -298,9 +288,9 @@ export function CaptionsPanel({
                 referenceAssets={Object.values(project.assets)
                   .filter((asset) => asset.kind === 'audio')
                   .map((asset) => ({ id: asset.id, label: asset.displayName }))}
-                onGenerate={async (request, options) => {
+                onGenerate={async (request) => {
                   generatedSpeechStartUsRef.current = undefined;
-                  const result = await onGenerateSpeech(request, options);
+                  const result = await onGenerateSpeech(request);
                   generatedSpeechStartUsRef.current = result.insertionStartUs;
                   return result;
                 }}
@@ -419,8 +409,9 @@ export function CaptionsPanel({
                         );
                       },
                     })}
-                onOpenLocalAssets={onOpenLocalAssets ?? (() => undefined)}
-              />
+                  onOpenLocalAssets={onOpenLocalAssets ?? (() => undefined)}
+                />
+              </Suspense>
             )}
         </>
       )}
@@ -438,8 +429,12 @@ function CaptionSlotEditor({
   onSeek,
   onDispatch,
   onTranscribe,
+  onTrimWord,
+  canTrimWords,
+  wordTrimError,
   project,
   transcriptionError,
+  getImportProject,
 }: {
   readonly slot: CaptionSlot;
   /** 1-based position of this caption track in the panel, shown instead of its id. */
@@ -451,15 +446,32 @@ function CaptionSlotEditor({
   readonly onSeek: (timeUs: number) => void;
   readonly onDispatch: (transaction: VisualObjectTransaction) => void;
   readonly onTranscribe: (documentId: string, language: 'fa-IR' | 'en-US') => Promise<void>;
+  readonly onTrimWord: ((documentId: string, wordId: string) => Promise<void>) | undefined;
+  readonly canTrimWords: boolean;
+  readonly wordTrimError: string | undefined;
   readonly project: JoyProjectV1;
   readonly transcriptionError: string | undefined;
+  readonly getImportProject: (() => JoyProjectV1 | undefined) | undefined;
 }) {
   const { clip, document } = slot;
+  const eligibleWords = useMemo(() => canTrimWords ? eligibleCaptionWordIds(document) : new Set<string>(), [canTrimWords, document]);
   const fileInput = useRef<HTMLInputElement | null>(null);
   const [importIssues, setImportIssues] = useState(0);
+  const [importError, setImportError] = useState<string>();
+  const [exportError, setExportError] = useState<string>();
   const [transcribingLanguage, setTranscribingLanguage] = useState<'fa-IR' | 'en-US'>();
   const transcriptionStatusId = useId();
   const [drafts, setDrafts] = useState<Readonly<Record<string, string>>>({});
+  const latest = useRef({ project, slot, drafts, getImportProject, onDispatch });
+  const mounted = useRef(false);
+  const importSequence = useRef(0);
+  useLayoutEffect(() => {
+    latest.current = { project, slot, drafts, getImportProject, onDispatch };
+  });
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; importSequence.current += 1; };
+  }, []);
   const editorRefs = useRef(new Map<string, HTMLTextAreaElement>());
   const suppressedBlurIds = useRef(new Set<string>());
   const pendingFocus = useRef<{ readonly cueId: string; readonly caret: number } | null>(null);
@@ -575,16 +587,56 @@ function CaptionSlotEditor({
     };
   };
   const importFile = async (file: File) => {
-    const text = await file.text();
+    const sequence = ++importSequence.current;
+    const capturedProject = getImportProject === undefined ? project : getImportProject();
+    const capturedContent = JSON.stringify(document);
+    const conflict = () => {
+      const state = latest.current;
+      const current = state.getImportProject === undefined ? state.project : state.getImportProject();
+      const composition = current?.compositions[current.rootCompositionId];
+      const currentSlot = composition === undefined || current === undefined ? undefined
+        : captionSlots(composition, current.captionDocuments).find((candidate) =>
+            candidate.trackId === slot.trackId && candidate.clip.id === clip.id);
+      return capturedProject === undefined || current === undefined ||
+        current.id !== capturedProject.id || current.rootCompositionId !== capturedProject.rootCompositionId ||
+        currentSlot?.document.id !== document.id ||
+        JSON.stringify(currentSlot?.document) !== capturedContent ||
+        JSON.stringify(state.slot.document) !== capturedContent ||
+        Object.keys(state.drafts).length > 0;
+    };
+    setImportError(undefined);
+    if (conflict()) {
+      setImportError('Caption import conflict: the project or captions changed, or a draft is unsaved. Review and choose the file again.');
+      return;
+    }
+    let text: string;
+    try {
+      text = await file.text();
+    } catch {
+      if (mounted.current && sequence === importSequence.current)
+        setImportError('Could not read the caption file. Choose it again.');
+      return;
+    }
+    if (!mounted.current || sequence !== importSequence.current) return;
+    if (conflict()) {
+      setImportError('Caption import conflict: the project or captions changed, or a draft is unsaved. Review and choose the file again.');
+      return;
+    }
+    if (hasImportSensitiveMetadata(document)) {
+      setImportError('This caption track contains metadata that cannot be safely related to the imported captions. Add a new empty caption track and import the file there.');
+      return;
+    }
     const parsed = file.name.toLowerCase().endsWith('.vtt')
       ? parseWebVtt(text, { documentId: document.id, language: document.language })
       : parseSrt(text, { documentId: document.id, language: document.language });
-    const imported =
-      document.styleRef === undefined
-        ? parsed.document
-        : { ...parsed.document, styleRef: document.styleRef };
+    const imported = {
+      ...parsed.document,
+      direction: document.direction,
+      ...(document.styleRef === undefined ? {} : { styleRef: document.styleRef }),
+      ...(document.animationRef === undefined ? {} : { animationRef: document.animationRef }),
+    };
     setImportIssues(parsed.diagnostics.length);
-    onDispatch({
+    latest.current.onDispatch({
       label: `Import ${file.name}`,
       commands: [
         {
@@ -593,6 +645,7 @@ function CaptionSlotEditor({
         },
       ],
     });
+    if (fileInput.current?.files?.[0] === file) fileInput.current.value = '';
   };
   const transcribe = async (language: 'fa-IR' | 'en-US') => {
     if (transcribingLanguage !== undefined) return;
@@ -747,7 +800,6 @@ function CaptionSlotEditor({
           hidden
           onChange={(event) => {
             const file = event.currentTarget.files?.[0];
-            event.currentTarget.value = '';
             if (file !== undefined) void importFile(file);
           }}
         />
@@ -775,6 +827,20 @@ function CaptionSlotEditor({
             >
               Export VTT
             </button>
+            <button
+              type="button"
+              className="caption-menu-action"
+              onClick={() => {
+                try {
+                  downloadBrowserTextFile(`${document.id}.ass`, formatAss(document));
+                  setExportError(undefined);
+                } catch (error) {
+                  setExportError(error instanceof Error ? error.message : 'ASS export failed.');
+                }
+              }}
+            >
+              Export ASS
+            </button>
           </div>
         </details>
       </header>
@@ -796,8 +862,23 @@ function CaptionSlotEditor({
       {importIssues > 0 && (
         <p className="caption-warning">On import, {importIssues} bad cue(s) were skipped.</p>
       )}
+      {importError !== undefined && (
+        <div className="caption-warning">
+          <p role="alert">{importError}</p>
+          <button type="button" onClick={() => {
+            const file = fileInput.current?.files?.[0];
+            if (file !== undefined) void importFile(file);
+          }}>Retry selected file</button>
+        </div>
+      )}
+      {exportError !== undefined && (
+        <p role="alert" className="caption-warning">
+          {exportError}
+        </p>
+      )}
       {activeTab === 'transcript' && (
         <>
+          {wordTrimError !== undefined && <p role="alert">{wordTrimError}</p>}
           <div className="caption-transcript-toolbar">
             <button
               type="button"
@@ -871,6 +952,20 @@ function CaptionSlotEditor({
                     }}
                     onKeyDown={(event) => handleCueKeyDown(event, segment.id)}
                   />
+                  {onTrimWord !== undefined && segment.wordIds.some((id) => eligibleWords.has(id)) && (
+                    <details>
+                      <summary>Trim a word</summary>
+                      <div aria-label={`Trim words in caption ${cueNumber}`}>
+                      {segment.wordIds.map((wordId) => {
+                        const word = document.words[wordId];
+                        return word === undefined || !eligibleWords.has(wordId) ? null : <button key={wordId} type="button"
+                          aria-label={`Trim word ${word.text}`} onClick={() => void onTrimWord(document.id, wordId)}>
+                          {word.text} ×
+                        </button>;
+                      })}
+                      </div>
+                    </details>
+                  )}
                   {segment.textOverride !== undefined && (
                     <button
                       className="icon-button caption-undo-btn"

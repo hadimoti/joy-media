@@ -1,6 +1,10 @@
 import * as THREE from 'three';
 import { describe, expect, it, vi } from 'vitest';
-import { clearThreeDModelRoots, disposeThreeDModel } from './JoyCode3DViewer.js';
+import {
+  clearThreeDModelRoots,
+  disposeThreeDModel,
+  restoreThreeDMaterialColors,
+} from './JoyCode3DViewer.js';
 
 describe('JoyCode3DViewer resource lifecycle', () => {
   it('disposes shared geometry, material, and textures once', () => {
@@ -56,5 +60,47 @@ describe('JoyCode3DViewer resource lifecycle', () => {
     expect(clearThreeDModelRoots(scene, (root) => disposed.push(root))).toBe(1);
     expect(disposed).toEqual([model]);
     expect(scene.children).toEqual([light, grid]);
+  });
+});
+
+describe('JoyCode3DViewer material restoration', () => {
+  function modelWithSharedMaterial() {
+    const first = new THREE.MeshBasicMaterial({ color: '#112233' });
+    const second = new THREE.MeshBasicMaterial({ color: '#445566' });
+    const lineMaterial = new THREE.LineBasicMaterial({ color: '#abcdef' });
+    const model = new THREE.Group();
+    model.add(
+      new THREE.Mesh(new THREE.BufferGeometry(), [first, second]),
+      new THREE.Mesh(new THREE.BufferGeometry(), first),
+      new THREE.Line(new THREE.BufferGeometry(), lineMaterial),
+    );
+    return { model, first, second, lineMaterial };
+  }
+
+  it('restores an order-independent color across arrays and shared materials', () => {
+    const { model, first, second, lineMaterial } = modelWithSharedMaterial();
+    expect(restoreThreeDMaterialColors(model, ['#ff0000', '#ff0000', '#FF0000'])).toBe(true);
+    expect(first.color.getHexString()).toBe('ff0000');
+    expect(second.color.getHexString()).toBe('ff0000');
+    expect(lineMaterial.color.getHexString()).toBe('abcdef');
+  });
+
+  it('accepts an unchanged multicolor palette without changing the loaded colors', () => {
+    const { model, first, second } = modelWithSharedMaterial();
+    expect(restoreThreeDMaterialColors(model, ['#112233', '#445566', '#112233'])).toBe(true);
+    expect(first.color.getHexString()).toBe('112233');
+    expect(second.color.getHexString()).toBe('445566');
+  });
+
+  it.each([
+    { colors: ['#ffffff'] },
+    { colors: ['#abcdef', 'invalid', '#abcdef'] },
+    { colors: ['#abcdef', '#fedcba', '#abcdef'] },
+    { colors: ['#abcdef', '#fedcba', '#000000'] },
+  ])('leaves all colors untouched for an incomplete or ambiguous palette', ({ colors }) => {
+    const { model, first, second } = modelWithSharedMaterial();
+    expect(restoreThreeDMaterialColors(model, colors)).toBe(false);
+    expect(first.color.getHexString()).toBe('112233');
+    expect(second.color.getHexString()).toBe('445566');
   });
 });

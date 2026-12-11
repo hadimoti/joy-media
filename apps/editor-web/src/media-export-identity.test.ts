@@ -10,6 +10,13 @@ import type { ProjectCatalogEntry } from './project-catalog.js';
 import { ProjectMediaResolver } from './project-media-resolver.js';
 import { createProjectPackageFromBundle } from './project-package.js';
 import { buildTimelineElementsShowcase, TIMELINE_ELEMENTS_SHOWCASE } from './timeline-elements-showcase.js';
+import {
+  clearTimelineMediaCaches,
+  getCachedFilmstripFrames,
+  getCachedWaveformPeaks,
+  loadTimelineAssetBlob,
+  TimelineMediaCacheScope,
+} from './timeline-media-cache.js';
 
 /**
  * The C1-C5 collision cases through the two exporter paths that read media bytes:
@@ -175,6 +182,97 @@ function custom(assetId: string, extra: Partial<AssetRecordV1> = {}) {
 }
 
 afterEach(() => vi.restoreAllMocks());
+
+describe('timeline cache invalidation', () => {
+  it('discards late synthetic frame, waveform and blob results without disturbing new requests', async () => {
+    clearTimelineMediaCaches();
+    const scope = new TimelineMediaCacheScope();
+    let finishFrame!: (value: ReadonlyMap<number, string>) => void;
+    let finishWave!: (value: readonly { min: number; max: number }[]) => void;
+    let finishBlob!: (value: Blob) => void;
+    const oldFrame = getCachedFilmstripFrames(
+      scope,
+      'synthetic',
+      [0],
+      () =>
+        new Promise((r) => {
+          finishFrame = r;
+        }),
+    );
+    const oldWave = getCachedWaveformPeaks(
+      scope,
+      'synthetic',
+      () =>
+        new Promise((r) => {
+          finishWave = r;
+        }),
+    );
+    const oldBlob = loadTimelineAssetBlob(
+      scope,
+      'synthetic',
+      () =>
+        new Promise((r) => {
+          finishBlob = r;
+        }),
+    );
+    await Promise.resolve();
+    clearTimelineMediaCaches();
+    let finishNewFrame!: (value: ReadonlyMap<number, string>) => void;
+    let finishNewWave!: (value: readonly { min: number; max: number }[]) => void;
+    let finishNewBlob!: (value: Blob) => void;
+    const newFrame = getCachedFilmstripFrames(
+      scope,
+      'synthetic',
+      [0],
+      () =>
+        new Promise((r) => {
+          finishNewFrame = r;
+        }),
+    );
+    const newWave = getCachedWaveformPeaks(
+      scope,
+      'synthetic',
+      () =>
+        new Promise((r) => {
+          finishNewWave = r;
+        }),
+    );
+    const newBlob = loadTimelineAssetBlob(
+      scope,
+      'synthetic',
+      () =>
+        new Promise((r) => {
+          finishNewBlob = r;
+        }),
+    );
+    await Promise.resolve();
+    finishFrame(new Map([[0, 'old']]));
+    finishWave([{ min: -1, max: 1 }]);
+    finishBlob(new Blob(['old']));
+    expect((await oldFrame).size).toBe(0);
+    expect(await oldWave).toBeUndefined();
+    expect(await oldBlob).toBeUndefined();
+    const frameLoader = vi.fn(async () => new Map([[0, 'wrong']]));
+    const waveLoader = vi.fn(async () => [{ min: 0, max: 0 }]);
+    const blobLoader = vi.fn(async () => new Blob(['wrong']));
+    const joinedFrame = getCachedFilmstripFrames(scope, 'synthetic', [0], frameLoader);
+    const joinedWave = getCachedWaveformPeaks(scope, 'synthetic', waveLoader);
+    const joinedBlob = loadTimelineAssetBlob(scope, 'synthetic', blobLoader);
+    finishNewFrame(new Map([[0, 'new']]));
+    finishNewWave([{ min: -0.5, max: 0.5 }]);
+    finishNewBlob(new Blob(['new']));
+    expect((await newFrame).get(0)).toBe('new');
+    expect((await joinedFrame).get(0)).toBe('new');
+    expect(await newWave).toEqual([{ min: -0.5, max: 0.5 }]);
+    expect(await joinedWave).toEqual(await newWave);
+    expect(await (await newBlob)?.text()).toBe('new');
+    expect(await (await joinedBlob)?.text()).toBe('new');
+    expect(frameLoader).not.toHaveBeenCalled();
+    expect(waveLoader).not.toHaveBeenCalled();
+    expect(blobLoader).not.toHaveBeenCalled();
+    clearTimelineMediaCaches();
+  });
+});
 
 describe('export paths embed only bytes that the record names (C1-C5)', () => {
   const cases: readonly {

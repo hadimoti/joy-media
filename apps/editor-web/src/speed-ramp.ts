@@ -1,6 +1,7 @@
 import type { AudioState, CommandTransaction } from '@joy-media/commands';
 import {
   normalizePlaybackRate,
+  type JsonValue,
   type JoyProjectV1,
   type Track,
   type VideoClip,
@@ -13,14 +14,26 @@ import {
 import { withProjectAudio } from './audio-session.js';
 import type { SpeedRampPreset } from './InspectorPanel.js';
 import {
+  CLIP_OBJECTS_PLUGIN_KEY,
   readClipObjectMap,
   resolveObjectIdForSelection,
   writeClipObjectMap,
 } from './sticker-bindings.js';
 import {
+  TIMELINE_ELEMENT_KIND_PLUGIN_KEY,
   readTimelineElementKindMap,
   writeTimelineElementKindMap,
 } from './timeline-element-kind.js';
+import {
+  resolveThreeDSceneForSelection,
+  THREE_D_CLIP_SCENES_PLUGIN_KEY,
+} from './three-d-render-layer.js';
+
+function pluginRecord(value: JsonValue | undefined): Record<string, JsonValue> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, JsonValue>)
+    : {};
+}
 
 /**
  * Source-continuous multipliers for the three supported ramps. Their inverse
@@ -69,6 +82,22 @@ export function buildDerivedClipPresentation(
     readonly copyPropertyAnimations?: boolean;
   } = {},
 ): SpeedRampPresentationResult {
+  const scene = resolveThreeDSceneForSelection(project, [originalClipId]);
+  if (scene !== undefined) {
+    for (const key of [
+      CLIP_OBJECTS_PLUGIN_KEY,
+      TIMELINE_ELEMENT_KIND_PLUGIN_KEY,
+      THREE_D_CLIP_SCENES_PLUGIN_KEY,
+    ]) {
+      const raw = project.pluginData[key];
+      if (
+        (raw !== undefined && (raw === null || typeof raw !== 'object' || Array.isArray(raw))) ||
+        derivedClipIds.some((id) => Object.hasOwn(pluginRecord(raw), id))
+      ) {
+        throw new Error('Timeline binding data has an unsupported format or existing clip ID.');
+      }
+    }
+  }
   let propertyProject = project;
   if (options.copyPropertyAnimations !== false) {
     for (const clipId of derivedClipIds) {
@@ -124,11 +153,34 @@ export function buildDerivedClipPresentation(
     clips: nextClipAudio,
     effects: nextEffects,
   };
+  const nextProject = withProjectAudio(
+    writeTimelineElementKindMap(writeClipObjectMap(propertyProject, bindings), elementKinds),
+    nextAudio,
+  );
+  if (scene === undefined) return { project: nextProject, audio: nextAudio };
+
+  // The shared writers filter unknown entries; retain them while adding only new clip IDs.
+  const kinds = {
+    ...pluginRecord(project.pluginData[TIMELINE_ELEMENT_KIND_PLUGIN_KEY]),
+    ...pluginRecord(nextProject.pluginData[TIMELINE_ELEMENT_KIND_PLUGIN_KEY]),
+  };
+  if (options.removeOriginal) delete kinds[originalClipId];
   return {
-    project: withProjectAudio(
-      writeTimelineElementKindMap(writeClipObjectMap(propertyProject, bindings), elementKinds),
-      nextAudio,
-    ),
+    project: {
+      ...nextProject,
+      pluginData: {
+        ...nextProject.pluginData,
+        [CLIP_OBJECTS_PLUGIN_KEY]: {
+          ...pluginRecord(project.pluginData[CLIP_OBJECTS_PLUGIN_KEY]),
+          ...pluginRecord(nextProject.pluginData[CLIP_OBJECTS_PLUGIN_KEY]),
+        },
+        [TIMELINE_ELEMENT_KIND_PLUGIN_KEY]: kinds,
+        [THREE_D_CLIP_SCENES_PLUGIN_KEY]: {
+          ...pluginRecord(project.pluginData[THREE_D_CLIP_SCENES_PLUGIN_KEY]),
+          ...Object.fromEntries(derivedClipIds.map((clipId) => [clipId, scene.sceneId])),
+        },
+      },
+    },
     audio: nextAudio,
   };
 }

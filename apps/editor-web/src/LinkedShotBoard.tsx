@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import type { Composition, JoyProjectV1, SpikeProject } from '@joy-media/project-schema';
 import { PanelShell } from './PanelShell.js';
 import { formatTime } from './format-time.js';
@@ -127,6 +128,7 @@ export function LinkedShotBoard({
   playheadUs,
   playableSpan,
   onNavigate,
+  storyboard,
 }: {
   readonly cards: readonly LinkedShotCard[];
   readonly compositionName: string;
@@ -135,6 +137,7 @@ export function LinkedShotBoard({
   readonly playheadUs: number | undefined;
   readonly playableSpan: { readonly startUs: number; readonly endUs: number };
   readonly onNavigate: (card: LinkedShotCard) => void;
+  readonly storyboard?: ReactNode;
 }) {
   const selected = new Set(selectedIds);
   return (
@@ -236,6 +239,7 @@ export function LinkedShotBoard({
           })}
         </ol>
       )}
+      {storyboard}
     </PanelShell>
   );
 }

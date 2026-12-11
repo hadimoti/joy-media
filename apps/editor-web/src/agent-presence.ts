@@ -6,6 +6,10 @@ import {
   type ReactNode,
 } from 'react';
 import type { PanelId } from './workspace.js';
+import type {
+  JoyAgentRunTargetSurface,
+  JoyAgentTargetDiagnosticCode,
+} from './joy-agent/run-events.js';
 
 /** The only phases that may be shown by a JOY Agent surface. */
 export const JOY_AGENT_PHASES = [
@@ -59,6 +63,17 @@ export interface JoyAgentPreviewPresence {
   readonly targetCount: number;
 }
 
+export interface AgentPresenceDiagnostic {
+  readonly projectId: string | undefined;
+  readonly runId: string;
+  readonly seq: number;
+  readonly surface: JoyAgentRunTargetSurface;
+  readonly code: JoyAgentTargetDiagnosticCode;
+  readonly reason: string;
+  readonly operationKind?: string | undefined;
+  readonly at: string;
+}
+
 /**
  * Safe, UI-facing event contract. It deliberately contains codes and IDs only;
  * provider prompts, model output, tool payloads, URLs, and error objects never
@@ -66,6 +81,7 @@ export interface JoyAgentPreviewPresence {
  */
 export interface JoyAgentPresenceEvent {
   readonly protocolVersion: 1;
+  readonly projectId?: string | undefined;
   readonly runId: string;
   readonly seq: number;
   readonly at: string;
@@ -80,6 +96,17 @@ export interface JoyAgentPresenceEvent {
     | 'cancelled';
   readonly phase: JoyAgentPhase;
   readonly targets?: readonly JoyAgentTarget[];
+  readonly stepLabel?: string | undefined;
+  readonly operationKind?: string | undefined;
+  readonly targetSurface?: JoyAgentRunTargetSurface | undefined;
+  readonly autoOpenTarget?: boolean | undefined;
+  readonly canStop?: boolean | undefined;
+  readonly targetDiagnostic?: {
+    readonly surface: JoyAgentRunTargetSurface;
+    readonly code: JoyAgentTargetDiagnosticCode;
+    readonly reason: string;
+    readonly operationKind?: string | undefined;
+  };
   readonly progress?: JoyAgentMeasuredProgress;
   readonly preview?: JoyAgentPreviewPresence;
   readonly errorCode?:
@@ -100,6 +127,7 @@ export interface JoyAgentPresenceEvent {
 
 export interface AgentPresenceState {
   readonly status: JoyAgentPresenceStatus;
+  readonly projectId: string | undefined;
   readonly runId: string | undefined;
   readonly seq: number;
   readonly revision: number;
@@ -107,6 +135,13 @@ export interface AgentPresenceState {
   /** Start time from the first observed event in the current phase. */
   readonly phaseStartedAt: string | undefined;
   readonly targets: readonly JoyAgentTarget[];
+  readonly stepLabel: string | undefined;
+  readonly operationKind: string | undefined;
+  readonly targetSurface: JoyAgentRunTargetSurface | undefined;
+  readonly autoOpenTarget: boolean;
+  readonly canStop: boolean;
+  readonly visitedSurfaces: readonly JoyAgentRunTargetSurface[];
+  readonly diagnostics: readonly AgentPresenceDiagnostic[];
   readonly progress: JoyAgentMeasuredProgress | undefined;
   readonly preview: JoyAgentPreviewPresence | undefined;
   /** The terminal target stays long enough for the green confirmation marker. */
@@ -116,12 +151,20 @@ export interface AgentPresenceState {
 
 export const EMPTY_AGENT_PRESENCE: AgentPresenceState = Object.freeze({
   status: 'idle',
+  projectId: undefined,
   runId: undefined,
   seq: -1,
   revision: 0,
   phase: 'idle',
   phaseStartedAt: undefined,
-  targets: [],
+  targets: Object.freeze([]),
+  stepLabel: undefined,
+  operationKind: undefined,
+  targetSurface: undefined,
+  autoOpenTarget: false,
+  canStop: false,
+  visitedSurfaces: Object.freeze([]),
+  diagnostics: Object.freeze([]),
   progress: undefined,
   preview: undefined,
   terminalTarget: undefined,
@@ -140,7 +183,7 @@ function validProgress(progress: JoyAgentMeasuredProgress | undefined): boolean 
 }
 
 function targetKey(target: JoyAgentTarget): string {
-  return `${target.panelId}:${target.sectionId ?? ''}:${target.entity?.kind ?? ''}:${target.entity?.id ?? ''}`;
+  return agentTargetIdentity(target);
 }
 
 function distinctTargets(
@@ -156,35 +199,100 @@ function distinctTargets(
   });
 }
 
+function surfaceFromTarget(
+  target: JoyAgentTarget | undefined,
+): JoyAgentRunTargetSurface {
+  if (!target || target.panelId === 'agent') return 'composer';
+  if (target.panelId === 'timeline') return 'timeline';
+  if (target.panelId === 'monitor') return 'monitor';
+  if (target.panelId === 'inspector') return 'inspector';
+  if (target.panelId === 'effects') return 'effects';
+  if (target.panelId === 'scene3d') return 'scene3d';
+  if (target.panelId === 'flow') return 'flow';
+  if (target.panelId === 'workflows') return 'workflows';
+  if (target.panelId === 'jobs') return 'jobs';
+  if (target.panelId === 'media' && target.sectionId === 'captions') return 'captions';
+  return 'media';
+}
+
+function appendVisitedSurface(
+  visited: readonly JoyAgentRunTargetSurface[],
+  surface: JoyAgentRunTargetSurface | undefined,
+): readonly JoyAgentRunTargetSurface[] {
+  if (!surface) return visited;
+  if (visited[visited.length - 1] === surface) return visited;
+  return Object.freeze([...visited, surface]);
+}
+
 /**
  * Monotonic reducer. A caller starts a new run with beginRun; events cannot
- * silently switch a live run or resurrect a terminal run.
+ * silently switch a live run or project, or resurrect a terminal run.
  */
 export function reduceAgentPresence(
   state: AgentPresenceState,
   event: JoyAgentPresenceEvent,
 ): AgentPresenceState {
   if (event.protocolVersion !== 1 || event.seq <= state.seq) return state;
+  if (state.projectId !== undefined && event.projectId !== state.projectId) return state;
   if (state.runId !== undefined && event.runId !== state.runId) return state;
   if (state.status === 'completed' || state.status === 'failed' || state.status === 'cancelled')
     return state;
   if (event.revision < state.revision) return state;
 
-  const targets = event.targets === undefined ? state.targets : distinctTargets(event.targets);
+  const projectId = event.projectId ?? state.projectId;
+  const isUnverified = event.targetDiagnostic !== undefined;
+  const targets = isUnverified
+    ? state.targets
+    : event.targets === undefined
+      ? state.targets
+      : distinctTargets(event.targets);
   const primaryTarget = targets[0];
   const phase = event.phase;
   const phaseStartedAt =
     state.runId !== event.runId || state.phase !== phase ? event.at : state.phaseStartedAt;
+  const stepLabel = event.stepLabel ?? state.stepLabel;
+  const operationKind = event.operationKind ?? state.operationKind;
+  const diagnostics =
+    event.targetDiagnostic !== undefined
+      ? Object.freeze([
+          ...state.diagnostics,
+          Object.freeze({
+            projectId,
+            runId: event.runId,
+            seq: event.seq,
+            surface: event.targetDiagnostic.surface,
+            code: event.targetDiagnostic.code,
+            reason: event.targetDiagnostic.reason,
+            ...(event.targetDiagnostic.operationKind === undefined && operationKind === undefined
+              ? {}
+              : { operationKind: event.targetDiagnostic.operationKind ?? operationKind }),
+            at: event.at,
+          }),
+        ])
+      : state.diagnostics;
+
   if (event.kind === 'cancelled' || event.kind === 'failed') {
+    const returnSurface = event.targetSurface ?? 'composer';
+    const nextVisited = isUnverified
+      ? state.visitedSurfaces
+      : appendVisitedSurface(state.visitedSurfaces, returnSurface);
     return Object.freeze({
       ...state,
       status: event.kind,
+      projectId,
       runId: event.runId,
       seq: event.seq,
       revision: event.revision,
       phase,
       phaseStartedAt,
-      targets: [],
+      targets: Object.freeze([]),
+      stepLabel,
+      operationKind,
+      targetSurface: returnSurface,
+      autoOpenTarget: false,
+      canStop: false,
+      visitedSurfaces: nextVisited,
+      diagnostics,
       progress: undefined,
       preview: undefined,
       terminalTarget: event.kind === 'failed' ? primaryTarget : undefined,
@@ -192,30 +300,67 @@ export function reduceAgentPresence(
     });
   }
   if (event.kind === 'completed') {
+    const returnSurface = event.targetSurface ?? 'composer';
+    const nextVisited = isUnverified
+      ? state.visitedSurfaces
+      : appendVisitedSurface(state.visitedSurfaces, returnSurface);
     return Object.freeze({
       ...state,
       status: 'completed',
+      projectId,
       runId: event.runId,
       seq: event.seq,
       revision: event.revision,
       phase: 'completed',
       phaseStartedAt,
       targets,
+      stepLabel,
+      operationKind,
+      targetSurface: returnSurface,
+      autoOpenTarget: false,
+      canStop: false,
+      visitedSurfaces: nextVisited,
+      diagnostics,
       progress: validProgress(event.progress) ? event.progress : undefined,
       preview: undefined,
       terminalTarget: primaryTarget,
       terminalAt: event.at,
     });
   }
+
+  const nextSurface = isUnverified
+    ? state.targetSurface === event.targetDiagnostic?.surface
+      ? (state.visitedSurfaces.filter((s) => s !== event.targetDiagnostic?.surface).at(-1) ??
+        'composer')
+      : state.targetSurface
+    : (event.targetSurface ??
+      (event.targets !== undefined ? surfaceFromTarget(primaryTarget) : state.targetSurface));
+  const nextVisited = isUnverified
+    ? Object.freeze(
+        state.visitedSurfaces[state.visitedSurfaces.length - 1] === event.targetDiagnostic?.surface
+          ? state.visitedSurfaces.slice(0, -1)
+          : state.visitedSurfaces,
+      )
+    : appendVisitedSurface(state.visitedSurfaces, nextSurface);
+  const canStop = event.canStop ?? true;
+
   return Object.freeze({
     ...state,
     status: phase === 'awaiting-approval' ? 'active' : 'active',
+    projectId,
     runId: event.runId,
     seq: event.seq,
     revision: event.revision,
     phase,
     phaseStartedAt,
     targets,
+    stepLabel,
+    operationKind,
+    targetSurface: nextSurface,
+    autoOpenTarget: Boolean(!isUnverified && event.autoOpenTarget),
+    canStop,
+    visitedSurfaces: nextVisited,
+    diagnostics,
     progress: validProgress(event.progress)
       ? event.progress
       : event.kind === 'progress'
@@ -259,9 +404,19 @@ export interface AgentPresenceStore {
   subscribe(listener: () => void): () => void;
   subscribeSelector<T>(selector: () => T, listener: () => void): () => void;
   dispatch(event: JoyAgentPresenceEvent): void;
-  beginRun(runId: string, revision: number): void;
+  beginRun(runId: string, revision: number, projectId?: string): void;
+  recordTargetDiagnostic(input: {
+    readonly projectId?: string;
+    readonly runId: string;
+    readonly surface: JoyAgentRunTargetSurface;
+    readonly code: JoyAgentTargetDiagnosticCode;
+    readonly reason: string;
+    readonly operationKind?: string;
+    readonly at?: string;
+  }): void;
   invalidatePreview(revision: number): void;
-  completeHandoff(): void;
+  completeHandoff(expectedRunId?: string): void;
+  resetForProjectSwitch(nextProjectId?: string): void;
   clear(): void;
   getPanelPresence(panelId: PanelId): AgentPanelPresence;
   getSectionPresence(panelId: PanelId, sectionId: string): AgentSectionPresence;
@@ -315,13 +470,45 @@ export function createAgentPresenceStore(): AgentPresenceStore {
       state = reduceAgentPresence(state, event);
       notify(previous);
     },
-    beginRun: (runId, revision) => {
+    beginRun: (runId, revision, projectId) => {
       const previous = state;
       state = Object.freeze({
         ...EMPTY_AGENT_PRESENCE,
+        projectId,
         runId,
         revision,
         seq: -1,
+        targetSurface: 'composer',
+        canStop: true,
+        visitedSurfaces: Object.freeze(['composer'] as const),
+      });
+      notify(previous);
+    },
+    recordTargetDiagnostic: (input) => {
+      if (state.runId !== input.runId) return;
+      if (state.projectId !== undefined && input.projectId !== state.projectId) return;
+      if (state.status === 'completed' || state.status === 'failed' || state.status === 'cancelled') {
+        return;
+      }
+      const previous = state;
+      const nextPhase = state.phase === 'idle' ? 'inspecting' : state.phase;
+      state = reduceAgentPresence(state, {
+        protocolVersion: 1,
+        ...(state.projectId === undefined && input.projectId === undefined
+          ? {}
+          : { projectId: input.projectId ?? state.projectId }),
+        runId: input.runId,
+        seq: state.seq + 1,
+        at: input.at ?? new Date().toISOString(),
+        revision: state.revision,
+        kind: 'activity',
+        phase: nextPhase,
+        targetDiagnostic: {
+          surface: input.surface,
+          code: input.code,
+          reason: input.reason,
+          ...(input.operationKind === undefined ? {} : { operationKind: input.operationKind }),
+        },
       });
       notify(previous);
     },
@@ -331,10 +518,38 @@ export function createAgentPresenceStore(): AgentPresenceStore {
       state = Object.freeze({ ...state, revision, preview: undefined });
       notify(previous);
     },
-    completeHandoff: () => {
-      if (state.status !== 'completed') return;
+    completeHandoff: (expectedRunId) => {
+      if (
+        (state.status !== 'completed' &&
+          state.status !== 'cancelled' &&
+          state.status !== 'failed') ||
+        (expectedRunId !== undefined && state.runId !== expectedRunId)
+      ) {
+        return;
+      }
       const previous = state;
-      state = EMPTY_AGENT_PRESENCE;
+      state =
+        state.projectId === undefined
+          ? EMPTY_AGENT_PRESENCE
+          : Object.freeze({ ...EMPTY_AGENT_PRESENCE, projectId: state.projectId });
+      notify(previous);
+    },
+    resetForProjectSwitch: (nextProjectId) => {
+      const previous = state;
+      const next =
+        nextProjectId === undefined
+          ? EMPTY_AGENT_PRESENCE
+          : Object.freeze({ ...EMPTY_AGENT_PRESENCE, projectId: nextProjectId });
+      if (
+        previous.status === next.status &&
+        previous.projectId === next.projectId &&
+        previous.runId === next.runId &&
+        previous.diagnostics.length === 0 &&
+        previous.targets.length === 0
+      ) {
+        return;
+      }
+      state = next;
       notify(previous);
     },
     clear: () => {

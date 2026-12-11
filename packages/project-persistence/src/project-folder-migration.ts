@@ -14,6 +14,7 @@
  * - Switches the catalog pointer only after the destination folder is complete,
  *   verified, closed, reopened, and confirmed.
  */
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   closeSync,
@@ -29,7 +30,6 @@ import {
   readdirSync,
   readSync,
   realpathSync,
-  renameSync,
   rmSync,
   unlinkSync,
   writeSync,
@@ -41,20 +41,35 @@ import { basename, dirname, isAbsolute, join, normalize, parse, relative, resolv
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { applyTransaction, type CommandTransaction } from '@joy-media/commands';
+import { verifyCanonicalProjectIdPositions } from './project-bundle-identity.js';
 import {
-  createEmptyEditorProject,
+  CLASSIC_CAPTION_ASSET_ID,
   emptyLookInstancesDocument,
+  isTimelineTrackLabelColor,
   isUnresolvedImportAssetId,
   NON_FILE_ASSET_KINDS,
+  rational,
   validateJoyProjectV1,
   validateLookInstancesDocument,
   validateSpikeProject,
   type AssetRecordV1,
+  type Clip,
+  type Composition,
   type JoyProjectV1,
-  type LookInstancesDocument,
   type SpikeProject,
+  type TimeRemapV2,
+  type TimelineTrackLabelColor,
+  type Track,
 } from '@joy-media/project-schema';
-import { SqliteProjectFolderCatalog } from './project-folder-catalog.js';
+import {
+  installLegacyProjectSourceFence,
+  LegacyMigrationFenceError,
+  readLegacyProjectFenceMetadata,
+  updateLegacyProjectFenceState,
+  verifyLegacyProjectFenceIntegrity,
+  type LegacyProjectFenceMetadata,
+} from './legacy-migration-fence.js';
+import { SqliteProjectFolderCatalog, type ProjectFolderMigrationIntent } from './project-folder-catalog.js';
 import { hasLegacyProjectIdentity } from './project-folder-admission.js';
 import {
   folderError,
@@ -65,11 +80,15 @@ import {
   type ProjectFolderHandle,
 } from './project-folder-contract.js';
 import { importProjectFolderAsset, materializeProjectFolderAsset } from './project-folder-resolver.js';
+import { legacyPersistenceChecksum } from './persistence.js';
 import {
   captureProjectFolderBinding,
   createProjectFolder,
   inspectProjectFolder,
   openProjectFolder,
+  projectFolderName,
+  resumeProjectFolder,
+  resumeUnboundMigrationFolder,
   sameProjectFolderBinding,
   withProjectFolderOperation,
   type ProjectFolderBinding,
@@ -77,6 +96,7 @@ import {
 import {
   assertValidProjectHeadCommitRequest,
   InvalidProjectHeadInputError,
+  MAX_PROJECT_HEAD_RESPONSE_BYTES,
   readProjectHeadRequestFromDatabase,
   readSavedProjectHeadFromDatabase,
   SqliteProjectHeadStore,
@@ -84,16 +104,19 @@ import {
 } from './project-head-store.js';
 import type { ProjectDocumentBundle } from './project-package.js';
 import {
-  PRE_MIGRATION_BACKUP_DB_FILENAME,
-  PRE_MIGRATION_BACKUP_MANIFEST_FILENAME,
   createPreMigrationSqliteBackup,
   SqliteBackupError,
+  syncVerifiedPreMigrationBackupForFence,
   verifyPreMigrationSqliteBackup,
   type VerifiedPreMigrationSqliteBackup,
 } from './sqlite-backup.js';
 
 const PROJECT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/u;
 const SHA256_RE = /^[a-f0-9]{64}$/u;
+const LEGACY_CHECKSUM_RE = /^[a-f0-9]{8}$/u;
+const MAX_LEGACY_SNAPSHOT_BYTES = MAX_PROJECT_HEAD_RESPONSE_BYTES;
+const MAX_LEGACY_REPLAY_BYTES = MAX_PROJECT_HEAD_RESPONSE_BYTES;
+const MAX_LEGACY_REPLAY_TRANSACTIONS = 10_000;
 const VALID_MEDIA_MIME_RE = /^(audio|video|image)\/[a-z0-9.+-]+$/u;
 const MIGRATION_POLICY_DIGEST = 'legacy-project-folder-migration-v1' as const;
 const SQLITE_SIDECAR_SUFFIXES = ['-wal', '-shm', '-journal'] as const;
@@ -103,7 +126,16 @@ export type LegacyProjectSourceFormat = 'project_heads' | 'project_documents' | 
 export type ProjectMigrationErrorCode =
   | FolderErrorCode
   | 'backup-failed'
-  | 'catalog-conflict';
+  | 'catalog-conflict'
+  | 'writer-exclusion-unavailable';
+
+export interface PreservedMigrationGenerations {
+  readonly reason: string;
+  readonly legacyDbPath?: string;
+  readonly legacyBackupDir?: string;
+  readonly folderRoot?: string;
+  readonly postFenceDigest?: string;
+}
 
 export interface MigrateLegacyProjectOptions {
   readonly sourceDbPath: string;
@@ -113,6 +145,8 @@ export interface MigrateLegacyProjectOptions {
   readonly catalogPath: string;
   readonly overwriteBackup?: boolean;
   readonly busyTimeoutMs?: number;
+  /** Optional alternate legacy SQLite DB paths to scan for non-cooperating divergent edits. */
+  readonly alternateSourceDbPaths?: readonly string[];
   /** Optional explicit source file paths keyed by asset ID for media bindings without `local_assets`. */
   readonly mediaSourcePaths?: Readonly<Record<string, string>>;
   /** Test/lifecycle hook invoked after creating the destination folder and before committing the project head. */
@@ -141,6 +175,9 @@ export interface MigratedFolderProject {
   readonly snapshotSha256: string;
   readonly importedAssetIds: readonly string[];
   readonly binding: ProjectFolderBinding;
+  readonly resumed?: boolean;
+  readonly postFenceDigest?: string;
+  readonly fencedAt?: string;
 }
 
 export type MigrateLegacyProjectResult =
@@ -150,6 +187,7 @@ export type MigrateLegacyProjectResult =
       readonly code: ProjectMigrationErrorCode;
       readonly message: string;
       readonly recovery?: FolderRecovery;
+      readonly preservedGenerations?: PreservedMigrationGenerations;
       readonly backup?: {
         readonly backupDir: string;
         readonly manifestPath: string;
@@ -182,6 +220,7 @@ interface ExtractedLegacyProject {
   readonly title: string;
   readonly bundle: ProjectDocumentBundle;
   readonly mediaImports: readonly PendingMediaImport[];
+  readonly localAssetIds: readonly string[];
   readonly legacyProjectDocument?: {
     readonly revisionId: string;
     readonly documentJson: string;
@@ -192,8 +231,11 @@ interface ExtractedLegacyProject {
 /**
  * Migrate one legacy v1.1.2 single-file SQLite project into a v1.1.4 `.joyproj` folder.
  *
- * Refuses migration unless the T1 SQLite/WAL backup is created and verified first,
- * keeps the legacy source immutable, and updates the catalog pointer last.
+ * Enforces the 3-part owner-settled protocol:
+ * 1. OS-enforced active legacy writer exclusion before mutating state.
+ * 2. Verified & synced T1 SQLite/WAL backup FIRST, then durable post-backup legacy SQLite fence.
+ * 3. Mandatory detect-refuse-preserve for non-cooperating divergence + catalog cutover LAST
+ *    with single-resume crash recovery (JOY-15) and full schema-owned ID parity (V12-32).
  */
 export async function migrateLegacyProjectToFolder(
   options: MigrateLegacyProjectOptions,
@@ -201,31 +243,49 @@ export async function migrateLegacyProjectToFolder(
   const inputCheck = validateMigrationOptions(options);
   if (!inputCheck.ok) return inputCheck;
   const { sourceDbPath, backupDir, projectsRoot, catalogPath, projectId } = inputCheck.value;
+  const lockBusyTimeoutMs = options.busyTimeoutMs ?? 0;
 
-  const catalogPreflight = preflightCatalog(catalogPath, sourceDbPath, projectId);
+  const catalogPreflight = preflightCatalogForMigration(catalogPath, sourceDbPath, backupDir, projectId);
   if (!catalogPreflight.ok) return catalogPreflight;
+  const resumingBackup = catalogPreflight.value.resumingBackup;
 
-  let backupMeta:
-    | {
-        readonly backupDir: string;
-        readonly manifestPath: string;
-        readonly manifestSha256: string;
-        readonly snapshotDbPath: string;
-        readonly snapshotSha256: string;
-        readonly sourceFileName: string;
-      }
-    | undefined;
+  const lockCheck = verifySourceNotActivelyLocked(sourceDbPath, lockBusyTimeoutMs);
+  if (!lockCheck.ok) return lockCheck;
+
+  const projectsRootCheck = resolveRealpathPreservingTail(projectsRoot);
+  if (projectsRootCheck.hasSymlinkOrAlias) {
+    return folderError(
+      'unsafe-path',
+      `projectsRoot "${projectsRoot}" traverses a symbolic link or path alias.`,
+    );
+  }
+
+  let verifiedBackup: VerifiedPreMigrationSqliteBackup;
+  let backupMeta: {
+    readonly backupDir: string;
+    readonly manifestPath: string;
+    readonly manifestSha256: string;
+    readonly snapshotDbPath: string;
+    readonly snapshotSha256: string;
+    readonly sourceFileName: string;
+  };
 
   try {
-    const createdBackup = await createPreMigrationSqliteBackup({
-      sourceDbPath,
-      backupDir,
-      ...(options.overwriteBackup === undefined ? {} : { overwrite: options.overwriteBackup }),
-      ...(options.busyTimeoutMs === undefined ? {} : { busyTimeoutMs: options.busyTimeoutMs }),
-    });
-    const verifiedBackup = verifyPreMigrationSqliteBackup(createdBackup.backupDir, {
-      expectedManifestSha256: createdBackup.manifestSha256,
-    });
+    if (resumingBackup !== undefined) {
+      syncVerifiedPreMigrationBackupForFence(resumingBackup);
+      verifiedBackup = resumingBackup;
+    } else {
+      const createdBackup = await createPreMigrationSqliteBackup({
+        sourceDbPath,
+        backupDir,
+        ...(options.overwriteBackup === undefined ? {} : { overwrite: options.overwriteBackup }),
+        ...(options.busyTimeoutMs === undefined ? {} : { busyTimeoutMs: options.busyTimeoutMs }),
+      });
+      verifiedBackup = verifyPreMigrationSqliteBackup(createdBackup.backupDir, {
+        expectedManifestSha256: createdBackup.manifestSha256,
+      });
+      syncVerifiedPreMigrationBackupForFence(verifiedBackup);
+    }
     const dbArtifact = verifiedBackup.manifest.artifacts.find(
       (artifact) => artifact.role === 'sqlite-database',
     );
@@ -267,9 +327,9 @@ export async function migrateLegacyProjectToFolder(
     },
   });
 
-  let sourceSha256: string;
+  let currentSourceSha256: string;
   try {
-    sourceSha256 = hashRegularFileReadOnly(sourceDbPath);
+    currentSourceSha256 = hashRegularFileReadOnly(sourceDbPath);
   } catch (error) {
     return withBackupDiagnostics({
       ok: false,
@@ -277,6 +337,13 @@ export async function migrateLegacyProjectToFolder(
       message: `Failed to read legacy source digest: ${errorMessage(error)}`,
     });
   }
+
+  const existingFenceMeta = readLegacyProjectFenceMetadata(sourceDbPath, projectId);
+  const preFenceSourceSha256 =
+    existingFenceMeta !== undefined &&
+    existingFenceMeta.backupManifestSha256 === resolvedBackupMeta.manifestSha256
+      ? existingFenceMeta.preFenceSourceSha256
+      : currentSourceSha256;
 
   const extracted = extractLegacyProjectFromVerifiedSnapshot(
     resolvedBackupMeta.snapshotDbPath,
@@ -286,13 +353,29 @@ export async function migrateLegacyProjectToFolder(
   );
   if (!extracted.ok) return withBackupDiagnostics(extracted);
 
+  const idParity = verifyCanonicalProjectIdPositions(extracted.value.bundle, projectId);
+  if (!idParity.ok) return withBackupDiagnostics(idParity);
+
   const migrationDigest = createHash('sha256')
     .update(
       JSON.stringify({
         version: 1,
         projectId,
         sourceFormat: extracted.value.sourceFormat,
-        sourceSha256,
+        sourceSha256: preFenceSourceSha256,
+        backupManifestSha256: resolvedBackupMeta.manifestSha256,
+        snapshotSha256: resolvedBackupMeta.snapshotSha256,
+      }),
+      'utf8',
+    )
+    .digest('hex');
+
+  const ownerToken = createHash('sha256')
+    .update(
+      JSON.stringify({
+        version: 1,
+        role: 'legacy-migration-owner',
+        projectId,
         backupManifestSha256: resolvedBackupMeta.manifestSha256,
         snapshotSha256: resolvedBackupMeta.snapshotSha256,
       }),
@@ -326,15 +409,199 @@ export async function migrateLegacyProjectToFolder(
   );
   if (!mediaPreflight.ok) return withBackupDiagnostics(mediaPreflight);
 
-  const createdFolder = await createProjectFolder(
-    projectsRoot,
-    extracted.value.title,
+  const alternateDrift = checkAlternateLegacySources(
+    options.alternateSourceDbPaths,
+    sourceDbPath,
     projectId,
+    resolvedBackupMeta.manifestSha256,
   );
-  if (!createdFolder.ok) return withBackupDiagnostics(createdFolder);
+  if (!alternateDrift.ok) {
+    return withBackupDiagnostics({
+      ok: false,
+      code: alternateDrift.code,
+      message: alternateDrift.message,
+      preservedGenerations: {
+        reason: alternateDrift.message,
+        legacyDbPath: sourceDbPath,
+        legacyBackupDir: resolvedBackupMeta.backupDir,
+      },
+      recovery: {
+        path: resolvedBackupMeta.backupDir,
+        projectId,
+        operationId: migrationDigest,
+        action:
+          'Divergent alternate legacy database detected before fencing; reconcile edits and preserve both backup and alternate legacy state.',
+      },
+    });
+  }
 
-  const handle = createdFolder.value;
-  const folderRoot = handle.root;
+  const expectedFolderRoot = join(projectsRoot, projectFolderName(extracted.value.title, projectId));
+  let sourceRealPath: string;
+  try {
+    sourceRealPath = normalizePathKey(realpathSync.native(sourceDbPath));
+  } catch (error) {
+    return withBackupDiagnostics({
+      ok: false,
+      code: 'unsafe-path',
+      message: `Cannot resolve canonical legacy source path: ${errorMessage(error)}`,
+    });
+  }
+
+  try {
+    mkdirSync(dirname(catalogPath), { recursive: true });
+    mkdirSync(projectsRoot, { recursive: true });
+  } catch (error) {
+    return withBackupDiagnostics({
+      ok: false,
+      code: 'io',
+      message: `Cannot create migration destination directories: ${errorMessage(error)}`,
+    });
+  }
+
+  const intent: ProjectFolderMigrationIntent = {
+    projectId,
+    operationId: migrationDigest,
+    ownerToken,
+    sourceIdentity: sourceRealPath,
+    backupDigest: resolvedBackupMeta.manifestSha256,
+    root: expectedFolderRoot,
+  };
+
+  let intentPhase: 'prepared' | 'fenced' | 'bound';
+  let existingBoundBinding: ProjectFolderBinding | undefined;
+  const catalog = new SqliteProjectFolderCatalog(catalogPath);
+  try {
+    const reserved = catalog.reserveMigration(intent);
+    if (reserved === 'conflict') {
+      return withBackupDiagnostics({
+        ok: false,
+        code: 'catalog-conflict',
+        message: `Catalog already holds a conflicting migration or project entry for "${projectId}".`,
+      });
+    }
+    const inspectedIntent = catalog.inspectMigration(intent);
+    if (inspectedIntent.kind === 'published') {
+      return withBackupDiagnostics({
+        ok: false,
+        code: 'exists',
+        message: `Project "${projectId}" is already published in the catalog at "${expectedFolderRoot}".`,
+      });
+    }
+    if (inspectedIntent.kind === 'bound') {
+      intentPhase = 'bound';
+      existingBoundBinding = inspectedIntent.binding;
+    } else if (inspectedIntent.kind === 'fenced') {
+      intentPhase = 'fenced';
+    } else if (inspectedIntent.kind === 'prepared') {
+      intentPhase = 'prepared';
+    } else {
+      return withBackupDiagnostics({
+        ok: false,
+        code: 'recovery',
+        message: `Catalog migration intent for "${projectId}" is in a recovery or conflicting state.`,
+      });
+    }
+  } finally {
+    catalog.close();
+  }
+
+  const fencedAssetIds = [...extracted.value.localAssetIds].sort();
+  const fenceInstall = installDurableLegacySourceFence({
+    sourceDbPath,
+    projectId,
+    ownerToken,
+    backupDir: resolvedBackupMeta.backupDir,
+    expectedManifestSha256: resolvedBackupMeta.manifestSha256,
+    sourceFormat: extracted.value.sourceFormat,
+    preFenceSourceSha256,
+    assetIds: fencedAssetIds,
+    busyTimeoutMs: lockBusyTimeoutMs,
+  });
+  if (!fenceInstall.ok) {
+    return withBackupDiagnostics({
+      ok: false,
+      code: fenceInstall.code,
+      message: fenceInstall.message,
+      ...(fenceInstall.code === 'changed'
+        ? {
+            preservedGenerations: {
+              reason: fenceInstall.message,
+              legacyDbPath: sourceDbPath,
+              legacyBackupDir: resolvedBackupMeta.backupDir,
+            },
+            recovery: {
+              path: sourceDbPath,
+              projectId,
+              operationId: migrationDigest,
+              action:
+                'Legacy source diverged from verified backup before fencing; inspect and preserve both legacy database and verified backup.',
+            },
+          }
+        : {}),
+    });
+  }
+  const fenceMeta: LegacyProjectFenceMetadata = fenceInstall.value.metadata;
+  const resumed = resumingBackup !== undefined || fenceInstall.value.replayed;
+
+  if (intentPhase === 'prepared') {
+    const advanceCatalog = new SqliteProjectFolderCatalog(catalogPath);
+    try {
+      if (!advanceCatalog.advanceMigration(intent, 'fenced')) {
+        return withBackupDiagnostics({
+          ok: false,
+          code: 'recovery',
+          message: `Failed to advance catalog migration intent to fenced phase for "${projectId}".`,
+        });
+      }
+      intentPhase = 'fenced';
+    } finally {
+      advanceCatalog.close();
+    }
+  }
+
+  const creation = {
+    token: ownerToken,
+    operationDigest: migrationDigest,
+    stagedMarker: true,
+  };
+
+  let handle: ProjectFolderHandle | undefined;
+  let folderRoot = expectedFolderRoot;
+  let folderWasResumed = false;
+  if (intentPhase === 'bound' && existingBoundBinding !== undefined && existsSync(expectedFolderRoot)) {
+    const reopenedBound = await resumeProjectFolder(
+      expectedFolderRoot,
+      projectId,
+      creation,
+      existingBoundBinding,
+    );
+    if (!reopenedBound.ok) return withBackupDiagnostics(reopenedBound);
+    handle = reopenedBound.value;
+    folderRoot = handle.root;
+    folderWasResumed = true;
+  } else if (existsSync(expectedFolderRoot)) {
+    const unbound = await resumeUnboundMigrationFolder(
+      expectedFolderRoot,
+      projectId,
+      creation,
+      () => {},
+    );
+    if (!unbound.ok) return withBackupDiagnostics(unbound);
+    handle = unbound.value;
+    folderRoot = handle.root;
+    folderWasResumed = true;
+  } else {
+    const createdFolder = await createProjectFolder(
+      projectsRoot,
+      extracted.value.title,
+      projectId,
+      creation,
+    );
+    if (!createdFolder.ok) return withBackupDiagnostics(createdFolder);
+    handle = createdFolder.value;
+    folderRoot = handle.root;
+  }
+
   const recovery = (action: string): FolderRecovery => ({
     path: folderRoot,
     projectId,
@@ -369,7 +636,12 @@ export async function migrateLegacyProjectToFolder(
       importedAssetIds.push(imported.value.id);
     }
 
-    if (options.beforeHeadCommit !== undefined) {
+    const existingHeadResult = await withProjectFolderOperation(handle, projectId, false, (database) =>
+      readSavedProjectHeadFromDatabase(database, projectId),
+    );
+    if (!existingHeadResult.ok) return withBackupDiagnostics(existingHeadResult);
+
+    if (options.beforeHeadCommit !== undefined && existingHeadResult.value === undefined) {
       await options.beforeHeadCommit({ projectId, folderRoot });
     }
 
@@ -387,7 +659,7 @@ export async function migrateLegacyProjectToFolder(
           )`);
           database
             .prepare(
-              `INSERT INTO project_documents
+              `INSERT OR IGNORE INTO project_documents
                  (project_id, revision_id, document_json, look_instances_json, updated_at)
                VALUES (?, ?, ?, ?, ?)`,
             )
@@ -410,7 +682,7 @@ export async function migrateLegacyProjectToFolder(
         )`);
         database
           .prepare(
-            `INSERT INTO joy_folder_migration
+            `INSERT OR IGNORE INTO joy_folder_migration
                (project_id, source_format, source_file_name, source_sha256, backup_manifest_sha256, snapshot_sha256, migrated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?)`,
           )
@@ -418,7 +690,7 @@ export async function migrateLegacyProjectToFolder(
             projectId,
             extracted.value.sourceFormat,
             resolvedBackupMeta.sourceFileName,
-            sourceSha256,
+            preFenceSourceSha256,
             resolvedBackupMeta.manifestSha256,
             resolvedBackupMeta.snapshotSha256,
             new Date().toISOString(),
@@ -443,7 +715,7 @@ export async function migrateLegacyProjectToFolder(
   } catch (error) {
     return withBackupDiagnostics({
       ok: false,
-      code: 'io',
+      code: 'recovery',
       message: `Migration interrupted while populating destination folder: ${errorMessage(error)}`,
       recovery: recovery(
         'Destination folder was not registered in the catalog; legacy source and backup remain intact.',
@@ -462,7 +734,7 @@ export async function migrateLegacyProjectToFolder(
     projectId,
     commitRequest,
     expectedRevision: revision,
-    expectedSourceSha256: sourceSha256,
+    expectedSourceSha256: preFenceSourceSha256,
     expectedBackupManifestSha256: resolvedBackupMeta.manifestSha256,
     mediaImports: extracted.value.mediaImports,
   });
@@ -478,6 +750,25 @@ export async function migrateLegacyProjectToFolder(
   }
 
   const verifiedBinding = verifiedDestination.value;
+
+  if (intentPhase !== 'bound') {
+    const bindCatalog = new SqliteProjectFolderCatalog(catalogPath);
+    try {
+      if (!bindCatalog.advanceMigration(intent, 'bound', verifiedBinding)) {
+        return withBackupDiagnostics({
+          ok: false,
+          code: 'catalog-conflict',
+          message: `Catalog refused binding phase update for "${projectId}".`,
+          recovery: recovery(
+            'Destination folder is verified on disk, but catalog binding could not be recorded.',
+          ),
+        });
+      }
+      intentPhase = 'bound';
+    } finally {
+      bindCatalog.close();
+    }
+  }
 
   if (options.beforeCatalogCutover !== undefined) {
     try {
@@ -499,7 +790,57 @@ export async function migrateLegacyProjectToFolder(
     }
   }
 
-  const catalogResult = cutOverCatalogPointer(catalogPath, projectId, folderRoot, verifiedBinding);
+  // Part 3 mandatory detect-refuse-preserve check right before final catalog pointer cutover.
+  const fenceCheck = verifyLegacyProjectFenceIntegrity(sourceDbPath, {
+    projectId,
+    expectedManifestSha256: resolvedBackupMeta.manifestSha256,
+    ownerToken,
+    expectedPostFenceDigest: fenceMeta.postFenceDigest,
+    expectedAssetIds: fencedAssetIds,
+  });
+  if (!fenceCheck.ok) {
+    return withBackupDiagnostics({
+      ok: false,
+      code: 'changed',
+      message: `Catalog cutover refused (${fenceCheck.reason}); both the migrated folder and divergent legacy database have been preserved.`,
+      preservedGenerations: {
+        reason: fenceCheck.reason,
+        legacyDbPath: sourceDbPath,
+        legacyBackupDir: resolvedBackupMeta.backupDir,
+        folderRoot,
+        postFenceDigest: fenceMeta.postFenceDigest,
+      },
+      recovery: recovery(
+        'Non-cooperating legacy mutation detected before catalog cutover; preserve both the verified folder and divergent legacy source without deleting either.',
+      ),
+    });
+  }
+
+  const postAlternateDrift = checkAlternateLegacySources(
+    options.alternateSourceDbPaths,
+    sourceDbPath,
+    projectId,
+    resolvedBackupMeta.manifestSha256,
+  );
+  if (!postAlternateDrift.ok) {
+    return withBackupDiagnostics({
+      ok: false,
+      code: postAlternateDrift.code,
+      message: `Catalog cutover refused (${postAlternateDrift.message}); both the migrated folder and divergent alternate legacy database have been preserved.`,
+      preservedGenerations: {
+        reason: postAlternateDrift.message,
+        legacyDbPath: sourceDbPath,
+        legacyBackupDir: resolvedBackupMeta.backupDir,
+        folderRoot,
+        postFenceDigest: fenceMeta.postFenceDigest,
+      },
+      recovery: recovery(
+        'Divergent alternate legacy profile detected before catalog cutover; preserve both generations without destructive overwrite.',
+      ),
+    });
+  }
+
+  const catalogResult = cutOverCatalogPointer(catalogPath, projectId, folderRoot, verifiedBinding, intent);
   if (!catalogResult.ok) {
     return withBackupDiagnostics({
       ok: false,
@@ -511,6 +852,13 @@ export async function migrateLegacyProjectToFolder(
     });
   }
 
+  markLegacyFenceMigratedBestEffort({
+    sourceDbPath,
+    projectId,
+    ownerToken,
+    postFenceDigest: fenceMeta.postFenceDigest,
+  });
+
   return {
     ok: true,
     value: {
@@ -518,13 +866,16 @@ export async function migrateLegacyProjectToFolder(
       folderRoot,
       revision,
       sourceFormat: extracted.value.sourceFormat,
-      sourceSha256,
+      sourceSha256: preFenceSourceSha256,
       backupDir: resolvedBackupMeta.backupDir,
       backupManifestPath: resolvedBackupMeta.manifestPath,
       backupManifestSha256: resolvedBackupMeta.manifestSha256,
       snapshotSha256: resolvedBackupMeta.snapshotSha256,
       importedAssetIds,
       binding: verifiedBinding,
+      ...(resumed || folderWasResumed ? { resumed: true } : {}),
+      postFenceDigest: fenceMeta.postFenceDigest,
+      fencedAt: fenceMeta.fencedAt,
     },
   };
 }
@@ -532,11 +883,13 @@ export async function migrateLegacyProjectToFolder(
 export interface RollbackLegacyProjectOptions {
   readonly projectId: string;
   readonly backupDir: string;
-  readonly expectedBackupManifestSha256?: string;
+  readonly expectedBackupManifestSha256: string;
   readonly catalogPath?: string;
   readonly folderRoot?: string;
   readonly restoreDbPath?: string;
   readonly overwriteRestoreDb?: boolean;
+  /** Optional fenced legacy source database path to verify against post-fence divergence before rollback. */
+  readonly sourceDbPath?: string;
 }
 
 export interface RolledBackLegacyMigration {
@@ -560,6 +913,7 @@ export type RollbackLegacyProjectResult =
       readonly code: ProjectMigrationErrorCode;
       readonly message: string;
       readonly recovery?: FolderRecovery;
+      readonly preservedGenerations?: PreservedMigrationGenerations;
     };
 
 /**
@@ -582,6 +936,7 @@ export async function rollbackLegacyProjectMigration(
     folderRoot,
     restoreDbPath,
     overwriteRestoreDb,
+    sourceDbPath,
   } = inputCheck.value;
 
   const rollbackRecovery = (targetPath: string, action: string): FolderRecovery => ({
@@ -594,12 +949,9 @@ export async function rollbackLegacyProjectMigration(
   let verifiedBackup: VerifiedPreMigrationSqliteBackup;
   let snapshotSha256: string;
   try {
-    verifiedBackup = verifyPreMigrationSqliteBackup(
-      backupDir,
-      expectedBackupManifestSha256 === undefined
-        ? {}
-        : { expectedManifestSha256: expectedBackupManifestSha256 },
-    );
+    verifiedBackup = verifyPreMigrationSqliteBackup(backupDir, {
+      expectedManifestSha256: expectedBackupManifestSha256,
+    });
     const dbArtifact = verifiedBackup.manifest.artifacts.find(
       (artifact) => artifact.role === 'sqlite-database',
     );
@@ -644,7 +996,9 @@ export async function rollbackLegacyProjectMigration(
         snapshotPayload.recovery ??
         rollbackRecovery(
           verifiedBackup.snapshotDbPath,
-          'Backup snapshot payload is invalid or does not match the target project UUID.',
+          snapshotPayload.code === 'unsupported'
+            ? 'Keep the verified backup; this format requires a recovery path that preserves all project documents.'
+            : 'Backup snapshot payload is invalid or does not match the target project UUID.',
         ),
     };
   }
@@ -678,6 +1032,16 @@ export async function rollbackLegacyProjectMigration(
 
   const catalogInspection = inspectCatalogForRollback(catalogPath, projectId, folderRoot);
   if (!catalogInspection.ok) return catalogInspection;
+  if (catalogInspection.value.bound && restoreDbPath === undefined) {
+    return folderError(
+      'invalid-input',
+      'A verified restored database must be published before unregistering the folder catalog entry.',
+      rollbackRecovery(backupDir, 'Supply a fresh restore destination before attempting catalog rollback.'),
+    );
+  }
+  if (catalogInspection.value.bound && catalogInspection.value.binding === undefined) {
+    return folderError('changed', 'The catalog folder binding is missing; rollback requires explicit recovery.');
+  }
 
   const targetFolderRoot = catalogInspection.value.folderRoot ?? folderRoot;
   const disjointCheck = validateRollbackPathDisjointness({
@@ -689,28 +1053,117 @@ export async function rollbackLegacyProjectMigration(
   });
   if (!disjointCheck.ok) return disjointCheck;
 
-  let restorePreflight: RestoreTargetPreflight | undefined;
-  if (restoreDbPath !== undefined) {
-    const preflight = preflightRestoreTarget({
-      restoreDbPath,
-      overwriteRestoreDb,
-      expectedSnapshotSha256: snapshotSha256,
-      snapshotDbPath: verifiedBackup.snapshotDbPath,
-      backupDir: verifiedBackup.backupDir,
-      ...(catalogPath === undefined ? {} : { catalogPath }),
-      ...(targetFolderRoot === undefined ? {} : { folderRoot: targetFolderRoot }),
-      ...(folderRoot === undefined ? {} : { explicitFolderRoot: folderRoot }),
+  if (
+    catalogInspection.value.intentBackupDigest !== undefined &&
+    catalogInspection.value.intentBackupDigest !== verifiedBackup.manifestSha256
+  ) {
+    return {
+      ok: false,
+      code: 'changed',
+      message:
+        'Catalog migration intent records a different verified backup manifest digest; rollback refused without changing state.',
+      preservedGenerations: {
+        reason: 'Backup manifest digest disagrees with catalog migration intent.',
+        legacyBackupDir: verifiedBackup.backupDir,
+        ...(catalogInspection.value.intentSourceIdentity === undefined
+          ? {}
+          : { legacyDbPath: catalogInspection.value.intentSourceIdentity }),
+        ...(targetFolderRoot === undefined ? {} : { folderRoot: targetFolderRoot }),
+      },
+      recovery: rollbackRecovery(
+        verifiedBackup.backupDir,
+        'Supply the matching verified T1 pre-migration backup directory before attempting rollback.',
+      ),
+    };
+  }
+
+  const recordedSourceIdentity = catalogInspection.value.intentSourceIdentity;
+  let effectiveSourceDbPath = sourceDbPath;
+  if (recordedSourceIdentity !== undefined) {
+    if (sourceDbPath !== undefined) {
+      let explicitSourceRealPath: string;
+      try {
+        explicitSourceRealPath = normalizePathKey(realpathSync.native(sourceDbPath));
+      } catch (error) {
+        return folderError(
+          'unsafe-path',
+          `Cannot resolve rollback legacy source database "${sourceDbPath}": ${errorMessage(error)}`,
+        );
+      }
+      if (explicitSourceRealPath !== recordedSourceIdentity) {
+        return {
+          ok: false,
+          code: 'wrong-project',
+          message: `Supplied sourceDbPath "${sourceDbPath}" does not match the catalog-bound legacy database "${recordedSourceIdentity}".`,
+          preservedGenerations: {
+            reason: 'Supplied rollback --source-db does not match catalog source_identity.',
+            legacyDbPath: recordedSourceIdentity,
+            legacyBackupDir: verifiedBackup.backupDir,
+            ...(targetFolderRoot === undefined ? {} : { folderRoot: targetFolderRoot }),
+          },
+          recovery: rollbackRecovery(
+            recordedSourceIdentity,
+            'Verify the original fenced legacy database matches the migrated project before attempting rollback.',
+          ),
+        };
+      }
+    }
+    const boundSourcePath = sourceDbPath ?? recordedSourceIdentity;
+    effectiveSourceDbPath = boundSourcePath;
+
+    const boundSourceStat = lstatSync(boundSourcePath, { bigint: true, throwIfNoEntry: false });
+    if (boundSourceStat === undefined) {
+      return {
+        ok: false,
+        code: 'changed',
+        message: `Catalog-bound legacy source database "${boundSourcePath}" is missing; rollback refused to prevent unverified fence bypass.`,
+        preservedGenerations: {
+          reason: 'Catalog-bound legacy database is missing or moved.',
+          legacyDbPath: boundSourcePath,
+          legacyBackupDir: verifiedBackup.backupDir,
+          ...(targetFolderRoot === undefined ? {} : { folderRoot: targetFolderRoot }),
+        },
+        recovery: rollbackRecovery(
+          boundSourcePath,
+          'Non-cooperating writer or external removal altered the bound legacy database; preserve both generations and reconcile before rollback.',
+        ),
+      };
+    }
+    if (boundSourceStat.isSymbolicLink() || !boundSourceStat.isFile() || boundSourceStat.nlink > 1n) {
+      return folderError(
+        'unsafe-path',
+        `Catalog-bound legacy database "${boundSourcePath}" is not a canonical regular file.`,
+      );
+    }
+  }
+
+  if (effectiveSourceDbPath !== undefined) {
+    const fencedAssetIds = [...snapshotPayload.value.localAssets.keys()].sort();
+    const fenceCheck = verifyLegacyProjectFenceIntegrity(effectiveSourceDbPath, {
       projectId,
+      expectedManifestSha256: verifiedBackup.manifestSha256,
+      expectedAssetIds: fencedAssetIds,
     });
-    if (!preflight.ok) return preflight;
-    restorePreflight = preflight.value;
+    if (!fenceCheck.ok) {
+      return {
+        ok: false,
+        code: 'changed',
+        message: `Rollback refused (${fenceCheck.reason}); both the verified backup and divergent legacy database have been preserved.`,
+        preservedGenerations: {
+          reason: fenceCheck.reason,
+          legacyDbPath: effectiveSourceDbPath,
+          legacyBackupDir: verifiedBackup.backupDir,
+          ...(targetFolderRoot === undefined ? {} : { folderRoot: targetFolderRoot }),
+        },
+        recovery: rollbackRecovery(
+          effectiveSourceDbPath,
+          'Non-cooperating writer mutated the legacy database after migration fence; preserve both generations and reconcile before rollback.',
+        ),
+      };
+    }
   }
 
-  if (catalogPath !== undefined && catalogInspection.value.bound) {
-    const catalogWritable = verifyCatalogWritableBeforeMutation(catalogPath);
-    if (!catalogWritable.ok) return catalogWritable;
-  }
-
+  let heldFolder: { readonly handle: ProjectFolderHandle; readonly revision: string } | undefined;
   if (targetFolderRoot !== undefined) {
     const folderCheck = await verifyMigratedFolderForRollback({
       folderRoot: targetFolderRoot,
@@ -728,89 +1181,139 @@ export async function rollbackLegacyProjectMigration(
       expectedMediaBindings: mediaBindings.value,
     });
     if (!folderCheck.ok) return folderCheck;
+    heldFolder = folderCheck.value;
   }
 
-  let wroteFreshRestoreDb = false;
-  if (restoreDbPath !== undefined && restorePreflight !== undefined && !restorePreflight.alreadyRestored) {
-    const restored = restoreSnapshotDatabaseAtomically({
-      snapshotDbPath: verifiedBackup.snapshotDbPath,
-      expectedSnapshotSha256: snapshotSha256,
-      restoreDbPath,
-      overwriteRestoreDb,
-      preflight: restorePreflight,
-      projectId,
-    });
-    if (!restored.ok) return restored;
-    wroteFreshRestoreDb = !restorePreflight.existedBefore;
-  }
-
-  let catalogUnregistered = false;
-  let unregisteredFolderRoot: string | undefined;
-  if (catalogPath !== undefined && catalogInspection.value.bound) {
-    const unregisterResult = unregisterMigratedFolderFromCatalog(
-      catalogPath,
-      projectId,
-      catalogInspection.value.folderRoot,
-    );
-    if (!unregisterResult.ok) {
-      if (wroteFreshRestoreDb && restoreDbPath !== undefined) {
-        try {
-          unlinkSync(restoreDbPath);
-        } catch {
-          // Best-effort cleanup of freshly written restore file after catalog failure.
-        }
-      }
-      return unregisterResult;
-    }
-    catalogUnregistered = unregisterResult.value.unregistered;
-    unregisteredFolderRoot = unregisterResult.value.root;
-  }
-
+  // The read-only folder guard excludes normal writers and refuses active or
+  // uncheckpointed journals. Keep it alive until every rollback decision ends.
   try {
-    const postCheck = verifyPreMigrationSqliteBackup(backupDir, {
-      expectedManifestSha256: verifiedBackup.manifestSha256,
-    });
-    if (postCheck.manifestSha256 !== verifiedBackup.manifestSha256) {
+    let restorePreflight: RestoreTargetPreflight | undefined;
+    if (restoreDbPath !== undefined) {
+      const preflight = preflightRestoreTarget({
+        restoreDbPath,
+        overwriteRestoreDb,
+        expectedSnapshotSha256: snapshotSha256,
+        snapshotDbPath: verifiedBackup.snapshotDbPath,
+        backupDir: verifiedBackup.backupDir,
+        ...(catalogPath === undefined ? {} : { catalogPath }),
+        ...(targetFolderRoot === undefined ? {} : { folderRoot: targetFolderRoot }),
+        ...(folderRoot === undefined ? {} : { explicitFolderRoot: folderRoot }),
+        projectId,
+      });
+      if (!preflight.ok) return preflight;
+      restorePreflight = preflight.value;
+    }
+
+    if (catalogPath !== undefined && catalogInspection.value.bound) {
+      const catalogWritable = verifyCatalogWritableBeforeMutation(catalogPath);
+      if (!catalogWritable.ok) return catalogWritable;
+    }
+
+    let restoreVerifiedPublished = false;
+    if (restoreDbPath !== undefined && restorePreflight !== undefined && !restorePreflight.alreadyRestored) {
+      const restored = restoreSnapshotDatabaseAtomically({
+        snapshotDbPath: verifiedBackup.snapshotDbPath,
+        expectedSnapshotSha256: snapshotSha256,
+        restoreDbPath,
+        overwriteRestoreDb,
+        preflight: restorePreflight,
+        projectId,
+      });
+      if (!restored.ok) return restored;
+      restoreVerifiedPublished = true;
+    }
+
+    let catalogUnregistered = false;
+    let unregisteredFolderRoot: string | undefined;
+    if (catalogPath !== undefined && catalogInspection.value.bound) {
+      if (!restoreVerifiedPublished) {
+        return folderError(
+          'invalid-input',
+          'A verified restored database must be published before unregistering the folder catalog entry.',
+          rollbackRecovery(backupDir, 'Supply a fresh restore destination before attempting catalog rollback.'),
+        );
+      }
+      if (heldFolder === undefined || catalogInspection.value.binding === undefined ||
+          catalogInspection.value.folderRoot === undefined) {
+        return folderError('changed', 'The verified folder binding is unavailable; rollback refused.');
+      }
+      const binding = captureProjectFolderBinding(heldFolder.handle);
+      if (!binding.ok) return binding;
+      if (!sameProjectFolderBinding(binding.value, catalogInspection.value.binding)) {
+        return folderError('changed', 'The verified folder binding changed before catalog rollback.');
+      }
+      const revisionCheck = await withProjectFolderOperation(heldFolder.handle, projectId, false, db => {
+        const head = readSavedProjectHeadFromDatabase(db, projectId);
+        const receipts = db.prepare('SELECT resulting_revision FROM project_head_receipts WHERE project_id = ?')
+          .all(projectId) as Array<{ readonly resulting_revision: string }>;
+        return head?.revision === heldFolder!.revision && receipts.length === 1 &&
+          receipts[0]?.resulting_revision === heldFolder!.revision;
+      });
+      if (!revisionCheck.ok) return revisionCheck;
+      if (!revisionCheck.value) return folderError('changed', 'The folder revision changed before catalog rollback.');
+      const unregisterResult = unregisterMigratedFolderFromCatalog(
+        catalogPath,
+        projectId,
+        catalogInspection.value.folderRoot,
+        catalogInspection.value.binding,
+        verifiedBackup.manifestSha256,
+      );
+      if (!unregisterResult.ok) return unregisterResult;
+      catalogUnregistered = unregisterResult.value.unregistered;
+      unregisteredFolderRoot = unregisterResult.value.root;
+    }
+
+    try {
+      const postCheck = verifyPreMigrationSqliteBackup(backupDir, {
+        expectedManifestSha256: verifiedBackup.manifestSha256,
+      });
+      if (postCheck.manifestSha256 !== verifiedBackup.manifestSha256) {
+        return {
+          ok: false,
+          code: 'backup-failed',
+          message: 'Pre-migration backup manifest digest changed during rollback.',
+        };
+      }
+    } catch (error) {
       return {
         ok: false,
         code: 'backup-failed',
-        message: 'Pre-migration backup manifest digest changed during rollback.',
+        message: `Post-rollback backup verification failed: ${errorMessage(error)}`,
       };
     }
-  } catch (error) {
-    return {
-      ok: false,
-      code: 'backup-failed',
-      message: `Post-rollback backup verification failed: ${errorMessage(error)}`,
-    };
-  }
 
-  return {
-    ok: true,
-    value: {
-      projectId,
-      backupDir: verifiedBackup.backupDir,
-      backupManifestPath: verifiedBackup.manifestPath,
-      backupManifestSha256: verifiedBackup.manifestSha256,
-      snapshotSha256,
-      sourceFormat: snapshotPayload.value.sourceFormat,
-      catalogUnregistered,
-      ...(unregisteredFolderRoot === undefined ? {} : { unregisteredFolderRoot }),
-      ...(targetFolderRoot === undefined ? {} : { verifiedFolderRoot: targetFolderRoot }),
-      preservedAssetIds: mediaBindings.value.map((binding) => binding.assetId),
-      ...(restoreDbPath === undefined ? {} : { restoredDbPath: restoreDbPath }),
-    },
-  };
+    return {
+      ok: true,
+      value: {
+        projectId,
+        backupDir: verifiedBackup.backupDir,
+        backupManifestPath: verifiedBackup.manifestPath,
+        backupManifestSha256: verifiedBackup.manifestSha256,
+        snapshotSha256,
+        sourceFormat: snapshotPayload.value.sourceFormat,
+        catalogUnregistered,
+        ...(unregisteredFolderRoot === undefined ? {} : { unregisteredFolderRoot }),
+        ...(targetFolderRoot === undefined ? {} : { verifiedFolderRoot: targetFolderRoot }),
+        preservedAssetIds: mediaBindings.value.map((binding) => binding.assetId),
+        ...(restoreDbPath === undefined ? {} : { restoredDbPath: restoreDbPath }),
+      },
+    };
+  } finally {
+    if (heldFolder !== undefined) {
+      try { await heldFolder.handle.close(); } catch { /* Preserve the rollback result. */ }
+    }
+  }
 }
 
 function validateRollbackOptions(options: RollbackLegacyProjectOptions): FolderResult<{
   readonly projectId: string;
   readonly backupDir: string;
-  readonly expectedBackupManifestSha256?: string;
+  readonly expectedBackupManifestSha256: string;
   readonly catalogPath?: string;
   readonly folderRoot?: string;
   readonly restoreDbPath?: string;
   readonly overwriteRestoreDb: boolean;
+  readonly sourceDbPath?: string;
 }> {
   if (typeof options !== 'object' || options === null) {
     return folderError('invalid-input', 'Rollback options must be an object.');
@@ -823,6 +1326,7 @@ function validateRollbackOptions(options: RollbackLegacyProjectOptions): FolderR
     folderRoot,
     restoreDbPath,
     overwriteRestoreDb,
+    sourceDbPath,
   } = options;
   if (
     typeof projectId !== 'string' ||
@@ -835,8 +1339,7 @@ function validateRollbackOptions(options: RollbackLegacyProjectOptions): FolderR
     return folderError('invalid-input', 'backupDir must be a non-empty path without null bytes.');
   }
   if (
-    expectedBackupManifestSha256 !== undefined &&
-    (typeof expectedBackupManifestSha256 !== 'string' || !SHA256_RE.test(expectedBackupManifestSha256))
+    typeof expectedBackupManifestSha256 !== 'string' || !SHA256_RE.test(expectedBackupManifestSha256)
   ) {
     return folderError(
       'invalid-input',
@@ -885,6 +1388,17 @@ function validateRollbackOptions(options: RollbackLegacyProjectOptions): FolderR
     resolvedRestoreDb = resolve(restoreDbPath);
   }
 
+  let resolvedSourceDb: string | undefined;
+  if (sourceDbPath !== undefined) {
+    if (typeof sourceDbPath !== 'string' || sourceDbPath.trim().length === 0 || sourceDbPath.includes('\0')) {
+      return folderError('invalid-input', 'sourceDbPath must be a non-empty path without null bytes.');
+    }
+    if (!isAbsolute(sourceDbPath) || normalize(sourceDbPath) !== sourceDbPath) {
+      return folderError('invalid-input', 'sourceDbPath must be an absolute normalized path.');
+    }
+    resolvedSourceDb = resolve(sourceDbPath);
+  }
+
   const staticDisjointCheck = validateRollbackPathDisjointness({
     backupDir: resolvedBackup,
     ...(resolvedCatalog === undefined ? {} : { catalogPath: resolvedCatalog }),
@@ -898,11 +1412,12 @@ function validateRollbackOptions(options: RollbackLegacyProjectOptions): FolderR
     value: {
       projectId,
       backupDir: resolvedBackup,
-      ...(expectedBackupManifestSha256 === undefined ? {} : { expectedBackupManifestSha256 }),
+      expectedBackupManifestSha256,
       ...(resolvedCatalog === undefined ? {} : { catalogPath: resolvedCatalog }),
       ...(resolvedFolderRoot === undefined ? {} : { folderRoot: resolvedFolderRoot }),
       ...(resolvedRestoreDb === undefined ? {} : { restoreDbPath: resolvedRestoreDb }),
       overwriteRestoreDb: overwriteRestoreDb === true,
+      ...(resolvedSourceDb === undefined ? {} : { sourceDbPath: resolvedSourceDb }),
     },
   };
 }
@@ -979,18 +1494,21 @@ function validateMigrationOptions(options: MigrateLegacyProjectOptions): FolderR
   };
 }
 
-function preflightCatalog(
+function preflightCatalogForMigration(
   catalogPath: string,
   sourceDbPath: string,
+  backupDir: string,
   projectId: string,
-): FolderResult<true> {
+):
+  | { readonly ok: true; readonly value: { readonly resumingBackup?: VerifiedPreMigrationSqliteBackup } }
+  | { readonly ok: false; readonly code: ProjectMigrationErrorCode; readonly message: string; readonly recovery?: FolderRecovery } {
   let catalogStat: Stats | undefined;
   try {
     catalogStat = lstatSync(catalogPath, { throwIfNoEntry: false });
   } catch (error) {
     return folderError('io', `Cannot inspect catalog "${catalogPath}": ${errorMessage(error)}`);
   }
-  if (catalogStat === undefined) return { ok: true, value: true };
+  if (catalogStat === undefined) return { ok: true, value: {} };
   if (catalogStat.isSymbolicLink() || !catalogStat.isFile()) {
     return folderError('unsafe-path', `Catalog path "${catalogPath}" is not a regular file.`);
   }
@@ -1010,16 +1528,16 @@ function preflightCatalog(
   try {
     catalog = new SqliteProjectFolderCatalog(catalogPath, { readOnly: true });
     const disposition = catalog.projectDisposition(projectId);
-    if (disposition.kind === 'pending') {
-      return folderError(
-        'recovery',
-        `Catalog already has a pending creation reservation for "${projectId}".`,
-      );
-    }
     if (disposition.kind === 'bound') {
       return folderError(
         'exists',
         `Project "${projectId}" is already registered in the catalog at "${disposition.record.root}".`,
+      );
+    }
+    if (disposition.kind === 'trashed') {
+      return folderError(
+        'exists',
+        `Project "${projectId}" is currently in trash (${disposition.trashId}); restore or permanently delete it before migrating.`,
       );
     }
     rawDb = new DatabaseSync(catalogPath, { readOnly: true });
@@ -1029,8 +1547,51 @@ function preflightCatalog(
         `Catalog database "${catalogPath}" already holds legacy rows for "${projectId}".`,
       );
     }
-    return { ok: true, value: true };
+    if (disposition.kind === 'pending') {
+      const hasIntentsTable =
+        rawDb
+          .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'project_folder_migration_intents'")
+          .get() !== undefined;
+      const intentRow = hasIntentsTable
+        ? (rawDb
+            .prepare(
+              'SELECT source_identity, backup_digest, phase FROM project_folder_migration_intents WHERE project_id = ?',
+            )
+            .get(projectId) as
+            | { readonly source_identity: unknown; readonly backup_digest: unknown; readonly phase: unknown }
+            | undefined)
+        : undefined;
+      if (
+        intentRow === undefined ||
+        typeof intentRow.source_identity !== 'string' ||
+        typeof intentRow.backup_digest !== 'string' ||
+        (intentRow.phase !== 'prepared' && intentRow.phase !== 'fenced' && intentRow.phase !== 'bound') ||
+        !existsSync(sourceDbPath) ||
+        !existsSync(join(backupDir, 'backup-manifest.json'))
+      ) {
+        return folderError(
+          'recovery',
+          `Catalog already has a pending creation reservation for "${projectId}".`,
+        );
+      }
+      const verifiedBackup = verifyPreMigrationSqliteBackup(backupDir, {
+        expectedManifestSha256: intentRow.backup_digest,
+      });
+      const sourceIdentity = normalizePathKey(realpathSync.native(sourceDbPath));
+      if (intentRow.source_identity !== sourceIdentity) {
+        return {
+          ok: false,
+          code: 'catalog-conflict',
+          message: `Pending migration intent for "${projectId}" references a different source database.`,
+        };
+      }
+      return { ok: true, value: { resumingBackup: verifiedBackup } };
+    }
+    return { ok: true, value: {} };
   } catch (error) {
+    if (error instanceof SqliteBackupError) {
+      return { ok: false, code: 'backup-failed', message: error.message };
+    }
     return folderError('damaged', `Cannot inspect catalog "${catalogPath}": ${errorMessage(error)}`);
   } finally {
     try {
@@ -1042,6 +1603,473 @@ function preflightCatalog(
       catalog?.close();
     } catch {
       // Ignore close error.
+    }
+  }
+}
+
+function isProcessAlive(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+function hasSqliteMagicHeader(filePath: string): boolean {
+  let fd: number | undefined;
+  try {
+    fd = openSync(filePath, constants.O_RDONLY | ((constants as { readonly O_NOFOLLOW?: number }).O_NOFOLLOW ?? 0));
+    const buf = Buffer.allocUnsafe(16);
+    const read = readSync(fd, buf, 0, 16, 0);
+    return read === 16 && buf.equals(Buffer.from('SQLite format 3\0', 'ascii'));
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore close error.
+      }
+    }
+  }
+}
+
+function isSqliteBusyError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const candidate = error as { code?: unknown; errcode?: unknown; message?: unknown };
+  const errcode = typeof candidate.errcode === 'number' ? candidate.errcode : undefined;
+  if (errcode === 5 || errcode === 6 || (errcode !== undefined && ((errcode & 0xff) === 5 || (errcode & 0xff) === 6))) {
+    return true;
+  }
+  const msg = typeof candidate.message === 'string' ? candidate.message.toLowerCase() : '';
+  return msg.includes('database is locked') || msg.includes('database table is locked') || msg.includes('sqlite_busy');
+}
+
+function verifySourceNotActivelyLocked(sourceDbPath: string, busyTimeoutMs: number): FolderResult<true> {
+  const sourceStat = lstatSync(sourceDbPath, { bigint: true, throwIfNoEntry: false });
+  if (sourceStat === undefined) {
+    return { ok: true, value: true };
+  }
+  if (sourceStat.isSymbolicLink() || !sourceStat.isFile() || sourceStat.nlink > 1n) {
+    return folderError(
+      'unsafe-path',
+      `Legacy source "${sourceDbPath}" is a symlink, hardlink, or non-regular file.`,
+    );
+  }
+  if (!samePath(realpathSync.native(sourceDbPath), sourceDbPath)) {
+    return folderError('unsafe-path', `Legacy source "${sourceDbPath}" traverses a symbolic link or alias.`);
+  }
+
+  const journalPath = `${sourceDbPath}-journal`;
+  if (lstatSync(journalPath, { throwIfNoEntry: false }) !== undefined) {
+    return folderError(
+      'busy',
+      `Legacy source "${sourceDbPath}" has an active or unrecovered rollback journal ("${journalPath}"); close active writers before migration.`,
+    );
+  }
+
+  const noFollow = (constants as { readonly O_NOFOLLOW?: number }).O_NOFOLLOW ?? 0;
+  for (const candidate of sqliteWithSidecars(sourceDbPath)) {
+    const stat = lstatSync(candidate, { bigint: true, throwIfNoEntry: false });
+    if (stat === undefined) continue;
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      return folderError('unsafe-path', `Legacy database file "${candidate}" is not a canonical regular file.`);
+    }
+    let fd: number | undefined;
+    try {
+      fd = openSync(candidate, constants.O_RDWR | noFollow);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') {
+        return folderError(
+          'busy',
+          `Legacy database file "${candidate}" is exclusively locked (${code}) by an active process; close JOY Media v1.1.2 before migrating.`,
+        );
+      }
+      return folderError('io', `Cannot inspect lock state for "${candidate}": ${errorMessage(error)}`);
+    } finally {
+      if (fd !== undefined) {
+        try {
+          closeSync(fd);
+        } catch {
+          // Ignore close error.
+        }
+      }
+    }
+  }
+
+  const profileDir = dirname(sourceDbPath);
+  const singletonLock = join(profileDir, 'SingletonLock');
+  const singletonStat = lstatSync(singletonLock, { throwIfNoEntry: false });
+  if (singletonStat !== undefined) {
+    if (singletonStat.isSymbolicLink()) {
+      try {
+        const target = realpathSync(singletonLock);
+        const match = /-(\d+)$/u.exec(basename(target));
+        const pid = match ? Number(match[1]) : NaN;
+        if (pid !== process.pid && isProcessAlive(pid)) {
+          return folderError(
+            'busy',
+            `Active Chromium/Electron profile lock (${basename(target)}) detected next to "${sourceDbPath}"; close the active app before migrating.`,
+          );
+        }
+      } catch {
+        // Broken symlink target cannot hold an active lock; check lockfile probe below if regular.
+      }
+    }
+  }
+  for (const lockName of ['lockfile', 'profile.lock', `${basename(sourceDbPath)}.lock`]) {
+    const lockPath = join(profileDir, lockName);
+    const lockStat = lstatSync(lockPath, { throwIfNoEntry: false });
+    if (lockStat === undefined || lockStat.isSymbolicLink() || !lockStat.isFile()) continue;
+    let fd: number | undefined;
+    try {
+      fd = openSync(lockPath, constants.O_RDWR | noFollow);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') {
+        return folderError(
+          'busy',
+          `Active profile lock file "${lockPath}" is held by another process (${code}); close JOY Media v1.1.2 before migrating.`,
+        );
+      }
+    } finally {
+      if (fd !== undefined) {
+        try {
+          closeSync(fd);
+        } catch {
+          // Ignore close error.
+        }
+      }
+    }
+  }
+
+  // Probe active SQLite write locks without triggering WAL cleanup checkpointing or mutating source/WAL/SHM bytes.
+  const walStat = lstatSync(`${sourceDbPath}-wal`, { bigint: true, throwIfNoEntry: false });
+  const shmStat = lstatSync(`${sourceDbPath}-shm`, { bigint: true, throwIfNoEntry: false });
+  if (hasSqliteMagicHeader(sourceDbPath)) {
+    if (process.platform === 'win32') {
+      const shmPath = shmStat !== undefined ? `${sourceDbPath}-shm` : undefined;
+      const winBusy = probeWindowsSqliteWriteLocks(sourceDbPath, shmPath, busyTimeoutMs);
+      if (winBusy === 'busy') {
+        return folderError(
+          'busy',
+          `Legacy source database "${sourceDbPath}" has an active SQLite write transaction; close JOY Media v1.1.2 before migrating.`,
+        );
+      }
+    } else if (walStat !== undefined && walStat.size > 0n) {
+      let roPin: DatabaseSync | undefined;
+      let probeDb: DatabaseSync | undefined;
+      try {
+        roPin = new DatabaseSync(sourceDbPath, { readOnly: true });
+        roPin.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}`);
+        roPin.exec('BEGIN; SELECT 1 FROM sqlite_schema LIMIT 1;');
+        probeDb = new DatabaseSync(sourceDbPath);
+        probeDb.exec('PRAGMA wal_autocheckpoint = 0');
+        probeDb.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}`);
+        probeDb.exec('BEGIN IMMEDIATE');
+        probeDb.exec('ROLLBACK');
+      } catch (error) {
+        if (isSqliteBusyError(error)) {
+          return folderError(
+            'busy',
+            `Legacy source database "${sourceDbPath}" has an active SQLite write transaction; close JOY Media v1.1.2 before migrating.`,
+          );
+        }
+      } finally {
+        if (probeDb !== undefined) {
+          try {
+            if (probeDb.isTransaction) probeDb.exec('ROLLBACK');
+          } catch {
+            // Ignore rollback error.
+          }
+          try {
+            probeDb.close();
+          } catch {
+            // Ignore close error.
+          }
+        }
+        if (roPin !== undefined) {
+          try {
+            if (roPin.isTransaction) roPin.exec('ROLLBACK');
+          } catch {
+            // Ignore rollback error.
+          }
+          try {
+            roPin.close();
+          } catch {
+            // Ignore close error.
+          }
+        }
+      }
+    } else {
+      let probeDb: DatabaseSync | undefined;
+      try {
+        probeDb = new DatabaseSync(sourceDbPath);
+        probeDb.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}`);
+        probeDb.exec('BEGIN IMMEDIATE');
+        probeDb.exec('ROLLBACK');
+      } catch (error) {
+        if (isSqliteBusyError(error)) {
+          return folderError(
+            'busy',
+            `Legacy source database "${sourceDbPath}" has an active SQLite write transaction; close JOY Media v1.1.2 before migrating.`,
+          );
+        }
+      } finally {
+        if (probeDb !== undefined) {
+          try {
+            if (probeDb.isTransaction) probeDb.exec('ROLLBACK');
+          } catch {
+            // Ignore rollback error.
+          }
+          try {
+            probeDb.close();
+          } catch {
+            // Ignore close error.
+          }
+        }
+      }
+    }
+  }
+
+  return { ok: true, value: true };
+}
+
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function probeWindowsSqliteWriteLocks(
+  dbPath: string,
+  shmPath: string | undefined,
+  busyTimeoutMs: number,
+): 'free' | 'busy' {
+  // SQLite Windows VFS lock offsets: PENDING_BYTE (0x40000000 = 1073741824),
+  // RESERVED_BYTE (1073741825) on main DB, and WAL_WRITE_LOCK (120) on -shm.
+  const script = `
+$ErrorActionPreference = 'Stop'
+function Test-ByteLocks([string]$p, [long[]]$offsets) {
+  $fs = $null
+  try {
+    $fs = [System.IO.File]::Open($p, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+  } catch {
+    return $true
+  }
+  try {
+    foreach ($off in $offsets) {
+      try {
+        $fs.Lock($off, 1)
+        $fs.Unlock($off, 1)
+      } catch {
+        return $true
+      }
+    }
+    return $false
+  } finally {
+    if ($null -ne $fs) { $fs.Dispose() }
+  }
+}
+if (Test-ByteLocks $env:JOY_SQLITE_DB @(1073741824, 1073741825)) {
+  [Console]::Out.Write('BUSY')
+  exit 0
+}
+if ($env:JOY_SQLITE_SHM.Length -gt 0 -and (Test-Path -LiteralPath $env:JOY_SQLITE_SHM)) {
+  if (Test-ByteLocks $env:JOY_SQLITE_SHM @(120)) {
+    [Console]::Out.Write('BUSY')
+    exit 0
+  }
+}
+[Console]::Out.Write('FREE')
+`.trim();
+
+  const deadline = Date.now() + Math.max(0, busyTimeoutMs);
+  for (;;) {
+    try {
+      const result = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+        env: {
+          ...process.env,
+          JOY_SQLITE_DB: dbPath,
+          JOY_SQLITE_SHM: shmPath ?? '',
+        },
+        encoding: 'utf8',
+        windowsHide: true,
+      });
+      if (result.trim() === 'FREE') return 'free';
+    } catch {
+      return 'busy';
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return 'busy';
+    sleepSync(Math.min(25, remaining));
+  }
+}
+
+function checkAlternateLegacySources(
+  alternatePaths: readonly string[] | undefined,
+  primarySourceDbPath: string,
+  projectId: string,
+  expectedManifestSha256: string,
+): FolderResult<true> {
+  if (alternatePaths === undefined || alternatePaths.length === 0) {
+    return { ok: true, value: true };
+  }
+  for (const altRaw of alternatePaths) {
+    if (typeof altRaw !== 'string' || altRaw.trim().length === 0 || altRaw.includes('\0')) continue;
+    const altPath = resolve(altRaw);
+    if (samePath(altPath, primarySourceDbPath) || !existsSync(altPath)) continue;
+    let altDb: DatabaseSync | undefined;
+    try {
+      altDb = new DatabaseSync(altPath, { readOnly: true });
+      const hasProject = hasLegacyProjectIdentity(altDb, projectId);
+      if (!hasProject) continue;
+      const altFence = readLegacyProjectFenceMetadata(altPath, projectId);
+      if (altFence === undefined || altFence.backupManifestSha256 !== expectedManifestSha256) {
+        return folderError(
+          'changed',
+          `Non-cooperating alternate legacy profile "${altPath}" contains an unfenced or newer copy of project "${projectId}".`,
+        );
+      }
+    } catch (error) {
+      return folderError(
+        'changed',
+        `Cannot verify alternate legacy database "${altPath}" for project "${projectId}": ${errorMessage(error)}`,
+      );
+    } finally {
+      try {
+        altDb?.close();
+      } catch {
+        // Ignore close error.
+      }
+    }
+  }
+  return { ok: true, value: true };
+}
+
+function installDurableLegacySourceFence(input: {
+  readonly sourceDbPath: string;
+  readonly projectId: string;
+  readonly ownerToken: string;
+  readonly backupDir: string;
+  readonly expectedManifestSha256: string;
+  readonly sourceFormat: LegacyProjectSourceFormat;
+  readonly preFenceSourceSha256: string;
+  readonly assetIds: readonly string[];
+  readonly busyTimeoutMs: number;
+}): { readonly ok: true; readonly value: { readonly replayed: boolean; readonly metadata: LegacyProjectFenceMetadata } } | {
+  readonly ok: false;
+  readonly code: ProjectMigrationErrorCode;
+  readonly message: string;
+} {
+  let db: DatabaseSync | undefined;
+  try {
+    db = new DatabaseSync(input.sourceDbPath);
+    db.exec(`PRAGMA busy_timeout = ${input.busyTimeoutMs}`);
+    if (existsSync(`${input.sourceDbPath}-wal`)) {
+      db.exec('PRAGMA wal_autocheckpoint = 0');
+    }
+    const currentSync = db.prepare('PRAGMA synchronous').get()?.['synchronous'];
+    if (currentSync !== 2 && currentSync !== 3) {
+      db.exec('PRAGMA synchronous = FULL');
+    }
+    const modeRow = db.prepare('PRAGMA journal_mode').get() as { readonly journal_mode?: unknown } | undefined;
+    const mode = typeof modeRow?.journal_mode === 'string' ? modeRow.journal_mode.toLowerCase() : '';
+    if (mode !== 'wal' && mode !== 'delete') {
+      db.exec('PRAGMA journal_mode = WAL');
+    }
+    db.exec('BEGIN IMMEDIATE');
+    const result = installLegacyProjectSourceFence(db, {
+      projectId: input.projectId,
+      ownerToken: input.ownerToken,
+      backupDir: input.backupDir,
+      expectedManifestSha256: input.expectedManifestSha256,
+      sourceFormat: input.sourceFormat,
+      preFenceSourceSha256: input.preFenceSourceSha256,
+      assetIds: input.assetIds,
+    });
+    db.exec('COMMIT');
+    return { ok: true, value: result };
+  } catch (error) {
+    if (db !== undefined && db.isTransaction) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // Ignore rollback failure.
+      }
+    }
+    if (isSqliteBusyError(error)) {
+      return folderError(
+        'busy',
+        `Legacy source "${input.sourceDbPath}" is held by an active writer; close JOY Media v1.1.2 before migrating.`,
+      );
+    }
+    if (error instanceof LegacyMigrationFenceError) {
+      if (error.code === 'DIVERGED') {
+        return folderError('changed', error.message);
+      }
+      if (error.code === 'CONFLICT' || error.code === 'UNSAFE_SCHEMA') {
+        return folderError('changed', error.message);
+      }
+      if (error.code === 'BACKUP_FAILED' || error.code === 'DURABILITY_UNSUPPORTED') {
+        return { ok: false, code: 'backup-failed', message: error.message };
+      }
+      return folderError('invalid-input', error.message);
+    }
+    return folderError('io', `Failed to install durable legacy migration fence: ${errorMessage(error)}`);
+  } finally {
+    if (db !== undefined) {
+      try {
+        if (db.isTransaction) db.exec('ROLLBACK');
+      } catch {
+        // Ignore close cleanup error.
+      }
+      try {
+        db.close();
+      } catch {
+        // Ignore close error.
+      }
+    }
+  }
+}
+
+function markLegacyFenceMigratedBestEffort(input: {
+  readonly sourceDbPath: string;
+  readonly projectId: string;
+  readonly ownerToken: string;
+  readonly postFenceDigest: string;
+}): void {
+  let db: DatabaseSync | undefined;
+  try {
+    db = new DatabaseSync(input.sourceDbPath);
+    db.exec('PRAGMA busy_timeout = 0');
+    if (existsSync(`${input.sourceDbPath}-wal`)) {
+      db.exec('PRAGMA wal_autocheckpoint = 0');
+    }
+    db.exec('BEGIN IMMEDIATE');
+    updateLegacyProjectFenceState(db, {
+      projectId: input.projectId,
+      ownerToken: input.ownerToken,
+      expectedPostFenceDigest: input.postFenceDigest,
+      migrationState: 'migrated',
+    });
+    db.exec('COMMIT');
+  } catch {
+    // Non-fatal metadata update; durable fence triggers and postFenceDigest are already committed.
+  } finally {
+    if (db !== undefined) {
+      try {
+        if (db.isTransaction) db.exec('ROLLBACK');
+      } catch {
+        // Ignore rollback error.
+      }
+      try {
+        db.close();
+      } catch {
+        // Ignore close error.
+      }
     }
   }
 }
@@ -1210,6 +2238,7 @@ function extractLegacyProjectFromVerifiedSnapshot(
       title: bundle.visual.title,
       bundle,
       mediaImports: mediaImportsResult.value,
+      localAssetIds: [...localAssets.keys()],
       ...(legacyProjectDocument === undefined ? {} : { legacyProjectDocument }),
     },
   };
@@ -1255,7 +2284,8 @@ function readLegacyHeadBundle(
   return { ok: true, value: raw as unknown as ProjectDocumentBundle };
 }
 
-function readLegacyProjectDocumentBundle(
+/** @internal Reads a legacy document row; this does not authorize migration. */
+export function readLegacyProjectDocumentBundle(
   db: DatabaseSync,
   projectId: string,
 ): FolderResult<
@@ -1287,7 +2317,7 @@ function readLegacyProjectDocumentBundle(
   }
   const parsedVisual = parseJsonRecord(docRow.document_json, 'project_documents.document_json');
   if (!parsedVisual.ok) return parsedVisual;
-  if (parsedVisual.value['id'] !== projectId) {
+  if (typeof parsedVisual.value['id'] === 'string' && parsedVisual.value['id'] !== projectId) {
     return folderError(
       'wrong-project',
       'Legacy project document ID does not match the requested project UUID.',
@@ -1301,14 +2331,14 @@ function readLegacyProjectDocumentBundle(
     );
   }
 
-  let lookInstances: LookInstancesDocument;
+  let lookInstances = emptyLookInstancesDocument(projectId);
   if (docRow.look_instances_json !== null) {
     const parsedLooks = parseJsonRecord(
       docRow.look_instances_json,
       'project_documents.look_instances_json',
     );
     if (!parsedLooks.ok) return parsedLooks;
-    if (parsedLooks.value['id'] !== projectId) {
+    if (typeof parsedLooks.value['id'] === 'string' && parsedLooks.value['id'] !== projectId) {
       return folderError(
         'wrong-project',
         'Legacy look instances document ID does not match the requested project UUID.',
@@ -1321,9 +2351,63 @@ function readLegacyProjectDocumentBundle(
         `Legacy look instances document failed validation: ${lookDiagnostics[0]!.message}`,
       );
     }
-    lookInstances = parsedLooks.value as unknown as LookInstancesDocument;
+    lookInstances = parsedLooks.value as unknown as ReturnType<typeof emptyLookInstancesDocument>;
+  }
+
+  const hasTable = (tableName: string): boolean =>
+    db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(tableName) !== undefined;
+  const snapshotsCount = hasTable('snapshots')
+    ? ((db.prepare('SELECT count(*) AS count FROM snapshots WHERE project_id = ?').get(projectId) as {
+        readonly count: number;
+      })?.count ?? 0)
+    : 0;
+  const transactionsCount = hasTable('transactions')
+    ? ((db.prepare('SELECT count(*) AS count FROM transactions WHERE project_id = ?').get(projectId) as {
+        readonly count: number;
+      })?.count ?? 0)
+    : 0;
+
+  let timeline: SpikeProject | undefined;
+  if (snapshotsCount > 0 || transactionsCount > 0) {
+    // Only pair an authoritative v0 timeline snapshot+replay when present; never fabricate over conflicting snapshots/transactions.
+    const companionV0 =
+      snapshotsCount > 0
+        ? (db
+            .prepare(
+              'SELECT revision, schema_version, payload, checksum FROM snapshots WHERE project_id = ? AND schema_version = 0 ORDER BY revision DESC LIMIT 1',
+            )
+            .get(projectId) as
+            | { readonly revision: unknown; readonly payload: unknown; readonly checksum: unknown }
+            | undefined)
+        : undefined;
+    if (companionV0 === undefined || !Number.isSafeInteger(companionV0.revision) || typeof companionV0.payload !== 'string' || !isLegacyChecksum(companionV0.checksum)) {
+      return folderError('unsupported', 'Legacy project document has no proven timeline companion.');
+    }
+    const parsedTimeline = parseJsonRecord(companionV0.payload, 'snapshots.payload');
+    if (!parsedTimeline.ok || legacyPersistenceChecksum(parsedTimeline.value) !== companionV0.checksum || parsedTimeline.value['id'] !== projectId) {
+      return folderError('unsupported', 'Legacy project document has no proven timeline companion.');
+    }
+    const txs = hasTable('transactions') ? readLegacyTransactions(db, projectId, companionV0.revision as number) : { ok: true as const, value: [] };
+    if (!txs.ok) return txs;
+    let replayed = parsedTimeline.value as unknown as SpikeProject;
+    if (validateSpikeProject(replayed).length > 0) {
+      return folderError('unsupported', 'Legacy project document has no proven timeline companion.');
+    }
+    for (const tx of txs.value) {
+      try {
+        replayed = applyTransaction(replayed, tx as unknown as CommandTransaction).project;
+      } catch {
+        return folderError('damaged', 'Legacy companion transaction replay failed.');
+      }
+      if (validateSpikeProject(replayed).length > 0) {
+        return folderError('damaged', 'Legacy companion replayed timeline failed validation.');
+      }
+    }
+    timeline = replayed;
   } else {
-    lookInstances = emptyLookInstancesDocument(projectId);
+    const projectedTimeline = buildTimelineFromVisual(parsedVisual.value as unknown as JoyProjectV1);
+    if (!projectedTimeline.ok) return projectedTimeline;
+    timeline = projectedTimeline.value;
   }
 
   const visual = parsedVisual.value as unknown as JoyProjectV1;
@@ -1331,7 +2415,7 @@ function readLegacyProjectDocumentBundle(
     ok: true,
     value: {
       bundle: {
-        timeline: buildTimelineFromVisual(visual),
+        timeline,
         visual,
         lookInstances,
       },
@@ -1344,41 +2428,218 @@ function readLegacyProjectDocumentBundle(
   };
 }
 
-function readLegacySnapshotBundle(
+function buildTimelineFromVisual(visual: JoyProjectV1): FolderResult<SpikeProject> {
+  if (!isPlainObject(visual.compositions) || visual.compositions[visual.rootCompositionId] === undefined) {
+    return folderError('unsupported', 'Legacy project visual document is missing its root composition.');
+  }
+
+  const compositions: Record<string, Composition> = {};
+  for (const [compKey, comp] of Object.entries(visual.compositions)) {
+    if (comp.id !== compKey) {
+      return folderError('damaged', `Visual composition "${compKey}" id disagrees with its key.`);
+    }
+    let frameRate;
+    try {
+      frameRate = rational(comp.frameRate.num, comp.frameRate.den);
+    } catch {
+      return folderError('unsupported', `Composition "${compKey}" has an invalid rational frame rate.`);
+    }
+
+    const projectedTracks: Track[] = [];
+    for (const track of comp.tracks) {
+      if (track.kind !== 'video' && track.kind !== 'audio' && track.kind !== 'caption') {
+        return folderError(
+          'unsupported',
+          `Track "${track.id}" has kind "${track.kind}" which cannot project to timeline without loss.`,
+        );
+      }
+      const expectedFamily = track.kind === 'audio' ? 'audio' : 'visual';
+      const family = track.family ?? expectedFamily;
+      if (track.kind === 'audio' && family !== 'audio') {
+        return folderError('unsupported', `Audio track "${track.id}" carries conflicting visual family.`);
+      }
+      if (track.kind === 'caption' && family !== 'visual') {
+        return folderError('unsupported', `Caption track "${track.id}" carries conflicting audio family.`);
+      }
+
+      const trackRecord = track as unknown as Record<string, unknown>;
+      const rawLabelColor = trackRecord['labelColor'];
+      let labelColor: TimelineTrackLabelColor | undefined;
+      if (rawLabelColor !== undefined) {
+        if (!isTimelineTrackLabelColor(rawLabelColor)) {
+          return folderError('unsupported', `Track "${track.id}" carries an unsupported label color.`);
+        }
+        labelColor = rawLabelColor;
+      }
+
+      const projectedClips: Clip[] = [];
+      for (const clip of track.clips) {
+        const clipRecord = clip as unknown as Record<string, unknown>;
+        const linkIdentity = typeof clipRecord['linkIdentity'] === 'string' ? clipRecord['linkIdentity'] : undefined;
+        if (clip.kind === 'video') {
+          if (track.kind === 'caption') {
+            return folderError('unsupported', `Video clip "${clip.id}" cannot appear on caption track "${track.id}".`);
+          }
+          const timeRemap = clipRecord['timeRemap'] as TimeRemapV2 | undefined;
+          projectedClips.push({
+            id: clip.id,
+            kind: 'video',
+            assetId: clip.assetId,
+            startUs: clip.startUs,
+            durationUs: clip.durationUs,
+            sourceInUs: clip.sourceInUs,
+            ...(clip.playbackRate === undefined ? {} : { playbackRate: clip.playbackRate }),
+            ...(clip.reversed === undefined ? {} : { reversed: clip.reversed }),
+            ...(timeRemap === undefined ? {} : { timeRemap }),
+            ...(linkIdentity === undefined ? {} : { linkIdentity }),
+          });
+        } else if (clip.kind === 'composition') {
+          if (track.kind === 'caption') {
+            return folderError(
+              'unsupported',
+              `Composition clip "${clip.id}" cannot appear on caption track "${track.id}".`,
+            );
+          }
+          projectedClips.push({
+            id: clip.id,
+            kind: 'composition',
+            compositionId: clip.compositionId,
+            startUs: clip.startUs,
+            durationUs: clip.durationUs,
+            childOffsetUs: clip.childOffsetUs,
+            ...(linkIdentity === undefined ? {} : { linkIdentity }),
+          });
+        } else if (clip.kind === 'caption') {
+          if (track.kind !== 'caption') {
+            return folderError('unsupported', `Caption clip "${clip.id}" must reside on a caption track.`);
+          }
+          if (!Object.hasOwn(visual.captionDocuments, clip.captionDocumentId)) {
+            return folderError('damaged', `Caption clip "${clip.id}" references missing document "${clip.captionDocumentId}".`);
+          }
+          projectedClips.push({
+            id: clip.id,
+            kind: 'video',
+            assetId: CLASSIC_CAPTION_ASSET_ID,
+            startUs: clip.startUs,
+            durationUs: clip.durationUs,
+            sourceInUs: 0,
+            ...(linkIdentity === undefined ? {} : { linkIdentity }),
+          });
+        } else {
+          return folderError('unsupported', `Legacy visual clip has unsupported kind.`);
+        }
+      }
+
+      projectedTracks.push({
+        id: track.id,
+        kind: 'video',
+        family,
+        name: track.name,
+        order: track.order,
+        enabled: track.enabled,
+        locked: track.locked,
+        ...(typeof trackRecord['muted'] === 'boolean' ? { muted: trackRecord['muted'] } : {}),
+        ...(track.solo === undefined ? {} : { solo: track.solo }),
+        ...(labelColor === undefined ? {} : { labelColor }),
+        clips: projectedClips,
+      });
+    }
+
+    compositions[compKey] = {
+      id: comp.id,
+      name: comp.name,
+      width: comp.width,
+      height: comp.height,
+      frameRate,
+      durationUs: comp.durationUs,
+      tracks: projectedTracks,
+    };
+  }
+
+  const timeline: SpikeProject = {
+    schemaVersion: 0,
+    id: visual.id,
+    rootCompositionId: visual.rootCompositionId,
+    compositions,
+    ...(visual.linkGroups === undefined ? {} : { linkGroups: visual.linkGroups }),
+  };
+
+  const diagnostics = validateSpikeProject(timeline);
+  if (diagnostics.length > 0) {
+    return folderError('unsupported', `Projected visual timeline failed validation: ${diagnostics[0]!.message}`);
+  }
+  return { ok: true, value: timeline };
+}
+
+/** @internal Reads the already-verified snapshot database; this does not authorize migration. */
+export function readLegacySnapshotBundle(
   db: DatabaseSync,
   projectId: string,
   hasTransactionsTable: boolean,
 ): FolderResult<ProjectDocumentBundle | undefined> {
   const snapshotRow = db
     .prepare(
-      'SELECT revision, schema_version, payload, checksum FROM snapshots WHERE project_id = ? ORDER BY revision DESC LIMIT 1',
+      `SELECT CASE WHEN typeof(revision) = 'integer' THEN revision END AS revision,
+         CASE WHEN typeof(schema_version) = 'integer' THEN schema_version END AS schema_version,
+         length(CAST(payload AS BLOB)) AS payload_bytes,
+         CASE WHEN typeof(payload) = 'text' AND length(CAST(payload AS BLOB)) <= ?
+           THEN payload END AS payload,
+         CASE WHEN typeof(checksum) = 'text' AND length(CAST(checksum AS BLOB)) = 8
+           THEN checksum END AS checksum
+       FROM snapshots AS legacy_snapshot WHERE legacy_snapshot.project_id = ?
+       ORDER BY legacy_snapshot.revision DESC LIMIT 1`,
     )
-    .get(projectId) as
+    .get(MAX_LEGACY_SNAPSHOT_BYTES, projectId) as
     | {
         readonly revision: unknown;
         readonly schema_version: unknown;
+        readonly payload_bytes: unknown;
         readonly payload: unknown;
         readonly checksum: unknown;
       }
     | undefined;
   if (snapshotRow === undefined) return { ok: true, value: undefined };
-  if (
-    !Number.isSafeInteger(snapshotRow.revision) ||
-    typeof snapshotRow.payload !== 'string' ||
-    typeof snapshotRow.checksum !== 'string' ||
-    snapshotRow.checksum.length === 0
-  ) {
+  if (!Number.isSafeInteger(snapshotRow.revision)) {
     return folderError('damaged', 'Legacy snapshot row is malformed.');
+  }
+  if (
+    typeof snapshotRow.payload_bytes === 'number' &&
+    snapshotRow.payload_bytes > MAX_LEGACY_SNAPSHOT_BYTES
+  ) {
+    return folderError('unsupported', 'Legacy snapshot exceeds the migration size limit.');
+  }
+  if (typeof snapshotRow.payload !== 'string') {
+    return folderError('damaged', 'Legacy snapshot row is malformed.');
+  }
+  if (!isLegacyChecksum(snapshotRow.checksum)) {
+    return folderError('damaged', 'Legacy snapshot checksum is malformed or unsupported.');
+  }
+  if (snapshotRow.schema_version !== 0 && snapshotRow.schema_version !== 1) {
+    return folderError(
+      'unsupported',
+      `Legacy snapshot schema_version ${String(snapshotRow.schema_version)} is unsupported.`,
+    );
   }
   const parsedSnapshot = parseJsonRecord(snapshotRow.payload, 'snapshots.payload');
   if (!parsedSnapshot.ok) return parsedSnapshot;
   const payload = parsedSnapshot.value;
+  if (legacyPersistenceChecksum(payload) !== snapshotRow.checksum) {
+    return folderError('damaged', 'Legacy snapshot checksum mismatch.');
+  }
+  if (payload['schemaVersion'] !== snapshotRow.schema_version) {
+    return folderError('damaged', 'Legacy snapshot schema version does not match its payload.');
+  }
   if (payload['id'] !== projectId) {
     return folderError(
       'wrong-project',
       'Legacy snapshot project ID does not match the requested project UUID.',
     );
   }
+
+  const transactions = hasTransactionsTable
+    ? readLegacyTransactions(db, projectId, snapshotRow.revision as number)
+    : { ok: true as const, value: [] };
+  if (!transactions.ok) return transactions;
 
   if (snapshotRow.schema_version === 1) {
     const diagnostics = validateJoyProjectV1(payload);
@@ -1388,22 +2649,13 @@ function readLegacySnapshotBundle(
         `Legacy snapshot visual document failed validation: ${diagnostics[0]!.message}`,
       );
     }
-    const visual = payload as unknown as JoyProjectV1;
-    return {
-      ok: true,
-      value: {
-        timeline: buildTimelineFromVisual(visual),
-        visual,
-        lookInstances: emptyLookInstancesDocument(projectId),
-      },
-    };
-  }
-
-  if (snapshotRow.schema_version !== 0) {
-    return folderError(
-      'unsupported',
-      `Legacy snapshot schema_version ${String(snapshotRow.schema_version)} is unsupported.`,
-    );
+    if (transactions.value.length > 0) {
+      return folderError(
+        'unsupported',
+        'Legacy visual snapshot has pending transactions that cannot be replayed.',
+      );
+    }
+    return folderError('unsupported', 'Legacy visual snapshot has no proven timeline companion.');
   }
 
   let timeline = payload as unknown as SpikeProject;
@@ -1414,62 +2666,82 @@ function readLegacySnapshotBundle(
       `Legacy snapshot timeline document failed validation: ${initialDiagnostics[0]!.message}`,
     );
   }
-  if (hasTransactionsTable) {
-    const txRows = db
-      .prepare(
-        'SELECT revision, payload, checksum FROM transactions WHERE project_id = ? AND revision > ? ORDER BY revision ASC',
-      )
-      .all(projectId, snapshotRow.revision as number) as Array<{
-      readonly revision: unknown;
-      readonly payload: unknown;
-      readonly checksum: unknown;
-    }>;
-    for (const txRow of txRows) {
-      if (
-        !Number.isSafeInteger(txRow.revision) ||
-        typeof txRow.payload !== 'string' ||
-        typeof txRow.checksum !== 'string' ||
-        txRow.checksum.length === 0
-      ) {
-        return folderError('damaged', 'Legacy transaction row is malformed.');
-      }
-      const parsedTx = parseJsonRecord(txRow.payload, 'transactions.payload');
-      if (!parsedTx.ok) return parsedTx;
-      try {
-        timeline = applyTransaction(
-          timeline,
-          parsedTx.value as unknown as CommandTransaction,
-        ).project;
-      } catch (error) {
-        return folderError('damaged', `Legacy transaction replay failed: ${errorMessage(error)}`);
-      }
-      const txDiagnostics = validateSpikeProject(timeline);
-      if (txDiagnostics.length > 0) {
-        return folderError(
-          'damaged',
-          `Legacy replayed timeline failed validation: ${txDiagnostics[0]!.message}`,
-        );
-      }
+  for (const transaction of transactions.value) {
+    try {
+      timeline = applyTransaction(timeline, transaction as unknown as CommandTransaction).project;
+    } catch (error) {
+      return folderError('damaged', `Legacy transaction replay failed: ${errorMessage(error)}`);
+    }
+    const txDiagnostics = validateSpikeProject(timeline);
+    if (txDiagnostics.length > 0) {
+      return folderError(
+        'damaged',
+        `Legacy replayed timeline failed validation: ${txDiagnostics[0]!.message}`,
+      );
     }
   }
-  const title = deriveTimelineTitle(timeline);
-  const { visual } = createEmptyEditorProject({
-    projectId,
-    title,
-    now: new Date().toISOString(),
-    width: timeline.compositions[timeline.rootCompositionId]?.width ?? 1080,
-    height: timeline.compositions[timeline.rootCompositionId]?.height ?? 1920,
-    fps: 30,
-    durationUs: timeline.compositions[timeline.rootCompositionId]?.durationUs ?? 60_000_000,
-  });
-  return {
-    ok: true,
-    value: {
-      timeline,
-      visual,
-      lookInstances: emptyLookInstancesDocument(projectId),
-    },
+  // A timeline alone cannot prove the independently editable visual document.
+  return folderError('unsupported', 'Legacy timeline snapshot has no proven visual companion.');
+}
+
+function readLegacyTransactions(
+  db: DatabaseSync,
+  projectId: string,
+  snapshotRevision: number,
+): FolderResult<readonly Record<string, unknown>[]> {
+  // The caller supplies an immutable verified backup. Bound its row count and
+  // total payload before materializing the selected transactions in JS.
+  const totals = db.prepare(
+    `SELECT count(*) AS row_count,
+       coalesce(sum(CASE WHEN typeof(payload) = 'text' THEN length(CAST(payload AS BLOB)) ELSE 0 END), 0) AS payload_bytes
+     FROM (SELECT payload FROM transactions WHERE project_id = ? AND revision > ?
+       ORDER BY revision ASC LIMIT ?)`,
+  ).get(projectId, snapshotRevision, MAX_LEGACY_REPLAY_TRANSACTIONS + 1) as {
+    readonly row_count: number;
+    readonly payload_bytes: number;
   };
+  if (
+    totals.row_count > MAX_LEGACY_REPLAY_TRANSACTIONS ||
+    totals.payload_bytes > MAX_LEGACY_REPLAY_BYTES
+  ) {
+    return folderError('unsupported', 'Legacy transaction replay exceeds the migration limit.');
+  }
+
+  const rows = db.prepare(
+    `SELECT CASE WHEN typeof(revision) = 'integer' THEN revision END AS revision,
+       CASE WHEN typeof(payload) = 'text' AND length(CAST(payload AS BLOB)) <= ?
+         THEN payload END AS payload,
+       CASE WHEN typeof(checksum) = 'text' AND length(CAST(checksum AS BLOB)) = 8
+         THEN checksum END AS checksum
+     FROM transactions WHERE project_id = ? AND revision > ? ORDER BY revision ASC LIMIT ?`,
+  ).all(MAX_LEGACY_REPLAY_BYTES, projectId, snapshotRevision, MAX_LEGACY_REPLAY_TRANSACTIONS + 1) as Array<{
+    readonly revision: unknown;
+    readonly payload: unknown;
+    readonly checksum: unknown;
+  }>;
+  if (rows.length > MAX_LEGACY_REPLAY_TRANSACTIONS) {
+    return folderError('unsupported', 'Legacy transaction replay exceeds the migration limit.');
+  }
+  const transactions: Record<string, unknown>[] = [];
+  for (const row of rows) {
+    if (!Number.isSafeInteger(row.revision) || typeof row.payload !== 'string') {
+      return folderError('damaged', 'Legacy transaction row is malformed.');
+    }
+    if (!isLegacyChecksum(row.checksum)) {
+      return folderError('damaged', 'Legacy transaction checksum is malformed or unsupported.');
+    }
+    const parsed = parseJsonRecord(row.payload, 'transactions.payload');
+    if (!parsed.ok) return parsed;
+    if (legacyPersistenceChecksum(parsed.value) !== row.checksum) {
+      return folderError('damaged', 'Legacy transaction checksum mismatch.');
+    }
+    transactions.push(parsed.value);
+  }
+  return { ok: true, value: transactions };
+}
+
+function isLegacyChecksum(value: unknown): value is string {
+  return typeof value === 'string' && value.length === 8 && LEGACY_CHECKSUM_RE.test(value);
 }
 
 interface ExpectedMediaBinding {
@@ -1487,6 +2759,9 @@ function validateFileBackedAssetMetadata(
   if (assetKey !== asset.id) {
     return folderError('damaged', `Asset "${assetKey}" key does not match asset.id.`);
   }
+  if (asset.kind === 'lut' && asset.descriptor?.mimeType === 'application/x-cube' &&
+      typeof asset.sha256 === 'string' && typeof asset.bytes === 'number')
+    return folderError('invalid-input', `Project LUT "${asset.id}" requires a supported original migration.`);
   if (
     NON_FILE_ASSET_KINDS.has(asset.kind) ||
     asset.originalIdentity?.state === 'unresolved-import' ||
@@ -1767,13 +3042,13 @@ async function verifyClosedAndReopenableDestination(input: {
         if (head === undefined || head.revision !== input.expectedRevision) {
           return folderError('damaged', 'Migrated project head could not be read back after close.');
         }
-        if (
-          head.projectId !== input.projectId ||
-          head.bundle.timeline.id !== input.projectId ||
-          head.bundle.visual.id !== input.projectId ||
-          head.bundle.lookInstances.id !== input.projectId
-        ) {
-          return folderError('wrong-project', 'Migrated project head lost canonical UUID parity.');
+        const parity = verifyCanonicalProjectIdPositions(head.bundle, input.projectId);
+        if (!parity.ok) return parity;
+        const metadataRow = db
+          .prepare('SELECT project_id FROM joy_folder_metadata LIMIT 1')
+          .get() as { readonly project_id?: unknown } | undefined;
+        if (metadataRow?.project_id !== input.projectId) {
+          return folderError('wrong-project', 'Migrated folder metadata project_id lost canonical UUID parity.');
         }
         const receipt = readProjectHeadRequestFromDatabase(db, input.commitRequest);
         if (
@@ -1848,16 +3123,28 @@ function cutOverCatalogPointer(
   projectId: string,
   folderRoot: string,
   binding: ProjectFolderBinding,
+  intent?: ProjectFolderMigrationIntent,
 ): { readonly ok: true } | { readonly ok: false; readonly code: ProjectMigrationErrorCode; readonly message: string } {
   const catalog = new SqliteProjectFolderCatalog(catalogPath);
   try {
-    const registration = catalog.register({ projectId, root: folderRoot, binding });
-    if (registration.kind === 'conflict') {
-      return {
-        ok: false,
-        code: 'catalog-conflict',
-        message: `Catalog refused registration for "${projectId}"; existing catalog state was preserved.`,
-      };
+    if (intent !== undefined) {
+      const completed = catalog.completeMigration(intent, binding);
+      if (!completed) {
+        return {
+          ok: false,
+          code: 'catalog-conflict',
+          message: `Catalog refused migration publication for "${projectId}"; existing catalog state was preserved.`,
+        };
+      }
+    } else {
+      const registration = catalog.register({ projectId, root: folderRoot, binding });
+      if (registration.kind === 'conflict') {
+        return {
+          ok: false,
+          code: 'catalog-conflict',
+          message: `Catalog refused registration for "${projectId}"; existing catalog state was preserved.`,
+        };
+      }
     }
     const stored = catalog.get(projectId);
     if (
@@ -1883,48 +3170,6 @@ function cutOverCatalogPointer(
   } finally {
     catalog.close();
   }
-}
-
-function buildTimelineFromVisual(visual: JoyProjectV1): SpikeProject {
-  const rootComp = visual.compositions[visual.rootCompositionId];
-  const width = rootComp?.width ?? 1080;
-  const height = rootComp?.height ?? 1920;
-  const fps =
-    rootComp?.frameRate && rootComp.frameRate.den > 0
-      ? Math.max(1, Math.round(rootComp.frameRate.num / rootComp.frameRate.den))
-      : 30;
-  const durationUs = rootComp?.durationUs ?? 60_000_000;
-  const { timeline } = createEmptyEditorProject({
-    projectId: visual.id,
-    title: visual.title,
-    now: visual.updatedAt,
-    width,
-    height,
-    fps,
-    durationUs,
-  });
-  if (rootComp?.frameRate && rootComp.frameRate.num > 0 && rootComp.frameRate.den > 0) {
-    const targetComp = timeline.compositions[timeline.rootCompositionId]!;
-    return {
-      ...timeline,
-      compositions: {
-        ...timeline.compositions,
-        [timeline.rootCompositionId]: {
-          ...targetComp,
-          frameRate: rootComp.frameRate,
-        },
-      },
-    };
-  }
-  return timeline;
-}
-
-function deriveTimelineTitle(timeline: SpikeProject): string {
-  const rootComp = timeline.compositions[timeline.rootCompositionId];
-  if (rootComp && typeof rootComp.name === 'string' && rootComp.name.trim().length > 0) {
-    return rootComp.name.trim().slice(0, 255);
-  }
-  return 'Project';
 }
 
 function parseDescriptorMime(descriptorJson: string | null | undefined): string | undefined {
@@ -2327,6 +3572,34 @@ function preflightRestoreTarget(input: {
 
   const existing = lstatSync(input.restoreDbPath, { bigint: true, throwIfNoEntry: false });
   if (existing === undefined) {
+    const parentDir = dirname(input.restoreDbPath);
+    const parentStat = lstatSync(parentDir, { bigint: true, throwIfNoEntry: false });
+    if (parentStat !== undefined) {
+      if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) {
+        return folderError(
+          'unsafe-path',
+          `Restore parent directory "${parentDir}" is a symlink or non-directory.`,
+          recovery('Choose a fresh --restore-db path inside a new isolated directory.'),
+        );
+      }
+      let existingEntries: string[];
+      try {
+        existingEntries = readdirSync(parentDir);
+      } catch (error) {
+        return folderError(
+          'busy',
+          `Restore parent directory "${parentDir}" cannot be inspected: ${errorMessage(error)}`,
+          recovery('Choose a fresh non-existent parent directory for --restore-db.'),
+        );
+      }
+      if (existingEntries.length > 0) {
+        return folderError(
+          'busy',
+          `Restore destination directory "${parentDir}" already contains files owned by another process or state; rollback refused without overwriting.`,
+          recovery('Choose a fresh --restore-db path inside a brand-new directory.'),
+        );
+      }
+    }
     return { ok: true, value: { existedBefore: false, alreadyRestored: false } };
   }
   if (existing.isSymbolicLink() || !existing.isFile()) {
@@ -2351,55 +3624,11 @@ function preflightRestoreTarget(input: {
     );
   }
 
-  if (!input.overwriteRestoreDb) {
-    if (hashRegularFileReadOnly(input.restoreDbPath) === input.expectedSnapshotSha256) {
-      return {
-        ok: true,
-        value: {
-          existedBefore: true,
-          alreadyRestored: true,
-          existingDev: existing.dev,
-          existingIno: existing.ino,
-        },
-      };
-    }
-    return folderError(
-      'exists',
-      `Restore destination "${input.restoreDbPath}" already exists; choose a fresh path or pass --replace only for a safe non-live destination.`,
-      recovery('Specify a fresh --restore-db path (preferred) or --replace to restore the verified legacy SQLite snapshot.'),
-    );
-  }
-
-  // Verify destination is writable / not exclusively locked before any mutations.
-  const noFollow = (constants as { readonly O_NOFOLLOW?: number }).O_NOFOLLOW ?? 0;
-  let fd: number | undefined;
-  try {
-    fd = openSync(input.restoreDbPath, constants.O_RDWR | noFollow);
-  } catch (error) {
-    return folderError(
-      'busy',
-      `Restore destination "${input.restoreDbPath}" cannot be safely replaced (${errorMessage(error)}); rollback refused.`,
-      recovery('Close any process using the destination file or choose a fresh --restore-db path.'),
-    );
-  } finally {
-    if (fd !== undefined) {
-      try {
-        closeSync(fd);
-      } catch {
-        // Ignore close error.
-      }
-    }
-  }
-
-  return {
-    ok: true,
-    value: {
-      existedBefore: true,
-      alreadyRestored: false,
-      existingDev: existing.dev,
-      existingIno: existing.ino,
-    },
-  };
+  return folderError(
+    'exists',
+    `Restore destination "${input.restoreDbPath}" already exists; replacement is not supported.`,
+    recovery('Choose a fresh --restore-db path; existing files are never replaced.'),
+  );
 }
 
 function verifyCatalogWritableBeforeMutation(catalogPath: string): FolderResult<true> {
@@ -2437,6 +3666,9 @@ function inspectCatalogForRollback(
   readonly bound: boolean;
   readonly folderRoot?: string;
   readonly binding?: ProjectFolderBinding;
+  readonly intentSourceIdentity?: string;
+  readonly intentBackupDigest?: string;
+  readonly intentPhase?: string;
 }> {
   if (catalogPath === undefined) {
     return { ok: true, value: { bound: false } };
@@ -2456,6 +3688,7 @@ function inspectCatalogForRollback(
   let catalog: SqliteProjectFolderCatalog | undefined;
   try {
     catalog = new SqliteProjectFolderCatalog(catalogPath, { readOnly: true });
+    const intent = catalog.getMigrationIntentRecord(projectId);
     const disposition = catalog.projectDisposition(projectId);
     if (disposition.kind === 'pending') {
       return folderError(
@@ -2463,8 +3696,26 @@ function inspectCatalogForRollback(
         `Catalog has an incomplete creation reservation for "${projectId}".`,
       );
     }
+    if (disposition.kind === 'trashed') {
+      return folderError(
+        'wrong-project',
+        `Migrated project "${projectId}" is currently in trash (${disposition.trashId}); restore it before rolling back migration.`,
+      );
+    }
     if (disposition.kind === 'unbound') {
-      return { ok: true, value: { bound: false } };
+      return {
+        ok: true,
+        value: {
+          bound: false,
+          ...(intent === undefined
+            ? {}
+            : {
+                intentSourceIdentity: intent.sourceIdentity,
+                intentBackupDigest: intent.backupDigest,
+                intentPhase: intent.phase,
+              }),
+        },
+      };
     }
     if (
       explicitFolderRoot !== undefined &&
@@ -2481,6 +3732,13 @@ function inspectCatalogForRollback(
         bound: true,
         folderRoot: disposition.record.root,
         ...(disposition.record.binding === undefined ? {} : { binding: disposition.record.binding }),
+        ...(intent === undefined
+          ? {}
+          : {
+              intentSourceIdentity: intent.sourceIdentity,
+              intentBackupDigest: intent.backupDigest,
+              intentPhase: intent.phase,
+            }),
       },
     };
   } catch (error) {
@@ -2504,7 +3762,7 @@ async function verifyMigratedFolderForRollback(input: {
   readonly expectedBundle: ProjectDocumentBundle;
   readonly expectedLegacyProjectDocument?: ExtractedLegacyProject['legacyProjectDocument'];
   readonly expectedMediaBindings: readonly ExpectedMediaBinding[];
-}): Promise<FolderResult<true>> {
+}): Promise<FolderResult<{ readonly handle: ProjectFolderHandle; readonly revision: string }>> {
   const editRecovery = (detail: string): FolderRecovery => ({
     path: input.folderRoot,
     projectId: input.projectId,
@@ -2531,6 +3789,7 @@ async function verifyMigratedFolderForRollback(input: {
   if (!reopened.ok) return reopened;
 
   let scratchDir: string | undefined;
+  let retainHandle = false;
   try {
     const provenanceCheck = await withProjectFolderOperation(
       reopened.value,
@@ -2819,7 +4078,7 @@ async function verifyMigratedFolderForRollback(input: {
           }
         }
 
-        return { ok: true as const, value: true as const };
+        return { ok: true as const, value: receiptRow.resulting_revision };
       },
     );
     if (!provenanceCheck.ok) return provenanceCheck;
@@ -2842,7 +4101,8 @@ async function verifyMigratedFolderForRollback(input: {
         await materialized.value.dispose();
       }
     }
-    return { ok: true, value: true };
+    retainHandle = true;
+    return { ok: true, value: { handle: reopened.value, revision: provenanceCheck.value.value } };
   } finally {
     if (scratchDir !== undefined) {
       try {
@@ -2851,10 +4111,12 @@ async function verifyMigratedFolderForRollback(input: {
         // Best-effort temp scratch cleanup.
       }
     }
-    try {
-      await reopened.value.close();
-    } catch {
-      // Preserve prior verification result.
+    if (!retainHandle) {
+      try {
+        await reopened.value.close();
+      } catch {
+        // Preserve prior verification result.
+      }
     }
   }
 }
@@ -2868,7 +4130,31 @@ function restoreSnapshotDatabaseAtomically(input: {
   readonly projectId: string;
 }): FolderResult<true> {
   const parentDir = dirname(input.restoreDbPath);
-  mkdirSync(parentDir, { recursive: true });
+  const ancestorDir = dirname(parentDir);
+  if (ancestorDir !== parentDir) {
+    mkdirSync(ancestorDir, { recursive: true });
+  }
+  const existingParent = lstatSync(parentDir, { bigint: true, throwIfNoEntry: false });
+  if (existingParent === undefined) {
+    try {
+      mkdirSync(parentDir, { mode: 0o700 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+        return folderError(
+          'busy',
+          `Restore parent directory "${parentDir}" was created concurrently by another process; rollback refused.`,
+        );
+      }
+      return folderError('io', `Cannot create restore directory "${parentDir}": ${errorMessage(error)}`);
+    }
+  } else {
+    if (existingParent.isSymbolicLink() || !existingParent.isDirectory() || readdirSync(parentDir).length > 0) {
+      return folderError(
+        'busy',
+        `Restore destination directory "${parentDir}" is not an empty isolated directory.`,
+      );
+    }
+  }
   const parentCheck = resolveRealpathPreservingTail(parentDir);
   if (parentCheck.hasSymlinkOrAlias) {
     return folderError(
@@ -2877,8 +4163,10 @@ function restoreSnapshotDatabaseAtomically(input: {
     );
   }
   const stageDir = mkdtempSync(join(parentDir, '.joy-rollback-stage-'));
+  let stageIdentity: BigIntStats | undefined;
   const stagedPath = join(stageDir, 'restored.sqlite');
   try {
+    stageIdentity = lstatSync(stageDir, { bigint: true });
     const noFollow = (constants as { readonly O_NOFOLLOW?: number }).O_NOFOLLOW ?? 0;
     const inFd = openSync(input.snapshotDbPath, constants.O_RDONLY | noFollow);
     const outFd = openSync(stagedPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
@@ -2935,47 +4223,15 @@ function restoreSnapshotDatabaseAtomically(input: {
       }
     }
 
-    if (!input.overwriteRestoreDb) {
-      try {
-        linkSync(stagedPath, input.restoreDbPath);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
-          return folderError(
-            'exists',
-            `Restore destination "${input.restoreDbPath}" appeared concurrently; choose a fresh path.`,
-          );
-        }
-        throw error;
+    try {
+      linkSync(stagedPath, input.restoreDbPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+        return folderError('exists', `Restore destination "${input.restoreDbPath}" appeared concurrently; choose a fresh path.`);
       }
-      try {
-        unlinkSync(stagedPath);
-      } catch {
-        // Stage cleanup in finally will remove the remaining entry if needed.
-      }
-    } else {
-      const current = lstatSync(input.restoreDbPath, { bigint: true, throwIfNoEntry: false });
-      if (input.preflight.existedBefore) {
-        if (
-          current === undefined ||
-          current.isSymbolicLink() ||
-          !current.isFile() ||
-          current.nlink > 1n ||
-          current.dev !== input.preflight.existingDev ||
-          current.ino !== input.preflight.existingIno
-        ) {
-          return folderError(
-            'changed',
-            `Restore destination "${input.restoreDbPath}" changed or became unsafe before commit; rollback refused.`,
-          );
-        }
-      } else if (current !== undefined) {
-        return folderError(
-          'exists',
-          `Restore destination "${input.restoreDbPath}" appeared concurrently before commit; rollback refused.`,
-        );
-      }
-      renameSync(stagedPath, input.restoreDbPath);
+      throw error;
     }
+    unlinkSync(stagedPath);
 
     const finalStat = lstatSync(input.restoreDbPath, { bigint: true, throwIfNoEntry: false });
     if (
@@ -2994,7 +4250,16 @@ function restoreSnapshotDatabaseAtomically(input: {
     return folderError('io', `Failed to restore legacy database: ${errorMessage(error)}`);
   } finally {
     try {
-      rmSync(stageDir, { recursive: true, force: true });
+      const current = lstatSync(stageDir, { bigint: true });
+      const realStage = realpathSync(stageDir);
+      const realParent = realpathSync(parentDir);
+      const normalizePath = (path: string) => process.platform === 'win32' ? path.toLowerCase() : path;
+      if (stageIdentity !== undefined && stageIdentity.dev !== 0n && stageIdentity.ino !== 0n &&
+          current.isDirectory() && !current.isSymbolicLink() &&
+          current.dev === stageIdentity.dev && current.ino === stageIdentity.ino &&
+          normalizePath(dirname(realStage)) === normalizePath(realParent)) {
+        rmSync(realStage, { recursive: true, force: true });
+      }
     } catch {
       // Best-effort stage cleanup.
     }
@@ -3004,16 +4269,24 @@ function restoreSnapshotDatabaseAtomically(input: {
 function unregisterMigratedFolderFromCatalog(
   catalogPath: string,
   projectId: string,
-  expectedRoot: string | undefined,
+  expectedRoot: string,
+  expectedBinding: ProjectFolderBinding,
+  expectedBackupDigest?: string,
 ): FolderResult<{ readonly unregistered: boolean; readonly root?: string }> {
   const catalog = new SqliteProjectFolderCatalog(catalogPath);
   try {
-    const result = catalog.unregister(projectId, expectedRoot);
+    const result = catalog.unregister(projectId, expectedRoot, expectedBinding, {
+      allowPublishedMigration: true,
+      ...(expectedBackupDigest === undefined ? {} : { expectedBackupDigest }),
+    });
     if (result.kind === 'conflict') {
       return folderError(
         'changed',
-        `Catalog pointer for "${projectId}" changed to "${result.existingRoot}" before rollback completed.`,
+        `Catalog pointer or folder binding for "${projectId}" changed before rollback completed (current root: "${result.existingRoot}").`,
       );
+    }
+    if (result.kind === 'missing') {
+      return folderError('changed', `Catalog pointer for "${projectId}" disappeared before rollback completed.`);
     }
     if (catalog.get(projectId) !== undefined) {
       return folderError('io', `Catalog entry for "${projectId}" remained bound after unregister.`);

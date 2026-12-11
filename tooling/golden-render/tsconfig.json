@@ -6,8 +6,11 @@
   },
   "include": ["src"],
   "references": [
+    { "path": "../../apps/worker" },
+    { "path": "../../packages/camera-core" },
     { "path": "../../packages/captions-core" },
     { "path": "../../packages/export-core" },
+    { "path": "../../packages/job-protocol" },
     { "path": "../../packages/project-schema" },
     { "path": "../../packages/html-scene-runtime" },
     {

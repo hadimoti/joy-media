@@ -90,7 +90,13 @@ export interface JoyEditorOperationDefinition {
 
 /** A model can see a capability only after both source and test evidence exist. */
 export function canAdvertiseOperation(row: OperationEvidence): boolean {
-  return row.status === 'verified' && row.source.trim().length > 0 && row.tests.length > 0;
+  return (
+    row.status === 'verified' &&
+    row.id.trim().length > 0 &&
+    row.source.trim().length > 0 &&
+    row.tests.length > 0 &&
+    Array.from(row.tests).every((test) => typeof test === 'string' && test.trim().length > 0)
+  );
 }
 
 /**

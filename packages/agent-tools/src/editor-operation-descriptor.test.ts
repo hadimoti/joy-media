@@ -1,6 +1,76 @@
 import { describe, expect, it } from 'vitest';
 import { JOY_EDITOR_OPERATION_DEFINITIONS } from './editor-operation-registry.js';
 import { createJoyEditorOperationDescriptor } from './editor-operation-descriptor.js';
+import type { EditorContext } from './context.js';
+import { discoverReadOnlyClipTargets } from './read-only-target-discovery.js';
+import {
+  JOY_MCP_ERROR_CODES,
+  JOY_MCP_HOST_VERSION,
+  JOY_MCP_MAX_MESSAGE_BYTES,
+  createJoyMcpServer,
+  type JoyMcpHostAdapter,
+} from './mcp-server.js';
+
+describe('bounded read-only target discovery', () => {
+  const clips = [
+    {
+      id: 'clip-1',
+      compositionId: 'root',
+      trackId: 'track-1',
+      kind: 'video' as const,
+      startUs: 0,
+      durationUs: 10,
+      source: 'C:\\private\\media.mp4',
+      name: 'private',
+    },
+    {
+      id: 'clip-2',
+      compositionId: 'root',
+      trackId: 'track-1',
+      kind: 'caption' as const,
+      startUs: 10,
+      durationUs: 10,
+    },
+  ];
+  const context = {
+    query: { clips },
+    dispatch: {
+      dispatchTimeline: () => {
+        throw new Error('write attempted');
+      },
+    },
+  } as unknown as EditorContext;
+
+  it('returns only bounded IDs and types, with pagination and no project paths or writes', () => {
+    expect(discoverReadOnlyClipTargets(context, { limit: 1 })).toEqual({
+      targets: [{ id: 'clip-1', compositionId: 'root', trackId: 'track-1', kind: 'video' }],
+      nextOffset: 1,
+    });
+    expect(discoverReadOnlyClipTargets(context, { offset: 1 })).toEqual({
+      targets: [{ id: 'clip-2', compositionId: 'root', trackId: 'track-1', kind: 'caption' }],
+    });
+    expect(clips[0]?.source).toBe('C:\\private\\media.mp4');
+  });
+
+  it('rejects unknown arguments, unbounded pagination, unavailable indexes and path-shaped IDs', () => {
+    for (const input of [
+      { path: '../outside' },
+      { sql: 'select' },
+      { limit: 101 },
+      { offset: -1 },
+      { limit: 0 },
+      { offset: 0.5 },
+      null,
+    ]) {
+      expect(() => discoverReadOnlyClipTargets(context, input)).toThrow();
+    }
+    expect(() => discoverReadOnlyClipTargets({} as EditorContext, {})).toThrow('unavailable');
+    const unsafe = {
+      query: { clips: [{ ...clips[0], id: '../outside' }] },
+    } as unknown as EditorContext;
+    expect(() => discoverReadOnlyClipTargets(unsafe, {})).toThrow('unsafe target');
+  });
+});
 
 describe('JOY editor operation discovery descriptor', () => {
   it('projects registered schemas in stable order and distinguishes editor drafts from CLI execution', () => {
@@ -12,6 +82,9 @@ describe('JOY editor operation discovery descriptor', () => {
       'caption.setTemplate',
       'motion.removeKeyframe',
       'motion.setKeyframe',
+      'scene.importAndPlace',
+      'scene.placePreset',
+      'scene.placeScene',
       'text.insertTemplate',
       'text.setContent',
       'text.setTemplate',
@@ -325,5 +398,418 @@ describe('JOY editor operation discovery descriptor', () => {
     expect(
       descriptor.readOnlyCli.find(({ id }) => id === 'transition.keyframes')?.example,
     ).toContain('--param <name>');
+  });
+});
+
+
+describe('KIT-01-T1 pure MCP server handshake & read-only project/target tools', () => {
+  function makeReadOnlyAdapter(overrides: Partial<JoyMcpHostAdapter> = {}): JoyMcpHostAdapter {
+    const allowedProjectRoot = '/confined/projects';
+    const allowedOutputRoot = '/confined/outputs';
+    return {
+      hostVersion: JOY_MCP_HOST_VERSION,
+      available: true,
+      platform: 'win32',
+      allowedProjectRoots: [allowedProjectRoot],
+      allowedOutputRoots: [allowedOutputRoot],
+      openProject: async ({ projectId, projectPath }) => ({
+        projectId: projectId ?? 'proj-confined-1',
+        title: 'طرح آزمایشی فارسی',
+        revision: 'revision-r1',
+        sourceKind: projectPath?.endsWith('.joyproj') ? 'joyproj-folder' : 'sqlite-native',
+        summary: {
+          width: 640,
+          height: 360,
+          fps: 30,
+          durationUs: 10_000_000,
+          tracksCount: 2,
+          clipsCount: 2,
+          captionsCount: 1,
+          scenesCount: 1,
+          assetsCount: 1,
+          visualObjectsCount: 1,
+        },
+      }),
+      inspectProject: async ({ projectId }) => ({
+        projectId: projectId ?? 'proj-confined-1',
+        title: 'طرح آزمایشی فارسی',
+        revision: 'revision-r1',
+        sourceKind: 'sqlite-native',
+        summary: {
+          width: 640,
+          height: 360,
+          fps: 30,
+          durationUs: 10_000_000,
+          tracksCount: 2,
+          clipsCount: 2,
+          captionsCount: 1,
+          scenesCount: 1,
+          assetsCount: 1,
+          visualObjectsCount: 1,
+        },
+        composition: { id: 'root', width: 640, height: 360, fps: 30, durationUs: 10_000_000 },
+        tracks: [
+          { id: 'track-v1', name: 'Video 1', family: 'visual', enabled: true, locked: false, clipCount: 1 },
+          { id: 'track-c1', name: 'Captions', family: 'visual', enabled: true, locked: false, clipCount: 1 },
+        ],
+        clips: [
+          { id: 'clip-1', compositionId: 'root', trackId: 'track-v1', kind: 'video', startUs: 0, durationUs: 5_000_000 },
+          { id: 'cap-clip-1', compositionId: 'root', trackId: 'track-c1', kind: 'caption', startUs: 0, durationUs: 4_000_000 },
+        ],
+        visualObjects: [{ id: 'title-1', kind: 'text', text: 'عنوان اولیه' }],
+        captions: [{ documentId: 'doc-cap-1', clipId: 'cap-clip-1', segmentCount: 1 }],
+        scenes: [{ sceneId: 'scene-1', nodeCount: 1 }],
+        assets: [{ id: 'asset-1', kind: 'video', displayName: 'intro.mp4' }],
+      }),
+      discoverTargets: async ({ projectId, kind, offset, limit }) => ({
+        projectId: projectId ?? 'proj-confined-1',
+        revision: 'revision-r1',
+        kind,
+        offset,
+        limit,
+        tracks: [{ id: 'track-v1', compositionId: 'root', name: 'Video 1', family: 'visual', enabled: true, locked: false }],
+        clips: [{ id: 'clip-1', compositionId: 'root', trackId: 'track-v1', kind: 'video', startUs: 0, durationUs: 5_000_000 }],
+        objects: [{ id: 'title-1', kind: 'text', text: 'عنوان اولیه' }],
+        markers: [{ id: 'marker-1', label: 'Intro', timeUs: 1_000_000 }],
+        captions: [
+          {
+            clipId: 'cap-clip-1',
+            documentId: 'doc-cap-1',
+            segments: [{ id: 'seg-1', startUs: 0, endUs: 2_000_000, text: 'زیرنویس' }],
+          },
+        ],
+        scenes: [
+          {
+            sceneId: 'scene-1',
+            nodes: [{ id: 'node-cube', name: 'LogoCube', kind: 'mesh' }],
+          },
+        ],
+      }),
+      applyEdit: async () => {
+        throw new Error('read-only test');
+      },
+      undoEdit: async () => {
+        throw new Error('read-only test');
+      },
+      renderProject: async () => {
+        throw new Error('read-only test');
+      },
+      cancelJob: async () => {
+        throw new Error('read-only test');
+      },
+      ...overrides,
+    };
+  }
+
+  async function initServer(server: ReturnType<typeof createJoyMcpServer>, protocolVersion = '2025-03-26') {
+    const res = await server.handleRequest({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: {
+        protocolVersion,
+        capabilities: {},
+        clientInfo: { name: 'kit01-t1-client', version: '1.0.0' },
+      },
+    });
+    expect(res?.result).toMatchObject({
+      protocolVersion,
+      serverInfo: { name: 'joy-media', version: JOY_MCP_HOST_VERSION },
+    });
+    const notify = await server.handleRequest({ jsonrpc: '2.0', method: 'notifications/initialized' });
+    expect(notify).toBeNull();
+    expect(server.getState()).toBe('ready');
+  }
+
+  it('fails closed before initialization and rejects unsupported protocol or incompatible/unavailable host', async () => {
+    const server = createJoyMcpServer(makeReadOnlyAdapter());
+    expect(await server.handleRequest({ jsonrpc: '2.0', id: 10, method: 'tools/list' })).toMatchObject({
+      error: { code: -32002, data: { code: JOY_MCP_ERROR_CODES.MCP_NOT_INITIALIZED } },
+    });
+    expect(
+      await server.handleRequest({
+        jsonrpc: '2.0',
+        id: 11,
+        method: 'tools/call',
+        params: { name: 'joy_capabilities', arguments: {} },
+      }),
+    ).toMatchObject({
+      error: { code: -32002, data: { code: JOY_MCP_ERROR_CODES.MCP_NOT_INITIALIZED } },
+    });
+
+    // Unsupported MCP protocolVersion stays uninitialized and fails closed
+    expect(
+      await server.handleRequest({
+        jsonrpc: '2.0',
+        id: 12,
+        method: 'initialize',
+        params: {
+          protocolVersion: '1999-01-01',
+          capabilities: {},
+          clientInfo: { name: 'bad', version: '1.0' },
+        },
+      }),
+    ).toMatchObject({
+      error: { code: -32602, data: { code: JOY_MCP_ERROR_CODES.MCP_PROTOCOL_UNSUPPORTED } },
+    });
+    expect(server.getState()).toBe('new');
+
+    // Incompatible JOY host version fails closed
+    const badHost = createJoyMcpServer(makeReadOnlyAdapter({ hostVersion: '2.0.0' }));
+    expect(
+      await badHost.handleRequest({
+        jsonrpc: '2.0',
+        id: 13,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2024-11-05',
+          capabilities: {},
+          clientInfo: { name: 'c', version: '1.0' },
+          joyHostVersion: '1.1.4',
+        },
+      }),
+    ).toMatchObject({
+      error: { code: -32602, data: { code: JOY_MCP_ERROR_CODES.JOY_HOST_INCOMPATIBLE } },
+    });
+
+    // Anchored semver + joyMinVersion patch >= check rejects 1.1.2 / 1.1.3 and trailing garbage
+    for (const oldHostVersion of ['1.1.2', '1.1.3', '1.1.4 trailing']) {
+      const olderHost = createJoyMcpServer(makeReadOnlyAdapter({ hostVersion: oldHostVersion }));
+      expect(
+        await olderHost.handleRequest({
+          jsonrpc: '2.0',
+          id: 130,
+          method: 'initialize',
+          params: {
+            protocolVersion: '2025-03-26',
+            capabilities: {},
+            clientInfo: { name: 'c', version: '1.0' },
+            joyMinVersion: '1.1.4',
+          },
+        }),
+      ).toMatchObject({
+        error: { code: -32602, data: { code: JOY_MCP_ERROR_CODES.JOY_HOST_INCOMPATIBLE } },
+      });
+    }
+    const equalMinHost = createJoyMcpServer(makeReadOnlyAdapter({ hostVersion: '1.1.4' }));
+    expect(
+      await equalMinHost.handleRequest({
+        jsonrpc: '2.0',
+        id: 131,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-03-26',
+          capabilities: {},
+          clientInfo: { name: 'c', version: '1.0' },
+          joyMinVersion: '1.1.4',
+        },
+      }),
+    ).toMatchObject({
+      result: { joyHost: { version: '1.1.4' } },
+    });
+    const unanchoredMinServer = createJoyMcpServer(makeReadOnlyAdapter({ hostVersion: '1.1.4' }));
+    expect(
+      await unanchoredMinServer.handleRequest({
+        jsonrpc: '2.0',
+        id: 132,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-03-26',
+          capabilities: {},
+          clientInfo: { name: 'c', version: '1.0' },
+          joyHostVersion: '1.1.4 garbage',
+        },
+      }),
+    ).toMatchObject({
+      error: { code: -32602, data: { code: JOY_MCP_ERROR_CODES.JOY_HOST_INCOMPATIBLE } },
+    });
+
+    // Unavailable JOY host fails closed
+    const unavailableHost = createJoyMcpServer(
+      makeReadOnlyAdapter({ available: false, unavailableReason: 'SQLite host offline' }),
+    );
+    expect(
+      await unavailableHost.handleRequest({
+        jsonrpc: '2.0',
+        id: 14,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-03-26',
+          capabilities: {},
+          clientInfo: { name: 'c', version: '1.0' },
+        },
+      }),
+    ).toMatchObject({
+      error: { code: -32002, data: { code: JOY_MCP_ERROR_CODES.JOY_HOST_UNAVAILABLE } },
+    });
+  });
+
+  it('negotiates 2024-11-05 and 2025-03-26 and serves bounded read-only capability/project/target tools', async () => {
+    const server = createJoyMcpServer(makeReadOnlyAdapter());
+    await initServer(server, '2024-11-05');
+
+    const listed = await server.handleRequest({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
+    const toolNames = ((listed?.result as { tools: Array<{ name: string }> }).tools).map((t) => t.name);
+    expect(toolNames).toEqual(
+      expect.arrayContaining([
+        'joy_capabilities',
+        'joy_project_open',
+        'joy_project_inspect',
+        'joy_targets_discover',
+        'joy_edit',
+        'joy_undo',
+        'joy_render',
+        'joy_job_cancel',
+      ]),
+    );
+
+    const capsCall = await server.handleRequest({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: { name: 'joy_capabilities', arguments: {} },
+    });
+    const caps = JSON.parse(((capsCall?.result as { content: Array<{ text: string }> }).content[0]!).text);
+    expect(caps).toMatchObject({
+      ok: true,
+      joyVersion: JOY_MCP_HOST_VERSION,
+      confinement: {
+        allowedProjectRoots: ['/confined/projects'],
+        allowedOutputRoots: ['/confined/outputs'],
+      },
+    });
+    expect(caps.operations.length).toBe(JOY_EDITOR_OPERATION_DEFINITIONS.length);
+
+    const openedCall = await server.handleRequest({
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'tools/call',
+      params: { name: 'joy_project_open', arguments: { projectPath: '/confined/projects/demo.joyproj' } },
+    });
+    const opened = JSON.parse(((openedCall?.result as { content: Array<{ text: string }> }).content[0]!).text);
+    expect(opened).toMatchObject({
+      ok: true,
+      projectId: 'proj-confined-1',
+      revision: 'revision-r1',
+      sourceKind: 'joyproj-folder',
+    });
+
+    const inspectCall = await server.handleRequest({
+      jsonrpc: '2.0',
+      id: 5,
+      method: 'tools/call',
+      params: { name: 'joy_project_inspect', arguments: { projectId: 'proj-confined-1' } },
+    });
+    const inspected = JSON.parse(((inspectCall?.result as { content: Array<{ text: string }> }).content[0]!).text);
+    expect(inspected).toMatchObject({
+      ok: true,
+      title: 'طرح آزمایشی فارسی',
+      tracks: expect.any(Array),
+      clips: expect.any(Array),
+      scenes: [{ sceneId: 'scene-1', nodeCount: 1 }],
+    });
+
+    const targetsCall = await server.handleRequest({
+      jsonrpc: '2.0',
+      id: 6,
+      method: 'tools/call',
+      params: { name: 'joy_targets_discover', arguments: { projectId: 'proj-confined-1', kind: 'all', limit: 25 } },
+    });
+    const discovered = JSON.parse(((targetsCall?.result as { content: Array<{ text: string }> }).content[0]!).text);
+    expect(discovered).toMatchObject({
+      ok: true,
+      clips: [expect.objectContaining({ id: 'clip-1' })],
+      markers: [expect.objectContaining({ id: 'marker-1' })],
+      captions: [expect.objectContaining({ documentId: 'doc-cap-1' })],
+      scenes: [expect.objectContaining({ sceneId: 'scene-1', nodes: [expect.objectContaining({ id: 'node-cube' })] })],
+    });
+  });
+
+  it('rejects oversized frames, prototype pollution, unknown properties, SQL/shell/URL injection, and path escapes', async () => {
+    const server = createJoyMcpServer(makeReadOnlyAdapter());
+    await initServer(server);
+
+    const oversized = ' '.repeat(JOY_MCP_MAX_MESSAGE_BYTES + 8);
+    expect(await server.handleRawMessage(oversized)).toMatchObject({
+      error: { code: -32600, data: { code: JOY_MCP_ERROR_CODES.MCP_MESSAGE_TOO_LARGE } },
+    });
+
+    // Prototype pollution via JSON.parse("__proto__")
+    const protoRes = await server.handleRawMessage(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 20,
+        method: 'tools/call',
+        params: JSON.parse('{"name":"joy_project_open","arguments":{"projectId":"p1","__proto__":{"polluted":true}}}'),
+      }),
+    );
+    expect(protoRes).toMatchObject({
+      error: { code: -32602, data: { code: JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS } },
+    });
+
+    // Unknown property rejected
+    expect(
+      await server.handleRequest({
+        jsonrpc: '2.0',
+        id: 21,
+        method: 'tools/call',
+        params: { name: 'joy_capabilities', arguments: { extra: 1 } },
+      }),
+    ).toMatchObject({
+      error: { code: -32602, data: { code: JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS } },
+    });
+
+    // Raw SQL, shell, and URL strings rejected
+    for (const badId of [
+      'SELECT * FROM project_heads',
+      '$(rm -rf /)',
+      'https://evil.example/payload',
+    ]) {
+      expect(
+        await server.handleRequest({
+          jsonrpc: '2.0',
+          id: 22,
+          method: 'tools/call',
+          params: { name: 'joy_project_open', arguments: { projectId: badId } },
+        }),
+      ).toMatchObject({
+        error: { code: -32602, data: { code: JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS } },
+      });
+    }
+
+    // Path traversal, UNC/device prefixes, drive-relative, and outside-root paths refused
+    for (const badPath of [
+      '/confined/projects/../outside/secret.joyproj',
+      '/etc/passwd',
+      '\\\\?\\C:\\Windows\\System32',
+      '\\\\server\\share\\file',
+      'C:relative.joyproj',
+    ]) {
+      expect(
+        await server.handleRequest({
+          jsonrpc: '2.0',
+          id: 23,
+          method: 'tools/call',
+          params: { name: 'joy_project_open', arguments: { projectPath: badPath } },
+        }),
+      ).toMatchObject({
+        error: { code: -32602, data: { code: JOY_MCP_ERROR_CODES.MCP_PATH_CONFINEMENT_VIOLATION } },
+      });
+    }
+
+    // NUL byte in path refused fail-closed before tool execution
+    expect(
+      await server.handleRequest({
+        jsonrpc: '2.0',
+        id: 24,
+        method: 'tools/call',
+        params: {
+          name: 'joy_project_open',
+          arguments: { projectPath: '/confined/projects/bad\0.joyproj' },
+        },
+      }),
+    ).toMatchObject({
+      error: { code: -32602, data: { code: JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS } },
+    });
   });
 });

@@ -987,5 +987,71 @@ describe('job orchestrator', () => {
         second.close();
       }
     });
+
+    it('OF-121: interrupts active jobs deterministically on graceful shutdown and recovers cleanly on restart', () => {
+      const filePath = join(dir, 'graceful-shutdown.sqlite');
+      const first = open(filePath);
+      let runningId = '';
+      let queuedId = '';
+      try {
+        const orchestrator = orchestratorFor(first, 60_000);
+        orchestrator.hello(WORKER, ['asset.thumbnail', 'render.export']);
+
+        // Simulate active export failing with ENOSPC before graceful exit
+        const enospcSubmit = orchestrator.submit({
+          jobType: 'render.export',
+          refId: 'project-enospc',
+          kind: 'render',
+          payload: { schemaVersion: 1 },
+        });
+        if (!enospcSubmit.ok) throw new Error('expected queued render.export');
+        const enospcLease = orchestrator.lease(WORKER);
+        if (enospcLease === undefined) throw new Error('expected enospc lease');
+        expect(enospcLease.id).toBe(enospcSubmit.jobId);
+        orchestrator.fail(
+          WORKER,
+          enospcSubmit.jobId,
+          enospcLease.leaseToken,
+          'ENOSPC: insufficient disk space during export staging',
+        );
+        expect(orchestrator.get(enospcSubmit.jobId)).toMatchObject({
+          status: 'failed',
+          error: 'ENOSPC: insufficient disk space during export staging',
+          leaseToken: undefined,
+        });
+
+        runningId = submitThumbnail(orchestrator, 'ref-running');
+        queuedId = submitThumbnail(orchestrator, 'ref-queued');
+        const leased = orchestrator.lease(WORKER);
+        if (leased === undefined) throw new Error('expected running lease');
+        expect(leased.id).toBe(runningId);
+
+        const terminated = orchestrator.shutdownActiveJobs('INTERRUPTED: graceful window close');
+        expect(terminated.map((j) => j.id).sort()).toEqual([queuedId, runningId].sort());
+        for (const id of [runningId, queuedId]) {
+          expect(orchestrator.get(id)).toMatchObject({
+            status: 'cancelled',
+            error: 'INTERRUPTED: graceful window close',
+            leaseToken: undefined,
+            leaseExpiresAt: undefined,
+          });
+        }
+      } finally {
+        first.close();
+      }
+
+      // Restart: LocalDatabase + orchestrator recoverInterrupted is idempotent and lets new work proceed
+      const second = open(filePath);
+      try {
+        expect(second.recoverInterrupted()).toEqual([]);
+        const restarted = orchestratorFor(second, 60_000);
+        expect(restarted.recoverInterrupted()).toEqual([]);
+        restarted.hello(WORKER, THUMBNAIL_CAPABILITIES);
+        const freshId = submitThumbnail(restarted, 'ref-after-restart');
+        expect(restarted.lease(WORKER)?.id).toBe(freshId);
+      } finally {
+        second.close();
+      }
+    });
   });
 });

@@ -1,3 +1,4 @@
+import { rewriteProjectBundleIdentity, verifyCanonicalProjectIdPositions } from './project-bundle-identity.js';
 import type { ProjectDocumentBundle } from './project-package.js';
 
 export const FOLDER_DUPLICATE_POLICY = 'desktop-folder-duplicate-v1';
@@ -113,18 +114,14 @@ export function deriveFolderDuplicateBundle(
   const ms = Date.parse(source.visual.updatedAt);
   if (!Number.isFinite(ms)) throw new Error('Invalid saved project timestamp');
   const at = new Date(ms + 1).toISOString();
-  return {
-    ...source,
-    timeline: { ...source.timeline, id: request.projectId },
-    visual: {
-      ...source.visual,
-      id: request.projectId,
-      title: request.title,
-      createdAt: at,
-      updatedAt: at,
-    },
-    lookInstances: { ...source.lookInstances, id: request.projectId },
-  };
+  const rewritten = rewriteProjectBundleIdentity(
+    source as unknown as Record<string, unknown>,
+    request.projectId,
+    { newTitle: request.title, timestamp: at },
+  ) as unknown as ProjectDocumentBundle;
+  const verified = verifyCanonicalProjectIdPositions(rewritten, request.projectId);
+  if (!verified.ok) throw new Error(verified.message);
+  return rewritten;
 }
 
 export function parseFolderDuplicateOutcome(

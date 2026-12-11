@@ -22,6 +22,7 @@ import type {
   VisualRenderNode,
 } from '@joy-media/render-ir';
 import type { ParsedCubeLut } from './lut.js';
+import type { bezierMaskGeometry } from '@joy-media/visual-effects';
 import {
   cropNodeBox,
   flattenRenderNodes,
@@ -141,6 +142,7 @@ function paintRect(
   node: Exclude<VisualRenderNode, { kind: 'text' | 'transition' }>,
   effects: readonly EffectInstanceIR[] | undefined,
 ): void {
+  const maskCache = new Map<EffectInstanceIR, ReturnType<typeof bezierMaskGeometry>>();
   const box = cropNodeBox(
     { x: 0, y: 0, width: node.width, height: node.height },
     node.transform.crop,
@@ -153,7 +155,7 @@ function paintRect(
       localY >= box.y + box.height
     )
       return null;
-    return applyCpuEffectsToColor(node.color, effects, localX, localY);
+    return applyCpuEffectsToColor(node.color, effects, localX, localY, { x: 0, y: 0, width: node.width, height: node.height }, maskCache);
   });
 }
 
@@ -164,6 +166,7 @@ function paintText(
   node: Extract<VisualRenderNode, { kind: 'text' }>,
   effects: readonly EffectInstanceIR[] | undefined,
 ): void {
+  const maskCache = new Map<EffectInstanceIR, ReturnType<typeof bezierMaskGeometry>>();
   const textWidth = node.text.length * 4;
   const direction = resolveParagraphTextDirections(node.text, node.direction ?? 'auto')[0] ?? 'ltr';
   const textBounds = textPlateBounds(textWidth, 5, node.align, 0, direction);
@@ -186,7 +189,7 @@ function paintText(
     const character = Math.floor(x / 4);
     const glyphX = x % 4;
     if (glyph(node.text[character] ?? ' ', glyphX, y)) {
-      return applyCpuEffectsToColor(spanColor(node, character), effects, localX, localY);
+      return applyCpuEffectsToColor(spanColor(node, character), effects, localX, localY, node.background === undefined ? textBounds : plateBounds, maskCache);
     }
     if (
       node.background !== undefined &&
@@ -195,7 +198,7 @@ function paintText(
       localY >= plateBounds.y &&
       localY < plateBounds.y + plateBounds.height
     ) {
-      return applyCpuEffectsToColor(node.background, effects, localX, localY);
+      return applyCpuEffectsToColor(node.background, effects, localX, localY, plateBounds, maskCache);
     }
     return null;
   });

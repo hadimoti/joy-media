@@ -23,7 +23,8 @@ function validateHandle(handle: ProjectFolderHandle, write = false): FolderResul
 }
 
 const validMediaMime = (kind:string, value:unknown):value is string =>
-  typeof value==='string' && value.length<=255 && /^(audio|video|image)\/[a-z0-9.+-]+$/u.test(value) && value.startsWith(kind+'/');
+  typeof value==='string' && ((kind==='lut' && value==='application/x-cube') || (kind==='other' && ['font/ttf','font/otf','font/woff','font/woff2'].includes(value)) ||
+    (value.length<=255 && /^(audio|video|image)\/[a-z0-9.+-]+$/u.test(value) && value.startsWith(kind+'/')));
 
 /** The optional subtype is additive metadata, not a path or identity migration.
  * Old v1 folders are read without modifying their asset index. */
@@ -190,9 +191,15 @@ async function importAsset(handle: ProjectFolderHandle, source: FolderAssetSourc
   }
 }
 
+export interface FolderSourceWitness {
+  readonly path: string;
+  readonly dev: bigint; readonly ino: bigint; readonly size: bigint;
+  readonly mtimeNs: bigint; readonly ctimeNs: bigint; readonly birthtimeNs: bigint;
+}
 /** A service-owned, verified private copy, held until its consumer is finished. */
 export interface MaterializedFolderAsset {
   readonly asset: FolderAsset;
+  readonly sourceWitness?: FolderSourceWitness;
   readonly path: string;
   dispose(): Promise<void>;
 }
@@ -202,6 +209,7 @@ export async function importProjectFolderAsset(handle: ProjectFolderHandle, sour
 }
 export async function materializeProjectFolderAsset(
   handle:ProjectFolderHandle, query:FolderAssetQuery, scratchRoot:string, signal?:AbortSignal,
+  options?: { readonly detachVerifiedCopy: true },
 ):Promise<FolderResult<MaterializedFolderAsset>> {
   const operation=beginFolderOperation(handle);
   if (!operation.ok) return operation;
@@ -220,6 +228,8 @@ export async function materializeProjectFolderAsset(
     const input=await open(original,'r');
     try {
       const opened=await input.stat();
+      const witnessStart = await input.stat({ bigint: true });
+      let sourceWitness: FolderSourceWitness | undefined;
       if (!opened.isFile() || opened.dev!==before.dev || opened.ino!==before.ino || opened.size!==asset.bytes)
         return folderError('changed','Original changed before reading');
       directory=await mkdtemp(join(resolve(scratchRoot),'joy-verified-'));
@@ -250,6 +260,16 @@ export async function materializeProjectFolderAsset(
         if (bytes!==asset.bytes || hash.digest('hex')!==asset.sha256 || after.size!==opened.size ||
             after.dev!==opened.dev || after.ino!==opened.ino)
           return folderError('changed','Original changed while reading');
+        try {
+          const end = await input.stat({ bigint: true });
+          const named = lstatSync(original, { bigint: true });
+          const same = (a: typeof witnessStart, b: typeof witnessStart) => a.dev === b.dev && a.ino === b.ino &&
+            a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs && a.birthtimeNs === b.birthtimeNs;
+          if (witnessStart.ino !== 0n && end.isFile() && named.isFile() && !named.isSymbolicLink() &&
+              same(witnessStart, end) && same(end, named))
+            sourceWitness = { path: original, dev: end.dev, ino: end.ino, size: end.size,
+              mtimeNs: end.mtimeNs, ctimeNs: end.ctimeNs, birthtimeNs: end.birthtimeNs };
+        } catch { /* The verified copy is still valid for export. */ }
       } finally { await output.close(); }
       const check=await digestFile(target,signal);
       signal?.throwIfAborted();
@@ -261,12 +281,15 @@ export async function materializeProjectFolderAsset(
       current.value();
       const ownedDirectory=directory; directory='';
       let disposed=false;
-      release=false;
-      return {ok:true,value:{asset,path:target,async dispose(){
+      // A detached private copy does not keep the project open. Its consumer
+      // must independently authorize every access and still dispose the copy.
+      const detached=options?.detachVerifiedCopy === true;
+      release=detached;
+      return {ok:true,value:{asset,path:target,...(sourceWitness === undefined ? {} : { sourceWitness }),async dispose(){
         if (disposed) return;
         disposed=true;
-        try { await rm(ownedDirectory,{recursive:true,force:true}); }
-        finally { operation.value(); }
+        try { await rm(ownedDirectory,{recursive:true,force:true,...(detached?{maxRetries:3,retryDelay:100}:{})}); }
+        finally { if (!detached) operation.value(); }
       }}};
     } finally { await input.close(); }
   } catch { return folderError('io','Could not create verified media copy'); }

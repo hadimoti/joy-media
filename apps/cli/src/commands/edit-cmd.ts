@@ -69,21 +69,37 @@ import {
   verifyMediaReplacementOriginal,
   type MediaReplaceAssetOperation,
 } from './media-replacement-edit.js';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readSync, statSync } from 'node:fs';
-import { applyGraphCommand, applyTransaction, GraphCommandError } from '@joy-media/commands';
+import {
+  applyGraphCommand,
+  applyScenePlacementToBundle,
+  applyTransaction,
+  compileScenePlaceExisting,
+  compileScenePlacePreset,
+  GraphCommandError,
+  ScenePlacementError,
+  syncSceneClipsForTransaction,
+} from '@joy-media/commands';
 import {
   AudioMixEditError,
   compileAudioMixEdit,
   isAudioMixClipIdAmbiguous,
 } from './audio-mix-edit.js';
 import type { AudioMixOperation } from './audio-mix-edit.js';
-import { compileTextContentEdit, compileTextStyleEdit } from '@joy-media/agent-tools';
+import {
+  compileTextContentEdit,
+  compileTextStyleEdit,
+  compileTextTemplateEdit,
+  type JoyCodePlanOperationV1,
+} from '@joy-media/agent-tools';
 import { listBuiltinEffects } from '@joy-media/visual-effects';
 import { isEditableSavedScene } from './scene-cmd.js';
 import { compileExpression } from '@joy-media/expression-core';
 import {
   applyCaptionProjectCommand,
+  applyCaptionTemplateToClipStyle,
+  JOY_CAPTION_TEMPLATES,
   mergeCaptionCueWithPrevious,
   setCaptionBurnInPreference,
   splitCaptionCue,
@@ -107,7 +123,7 @@ import type {
   VisualTransformAnimationAuthority,
   VisualTransformAnimationProperty,
 } from '@joy-media/property-system';
-import type { SpikeCommand } from '@joy-media/commands';
+import type { CommandEnvelope, SpikeCommand } from '@joy-media/commands';
 import type {
   AnimationCurveV1,
   ClipV1,
@@ -121,8 +137,6 @@ import type {
   WorkflowEdgeV2,
 } from '@joy-media/project-schema';
 import {
-  textTemplateById,
-  textTemplateStyleForCanvas,
   hasMalformedMonitorVisualLayerOrder,
   hasOpaqueMonitorVisualLayerOrder,
   moveMonitorVisualLayer,
@@ -131,12 +145,13 @@ import {
   normalizeUniversalTimeline,
   rationalsEqual,
   canonicalBindingKey,
+  isTimelineTrackLabelColor,
   normalizePropertyAnimations,
-  textDocumentFromString,
   universalTimelineForProject,
 } from '@joy-media/project-schema';
 import {
   InvalidProjectHeadInputError,
+  createPreparedEditPlan,
   ProjectFolderLegacyAdmissionError,
   ProjectHeadRequestConflictError,
   ProjectHeadTrashedError,
@@ -147,7 +162,20 @@ import {
   readSavedProjectOperationReceiptFromDatabase,
   withProjectFolderOperation,
   materializeProjectFolderAsset,
+  executePreparedEdit,
   SqliteProjectHeadStore,
+  executeSqliteProjectCommand,
+  readSqliteProjectCommandReceipt,
+  undoSqliteProjectCommand,
+  PreparedEditError,
+  compileTitleInsertion as compilePreparedTitle,
+  compilePreparedTrackColor,
+  preparedTrackColorCommand,
+  PreparedTrackColorPreviewError,
+  validatePreparedTrackColorPlan,
+  type PreparedTrackColorOperation,
+  type TextInsertTemplateOperation,
+  PREPARED_EDIT_POLICY,
   StaleProjectHeadError,
 } from '@joy-media/project-persistence/desktop';
 import type { ProjectHead, ProjectHeadReceipt, ProjectFolderHandle } from '@joy-media/project-persistence/desktop';
@@ -161,7 +189,7 @@ import {
   usageFailure,
 } from '../utils/project-loader.js';
 
-const POLICY = 'joy-media-cli-deterministic-edit-v1';
+const POLICY = PREPARED_EDIT_POLICY;
 const OPACITY_REMOVE_POLICY = 'joy-media-cli-opacity-remove-authoritative-v2';
 const TRANSFORM_KEYFRAME_POLICY = 'joy-media-cli-transform-keyframe-authoritative-v1';
 const TRANSITION_REMOVE_POLICY = 'joy-media-cli-transition-remove-keyframes-v2';
@@ -285,15 +313,6 @@ interface TextStyleOperation {
   readonly color?: string;
 }
 
-interface TextInsertTemplateOperation {
-  readonly kind: 'text.insertTemplate';
-  readonly templateId: string;
-  readonly content: string;
-  readonly startUs: number;
-  readonly durationUs: number;
-  readonly placementPreset: 'center' | 'top' | 'bottom' | 'lower-third';
-}
-
 interface TimelineSplitOperation {
   readonly kind: 'timeline.splitClip';
   readonly compositionId: string;
@@ -356,6 +375,8 @@ interface TrackFlagOperation {
   readonly trackId: string;
   readonly value: boolean;
 }
+
+type TrackLabelColorOperation = PreparedTrackColorOperation;
 
 interface ReorderTracksOperation {
   readonly kind: 'track.reorder';
@@ -524,6 +545,7 @@ type EditOperation =
   | TimelineInsertAssetOperation
   | AddTrackOperation
   | TrackFlagOperation
+  | TrackLabelColorOperation
   | ReorderTracksOperation
   | MoveVisualLayerOperation
   | CaptionTextOperation
@@ -543,19 +565,7 @@ type EditOperation =
   | ClipDuplicateOperation
   | TransitionEditOperation;
 
-interface EditIntent {
-  readonly version: 1;
-  readonly kind: 'prepared-edit';
-  readonly projectId: string;
-  readonly baseRevision: string;
-  readonly requestKey: string;
-  readonly operation: EditOperation;
-  readonly policyDigest: EditPolicy;
-}
-
-interface PreparedEdit extends EditIntent {
-  readonly operationDigest: string;
-}
+type PreparedEdit = ReturnType<typeof createPreparedEditPlan<EditOperation, EditPolicy>>;
 
 /** Local deterministic edits on the same opaque revision Desktop reads. */
 export function handleEditCommand(args: string[], flags: CliFlags): number | Promise<number> {
@@ -564,6 +574,9 @@ export function handleEditCommand(args: string[], flags: CliFlags): number | Pro
     const projectId = flags.project;
     if (projectId === undefined || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/u.test(projectId)) {
       throw usageFailure('Specify the target catalog ID with --project.');
+    }
+    if (args[0] === 'prepare' && args[1] === 'timeline.setTrackLabelColor') {
+      throw new CommandFailure('PROJECT_FOLDER_REQUIRED', 'Track label edits require a saved project folder.');
     }
     const database = flags.sqlitePath ?? getDefaultSqlitePath({ provision: false });
     if (args[0] === 'looks') {
@@ -939,16 +952,7 @@ export function handleEditCommand(args: string[], flags: CliFlags): number | Pro
         requireRevision(head, flags.expectedRevision);
         const requestKey = randomUUID();
         compileEdit(head, operation, requestKey, POLICY);
-        const intent: EditIntent = {
-          version: 1,
-          kind: 'prepared-edit',
-          projectId,
-          baseRevision: head.revision,
-          requestKey,
-          operation,
-          policyDigest: POLICY,
-        };
-        emitJson({ ...intent, operationDigest: digest(intent) } satisfies PreparedEdit);
+        emitJson(createPreparedEditPlan(projectId, head.revision, requestKey, operation, POLICY));
         return 0;
       }
       if (flags.apply) throw usageFailure('Prepare does not accept --apply.');
@@ -967,16 +971,13 @@ export function handleEditCommand(args: string[], flags: CliFlags): number | Pro
         const preview = compileEdit(head, preparedOperation, requestKey, policyDigest, bakes);
         verifyAppearanceLutOperation(database, preview.visual, preparedOperation);
         assertEditActive(flags);
-        const intent: EditIntent = {
-          version: 1,
-          kind: 'prepared-edit',
+        const plan = createPreparedEditPlan(
           projectId,
-          baseRevision: head.revision,
+          head.revision,
           requestKey,
-          operation: preparedOperation,
+          preparedOperation,
           policyDigest,
-        };
-        const plan = { ...intent, operationDigest: digest(intent) } satisfies PreparedEdit;
+        );
         if (Buffer.byteLength(JSON.stringify(plan), 'utf8') > MAX_PLAN_BYTES)
           throw new CommandFailure(
             'EDIT_PLAN_INVALID',
@@ -1007,7 +1008,9 @@ export function handleEditCommand(args: string[], flags: CliFlags): number | Pro
         args[1] === undefined
           ? validatePlan(flags.machine?.editPlan, projectId)
           : loadPlan(args[1], projectId);
-      if (isTransitionOperation(plan.operation)) assertTransitionArguments(flags, ['dryRun']);
+      if (plan.operation.kind === 'timeline.setTrackLabelColor')
+        throw new CommandFailure('PROJECT_FOLDER_REQUIRED', 'Track label edits require a saved project folder.');
+      if (isTransitionOperation(plan.operation)) assertTransitionArguments(flags, ['dryRun', 'input']);
       const finishApply = (bakes?: readonly LookAudioBakeInput[]): number => {
         assertEditActive(flags);
         if (flags.dryRun) {
@@ -1086,6 +1089,9 @@ function assertEditActive(flags: { readonly machine?: CliFlags['machine'] }): vo
 }
 function editFailure(error: unknown, flags: CliFlags): number {
   if (flags.machine?.signal.aborted === true) throw flags.machine.signal.reason;
+  // A folder receipt lookup can reject a reused request key before commitEdit.
+  if (error instanceof ProjectHeadRequestConflictError)
+    return reportFailure(new CommandFailure(error.code, error.message), flags.json, 'edit');
   if (error instanceof StaleProjectHeadError && flags.json) {
     emitJson({ type: 'error', code: error.code, currentRevision: error.currentRevision });
     return 1;
@@ -1421,6 +1427,352 @@ function compileEdit(
     compileEditOperation(head, operation, planId, policyDigest),
     operation,
   );
+}
+
+/**
+ * Compile one schema-validated MCP operation (`JoyCodePlanOperationV1`) into a
+ * deterministic `ProjectDocumentBundle` using JOY's real CLI/Studio compilers.
+ */
+export function compileMcpEditorOperation(
+  head: ProjectHead,
+  operation: JoyCodePlanOperationV1,
+  requestKey: string,
+): ProjectDocumentBundle {
+  switch (operation.kind) {
+    case 'text.setContent':
+      return compileEdit(head, operation, requestKey);
+    case 'text.setTemplate': {
+      const result = compileTextTemplateEdit(head.bundle.visual, {
+        objectId: operation.objectId,
+        templateId: operation.templateId,
+      });
+      if (!result.ok) throw new CommandFailure(result.error.code, result.error.message, 2);
+      return { ...head.bundle, visual: result.document };
+    }
+    case 'text.insertTemplate':
+      return compileEdit(
+        head,
+        {
+          kind: 'text.insertTemplate',
+          templateId: operation.templateId,
+          content: operation.content,
+          startUs: operation.startUs,
+          durationUs: operation.durationUs,
+          placementPreset: operation.placementPreset,
+        },
+        requestKey,
+      );
+    case 'caption.setBurnIn':
+      return compileEdit(head, { kind: 'caption.setBurnIn', enabled: operation.enabled }, requestKey);
+    case 'caption.setSegmentText': {
+      const clip = findCaptionClip(head, operation.captionClipId);
+      if (clip === undefined || clip.kind !== 'caption') {
+        throw new CommandFailure(
+          'EDIT_CAPTION_TARGET_MISSING',
+          `Caption clip "${operation.captionClipId}" was not found.`,
+          2,
+        );
+      }
+      return compileEdit(
+        head,
+        {
+          kind: 'caption.setSegmentText',
+          captionClipId: clip.id,
+          captionDocumentId: clip.captionDocumentId,
+          segmentId: operation.segmentId,
+          text: operation.text,
+        },
+        requestKey,
+      );
+    }
+    case 'caption.setSegmentTiming': {
+      const clip = findCaptionClip(head, operation.captionClipId);
+      if (clip === undefined || clip.kind !== 'caption') {
+        throw new CommandFailure(
+          'EDIT_CAPTION_TARGET_MISSING',
+          `Caption clip "${operation.captionClipId}" was not found.`,
+          2,
+        );
+      }
+      return compileEdit(
+        head,
+        {
+          kind: 'caption.setSegmentTiming',
+          captionClipId: clip.id,
+          captionDocumentId: clip.captionDocumentId,
+          segmentId: operation.segmentId,
+          startUs: operation.startUs,
+          endUs: operation.endUs,
+        },
+        requestKey,
+      );
+    }
+    case 'caption.setTemplate': {
+      const clip = findCaptionClip(head, operation.captionClipId);
+      if (clip === undefined || clip.kind !== 'caption') {
+        throw new CommandFailure(
+          'EDIT_CAPTION_TARGET_MISSING',
+          `Caption clip "${operation.captionClipId}" was not found.`,
+          2,
+        );
+      }
+      const template = JOY_CAPTION_TEMPLATES.find((entry) => entry.id === operation.templateId);
+      if (template === undefined) {
+        throw new CommandFailure(
+          'EDIT_CAPTION_TEMPLATE_UNKNOWN',
+          `Caption template "${operation.templateId}" is not in the catalog.`,
+          2,
+        );
+      }
+      const nextStyle = applyCaptionTemplateToClipStyle(template, clip.style);
+      const nextCompositions = Object.fromEntries(
+        Object.entries(head.bundle.visual.compositions).map(([compId, comp]) => [
+          compId,
+          {
+            ...comp,
+            tracks: comp.tracks.map((track) => ({
+              ...track,
+              clips: track.clips.map((candidate) =>
+                candidate.kind === 'caption' && candidate.id === clip.id
+                  ? { ...candidate, style: nextStyle }
+                  : candidate,
+              ),
+            })),
+          },
+        ]),
+      );
+      return {
+        ...head.bundle,
+        visual: {
+          ...head.bundle.visual,
+          compositions: nextCompositions,
+        },
+      };
+    }
+    case 'timeline.trimClip':
+      return compileEdit(
+        head,
+        {
+          kind: 'timeline.trimClip',
+          compositionId: operation.compositionId,
+          trackId: operation.trackId,
+          clipId: operation.clipId,
+          newStartUs: operation.newStartUs,
+          newEndUs: operation.newEndUs,
+        },
+        requestKey,
+      );
+    case 'timeline.splitClip':
+      return compileEdit(
+        head,
+        {
+          kind: 'timeline.splitClip',
+          compositionId: operation.compositionId,
+          trackId: operation.trackId,
+          clipId: operation.clipId,
+          atUs: operation.atUs,
+          newClipId: `${requestKey}-split-1`,
+        },
+        requestKey,
+      );
+    case 'timeline.moveClip':
+      return compileEdit(
+        head,
+        {
+          kind: 'timeline.moveClip',
+          compositionId: operation.compositionId,
+          sourceTrackId: operation.sourceTrackId,
+          targetTrackId: operation.targetTrackId,
+          clipId: operation.clipId,
+          newStartUs: operation.newStartUs,
+        },
+        requestKey,
+      );
+    case 'timeline.removeClip':
+      return compileEdit(
+        head,
+        {
+          kind: 'timeline.removeClip',
+          compositionId: operation.compositionId,
+          trackId: operation.trackId,
+          clipId: operation.clipId,
+          ripple: false,
+        },
+        requestKey,
+      );
+    case 'timeline.insertExistingAsset':
+      return compileEdit(
+        head,
+        {
+          kind: 'timeline.insertExistingAsset',
+          compositionId: operation.compositionId,
+          targetTrackId: operation.targetTrackId,
+          assetId: operation.assetId,
+          startUs: operation.startUs,
+          durationUs: operation.durationUs,
+          clipId: `${requestKey}-asset-0`,
+          controllerIntentVersion: 1,
+        },
+        requestKey,
+      );
+    case 'transition.addAtJunction': {
+      const outgoing = findTimelineClip(head, operation.outgoingClipId);
+      if (outgoing === undefined) {
+        throw new CommandFailure(
+          'EDIT_TARGET_MISSING',
+          `Outgoing clip "${operation.outgoingClipId}" was not found.`,
+          2,
+        );
+      }
+      return compileEdit(
+        head,
+        {
+          kind: 'transition.addAtJunction',
+          compositionId: outgoing.compositionId,
+          trackId: outgoing.trackId,
+          outgoingClipId: operation.outgoingClipId,
+          incomingClipId: operation.incomingClipId,
+          transitionId: operation.transitionId,
+          durationUs: operation.durationUs,
+        },
+        requestKey,
+      );
+    }
+    case 'transition.remove':
+      return compileEdit(
+        head,
+        { kind: 'transition.remove', transitionId: operation.transitionId },
+        requestKey,
+      );
+    case 'motion.setKeyframe':
+    case 'motion.removeKeyframe': {
+      const objectId = operation.binding.ownerId;
+      if (operation.binding.ownerKind !== 'visual-object' && operation.binding.ownerKind !== 'object') {
+        throw new CommandFailure(
+          'EDIT_MOTION_UNSUPPORTED',
+          `MCP motion keyframes require an explicit visual-object ownerId (got "${operation.binding.ownerKind}").`,
+          2,
+        );
+      }
+      if (!isSafeIdentifier(objectId)) {
+        throw new CommandFailure('EDIT_MOTION_TARGET_MISSING', 'Missing motion target objectId.', 2);
+      }
+      const propId = operation.binding.propertyId;
+      if (propId === 'opacity') {
+        return operation.kind === 'motion.setKeyframe'
+          ? compileEdit(
+              head,
+              {
+                kind: 'motion.setKeyframe',
+                objectId,
+                propertyId: 'opacity',
+                timeUs: operation.key.timeUs,
+                value: operation.key.value,
+              },
+              requestKey,
+            )
+          : compileEdit(
+              head,
+              {
+                kind: 'motion.removeKeyframe',
+                objectId,
+                propertyId: 'opacity',
+                timeUs: operation.timeUs,
+              },
+              requestKey,
+            );
+      }
+      if (isVisualTransformAnimationProperty(propId)) {
+        const keySpec =
+          operation.kind === 'motion.setKeyframe'
+            ? { kind: 'set' as const, timeUs: operation.key.timeUs, value: operation.key.value }
+            : { kind: 'remove' as const, timeUs: operation.timeUs };
+        const compiled = withTransformAnimationErrors(() =>
+          compileVisualTransformAnimationEdit(head.bundle.visual, objectId, propId, keySpec),
+        );
+        const editOp: EditOperation =
+          operation.kind === 'motion.setKeyframe'
+            ? {
+                kind: 'motion.setKeyframe',
+                objectId,
+                propertyId: propId,
+                timeUs: operation.key.timeUs,
+                value: operation.key.value,
+                transformAuthority: compiled.authority,
+              }
+            : {
+                kind: 'motion.removeKeyframe',
+                objectId,
+                propertyId: propId,
+                timeUs: operation.timeUs,
+                transformAuthority: compiled.authority,
+              };
+        return compileEdit(head, editOp, requestKey, TRANSFORM_KEYFRAME_POLICY);
+      }
+      throw new CommandFailure(
+        'EDIT_MOTION_UNSUPPORTED',
+        `Unsupported animated property "${propId}".`,
+        2,
+      );
+    }
+    case 'scene.placeScene':
+    case 'scene.placePreset': {
+      try {
+        const compiled =
+          operation.kind === 'scene.placeScene'
+            ? compileScenePlaceExisting({
+                timeline: head.bundle.timeline,
+                project: head.bundle.visual,
+                sceneId: operation.sceneId,
+                ...(operation.compositionId === undefined ? {} : { compositionId: operation.compositionId }),
+                targetTrack: operation.targetTrack,
+                startUs: operation.startUs,
+                durationUs: operation.durationUs,
+                ...(operation.sourceInUs === undefined ? {} : { sourceInUs: operation.sourceInUs }),
+                ...(operation.camera === undefined ? {} : { camera: operation.camera }),
+                ...(operation.lighting === undefined ? {} : { lighting: operation.lighting }),
+                ...(operation.activeCameraNodeId === undefined ? {} : { activeCameraNodeId: operation.activeCameraNodeId }),
+                ...(operation.take === undefined ? {} : { take: operation.take }),
+                ...(operation.playbackMode === undefined ? {} : { playbackMode: operation.playbackMode }),
+                ...(operation.loopDurationUs === undefined ? {} : { loopDurationUs: operation.loopDurationUs }),
+                ...(operation.clipId === undefined ? {} : { clipId: operation.clipId }),
+                ...(operation.newTrackId === undefined ? {} : { newTrackId: operation.newTrackId }),
+                ...(operation.newTrackName === undefined ? {} : { newTrackName: operation.newTrackName }),
+              })
+            : compileScenePlacePreset({
+                timeline: head.bundle.timeline,
+                project: head.bundle.visual,
+                presetId: operation.presetId,
+                ...(operation.sceneId === undefined ? {} : { sceneId: operation.sceneId }),
+                ...(operation.compositionId === undefined ? {} : { compositionId: operation.compositionId }),
+                targetTrack: operation.targetTrack,
+                startUs: operation.startUs,
+                durationUs: operation.durationUs,
+                ...(operation.sourceInUs === undefined ? {} : { sourceInUs: operation.sourceInUs }),
+                ...(operation.camera === undefined ? {} : { camera: operation.camera }),
+                ...(operation.lighting === undefined ? {} : { lighting: operation.lighting }),
+                ...(operation.take === undefined ? {} : { take: operation.take }),
+                ...(operation.playbackMode === undefined ? {} : { playbackMode: operation.playbackMode }),
+                ...(operation.loopDurationUs === undefined ? {} : { loopDurationUs: operation.loopDurationUs }),
+                ...(operation.clipId === undefined ? {} : { clipId: operation.clipId }),
+                ...(operation.newTrackId === undefined ? {} : { newTrackId: operation.newTrackId }),
+                ...(operation.newTrackName === undefined ? {} : { newTrackName: operation.newTrackName }),
+              });
+        return applyScenePlacementToBundle(head.bundle, compiled);
+      } catch (error) {
+        if (error instanceof ScenePlacementError) {
+          throw new CommandFailure(error.code, error.message, 2);
+        }
+        throw error;
+      }
+    }
+    case 'scene.importAndPlace':
+      throw new CommandFailure(
+        'SCENE_INTAKE_REQUIRED',
+        'scene.importAndPlace must execute via the confined scene intake store.',
+        2,
+      );
+  }
 }
 function compileEditOperation(
   head: ProjectHead,
@@ -1930,6 +2282,13 @@ function compileEditOperation(
   }
 
   if (operation.kind === 'timeline.moveClip') {
+    if (operation.targetTrackId !== operation.sourceTrackId) {
+      throw new CommandFailure(
+        'EDIT_OPERATION_REJECTED',
+        'timeline.moveClip cannot move a clip across tracks; targetTrackId must match sourceTrackId.',
+        2,
+      );
+    }
     assertTimelineTrackEditable(head, operation.compositionId, operation.sourceTrackId);
     const commands: SpikeCommand[] = [
       {
@@ -2006,6 +2365,14 @@ function compileEditOperation(
       timeline,
       visual: updateTrackMetadata(visual, timeline, operation.compositionId, [operation.trackId]),
     };
+  }
+
+  if (operation.kind === 'timeline.setTrackLabelColor') {
+    try { return compilePreparedTrackColor(head.bundle, operation); }
+    catch (error) {
+      if (error instanceof PreparedTrackColorPreviewError) throw new CommandFailure(error.code, error.message, 2);
+      throw error;
+    }
   }
 
   if (operation.kind === 'track.setFlag') {
@@ -2215,201 +2582,13 @@ export function compileTitleInsertion(
   head: ProjectHead,
   operation: TextInsertTemplateOperation,
   planId: string,
-) {
-  const template = textTemplateById(operation.templateId);
-  if (template === undefined)
-    throw new CommandFailure(
-      'EDIT_TEMPLATE_UNAVAILABLE',
-      'The requested text template is not in the local catalog.',
-      2,
-    );
-  const timelineComposition =
-    head.bundle.timeline.compositions[head.bundle.timeline.rootCompositionId];
-  const visualComposition = head.bundle.visual.compositions[head.bundle.visual.rootCompositionId];
-  if (
-    timelineComposition === undefined ||
-    visualComposition === undefined ||
-    timelineComposition.id !== visualComposition.id
-  )
-    throw new CommandFailure(
-      'EDIT_COMPOSITION_MISMATCH',
-      'The project timeline and visual document do not share a root composition.',
-      2,
-    );
-  if (
-    operation.durationUs < 500_000 ||
-    operation.durationUs > 10_000_000 ||
-    operation.startUs + operation.durationUs > timelineComposition.durationUs
-  )
-    throw new CommandFailure(
-      'EDIT_RANGE_INVALID',
-      'The title must fit within the composition and last between 0.5 and 10 seconds.',
-      2,
-    );
-
-  const objectId = `text-${template.id}-${planId}-0`;
-  const clipId = `clip-${objectId}`;
-  const trackId = `text-track-${planId}`;
-  const visual = head.bundle.visual;
-  const metadataKeys = [
-    'joy.clipObjects',
-    'joy.timelineElementKinds',
-    'joy.clipMediaKinds',
-  ] as const;
-  const metadata = metadataKeys.map((key) => {
-    const value = visual.pluginData[key];
-    const record = value === undefined ? {} : projectMetadataRecord(value);
-    if (record === undefined)
-      throw new CommandFailure(
-        'EDIT_TITLE_METADATA_MALFORMED',
-        'The saved clip metadata is opaque and cannot be safely extended.',
-        2,
-      );
-    return record;
-  });
-  const [clipObjects, elementKinds] = metadata;
-  const universalItems = visual.universalTimeline?.items ?? [];
-  const allTracks = [
-    ...Object.values(head.bundle.timeline.compositions).flatMap(
-      (composition) => composition.tracks,
-    ),
-    ...Object.values(visual.compositions).flatMap((composition) => composition.tracks),
-  ];
-  if (
-    Object.hasOwn(visual.visualObjects, objectId) ||
-    Object.values(visual.visualObjects).some((object) => object.id === objectId) ||
-    allTracks.some(
-      (track) => track.id === trackId || track.clips.some((entry) => entry.id === clipId),
-    ) ||
-    universalItems.some(
-      (item) =>
-        item.id === clipId ||
-        item.trackId === trackId ||
-        (item.source.kind === 'object' && item.source.id === objectId),
-    ) ||
-    metadata.some((record) => Object.hasOwn(record, clipId)) ||
-    Object.values(clipObjects!).some((value) => value === objectId)
-  )
-    throw new CommandFailure(
-      'EDIT_TITLE_ID_COLLISION',
-      'The generated title identifiers are already owned by saved project content.',
-      2,
-    );
-  const trackOrder =
-    timelineComposition.tracks.reduce((highest, track) => Math.max(highest, track.order), -1) + 1;
-  const clip = {
-    id: clipId,
-    kind: 'video' as const,
-    assetId: `joy.text:${template.id}`,
-    startUs: operation.startUs,
-    durationUs: operation.durationUs,
-    sourceInUs: 0,
-  };
-  const timelineCommands: SpikeCommand[] = [
-    {
-      type: 'timeline.addTrack',
-      payload: {
-        compositionId: timelineComposition.id,
-        track: {
-          id: trackId,
-          kind: 'video',
-          family: 'visual',
-          name: 'Text',
-          order: trackOrder,
-          enabled: true,
-          clips: [],
-        },
-      },
-    },
-    {
-      type: 'timeline.insertClip',
-      payload: {
-        compositionId: timelineComposition.id,
-        trackId,
-        expectedFamily: 'visual',
-        clip,
-      },
-    },
-  ];
-  const timeline = applyEditTransaction(head, `Add text ${template.label}`, timelineCommands);
-
-  const object = {
-    id: objectId,
-    kind: 'text' as const,
-    text: operation.content,
-    textDocument: textDocumentFromString(operation.content, `${objectId}-block`),
-    textStyle: textTemplateStyleForCanvas(
-      template.style,
-      visualComposition.width,
-      visualComposition.height,
-    ),
-    transform: {
-      x: visualComposition.width / 2,
-      y:
-        operation.placementPreset === 'top'
-          ? visualComposition.height * 0.2
-          : operation.placementPreset === 'bottom'
-            ? visualComposition.height * 0.8
-            : operation.placementPreset === 'lower-third'
-              ? visualComposition.height * 0.72
-              : visualComposition.height / 2,
-      scaleX: 1,
-      scaleY: 1,
-      rotationDeg: 0,
-      opacity: 1,
-      crop: { left: 0, top: 0, right: 0, bottom: 0 },
-    },
-  };
-  const normalized = universalTimelineForProject(head.bundle.visual);
-  const nextWithinTrackOrder =
-    normalized.items
-      .filter((item) => item.compositionId === visualComposition.id && item.trackId === trackId)
-      .reduce((highest, item) => Math.max(highest, item.withinTrackOrder), -1) + 1;
-  const updatedVisual = {
-    ...head.bundle.visual,
-    visualObjects: { ...head.bundle.visual.visualObjects, [objectId]: object },
-    compositions: {
-      ...head.bundle.visual.compositions,
-      [visualComposition.id]: {
-        ...visualComposition,
-        tracks: [
-          ...visualComposition.tracks,
-          {
-            id: trackId,
-            kind: 'video' as const,
-            family: 'visual' as const,
-            name: 'Text',
-            order: trackOrder,
-            enabled: true,
-            locked: false,
-            clips: [clip],
-          },
-        ],
-      },
-    },
-    pluginData: {
-      ...head.bundle.visual.pluginData,
-      ['joy.clipObjects']: { ...clipObjects, [clipId]: objectId },
-      ['joy.timelineElementKinds']: { ...elementKinds, [clipId]: 'text' },
-    },
-    universalTimeline: {
-      ...normalized,
-      items: [
-        ...normalized.items.filter((item) => item.id !== clipId),
-        {
-          id: clipId,
-          compositionId: visualComposition.id,
-          trackId,
-          elementKind: 'text' as const,
-          startUs: operation.startUs,
-          durationUs: operation.durationUs,
-          source: { kind: 'object' as const, id: objectId },
-          withinTrackOrder: nextWithinTrackOrder,
-        },
-      ],
-    },
-  };
-  return { ...head.bundle, timeline, visual: updatedVisual };
+): ProjectDocumentBundle {
+  try {
+    return compilePreparedTitle(head, operation, planId);
+  } catch (error) {
+    if (error instanceof PreparedEditError) throw new CommandFailure(error.code, error.message, 2);
+    throw error;
+  }
 }
 
 function resolveStaticTransformObject(
@@ -4284,7 +4463,7 @@ function assertPreparedMediaTrackEditable(
     );
 }
 
-function compileTimelineRemove(head: ProjectHead, operation: TimelineRemoveOperation) {
+export function compileTimelineRemove(head: ProjectHead, operation: TimelineRemoveOperation): ProjectDocumentBundle {
   const timelineComposition = head.bundle.timeline.compositions[operation.compositionId];
   const visualComposition = head.bundle.visual.compositions[operation.compositionId];
   const timelineTrack = timelineComposition?.tracks.find((track) => track.id === operation.trackId);
@@ -4305,12 +4484,49 @@ function compileTimelineRemove(head: ProjectHead, operation: TimelineRemoveOpera
   const deckRow = head.bundle.visual.timelineTrackDeck?.rows.find(
     (row) => row.compositionId === operation.compositionId && row.trackId === operation.trackId,
   );
-  if (timelineTrack.locked === true || visualTrack?.locked === true || deckRow?.locked === true)
+  if (
+    timelineTrack.locked === true ||
+    visualTrack?.locked === true ||
+    head.bundle.visual.timelineTrackDeck?.rows.some(
+      (row) =>
+        row.compositionId === operation.compositionId &&
+        row.trackId === operation.trackId &&
+        row.locked === true,
+    )
+  )
     throw new CommandFailure(
       'EDIT_TRACK_LOCKED',
       `Unlock track "${operation.trackId}" before editing it.`,
       2,
     );
+  const normalized = normalizeUniversalTimeline(head.bundle.visual).document;
+  if (operation.ripple) {
+    const otherTrack = (track: { readonly id: string }) => track.id !== operation.trackId;
+    const otherLocked =
+      timelineComposition.tracks.some((track) => otherTrack(track) && track.locked === true) ||
+      visualComposition.tracks.some((track) => otherTrack(track) && track.locked === true) ||
+      (head.bundle.visual.timelineTrackDeck?.rows ?? []).some(
+        (row) =>
+          row.compositionId === operation.compositionId &&
+          row.trackId !== operation.trackId &&
+          row.locked === true,
+      );
+    const otherPopulated =
+      timelineComposition.tracks.some((track) => otherTrack(track) && track.clips.length > 0) ||
+      visualComposition.tracks.some((track) => otherTrack(track) && track.clips.length > 0) ||
+      normalized.items.some(
+        (item) =>
+          item.compositionId === operation.compositionId && item.trackId !== operation.trackId,
+      );
+    if (otherLocked || otherPopulated)
+      throw new CommandFailure(
+        'EDIT_RIPPLE_UNSAFE',
+        otherLocked
+          ? 'Ripple delete is unavailable while another track is locked; linked audio cannot be verified.'
+          : 'Ripple delete is unavailable with clips on other tracks because linked counterparts cannot be verified.',
+        2,
+      );
+  }
   const timelineFamily = timelineTrack.family ?? 'visual';
   const visualFamily =
     visualTrack === undefined
@@ -4381,18 +4597,29 @@ function compileTimelineRemove(head: ProjectHead, operation: TimelineRemoveOpera
   const originalClipObjects = projectMetadataRecord(visual.pluginData['joy.clipObjects']);
   const clipObjects = stringRecord(originalClipObjects);
   const elementKinds = projectMetadataRecord(visual.pluginData['joy.timelineElementKinds']) ?? {};
-  const normalized = normalizeUniversalTimeline(visual).document;
+  const isScene3dClip =
+    elementKinds[operation.clipId] === 'scene3d' &&
+    Object.hasOwn(visual.sceneClips ?? {}, operation.clipId);
   const sourceItems = normalized.items.filter((item) => item.id === operation.clipId);
   const item = sourceItems[0];
+  const validStandardBinding =
+    item !== undefined &&
+    item.elementKind === (timelineFamily === 'audio' ? 'audio' : 'video') &&
+    item.source.kind === 'asset' &&
+    item.source.id === source.assetId;
+  const validScene3dBinding =
+    isScene3dClip &&
+    item !== undefined &&
+    item.elementKind === 'scene3d' &&
+    item.source.kind === 'object' &&
+    item.source.id === clipObjects[operation.clipId];
   if (
     sourceItems.length !== 1 ||
     item?.compositionId !== operation.compositionId ||
     item.trackId !== operation.trackId ||
     item.startUs !== source.startUs ||
     item.durationUs !== source.durationUs ||
-    item.elementKind !== (timelineFamily === 'audio' ? 'audio' : 'video') ||
-    item.source.kind !== 'asset' ||
-    item.source.id !== source.assetId ||
+    (!validStandardBinding && !validScene3dBinding) ||
     item.sourceInUs !== source.sourceInUs
   )
     throw new CommandFailure(
@@ -4400,7 +4627,9 @@ function compileTimelineRemove(head: ProjectHead, operation: TimelineRemoveOpera
       'The target clip does not have one exact render-project timeline binding.',
       2,
     );
-  const generatedControllerId = `media-controller-${operation.clipId}`;
+  const generatedControllerId = isScene3dClip
+    ? (clipObjects[operation.clipId] ?? `media-controller-${operation.clipId}`)
+    : `media-controller-${operation.clipId}`;
   const attachedObjectId = clipObjects[operation.clipId];
   const generatedController = visual.visualObjects[generatedControllerId];
   const controllerKeys = generatedController === undefined ? [] : Object.keys(generatedController);
@@ -4410,7 +4639,7 @@ function compileTimelineRemove(head: ProjectHead, operation: TimelineRemoveOpera
     attachedObjectId === generatedControllerId &&
     generatedController?.id === generatedControllerId &&
     generatedController.assetId === source.assetId &&
-    generatedController.kind === (asset.kind === 'image' ? 'image' : 'null') &&
+    generatedController.kind === (isScene3dClip || asset.kind === 'image' ? 'image' : 'null') &&
     controllerKeys.every((key) => ['id', 'kind', 'assetId', 'transform'].includes(key)) &&
     transformKeys.every((key) =>
       [
@@ -4433,9 +4662,10 @@ function compileTimelineRemove(head: ProjectHead, operation: TimelineRemoveOpera
       (composition) => composition.activeCameraId === generatedControllerId,
     ) ||
     normalized.items.some(
-      ({ source }) =>
-        (source.kind === 'object' || source.kind === 'controller') &&
-        source.id === generatedControllerId,
+      (entry) =>
+        entry.id !== operation.clipId &&
+        (entry.source.kind === 'object' || entry.source.kind === 'controller') &&
+        entry.source.id === generatedControllerId,
     ) ||
     (visual.audio?.effects ?? []).some((effect) => effect.targetId === generatedControllerId) ||
     Object.hasOwn(visual.audio?.clips ?? {}, generatedControllerId) ||
@@ -4666,6 +4896,12 @@ function compileTimelineRemove(head: ProjectHead, operation: TimelineRemoveOpera
       : Object.fromEntries(
           Object.entries(clipColorGrades).filter(([clipId]) => clipId !== operation.clipId),
         );
+  const remainingSceneClips =
+    visual.sceneClips === undefined
+      ? undefined
+      : Object.fromEntries(
+          Object.entries(visual.sceneClips).filter(([clipId]) => clipId !== operation.clipId),
+        );
   return {
     ...head.bundle,
     timeline,
@@ -4677,6 +4913,7 @@ function compileTimelineRemove(head: ProjectHead, operation: TimelineRemoveOpera
       pluginData,
       ...(audio === undefined ? {} : { audio }),
       ...(remainingColorGrades === undefined ? {} : { clipColorGrades: remainingColorGrades }),
+      ...(remainingSceneClips === undefined ? {} : { sceneClips: remainingSceneClips }),
     },
   };
 }
@@ -5851,17 +6088,29 @@ function compileTimelineSplit(head: ProjectHead, operation: TimelineSplitOperati
           (item.source.kind === 'object' || item.source.kind === 'controller') &&
           item.source.id === boundObjectId)),
   );
+  const isScene3dSplit =
+    elementKinds[operation.clipId] === 'scene3d' &&
+    Object.hasOwn(visual.sceneClips ?? {}, operation.clipId);
   const sourceClipItems = normalized.items.filter((item) => item.id === operation.clipId);
   const sourceItem = sourceClipItems[0];
+  const validStandardSplit =
+    sourceItem !== undefined &&
+    sourceItem.elementKind === (timelineFamily === 'audio' ? 'audio' : 'video') &&
+    sourceItem.source.kind === 'asset' &&
+    sourceItem.source.id === source.assetId;
+  const validScene3dSplit =
+    isScene3dSplit &&
+    sourceItem !== undefined &&
+    sourceItem.elementKind === 'scene3d' &&
+    sourceItem.source.kind === 'object' &&
+    sourceItem.source.id === boundObjectId;
   if (
     sourceClipItems.length !== 1 ||
     sourceItem?.compositionId !== operation.compositionId ||
     sourceItem.trackId !== operation.trackId ||
     sourceItem.startUs !== source.startUs ||
     sourceItem.durationUs !== source.durationUs ||
-    sourceItem.elementKind !== (timelineFamily === 'audio' ? 'audio' : 'video') ||
-    sourceItem.source.kind !== 'asset' ||
-    sourceItem.source.id !== source.assetId ||
+    (!validStandardSplit && !validScene3dSplit) ||
     sourceItem.sourceInUs !== source.sourceInUs
   )
     throw new CommandFailure(
@@ -5981,7 +6230,9 @@ function compileTimelineSplit(head: ProjectHead, operation: TimelineSplitOperati
     ...(item.id === operation.clipId ? { sourceInUs: clip.sourceInUs } : {}),
     ...(item.id === boundObjectItemId && id !== item.id && splitBoundObjectId !== undefined
       ? { source: { ...item.source, id: splitBoundObjectId } }
-      : {}),
+      : isScene3dSplit && item.id === operation.clipId && id !== item.id && splitBoundObjectId !== undefined
+        ? { source: { ...item.source, id: splitBoundObjectId } }
+        : {}),
   });
   let items = normalized.items.flatMap((item) => {
     if (!sourceItemIds.has(item.id)) return [item];
@@ -6098,10 +6349,8 @@ function compileTimelineSplit(head: ProjectHead, operation: TimelineSplitOperati
     clipColorGrade === undefined
       ? visual.clipColorGrades
       : { ...visual.clipColorGrades, [operation.newClipId]: clipColorGrade };
-  return {
-    ...head.bundle,
-    timeline,
-    visual: {
+  const nextVisual = syncSceneClipsForTransaction(
+    {
       ...visual,
       compositions: visualCompositions,
       visualObjects,
@@ -6110,6 +6359,27 @@ function compileTimelineSplit(head: ProjectHead, operation: TimelineSplitOperati
       ...(clipColorGrades === undefined ? {} : { clipColorGrades }),
       universalTimeline: { ...normalized, items },
     },
+    {
+      label: `Split ${operation.clipId}`,
+      commands: [
+        {
+          type: 'timeline.splitClip',
+          payload: {
+            compositionId: operation.compositionId,
+            trackId: operation.trackId,
+            clipId: operation.clipId,
+            atUs: operation.atUs,
+            newClipId: operation.newClipId,
+          },
+        },
+      ],
+    },
+    timeline,
+  );
+  return {
+    ...head.bundle,
+    timeline,
+    visual: nextVisual,
   };
 }
 function updateTrackSoloMetadata(
@@ -6337,9 +6607,31 @@ function updateVisualClipTiming(
       2,
     );
   }
+  const nextSceneClips =
+    visual.sceneClips !== undefined && Object.hasOwn(visual.sceneClips, clipId)
+      ? {
+          ...visual.sceneClips,
+          [clipId]: {
+            ...visual.sceneClips[clipId]!,
+            trackId,
+            startUs: spikeClip.startUs,
+            durationUs: spikeClip.durationUs,
+            ...(sourceInUs === undefined ? {} : { sourceInUs }),
+            ...(synchronizeDirection && spikeClip.kind === 'video'
+              ? {
+                  ...(spikeClip.playbackRate === undefined
+                    ? {}
+                    : { playbackRate: spikeClip.playbackRate }),
+                  ...(spikeClip.reversed === undefined ? {} : { reversed: spikeClip.reversed }),
+                }
+              : {}),
+          },
+        }
+      : visual.sceneClips;
   return {
     ...visual,
     compositions,
+    ...(nextSceneClips === undefined ? {} : { sceneClips: nextSceneClips }),
     universalTimeline: {
       ...normalized,
       items: normalized.items.map((item) => {
@@ -6557,79 +6849,44 @@ function commitEdit(
   resolveOriginal?: OriginalResolver,
 ): ProjectHeadReceipt {
   assertEditActive({ machine });
-  const head = readHead(database, plan.projectId, boundDb);
-  const identity = {
-    projectId: plan.projectId,
-    expectedRevision: plan.baseRevision,
-    requestKey: plan.requestKey,
-    policyDigest: plan.policyDigest,
-    operationDigest: plan.operationDigest,
+  const isTrackColor = plan.operation.kind === 'timeline.setTrackLabelColor';
+  if (isTrackColor && boundDb === undefined)
+    throw new CommandFailure('PROJECT_FOLDER_REQUIRED', 'Track label edits require a saved project folder.');
+  const assertCommitActive = () => {
+    assertEditActive({ machine });
+    if (!isTrackColor || boundDb === undefined) return;
+    // The ordinary bundle writer clears typed history and replaces its one
+    // saved inverse. Refuse a new mutation instead of discarding either.
+    const tables = action === 'apply'
+      ? ['project_head_command_history', 'project_head_undo']
+      : ['project_head_command_history'];
+    for (const table of tables) {
+      const exists = boundDb.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(table);
+      if (exists !== undefined && boundDb.prepare(`SELECT 1 FROM ${table} WHERE project_id = ? LIMIT 1`).get(plan.projectId) !== undefined)
+        throw new CommandFailure('EDIT_HISTORY_CONFLICT', 'This edit cannot proceed while saved Undo or Redo history exists.');
+    }
   };
-  let store: SqliteProjectHeadStore | undefined;
+  const head = readHead(database, plan.projectId, boundDb);
   try {
-    // Refused edits and exact receipt replays must not provision or upgrade the catalog.
-    const existing = boundDb ? readSavedProjectOperationReceiptFromDatabase(boundDb, identity) : readSavedProjectOperationReceipt(database, identity);
-    if (action === 'undo') {
-      if (existing === undefined) {
-        throw new CommandFailure('EDIT_NOT_APPLIED', 'This edit plan has no committed receipt.');
-      }
-      const undo = {
-        ...identity,
-        requestKey: `undo-${identity.requestKey}`,
-        expectedRevision: existing.resultingRevision,
-        operationDigest: createHash('sha256')
-          .update(`undo:${identity.operationDigest}`)
-          .digest('hex'),
-      };
-      if (expectedRevision !== undefined && expectedRevision !== undo.expectedRevision) {
-        throw new StaleProjectHeadError(head.revision);
-      }
-      const previousUndo = boundDb ? readSavedProjectOperationReceiptFromDatabase(boundDb, undo) : readSavedProjectOperationReceipt(database, undo);
-      if (previousUndo !== undefined) return previousUndo;
-      if (head.revision !== undo.expectedRevision) throw new StaleProjectHeadError(head.revision);
-      store = new SqliteProjectHeadStore(boundDb ? { database:boundDb } : database);
-      const inverse = store.readUndoHead(plan.projectId, undo.expectedRevision);
-      if (inverse === undefined || inverse.revision !== existing.baseRevision) {
-        const replay = store.readOperationReceipt(undo);
-        if (replay !== undefined) return replay;
-        const current = store.inspectHead(plan.projectId);
-        if (current.kind !== 'found' || current.revision !== undo.expectedRevision) {
-          throw new StaleProjectHeadError(current.kind === 'found' ? current.revision : null);
-        }
-        throw new CommandFailure(
-          'EDIT_UNDO_UNAVAILABLE',
-          'The reviewed edit has no matching undo snapshot.',
-        );
-      }
-      assertEditActive({ machine });
-      return store.commit({ ...undo, bundle: inverse.bundle });
-    }
-    if (expectedRevision !== undefined && expectedRevision !== plan.baseRevision) {
-      throw new StaleProjectHeadError(head.revision);
-    }
-    if (existing !== undefined) return existing;
-    if (head.revision !== plan.baseRevision) throw new StaleProjectHeadError(head.revision);
-    if (plan.operation.kind === 'media.replaceAsset')
-      verifyMediaReplacementOriginal(database, head, plan.operation, verifiedReplacement);
-    if (isNativeLookOperation(plan.operation))
-      verifyNativeLookAudio(database, head, plan.operation, resolveOriginal);
-    const bundle = compileEdit(
-      head,
-      plan.operation,
-      plan.requestKey,
-      plan.policyDigest,
-      audioBakes,
-    );
-    verifyAppearanceLutOperation(database, bundle.visual, plan.operation, resolveOriginal);
-    assertEditActive({ machine });
-    store = new SqliteProjectHeadStore(boundDb ? { database:boundDb } : database);
-    assertEditActive({ machine });
-    // The store still checks the revision and request identity inside its commit transaction.
-    return store.commitWithUndo({ ...identity, bundle });
+    return executePreparedEdit({
+      target: boundDb ?? database,
+      head, plan, action, expectedRevision,
+      assertActive: assertCommitActive,
+      compile: () => {
+        if (plan.operation.kind === 'media.replaceAsset')
+          verifyMediaReplacementOriginal(database, head, plan.operation, verifiedReplacement);
+        if (isNativeLookOperation(plan.operation))
+          verifyNativeLookAudio(database, head, plan.operation, resolveOriginal);
+        const bundle = compileEdit(head, plan.operation, plan.requestKey, plan.policyDigest, audioBakes);
+        verifyAppearanceLutOperation(database, bundle.visual, plan.operation, resolveOriginal);
+        return bundle;
+      },
+    });
   } catch (error) {
     if (machine?.signal.aborted === true) throw machine.signal.reason;
     if (error instanceof ProjectFolderLegacyAdmissionError) throw error;
     if (error instanceof CommandFailure) throw error;
+    if (error instanceof PreparedEditError) throw new CommandFailure(error.code, error.message);
     if (error instanceof StaleProjectHeadError && machine) throw error;
     if (
       error instanceof StaleProjectHeadError ||
@@ -6639,13 +6896,7 @@ function commitEdit(
     )
       throw new CommandFailure(error.code, error.message);
     throw new CommandFailure('PROJECT_HEAD_SAVE_FAILED', 'The saved project could not be changed.');
-  } finally {
-    store?.close();
   }
-}
-
-function digest(intent: EditIntent): string {
-  return createHash('sha256').update(JSON.stringify(intent)).digest('hex');
 }
 
 export function readBoundedEditPlanFile(path: string, maxBytes = MAX_PLAN_BYTES): Uint8Array {
@@ -6668,18 +6919,35 @@ export function readBoundedEditPlanFile(path: string, maxBytes = MAX_PLAN_BYTES)
 }
 
 function loadPlan(path: string, projectId: string): PreparedEdit {
+  let raw: Uint8Array;
   let value: unknown;
   try {
-    value = JSON.parse(
-      new TextDecoder('utf-8', { fatal: true }).decode(readBoundedEditPlanFile(path)),
-    );
+    raw = readBoundedEditPlanFile(path, MAX_PLAN_BYTES + 2048);
+    value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw));
   } catch {
     throw new CommandFailure('EDIT_PLAN_INVALID', 'Could not read a bounded UTF-8 edit plan.', 2);
   }
-  return validatePlan(value, projectId);
+  const envelope =
+    isRecord(value) &&
+    value.schemaVersion === 1 &&
+    value.ok === true &&
+    value.command === 'edit prepare' &&
+    isRecord(value.result);
+  if (
+    (!envelope && raw.byteLength > MAX_PLAN_BYTES) ||
+    (envelope && Buffer.byteLength(JSON.stringify((value as { result: unknown }).result), 'utf8') > MAX_PLAN_BYTES)
+  ) {
+    throw new CommandFailure('EDIT_PLAN_INVALID', 'Could not read a bounded UTF-8 edit plan.', 2);
+  }
+  return validatePlan(envelope ? (value as { result: unknown }).result : value, projectId);
 }
 
 function validatePlan(value: unknown, projectId: string): PreparedEdit {
+  if (isRecord(value) && isRecord(value.operation) && value.operation.kind === 'timeline.setTrackLabelColor') {
+    const plan = validatePreparedTrackColorPlan(value, projectId);
+    if (plan !== undefined) return plan;
+    throw new CommandFailure('EDIT_PLAN_INVALID', 'The edit plan does not match its reviewed project and intent.', 2);
+  }
   if (
     isRecord(value) &&
     Object.keys(value).length === 8 &&
@@ -6725,17 +6993,14 @@ function validatePlan(value: unknown, projectId: string): PreparedEdit {
           operation.kind === 'transition.remove') ||
         (value.policyDigest === TRANSITION_EDIT_POLICY && isTransitionOperation(operation)));
     if (operation !== undefined && validPolicy) {
-      const intent: EditIntent = {
-        version: 1,
-        kind: 'prepared-edit',
+      const plan = createPreparedEditPlan(
         projectId,
-        baseRevision: value.baseRevision,
-        requestKey: value.requestKey,
+        value.baseRevision,
+        value.requestKey,
         operation,
-        policyDigest: value.policyDigest,
-      };
-      if (value.operationDigest === digest(intent))
-        return { ...intent, operationDigest: value.operationDigest };
+        value.policyDigest,
+      );
+      if (value.operationDigest === plan.operationDigest) return plan;
     }
   }
   throw new CommandFailure(
@@ -7608,6 +7873,15 @@ function parseOperation(
       'Use edit prepare timeline.addTrack <visual|audio> <name> --track <new-track-id> --project <catalog-id>.',
     );
   }
+  if (kind === 'timeline.setTrackLabelColor') {
+    const trackId = args[2];
+    const color = args[3];
+    if (args.length === 4 && isSafeIdentifier(trackId) &&
+        (color === 'default' || isTimelineTrackLabelColor(color))) {
+      return { kind, compositionId: head.bundle.timeline.rootCompositionId, trackId, color };
+    }
+    throw usageFailure('Usage: joy-media edit prepare timeline.setTrackLabelColor <track-id> <violet|iris|caribbean|lavender|cerulean|forest|rose|mango|default> --project <catalog-id>.');
+  }
   if (
     kind === 'timeline.setTrackLocked' ||
     kind === 'timeline.setTrackMuted' ||
@@ -7660,7 +7934,7 @@ function parseOperation(
     );
   }
   throw usageFailure(
-    'Use edit prepare media.replaceAsset, scene.setCamera, graph.edge.connect, transform.setProperty, transform.setCrop, motion.setKeyframe, motion.removeKeyframe, effect.addClip, effect.setClipAmount, effect.setClipParam, effect.setClipKeyframe, effect.removeClipKeyframe, color.setClipKeyframe, color.removeClipKeyframe, effect.removeClip, effect.reorderClip, effect.setClipEnabled, caption.setBurnIn, caption.splitCue, caption.joinCue, audio.mixClip, color.setClipGrade, text.setContent, text.setStyle, text.insertTemplate, transition.addAtJunction, transition.setPreset, transition.setParam, transition.setKeyframe, transition.removeKeyframe, transition.remove, timeline.splitClip, timeline.removeClip, timeline.setClipRate, timeline.toggleClipReverse, timeline.freezeFrame, timeline.duplicateClip, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.addTrack, timeline.setTrackLocked, timeline.setTrackMuted, timeline.setTrackSolo, property.setTrackEnabled, or timeline.reorderTracks.',
+    'Use edit prepare media.replaceAsset, scene.setCamera, graph.edge.connect, transform.setProperty, transform.setCrop, motion.setKeyframe, motion.removeKeyframe, effect.addClip, effect.setClipAmount, effect.setClipParam, effect.setClipKeyframe, effect.removeClipKeyframe, color.setClipKeyframe, color.removeClipKeyframe, effect.removeClip, effect.reorderClip, effect.setClipEnabled, caption.setBurnIn, caption.splitCue, caption.joinCue, audio.mixClip, color.setClipGrade, text.setContent, text.setStyle, text.insertTemplate, transition.addAtJunction, transition.setPreset, transition.setParam, transition.setKeyframe, transition.removeKeyframe, transition.remove, timeline.splitClip, timeline.removeClip, timeline.setClipRate, timeline.toggleClipReverse, timeline.freezeFrame, timeline.duplicateClip, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.addTrack, timeline.setTrackLabelColor, timeline.setTrackLocked, timeline.setTrackMuted, timeline.setTrackSolo, property.setTrackEnabled, or timeline.reorderTracks.',
   );
 }
 
@@ -8533,7 +8807,9 @@ async function withFolderReplacement<T>(
 ): Promise<T> {
   if (operation.kind !== 'media.replaceAsset') return action();
   const scratch = await mkdtemp(join(tmpdir(), 'joy-cli-folder-replacement-'));
+  let cleanupError: unknown;
   let failed = false;
+  let result!: T;
   try {
     const verified = await materializeProjectFolderAsset(folder, {
       id:operation.toAssetId, sha256:operation.replacementSha256, bytes:operation.replacementBytes,
@@ -8541,12 +8817,16 @@ async function withFolderReplacement<T>(
     if (!verified.ok)
       throw new CommandFailure('PROJECT_FOLDER_' + verified.code.toUpperCase().replaceAll('-', '_'), verified.message);
     let actionFailed = false;
+    let disposeError: unknown;
     try {
-      return action({status:'ready', path:verified.value.path, sha256:verified.value.asset.sha256, bytes:verified.value.asset.bytes});
+      result = action({status:'ready', path:verified.value.path, sha256:verified.value.asset.sha256, bytes:verified.value.asset.bytes});
     } catch (error) { actionFailed = true; throw error; }
-    finally { try { await verified.value.dispose(); } catch (error) { if (!actionFailed) throw error; } }
+    finally { try { await verified.value.dispose(); } catch (error) { if (!actionFailed) disposeError = error; } }
+    if (disposeError) throw disposeError;
   } catch (error) { failed = true; throw error; }
-  finally { try { await rm(scratch, {recursive:true, force:true}); } catch (error) { if (!failed) throw error; } }
+  finally { try { await rm(scratch, {recursive:true, force:true}); } catch (error) { if (!failed) cleanupError = error; } }
+  if (cleanupError) throw cleanupError;
+  return result;
 }
 
 class FolderOriginalRequired extends Error {
@@ -8558,7 +8838,8 @@ async function withFolderOriginals<T>(folder: ProjectFolderHandle, action:(resol
   const verified = new Map<string, {status:'ready';path:string;sha256:string;bytes:number}>();
   const disposers: Array<() => Promise<void>> = [];
   let scratch: string | undefined;
-  let failed = false;
+  let cleanupError: unknown;
+  let result!: T;
   const resolveOriginal: OriginalResolver = (_database, asset) => {
     const found = verified.get(asset.id);
     if (!found) throw new FolderOriginalRequired(asset);
@@ -8568,33 +8849,55 @@ async function withFolderOriginals<T>(folder: ProjectFolderHandle, action:(resol
   };
   try {
     for (;;) {
-      try { return await action(resolveOriginal); }
-      catch (error) {
+      try {
+        result = await action(resolveOriginal);
+        break;
+      } catch (error) {
         if (!(error instanceof FolderOriginalRequired)) throw error;
         const asset = error.asset;
         if (verified.has(asset.id) || !asset.sha256)
           throw new CommandFailure('PROJECT_FOLDER_CHANGED', 'The project original has no verified identity.');
         scratch ??= await mkdtemp(join(tmpdir(), 'joy-cli-folder-verified-'));
-        const result = await materializeProjectFolderAsset(folder, {id:asset.id, kind:asset.kind,
+        const materialized = await materializeProjectFolderAsset(folder, {id:asset.id, kind:asset.kind,
           sha256:asset.sha256, ...(asset.bytes === undefined ? {} : { bytes:asset.bytes })}, scratch);
-        if (!result.ok)
-          throw new CommandFailure('PROJECT_FOLDER_' + result.code.toUpperCase().replaceAll('-', '_'), result.message);
-        verified.set(asset.id, {status:'ready', path:result.value.path, sha256:result.value.asset.sha256, bytes:result.value.asset.bytes});
-        disposers.push(() => result.value.dispose());
+        if (!materialized.ok)
+          throw new CommandFailure('PROJECT_FOLDER_' + materialized.code.toUpperCase().replaceAll('-', '_'), materialized.message);
+        verified.set(asset.id, {status:'ready', path:materialized.value.path, sha256:materialized.value.asset.sha256, bytes:materialized.value.asset.bytes});
+        disposers.push(() => materialized.value.dispose());
       }
     }
-  } catch (error) { failed = true; throw error; }
-  finally {
-    let cleanupError: unknown;
+  } finally {
     for (const dispose of disposers.reverse()) try { await dispose(); } catch (error) { cleanupError ??= error; }
     if (scratch) try { await rm(scratch, {recursive:true, force:true}); } catch (error) { cleanupError ??= error; }
-    if (!failed && cleanupError) throw cleanupError;
   }
+  if (cleanupError) throw cleanupError;
+  return result;
+}
+
+/** Called only inside the catalog-bound folder operation and its retained lease. */
+function trackColorCommand(plan: PreparedEdit): CommandEnvelope {
+  const validated = validatePreparedTrackColorPlan(plan, plan.projectId);
+  if (validated === undefined) throw new Error('Unexpected edit');
+  return preparedTrackColorCommand(validated);
+}
+
+/** Compare the complete stored color command, not just its displayed value. */
+function sameTrackColorCommand(actual: CommandEnvelope['command'], expected: CommandEnvelope['command']): boolean {
+  if (actual.type !== 'timeline.setTrackLabelColor' || expected.type !== 'timeline.setTrackLabelColor')
+    return false;
+  return Object.keys(actual).sort().join(',') === 'payload,type' &&
+    Object.keys(actual.payload).sort().join(',') === Object.keys(expected.payload).sort().join(',') &&
+    actual.payload.compositionId === expected.payload.compositionId &&
+    actual.payload.trackId === expected.payload.trackId &&
+    actual.payload.labelColor === expected.payload.labelColor;
 }
 
 /** Folder-bound edits reuse the shared compiler and receipts without reopening a path. */
 export async function handleFolderAwareEdit(args: string[], flags: CliFlags): Promise<number> {
   try {
+    if (args[0] === 'prepare' && args[1] === 'timeline.setTrackLabelColor' &&
+        (flags.projectFolder !== undefined || flags.project === undefined))
+      throw new CommandFailure('PROJECT_FOLDER_REQUIRED', 'Track label edits require a catalog-bound project folder selected with --project.');
     const folder = await openSelectedFolder(folderProfile(flags.sqlitePath).catalogPath, flags.project, flags.projectFolder, 'write');
     if (!folder) return await handleEditCommand(args, flags);
     try {
@@ -8624,9 +8927,7 @@ export async function handleFolderAwareEdit(args: string[], flags: CliFlags): Pr
             const policyDigest = policyForOperation(preparedOperation);
             const preview = compileEdit(head, preparedOperation, requestKey, policyDigest, bakes);
             verifyAppearanceLutOperation('', preview.visual, preparedOperation, resolveOriginal);
-            const intent: EditIntent = {version:1, kind:'prepared-edit', projectId:id,
-              baseRevision:head.revision, requestKey, operation:preparedOperation, policyDigest};
-            const plan = {...intent, operationDigest:digest(intent)};
+            const plan = createPreparedEditPlan(id, head.revision, requestKey, preparedOperation, policyDigest);
             if (Buffer.byteLength(JSON.stringify(plan), 'utf8') > MAX_PLAN_BYTES)
               throw new CommandFailure('EDIT_PLAN_INVALID', 'The prepared edit exceeds its bounded plan size.', 2);
             return {kind:'prepared' as const, value:plan};
@@ -8637,10 +8938,17 @@ export async function handleFolderAwareEdit(args: string[], flags: CliFlags): Pr
             ((args.length === 2 && args[1] !== undefined) || (args.length === 1 && flags.machine?.editPlan !== undefined)) &&
             (flags.apply || flags.dryRun)) {
           const plan = args[1] === undefined ? validatePlan(flags.machine?.editPlan, id) : loadPlan(args[1], id);
+          if (plan.operation.kind === 'timeline.setTrackLabelColor' && flags.projectFolder !== undefined)
+            throw new CommandFailure('PROJECT_FOLDER_REQUIRED', 'Track label edits require a catalog-bound project folder selected with --project.');
           const identity = {projectId:id, expectedRevision:plan.baseRevision, requestKey:plan.requestKey,
             policyDigest:plan.policyDigest, operationDigest:plan.operationDigest};
+          const trackColor = plan.operation.kind === 'timeline.setTrackLabelColor';
+          const colorStore = trackColor && !flags.dryRun ? new SqliteProjectHeadStore({ database: db }) : undefined;
+          const colorEnvelope = trackColor ? trackColorCommand(plan) : undefined;
           const replay = !flags.dryRun && action === 'apply'
-            ? readSavedProjectOperationReceiptFromDatabase(db, identity) : undefined;
+            ? colorStore && colorEnvelope ? readSqliteProjectCommandReceipt(colorStore, colorEnvelope)
+              : readSavedProjectOperationReceiptFromDatabase(db, identity)
+            : undefined;
           let bakes: readonly LookAudioBakeInput[] | undefined;
           if (!replay && action === 'apply' && isNativeLookOperation(plan.operation) &&
               plan.operation.kind !== 'look.detach' && plan.operation.bakeFromAudio) {
@@ -8663,7 +8971,43 @@ export async function handleFolderAwareEdit(args: string[], flags: CliFlags): Pr
               if (flags.dryRun) return {kind:'validation' as const, value:{kind:'edit-validation', projectId:id,
                 baseRevision:head.revision, operationDigest:plan.operationDigest, approval:'required'}};
             }
-            const receipt = commitEdit('', plan, action, flags.expectedRevision, flags.machine, bakes, db, source, resolveOriginal);
+            let receipt: ProjectHeadReceipt;
+            if (colorStore && colorEnvelope) {
+              assertEditActive(flags);
+              if (action === 'apply') {
+                if (flags.expectedRevision !== undefined && flags.expectedRevision !== plan.baseRevision)
+                  throw new StaleProjectHeadError(readHead('', id, db).revision);
+                receipt = executeSqliteProjectCommand(colorStore, colorEnvelope);
+              } else {
+                const applied = readSqliteProjectCommandReceipt(colorStore, colorEnvelope);
+                if (applied === undefined) throw new CommandFailure('EDIT_PLAN_INVALID', 'The original edit has not been applied.');
+                const undoKey = `${plan.requestKey}:undo`;
+                // The unguarded lookup only discovers the original base. The
+                // normal Undo path below still checks the exact operation and actor.
+                const previousUndo = colorStore.readReceipt(id, undoKey, 'project-command-v1');
+                let undoBase: string;
+                if (previousUndo !== undefined) {
+                  if (previousUndo.baseRevision === null) throw new ProjectHeadRequestConflictError();
+                  if (flags.expectedRevision !== undefined && flags.expectedRevision !== previousUndo.baseRevision)
+                    throw new StaleProjectHeadError(readHead('', id, db).revision);
+                  undoBase = previousUndo.baseRevision;
+                } else {
+                  const current = readHead('', id, db);
+                  if (flags.expectedRevision !== undefined && flags.expectedRevision !== current.revision)
+                    throw new StaleProjectHeadError(current.revision);
+                  const candidate = colorStore.readCommandHistory(id, current.revision, 'undo');
+                  if (candidate !== undefined && !sameTrackColorCommand(candidate.command, colorEnvelope.command))
+                    throw new StaleProjectHeadError(current.revision);
+                  if (current.revision !== applied.resultingRevision &&
+                      (candidate === undefined || !colorStore.hasRetainedDesktopSnapshotLineage(
+                        id, applied.resultingRevision, current.revision,
+                      ))) throw new StaleProjectHeadError(current.revision);
+                  undoBase = current.revision;
+                }
+                receipt = undoSqliteProjectCommand(colorStore, { projectId: id,
+                  expectedRevision: undoBase, requestId: undoKey, actor: colorEnvelope.actor });
+              }
+            } else receipt = commitEdit('', plan, action, flags.expectedRevision, flags.machine, bakes, db, source, resolveOriginal);
             return {kind:'receipt' as const, value:receipt};
           };
           return replay || action === 'undo' ? execute() : await withFolderReplacement(folder, plan.operation, execute);

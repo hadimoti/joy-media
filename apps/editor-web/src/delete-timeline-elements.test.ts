@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { Composition } from '@joy-media/project-schema';
-import { buildTimelineDeletePlan } from './delete-timeline-elements.js';
+import {
+  buildTimelineDeletePlan,
+  buildTimelineRippleDeletePlan,
+} from './delete-timeline-elements.js';
+import { applyRecordedTransaction, applyTransaction } from '@joy-media/commands';
+import { emptySpikeProject } from '@joy-media/test-fixtures';
 
 const composition: Composition = {
   id: 'root',
@@ -80,5 +85,56 @@ describe('buildTimelineDeletePlan', () => {
   it('never partially deletes a stale selection', () => {
     const result = buildTimelineDeletePlan({ composition, selectedIds: ['top-a', 'missing'] });
     expect(result.ok).toBe(false);
+  });
+});
+
+describe('buildTimelineRippleDeletePlan', () => {
+  it('refuses when another track contains a potential counterpart, even on another asset', () => {
+    const result = buildTimelineRippleDeletePlan({ composition, trackId: 'top', clipId: 'top-a' });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.reason).toMatch(/link|counterpart/i);
+  });
+
+  it('refuses a locked empty track, including a view-only lock', () => {
+    const emptyOther = {
+      ...composition,
+      tracks: [composition.tracks[0]!, { ...composition.tracks[1]!, clips: [] }],
+    };
+    const result = buildTimelineRippleDeletePlan({
+      composition: emptyOther,
+      trackId: 'top',
+      clipId: 'top-a',
+      tracks: [{ id: 'bottom', locked: true }],
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.reason).toMatch(/lock/i);
+  });
+
+  it('refuses a locked source or an unavailable clip', () => {
+    expect(
+      buildTimelineRippleDeletePlan({
+        composition, trackId: 'top', clipId: 'top-a', tracks: [{ id: 'top', locked: true }],
+      }).ok,
+    ).toBe(false);
+    expect(
+      buildTimelineRippleDeletePlan({ composition, trackId: 'top', clipId: 'missing' }).ok,
+    ).toBe(false);
+  });
+
+  it('deletes and shifts a single-track fixture in one undoable transaction', () => {
+    const fixture = { ...composition, tracks: [composition.tracks[0]!] };
+    const project = { ...emptySpikeProject(), compositions: { root: fixture } };
+    const result = buildTimelineRippleDeletePlan({ composition: fixture, trackId: 'top', clipId: 'top-a' });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const applied = applyTransaction(project, result.transaction);
+    expect(applied.project.compositions.root!.tracks[0]!.clips).toMatchObject([
+      { id: 'top-b', startUs: 1_000_000 },
+    ]);
+    const restored = applyRecordedTransaction(applied.project, applied.record, 'undo');
+    expect(restored.compositions.root!.tracks[0]!.clips).toEqual(
+      expect.arrayContaining([...fixture.tracks[0]!.clips]),
+    );
+    expect(restored.compositions.root!.tracks[0]!.clips).toHaveLength(2);
   });
 });

@@ -7,6 +7,7 @@ import { ProjectMediaResolver } from './project-media-resolver.js';
 import { EditorSession } from './editor-session.js';
 import { createMissingMediaHost } from './missing-media-host.js';
 import { withoutLibraryServedEntries } from './library-media-available.js';
+import { exportOtioCuts, importOtioCuts } from '@joy-media/timeline-engine';
 
 const bytes = new Blob(['unrelated'], { type: 'image/png' });
 const hash = createHash('sha256').update('unrelated').digest('hex');
@@ -18,7 +19,7 @@ const unresolved = (id: string) =>
     originalIdentity: { state: 'unresolved-import' },
   }) as AssetRecordV1;
 
-function setup(id: string, marked: boolean) {
+function setup(id: string, marked: boolean, catalogId = id) {
   const record = marked ? unresolved(id) : { id, kind: 'image' as const, displayName: 'Legacy' };
   const project = createEmptyEditorProject({
     projectId: 'project',
@@ -31,7 +32,7 @@ function setup(id: string, marked: boolean) {
   const client = {
     assets: vi.fn(async () => [
       {
-        id,
+        id: catalogId,
         projectId: project.id,
         kind: 'image' as const,
         displayName: 'Other catalog entry',
@@ -54,6 +55,24 @@ function setup(id: string, marked: boolean) {
 }
 
 describe('unresolved imported media', () => {
+  it('does not resolve an OTIO reference whose name collides with local media', async () => {
+    const localId = 'colliding-id';
+    const exported = exportOtioCuts({ id: 'track', kind: 'video', name: 'Video', order: 0,
+      enabled: true, locked: false, clips: [{ id: 'clip', kind: 'video', assetId: localId,
+        startUs: 0, durationUs: 1, sourceInUs: 0 }] });
+    if (!exported.ok) throw new Error('export refused');
+    const imported = importOtioCuts(exported.value);
+    if (!imported.ok) throw new Error('import refused');
+    const id = imported.value[0]!.assetId;
+    expect(id).not.toBe(localId);
+    expect(imported.losses).toContainEqual(expect.objectContaining({
+      code: 'reference-identity-unverified', referenceName: localId, assetId: id,
+    }));
+    const { client, cache, resolver } = setup(id, false, localId);
+    await expect(resolver.resolve(id)).rejects.toThrow('unavailable');
+    expect(client.assets).not.toHaveBeenCalled();
+    expect(cache.get).not.toHaveBeenCalled();
+  });
   it('never reads shared catalog or cache for a marked record, including observation', async () => {
     const { client, cache, resolver } = setup('colliding-id', true);
     await expect(resolver.resolve('colliding-id')).rejects.toThrow('unavailable');

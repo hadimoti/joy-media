@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AudioState } from '@joy-media/commands';
-import { ProjectFolderLegacyAdmissionError, SqliteProjectHeadStore } from '@joy-media/project-persistence/desktop';
+import { digestPreparedEditIntent, ProjectFolderLegacyAdmissionError, SqliteProjectHeadStore } from '@joy-media/project-persistence/desktop';
 import {
   evaluateCameraExpressionTransform,
   evaluateUniversalObjectTransform,
@@ -8737,7 +8737,9 @@ describe('native edit command', () => {
         root: {
           ...visualRoot,
           tracks: visualRoot.tracks.map((track) =>
-            track.id === 'movie-track' ? { ...track, clips: [...track.clips, laterClip] } : track,
+            track.id === 'movie-track'
+              ? { ...track, clips: [...track.clips, laterClip] }
+              : { ...track, clips: [] },
           ),
         },
       },
@@ -9741,6 +9743,33 @@ describe('native edit command', () => {
     });
     expect(store.readHead(projectId)?.revision).toBe(previous.resultingRevision);
     expect(store.readReceipt(projectId, preview.value.requestKey)).toBeUndefined();
+  });
+
+  it.each([
+    ['content', ['prepare', 'text.setContent', 'title', 'Shared digest']],
+    ['template', ['prepare', 'text.insertTemplate', 'clean-title', 'Shared digest', '--start', '5', '--duration', '2']],
+  ])('uses the shared digest with real CLI %s apply, retry and undo', async (_name, args) => {
+    const before = store.readHead(projectId)!;
+    const prepared = await invoke(args);
+    expect(prepared.code).toBe(0);
+    const { operationDigest, ...intent } = prepared.value;
+    expect(operationDigest).toBe(digestPreparedEditIntent(intent));
+    expect(operationDigest).toBe(createHash('sha256').update(JSON.stringify(intent)).digest('hex'));
+
+    writeFileSync(planFile, JSON.stringify({ ...prepared.value, operation: { ...intent.operation, content: 'Tampered' } }));
+    expect(await invoke(['apply', planFile, '--apply'])).toMatchObject({ code: 2, value: { code: 'EDIT_PLAN_INVALID' } });
+    expect(store.readHead(projectId)).toEqual(before);
+    writeFileSync(planFile, JSON.stringify(prepared.value));
+    const applied = await invoke(['apply', planFile, '--apply']);
+    expect(applied.code).toBe(0);
+    const after = store.readHead(projectId)!;
+    expect(after.bundle).not.toEqual(before.bundle);
+    expect(await invoke(['apply', planFile, '--apply'])).toEqual(applied);
+    expect(store.readHead(projectId)).toEqual(after);
+    const undone = await invoke(['undo', planFile, '--apply']);
+    expect(undone.code).toBe(0);
+    expect(store.readHead(projectId)).toEqual({ ...before, revision: undone.value.receipt.resultingRevision });
+    expect(await invoke(['undo', planFile, '--apply'])).toEqual(undone);
   });
 
   it('undoes the reviewed edit as a new head and replays the same undo receipt', async () => {

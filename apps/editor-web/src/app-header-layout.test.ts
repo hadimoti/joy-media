@@ -69,6 +69,19 @@ describe('compact application header layout contract', () => {
     expect(brand).toBeGreaterThanOrEqual(0);
     expect(edit).toBeGreaterThan(brand);
     expect(deliver).toBeGreaterThan(edit);
+    const spacer = appSource.indexOf('className="header-spacer"', brand);
+    expect(spacer).toBeGreaterThan(brand);
+    expect(spacer).toBeLessThan(edit);
+    expect(appCss).toMatch(/\.app-header > \.header-group\[aria-label='Edit'\] > :first-child\s*\{\s*margin-inline-start:\s*auto;/);
+  });
+
+  it('keeps saved-title and track-color controls out of the header mid-section', () => {
+    const brand = appSource.indexOf('aria-label="Brand"');
+    const edit = appSource.indexOf('aria-label="Edit"');
+    const mid = appSource.slice(brand, edit);
+    expect(mid).not.toContain('PairedTitleProjectAction');
+    expect(mid).not.toMatch(/Saved title|Save track color|Saved track/);
+    expect(appSource).toContain('file.savedProjectTitle');
   });
 
   it('keeps the primary export target at the shared 1.9rem hit size', () => {

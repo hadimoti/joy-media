@@ -14,17 +14,53 @@ export {
   generateArchiveKey,
 } from './encryption.js';
 
+export {
+  ArchiveEntryNames,
+  isPortableArchiveEntryName,
+  isPortableArchivePathSegment,
+  normalizePortableArchivePath,
+  resolveArchiveExtractionPath,
+} from './archive-entry-path.js';
+
 export type {
   ArchiveBundle,
+  ArchiveBundleEntry,
+  ArchiveExportErrorCode,
   ArchiveExportResult,
   ArchiveMediaAsset,
   ArchiveProjectRecord,
+  PackProjectFolderArchiveOptions,
+  PackedProjectFolderArchive,
+  ProjectArchiveEnvelope,
   ProjectArchiveSource,
 } from './archive-export.js';
-export { exportOwnerArchive } from './archive-export.js';
+export {
+  ArchiveExportError,
+  exportOwnerArchive,
+  packProjectFolderArchive,
+} from './archive-export.js';
 
-export type { ImportedArchive } from './archive-import.js';
-export { ArchiveImportError, importOwnerArchive } from './archive-import.js';
+export type {
+  ImportedArchive,
+  InspectProjectArchiveOptions,
+  InspectedProjectArchive,
+  UnpackProjectArchiveOptions,
+  UnpackedProjectArchive,
+} from './archive-import.js';
+export {
+  ArchiveImportError,
+  importOwnerArchive,
+  inspectProjectFolderArchive,
+  unpackProjectFolderArchive,
+} from './archive-import.js';
 
-export type { NoDataLossCheck } from './integrity-verification.js';
-export { verifyNoDataLoss } from './integrity-verification.js';
+export type {
+  NoDataLossCheck,
+  ProjectArchiveAssetDigest,
+  ProjectArchiveSnapshotIntegrity,
+  ProjectSnapshotIntegrityCheck,
+} from './integrity-verification.js';
+export {
+  verifyNoDataLoss,
+  verifyProjectArchiveSnapshotIntegrity,
+} from './integrity-verification.js';

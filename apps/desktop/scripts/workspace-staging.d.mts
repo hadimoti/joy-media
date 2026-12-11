@@ -52,3 +52,22 @@ export function unresolvedThirdPartyImports(
   specifiers: readonly string[],
   stagedNames: readonly string[],
 ): string[];
+
+export {
+  IsolatedInstallError,
+  WINDOWS_INSTALL_REQUIRED_FILES,
+  assertDisjointSandboxRoots,
+  assertIsolatedSandboxTarget,
+  installIsolatedWindowsApp,
+  snapshotDirectoryDigests,
+  uninstallIsolatedWindowsApp,
+  upgradeIsolatedWindowsApp,
+  validateWindowsInstallPayload,
+  type DirectoryDigestSnapshot,
+  type FileDigestEntry,
+  type IsolatedFaultPoint,
+  type IsolatedInstallResult,
+  type IsolatedUninstallResult,
+  type IsolatedUpgradeResult,
+  type ValidatedWindowsPayload,
+} from './isolated-install-lifecycle.mjs';

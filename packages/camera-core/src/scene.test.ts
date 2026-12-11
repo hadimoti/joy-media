@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import type { VisualObjectTransformV1, VisualObjectV1 } from '@joy-media/project-schema';
+import {
+  addPrimitiveNodeToScene,
+  createDefaultEditableSceneDocument,
+  type VisualObjectTransformV1,
+  type VisualObjectV1,
+} from '@joy-media/project-schema';
 import {
   resolveWorldTransform,
   resolveWorldTransformWithExpressions,
@@ -11,6 +16,22 @@ import {
   resolveObjectTransformThroughCameraWithExpressions,
   worldDepth,
 } from './scene.js';
+import {
+  buildCameraAnimationClip,
+  buildCameraProjectionMatrix,
+  buildLookAtWorldMatrix,
+  buildOrthographicProjectionMatrix,
+  buildPerspectiveProjectionMatrix,
+  evaluateSceneCameraRigAtRationalFrame,
+  evaluateSceneCameraRigAtSeconds,
+  focalLengthMmToVerticalFovDeg,
+  lookAtRotationEulerXyz,
+  orbitCameraPose,
+  projectWorldPoint,
+  trsToColumnMajorMat4,
+  upsertSceneCameraKeyframe,
+  verticalFovDegToFocalLengthMm,
+} from './scene3d-camera.js';
 
 const baseTransform: VisualObjectTransformV1 = {
   x: 0,
@@ -44,6 +65,44 @@ function scene(): Record<string, VisualObjectV1> {
 }
 
 describe('worldDepth', () => {
+  it('samples an animated parent rig deterministically and accepts the render resolver', () => {
+    const objects = scene();
+    objects.rig = {
+      ...objects.rig!,
+      animations: {
+        positionZ: {
+          keyframes: [
+            { timeUs: 0, value: -100, interpolation: 'linear' },
+            { timeUs: 1_000_000, value: 100, interpolation: 'linear' },
+          ],
+        },
+      },
+    };
+    expect(worldDepth('cam-1', objects, 500_000)).toBeCloseTo(0);
+    expect(worldDepth('cam-1', objects, 1_000_000)).toBeCloseTo(100);
+    expect(worldDepth('cam-1', objects, 500_000)).toBeCloseTo(0);
+    expect(
+      worldDepth('cam-1', objects, 500_000, (node) => ({
+        ...node.transform,
+        positionZ: node.id === 'rig' ? 250 : 25,
+      })),
+    ).toBe(275);
+    const middle = resolveObjectTransformThroughCamera(
+      'near',
+      'cam-1',
+      objects,
+      500_000,
+      compHeight,
+    );
+    const end = resolveObjectTransformThroughCamera(
+      'near',
+      'cam-1',
+      objects,
+      1_000_000,
+      compHeight,
+    );
+    expect(end.scaleX).toBeCloseTo(middle.scaleX * 2);
+  });
   it('sums positionZ down the parent chain', () => {
     const objects = scene();
     expect(worldDepth('cam-1', objects, 0)).toBeCloseTo(-50, 6); // rig(-50) + cam(0)
@@ -210,5 +269,137 @@ describe('resolveObjectTransformThroughCameraWithExpressions (WP-10.5 combined e
     const objectIds = result.diagnostics.map((diagnostic) => diagnostic.objectId);
     expect(objectIds).toContain('near');
     expect(objectIds).toContain('cam-1');
+  });
+});
+
+describe('SCENE-02-T2: shared keyframed 3D camera projection & rig', () => {
+  it('computes perspective, orthographic, and 35mm-equivalent focal length conversions accurately', () => {
+    const fov50mm = focalLengthMmToVerticalFovDeg(50);
+    expect(fov50mm).toBeCloseTo(26.9914665, 5);
+    expect(verticalFovDegToFocalLengthMm(fov50mm)).toBeCloseTo(50, 5);
+
+    const persp = buildPerspectiveProjectionMatrix({
+      verticalFovDeg: 50,
+      aspect: 16 / 9,
+      near: 0.1,
+      far: 100,
+    });
+    const f = 1 / Math.tan((50 * Math.PI) / 360);
+    expect(persp[0]).toBeCloseTo(f / (16 / 9), 6);
+    expect(persp[5]).toBeCloseTo(f, 6);
+    expect(persp[11]).toBe(-1);
+    expect(persp[15]).toBe(0);
+
+    const ortho = buildOrthographicProjectionMatrix({
+      orthoHeight: 10,
+      aspect: 2,
+      near: 0.5,
+      far: 50,
+    });
+    expect(ortho[0]).toBeCloseTo(1 / 10, 6);
+    expect(ortho[5]).toBeCloseTo(1 / 5, 6);
+    expect(ortho[15]).toBe(1);
+    expect(
+      buildCameraProjectionMatrix({ projection: 'orthographic', orthoHeight: 10, near: 0.5, far: 50 }, 2),
+    ).toEqual(ortho);
+  });
+
+  it('produces exact look-at and orbit poses whose -Z axis aims at the target', () => {
+    const pose = orbitCameraPose({
+      target: [1, 2, 0],
+      azimuthRad: Math.PI / 4,
+      elevationRad: Math.PI / 6,
+      distance: 10,
+    });
+    const lookWorld = buildLookAtWorldMatrix(pose.position, pose.target);
+    const eulerWorld = trsToColumnMajorMat4(pose.position, pose.rotationEuler, [1, 1, 1]);
+    for (let i = 0; i < 16; i += 1) {
+      expect(eulerWorld[i]).toBeCloseTo(lookWorld[i]!, 5);
+    }
+    // Local -Z is column 2 negated: [-(m[8]), -(m[9]), -(m[10])]
+    const forward = [-eulerWorld[8]!, -eulerWorld[9]!, -eulerWorld[10]!] as const;
+    const toTarget = [
+      (pose.target[0] - pose.position[0]) / 10,
+      (pose.target[1] - pose.position[1]) / 10,
+      (pose.target[2] - pose.position[2]) / 10,
+    ] as const;
+    expect(forward[0]).toBeCloseTo(toTarget[0], 5);
+    expect(forward[1]).toBeCloseTo(toTarget[1], 5);
+    expect(forward[2]).toBeCloseTo(toTarget[2], 5);
+  });
+
+  it('evaluates parented keyframed camera paths deterministically at rational timestamps and projects world points', () => {
+    let doc = createDefaultEditableSceneDocument('cam-rig-scene');
+    const cubeRes = addPrimitiveNodeToScene(doc, {
+      nodeId: 'cube-target',
+      spec: { kind: 'cube', width: 2, height: 2, depth: 2 },
+      translation: [2, 1, -3],
+    });
+    doc = cubeRes.scene;
+    doc = {
+      ...doc,
+      nodes: {
+        ...doc.nodes,
+        'cam-dolly': {
+          id: 'cam-dolly',
+          parentId: null,
+          name: 'DollyRig',
+          translation: [0, 0, 0],
+          rotation: [0, 0, 0],
+          scale: [1, 1, 1],
+        },
+        'main-camera': {
+          ...doc.nodes['main-camera']!,
+          parentId: 'cam-dolly',
+          translation: [0, 1, 6],
+          rotation: lookAtRotationEulerXyz([0, 1, 6], [2, 1, -3]),
+        },
+      },
+      animations: [
+        buildCameraAnimationClip('cam-path', 'main-camera', [
+          { timeSec: 0, position: [0, 1, 6], target: [2, 1, -3] },
+          { timeSec: 2, position: [2, 1, 6], target: [2, 1, -3] },
+        ]),
+      ],
+    };
+    doc = upsertSceneCameraKeyframe(doc, 'main-camera', {
+      timeSec: 1,
+      position: [1, 1, 6],
+      target: [2, 1, -3],
+    });
+
+    const rate = { num: 30_000, den: 1001 };
+    const f0 = evaluateSceneCameraRigAtRationalFrame(doc, 0, rate, { aspect: 16 / 9 });
+    const f30 = evaluateSceneCameraRigAtRationalFrame(doc, 30, rate, { aspect: 16 / 9 });
+    const f60 = evaluateSceneCameraRigAtRationalFrame(doc, 60, rate, { aspect: 16 / 9 });
+
+    // Out-of-order re-evaluation matches identically
+    expect(evaluateSceneCameraRigAtRationalFrame(doc, 60, rate, { aspect: 16 / 9 })).toEqual(f60);
+    expect(evaluateSceneCameraRigAtRationalFrame(doc, 0, rate, { aspect: 16 / 9 })).toEqual(f0);
+    expect(evaluateSceneCameraRigAtSeconds(doc, 2, { aspect: 16 / 9 }).worldPosition).toEqual([2, 1, 6]);
+    expect(f30.worldPosition[0]).toBeCloseTo(1.001, 3);
+    expect(f60.worldPosition[0]).toBeCloseTo(2, 3);
+
+    // At t=2s, camera is directly on X=2 looking along -Z toward [2, 1, -3], so cube-target projects to exact center!
+    const projectedEnd = projectWorldPoint([2, 1, -3], f60.viewProjectionMatrix, {
+      width: 1920,
+      height: 1080,
+    });
+    expect(projectedEnd.visible).toBe(true);
+    expect(projectedEnd.ndc[0]).toBeCloseTo(0, 4);
+    expect(projectedEnd.ndc[1]).toBeCloseTo(0, 4);
+    expect(projectedEnd.screen.x).toBeCloseTo(960, 1);
+    expect(projectedEnd.screen.y).toBeCloseTo(540, 1);
+
+    // At t=0s, camera is at X=0 looking toward [2, 1, -3], and origin [0, 0, 0] shifts right relative to target
+    const projectedOrigin0 = projectWorldPoint([0, 0, 0], f0.viewProjectionMatrix, {
+      width: 1920,
+      height: 1080,
+    });
+    const projectedOriginEnd = projectWorldPoint([0, 0, 0], f60.viewProjectionMatrix, {
+      width: 1920,
+      height: 1080,
+    });
+    expect(projectedOriginEnd.screen.x).toBeLessThan(projectedOrigin0.screen.x);
   });
 });

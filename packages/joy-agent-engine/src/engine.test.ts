@@ -2,7 +2,13 @@ import { describe, expect, it, vi } from 'vitest';
 import { MockLanguageModelV3 } from 'ai/test';
 import { composeAgentInstructions, JoyAgentEngine, probeJoyAgentModel } from './engine.js';
 import type { JoyAgentRunRequest } from './contracts.js';
-import type { JoyAgentToolBridge } from './tools.js';
+import {
+  JoyAgentBudgetError,
+  createJoyAgentRunBudgetGuard,
+  createJoyAgentTools,
+  type JoyAgentToolBridge,
+} from './tools.js';
+import { spawnManagedTreeProcess } from './process-tree.js';
 import { createJoyAgentProvider, type JoyFetch } from './provider.js';
 import { normalizeByokSessionConfig } from './provider-config.js';
 
@@ -175,6 +181,101 @@ describe('JOY Agent bounded model loop', () => {
 
     const usage = events.find((event) => (event as { type: string }).type === 'usage');
     expect(usage).toMatchObject({ inputTokens: 0, outputTokens: 0, totalTokens: 0 });
+  });
+
+  it('reserves tool slots atomically pre-dispatch across concurrent Promise.all calls', async () => {
+    let releaseFirst: (() => void) | undefined;
+    const invoked = { summary: 0, selection: 0, style: 0 };
+    const slowBridge: JoyAgentToolBridge = {
+      ...bridge,
+      readProjectSummary: () =>
+        new Promise((resolve) => {
+          invoked.summary += 1;
+          releaseFirst = () => resolve({ project: 'slow-ok' });
+        }),
+      readSelection: async () => {
+        invoked.selection += 1;
+        return { selection: [] };
+      },
+      readStyleCatalog: async () => {
+        invoked.style += 1;
+        return { styles: [] };
+      },
+    };
+    const dispatchedBudgets: number[] = [];
+    let currentTime = 1_000;
+    const guard = createJoyAgentRunBudgetGuard({
+      limits: { maxToolCalls: 2, wallTimeMs: 5_000 },
+      startedAtMs: 1_000,
+      now: () => currentTime,
+    });
+    const tools = createJoyAgentTools(slowBridge, undefined, {
+      guard,
+      stageLimitMs: 3_000,
+      onToolDispatch: (info) => dispatchedBudgets.push(info.stageDeadlineMs),
+    });
+
+    const callExec = (toolEntry: unknown, input: unknown, callId: string) =>
+      (toolEntry as { execute: (arg: unknown, opts: unknown) => Promise<unknown> }).execute(input, {
+        toolCallId: callId,
+        messages: [],
+        context: undefined,
+      });
+
+    const p1 = callExec(tools.read_project_summary, {}, 'c1');
+    currentTime = 3_500;
+    const p2 = callExec(tools.read_selection, {}, 'c2');
+    const p3 = callExec(tools.read_style_catalog, {}, 'c3');
+
+    await expect(p3).rejects.toBeInstanceOf(JoyAgentBudgetError);
+    await expect(p3).rejects.toThrow('TOOL_CALL_LIMIT_EXCEEDED');
+    expect(invoked.style).toBe(0);
+    expect(dispatchedBudgets).toEqual([3_000, 2_500]);
+
+    releaseFirst?.();
+    await expect(Promise.all([p1, p2])).resolves.toHaveLength(2);
+    expect(invoked).toEqual({ summary: 1, selection: 1, style: 0 });
+  });
+
+  it('terminates and reaps an uncooperative child process tree across OS processes', async () => {
+    const childCode = `
+      const { spawn } = require('node:child_process');
+      const { writeFileSync } = require('node:fs');
+      const sub = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+      console.log(JSON.stringify({ parentPid: process.pid, childPid: sub.pid }));
+      process.on('SIGTERM', () => {});
+      setInterval(() => {}, 1000);
+    `;
+    const managed = spawnManagedTreeProcess(process.execPath, ['-e', childCode], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let line = '';
+    const pids = await new Promise<{ parentPid: number; childPid: number }>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Timed out waiting for child pids')), 5_000);
+      managed.child.stdout?.setEncoding('utf8');
+      managed.child.stdout?.on('data', (chunk: string) => {
+        line += chunk;
+        const nl = line.indexOf('\n');
+        if (nl >= 0) {
+          clearTimeout(timer);
+          resolve(JSON.parse(line.slice(0, nl).trim()));
+        }
+      });
+    });
+
+    const killOutcome = await managed.terminate({ graceMs: 100 });
+    expect(killOutcome.reaped).toBe(true);
+    await new Promise((r) => setTimeout(r, 100));
+    const alive = (pid: number) => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    expect(alive(pids.parentPid)).toBe(false);
+    expect(alive(pids.childPid)).toBe(false);
   });
 });
 

@@ -39,7 +39,7 @@ describe('AssetLibraryPanel successful import contract', () => {
       panelSource.indexOf('const addAssetToTimeline'),
     );
 
-    expect(successPath).toContain('setItems((current) => includeOwnedAsset');
+    expect(successPath).toContain('items: includeOwnedAsset(current.items, new Set(), imported).items');
     expect(successPath).toContain('const reveal = importedAssetRevealState(imported);');
     expect(successPath).not.toContain('setAssetSource');
     expect(successPath).toContain('setCategory(reveal.category);');
@@ -52,7 +52,7 @@ describe('AssetLibraryPanel successful import contract', () => {
   });
 
   it('renders an add-to-timeline action for every rendered asset', () => {
-    expect(panelSource).toContain('rendered.map(({ asset, derivatives }) =>');
+    expect(panelSource).toContain('rendered.map((item) =>');
     expect(panelSource).toContain('aria-label={`Add ${asset.displayName} to timeline`}');
     expect(panelSource).not.toContain('<span>Add to timeline</span>');
   });
@@ -84,7 +84,8 @@ describe('AssetLibraryPanel successful import contract', () => {
     expect(refreshPath).toContain('The asset library needs the JOY Media desktop app.');
     expect(refreshPath).not.toContain('client.sharedCloudAssets()');
     expect(refreshPath).not.toContain('getStoredMediaToken');
-    expect(refreshPath).toContain('setItems(assets.map((asset) => ({ asset, derivatives: [] })));');
+    expect(refreshPath).toContain('indexAssetLibraryCatalogs([{ source, assets }])');
+    expect(refreshPath).toContain('items: indexedItems,');
     expect(refreshPath).toContain('client.derivatives(asset.projectId || projectId, asset.id)');
     expect(refreshPath).toContain('void Promise.all(');
   });
@@ -110,10 +111,14 @@ describe('AssetLibraryPanel successful import contract', () => {
     }
   });
 
-  it('keeps remote deletion and original upload calls while dropping cloud cleanup copy', () => {
+  it('binds catalog deletion to its indexed source and witness and keeps original upload calls', () => {
     expect(
-      panelSource.match(/client\.deleteAsset\(asset\.projectId \|\| projectId, asset\.id\)/g),
+      panelSource.match(
+        /client\.deleteAsset\(\s*asset\.projectId \|\| projectId,\s*asset\.id,\s*context\.witness,\s*\)/g,
+      ),
     ).toHaveLength(2);
+    expect(panelSource).toContain('item.source !== context');
+    expect(panelSource).toContain('targets.some((item) => item.source !== context)');
     expect(panelSource).toContain(
       'client.uploadAssetOriginal(asset.projectId || projectId, asset, file)',
     );
@@ -124,12 +129,12 @@ describe('AssetLibraryPanel successful import contract', () => {
   it('reports partial bulk-delete failures and keeps failed ids selected', () => {
     const bulkDelete = panelSource.slice(
       panelSource.indexOf('const bulkDelete = useCallback'),
-      panelSource.indexOf('const visibleIds = useMemo'),
+      panelSource.indexOf('const visibleKeys = useMemo'),
     );
 
     expect(bulkDelete).toContain('summarizeBulkDeleteOutcomes(outcomes)');
-    expect(bulkDelete).toContain('setSelectedAssetIds(new Set(summary.failedIds))');
-    expect(bulkDelete).toContain('setStatus(summary.status)');
+    expect(bulkDelete).toContain('for (const key of completedKeys) next.delete(key);');
+    expect(bulkDelete).toContain(': summary.status,');
   });
 
   it('reports a real All count alongside media-specific category counts', () => {

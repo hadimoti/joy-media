@@ -10,15 +10,23 @@ export interface CaptionLayerInsertion {
   readonly project: JoyProjectV1;
 }
 
+export function createCaptionLayerToken(): string {
+  return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+}
+
 /** Creates the visual caption document and its editable CC timeline lane atomically. */
 export function buildCaptionLayerInsertion({
   timeline,
   project,
   token,
+  language = 'en-US',
 }: {
   readonly timeline: SpikeProject;
   readonly project: JoyProjectV1;
   readonly token: string;
+  readonly language?: 'en-US' | 'fa-IR';
 }): CaptionLayerInsertion {
   const timelineComposition = timeline.compositions[timeline.rootCompositionId];
   const visualComposition = project.compositions[project.rootCompositionId];
@@ -30,6 +38,20 @@ export function buildCaptionLayerInsertion({
   const documentId = `captions-${token}`;
   const label = 'Add CC captions layer';
   const classicTrackId = `Captions-${token}`;
+  const visualTrackId = `caption-track-${token}`;
+  if (
+    Object.prototype.hasOwnProperty.call(project.captionDocuments, documentId) ||
+    Object.values(project.compositions).some((composition) =>
+      composition.tracks.some(
+        (track) => track.id === visualTrackId || track.clips.some((clip) => clip.id === clipId),
+      ),
+    ) ||
+    Object.values(timeline.compositions).some((composition) =>
+      composition.tracks.some((track) => track.id === visualTrackId),
+    ) ||
+    project.timelineTrackDeck?.rows.some((row) => row.trackId === visualTrackId) ||
+    project.universalTimeline?.items.some((item) => item.trackId === visualTrackId)
+  ) throw new RangeError('caption placement identifiers already exist');
   const withCaptions: JoyProjectV1 = {
     ...project,
     updatedAt: new Date().toISOString(),
@@ -37,8 +59,8 @@ export function buildCaptionLayerInsertion({
       ...project.captionDocuments,
       [documentId]: {
         id: documentId,
-        language: 'en-US',
-        direction: 'auto',
+        language,
+        direction: language === 'fa-IR' ? 'rtl' : 'ltr',
         speakers: [],
         words: {},
         segments: [],
@@ -51,7 +73,7 @@ export function buildCaptionLayerInsertion({
         tracks: [
           ...visualComposition.tracks,
           {
-            id: `caption-track-${token}`,
+            id: visualTrackId,
             kind: 'caption',
             name: 'Captions',
             order:

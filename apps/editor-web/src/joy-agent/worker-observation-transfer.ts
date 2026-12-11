@@ -63,8 +63,10 @@ export function createWorkerObservationReviewTransfer(
 
   const cancel = (runId: string): boolean => {
     if (!isId(runId)) return false;
+    const revoked = approved?.authority.run.runId === runId;
+    if (revoked) approved = undefined;
     const controllers = controllersByRun.get(runId);
-    if (controllers === undefined) return false;
+    if (controllers === undefined) return revoked;
     for (const controller of controllers) controller.abort();
     controllersByRun.delete(runId);
     return true;
@@ -73,6 +75,7 @@ export function createWorkerObservationReviewTransfer(
   return Object.freeze({
     grantUserApprovedConsent(input: ObservationReviewHostTransferGrant): void {
       if (disposed) throw new Error('worker observation review transfer is disposed');
+      approved = undefined;
       const scope = normalizeGrant(input, options.currentAuthority());
       if (scope === undefined) throw new Error('invalid worker observation review grant');
       const lease = options.lease();
@@ -92,11 +95,18 @@ export function createWorkerObservationReviewTransfer(
       const scope = approved;
       const request = normalizeRequest(input, scope, options.currentAuthority());
       const lease = options.lease();
-      if (request === undefined || scope === undefined || lease === undefined)
+      if (request === undefined || scope === undefined || lease === undefined) {
+        approved = undefined;
         return failure('consent-denied');
-      if (input.signal.aborted) return failure('cancelled');
-      if (lease.expiresAtMs < scope.expiresAtMs || lease.expiresAtMs <= Date.now())
+      }
+      if (input.signal.aborted) {
+        approved = undefined;
+        return failure('cancelled');
+      }
+      if (scope.expiresAtMs <= Date.now() || lease.expiresAtMs < scope.expiresAtMs || lease.expiresAtMs <= Date.now()) {
+        approved = undefined;
         return failure('consent-denied');
+      }
 
       // Consume the local approval before the resolver is reachable. A retry,
       // replay, or late event must obtain a fresh explicit user grant and a

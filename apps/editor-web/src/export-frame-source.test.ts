@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { openExportFrameSource, openExportSourceFromUrl } from './export-frame-source.js';
+import { createSdrSourceChecker, explicitHdrTransfer, openExportFrameSource, openExportSourceFromUrl } from './export-frame-source.js';
 
 interface FakeSample {
   readonly timestamp: number;
@@ -11,6 +11,7 @@ interface FakeSample {
 }
 
 interface FakeTrack {
+  getDecoderConfig?(): Promise<{ colorSpace?: { transfer?: string } } | null>;
   canDecode(): Promise<boolean>;
   getTimeResolution(): Promise<number>;
   computePacketStats(packetCount: number): Promise<{ readonly averagePacketRate: number }>;
@@ -131,6 +132,58 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+describe('explicit source HDR metadata', () => {
+  it('keeps the legacy decode fallback when the source cannot be opened for inspection', async () => {
+    const fetchMock = vi.fn(async () => { throw new Error('range and fetch unavailable'); });
+    vi.stubGlobal('fetch', fetchMock);
+    const check = createSdrSourceChecker();
+    const signal = new AbortController().signal;
+    await expect(check('joy-media-app://renderer/original', signal)).resolves.toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await expect(check('joy-media-app://renderer/original', signal)).resolves.toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const cancelled = new AbortController(); cancelled.abort();
+    await expect(check('joy-media-app://renderer/original', cancelled.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(check('joy-media-app://renderer/other', cancelled.signal)).rejects.toMatchObject({ name: 'AbortError' });
+  });
+  it('checks a ranged saved original once and refuses explicit PQ', async () => {
+    const fetchMock = vi.fn(async () => ({ status: 206, ok: true,
+      headers: { get: () => 'bytes 0-0/42' }, body: { cancel: async () => undefined } }));
+    vi.stubGlobal('fetch', fetchMock);
+    const signal = new AbortController().signal;
+    fake.track = { ...fake.track!, getDecoderConfig: async () => ({ colorSpace: { transfer: 'bt709' } }) };
+    const check = createSdrSourceChecker();
+    const url = 'joy-media-app://renderer/_joy-saved-folder-original/token';
+    await check(url, signal); await check(url, signal);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledWith(url, { headers: { Range: 'bytes=0-0' }, signal });
+    fake.track = { ...fake.track!, getDecoderConfig: async () => ({ colorSpace: { transfer: 'pq' } }) };
+    await expect(check(url + '2', signal)).rejects.toThrow(/PQ video.*SDR BT\.709.*HDR conversion is not supported/);
+  });
+  it.each(['pq', 'hlg'] as const)('detects %s and disposes the input', async transfer => {
+    fake.track = { ...fake.track!, getDecoderConfig: async () => ({ colorSpace: { transfer } }) };
+    expect(await explicitHdrTransfer(new Blob(['video']), new AbortController().signal)).toBe(transfer);
+    expect(fake.inputDisposed).toBe(1);
+  });
+  it('leaves SDR, absent and unreadable metadata unknown', async () => {
+    for (const value of [{ colorSpace: { transfer: 'bt709' } }, { colorSpace: {} }, null]) {
+      fake.track = { ...fake.track!, getDecoderConfig: async () => value };
+      expect(await explicitHdrTransfer(new Blob(['video']), new AbortController().signal)).toBeUndefined();
+    }
+    fake.track = { ...fake.track!, getDecoderConfig: async () => { throw new Error('unreadable'); } };
+    expect(await explicitHdrTransfer(new Blob(['video']), new AbortController().signal)).toBeUndefined();
+  });
+  it('disposes an in-progress metadata read on cancellation', async () => {
+    fake.track = { ...fake.track!, getDecoderConfig: () => new Promise(() => undefined) };
+    const controller = new AbortController();
+    const pending = explicitHdrTransfer(new Blob(['video']), controller.signal);
+    await Promise.resolve();
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fake.inputDisposed).toBe(1);
+  });
 });
 
 describe('openExportFrameSource', () => {

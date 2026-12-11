@@ -5,14 +5,21 @@ import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { localMediaResponse } from '../main/local-media-response.js';
+import { resolvePackagedPairedTitleCli, runPairedTitleAction, type PairedTitleActionRequest, type PairedTrackColorActionRequest } from '../main/paired-title-action.js';
 import { FOLDER_PREVIEW_TOKEN, FOLDER_PREVIEW_MAX_STREAMS, type FolderPreviewIdentity } from './project-folder-preview-snapshots.js';
 import { MAX_FOLDER_PREVIEW_BYTES } from './project-folder-preview.js';
+import type { FolderPreviewRequest, FolderReplacementRequest } from './project-folder-preview.js';
+import { createSavedFolderOriginalControl } from './saved-folder-original-service.js';
+import { ProresPreviewController } from './prores-preview.js';
+import type { SavedOriginalRequest } from './saved-folder-original.js';
 import { RECOVERY_TOKEN, type FolderRecoveryBegin, type FolderRecoveryRequest } from './project-folder-recovery.js';
 import { MAX_FOLDER_ORIGINAL_BYTES } from '@joy-media/project-persistence/desktop';
 import { Worker } from 'node:worker_threads';
 import { StaleProjectHeadError, ProjectHeadRequestConflictError, ProjectHeadRequestRetiredError,
   ProjectHeadTrashedError, ProjectHeadPublicationInProgressError, ProjectLifecycleConflictError,
-  InvalidProjectHeadInputError, ProjectFolderLegacyAdmissionError } from '@joy-media/project-persistence/desktop';
+  InvalidProjectHeadInputError, ProjectFolderLegacyAdmissionError, isPairedEditHandoff,
+  PAIRED_EDIT_OFFER_LIFETIME_MS, validatePreparedTrackColorPlan,
+  type ProjectHeadReceipt } from '@joy-media/project-persistence/desktop';
 import type { AsyncProjectHeadPort, AsyncProjectDocumentPort, ProjectHeadPort, ProjectDocumentPort } from '../main/media-channel.js';
 import {
   isProjectFolderWorkerRequest,
@@ -21,6 +28,28 @@ import {
   type ProjectFolderWorkerRequest,
   type ProjectFolderWorkerResponse,
 } from './project-folder-worker-protocol.js';
+export {
+  createSavedVersion,
+  inspectProjectMissingMedia,
+  listSavedVersions,
+  listTrashedProjectFolders,
+  permanentlyDeleteTrashedProjectFolder,
+  rebuildProjectLibraryIndex,
+  relinkMissingMediaByFingerprint,
+  restoreSavedVersion,
+  restoreTrashedProjectFolder,
+  scanCandidateMediaByFingerprint,
+  setProjectFolderCoverReference,
+  softTrashProjectFolder,
+  type ExpiredSavedVersionRecord,
+  type LifecycleErrorCode,
+  type LifecycleResult,
+  type MissingProjectMediaItem,
+  type RelinkCandidateDecision,
+  type SavedVersionRecord,
+  type TrashReceipt,
+  type TrashResourceEntry,
+} from './project-folder-lifecycle.js';
 
 /** A failed worker can have completed a write. Callers must reconcile before retrying. */
 export class ProjectFolderWorkerOutcomeUnknownError extends Error {
@@ -36,16 +65,64 @@ interface Pending {
   readonly reject: (error: Error) => void;
 }
 
+// Keep this limit aligned with the private pending-command catalog.
+const MAX_STAGED_COMMAND_BYTES = 256 * 1024;
+// A second client on the same channel could mistake a late reply for a retry.
+const OWNED_PROJECT_FOLDER_WORKERS = new WeakSet<Worker>();
+
+type PreparedColorOutcome = { readonly kind: 'applied' | 'already-applied'; readonly projectId: string;
+  readonly currentRevision: string; readonly receipt: ProjectHeadReceipt };
+export type PreparedColorReceiptLookup =
+  | { readonly kind: 'receipt-found'; readonly projectId: string; readonly currentRevision: string; readonly receipt: ProjectHeadReceipt;
+      readonly attribution: 'this-attempt' | 'unattributed' }
+  | { readonly kind: 'receipt-missing'; readonly projectId: string; readonly currentRevision: string };
+export type PreparedColorInspection = (PreparedColorOutcome & { readonly kind: 'already-applied' }) |
+  { readonly kind: 'ready'; readonly projectId: string; readonly baseRevision: string;
+    readonly apply: () => Promise<PreparedColorOutcome>; readonly cancel: () => Promise<void>;
+    readonly reconcile: () => Promise<PreparedColorReceiptLookup>; readonly forgetReceipt: () => Promise<void> };
+
+const preparedColorRevision = (item: unknown): item is string =>
+  typeof item === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/u.test(item);
+
+function preparedColorOutcome(value: unknown, projectId: string, baseRevision: string): PreparedColorOutcome | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value) || Object.keys(value).length !== 4) return;
+  const result = value as Record<string, unknown>;
+  const receipt = result.receipt;
+  if ((result.kind !== 'applied' && result.kind !== 'already-applied') || result.projectId !== projectId ||
+      !preparedColorRevision(result.currentRevision) || typeof receipt !== 'object' || receipt === null || Array.isArray(receipt) ||
+      Object.keys(receipt).length !== 3) return;
+  const data = receipt as Record<string, unknown>;
+  if (data.projectId !== projectId || data.baseRevision !== baseRevision || !preparedColorRevision(data.resultingRevision) ||
+      data.resultingRevision === baseRevision ||
+      (result.kind === 'applied' && result.currentRevision !== data.resultingRevision)) return;
+  return { kind: result.kind, projectId, currentRevision: result.currentRevision,
+    receipt: { projectId, baseRevision, resultingRevision: data.resultingRevision } };
+}
+
+function preparedColorFailure(response: Extract<ProjectFolderWorkerResponse, { ok: false }>): never {
+  if (response.code === 'stale') throw new StaleProjectHeadError(response.currentRevision ?? null);
+  if (response.code === 'outcome-unknown') throw new ProjectFolderWorkerOutcomeUnknownError();
+  throw new ProjectFolderServiceError(response.code);
+}
+
 /** Owns request correlation and orderly drain; payload validation belongs to the worker. */
 export class ProjectFolderWorkerClient {
   private readonly pending = new Map<string, Pending>();
+  // Generated IDs use a per-worker namespace and counter, so their history can
+  // be checked without retaining every ordinary preview/read ID for the session.
+  private readonly generatedRequestPrefix = `worker-${randomUUID()}-`;
+  private generatedRequestCount = 0;
+  private readonly stagedRequestIds = new Set<string>();
   private closing = false;
   private failed = false;
   private drainWaiters: Array<() => void> = [];
   private shutdownPromise: Promise<void> | undefined;
+  private readonly pairedTitleLifetime = new AbortController();
 
   constructor(private readonly worker: Worker, private readonly shutdownTimeoutMs = 10_000,
     private readonly disposePreviewScratch?: () => Promise<void>) {
+    if (OWNED_PROJECT_FOLDER_WORKERS.has(worker)) throw new Error('Project folder worker already owned');
+    OWNED_PROJECT_FOLDER_WORKERS.add(worker);
     worker.on('message', (message: unknown) => this.receive(message));
     worker.on('error', () => this.fail());
     worker.on('exit', () => this.fail());
@@ -56,13 +133,250 @@ export class ProjectFolderWorkerClient {
     return this.send(projectId, operation, payload);
   }
 
-  private send(projectId: string, operation: ProjectFolderOperation, payload: unknown): Promise<ProjectFolderWorkerResponse> {
-    const request: ProjectFolderWorkerRequest = {
-      version: 1, requestId: randomUUID(), projectId, operation, payload,
+  /** Trusted main-process transport only. The caller must select and authorize
+   * a staged catalog record and confirm its reply; this does neither. A transport
+   * ID may be sent only once per worker, even when delivery is uncertain. Before
+   * an explicit retry on a new channel, confirm the old worker has terminated. */
+  requestStagedCommand(serializedRequest: string): Promise<ProjectFolderWorkerResponse> {
+    if (this.closing || this.failed) return Promise.reject(new ProjectFolderWorkerOutcomeUnknownError());
+    let request: ProjectFolderWorkerRequest;
+    try {
+      if (typeof serializedRequest !== 'string' || Buffer.byteLength(serializedRequest, 'utf8') > MAX_STAGED_COMMAND_BYTES)
+        throw new Error();
+      const parsed: unknown = JSON.parse(serializedRequest);
+      if (JSON.stringify(parsed) !== serializedRequest || !isProjectFolderWorkerRequest(parsed) ||
+          (parsed.operation !== 'command.apply' && parsed.operation !== 'command.undo' && parsed.operation !== 'command.redo') ||
+          typeof parsed.payload !== 'object' || parsed.payload === null || Array.isArray(parsed.payload) ||
+          (parsed.payload as Record<string, unknown>).projectId !== parsed.projectId) throw new Error();
+      request = parsed;
+    } catch {
+      return Promise.reject(new Error('Invalid project folder request'));
+    }
+    if (this.stagedRequestIds.has(request.requestId) || this.wasGeneratedRequestId(request.requestId))
+      return Promise.reject(new Error('Project folder transport ID already used'));
+    this.stagedRequestIds.add(request.requestId);
+    return this.sendEnvelope(request);
+  }
+
+  /** Explicit action for the Electron main process on an already open project. */
+  async runPairedTitle(projectId: string, expectedRevision: string, request: PairedTitleActionRequest,
+    signal?: AbortSignal): Promise<object> {
+    const lifetime = this.pairedTitleLifetime.signal;
+    return runPairedTitleAction(this, resolvePackagedPairedTitleCli(process.resourcesPath),
+      projectId, expectedRevision, request, signal === undefined ? lifetime : AbortSignal.any([lifetime, signal]));
+  }
+
+  async runPairedTrackColor(projectId: string, expectedRevision: string, request: PairedTrackColorActionRequest,
+    signal?: AbortSignal): Promise<object> {
+    const lifetime = this.pairedTitleLifetime.signal;
+    return runPairedTitleAction(this, resolvePackagedPairedTitleCli(process.resourcesPath),
+      projectId, expectedRevision, request, signal === undefined ? lifetime : AbortSignal.any([lifetime, signal]));
+  }
+
+  /** Trusted main only: inspection is not native approval or mounted-editor admission. */
+  async inspectPreparedTrackColor(projectId: string, value: unknown, signal?: AbortSignal): Promise<PreparedColorInspection> {
+    const plan = validatePreparedTrackColorPlan(value, projectId);
+    if (plan === undefined) throw new InvalidProjectHeadInputError('Invalid prepared color plan');
+    const active = signal === undefined ? this.pairedTitleLifetime.signal : AbortSignal.any([this.pairedTitleLifetime.signal, signal]);
+    const unavailable = () => new ProjectFolderServiceError('paired-edit-unavailable');
+    if (active.aborted) throw unavailable();
+    const attemptId = randomUUID();
+    let finished = false;
+    let submitted = false;
+    let cancelled = false;
+    let cancellation: Promise<void> | undefined;
+    const cancel = () => {
+      cancelled = true;
+      if (finished) return cancellation ?? Promise.resolve();
+      cancellation ??= this.request(projectId, 'prepared-color.cancel', { attemptId }).then(reply => {
+        if (!reply.ok) throw unavailable();
+      });
+      if (!submitted) {
+        finished = true;
+        active.removeEventListener('abort', abort);
+        clearTimeout(timer);
+      }
+      return cancellation;
     };
+    const abort = () => { void cancel().catch(() => undefined); };
+    const forgetReceipt = async () => {
+      const reply = await this.request(projectId, 'prepared-color.forget', { attemptId });
+      if (!reply.ok) preparedColorFailure(reply);
+    };
+    const reconcile = async (): Promise<PreparedColorReceiptLookup> => {
+      if (!submitted) throw unavailable();
+      const reply = await this.request(projectId, 'prepared-color.receipt', { attemptId });
+      if (!reply.ok) preparedColorFailure(reply);
+      const value = reply.value;
+      if (typeof value !== 'object' || value === null || Array.isArray(value)) throw unavailable();
+      const result = value as Record<string, unknown>;
+      if (result.projectId !== projectId || !preparedColorRevision(result.currentRevision)) throw unavailable();
+      if (result.kind === 'receipt-missing' && Object.keys(result).length === 3)
+        return { kind: 'receipt-missing', projectId, currentRevision: result.currentRevision };
+      if (result.kind === 'receipt-found' && Object.keys(result).length === 5 &&
+          (result.attribution === 'this-attempt' || result.attribution === 'unattributed')) {
+        const { attribution, ...outcome } = result;
+        const found = preparedColorOutcome({ ...outcome, kind: 'already-applied' }, projectId, plan.baseRevision);
+        if (found !== undefined) return { ...found, kind: 'receipt-found', attribution };
+      }
+      throw unavailable();
+    };
+    const timer = setTimeout(abort, PAIRED_EDIT_OFFER_LIFETIME_MS);
+    timer.unref();
+    active.addEventListener('abort', abort, { once: true });
+    let handedOff = false;
+    try {
+      const reply = await this.request(projectId, 'prepared-color.inspect', { attemptId, plan });
+      if (active.aborted || cancelled) throw unavailable();
+      if (!reply.ok) preparedColorFailure(reply);
+      const result = reply.value;
+      const historical = preparedColorOutcome(result, projectId, plan.baseRevision);
+      if (historical?.kind === 'already-applied') {
+        finished = true;
+        return { ...historical, kind: 'already-applied' };
+      }
+      if (typeof result !== 'object' || result === null || Array.isArray(result) || Object.keys(result).length !== 4 ||
+          (result as Record<string, unknown>).kind !== 'ready' ||
+          (result as Record<string, unknown>).projectId !== projectId ||
+          (result as Record<string, unknown>).baseRevision !== plan.baseRevision ||
+          (result as Record<string, unknown>).attemptId !== attemptId) throw unavailable();
+      handedOff = true;
+      return { kind: 'ready', projectId, baseRevision: plan.baseRevision, cancel, reconcile, forgetReceipt, apply: async () => {
+        if (finished || submitted || cancelled || active.aborted) throw unavailable();
+        submitted = true;
+        let settled = false;
+        try {
+          const applied = await this.request(projectId, 'prepared-color.apply', { attemptId });
+          if (cancelled || active.aborted) throw new ProjectFolderWorkerOutcomeUnknownError();
+          if (!applied.ok) {
+            settled = applied.code !== 'outcome-unknown';
+            preparedColorFailure(applied);
+          }
+          const outcome = preparedColorOutcome(applied.value, projectId, plan.baseRevision);
+          if (outcome === undefined) throw new ProjectFolderWorkerOutcomeUnknownError();
+          settled = true;
+          return outcome;
+        } catch (error) {
+          if (cancelled || active.aborted) throw new ProjectFolderWorkerOutcomeUnknownError();
+          throw error;
+        } finally {
+          finished = true;
+          active.removeEventListener('abort', abort);
+          clearTimeout(timer);
+          if (settled) void forgetReceipt().catch(() => undefined);
+        }
+      } };
+    } finally {
+      if (!handedOff) {
+        if (!finished) await cancel().catch(() => undefined);
+        else await cancellation?.catch(() => undefined);
+        finished = true;
+        active.removeEventListener('abort', abort);
+        clearTimeout(timer);
+      }
+    }
+  }
+
+  /** Main-process grant issuance for an explicit action on the open project. Keep
+   * the returned line inside the private delivery path to CLI stdin. */
+  async offerPairedTitle(projectId: string, expectedRevision: string, signal?: AbortSignal,
+    cleanup?: { readonly retainPlans: true }, mode: 'prepared-title' | 'human-color' = 'prepared-title',
+    approvedFrame?: string): Promise<{
+    takeStdinLine: () => string;
+    revoke: () => Promise<void>;
+  }> {
+    const unavailable = () => new ProjectFolderServiceError('paired-edit-unavailable');
+    if (signal?.aborted) throw unavailable();
+    const offerId = randomUUID();
+    const deadline = performance.now() + PAIRED_EDIT_OFFER_LIFETIME_MS;
+    let line: string | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let revocation: Promise<void> | undefined;
+    let interrupt: (() => void) | undefined;
+    const forget = () => {
+      line = undefined;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', cancel);
+    };
+    const revoke = () => {
+      forget();
+      revocation ??= this.request(projectId, 'paired-edit.revoke', { offerId, ...cleanup }).then(reply => {
+        if (!reply.ok) throw unavailable();
+      }, () => { throw unavailable(); });
+      return revocation;
+    };
+    const cancel = () => {
+      interrupt?.();
+      void revoke().catch(() => undefined);
+    };
+    const cancelled = new Promise<never>((_, reject) => {
+      interrupt = () => reject(unavailable());
+    });
+    signal?.addEventListener('abort', cancel, { once: true });
+    try {
+      const pending = this.request(projectId, 'paired-edit.offer', {
+        offerId, expectedRevision, mode, ...(mode === 'human-color' ? { approvedFrame } : {}),
+      });
+      const reply = await Promise.race([pending, cancelled]);
+      interrupt = undefined;
+      if (!reply.ok) {
+        if (reply.code === 'stale') throw new StaleProjectHeadError(reply.currentRevision ?? null);
+        throw unavailable();
+      }
+      const { kind, handoff } = (reply.value ?? {}) as { kind?: unknown; handoff?: unknown };
+      const remaining = deadline - performance.now();
+      if (this.closing || this.failed || signal?.aborted || remaining <= 0 ||
+          kind !== 'offer' || !isPairedEditHandoff(handoff) ||
+          handoff.projectId !== projectId || handoff.sessionId !== offerId) throw unavailable();
+      line = JSON.stringify(handoff) + '\n';
+      timer = setTimeout(forget, remaining);
+      timer.unref();
+      return {
+        takeStdinLine: () => {
+          if (line === undefined || this.closing || this.failed || performance.now() >= deadline) {
+            line = undefined;
+            throw unavailable();
+          }
+          const result = line;
+          line = undefined;
+          return result;
+        },
+        revoke,
+      };
+    } catch (error) {
+      interrupt = undefined;
+      cancel();
+      if (error instanceof StaleProjectHeadError && !signal?.aborted) throw error;
+      throw unavailable();
+    }
+  }
+
+  private send(projectId: string, operation: ProjectFolderOperation, payload: unknown): Promise<ProjectFolderWorkerResponse> {
+    let requestId: string;
+    do {
+      if (this.generatedRequestCount >= Number.MAX_SAFE_INTEGER)
+        return Promise.reject(new ProjectFolderWorkerOutcomeUnknownError());
+      requestId = this.generatedRequestPrefix + ++this.generatedRequestCount;
+    } while (this.stagedRequestIds.has(requestId));
+    const request: ProjectFolderWorkerRequest = {
+      version: 1, requestId, projectId, operation, payload,
+    };
+    return this.sendEnvelope(request);
+  }
+
+  private wasGeneratedRequestId(requestId: string): boolean {
+    if (!requestId.startsWith(this.generatedRequestPrefix)) return false;
+    const suffix = requestId.slice(this.generatedRequestPrefix.length);
+    if (!/^[1-9]\d*$/u.test(suffix)) return false;
+    const number = Number(suffix);
+    return Number.isSafeInteger(number) && number <= this.generatedRequestCount;
+  }
+
+  private sendEnvelope(request: ProjectFolderWorkerRequest): Promise<ProjectFolderWorkerResponse> {
     if (!isProjectFolderWorkerRequest(request)) return Promise.reject(new Error('Invalid project folder request'));
+    if (this.pending.has(request.requestId)) return Promise.reject(new Error('Project folder transport ID already used'));
     return new Promise((resolve, reject) => {
-      this.pending.set(request.requestId, { operation, resolve, reject });
+      this.pending.set(request.requestId, { operation: request.operation, resolve, reject });
       try {
         this.worker.postMessage(request);
       } catch {
@@ -76,10 +390,11 @@ export class ProjectFolderWorkerClient {
   /** Prevent new work, wait for replies, then stop the owned worker. */
   shutdown(): Promise<void> {
     if (this.shutdownPromise !== undefined) return this.shutdownPromise;
+    this.pairedTitleLifetime.abort();
     this.closing = true;
     // Trusted parent control message bypasses the per-project work queue.
     // It cancels only read-only preview preparation, not saved-head writes.
-    if ([...this.pending.values()].some(p => p.operation === 'media.preview')) {
+    if ([...this.pending.values()].some(p => p.operation === 'media.preview' || p.operation === 'media.export.original')) {
       try { this.worker.postMessage({ kind: 'cancel-preview-preparation' }); }
       catch { /* ordinary drain/termination and scratch cleanup still run */ }
     }
@@ -163,6 +478,7 @@ export class ProjectFolderWorkerClient {
   private fail(): void {
     if (this.failed) return;
     this.failed = true;
+    this.pairedTitleLifetime.abort();
     for (const pending of this.pending.values()) pending.reject(new ProjectFolderWorkerOutcomeUnknownError());
     this.pending.clear();
     this.notifyDrained();
@@ -275,17 +591,22 @@ export function createProjectFolderPorts(
 
 /** Main-process create and close; caller supplies no filesystem paths. */
 export function createProjectFolderControl(client: ProjectFolderWorkerClient) {
+  const savedOriginals = createSavedFolderOriginalControl(client);
+  const proresPreviews = new ProresPreviewController(savedOriginals);
   // URLs name logical capabilities for this renderer lifetime. At most eight
   // private worker snapshots are resident; an idle one can be discarded and
   // recreated on demand without invalidating its consumer's saved URL.
   type Stream = FolderPreviewIdentity & {
     projectId: string; assetId: string; controller: AbortController;
     readers: Set<Promise<void>>; workerToken?: string; touched: number;
-    draft?: import('./project-folder-preview.js').FolderPreviewRequest['draft'];
+    draft?: FolderPreviewRequest['draft'];
   };
   const streams = new Map<string, Stream>();
   type Recovery = { projectId: string; request: FolderRecoveryBegin; busy: boolean; revoked: boolean; finalizing: boolean };
   const recoveries = new Map<string,Recovery>();
+  type ProxyJob = { projectId: string; revision: string; revoked: boolean; cleanup?: Promise<boolean> };
+  const proxyJobs = new Map<string, ProxyJob>();
+
   const recoveryPublications = new Set<Promise<unknown>>();
   let recoveryClosing = false;
   const waitForRecoveryPublications = async (): Promise<void> => {
@@ -319,6 +640,19 @@ export function createProjectFolderControl(client: ProjectFolderWorkerClient) {
       const response = await client.request(projectId, 'media.preview.release', { token });
       return response.ok && object(response.value) && response.value.kind === 'released';
     } catch { return false; }
+  };
+  const disposeProxy = (jobId: string, job: ProxyJob): Promise<boolean> => {
+    job.revoked = true;
+    job.cleanup ??= client.request(job.projectId, 'media.proxy.dispose', { revision: job.revision, jobId })
+      .then(response => {
+        const released = response.ok && object(response.value) && response.value.kind === 'released';
+        if (released && proxyJobs.get(jobId) === job) proxyJobs.delete(jobId);
+        return released;
+      }, () => false).then(released => { if (!released) delete job.cleanup; return released; });
+    return job.cleanup;
+  };
+  const revokeProxies = (projectId?: string) => {
+    for (const [id, job] of proxyJobs) if (projectId === undefined || job.projectId === projectId) void disposeProxy(id, job);
   };
   const abortRecovery = async (projectId: string, token: string): Promise<unknown> => {
     const recovery = recoveries.get(token);
@@ -380,6 +714,33 @@ export function createProjectFolderControl(client: ProjectFolderWorkerClient) {
     await Promise.all(owned.map(([, stream]) => drain(stream)));
   };
   return {
+    async openProresPreview(projectId: string, request: SavedOriginalRequest, sha256: string) {
+      const epoch = epochs.get(projectId) ?? 0, renderer = rendererEpoch;
+      if (stopped || closingProjects.has(projectId)) return { kind: 'unavailable' } as const;
+      const value = await proresPreviews.prepare(projectId, request, sha256);
+      if (value.kind === 'ready' && (stopped || closingProjects.has(projectId) || renderer !== rendererEpoch ||
+          epoch !== (epochs.get(projectId) ?? 0))) {
+        await proresPreviews.release(projectId, value.token);
+        return { kind: 'unavailable' } as const;
+      }
+      return value;
+    },
+    releaseProresPreview: (projectId: string, token: string) => proresPreviews.release(projectId, token),
+    serveProresPreview: (request: Request) => proresPreviews.serve(request),
+    openSavedOriginal(projectId: string, request: SavedOriginalRequest): Promise<unknown> {
+      return stopped || recoveryClosing || closingProjects.has(projectId)
+        ? Promise.resolve({ kind: 'unavailable' }) : savedOriginals.open(projectId, request);
+    },
+    /** Main-process only; staged bytes remain provisional until the caller verifies its held descriptor. */
+    copySavedOriginalForSpeech(projectId: string, request: SavedOriginalRequest, signal: AbortSignal,
+      write: (block: Uint8Array) => Promise<void>) {
+      if (stopped || recoveryClosing || closingProjects.has(projectId))
+        return Promise.reject(new Error('Saved speech source is unavailable'));
+      return savedOriginals.copyForSpeech(projectId, request, signal, write);
+    },
+    releaseSavedOriginal: savedOriginals.release,
+    checkSavedOriginalLive: savedOriginals.checkLive,
+    serveSavedOriginal: savedOriginals.serve,
     async servePreview(request: Request): Promise<Response> {
       const unavailable = () => new Response(null, { status: 404 });
       try {
@@ -425,6 +786,9 @@ export function createProjectFolderControl(client: ProjectFolderWorkerClient) {
     /** Revoke the previous renderer lifetime, including replies not yet delivered. */
     async revokePreviewStreams(): Promise<void> {
       rendererEpoch++;
+      savedOriginals.revoke();
+      await proresPreviews.revoke();
+      revokeProxies();
       const owned = [...streams];
       const transfers=[...recoveries];
       await Promise.all([
@@ -435,6 +799,9 @@ export function createProjectFolderControl(client: ProjectFolderWorkerClient) {
     async stopPreviewStreams(): Promise<void> {
       stopped = true;
       rendererEpoch++;
+      savedOriginals.revoke();
+      await proresPreviews.close();
+      revokeProxies();
       await Promise.all([...streams.values()].map(drain));
       streams.clear();
     },
@@ -448,7 +815,51 @@ export function createProjectFolderControl(client: ProjectFolderWorkerClient) {
       if (!response.ok) return { kind: 'error', code: response.code };
       return response.value;
     },
-    async preview(projectId: string, request: import('./project-folder-preview.js').FolderPreviewRequest): Promise<unknown> {
+    async proxy(projectId: string, request: { action: 'start' | 'status' | 'cancel' | 'release'; revision: string; assetId?: string; maxHeight?: number; jobId?: string }): Promise<unknown> {
+      const epoch = epochs.get(projectId) ?? 0, renderer = rendererEpoch;
+      const valid = () => !stopped && !closingProjects.has(projectId) && renderer === rendererEpoch && epoch === (epochs.get(projectId) ?? 0);
+      if (!valid()) return { kind: 'unavailable' };
+      try {
+        if (request.action === 'start') {
+          const value = unpack(await client.request(projectId, 'media.proxy.start', { assetId: request.assetId, revision: request.revision, maxHeight: request.maxHeight }));
+          if (!object(value) || value.kind !== 'started' || typeof value.jobId !== 'string' || !/^[a-f0-9]{32}$/u.test(value.jobId))
+            return valid() && object(value) && (value.kind === 'busy' || value.kind === 'full' || value.kind === 'closed') ? { kind: value.kind } : { kind: 'unavailable' };
+          const job: ProxyJob = { projectId, revision: request.revision, revoked: false };
+          if (proxyJobs.has(value.jobId)) return { kind: 'unavailable' };
+          proxyJobs.set(value.jobId, job);
+          if (!valid()) { void disposeProxy(value.jobId, job); return { kind: 'unavailable' }; }
+          return { kind: 'started', jobId: value.jobId };
+        }
+        const id = request.jobId!;
+        const job = proxyJobs.get(id);
+        if (!job || job.projectId !== projectId || job.revision !== request.revision) return { kind: 'unavailable' };
+        if (request.action === 'cancel' || request.action === 'release') {
+          if (request.action === 'cancel') { void disposeProxy(id, job); return { kind: 'cancelled' }; }
+          if (job.revoked) return await disposeProxy(id, job) ? { kind: 'released' } : { kind: 'unavailable' };
+          const response = await client.request(projectId, 'media.proxy.release', { revision: job.revision, jobId: id });
+          if (!valid() || job.revoked) return { kind: 'unavailable' };
+          if (response.ok && object(response.value) && response.value.kind === 'released') { proxyJobs.delete(id); return { kind: 'released' }; }
+          return response.ok && object(response.value) && response.value.kind === 'running' ? { kind: 'running' } : { kind: 'unavailable' };
+        }
+        if (job.revoked) return { kind: 'unavailable' };
+        const value = unpack(await client.request(projectId, 'media.proxy.status', { revision: job.revision, jobId: id }));
+        if (!valid() || job.revoked || proxyJobs.get(id) !== job || !object(value)) return { kind: 'unavailable' };
+        if (value.kind === 'ready' && value.data instanceof Uint8Array && value.data.byteLength > 0 && value.data.byteLength <= 8 * 1024 * 1024 &&
+            typeof value.sourceSha256 === 'string' && /^[a-f0-9]{64}$/u.test(value.sourceSha256) && value.mimeType === 'video/mp4')
+          return { kind: 'ready', data: value.data, sourceSha256: value.sourceSha256, mimeType: value.mimeType };
+        if (value.kind === 'running' || value.kind === 'failed' || value.kind === 'cancelled') return { kind: value.kind };
+        return { kind: 'unavailable' };
+      } catch { return { kind: 'unavailable' }; }
+    },
+    async readFont(projectId: string, fontId: string): Promise<unknown> {
+      if (stopped || closingProjects.has(projectId)) return { kind: 'unavailable' };
+      const epoch = epochs.get(projectId) ?? 0;
+      const renderer = rendererEpoch;
+      const result = unpack(await client.request(projectId, 'font.read', { fontId }));
+      return !stopped && !closingProjects.has(projectId) && renderer === rendererEpoch &&
+        (epochs.get(projectId) ?? 0) === epoch ? result : { kind: 'unavailable' };
+    },
+    async preview(projectId: string, request: FolderPreviewRequest): Promise<unknown> {
       const epoch = epochs.get(projectId) ?? 0;
       const renderer = rendererEpoch;
       const valid = () => !stopped && !closingProjects.has(projectId) && renderer === rendererEpoch &&
@@ -493,9 +904,9 @@ export function createProjectFolderControl(client: ProjectFolderWorkerClient) {
           ?{kind:'ready',revision:result.revision}:{kind:'unavailable'};
       } catch{return {kind:'unavailable'};}
     },
-    async restoreStream(projectId:string, request:FolderRecoveryRequest,mode:boolean|'import'=false):Promise<unknown> {
-      const scope=(action:FolderRecoveryBegin['action']):boolean|'import'=>action==='begin-import'?'import':action==='begin-replacement';
-      if(request.action==='begin'||request.action==='begin-replacement'||request.action==='begin-import'){
+    async restoreStream(projectId:string, request:FolderRecoveryRequest,mode:boolean|'import'|'font'=false):Promise<unknown> {
+      const scope=(action:FolderRecoveryBegin['action']):boolean|'import'|'font'=>action==='begin-font-import'?'font':action==='begin-import'?'import':action==='begin-replacement';
+      if(request.action==='begin'||request.action==='begin-replacement'||request.action==='begin-import'||request.action==='begin-font-import'){
         if(scope(request.action)!==mode)return {kind:'unavailable'};
       }else{
         const existing=recoveries.get(request.token);
@@ -503,7 +914,7 @@ export function createProjectFolderControl(client: ProjectFolderWorkerClient) {
       }
       if(request.action==='abort')return abortRecovery(projectId,request.token);
       if(stopped || recoveryClosing || closingProjects.has(projectId))return {kind:'unavailable'};
-      if(request.action==='begin'||request.action==='begin-replacement'||request.action==='begin-import') {
+      if(request.action==='begin'||request.action==='begin-replacement'||request.action==='begin-import'||request.action==='begin-font-import') {
         const epoch=epochs.get(projectId)??0, renderer=rendererEpoch;
         let value:unknown;
         try {
@@ -521,12 +932,12 @@ export function createProjectFolderControl(client: ProjectFolderWorkerClient) {
         if(stopped || recoveryClosing || closingProjects.has(projectId) || epoch!==(epochs.get(projectId)??0) || renderer!==rendererEpoch ||
             value.revision!==request.expectedRevision || value.sha256!==request.sha256 || value.bytes!==request.bytes ||
             value.replacementId!==(request.action==='begin-replacement'?request.replacementId:undefined)||
-            value.assetId!==(request.action==='begin-import'?request.assetId:undefined)) {
+            value.assetId!==((request.action==='begin-import'||request.action==='begin-font-import')?request.assetId:undefined)) {
           const cleanup=await abortRecovery(projectId,token);
           return {kind:'unavailable',...(object(cleanup)&&cleanup.kind==='discarded'?{}:{cleanupWarning:true})};
         }
         return {kind:'begun',token,revision:request.expectedRevision,sha256:request.sha256,bytes:request.bytes,
-          ...(request.action==='begin-replacement'?{replacementId:request.replacementId}:request.action==='begin-import'?{assetId:request.assetId}:{})};
+          ...(request.action==='begin-replacement'?{replacementId:request.replacementId}:(request.action==='begin-import'||request.action==='begin-font-import')?{assetId:request.assetId}:{})};
       }
       const recovery=recoveries.get(request.token);
       if(!recovery || recovery.projectId!==projectId || recovery.revoked || recovery.busy)return {kind:'unavailable'};
@@ -564,7 +975,7 @@ export function createProjectFolderControl(client: ProjectFolderWorkerClient) {
         if(value.cleanupWarning!==true && (value.kind==='restored'||value.kind==='imported'||value.kind==='added'||value.kind==='stale'||value.kind==='unavailable'))
           recoveries.delete(request.token);
         if(value.revision===recovery.request.expectedRevision && value.sha256===recovery.request.sha256 && value.bytes===recovery.request.bytes) {
-          if(recovery.request.action==='begin-import'&&value.kind==='added'&&value.assetId===recovery.request.assetId)
+          if((recovery.request.action==='begin-import'||recovery.request.action==='begin-font-import')&&value.kind==='added'&&value.assetId===recovery.request.assetId)
             return {kind:'added',revision:value.revision,sha256:value.sha256,bytes:value.bytes,assetId:value.assetId,...warning};
           if(recovery.request.action==='begin'&&value.kind==='restored')
             return {kind:'restored',revision:value.revision,sha256:value.sha256,bytes:value.bytes,...warning};
@@ -593,17 +1004,91 @@ export function createProjectFolderControl(client: ProjectFolderWorkerClient) {
       const result = response.value as { kind?: unknown; value?: unknown } | undefined;
       return result?.kind === 'bound' ? result.value : { kind: 'unavailable' };
     },
-    async importReplacement(projectId: string, request: import('./project-folder-preview.js').FolderReplacementRequest): Promise<unknown> {
+    async importReplacement(projectId: string, request: FolderReplacementRequest): Promise<unknown> {
       const response = await client.request(projectId, 'media.import-replacement', request);
       if (!response.ok) return { kind: 'unavailable' };
       const result = response.value as { kind?: unknown; value?: unknown } | undefined;
       return result?.kind === 'bound' ? result.value : { kind: 'unavailable' };
     },
+    async softTrashFolder(projectId: string, reason?: string): Promise<unknown> {
+      const response = await client.request(projectId, 'folder.trash', reason === undefined ? {} : { reason });
+      if (!response.ok) return { kind: 'error', code: response.code };
+      return response.value;
+    },
+    async restoreTrashedFolder(
+      projectId: string,
+      trashId: string,
+      onCollision?: 'refuse' | 'rename',
+    ): Promise<unknown> {
+      const response = await client.request(
+        projectId,
+        'folder.restore',
+        onCollision === undefined ? { trashId } : { trashId, onCollision },
+      );
+      if (!response.ok) return { kind: 'error', code: response.code };
+      return response.value;
+    },
+    async permanentlyDeleteTrashedFolder(
+      projectId: string,
+      trashId: string,
+      expectedProjectId?: string,
+      expectedManifestSha256?: string,
+    ): Promise<unknown> {
+      const response = await client.request(projectId, 'folder.delete-permanently', {
+        trashId,
+        ...(expectedProjectId === undefined ? {} : { expectedProjectId }),
+        ...(expectedManifestSha256 === undefined ? {} : { expectedManifestSha256 }),
+      });
+      if (!response.ok) return { kind: 'error', code: response.code };
+      return response.value;
+    },
+    async rebuildLibraryIndex(): Promise<unknown> {
+      const response = await client.request('worker-control', 'library.rebuild-index', {});
+      if (!response.ok) return { kind: 'error', code: response.code };
+      return response.value;
+    },
+    async relinkMissingMediaByFingerprint(
+      projectId: string,
+      payload: {
+        readonly assetId?: string;
+        readonly searchDirectories?: readonly string[];
+        readonly candidateFiles?: readonly string[];
+        readonly expectedRevision?: string;
+      },
+    ): Promise<unknown> {
+      const response = await client.request(projectId, 'media.relink-fingerprint', payload);
+      if (!response.ok) return { kind: 'error', code: response.code };
+      return response.value;
+    },
+    async createSavedVersion(
+      projectId: string,
+      payload: { readonly label: string; readonly pinned?: boolean; readonly maxVersions?: number; readonly expectedRevision?: string },
+    ): Promise<unknown> {
+      const response = await client.request(projectId, 'versions.create', payload);
+      if (!response.ok) return { kind: 'error', code: response.code };
+      return response.value;
+    },
+    async listSavedVersions(projectId: string): Promise<unknown> {
+      const response = await client.request(projectId, 'versions.list', {});
+      if (!response.ok) return { kind: 'error', code: response.code };
+      return response.value;
+    },
+    async restoreSavedVersion(
+      projectId: string,
+      payload: { readonly versionId: string; readonly expectedRevision?: string; readonly preserveLabel?: string },
+    ): Promise<unknown> {
+      const response = await client.request(projectId, 'versions.restore', payload);
+      if (!response.ok) return { kind: 'error', code: response.code };
+      return response.value;
+    },
     async close(projectId: string): Promise<unknown> {
       if (closingProjects.has(projectId)) return { kind: 'pending' };
       closingProjects.add(projectId);
+      savedOriginals.revoke(projectId);
+      revokeProxies(projectId);
       for(const recovery of recoveries.values()) if(recovery.projectId===projectId)recovery.revoked=true;
       try {
+        await proresPreviews.releaseProject(projectId);
         await invalidateProject(projectId);
         return await serialize(async () => {
           const response = await client.request(projectId, 'close', {});

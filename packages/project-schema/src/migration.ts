@@ -78,6 +78,7 @@ export function migrateV0ToV1(project: SpikeProject): MigrationResult {
     rootCompositionId: project.rootCompositionId,
     settings: { defaultLocale: 'en' },
     compositions,
+    ...(project.linkGroups === undefined ? {} : { linkGroups: project.linkGroups }),
     assets,
     variables: {},
     markers: [],

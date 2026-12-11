@@ -58,7 +58,7 @@ export const monochromeDescriptor: EffectDescriptor = {
     },
   ],
   tags: ['black and white', 'bw', 'threshold', 'mono', 'xerox'],
-  backend: FULL_RENDER_SUPPORT,
+  backend: { ...FULL_RENDER_SUPPORT, ffmpeg: true },
   cost: 'low',
 };
 

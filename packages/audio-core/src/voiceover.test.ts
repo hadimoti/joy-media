@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  VOICEOVER_MAX_DURATION_MS,
   createVoiceOverSession,
   startRecording,
   pauseRecording,
@@ -7,8 +8,14 @@ import {
   stopRecording,
   appendSamples,
 } from './voiceover.js';
+import { DEFAULT_CLIP_CONFIG } from './graph.js';
+import { renderOfflineAudio } from './offline.js';
+import { exportPcm16Wav } from './audio.js';
 
 describe('voice-over recording', () => {
+  it('sets a one-minute bound for the in-memory microphone take', () => {
+    expect(VOICEOVER_MAX_DURATION_MS).toBe(60_000);
+  });
   describe('createVoiceOverSession', () => {
     it('creates session with correct initial state', () => {
       const session = createVoiceOverSession(48000, 1);
@@ -136,6 +143,34 @@ describe('voice-over recording', () => {
       expect(session.durationUs).toBe(1_500_000);
     });
 
+    it('counts stereo frames and avoids cumulative chunk rounding', () => {
+      const session = createVoiceOverSession(48000, 2);
+      startRecording(session);
+      for (let i = 0; i < 480; i++) appendSamples(session, new Float32Array(200));
+      expect(session.durationUs).toBe(1_000_000);
+    });
+
+    it('renders the overlapping part of a recorded mono clip in a range export', () => {
+      const session = createVoiceOverSession(8000);
+      startRecording(session);
+      appendSamples(session, new Float32Array([0.1, 0.2, 0.3, 0.4]));
+      const samples = stopRecording(session);
+      const clip = {
+        clipId: 'voice',
+        samples,
+        startUs: 0,
+        config: DEFAULT_CLIP_CONFIG,
+        effects: [],
+      };
+      const result = renderOfflineAudio([clip], [], {
+        sampleRate: 8000,
+        channels: 1,
+        startUs: 250,
+        endUs: 625,
+      });
+      expect(Array.from(result.samples)).toEqual([samples[2], samples[3], 0]);
+    });
+
     it('throws if not recording', () => {
       const session = createVoiceOverSession(48000);
       const samples = new Float32Array([0.1]);
@@ -152,6 +187,17 @@ describe('voice-over recording', () => {
   });
 
   describe('full lifecycle', () => {
+    it('exports a stopped mono take as PCM WAV with its recorded samples', () => {
+      const session = createVoiceOverSession(8000);
+      startRecording(session);
+      appendSamples(session, new Float32Array([0.5, -0.5]));
+      const wav = exportPcm16Wav(stopRecording(session), session.sampleRate);
+      const header = new DataView(wav.bytes.buffer, wav.bytes.byteOffset, wav.bytes.byteLength);
+      expect(header.getUint32(24, true)).toBe(8000);
+      expect(header.getUint32(40, true)).toBe(4);
+      expect(header.getInt16(44, true)).toBe(16384);
+      expect(header.getInt16(46, true)).toBe(-16384);
+    });
     it('supports complete recording workflow', () => {
       const session = createVoiceOverSession(48000);
       expect(session.status).toBe('idle');

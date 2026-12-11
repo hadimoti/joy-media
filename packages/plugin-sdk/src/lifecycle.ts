@@ -5,6 +5,11 @@ import type { PluginPackageV1, PluginTrustStore } from './security.js';
 import { decidePluginExecution } from './policy.js';
 import type { PluginExecutionPolicy } from './policy.js';
 import type { PluginEntrypoint, PluginManifestV1 } from './manifest.js';
+import {
+  resolvePluginDependencyGraph,
+  type PluginDependencyGraphResolution,
+  type ResolvePluginDependenciesOptions,
+} from './dependencies.js';
 
 export type InstalledPluginState = 'disabled' | 'enabled';
 
@@ -103,10 +108,36 @@ export class PluginLifecycle {
     return { state: 'updated', plugin };
   }
 
-  /** Enables one declared code entrypoint only when the central policy allows it. */
-  enable(pluginId: string, entrypoint: PluginEntrypoint): PluginUpdateResult {
+  /** Resolves the typed dependency graph across all currently installed plugins. */
+  resolvePluginDependencies(
+    options: ResolvePluginDependenciesOptions = {},
+  ): PluginDependencyGraphResolution {
+    return resolvePluginDependencyGraph(
+      [...this.#installed.values()].map((entry) => entry.manifest),
+      options,
+    );
+  }
+
+  /** Enables one declared code entrypoint only when policy and dependency graph allow it. */
+  enable(
+    pluginId: string,
+    entrypoint: PluginEntrypoint,
+    options: ResolvePluginDependenciesOptions = {},
+  ): PluginUpdateResult {
     const installed = this.#installed.get(pluginId);
     if (installed === undefined) return { state: 'rejected', issues: ['plugin/not-installed'] };
+    const graph = this.resolvePluginDependencies(options);
+    const health = graph.statuses[pluginId];
+    if (health !== undefined && health.safeDisabled) {
+      this.#installed.set(pluginId, { ...installed, state: 'disabled' });
+      return {
+        state: 'rejected',
+        issues: [
+          ...health.issues.map((issue) => `${issue.code}: ${issue.message}`),
+          ...(health.safeDisableReason === undefined ? [] : [health.safeDisableReason]),
+        ],
+      };
+    }
     const decision = decidePluginExecution(installed.manifest, entrypoint, this.policy);
     if (!decision.allowed)
       return { state: 'rejected', issues: [`plugin/enable-denied:${decision.reason}`] };
@@ -186,6 +217,12 @@ export class PluginLifecycle {
    */
   uninstall(pluginId: string, dependencies: readonly ProjectPluginDependency[]): readonly string[] {
     this.#installed.delete(pluginId);
+    const graph = this.resolvePluginDependencies();
+    for (const [id, entry] of this.#installed) {
+      if (entry.state === 'enabled' && graph.statuses[id]?.safeDisabled) {
+        this.#installed.set(id, { ...entry, state: 'disabled' });
+      }
+    }
     return dependencies
       .filter((dependency) => dependency.pluginId === pluginId)
       .map((dependency) => dependency.projectId);

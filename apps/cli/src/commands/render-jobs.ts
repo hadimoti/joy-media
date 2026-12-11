@@ -15,7 +15,7 @@ import {
   usageFailure,
 } from '../utils/project-loader.js';
 import { resolveWindowsRenderRuntime } from '../utils/windows-render-runtime.js';
-import { handleRenderEncodeCommand } from './render-encode.js';
+import { handleRenderEncodeCommand, isValidRenderRange } from './render-encode.js';
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/u;
 const MAX_WAIT_MS = 30_000;
@@ -30,8 +30,11 @@ interface JobRow {
   readonly revision: string;
   readonly preset: string;
   readonly output: string;
+  readonly range_start?: number | null;
+  readonly range_end?: number | null;
   readonly state: State;
   readonly publication_claimed?: number;
+  readonly cancellation_confirmed?: number;
   readonly worker_pid?: number | null;
   readonly created_at: number;
   readonly updated_at: number;
@@ -49,6 +52,8 @@ function ensureJobsTable(db: DatabaseSync): void {
       revision TEXT NOT NULL,
       preset TEXT NOT NULL,
       output TEXT NOT NULL,
+      range_start REAL,
+      range_end REAL,
       state TEXT NOT NULL CHECK(state IN ('queued','running','cancelling','succeeded','failed','cancelled')),
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL,
@@ -56,15 +61,24 @@ function ensureJobsTable(db: DatabaseSync): void {
       error_code TEXT,
       publication_claimed INTEGER NOT NULL DEFAULT 0,
       worker_pid INTEGER,
+      cancellation_confirmed INTEGER NOT NULL DEFAULT 0,
       UNIQUE(project_id, request_key)
     )`);
     const columns = db.prepare('PRAGMA table_info(local_render_jobs)').all();
+    if (!columns.some((column) => column['name'] === 'range_start'))
+      db.exec('ALTER TABLE local_render_jobs ADD COLUMN range_start REAL');
+    if (!columns.some((column) => column['name'] === 'range_end'))
+      db.exec('ALTER TABLE local_render_jobs ADD COLUMN range_end REAL');
     if (!columns.some((column) => column['name'] === 'publication_claimed'))
       db.exec(
         'ALTER TABLE local_render_jobs ADD COLUMN publication_claimed INTEGER NOT NULL DEFAULT 0',
       );
     if (!columns.some((column) => column['name'] === 'worker_pid'))
       db.exec('ALTER TABLE local_render_jobs ADD COLUMN worker_pid INTEGER');
+    if (!columns.some((column) => column['name'] === 'cancellation_confirmed'))
+      db.exec(
+        'ALTER TABLE local_render_jobs ADD COLUMN cancellation_confirmed INTEGER NOT NULL DEFAULT 0',
+      );
     db.exec('COMMIT');
   } catch (error) {
     db.exec('ROLLBACK');
@@ -91,19 +105,20 @@ function snapshot(row: JobRow) {
   const active = row.state === 'queued' || row.state === 'running' || row.state === 'cancelling';
   const workerExited =
     active && typeof row.worker_pid === 'number' && !isLocalProcessAlive(row.worker_pid);
-  const cancelled = workerExited && row.state === 'cancelling' && row.publication_claimed !== 1;
+  const cancellationError = row.state === 'cancelled' ? row.error_code : null;
+  // Older cancelled rows erased cleanup errors and cannot prove cancellation.
+  const unconfirmedCancellation = row.state === 'cancelled' && row.cancellation_confirmed !== 1;
   const interrupted =
-    !cancelled &&
-    (workerExited ||
-      (active && row.worker_pid == null && Date.now() - row.updated_at > INTERRUPTED_AFTER_MS));
+    unconfirmedCancellation || workerExited ||
+    (active && row.worker_pid == null && Date.now() - row.updated_at > INTERRUPTED_AFTER_MS);
   return {
     version: 1,
     kind: 'local-render-job',
     jobId: row.id,
     projectId: row.project_id,
     baseRevision: row.revision,
-    state: cancelled
-      ? ('cancelled' as const)
+    state: cancellationError !== null
+      ? ('failed' as const)
       : interrupted
         ? ('interrupted' as const)
         : row.state === 'running' && row.publication_claimed === 1
@@ -112,11 +127,13 @@ function snapshot(row: JobRow) {
     createdAt: new Date(row.created_at).toISOString(),
     updatedAt: new Date(row.updated_at).toISOString(),
     output: row.output,
-    ...(interrupted
-      ? { failureCode: 'OUTCOME_UNKNOWN' }
-      : row.error_code === null
-        ? {}
-        : { failureCode: row.error_code }),
+    ...(cancellationError !== null
+      ? { failureCode: cancellationError }
+      : interrupted
+        ? { failureCode: 'OUTCOME_UNKNOWN' }
+        : row.error_code === null
+          ? {}
+          : { failureCode: row.error_code }),
     ...(row.result_json === null ? {} : { result: JSON.parse(row.result_json) as unknown }),
   };
 }
@@ -201,7 +218,9 @@ export async function handleRenderJobCommand(args: string[], flags: CliFlags): P
       ensureJobsTable(db);
       db.prepare(
         `
-        UPDATE local_render_jobs SET state = CASE state WHEN 'queued' THEN 'cancelled' ELSE 'cancelling' END,
+        UPDATE local_render_jobs SET
+          cancellation_confirmed = CASE WHEN state = 'queued' THEN 1 ELSE cancellation_confirmed END,
+          state = CASE state WHEN 'queued' THEN 'cancelled' ELSE 'cancelling' END,
           updated_at = ? WHERE id = ? AND project_id = ? AND state IN ('queued','running')
           AND publication_claimed = 0
       `,
@@ -253,10 +272,11 @@ async function enqueueRender(
     extname(userOutput).toLowerCase() !== '.mp4' ||
     !ID.test(preset) ||
     ['webm', 'prores'].includes(preset) ||
+    !isValidRenderRange(flags.start, flags.end) ||
     flags.replace ||
     flags.apply
   )
-    throw usageFailure('Use job start --project <id> --output <file.mp4> --idempotency-key <key>.');
+    throw usageFailure('Use job start --project <id> --output <file.mp4> --idempotency-key <key> [--start <seconds> --end <seconds>].');
   if (resolveWindowsRenderRuntime(import.meta.url) === undefined)
     throw new CommandFailure(
       'ENCODER_UNAVAILABLE',
@@ -285,12 +305,12 @@ async function enqueueRender(
     const now = Date.now();
     db.prepare(
       `
-      INSERT INTO local_render_jobs(id, project_id, request_key, revision, preset, output, state, created_at, updated_at)
-      SELECT ?, ?, ?, ?, ?, ?, 'queued', ?, ?
+      INSERT INTO local_render_jobs(id, project_id, request_key, revision, preset, output, range_start, range_end, state, created_at, updated_at)
+      SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?
       WHERE EXISTS (SELECT 1 FROM project_heads WHERE project_id = ?)
       ON CONFLICT(project_id, request_key) DO NOTHING
     `,
-    ).run(id, projectId, key, head.revision, preset, output, now, now, projectId);
+    ).run(id, projectId, key, head.revision, preset, output, flags.start ?? null, flags.end ?? null, now, now, projectId);
     row = selectByKey();
     if (row === undefined)
       throw new CommandFailure('PROJECT_HEAD_NOT_FOUND', 'The saved project was not found.');
@@ -298,6 +318,8 @@ async function enqueueRender(
   if (
     row.output !== output ||
     row.preset !== preset ||
+    (row.range_start ?? undefined) !== flags.start ||
+    (row.range_end ?? undefined) !== flags.end ||
     (flags.expectedRevision !== undefined && flags.expectedRevision !== row.revision)
   )
     throw new CommandFailure(
@@ -358,12 +380,16 @@ async function runWorker(
     try {
       if (heartbeat.run(Date.now(), job.id).changes !== 1) {
         requestedCancel = readJob(db, job.project_id, job.id)?.state === 'cancelling';
-        controlFailure = !requestedCancel;
-        controller.abort();
+        controlFailure ||= !requestedCancel;
+        controller.abort(
+          controlFailure
+            ? new CommandFailure('JOB_STATE_UNAVAILABLE', 'The render job state is unavailable.')
+            : new CommandFailure('CANCELLED', 'The render was stopped before publication.'),
+        );
       }
     } catch {
       controlFailure = true;
-      controller.abort();
+      controller.abort(new CommandFailure('JOB_STATE_UNAVAILABLE', 'The render job state is unavailable.'));
     }
   };
   const claimPublication = () => {
@@ -379,7 +405,7 @@ async function runWorker(
         .run(Date.now(), job.id, job.project_id, job.project_id);
       if (claim.changes === 1) return true;
       requestedCancel = readJob(db, job.project_id, job.id)?.state === 'cancelling';
-      controlFailure = !requestedCancel;
+      controlFailure ||= !requestedCancel;
     } catch {
       controlFailure = true;
     }
@@ -404,6 +430,8 @@ async function runWorker(
           project: job.project_id,
           output: job.output,
           preset: job.preset,
+          start: job.range_start ?? undefined,
+          end: job.range_end ?? undefined,
           expectedRevision: job.revision,
           idempotencyKey: 'job-' + job.id,
           machine: { signal: controller.signal, claimPublication },
@@ -424,26 +452,44 @@ async function runWorker(
     result !== null &&
     'kind' in result &&
     result.kind === 'encoded';
-  const state: State = completed ? 'succeeded' : requestedCancel ? 'cancelled' : 'failed';
   const rawCode =
     typeof result === 'object' && result !== null && 'code' in result ? result.code : undefined;
   const failureCode =
     typeof rawCode === 'string' && /^[A-Za-z0-9_-]{1,64}$/u.test(rawCode)
       ? rawCode.toUpperCase()
       : 'ENCODE_FAILED';
+  const confirmedCancellation =
+    !controlFailure &&
+    code !== 0 &&
+    typeof result === 'object' &&
+    result !== null &&
+    'kind' in result &&
+    result.kind === 'error' &&
+    failureCode === 'CANCELLED';
+  const state: State = completed ? 'succeeded' : 'failed';
+  const reportedFailure =
+    failureCode === 'RENDERER_CLEANUP_UNCONFIRMED'
+      ? failureCode
+      : controlFailure
+        ? 'JOB_STATE_UNAVAILABLE'
+        : failureCode;
   db.prepare(
     `
     UPDATE local_render_jobs SET
-      state = CASE WHEN state = 'cancelling' THEN 'cancelled' ELSE ? END,
+      state = CASE WHEN state = 'cancelling' AND ? = 1 THEN 'cancelled' ELSE ? END,
+      cancellation_confirmed = CASE WHEN state = 'cancelling' AND ? = 1 THEN 1 ELSE 0 END,
       result_json = ?,
-      error_code = CASE WHEN state = 'cancelling' THEN NULL ELSE ? END,
+      error_code = CASE WHEN state = 'cancelling' AND ? = 1 THEN NULL ELSE ? END,
       updated_at = ?
     WHERE id = ? AND state IN ('running', 'cancelling')
   `,
   ).run(
+    Number(confirmedCancellation),
     state,
+    Number(confirmedCancellation),
     state === 'succeeded' ? JSON.stringify(result) : null,
-    state === 'failed' ? (controlFailure ? 'JOB_STATE_UNAVAILABLE' : failureCode) : null,
+    Number(confirmedCancellation),
+    state === 'failed' ? reportedFailure : null,
     Date.now(),
     job.id,
   );

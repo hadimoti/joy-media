@@ -1,0 +1,7 @@
+{
+  "name": "joy-media-local",
+  "version": "1.1.4",
+  "description": "JOY Media v1.1.4 local agent kit bundling the joy-media-desktop, joy-media-cli, and joy-film-craft skills plus the joy-media-local stdio MCP server for CAS-guarded project inspection, editing, undo, and offline headless rendering.",
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json"
+}

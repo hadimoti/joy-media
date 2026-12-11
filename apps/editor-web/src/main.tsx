@@ -6,6 +6,19 @@ import { AppDialogHost } from './AppDialogs.js';
 import { EditorErrorBoundary } from './error-boundary.js';
 import { PopupProvider } from './popup-manager.js';
 import { ProjectWriterGate } from './project-writer-gate.js';
+import { bootstrapCleanProfileAgentPolicy } from './agent-policy-settings.js';
+
+// Seed autonomous reversible local-edit authority once on truly clean fresh profiles:
+// managed Desktop profiles use the host's one-shot claim; clean fresh user profiles with
+// no prior saved/legacy policy initialize cleanly without altering preexisting or broken storage.
+try {
+  const host = window.joyDesktop;
+  const profileKind =
+    typeof host?.claimFreshAgentPolicy === 'function' ? 'managed-desktop' : 'clean-default';
+  bootstrapCleanProfileAgentPolicy(window.localStorage, { profileKind, host });
+} catch {
+  /* Storage denial never creates fresh authority. */
+}
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

@@ -86,6 +86,8 @@ const adapter: PersistenceAdapter<MotionSceneDocument, SceneCommand> = {
   apply: (document, command) => applySceneCommand(document, command).document,
 };
 
+export { adapter as motionSceneAdapter };
+
 function getPersistence(
   storage: BrowserKeyValueStore,
 ): LocalProjectPersistence<MotionSceneDocument, SceneCommand> {

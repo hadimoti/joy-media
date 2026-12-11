@@ -299,9 +299,187 @@ function boundedResult(value: unknown, maxBytes: number): unknown {
   return value;
 }
 
+export interface CreateJoyAgentToolsOptions {
+  readonly guard?: JoyAgentRunBudgetGuard;
+  readonly abortSignal?: AbortSignal;
+  readonly stageLimitMs?: number;
+  readonly isFenced?: () => boolean;
+  readonly onToolDispatch?: (info: {
+    readonly toolId: JoyAgentToolName;
+    readonly reservedToolCalls: number;
+    readonly remainingRunMs: number;
+    readonly stageDeadlineMs: number;
+    readonly signal: AbortSignal;
+  }) => void;
+}
+
+export class JoyAgentBudgetError extends Error {
+  readonly code: 'BUDGET_EXHAUSTED' | 'TOOL_CALL_LIMIT_EXCEEDED' | 'JOY_AGENT_TIMEOUT';
+  readonly reason: string;
+  readonly remainingRunMs: number;
+
+  constructor(
+    code: 'BUDGET_EXHAUSTED' | 'TOOL_CALL_LIMIT_EXCEEDED' | 'JOY_AGENT_TIMEOUT',
+    reason: string,
+    remainingRunMs: number,
+  ) {
+    super(`${code}: ${reason}`);
+    this.name = 'JoyAgentBudgetError';
+    this.code = code;
+    this.reason = reason;
+    this.remainingRunMs = remainingRunMs;
+  }
+}
+
+export interface JoyAgentRunBudgetGuard {
+  readonly startedAtMs: number;
+  readonly deadlineAtMs: number;
+  readonly maxToolCalls: number;
+  remainingRunMs(atMs?: number): number;
+  effectiveStageDeadlineMs(stageLimitMs?: number, atMs?: number): number;
+  reserveToolSlot(stageLimitMs?: number): {
+    readonly slotNumber: number;
+    readonly remainingRunMs: number;
+    readonly stageDeadlineMs: number;
+  };
+  snapshot(): {
+    readonly reservedToolCalls: number;
+    readonly maxToolCalls: number;
+    readonly startedAtMs: number;
+    readonly deadlineAtMs: number;
+    readonly remainingRunMs: number;
+  };
+}
+
+export function createJoyAgentRunBudgetGuard(options: {
+  readonly limits?: Partial<JoyAgentLimits>;
+  readonly startedAtMs?: number;
+  readonly now?: () => number;
+}): JoyAgentRunBudgetGuard {
+  const maxToolCalls = Math.min(
+    options.limits?.maxToolCalls ?? DEFAULT_JOY_AGENT_LIMITS.maxToolCalls,
+    DEFAULT_JOY_AGENT_LIMITS.maxToolCalls,
+  );
+  const wallTimeMs = Math.min(
+    options.limits?.wallTimeMs ?? DEFAULT_JOY_AGENT_LIMITS.wallTimeMs,
+    DEFAULT_JOY_AGENT_LIMITS.wallTimeMs,
+  );
+  const now = options.now ?? (() => Date.now());
+  const startedAtMs = options.startedAtMs ?? now();
+  const deadlineAtMs = startedAtMs + wallTimeMs;
+  let lastNowMs = startedAtMs;
+  let reservedToolCalls = 0;
+
+  const monotonicNow = (atMs?: number): number => {
+    const candidate = atMs ?? now();
+    if (candidate > lastNowMs) lastNowMs = candidate;
+    return lastNowMs;
+  };
+
+  return {
+    startedAtMs,
+    deadlineAtMs,
+    maxToolCalls,
+    remainingRunMs(atMs?: number): number {
+      return Math.max(0, deadlineAtMs - monotonicNow(atMs));
+    },
+    effectiveStageDeadlineMs(stageLimitMs?: number, atMs?: number): number {
+      const rem = Math.max(0, deadlineAtMs - monotonicNow(atMs));
+      if (stageLimitMs === undefined || !Number.isFinite(stageLimitMs) || stageLimitMs <= 0) {
+        return rem;
+      }
+      return Math.max(0, Math.min(stageLimitMs, rem));
+    },
+    reserveToolSlot(stageLimitMs?: number) {
+      const rem = Math.max(0, deadlineAtMs - monotonicNow());
+      if (rem <= 0) {
+        throw new JoyAgentBudgetError('BUDGET_EXHAUSTED', 'wall-time-exhausted', 0);
+      }
+      if (reservedToolCalls >= maxToolCalls) {
+        throw new JoyAgentBudgetError('TOOL_CALL_LIMIT_EXCEEDED', 'tool-call-limit-exceeded', rem);
+      }
+      reservedToolCalls += 1;
+      const stageDeadlineMs =
+        stageLimitMs === undefined || !Number.isFinite(stageLimitMs) || stageLimitMs <= 0
+          ? rem
+          : Math.max(1, Math.min(stageLimitMs, rem));
+      return {
+        slotNumber: reservedToolCalls,
+        remainingRunMs: rem,
+        stageDeadlineMs,
+      };
+    },
+    snapshot() {
+      return {
+        reservedToolCalls,
+        maxToolCalls,
+        startedAtMs,
+        deadlineAtMs,
+        remainingRunMs: Math.max(0, deadlineAtMs - monotonicNow()),
+      };
+    },
+  };
+}
+
+function runWithStageDeadline<T>(
+  operation: () => Promise<T>,
+  deadlineMs: number,
+  parentSignal?: AbortSignal,
+  isFenced?: () => boolean,
+): Promise<T> {
+  if (parentSignal?.aborted === true) {
+    return Promise.reject(new JoyAgentBudgetError('JOY_AGENT_TIMEOUT', 'aborted', 0));
+  }
+  if (isFenced?.() === true) {
+    return Promise.reject(new JoyAgentBudgetError('BUDGET_EXHAUSTED', 'run-fenced', 0));
+  }
+  if (deadlineMs <= 0) {
+    return Promise.reject(new JoyAgentBudgetError('BUDGET_EXHAUSTED', 'wall-time-exhausted', 0));
+  }
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const onAbort = (): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(new JoyAgentBudgetError('JOY_AGENT_TIMEOUT', 'aborted', 0));
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      parentSignal?.removeEventListener('abort', onAbort);
+      reject(new JoyAgentBudgetError('JOY_AGENT_TIMEOUT', 'stage-deadline-exceeded', 0));
+    }, Math.max(1, deadlineMs));
+    parentSignal?.addEventListener('abort', onAbort, { once: true });
+    Promise.resolve()
+      .then(operation)
+      .then(
+        (value) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          parentSignal?.removeEventListener('abort', onAbort);
+          if (isFenced?.() === true) {
+            reject(new JoyAgentBudgetError('BUDGET_EXHAUSTED', 'late-completion-fenced', 0));
+            return;
+          }
+          resolve(value);
+        },
+        (error) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          parentSignal?.removeEventListener('abort', onAbort);
+          reject(error);
+        },
+      );
+  });
+}
+
 export function createJoyAgentTools(
   bridge: JoyAgentToolBridge,
   limits: JoyAgentLimits = DEFAULT_JOY_AGENT_LIMITS,
+  execution: CreateJoyAgentToolsOptions = {},
 ): ToolSet {
   const reads = new ReadConcurrencyGate(
     Math.min(limits.maxConcurrentReads, DEFAULT_JOY_AGENT_LIMITS.maxConcurrentReads),
@@ -310,18 +488,53 @@ export function createJoyAgentTools(
     limits.toolPayloadBytes,
     DEFAULT_JOY_AGENT_LIMITS.toolPayloadBytes,
   );
-  const runRead = <T>(operation: () => Promise<T>): Promise<T> => reads.run(operation);
+  const guard = execution.guard ?? createJoyAgentRunBudgetGuard({ limits });
+  const runTool = async <T>(
+    toolId: JoyAgentToolName,
+    operation: () => Promise<T>,
+  ): Promise<T> => {
+    if (execution.abortSignal?.aborted === true) {
+      throw new JoyAgentBudgetError('JOY_AGENT_TIMEOUT', 'aborted', 0);
+    }
+    if (execution.isFenced?.() === true) {
+      throw new JoyAgentBudgetError('BUDGET_EXHAUSTED', 'run-fenced', 0);
+    }
+    const reserved = guard.reserveToolSlot(execution.stageLimitMs);
+    const stageController = new AbortController();
+    const forward = () => stageController.abort();
+    execution.abortSignal?.addEventListener('abort', forward, { once: true });
+    execution.onToolDispatch?.({
+      toolId,
+      reservedToolCalls: reserved.slotNumber,
+      remainingRunMs: reserved.remainingRunMs,
+      stageDeadlineMs: reserved.stageDeadlineMs,
+      signal: stageController.signal,
+    });
+    try {
+      const result = await runWithStageDeadline(
+        operation,
+        reserved.stageDeadlineMs,
+        stageController.signal,
+        execution.isFenced,
+      );
+      return boundedResult(result, maxPayloadBytes) as T;
+    } finally {
+      execution.abortSignal?.removeEventListener('abort', forward);
+    }
+  };
+  const runRead = <T>(toolId: JoyAgentToolName, operation: () => Promise<T>): Promise<T> =>
+    runTool(toolId, () => reads.run(operation));
   const operationLimit = Math.min(limits.maxOperations, DEFAULT_JOY_AGENT_LIMITS.maxOperations);
   return {
     read_project_summary: tool({
       description: 'Read a bounded project summary.',
       inputSchema: z.object({}).strict(),
-      execute: async () => boundedResult(await runRead(bridge.readProjectSummary), maxPayloadBytes),
+      execute: async () => runRead('read_project_summary', bridge.readProjectSummary),
     }),
     read_selection: tool({
       description: 'Read the current bounded selection.',
       inputSchema: z.object({}).strict(),
-      execute: async () => boundedResult(await runRead(bridge.readSelection), maxPayloadBytes),
+      execute: async () => runRead('read_selection', bridge.readSelection),
     }),
     read_timeline_window: tool({
       description: 'Read a bounded timeline window.',
@@ -329,83 +542,90 @@ export function createJoyAgentTools(
         .object({ startUs: z.number().int().nonnegative(), endUs: z.number().int().positive() })
         .strict(),
       execute: async (input) =>
-        boundedResult(await runRead(() => bridge.readTimelineWindow(input)), maxPayloadBytes),
+        runRead('read_timeline_window', () => bridge.readTimelineWindow(input)),
     }),
     read_asset_metadata: tool({
       description: 'Read bounded metadata for selected assets.',
       inputSchema: z.object({ assetIds: z.array(id).max(32) }).strict(),
       execute: async (input) =>
-        boundedResult(await runRead(() => bridge.readAssetMetadata(input)), maxPayloadBytes),
+        runRead('read_asset_metadata', () => bridge.readAssetMetadata(input)),
     }),
     read_style_catalog: tool({
       description: 'Read the bounded style catalog.',
       inputSchema: z.object({}).strict(),
-      execute: async () => boundedResult(await runRead(bridge.readStyleCatalog), maxPayloadBytes),
+      execute: async () => runRead('read_style_catalog', bridge.readStyleCatalog),
     }),
     propose_timeline_operations: tool({
       description: 'Stage validated timeline operations for preview.',
       inputSchema: z
         .object({ operations: z.array(timelineOperation).max(operationLimit) })
         .strict(),
-      execute: async (input) => {
-        validateOperationDependencies(input.operations);
-        return boundedResult(await bridge.proposeTimelineOperations(input), maxPayloadBytes);
-      },
+      execute: async (input) =>
+        runTool('propose_timeline_operations', () => {
+          validateOperationDependencies(input.operations);
+          return bridge.proposeTimelineOperations(input);
+        }),
     }),
     propose_document_operations: tool({
       description: 'Stage validated document operations for preview.',
       inputSchema: z
         .object({ operations: z.array(documentOperation).max(operationLimit) })
         .strict(),
-      execute: async (input) => {
-        validateOperationDependencies(input.operations);
-        return boundedResult(await bridge.proposeDocumentOperations(input), maxPayloadBytes);
-      },
+      execute: async (input) =>
+        runTool('propose_document_operations', () => {
+          validateOperationDependencies(input.operations);
+          return bridge.proposeDocumentOperations(input);
+        }),
     }),
     read_brief: tool({
       description: 'Read the current bounded Creative Brief state.',
       inputSchema: z.object({}).strict(),
-      execute: async () => {
-        if (bridge.readBrief === undefined) throw new Error('JOY_AGENT_UNAVAILABLE');
-        return boundedResult(await runRead(bridge.readBrief), maxPayloadBytes);
-      },
+      execute: async () =>
+        runRead('read_brief', () => {
+          if (bridge.readBrief === undefined) throw new Error('JOY_AGENT_UNAVAILABLE');
+          return bridge.readBrief();
+        }),
     }),
     read_scene_3d: tool({
       description: 'Read the current bounded 3D scene state.',
       inputSchema: z.object({}).strict(),
-      execute: async () => {
-        if (bridge.readScene3d === undefined) throw new Error('JOY_AGENT_UNAVAILABLE');
-        return boundedResult(await runRead(bridge.readScene3d), maxPayloadBytes);
-      },
+      execute: async () =>
+        runRead('read_scene_3d', () => {
+          if (bridge.readScene3d === undefined) throw new Error('JOY_AGENT_UNAVAILABLE');
+          return bridge.readScene3d();
+        }),
     }),
     propose_asset: tool({
       description: 'Stage a bounded asset edit for explicit approval.',
       inputSchema: z.object({ assetId: id, summary: boundedText }).strict(),
-      execute: async (input) => {
-        if (bridge.proposeAsset === undefined) throw new Error('JOY_AGENT_UNAVAILABLE');
-        return boundedResult(await bridge.proposeAsset(input), maxPayloadBytes);
-      },
+      execute: async (input) =>
+        runTool('propose_asset', () => {
+          if (bridge.proposeAsset === undefined) throw new Error('JOY_AGENT_UNAVAILABLE');
+          return bridge.proposeAsset(input);
+        }),
     }),
     propose_brief: tool({
       description: 'Stage a bounded Creative Brief hand-off for review.',
       inputSchema: z.object({ summary: boundedText }).strict(),
-      execute: async (input) => {
-        if (bridge.proposeBrief === undefined) throw new Error('JOY_AGENT_UNAVAILABLE');
-        return boundedResult(await bridge.proposeBrief(input), maxPayloadBytes);
-      },
+      execute: async (input) =>
+        runTool('propose_brief', () => {
+          if (bridge.proposeBrief === undefined) throw new Error('JOY_AGENT_UNAVAILABLE');
+          return bridge.proposeBrief(input);
+        }),
     }),
     propose_scene_3d: tool({
       description: 'Stage a bounded 3D scene operation for explicit approval.',
       inputSchema: z.object({ sceneId: id, summary: boundedText }).strict(),
-      execute: async (input) => {
-        if (bridge.proposeScene3d === undefined) throw new Error('JOY_AGENT_UNAVAILABLE');
-        return boundedResult(await bridge.proposeScene3d(input), maxPayloadBytes);
-      },
+      execute: async (input) =>
+        runTool('propose_scene_3d', () => {
+          if (bridge.proposeScene3d === undefined) throw new Error('JOY_AGENT_UNAVAILABLE');
+          return bridge.proposeScene3d(input);
+        }),
     }),
     submit_plan: tool({
       description: 'Finalize the staged plan for JOY approval.',
       inputSchema: z.object({}).strict(),
-      execute: async () => boundedResult(await bridge.submitPlan(), maxPayloadBytes),
+      execute: async () => runTool('submit_plan', bridge.submitPlan),
     }),
   };
 }

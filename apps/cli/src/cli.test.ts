@@ -597,4 +597,170 @@ describe('JOY Media CLI (@joy-media/cli)', () => {
       expect(() => resolveByokConfig({ provider: 'kilo' })).toThrow('retired from JOY Media');
     });
   });
+
+  describe('KIT-02-T3 Offline Skills Installer (joy-media skills)', () => {
+    const createdRoots: string[] = [];
+
+    afterEach(() => {
+      while (createdRoots.length > 0) {
+        rmSync(createdRoots.pop()!, { recursive: true, force: true });
+      }
+    });
+
+    it('lists shipped skills offline with --json', async () => {
+      const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      try {
+        expect(await runCli(['skills', 'list', '--json'])).toBe(0);
+        const payload = JSON.parse(String(log.mock.calls.at(-1)?.[0])) as {
+          ok: boolean;
+          localOnly: boolean;
+          skills: Array<{ name: string; files: string[] }>;
+        };
+        expect(payload.ok).toBe(true);
+        expect(payload.localOnly).toBe(true);
+        expect(payload.skills.map((entry) => entry.name)).toEqual([
+          'joy-media-desktop',
+          'joy-media-cli',
+          'joy-film-craft',
+        ]);
+        expect(payload.skills[0]?.files).toEqual(['SKILL.md', 'TOOLS.md']);
+        expect(payload.skills[1]?.files).toEqual(['RECIPES.md', 'SKILL.md']);
+        expect(payload.skills[2]?.files).toEqual(['NOTICE.md', 'SKILL.md']);
+      } finally {
+        log.mockRestore();
+      }
+    });
+
+    it('installs both skills offline into <workspace>/.agents/skills with SHA-256 receipts and supports idempotent re-install', async () => {
+      const workspace = mkdtempSync(join(tmpdir(), 'joy-cli-skills-install-'));
+      createdRoots.push(workspace);
+      const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      try {
+        expect(await runCli(['skills', 'install', '--local', '--dir', workspace, '--json'])).toBe(0);
+        const first = JSON.parse(String(log.mock.calls.at(-1)?.[0])) as {
+          ok: boolean;
+          local: boolean;
+          workspaceDir: string;
+          installed: Array<{
+            skill: string;
+            destinationDir: string;
+            files: Array<{ name: string; path: string; bytes: number; sha256: string }>;
+          }>;
+        };
+        expect(first.ok).toBe(true);
+        expect(first.local).toBe(true);
+        expect(first.installed.map((item) => item.skill)).toEqual([
+          'joy-media-desktop',
+          'joy-media-cli',
+          'joy-film-craft',
+        ]);
+
+        const desktopSkillPath = join(workspace, '.agents', 'skills', 'joy-media-desktop', 'SKILL.md');
+        const desktopToolsPath = join(workspace, '.agents', 'skills', 'joy-media-desktop', 'TOOLS.md');
+        const cliSkillPath = join(workspace, '.agents', 'skills', 'joy-media-cli', 'SKILL.md');
+        const cliRecipesPath = join(workspace, '.agents', 'skills', 'joy-media-cli', 'RECIPES.md');
+        const filmCraftSkillPath = join(workspace, '.agents', 'skills', 'joy-film-craft', 'SKILL.md');
+        const filmCraftNoticePath = join(workspace, '.agents', 'skills', 'joy-film-craft', 'NOTICE.md');
+        expect(existsSync(desktopSkillPath)).toBe(true);
+        expect(existsSync(desktopToolsPath)).toBe(true);
+        expect(existsSync(cliSkillPath)).toBe(true);
+        expect(existsSync(cliRecipesPath)).toBe(true);
+        expect(existsSync(filmCraftSkillPath)).toBe(true);
+        expect(existsSync(filmCraftNoticePath)).toBe(true);
+        expect(readFileSync(desktopSkillPath, 'utf8')).toContain('joy_edit');
+        expect(readFileSync(desktopToolsPath, 'utf8')).toContain('joy_render');
+
+        // Idempotent overwrite keeps exact SHA-256 hashes
+        expect(
+          await runCli([
+            'skills',
+            'install',
+            '--local',
+            '--dir',
+            workspace,
+            '--skill',
+            'joy-media-desktop',
+            '--json',
+          ]),
+        ).toBe(0);
+        const second = JSON.parse(String(log.mock.calls.at(-1)?.[0])) as typeof first;
+        expect(second.installed).toHaveLength(1);
+        expect(second.installed[0]?.files).toEqual(first.installed[0]?.files);
+      } finally {
+        log.mockRestore();
+      }
+    });
+
+    it('fails closed when --local is omitted, when remote URLs or invalid --skill slugs are passed, or when symlink escape exists', async () => {
+      const workspace = mkdtempSync(join(tmpdir(), 'joy-cli-skills-guard-'));
+      createdRoots.push(workspace);
+      const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      const err = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        expect(await runCli(['skills', 'install', '--dir', workspace, '--json'])).toBe(2);
+        expect(JSON.parse(String(log.mock.calls.at(-1)?.[0]))).toMatchObject({
+          ok: false,
+          code: 'LOCAL_ONLY_REQUIRED',
+        });
+
+        expect(
+          await runCli(['skills', 'install', '--local', '--dir', workspace, '--skill', '../escape', '--json']),
+        ).toBe(2);
+        expect(JSON.parse(String(log.mock.calls.at(-1)?.[0]))).toMatchObject({
+          ok: false,
+          code: 'INVALID_SKILL_NAME',
+        });
+
+        expect(
+          await runCli([
+            'skills',
+            'install',
+            '--local',
+            'https://example.invalid/skill.zip',
+            '--dir',
+            workspace,
+            '--json',
+          ]),
+        ).toBe(2);
+        expect(JSON.parse(String(log.mock.calls.at(-1)?.[0]))).toMatchObject({
+          ok: false,
+          code: 'LOCAL_ONLY_REQUIRED',
+        });
+
+        expect(
+          await runCli(['skills', 'install', '--local', '--dir', `${workspace}/../up`, '--json']),
+        ).toBe(2);
+        expect(JSON.parse(String(log.mock.calls.at(-1)?.[0]))).toMatchObject({
+          ok: false,
+          code: 'PATH_TRAVERSAL_REJECTED',
+        });
+
+        const { symlinkSync } = await import('node:fs');
+        const outsideTarget = mkdtempSync(join(tmpdir(), 'joy-cli-skills-outside-'));
+        createdRoots.push(outsideTarget);
+        mkdirSync(join(workspace, '.agents'), { recursive: true });
+        let symlinkCreated = false;
+        try {
+          symlinkSync(
+            outsideTarget,
+            join(workspace, '.agents', 'skills'),
+            process.platform === 'win32' ? 'junction' : 'dir',
+          );
+          symlinkCreated = true;
+        } catch {
+          symlinkCreated = false;
+        }
+        if (symlinkCreated) {
+          expect(await runCli(['skills', 'install', '--local', '--dir', workspace, '--json'])).toBe(1);
+          expect(JSON.parse(String(log.mock.calls.at(-1)?.[0]))).toMatchObject({
+            ok: false,
+            code: 'SYMLINK_NOT_ALLOWED',
+          });
+        }
+      } finally {
+        err.mockRestore();
+        log.mockRestore();
+      }
+    });
+  });
 });

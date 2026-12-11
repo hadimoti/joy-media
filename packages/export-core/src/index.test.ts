@@ -1,8 +1,8 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { REFERENCE_PROJECT } from '@joy-media/test-fixtures';
 import {
   browserRemuxArgs,
@@ -32,6 +32,113 @@ describe('deterministic export contract', () => {
     expect(freezeManifest(manifest)).toEqual(manifest);
     expect(ffmpegArgs(manifest, 'out.mp4')).toContain('libx264');
   });
+
+  it('binds the actual snapped source span while retaining raw marks', () => {
+    const requested = { ...manifest, durationUs: 500500,
+      sourceRange: { startUs: 500500, endUs: 1001000 },
+      sourceRangeInput: { startUs: 500000, endUs: 1000000 } };
+    expect(freezeManifest(requested).sourceRange).toEqual(requested.sourceRange);
+    expect(() => freezeManifest({ ...requested, durationUs: 500000 })).toThrow(/differs/);
+  });
+
+  it('validates the opt-in and combines loudness with the bounded audio filter', () => {
+    expect(freezeManifest({ ...manifest, audioNormalization: 'ebu-r128',
+      audio: { codec: 'aac', sampleRate: 48000, channels: 2, bitrate: 128000 } }).audioNormalization).toBe('ebu-r128');
+    expect(() => freezeManifest({ ...manifest, audioNormalization: 'invalid' } as never)).toThrow(/normalization/);
+    expect(() => freezeManifest({ ...manifest, audioNormalization: 'ebu-r128' })).toThrow(/sample rate/);
+    expect(() => freezeManifest({ ...manifest, audioNormalization: 'ebu-r128',
+      audio: { codec: 'aac', sampleRate: 12345, channels: 2, bitrate: 128000 } })).toThrow(/sample rate/);
+    const plain = browserRemuxArgs('in.mp4', 'out.mp4', 30, 30, false);
+    const normalized = browserRemuxArgs('in.mp4', 'out.mp4', 30, 30, false, undefined, 'ebu-r128');
+    expect(plain[plain.indexOf('-af') + 1]).toBe('asetpts=PTS-STARTPTS,apad');
+    expect(normalized.filter((arg) => arg === '-af')).toHaveLength(1);
+    expect(normalized[normalized.indexOf('-af') + 1]).toBe('asetpts=PTS-STARTPTS,atrim=duration=1.000000,loudnorm=I=-23:TP=-1:LRA=7,aresample=48000,apad');
+  });
+
+  it('measures normalized AAC from the real async Worker remux', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'joy-loudness-fixture-'));
+    const input = join(directory, 'input.mp4');
+    const output = join(directory, 'output.mp4');
+    try {
+      const source = spawnSync('ffmpeg', ['-y', '-f', 'lavfi', '-i', 'color=size=64x36:rate=30:duration=4',
+        '-f', 'lavfi', '-i', 'sine=frequency=1000:sample_rate=48000:duration=4',
+        '-af', 'volume=0.1', '-c:v', 'libx264', '-c:a', 'aac', '-shortest', input], { encoding: 'utf8' });
+      expect(source.status, source.stderr).toBe(0);
+      const probe = await remuxBrowserMp4Async(input, output, 30, 120, { audioNormalization: 'ebu-r128', audioSampleRate: 48000 });
+      expect(probe).toMatchObject({ videoCodec: 'h264', audioCodec: 'aac' });
+      const rate = spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'a:0', '-show_entries',
+        'stream=sample_rate', '-of', 'default=noprint_wrappers=1:nokey=1', output], { encoding: 'utf8' });
+      expect(rate.status, rate.stderr).toBe(0);
+      expect(rate.stdout.trim()).toBe('48000');
+      const measurement = spawnSync('ffmpeg', ['-i', output, '-filter_complex', 'ebur128=peak=true', '-f', 'null', '-'], { encoding: 'utf8' });
+      expect(measurement.status, measurement.stderr).toBe(0);
+      const values = [...measurement.stderr.matchAll(/\bI:\s*(-?\d+(?:\.\d+)?)\s+LUFS/g)];
+      const lufs = Number(values.at(-1)?.[1]);
+      expect(lufs).toBeGreaterThan(-24.5);
+      expect(lufs).toBeLessThan(-21.5);
+      console.info(`Decoded AAC integrated loudness: ${lufs} LUFS`);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('uses a valid H.264 target bitrate and falls back to CRF for invalid values', () => {
+    const args = browserRemuxArgs('in.mp4', 'out.mp4', 30, 3, false, 8_000_000);
+    expect(args.slice(args.indexOf('-b:v'), args.indexOf('-b:v') + 2)).toEqual([
+      '-b:v',
+      '8000000',
+    ]);
+    expect(args).not.toContain('-crf');
+    for (const bitrate of [undefined, 0, -1, 1.5, Number.NaN, 300_000_001]) {
+      const fallback = browserRemuxArgs('in.mp4', 'out.mp4', 30, 3, false, bitrate);
+      expect(fallback).not.toContain('-b:v');
+      expect(fallback.slice(fallback.indexOf('-crf'), fallback.indexOf('-crf') + 2)).toEqual([
+        '-crf',
+        String(EXPORT_FINAL_ENCODE.crf),
+      ]);
+    }
+  });
+
+  it('encodes and verifies exact HEVC/AAC frames without accepting the wrong codec', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'joy-hevc-fixture-'));
+    const input = join(directory, 'input.mp4');
+    const output = join(directory, 'output.mp4');
+    try {
+      renderFixture({ ...manifest, width: 64, height: 64, durationUs: 1_000_000 }, input);
+      const result = await remuxBrowserMp4Async(input, output, 30, 30, { videoCodec: 'hevc' });
+      expect(result).toMatchObject({ videoCodec: 'hevc', audioCodec: 'aac' });
+      expect(() => verifyExport(output)).toThrow(/h264\/aac/);
+      expect(() => verifyExportAgainstManifest(input, { ...manifest, width: 64, height: 64,
+        durationUs: 1_000_000, videoCodec: 'hevc' })).toThrow(/hevc\/aac/);
+      expect(() => verifyExportAgainstManifest(output, { ...manifest, width: 64, height: 64,
+        durationUs: 1_000_000, videoCodec: 'h264' })).toThrow(/h264\/aac/);
+      const probe = spawnSync('ffprobe', ['-v', 'error', '-count_frames', '-select_streams', 'v:0',
+        '-show_entries', 'stream=codec_name,codec_tag_string,profile,pix_fmt,nb_read_frames', '-of', 'json', output], { encoding: 'utf8' });
+      expect(probe.status, probe.stderr).toBe(0);
+      expect(JSON.parse(probe.stdout).streams[0]).toMatchObject({ codec_name: 'hevc', codec_tag_string: 'hvc1', profile: 'Main', pix_fmt: 'yuv420p', nb_read_frames: '30' });
+      const decode = spawnSync('ffmpeg', ['-v', 'error', '-i', output, '-f', 'null', '-'], { encoding: 'utf8' });
+      expect(decode.status, decode.stderr).toBe(0);
+    } finally { rmSync(directory, { recursive: true, force: true }); }
+  }, 60_000);
+
+  it.each([2_000_000, undefined])('encodes and verifies exact VP9/AAC frames with bitrate %s', async (videoBitrate) => {
+    const directory = mkdtempSync(join(tmpdir(), 'joy-vp9-fixture-'));
+    const input = join(directory, 'input.mp4');
+    const output = join(directory, 'output.mp4');
+    try {
+      renderFixture({ ...manifest, width: 64, height: 64, durationUs: 1_000_000 }, input);
+      const result = await remuxBrowserMp4Async(input, output, 30, 30,
+        { videoCodec: 'vp9', ...(videoBitrate === undefined ? {} : { videoBitrate }) });
+      expect(result).toMatchObject({ videoCodec: 'vp9', audioCodec: 'aac' });
+      expect(() => verifyExport(output)).toThrow(/h264\/aac/);
+      const probe = spawnSync('ffprobe', ['-v', 'error', '-count_frames', '-select_streams', 'v:0',
+        '-show_entries', 'stream=codec_name,codec_tag_string,profile,pix_fmt,nb_read_frames', '-of', 'json', output], { encoding: 'utf8' });
+      expect(probe.status, probe.stderr).toBe(0);
+      expect(JSON.parse(probe.stdout).streams[0]).toMatchObject({ codec_name: 'vp9', codec_tag_string: 'vp09', profile: 'Profile 0', pix_fmt: 'yuv420p', nb_read_frames: '30' });
+      const decode = spawnSync('ffmpeg', ['-v', 'error', '-i', output, '-f', 'null', '-'], { encoding: 'utf8' });
+      expect(decode.status, decode.stderr).toBe(0);
+    } finally { rmSync(directory, { recursive: true, force: true }); }
+  }, 60_000);
 
   it('uses the shared final encode settings on both browser remux paths', () => {
     const args = browserRemuxArgs('staged.mp4', 'output.mp4', 30, 30, false);
@@ -181,6 +288,31 @@ describe('deterministic export contract', () => {
     expect(probe.frameRate).toBe(30);
     expect(readdirSync(directory).some((name) => name.includes('.partial.'))).toBe(false);
   });
+
+  it.each(['sync', 'async'] as const)(
+    'preserves the destination when %s remux lacks the required AAC stream',
+    async (mode) => {
+      const directory = mkdtempSync(join(tmpdir(), 'joy-media-remux-invalid-'));
+      try {
+        const source = join(directory, 'source.mp4');
+        const videoOnly = join(directory, 'video-only.mp4');
+        const output = join(directory, 'output.mp4');
+        renderFixture(manifest, source);
+        const strip = spawnSync('ffmpeg', ['-y', '-i', source, '-an', '-c:v', 'copy', videoOnly]);
+        expect(strip.status).toBe(0);
+        writeFileSync(output, 'existing output');
+        if (mode === 'sync') {
+          expect(() => remuxBrowserMp4(videoOnly, output)).toThrow(/missing required/i);
+        } else {
+          await expect(remuxBrowserMp4Async(videoOnly, output)).rejects.toThrow(/missing required/i);
+        }
+        expect(readFileSync(output, 'utf8')).toBe('existing output');
+        expect(readdirSync(directory).some((name) => name.includes('.partial.'))).toBe(false);
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('detects BT.709 limited-range tags on the staged input', () => {
     const directory = mkdtempSync(join(tmpdir(), 'joy-media-color-probe-'));
@@ -418,6 +550,82 @@ describe('deterministic export contract', () => {
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
+  }, 20_000);
+
+  it('retries only NVENC startup failure after removing its partial and never retries cancellation or disk errors', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'joy-nvenc-fallback-'));
+    const input = join(directory, 'input.mp4');
+    const output = join(directory, 'output.mp4');
+    const script = join(directory, 'fake-ffmpeg.mjs');
+    const calls = join(directory, 'calls.txt');
+    renderFixture(manifest, input);
+    const run = (hardwareBody: string, signal?: AbortSignal) => {
+      writeFileSync(script, [
+        "import { appendFileSync, readFileSync, renameSync, writeFileSync } from 'node:fs';",
+        'const args = process.argv.slice(2);',
+        `const calls = ${JSON.stringify(calls)};`,
+        "const hw = args.includes('h264_nvenc');",
+        "appendFileSync(calls, hw ? 'hardware\\n' : 'software\\n');",
+        `if (hw) { writeFileSync(args.at(-1), 'partial'); ${hardwareBody} } else {`,
+        "  if (readFileSync(args.at(-1), 'utf8') !== '') throw new Error('partial survived');",
+        "  writeFileSync(args.at(-1), readFileSync(args[args.indexOf('-i') + 1]));",
+        '}',
+      ].join('\n'));
+      return remuxBrowserMp4Async(input, output, 30, undefined, {
+        ffmpegPath: process.execPath, ffmpegArgsPrefix: [script], h264Encoder: 'nvenc',
+        ...(signal === undefined ? {} : { signal }),
+      });
+    };
+    try {
+      await run("process.stderr.write('[h264_nvenc @ 0x1] Cannot load nvcuda.dll\\n'); process.exit(1);");
+      expect(readFileSync(calls, 'utf8')).toBe('hardware\nsoftware\n');
+      expect(verifyExport(output).videoCodec).toBe('h264');
+      rmSync(output); rmSync(calls);
+      for (const diagnostic of ["[vost#0:0 @ 0x1] Unknown encoder 'h264_nvenc'",
+        "Unknown encoder 'h264_nvenc'", '[h264_nvenc @ 0x1] Cannot load libnvidia-encode.so.1']) {
+        await run(`process.stderr.write(${JSON.stringify(diagnostic + '\n')}); process.exit(1);`);
+        expect(readFileSync(calls, 'utf8')).toBe('hardware\nsoftware\n');
+        rmSync(output); rmSync(calls);
+      }
+      await expect(run("process.stderr.write('[h264_nvenc @ 0x1] Cannot load nvcuda.dll\\nPermission denied\\n'); process.exit(1);"))
+        .rejects.toThrow(/Permission denied/);
+      expect(readFileSync(calls, 'utf8')).toBe('hardware\n');
+      expect(existsSync(output)).toBe(false);
+      rmSync(calls);
+      await expect(run("process.stderr.write('[h264_nvenc @ 0x1] Cannot load nvcuda.dll\\nNo space left on device\\n'); process.exit(1);"))
+        .rejects.toThrow(/No space left on device/);
+      expect(readFileSync(calls, 'utf8')).toBe('hardware\n'); rmSync(calls);
+      await expect(run("process.stderr.write('[h264_nvenc @ 0x1] Provided preset is invalid\\n'); process.exit(1);"))
+        .rejects.toThrow(/Provided preset is invalid/);
+      expect(readFileSync(calls, 'utf8')).toBe('hardware\n'); rmSync(calls);
+      const failure = await run("renameSync(args.at(-1), args.at(-1) + '.owned'); writeFileSync(args.at(-1), 'foreign'); process.stderr.write('[h264_nvenc @ 0x1] Cannot load nvcuda.dll\\n'); process.exit(1);")
+        .catch((error: unknown) => error);
+      expect(failure).toMatchObject({ message: expect.stringContaining('Cannot load nvcuda.dll'),
+        cleanupFailure: { message: 'The temporary render file changed ownership.' } });
+      expect(readFileSync(calls, 'utf8')).toBe('hardware\n');
+      const foreign = readdirSync(directory).find((name) => name.endsWith('.partial.mp4'));
+      expect(foreign).toBeDefined();
+      expect(readFileSync(join(directory, foreign!), 'utf8')).toBe('foreign');
+      rmSync(join(directory, foreign!)); rmSync(join(directory, foreign! + '.owned')); rmSync(calls);
+      const changedController = new AbortController();
+      const changedPending = run("renameSync(args.at(-1), args.at(-1) + '.owned'); writeFileSync(args.at(-1), 'foreign'); setInterval(() => {}, 1000);", changedController.signal);
+      await vi.waitFor(() => expect(readdirSync(directory).some((name) => name.endsWith('.owned'))).toBe(true));
+      changedController.abort();
+      const cancelled = await changedPending.catch((error: unknown) => error);
+      expect(cancelled).toMatchObject({ message: 'canceled',
+        cleanupFailure: { message: 'The temporary render file changed ownership.' } });
+      expect(readFileSync(calls, 'utf8')).toBe('hardware\n');
+      const cancelledForeign = readdirSync(directory).find((name) => name.endsWith('.partial.mp4'))!;
+      expect(readFileSync(join(directory, cancelledForeign), 'utf8')).toBe('foreign');
+      rmSync(join(directory, cancelledForeign)); rmSync(join(directory, cancelledForeign + '.owned')); rmSync(calls);
+      const controller = new AbortController();
+      const pending = run('setInterval(() => {}, 1000);', controller.signal);
+      await vi.waitFor(() => expect(existsSync(calls)).toBe(true));
+      controller.abort();
+      await expect(pending).rejects.toThrow('canceled');
+      expect(readFileSync(calls, 'utf8')).toBe('hardware\n');
+      expect(readdirSync(directory).some((name) => name.includes('.partial.'))).toBe(false);
+    } finally { rmSync(directory, { recursive: true, force: true }); }
   }, 20_000);
   it('names the OS error and keeps it as the cause when ffmpeg cannot be started', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'joy-media-missing-ffmpeg-'));

@@ -168,7 +168,7 @@ describe('provider broker: MiniMax pictures', () => {
     ]);
   });
 
-  it('falls back to the legacy route only when the current route is missing', async () => {
+  it('does not fall back to a different image model when the current route is missing', async () => {
     const { fetch, calls } = scripted([
       { status: 404, body: { error: 'not found' } },
       { status: 200, body: { data: { image_base64: [PNG_BASE64] } } },
@@ -177,11 +177,8 @@ describe('provider broker: MiniMax pictures', () => {
 
     const result = await broker.generateImage({ profileId: 'profile-1', prompt: 'a red square' });
 
-    expect(result).toMatchObject({ ok: true, data: { route: 'legacy', model: 'image-01' } });
-    expect(calls.map((call) => call.url)).toEqual([
-      'https://api.minimax.io/v1/images/generations',
-      'https://api.minimax.io/v1/image_generation',
-    ]);
+    expect(result).toMatchObject({ ok: false, code: 'GENERATION_REJECTED' });
+    expect(calls.map((call) => call.url)).toEqual(['https://api.minimax.io/v1/images/generations']);
   });
 
   it('does not fall back on a refused key: the refusal is typed and nothing else is sent', async () => {
@@ -283,7 +280,7 @@ describe('provider broker: MiniMax video jobs', () => {
     ]);
   });
 
-  it('starts on the legacy route when the current one is missing, and sends no cancel for it', async () => {
+  it('does not fall back to a different video model when the current route is missing', async () => {
     const { fetch, calls } = scripted([
       { status: 404, body: {} },
       { status: 200, body: { task_id: 'legacy-1' } },
@@ -291,7 +288,8 @@ describe('provider broker: MiniMax video jobs', () => {
     const broker = await harness('minimax', MINIMAX, fetch);
 
     const started = await broker.startVideo({ profileId: 'profile-1', prompt: 'a slow pan' });
-    expect(started).toEqual({ ok: true, data: { taskId: 'legacy-1', route: 'legacy' } });
+    expect(started).toMatchObject({ ok: false, code: 'GENERATION_REJECTED' });
+    expect(calls).toHaveLength(1);
 
     const cancelled = await broker.cancelVideo({
       profileId: 'profile-1',
@@ -305,7 +303,7 @@ describe('provider broker: MiniMax video jobs', () => {
         message: 'The legacy route has no cancel call. Let the task finish.',
       },
     });
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(1);
   });
 
   it('returns the download link of a finished file, and refuses an unsafe file id', async () => {

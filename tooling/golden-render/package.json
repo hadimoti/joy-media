@@ -17,12 +17,15 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@joy-media/camera-core": "workspace:*",
     "@joy-media/captions-core": "workspace:*",
     "@joy-media/export-core": "workspace:*",
     "@joy-media/html-scene-runtime": "workspace:*",
+    "@joy-media/job-protocol": "workspace:*",
     "@joy-media/project-schema": "workspace:*",
     "@joy-media/render-ir": "workspace:*",
     "@joy-media/renderer-headless": "workspace:*",
-    "@joy-media/renderer-pixi": "workspace:*"
+    "@joy-media/renderer-pixi": "workspace:*",
+    "@joy-media/worker": "workspace:*"
   }
 }

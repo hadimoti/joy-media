@@ -5,11 +5,24 @@ import {
 } from './contracts.js';
 
 const SECRET_KEYS =
-  /^(api[-_]?key|authorization|endpoint|prompt|raw[-_]?request|raw[-_]?response|reasoning|selector|className|headers?)$/i;
+  /^(api[-_]?key|x[-_]?api[-_]?key|access[-_]?token|refresh[-_]?token|bearer[-_]?token|id[-_]?token|oauth[-_]?token|session[-_]?token|client[-_]?secret|signing[-_]?key|private[-_]?key|password|token|secret|credentials?|mcp[-_]?env|cookie|set[-_]?cookie|authorization|proxy[-_]?authorization|endpoint|prompt|raw[-_]?request|raw[-_]?response|reasoning|selector|className|headers?|.*_(?:API[-_]?KEY|AUTH[-_]?TOKEN|ACCESS[-_]?TOKEN|REFRESH[-_]?TOKEN|BEARER[-_]?TOKEN|CLIENT[-_]?SECRET|SECRET|PASSWORD))$/i;
 const CIRCULAR = '[Circular]';
 const OMITTED = '[Omitted]';
 const MAX_DEPTH = 6;
 const MAX_KEYS = 64;
+
+function redactDiagnosticString(value: string): string {
+  const bounded = value.length > 4096 ? `${value.slice(0, 4096)}…` : value;
+  return bounded
+    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/gi, '$1 [Redacted]')
+    .replace(/(https?:\/\/)([^:@/\s]+):([^@/\s]+)@/gi, '$1[Redacted]:[Redacted]@')
+    .replace(
+      /\b((?:x[-_]?api[-_]?key|api[-_]?key|authorization|bearer[-_]?token|access[-_]?token|refresh[-_]?token|client[-_]?secret|password|secret)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;}\]]+)/gi,
+      '$1[Redacted]',
+    )
+    .replace(/\bsk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{8,}\b/g, '[Redacted]')
+    .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{12,}|AIza[A-Za-z0-9_-]{12,}|xox[baprs]-[A-Za-z0-9-]{10,})\b/g, '[Redacted]');
+}
 
 export function redactUnknownValue(value: unknown): unknown {
   const seen = new WeakSet<object>();
@@ -17,13 +30,11 @@ export function redactUnknownValue(value: unknown): unknown {
 }
 
 function project(value: unknown, seen: WeakSet<object>, depth: number): unknown {
-  if (
-    value === null ||
-    typeof value === 'string' ||
-    typeof value === 'number' ||
-    typeof value === 'boolean'
-  ) {
-    return typeof value === 'string' && value.length > 4096 ? `${value.slice(0, 4096)}…` : value;
+  if (typeof value === 'string') {
+    return redactDiagnosticString(value);
+  }
+  if (value === null || typeof value === 'number' || typeof value === 'boolean') {
+    return value;
   }
   if (typeof value === 'bigint') return '[BigInt]';
   if (typeof value === 'function' || typeof value === 'symbol') return `[${typeof value}]`;
@@ -80,6 +91,10 @@ export function classifyJoyAgentError(error: unknown): JoyAgentErrorCode {
     return 'JOY_AGENT_CORS_OR_NETWORK';
   if (normalized.includes('too large') || normalized.includes('oversize'))
     return 'JOY_AGENT_RESPONSE_TOO_LARGE';
+  if (normalized.includes('tool_call_limit_exceeded') || normalized.includes('tool call limit'))
+    return 'TOOL_CALL_LIMIT_EXCEEDED';
+  if (normalized.includes('budget_exhausted') || normalized.includes('budget exhausted'))
+    return 'BUDGET_EXHAUSTED';
   if (normalized.includes('tool')) return 'JOY_AGENT_INVALID_TOOL';
   if (normalized.includes('proposal')) return 'JOY_AGENT_INVALID_PROPOSAL';
   if (normalized.includes('revision')) return 'JOY_AGENT_STALE_REVISION';
@@ -93,6 +108,8 @@ export function toSafeJoyAgentError(error: unknown): JoyAgentSafeError {
     retryable: !(
       [
         'JOY_AGENT_ABORTED',
+        'BUDGET_EXHAUSTED',
+        'TOOL_CALL_LIMIT_EXCEEDED',
         'JOY_AGENT_AUTH_FAILED',
         'JOY_AGENT_BILLING_REQUIRED',
         'JOY_AGENT_INVALID_TOOL',

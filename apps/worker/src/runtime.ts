@@ -1,6 +1,9 @@
 import {
   createReadStream,
+  constants,
+  lstatSync,
   existsSync,
+  linkSync,
   mkdirSync,
   rmSync,
   readFileSync,
@@ -8,6 +11,7 @@ import {
   writeFileSync,
   mkdtempSync,
 } from 'node:fs';
+import { open, type FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
@@ -39,6 +43,7 @@ import {
   type UpscalingAvailability,
 } from './local-upscaling.js';
 import { executeLeasedExportAsync, exportJobPayload } from './export-job.js';
+import { classifyExportDiskSpaceError, isDiskSpaceError } from './disk-space.js';
 import { runMediaQc, type MediaQcReceipt } from './media-qc.js';
 import { verifyExport } from '@joy-media/export-core';
 import type { SpeechConsentRequest } from '@joy-media/job-protocol';
@@ -50,6 +55,11 @@ import {
   type SpeechAvailability,
   type SpeechWorkerDerivative,
 } from './local-speech.js';
+import {
+  readSceneReconstructionDerivative,
+  runSceneReconstructionJob,
+  type SceneReconstructionReceipt,
+} from './scene-reconstruction-runner.js';
 
 export interface DeviceIdentity {
   readonly workerId: string;
@@ -242,6 +252,7 @@ export class WorkerRuntime {
       readonly sources?: LocalAssetSourceRegistry;
       readonly derivativeDirectory?: string;
       readonly gpuPreviewAvailable?: boolean;
+      readonly sceneReconstructionAvailable?: boolean;
       readonly downloadJobAsset?: (
         jobId: string,
         leaseToken: string | undefined,
@@ -258,6 +269,8 @@ export class WorkerRuntime {
       capabilities.push('render.export');
     if (this.tools.ffmpeg && this.tools.ffprobe) capabilities.push('media.qc');
     if (this.options.gpuPreviewAvailable === true) capabilities.push('render.preview.gpu');
+    if (this.options.sceneReconstructionAvailable === true)
+      capabilities.push('scene.reconstructFromImage');
     if (this.tools.comfy) capabilities.push('image.comfy');
     if (this.tools.ffprobe && this.tools.upscaling?.image?.modelReady === true)
       capabilities.push('upscale.image');
@@ -297,6 +310,18 @@ export class WorkerRuntime {
         readonly model?: string;
         readonly negativePrompt?: string;
         readonly imageAssetId?: string;
+        readonly mode?: 'alpha-logo' | 'product-turntable' | 'rigged-humanoid';
+        readonly imageConsentGranted?: boolean;
+        readonly alphaThreshold?: number;
+        readonly extrusionDepth?: number;
+        readonly bevelSize?: number;
+        readonly maxInputPixels?: number;
+        readonly bevelSegments?: number;
+        readonly depthScale?: number;
+        readonly turntableFrames?: number;
+        readonly turntableDurationSec?: number;
+        readonly cameraElevationDeg?: number;
+        readonly seed?: number;
         readonly fixture?: boolean;
         readonly schemaVersion?: number;
         readonly language?: 'fa-IR' | 'en-US';
@@ -321,6 +346,53 @@ export class WorkerRuntime {
   > {
     if (UNSUPPORTED_PROVIDER_JOB_TYPES.has(job.type)) throw new UnsupportedWorkerJobError(job.type);
     if (job.type === 'fixture.thumbnail') return this.runFixtureThumbnail(job.id, options);
+    if (job.type === 'scene.reconstructFromImage') {
+      if (options.cancelled()) return { state: 'canceled' };
+      const payloadAssetId =
+        typeof job.payload?.imageAssetId === 'string' ? job.payload.imageAssetId : undefined;
+      if (
+        job.assetId !== undefined &&
+        payloadAssetId !== undefined &&
+        job.assetId !== payloadAssetId
+      ) {
+        throw new Error('scene.reconstructFromImage assetId does not match payload.imageAssetId');
+      }
+      const resolvedAssetId = payloadAssetId ?? job.assetId;
+      if (resolvedAssetId === undefined) {
+        throw new Error('scene.reconstructFromImage requires an input image asset');
+      }
+      const registeredSource = this.options.sources?.resolve(resolvedAssetId);
+      if (registeredSource === undefined && this.options.downloadJobAsset === undefined) {
+        throw new Error(`local source unavailable for asset ${resolvedAssetId}`);
+      }
+      const derivativeDirectory =
+        this.options.derivativeDirectory ?? join(getJoyMediaHome(), 'derivatives');
+      const tempDir = mkdtempSync(join(tmpdir(), 'joy-scene-recon-'));
+      this.log.write(`job ${job.id} started (scene.reconstructFromImage)`);
+      try {
+        const sourcePath =
+          registeredSource ?? (await this.stageDownloadedSource(job.id, job.leaseToken, tempDir));
+        const result = await runSceneReconstructionJob({
+          jobId: job.id,
+          assetId: resolvedAssetId,
+          sourcePath,
+          payload: job.payload,
+          derivativeDirectory,
+          cancelled: options.cancelled,
+          progress: options.progress,
+        });
+        this.log.write(`job ${job.id} completed`);
+        return { state: 'completed', result };
+      } catch (error) {
+        if (error instanceof Error && error.message === 'canceled') {
+          this.log.write(`job ${job.id} canceled`);
+          return { state: 'canceled' };
+        }
+        throw error;
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    }
     if (job.type === 'speech.transcribe' || job.type === 'speech.synthesize') {
       if (this.tools.speech === undefined)
         throw new SpeechWorkerError(
@@ -370,7 +442,8 @@ export class WorkerRuntime {
       const payload = exportJobPayload(job.payload);
       const derivativeDirectory =
         this.options.derivativeDirectory ?? join(getJoyMediaHome(), 'derivatives');
-      const tempDir = mkdtempSync(join(tmpdir(), `joy-media-export-${job.id}-`));
+      mkdirSync(derivativeDirectory, { recursive: true });
+      const tempDir = mkdtempSync(join(derivativeDirectory, '.joy-render-export-'));
       const sourcePath = join(tempDir, 'source.mp4');
       const outputPath = join(tempDir, 'export.mp4');
       this.log.write(`job ${job.id} started (render.export)`);
@@ -396,18 +469,22 @@ export class WorkerRuntime {
         const { sha256, bytes } = await hashFile(outputPath);
         if (bytes < 1) throw new Error('render.export output is empty');
         const localRef = `export-${job.id}-${sha256.slice(0, 16)}`;
-        mkdirSync(derivativeDirectory, { recursive: true });
         const finalOutput = join(derivativeDirectory, `${localRef}.mp4`);
-        rmSync(finalOutput, { force: true });
-        renameSync(outputPath, finalOutput);
         await options.progress(90);
-        const verified = verifyExport(finalOutput);
+        const verified = verifyExport(outputPath, payload.manifest.videoCodec);
         await options.progress(100);
         if (options.cancelled()) {
-          // Drop the retained derivative too: a canceled job must not leave one behind.
-          rmSync(finalOutput, { force: true });
           this.log.write(`job ${job.id} canceled`);
           return { state: 'canceled' };
+        }
+        // Publish without replacing any existing entry; retain staging until cleanup ownership is safe.
+        try {
+          linkSync(outputPath, finalOutput);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+          if (!(await matchesExistingExport(finalOutput, bytes, sha256, options.cancelled)))
+            throw error;
+          if (options.cancelled()) return { state: 'canceled' };
         }
         this.log.write(`job ${job.id} completed`);
         return {
@@ -431,9 +508,13 @@ export class WorkerRuntime {
           this.log.write(`job ${job.id} canceled`);
           return { state: 'canceled' };
         }
+        if (isDiskSpaceError(error)) {
+          rmSync(tempDir, { recursive: true, force: true });
+          const diskError = classifyExportDiskSpaceError(error);
+          this.log.write(`job ${job.id} failed (ENOSPC)`);
+          throw diskError;
+        }
         throw error;
-      } finally {
-        rmSync(tempDir, { recursive: true, force: true });
       }
     }
     if (job.type === 'media.qc') {
@@ -762,6 +843,10 @@ export class WorkerRuntime {
 
   /** Reads a retained derivative only after re-checking its receipt integrity. */
   readDerivative(result: WorkerDerivativeReceipt): Uint8Array {
+    if (result.kind === 'scene.reconstructFromImage') {
+      const directory = this.options.derivativeDirectory ?? join(getJoyMediaHome(), 'derivatives');
+      return readSceneReconstructionDerivative(directory, result);
+    }
     if (result.kind === 'mask.image' || result.kind === 'mask.video') {
       const directory = this.options.derivativeDirectory ?? join(getJoyMediaHome(), 'derivatives');
       return readMaskDerivative(directory, result);
@@ -816,6 +901,55 @@ export class WorkerRuntime {
   }
 }
 
+/** Accept an existing publication only while its path and opened file retain the same identity. */
+async function matchesExistingExport(
+  path: string,
+  expectedBytes: number,
+  expectedHash: string,
+  cancelled: () => boolean,
+): Promise<boolean> {
+  let file: FileHandle | undefined;
+  try {
+    const before = lstatSync(path, { bigint: true });
+    if (!before.isFile() || before.isSymbolicLink() || before.size !== BigInt(expectedBytes))
+      return false;
+    file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const opened = await file.stat({ bigint: true });
+    const sameFile = (a: typeof before, b: typeof before) =>
+      a.isFile() &&
+      a.dev === b.dev &&
+      a.ino === b.ino &&
+      a.size === b.size &&
+      a.mtimeNs === b.mtimeNs &&
+      a.ctimeNs === b.ctimeNs;
+    if (!sameFile(before, opened)) return false;
+    const hash = createHash('sha256');
+    let bytes = 0;
+    const buffer = Buffer.allocUnsafe(64 * 1024);
+    while (true) {
+      const { bytesRead } = await file.read(buffer, 0, buffer.length, null);
+      if (cancelled()) throw new Error('canceled');
+      if (bytesRead === 0) break;
+      hash.update(buffer.subarray(0, bytesRead));
+      bytes += bytesRead;
+    }
+    if (cancelled()) throw new Error('canceled');
+    const after = lstatSync(path, { bigint: true });
+    return (
+      !after.isSymbolicLink() &&
+      sameFile(opened, await file.stat({ bigint: true })) &&
+      sameFile(opened, after) &&
+      bytes === expectedBytes &&
+      hash.digest('hex') === expectedHash
+    );
+  } catch (error) {
+    if (error instanceof Error && error.message === 'canceled') throw error;
+    return false;
+  } finally {
+    if (file !== undefined) await file.close();
+  }
+}
+
 /** SHA-256 and length of a file, read in pieces so a long export is never held in memory. */
 async function hashFile(
   path: string,
@@ -846,7 +980,10 @@ export type WorkerDerivativeReceipt =
   | MediaQcReceipt
   | MaskWorkerDerivative
   | UpscaleWorkerDerivative
-  | SpeechWorkerDerivative;
+  | SpeechWorkerDerivative
+  | SceneReconstructionReceipt;
+
+export type { SceneReconstructionReceipt };
 
 function modelInventory(
   upscaling: UpscalingAvailability | undefined,

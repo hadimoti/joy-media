@@ -84,6 +84,24 @@ describe('app-menu catalog', () => {
     expect(file?.items.some((item) => item.id === 'file.projects')).toBe(true);
   });
 
+  it('includes Apply CLI edit plan under File', () => {
+    const file = APP_MENU_GROUPS.find((group) => group.id === 'file');
+    expect(file?.items).toContainEqual({
+      id: 'file.applyCliEditPlan',
+      label: 'Apply CLI edit plan…',
+    });
+  });
+
+  it('includes Saved project title under File next to Apply CLI edit plan', () => {
+    const file = APP_MENU_GROUPS.find((group) => group.id === 'file');
+    const ids = file?.items.map((item) => item.id) ?? [];
+    expect(file?.items).toContainEqual({
+      id: 'file.savedProjectTitle',
+      label: 'Saved project title…',
+    });
+    expect(ids.indexOf('file.savedProjectTitle')).toBe(ids.indexOf('file.applyCliEditPlan') + 1);
+  });
+
   it('omits account and sign-out actions from File', () => {
     const file = APP_MENU_GROUPS.find((group) => group.id === 'file');
     expect(file?.items.map((item) => item.id)).not.toContain('file.account');

@@ -254,11 +254,14 @@ export async function startDesktopJobHarness(
       }
       if (channel === 'desktop.asset-library.get-catalog') {
         // The desktop's own reader: a missing catalog is an empty library, not an error.
-        const catalogPath = join(database.getAssetLibraryDirectory(), 'catalog.json');
+        const libraryRoot = database.getAssetLibraryDirectory();
+        const catalogPath = join(libraryRoot, 'catalog.json');
         if (!existsSync(catalogPath)) {
-          return { version: 1, counts: { total: 0, audio: 0, image: 0 }, assets: [] };
+          return { version: 1, counts: { total: 0, audio: 0, image: 0 }, assets: [], libraryRoot };
         }
-        return JSON.parse(readFileSync(catalogPath, 'utf8')) as unknown;
+        const catalog: unknown = JSON.parse(readFileSync(catalogPath, 'utf8'));
+        if (typeof catalog !== 'object' || catalog === null || Array.isArray(catalog)) return catalog;
+        return { ...catalog, libraryRoot };
       }
       if (channel === 'desktop.asset-library.get-settings') {
         return database.getAssetLibraryInfo();

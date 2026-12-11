@@ -932,6 +932,7 @@ export async function runBoundedToolExchange(
      */
     readonly allowedToolNames?: readonly JoyAgentHostToolName[];
     readonly onToolCall?: (name: JoyAgentHostToolName) => void;
+    readonly reserveToolSlots?: (count: number) => void;
     readonly onRepairAttempt?: () => void;
   } = {},
 ): Promise<BrowserToolExchangeOutcome> {
@@ -994,6 +995,7 @@ export async function runBoundedToolExchange(
       type?: unknown;
       function?: { name?: unknown; arguments?: unknown };
     }[];
+    options.reserveToolSlots?.(calls.length);
     for (const call of calls) {
       if (
         !call ||

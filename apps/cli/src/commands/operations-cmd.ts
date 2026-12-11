@@ -1,5 +1,5 @@
 /* global console */
-import { createJoyEditorOperationDescriptor } from '@joy-media/agent-tools';
+import { createJoyEditorOperationDescriptor, listJoyOperationSurfaces } from '@joy-media/agent-tools';
 import type { CliFlags } from '../cli.js';
 import { emitStructuredCliValue } from '../utils/logger.js';
 import { CommandFailure, emitJson, reportFailure, usageFailure } from '../utils/project-loader.js';
@@ -35,6 +35,9 @@ export async function handleOperationsCommand(args: string[], flags: CliFlags): 
   for (const surface of descriptor.readOnlyCli) {
     console.log(`  ${surface.id}: ${surface.example}`);
   }
+  console.log('Desktop routes for prepared CLI plans:');
+  for (const row of listJoyOperationSurfaces())
+    if (row.desktop !== undefined) console.log(`  ${row.id}  ${row.desktop}`);
   return 0;
 }
 
@@ -59,6 +62,7 @@ export function handleCapabilityCommand(args: string[], flags: CliFlags): number
           nativeOnlyCli: descriptor.nativeOnlyCli,
           readOnlyCli: descriptor.readOnlyCli,
           deliveryCli: descriptor.deliveryCli,
+          surfaces: listJoyOperationSurfaces(),
         });
       } else {
         for (const { id, description, availability } of operations) {

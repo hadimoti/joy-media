@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { MAX_RECOVERY_CHUNK_BYTES, RECOVERY_TOKEN, type FolderRecoveryRequest } from '../store/project-folder-recovery.js';
-import { realpath as realpathCallback, type BigIntStats } from 'node:fs';
-import { access, open, opendir, stat, type FileHandle } from 'node:fs/promises';
+import { constants, realpath as realpathCallback, type BigIntStats } from 'node:fs';
+import { access, lstat, open, opendir, stat, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import {
   resolveDroppedPath,
@@ -15,7 +15,11 @@ import {
   MAX_ORIGINAL_CHUNK_BYTES,
   type LocalOriginalWriter,
 } from './local-originals.js';
-import type { AssetLibraryPort } from '../store/asset-library.js';
+import {
+  resolveLibraryFolderSource,
+  type AssetLibraryPort,
+  type AssetLibraryRootBinding,
+} from '../store/asset-library.js';
 import type {
   LocalAsset,
   LocalAssetRegistration,
@@ -33,9 +37,25 @@ export interface DroppedMediaTicket extends OpaqueFileRef {
   readonly sourceIndex: number;
 }
 
+export type DroppedMediaRejectedReason =
+  | 'unsupported-type'
+  | 'empty-file'
+  | 'too-large'
+  | 'directory'
+  | 'unsafe-path'
+  | 'unreadable'
+  | 'invalid-input';
+
+export interface DroppedMediaRejectedItem {
+  readonly displayName: string;
+  readonly reason: DroppedMediaRejectedReason;
+  readonly message: string;
+}
+
 export interface DroppedFileBatch {
   readonly tickets: readonly DroppedMediaTicket[];
   readonly skippedMessage?: string;
+  readonly rejectedItems?: readonly DroppedMediaRejectedItem[];
   /** Dropped directories are expanded into immediate files only. */
   readonly folderDepth: 1;
   readonly folderCount: number;
@@ -72,6 +92,7 @@ export interface FolderTicketTarget {
 
 export interface DroppedMediaImportService {
   prepareDroppedPaths(value: unknown): Promise<DroppedFileBatch>;
+  prepareLibraryFolderSource(binding: AssetLibraryRootBinding, id: string, projectId: string): Promise<DroppedMediaTicket>;
   importTicket(ticketId: string, descriptor?: unknown, folder?:FolderTicketTarget): Promise<DroppedMediaResult>;
   cancelFolderImports(projectId?:string):void;
   cancel(ticketId: string): Promise<{ readonly ok: boolean }>;
@@ -95,6 +116,7 @@ interface DroppedMediaImportDeps {
     open(filePath: string, flags: 'r'): Promise<FileHandle>;
     opendir(directory: string): Promise<DroppedDirectoryHandle>;
     stat(filePath: string): Promise<BigIntStats>;
+    lstat?(filePath: string): Promise<BigIntStats>;
     realpathNative(filePath: string): Promise<string>;
   };
   readonly readChunks?: (
@@ -243,11 +265,18 @@ async function stillMatchesOpenedFile(
     }
     if (!hasUsableFileIdentity) return true;
 
-    const [currentPathInfo, pathStillResolvesToTarget] = await Promise.all([
+    const [currentPathInfo, pathStillResolvesToTarget, lstatSafe] = await Promise.all([
       fileSystem.stat(validatedPath),
       sameCanonicalRealPath(sourcePath, validatedPath, fileSystem.realpathNative),
+      fileSystem.lstat === undefined
+        ? Promise.resolve(true)
+        : fileSystem.lstat(validatedPath).then(
+            (info) => info.isFile() && !info.isSymbolicLink(),
+            () => false,
+          ),
     ]);
     return (
+      lstatSafe &&
       currentPathInfo.isFile() &&
       pathStillResolvesToTarget &&
       sameFileVersion(initialPathInfo, initialHandleInfo) &&
@@ -265,13 +294,65 @@ async function defaultFileExists(filePath: string): Promise<boolean> {
   );
 }
 
+async function verifyStoredCopyDigest(
+  filePath: string,
+  expectedBytes: number,
+  expectedSha256: string,
+): Promise<boolean> {
+  let handle: FileHandle | undefined;
+  try {
+    const info = await lstat(filePath, { bigint: true });
+    if (!info.isFile() || info.isSymbolicLink() || info.size !== BigInt(expectedBytes)) {
+      return false;
+    }
+    handle = await open(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const openedInfo = await handle.stat({ bigint: true });
+    if (!openedInfo.isFile() || openedInfo.size !== BigInt(expectedBytes)) {
+      return false;
+    }
+    const hash = createHash('sha256');
+    let readBytes = 0;
+    for await (const chunk of handle.createReadStream({ autoClose: false })) {
+      readBytes += (chunk as Uint8Array).byteLength;
+      if (readBytes > expectedBytes) return false;
+      hash.update(chunk as Uint8Array);
+    }
+    return readBytes === expectedBytes && hash.digest('hex') === expectedSha256;
+  } catch {
+    return false;
+  } finally {
+    await handle?.close().catch(() => undefined);
+  }
+}
+
+function sliceUtf16Safe(value: string, maxUnits: number): string {
+  if (value.length <= maxUnits) return value;
+  const last = value.charCodeAt(maxUnits - 1);
+  if (last >= 0xd800 && last <= 0xdbff) return value.slice(0, maxUnits - 1);
+  return value.slice(0, maxUnits);
+}
+
+function stripControlChars(value: string): string {
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code > 0x1f && code !== 0x7f) out += value[i];
+  }
+  return out;
+}
+
 function safeName(value: string): string {
-  return path.basename(value.replaceAll('\0', '')).slice(0, 255) || 'unnamed file';
+  const cleaned = stripControlChars(value.normalize('NFC'));
+  const base = cleaned.split(/[\\/]/).pop() ?? '';
+  if (base === '' || base === '.' || base === '..') return 'unnamed file';
+  return sliceUtf16Safe(base, 255) || 'unnamed file';
 }
 
 function mediaType(filePath: string): string | undefined {
   const extension = path.extname(filePath).slice(1).toLowerCase();
-  return MEDIA_TYPE_BY_EXTENSION[extension];
+  return Object.hasOwn(MEDIA_TYPE_BY_EXTENSION, extension)
+    ? MEDIA_TYPE_BY_EXTENSION[extension]
+    : undefined;
 }
 
 function mediaKind(mimeType: string): 'video' | 'audio' | 'image' {
@@ -322,21 +403,32 @@ export function createDroppedMediaImportService(
 ): DroppedMediaImportService {
   const resolvePath = deps.resolveDroppedPath ?? resolveDroppedPath;
   const fileSystem = deps.fileSystem ?? {
-    open,
+    open: (filePath: string, _flags: 'r') =>
+      open(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)),
     opendir,
     stat: (filePath: string) => stat(filePath, { bigint: true }),
+    lstat: (filePath: string) => lstat(filePath, { bigint: true }),
     realpathNative: nativeRealpath,
   };
   const readChunks = deps.readChunks ?? defaultReadChunks;
   const fileExists = deps.fileExists ?? defaultFileExists;
+  const verifyExistingStoredCopy =
+    deps.fileExists === undefined
+      ? (storedPath: string, bytes: number, sha256: string) =>
+          verifyStoredCopyDigest(storedPath, bytes, sha256)
+      : (storedPath: string) => fileExists(storedPath);
   const active = new Map<string, AbortController>();
   const folderActive = new Map<string,string>();
+  let folderGeneration = 0;
+  const projectGenerations = new Map<string, number>();
   const pendingTickets = new Map<
     string,
     {
       readonly timer: ReturnType<typeof setTimeout>;
       readonly displayName: string;
       readonly mimeType: string;
+      readonly librarySource?: Awaited<ReturnType<typeof resolveLibraryFolderSource>>;
+      readonly libraryProjectId?: string;
     }
   >();
   const assetQueues = new Map<string, Promise<void>>();
@@ -345,19 +437,27 @@ export function createDroppedMediaImportService(
     if (pending === undefined) return;
     clearTimeout(pending.timer);
     pendingTickets.delete(ticketId);
-    deps.fileRegistry.revoke({
-      kind: 'local-file',
-      id: ticketId,
-      displayName: pending.displayName,
-    });
+    if (pending.librarySource === undefined) {
+      deps.fileRegistry.revoke({
+        kind: 'local-file',
+        id: ticketId,
+        displayName: pending.displayName,
+      });
+    }
   };
-  const rememberTicket = (ticket: DroppedMediaTicket): void => {
+  const rememberTicket = (
+    ticket: DroppedMediaTicket,
+    librarySource?: Awaited<ReturnType<typeof resolveLibraryFolderSource>>,
+    libraryProjectId?: string,
+  ): void => {
     const timer = setTimeout(() => revokePendingTicket(ticket.id), DROPPED_TICKET_TTL_MS);
     timer.unref?.();
     pendingTickets.set(ticket.id, {
       timer,
       displayName: ticket.displayName,
       mimeType: ticket.mimeType,
+      ...(librarySource === undefined ? {} : { librarySource }),
+      ...(libraryProjectId === undefined ? {} : { libraryProjectId }),
     });
   };
   const reportProgress = (progress: DroppedMediaProgress): void => {
@@ -391,39 +491,95 @@ export function createDroppedMediaImportService(
     source: DroppedPathSource,
     tickets: DroppedMediaTicket[],
     skippedNames: string[],
+    rejectedItems: DroppedMediaRejectedItem[],
   ): Promise<void> => {
+    const displayName = safeName(fallbackName);
+    const reject = (reason: DroppedMediaRejectedReason, message: string): void => {
+      skippedNames.push(displayName);
+      rejectedItems.push({ displayName, reason, message });
+    };
     let resolved: ResolvedDroppedPath;
     try {
       resolved = await resolvePath(filePath, source);
-    } catch {
-      skippedNames.push(safeName(fallbackName));
+    } catch (error) {
+      const text = error instanceof Error ? error.message.toLowerCase() : '';
+      const reason: DroppedMediaRejectedReason =
+        text.includes('symlink') || text.includes('junction') || text.includes('supported local path')
+          ? 'unsafe-path'
+          : 'unreadable';
+      reject(
+        reason,
+        reason === 'unsafe-path'
+          ? 'Item points outside a safe local path or crosses a restricted link.'
+          : 'Item could not be read.',
+      );
       return;
     }
     if (resolved.kind !== 'file') {
-      skippedNames.push(safeName(fallbackName));
+      reject('directory', 'Nested directories are not attached directly.');
       return;
     }
-    const mimeType = mediaType(fallbackName) ?? mediaType(resolved.path);
+    if (fileSystem.lstat !== undefined) {
+      try {
+        const entryInfo = await fileSystem.lstat(resolved.path);
+        if (!entryInfo.isFile() || entryInfo.isSymbolicLink()) {
+          reject('unsafe-path', 'Item is not a regular local file.');
+          return;
+        }
+      } catch {
+        reject('unreadable', 'Item could not be read.');
+        return;
+      }
+    }
+    const mimeType = mediaType(resolved.path);
     if (mimeType === undefined) {
-      skippedNames.push(safeName(fallbackName));
+      reject('unsupported-type', 'Unsupported media file extension.');
+      return;
+    }
+    if (resolved.size < 1) {
+      reject('empty-file', 'Selected media file is empty.');
+      return;
+    }
+    if (resolved.size > MAX_LOCAL_ORIGINAL_BYTES) {
+      reject('too-large', 'Selected media file exceeds the maximum allowed size.');
       return;
     }
     try {
-      const ref = deps.fileRegistry.registerSelection(resolved.path, fallbackName);
+      const ref = deps.fileRegistry.registerSelection(resolved.path, displayName);
       const ticket = { ...ref, mediaKind: mediaKind(mimeType), mimeType, sourceIndex };
       rememberTicket(ticket);
       tickets.push(ticket);
     } catch {
-      skippedNames.push(safeName(fallbackName));
+      reject('invalid-input', 'Item could not be registered for import.');
     }
   };
 
   return {
+    async prepareLibraryFolderSource(binding, id, projectId) {
+      const generation = folderGeneration;
+      const projectGeneration = projectGenerations.get(projectId) ?? 0;
+      const source = await resolveLibraryFolderSource(binding, id);
+      if (!(await source.valid()) || generation !== folderGeneration ||
+          projectGeneration !== (projectGenerations.get(projectId) ?? 0))
+        throw new Error('Library import authority changed.');
+      const ticket: DroppedMediaTicket = {
+        kind: 'local-file',
+        id: `library-${randomBytes(16).toString('hex')}`,
+        displayName: source.displayName,
+        mediaKind: source.kind,
+        mimeType: source.mimeType,
+        sourceIndex: 0,
+      };
+      rememberTicket(ticket, source, projectId);
+      return ticket;
+    },
+
     async prepareDroppedPaths(value) {
       const allInputs = Array.isArray(value) ? value : [];
       const inputs = allInputs.slice(0, MAX_DROPPED_ITEMS);
       const tickets: DroppedMediaTicket[] = [];
       const skippedNames: string[] = [];
+      const rejectedItems: DroppedMediaRejectedItem[] = [];
       let skippedFolderLimitEntries = 0;
       let skippedBatchLimitEntries = 0;
       let skippedBatchLimitRoots = 0;
@@ -431,8 +587,24 @@ export function createDroppedMediaImportService(
       let batchEntryCount = 0;
       let folderCount = 0;
       for (let index = 0; index < inputs.length; index += 1) {
-        const input = parseInput(inputs[index]);
-        if (input === undefined) continue;
+        const rawItem = inputs[index];
+        const input = parseInput(rawItem);
+        if (input === undefined) {
+          if (
+            typeof rawItem === 'object' &&
+            rawItem !== null &&
+            typeof (rawItem as Record<string, unknown>)['name'] === 'string'
+          ) {
+            const displayName = safeName((rawItem as Record<string, unknown>)['name'] as string);
+            skippedNames.push(displayName);
+            rejectedItems.push({
+              displayName,
+              reason: 'invalid-input',
+              message: 'Dropped item does not have a valid local file path.',
+            });
+          }
+          continue;
+        }
         if (batchEntryCount >= MAX_DROPPED_BATCH_ENTRIES) {
           skippedBatchLimitRoots += 1;
           continue;
@@ -441,8 +613,21 @@ export function createDroppedMediaImportService(
         let resolved: ResolvedDroppedPath;
         try {
           resolved = await resolvePath(input.path, 'direct');
-        } catch {
+        } catch (error) {
+          const text = error instanceof Error ? error.message.toLowerCase() : '';
+          const reason: DroppedMediaRejectedReason =
+            text.includes('symlink') || text.includes('junction') || text.includes('supported local path')
+              ? 'unsafe-path'
+              : 'unreadable';
           skippedNames.push(input.name);
+          rejectedItems.push({
+            displayName: input.name,
+            reason,
+            message:
+              reason === 'unsafe-path'
+                ? 'Item points outside a safe local path or crosses a restricted link.'
+                : 'Item could not be read.',
+          });
           continue;
         }
         if (resolved.kind === 'directory') {
@@ -452,6 +637,11 @@ export function createDroppedMediaImportService(
             directory = await fileSystem.opendir(resolved.path);
           } catch {
             skippedNames.push(input.name);
+            rejectedItems.push({
+              displayName: input.name,
+              reason: 'unreadable',
+              message: 'Dropped folder could not be opened.',
+            });
             continue;
           }
           let folderEntryCount = 0;
@@ -478,16 +668,30 @@ export function createDroppedMediaImportService(
                 'folder-entry',
                 tickets,
                 skippedNames,
+                rejectedItems,
               );
             }
           } catch {
             skippedNames.push(input.name);
+            rejectedItems.push({
+              displayName: input.name,
+              reason: 'unreadable',
+              message: 'Dropped folder could not be read.',
+            });
           } finally {
             await directory.close().catch(() => undefined);
           }
           continue;
         }
-        await addCandidate(resolved.path, input.name, index, 'registered', tickets, skippedNames);
+        await addCandidate(
+          resolved.path,
+          input.name,
+          index,
+          'registered',
+          tickets,
+          skippedNames,
+          rejectedItems,
+        );
       }
       const skippedMessages: string[] = [];
       if (skippedNames.length > 0) {
@@ -519,6 +723,7 @@ export function createDroppedMediaImportService(
       return {
         tickets,
         ...(skippedMessage === undefined ? {} : { skippedMessage }),
+        ...(rejectedItems.length === 0 ? {} : { rejectedItems }),
         folderDepth: 1,
         folderCount,
       };
@@ -533,14 +738,17 @@ export function createDroppedMediaImportService(
       ) {
         return { ok: false, error: 'Dropped media ticket is invalid' };
       }
+      if (pending.librarySource !== undefined &&
+          (folder === undefined || folder.projectId !== pending.libraryProjectId))
+        return { ok: false, error: 'Library ticket requires its original project folder' };
       clearTimeout(pending.timer);
       pendingTickets.delete(ticketId);
       const ref: OpaqueFileRef = { kind: 'local-file', id: ticketId, displayName: '' };
       let sourcePath: string;
       try {
-        sourcePath = deps.fileRegistry.resolvePath(ref);
+        sourcePath = pending.librarySource?.sourcePath ?? deps.fileRegistry.resolvePath(ref);
       } catch {
-        deps.fileRegistry.revoke(ref);
+        if (pending.librarySource === undefined) deps.fileRegistry.revoke(ref);
         return { ok: false, error: 'Dropped media ticket is invalid' };
       }
       const controller = new AbortController();
@@ -551,12 +759,16 @@ export function createDroppedMediaImportService(
       let originalFinished = false;
       let openedFile: FileHandle | undefined;
       let registeredAssetId: string | undefined;
+      let libraryAttempted = false;
       const uploadId = `dropped-${ticketId}`;
       const addToLibrary = async (id: string) => {
         if (isCancelled(controller.signal)) throw cancellationError();
-        const result = await deps.library?.addAsset(id);
+        if (deps.library === undefined) return undefined;
+        libraryAttempted = true;
+        // Supplying the callback also enables addAsset's physical-root checks. A
+        // published row can be reused by another writer, so do not roll it back.
+        const result = await deps.library.addAsset(id, () => undefined);
         if (isCancelled(controller.signal)) {
-          if (result?.ok) await deps.library?.removeEntry(id).catch(() => undefined);
           throw cancellationError();
         }
         return result;
@@ -567,12 +779,21 @@ export function createDroppedMediaImportService(
         if (info.kind !== 'file' || mimeType === undefined) {
           return { ok: false, error: 'Dropped media ticket is invalid' };
         }
+        if (pending.librarySource !== undefined &&
+            (info.size !== pending.librarySource.bytes || !(await pending.librarySource.valid())))
+          return { ok: false, error: 'Library original changed' };
         if (info.size < 1) return { ok: false, error: 'Selected media file is empty' };
         if (info.size > MAX_LOCAL_ORIGINAL_BYTES) {
           return { ok: false, error: 'The selected media file is too large' };
         }
 
         if (isCancelled(controller.signal)) throw cancellationError();
+        if (fileSystem.lstat !== undefined) {
+          const lstatInfo = await fileSystem.lstat(info.path);
+          if (!lstatInfo.isFile() || lstatInfo.isSymbolicLink()) {
+            return { ok: false, error: 'Dropped media ticket is invalid' };
+          }
+        }
         const validatedPathInfo = await fileSystem.stat(info.path);
         if (!validatedPathInfo.isFile()) {
           return { ok: false, error: 'Dropped media ticket is invalid' };
@@ -616,7 +837,11 @@ export function createDroppedMediaImportService(
           // Reuse the existing opened source and identity/version checks. No new
           // path resolution or global-original publication route is introduced.
           const matches=()=>stillMatchesOpenedFile(fileSystem,openedFile!,sourcePath,info.path,validatedPathInfo,openedInfo,hasUsableFileIdentity);
-          const same=async()=>{if(isCancelled(controller.signal))throw cancellationError();return matches();};
+          const same=async()=>{
+            if(isCancelled(controller.signal))throw cancellationError();
+            const pathMatches = await matches();
+            return pathMatches && (pending.librarySource === undefined || await pending.librarySource.valid());
+          };
           const hash=createHash('sha256');let hashed=0;
           for await(const piece of readChunks(openedFile,controller.signal,openedSize)){
             if(isCancelled(controller.signal))throw cancellationError();
@@ -625,7 +850,11 @@ export function createDroppedMediaImportService(
             reportProgress({ticketId,stage:'hash',ratio:hashed/openedSize});
           }
           if(hashed!==openedSize||!await same())return {ok:false,error:'The selected media file changed during import'};
-          const sha256=hash.digest('hex'),kind=mediaKind(mimeType),displayName=pending.displayName;
+          const sha256=hash.digest('hex'),kind=pending.librarySource?.kind ?? mediaKind(mimeType),displayName=pending.displayName;
+          if (pending.librarySource !== undefined &&
+              (sha256 !== pending.librarySource.sha256 || openedSize !== pending.librarySource.bytes ||
+               !(await pending.librarySource.valid())))
+            return {ok:false,error:'Library original changed'};
           const id='folder-import-'+randomBytes(16).toString('hex');
           const descriptor=safeDescriptor(mimeType,rawDescriptor);
           const obj=(value:unknown):value is Record<string,unknown>=>typeof value==='object'&&value!==null&&!Array.isArray(value);
@@ -750,19 +979,22 @@ export function createDroppedMediaImportService(
             return { ok: false, error: 'Asset ID is already registered with other content' };
           }
 
-          if (existing?.storedPath !== undefined && (await fileExists(existing.storedPath))) {
+          if (
+            existing?.storedPath !== undefined &&
+            (await verifyExistingStoredCopy(existing.storedPath, openedSize, sha256))
+          ) {
             await deps.originals.abortOriginalUpload(uploadId);
             uploadStarted = false;
             if (isCancelled(controller.signal)) throw cancellationError();
             const libraryResult = await addToLibrary(importAssetId);
-            if (isCancelled(controller.signal)) {
-              if (libraryResult?.ok)
-                await deps.library?.removeEntry(importAssetId).catch(() => undefined);
-              throw cancellationError();
-            }
+            if (isCancelled(controller.signal)) throw cancellationError();
             if (libraryResult !== undefined && !libraryResult.ok) {
-              return { ok: false, error: 'The asset library could not be updated' };
+              return {
+                ok: false,
+                error: 'The asset library update could not be confirmed; an asset registration or library entry may remain',
+              };
             }
+            committed = true;
             return {
               ok: true,
               data: {
@@ -793,18 +1025,20 @@ export function createDroppedMediaImportService(
           const finished = await deps.originals.finishOriginalUpload(uploadId, importAssetId);
           if (!finished.ok) {
             if (isCancelled(controller.signal)) throw cancellationError();
-            return { ok: false, error: 'The original could not be stored' };
+            return {
+              ok: false,
+              error: 'The original could not be stored; an asset registration may remain',
+            };
           }
           originalFinished = true;
           if (isCancelled(controller.signal)) throw cancellationError();
           const libraryResult = await addToLibrary(importAssetId);
-          if (isCancelled(controller.signal)) {
-            if (libraryResult?.ok)
-              await deps.library?.removeEntry(importAssetId).catch(() => undefined);
-            throw cancellationError();
-          }
+          if (isCancelled(controller.signal)) throw cancellationError();
           if (libraryResult !== undefined && !libraryResult.ok) {
-            return { ok: false, error: 'The asset library could not be updated' };
+            return {
+              ok: false,
+              error: 'The asset library update could not be confirmed; an asset registration or library entry may remain',
+            };
           }
           deps.originals.commitOriginalUpload(uploadId);
           committed = true;
@@ -822,11 +1056,16 @@ export function createDroppedMediaImportService(
           };
         });
       } catch {
+        const retained = libraryAttempted
+          ? '; an asset registration or library entry may remain'
+          : registeredAssetId !== undefined
+            ? '; an asset registration may remain'
+            : '';
         return {
           ok: false,
-          error: isCancelled(controller.signal)
+          error: (isCancelled(controller.signal)
             ? 'Import cancelled'
-            : 'The selected media file could not be imported',
+            : 'The selected media file could not be imported') + retained,
         };
       } finally {
         await openedFile?.close().catch(() => undefined);
@@ -837,27 +1076,37 @@ export function createDroppedMediaImportService(
             await deps.originals.abortOriginalUpload(uploadId).catch(() => undefined);
           }
         }
-        if (
-          registeredAssetId !== undefined &&
-          !committed &&
-          (!originalFinished || isCancelled(controller.signal))
-        ) {
-          if (isCancelled(controller.signal)) {
-            await deps.library?.removeEntry(registeredAssetId).catch(() => undefined);
-          }
-          deps.assets.remove(registeredAssetId);
-        }
-        deps.fileRegistry.revoke(ref);
+        // Registrations are content-addressed and may already be reused by
+        // another process, including before the library update begins.
+        if (pending.librarySource === undefined) deps.fileRegistry.revoke(ref);
         active.delete(ticketId);
         folderActive.delete(ticketId);
       }
     },
 
-    cancelFolderImports(projectId){for(const [id,scope] of folderActive)if(projectId===undefined||scope===projectId)active.get(id)?.abort();},
+    cancelFolderImports(projectId) {
+      if (projectId === undefined) {
+        folderGeneration += 1;
+        projectGenerations.clear();
+      } else {
+        projectGenerations.set(projectId, (projectGenerations.get(projectId) ?? 0) + 1);
+      }
+      for (const [id, pending] of pendingTickets) {
+        if (pending.librarySource !== undefined &&
+            (projectId === undefined || pending.libraryProjectId === projectId)) revokePendingTicket(id);
+      }
+      for (const [id, scope] of folderActive) {
+        if (projectId === undefined || scope === projectId) active.get(id)?.abort();
+      }
+    },
 
     async cancel(ticketId) {
       const controller = active.get(ticketId);
-      if (controller === undefined) return { ok: false };
+      if (controller === undefined) {
+        if (pendingTickets.get(ticketId)?.librarySource === undefined) return { ok: false };
+        revokePendingTicket(ticketId);
+        return { ok: true };
+      }
       controller.abort();
       return { ok: true };
     },

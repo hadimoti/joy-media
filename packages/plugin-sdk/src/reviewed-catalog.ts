@@ -20,7 +20,7 @@ export class StaticCatalogAuthorization implements CatalogAuthorization {
     return this.grants[actorId]?.includes(permission) === true;
   }
 }
-export type CatalogReleaseState = 'pending' | 'approved' | 'rejected' | 'revoked' | 'quarantined';
+export type CatalogReleaseState = 'pending' | 'approved' | 'rejected' | 'revoked' | 'quarantined' | 'unverified';
 export interface ReviewedRelease {
   readonly publisherId: string;
   readonly pluginId: string;
@@ -29,6 +29,8 @@ export interface ReviewedRelease {
   readonly compatibility: string;
   readonly permissions: readonly string[];
   readonly state: CatalogReleaseState;
+  /** Original state retained when a snapshot cannot be revalidated. */
+  readonly unverifiedOriginalState?: CatalogReleaseState;
   readonly reviewerId?: string;
   readonly reason?: string;
 }
@@ -57,8 +59,12 @@ export class ReviewedCatalog {
   ) {
     for (const publisher of snapshot?.publishers ?? [])
       this.#publishers.set(publisher.id, clone(publisher));
-    for (const release of snapshot?.releases ?? [])
-      this.#releases.set(releaseKey(release), clone(release));
+    for (const release of snapshot?.releases ?? []) {
+      const key = releaseKey(release);
+      // Snapshots contain no signed package bytes, so verification cannot be replayed.
+      this.#releases.set(key, { ...clone(release), state: 'unverified',
+        unverifiedOriginalState: release.unverifiedOriginalState ?? release.state });
+    }
     this.#audit.push(...(snapshot?.audit ?? []).map(clone));
   }
   registerPublisher(actorId: string, publisher: CatalogPublisher): boolean {
@@ -140,7 +146,7 @@ export class ReviewedCatalog {
     return next;
   }
   list(visibleOnly = false): readonly ReviewedRelease[] {
-    const releases = [...this.#releases.values()];
+    const releases = [...this.#releases.values()].map(clone);
     return visibleOnly ? releases.filter((release) => release.state === 'approved') : releases;
   }
   audit(): readonly CatalogAuditRecord[] {

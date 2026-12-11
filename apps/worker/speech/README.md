@@ -23,7 +23,11 @@ The Worker probes imports without loading model weights.
 Other settings are `JOY_MEDIA_SPEECH_RUNNER_DIR` (defaults to this folder),
 `JOY_MEDIA_SPEECH_FFMPEG`, `JOY_MEDIA_SPEECH_STT_MODEL_PATH`,
 `JOY_MEDIA_SPEECH_KOKORO_MODEL_PATH`, `JOY_MEDIA_SPEECH_CHATTERBOX_EN_MODEL_PATH`,
-and `JOY_MEDIA_SPEECH_CHATTERBOX_FA_MODEL_PATH`. The older
+`JOY_MEDIA_SPEECH_CHATTERBOX_FA_MODEL_PATH`, and optionally
+`JOY_MEDIA_SPEECH_SUPERVISOR_PYTHON`. This optional absolute local Python path
+owns the protected scratch and child-process guards; it does not replace the
+STT/TTS Python that runs model code. When unset, the existing STT/TTS interpreter
+continues to own those guards. The older
 `JOY_MEDIA_SPEECH_SCRIPT_DIR` remains a runner-directory alias. The optional
 `JOY_MEDIA_SPEECH_CHATTERBOX_SCRIPT` overrides the Chatterbox runner for both
 models.
@@ -71,6 +75,14 @@ private request JSON. The runner searches `basePath` first, then sibling folders
 The Persian model is assembled locally from `VoiceEncoder`, `S3Gen`, the
 multilingual `T3` checkpoint, and `MTLTokenizer`; no hub loader is used.
 
+For offline Persian synthesis, prepopulate the Chatterbox environment's
+`spacy_pkuseg` tokenizer cache before starting the Worker. Set `PKUSEG_HOME` to
+the local directory containing `spacy_ontonotes.zip` and the extracted
+`spacy_ontonotes/` directory with `features.msgpack` and `weights.npz`. Match
+the archive SHA-256 pinned by the installed `spacy_pkuseg` version. With an
+empty cache, that dependency can attempt a download and offline synthesis
+will fail.
+
 The Persian request requires a staged reference WAV and `nonCommercial: true`.
 The Worker sets that flag only after personal non-commercial consent. Synthesis
 uses exaggeration `0.45`, seed `7`, and `auto_ezafe` off. Output is mono PCM16
@@ -90,11 +102,28 @@ include `basePath`; it is not needed if the English base is beside the model.
 The runner writes `voice.wav` and `timings.json`, then emits bounded JSON
 progress lines. Logs never include request text or paths.
 
-## Persian attribution and license
+## Persian checkpoint provenance and product use
 
-Chatterbox Persian Expressive by Ramin Mahmoodi, CC-BY-NC-4.0, non-commercial
-use only; credit the author. Do not use this model for commercial purposes.
+Historical attribution for Chatterbox Persian Expressive is Ramin Mahmoodi. The
+status retains `historicalLicense: CC-BY-NC-4.0` and
+`knownUsageRestriction: non-commercial-only` as historical and product-policy
+metadata. Its byte-bound `checkpointLicense: MIT` is separate and applies only
+to the exact checkpoint identified below.
 
-The general Chatterbox English, Kokoro, and Whisper components have separate
-licenses. Check those licenses and the terms for each model before distributing
-their files or using them in a product.
+The upstream MIT notice at revision
+`db2ce3243b6e93af0b3e44bda1287cb530731a24` applies to the exact
+`t3_fa_expressive.safetensors` checkpoint only when it is 2,143,989,752 bytes
+and has SHA-256
+`6afe503b1b1202633ecaa3bc931358c26769d3532775cd4df1020ff014e53847`.
+The explicit `speech status` command streams the selected checkpoint and reports
+`MIT` only after both its digest and file identity remain unchanged through the
+read. Missing, unconfigured, mismatched, changed, or unreadable files do not
+receive that label. This check does not license or verify companion files,
+tokenizers, English base weights, Python packages, or other model components;
+their terms still need separate review. Retain the upstream MIT notice when
+redistributing the matching checkpoint.
+
+JOY Media's Persian speech feature remains consent-gated and personal
+non-commercial under the existing product policy. The upstream checkpoint
+license does not change those product-use gates. English Chatterbox, Kokoro,
+and Whisper have separate licenses that must be reviewed independently.

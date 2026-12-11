@@ -97,7 +97,7 @@ describe('AgentObservationConsent', () => {
     );
     expect(rendered.querySelector('a')?.getAttribute('href')).toBe('https://openrouter.ai/privacy');
     expect(rendered.textContent).toContain(
-      'This Joy Code request already sent project ids, asset names, counts and media observation details to your configured provider. Allow adds only the listed image samples.',
+      'This Joy Code request already sent project ids, asset names, counts and media observation details to your configured provider. Allow adds only the listed evidence samples.',
     );
     expect(rendered.textContent).toContain(
       'Your provider may charge for or retain request logs under its own policy.',
@@ -164,6 +164,20 @@ describe('AgentObservationConsent', () => {
     expect(onApprove).not.toHaveBeenCalled();
     expect(onNarrow).toHaveBeenCalledTimes(1);
     expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('describes only the scoped evidence for a synthetic audio and transcript review', () => {
+    const markup = renderToStaticMarkup(
+      <AgentObservationConsent
+        {...props({
+          scope: { ...scope, modalities: ['audio', 'transcript'] },
+        })}
+      />,
+    );
+
+    expect(markup).toContain('Allow adds only the listed evidence samples.');
+    expect(markup).not.toContain('Allow adds only the listed image samples.');
+    expect(markup).toContain('Audio, Transcript excerpts');
   });
 
   it('uses safe RTL and narrow classes without exposing a policy link that is not a policy page', () => {

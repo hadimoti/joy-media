@@ -2,7 +2,7 @@ import * as readline from 'node:readline/promises';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createJoyEditorOperationDescriptor } from '@joy-media/agent-tools';
+import { listJoyPreparedCliOperations } from '@joy-media/agent-tools';
 import { listTransitionShaders, LEGACY_TRANSITION_ALIASES } from '@joy-media/transition-shaders';
 import {
   speechStatusFromEnvironment,
@@ -129,16 +129,7 @@ export async function handleStudioCommand(
   }
 
   const database = flags.sqlitePath ?? getDefaultSqlitePath({ provision: false });
-  const contract = createJoyEditorOperationDescriptor();
-  const preparedOperations = [...contract.operations, ...contract.nativeOnlyCli].flatMap(
-    ({ id, preparedCli }) => {
-      if (!preparedCli) return [];
-      const usage = preparedCli.prepare
-        .slice(`joy-media edit prepare ${id} `.length)
-        .replace(/ --project <catalog-id> --json$/u, '');
-      return [{ id, usage }];
-    },
-  );
+  const preparedOperations = listJoyPreparedCliOperations();
   const rl = readline.createInterface({
     input: io.input,
     output: io.output,
@@ -269,7 +260,7 @@ export async function handleStudioCommand(
         continue;
       }
       if (action === 'speech status') {
-        for (const line of speechStatusSummaryLines(speechStatusFromEnvironment(process.env)))
+        for (const line of speechStatusSummaryLines(await speechStatusFromEnvironment(process.env)))
           say(line);
         continue;
       }

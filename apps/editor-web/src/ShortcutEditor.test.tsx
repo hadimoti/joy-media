@@ -16,15 +16,10 @@ it('captures a binding, reports a conflict, and resets it using the dialog contr
     return <ShortcutEditor overrides={overrides} onChange={setOverrides} />;
   }
   await act(async () => root.render(<Fixture />));
-  const change = host.querySelector<HTMLButtonElement>(
-    '[aria-label="Change Split clip shortcut"]',
-  )!;
-  const press = async (key: string, ctrlKey = false) =>
-    act(async () => {
-      change.dispatchEvent(
-        new KeyboardEvent('keydown', { key, ctrlKey, bubbles: true, cancelable: true }),
-      );
-    });
+  const change = host.querySelector<HTMLButtonElement>('[aria-label="Change Split clip shortcut"]')!;
+  const press = async (key: string, ctrlKey = false) => act(async () => {
+    change.dispatchEvent(new KeyboardEvent('keydown', { key, ctrlKey, bubbles: true, cancelable: true }));
+  });
   await act(async () => change.click());
   await press('z', true);
   expect(host.querySelector('[role="status"]')?.textContent).toContain('Undo');

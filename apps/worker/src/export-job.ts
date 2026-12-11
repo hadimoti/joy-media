@@ -5,7 +5,22 @@ import {
   verifyExportAgainstManifest,
 } from '@joy-media/export-core';
 import type { RenderManifest } from '@joy-media/export-core';
-import { existsSync, rmSync } from 'node:fs';
+import { exportFrameCount } from '@joy-media/job-protocol';
+import { linkSync, mkdtempSync, rmSync, unlinkSync, type statfsSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import {
+  assertExportDiskHeadroom,
+  classifyExportDiskSpaceError,
+  ExportDiskSpaceError,
+  isDiskSpaceError,
+} from './disk-space.js';
+
+export {
+  ExportDiskSpaceError,
+  isDiskSpaceError,
+  classifyExportDiskSpaceError,
+  assertExportDiskHeadroom,
+};
 
 export interface ExportJobPayload {
   readonly schemaVersion: 1;
@@ -41,16 +56,48 @@ export function executeLeasedExport(
   input: LeasedExportInput,
   outputPath: string,
   leaseToken?: string,
+  options: {
+    readonly minFreeBytes?: number;
+    readonly statFs?: typeof statfsSync;
+  } = {},
 ): ExportJobResult {
+  const manifest = freezeManifest(input.payload.manifest);
+  if (options.minFreeBytes !== undefined) {
+    assertExportDiskHeadroom(dirname(outputPath), options.minFreeBytes, options.statFs);
+  }
+  const stagingDir = mkdtempSync(join(dirname(outputPath), '.joy-export-'));
+  const stagedPath = join(stagingDir, 'output.mp4');
+  let linkedOutput = false;
   try {
-    const manifest = freezeManifest(input.payload.manifest);
-    remuxBrowserMp4(input.sourcePath, outputPath, manifest.frameRate, input.payload.frameCount);
-    const probe = verifyExportAgainstManifest(outputPath, manifest);
+    remuxBrowserMp4(
+      input.sourcePath,
+      stagedPath,
+      manifest.frameRate,
+      input.payload.frameCount,
+      manifest.videoBitrate,
+      manifest.audioNormalization,
+      manifest.audio?.sampleRate,
+      manifest.videoCodec,
+      manifest.frameRateRational,
+    );
+    const probe = verifyExportAgainstManifest(stagedPath, manifest);
+    // A hard link creates the destination atomically and fails if any entry already exists.
+    linkSync(stagedPath, outputPath);
+    linkedOutput = true;
     coordinator.complete(workerId, jobId, undefined, undefined, leaseToken);
     return { outputPath, videoCodec: probe.videoCodec, audioCodec: probe.audioCodec };
   } catch (error) {
-    if (existsSync(outputPath)) rmSync(outputPath, { force: true });
-    throw error;
+    if (linkedOutput) {
+      try {
+        unlinkSync(outputPath);
+      } catch {
+        // Best-effort removal of unpublished output if coordinator completion failed.
+      }
+    }
+    if (isDiskSpaceError(error)) {
+      rmSync(stagingDir, { recursive: true, force: true });
+    }
+    throw classifyExportDiskSpaceError(error);
   }
 }
 
@@ -62,23 +109,73 @@ export async function executeLeasedExportAsync(
   input: LeasedExportInput,
   outputPath: string,
   leaseToken?: string,
-  options: { readonly signal?: AbortSignal; readonly cancelled?: () => boolean } = {},
+  options: {
+    readonly signal?: AbortSignal;
+    readonly cancelled?: () => boolean;
+    readonly minFreeBytes?: number;
+    readonly statFs?: typeof statfsSync;
+  } = {},
 ): Promise<ExportJobResult> {
+  const manifest = freezeManifest(input.payload.manifest);
+  if (options.signal?.aborted || options.cancelled?.()) throw new Error('canceled');
+  if (options.minFreeBytes !== undefined) {
+    assertExportDiskHeadroom(dirname(outputPath), options.minFreeBytes, options.statFs);
+  }
+  const requestedEncoder =
+    manifest.videoCodec === undefined || manifest.videoCodec === 'h264'
+      ? process.env['JOY_MEDIA_H264_ENCODER']
+      : undefined;
+  if (
+    requestedEncoder !== undefined &&
+    requestedEncoder !== 'software' &&
+    requestedEncoder !== 'nvenc'
+  )
+    throw new Error('JOY_MEDIA_H264_ENCODER must be software or nvenc.');
+  const stagingDir = mkdtempSync(join(dirname(outputPath), '.joy-export-'));
+  const stagedPath = join(stagingDir, 'output.mp4');
   try {
-    const manifest = freezeManifest(input.payload.manifest);
     await remuxBrowserMp4Async(
       input.sourcePath,
-      outputPath,
+      stagedPath,
       manifest.frameRate,
       input.payload.frameCount,
-      options,
+      {
+        ...options,
+        ...(manifest.videoBitrate === undefined ? {} : { videoBitrate: manifest.videoBitrate }),
+        ...(manifest.audioNormalization === undefined
+          ? {}
+          : { audioNormalization: manifest.audioNormalization }),
+        ...(manifest.audio === undefined ? {} : { audioSampleRate: manifest.audio.sampleRate }),
+        ...(manifest.videoCodec === undefined ? {} : { videoCodec: manifest.videoCodec }),
+        ...(manifest.frameRateRational === undefined
+          ? {}
+          : { frameRateRational: manifest.frameRateRational }),
+        ...(requestedEncoder === 'nvenc' ? { h264Encoder: 'nvenc' as const } : {}),
+      },
     );
-    const probe = verifyExportAgainstManifest(outputPath, manifest);
-    coordinator.complete(workerId, jobId, undefined, undefined, leaseToken);
+    const probe = verifyExportAgainstManifest(stagedPath, manifest);
+    if (options.signal?.aborted || options.cancelled?.()) throw new Error('canceled');
+    let linkedOutput = false;
+    try {
+      linkSync(stagedPath, outputPath);
+      linkedOutput = true;
+      coordinator.complete(workerId, jobId, undefined, undefined, leaseToken);
+    } catch (publishError) {
+      if (linkedOutput) {
+        try {
+          unlinkSync(outputPath);
+        } catch {
+          // Best-effort cleanup of unpublished destination after completion failure.
+        }
+      }
+      throw publishError;
+    }
     return { outputPath, videoCodec: probe.videoCodec, audioCodec: probe.audioCodec };
   } catch (error) {
-    if (existsSync(outputPath)) rmSync(outputPath, { force: true });
-    throw error;
+    if (isDiskSpaceError(error) || (error instanceof Error && error.message === 'canceled')) {
+      rmSync(stagingDir, { recursive: true, force: true });
+    }
+    throw classifyExportDiskSpaceError(error);
   }
 }
 
@@ -122,10 +219,10 @@ export function exportJobPayload(value: unknown): ExportJobPayload {
   }
   if (frozenManifest.durationUs > 86_400_000_000)
     throw new Error('render.export payload duration exceeds the 24 hour limit');
-  const expectedFrameCount = Math.max(
-    1,
-    Math.round((frozenManifest.durationUs / 1_000_000) * frozenManifest.frameRate),
-  );
+  const expectedFrameCount =
+    frozenManifest.frameRateRational === undefined
+      ? Math.max(1, Math.round((frozenManifest.durationUs / 1_000_000) * frozenManifest.frameRate))
+      : exportFrameCount(frozenManifest.durationUs, frozenManifest.frameRateRational);
   if (candidate.frameCount !== expectedFrameCount)
     throw new Error('render.export payload frameCount does not match the manifest');
   return {

@@ -1,0 +1,85 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import type { VideoClip } from '@joy-media/project-schema';
+import * as decoder from './export-audio-window.js';
+import { prepareSavedRemappedAudio } from './export-saved-remapped-audio.js';
+import type { ExportMediaSource } from './project-media-resolver.js';
+
+const rate = 8000;
+function wav(): Blob {
+  const bytes = new ArrayBuffer(44 + rate * 2);
+  const view = new DataView(bytes);
+  const text = (at: number, value: string) => [...value].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
+  text(0, 'RIFF'); view.setUint32(4, 36 + rate * 2, true); text(8, 'WAVE'); text(12, 'fmt ');
+  view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+  view.setUint32(24, rate, true); view.setUint32(28, rate * 2, true); view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true); text(36, 'data'); view.setUint32(40, rate * 2, true);
+  for (let i = 0; i < rate; i++) view.setInt16(44 + i * 2, i * 2, true);
+  return new Blob([bytes], { type: 'audio/wav' });
+}
+const clip: VideoClip = {
+  id: 'clip', kind: 'video', assetId: 'original', startUs: 0, sourceInUs: 0, durationUs: 500_000,
+  timeRemap: { version: 2, direction: 'reverse', keyframes: [
+    { timeUs: 0, sourceTimeUs: 750_000, interpolation: 'linear' },
+    { timeUs: 250_000, sourceTimeUs: 500_000, interpolation: 'hold' },
+    { timeUs: 500_000, sourceTimeUs: 250_000, interpolation: 'linear' },
+  ] },
+};
+const source: ExportMediaSource = { url: 'https://fixture.invalid/original', mimeType: 'audio/wav', source: 'desktop', provenance: 'project-folder-original', savedRevision: 'rev' };
+function options() {
+  return { clip, source, revision: 'rev', replacementAssetId: undefined, outputSampleRate: rate,
+    signal: new AbortController().signal, assertCurrent: vi.fn(async () => {}) };
+}
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+it('runs the actual caller through WAV decode and reverse/hold PCM rendering', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(wav())));
+  const input = options();
+  const output = await prepareSavedRemappedAudio(input);
+  expect(input.assertCurrent).toHaveBeenCalledTimes(2);
+  expect(output[0]).toHaveLength(4000);
+  expect(output[0]![0]).toBeCloseTo(12000 / 32768);
+  expect(output[0]![2000]).toBeCloseTo(8000 / 32768);
+  expect(output[0]![3999]).toBeCloseTo(8000 / 32768);
+});
+
+it('rejects a real EOF shortage and an explicitly reported decoded gap', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(wav())));
+  const input = options();
+  const beyond: VideoClip = { ...clip, timeRemap: { ...clip.timeRemap!, keyframes: [
+    { timeUs: 0, sourceTimeUs: 1_100_000, interpolation: 'hold' },
+  ] } };
+  await expect(prepareSavedRemappedAudio({ ...input, clip: beyond })).rejects.toThrow(/coverage/i);
+  vi.spyOn(decoder, 'decodeStrictExportAudioWindow').mockResolvedValue({ status: 'incomplete', sampleRate: rate,
+    firstSample: 0, channels: [new Float32Array(1)], missing: [{ startSample: 0, endSample: 1, reason: 'gap' }] });
+  await expect(prepareSavedRemappedAudio(input)).rejects.toThrow(/coverage/i);
+});
+
+it('rejects unverified or replacement sources, stale revisions and cancellation', async () => {
+  const fetcher = vi.fn(async () => new Response(wav())); vi.stubGlobal('fetch', fetcher);
+  const input = options();
+  await expect(prepareSavedRemappedAudio({ ...input, source: { ...source, provenance: 'legacy-unverified' } })).rejects.toThrow(/saved folder/i);
+  await expect(prepareSavedRemappedAudio({ ...input, replacementAssetId: 'other' })).rejects.toThrow(/replacement/i);
+  await expect(prepareSavedRemappedAudio({ ...input, revision: 'stale' })).rejects.toThrow(/saved folder/i);
+  expect(fetcher).not.toHaveBeenCalled();
+  const stale = options(); stale.assertCurrent.mockRejectedValueOnce(new Error('stale'));
+  await expect(prepareSavedRemappedAudio(stale)).rejects.toThrow(/stale/i);
+  const late = options(); late.assertCurrent.mockResolvedValueOnce().mockRejectedValueOnce(new Error('stale'));
+  await expect(prepareSavedRemappedAudio(late)).rejects.toThrow(/stale/i);
+  const controller = new AbortController(); controller.abort();
+  await expect(prepareSavedRemappedAudio({ ...input, signal: controller.signal })).rejects.toThrow();
+});
+
+it('observes cancellation after decoding while rendering cooperatively', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(wav())));
+  const controller = new AbortController();
+  const input = options();
+  const originalDecode = decoder.decodeStrictExportAudioWindow;
+  const decode = vi.spyOn(decoder, 'decodeStrictExportAudioWindow');
+  decode.mockImplementation(async (args) => {
+    const result = await originalDecode(args);
+    setTimeout(() => controller.abort(), 0);
+    return result;
+  });
+  await expect(prepareSavedRemappedAudio({ ...input, signal: controller.signal })).rejects.toThrow();
+  expect(input.assertCurrent).toHaveBeenCalledTimes(1);
+});

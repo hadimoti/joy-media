@@ -27,7 +27,12 @@ import type {
   LocalAssetRegistration,
   LocalAssetRegistrationResult,
 } from '../store/local-assets.js';
-import type { AssetLibraryPort } from '../store/asset-library.js';
+import {
+  ASSET_LIBRARY_ROOT_CHANGED,
+  type AssetLibraryCatalogWitnesses,
+  type AssetLibraryPort,
+  type AssetLibraryRootBinding,
+} from '../store/asset-library.js';
 import type { WorkerStatus } from '../worker-status.js';
 import {
   InvalidProjectHeadInputError,
@@ -55,6 +60,8 @@ import type {
 import type { DroppedMediaImportService } from './dropped-media-import.js';
 import { MAX_FOLDER_ORIGINAL_BYTES } from '@joy-media/project-persistence/desktop';
 import { FOLDER_PREVIEW_TOKEN } from '../store/project-folder-preview-snapshots.js';
+import { SAVED_FOLDER_ORIGINAL_CHANNEL } from '../ipc.js';
+import { parseSavedOriginalRequest, SAVED_ORIGINAL_TOKEN, type SavedOriginalRequest } from '../store/saved-folder-original.js';
 import { ProjectFolderServiceError } from '../store/project-folder-worker-protocol.js';
 import { parseFolderRecoveryRequest, RECOVERY_TOKEN, type FolderRecoveryRequest } from '../store/project-folder-recovery.js';
 import { MAX_FOLDER_PREVIEW_BYTES, parseFolderPreviewRequest, parseFolderRestoreRequest, parseFolderReplacementRequest, type FolderPreviewRequest, type FolderReplacementRequest } from '../store/project-folder-preview.js';
@@ -109,11 +116,16 @@ export const MEDIA_CHANNELS = [
   'desktop.media.project.folder.package-import',
   'desktop.media.project.folder.close',
   'desktop.media.project.folder.preview',
+  'desktop.media.project.folder.prores-preview',
+  SAVED_FOLDER_ORIGINAL_CHANNEL,
   'desktop.media.project.folder.preview.release',
+  'desktop.media.project.folder.proxy',
   'desktop.media.project.folder.restore-original',
   'desktop.media.project.folder.recovery',
   'desktop.media.project.folder.replacement-stream',
   'desktop.media.project.folder.import-stream',
+  'desktop.media.project.folder.font-read',
+  'desktop.media.project.folder.font-import',
   'desktop.media.project.folder.import-dropped',
   'desktop.media.project.folder.import-replacement',
   'desktop.media.project.document.get',
@@ -223,11 +235,18 @@ export interface MediaChannelDeps {
     create(title: string, request: ProjectHeadCommitRequest): Promise<unknown>;
     duplicate?(request: FolderDuplicateRequest): Promise<unknown>;
     close(projectId: string): Promise<unknown>;
+    readFont?(projectId: string, fontId: string): Promise<unknown>;
     preview?(projectId: string, request: FolderPreviewRequest): Promise<unknown>;
+    openSavedOriginal?(projectId: string, request: SavedOriginalRequest): Promise<unknown>;
+    openProresPreview?(projectId: string, request: SavedOriginalRequest, sha256: string): Promise<unknown>;
+    releaseProresPreview?(projectId: string, token: string): Promise<void>;
+    releaseSavedOriginal?(projectId: string, token: string): Promise<void>;
+    checkSavedOriginalLive?(projectId: string, token: string): Promise<unknown>;
     releasePreview?(projectId: string, token: string): Promise<unknown>;
+    proxy?(projectId: string, request: { action: 'start' | 'status' | 'cancel' | 'release'; revision: string; assetId?: string; maxHeight?: number; jobId?: string }): Promise<unknown>;
     importReplacement?(projectId: string, request: FolderReplacementRequest): Promise<unknown>;
     inspectImport?(projectId:string):Promise<unknown>;
-    restoreStream?(projectId:string, request:FolderRecoveryRequest,mode?:boolean|'import'):Promise<unknown>;
+    restoreStream?(projectId:string, request:FolderRecoveryRequest,mode?:boolean|'import'|'font'):Promise<unknown>;
     restoreOriginal?(projectId: string, request: { assetId: string; expectedRevision: string; dataBase64: string }): Promise<unknown>;
   };
   readonly assets: LocalAssetPort;
@@ -236,8 +255,9 @@ export interface MediaChannelDeps {
   readonly droppedMediaImports?: Pick<
     DroppedMediaImportService,
     'importTicket' | 'cancel' | 'revokeTickets'
-  > & Partial<Pick<DroppedMediaImportService,'cancelFolderImports'>>;
+  > & Partial<Pick<DroppedMediaImportService,'cancelFolderImports' | 'prepareLibraryFolderSource'>>;
   readonly library?: AssetLibraryPort;
+  readonly assetLibraryWitnesses?: AssetLibraryCatalogWitnesses;
   readonly whisper?: {
     readonly getEndpoint: () => { readonly endpoint: string; readonly modelId: string } | undefined;
   };
@@ -803,6 +823,35 @@ function asAssetRequest(payload: unknown): { assetId: string } | undefined {
 }
 
 export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannelHandlers {
+  // These bindings are issued by the catalog write itself and stay in the main process.
+  // A process restart or an incomplete upload therefore fails closed on later cleanup.
+  const internalAssetRoots = new Map<string, { readonly binding: AssetLibraryRootBinding }>();
+  const internalUploadAttempts = new Map<string, symbol>();
+  const beginInternalUpload = (assetId: string): symbol | undefined => {
+    if (deps.assets.get(assetId)?.internal !== true) return undefined;
+    const attempt = Symbol(assetId);
+    internalAssetRoots.delete(assetId);
+    internalUploadAttempts.set(assetId, attempt);
+    return attempt;
+  };
+  const abandonInternalUpload = (assetId: string, attempt: symbol | undefined): void => {
+    if (attempt !== undefined && internalUploadAttempts.get(assetId) === attempt) {
+      internalAssetRoots.delete(assetId);
+      internalUploadAttempts.delete(assetId);
+    }
+  };
+  const addUploadedAssetToLibrary = async (
+    assetId: string,
+    attempt: symbol | undefined,
+  ): Promise<{ readonly ok: true } | { readonly ok: false; readonly error: string }> => {
+    if (deps.library === undefined) return { ok: true };
+    if (attempt === undefined) return deps.library.addAsset(assetId);
+    return deps.library.addAsset(assetId, undefined, (binding) => {
+      if (internalUploadAttempts.get(assetId) === attempt) {
+        internalAssetRoots.set(assetId, { binding });
+      }
+    });
+  };
   const readDerivative = deps.readDerivative ?? ((path: string) => readFile(path));
   const statDerivative =
     deps.statDerivative ?? (async (path: string) => ({ size: (await statFile(path)).size }));
@@ -882,21 +931,28 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
           'Invalid asset library entry id: expected joylib- followed by 64 lowercase hexadecimal characters',
       };
     }
+    const witness = (payload as Record<string, unknown>)['witness'];
+    if (typeof witness !== 'string' || witness.trim().length === 0) {
+      return { ok: false, error: 'The asset library identity is required for catalog removal.' };
+    }
     if (deps.library === undefined) {
       return { ok: false, error: 'Asset library is not available in this build' };
     }
+    const binding = deps.assetLibraryWitnesses?.resolve(witness);
+    if (binding === undefined) return { ok: false, error: ASSET_LIBRARY_ROOT_CHANGED };
     try {
-      return { ok: true, data: await deps.library.removeEntry(id) };
+      return { ok: true, data: await deps.library.removeEntry(id, binding) };
     } catch (error) {
-      console.error('Catalog removal failed', error);
       const errorMessage = error instanceof Error ? error.message : undefined;
       if (
+        errorMessage === ASSET_LIBRARY_ROOT_CHANGED ||
         errorMessage === 'The asset library is busy. Try the import again.' ||
         errorMessage ===
           'Invalid asset library entry id: expected joylib- followed by 64 lowercase hexadecimal characters'
       ) {
         return { ok: false, error: errorMessage };
       }
+      console.error('Catalog removal failed', error);
       return { ok: false, error: 'Catalog removal failed' };
     }
   };
@@ -913,8 +969,15 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     if (deps.library === undefined) {
       return { ok: false, error: 'Asset library is not available in this build' };
     }
+    const provenance = internalAssetRoots.get(assetId);
+    if (provenance === undefined) return { ok: false, error: 'Internal asset cleanup failed' };
     try {
-      return { ok: true, data: await deps.library.removeInternalAsset(assetId) };
+      const result = await deps.library.removeInternalAsset(assetId, provenance.binding);
+      if (internalAssetRoots.get(assetId) === provenance) {
+        internalAssetRoots.delete(assetId);
+        internalUploadAttempts.delete(assetId);
+      }
+      return { ok: true, data: result };
     } catch (error) {
       console.error('Internal asset cleanup failed', error);
       return { ok: false, error: 'Internal asset cleanup failed' };
@@ -1021,7 +1084,8 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
           !Number.isFinite(end) ||
           end < start ||
           !Number.isSafeInteger(Math.round(start * 1_000_000)) ||
-          !Number.isSafeInteger(Math.round(end * 1_000_000))
+          !Number.isSafeInteger(Math.round(end * 1_000_000)) ||
+          Math.round(end * 1_000_000) <= Math.round(start * 1_000_000)
         ) {
           return [];
         }
@@ -1174,8 +1238,32 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
       return { ok: false, error: 'KOKORO_REFERENCE_UNSUPPORTED' };
     }
 
+    let folderSource: { projectId: string; revision: string; assetId: string; sha256: string; bytes: number } | undefined;
+    if (jobType === 'speech.transcribe' && Object.hasOwn(payload, 'folderSource')) {
+      const requested = payload['folderSource'];
+      if (!isPlainObject(requested) || !hasExactKeys(requested, ['projectId', 'revision']) ||
+          deps.folderProjects?.openSavedOriginal === undefined || deps.folderProjects.releaseSavedOriginal === undefined)
+        return { ok: false, error: 'SOURCE_UNAVAILABLE' };
+      const folderProjectId = asProjectHeadProjectId(requested['projectId']);
+      const request = parseSavedOriginalRequest({ assetId: refId, revision: requested['revision'] });
+      if (folderProjectId === undefined || request === undefined || isUnresolvedImportAssetId(request.assetId))
+        return { ok: false, error: 'SOURCE_UNAVAILABLE' };
+      const opened = await deps.folderProjects.openSavedOriginal(folderProjectId, request).catch(() => undefined);
+      if (!isPlainObject(opened) || typeof opened.token !== 'string' ||
+          !SAVED_ORIGINAL_TOKEN.test(opened.token)) return { ok: false, error: 'SOURCE_UNAVAILABLE' };
+      try {
+        if (opened.kind !== 'opened' || opened.projectId !== folderProjectId || opened.revision !== request.revision || opened.assetId !== request.assetId ||
+            typeof opened.sha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(opened.sha256) ||
+            typeof opened.bytes !== 'number' || !Number.isSafeInteger(opened.bytes) || opened.bytes < 1 ||
+            opened.bytes > MAX_FOLDER_ORIGINAL_BYTES || typeof opened.mimeType !== 'string' ||
+            !/^(audio|video)\/[a-z0-9.+-]+$/u.test(opened.mimeType)) return { ok: false, error: 'SOURCE_UNAVAILABLE' };
+        folderSource = { projectId: folderProjectId, ...request, sha256: opened.sha256, bytes: opened.bytes };
+      } finally {
+        await deps.folderProjects.releaseSavedOriginal(folderProjectId, opened.token).catch(() => undefined);
+      }
+    }
     let sourceAsset: LocalAsset | undefined;
-    if (jobType === 'speech.transcribe' || refId !== undefined) {
+    if ((jobType === 'speech.transcribe' || refId !== undefined) && folderSource === undefined) {
       const sourceId = asId(refId);
       if (sourceId === undefined || isUnresolvedImportAssetId(sourceId))
         return { ok: false, error: 'SOURCE_UNAVAILABLE' };
@@ -1228,8 +1316,8 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
       return { ok: false, error: 'SOURCE_UNAVAILABLE' };
     }
 
-    let jobPayload: unknown = parsed;
-    let jobRefId = sourceAsset?.id ?? '';
+    let jobPayload: unknown = folderSource === undefined ? parsed : { ...parsed, folderSource };
+    let jobRefId = folderSource?.assetId ?? sourceAsset?.id ?? '';
     if (jobType === 'speech.synthesize') {
       const consent = payload['consent'];
       if (
@@ -1310,6 +1398,10 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     }
     if (deps.assets.register(registration).kind === 'conflict') {
       return { ok: false, error: 'Asset ID is already registered with other content' };
+    }
+    if (registration.internal === true) {
+      internalAssetRoots.delete(registration.id);
+      internalUploadAttempts.delete(registration.id);
     }
     return { ok: true, data: { id: registration.id } };
   };
@@ -1516,13 +1608,18 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
   const storeOriginal = async (payload: unknown): Promise<MediaResult> => {
     const upload = asOriginalUpload(payload);
     if (upload === undefined) return { ok: false, error: 'Invalid media request' };
+    const attempt = beginInternalUpload(upload.assetId);
     const result = await deps.originals.storeOriginal(upload.assetId, upload.bytes);
-    if (!result.ok) return { ok: false, error: result.error };
-    if (deps.library !== undefined) {
-      const isInternal = deps.assets.get(upload.assetId)?.internal === true;
-      const libraryResult = await deps.library.addAsset(upload.assetId);
-      if (!libraryResult.ok && !isInternal) return { ok: false, error: libraryResult.error };
+    if (!result.ok) {
+      abandonInternalUpload(upload.assetId, attempt);
+      return { ok: false, error: result.error };
     }
+    if (deps.library !== undefined) {
+      const libraryResult = await addUploadedAssetToLibrary(upload.assetId, attempt);
+      if (!libraryResult.ok) abandonInternalUpload(upload.assetId, attempt);
+      if (!libraryResult.ok && attempt === undefined)
+        return { ok: false, error: libraryResult.error };
+    } else abandonInternalUpload(upload.assetId, attempt);
     return { ok: true, data: { assetId: upload.assetId } };
   };
 
@@ -1541,14 +1638,19 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
   const finishOriginalUpload = async (payload: unknown): Promise<MediaResult> => {
     const request = asAssetRequest(payload);
     if (request === undefined) return { ok: false, error: 'Invalid media request' };
+    const attempt = beginInternalUpload(request.assetId);
     const result = await deps.originals.finishOriginalUpload(request.assetId);
-    if (!result.ok) return { ok: false, error: result.error };
+    if (!result.ok) {
+      abandonInternalUpload(request.assetId, attempt);
+      return { ok: false, error: result.error };
+    }
     try {
       if (deps.library !== undefined) {
-        const isInternal = deps.assets.get(request.assetId)?.internal === true;
-        const libraryResult = await deps.library.addAsset(request.assetId);
-        if (!libraryResult.ok && !isInternal) return { ok: false, error: libraryResult.error };
-      }
+        const libraryResult = await addUploadedAssetToLibrary(request.assetId, attempt);
+        if (!libraryResult.ok) abandonInternalUpload(request.assetId, attempt);
+        if (!libraryResult.ok && attempt === undefined)
+          return { ok: false, error: libraryResult.error };
+      } else abandonInternalUpload(request.assetId, attempt);
       return { ok: true, data: { assetId: request.assetId } };
     } finally {
       await deps.originals.commitOriginalUpload(request.assetId);
@@ -1575,6 +1677,25 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
 
   const importFolderDroppedMedia=async(payload:unknown):Promise<MediaResult>=>{
     if(deps.droppedMediaImports===undefined||deps.folderProjects?.restoreStream===undefined)return notAvailable();
+    if (isPlainObject(payload) && payload.action === 'prepare-library') {
+      if (!hasExactKeys(payload, ['version', 'action', 'witness', 'assetId', 'projectId']) || payload.version !== 1 ||
+          typeof payload.witness !== 'string' || typeof payload.assetId !== 'string' ||
+          !/^joylib-[a-f0-9]{64}$/u.test(payload.assetId))
+        return { ok: false, error: 'Invalid library import request' };
+      const projectId = asProjectHeadProjectId(payload.projectId);
+      if (projectId === undefined) return { ok: false, error: 'Invalid folder project' };
+      const binding = deps.assetLibraryWitnesses?.resolve(payload.witness);
+      if (binding === undefined) return { ok: false, error: ASSET_LIBRARY_ROOT_CHANGED };
+      if (deps.droppedMediaImports.prepareLibraryFolderSource === undefined) return notAvailable();
+      try {
+        return {
+          ok: true,
+          data: await deps.droppedMediaImports.prepareLibraryFolderSource(binding, payload.assetId, projectId),
+        };
+      } catch {
+        return { ok: false, error: 'The library original is unavailable or changed.' };
+      }
+    }
     if(!isPlainObject(payload)||!hasExactKeys(payload,['version','projectId','expectedRevision','ticketId','descriptor'])||payload.version!==1)
       return {ok:false,error:'Invalid folder dropped import request'};
     const projectId=asProjectHeadProjectId(payload.projectId),revision=asProjectHeadOpaque(payload.expectedRevision,256),ticketId=asId(payload.ticketId);
@@ -1631,7 +1752,7 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     if (!isPlainObject(payload) || !hasExactKeys(payload, ['version', 'title', 'request']) ||
         payload['version'] !== 1 || typeof payload['title'] !== 'string' ||
         payload['title'].trim() !== payload['title'] || payload['title'].length === 0 ||
-        payload['title'].length > 255 || /[\u0000-\u001f]/u.test(payload['title']) ||
+        payload['title'].length > 255 || [...payload['title']].some(character => character.charCodeAt(0) < 32) ||
         !isPlainObject(payload['request']) || !hasExactKeys(payload['request'], [
           'version', 'projectId', 'requestKey', 'expectedRevision', 'policyDigest', 'operationDigest', 'bundle',
         ])) return { ok: false, error: 'Invalid project folder request' };
@@ -1699,6 +1820,76 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     } catch { return unavailable; }
   };
 
+  const proresPreview = async (payload: unknown): Promise<MediaResult> => {
+    const invalid = { ok: false, error: 'Invalid ProRes preview request' } as const;
+    const unavailable = { ok: true, data: { kind: 'unavailable' } } as const;
+    if (!isPlainObject(payload) || payload.version !== 1) return invalid;
+    const projectId = asProjectHeadProjectId(payload.projectId);
+    if (projectId === undefined) return invalid;
+    if (payload.action === 'release') {
+      if (!hasExactKeys(payload, ['version', 'action', 'projectId', 'token']) ||
+          typeof payload.token !== 'string' || !FOLDER_PREVIEW_TOKEN.test(payload.token)) return invalid;
+      await deps.folderProjects?.releaseProresPreview?.(projectId, payload.token);
+      return { ok: true, data: { kind: 'released' } };
+    }
+    if (payload.action !== 'open' || !hasExactKeys(payload, ['version', 'action', 'projectId', 'assetId', 'revision', 'sha256']) ||
+        typeof payload.sha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(payload.sha256)) return invalid;
+    const request = parseSavedOriginalRequest({ assetId: payload.assetId, revision: payload.revision });
+    if (!request || !deps.folderProjects?.openProresPreview) return unavailable;
+    const value = await deps.folderProjects.openProresPreview(projectId, request, payload.sha256).catch(() => undefined);
+    if (isPlainObject(value) && value.kind === 'unsupported') return { ok: true, data: { kind: 'unsupported' } };
+    if (!isPlainObject(value) || value.kind !== 'ready' || typeof value.token !== 'string' ||
+        !FOLDER_PREVIEW_TOKEN.test(value.token) || value.sourceSha256 !== payload.sha256 ||
+        typeof value.sha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(value.sha256) ||
+        typeof value.bytes !== 'number' || !Number.isSafeInteger(value.bytes) || value.bytes < 1 ||
+        value.bytes >= 1024 ** 3 || value.mimeType !== 'video/webm') return unavailable;
+    return { ok: true, data: { kind: 'ready', token: value.token, sourceSha256: value.sourceSha256,
+      sha256: value.sha256, bytes: value.bytes, mimeType: value.mimeType } };
+  };
+
+  const savedFolderOriginal = async (payload: unknown): Promise<MediaResult> => {
+    const invalid = { ok: false, error: 'Invalid saved original request' } as const;
+    const unavailable = { ok: true, data: { kind: 'unavailable' } } as const;
+    if (!isPlainObject(payload) || payload.version !== 1) return invalid;
+    const projectId = asProjectHeadProjectId(payload.projectId);
+    if (projectId === undefined) return invalid;
+    try {
+      if (payload.action === 'live') {
+        if (!hasExactKeys(payload, ['version', 'action', 'projectId', 'token']) ||
+            typeof payload.token !== 'string' || !SAVED_ORIGINAL_TOKEN.test(payload.token)) return invalid;
+        if (!deps.folderProjects?.checkSavedOriginalLive) return notAvailable();
+        const result = await deps.folderProjects.checkSavedOriginalLive(projectId, payload.token);
+        if (!isPlainObject(result) || (result.kind !== 'current' && result.kind !== 'changed') || typeof result.revision !== 'string') return unavailable;
+        return { ok: true, data: { kind: result.kind, revision: result.revision } };
+      }
+      if (payload.action === 'release') {
+        if (!hasExactKeys(payload, ['version', 'action', 'projectId', 'token']) ||
+            typeof payload.token !== 'string' || !SAVED_ORIGINAL_TOKEN.test(payload.token)) return invalid;
+        if (!deps.folderProjects?.releaseSavedOriginal) return notAvailable();
+        await deps.folderProjects.releaseSavedOriginal(projectId, payload.token);
+        return { ok: true, data: { kind: 'released' } };
+      }
+      if (payload.action !== 'open' || !hasExactKeys(payload, ['version', 'action', 'projectId', 'revision', 'assetId']))
+        return invalid;
+      const request = parseSavedOriginalRequest({ assetId: payload.assetId, revision: payload.revision });
+      if (request === undefined) return invalid;
+      if (!deps.folderProjects?.openSavedOriginal) return notAvailable();
+      const value = await deps.folderProjects.openSavedOriginal(projectId, request);
+      if (!isPlainObject(value)) return unavailable;
+      if (value.kind === 'unbound' || value.kind === 'busy' || value.kind === 'unsupported-size')
+        return { ok: true, data: { kind: value.kind } };
+      const { token, sha256, bytes, mimeType } = value;
+      if (value.kind !== 'opened' || value.projectId !== projectId ||
+          value.revision !== request.revision || value.assetId !== request.assetId ||
+          typeof token !== 'string' || !SAVED_ORIGINAL_TOKEN.test(token) ||
+          typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(sha256) ||
+          typeof bytes !== 'number' || !Number.isSafeInteger(bytes) || bytes < 1 || bytes > MAX_FOLDER_ORIGINAL_BYTES ||
+          typeof mimeType !== 'string' || mimeType.length > 255 || !/^[a-z]+\/[a-z0-9.+-]+$/u.test(mimeType))
+        return unavailable;
+      return { ok: true, data: { kind: 'opened', projectId, ...request, token, sha256, bytes, mimeType } };
+    } catch { return unavailable; }
+  };
+
   const releaseFolderProjectPreview = async (payload: unknown): Promise<MediaResult> => {
     if (deps.folderProjects?.releasePreview === undefined) return notAvailable();
     if (!isPlainObject(payload) || !hasExactKeys(payload, ['version','projectId','token']) ||
@@ -1713,34 +1904,87 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     return { ok: true, data: { kind: 'pending' } };
   };
 
-  const streamFolderRecovery = async (payload:unknown,mode:boolean|'import'=false):Promise<MediaResult> => {
-    const replacement=mode===true, adding=mode==='import';
+  const proxyFolderProject = async (payload: unknown): Promise<MediaResult> => {
+    if (deps.folderProjects?.proxy === undefined) return notAvailable();
+    if (!isPlainObject(payload) || payload.version !== 1 ||
+        (payload.action !== 'start' && payload.action !== 'status' && payload.action !== 'cancel' && payload.action !== 'release'))
+      return { ok: false, error: 'Invalid proxy request' };
+    const start = payload.action === 'start';
+    if (!hasExactKeys(payload, start ? ['version', 'projectId', 'action', 'revision', 'assetId', 'maxHeight'] : ['version', 'projectId', 'action', 'revision', 'jobId']))
+      return { ok: false, error: 'Invalid proxy request' };
+    const projectId = asProjectHeadProjectId(payload.projectId);
+    const revision = asProjectHeadOpaque(payload.revision, 256);
+    const asset = start ? parseFolderPreviewRequest({ assetId: payload.assetId, mode: 'read' }) : undefined;
+    if (projectId === undefined || revision === undefined || (start ?
+      asset === undefined || /[\\/]/u.test(asset.assetId) || !Number.isSafeInteger(payload.maxHeight) || (payload.maxHeight as number) < 2 || (payload.maxHeight as number) > 2160 :
+      typeof payload.jobId !== 'string' || !/^[a-f0-9]{32}$/u.test(payload.jobId)))
+      return { ok: false, error: 'Invalid proxy request' };
+    const unavailable = { ok: true, data: { kind: 'unavailable' } } as const;
+    try {
+      const value = await deps.folderProjects.proxy(projectId, { action: payload.action, revision,
+        ...(start ? { assetId: asset!.assetId, maxHeight: payload.maxHeight as number } : { jobId: payload.jobId as string }) });
+      if (!isPlainObject(value)) return unavailable;
+      if (value.kind === 'started' && start && typeof value.jobId === 'string' && /^[a-f0-9]{32}$/u.test(value.jobId))
+        return { ok: true, data: { kind: 'started', jobId: value.jobId } };
+      if (value.kind === 'ready' && payload.action === 'status' && value.data instanceof Uint8Array &&
+          value.data.byteLength > 0 && value.data.byteLength <= 8 * 1024 * 1024 && value.mimeType === 'video/mp4' &&
+          typeof value.sourceSha256 === 'string' && /^[a-f0-9]{64}$/u.test(value.sourceSha256))
+        return { ok: true, data: { kind: 'ready', data: value.data, sourceSha256: value.sourceSha256, mimeType: value.mimeType } };
+      if (typeof value.kind === 'string' && ['unavailable', 'busy', 'full', 'closed', 'running', 'failed', 'cancelled', 'released'].includes(value.kind))
+        return { ok: true, data: { kind: value.kind } };
+      return unavailable;
+    } catch { return unavailable; }
+  };
+
+  const readFolderProjectFont = async (payload: unknown): Promise<MediaResult> => {
+    if (deps.folderProjects?.readFont === undefined) return notAvailable();
+    if (!isPlainObject(payload) || !hasExactKeys(payload, ['version', 'projectId', 'fontId']) || payload.version !== 1)
+      return { ok: false, error: 'Invalid project font request' };
+    const projectId = asProjectHeadProjectId(payload.projectId);
+    const fontId = asProjectHeadOpaque(payload.fontId, 1024);
+    if (projectId === undefined || fontId === undefined || /[\\/:]/u.test(fontId)) return { ok: false, error: 'Invalid project font request' };
+    const unavailable = { ok: true, data: { kind: 'unavailable' } } as const;
+    try {
+      const value = await deps.folderProjects.readFont(projectId, fontId);
+      if (!isPlainObject(value) || value.kind !== 'ready' || typeof value.sha256 !== 'string' ||
+          !SHA256_PATTERN.test(value.sha256) || typeof value.bytes !== 'number' ||
+          !Number.isSafeInteger(value.bytes) || value.bytes < 12 || value.bytes > 20 * 1024 * 1024 ||
+          typeof value.mimeType !== 'string' || !['font/ttf', 'font/otf', 'font/woff', 'font/woff2'].includes(value.mimeType) ||
+          !(value.data instanceof Uint8Array) || value.data.byteLength !== value.bytes) return unavailable;
+      const data = new Uint8Array(value.data);
+      if (createHash('sha256').update(data).digest('hex') !== value.sha256) return unavailable;
+      return { ok: true, data: { kind: 'ready', sha256: value.sha256, bytes: value.bytes, mimeType: value.mimeType, data } };
+    } catch { return unavailable; }
+  };
+
+  const streamFolderRecovery = async (payload:unknown,mode:boolean|'import'|'font'=false):Promise<MediaResult> => {
+    const replacement=mode===true, adding=mode==='import'||mode==='font';
     if(deps.folderProjects?.restoreStream===undefined)return notAvailable();
     if(!isPlainObject(payload)||!hasExactKeys(payload,['version','projectId','request'])||payload.version!==1)
       return {ok:false,error:'Invalid folder recovery request'};
     const projectId=asProjectHeadProjectId(payload.projectId);
-    if(adding&&projectId!==undefined&&isPlainObject(payload.request)&&hasExactKeys(payload.request,['action'])&&payload.request.action==='inspect'){
+    if(mode==='import'&&projectId!==undefined&&isPlainObject(payload.request)&&hasExactKeys(payload.request,['action'])&&payload.request.action==='inspect'){
       try {
         const value=await deps.folderProjects.inspectImport?.(projectId);
         if(isPlainObject(value)&&value.kind==='unbound')return {ok:true,data:{kind:'unbound'}};
         if(isPlainObject(value)&&value.kind==='ready'&&asProjectHeadOpaque(value.revision,256)!==undefined)return {ok:true,data:{kind:'ready',revision:value.revision}};
-      }catch{}
+      }catch{ /* Return unavailable when inspection fails. */ }
       return {ok:true,data:{kind:'unavailable'}};
     }
     const request=parseFolderRecoveryRequest(payload.request);
-    if(projectId===undefined||request===undefined||((request.action==='begin'||request.action==='begin-replacement'||request.action==='begin-import')&&
-      (request.action==='begin-import'?'import':request.action==='begin-replacement')!==mode))return {ok:false,error:'Invalid folder recovery request'};
+    if(projectId===undefined||request===undefined||((request.action==='begin'||request.action==='begin-replacement'||request.action==='begin-import'||request.action==='begin-font-import')&&
+      (request.action==='begin-font-import'?'font':request.action==='begin-import'?'import':request.action==='begin-replacement')!==mode))return {ok:false,error:'Invalid folder recovery request'};
     const unavailable={ok:true,data:{kind:'unavailable'}} as const;
     try {
       const value=await deps.folderProjects.restoreStream(projectId,request,mode);
       if(!isPlainObject(value))return unavailable;
       const warning=value.cleanupWarning===true?{cleanupWarning:true}:{};
       if(value.kind==='stale'||value.kind==='unavailable')return {ok:true,data:{kind:value.kind,...warning}};
-      if((request.action==='begin'||request.action==='begin-replacement'||request.action==='begin-import')&&value.kind==='begun'&&typeof value.token==='string'&&RECOVERY_TOKEN.test(value.token)&&
+      if((request.action==='begin'||request.action==='begin-replacement'||request.action==='begin-import'||request.action==='begin-font-import')&&value.kind==='begun'&&typeof value.token==='string'&&RECOVERY_TOKEN.test(value.token)&&
           value.revision===request.expectedRevision&&value.sha256===request.sha256&&value.bytes===request.bytes&&
-          value.replacementId===(request.action==='begin-replacement'?request.replacementId:undefined)&&value.assetId===(request.action==='begin-import'?request.assetId:undefined))
+          value.replacementId===(request.action==='begin-replacement'?request.replacementId:undefined)&&value.assetId===((request.action==='begin-import'||request.action==='begin-font-import')?request.assetId:undefined))
         return {ok:true,data:{kind:'begun',token:value.token,revision:value.revision,sha256:value.sha256,bytes:value.bytes,
-          ...(request.action==='begin-replacement'?{replacementId:request.replacementId}:request.action==='begin-import'?{assetId:request.assetId}:{})}};
+          ...(request.action==='begin-replacement'?{replacementId:request.replacementId}:(request.action==='begin-import'||request.action==='begin-font-import')?{assetId:request.assetId}:{})}};
       if(request.action==='append'&&value.kind==='appended'&&typeof value.nextOffset==='number'&&
           Number.isSafeInteger(value.nextOffset)&&value.nextOffset>request.offset&&value.nextOffset<=MAX_FOLDER_ORIGINAL_BYTES)
         return {ok:true,data:{kind:'appended',nextOffset:value.nextOffset}};
@@ -2097,11 +2341,16 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
       ? notAvailable() : { ok: true, data: await deps.folderPackageImport.invoke(payload) },
     'desktop.media.project.folder.close': closeFolderProject,
     'desktop.media.project.folder.preview': previewFolderProject,
+    'desktop.media.project.folder.prores-preview': proresPreview,
+    [SAVED_FOLDER_ORIGINAL_CHANNEL]: savedFolderOriginal,
     'desktop.media.project.folder.preview.release': releaseFolderProjectPreview,
+    'desktop.media.project.folder.proxy': proxyFolderProject,
     'desktop.media.project.folder.restore-original': restoreFolderProjectOriginal,
     'desktop.media.project.folder.recovery': streamFolderRecovery,
     'desktop.media.project.folder.replacement-stream': payload=>streamFolderRecovery(payload,true),
     'desktop.media.project.folder.import-stream': payload=>streamFolderRecovery(payload,'import'),
+    'desktop.media.project.folder.font-read': readFolderProjectFont,
+    'desktop.media.project.folder.font-import': payload=>streamFolderRecovery(payload,'font'),
     'desktop.media.project.folder.import-dropped': importFolderDroppedMedia,
     'desktop.media.project.folder.import-replacement': importFolderProjectReplacement,
     'desktop.media.project.document.get': getDocument,
@@ -2147,6 +2396,8 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
       if (jobId === undefined) return { ok: false, error: 'Invalid job id' };
       const job = deps.orchestrator.get(jobId);
       if (job?.derivative === undefined) return { ok: false, error: 'No derivative for this job' };
+      if (job.jobType === 'speech.transcribe' && job.status !== 'done')
+        return { ok: false, error: 'No derivative for this job' };
       let fileSize: number;
       try {
         fileSize = (await statDerivative(job.derivative.path)).size;
@@ -2180,6 +2431,8 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
       if (jobId === undefined) return { ok: false, error: 'Invalid job id' };
       const job = deps.orchestrator.get(jobId);
       if (job?.derivative === undefined) return { ok: false, error: 'No derivative for this job' };
+      if (job.jobType === 'speech.transcribe' && job.status !== 'done')
+        return { ok: false, error: 'No derivative for this job' };
       if (
         !Number.isSafeInteger(job.derivative.bytes) ||
         job.derivative.bytes < 0 ||

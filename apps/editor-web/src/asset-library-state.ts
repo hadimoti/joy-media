@@ -8,9 +8,41 @@ export type AssetSort = 'recent' | 'name' | 'size' | 'tags';
 export type AssetViewMode = 'large' | 'medium' | 'list';
 export const ASSET_RENDER_PAGE_SIZE = 120;
 
+export interface AssetLibrarySource {
+  readonly root?: string;
+  readonly witness?: string;
+}
+
 export interface AssetLibraryItem {
   readonly asset: BrowserAsset;
   readonly derivatives: readonly BrowserDerivative[];
+  /** Absent for an optimistic import whose catalog has not been read yet. */
+  readonly source?: AssetLibrarySource;
+}
+
+export function indexAssetLibraryCatalogs(
+  catalogs: readonly {
+    readonly source: AssetLibrarySource;
+    readonly assets: readonly BrowserAsset[];
+  }[],
+): readonly AssetLibraryItem[] {
+  if (catalogs.length > 1) {
+    const roots = new Set<string>();
+    for (const { source } of catalogs) {
+      const root = source.root;
+      if (root === undefined || root.trim().length === 0 || roots.has(root)) {
+        throw new Error('Multiple asset catalogs require distinct, known roots.');
+      }
+      roots.add(root);
+    }
+  }
+  return catalogs.flatMap(({ source, assets }) =>
+    assets.map((asset) => ({ asset, derivatives: [], source })),
+  );
+}
+
+export function assetLibraryItemKey(item: AssetLibraryItem): string {
+  return JSON.stringify([item.source?.root ?? null, item.asset.id]);
 }
 
 export function importedAssetRevealState(asset: BrowserAsset): {
@@ -41,11 +73,19 @@ export function includeOwnedAsset(
   readonly items: readonly AssetLibraryItem[];
   readonly ownedAssetIds: ReadonlySet<string>;
 } {
-  const existing = items.findIndex((item) => item.asset.id === asset.id);
+  // An import has no catalog receipt, so it cannot replace a root-bound entry.
+  const catalogContainsId = items.some(
+    (item) => item.source !== undefined && item.asset.id === asset.id,
+  );
+  const existing = items.findIndex(
+    (item) => item.source === undefined && item.asset.id === asset.id,
+  );
   const nextItems =
-    existing === -1
-      ? [...items, { asset, derivatives: [] }]
-      : items.map((item, index) => (index === existing ? { ...item, asset } : item));
+    catalogContainsId
+      ? items
+      : existing === -1
+        ? [...items, { asset, derivatives: [] }]
+        : items.map((item, index) => (index === existing ? { ...item, asset } : item));
   return {
     items: nextItems,
     ownedAssetIds: new Set([...ownedAssetIds, asset.id]),
@@ -156,17 +196,17 @@ export function filterAssetLibrary(
   availability: AssetAvailability,
   sort: AssetSort,
 ): readonly AssetLibraryItem[] {
-  const normalizedQuery = query.trim().toLocaleLowerCase();
+  const searchTerms = query.normalize('NFC').trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
   return [...items]
     .filter(({ asset }) => category === 'all' || asset.kind === category)
     .filter(({ asset }) => collection === 'browse' || assetCollectionId(asset) === collection)
     .filter(({ asset }) => {
-      if (normalizedQuery.length === 0) return true;
-      const name = asset.displayName ?? asset.sortName ?? asset.id ?? '';
+      if (searchTerms.length === 0) return true;
       const tags = (asset.tags ?? []).join(' ');
-      return `${name} ${asset.descriptor.mimeType} ${tags}`
-        .toLocaleLowerCase()
-        .includes(normalizedQuery);
+      const searchable = `${asset.displayName ?? ''} ${asset.sortName ?? ''} ${asset.id} ${asset.kind} ${asset.descriptor.mimeType} ${tags}`
+        .normalize('NFC')
+        .toLocaleLowerCase();
+      return searchTerms.every((term) => searchable.includes(term));
     })
     .filter(({ derivatives }) => {
       if (availability === 'all') return true;

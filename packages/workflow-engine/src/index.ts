@@ -131,3 +131,28 @@ export {
   firstPartyDefinitionFiles,
 } from './first-party.js';
 export type { FirstPartyDefinitionFile, FirstPartyWorkflow } from './first-party.js';
+
+export {
+  isCanvasEdgeCompatible,
+  validateCanvasWorkflowBoard,
+  detectCanvasStaleness,
+  compileCanvasBoardToWorkflow,
+  createCanvasNodeHandlers,
+  executeCanvasWorkflow,
+} from './canvas.js';
+export type {
+  CanvasWorkflowNodeKind,
+  CanvasWorkflowEdgeRelation,
+  CanvasWorkflowCharacterAttribution,
+  CanvasWorkflowCharacterRef,
+  CanvasWorkflowTimeRef,
+  CanvasWorkflowNode,
+  CanvasWorkflowEdge,
+  CanvasWorkflowBoard,
+  CanvasEdgeStaleness,
+  CanvasNodeStaleness,
+  CanvasStalenessReport,
+  CanvasExecutionOptions,
+  CanvasExecutionReceipt,
+  CanvasExecutionResult,
+} from './canvas.js';

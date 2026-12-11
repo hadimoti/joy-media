@@ -7,6 +7,7 @@ import {
   loadDetachedVideo,
   preflightExportClipSources,
   runExportPreloadStage,
+  seekDetachedVideo,
 } from './export-preload.js';
 import { MediaUnavailableError } from './media-unavailable-error.js';
 
@@ -55,6 +56,19 @@ class FakeVideo extends EventTarget {
 afterEach(() => vi.useRealTimers());
 
 describe('export preload stages', () => {
+  it('honors a precise detached seek within the ordinary seek tolerance', async () => {
+    const video = new FakeVideo();
+    const signal = new AbortController().signal;
+    await seekDetachedVideo(video as unknown as HTMLVideoElement, 500, signal);
+    expect(video.currentTime).toBe(0);
+
+    const pending = seekDetachedVideo(video as unknown as HTMLVideoElement, 500, signal, 0);
+    await vi.waitFor(() => expect(video.currentTime).toBe(0.0005));
+    video.dispatchEvent(new Event('seeked'));
+    await pending;
+    expect(video.removed).toContain('seeked');
+  });
+
   it('prefers asset display names, then clip names, then clip ids for preflight labels', () => {
     expect(
       createExportClipSourcePreflight({

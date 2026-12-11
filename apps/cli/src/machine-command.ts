@@ -1,9 +1,11 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { CliFlags } from './cli.js';
 import { MAX_PLAN_BYTES, readBoundedEditPlanFile } from './commands/edit-cmd.js';
 import type { ParsedCommandLine } from './utils/flags.js';
 import { withStructuredCliOutput } from './utils/logger.js';
 import { FOLDER_DUPLICATE_CLEANUP_WARNING, FOLDER_CREATION_CLEANUP_WARNING } from './utils/folder-cleanup-warning.js';
+import { migrationDiagnostics, type MigrationDiagnostics } from './utils/migration-diagnostics.js';
+import { CommandFailure } from './utils/project-loader.js';
 
 const OPTIONS = new Set([
   '--format',
@@ -20,6 +22,7 @@ const OPTIONS = new Set([
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/u;
 const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 const REVISION = /^[A-Za-z0-9._:-]{1,256}$/u;
+const GENERATED_CREATE_KEY = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 const MAX_INPUT_BYTES = MAX_PLAN_BYTES + 2048;
 const INPUT_TIMEOUT_MS = 30_000;
 const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
@@ -36,6 +39,7 @@ export const MACHINE_COMMAND_ROUTES: Readonly<Record<string, readonly string[]>>
     'list',
     'create',
     'show',
+    'inspect',
     'open',
     'rename',
     'duplicate',
@@ -47,10 +51,11 @@ export const MACHINE_COMMAND_ROUTES: Readonly<Record<string, readonly string[]>>
     'export',
     'import',
     'package',
+    'interchange',
   ],
   assets: ['list', 'show', 'path', 'import', 'inspect', 'relink'],
   graph: ['inspect'],
-  scene: ['inspect'],
+  scene: ['inspect', 'import-glb', 'place-preset', 'generate-prop'],
   workflow: ['list', 'inspect'],
   edit: [
     'looks',
@@ -70,7 +75,7 @@ export const MACHINE_COMMAND_ROUTES: Readonly<Record<string, readonly string[]>>
   monitor: ['frame'],
   schema: [''],
   job: ['start', 'list', 'show', 'wait', 'cancel'],
-  render: ['plan', 'encode'],
+  render: ['plan', 'encode', 'cover', 'gif', 'sequence', 'storyboard', 'bus', 'workprint', 'master', 'status'],
   track: ['list'],
   timeline: ['query'],
   verify: ['export'],
@@ -88,13 +93,14 @@ const DEFAULT_ACTION: Readonly<Record<string, string>> = {
   workflow: 'list',
 };
 
-type MachineError = {
+type MachineError = MigrationDiagnostics & {
   readonly code: string;
   readonly message: string;
   readonly retryable: boolean;
   readonly remediation: string;
   readonly currentRevision?: string | null;
   readonly review?: { readonly command: 'edit prepare' };
+  readonly requestKey?: string;
 };
 
 class MachineFailure extends Error {
@@ -161,6 +167,54 @@ const FAILURE_DETAILS: Readonly<Record<string, MachineError>> = {
     message: 'Project Trash and restore require explicit approval.',
     retryable: false,
     remediation: 'Review the target project and pass --apply for the lifecycle change.',
+  },
+  project_lifecycle_outcome_unknown: {
+    code: 'PROJECT_LIFECYCLE_OUTCOME_UNKNOWN',
+    message: 'The lifecycle change may have completed, but the project folder did not close cleanly.',
+    retryable: false,
+    remediation: 'Inspect the project. Retry only the exact original request with its expected revision, expected generation, and idempotency key.',
+  },
+  project_create_outcome_unknown: {
+    code: 'PROJECT_CREATE_OUTCOME_UNKNOWN',
+    message: 'Project creation may have completed, but its outcome could not be confirmed.',
+    retryable: false,
+    remediation: 'Inspect the project. Retry only the exact original create request with its original settings and recovery key passed as --idempotency-key.',
+  },
+  project_create_failed: {
+    code: 'PROJECT_CREATE_FAILED',
+    message: 'Project creation could not start.',
+    retryable: false,
+    remediation: 'Check the catalog and project folder settings before retrying.',
+  },
+  project_create_conflict: {
+    code: 'PROJECT_CREATE_CONFLICT',
+    message: 'The requested project identity conflicts with an existing project or create request.',
+    retryable: false,
+    remediation: 'Inspect the existing project or create request before choosing how to proceed.',
+  },
+  project_folder_root_unavailable: {
+    code: 'PROJECT_FOLDER_ROOT_UNAVAILABLE',
+    message: 'The project folder root is not accessible.',
+    retryable: false,
+    remediation: 'Check the project folder root and its permissions before retrying.',
+  },
+  project_create_key_required: {
+    code: 'PROJECT_CREATE_KEY_REQUIRED',
+    message: 'Versioned project creation requires one valid caller-supplied idempotency key.',
+    retryable: false,
+    remediation: 'Choose and preserve a nonempty --idempotency-key of at most 256 characters before starting the create.',
+  },
+  project_folder_required: {
+    code: 'PROJECT_FOLDER_REQUIRED',
+    message: 'Track label edits require a catalog-bound project folder.',
+    retryable: false,
+    remediation: 'Select a catalog-bound project folder with --project.',
+  },
+  edit_history_conflict: {
+    code: 'EDIT_HISTORY_CONFLICT',
+    message: 'This edit cannot proceed while saved Undo or Redo history exists.',
+    retryable: false,
+    remediation: 'Preserve the saved history and use an operation that supports it.',
   },
   setup_required: {
     code: 'SETUP_REQUIRED',
@@ -287,6 +341,18 @@ const FAILURE_DETAILS: Readonly<Record<string, MachineError>> = {
     retryable: false,
     remediation: 'Supply a prepared edit as a regular file or a closed input pipe.',
   },
+  cover_input_invalid: {
+    code: 'COVER_INPUT_INVALID',
+    message: 'The MP4 source could not be inspected as a stable local file.',
+    retryable: false,
+    remediation: 'Choose an existing H.264/AAC MP4 source and inspect it before retrying.',
+  },
+  unsupported_mp4: {
+    code: 'COVER_INPUT_UNSUPPORTED',
+    message: 'The MP4 does not contain one supported H.264 video stream and one AAC audio stream.',
+    retryable: false,
+    remediation: 'Choose a supported H.264/AAC MP4 source and inspect its streams before retrying.',
+  },
   input_timeout: {
     code: 'INPUT_TIMEOUT',
     message: 'The input pipe did not finish in time.',
@@ -304,6 +370,86 @@ const FAILURE_DETAILS: Readonly<Record<string, MachineError>> = {
     message: 'The result exceeded the machine document size limit.',
     retryable: false,
     remediation: 'Request a smaller result.',
+  },
+  // OPS-02-T2: typed codes that previously collapsed to COMMAND_FAILED. Messages stay fixed
+  // so raw paths and system errors never reach the machine envelope.
+  io_error: {
+    code: 'IO_ERROR',
+    message: 'A local file could not be read or written.',
+    retryable: false,
+    remediation: 'Check that the local file or folder exists and is writable, then retry.',
+  },
+  database_error: {
+    code: 'DATABASE_ERROR',
+    message: 'The local project database could not complete the request.',
+    retryable: false,
+    remediation: 'Close other JOY Media writers for this project, then inspect it before retrying.',
+  },
+  job_state_unavailable: {
+    code: 'JOB_STATE_UNAVAILABLE',
+    message: 'The render job state is unavailable.',
+    retryable: false,
+    remediation: 'Use job show to inspect the job before starting another render.',
+  },
+  project_file_invalid: {
+    code: 'PROJECT_FILE_INVALID',
+    message: 'The saved project is missing required timeline data.',
+    retryable: false,
+    remediation: 'Open the project in JOY Media Desktop and inspect it before retrying.',
+  },
+  project_head_save_failed: {
+    code: 'PROJECT_HEAD_SAVE_FAILED',
+    message: 'The saved project could not be changed.',
+    retryable: false,
+    remediation: 'Inspect the saved project revision before preparing a fresh edit.',
+  },
+  project_interchange_output_unsafe: {
+    code: 'PROJECT_INTERCHANGE_OUTPUT_UNSAFE', message: 'The interchange destination is inside the source project or could not be verified.',
+    retryable: false, remediation: 'Choose a new destination outside the saved project folder.',
+  },
+  project_interchange_output_exists: {
+    code: 'PROJECT_INTERCHANGE_OUTPUT_EXISTS', message: 'The interchange destination already exists.',
+    retryable: false, remediation: 'Choose a new destination; existing files are not replaced.',
+  },
+  project_interchange_write_failed: {
+    code: 'PROJECT_INTERCHANGE_WRITE_FAILED', message: 'The interchange output could not be verified or published.',
+    retryable: false, remediation: 'Check the destination and verified originals, then choose a new output.',
+  },
+  project_interchange_folder_required: {
+    code: 'PROJECT_INTERCHANGE_FOLDER_REQUIRED', message: 'This bundle requires a verified saved project folder.',
+    retryable: false, remediation: 'Open a supported saved project folder and retry.',
+  },
+  project_interchange_stale: {
+    code: 'PROJECT_INTERCHANGE_STALE', message: 'The saved project changed before publication.',
+    retryable: true, remediation: 'Review the current saved revision and start a new export.',
+  },
+  project_interchange_media_unavailable: {
+    code: 'PROJECT_INTERCHANGE_MEDIA_UNAVAILABLE', message: 'A selected original could not be verified.',
+    retryable: false, remediation: 'Restore or relink the selected project original before exporting.',
+  },
+  project_interchange_media_type: {
+    code: 'PROJECT_INTERCHANGE_MEDIA_TYPE', message: 'A selected original is not a supported verified video container.',
+    retryable: false, remediation: 'Use a supported MP4 or QuickTime video and ensure FFprobe is available.',
+  },
+  project_interchange_space: {
+    code: 'PROJECT_INTERCHANGE_SPACE', message: 'The destination volume lacks verified staging space.',
+    retryable: false, remediation: 'Choose a writable volume with enough free space for staging and the bundle.',
+  },
+  project_interchange_limit: {
+    code: 'PROJECT_INTERCHANGE_LIMIT', message: 'The interchange selection exceeds its supported media limits.',
+    retryable: false, remediation: 'Select fewer or smaller original files.',
+  },
+  project_interchange_input_invalid: {
+    code: 'PROJECT_INTERCHANGE_INPUT_INVALID', message: 'The interchange input could not be read or validated.',
+    retryable: false, remediation: 'Choose a supported, bounded interchange input.',
+  },
+  project_interchange_unavailable: {
+    code: 'PROJECT_INTERCHANGE_UNAVAILABLE', message: 'The saved project is not active.',
+    retryable: false, remediation: 'Open or restore the saved project before exporting.',
+  },
+  project_interchange_unsupported: {
+    code: 'PROJECT_INTERCHANGE_UNSUPPORTED', message: 'The selected saved edits cannot be represented by this interchange route.',
+    retryable: false, remediation: 'Choose a supported cut-only track and review its saved edits.',
   },
 };
 
@@ -332,6 +478,7 @@ const SPECIFIC_FAILURES = new Set([
   'CAPTION_DOCUMENT_NOT_FOUND',
   'CAPTION_CUE_LIMIT',
   'CAPTION_CUE_TIMING_INVALID',
+  'CAPTION_EXPORT_ASS_UNREPRESENTABLE',
   'CAPTION_EXPORT_FAILED',
   'CAPTION_EXPORT_LIMIT',
   'CAPTION_EXPORT_TIMELINE_SCOPE',
@@ -360,6 +507,28 @@ const SPECIFIC_FAILURES = new Set([
   'SCENE_AMBIGUOUS',
   'SCENE_DATA_INVALID',
   'SCENE_CAMERA_UNCHANGED',
+  'SCENE_PATH_CONFINEMENT_VIOLATION',
+  'SCENE_PATH_UNSAFE',
+  'SCENE_GLB_INVALID',
+  'SCENE_GLB_TOO_LARGE',
+  'SCENE_GLB_DIGEST_INVALID',
+  'SCENE_GLB_DIGEST_MISMATCH',
+  'SCENE_GLB_NOT_FOUND',
+  'SCENE_TIMING_INVALID',
+  'SCENE_CAMERA_INVALID',
+  'SCENE_LIGHTING_INVALID',
+  'SCENE_ANIMATION_NOT_FOUND',
+  'SCENE_TRACK_NOT_FOUND',
+  'SCENE_TRACK_LOCKED',
+  'SCENE_TRACK_WRONG_FAMILY',
+  'SCENE_TRACK_COLLISION',
+  'SCENE_IDEMPOTENCY_KEY_INVALID',
+  'SCENE_IDEMPOTENCY_CONFLICT',
+  'SCENE_CAS_CORRUPT',
+  'SCENE_ID_REQUIRED',
+  'SCENE_PRESET_REQUIRED',
+  'REVISION_CONFLICT',
+  'IDEMPOTENCY_CONFLICT',
   'PROJECT_HEAD_STALE',
   'GRAPH_EDGE_EXISTS',
   'GRAPH_EDGE_ALREADY_CONNECTED',
@@ -402,6 +571,7 @@ const SPECIFIC_FAILURES = new Set([
   'EDIT_EFFECT_ORDER_INVALID',
   'EDIT_EFFECT_PARAMETER_INVALID',
   'EDIT_NOT_APPLIED',
+  'EDIT_OPERATION_REJECTED',
   'EDIT_LAYER_AMBIGUOUS',
   'EDIT_LAYER_ORDER_BOUNDARY',
   'EDIT_LAYER_ORDER_MALFORMED',
@@ -450,6 +620,7 @@ const SPECIFIC_FAILURES = new Set([
   'EDIT_FREEZE_ID_COLLISION',
   'EDIT_FREEZE_SOURCE_RANGE',
   'EDIT_FREEZE_RANGE_INVALID',
+  'EDIT_HISTORY_CONFLICT',
   'EDIT_DUPLICATE_SCOPE_MISMATCH',
   'EDIT_DUPLICATE_DEPENDENCY_UNSUPPORTED',
   'EDIT_DUPLICATE_ID_COLLISION',
@@ -462,6 +633,8 @@ const SPECIFIC_FAILURES = new Set([
   'EDIT_MEDIA_TRACK_MISMATCH',
   'EDIT_PLAN_INVALID',
   'EDIT_RANGE_INVALID',
+  'EDIT_RIPPLE_UNSAFE',
+  'EDIT_TARGET_MISSING',
   'EDIT_REMOVE_COMMAND_MISMATCH',
   'EDIT_REMOVE_DEPENDENCY_UNSUPPORTED',
   'EDIT_REMOVE_MEDIA_MISMATCH',
@@ -474,6 +647,7 @@ const SPECIFIC_FAILURES = new Set([
   'EDIT_SPLIT_SCOPE_MISMATCH',
   'EDIT_SPLIT_UNSUPPORTED',
   'EDIT_TRACK_DECK_MISMATCH',
+  'EDIT_TRACK_FAMILY_MISMATCH',
   'EDIT_TRACK_DISABLED',
   'EDIT_TRACK_ID_COLLISION',
   'EDIT_TRACK_LOCKED',
@@ -493,6 +667,7 @@ const SPECIFIC_FAILURES = new Set([
   'MISSING_MEDIA',
   'PROJECT_HEAD_NOT_FOUND',
   'PROJECT_FOLDER_INVALID_INPUT',
+  'PROJECT_FOLDER_REQUIRED',
   'PROJECT_FOLDER_EXISTS',
   'PROJECT_FOLDER_MISSING',
   'PROJECT_FOLDER_WRONG_PROJECT',
@@ -509,6 +684,7 @@ const SPECIFIC_FAILURES = new Set([
   'PROJECT_FOLDER_BINDING_UNVERIFIED',
   'PROJECT_MIGRATION_BACKUP_FAILED',
   'PROJECT_MIGRATION_CATALOG_CONFLICT',
+  'PROJECT_FOLDER_WRITER_EXCLUSION_UNAVAILABLE',
   'PROJECT_HEAD_REQUEST_CONFLICT',
   'PROJECT_PACKAGE_IMPORT_PROJECT_CONFLICT',
   'PROJECT_PACKAGE_IMPORT_REQUEST_RETIRED',
@@ -565,7 +741,41 @@ const SPECIFIC_FAILURES = new Set([
   'SNAPSHOT_FAILED',
   'MEDIA_CHANGED',
   'MEDIA_MISSING',
+  'WORKPRINT_RANGE_EXCEEDED',
+  'BUDGET_EXHAUSTED',
+  'TOOL_CALL_LIMIT_EXCEEDED',
+  'RENDER_TIMEOUT',
+  'JOB_CANCELED',
+  'SIDECAR_UNAVAILABLE',
+  'SIDECAR_UNTRUSTED_PATH',
+  'SIDECAR_PROBE_FAILED',
+  'SIDECAR_TIMEOUT',
+  'SIDECAR_NON_STRICT',
+  'SIDECAR_INVALID_OUTPUT',
+  'SIDECAR_PREFLIGHT_FAILED',
+  'SIDECAR_EXEC_FAILED',
+  'SCENE_PRESET_INVALID',
+  'SCENE_SCULTA_SOURCE_NOT_FOUND',
+  'SCENE_SCULTA_CONFLICT',
+  'SCENE_SOURCE_CONFLICT',
 ]);
+
+const PROFILE_FAILURE_CODES: readonly string[] = [
+  'PROFILE_INVALID',
+  'PROFILE_PATH_INVALID',
+  'PROFILE_NOT_INITIALIZED',
+  'PROFILE_STALE_REVISION',
+  'PROFILE_PLUGIN_DENIED',
+  'PROFILE_PLAN_INVALID',
+  'PROFILE_REQUEST_CONFLICT',
+  'PROFILE_REQUEST_RETIRED',
+  'PROFILE_RECEIPT_MISSING',
+  'PROFILE_SCOPE_REQUIRED',
+  'PROFILE_USAGE',
+  'PROFILE_REVIEW_REQUIRED',
+  'PROFILE_APPROVAL_REQUIRED',
+  'PROFILE_FAILED',
+];
 
 function failure(key: keyof typeof FAILURE_DETAILS, exitCode = 2): MachineFailure {
   return new MachineFailure(FAILURE_DETAILS[key]!, exitCode);
@@ -575,6 +785,25 @@ function record(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
+}
+
+function createRecovery(
+  command: string,
+  failed: Record<string, unknown> | undefined,
+  suppliedKey: string | boolean | undefined,
+  native: boolean,
+): { requestKey: string; projectId: string } | undefined {
+  // Only forward the operation's generated or exact caller-supplied key, with
+  // the project identity derived by the selected create path.
+  const key = failed?.requestKey;
+  if (command !== 'project create' || failed?.type !== 'error' ||
+      failed.code !== 'PROJECT_CREATE_OUTCOME_UNKNOWN' || typeof key !== 'string' ||
+      !key.trim() || key.length > 256 ||
+      (suppliedKey === undefined ? !GENERATED_CREATE_KEY.test(key) : key !== suppliedKey)) return undefined;
+  const expectedProjectId = 'project-' + createHash('sha256')
+    .update(native ? 'joy-cli-native-create-v1\0' : 'joy-cli-folder-create-v1\0')
+    .update(key).digest('hex').slice(0, 32);
+  return failed.projectId === expectedProjectId ? { requestKey: key, projectId: expectedProjectId } : undefined;
 }
 
 function errorDetail(value: unknown, code: number): MachineError {
@@ -593,22 +822,7 @@ function errorDetail(value: unknown, code: number): MachineError {
   }
   if (
     key.startsWith('profile_') &&
-    [
-      'PROFILE_INVALID',
-      'PROFILE_PATH_INVALID',
-      'PROFILE_NOT_INITIALIZED',
-      'PROFILE_STALE_REVISION',
-      'PROFILE_PLUGIN_DENIED',
-      'PROFILE_PLAN_INVALID',
-      'PROFILE_REQUEST_CONFLICT',
-      'PROFILE_REQUEST_RETIRED',
-      'PROFILE_RECEIPT_MISSING',
-      'PROFILE_SCOPE_REQUIRED',
-      'PROFILE_USAGE',
-      'PROFILE_REVIEW_REQUIRED',
-      'PROFILE_APPROVAL_REQUIRED',
-      'PROFILE_FAILED',
-    ].includes(key.toUpperCase())
+    PROFILE_FAILURE_CODES.includes(key.toUpperCase())
   ) {
     return {
       code: key.toUpperCase(),
@@ -637,6 +851,7 @@ function errorDetail(value: unknown, code: number): MachineError {
       message: 'The saved project, plan, or media failed validation.',
       retryable: false,
       remediation: 'Check the supplied project, reviewed plan and available files.',
+      ...migrationDiagnostics(details),
     };
   }
   return code === 2
@@ -647,6 +862,27 @@ function errorDetail(value: unknown, code: number): MachineError {
         retryable: false,
         remediation: 'Inspect the local project and retry after resolving the problem.',
       };
+}
+
+/** OPS-02-T2: the single non-zero exit table for machine failures. */
+export function machineExitCode(code: string, dispatcherExit: number): 1 | 2 | 130 | 143 {
+  if (code === 'USAGE' || code === 'UNKNOWN_COMMAND') return 2;
+  return dispatcherExit === 2 || dispatcherExit === 130 || dispatcherExit === 143
+    ? dispatcherExit
+    : 1;
+}
+
+/** OPS-02-T2: every typed error code the v1 machine envelope can emit. */
+export function listMachineErrorCodes(): readonly string[] {
+  return [
+    ...new Set([
+      ...Object.values(FAILURE_DETAILS).map(({ code }) => code),
+      ...SPECIFIC_FAILURES,
+      ...PROFILE_FAILURE_CODES,
+      'NATIVE_AAC_UNAVAILABLE',
+      'COMMAND_FAILED',
+    ]),
+  ].sort();
 }
 
 export function usesMachineContract(argv: readonly string[]): boolean {
@@ -741,11 +977,11 @@ export async function runMachineCommand(
     command === 'project duplicate' ? [FOLDER_DUPLICATE_CLEANUP_WARNING] :
     command === 'project create' || (command === 'project package' && positionals[2] === 'unpack')
       ? [FOLDER_CREATION_CLEANUP_WARNING] : [];
-  const fail = ({ detail, exitCode }: MachineFailure, warnings: readonly string[] = []): number => {
-    if (streaming && detail.code === 'APPROVAL_REQUIRED') {
+  const fail = ({ detail, exitCode }: MachineFailure, warnings: readonly string[] = [], failureProjectId = projectId): number => {
+    if (streaming && detail.code === 'APPROVAL_REQUIRED' && detail.review !== undefined) {
       stream('approval_required', { review: detail.review });
     }
-    writeTerminal({ ok: false, exitCode, projectId, error: detail, warnings });
+    writeTerminal({ ok: false, exitCode, projectId: failureProjectId, error: detail, warnings });
     if (values.diagnostics === true) process.stderr.write(`JOY ${requestId}: ${detail.code}\n`);
     return exitCode;
   };
@@ -767,6 +1003,8 @@ export async function runMachineCommand(
     // Help and version can be queried for provider routes without dispatching them.
     if (!help && entry !== undefined && !commands.includes(entry)) throw failure('unknown_command');
     if (!help && !knownAction) throw failure('unsupported');
+    if (command === 'project create' && parsed.repeatedOptions?.includes('idempotency-key'))
+      throw failure('project_create_key_required');
     if (
       ['api-key', 'provider', 'model', 'base-url', 'url', 'oauth', 'accept-public-endpoint'].some(
         (name) => values[name] !== undefined,
@@ -818,6 +1056,7 @@ export async function runMachineCommand(
     const timelineRead = command === 'timeline query' || command === 'track list';
     const graphRead = command === 'graph inspect';
     const sceneRead = command === 'scene inspect';
+    const scenePlacement = command === 'scene import-glb' || command === 'scene place-preset';
     const pagedRead =
       timelineRead ||
       graphRead ||
@@ -837,7 +1076,10 @@ export async function runMachineCommand(
     ) {
       throw failure('usage');
     }
-    if (values.input !== undefined && (!editCommit || positionals.length !== 2)) {
+    if (
+      values.input !== undefined &&
+      !((editCommit && positionals.length === 2) || (command === 'render cover' && positionals.length === 2))
+    ) {
       throw failure('usage');
     }
     if (
@@ -846,16 +1088,26 @@ export async function runMachineCommand(
         !timelineRead &&
         !graphRead &&
         !sceneRead &&
+        !scenePlacement &&
         !assetRevision &&
         !isSpeechDispatchRoute &&
         entry !== 'caption' &&
         command !== 'project rename' &&
         command !== 'project duplicate' &&
         command !== 'project package' &&
+        !(command === 'project interchange' && (positionals[2] === 'otio-export' || positionals[2] === 'fcpxml-export')) &&
         command !== 'project trash' &&
         command !== 'project restore' &&
         command !== 'monitor frame' &&
         command !== 'render encode' &&
+        command !== 'render cover' &&
+        command !== 'render gif' &&
+        command !== 'render sequence' &&
+        command !== 'render storyboard' &&
+        command !== 'render bus' &&
+        command !== 'render workprint' &&
+        command !== 'render master' &&
+        command !== 'render status' &&
         command !== 'job start') ||
         typeof values['expected-revision'] !== 'string' ||
         !REVISION.test(values['expected-revision']))
@@ -889,6 +1141,8 @@ export async function runMachineCommand(
         command === 'edit prepare' ||
         command === 'edit apply' ||
         command === 'edit undo' ||
+        scenePlacement ||
+        command === 'scene generate-prop' ||
         assetInspect ||
         isSpeechDispatchRoute ||
         values.input === '-';
@@ -909,7 +1163,7 @@ export async function runMachineCommand(
       controller.signal.throwIfAborted();
     };
     let editPlan: unknown;
-    if (typeof values.input === 'string') {
+    if (editCommit && typeof values.input === 'string') {
       editPlan = await readPlanInput(values.input, controller.signal);
     }
     controller.signal.throwIfAborted();
@@ -940,24 +1194,34 @@ export async function runMachineCommand(
           { editPlan, signal: controller.signal, assertActive },
         ),
     );
-    if (exitCode !== 0) {
+    // Project show emits a fixed summary; unlike assets show it does not return arbitrary domain fields.
+    const showFailure = command === 'project show' && record(result)?.type === 'error';
+    if (exitCode !== 0 || showFailure) {
       const failed = record(result);
       const warnings = cleanupWarnings(failed);
+      const recovery = createRecovery(command, failed, values['idempotency-key'], values.native === true);
       if (
         controller.signal.aborted &&
         !(failed?.kind === 'error' && failed.code === 'renderer_cleanup_unconfirmed')
       ) {
+        if (recovery !== undefined && controller.signal.reason instanceof MachineFailure) {
+          const reason = controller.signal.reason;
+          return fail(new MachineFailure({ ...reason.detail, retryable: false,
+            remediation: FAILURE_DETAILS.project_create_outcome_unknown!.remediation,
+            requestKey: recovery.requestKey }, reason.exitCode), warnings, recovery.projectId);
+        }
         if (warnings.length > 0 && controller.signal.reason instanceof MachineFailure)
           return fail(controller.signal.reason, warnings);
         throw controller.signal.reason;
       }
-      const detail = errorDetail(result, exitCode);
+      const detail = {
+        ...errorDetail(result, exitCode),
+        ...(recovery === undefined ? {} : { requestKey: recovery.requestKey }),
+      };
       return fail(
-        new MachineFailure(
-          detail,
-          detail.code === 'USAGE' || detail.code === 'UNKNOWN_COMMAND' ? 2 : exitCode,
-        ),
+        new MachineFailure(detail, machineExitCode(detail.code, exitCode)),
         warnings,
+        recovery?.projectId ?? projectId,
       );
     }
     if (result === undefined) {
@@ -987,7 +1251,9 @@ export async function runMachineCommand(
     return 0;
   } catch (error) {
     return fail(
-      error instanceof MachineFailure ? error : new MachineFailure(errorDetail(undefined, 1), 1),
+      error instanceof MachineFailure ? error : error instanceof CommandFailure
+        ? new MachineFailure(errorDetail({ ...error.diagnostics, code: error.code }, error.exitCode), error.exitCode)
+        : new MachineFailure(errorDetail(undefined, 1), 1),
     );
   } finally {
     clearTimeout(deadline);

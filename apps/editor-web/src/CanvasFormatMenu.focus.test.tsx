@@ -174,3 +174,10 @@ describe('Format popover opened from the monitor read-out', () => {
     expect(document.activeElement).toBe(trigger);
   });
 });
+
+it('shows optional proxy playback as an unchecked named control', () => {
+  const mounted = mount();
+  const proxy = mounted.querySelector<HTMLInputElement>('input[aria-label="Use proxy playback"]');
+  expect(proxy).not.toBeNull();
+  expect(proxy?.checked).toBe(false);
+});

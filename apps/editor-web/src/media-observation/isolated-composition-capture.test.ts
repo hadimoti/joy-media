@@ -9,9 +9,17 @@ import {
 } from '@joy-media/project-schema';
 import { videoFrameNodeFromDecoded } from '@joy-media/playback-engine';
 import { nodeBoundsFromBox } from '@joy-media/render-ir';
+import { evaluateFrame } from '@joy-media/evaluator';
+import {
+  emptySpikeProject,
+  makeCompositionClip,
+  makeVideoClip,
+  withClips,
+} from '@joy-media/test-fixtures';
 import { createCompositionObserver } from './composition-observer.js';
 import { StickerImageCache } from '../sticker-image-cache.js';
 import { bindMediaClipToProject, mediaControllerIdFor } from '../media-project.js';
+import { exportOccurrenceKey } from '../export-occurrences.js';
 
 const mocks = vi.hoisted(() => ({
   createRenderer: vi.fn(),
@@ -24,6 +32,7 @@ const mocks = vi.hoisted(() => ({
     async (_video: HTMLVideoElement, _timeUs: number, _signal: AbortSignal) => undefined,
   ),
   openExportFrameSource: vi.fn(),
+  explicitHdrTransfer: vi.fn(async (): Promise<'pq' | 'hlg' | undefined> => undefined),
   readSourceFrameTimingWithin: vi.fn(
     async (): Promise<
       { readonly frameDurationUs: number; readonly toleranceUs: number } | undefined
@@ -58,6 +67,7 @@ vi.mock('../export-preload.js', async (importOriginal) => {
 });
 vi.mock('../export-frame-source.js', () => ({
   openExportFrameSource: mocks.openExportFrameSource,
+  explicitHdrTransfer: mocks.explicitHdrTransfer,
 }));
 vi.mock('../export-source-frame.js', async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
@@ -259,6 +269,34 @@ function activeVideoTimeline(clip: VideoClip): SpikeProject {
   } as unknown as SpikeProject;
 }
 
+function nestedRemapTimeline(direction: 'forward' | 'reverse'): SpikeProject {
+  const leaf = makeVideoClip('remap', 100, 30, {
+    assetId: 'video-asset',
+    timeRemap: {
+      version: 2,
+      direction,
+      keyframes: [
+        { timeUs: 0, sourceTimeUs: direction === 'forward' ? 10 : 31, interpolation: 'linear' },
+        { timeUs: 12, sourceTimeUs: direction === 'forward' ? 17 : 24, interpolation: 'hold' },
+        { timeUs: 23, sourceTimeUs: direction === 'forward' ? 31 : 10, interpolation: 'linear' },
+      ],
+    },
+  });
+  const base = emptySpikeProject({ durationUs: 400 });
+  const root = withClips(base, 'track-0', [makeCompositionClip('compound', 40, 20, 'child', 106)]);
+  return {
+    ...root,
+    compositions: {
+      ...root.compositions,
+      child: {
+        ...base.compositions.root!,
+        id: 'child',
+        tracks: [{ ...base.compositions.root!.tracks[0]!, clips: [leaf] }],
+      },
+    },
+  };
+}
+
 function stubImageDecode(): void {
   vi.stubGlobal(
     'createImageBitmap',
@@ -323,6 +361,7 @@ afterEach(() => {
   });
   mocks.seekDetachedVideo.mockReset().mockResolvedValue(undefined);
   mocks.openExportFrameSource.mockReset();
+  mocks.explicitHdrTransfer.mockReset().mockResolvedValue(undefined);
   mocks.readSourceFrameTimingWithin.mockReset().mockResolvedValue(undefined);
   mocks.createDecoder.mockClear();
   mocks.waitFonts.mockReset().mockResolvedValue(undefined);
@@ -330,6 +369,144 @@ afterEach(() => {
 });
 
 describe('isolated composition capture', () => {
+  it('refuses tagged HDR only when an in-range video is actually sampled', async () => {
+    stubObjectUrls(); fakeRenderer();
+    mocks.explicitHdrTransfer.mockResolvedValue('pq');
+    const capture = createIsolatedCompositionCapture({
+      visualProject: { ...visualProject(), assets: { 'video-asset': { id: 'video-asset', kind: 'video', displayName: 'Video' } } },
+      timelineProject: nestedRemapTimeline('forward'),
+      loadProjectAssetBlob: async () => new Blob(['video']), rejectExplicitHdr: 'srgb',
+    });
+    const signal = new AbortController().signal;
+    try {
+      await capture.paintFrame(39, signal);
+      expect(mocks.explicitHdrTransfer).not.toHaveBeenCalled();
+      await expect(capture.paintFrame(40, signal)).rejects.toThrow(/PQ video.*SDR BT\.709 primaries with sRGB transfer.*HDR conversion is not supported/);
+      expect(mocks.openExportFrameSource).not.toHaveBeenCalled();
+    } finally { capture.release(); }
+  });
+  it.each(['forward', 'reverse'] as const)(
+    'asks the decoder for the nested %s remap samples',
+    async (direction) => {
+      stubObjectUrls();
+      const renderer = fakeRenderer();
+      mocks.loadDetachedVideo.mockImplementation(async (video) => {
+        Object.defineProperties(video, {
+          readyState: { value: 2 },
+          duration: { value: 1, configurable: true },
+        });
+      });
+      const timeline = nestedRemapTimeline(direction);
+      const load = vi.fn(async () => new Blob(['synthetic video']));
+      const capture = createIsolatedCompositionCapture({
+        visualProject: {
+          ...visualProject(),
+          assets: { 'video-asset': { id: 'video-asset', kind: 'video', displayName: 'Video' } },
+        },
+        timelineProject: timeline,
+        loadProjectAssetBlob: load,
+      });
+      const signal = new AbortController().signal;
+      try {
+        const times = [39, ...Array.from({ length: 20 }, (_, index) => 40 + index), 60];
+        for (const timeUs of times) await capture.paintFrame(timeUs, signal);
+        expect(mocks.seekDetachedVideo.mock.calls.map(([, timeUs]) => timeUs)).toEqual(
+          times.flatMap((timeUs) =>
+            evaluateFrame(timeline, 'root', timeUs).frames.map((frame) => frame.sourceTimeUs),
+          ),
+        );
+        expect(mocks.openExportFrameSource).not.toHaveBeenCalled();
+        expect(load).toHaveBeenCalledExactlyOnceWith('video-asset');
+        expect(renderer.render).toHaveBeenCalledTimes(times.length);
+
+        const video = mocks.seekDetachedVideo.mock.calls[0]![0];
+        Object.defineProperty(video, 'duration', { value: 0.000001, configurable: true });
+        const completedSeeks = mocks.seekDetachedVideo.mock.calls.length;
+        await expect(capture.paintFrame(40, signal)).rejects.toThrow(/outside the video duration/);
+        expect(mocks.seekDetachedVideo).toHaveBeenCalledTimes(completedSeeks);
+
+        Object.defineProperty(video, 'duration', { value: 1 });
+        const controller = new AbortController();
+        let finishSeek!: (value: undefined) => void;
+        mocks.seekDetachedVideo.mockImplementationOnce(
+          () =>
+            new Promise<undefined>((resolve) => {
+              finishSeek = resolve;
+            }),
+        );
+        const pending = capture.paintFrame(40, controller.signal);
+        const rejected = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+        await vi.waitFor(() =>
+          expect(mocks.seekDetachedVideo).toHaveBeenCalledTimes(completedSeeks + 1),
+        );
+        const decodedBeforeAbort =
+          mocks.createDecoder.mock.results[0]!.value.captureCurrentFrame.mock.calls.length;
+        controller.abort();
+        finishSeek(undefined);
+        await rejected;
+        expect(
+          mocks.createDecoder.mock.results[0]!.value.captureCurrentFrame,
+        ).toHaveBeenCalledTimes(decodedBeforeAbort);
+        expect(renderer.render).toHaveBeenCalledTimes(times.length);
+      } finally {
+        capture.release();
+      }
+    },
+  );
+
+  it.each(['compound transition', 'image'] as const)(
+    'refuses a clipped remap in a %s before media decoding',
+    async (kind) => {
+      const renderer = fakeRenderer();
+      const timeline = nestedRemapTimeline('forward');
+      const transitioning = kind === 'compound transition';
+      const load = vi.fn(async () => new Blob(['should not load']));
+      const capture = createIsolatedCompositionCapture({
+        timelineProject: transitioning
+          ? withClips(timeline, 'track-0', [
+              makeVideoClip('previous', 20, 20, { assetId: 'video-asset' }),
+              ...timeline.compositions.root!.tracks[0]!.clips,
+            ])
+          : timeline,
+        visualProject: {
+          ...visualProject(),
+          assets: {
+            'video-asset': {
+              id: 'video-asset',
+              kind: transitioning ? 'video' : 'image',
+              displayName: 'Fixture',
+            },
+          },
+          ...(transitioning
+            ? {
+                transitions: [
+                  {
+                    id: 'dissolve',
+                    trackId: 'track-0',
+                    leftClipId: 'previous',
+                    rightClipId: 'compound',
+                    type: 'dissolve',
+                    durationUs: 8,
+                  },
+                ],
+              }
+            : {}),
+        },
+        loadProjectAssetBlob: load,
+      });
+      try {
+        const signal = new AbortController().signal;
+        await expect(capture.paintFrame(transitioning ? 39 : 40, signal)).rejects.toThrow(
+          /clipped time remap.*remap/,
+        );
+        expect(load).not.toHaveBeenCalled();
+        expect(renderer.render).not.toHaveBeenCalled();
+      } finally {
+        capture.release();
+      }
+    },
+  );
+
   it('paints a normal v1 project with a creative-only caption track and no solo metadata', async () => {
     const renderer = fakeRenderer();
     const capture = createIsolatedCompositionCapture({
@@ -1557,7 +1734,7 @@ describe('isolated composition capture', () => {
     }
   });
 
-  it('keeps repeated timeline slices of one clip on separate decoder resources', async () => {
+  it('refuses duplicate full occurrence paths before opening decoder resources', async () => {
     fakeRenderer();
     const clipAt = (startUs: number): VideoClip => ({
       id: 'reused-leaf',
@@ -1611,18 +1788,14 @@ describe('isolated composition capture', () => {
       loadProjectAssetBlob: async () => new Blob(['video']),
     });
     try {
-      const result = await createCompositionObserver().capture({
-        ...capture.composition,
-        outputTimesUs: [0, 3_000_000],
-      });
-      expect(result.status).toBe('captured');
-      expect(mocks.openExportFrameSource).toHaveBeenCalledTimes(2);
+      await expect(capture.paintFrame(0, new AbortController().signal)).rejects.toThrow(/ambiguous/i);
+      expect(mocks.openExportFrameSource).not.toHaveBeenCalled();
     } finally {
       capture.release();
     }
   });
 
-  it('keeps same-time leaves from separate compound tracks in separate resources and bitmaps', async () => {
+  it('keeps nested same-time leaves with slash-colliding paths in separate resources and bitmaps', async () => {
     const renderer = fakeRenderer();
     mocks.openExportFrameSource.mockImplementation(async (_blob, assetId: string) => ({
       frameAt: async (sourceTimeUs: number) => ({
@@ -1655,16 +1828,23 @@ describe('isolated composition capture', () => {
             enabled: true,
             clips: [
               {
-                id: `compound-${id}`,
+                id: id === 'track-a' ? 'compound/part' : 'compound',
                 kind: 'compound',
-                compositionId: 'child',
-                childOffsetUs: 0,
+                compositionId: id === 'track-a' ? 'middle-a' : 'middle-b',
+                childOffsetUs: id === 'track-a' ? 0 : 250_000,
                 startUs: 0,
                 durationUs: 1_000_000,
               },
             ],
           })),
         },
+        ...Object.fromEntries(['a', 'b'].map((suffix) => [`middle-${suffix}`, {
+          durationUs: 1_000_000,
+          tracks: [{ id: `middle-track-${suffix}`, kind: 'video', enabled: true, clips: [{
+            id: suffix === 'a' ? 'inner' : 'part/inner', kind: 'compound',
+            compositionId: 'child', childOffsetUs: 0, startUs: 0, durationUs: 1_000_000,
+          }] }],
+        }])),
         child: {
           durationUs: 1_000_000,
           tracks: [{ id: 'child-video', kind: 'video', enabled: true, clips: [childClip] }],
@@ -1686,14 +1866,23 @@ describe('isolated composition capture', () => {
         },
       );
       expect(mocks.openExportFrameSource).toHaveBeenCalledTimes(2);
+      expect(mocks.openExportFrameSource.mock.calls.map((call) => call[1])).toEqual([
+        'video-asset', 'video-asset',
+      ]);
       const bitmaps = renderer.render.mock.calls[0]?.[1] as Map<string, unknown>;
       expect(bitmaps.size).toBe(2);
       expect([...bitmaps.keys()]).toEqual(
         expect.arrayContaining([
-          'shared-leaf@0@compound-track-a/shared-leaf',
-          'shared-leaf@0@compound-track-b/shared-leaf',
+          exportOccurrenceKey(['compound/part', 'inner', 'shared-leaf'], undefined),
+          exportOccurrenceKey(['compound', 'part/inner', 'shared-leaf'], undefined),
         ]),
       );
+      const frame = renderer.render.mock.calls[0]?.[0] as { nodes: readonly { id: string; kind: string; sourceTimeUs?: number }[] };
+      const videoNodes = frame.nodes.filter((node) => node.kind === 'video-frame');
+      expect(videoNodes).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: exportOccurrenceKey(['compound/part', 'inner', 'shared-leaf'], undefined), sourceTimeUs: 0 }),
+        expect.objectContaining({ id: exportOccurrenceKey(['compound', 'part/inner', 'shared-leaf'], undefined), sourceTimeUs: 250_000 }),
+      ]));
     } finally {
       capture.release();
     }

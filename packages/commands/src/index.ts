@@ -3,13 +3,15 @@
  *
  * WP-00.2 state: spike command set (insert/remove/move/trim/split/join/property)
  * over the spike project model, with atomic transactions and linear history.
- * Envelope hardening (actor, revisions, idempotency, coalescing) lands in P01.
+ * The shared envelope carries actor, revision and request identity; the SQLite
+ * head store provides durable replay. Desktop and CLI integration remain separate.
  */
 export const PACKAGE_NAME = '@joy-media/commands' as const;
 
 export type {
   SpikeCommand,
   SpikeCommandType,
+  CommandEnvelope,
   ApplyResult,
   TrackTarget,
   InsertClipPayload,
@@ -17,6 +19,7 @@ export type {
   MoveClipPayload,
   MoveElementPayload,
   MoveElementsPayload,
+  MoveLinkedGroupPayload,
   ReorderTrackPayload,
   ReorderTracksPayload,
   RenameTrackPayload,
@@ -38,7 +41,13 @@ export type {
   SetTrackLockedPayload,
   SetTrackLabelColorPayload,
 } from './commands.js';
-export { applyCommand, CommandError, COMMAND_REGISTRY } from './commands.js';
+export {
+  applyCommand,
+  applyCommandEnvelope,
+  validateCommandEnvelope,
+  CommandError,
+  COMMAND_REGISTRY,
+} from './commands.js';
 
 export type {
   CommandTransaction,
@@ -46,7 +55,7 @@ export type {
   TransactionRecord,
   TransactionResult,
 } from './history.js';
-export { applyTransaction, ProjectHistory } from './history.js';
+export { applyRecordedTransaction, applyTransaction, ProjectHistory } from './history.js';
 
 export type { AudioState, AudioCommand, AudioApplyResult } from './audio-commands.js';
 export { applyAudioCommand, AudioCommandError } from './audio-commands.js';
@@ -108,3 +117,33 @@ export {
   repointableUseLabels,
   unsupportedUseLabels,
 } from './media-replacement.js';
+
+export type {
+  ScenePresetId,
+  SceneCameraFramingPreset,
+  ScenePlacementCameraSpec,
+  ScenePlacementLightingSpec,
+  ScenePlacementErrorCode,
+  ScenePlacementStagingOptions,
+  CompileScenePlacementInput,
+  CompiledScenePlacement,
+  SceneImportAndPlaceInput,
+  ScenePlaceExistingInput,
+  ScenePlacePresetInput,
+} from './scene-placement.js';
+export {
+  SCENE_CLIP_OBJECTS_PLUGIN_KEY,
+  SCENE_ELEMENT_KINDS_PLUGIN_KEY,
+  SCENE_CAMERA_FRAMING_PRESETS,
+  SCENE_PRESET_IDS,
+  ScenePlacementError,
+  nextUniqueSceneId,
+  applyScenePlacementStaging,
+  buildPresetSceneDocument,
+  compileScenePlacementTransaction,
+  applyScenePlacementToBundle,
+  compileSceneImportAndPlace,
+  compileScenePlaceExisting,
+  compileScenePlacePreset,
+  syncSceneClipsForTransaction,
+} from './scene-placement.js';

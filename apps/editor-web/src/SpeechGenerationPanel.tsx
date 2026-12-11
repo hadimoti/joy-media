@@ -7,6 +7,7 @@ import type {
 } from '@joy-media/job-protocol';
 import { parseSpeechSynthesisTiming } from '@joy-media/job-protocol';
 import type { SpeechLibraryReference } from './speech-library-reference.js';
+import type { DesktopProviderProfile } from './desktop-client.js';
 import './SpeechGenerationPanel.css';
 
 export type SpeechModelId = SpeechSynthesizeV1['modelId'] | 'faster-whisper-large-v3-turbo';
@@ -37,13 +38,29 @@ export interface SpeechGenerationOptions {
   readonly signal: AbortSignal;
 }
 
+export type ConfiguredSpeechVoice = 'alloy' | 'echo' | 'fable' | 'onyx' | 'nova' | 'shimmer';
+
+export type SpeechGenerationRequest =
+  | {
+      readonly route: 'local';
+      readonly synthesis: SpeechSynthesizeV1;
+      readonly options: SpeechGenerationOptions;
+    }
+  | {
+      readonly route: 'configured-provider';
+      readonly profileId: string;
+      readonly text: string;
+      readonly voice: ConfiguredSpeechVoice;
+      readonly signal: AbortSignal;
+    };
+
 export interface SpeechGenerationPanelProps {
   readonly modelStatus: readonly SpeechModelStatus[];
   /** Registered audio assets from the current project, never filesystem paths. */
   readonly referenceAssets: readonly SpeechReferenceAsset[];
+  readonly onLoadConfiguredProfiles?: () => Promise<readonly DesktopProviderProfile[]>;
   readonly onGenerate: (
-    request: SpeechSynthesizeV1,
-    options: SpeechGenerationOptions,
+    request: SpeechGenerationRequest,
   ) => Promise<SpeechGenerationResult>;
   readonly onAddCaptions?: (timing: SpeechSynthesisTiming) => void;
   readonly onLoadLibraryReferences?: () => Promise<readonly SpeechLibraryReference[]>;
@@ -113,6 +130,7 @@ function errorMessage(error: unknown): string {
 export function SpeechGenerationPanel({
   modelStatus,
   referenceAssets,
+  onLoadConfiguredProfiles,
   onGenerate,
   onAddCaptions,
   onLoadLibraryReferences,
@@ -126,10 +144,18 @@ export function SpeechGenerationPanel({
   const engineId = useId();
   const languageId = useId();
   const referenceId = useId();
+  const routeId = useId();
+  const providerId = useId();
+  const voiceId = useId();
   const currentJob = useRef<AbortController | undefined>(undefined);
   const composing = useRef(false);
   const [language, setLanguage] = useState<SpeechLanguage>('en-US');
+  const [route, setRoute] = useState<'local' | 'configured-provider'>('local');
   const [engineChoice, setEngineChoice] = useState<SpeechModelId>('kokoro-82m');
+  const [providerProfiles, setProviderProfiles] = useState<readonly DesktopProviderProfile[]>([]);
+  const [providerProfilesLoading, setProviderProfilesLoading] = useState(false);
+  const [providerProfileId, setProviderProfileId] = useState('');
+  const [providerVoice, setProviderVoice] = useState<ConfiguredSpeechVoice>('alloy');
   const [text, setText] = useState('');
   const [referenceAssetId, setReferenceAssetId] = useState('');
   const [consent, setConsent] = useState(false);
@@ -140,6 +166,24 @@ export function SpeechGenerationPanel({
   const libraryRequest = useRef(0);
   const libraryImport = useRef<AbortController | undefined>(undefined);
   const busy = pending || libraryPending;
+  useEffect(() => {
+    if (onLoadConfiguredProfiles === undefined) return;
+    let active = true;
+    setProviderProfilesLoading(true);
+    void onLoadConfiguredProfiles()
+      .then((profiles) => {
+        if (active) setProviderProfiles(profiles);
+      })
+      .catch(() => {
+        if (active) setProviderProfiles([]);
+      })
+      .finally(() => {
+        if (active) setProviderProfilesLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [onLoadConfiguredProfiles]);
   useEffect(() => {
     if (onLoadLibraryReferences === undefined) return;
     let active = true;
@@ -166,19 +210,21 @@ export function SpeechGenerationPanel({
       modelStatus.find((model) => model.modelId === engine)?.state !== 'incompatible',
   );
   const selectedEngine =
-    engineChoices.find(
-      (engine) =>
-        engine === engineChoice &&
-        modelStatus.find((model) => model.modelId === engine)?.state === 'preflight-ready',
-    ) ??
-    engineChoices.find(
-      (engine) =>
-        modelStatus.find((model) => model.modelId === engine)?.state === 'preflight-ready',
-    ) ??
-    engineChoices[0];
+    route === 'local'
+      ? engineChoices.find(
+          (engine) =>
+            engine === engineChoice &&
+            modelStatus.find((model) => model.modelId === engine)?.state === 'preflight-ready',
+        ) ??
+        engineChoices.find(
+          (engine) =>
+            modelStatus.find((model) => model.modelId === engine)?.state === 'preflight-ready',
+        ) ??
+        engineChoices[0]
+      : undefined;
   const selectedEngineStatus = modelStatus.find((model) => model.modelId === selectedEngine);
   const purpose: SpeechConsentRequest['purpose'] =
-    selectedEngine === 'chatterbox-fa' ? 'personal-noncommercial' : 'general';
+    route === 'local' && selectedEngine === 'chatterbox-fa' ? 'personal-noncommercial' : 'general';
   useEffect(() => {
     setReferenceAssetId('');
     setConsent(false);
@@ -188,15 +234,25 @@ export function SpeechGenerationPanel({
   );
   const selectedAssetIsRegistered =
     referenceAssetId.length === 0 || referenceAssets.some((asset) => asset.id === referenceAssetId);
-  const referenceRequired = language === 'fa-IR';
+  const referenceRequired = route === 'local' && language === 'fa-IR';
   const validReference =
     selectedAssetIsRegistered && (!referenceRequired || referenceAssetId.length > 0);
+  const activeProviderProfiles = providerProfiles.filter(
+    (profile) =>
+      profile.provider === 'openai-compatible' &&
+      profile.bound === true &&
+      profile.state === 'active',
+  );
+  const selectedProviderProfile = activeProviderProfiles.find(
+    (profile) => profile.id === providerProfileId,
+  );
   const canGenerate =
     !busy &&
     !composing.current &&
     text.trim().length > 0 &&
-    validReference &&
-    selectedEngineStatus?.state === 'preflight-ready' &&
+    (route === 'configured-provider'
+      ? selectedProviderProfile !== undefined
+      : validReference && selectedEngineStatus?.state === 'preflight-ready') &&
     consent;
   const safeProgress =
     typeof progress === 'number' && Number.isFinite(progress)
@@ -210,31 +266,59 @@ export function SpeechGenerationPanel({
     setStatus('Cancellation requested. Check Jobs for the final status.');
   };
 
+  const updateText = (nextText: string) => {
+    setText(nextText);
+    if (route === 'configured-provider') setConsent(false);
+  };
+
   const generate = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!canGenerate || selectedEngine === undefined || composing.current) return;
+    if (
+      !canGenerate ||
+      composing.current ||
+      (route === 'local' && selectedEngine === undefined) ||
+      (route === 'configured-provider' && selectedProviderProfile === undefined)
+    )
+      return;
     const controller = new AbortController();
     currentJob.current = controller;
     setError(undefined);
     setCaptionTiming(undefined);
     setPending(true);
-    setStatus('Generating speech locally.');
+    setStatus(
+      route === 'local' ? 'Generating speech locally.' : 'Sending text to the selected provider.',
+    );
 
-    const request: SpeechSynthesizeV1 = {
-      schemaVersion: 1,
-      language,
-      modelId: selectedEngine,
-      text,
-      ...(selectedEngine === 'chatterbox-fa' ? { purpose } : {}),
-    };
-    const options: SpeechGenerationOptions = {
-      consent: { acknowledged: true, purpose },
-      signal: controller.signal,
-      ...(referenceAssetId.length > 0 ? { referenceAssetId } : {}),
-    };
+    let request: SpeechGenerationRequest;
+    if (route === 'configured-provider') {
+      if (selectedProviderProfile === undefined) return;
+      request = {
+        route,
+        profileId: selectedProviderProfile.id,
+        text,
+        voice: providerVoice,
+        signal: controller.signal,
+      };
+    } else {
+      request = {
+        route,
+        synthesis: {
+          schemaVersion: 1,
+          language,
+          modelId: selectedEngine!,
+          text,
+          ...(selectedEngine === 'chatterbox-fa' ? { purpose } : {}),
+        },
+        options: {
+          consent: { acknowledged: true, purpose },
+          signal: controller.signal,
+          ...(referenceAssetId.length > 0 ? { referenceAssetId } : {}),
+        },
+      };
+    }
 
     try {
-      const result = await onGenerate(request, options);
+      const result = await onGenerate(request);
       if (controller.signal.aborted) return;
       if (result.availability === 'setup-required') {
         setStatus('Speech engine setup is required. Install local assets and restart JOY Media.');
@@ -267,11 +351,13 @@ export function SpeechGenerationPanel({
       <header className="speech-generation-header">
         <h2 id={`${statusId}-heading`}>Generate speech</h2>
         <span className="speech-local-badge">
-          {modelStatus.length > 0 && modelStatus.every((model) => model.state === 'unavailable')
-            ? 'Local Worker unavailable'
-            : modelStatus.some((model) => model.state === 'last-observed')
-              ? 'Worker status unconfirmed'
-              : 'Local processing'}
+          {route === 'configured-provider'
+            ? 'Configured provider'
+            : modelStatus.length > 0 && modelStatus.every((model) => model.state === 'unavailable')
+              ? 'Local Worker unavailable'
+              : modelStatus.some((model) => model.state === 'last-observed')
+                ? 'Worker status unconfirmed'
+                : 'Local processing'}
         </span>
       </header>
 
@@ -346,6 +432,25 @@ export function SpeechGenerationPanel({
 
       <form onSubmit={(event) => void generate(event)}>
         <div className="speech-field-row">
+          <label htmlFor={routeId}>Speech source</label>
+          <select
+            id={routeId}
+            name="speechRoute"
+            value={route}
+            disabled={busy}
+            onChange={(event) => {
+              setRoute(event.currentTarget.value as typeof route);
+              setReferenceAssetId('');
+              setConsent(false);
+              setCaptionTiming(undefined);
+            }}
+          >
+            <option value="local">Local speech engine</option>
+            <option value="configured-provider">Configured OpenAI-compatible profile</option>
+          </select>
+        </div>
+
+        <div className="speech-field-row">
           <label htmlFor={languageId}>Language</label>
           <select
             id={languageId}
@@ -366,6 +471,65 @@ export function SpeechGenerationPanel({
           </select>
         </div>
 
+        {route === 'configured-provider' && (
+          <>
+            <div className="speech-field-row">
+              <label htmlFor={providerId}>Provider profile</label>
+              <select
+                id={providerId}
+                name="providerProfile"
+                value={providerProfileId}
+                disabled={busy || providerProfilesLoading}
+                onChange={(event) => {
+                  setProviderProfileId(event.currentTarget.value);
+                  setConsent(false);
+                  setCaptionTiming(undefined);
+                }}
+              >
+                <option value="">
+                  {providerProfilesLoading ? 'Loading profiles…' : 'Choose an active bound profile'}
+                </option>
+                {activeProviderProfiles.map((profile) => (
+                  <option key={profile.id} value={profile.id}>
+                    {profile.name?.trim() || profile.modelId} · {profile.modelId}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {activeProviderProfiles.length === 0 && !providerProfilesLoading && (
+              <p className="speech-setup-hint" role="status">
+                No active bound OpenAI-compatible profile is available. Configure and confirm one in Settings.
+              </p>
+            )}
+            <div className="speech-field-row">
+              <label htmlFor={voiceId}>Stock voice</label>
+              <select
+                id={voiceId}
+                name="providerVoice"
+                value={providerVoice}
+                disabled={busy}
+                onChange={(event) => {
+                  setProviderVoice(event.currentTarget.value as ConfiguredSpeechVoice);
+                  setConsent(false);
+                  setCaptionTiming(undefined);
+                }}
+              >
+                <option value="alloy">Alloy</option>
+                <option value="echo">Echo</option>
+                <option value="fable">Fable</option>
+                <option value="onyx">Onyx</option>
+                <option value="nova">Nova</option>
+                <option value="shimmer">Shimmer</option>
+              </select>
+            </div>
+            <p className="speech-setup-hint">
+              Only this text, the profile’s saved model and the selected stock voice are sent. Reference audio is never sent.
+            </p>
+          </>
+        )}
+
+        {route === 'local' && (
+          <>
         <div className="speech-field-row">
           <label htmlFor={engineId}>Speech engine</label>
           <select
@@ -505,6 +669,8 @@ export function SpeechGenerationPanel({
             speech less clear.
           </p>
         )}
+          </>
+        )}
 
         <label className="speech-text-label" htmlFor={textId}>
           Text to speak
@@ -522,9 +688,9 @@ export function SpeechGenerationPanel({
           }}
           onCompositionEnd={(event) => {
             composing.current = false;
-            setText(event.currentTarget.value);
+            updateText(event.currentTarget.value);
           }}
-          onChange={(event) => setText(event.currentTarget.value)}
+          onChange={(event) => updateText(event.currentTarget.value)}
         />
 
         <fieldset className="speech-consent-group" disabled={busy}>
@@ -535,8 +701,9 @@ export function SpeechGenerationPanel({
               checked={consent}
               onChange={(event) => setConsent(event.currentTarget.checked)}
             />
-            I have permission to use this reference voice and consent to generating this text
-            {purpose === 'personal-noncommercial' ? ' for personal, non-commercial use only.' : '.'}
+            {route === 'configured-provider'
+              ? 'I authorize sending this text to the selected provider for speech generation. No reference audio is sent.'
+              : `I have permission to use this reference voice and consent to generating this text${purpose === 'personal-noncommercial' ? ' for personal, non-commercial use only.' : '.'}`}
           </label>
         </fieldset>
 
@@ -548,7 +715,7 @@ export function SpeechGenerationPanel({
         <p id={statusId} className="speech-live-status" role="status" aria-live="polite">
           {status}
         </p>
-        {pending && (
+        {pending && route === 'local' && (
           <div className="speech-progress" aria-label="Speech generation progress">
             <progress max={100} value={safeProgress} />
             <span>{Math.round(safeProgress)}%</span>

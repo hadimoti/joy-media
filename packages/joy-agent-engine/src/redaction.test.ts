@@ -10,6 +10,10 @@ describe('JOY Agent redaction', () => {
   it('projects secrets and provider diagnostics out of arbitrary values', () => {
     const value = {
       apiKey: 'not-a-real-key',
+      accessToken: 'SYNTHETIC_ACCESS_TOKEN_DO_NOT_USE',
+      refresh_token: 'SYNTHETIC_REFRESH_TOKEN_DO_NOT_USE',
+      clientSecret: 'SYNTHETIC_CLIENT_SECRET_DO_NOT_USE',
+      password: 'SYNTHETIC_PASSWORD_DO_NOT_USE',
       authorization: 'Bearer sentinel',
       endpoint: 'https://provider.invalid/v1',
       prompt: 'private user text',
@@ -17,6 +21,10 @@ describe('JOY Agent redaction', () => {
     };
     expect(redactUnknownValue(value)).toEqual({
       apiKey: '[Redacted]',
+      accessToken: '[Redacted]',
+      refresh_token: '[Redacted]',
+      clientSecret: '[Redacted]',
+      password: '[Redacted]',
       authorization: '[Redacted]',
       endpoint: '[Redacted]',
       prompt: '[Redacted]',
@@ -99,5 +107,74 @@ describe('JOY Agent redaction', () => {
       code: 'JOY_AGENT_BILLING_REQUIRED',
       retryable: false,
     });
+  });
+
+  it('redacts external-agent MCP + Desktop diagnostic bundles with zero surviving secret substrings and preserves non-secret metadata', () => {
+    const syntheticApiKey = 'sk-test-kit04-9f8e7d6c5b4a3210FAKE';
+    const syntheticBearer = 'SYNTHETIC_OAUTH_BEARER_TOKEN_KIT04';
+    const syntheticHeaderKey = 'SYNTHETIC_X_API_KEY_VALUE_KIT04';
+    const syntheticCookie = 'joy_session=SYNTHETIC_COOKIE_SECRET_KIT04; HttpOnly';
+    const syntheticMcpEnvToken = 'SYNTHETIC_MCP_ENV_SECRET_KIT04';
+    const syntheticPrompt = 'Private creator script prompt — استودیو جوی‌مدیا';
+
+    const diagnosticBundle = {
+      schemaVersion: 1,
+      clientInfo: { name: 'joy-codex-app', version: '1.1.4' },
+      serverInfo: { name: 'joy-media', version: '1.1.4' },
+      projectId: 'proj-kit04-clean',
+      revision: 'rev-0006',
+      paidNetworkCalls: 0,
+      offlineMode: true,
+      bearerToken: syntheticBearer,
+      'x-api-key': syntheticHeaderKey,
+      cookie: syntheticCookie,
+      mcpEnv: {
+        OPENAI_API_KEY: syntheticApiKey,
+        MCP_BEARER_TOKEN: syntheticMcpEnvToken,
+      },
+      headers: {
+        authorization: `Bearer ${syntheticBearer}`,
+        'x-api-key': syntheticHeaderKey,
+      },
+      prompt: syntheticPrompt,
+      stderrLog: `retry failed with Authorization: Bearer ${syntheticBearer} and api_key=${syntheticApiKey} using x-api-key: ${syntheticHeaderKey}`,
+      desktopState: {
+        windowId: 104,
+        title: 'JOY Media — KIT-04',
+        workspaceState: 'Writable',
+        uiShellDirection: 'ltr',
+        totalTokens: 128,
+      },
+    };
+
+    const redacted = redactUnknownValue(diagnosticBundle) as Record<string, unknown>;
+    const serialized = JSON.stringify(redacted);
+
+    expect(redacted.bearerToken).toBe('[Redacted]');
+    expect(redacted['x-api-key']).toBe('[Redacted]');
+    expect(redacted.cookie).toBe('[Redacted]');
+    expect(redacted.mcpEnv).toBe('[Redacted]');
+    expect(redacted.headers).toBe('[Redacted]');
+    expect(redacted.prompt).toBe('[Redacted]');
+    expect(redacted.paidNetworkCalls).toBe(0);
+    expect(redacted.desktopState).toEqual({
+      windowId: 104,
+      title: 'JOY Media — KIT-04',
+      workspaceState: 'Writable',
+      uiShellDirection: 'ltr',
+      totalTokens: 128,
+    });
+
+    for (const secret of [
+      syntheticApiKey,
+      syntheticBearer,
+      syntheticHeaderKey,
+      syntheticCookie,
+      'SYNTHETIC_COOKIE_SECRET_KIT04',
+      syntheticMcpEnvToken,
+      syntheticPrompt,
+    ]) {
+      expect(serialized).not.toContain(secret);
+    }
   });
 });

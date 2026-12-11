@@ -57,6 +57,7 @@ export function adoptNativeEditorSessionDraft(
   entry: ProjectCatalogEntry,
   bundle: ProjectDocumentBundle,
   writer: ProjectWriterHandle,
+  options?: { readonly preservePrevious?: boolean },
 ): AdoptedNativeDraftSession {
   assertCatalogProject(entry);
   writer.assertActive();
@@ -72,10 +73,17 @@ export function adoptNativeEditorSessionDraft(
 
   const priorPointer =
     existingPointer === null ? undefined : parsePointer(existingPointer, entry.id);
-  const generation = (priorPointer?.generation ?? 0) + 1;
+  let generation = (priorPointer?.generation ?? 0) + 1;
   if (!Number.isSafeInteger(generation)) throw new Error('Browser draft generation is exhausted.');
   const guardedBase = writer.guardStorage(storage);
-  clearNamespace(guardedBase, entry.id, entry.timelineProjectId, generation);
+  if (options?.preservePrevious === true) {
+    const keys = namespaceStorageKeys(entry.timelineProjectId);
+    let attempts = 0;
+    while (keys.some(key => guardedBase.getItem(`${ADOPTED_NATIVE_DRAFT_DATA_PREFIX}${encodeURIComponent(entry.id)}:${generation}:${encodeURIComponent(key)}`) !== null)) {
+      if (++attempts >= 64 || !Number.isSafeInteger(++generation))
+        throw new Error('No unused Browser draft generation is available.');
+    }
+  } else clearNamespace(guardedBase, entry.id, entry.timelineProjectId, generation);
   const scoped = new CatalogNamespaceStorage(
     guardedBase,
     entry.id,
@@ -124,7 +132,7 @@ export function adoptNativeEditorSessionDraft(
     );
   }
   scoped.activate();
-  if (priorPointer !== undefined) {
+  if (priorPointer !== undefined && options?.preservePrevious !== true) {
     try {
       clearNamespace(guardedBase, entry.id, entry.timelineProjectId, priorPointer.generation);
     } catch {

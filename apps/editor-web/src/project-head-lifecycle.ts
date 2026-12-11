@@ -617,6 +617,86 @@ export class ProjectHeadLifecycle {
     return { kind: 'saved', revision: outcome.result.receipt.resultingRevision };
   }
 
+  /** Detect a changed native head without advancing the witness or touching the draft. */
+  async hasExternalRevision(isWriterCurrent: () => boolean): Promise<boolean> {
+    const active = this.#active;
+    if (
+      active === undefined ||
+      (active.mode !== 'bound' && active.mode !== 'local-draft') ||
+      !this.#writerIsCurrent(active.generation, isWriterCurrent)
+    )
+      return false;
+    const head = await this.options.client.get(active.entry.id);
+    if (!this.#isActive(active) || !this.#writerIsCurrent(active.generation, isWriterCurrent))
+      return false;
+    if (head.kind === 'error') throw new Error('Could not read project head');
+    if (head.kind !== 'found') return true;
+    if (
+      head.projectId !== active.entry.id ||
+      !isRevision(head.revision) ||
+      !isProjectHeadBundle(head.bundle) ||
+      !bundleMatchesCatalog(active.entry, head.bundle)
+    )
+      throw new Error('Invalid project head');
+    return head.revision !== active.baseRevision;
+  }
+
+  /** A saved-project action may start only while the live editor matches its confirmed base. */
+  async matchesConfirmedDraft(
+    revision: string,
+    readDraft: () => ProjectDocumentBundle | undefined,
+    isWriterCurrent: () => boolean,
+  ): Promise<boolean> {
+    const active = this.#active;
+    if (
+      active === undefined ||
+      (active.mode !== 'bound' && active.mode !== 'local-draft') ||
+      active.baseRevision !== revision ||
+      !this.#writerIsCurrent(active.generation, isWriterCurrent)
+    ) return false;
+    try {
+      const candidate = readDraft();
+      if (!isProjectHeadBundle(candidate) || !bundleMatchesCatalog(active.entry, candidate))
+        return false;
+      const bundle = normalizeBundle(candidate);
+      if (bundle === undefined) return false;
+      const hash = await this.#hashBundle(bundle);
+      return this.#writerIsCurrent(active.generation, isWriterCurrent) &&
+        active.baseRevision === revision && hash === active.confirmedSha256 &&
+        canonicalJson(bundle) === canonicalJson(readDraft());
+    } catch {
+      return false;
+    }
+  }
+
+  /** Compare the proposed projection with the current native head without binding it. */
+  async verifyProjectedHead(
+    bundle: ProjectDocumentBundle,
+    revision: string,
+    isWriterCurrent: () => boolean,
+  ): Promise<boolean> {
+    const active = this.#active;
+    if (
+      active === undefined ||
+      (active.mode !== 'bound' && active.mode !== 'local-draft') ||
+      !isRevision(revision) ||
+      !isProjectHeadBundle(bundle) ||
+      !bundleMatchesCatalog(active.entry, bundle) ||
+      !this.#writerIsCurrent(active.generation, isWriterCurrent)
+    ) return false;
+    try {
+      const head = await this.options.client.get(active.entry.id);
+      return this.#isActive(active) &&
+        this.#writerIsCurrent(active.generation, isWriterCurrent) &&
+        head.kind === 'found' && head.projectId === active.entry.id &&
+        head.revision === revision && isProjectHeadBundle(head.bundle) &&
+        bundleMatchesCatalog(active.entry, head.bundle) &&
+        canonicalJson(head.bundle) === canonicalJson(bundle);
+    } catch {
+      return false;
+    }
+  }
+
   /** Bind an already committed native edit to its exact Browser projection. */
   async confirmProjectedHead(
     bundle: ProjectDocumentBundle,
@@ -647,6 +727,19 @@ export class ProjectHeadLifecycle {
       const digest = await this.#hashBundle(head.bundle);
       if (!isSha256(digest) || !this.#writerIsCurrent(active.generation, isWriterCurrent))
         return false;
+      // Hashing can yield while another writer advances the native head. Do
+      // not publish a witness for the now-stale revision in that window.
+      const latest = await this.options.client.get(active.entry.id);
+      if (
+        !this.#isActive(active) ||
+        !this.#writerIsCurrent(active.generation, isWriterCurrent) ||
+        latest.kind !== 'found' ||
+        latest.projectId !== active.entry.id ||
+        latest.revision !== revision ||
+        !isProjectHeadBundle(latest.bundle) ||
+        !bundleMatchesCatalog(active.entry, latest.bundle) ||
+        canonicalJson(latest.bundle) !== canonicalJson(bundle)
+      ) return false;
       this.#writeWitness({
         version: 1,
         projectId: active.entry.id,

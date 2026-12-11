@@ -15,6 +15,18 @@
     "./speech-dispatch": {
       "types": "./dist/speech-dispatch.d.ts",
       "default": "./dist/speech-dispatch.js"
+    },
+    "./scene-reconstruction": {
+      "types": "./dist/scene-reconstruction-runner.d.ts",
+      "default": "./dist/scene-reconstruction-runner.js"
+    },
+    "./runtime": {
+      "types": "./dist/runtime.d.ts",
+      "default": "./dist/runtime.js"
+    },
+    "./png-rgba": {
+      "types": "./dist/png-rgba.d.ts",
+      "default": "./dist/png-rgba.js"
     }
   },
   "scripts": {
@@ -23,9 +35,12 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@joy-media/camera-core": "workspace:*",
+    "@joy-media/commands": "workspace:*",
     "@joy-media/export-core": "workspace:*",
     "@joy-media/job-protocol": "workspace:*",
     "@joy-media/project-persistence": "workspace:*",
+    "@joy-media/project-schema": "workspace:*",
     "@joy-media/render-ir": "workspace:*",
     "@joy-media/renderer-pixi": "workspace:*",
     "@fontsource-variable/inter": "5.2.6",
@@ -35,10 +50,9 @@
     "playwright-core": "^1.62.1"
   },
   "devDependencies": {
+    "@joy-media/renderer-headless": "workspace:*",
     "@joy-media/test-control-plane": "workspace:*",
-    "@joy-media/commands": "workspace:*",
     "@joy-media/playback-engine": "workspace:*",
-    "@joy-media/project-schema": "workspace:*",
     "@joy-media/test-fixtures": "workspace:*",
     "tsx": "^4.23.11"
   }

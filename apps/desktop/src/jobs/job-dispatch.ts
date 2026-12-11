@@ -52,6 +52,7 @@ export interface JobDispatchStore {
   save(job: DispatchJob): void;
   nextQueued(jobTypes: readonly string[]): DispatchJob | undefined;
   expiredRunning(now: string): readonly DispatchJob[];
+  activeJobs?: () => readonly DispatchJob[];
   presence(): WorkerPresence | undefined;
   savePresence(presence: WorkerPresence): void;
 }
@@ -205,6 +206,20 @@ export class SqliteJobDispatchStore implements JobDispatchStore {
          WHERE j.status = 'running' AND d.lease_expires_at IS NOT NULL AND d.lease_expires_at < ?`,
       )
       .all(now) as unknown as readonly { readonly id: string }[];
+    return rows.flatMap((row) => {
+      const job = this.get(row.id);
+      return job === undefined ? [] : [job];
+    });
+  }
+
+  activeJobs(): readonly DispatchJob[] {
+    const rows = this.db
+      .prepare(
+        `SELECT j.id FROM jobs j JOIN job_dispatch d ON d.job_id = j.id
+         WHERE j.status IN ('queued', 'running')
+         ORDER BY j.created_at ASC, j.id ASC`,
+      )
+      .all() as unknown as readonly { readonly id: string }[];
     return rows.flatMap((row) => {
       const job = this.get(row.id);
       return job === undefined ? [] : [job];

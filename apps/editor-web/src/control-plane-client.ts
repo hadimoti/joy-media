@@ -27,6 +27,13 @@ export interface BrowserWorker {
       readonly progress?: number;
       readonly installedBytes?: number;
       readonly errorCode?: string;
+      readonly sha256?: string;
+      readonly actualSha256?: string;
+      readonly expectedSha256?: string;
+      readonly sourceUrl?: string;
+      readonly license?: string;
+      readonly revoked?: boolean;
+      readonly revocationReason?: string;
     }[];
   };
 }

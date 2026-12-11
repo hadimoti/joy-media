@@ -77,7 +77,10 @@ function abortReason(signal: AbortSignal): unknown {
 function untilAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
   if (signal === undefined) return work;
   return new Promise<T>((resolve, reject) => {
-    const onAbort = (): void => reject(abortReason(signal));
+    const onAbort = (): void => {
+      signal.removeEventListener('abort', onAbort);
+      reject(abortReason(signal));
+    };
     signal.addEventListener('abort', onAbort, { once: true });
     work.then(
       (value) => {
@@ -89,6 +92,8 @@ function untilAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Pro
         reject(error);
       },
     );
+    // Resolution may have aborted synchronously before this listener was installed.
+    if (signal.aborted) onAbort();
   });
 }
 
@@ -340,3 +345,24 @@ export function createPublicEndpointFetch(options: PublicEndpointFetchOptions = 
     return sendPinned(url, hostname, addresses, init, body, request);
   };
 }
+
+export type {
+  AgentSessionPolicyState,
+  GroundedWebErrorCode,
+  GroundedWebPageReadRequest,
+  GroundedWebPageReadResult,
+  GroundedWebProviderConfig,
+  GroundedWebSearchRequest,
+  GroundedWebSearchResult,
+  GroundedWebTransportDeps,
+  PolicyActionRequest,
+  PolicyActionVerdict,
+  QuarantinedWebDocument,
+  WebCitationAttribution,
+} from './grounded-web-search.js';
+export {
+  evaluateWebDerivedPolicyAction,
+  executeGroundedWebSearch,
+  quarantineUntrustedWebContent,
+  readGroundedWebPage,
+} from './grounded-web-search.js';

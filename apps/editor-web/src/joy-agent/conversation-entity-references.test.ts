@@ -5,7 +5,13 @@ import { INITIAL_EDITOR_PROJECT } from '../editor-project.js';
 import type { JoyProjectV1 } from '@joy-media/project-schema';
 import {
   deriveJoyAgentConversationEntityReferences,
+  filterJoyAgentMentionCandidates,
+  findActiveJoyAgentMentionQuery,
+  applyJoyAgentMentionSelection,
+  buildJoyAgentMentionCandidates,
+  isJoyAgentConversationReferenceFollowUp,
   JOY_AGENT_CONVERSATION_ENTITY_REFERENCE_MAX_COUNT,
+  parseAndResolveJoyAgentPromptMentions,
   resolveJoyAgentConversationEntityReference,
   type JoyAgentConversationEntitySource,
 } from './conversation-entity-references.js';
@@ -29,6 +35,12 @@ function receipt(changedEntityIds: readonly string[]) {
 }
 
 describe('JOY conversation entity references', () => {
+  it('recognizes colloquial Persian follow-ups without matching inside ordinary words', () => {
+    expect(isJoyAgentConversationReferenceFollowUp('همون عنوان رو تغییر بده')).toBe(true);
+    expect(isJoyAgentConversationReferenceFollowUp('Use the same clip again')).toBe(true);
+    expect(isJoyAgentConversationReferenceFollowUp('اینکه خوبه')).toBe(false);
+  });
+
   it('derives only unambiguous current canonical entities from a committed host receipt', () => {
     const result = deriveJoyAgentConversationEntityReferences(
       receipt(['intro', 'intro-title', 'product-still']),
@@ -163,5 +175,90 @@ describe('JOY conversation entity references', () => {
         }),
       });
     }
+  });
+
+  it('builds disambiguated @asset, @clip, and @range candidates and resolves mixed EN/FA mentions', () => {
+    const timeline = buildReferenceSpikeProject();
+    const visual: JoyProjectV1 = {
+      ...INITIAL_EDITOR_PROJECT,
+      assets: {
+        ...INITIAL_EDITOR_PROJECT.assets,
+        'asset-dup-1': {
+          id: 'asset-dup-1',
+          kind: 'video',
+          displayName: 'clip.mp4',
+          sha256: '1'.repeat(64),
+          bytes: 10,
+          descriptor: { mimeType: 'video/mp4', durationUs: 3_000_000 },
+        },
+        'asset-dup-2': {
+          id: 'asset-dup-2',
+          kind: 'video',
+          displayName: 'clip.mp4',
+          sha256: '2'.repeat(64),
+          bytes: 20,
+          descriptor: { mimeType: 'video/mp4', durationUs: 4_000_000 },
+        },
+        'asset-zwnj': {
+          id: 'asset-zwnj',
+          kind: 'video',
+          displayName: 'تیزر\u200Cاصلی.mp4',
+          sha256: '3'.repeat(64),
+          bytes: 30,
+          descriptor: { mimeType: 'video/mp4', durationUs: 5_000_000 },
+        },
+      },
+    };
+    const rootComp = timeline.compositions[timeline.rootCompositionId]!;
+    const firstClip = rootComp.tracks[0]!.clips[0]!;
+    const candidates = buildJoyAgentMentionCandidates({
+      source: { timeline, visual },
+      selectedClipIds: [firstClip.id],
+      playheadUs: 1_500_000,
+    });
+
+    const dupAssets = candidates.filter(
+      (candidate) => candidate.mentionKind === 'asset' && candidate.label === 'clip.mp4',
+    );
+    expect(dupAssets).toHaveLength(2);
+    expect(dupAssets.every((candidate) => candidate.duplicateName)).toBe(true);
+    expect(dupAssets[0]!.insertText).not.toBe(dupAssets[1]!.insertText);
+    expect(candidates.some((candidate) => candidate.mentionKind === 'clip' && candidate.selected)).toBe(true);
+    expect(candidates.some((candidate) => candidate.mentionKind === 'range')).toBe(true);
+
+    const active = findActiveJoyAgentMentionQuery('برش @asset:تیزر', 'برش @asset:تیزر'.length);
+    expect(active?.kindFilter).toBe('asset');
+    const filtered = filterJoyAgentMentionCandidates(candidates, active);
+    expect(filtered.some((candidate) => candidate.entityId === 'asset-zwnj')).toBe(true);
+
+    const inserted = applyJoyAgentMentionSelection(
+      'برش @asset:تیزر',
+      active!,
+      filtered.find((candidate) => candidate.entityId === 'asset-zwnj')!,
+    );
+    expect(inserted.nextText).toContain('@asset[تیزر\u200Cاصلی.mp4#asset-zwnj]');
+
+    const ambiguous = parseAndResolveJoyAgentPromptMentions(
+      'Use @asset[clip.mp4]',
+      { timeline, visual },
+    );
+    expect(ambiguous.ambiguous).toHaveLength(1);
+    expect(ambiguous.ambiguous[0]!.candidates.map((candidate) => candidate.id)).toEqual([
+      'asset-dup-1',
+      'asset-dup-2',
+    ]);
+
+    const resolved = parseAndResolveJoyAgentPromptMentions(
+      `Trim ${dupAssets[1]!.insertText} and @clip:${firstClip.id} over @range[00:01-00:05] and @asset[تیزر\u200Cاصلی.mp4#asset-zwnj]`,
+      { timeline, visual },
+    );
+    expect(resolved.ambiguous).toHaveLength(0);
+    expect(resolved.unresolved).toHaveLength(0);
+    expect(resolved.mentions.map((mention) => mention.kind)).toEqual([
+      'asset',
+      'clip',
+      'range',
+      'asset',
+    ]);
   });
 });

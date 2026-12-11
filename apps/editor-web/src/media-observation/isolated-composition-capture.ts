@@ -1,5 +1,6 @@
 import { seedSceneVariables } from '../seed-scene-text.js';
-import type { ColorGradeIR, EffectInstanceIR, RenderFrameIR } from '@joy-media/render-ir';
+import type { ColorGradeIR, EffectInstanceIR, RenderFrameIR, RenderNode, VideoFrameNode } from '@joy-media/render-ir';
+import { validateRenderFrameIR } from '@joy-media/render-ir';
 import { evaluateCameraExpressionTransform } from '@joy-media/evaluator';
 import {
   buildRenderFrameIR,
@@ -21,6 +22,7 @@ import type {
   VideoClip,
   VisualObjectV1,
 } from '@joy-media/project-schema';
+import { declaredProjectFontFamilies } from '@joy-media/project-schema';
 import {
   createBrowserPixiRenderer,
   waitForFrameTextFonts,
@@ -59,13 +61,25 @@ import {
 } from '../sticker-bindings.js';
 import { readImageMatteMap } from '../sticker-bindings.js';
 import { sourceTimeForTransitionSample } from '../transition-source-time.js';
+import { createCaptureOccurrenceBindings } from './capture-occurrence-bindings.js';
 import {
-  flattenRootTimelineVideoClips,
+  flattenRootTimelineVideoClipsForFrameSampling,
+  hasProjectedTimeRemap,
   timelineClipOccurrencesAt,
+  UnsupportedClippedTimeRemapError,
   type RootTimelineVideoClip,
 } from '../timeline-nested-playback.js';
 import { releaseMediaObjectUrl, revokeDetachedObjectUrl } from '../media-object-url.js';
-import { isExportVisualTimelineClip } from '../export-media-readiness.js';
+import {
+  assertScene3dBindingsValid,
+  classifyScene3dClipBinding,
+  isExportVisualTimelineClip,
+  isSyntheticScene3dAssetRecord,
+} from '../export-media-readiness.js';
+import {
+  resolveActiveSceneClipOccurrencesAt,
+  Scene3dFrameSurfaceRenderer,
+} from '../scene-frame-surface.js';
 import { readVideoMaskSourceMap } from '../masking.js';
 import {
   readTimelineElementKindMap,
@@ -90,6 +104,12 @@ export interface IsolatedCompositionCaptureInput {
   readonly loadProjectAssetBlob: ProjectAssetBlobLoader;
   readonly cspSafe?: boolean;
   readonly requireCustomLuts?: boolean;
+  /** Refuse explicitly tagged HDR video in the native CLI SDR delivery route. */
+  readonly rejectExplicitHdr?: 'bt709' | 'srgb';
+  /** Optional target render width (defaults to root composition width). */
+  readonly width?: number;
+  /** Optional target render height (defaults to root composition height). */
+  readonly height?: number;
 }
 
 export interface IsolatedCompositionCapture {
@@ -126,10 +146,22 @@ export function createIsolatedCompositionCapture(
 ): IsolatedCompositionCapture {
   const visualProject = cloneProject(input.visualProject);
   const timelineProject = cloneProject(input.timelineProject);
+  let projectedClips: readonly RootTimelineVideoClip[] | undefined;
+  let occurrenceBindings: ReturnType<typeof createCaptureOccurrenceBindings> | undefined;
+  const frameSamplingClips = () => {
+    if (projectedClips === undefined) {
+      const clips = flattenRootTimelineVideoClipsForFrameSampling(timelineProject, visualProject);
+      // The headless request does not yet supply a verified owner revision.
+      occurrenceBindings = createCaptureOccurrenceBindings(clips, undefined);
+      projectedClips = clips;
+    }
+    return projectedClips;
+  };
   const loader = input.loadProjectAssetBlob;
   const assets = new Map<string, Blob>();
   const stickerCache = new StickerImageCache();
   const sceneCache = new HtmlSceneSurfaceCache();
+  const scene3dRenderer = new Scene3dFrameSurfaceRenderer();
   const objectSizes: Record<string, { width: number; height: number }> = {};
   const textBoundsByTime = new Map<number, readonly TextLayoutNodeMeasurement[]>();
   let rendererPromise: Promise<BrowserPixiRenderer> | undefined;
@@ -141,8 +173,10 @@ export function createIsolatedCompositionCapture(
     | undefined;
   let closed = false;
   const videoResources = new Map<string, VideoResource>();
-  const resourceKeyFor = (clip: RootTimelineVideoClip): string =>
-    `${clip.id}@${clip.startUs}@${clip.compositionPath.join('/')}`;
+  const resourceKeyFor = (clip: RootTimelineVideoClip): string => {
+    frameSamplingClips();
+    return occurrenceBindings!.keyFor(clip);
+  };
   let missingColorLut = false;
   const colorLutResolver = createProjectColorLutResolver({
     project: visualProject,
@@ -165,9 +199,12 @@ export function createIsolatedCompositionCapture(
     readiness: {
       check: async (_snapshot, signal) => {
         signal.throwIfAborted();
+        assertScene3dBindingsValid(visualProject, timelineProject, frameSamplingClips());
         let font: 'ready' | 'missing' = 'ready';
         try {
-          await waitForContentFonts(requiredFonts(visualProject));
+          await waitForContentFonts(requiredFonts(visualProject), {
+            projectFontFamilies: declaredProjectFontFamilies(visualProject),
+          });
         } catch {
           signal.throwIfAborted();
           assertOpen(signal);
@@ -188,12 +225,21 @@ export function createIsolatedCompositionCapture(
       version: 'joy-frame-evaluator-v1',
       evaluate: async (_snapshot, timeUs, signal) => {
         signal.throwIfAborted();
+        assertScene3dBindingsValid(visualProject, timelineProject, frameSamplingClips());
         const root = visualProject.compositions[visualProject.rootCompositionId];
         if (root === undefined) throw new Error('Root composition is unavailable');
-        if (root.width * root.height > MAX_CAPTURE_PIXELS)
+        const targetWidth = input.width ?? root.width;
+        const targetHeight = input.height ?? root.height;
+        if (
+          !Number.isSafeInteger(targetWidth) ||
+          targetWidth <= 0 ||
+          !Number.isSafeInteger(targetHeight) ||
+          targetHeight <= 0 ||
+          targetWidth * targetHeight > MAX_CAPTURE_PIXELS
+        )
           throw new Error('Capture frame exceeds limit');
-        await prepareImages(timeUs, signal);
-        return buildFrame(timeUs, root.width, root.height);
+        await prepareImages(timeUs, root.width, root.height, signal);
+        return buildFrame(timeUs, root.width, root.height, targetWidth, targetHeight);
       },
     },
     renderer: {
@@ -248,19 +294,27 @@ export function createIsolatedCompositionCapture(
       resolveColorLut: colorLutResolver.resolveColorLut,
     }));
     assertOpen(signal);
-    const decodedVideos = await decodeFrameVideos(frame, timeUs, signal);
+    const root = visualProject.compositions[visualProject.rootCompositionId];
+    const rootWidth = root?.width ?? width;
+    const rootHeight = root?.height ?? height;
+    const decodedVideos = await decodeFrameVideos(frame, timeUs, rootWidth, rootHeight, signal);
     assertOpen(signal);
     const bitmaps = await capturePrivateBitmaps(timeUs, width, height, signal);
     assertOpen(signal);
     for (const [id, bitmap] of decodedVideos.bitmaps) bitmaps.set(id, bitmap);
     applyClipGradesToTransitionBitmaps(
       visualProject,
+      timelineProject,
       activeTransition(visualProject, timelineProject, timeUs),
       timeUs,
       bitmaps,
       colorLutResolver.resolveColorLut,
     );
-    const renderFrame = withVideoFrameNodes(frame, decodedVideos.nodes);
+    const scaledDecodedNodes =
+      width === rootWidth && height === rootHeight
+        ? decodedVideos.nodes
+        : scaleDecodedVideoNodes(decodedVideos.nodes, width / rootWidth, height / rootHeight);
+    const renderFrame = withVideoFrameNodes(frame, scaledDecodedNodes);
     await waitForFrameTextFonts(renderFrame, signal);
     assertOpen(signal);
     for (const node of renderFrame.nodes) {
@@ -271,12 +325,21 @@ export function createIsolatedCompositionCapture(
     return { renderer, renderFrame };
   }
 
-  function buildFrame(timeUs: number, width: number, height: number): RenderFrameIR {
+  function buildFrame(
+    timeUs: number,
+    rootWidth: number,
+    rootHeight: number,
+    targetWidth: number,
+    targetHeight: number,
+  ): RenderFrameIR {
     const cameraId = visualProject.compositions[visualProject.rootCompositionId]?.activeCameraId;
     const objectsById = visualProject.visualObjects as Readonly<Record<string, VisualObjectV1>>;
     const hidden = hiddenClipIds(timelineProject, visualProject);
     const occurrences = timelineClipOccurrencesAt(timelineProject, timeUs, visualProject);
     const seedBindings = seedVisibilityBindings(visualProject, timelineProject);
+    const activeScene3d = resolveActiveSceneClipOccurrencesAt(visualProject, timelineProject, {
+      timeUs,
+    });
     const resolved: ResolvedObject[] = Object.values(objectsById)
       .filter((object) =>
         isBoundObjectActive(
@@ -296,32 +359,132 @@ export function createIsolatedCompositionCapture(
           cameraId,
           objectsById,
           timeUs,
-          height,
+          rootHeight,
           visualProject.propertyAnimations,
         ).transform,
       }));
-    return withCaptionBurnInNodes(
+    const rawFrame = withCaptionBurnInNodes(
       buildRenderFrameIR(
         visualProject.rootCompositionId,
         timeUs,
-        width,
-        height,
+        rootWidth,
+        rootHeight,
         resolved,
-        renderFrameOptions(visualProject, timelineProject, timeUs, objectSizes, hidden),
+        renderFrameOptions(visualProject, timelineProject, timeUs, objectSizes, hidden, true),
       ),
       visualProject,
       hidden,
     );
+
+    const fullTargetSizedNodeIds = new Set<string>();
+    for (const obj of Object.values(objectsById)) {
+      if (obj.kind === 'html-scene') {
+        fullTargetSizedNodeIds.add(obj.id);
+      }
+    }
+
+    const claimedSceneObjectIds = new Set<string>();
+    const occurrenceByPrimaryObjectId = new Map<string, (typeof activeScene3d)[number]>();
+    const extraSceneNodes: VideoFrameNode[] = [];
+    for (const occ of activeScene3d) {
+      if (
+        occ.objectId !== undefined &&
+        !claimedSceneObjectIds.has(occ.objectId) &&
+        rawFrame.nodes.some((node) => node.kind === 'video-frame' && node.id === occ.objectId)
+      ) {
+        claimedSceneObjectIds.add(occ.objectId);
+        occurrenceByPrimaryObjectId.set(occ.objectId, occ);
+        fullTargetSizedNodeIds.add(occ.objectId);
+        continue;
+      }
+      const extraId = `scene3d-occurrence:${occ.occurrenceKey}`;
+      const existingObjNode =
+        occ.objectId === undefined
+          ? undefined
+          : rawFrame.nodes.find(
+              (node): node is VideoFrameNode => node.kind === 'video-frame' && node.id === occ.objectId,
+            );
+      fullTargetSizedNodeIds.add(extraId);
+      extraSceneNodes.push({
+        kind: 'video-frame',
+        id: extraId,
+        zIndex: occ.zIndex,
+        opacity: existingObjNode?.opacity ?? 1,
+        transform: existingObjNode?.transform ?? {
+          translateX: 0,
+          translateY: 0,
+          scaleX: 1,
+          scaleY: 1,
+        },
+        width: targetWidth,
+        height: targetHeight,
+        sourceTimeUs: occ.timing.sourceTimeUs,
+        color: { r: 0, g: 0, b: 0, a: 0 },
+        ...(existingObjNode?.colorGrade === undefined
+          ? {}
+          : { colorGrade: existingObjNode.colorGrade }),
+        ...(existingObjNode?.effects === undefined ? {} : { effects: existingObjNode.effects }),
+      });
+    }
+
+    const patchedNodes: readonly RenderNode[] = [
+      ...rawFrame.nodes.map((node) => {
+        if (node.kind !== 'video-frame') return node;
+        const primaryOcc = occurrenceByPrimaryObjectId.get(node.id);
+        if (primaryOcc !== undefined) {
+          return {
+            ...node,
+            zIndex: primaryOcc.zIndex,
+            sourceTimeUs: primaryOcc.timing.sourceTimeUs,
+          };
+        }
+        return node;
+      }),
+      ...extraSceneNodes,
+    ];
+
+    const withPatchedSceneNodes: RenderFrameIR = {
+      ...rawFrame,
+      nodes: patchedNodes,
+    };
+    const scaled = scaleRenderFrameToTarget(
+      withPatchedSceneNodes,
+      rootWidth,
+      rootHeight,
+      targetWidth,
+      targetHeight,
+      fullTargetSizedNodeIds,
+    );
+    validateRenderFrameIR(scaled);
+    return scaled;
   }
 
-  async function prepareImages(timeUs: number, signal: AbortSignal): Promise<void> {
+  async function prepareImages(
+    timeUs: number,
+    rootWidth: number,
+    rootHeight: number,
+    signal: AbortSignal,
+  ): Promise<void> {
     const hidden = hiddenClipIds(timelineProject, visualProject);
     const occurrences = timelineClipOccurrencesAt(timelineProject, timeUs, visualProject);
     const seedBindings = seedVisibilityBindings(visualProject, timelineProject);
     const mattes = readImageMatteMap(visualProject);
+    const activeScene3d = resolveActiveSceneClipOccurrencesAt(visualProject, timelineProject, {
+      timeUs,
+    });
+    const activeLive3dObjectIds = new Set(
+      activeScene3d.map((occ) => occ.objectId).filter((id): id is string => id !== undefined),
+    );
+    for (const objectId of activeLive3dObjectIds) {
+      objectSizes[objectId] = { width: rootWidth, height: rootHeight };
+    }
     const images = Object.values(visualProject.visualObjects).filter(
       (object) =>
         object.kind === 'image' &&
+        !activeLive3dObjectIds.has(object.id) &&
+        !isSyntheticScene3dAssetRecord(
+          object.assetId === undefined ? undefined : visualProject.assets[object.assetId],
+        ) &&
         isBoundObjectActive(
           visualProject,
           object.id,
@@ -337,6 +500,7 @@ export function createIsolatedCompositionCapture(
       const assetId = object.assetId;
       if (assetId === undefined) continue;
       const asset = visualProject.assets[assetId];
+      // Legacy baked 3D image objects decode cleanly through the image cache here.
       const bitmap = await stickerCache.syncObject({
         objectId: object.id,
         assetId,
@@ -387,6 +551,19 @@ export function createIsolatedCompositionCapture(
     for (const [id, bitmap] of stickerCache.bitmaps(timeUs)) {
       if (activeObjectIds.has(id)) bitmaps.set(id, bitmap);
     }
+    const rendered3d = await scene3dRenderer.renderActiveOccurrences({
+      visualProject,
+      timelineProject,
+      sample: { timeUs },
+      width,
+      height,
+      loadProjectAssetBlob: loader,
+      signal,
+    });
+    assertOpen(signal);
+    for (const surface of rendered3d) {
+      bitmaps.set(surface.bitmapKey, surface.bitmap);
+    }
     const scenes = Object.values(visualProject.visualObjects).filter(
       (object) =>
         object.kind === 'html-scene' &&
@@ -415,9 +592,16 @@ export function createIsolatedCompositionCapture(
     return bitmaps;
   }
 
-  async function decodeFrameVideos(frame: RenderFrameIR, timeUs: number, signal: AbortSignal) {
+  async function decodeFrameVideos(
+    _frame: RenderFrameIR,
+    timeUs: number,
+    _rootWidth: number,
+    rootHeight: number,
+    signal: AbortSignal,
+  ) {
     const nodes = [];
-    const clips = activeVideoClips(timelineProject, visualProject, timeUs);
+    const projected = frameSamplingClips();
+    const clips = activeVideoClips(projected, visualProject, timeUs);
     const transition = activeTransition(visualProject, timelineProject, timeUs);
     const elementKinds = readTimelineElementKindMap(visualProject);
     const maskSources = readVideoMaskSourceMap(visualProject);
@@ -427,7 +611,7 @@ export function createIsolatedCompositionCapture(
       : [transition.leftClipId, transition.rightClipId]) {
       const clip =
         candidates.find((item) => item.id === id || item.compositionPath?.includes(id)) ??
-        flattenRootTimelineVideoClips(timelineProject, undefined, visualProject).find(
+        projected.find(
           (item) =>
             (item.id === id || item.compositionPath?.includes(id)) &&
             timeUs >= item.startUs - (transition?.durationUs ?? 0) &&
@@ -439,11 +623,26 @@ export function createIsolatedCompositionCapture(
         isExportVisualTimelineClip(
           timelineElementKindForClip(clip, elementKinds),
           visualProject.assets[maskSources[clip.id] ?? clip.assetId]?.kind,
+          visualProject.assets[maskSources[clip.id] ?? clip.assetId],
         ) &&
+        classifyScene3dClipBinding(clip, visualProject, elementKinds).kind !== 'live-scene' &&
         !candidates.some((item) => resourceKeyFor(item) === resourceKeyFor(clip))
       )
         candidates.push(clip);
     }
+    // Compound transition ownership and animated-image timing use different domains.
+    const unsupportedRemap = candidates.find((clip) => {
+      if (!hasProjectedTimeRemap(clip)) return false;
+      const kind = visualProject.assets[maskSources[clip.id] ?? clip.assetId]?.kind;
+      return (
+        kind !== 'video' ||
+        (transition !== undefined &&
+          (clip.compositionPath.includes(transition.leftClipId) ||
+            clip.compositionPath.includes(transition.rightClipId)))
+      );
+    });
+    if (unsupportedRemap !== undefined)
+      throw new UnsupportedClippedTimeRemapError(unsupportedRemap.id);
     candidates.sort(
       (left, right) =>
         Number(timelineElementKindForClip(left, elementKinds) !== 'video') -
@@ -455,7 +654,7 @@ export function createIsolatedCompositionCapture(
         .filter((clip, index) => candidates.findIndex((item) => item.id === clip.id) !== index)
         .map((clip) => clip.id),
     );
-    for (const clip of flattenRootTimelineVideoClips(timelineProject, undefined, visualProject)) {
+    for (const clip of projected) {
       const key = resourceKeyFor(clip);
       const transitionEndUs = Math.max(
         0,
@@ -476,9 +675,9 @@ export function createIsolatedCompositionCapture(
     for (const clip of candidates) {
       const nodeId = duplicateClipIds.has(clip.id) ? resourceKeyFor(clip) : clip.id;
       signal.throwIfAborted();
+      const sourceUs = sourceTimeForTransitionSample(clip, timeUs, transition);
       const resource = await videoForClip(clip, signal);
       assertOpen(signal);
-      const sourceUs = sourceTimeForTransitionSample(clip, timeUs, transition);
       if (resource.still !== undefined) {
         const bitmap = copyPixels(resource.still);
         bitmaps.set(nodeId, bitmap);
@@ -491,7 +690,7 @@ export function createIsolatedCompositionCapture(
                   timelineProject,
                   clip,
                   timeUs,
-                  frame.viewport.height,
+                  rootHeight,
                 ),
                 id: nodeId,
               },
@@ -519,7 +718,7 @@ export function createIsolatedCompositionCapture(
                   timelineProject,
                   clip,
                   timeUs,
-                  frame.viewport.height,
+                  rootHeight,
                 ),
                 id: nodeId,
               },
@@ -581,7 +780,7 @@ export function createIsolatedCompositionCapture(
       nodes.push(
         videoFrameNodeFromDecoded(
           {
-            ...videoClipSpecAt(visualProject, timelineProject, clip, timeUs, frame.viewport.height),
+            ...videoClipSpecAt(visualProject, timelineProject, clip, timeUs, rootHeight),
             id: nodeId,
           },
           copiedFrame,
@@ -642,12 +841,23 @@ export function createIsolatedCompositionCapture(
       return resource;
     }
     let forward: ExportFrameSource | undefined;
-    const [{ openExportFrameSource }, timingModule] = await Promise.all([
+    const projectedRemap = hasProjectedTimeRemap(clip);
+    const [{ openExportFrameSource, explicitHdrTransfer }, timingModule] = await Promise.all([
       import('../export-frame-source.js'),
       import('../export-source-frame.js'),
     ]);
     assertOpen(signal);
-    if (clip.reversed !== true && clip.timeRemap?.direction !== 'reverse') {
+    if (input.rejectExplicitHdr !== undefined && asset?.kind === 'video') {
+      const transfer = await runExportPreloadStage('checking source color',
+        stageSignal => explicitHdrTransfer(blob, stageSignal), signal, EXPORT_PRELOAD_TIMEOUT_MS);
+      assertOpen(signal);
+      if (transfer !== undefined) {
+        const target = input.rejectExplicitHdr === 'srgb' ? 'SDR BT.709 primaries with sRGB transfer' : 'SDR BT.709';
+        throw new Error(`This ${transfer.toUpperCase()} video cannot preserve HDR in the ${target} export. HDR conversion is not supported.`);
+      }
+    }
+    // The detached route exposes the loaded media duration before a projected seek.
+    if (!projectedRemap && clip.reversed !== true && clip.timeRemap?.direction !== 'reverse') {
       let timedOutOrReleased = false;
       const opening = runExportPreloadStage(
         'loading detached video',
@@ -713,11 +923,24 @@ export function createIsolatedCompositionCapture(
             throw error;
           }
         }
-        const sourceTimeUs = seekUsForSource(
+        if (
+          projectedRemap &&
+          (!Number.isFinite(video.duration) || sourceUs / 1_000_000 >= video.duration)
+        )
+          throw new Error(
+            `Projected remap sample is outside the video duration for clip "${clip.id}"`,
+          );
+        const seekTimeUs = seekUsForSource(
           sourceUs,
           forward?.seekTiming ?? fallbackSeekTiming.get(key),
         );
-        await seekDetachedVideo(video, sourceTimeUs, seekSignal);
+        if (projectedRemap) {
+          const boundedSeekUs = seekTimeUs / 1_000_000 >= video.duration ? sourceUs : seekTimeUs;
+          await seekDetachedVideo(video, boundedSeekUs, seekSignal, 0);
+        } else {
+          await seekDetachedVideo(video, seekTimeUs, seekSignal);
+        }
+        assertOpen(seekSignal);
         if (video.readyState < 2) throw new Error('Video frame is not ready');
         seekSignal.throwIfAborted();
         const decoded = decoder.captureCurrentFrame(token);
@@ -879,6 +1102,7 @@ export function createIsolatedCompositionCapture(
       for (const id of videoResources.keys()) closeVideoResource(videoResources, id);
       stickerCache.clear();
       sceneCache.destroy();
+      scene3dRenderer.clear();
       assets.clear();
       textBoundsByTime.clear();
       fallbackSeekTiming.clear();
@@ -939,22 +1163,180 @@ function baseVideoClipSpec(
 }
 
 function activeVideoClips(
-  timeline: SpikeProject,
+  clips: readonly RootTimelineVideoClip[],
   project: JoyProjectV1,
   timeUs: number,
 ): RootTimelineVideoClip[] {
   const kinds = readTimelineElementKindMap(project);
-  return flattenRootTimelineVideoClips(timeline, undefined, project).filter(
-    (clip) =>
+  const masks = readVideoMaskSourceMap(project);
+  return clips.filter((clip) => {
+    const effectiveAsset = project.assets[masks[clip.id] ?? clip.assetId];
+    return (
       clip.isTrackHidden !== true &&
       isExportVisualTimelineClip(
         timelineElementKindForClip(clip, kinds),
-        project.assets[readVideoMaskSourceMap(project)[clip.id] ?? clip.assetId]?.kind,
+        effectiveAsset?.kind,
+        effectiveAsset,
       ) &&
+      classifyScene3dClipBinding(clip, project, kinds).kind !== 'live-scene' &&
       timeUs >= clip.startUs &&
       timeUs < clip.startUs + clip.durationUs &&
-      project.assets[clip.assetId]?.kind !== 'audio',
-  );
+      project.assets[clip.assetId]?.kind !== 'audio'
+    );
+  });
+}
+
+function scaleDecodedVideoNodes(
+  nodes: readonly VideoFrameNode[],
+  sx: number,
+  sy: number,
+): readonly VideoFrameNode[] {
+  if (sx === 1 && sy === 1) return nodes;
+  return nodes.map((node) => ({
+    ...node,
+    transform: {
+      ...node.transform,
+      translateX: node.transform.translateX * sx,
+      translateY: node.transform.translateY * sy,
+      scaleX: node.transform.scaleX * sx,
+      scaleY: node.transform.scaleY * sy,
+    },
+  }));
+}
+
+function scaleRenderNodeToTarget(
+  node: RenderNode,
+  sx: number,
+  sy: number,
+  uniformScale: number,
+  targetWidth: number,
+  targetHeight: number,
+  fullTargetSizedNodeIds: ReadonlySet<string>,
+): RenderNode {
+  if (node.kind === 'group') {
+    return {
+      ...node,
+      transform: {
+        ...node.transform,
+        translateX: node.transform.translateX * sx,
+        translateY: node.transform.translateY * sy,
+      },
+      children: node.children.map((child) =>
+        scaleRenderNodeToTarget(
+          child,
+          sx,
+          sy,
+          uniformScale,
+          targetWidth,
+          targetHeight,
+          fullTargetSizedNodeIds,
+        ),
+      ),
+    };
+  }
+  if (node.kind === 'transition') return node;
+  if (node.kind === 'video-frame') {
+    if (fullTargetSizedNodeIds.has(node.id)) {
+      return {
+        ...node,
+        width: targetWidth,
+        height: targetHeight,
+        transform: {
+          ...node.transform,
+          translateX: node.transform.translateX * sx,
+          translateY: node.transform.translateY * sy,
+        },
+      };
+    }
+    if (sx === 1 && sy === 1) return node;
+    return {
+      ...node,
+      transform: {
+        ...node.transform,
+        translateX: node.transform.translateX * sx,
+        translateY: node.transform.translateY * sy,
+        scaleX: node.transform.scaleX * sx,
+        scaleY: node.transform.scaleY * sy,
+      },
+    };
+  }
+  if (sx === 1 && sy === 1) return node;
+  if (node.kind === 'sprite') {
+    return {
+      ...node,
+      width: Math.max(1, node.width * sx),
+      height: Math.max(1, node.height * sy),
+      transform: {
+        ...node.transform,
+        translateX: node.transform.translateX * sx,
+        translateY: node.transform.translateY * sy,
+      },
+    };
+  }
+  return {
+    ...node,
+    transform: {
+      ...node.transform,
+      translateX: node.transform.translateX * sx,
+      translateY: node.transform.translateY * sy,
+    },
+    ...(node.fontSizePx === undefined ? {} : { fontSizePx: node.fontSizePx * sy }),
+    ...(node.tracking === undefined ? {} : { tracking: node.tracking * sx }),
+    ...(node.maxWidth === undefined ? {} : { maxWidth: node.maxWidth * sx }),
+    ...(node.stroke === undefined
+      ? {}
+      : { stroke: { ...node.stroke, widthPx: node.stroke.widthPx * uniformScale } }),
+    ...(node.shadow === undefined
+      ? {}
+      : {
+          shadow: {
+            ...node.shadow,
+            offsetX: node.shadow.offsetX * sx,
+            offsetY: node.shadow.offsetY * sy,
+            blurPx: node.shadow.blurPx * uniformScale,
+          },
+        }),
+    ...(node.glow === undefined
+      ? {}
+      : { glow: { ...node.glow, radiusPx: node.glow.radiusPx * uniformScale } }),
+    ...(node.spans === undefined
+      ? {}
+      : {
+          spans: node.spans.map((span) => ({
+            ...span,
+            ...(span.fontSizePx === undefined ? {} : { fontSizePx: span.fontSizePx * sy }),
+          })),
+        }),
+  };
+}
+
+function scaleRenderFrameToTarget(
+  frame: RenderFrameIR,
+  rootWidth: number,
+  rootHeight: number,
+  targetWidth: number,
+  targetHeight: number,
+  fullTargetSizedNodeIds: ReadonlySet<string>,
+): RenderFrameIR {
+  const sx = targetWidth / rootWidth;
+  const sy = targetHeight / rootHeight;
+  if (sx === 1 && sy === 1 && fullTargetSizedNodeIds.size === 0) return frame;
+  const uniformScale = Math.min(sx, sy);
+  return {
+    ...frame,
+    viewport: { ...frame.viewport, width: targetWidth, height: targetHeight },
+    nodes: frame.nodes.map((node) =>
+      scaleRenderNodeToTarget(
+        node,
+        sx,
+        sy,
+        uniformScale,
+        targetWidth,
+        targetHeight,
+        fullTargetSizedNodeIds,
+      ),
+    ),
+  };
 }
 
 function closeVideoResource(resources: Map<string, VideoResource>, key: string): void {

@@ -1,0 +1,1422 @@
+{
+  "schema": "joy-port02-electron-exclusion/v1",
+  "startedAt": "2026-12-02T15:32:30.429Z",
+  "host": {
+    "platform": "win32",
+    "release": "10.0.26300",
+    "node": "v24.22.3"
+  },
+  "runtime": {
+    "electron": "44.3.0",
+    "inputExeSha256": "e048632e03fabc96de5e10afbebc0aa31f4e1674155ea3d270597fe7523f9d80",
+    "source": "candidate pinned Electron distribution"
+  },
+  "harness": {
+    "runnerSha256": "510b038c75522e8c85d22a783cdeedf09b29287a6000bc13456ce60a5ce33347",
+    "fixtureSha256": "25e6a21aa6045cf3085182e22badf71fbced3e0bbc85250d3c37fbea8a30f1f3"
+  },
+  "launchMode": "synthetic resources/app, default_app.asar removed",
+  "scope": "Synthetic apps, one temporary userData per case, synthetic localStorage only",
+  "cases": [
+    {
+      "id": "joy-package-identity-current-first",
+      "firstRole": "current",
+      "secondRole": "legacy",
+      "steps": [
+        {
+          "actor": "first",
+          "action": "write seed",
+          "values": {
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "second",
+          "action": "read after first exit",
+          "values": {
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "second",
+          "action": "write after first exit",
+          "values": {
+            "second": "serial-second",
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "legacy",
+          "action": "read on reopen",
+          "values": {
+            "seed": "first-seed",
+            "second": "serial-second"
+          }
+        },
+        {
+          "actor": "legacy",
+          "action": "write on reopen",
+          "values": {
+            "seed": "first-seed",
+            "legacy-reopened": "legacy-wrote-after-current-exit",
+            "second": "serial-second"
+          }
+        },
+        {
+          "actor": "current",
+          "action": "read after legacy reopen",
+          "values": {
+            "legacy-reopened": "legacy-wrote-after-current-exit",
+            "seed": "first-seed",
+            "second": "serial-second"
+          }
+        }
+      ],
+      "first": {
+        "lock": {
+          "type": "lock",
+          "pid": 9944,
+          "requested": true,
+          "acquired": true,
+          "holdingLock": true,
+          "executable": "<TEMP>\\runtime-B\\joy-media.exe",
+          "appPath": "<TEMP>\\runtime-B\\resources\\app",
+          "isPackaged": true,
+          "defaultApp": false,
+          "name": "@joy-media/desktop",
+          "version": "1.1.4",
+          "appId": null,
+          "userData": "<TEMP>\\profiles\\joy-package-identity-current-first",
+          "sessionData": "<TEMP>\\profiles\\joy-package-identity-current-first",
+          "electron": "44.3.0",
+          "chrome": "152.0.7977.78"
+        },
+        "ready": {
+          "type": "ready",
+          "pid": 9944,
+          "origin": "joy-media-app://renderer",
+          "href": "joy-media-app://renderer/index.html",
+          "initial": {},
+          "storagePath": "<TEMP>\\profiles\\joy-package-identity-current-first"
+        }
+      },
+      "second": {
+        "lock": {
+          "type": "lock",
+          "pid": 10632,
+          "requested": true,
+          "acquired": false,
+          "holdingLock": false,
+          "executable": "<TEMP>\\runtime-A\\joy-media.exe",
+          "appPath": "<TEMP>\\runtime-A\\resources\\app",
+          "isPackaged": true,
+          "defaultApp": false,
+          "name": "@joy-media/desktop",
+          "version": "1.1.2",
+          "appId": null,
+          "userData": "<TEMP>\\profiles\\joy-package-identity-current-first",
+          "sessionData": "<TEMP>\\profiles\\joy-package-identity-current-first",
+          "electron": "44.3.0",
+          "chrome": "152.0.7977.78"
+        },
+        "ready": null
+      },
+      "firstSecondInstanceEvent": true,
+      "simultaneous": false,
+      "legacyWriteSurvivedRestart": true
+    },
+    {
+      "id": "joy-package-identity-legacy-first",
+      "firstRole": "legacy",
+      "secondRole": "current",
+      "steps": [
+        {
+          "actor": "first",
+          "action": "write seed",
+          "values": {
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "second",
+          "action": "read after first exit",
+          "values": {
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "second",
+          "action": "write after first exit",
+          "values": {
+            "second": "serial-second",
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "legacy",
+          "action": "read on reopen",
+          "values": {
+            "seed": "first-seed",
+            "second": "serial-second"
+          }
+        },
+        {
+          "actor": "legacy",
+          "action": "write on reopen",
+          "values": {
+            "seed": "first-seed",
+            "legacy-reopened": "legacy-wrote-after-current-exit",
+            "second": "serial-second"
+          }
+        },
+        {
+          "actor": "current",
+          "action": "read after legacy reopen",
+          "values": {
+            "legacy-reopened": "legacy-wrote-after-current-exit",
+            "seed": "first-seed",
+            "second": "serial-second"
+          }
+        }
+      ],
+      "first": {
+        "lock": {
+          "type": "lock",
+          "pid": 25400,
+          "requested": true,
+          "acquired": true,
+          "holdingLock": true,
+          "executable": "<TEMP>\\runtime-A\\joy-media.exe",
+          "appPath": "<TEMP>\\runtime-A\\resources\\app",
+          "isPackaged": true,
+          "defaultApp": false,
+          "name": "@joy-media/desktop",
+          "version": "1.1.2",
+          "appId": null,
+          "userData": "<TEMP>\\profiles\\joy-package-identity-legacy-first",
+          "sessionData": "<TEMP>\\profiles\\joy-package-identity-legacy-first",
+          "electron": "44.3.0",
+          "chrome": "152.0.7977.78"
+        },
+        "ready": {
+          "type": "ready",
+          "pid": 25400,
+          "origin": "joy-media-app://renderer",
+          "href": "joy-media-app://renderer/index.html",
+          "initial": {},
+          "storagePath": "<TEMP>\\profiles\\joy-package-identity-legacy-first"
+        }
+      },
+      "second": {
+        "lock": {
+          "type": "lock",
+          "pid": 15048,
+          "requested": true,
+          "acquired": false,
+          "holdingLock": false,
+          "executable": "<TEMP>\\runtime-B\\joy-media.exe",
+          "appPath": "<TEMP>\\runtime-B\\resources\\app",
+          "isPackaged": true,
+          "defaultApp": false,
+          "name": "@joy-media/desktop",
+          "version": "1.1.4",
+          "appId": null,
+          "userData": "<TEMP>\\profiles\\joy-package-identity-legacy-first",
+          "sessionData": "<TEMP>\\profiles\\joy-package-identity-legacy-first",
+          "electron": "44.3.0",
+          "chrome": "152.0.7977.78"
+        },
+        "ready": null
+      },
+      "firstSecondInstanceEvent": true,
+      "simultaneous": false,
+      "legacyWriteSurvivedRestart": true
+    },
+    {
+      "id": "same-name-shared-identity-current-first",
+      "firstRole": "current",
+      "secondRole": "legacy",
+      "steps": [
+        {
+          "actor": "first",
+          "action": "write seed",
+          "values": {
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "second",
+          "action": "read after first exit",
+          "values": {
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "second",
+          "action": "write after first exit",
+          "values": {
+            "second": "serial-second",
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "legacy",
+          "action": "read on reopen",
+          "values": {
+            "seed": "first-seed",
+            "second": "serial-second"
+          }
+        },
+        {
+          "actor": "legacy",
+          "action": "write on reopen",
+          "values": {
+            "seed": "first-seed",
+            "legacy-reopened": "legacy-wrote-after-current-exit",
+            "second": "serial-second"
+          }
+        },
+        {
+          "actor": "current",
+          "action": "read after legacy reopen",
+          "values": {
+            "legacy-reopened": "legacy-wrote-after-current-exit",
+            "seed": "first-seed",
+            "second": "serial-second"
+          }
+        }
+      ],
+      "first": {
+        "lock": {
+          "type": "lock",
+          "pid": 32260,
+          "requested": true,
+          "acquired": true,
+          "holdingLock": true,
+          "executable": "<TEMP>\\runtime-B\\joy-media.exe",
+          "appPath": "<TEMP>\\runtime-B\\resources\\app",
+          "isPackaged": true,
+          "defaultApp": false,
+          "name": "synthetic-shared",
+          "version": "1.1.4",
+          "appId": "synthetic.shared.probe",
+          "userData": "<TEMP>\\profiles\\same-name-shared-identity-current-first",
+          "sessionData": "<TEMP>\\profiles\\same-name-shared-identity-current-first",
+          "electron": "44.3.0",
+          "chrome": "152.0.7977.78"
+        },
+        "ready": {
+          "type": "ready",
+          "pid": 32260,
+          "origin": "joy-media-app://renderer",
+          "href": "joy-media-app://renderer/index.html",
+          "initial": {},
+          "storagePath": "<TEMP>\\profiles\\same-name-shared-identity-current-first"
+        }
+      },
+      "second": {
+        "lock": {
+          "type": "lock",
+          "pid": 32384,
+          "requested": true,
+          "acquired": false,
+          "holdingLock": false,
+          "executable": "<TEMP>\\runtime-A\\joy-media.exe",
+          "appPath": "<TEMP>\\runtime-A\\resources\\app",
+          "isPackaged": true,
+          "defaultApp": false,
+          "name": "synthetic-shared",
+          "version": "1.1.2",
+          "appId": "synthetic.shared.probe",
+          "userData": "<TEMP>\\profiles\\same-name-shared-identity-current-first",
+          "sessionData": "<TEMP>\\profiles\\same-name-shared-identity-current-first",
+          "electron": "44.3.0",
+          "chrome": "152.0.7977.78"
+        },
+        "ready": null
+      },
+      "firstSecondInstanceEvent": true,
+      "simultaneous": false,
+      "legacyWriteSurvivedRestart": true
+    },
+    {
+      "id": "same-name-shared-identity-legacy-first",
+      "firstRole": "legacy",
+      "secondRole": "current",
+      "steps": [
+        {
+          "actor": "first",
+          "action": "write seed",
+          "values": {
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "second",
+          "action": "read after first exit",
+          "values": {
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "second",
+          "action": "write after first exit",
+          "values": {
+            "second": "serial-second",
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "legacy",
+          "action": "read on reopen",
+          "values": {
+            "seed": "first-seed",
+            "second": "serial-second"
+          }
+        },
+        {
+          "actor": "legacy",
+          "action": "write on reopen",
+          "values": {
+            "seed": "first-seed",
+            "legacy-reopened": "legacy-wrote-after-current-exit",
+            "second": "serial-second"
+          }
+        },
+        {
+          "actor": "current",
+          "action": "read after legacy reopen",
+          "values": {
+            "legacy-reopened": "legacy-wrote-after-current-exit",
+            "seed": "first-seed",
+            "second": "serial-second"
+          }
+        }
+      ],
+      "first": {
+        "lock": {
+          "type": "lock",
+          "pid": 23692,
+          "requested": true,
+          "acquired": true,
+          "holdingLock": true,
+          "executable": "<TEMP>\\runtime-A\\joy-media.exe",
+          "appPath": "<TEMP>\\runtime-A\\resources\\app",
+          "isPackaged": true,
+          "defaultApp": false,
+          "name": "synthetic-shared",
+          "version": "1.1.2",
+          "appId": "synthetic.shared.probe",
+          "userData": "<TEMP>\\profiles\\same-name-shared-identity-legacy-first",
+          "sessionData": "<TEMP>\\profiles\\same-name-shared-identity-legacy-first",
+          "electron": "44.3.0",
+          "chrome": "152.0.7977.78"
+        },
+        "ready": {
+          "type": "ready",
+          "pid": 23692,
+          "origin": "joy-media-app://renderer",
+          "href": "joy-media-app://renderer/index.html",
+          "initial": {},
+          "storagePath": "<TEMP>\\profiles\\same-name-shared-identity-legacy-first"
+        }
+      },
+      "second": {
+        "lock": {
+          "type": "lock",
+          "pid": 33520,
+          "requested": true,
+          "acquired": false,
+          "holdingLock": false,
+          "executable": "<TEMP>\\runtime-B\\joy-media.exe",
+          "appPath": "<TEMP>\\runtime-B\\resources\\app",
+          "isPackaged": true,
+          "defaultApp": false,
+          "name": "synthetic-shared",
+          "version": "1.1.4",
+          "appId": "synthetic.shared.probe",
+          "userData": "<TEMP>\\profiles\\same-name-shared-identity-legacy-first",
+          "sessionData": "<TEMP>\\profiles\\same-name-shared-identity-legacy-first",
+          "electron": "44.3.0",
+          "chrome": "152.0.7977.78"
+        },
+        "ready": null
+      },
+      "firstSecondInstanceEvent": true,
+      "simultaneous": false,
+      "legacyWriteSurvivedRestart": true
+    },
+    {
+      "id": "same-name-different-identities",
+      "firstRole": "current",
+      "secondRole": "legacy",
+      "steps": [
+        {
+          "actor": "first",
+          "action": "write seed",
+          "values": {
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "second",
+          "action": "read after first exit",
+          "values": {
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "second",
+          "action": "write after first exit",
+          "values": {
+            "second": "serial-second",
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "legacy",
+          "action": "read on reopen",
+          "values": {
+            "seed": "first-seed",
+            "second": "serial-second"
+          }
+        },
+        {
+          "actor": "legacy",
+          "action": "write on reopen",
+          "values": {
+            "seed": "first-seed",
+            "legacy-reopened": "legacy-wrote-after-current-exit",
+            "second": "serial-second"
+          }
+        },
+        {
+          "actor": "current",
+          "action": "read after legacy reopen",
+          "values": {
+            "legacy-reopened": "legacy-wrote-after-current-exit",
+            "seed": "first-seed",
+            "second": "serial-second"
+          }
+        }
+      ],
+      "first": {
+        "lock": {
+          "type": "lock",
+          "pid": 31432,
+          "requested": true,
+          "acquired": true,
+          "holdingLock": true,
+          "executable": "<TEMP>\\runtime-B\\joy-media.exe",
+          "appPath": "<TEMP>\\runtime-B\\resources\\app",
+          "isPackaged": true,
+          "defaultApp": false,
+          "name": "synthetic-current",
+          "version": "1.1.4",
+          "appId": "synthetic.current.probe",
+          "userData": "<TEMP>\\profiles\\same-name-different-identities",
+          "sessionData": "<TEMP>\\profiles\\same-name-different-identities",
+          "electron": "44.3.0",
+          "chrome": "152.0.7977.78"
+        },
+        "ready": {
+          "type": "ready",
+          "pid": 31432,
+          "origin": "joy-media-app://renderer",
+          "href": "joy-media-app://renderer/index.html",
+          "initial": {},
+          "storagePath": "<TEMP>\\profiles\\same-name-different-identities"
+        }
+      },
+      "second": {
+        "lock": {
+          "type": "lock",
+          "pid": 8,
+          "requested": true,
+          "acquired": false,
+          "holdingLock": false,
+          "executable": "<TEMP>\\runtime-A\\joy-media.exe",
+          "appPath": "<TEMP>\\runtime-A\\resources\\app",
+          "isPackaged": true,
+          "defaultApp": false,
+          "name": "synthetic-legacy",
+          "version": "1.1.2",
+          "appId": "synthetic.legacy.probe",
+          "userData": "<TEMP>\\profiles\\same-name-different-identities",
+          "sessionData": "<TEMP>\\profiles\\same-name-different-identities",
+          "electron": "44.3.0",
+          "chrome": "152.0.7977.78"
+        },
+        "ready": null
+      },
+      "firstSecondInstanceEvent": true,
+      "simultaneous": false,
+      "legacyWriteSurvivedRestart": true
+    },
+    {
+      "id": "different-names-shared-identity",
+      "firstRole": "current",
+      "secondRole": "legacy",
+      "steps": [
+        {
+          "actor": "first",
+          "action": "write seed",
+          "values": {
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "second",
+          "action": "read after first exit",
+          "values": {
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "second",
+          "action": "write after first exit",
+          "values": {
+            "second": "serial-second",
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "legacy",
+          "action": "read on reopen",
+          "values": {
+            "seed": "first-seed",
+            "second": "serial-second"
+          }
+        },
+        {
+          "actor": "legacy",
+          "action": "write on reopen",
+          "values": {
+            "seed": "first-seed",
+            "legacy-reopened": "legacy-wrote-after-current-exit",
+            "second": "serial-second"
+          }
+        },
+        {
+          "actor": "current",
+          "action": "read after legacy reopen",
+          "values": {
+            "legacy-reopened": "legacy-wrote-after-current-exit",
+            "seed": "first-seed",
+            "second": "serial-second"
+          }
+        }
+      ],
+      "first": {
+        "lock": {
+          "type": "lock",
+          "pid": 14300,
+          "requested": true,
+          "acquired": true,
+          "holdingLock": true,
+          "executable": "<TEMP>\\runtime-B\\new-writer.exe",
+          "appPath": "<TEMP>\\runtime-B\\resources\\app",
+          "isPackaged": true,
+          "defaultApp": false,
+          "name": "synthetic-shared",
+          "version": "1.1.4",
+          "appId": "synthetic.shared.probe",
+          "userData": "<TEMP>\\profiles\\different-names-shared-identity",
+          "sessionData": "<TEMP>\\profiles\\different-names-shared-identity",
+          "electron": "44.3.0",
+          "chrome": "152.0.7977.78"
+        },
+        "ready": {
+          "type": "ready",
+          "pid": 14300,
+          "origin": "joy-media-app://renderer",
+          "href": "joy-media-app://renderer/index.html",
+          "initial": {},
+          "storagePath": "<TEMP>\\profiles\\different-names-shared-identity"
+        }
+      },
+      "second": {
+        "lock": {
+          "type": "lock",
+          "pid": 26908,
+          "requested": true,
+          "acquired": false,
+          "holdingLock": false,
+          "executable": "<TEMP>\\runtime-A\\joy-media.exe",
+          "appPath": "<TEMP>\\runtime-A\\resources\\app",
+          "isPackaged": true,
+          "defaultApp": false,
+          "name": "synthetic-shared",
+          "version": "1.1.2",
+          "appId": "synthetic.shared.probe",
+          "userData": "<TEMP>\\profiles\\different-names-shared-identity",
+          "sessionData": "<TEMP>\\profiles\\different-names-shared-identity",
+          "electron": "44.3.0",
+          "chrome": "152.0.7977.78"
+        },
+        "ready": null
+      },
+      "firstSecondInstanceEvent": true,
+      "simultaneous": false,
+      "legacyWriteSurvivedRestart": true
+    },
+    {
+      "id": "different-names-different-identities",
+      "firstRole": "current",
+      "secondRole": "legacy",
+      "steps": [
+        {
+          "actor": "first",
+          "action": "write seed",
+          "values": {
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "second",
+          "action": "read after first exit",
+          "values": {
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "second",
+          "action": "write after first exit",
+          "values": {
+            "second": "serial-second",
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "legacy",
+          "action": "read on reopen",
+          "values": {
+            "seed": "first-seed",
+            "second": "serial-second"
+          }
+        },
+        {
+          "actor": "legacy",
+          "action": "write on reopen",
+          "values": {
+            "seed": "first-seed",
+            "legacy-reopened": "legacy-wrote-after-current-exit",
+            "second": "serial-second"
+          }
+        },
+        {
+          "actor": "current",
+          "action": "read after legacy reopen",
+          "values": {
+            "legacy-reopened": "legacy-wrote-after-current-exit",
+            "seed": "first-seed",
+            "second": "serial-second"
+          }
+        }
+      ],
+      "first": {
+        "lock": {
+          "type": "lock",
+          "pid": 19688,
+          "requested": true,
+          "acquired": true,
+          "holdingLock": true,
+          "executable": "<TEMP>\\runtime-B\\new-writer.exe",
+          "appPath": "<TEMP>\\runtime-B\\resources\\app",
+          "isPackaged": true,
+          "defaultApp": false,
+          "name": "synthetic-current",
+          "version": "1.1.4",
+          "appId": "synthetic.current.probe",
+          "userData": "<TEMP>\\profiles\\different-names-different-identities",
+          "sessionData": "<TEMP>\\profiles\\different-names-different-identities",
+          "electron": "44.3.0",
+          "chrome": "152.0.7977.78"
+        },
+        "ready": {
+          "type": "ready",
+          "pid": 19688,
+          "origin": "joy-media-app://renderer",
+          "href": "joy-media-app://renderer/index.html",
+          "initial": {},
+          "storagePath": "<TEMP>\\profiles\\different-names-different-identities"
+        }
+      },
+      "second": {
+        "lock": {
+          "type": "lock",
+          "pid": 31708,
+          "requested": true,
+          "acquired": false,
+          "holdingLock": false,
+          "executable": "<TEMP>\\runtime-A\\joy-media.exe",
+          "appPath": "<TEMP>\\runtime-A\\resources\\app",
+          "isPackaged": true,
+          "defaultApp": false,
+          "name": "synthetic-legacy",
+          "version": "1.1.2",
+          "appId": "synthetic.legacy.probe",
+          "userData": "<TEMP>\\profiles\\different-names-different-identities",
+          "sessionData": "<TEMP>\\profiles\\different-names-different-identities",
+          "electron": "44.3.0",
+          "chrome": "152.0.7977.78"
+        },
+        "ready": null
+      },
+      "firstSecondInstanceEvent": true,
+      "simultaneous": false,
+      "legacyWriteSurvivedRestart": true
+    },
+    {
+      "id": "same-name-first-releases-lock",
+      "firstRole": "current",
+      "secondRole": "legacy",
+      "steps": [
+        {
+          "actor": "first",
+          "action": "write seed",
+          "values": {
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "first",
+          "action": "release lock while running",
+          "holdingLock": false
+        },
+        {
+          "actor": "second",
+          "action": "read while both alive",
+          "values": {}
+        },
+        {
+          "actor": "second",
+          "action": "write while both alive",
+          "values": {
+            "second": "concurrent-second"
+          }
+        },
+        {
+          "actor": "first",
+          "action": "read second write while both alive",
+          "values": {
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "first",
+          "action": "write while both alive",
+          "values": {
+            "first": "concurrent-first",
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "second",
+          "action": "read first write while both alive",
+          "values": {
+            "second": "concurrent-second"
+          }
+        },
+        {
+          "actor": "first",
+          "action": "read after second exit",
+          "values": {
+            "first": "concurrent-first",
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "legacy",
+          "action": "read on reopen",
+          "values": {
+            "first": "concurrent-first",
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "legacy",
+          "action": "write on reopen",
+          "values": {
+            "legacy-reopened": "legacy-wrote-after-current-exit",
+            "first": "concurrent-first",
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "current",
+          "action": "read after legacy reopen",
+          "values": {
+            "legacy-reopened": "legacy-wrote-after-current-exit",
+            "first": "concurrent-first",
+            "seed": "first-seed"
+          }
+        }
+      ],
+      "first": {
+        "lock": {
+          "type": "lock",
+          "pid": 28328,
+          "requested": true,
+          "acquired": true,
+          "holdingLock": true,
+          "executable": "<TEMP>\\runtime-B\\joy-media.exe",
+          "appPath": "<TEMP>\\runtime-B\\resources\\app",
+          "isPackaged": true,
+          "defaultApp": false,
+          "name": "synthetic-shared",
+          "version": "1.1.4",
+          "appId": "synthetic.shared.probe",
+          "userData": "<TEMP>\\profiles\\same-name-first-releases-lock",
+          "sessionData": "<TEMP>\\profiles\\same-name-first-releases-lock",
+          "electron": "44.3.0",
+          "chrome": "152.0.7977.78"
+        },
+        "ready": {
+          "type": "ready",
+          "pid": 28328,
+          "origin": "joy-media-app://renderer",
+          "href": "joy-media-app://renderer/index.html",
+          "initial": {},
+          "storagePath": "<TEMP>\\profiles\\same-name-first-releases-lock"
+        }
+      },
+      "second": {
+        "lock": {
+          "type": "lock",
+          "pid": 2892,
+          "requested": true,
+          "acquired": true,
+          "holdingLock": true,
+          "executable": "<TEMP>\\runtime-A\\joy-media.exe",
+          "appPath": "<TEMP>\\runtime-A\\resources\\app",
+          "isPackaged": true,
+          "defaultApp": false,
+          "name": "synthetic-shared",
+          "version": "1.1.2",
+          "appId": "synthetic.shared.probe",
+          "userData": "<TEMP>\\profiles\\same-name-first-releases-lock",
+          "sessionData": "<TEMP>\\profiles\\same-name-first-releases-lock",
+          "electron": "44.3.0",
+          "chrome": "152.0.7977.78"
+        },
+        "ready": {
+          "type": "ready",
+          "pid": 2892,
+          "origin": "joy-media-app://renderer",
+          "href": "joy-media-app://renderer/index.html",
+          "initial": {},
+          "storagePath": "<TEMP>\\profiles\\same-name-first-releases-lock"
+        }
+      },
+      "firstSecondInstanceEvent": false,
+      "simultaneous": true,
+      "legacyWriteSurvivedRestart": true
+    },
+    {
+      "id": "different-names-first-releases-lock",
+      "firstRole": "current",
+      "secondRole": "legacy",
+      "steps": [
+        {
+          "actor": "first",
+          "action": "write seed",
+          "values": {
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "first",
+          "action": "release lock while running",
+          "holdingLock": false
+        },
+        {
+          "actor": "second",
+          "action": "read while both alive",
+          "values": {}
+        },
+        {
+          "actor": "second",
+          "action": "write while both alive",
+          "values": {
+            "second": "concurrent-second"
+          }
+        },
+        {
+          "actor": "first",
+          "action": "read second write while both alive",
+          "values": {
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "first",
+          "action": "write while both alive",
+          "values": {
+            "first": "concurrent-first",
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "second",
+          "action": "read first write while both alive",
+          "values": {
+            "second": "concurrent-second"
+          }
+        },
+        {
+          "actor": "first",
+          "action": "read after second exit",
+          "values": {
+            "first": "concurrent-first",
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "legacy",
+          "action": "read on reopen",
+          "values": {
+            "first": "concurrent-first",
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "legacy",
+          "action": "write on reopen",
+          "values": {
+            "legacy-reopened": "legacy-wrote-after-current-exit",
+            "first": "concurrent-first",
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "current",
+          "action": "read after legacy reopen",
+          "values": {
+            "legacy-reopened": "legacy-wrote-after-current-exit",
+            "first": "concurrent-first",
+            "seed": "first-seed"
+          }
+        }
+      ],
+      "first": {
+        "lock": {
+          "type": "lock",
+          "pid": 33652,
+          "requested": true,
+          "acquired": true,
+          "holdingLock": true,
+          "executable": "<TEMP>\\runtime-B\\new-writer.exe",
+          "appPath": "<TEMP>\\runtime-B\\resources\\app",
+          "isPackaged": true,
+          "defaultApp": false,
+          "name": "synthetic-current",
+          "version": "1.1.4",
+          "appId": "synthetic.current.probe",
+          "userData": "<TEMP>\\profiles\\different-names-first-releases-lock",
+          "sessionData": "<TEMP>\\profiles\\different-names-first-releases-lock",
+          "electron": "44.3.0",
+          "chrome": "152.0.7977.78"
+        },
+        "ready": {
+          "type": "ready",
+          "pid": 33652,
+          "origin": "joy-media-app://renderer",
+          "href": "joy-media-app://renderer/index.html",
+          "initial": {},
+          "storagePath": "<TEMP>\\profiles\\different-names-first-releases-lock"
+        }
+      },
+      "second": {
+        "lock": {
+          "type": "lock",
+          "pid": 31896,
+          "requested": true,
+          "acquired": true,
+          "holdingLock": true,
+          "executable": "<TEMP>\\runtime-A\\joy-media.exe",
+          "appPath": "<TEMP>\\runtime-A\\resources\\app",
+          "isPackaged": true,
+          "defaultApp": false,
+          "name": "synthetic-legacy",
+          "version": "1.1.2",
+          "appId": "synthetic.legacy.probe",
+          "userData": "<TEMP>\\profiles\\different-names-first-releases-lock",
+          "sessionData": "<TEMP>\\profiles\\different-names-first-releases-lock",
+          "electron": "44.3.0",
+          "chrome": "152.0.7977.78"
+        },
+        "ready": {
+          "type": "ready",
+          "pid": 31896,
+          "origin": "joy-media-app://renderer",
+          "href": "joy-media-app://renderer/index.html",
+          "initial": {},
+          "storagePath": "<TEMP>\\profiles\\different-names-first-releases-lock"
+        }
+      },
+      "firstSecondInstanceEvent": false,
+      "simultaneous": true,
+      "legacyWriteSurvivedRestart": true
+    },
+    {
+      "id": "different-names-second-bypasses-lock",
+      "firstRole": "current",
+      "secondRole": "legacy",
+      "steps": [
+        {
+          "actor": "first",
+          "action": "write seed",
+          "values": {
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "second",
+          "action": "read while both alive",
+          "values": {}
+        },
+        {
+          "actor": "second",
+          "action": "write while both alive",
+          "values": {
+            "second": "concurrent-second"
+          }
+        },
+        {
+          "actor": "first",
+          "action": "read second write while both alive",
+          "values": {
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "first",
+          "action": "write while both alive",
+          "values": {
+            "first": "concurrent-first",
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "second",
+          "action": "read first write while both alive",
+          "values": {
+            "second": "concurrent-second"
+          }
+        },
+        {
+          "actor": "first",
+          "action": "read after second exit",
+          "values": {
+            "first": "concurrent-first",
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "legacy",
+          "action": "read on reopen",
+          "values": {
+            "first": "concurrent-first",
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "legacy",
+          "action": "write on reopen",
+          "values": {
+            "legacy-reopened": "legacy-wrote-after-current-exit",
+            "first": "concurrent-first",
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "current",
+          "action": "read after legacy reopen",
+          "values": {
+            "legacy-reopened": "legacy-wrote-after-current-exit",
+            "first": "concurrent-first",
+            "seed": "first-seed"
+          }
+        }
+      ],
+      "first": {
+        "lock": {
+          "type": "lock",
+          "pid": 22476,
+          "requested": true,
+          "acquired": true,
+          "holdingLock": true,
+          "executable": "<TEMP>\\runtime-B\\new-writer.exe",
+          "appPath": "<TEMP>\\runtime-B\\resources\\app",
+          "isPackaged": true,
+          "defaultApp": false,
+          "name": "synthetic-current",
+          "version": "1.1.4",
+          "appId": "synthetic.current.probe",
+          "userData": "<TEMP>\\profiles\\different-names-second-bypasses-lock",
+          "sessionData": "<TEMP>\\profiles\\different-names-second-bypasses-lock",
+          "electron": "44.3.0",
+          "chrome": "152.0.7977.78"
+        },
+        "ready": {
+          "type": "ready",
+          "pid": 22476,
+          "origin": "joy-media-app://renderer",
+          "href": "joy-media-app://renderer/index.html",
+          "initial": {},
+          "storagePath": "<TEMP>\\profiles\\different-names-second-bypasses-lock"
+        }
+      },
+      "second": {
+        "lock": {
+          "type": "lock",
+          "pid": 15736,
+          "requested": false,
+          "acquired": null,
+          "holdingLock": false,
+          "executable": "<TEMP>\\runtime-A\\joy-media.exe",
+          "appPath": "<TEMP>\\runtime-A\\resources\\app",
+          "isPackaged": true,
+          "defaultApp": false,
+          "name": "synthetic-legacy",
+          "version": "1.1.2",
+          "appId": "synthetic.legacy.probe",
+          "userData": "<TEMP>\\profiles\\different-names-second-bypasses-lock",
+          "sessionData": "<TEMP>\\profiles\\different-names-second-bypasses-lock",
+          "electron": "44.3.0",
+          "chrome": "152.0.7977.78"
+        },
+        "ready": {
+          "type": "ready",
+          "pid": 15736,
+          "origin": "joy-media-app://renderer",
+          "href": "joy-media-app://renderer/index.html",
+          "initial": {},
+          "storagePath": "<TEMP>\\profiles\\different-names-second-bypasses-lock"
+        }
+      },
+      "firstSecondInstanceEvent": false,
+      "simultaneous": true,
+      "legacyWriteSurvivedRestart": true
+    },
+    {
+      "id": "different-names-first-exits-while-second-runs",
+      "firstRole": "current",
+      "secondRole": "legacy",
+      "steps": [
+        {
+          "actor": "first",
+          "action": "write seed",
+          "values": {
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "first",
+          "action": "release lock while running",
+          "holdingLock": false
+        },
+        {
+          "actor": "second",
+          "action": "read while both alive",
+          "values": {}
+        },
+        {
+          "actor": "second",
+          "action": "write while both alive",
+          "values": {
+            "second": "concurrent-second"
+          }
+        },
+        {
+          "actor": "first",
+          "action": "read second write while both alive",
+          "values": {
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "first",
+          "action": "write while both alive",
+          "values": {
+            "first": "concurrent-first",
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "second",
+          "action": "read first write while both alive",
+          "values": {
+            "second": "concurrent-second"
+          }
+        },
+        {
+          "actor": "second",
+          "action": "read after first exit",
+          "values": {
+            "second": "concurrent-second"
+          }
+        },
+        {
+          "actor": "second",
+          "action": "write after first exit",
+          "values": {
+            "after-first-exit": "second-still-running",
+            "second": "concurrent-second"
+          }
+        },
+        {
+          "actor": "legacy",
+          "action": "read on reopen",
+          "values": {
+            "first": "concurrent-first",
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "legacy",
+          "action": "write on reopen",
+          "values": {
+            "legacy-reopened": "legacy-wrote-after-current-exit",
+            "first": "concurrent-first",
+            "seed": "first-seed"
+          }
+        },
+        {
+          "actor": "current",
+          "action": "read after legacy reopen",
+          "values": {
+            "legacy-reopened": "legacy-wrote-after-current-exit",
+            "first": "concurrent-first",
+            "seed": "first-seed"
+          }
+        }
+      ],
+      "first": {
+        "lock": {
+          "type": "lock",
+          "pid": 8856,
+          "requested": true,
+          "acquired": true,
+          "holdingLock": true,
+          "executable": "<TEMP>\\runtime-B\\new-writer.exe",
+          "appPath": "<TEMP>\\runtime-B\\resources\\app",
+          "isPackaged": true,
+          "defaultApp": false,
+          "name": "synthetic-current",
+          "version": "1.1.4",
+          "appId": "synthetic.current.probe",
+          "userData": "<TEMP>\\profiles\\different-names-first-exits-while-second-runs",
+          "sessionData": "<TEMP>\\profiles\\different-names-first-exits-while-second-runs",
+          "electron": "44.3.0",
+          "chrome": "152.0.7977.78"
+        },
+        "ready": {
+          "type": "ready",
+          "pid": 8856,
+          "origin": "joy-media-app://renderer",
+          "href": "joy-media-app://renderer/index.html",
+          "initial": {},
+          "storagePath": "<TEMP>\\profiles\\different-names-first-exits-while-second-runs"
+        }
+      },
+      "second": {
+        "lock": {
+          "type": "lock",
+          "pid": 29440,
+          "requested": true,
+          "acquired": true,
+          "holdingLock": true,
+          "executable": "<TEMP>\\runtime-A\\joy-media.exe",
+          "appPath": "<TEMP>\\runtime-A\\resources\\app",
+          "isPackaged": true,
+          "defaultApp": false,
+          "name": "synthetic-legacy",
+          "version": "1.1.2",
+          "appId": "synthetic.legacy.probe",
+          "userData": "<TEMP>\\profiles\\different-names-first-exits-while-second-runs",
+          "sessionData": "<TEMP>\\profiles\\different-names-first-exits-while-second-runs",
+          "electron": "44.3.0",
+          "chrome": "152.0.7977.78"
+        },
+        "ready": {
+          "type": "ready",
+          "pid": 29440,
+          "origin": "joy-media-app://renderer",
+          "href": "joy-media-app://renderer/index.html",
+          "initial": {},
+          "storagePath": "<TEMP>\\profiles\\different-names-first-exits-while-second-runs"
+        }
+      },
+      "firstSecondInstanceEvent": false,
+      "simultaneous": true,
+      "legacyWriteSurvivedRestart": true
+    }
+  ],
+  "differentProfileControl": {
+    "first": {
+      "lock": {
+        "type": "lock",
+        "pid": 29528,
+        "requested": true,
+        "acquired": true,
+        "holdingLock": true,
+        "executable": "<TEMP>\\runtime-B\\joy-media.exe",
+        "appPath": "<TEMP>\\runtime-B\\resources\\app",
+        "isPackaged": true,
+        "defaultApp": false,
+        "name": "synthetic-shared",
+        "version": "1.1.4",
+        "appId": "synthetic.shared.probe",
+        "userData": "<TEMP>\\profiles\\control-current",
+        "sessionData": "<TEMP>\\profiles\\control-current",
+        "electron": "44.3.0",
+        "chrome": "152.0.7977.78"
+      },
+      "ready": {
+        "type": "ready",
+        "pid": 29528,
+        "origin": "joy-media-app://renderer",
+        "href": "joy-media-app://renderer/index.html",
+        "initial": {},
+        "storagePath": "<TEMP>\\profiles\\control-current"
+      }
+    },
+    "second": {
+      "lock": {
+        "type": "lock",
+        "pid": 32248,
+        "requested": true,
+        "acquired": true,
+        "holdingLock": true,
+        "executable": "<TEMP>\\runtime-A\\joy-media.exe",
+        "appPath": "<TEMP>\\runtime-A\\resources\\app",
+        "isPackaged": true,
+        "defaultApp": false,
+        "name": "synthetic-shared",
+        "version": "1.1.2",
+        "appId": "synthetic.shared.probe",
+        "userData": "<TEMP>\\profiles\\control-legacy",
+        "sessionData": "<TEMP>\\profiles\\control-legacy",
+        "electron": "44.3.0",
+        "chrome": "152.0.7977.78"
+      },
+      "ready": {
+        "type": "ready",
+        "pid": 32248,
+        "origin": "joy-media-app://renderer",
+        "href": "joy-media-app://renderer/index.html",
+        "initial": {},
+        "storagePath": "<TEMP>\\profiles\\control-legacy"
+      }
+    },
+    "simultaneous": true,
+    "firstValues": {
+      "profile-marker": "current-only"
+    },
+    "secondValues": {}
+  },
+  "completedAt": "2026-12-02T15:33:24.532Z",
+  "status": "complete"
+}

@@ -429,6 +429,7 @@ export function CreativeBriefPanel({
           )}
           <textarea
             className="creative-brief-panel-textarea"
+            dir="auto"
             value={displayedRequest}
             onChange={(e) => setRequestText(e.target.value)}
             placeholder="Describe what you want to improve..."

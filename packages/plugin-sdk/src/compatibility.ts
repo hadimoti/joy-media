@@ -1,4 +1,4 @@
-import { PLUGIN_API_VERSION } from './api.js';
+import { JOY_ENGINE_VERSION, PLUGIN_API_VERSION } from './api.js';
 
 export interface PluginCompatibilityTarget {
   readonly pluginId: string;
@@ -6,9 +6,22 @@ export interface PluginCompatibilityTarget {
   readonly joyApi: string;
 }
 
+export interface PluginEngineCompatibilityTarget {
+  readonly pluginId: string;
+  /** Supported JOY Media host engine range, e.g. `>=1.1.4 <2.0.0`. */
+  readonly joyEngineRange: string;
+}
+
 export interface CompatibilityResult {
   readonly compatible: boolean;
   readonly hostVersion: string;
+  readonly pluginRange: string;
+  readonly reason?: string;
+}
+
+export interface EngineCompatibilityResult {
+  readonly compatible: boolean;
+  readonly hostEngineVersion: string;
   readonly pluginRange: string;
   readonly reason?: string;
 }
@@ -21,37 +34,74 @@ interface Semver {
 
 /**
  * Evaluates the deliberately small, documented range grammar used by v1
+ * manifests: exact versions and space-separated >= / > / <= / < / = comparators.
+ */
+export function checkSemverRange(
+  version: string,
+  range: string,
+  subjectLabel = 'host API',
+): { readonly compatible: boolean; readonly reason?: string } {
+  const actual = parseVersion(version);
+  if (actual === undefined) {
+    return { compatible: false, reason: `${subjectLabel} version is invalid` };
+  }
+  const comparators = range.trim().split(/\s+/).filter(Boolean);
+  if (comparators.length === 0) {
+    return { compatible: false, reason: `${subjectLabel} range is empty` };
+  }
+  for (const comparator of comparators) {
+    const parsed = parseComparator(comparator);
+    if (parsed === undefined) {
+      return {
+        compatible: false,
+        reason: `unsupported ${subjectLabel} comparator "${comparator}"`,
+      };
+    }
+    if (!satisfies(actual, parsed)) {
+      return {
+        compatible: false,
+        reason: `${subjectLabel} ${version} does not satisfy ${comparator}`,
+      };
+    }
+  }
+  return { compatible: true };
+}
+
+/**
+ * Evaluates the deliberately small, documented range grammar used by v1
  * manifests: exact versions and space-separated >= / > / <= / < comparators.
  */
 export function checkPluginCompatibility(
   target: PluginCompatibilityTarget,
   hostVersion: string = PLUGIN_API_VERSION,
 ): CompatibilityResult {
-  const host = parseVersion(hostVersion);
-  if (host === undefined) {
-    return incompatible(hostVersion, target.joyApi, 'host API version is invalid');
-  }
-  const comparators = target.joyApi.trim().split(/\s+/).filter(Boolean);
-  if (comparators.length === 0)
-    return incompatible(hostVersion, target.joyApi, 'JOY API range is empty');
-  for (const comparator of comparators) {
-    const parsed = parseComparator(comparator);
-    if (parsed === undefined) {
-      return incompatible(
-        hostVersion,
-        target.joyApi,
-        `unsupported JOY API comparator "${comparator}"`,
-      );
-    }
-    if (!satisfies(host, parsed)) {
-      return incompatible(
-        hostVersion,
-        target.joyApi,
-        `host API ${hostVersion} does not satisfy ${comparator}`,
-      );
-    }
+  const checked = checkSemverRange(hostVersion, target.joyApi, 'JOY API');
+  if (!checked.compatible) {
+    return incompatible(hostVersion, target.joyApi, checked.reason ?? 'host API is incompatible');
   }
   return { compatible: true, hostVersion, pluginRange: target.joyApi };
+}
+
+/** Checks a plugin's declared `joyEngineRange` against the running JOY Media engine version. */
+export function checkEngineCompatibility(
+  target: PluginEngineCompatibilityTarget,
+  hostEngineVersion: string = JOY_ENGINE_VERSION,
+): EngineCompatibilityResult {
+  const checked = checkSemverRange(hostEngineVersion, target.joyEngineRange, 'JOY engine');
+  if (!checked.compatible) {
+    return {
+      compatible: false,
+      hostEngineVersion,
+      pluginRange: target.joyEngineRange,
+      reason: checked.reason ?? 'JOY engine version is incompatible',
+    };
+  }
+  return { compatible: true, hostEngineVersion, pluginRange: target.joyEngineRange };
+}
+
+export function isValidSemverRange(range: string): boolean {
+  const comparators = range.trim().split(/\s+/).filter(Boolean);
+  return comparators.length > 0 && comparators.every((item) => parseComparator(item) !== undefined);
 }
 
 function incompatible(

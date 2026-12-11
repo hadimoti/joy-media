@@ -1,4 +1,31 @@
-/** Private/team template catalog and quality contract (§25.2–§25.7). */
+/** Private/team template catalog and Node personal library pack I/O (§25.2–§25.7, EXT-01-T2). */
+
+import { createHash } from 'node:crypto';
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, join } from 'node:path';
+import {
+  assertPersonalLibraryPath,
+  exportPersonalLibraryPackData,
+  importPersonalLibraryPackData,
+  PERSONAL_LIBRARY_CATEGORIES,
+  type ImportedPersonalLibraryPackV1,
+  type PersonalLibraryAssetMetadata,
+  type PersonalLibraryAssetV1,
+} from './personal-library.js';
+import { isWithinCanonicalRoot, resolveConfinedPluginPath } from './sandbox-node.js';
+
+export * from './personal-library.js';
 
 export type TemplateVariableValue = string | number | boolean;
 export type TemplateSlotMedia = 'image' | 'video' | 'audio';
@@ -55,6 +82,167 @@ export interface TemplateQualityIssue {
   readonly code: string;
   readonly message: string;
   readonly path: string;
+}
+
+function sha256NodeBytes(bytes: Uint8Array): string {
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+function sha256NodeUtf8(text: string): string {
+  return createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+/** Export deterministic, offline JSON pack data; callers choose the local destination. */
+export function exportPersonalLibraryPack(
+  assets: readonly PersonalLibraryAssetV1[],
+): string {
+  return exportPersonalLibraryPackData(assets, sha256NodeBytes, sha256NodeUtf8);
+}
+
+/** Import and verify offline pack data before returning any assets to a caller. */
+export function importPersonalLibraryPack(serialized: string): ImportedPersonalLibraryPackV1 {
+  return importPersonalLibraryPackData(serialized, sha256NodeBytes, sha256NodeUtf8);
+}
+
+function lstatLibraryPath(targetPath: string) {
+  try {
+    return lstatSync(targetPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return undefined;
+    throw error;
+  }
+}
+
+/**
+ * Materializes a verified offline personal library pack into `destRoot`,
+ * validating provenance BEFORE any write and refusing symlink/traversal escapes.
+ */
+export function materializePersonalLibraryPack(
+  serialized: string,
+  destRoot: string,
+): { readonly provenanceSha256: string; readonly writtenPaths: readonly string[] } {
+  const imported = importPersonalLibraryPack(serialized);
+  const canonicalRoot = realpathSync(destRoot);
+  const writtenPaths: string[] = [];
+  const noFollow = (constants as { O_NOFOLLOW?: number }).O_NOFOLLOW ?? 0;
+  for (const asset of imported.assets) {
+    assertPersonalLibraryPath(asset.path);
+    const { resolvedPath, segments } = resolveConfinedPluginPath(
+      canonicalRoot,
+      asset.path,
+      'personal-library',
+      { allowNonExistentLeaf: true },
+    );
+    let cur = canonicalRoot;
+    for (let i = 0; i < segments.length - 1; i++) {
+      cur = join(cur, segments[i]!);
+      let lst = lstatLibraryPath(cur);
+      if (lst === undefined) {
+        try {
+          mkdirSync(cur);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException)?.code !== 'EEXIST') throw error;
+        }
+        lst = lstatLibraryPath(cur);
+      }
+      if (lst === undefined || lst.isSymbolicLink() || !lst.isDirectory()) {
+        throw new RangeError(`symlink or non-directory refused while extracting "${asset.path}"`);
+      }
+      if (!isWithinCanonicalRoot(canonicalRoot, realpathSync(cur))) {
+        throw new RangeError(`directory escapes personal library root "${asset.path}"`);
+      }
+    }
+    const leafStat = lstatLibraryPath(resolvedPath);
+    if (leafStat !== undefined) {
+      if (leafStat.isSymbolicLink()) {
+        throw new RangeError(`symlink target refused while extracting "${asset.path}"`);
+      }
+      if (!leafStat.isFile()) {
+        throw new RangeError(`non-file target refused while extracting "${asset.path}"`);
+      }
+    }
+    const parentReal = realpathSync(dirname(resolvedPath));
+    const normRoot = process.platform === 'win32' ? canonicalRoot.toLowerCase() : canonicalRoot;
+    const normParent = process.platform === 'win32' ? parentReal.toLowerCase() : parentReal;
+    if (normParent !== normRoot && !isWithinCanonicalRoot(canonicalRoot, parentReal)) {
+      throw new RangeError(`parent directory escapes personal library root "${asset.path}"`);
+    }
+    const fd = openSync(
+      resolvedPath,
+      constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | noFollow,
+      0o644,
+    );
+    try {
+      const fdStat = fstatSync(fd);
+      if (!fdStat.isFile()) {
+        throw new RangeError(`non-file descriptor refused while extracting "${asset.path}"`);
+      }
+      writeFileSync(fd, asset.bytes);
+    } finally {
+      closeSync(fd);
+    }
+    writtenPaths.push(asset.path);
+  }
+  return { provenanceSha256: imported.provenanceSha256, writtenPaths };
+}
+
+/**
+ * Exports local personal library files from `sourceRoot` (category subdirs),
+ * refusing symlinks, junctions, and paths escaping `sourceRoot`.
+ */
+export function exportPersonalLibraryDirectory(
+  sourceRoot: string,
+  metadataByPath: Readonly<Record<string, PersonalLibraryAssetMetadata>> = {},
+): string {
+  const canonicalRoot = realpathSync(sourceRoot);
+  const assets: PersonalLibraryAssetV1[] = [];
+
+  const walk = (dirAbs: string, relPrefix: string): void => {
+    const entries = readdirSync(dirAbs, { withFileTypes: true }).sort((a, b) =>
+      a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+    );
+    for (const entry of entries) {
+      const childAbs = join(dirAbs, entry.name);
+      const childRel = `${relPrefix}/${entry.name}`;
+      const lst = lstatSync(childAbs);
+      if (lst.isSymbolicLink()) {
+        throw new RangeError(`symlink "${childRel}" is forbidden in personal library pack`);
+      }
+      const realChild = realpathSync(childAbs);
+      if (!isWithinCanonicalRoot(canonicalRoot, realChild)) {
+        throw new RangeError(`path "${childRel}" escapes personal library root`);
+      }
+      if (lst.isDirectory()) {
+        walk(childAbs, childRel);
+      } else if (lst.isFile()) {
+        assertPersonalLibraryPath(childRel);
+        const metadata = metadataByPath[childRel];
+        assets.push({
+          path: childRel,
+          bytes: new Uint8Array(readFileSync(realChild)),
+          ...(metadata === undefined ? {} : { metadata }),
+        });
+      }
+    }
+  };
+
+  for (const category of PERSONAL_LIBRARY_CATEGORIES) {
+    const categoryDir = join(canonicalRoot, category);
+    const lst = lstatLibraryPath(categoryDir);
+    if (lst === undefined) continue;
+    if (lst.isSymbolicLink()) {
+      throw new RangeError(`symlink category "${category}" is forbidden in personal library pack`);
+    }
+    const realCat = realpathSync(categoryDir);
+    if (!isWithinCanonicalRoot(canonicalRoot, realCat)) {
+      throw new RangeError(`category "${category}" escapes personal library root`);
+    }
+    if (lst.isDirectory()) {
+      walk(realCat, category);
+    }
+  }
+
+  return exportPersonalLibraryPack(assets);
 }
 
 /** Catalog accepts only private first-party/team packages; no public marketplace mode in P08. */

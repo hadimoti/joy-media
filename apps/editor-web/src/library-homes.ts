@@ -58,12 +58,12 @@ export const FILTER_CATEGORIES: readonly LibraryCategory[] = [
   },
 ];
 
-/** Effects — 18 items in 6 categories, sorted. */
+/** Effects grouped into six categories. */
 export const EFFECT_CATEGORIES: readonly LibraryCategory[] = [
   {
     id: 'colour-light',
     label: 'Colour & Light',
-    effectIds: ['brightness-contrast', 'color-overlay', 'curves'],
+    effectIds: ['log100-input', 'brightness-contrast', 'color-overlay', 'curves'],
   },
   { id: 'depth-shadow', label: 'Depth & Shadow', effectIds: ['drop-shadow'] },
   {
@@ -79,7 +79,7 @@ export const EFFECT_CATEGORIES: readonly LibraryCategory[] = [
   {
     id: 'edge-detail',
     label: 'Edge & Detail',
-    effectIds: ['edge-detect', 'emboss', 'unsharp-mask'],
+    effectIds: ['bezier-mask', 'chroma-key', 'edge-detect', 'emboss', 'rectangle-mask', 'unsharp-mask'],
   },
   { id: 'retro-screen', label: 'Retro & Screen', effectIds: ['crt', 'mosaic'] },
 ];

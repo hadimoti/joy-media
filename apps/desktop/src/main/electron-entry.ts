@@ -23,7 +23,10 @@ import {
 } from 'electron';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import path, { dirname, join } from 'node:path';
-import { createReadStream, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { isManagedProfileArgument, selectManagedDesktopProfile } from './managed-desktop-profile.js';
+import { consumeFreshDesktopProfile } from './fresh-profile-provenance.js';
+import { createFolderSpeechSource } from '../jobs/folder-speech-source.js';
 import { spawn } from 'node:child_process';
 import { parseProjectDeepLink } from '../deep-link.js';
 import { createFileRegistry } from './file-registry.js';
@@ -40,11 +43,14 @@ import {
   profileSettingsBridgeFailure,
 } from './profile-settings-bridge.js';
 import { AgentRequestRegistry, cancelWhenPageGoes } from './agent-requests.js';
+import { createPairedTitleBridge, isPairedTitleMainFrame, withInspectionTimeout } from './paired-title-bridge.js';
+import { readPreparedPlan } from './prepared-plan-import.js';
+import { resolvePackagedPairedTitleCli } from './paired-title-action.js';
 import { registerJoyProtocol } from './protocol-registration.js';
 import type { IpcRequest } from '../ipc.js';
-import { isApprovedProjectHeadChannel, isJoyCodeSessionChannel } from '../ipc.js';
+import { isApprovedProjectHeadChannel, isJoyCodeSessionChannel, PAIRED_TITLE_CHANNEL, SAVED_FOLDER_ORIGINAL_CHANNEL } from '../ipc.js';
 import { isAllowedEditorOrigin, originOfPageUrl } from '../origin-policy.js';
-import { isPermissionGranted } from '../permission-policy.js';
+import { createVoiceoverPermission, installVoiceoverPermission } from './voiceover-permission.js';
 import {
   DEV_LOADING_BAR_MS,
   DEV_RENDERER_RETRY_MS,
@@ -73,7 +79,7 @@ import { createNativeFolderPackageImport } from './native-folder-package-import.
 import { createDroppedMediaImportService } from './dropped-media-import.js';
 import { readFileHead, resolveLibraryAssetPath } from './library-asset-path.js';
 import { sniffMediaMime } from './media-mime-sniff.js';
-import { createAssetLibrary } from '../store/asset-library.js';
+import { createAssetLibrary, createAssetLibraryCatalogWitnesses } from '../store/asset-library.js';
 import { checksumFile, classifyMediaKind } from './media-checksum.js';
 import { classifyDriveOfDirectory } from './drive-type-probe.js';
 import { createElectronSecretStore } from './secrets/electron-secret-store.js';
@@ -230,7 +236,22 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 const renderArgument = process.argv.find((arg) => arg.startsWith(HEADLESS_RENDER_ARGUMENT));
-if (renderArgument !== undefined) {
+let managedProfile: string | undefined;
+let invalidManagedProfile = false;
+if (renderArgument === undefined) {
+  try {
+    if (process.argv.some(isManagedProfileArgument))
+      managedProfile = selectManagedDesktopProfile(app.getPath('appData'), process.argv);
+    if (managedProfile !== undefined) {
+      app.setPath('userData', managedProfile);
+      app.setPath('sessionData', managedProfile);
+    }
+  } catch { invalidManagedProfile = true; }
+}
+if (invalidManagedProfile) {
+  console.error('[joy-desktop] The requested managed profile could not be opened.');
+  app.exit(1);
+} else if (renderArgument !== undefined) {
   startHeadlessRender(
     renderArgument.slice(HEADLESS_RENDER_ARGUMENT.length),
     join(__dirname, '..', '..', 'renderer'),
@@ -255,6 +276,10 @@ if (renderArgument !== undefined) {
   let localJobApi: LocalJobApi | undefined;
   let localJobApiStart: Promise<LocalJobApi> | undefined;
   let shuttingDown = false;
+  const voiceoverPermission = createVoiceoverPermission({
+    currentWindow: () => mainWindow,
+    shuttingDown: () => shuttingDown,
+  });
   let quitting = false;
   const workerEntry = resolveWorkerEntry({ mainDirname: __dirname, execPath: process.execPath });
   const userData = app.getPath('userData');
@@ -311,9 +336,13 @@ if (renderArgument !== undefined) {
     directory: join(paths.mediaRoot, 'originals'),
     assets: localDatabase.localAssets,
   });
+  const assetLibraryWitnesses = createAssetLibraryCatalogWitnesses(
+    () => localDatabase.getAssetLibraryDirectories(),
+  );
   const assetLibrary = createAssetLibrary({
     directory: () => localDatabase.getAssetLibraryDirectory(),
     registrations: localDatabase.localAssets,
+    catalogWitnesses: assetLibraryWitnesses,
   });
   const droppedMediaImports = createDroppedMediaImportService({
     fileRegistry,
@@ -362,6 +391,85 @@ if (renderArgument !== undefined) {
     documentsDirectory: () => app.getPath('documents'), homeDirectory: () => app.getPath('home'),
   });
   const folderWorker = startProjectFolderWorker({ catalogPath: paths.databaseFile, projectsRoot });
+  const pairedTitleAvailable = app.isPackaged && !isDev && !isSmokeMode && (() => {
+    try {
+      resolvePackagedPairedTitleCli(process.resourcesPath);
+      return true;
+    } catch {
+      return false;
+    }
+  })();
+  // These inspections run only inside paired-title dispatch, after its main-frame and availability gate.
+  const inspectFolderHead = (projectId: string, timeoutMs = 3000) =>
+    withInspectionTimeout(folderWorker.request(projectId, 'head.inspect', {}), timeoutMs);
+  const isFolderBound = async (projectId: string) => {
+    const result = await inspectFolderHead(projectId);
+    return !!result?.ok && typeof result.value === 'object' && result.value !== null &&
+      'kind' in result.value && result.value.kind === 'bound';
+  };
+  const pairedTitle = createPairedTitleBridge({
+    isFolderBound,
+    verifyMount: async (projectId, revision) => {
+      const result = await inspectFolderHead(projectId);
+      if (!result?.ok || typeof result.value !== 'object' || result.value === null ||
+          !('kind' in result.value) || result.value.kind !== 'bound' || !('value' in result.value)) return false;
+      const head = result.value.value;
+      return typeof head === 'object' && head !== null && 'kind' in head && head.kind === 'found' &&
+        'revision' in head && head.revision === revision;
+    },
+    choosePlan: async (signal) => {
+      const win = mainWindow;
+      if (win === undefined || win.isDestroyed()) throw new Error('Window unavailable');
+      const result = await dialog.showOpenDialog(win, {
+        properties: ['openFile'], filters: [{ name: 'JOY CLI edit plan', extensions: ['json'] }],
+      });
+      return !signal.aborted && !result.canceled && result.filePaths.length === 1 ? result.filePaths[0] : undefined;
+    },
+    readPlan: readPreparedPlan,
+    inspectPlan: (projectId, plan, signal) => folderWorker.inspectPreparedTrackColor(projectId, plan, signal),
+    confirmPlan: async ({ plan, digest }, signal) => {
+      const win = mainWindow;
+      if (win === undefined || win.isDestroyed()) return false;
+      const { compositionId, trackId, color } = plan.operation;
+      const answer = await dialog.showMessageBox(win, {
+        type: 'question', title: 'Apply CLI edit plan', message: 'Apply this saved track color edit?',
+        detail: `Project ${plan.projectId}\nSaved revision ${plan.baseRevision}\nTrack ${compositionId} / ${trackId}\nColor ${color}\nPlan ${digest.slice(0, 12)}`,
+        buttons: ['Cancel', 'Apply edit'], defaultId: 0, cancelId: 0, noLink: true, signal,
+      });
+      return answer.response === 1;
+    },
+    confirm: async ({ verb, projectId, revision, title }, signal) => {
+      const win = mainWindow;
+      if (win === undefined || win.isDestroyed()) return false;
+      const label = { prepare: 'Prepare title', apply: 'Apply prepared title', undo: 'Undo applied title' }[verb];
+      const answer = await dialog.showMessageBox(win, {
+        type: 'question',
+        title: 'Saved project title',
+        message: label,
+        detail: `Project ${projectId}\nSaved revision ${revision}\nCentered Clean Title, 0–2 seconds\n\n${title}`,
+        buttons: ['Cancel', label],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+        signal,
+      });
+      return answer.response === 1;
+    },
+    confirmColor: async ({ projectId, revision, compositionId, trackId, color }, signal) => {
+      const win = mainWindow;
+      if (win === undefined || win.isDestroyed()) return false;
+      const answer = await dialog.showMessageBox(win, { type: 'question', title: 'Saved track color',
+        message: 'Change saved track color?', detail: `Project ${projectId}\nSaved revision ${revision}\nTrack ${compositionId} / ${trackId}\nColor ${color}`,
+        buttons: ['Cancel', 'Change color'], defaultId: 0, cancelId: 0, noLink: true, signal });
+      return answer.response === 1;
+    },
+    runColor: (target, signal) => folderWorker.runPairedTrackColor(target.projectId, target.revision, {
+      verb: 'track-color', expectedRevision: target.revision, requestId: target.requestId,
+      compositionId: target.compositionId, trackId: target.trackId, color: target.color,
+    }, signal),
+    run: (projectId, revision, request, signal) =>
+      folderWorker.runPairedTitle(projectId, revision, request, signal),
+  });
   const folderPorts = createProjectFolderPorts(folderWorker, localDatabase.projectHeads, localDatabase.projectDocuments);
   const folderControl = createProjectFolderControl(folderWorker);
   const folderPackageWorker = startProjectFolderPackageWorker({ catalogPath: paths.databaseFile, projectsRoot });
@@ -393,6 +501,7 @@ if (renderArgument !== undefined) {
     originals,
     library: assetLibrary,
     droppedMediaImports,
+    assetLibraryWitnesses,
     whisper: {
       getEndpoint: () => {
         const profile = localDatabase
@@ -412,6 +521,7 @@ if (renderArgument !== undefined) {
     fileRegistry,
     workerSupervisor,
     localDatabase,
+    assetLibraryWitnesses,
     generationJobs,
     flushStorageData: storageFlush.markDirty,
     mediaChannel,
@@ -471,6 +581,21 @@ if (renderArgument !== undefined) {
     },
   });
 
+  // The preload consumes a trusted recorder click before sending begin. Main binds
+  // the resulting one-shot grant to the actual packaged editor frame and window.
+  ipcMain.on('joy-desktop-voiceover-permission', (event, request: unknown) => {
+    const message = request !== null && typeof request === 'object'
+      ? request as { action?: unknown; id?: unknown }
+      : undefined;
+    if (message?.action === 'begin') {
+      const grant = voiceoverPermission.begin(event);
+      event.returnValue = grant === undefined ? { ok: false } : { ok: true, grant };
+      return;
+    }
+    if (message?.action === 'cancel') voiceoverPermission.cancel(event, message.id);
+    event.returnValue = { ok: true };
+  });
+
   // The profile bridge is synchronous to preserve the guarded Storage contract.
   // The actual main frame, not a renderer-supplied origin, owns this capability.
   ipcMain.on('joy-desktop-profile-settings', (event, request: unknown) => {
@@ -486,6 +611,24 @@ if (renderArgument !== undefined) {
     } catch (error) {
       event.returnValue = profileSettingsBridgeFailure(error);
     }
+  });
+
+  ipcMain.on('joy-desktop-fresh-agent-policy', (event, policyState: unknown) => {
+    if (shuttingDown || !managedProfile || !isProfileSettingsMainFrame(event, mainWindow)) {
+      event.returnValue = false; return;
+    }
+    try {
+      const storage = session.defaultSession.getStoragePath();
+      const same = (value: string) => {
+        const actual = realpathSync.native(value), expected = realpathSync.native(managedProfile!);
+        return process.platform === 'win32' ? actual.toLowerCase() === expected.toLowerCase() : actual === expected;
+      };
+      if (!storage || !same(storage) || !same(app.getPath('userData')) || !same(app.getPath('sessionData'))) {
+        event.returnValue = false; return;
+      }
+      const state = policyState === 'absent' || policyState === 'existing' ? policyState : 'unknown';
+      event.returnValue = consumeFreshDesktopProfile(managedProfile, state);
+    } catch { event.returnValue = false; }
   });
 
   ipcMain.handle(DROP_FILES_ENDPOINT, async (event, files: unknown) => {
@@ -506,13 +649,31 @@ if (renderArgument !== undefined) {
   // The origin inside the request is the renderer's own claim, and dispatch checks it as well.
   ipcMain.handle('joy-desktop-ipc', (event, request: IpcRequest) => {
     if (shuttingDown) return { ok: false, error: 'Application is shutting down' };
+    if (request?.channel === PAIRED_TITLE_CHANNEL) {
+      const isCurrent = () => pairedTitleAvailable && !shuttingDown &&
+        mainWindow?.isDestroyed() === false &&
+        request.origin === 'joy-media-app://renderer' &&
+        isPairedTitleMainFrame(event, mainWindow);
+      return pairedTitle.dispatch(request.payload, isCurrent, event.sender.id).then(data => ({ ok: true, data }));
+    }
     const packageImportChannel = request?.channel === 'desktop.media.project.folder.package-import' ||
       request?.channel === 'desktop.media.project.folder.duplicate';
     if (packageImportChannel && !isProfileSettingsMainFrame(event, mainWindow)) return { ok: false, error: 'Blocked IPC request' };
-    if ((request?.channel === 'desktop.media.project.folder.create' || request?.channel === 'desktop.media.project.folder.close' || request?.channel === 'desktop.media.project.folder.preview' || request?.channel === 'desktop.media.project.folder.preview.release' || (request?.channel === 'desktop.media.project.folder.restore-original' || request?.channel === 'desktop.media.project.folder.recovery' || request?.channel === 'desktop.media.project.folder.import-dropped' || request?.channel === 'desktop.media.project.folder.import-stream' || request?.channel === 'desktop.media.project.folder.replacement-stream' || request?.channel === 'desktop.media.project.folder.import-replacement')) &&
+    const folderSpeech = request?.channel === 'desktop.media.speech.run' &&
+      typeof request.payload === 'object' && request.payload !== null &&
+      Object.hasOwn(request.payload, 'folderSource');
+    if (folderSpeech && (shuttingDown || !isProfileSettingsMainFrame(event, mainWindow)))
+      return { ok: false, error: 'Blocked IPC request' };
+    const savedOriginalChannel = request?.channel === SAVED_FOLDER_ORIGINAL_CHANNEL;
+    if (savedOriginalChannel && (shuttingDown || !isProfileSettingsMainFrame(event, mainWindow)))
+      return { ok: false, error: 'Blocked IPC request' };
+    if (request?.channel === 'desktop.media.project.folder.prores-preview' &&
+        (shuttingDown || !isProfileSettingsMainFrame(event, mainWindow))) return { ok: false, error: 'Blocked IPC request' };
+    if ((request?.channel === 'desktop.media.project.folder.create' || request?.channel === 'desktop.media.project.folder.close' || request?.channel === 'desktop.media.project.folder.preview' || request?.channel === 'desktop.media.project.folder.preview.release' || (request?.channel === 'desktop.media.project.folder.restore-original' || request?.channel === 'desktop.media.project.folder.recovery' || request?.channel === 'desktop.media.project.folder.import-dropped' || request?.channel === 'desktop.media.project.folder.import-stream' || request?.channel === 'desktop.media.project.folder.font-read' || request?.channel === 'desktop.media.project.folder.font-import' || request?.channel === 'desktop.media.project.folder.replacement-stream' || request?.channel === 'desktop.media.project.folder.import-replacement')) &&
         event.senderFrame !== event.sender.mainFrame) return { ok: false, error: 'Blocked IPC request' };
     const senderOrigin = originOfPageUrl(event.senderFrame?.url ?? '');
-    const packagedScopedChannel = packageImportChannel ||
+    const packagedScopedChannel = packageImportChannel || savedOriginalChannel || folderSpeech ||
+      request?.channel === 'desktop.media.project.folder.prores-preview' ||
       isJoyCodeSessionChannel(request?.channel ?? '') ||
       isApprovedProjectHeadChannel(request?.channel ?? '') ||
       request?.channel === 'desktop.media.project.folder.create' ||
@@ -521,7 +682,7 @@ if (renderArgument !== undefined) {
       request?.channel === 'desktop.media.project.folder.preview.release' ||
       request?.channel === 'desktop.media.project.folder.restore-original' ||
       request?.channel === 'desktop.media.project.folder.recovery' ||
-      request?.channel === 'desktop.media.project.folder.import-dropped' || request?.channel === 'desktop.media.project.folder.import-stream' || request?.channel === 'desktop.media.project.folder.replacement-stream' ||
+      request?.channel === 'desktop.media.project.folder.import-dropped' || request?.channel === 'desktop.media.project.folder.import-stream' || request?.channel === 'desktop.media.project.folder.font-read' || request?.channel === 'desktop.media.project.folder.font-import' || request?.channel === 'desktop.media.project.folder.replacement-stream' ||
       request?.channel === 'desktop.media.project.folder.import-replacement' ||
       (!isDev &&
         typeof request?.channel === 'string' &&
@@ -530,6 +691,14 @@ if (renderArgument !== undefined) {
     if (senderOrigin === undefined || !isAllowedEditorOrigin(senderOrigin, packagedScopedChannel)) {
       console.error(`[joy-desktop] refused IPC from ${senderOrigin ?? 'an unreadable frame'}`);
       return { ok: false, error: 'Blocked IPC request' };
+    }
+    if (request?.channel === 'desktop.media.project.folder.close' &&
+        isPairedTitleMainFrame(event, mainWindow)) {
+      const payload = request.payload as { projectId?: unknown } | null | undefined;
+      if (typeof payload?.projectId === 'string') {
+        pairedTitle.cancel(payload.projectId);
+        pairedTitle.noteClosed(event.sender.id, payload.projectId);
+      }
     }
     return dispatchIpcRequest(ipcHandlers, request);
   });
@@ -562,6 +731,7 @@ if (renderArgument !== undefined) {
     onProcessSignal: (signalName, listener) => process.on(signalName, listener),
     beforeShutdown: async () => {
       shuttingDown = true;
+      pairedTitle.cancel();
       storageFlush.flushNow();
       droppedMediaImports.cancelFolderImports();
       await Promise.all([folderControl.waitForRecoveryPublications(), folderPackageImport.stop()]);
@@ -611,9 +781,8 @@ if (renderArgument !== undefined) {
   app.whenReady().then(async () => {
     if (shuttingDown) return;
     generationJobs.resume();
-    void assetLibrary.removeInternalEntries().catch((error) => {
-      console.error('Internal asset startup cleanup failed', error);
-    });
+    // A restarted process has no registration-bound roots for staged exports.
+    // Leave their catalog entries in place rather than sweep the current library.
     // Marks, but never deletes, any profile whose stored key cannot be read (PLAN-v4 §9c).
     // Keys are read only after ready: safeStorage is not guaranteed to work before it.
     void checkProfileCredentials(localDatabase, secretStore).catch(() => undefined);
@@ -628,6 +797,7 @@ if (renderArgument !== undefined) {
         currentWorkerRunNonce: () => workerSupervisor.currentRunNonce(),
         onCurrentWorkerHello: () => hostHealth.record('worker-hello'),
         derivativeDirectory: join(paths.mediaRoot, 'derivatives'),
+        openFolderSpeechSource: createFolderSpeechSource(folderControl),
         sourceSize: async (refId) => statSync(resolveSourcePath(refId)).size,
         openSource: (refId) => createReadStream(resolveSourcePath(refId)),
         onWarning: (message) => console.warn(message),
@@ -655,6 +825,8 @@ if (renderArgument !== undefined) {
       protocol.handle(PACKAGED_RENDERER_SCHEME, (request) => {
         const url = new URL(request.url);
         if (url.pathname.startsWith('/_joy-folder-preview/')) return folderControl.servePreview(request);
+        if (url.pathname.startsWith('/_joy-prores-preview/')) return folderControl.serveProresPreview(request);
+        if (url.pathname.startsWith('/_joy-saved-folder-original/')) return folderControl.serveSavedOriginal(request);
         const rendererRoot = join(__dirname, '..', '..', 'renderer');
         const filePath = join(rendererRoot, url.pathname === '/' ? 'index.html' : url.pathname);
         if (
@@ -745,12 +917,9 @@ if (renderArgument !== undefined) {
       }
     });
 
-    // Deny any permission the desktop shell has no product reason to grant (camera/mic
-    // access, if ever needed for capture, is a deliberate future decision, not a default).
-    // The one grant is full screen, and only for the editor's own page (see permission-policy.ts).
-    session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) => {
-      callback(isPermissionGranted(permission, details.requestingUrl || wc.getURL()));
-    });
+    // Media checks always deny; only an explicit, one-shot audio request can consume
+    // a voiceover grant. Other permissions retain the existing fullscreen policy.
+    installVoiceoverPermission(session.defaultSession, voiceoverPermission);
 
     // Test mode only: a Save dialog writes straight into the disposable download folder.
     // Without test mode this listener is not registered and Electron's normal Save path applies.
@@ -765,15 +934,22 @@ if (renderArgument !== undefined) {
       ...buildMainWindowOptions(
         join(__dirname, '..', 'preload', 'preload.cjs'),
         isDev && !isSmokeMode,
-        testApiBaseUrl === undefined
-          ? undefined
-          : [`${DESKTOP_TEST_API_BASE_ARGUMENT}${testApiBaseUrl}`],
+        [
+          ...(testApiBaseUrl === undefined ? [] : [`${DESKTOP_TEST_API_BASE_ARGUMENT}${testApiBaseUrl}`]),
+          ...(pairedTitleAvailable ? ['--joy-media-paired-title'] : []),
+        ],
       ),
       ...windowIconOption(),
     });
     mainWindow = win;
     win.webContents.on('render-process-gone', () => hostHealth.record('renderer-gone'));
     win.webContents.on('did-finish-load', () => hostHealth.record('renderer-loaded'));
+    const revokeVoiceover = () => { if (mainWindow === win) voiceoverPermission.revoke(); };
+    win.webContents.on('did-start-navigation', revokeVoiceover);
+    win.webContents.on('did-start-loading', revokeVoiceover);
+    win.webContents.on('render-process-gone', revokeVoiceover);
+    win.on('close', revokeVoiceover);
+    win.on('closed', revokeVoiceover);
     // Alt+F4 and the taskbar close button skip the window control, so every close flushes too.
     let closeAfterRecovery = false;
     win.on('close', event => {
@@ -788,6 +964,20 @@ if (renderArgument !== undefined) {
       });
     });
     cancelWhenPageGoes(agentRequests, win);
+    const cancelPairedTitle = () => { if (mainWindow === win) pairedTitle.cancel(); };
+    const pairedTitleWindowKey = win.webContents.id;
+    const forgetPairedTitle = () => {
+      pairedTitle.forgetWindow(pairedTitleWindowKey);
+    };
+    win.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+      if (isMainFrame && !isInPlace) forgetPairedTitle();
+    });
+    win.webContents.on('render-process-gone', forgetPairedTitle);
+    win.webContents.on('destroyed', forgetPairedTitle);
+    win.webContents.on('did-start-loading', cancelPairedTitle);
+    win.webContents.on('render-process-gone', cancelPairedTitle);
+    win.on('close', cancelPairedTitle);
+    win.on('closed', cancelPairedTitle);
     // Media snapshot tokens belong to this renderer lifetime, not to a reloaded page.
     const revokePreviews = () => { if (mainWindow === win) { droppedMediaImports.cancelFolderImports(); folderPackageImport.revoke(); void folderControl.revokePreviewStreams(); } };
     win.webContents.on('did-start-loading', revokePreviews);

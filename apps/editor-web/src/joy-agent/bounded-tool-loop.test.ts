@@ -1075,4 +1075,35 @@ describe('mounted Worker bounded semantic tool exchange', () => {
       'look_detach',
     ]);
   });
+
+  it('invokes reserveToolSlots pre-dispatch for the full batch before running any host call', async () => {
+    const order: string[] = [];
+    const host = vi.fn<BrowserAgentHostCall>(async (method) => {
+      order.push(`host:${method}`);
+      return method === 'read_project_context' ? frozenPage : proposal;
+    });
+    const outcome = await runBoundedToolExchange(
+      [],
+      async () =>
+        response({
+          tool_calls: [call('only-read', 'read_project_context', { domain: 'overview' })],
+        }),
+      host,
+      {
+        maxToolCalls: 2,
+        allowedToolNames: ['read_project_context'],
+        reserveToolSlots: (count) => {
+          order.push(`reserve:${count}`);
+          throw new Error('BUDGET_EXHAUSTED: pre-dispatch slot limit');
+        },
+        onToolCall: (name) => {
+          order.push(`call:${name}`);
+        },
+      },
+    ).catch((err: unknown) => err);
+    expect(outcome).toBeInstanceOf(Error);
+    expect((outcome as Error).message).toContain('BUDGET_EXHAUSTED');
+    expect(order).toEqual(['reserve:1']);
+    expect(host).not.toHaveBeenCalled();
+  });
 });

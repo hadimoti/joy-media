@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentEditPlan } from '@joy-media/agent-tools';
-import { mergeAfterRecheck, runQcRepairLoop, type QcRepairLoopDeps } from './qc-repair-loop.js';
+import {
+  computeQcFindingEvidenceDigest,
+  mergeAfterRecheck,
+  runQcRepairLoop,
+  type QcRepairLoopDeps,
+} from './qc-repair-loop.js';
 import type { QcRepairFinding, QcRepairPlan } from './qc-repair-plan.js';
 
 const S = 1_000_000;
@@ -162,6 +167,38 @@ describe('QC repair loop', () => {
       controller.signal,
     );
     expect(result.stop).toBe('cancelled');
+  });
+
+  it('breaks early on same-evidence-hash when stopOnSameEvidenceHash is enabled', async () => {
+    const initial: QcRepairFinding = {
+      id: 'safe-1',
+      type: 'safe-area',
+      startUs: 2 * S,
+      endUs: 3 * S,
+      measured: { objectId: 'title', frameIndex: 48, overflowPx: 12 },
+    };
+    const rechecked: QcRepairFinding = {
+      ...initial,
+      id: 'safe-1-recheck',
+      measured: { objectId: 'title', frameIndex: 48, overflowPx: 12 },
+    };
+    const approve = vi.fn(async () => true);
+    const result = await runQcRepairLoop(
+      deps({
+        approve,
+        maxRounds: 3,
+        stopOnSameEvidenceHash: true,
+        initialFindings: [initial],
+        check: async () => ({ ok: true, findings: [rechecked] }),
+      }),
+      new AbortController().signal,
+    );
+    expect(approve).toHaveBeenCalledTimes(1);
+    expect(result.stop).toBe('same-evidence-hash');
+    expect(result.terminationReason).toBe('same-evidence-hash');
+    expect(result.repairDisposition).toBe('circuit-broken-same-evidence');
+    expect(result.openFindings).toHaveLength(1);
+    expect(result.openFindings[0]?.evidenceDigest).toBe(computeQcFindingEvidenceDigest(initial));
   });
 });
 

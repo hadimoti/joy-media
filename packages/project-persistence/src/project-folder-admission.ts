@@ -14,7 +14,13 @@ function tableExists(db: DatabaseSync, name: string): boolean {
 
 /** Must run after BEGIN IMMEDIATE on the connection performing the legacy mutation. */
 export function assertLegacyProjectAdmission(db: DatabaseSync, projectId: string): void {
-  for (const table of ['project_folder_create_seeds', 'project_folder_create_intents', 'project_folder_catalog']) {
+  for (const table of [
+    'project_folder_create_seeds',
+    'project_folder_create_intents',
+    'project_folder_catalog',
+    'project_folder_migration_intents',
+    'project_folder_trash',
+  ]) {
     if (tableExists(db, table) && db.prepare('SELECT 1 FROM ' + table + ' WHERE project_id = ? LIMIT 1').get(projectId) !== undefined)
       throw new ProjectFolderLegacyAdmissionError();
   }

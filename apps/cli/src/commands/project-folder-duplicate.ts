@@ -6,8 +6,9 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
   createFolderProject, materializeProjectFolderAsset, openProjectFolder, projectFolderName,
   readSavedProjectLifecycleFromDatabase, readSavedProjectOperationReceiptFromDatabase,
-  sameProjectFolderBinding, SqliteProjectFolderCatalog, StaleProjectHeadError,
-  MAX_FOLDER_ORIGINAL_BYTES, validateFolderProjectInitialOriginals, withProjectFolderOperation,
+  rewriteProjectBundleIdentity, sameProjectFolderBinding, SqliteProjectFolderCatalog, StaleProjectHeadError,
+  MAX_FOLDER_ORIGINAL_BYTES, validateFolderProjectInitialOriginals, verifyCanonicalProjectIdPositions,
+  withProjectFolderOperation,
   ProjectHeadRequestConflictError, ProjectHeadRequestRetiredError,
   type ProjectFolderHandle, type ProjectHeadCommitRequest, type MaterializedFolderAsset,
 } from '@joy-media/project-persistence/desktop';
@@ -132,6 +133,8 @@ async function duplicateFolderProject(options: DuplicateOptions): Promise<Duplic
   }
   if (options.native) throw usageFailure('--native cannot select folder duplication.');
   if (sourceProjectId === projectId) invalidSource('Source and duplicate must be distinct projects.');
+  if (targetDisposition.kind === 'trashed')
+    throw new CommandFailure('PROJECT_DUPLICATE_ID_CONFLICT', 'Target project ID belongs to a trashed project folder.');
   if (intent !== undefined && intent.requestKeyDigest !== hash(requestKey)) conflict();
   if (targetDisposition.kind === 'bound') {
     // The committed duplicate can be replayed even after the source changes.
@@ -159,6 +162,8 @@ async function duplicateFolderProject(options: DuplicateOptions): Promise<Duplic
   }
   if (targetDisposition.kind === 'pending' && intent === undefined) recovery();
   if (explicitFolder === undefined && sourceDisposition.kind === 'pending') recovery();
+  if (explicitFolder === undefined && sourceDisposition.kind === 'trashed')
+    throw new CommandFailure('PROJECT_TRASHED', 'Trashed folder projects must be restored before duplicating.');
   signal?.throwIfAborted();
   const source = await openSelectedFolder(catalogPath, sourceProjectId, explicitFolder, 'read-only');
   if (source === undefined) throw new CommandFailure('PROJECT_HEAD_NOT_FOUND', 'The saved source folder was not found.');
@@ -195,12 +200,14 @@ async function duplicateFolderProject(options: DuplicateOptions): Promise<Duplic
     const updatedAtMs = Date.parse(head.bundle.visual.updatedAt);
     if (!Number.isFinite(updatedAtMs)) invalidSource('The source update timestamp is invalid.');
     const updatedAt = new Date(updatedAtMs + 1).toISOString();
-    commit = { ...identity, bundle: {
-      ...head.bundle,
-      timeline: { ...head.bundle.timeline, id: projectId },
-      visual: { ...head.bundle.visual, id: projectId, title, createdAt: updatedAt, updatedAt },
-      lookInstances: { ...head.bundle.lookInstances, id: projectId },
-    }};
+    const rewritten = rewriteProjectBundleIdentity(
+      head.bundle as unknown as Record<string, unknown>,
+      projectId,
+      { newTitle: title, timestamp: updatedAt },
+    ) as unknown as typeof head.bundle;
+    const verifiedIdentity = verifyCanonicalProjectIdPositions(rewritten, projectId);
+    if (!verifiedIdentity.ok) invalidSource(verifiedIdentity.message);
+    commit = { ...identity, bundle: rewritten };
     for (const asset of Object.values(head.bundle.visual.assets)) {
       signal?.throwIfAborted();
       if (asset.originalIdentity?.state === 'unresolved-import' || asset.id.startsWith('unresolved-import-')) continue;

@@ -1,5 +1,8 @@
 import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
+import { assertScene3dBindingsValid } from './export-media-readiness.js';
+import { registerHeadlessProjectFonts } from './headless-project-fonts.js';
 import { createIsolatedCompositionCapture } from './media-observation/isolated-composition-capture.js';
+import { flattenRootTimelineVideoClipsForFrameSampling } from './timeline-nested-playback.js';
 
 const MAX_PIXELS = 1920 * 1080;
 const MAX_PNG_BYTES = 32 * 1024 * 1024;
@@ -9,6 +12,8 @@ interface HeadlessFrameInput {
   readonly timeUs: number;
   readonly loadAsset: (id: string, signal: AbortSignal) => Promise<Blob | undefined>;
   readonly signal: AbortSignal;
+  readonly width?: number;
+  readonly height?: number;
 }
 
 /** Samples the saved project through the same isolated Pixi composition capture used for preview evidence. */
@@ -17,6 +22,8 @@ export async function renderHeadlessFrame({
   timeUs,
   loadAsset,
   signal,
+  width,
+  height,
 }: HeadlessFrameInput): Promise<{
   readonly blob: Blob;
   readonly width: number;
@@ -26,7 +33,15 @@ export async function renderHeadlessFrame({
     throw new Error('The requested frame time is invalid.');
   const root = bundle.visual.compositions[bundle.visual.rootCompositionId];
   if (root === undefined) throw new Error('The saved composition is missing.');
-  if (root.width <= 0 || root.height <= 0 || root.width * root.height > MAX_PIXELS)
+  const targetWidth = width ?? root.width;
+  const targetHeight = height ?? root.height;
+  if (
+    !Number.isSafeInteger(targetWidth) ||
+    !Number.isSafeInteger(targetHeight) ||
+    targetWidth <= 0 ||
+    targetHeight <= 0 ||
+    targetWidth * targetHeight > MAX_PIXELS
+  )
     throw new Error('The requested frame exceeds the offscreen capture limit.');
   let missingSource = false;
   const capture = createIsolatedCompositionCapture({
@@ -39,8 +54,19 @@ export async function renderHeadlessFrame({
     },
     cspSafe: true,
     requireCustomLuts: true,
+    ...(width === undefined ? {} : { width }),
+    ...(height === undefined ? {} : { height }),
   });
+  let releaseFonts: () => void = () => undefined;
   try {
+    releaseFonts = await registerHeadlessProjectFonts(bundle.visual, loadAsset, signal);
+    if (bundle.timeline.compositions !== undefined && bundle.visual.pluginData !== undefined) {
+      assertScene3dBindingsValid(
+        bundle.visual,
+        bundle.timeline,
+        flattenRootTimelineVideoClipsForFrameSampling(bundle.timeline, bundle.visual),
+      );
+    }
     const ready = await capture.composition.readiness.check(capture.composition.snapshot, signal);
     if (ready.font !== 'ready') throw new Error('A project font could not be loaded.');
     if (ready.asset !== 'ready')
@@ -60,6 +86,7 @@ export async function renderHeadlessFrame({
       throw new Error('The sampled PNG is empty or exceeds the size limit.');
     return { blob, width: canvas.width, height: canvas.height };
   } finally {
+    releaseFonts();
     capture.release();
   }
 }

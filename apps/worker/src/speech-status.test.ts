@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { createSpeechStatusV1, speechStatusSummaryLines } from './speech-status.js';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  classifyPersianCheckpointFingerprint,
+  createSpeechStatusV1,
+  speechStatusFromEnvironment,
+  speechStatusSummaryLines,
+  verifyPersianCheckpointFile,
+} from './speech-status.js';
 import type { SpeechAvailability, SpeechModelRunner } from './local-speech.js';
 
 const fakeRunner: SpeechModelRunner = {
@@ -26,7 +35,49 @@ describe('standalone speech status descriptor', () => {
       licenseReview: 'not-checked',
     });
     expect(JSON.stringify(status)).not.toContain('C:/private');
-    expect(JSON.stringify(status)).toContain('CC-BY-NC-4.0');
+    expect(status.models[3]).toMatchObject({
+      checkpointProvenance: 'not-checked',
+      historicalLicense: 'CC-BY-NC-4.0',
+      knownUsageRestriction: 'non-commercial-only',
+      productUsagePolicy: 'personal-noncommercial',
+    });
+    expect(status.models[3]?.checkpointLicense).toBeUndefined();
+  });
+
+  it('distinguishes the pinned fingerprint only when both supplied values match', () => {
+    const digest = '6afe503b1b1202633ecaa3bc931358c26769d3532775cd4df1020ff014e53847';
+    expect(classifyPersianCheckpointFingerprint(digest, 2143989752)).toBe(
+      'matches-pinned-fingerprint',
+    );
+    expect(classifyPersianCheckpointFingerprint(digest, 2143989751)).toBe('unrecognized');
+    expect(classifyPersianCheckpointFingerprint('0'.repeat(64), 2143989752)).toBe('unrecognized');
+    expect(classifyPersianCheckpointFingerprint('', 0)).toBe('unrecognized');
+  });
+
+  it('distinguishes an absent checkpoint from an unrecognized file without exposing its path', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'joy-persian-checkpoint-'));
+    const absent = join(directory, 'missing', 't3_fa_expressive.safetensors');
+    const wrongSize = join(directory, 't3_fa_expressive.safetensors');
+    try {
+      expect(await verifyPersianCheckpointFile(absent)).toBe('missing');
+      writeFileSync(wrongSize, 'not the pinned checkpoint');
+      expect(await verifyPersianCheckpointFile(wrongSize)).toBe('unrecognized');
+      const status = createSpeechStatusV1({ synthesis: {} });
+      expect(JSON.stringify(status)).not.toContain(directory);
+      expect(status.models[3]?.checkpointLicense).toBeUndefined();
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('does not verify a relative explicit path that the Worker will not select', async () => {
+    const status = await speechStatusFromEnvironment({
+      JOY_MEDIA_SPEECH_CHATTERBOX_FA_MODEL_PATH: 'relative-checkpoint-folder',
+      JOY_MEDIA_SPEECH_MODEL_DIR: join(tmpdir(), 'fallback-checkpoint-folder'),
+    });
+
+    expect(status.models[3]?.checkpointProvenance).toBe('not-configured');
+    expect(status.models[3]?.checkpointLicense).toBeUndefined();
   });
 
   it('uses the native Worker preflight result for ready and setup-required models', () => {

@@ -1,11 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
+import type * as PersistenceDesktop from '@joy-media/project-persistence/desktop';
 import { createProjectFolderWorkerDispatcher, closeProjectFolderSessions, createProjectFolderWorkerRuntime } from './project-folder-worker.js';
 
 const mocks = vi.hoisted(() => ({
   disposition: vi.fn(), open: vi.fn(), capture: vi.fn(), same: vi.fn(), operation: vi.fn(),
 }));
 vi.mock('@joy-media/project-persistence/desktop', async importOriginal => {
-  const actual = await importOriginal<typeof import('@joy-media/project-persistence/desktop')>();
+  const actual = await importOriginal<typeof PersistenceDesktop>();
   return { ...actual,
     SqliteProjectFolderCatalog: class { projectDisposition = mocks.disposition; close() {} },
     openProjectFolder: mocks.open, captureProjectFolderBinding: mocks.capture,
@@ -127,8 +128,27 @@ it('refuses folder permanent deletion before opening any bound folder and permit
   expect(mocks.operation).not.toHaveBeenCalled();
   mocks.disposition.mockReturnValue({ kind: 'pending' });
   await expect(runtime.dispatch(purge)).resolves.toMatchObject({ ok: false, code: 'recovery' });
+  mocks.disposition.mockReturnValue({
+    kind: 'trashed',
+    trashId: 'trash-1',
+    originalRoot: 'trusted-root',
+    trashedRoot: 'trusted-trash',
+  });
+  await expect(runtime.dispatch(purge)).resolves.toMatchObject({ ok: false, code: 'folder-purge-unsupported' });
   mocks.disposition.mockReturnValue({ kind: 'unbound' });
   await expect(runtime.dispatch(purge)).resolves.toMatchObject({ ok: true, value: { kind: 'unbound' } });
+  expect(mocks.open).not.toHaveBeenCalled();
+  expect(mocks.operation).not.toHaveBeenCalled();
+});
+
+it('rejects a purported manifest on head purge before consulting the catalog', async () => {
+  vi.clearAllMocks();
+  mocks.disposition.mockReturnValue({ kind: 'unbound' });
+  const runtime = createProjectFolderWorkerRuntime({ catalogPath: 'catalog', projectsRoot: 'projects' });
+  const purge = { ...request('purge-manifest', 'p', 'head.purge'),
+    payload: { expectedRevision: 'r1', expectedLifecycleGeneration: 1, manifest: { projectId: 'p' } } };
+  await expect(runtime.dispatch(purge)).resolves.toMatchObject({ ok: false, code: 'invalid-input' });
+  expect(mocks.disposition).not.toHaveBeenCalled();
   expect(mocks.open).not.toHaveBeenCalled();
   expect(mocks.operation).not.toHaveBeenCalled();
 });

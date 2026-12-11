@@ -88,10 +88,13 @@ describe('BrowserControlPlaneClient local speech jobs', () => {
     modelId: 'faster-whisper-large-v3-turbo',
   };
 
-  it('starts transcription by asset and reads its checked JSON derivative', async () => {
+  it.each(['valid', 'missing', 'wrong-job', 'wrong-asset'])('reads a transcription receipt for %s', async (mode) => {
     const bytes = new TextEncoder().encode(
       JSON.stringify({
         language: 'fa-IR',
+        ...(mode === 'missing' ? {} : { sourceInput: { version: 1,
+          jobId: mode === 'wrong-job' ? 'wrong' : 'desktop-speech-1',
+          assetId: mode === 'wrong-asset' ? 'wrong' : 'asset-speech', sha256: 'b'.repeat(64), bytes: 123 } }),
         words: [{ text: 'سلام', startUs: 0, endUs: 400_000, confidence: 0.9 }],
         speakers: [],
         provenance: {
@@ -137,18 +140,26 @@ describe('BrowserControlPlaneClient local speech jobs', () => {
     const client = new BrowserControlPlaneClient({ invoke } as DesktopMediaBridge);
     const progress: number[] = [];
 
-    const transcript = await client.runLocalTranscription(
+    const pending = client.runLocalTranscription(
       'project-speech',
       'asset-speech',
       request,
       undefined,
       (percent) => progress.push(percent),
+      { projectId: 'folder-project', revision: 'revision-1' },
     );
 
+    if (mode === 'wrong-job' || mode === 'wrong-asset') {
+      await expect(pending).rejects.toThrow('invalid speech source receipt');
+      return;
+    }
+    const transcript = await pending;
+    expect(transcript.sourceInput?.sha256).toBe(mode === 'valid' ? 'b'.repeat(64) : undefined);
     expect(invoke).toHaveBeenCalledWith('desktop.media.speech.run', {
       jobType: 'speech.transcribe',
       refId: 'asset-speech',
       payload: request,
+      folderSource: { projectId: 'folder-project', revision: 'revision-1' },
     });
     expect(transcript.words[0]?.text).toBe('سلام');
     expect(progress).toEqual([100]);

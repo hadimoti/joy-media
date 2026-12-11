@@ -16,6 +16,7 @@ export const MAX_RESTORE_BYTES = 16 * 1024 * 1024;
 const RECOVERY_CHANNEL = 'desktop.media.project.folder.recovery';
 const RECOVERY_CHUNK_BYTES = 4 * 1024 * 1024;
 const IMPORT_STREAM_CHANNEL='desktop.media.project.folder.import-stream';
+const FONT_IMPORT_CHANNEL='desktop.media.project.folder.font-import';
 export function supportsFolderStreamImport():boolean {
   return supportsFolderStreamingPreview()&&window.joyDesktop?.channels?.includes(IMPORT_STREAM_CHANNEL)===true;
 }
@@ -71,7 +72,7 @@ export async function folderMediaPreview(
     const importOwned = /^folder-import-[a-f0-9]{32}$/u.test(asset.id);
     const folderOwned = replacementOwned||importOwned;
     const draft = ((replacementOwned&&supportsFolderReplacement())||(importOwned&&supportsFolderStreamImport())) &&
-      (asset.kind === 'audio' || asset.kind === 'video' || asset.kind === 'image') &&
+      (asset.kind === 'audio' || asset.kind === 'video' || asset.kind === 'image' || asset.kind === 'lut') &&
       typeof asset.sha256 === 'string' && /^[a-f0-9]{64}$/u.test(asset.sha256) &&
       typeof asset.bytes === 'number' && Number.isSafeInteger(asset.bytes) &&
       asset.bytes > 0 && asset.bytes <= (importOwned?MAX_STREAM_BYTES:folderReplacementLimit()) &&
@@ -131,19 +132,19 @@ async function restoreLargeFolderMedia(
   projectId:string,assetId:string,expectedRevision:string,file:Blob,sha256:string,
   stillWanted:()=>boolean,controls?:FolderRestoreControls,
   replacement?:{readonly id:string;readonly mimeType:string},
-  imported?:{readonly kind:'audio'|'video'|'image';readonly displayName:string;readonly mimeType:string},
+  imported?:{readonly kind:'audio'|'video'|'image'|'lut'|'font';readonly displayName:string;readonly mimeType:string},
 ):Promise<RestoreOutcome> {
-  if((imported!==undefined?!supportsFolderStreamImport():replacement===undefined?!supportsFolderStreamRecovery():!supportsFolderStreamReplacement())||file.size>MAX_STREAM_BYTES||! /^[a-f0-9]{64}$/u.test(sha256))return 'unavailable';
+  if((imported?.kind==='font' ? !(typeof window !== 'undefined' && window.location?.origin === 'joy-media-app://renderer' && window.joyDesktop?.channels?.includes(FONT_IMPORT_CHANNEL)) : imported!==undefined?!supportsFolderStreamImport():replacement===undefined?!supportsFolderStreamRecovery():!supportsFolderStreamReplacement())||file.size>MAX_STREAM_BYTES||! /^[a-f0-9]{64}$/u.test(sha256))return 'unavailable';
   const bridge=window.joyDesktop!;
-  const invoke=(request:unknown)=>bridge.invoke(imported!==undefined?IMPORT_STREAM_CHANNEL:replacement===undefined?RECOVERY_CHANNEL:REPLACEMENT_STREAM_CHANNEL,{version:1,projectId,request});
+  const invoke=(request:unknown)=>bridge.invoke(imported?.kind==='font'?FONT_IMPORT_CHANNEL:imported!==undefined?IMPORT_STREAM_CHANNEL:replacement===undefined?RECOVERY_CHANNEL:REPLACEMENT_STREAM_CHANNEL,{version:1,projectId,request});
   const wanted=()=>!controls?.signal?.aborted&&stillWanted();
   const notWanted=():RestoreOutcome=>controls?.signal?.aborted?'cancelled':'stale';
   let token:string|undefined,finishSent=false;
   let outcome:RestoreOutcome='unavailable';
   try {
     if(!wanted())return notWanted();
-    const begun=await invoke({action:imported!==undefined?'begin-import':replacement===undefined?'begin':'begin-replacement',assetId,expectedRevision,sha256,bytes:file.size,
-      ...(imported!==undefined?{mediaKind:imported.kind,displayName:imported.displayName,mimeType:imported.mimeType}:replacement===undefined?{}:{replacementId:replacement.id,mimeType:replacement.mimeType})});
+    const begun=await invoke({action:imported?.kind==='font'?'begin-font-import':imported!==undefined?'begin-import':replacement===undefined?'begin':'begin-replacement',assetId,expectedRevision,sha256,bytes:file.size,
+      ...(imported!==undefined?{...(imported.kind==='font'?{}:{mediaKind:imported.kind}),displayName:imported.displayName,mimeType:imported.mimeType}:replacement===undefined?{}:{replacementId:replacement.id,mimeType:replacement.mimeType})});
     if(record(begun)&&begun.kind==='stale')return begun.cleanupWarning===true?'unconfirmed':'stale';
     if(!record(begun)||begun.kind!=='begun'||typeof begun.token!=='string'||!STREAM_TOKEN.test(begun.token))
       return record(begun)&&begun.cleanupWarning===true?'unconfirmed':'unavailable';
@@ -200,10 +201,21 @@ export async function inspectFolderMediaImport(projectId:string):Promise<{kind:'
   }catch{}
   return {kind:'unavailable'};
 }
-export async function importFolderMedia(projectId:string,revision:string,asset:{id:string;kind:'audio'|'video'|'image';displayName:string;sha256:string;bytes:number;mimeType:string},
+export async function importFolderMedia(projectId:string,revision:string,asset:{id:string;kind:'audio'|'video'|'image'|'lut';displayName:string;sha256:string;bytes:number;mimeType:string},
   file:Blob,stillWanted:()=>boolean,controls?:FolderRestoreControls):Promise<RestoreOutcome>{
   if(!/^folder-import-[a-f0-9]{32}$/u.test(asset.id)||asset.bytes!==file.size||file.size<1)return 'unavailable';
   return restoreLargeFolderMedia(projectId,asset.id,revision,file,asset.sha256,stillWanted,controls,undefined,asset);
+}
+
+/** Import bounded font bytes into the current folder; attaching them to a saved head is separate. */
+export async function importFolderFont(projectId: string, revision: string,
+  asset: { id: string; displayName: string; sha256: string; bytes: number; mimeType: string },
+  file: Blob, stillWanted: () => boolean, controls?: FolderRestoreControls): Promise<RestoreOutcome> {
+  if (!/^folder-import-[a-f0-9]{32}$/u.test(asset.id) || file.size !== asset.bytes ||
+      file.size < 12 || file.size > 20 * 1024 * 1024 ||
+      !['font/ttf', 'font/otf', 'font/woff', 'font/woff2'].includes(asset.mimeType)) return 'unavailable';
+  return restoreLargeFolderMedia(projectId, asset.id, revision, file, asset.sha256, stillWanted,
+    controls, undefined, { kind: 'font', displayName: asset.displayName, mimeType: asset.mimeType });
 }
 
 /** Exact restore is a bounded folder operation, never a legacy cache write. */

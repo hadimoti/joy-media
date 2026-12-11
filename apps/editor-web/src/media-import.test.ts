@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { BrowserAsset, BrowserAssetRegistration } from './control-plane-client.js';
+import type {
+  BrowserAsset,
+  BrowserAssetRegistration,
+  BrowserMediaDescriptor,
+} from './control-plane-client.js';
 import {
   describeMedia,
   importDroppedMediaFiles,
@@ -8,6 +12,7 @@ import {
   sniffMediaMimeType,
   type MediaImportOptions,
 } from './media-import.js';
+import { importLibraryFolderAssetToProject } from './owned-library-import.js';
 
 function installDroppedFileBridge(batch: {
   readonly tickets: readonly {
@@ -434,6 +439,95 @@ describe('importMediaFile', () => {
 });
 
 describe('importDroppedMediaFiles', () => {
+  it('prepares a witnessed library ticket and streams its original into the bound folder', async () => {
+    const sha256 = 'a'.repeat(64);
+    const asset = {
+      id: `joylib-${sha256}`,
+      projectId: '',
+      kind: 'video' as const,
+      displayName: 'large.mp4',
+      sha256,
+      bytes: 33 * 1024 * 1024,
+      descriptor: { mimeType: 'video/mp4' },
+      createdAt: 1,
+      cloudBacked: false,
+    };
+    const ticket = {
+      kind: 'local-file' as const,
+      id: `library-${'c'.repeat(32)}`,
+      displayName: asset.displayName,
+      mediaKind: 'video' as const,
+      mimeType: 'video/mp4',
+      sourceIndex: 0,
+    };
+    const invoke = vi.fn(async (channel: string, payload: Record<string, unknown>) => {
+      if (channel === 'desktop.media.project.folder.import-dropped' && payload.action === 'prepare-library') {
+        expect(payload).toEqual({
+          version: 1,
+          action: 'prepare-library',
+          witness: 'root-witness',
+          assetId: asset.id,
+          projectId: 'native-project',
+        });
+        return ticket;
+      }
+      if (channel === 'desktop.media.project.folder.import-stream')
+        return { kind: 'ready', revision: 'r1' };
+      if (channel === 'desktop.media.project.folder.import-dropped') {
+        expect(payload).toEqual({
+          version: 1,
+          projectId: 'native-project',
+          expectedRevision: 'r1',
+          ticketId: ticket.id,
+          descriptor: asset.descriptor,
+        });
+        return {
+          id: `folder-import-${'d'.repeat(32)}`,
+          kind: asset.kind,
+          displayName: asset.displayName,
+          sha256,
+          bytes: asset.bytes,
+          descriptor: asset.descriptor,
+          folderRevision: 'r1',
+          deduplicated: false,
+        };
+      }
+      if (channel === 'desktop.media.asset.revoke-dropped') return { revoked: true };
+      throw new Error(`Unexpected channel ${channel}`);
+    });
+    vi.stubGlobal('window', {
+      location: { origin: 'joy-media-app://renderer' },
+      joyDesktop: {
+        channels: [
+          'desktop.media.project.folder.import-dropped',
+          'desktop.media.project.folder.import-stream',
+          'desktop.media.project.folder.preview',
+          'desktop.media.project.folder.preview.release',
+          'desktop.media.asset.revoke-dropped',
+        ],
+        invoke,
+      },
+    });
+    try {
+      const result = await importLibraryFolderAssetToProject(
+        { projectId: 'cloud-binding', projectTitle: 'Project', files: [] },
+        { projectId: 'native-project', stillCurrent: () => true },
+        { witness: 'root-witness', asset },
+      );
+      expect(result).toEqual({ kind: 'imported', asset: expect.objectContaining({
+        id: `folder-import-${'d'.repeat(32)}`,
+        projectId: 'native-project',
+        sha256,
+        bytes: asset.bytes,
+      }) });
+      expect(invoke).toHaveBeenCalledWith('desktop.media.asset.revoke-dropped', {
+        ticketIds: [ticket.id],
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each(['success','cancel','switch-on-revoke','unavailable'] as const)('folder-ticket batch keeps confirmed receipts and never uses shared cache (%s)',async(mode)=>{
     const ticket={kind:'local-file' as const,id:'folder-ticket',displayName:'child.wav',mediaKind:'audio' as const,mimeType:'audio/wav',sourceIndex:0};
     const batch={tickets:[ticket],folderDepth:1 as const,folderCount:1};
@@ -536,7 +630,10 @@ describe('importDroppedMediaFiles', () => {
         folderTarget:{projectId:'native',stillCurrent:()=>true,allowUnboundLegacy:true},client,originalAssetCache:cache,onImported});
       expect(client.importDroppedAsset).toHaveBeenCalledExactlyOnceWith('cloud','first',{mimeType:'audio/wav'});
       expect(onImported).toHaveBeenCalledOnce();
-      expect(result).toMatchObject({assets:[],cancelled:true,failures:[{displayName:'second.wav',message:expect.stringContaining('no shared library fallback')}]});
+      expect(result).toMatchObject({assets:[],cancelled:true,failures:[
+        {displayName:'second.wav',message:expect.stringContaining('no shared library fallback')},
+        {displayName:'first.wav',message:'Import stopped; an asset registration or library entry may remain'},
+      ]});
       expect(invoke.mock.calls.filter(([channel])=>channel==='desktop.media.project.folder.import-stream')).toHaveLength(3);
       expect(invoke).toHaveBeenCalledWith('desktop.media.asset.revoke-dropped',{ticketIds:['first','second']});
       expect(cache.putFromVerifiedDesktopImport).not.toHaveBeenCalled();
@@ -622,6 +719,7 @@ describe('importDroppedMediaFiles', () => {
 
       expect(importDroppedAsset).not.toHaveBeenCalled();
       expect(result?.cancelled).toBe(true);
+      expect(result?.failures).toEqual([]);
       expect(dropped.bridge.invoke).toHaveBeenCalledWith('desktop.media.asset.revoke-dropped', {
         ticketIds: ['drop-ticket-1'],
       });
@@ -678,10 +776,64 @@ describe('importDroppedMediaFiles', () => {
       resolveImport(importedAsset);
       const result = await importing;
 
-      expect(result).toMatchObject({ assets: [], cancelled: true });
+      expect(result).toMatchObject({
+        assets: [],
+        cancelled: true,
+        failures: [{
+          displayName: 'clip.mp4',
+          message: 'Import stopped; an asset registration or library entry may remain',
+        }],
+      });
       expect(cancelDroppedImport).toHaveBeenCalledWith(ticket.id);
       expect(cache.putFromVerifiedDesktopImport).not.toHaveBeenCalled();
       expect(onImported).not.toHaveBeenCalled();
+    } finally {
+      dropped.restore();
+    }
+  });
+
+  it('keeps the library uncertainty when a cancelled native import rejects', async () => {
+    const dropped = installDroppedFileBridge(batch);
+    const controller = new AbortController();
+    let rejectImport!: (error: Error) => void;
+    let signalImportStarted!: () => void;
+    const pendingImport = new Promise<BrowserAsset>((_resolve, reject) => {
+      rejectImport = reject;
+    });
+    const importStarted = new Promise<void>((resolve) => {
+      signalImportStarted = resolve;
+    });
+    const cache = { putFromVerifiedDesktopImport: vi.fn(async () => undefined) };
+    try {
+      const importing = importDroppedMediaFiles({
+        projectId: 'project-1',
+        projectTitle: 'Project',
+        files: [new File(['bytes'], 'clip.mp4', { type: 'video/mp4' })],
+        signal: controller.signal,
+        client: {
+          ensureProject: vi.fn(async () => undefined),
+          importDroppedAsset: vi.fn(() => {
+            signalImportStarted();
+            return pendingImport;
+          }),
+          cancelDroppedImport: vi.fn(async () => undefined),
+        },
+        originalAssetCache: cache,
+      });
+
+      await importStarted;
+      controller.abort();
+      rejectImport(new Error('Import cancelled; an asset registration or library entry may remain'));
+
+      expect(await importing).toMatchObject({
+        assets: [],
+        cancelled: true,
+        failures: [{
+          displayName: 'clip.mp4',
+          message: 'Import stopped; an asset registration or library entry may remain',
+        }],
+      });
+      expect(cache.putFromVerifiedDesktopImport).not.toHaveBeenCalled();
     } finally {
       dropped.restore();
     }
@@ -870,6 +1022,105 @@ describe('describeMedia (timed-media blob lifecycle)', () => {
       } else {
         Object.defineProperty(globalThis, 'window', originalWindow);
       }
+    }
+  });
+
+  it('normalizes NFD File.name to match NFC ticket displayName and consumes duplicate names in order', async () => {
+    const nfdName = 'e\u0301clair.png';
+    const nfcName = nfdName.normalize('NFC');
+    expect(nfdName).not.toBe(nfcName);
+
+    const file1 = new File(['png-1'], nfdName, { type: 'image/png' });
+    const file2 = new File(['png-2-distinct'], nfdName, { type: 'image/png' });
+    const tickets = [
+      {
+        kind: 'local-file' as const,
+        id: 'ticket-nfd-1',
+        displayName: nfcName,
+        mediaKind: 'image' as const,
+        mimeType: 'image/png',
+        sourceIndex: 0,
+      },
+      {
+        kind: 'local-file' as const,
+        id: 'ticket-nfd-2',
+        displayName: nfcName,
+        mediaKind: 'image' as const,
+        mimeType: 'image/png',
+        sourceIndex: 1,
+      },
+    ];
+    const droppedBridge = installDroppedFileBridge({
+      tickets,
+      folderDepth: 1,
+      folderCount: 0,
+    });
+    const dimensions = [
+      { width: 320, height: 180 },
+      { width: 640, height: 360 },
+    ];
+    let probeIndex = 0;
+    const originalBitmap = Object.getOwnPropertyDescriptor(globalThis, 'createImageBitmap');
+    Object.defineProperty(globalThis, 'createImageBitmap', {
+      value: vi.fn(async () => {
+        const next = dimensions[probeIndex++]!;
+        return { width: next.width, height: next.height, close: () => undefined };
+      }),
+      configurable: true,
+      writable: true,
+    });
+
+    const cachedFiles: File[] = [];
+    const client = {
+      ensureProject: vi.fn(async () => undefined),
+      importDroppedAsset: vi.fn(
+        async (_projectId: string, ticketId: string, descriptor: BrowserMediaDescriptor) => ({
+          id: `joylib-${ticketId === 'ticket-nfd-1' ? '1'.repeat(64) : '2'.repeat(64)}`,
+          projectId: 'proj-nfd',
+          kind: 'image' as const,
+          displayName: nfcName,
+          sha256: ticketId === 'ticket-nfd-1' ? '1'.repeat(64) : '2'.repeat(64),
+          bytes: ticketId === 'ticket-nfd-1' ? 5 : 14,
+          descriptor: { ...descriptor, mimeType: 'image/png' },
+          createdAt: 1,
+          cloudBacked: false,
+        }),
+      ),
+      cancelDroppedImport: vi.fn(async () => undefined),
+    };
+    const cache = {
+      putFromVerifiedDesktopImport: vi.fn(async (_entry, file: File) => {
+        cachedFiles.push(file);
+        return undefined;
+      }),
+    };
+
+    try {
+      const result = await importDroppedMediaFiles({
+        projectId: 'proj-nfd',
+        projectTitle: 'NFD Test',
+        files: [file1, file2],
+        client,
+        originalAssetCache: cache,
+      });
+
+      expect(result?.cancelled).toBe(false);
+      expect(result?.assets).toHaveLength(2);
+      expect(client.importDroppedAsset).toHaveBeenNthCalledWith(1, 'proj-nfd', 'ticket-nfd-1', {
+        mimeType: 'image/png',
+        width: 320,
+        height: 180,
+      });
+      expect(client.importDroppedAsset).toHaveBeenNthCalledWith(2, 'proj-nfd', 'ticket-nfd-2', {
+        mimeType: 'image/png',
+        width: 640,
+        height: 360,
+      });
+      expect(cachedFiles).toEqual([file1, file2]);
+    } finally {
+      droppedBridge.restore();
+      if (originalBitmap === undefined) Reflect.deleteProperty(globalThis, 'createImageBitmap');
+      else Object.defineProperty(globalThis, 'createImageBitmap', originalBitmap);
     }
   });
 });

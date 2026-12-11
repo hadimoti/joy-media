@@ -88,22 +88,29 @@ export { dualTextureBitmapsReady } from './transition-bitmaps.js';
 export const BROWSER_PACKAGE_ENTRY = '@joy-media/renderer-pixi/browser' as const;
 const FRAME_TEXT_FONT_TIMEOUT_MS = 3_000;
 
-const textFontRequest = (node: TextNode) => {
+type TextSpanFontStyle = NonNullable<TextNode['spans']>[number];
+
+const textFontRequest = (node: TextNode, span?: TextSpanFontStyle) => {
+  const text = span?.text ?? node.text;
   const direction = node.direction ?? 'auto';
-  const paragraphDirections = resolveParagraphDirections(node.text, direction);
+  const paragraphDirections = resolveParagraphDirections(text, direction);
   const usesRtlRendering =
     node.direction === 'rtl' ||
     paragraphDirections.some((lineDirection) => lineDirection === 'rtl');
+  const fontFamily = span?.fontFamily ?? node.fontFamily;
   return {
-    text: node.text,
-    families: usesRtlRendering
-      ? canvasFontFamilyStack(node.text, node.fontFamily)
-      : [node.fontFamily ?? 'Arial'],
-    fontSizePx: node.fontSizePx ?? 16,
-    fontWeight: node.fontWeight ?? 400,
-    italic: node.italic ?? false,
+    text,
+    families: usesRtlRendering ? canvasFontFamilyStack(text, fontFamily) : [fontFamily ?? 'Arial'],
+    fontSizePx: span?.fontSizePx ?? node.fontSizePx ?? 16,
+    fontWeight: span?.fontWeight ?? node.fontWeight ?? 400,
+    italic: span?.italic ?? node.italic ?? false,
   };
 };
+
+const textFontRequests = (node: TextNode) =>
+  node.spans?.length
+    ? node.spans.map((span) => textFontRequest(node, span))
+    : [textFontRequest(node)];
 
 /** Waits for the frame's actual Pixi text requests before a one-shot capture reads its canvas. */
 export async function waitForFrameTextFonts(
@@ -114,9 +121,9 @@ export async function waitForFrameTextFonts(
   signal.throwIfAborted();
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0)
     throw new RangeError('Frame text font timeout must be a positive finite number.');
-  const requests = flattenRenderNodes(frame.nodes).filter(
-    (node): node is TextNode => node.kind === 'text',
-  );
+  const requests = flattenRenderNodes(frame.nodes)
+    .filter((node): node is TextNode => node.kind === 'text')
+    .flatMap(textFontRequests);
   if (requests.length === 0) return;
 
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -138,7 +145,7 @@ export async function waitForFrameTextFonts(
   });
   try {
     await Promise.race([
-      Promise.all(requests.map((node) => waitForCanvasTextFontsForText(textFontRequest(node)))),
+      Promise.all(requests.map(waitForCanvasTextFontsForText)),
       aborted,
       timedOut,
     ]);
@@ -727,7 +734,29 @@ export async function createBrowserPixiRenderer(
     const lineHeight = (node.fontSizePx ?? 16) * (node.lineHeight ?? 1.25);
     const runs = (() => {
       if (!usesRtlRendering || !/https?:\/\//iu.test(node.text)) {
-        const offsets = layoutTextSpanOffsets(spans, node.align ?? 'left', direction, measure);
+        // Separate Pixi Text children are measured independently when typography differs.
+        // Keep the existing shaping-aware prefix path for uniformly styled spans.
+        const hasFontOverrides = spans.some((span) =>
+          (span.fontFamily !== undefined && span.fontFamily !== node.fontFamily) ||
+          (span.fontSizePx !== undefined && span.fontSizePx !== node.fontSizePx) ||
+          (span.fontWeight !== undefined && span.fontWeight !== node.fontWeight) ||
+          (span.italic !== undefined && span.italic !== node.italic),
+        );
+        const measureSpans = hasFontOverrides && node.maxWidth === undefined && !/[\r\n]/u.test(node.text)
+          ? (() => {
+              const widths = spans.map((span) => {
+                const spanNode = { ...node, ...span };
+                const families = usesRtlRendering
+                  ? canvasFontFamilyStack(span.text, spanNode.fontFamily)
+                  : [spanNode.fontFamily ?? 'Arial'];
+                return createTextMeasurement(spanNode, families, usesRtlRendering)(span.text, direction);
+              });
+              let index = 0;
+              let width = 0;
+              return () => (width += widths[index++] ?? 0);
+            })()
+          : measure;
+        const offsets = layoutTextSpanOffsets(spans, node.align ?? 'left', direction, measureSpans);
         return spans.map((span, index) => ({
           ...span,
           direction: node.direction,
@@ -770,6 +799,16 @@ export async function createBrowserPixiRenderer(
         ...(span.direction === undefined ? {} : { direction: span.direction }),
         color: span.color,
         fill: { kind: 'solid', color: span.color },
+        ...('fontFamily' in span && span.fontFamily !== undefined
+          ? { fontFamily: span.fontFamily }
+          : {}),
+        ...('fontSizePx' in span && span.fontSizePx !== undefined
+          ? { fontSizePx: span.fontSizePx }
+          : {}),
+        ...('fontWeight' in span && span.fontWeight !== undefined
+          ? { fontWeight: span.fontWeight }
+          : {}),
+        ...('italic' in span && span.italic !== undefined ? { italic: span.italic } : {}),
         align: 'left',
       };
       updateTextVisual(text, spanNode, textureGeneration, span.color);
@@ -793,7 +832,20 @@ export async function createBrowserPixiRenderer(
     }
     if (isSpanTextContainer(visual))
       throw new Error(`${BROWSER_PACKAGE_ENTRY}: single-run text visual is not a Pixi Text`);
-    updateTextVisual(visual, node, textureGeneration);
+    const span = node.spans?.length === 1 ? node.spans[0] : undefined;
+    if (span === undefined) {
+      updateTextVisual(visual, node, textureGeneration);
+      return;
+    }
+    const spanNode: TextNode = {
+      ...node,
+      text: span.text,
+      ...(span.fontFamily === undefined ? {} : { fontFamily: span.fontFamily }),
+      ...(span.fontSizePx === undefined ? {} : { fontSizePx: span.fontSizePx }),
+      ...(span.fontWeight === undefined ? {} : { fontWeight: span.fontWeight }),
+      ...(span.italic === undefined ? {} : { italic: span.italic }),
+    };
+    updateTextVisual(visual, spanNode, textureGeneration);
   };
 
   const paintTextVisual = (node: TextNode): BrowserTextVisual => {
@@ -813,24 +865,26 @@ export async function createBrowserPixiRenderer(
     if (layer.textBackground !== undefined) layer.textBackground.visible = visible;
   };
 
-  const textFontRequestKey = (node: TextNode): string => JSON.stringify(textFontRequest(node));
+  const textFontRequestKey = (node: TextNode): string => JSON.stringify(textFontRequests(node));
 
   const ensureTextFontsReady = (layer: LayerContainer, node: TextNode): void => {
     const text = layer.visual;
     if (!isBrowserTextVisual(text)) return;
-    const request = textFontRequest(node);
-    const key = JSON.stringify(request);
+    const requests = textFontRequests(node);
+    const key = JSON.stringify(requests);
     if (layer.textFontKey === key && layer.pendingTextFontKey === key) return;
     layer.textFontKey = key;
 
     // One-shot captures read the canvas immediately after render, so don't hide text
     // for an async load/redraw when the browser already has every requested font.
-    const fontStyle = `${request.italic ? 'italic ' : ''}${request.fontWeight} ${request.fontSizePx}px`;
     const alreadyAvailable =
       canvasFonts?.check !== undefined &&
-      request.families.every((family) =>
-        canvasFonts.check(`${fontStyle} ${JSON.stringify(family)}`, request.text),
-      );
+      requests.every((request) => {
+        const fontStyle = `${request.italic ? 'italic ' : ''}${request.fontWeight} ${request.fontSizePx}px`;
+        return request.families.every((family) =>
+          canvasFonts.check(`${fontStyle} ${JSON.stringify(family)}`, request.text),
+        );
+      });
     if (alreadyAvailable) loadedTextFontKeys.add(key);
 
     if (canvasFonts?.load === undefined || loadedTextFontKeys.has(key)) {
@@ -843,7 +897,7 @@ export async function createBrowserPixiRenderer(
     setTextFontVisibility(layer, false);
     let load = textFontLoads.get(key);
     if (load === undefined) {
-      load = waitForCanvasTextFontsForText(request)
+      load = Promise.all(requests.map(waitForCanvasTextFontsForText))
         .catch(() => undefined)
         .then(() => {
           loadedTextFontKeys.add(key);
@@ -1020,15 +1074,19 @@ export async function createBrowserPixiRenderer(
         : undefined;
     const grade = node.kind === 'video-frame' ? node.colorGrade : undefined;
     const resolvedLut = resolveColorLut(grade);
-    const key = `${colorGradeSignature(grade)}\n${colorLutStateKey(grade, resolvedLut)}\n${effectsSignature(effects)}`;
+    const maskSpace = effects?.some(effect => effect.enabled && (effect.kind === 'rectangle-mask' || effect.kind === 'bezier-mask'))
+      ? { box: layerLocalBox(layer, node), layer } : undefined;
+    const key = `${colorGradeSignature(grade)}\n${colorLutStateKey(grade, resolvedLut)}\n${effectsSignature(effects)}\n${maskSpace ? JSON.stringify(maskSpace.box) : ''}`;
     if (layer.effectsKey === key) return;
     layer.effectsKey = key;
     const previousGradeFilter = layer.colorGradeFilter;
     const gradeFilter = buildPixiColorGradeFilter(grade, resolvedLut);
     layer.colorGradeFilter = gradeFilter;
+    const input = effects?.find(effect => effect.enabled && effect.kind === 'log100-input');
     const filters = [
+      ...buildPixiEffectFilters(input === undefined ? undefined : [input]),
       ...(gradeFilter === undefined ? [] : [gradeFilter]),
-      ...buildPixiEffectFilters(effects),
+      ...buildPixiEffectFilters(effects?.filter(effect => effect.kind !== 'log100-input'), maskSpace),
     ];
     layer.filters = filters.length > 0 ? filters : null;
     if (previousGradeFilter !== gradeFilter) disposePixiColorGradeFilter(previousGradeFilter);

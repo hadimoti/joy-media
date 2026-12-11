@@ -20,8 +20,8 @@ export interface DocumentSyncSuccess {
 }
 
 /**
- * Result type indicating a CAS revision conflict (HTTP 409 DOCUMENT_REVISION_CONFLICT).
- * Local binding state is NOT advanced.
+ * Result type indicating a remote CAS conflict or a changed local binding.
+ * This sync does not advance the local binding.
  */
 export interface DocumentSyncConflict {
   readonly kind: 'conflict';
@@ -132,8 +132,9 @@ function performProjectDocumentSync(
   ownerKey: string,
   lookInstances: LookInstancesDocument | undefined,
 ): Promise<DocumentSyncResult> {
-  const latestBinding =
-    getControlPlaneProjectBinding(storage, binding.editorProjectId, ownerKey) ?? binding;
+  const sourceBinding = getControlPlaneProjectBinding(storage, binding.editorProjectId, ownerKey);
+  const sourceSnapshot = JSON.stringify(sourceBinding);
+  const latestBinding = sourceBinding ?? binding;
 
   // Fail closed: if document and binding IDs don't match, do NOT make a network call.
   if (document.id !== latestBinding.editorProjectId) {
@@ -179,6 +180,21 @@ function performProjectDocumentSync(
         } satisfies DocumentSyncRequestFailure;
       }
 
+      // Synchronous read and write protect against intervening writes in this
+      // renderer only; this is not a cross-process atomic compare-and-swap.
+      const currentBinding = getControlPlaneProjectBinding(
+        storage,
+        binding.editorProjectId,
+        ownerKey,
+        { requireReadable: true },
+      );
+      if (JSON.stringify(currentBinding) !== sourceSnapshot) {
+        return {
+          kind: 'conflict' as const,
+          message: 'The local project binding changed during sync. Reload the project to reconcile before saving again.',
+        } satisfies DocumentSyncConflict;
+      }
+
       // Persist the updated binding with the new document revision ID.
       const updatedBinding: ControlPlaneProjectBinding = {
         ...latestBinding,
@@ -207,4 +223,30 @@ function performProjectDocumentSync(
         error,
       } satisfies DocumentSyncRequestFailure;
     });
+}
+
+/** Poll one native head at a time; disposal suppresses late results. */
+export function watchProjectRevision(
+  check: () => Promise<boolean>,
+  onChange: () => void,
+  intervalMs = 2000,
+): () => void {
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout>;
+  const poll = async () => {
+    try {
+      if (await check()) {
+        if (!stopped) onChange();
+        return;
+      }
+    } catch {
+      // Retry transient read failures without changing the local draft.
+    }
+    if (!stopped) timer = setTimeout(() => void poll(), intervalMs);
+  };
+  timer = setTimeout(() => void poll(), intervalMs);
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+  };
 }

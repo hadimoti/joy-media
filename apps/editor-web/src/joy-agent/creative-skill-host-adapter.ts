@@ -87,7 +87,22 @@ export interface CreativeSkillHostPrimitives {
     readonly scope: CreativeSkillRunScope;
     readonly signal: AbortSignal;
     readonly evidenceRequirements: readonly string[];
-  }): Promise<{ readonly report: DirectorVerificationReport; readonly summary: string }>;
+  }): Promise<{
+    readonly report: DirectorVerificationReport;
+    readonly summary: string;
+    readonly filmDelivery?: {
+      readonly preset?: string;
+      readonly revision?: string;
+      readonly excerptOnly?: boolean;
+      readonly coveredRangeUs?: readonly [number, number];
+      readonly requestedRangeUs?: readonly [number, number];
+      readonly sha256?: string;
+      readonly audioChannels?: number;
+      readonly audioPeakDb?: number | null;
+      readonly listened?: boolean;
+      readonly openFindingsCount?: number;
+    };
+  }>;
 }
 
 const MAX_ARTIFACT_SUMMARY = 512;
@@ -259,7 +274,7 @@ export function createCreativeSkillHostAdapter(
     },
 
     async verify(input: CreativeSkillCheckpointInput): Promise<CreativeSkillStepResult> {
-      if (input.skill.id === 'verify-deliverable') {
+      if (input.skill.id === 'verify-deliverable' || input.skill.id === 'film-craft') {
         const result = await primitives.verifyDeliverable({
           skillId: input.skill.id,
           scope: input.scope,
@@ -267,8 +282,51 @@ export function createCreativeSkillHostAdapter(
           evidenceRequirements: input.skill.evidenceRequirements,
         });
         const failing = result.report.checks.filter((check) => check.status === 'failed');
+        const fd = result.filmDelivery;
+        const staleRevision =
+          fd?.revision !== undefined && fd.revision !== input.scope.revision;
+        const excerptBlocked = fd?.preset === 'workprint' || fd?.excerptOnly === true;
+        const partialRange =
+          fd?.requestedRangeUs !== undefined &&
+          (fd.coveredRangeUs === undefined ||
+            fd.coveredRangeUs[0] > fd.requestedRangeUs[0] ||
+            fd.coveredRangeUs[1] < fd.requestedRangeUs[1]);
+        const missingClosedHash =
+          fd !== undefined && (typeof fd.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(fd.sha256));
+        const openFindingsRemain = (fd?.openFindingsCount ?? 0) > 0;
+        const canCertifyVerifiedMaster =
+          result.report.overall === 'verified' &&
+          !staleRevision &&
+          !excerptBlocked &&
+          !partialRange &&
+          !missingClosedHash &&
+          !openFindingsRemain;
+        const uncertaintyParts: string[] = [];
+        if (staleRevision) {
+          uncertaintyParts.push('Delivery evidence revision does not match current revision.');
+        }
+        if (excerptBlocked) {
+          uncertaintyParts.push('Workprint or excerptOnly output cannot certify verified-master.');
+        }
+        if (partialRange) {
+          uncertaintyParts.push('Decoded coverage does not span full requested range.');
+        }
+        if (missingClosedHash) {
+          uncertaintyParts.push('Closed artifact SHA-256 is required before certifying master.');
+        }
+        if (openFindingsRemain) {
+          uncertaintyParts.push('Open findings remain in the delivery receipt.');
+        }
+        if (fd !== undefined && (fd.audioChannels ?? 0) > 0 && fd.listened !== true) {
+          uncertaintyParts.push('Audio peak was measured from decoded PCM; human listening was not performed.');
+        }
+        if (!canCertifyVerifiedMaster && uncertaintyParts.length === 0) {
+          uncertaintyParts.push(
+            'Not every deliverable method (structural, rendered, audio-measured, encoded-output) passed.',
+          );
+        }
         const summary =
-          `Verification ${result.report.overall}: ` +
+          `Verification ${canCertifyVerifiedMaster ? result.report.overall : 'incomplete'}: ` +
           `${result.report.checks.length} check(s), ${failing.length} failed. ${result.summary}`;
         return step([
           artifact(
@@ -276,9 +334,7 @@ export function createCreativeSkillHostAdapter(
             input.checkpoint.id,
             'verification',
             summary,
-            result.report.overall === 'verified'
-              ? undefined
-              : 'Not every deliverable method (structural, rendered, audio-measured, encoded-output) passed.',
+            uncertaintyParts.length === 0 ? undefined : uncertaintyParts.join(' '),
           ),
         ]);
       }

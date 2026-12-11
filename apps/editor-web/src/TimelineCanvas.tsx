@@ -39,6 +39,7 @@ import type { TransitionV1 } from '@joy-media/project-schema';
 import { TimelineTransitionJunction } from './TimelineTransitionJunction.js';
 import { EditorPanelContext } from './editor-panel-context.js';
 import type { TimelineElementMediaSource } from './timeline-media.js';
+import type { TimelineMediaCacheScope } from './timeline-media-cache.js';
 
 export type TimelineCanvasIcon =
   TimelineElementKind | 'script' | 'prompt' | 'generation' | 'agent' | 'generic';
@@ -253,6 +254,7 @@ function InspectClip({
   onSelect,
   onSeek,
   loadAssetBlob,
+  cacheScope,
 }: {
   readonly item: TimelineCanvasItem;
   readonly viewport: TimelineViewport;
@@ -260,6 +262,7 @@ function InspectClip({
   readonly onSelect: () => void;
   readonly onSeek: (timeUs: number) => void;
   readonly loadAssetBlob?: (assetId: string) => Promise<Blob | undefined>;
+  readonly cacheScope?: TimelineMediaCacheScope;
 }) {
   const durationUs = Math.max(1, item.endUs - item.startUs);
   const leftPx = timeToPixel(item.startUs, { ...viewport, originUs: 0 });
@@ -293,6 +296,7 @@ function InspectClip({
       onDoubleClick={() => onSeek(item.startUs)}
     >
       <TimelineElementMedia
+        {...(cacheScope === undefined ? {} : { cacheScope })}
         kind={elementKind}
         widthPx={layoutWidthPx}
         pixelsPerSecond={viewport.pixelsPerSecond}
@@ -603,6 +607,9 @@ export function TimelineCanvas({
                         if (item.clipId !== undefined) onSelectClips([item.clipId]);
                       }}
                       onSeek={onSeek}
+                      {...(panelContext?.session?.timelineMediaCacheScope === undefined
+                        ? {}
+                        : { cacheScope: panelContext.session.timelineMediaCacheScope })}
                       {...(panelContext?.loadProjectAssetBlob === undefined
                         ? {}
                         : { loadAssetBlob: panelContext.loadProjectAssetBlob })}

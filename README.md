@@ -1,54 +1,49 @@
 # ![JOY Media](docs/images/v1.1.2/github/editorial-cover.webp)
 
-**A Windows desktop editor for graphic and motion design.** Layer artwork and video, set type, animate with keyframes, and finish on a multitrack timeline.
+**A local-first Windows desktop editor, headless CLI, and MCP studio for graphic, motion, and 3D design.** Layer artwork, video, bilingual typography, and rigged 3D scenes on a rational microsecond timeline — with no account and no cloud upload.
 
-[![Windows downloads](docs/images/v1.1.2/github/windows-downloads.png)](https://github.com/hadimoti/joy-media/releases/tag/v1.1.3)
-[![Designer guide](docs/images/v1.1.2/github/designer-guide.png)](docs/USER-GUIDE-v1.1.3.md)
-[![Release notes](docs/images/v1.1.2/github/release-notes.png)](RELEASE_NOTES_v1.1.3.md)
+[![Windows downloads](docs/images/v1.1.2/github/windows-downloads.png)](https://github.com/hadimoti/joy-media/releases/tag/v1.1.4)
+[![Designer guide](docs/images/v1.1.2/github/designer-guide.png)](docs/USER-GUIDE-v1.1.4.md)
+[![Release notes](docs/images/v1.1.2/github/release-notes.png)](RELEASE_NOTES_v1.1.4.md)
 [![MIT License](docs/images/v1.1.2/github/mit-license.png)](LICENSE)
 
-## What changed in v1.1.3
+## What changed in v1.1.4
 
-- **Desktop.** Reopen projects saved by the CLI, recover supported missing media, and work with track Solo, layer ordering, and keyboard-accessible Monitor guides.
-- **Terminal.** Edit saved projects with revision-checked plans, use interactive Studio, and encode and verify supported MP4 exports from the Windows package.
-- **Appearance and settings.** Script supported effects, signed Color animation, preset transitions, and all five Living Looks, with reviewed updates and Undo. Read or change selected Desktop preferences.
-- **Joy Code.** Keep multiple sessions per project and review supported edits before approving them.
+- **Native `.joyproj` folders and precision timeline.** Self-contained WAL SQLite project folders shared across Desktop and CLI, legacy v1.1.2 migration with rollback, rational microsecond editing (ripple, roll, slip, slide, A/V sync locks, markers, compound clips), and FCPXML / OTIO / EDL interchange.
+- **Editable 3D scenes and MIT rigged humanoids.** Multi-primitive GLB intake, offline PNG-to-3D extrusion, two procedural 18-bone MIT humanoid actors (`humanoid-stylized-neutral`, `humanoid-mannequin-articulated`) with facial/breathing morph targets and five skeletal takes, plus occurrence-aware 3D + HTML card compositing.
+- **Fast zero-poll filmmaking (`joy-film-craft`).** Fused `scene.importAndPlace`, synchronous `render workprint` (`<= 6 s` MP4 + contact sheet + seam frames + text crops + `audioPeakDb` in one call), decode-verified `render master`, and bilingual English/Persian RTL caption shaping.
+- **9-tool stdio MCP & Agent Kit.** Connect Codex, Claude Code, or Cursor directly to `joy-media mcp` using the bundled skills or the standalone [`hadimoti/joy-media-agent-kit`](https://github.com/hadimoti/joy-media-agent-kit) repository.
 
-Core editing runs locally without a JOY account. Headless editing and MP4 encoding need no AI model. Local speech requires opt-in Python and model setup. Optional Joy Code and generation requests use the provider you configure, subject to its quotas and charges. [Release notes and limits](RELEASE_NOTES_v1.1.3.md) · [Windows and terminal guide](docs/USER-GUIDE-v1.1.3.md)
+Core editing, 3D rendering, and MP4 encoding run locally without a JOY account or AI model. Local speech requires opt-in Python and model setup. Optional Joy Code requests go directly to the AI provider you configure, using your own key or plan. [Release notes and limits](RELEASE_NOTES_v1.1.4.md) · [Windows, terminal, and Agent Kit guide](docs/USER-GUIDE-v1.1.4.md) · [joyst.ir](https://joyst.ir)
 
-## From type on a canvas to a finished MP4
+## From type and 3D on a canvas to a finished MP4
 
-The artwork and screenshots on this page are from v1.1.2.
+[![JOY Media Studio showing a logo animation in the Program Monitor, five populated Timeline tracks, and a Joy Code conversation.](docs/images/v1.1.2/github/joy-code-kimi-studio.png)](docs/images/v1.1.2/github/joy-code-kimi-studio.png)
 
-[![JOY Media v1.1.2 Studio showing a logo animation in the Program Monitor, five populated Timeline tracks, and a Joy Code conversation with Kimi.](docs/images/v1.1.2/github/joy-code-kimi-studio.png)](docs/images/v1.1.2/github/joy-code-kimi-studio.png)
+1. **Build the frame.** Choose a canvas format, bring in video, artwork, `.glb` props, or a built-in rigged 3D actor, and stack elements across tracks.
+2. **Shape the type, look, and lighting.** Position titles and 3D cameras in the Monitor, apply Living Looks or `.cube` LUTs, and refine bilingual English/Persian RTL captions.
+3. **Verify and cut.** Scrub keyframes on the rational timeline or run a synchronous `render workprint` contact sheet check from Joy Code or the CLI.
+4. **Export the master.** Select **Export MP4** (or `joy-media render master`) to encode and decode-verify the final H.264/AAC MP4 on your PC.
 
-In this v1.1.2 example, Joy Code uses Kimi to discuss the logo reveal and suggest when to cut. The five-track Timeline holds the motion assets and audio.
-
-1. **Build the frame.** Choose a canvas format, bring in your artwork and video, and stack the elements on tracks.
-2. **Shape the type and color.** Position the title in the Monitor and refine it in the Typography and Color panels.
-3. **Set the timing.** Add keyframes, scrub the Timeline, and adjust audio and captions.
-4. **Export the result.** Select **Export MP4**, review the preset and warnings, and find the completed file in **Recent processes**.
-
-The Form & Time motion study uses this workflow to animate a bilingual title over gold rings.
-
-[![Frame from the v1.1.2 Form & Time MP4 showing Persian and English titles beside gold rings on a dark grid.](docs/images/v1.1.2/rendered-frame.png)](docs/images/v1.1.2/rendered-frame.png)
+[![Frame from the Form & Time MP4 showing Persian and English titles beside gold rings on a dark grid.](docs/images/v1.1.2/rendered-frame.png)](docs/images/v1.1.2/rendered-frame.png)
 
 [Projects workspace](docs/images/v1.1.2/projects.png) · [Typography panel](docs/images/v1.1.2/typography.png) · [Color panel](docs/images/v1.1.2/color.png) · [Joy Code settings](docs/images/v1.1.2/joy-code-settings.png)
 
 ## Install on Windows
 
-The v1.1.3 Windows x64 download page is the place to get `joy-media-setup.exe`, the portable ZIP, and `SHA256SUMS.txt`. Check the installer from the download folder in PowerShell. [v1.1.3 Windows downloads](https://github.com/hadimoti/joy-media/releases/tag/v1.1.3)
+Download `joy-media-setup.exe`, the portable ZIP `joy-media-windows-x64-v1.1.4.zip`, and `SHA256SUMS.txt` from the [v1.1.4 Windows release](https://github.com/hadimoti/joy-media/releases/tag/v1.1.4) or [joyst.ir/download](https://joyst.ir/download), then verify the SHA-256 hash in PowerShell:
 
 ```powershell
 Get-FileHash .\joy-media-setup.exe -Algorithm SHA256
 ```
 
-Match the hash to the installer entry in `SHA256SUMS.txt`. The installer is unsigned, so Windows may warn or block it under local policy. [Installation and portable setup](docs/USER-GUIDE-v1.1.3.md#install-and-check-the-download)
+Match the hash to the installer entry in `SHA256SUMS.txt`. The Windows binaries are unsigned, so Windows SmartScreen may warn before first launch. [Installation and portable setup](docs/USER-GUIDE-v1.1.4.md#install-and-check-the-download)
 
-## Help and contributor setup
+## Agent Kit, help, and contributor setup
 
-- [v1.1.3 Windows and terminal guide](docs/USER-GUIDE-v1.1.3.md) · [v1.1.3 release notes](RELEASE_NOTES_v1.1.3.md)
+- [v1.1.4 Windows, terminal, and Agent Kit guide](docs/USER-GUIDE-v1.1.4.md) · [v1.1.4 release notes](RELEASE_NOTES_v1.1.4.md)
+- [JOY Media Agent Kit (`hadimoti/joy-media-agent-kit`)](https://github.com/hadimoti/joy-media-agent-kit) — skills + 9-tool MCP config for Codex, Claude Code, and Cursor
 - [v1.1.2 designer walkthroughs](docs/USER-GUIDE-v1.1.2.md) · [v1.1.2 release notes](RELEASE_NOTES_v1.1.2.md)
-- [Developer and contributor guide](docs/DEVELOPMENT.md) · [MIT License](LICENSE)
+- [Developer and contributor guide](docs/DEVELOPMENT.md) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [MIT License](LICENSE)
 
-JOY Media is built with Electron and React and released under the MIT License.
+JOY Media is built with Electron, React, PixiJS, and Three.js and released under the MIT License.

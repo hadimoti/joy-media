@@ -51,7 +51,12 @@ import {
   SlidersIcon,
   TrashIcon,
 } from './icons.js';
-import { effectRegistry, type EffectDescriptor } from '@joy-media/visual-effects';
+import {
+  effectRegistry,
+  type EffectDescriptor,
+  type RationalFrameRate,
+  type TrackerFrame,
+} from '@joy-media/visual-effects';
 import { PanelShell, type PanelTabSpec } from './PanelShell.js';
 import { panelTabIconUrl } from './panel-tab-icons.js';
 import { AgentPreviewBadge } from './AgentPreviewBadge.js';
@@ -71,7 +76,8 @@ import {
 import { useNumberScrub } from './components/useNumberScrub.js';
 import { audioKeyframeState, audioKeyframeTransaction } from './audio-keyframes.js';
 import type { BrowserJob } from './control-plane-client.js';
-import { MaskInspector } from './MaskInspector.js';
+import { MaskInspector, type MaskInspectorProps } from './MaskInspector.js';
+import { createInspectorMaskMotionTracker } from './mask-motion-sampler.js';
 import { readMaskSettings, type MaskSettings, type MaskTarget } from './masking.js';
 import { EnhanceInspector } from './EnhanceInspector.js';
 import { readUpscaleSettings, type UpscaleSettings, type UpscaleTarget } from './upscaling.js';
@@ -230,8 +236,10 @@ interface InspectorPanelProps {
   readonly maskProjectId?: string;
   readonly maskProjectTitle?: string;
   readonly onMaskSettingsChange?: (next: MaskSettings) => void;
-  readonly onApplyMaskResult?: (job: BrowserJob, settings: MaskSettings) => Promise<string>;
+  readonly onApplyMaskResult?: (job: BrowserJob, current: () => MaskSettings | undefined) => Promise<string | undefined>;
   readonly onClearMask?: () => void;
+  readonly maskTrackFrames?: readonly TrackerFrame[];
+  readonly onMaskTrackMotion?: MaskInspectorProps['onTrackMotion'];
   readonly upscaleTarget?: UpscaleTarget;
   readonly upscaleProjectId?: string;
   readonly upscaleProjectTitle?: string;
@@ -658,6 +666,8 @@ export function InspectorPanel({
   onMaskSettingsChange,
   onApplyMaskResult,
   onClearMask,
+  maskTrackFrames,
+  onMaskTrackMotion,
   upscaleTarget,
   upscaleProjectId,
   upscaleProjectTitle,
@@ -733,6 +743,43 @@ export function InspectorPanel({
     () => mediaFitSelection(project, idle ? undefined : target, selectedClipId),
     [project, idle, target, selectedClipId],
   );
+  const maskFrameRate = useMemo<RationalFrameRate>(
+    () => project?.compositions[project.rootCompositionId]?.frameRate ?? { num: 30, den: 1 },
+    [project],
+  );
+  const resolvedMaskTrackMotion = useMemo(() => {
+    if (onMaskTrackMotion !== undefined) return onMaskTrackMotion;
+    if (maskTrackFrames !== undefined) return undefined;
+    if (maskTarget === undefined || project === undefined) return undefined;
+    return createInspectorMaskMotionTracker({
+      project,
+      target: maskTarget,
+      ...(idle ? {} : { object: target }),
+      frameRate: maskFrameRate,
+      playheadUs: timeUs,
+      ...(editorContext?.clipFrameCache === undefined
+        ? {}
+        : { clipFrameCache: editorContext.clipFrameCache }),
+      ...(editorContext?.previewVideoFrame === undefined
+        ? {}
+        : { previewVideoFrame: editorContext.previewVideoFrame }),
+      ...(editorContext?.loadProjectAssetBlob === undefined
+        ? {}
+        : { loadProjectAssetBlob: editorContext.loadProjectAssetBlob }),
+    });
+  }, [
+    onMaskTrackMotion,
+    maskTrackFrames,
+    maskTarget,
+    project,
+    idle,
+    target,
+    maskFrameRate,
+    timeUs,
+    editorContext?.clipFrameCache,
+    editorContext?.previewVideoFrame,
+    editorContext?.loadProjectAssetBlob,
+  ]);
   // Never a raw id (T-D16, row 7): the kind stands in when no clip name is known.
   const title =
     selectedName ?? (selectedKind !== undefined && selectedKind !== '' ? selectedKind : 'Clip');
@@ -1020,6 +1067,11 @@ export function InspectorPanel({
 
   const applyMediaFit = (mode: 'fit' | 'fill') => {
     if (idle || mediaFit === undefined) return;
+    if (mediaFit.requiresOriginalDimensions) {
+      if (selectedClipId !== undefined && canEdit())
+        editorContext?.applyOriginalImageFit?.(selectedClipId, target.id, mode);
+      return;
+    }
     const transaction = buildMediaFitTransaction(target.id, mediaFit, mode);
     if (transaction !== undefined) onDispatch(transaction);
   };
@@ -1241,7 +1293,7 @@ export function InspectorPanel({
                     className="inspector-animation-action"
                     aria-label="Fit clip to frame"
                     title={mediaFit.disabledReason}
-                    disabled={mediaFit.disabledReason !== undefined}
+                    disabled={mediaFit.disabledReason !== undefined || (mediaFit.requiresOriginalDimensions === true && editorContext?.applyOriginalImageFit === undefined)}
                     onClick={() => applyMediaFit('fit')}
                   >
                     Fit
@@ -1251,7 +1303,7 @@ export function InspectorPanel({
                     className="inspector-animation-action"
                     aria-label="Fill frame with clip"
                     title={mediaFit.disabledReason}
-                    disabled={mediaFit.disabledReason !== undefined}
+                    disabled={mediaFit.disabledReason !== undefined || (mediaFit.requiresOriginalDimensions === true && editorContext?.applyOriginalImageFit === undefined)}
                     onClick={() => applyMediaFit('fill')}
                   >
                     Fill
@@ -1411,6 +1463,11 @@ export function InspectorPanel({
             onChange={onMaskSettingsChange}
             onApplyResult={onApplyMaskResult}
             onClear={onClearMask}
+            frameRate={maskFrameRate}
+            {...(maskTrackFrames === undefined ? {} : { trackFrames: maskTrackFrames })}
+            {...(resolvedMaskTrackMotion === undefined
+              ? {}
+              : { onTrackMotion: resolvedMaskTrackMotion })}
           />
         )}
 

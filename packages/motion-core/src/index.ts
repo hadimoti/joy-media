@@ -57,6 +57,26 @@ export type { ObjectAnimations } from './transform.js';
 export { isAnimated, resolveAnimatedTransform, resolveObjectTransform } from './transform.js';
 
 export { composeTransforms, parentChain, resolveWorldTransform } from './parenting.js';
+export { rebalanceJointWeights, setBipedVertexWeights } from './biped-weights.js';
+export type { BipedJointTransformEdit, BipedMotionClipKind, DeformedBipedMeshResult } from './biped-rigging.js';
+export {
+  buildBipedMotionClip,
+  computePosedBipedWorldMatrices,
+  deformBipedMeshLbs,
+  retimeSceneClip,
+  setSceneAnimationInterpolation,
+  updateBipedRestPose,
+  updateSceneAnimationTrackKeys,
+} from './biped-rigging.js';
+export type { HumanoidArchetypeId, HumanoidDetailTier } from '@joy-media/project-schema';
+export {
+  HUMANOID_ARCHETYPE_IDS,
+  buildCanonicalBipedMotionClip,
+  buildHumanoidArchetypeScene,
+  buildLegacyTubeMannequinScene,
+  computeSmoothAreaWeightedNormals,
+  isHumanoidArchetypeId,
+} from '@joy-media/project-schema';
 
 export type { MotionPreset, MotionPresetOptions, PresetChannels } from './presets.js';
 export { buildPresetChannels, JOY_MOTION_PRESETS, resolveMotionPreset } from './presets.js';
@@ -183,11 +203,33 @@ export type { LayerEvaluation, EvaluatedTransform, SceneEvaluation } from './eva
 
 /* ─── Shot matching (color) ─── */
 
-export type { FrameColorStats, RgbPixel, ShotMatchAdjustments } from './color/shot-matcher.js';
+export type {
+  FrameColorStats,
+  RgbPixel,
+  ShotMatchAdjustments,
+  RgbaStatsOptions,
+  ShotMatchOptions,
+  RgbTriple,
+  ShotMatchTransform,
+  ShotMatchAssetRecordV1,
+  ShotMatchAssetBundle,
+  ReadShotMatchOptions,
+  ReadShotMatchResult,
+} from './color/shot-matcher.js';
 export {
+  SHOT_MATCH_PLUGIN_KEY,
+  SHOT_MATCH_LUT_PLUGIN_KEY,
   extractFrameColorStats,
+  extractFrameColorStatsFromRgba,
   solveShotMatchAdjustments,
   solveShotMatchColorGrade,
+  solveShotMatchTransform,
+  applyShotMatchToPixel,
+  applyShotMatchToRgba,
+  generateShotMatchCubeLut,
+  buildShotMatchAssetBundle,
+  writeShotMatchAssetToProject,
+  readShotMatchAssetFromProject,
 } from './color/shot-matcher.js';
 
 /* ─── Living Looks (R2) ─── */

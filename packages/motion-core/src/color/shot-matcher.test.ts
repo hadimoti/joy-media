@@ -1,9 +1,25 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { HSL_BAND_IDS } from '@joy-media/project-schema';
 import {
+  IDENTITY_COLOR_ADJUSTMENTS,
+  IDENTITY_COLOR_WHEELS,
+  createEmptyEditorProject,
+  HSL_BAND_IDS,
+  type JsonValue,
+} from '@joy-media/project-schema';
+import {
+  SHOT_MATCH_LUT_PLUGIN_KEY,
+  applyShotMatchToPixel,
+  applyShotMatchToRgba,
+  buildShotMatchAssetBundle,
   extractFrameColorStats,
+  extractFrameColorStatsFromRgba,
+  generateShotMatchCubeLut,
+  readShotMatchAssetFromProject,
   solveShotMatchAdjustments,
   solveShotMatchColorGrade,
+  solveShotMatchTransform,
+  writeShotMatchAssetToProject,
   type RgbPixel,
 } from './shot-matcher.js';
 
@@ -156,6 +172,17 @@ describe('solveShotMatchAdjustments', () => {
     expect(() => solveShotMatchAdjustments(referenceStats, empty)).toThrow(RangeError);
     expect(() => solveShotMatchAdjustments(empty, candidateStats)).toThrow(RangeError);
   });
+
+  it('rejects a reference descriptor with non-finite channel spread', () => {
+    const invalidReference = {
+      ...referenceStats,
+      stdRgb: { ...referenceStats.stdRgb, g: Number.NaN },
+    };
+
+    expect(() => solveShotMatchAdjustments(invalidReference, candidateStats)).toThrow(
+      'reference std.g must be finite',
+    );
+  });
 });
 
 describe('solveShotMatchColorGrade', () => {
@@ -201,5 +228,272 @@ describe('solveShotMatchColorGrade', () => {
     expect(grade.gain).toBeCloseTo(1, 6);
     expect(grade.adjust?.exposure).toBeCloseTo(0, 6);
     expect(grade.adjust?.saturation).toBeCloseTo(1, 6);
+  });
+});
+
+describe('LOOK-02-T3 Reinhard + CDL shot matching and asset persistence', () => {
+  it('extracts RGBA stats ignoring transparent border pixels and aligns candidate shot toward reference', () => {
+    // Reference: warm bright shot; Candidate: cool dim shot + transparent corner pixels
+    const refRgba = new Uint8Array([
+      210, 170, 130, 255,
+      230, 185, 145, 255,
+      190, 150, 115, 255,
+      220, 175, 135, 255,
+    ]);
+    const candRgba = new Uint8Array([
+      80, 100, 135, 255,
+      95, 115, 155, 255,
+      70, 90, 120, 255,
+      105, 125, 165, 255,
+      0, 0, 0, 0, // transparent pixel ignored by default
+    ]);
+
+    const refStats = extractFrameColorStatsFromRgba(refRgba);
+    const candStats = extractFrameColorStatsFromRgba(candRgba);
+    expect(candStats.sampleCount).toBe(4);
+
+    const transform = solveShotMatchTransform(refStats, candStats, {
+      strength: 1,
+      neutralProtection: 0,
+      skinProtection: 0,
+      softClip: 0,
+    });
+    const matched = applyShotMatchToRgba(candRgba, transform);
+    expect(matched[19]).toBe(0); // alpha preserved
+
+    const matchedStats = extractFrameColorStatsFromRgba(matched);
+    expect(Math.abs(matchedStats.meanRgb.r - refStats.meanRgb.r)).toBeLessThan(0.02);
+    expect(Math.abs(matchedStats.meanRgb.g - refStats.meanRgb.g)).toBeLessThan(0.02);
+    expect(Math.abs(matchedStats.meanRgb.b - refStats.meanRgb.b)).toBeLessThan(0.02);
+    expect(Math.abs(matchedStats.stdRgb.r - refStats.stdRgb.r)).toBeLessThan(0.02);
+  });
+
+  it('blends strength [0,1], protects neutral grays and skin tones, and soft-clips highlights safely', () => {
+    const refStats = extractFrameColorStats([
+      pixel(0.9, 0.35, 0.25),
+      pixel(0.75, 0.25, 0.2),
+    ]);
+    const candStats = extractFrameColorStats([
+      pixel(0.25, 0.45, 0.8),
+      pixel(0.35, 0.55, 0.9),
+    ]);
+
+    const zeroMatch = solveShotMatchTransform(refStats, candStats, { strength: 0 });
+    expect(applyShotMatchToPixel(0.4, 0.5, 0.6, zeroMatch)).toEqual([0.4, 0.5, 0.6]);
+
+    const unprotected = solveShotMatchTransform(refStats, candStats, {
+      strength: 1,
+      neutralProtection: 0,
+      skinProtection: 0,
+      softClip: 0.2,
+    });
+    const protectedMatch = solveShotMatchTransform(refStats, candStats, {
+      strength: 1,
+      neutralProtection: 0.9,
+      skinProtection: 0.9,
+      softClip: 0.2,
+    });
+
+    // Neutral gray protection limits red/blue cast spread on a neutral mid-gray sample
+    const [ur, ug, ub] = applyShotMatchToPixel(0.5, 0.5, 0.5, unprotected);
+    const [pr, pg, pb] = applyShotMatchToPixel(0.5, 0.5, 0.5, protectedMatch);
+    const unprotectedCast = Math.max(ur, ug, ub) - Math.min(ur, ug, ub);
+    const protectedCast = Math.max(pr, pg, pb) - Math.min(pr, pg, pb);
+    expect(protectedCast).toBeLessThan(unprotectedCast * 0.25);
+
+    // Highlight soft-clipping keeps near-peak input strictly bounded without exceeding 1
+    const [hr, hg, hb] = applyShotMatchToPixel(0.95, 0.92, 0.9, protectedMatch);
+    expect(hr).toBeGreaterThanOrEqual(0);
+    expect(hr).toBeLessThanOrEqual(1);
+    expect(hg).toBeLessThanOrEqual(1);
+    expect(hb).toBeLessThanOrEqual(1);
+  });
+
+  it('generates a valid .cube 3D LUT with matching SHA-256 and round-trips project-owned persistence', () => {
+    const refStats = extractFrameColorStats([pixel(0.68, 0.6, 0.52), pixel(0.38, 0.34, 0.3)]);
+    const candStats = extractFrameColorStats([pixel(0.42, 0.46, 0.55), pixel(0.22, 0.25, 0.32)]);
+    const bundle = buildShotMatchAssetBundle({
+      targetClipId: 'clip-shot-b',
+      referenceClipId: 'clip-shot-a',
+      referenceTimeUs: 1_500_000,
+      referenceStats: refStats,
+      candidateStats: candStats,
+      matchOptions: { strength: 0.85, lutSize: 9 },
+      createdAt: '2026-12-09T00:00:00.000Z',
+    });
+
+    const nodeSha = createHash('sha256').update(bundle.cubeBytes).digest('hex');
+    expect(bundle.record.lutSha256).toBe(nodeSha);
+    expect(bundle.assetRecord.sha256).toBe(nodeSha);
+    expect(bundle.assetRecord.kind).toBe('lut');
+    expect(bundle.cubeText).toContain('LUT_3D_SIZE 9');
+    const dataLines = bundle.cubeText
+      .trim()
+      .split('\n')
+      .filter((line) => /^\d/.test(line));
+    expect(dataLines).toHaveLength(9 * 9 * 9);
+
+    const cubeOnly = generateShotMatchCubeLut(bundle.record.transform, { size: 9, title: 'Verify' });
+    expect(cubeOnly).toContain('TITLE "Verify"');
+
+    const baseProject = createEmptyEditorProject({
+      projectId: 'proj-match',
+      title: 'Shot match persistence',
+      now: '2026-12-09T00:00:00.000Z',
+      width: 1920,
+      height: 1080,
+      fps: 30,
+      durationUs: 5_000_000,
+    }).visual;
+    const saved = writeShotMatchAssetToProject(baseProject, bundle);
+    const reopened = JSON.parse(JSON.stringify(saved)) as typeof saved;
+
+    const restored = readShotMatchAssetFromProject(reopened, 'clip-shot-b');
+    expect(restored).toBeDefined();
+    expect(restored!.assetIntegrityOk).toBe(true);
+    expect(restored!.gradeMatches).toBe(true);
+    expect(restored!.observedCubeSha256).toBe(nodeSha);
+    expect(restored!.cubeText).toBe(bundle.cubeText);
+    expect(restored!.record).toEqual(bundle.record);
+    expect(reopened.clipColorGrades?.['clip-shot-b']).toEqual(bundle.record.grade);
+
+    // No double-grading: LUT-backed grade leaves adjust/wheels/lift/gamma/gain/outputSafety at identity
+    expect(bundle.record.grade.enabled).toBe(true);
+    expect(bundle.record.grade.lift ?? 0).toBe(0);
+    expect(bundle.record.grade.gamma ?? 1).toBe(1);
+    expect(bundle.record.grade.gain ?? 1).toBe(1);
+    expect(bundle.record.grade.saturation ?? 1).toBe(1);
+    expect(bundle.record.grade.adjust).toEqual(IDENTITY_COLOR_ADJUSTMENTS);
+    expect(bundle.record.grade.wheels).toEqual(IDENTITY_COLOR_WHEELS);
+    expect(bundle.record.grade.outputSafety).toEqual({ softClip: 0, legalRange: false });
+    expect(bundle.record.grade.lut).toEqual({
+      assetId: bundle.assetRecord.id,
+      sha256: nodeSha,
+      intensity: 1,
+    });
+    expect(bundle.record.parametricFallbackGrade?.adjust?.exposure).not.toBe(0);
+
+    // Sampled .cube trilinear values match applyShotMatchToPixel directly without double transform
+    const cubeValues = dataLines.map((line) => line.split(' ').map(Number) as [number, number, number]);
+    const lutSize = 9;
+    const sampleCubeRedFastest = (r: number, g: number, b: number): [number, number, number] => {
+      const x = r * (lutSize - 1);
+      const y = g * (lutSize - 1);
+      const z = b * (lutSize - 1);
+      const x0 = Math.floor(x), y0 = Math.floor(y), z0 = Math.floor(z);
+      const x1 = Math.min(lutSize - 1, x0 + 1), y1 = Math.min(lutSize - 1, y0 + 1), z1 = Math.min(lutSize - 1, z0 + 1);
+      const tx = x - x0, ty = y - y0, tz = z - z0;
+      const at = (ix: number, iy: number, iz: number, c: number) =>
+        cubeValues[(iz * lutSize * lutSize + iy * lutSize + ix)]![c]!;
+      return [0, 1, 2].map((c) => {
+        const c00 = at(x0, y0, z0, c) * (1 - tx) + at(x1, y0, z0, c) * tx;
+        const c10 = at(x0, y1, z0, c) * (1 - tx) + at(x1, y1, z0, c) * tx;
+        const c01 = at(x0, y0, z1, c) * (1 - tx) + at(x1, y0, z1, c) * tx;
+        const c11 = at(x0, y1, z1, c) * (1 - tx) + at(x1, y1, z1, c) * tx;
+        const c0 = c00 * (1 - ty) + c10 * ty;
+        const c1 = c01 * (1 - ty) + c11 * ty;
+        return c0 * (1 - tz) + c1 * tz;
+      }) as [number, number, number];
+    };
+    for (const [sr, sg, sb] of [
+      [0.25, 0.375, 0.5],
+      [0.5, 0.5, 0.5],
+      [0.75, 0.5, 0.375],
+    ] as const) {
+      const lutRgb = sampleCubeRedFastest(sr, sg, sb);
+      const directRgb = applyShotMatchToPixel(sr, sg, sb, bundle.record.transform);
+      expect(Math.abs(lutRgb[0] - directRgb[0])).toBeLessThan(1e-5);
+      expect(Math.abs(lutRgb[1] - directRgb[1])).toBeLessThan(1e-5);
+      expect(Math.abs(lutRgb[2] - directRgb[2])).toBeLessThan(1e-5);
+    }
+    for (const [sr, sg, sb] of [
+      [0.2, 0.35, 0.52],
+      [0.7, 0.55, 0.42],
+    ] as const) {
+      const lutRgb = sampleCubeRedFastest(sr, sg, sb);
+      const directRgb = applyShotMatchToPixel(sr, sg, sb, bundle.record.transform);
+      expect(Math.abs(lutRgb[0] - directRgb[0])).toBeLessThan(0.025);
+      expect(Math.abs(lutRgb[1] - directRgb[1])).toBeLessThan(0.025);
+      expect(Math.abs(lutRgb[2] - directRgb[2])).toBeLessThan(0.025);
+    }
+
+    // Tampered asset metadata fails integrity
+    const tamperedAssetSha = {
+      ...reopened,
+      assets: {
+        ...reopened.assets,
+        [bundle.assetRecord.id]: { ...bundle.assetRecord, sha256: '0'.repeat(64) },
+      },
+    };
+    expect(readShotMatchAssetFromProject(tamperedAssetSha, 'clip-shot-b')?.assetIntegrityOk).toBe(false);
+
+    // Tampered asset byte length fails integrity
+    const tamperedBytesLen = {
+      ...reopened,
+      assets: {
+        ...reopened.assets,
+        [bundle.assetRecord.id]: { ...bundle.assetRecord, bytes: bundle.assetRecord.bytes! + 1 },
+      },
+    };
+    expect(readShotMatchAssetFromProject(tamperedBytesLen, 'clip-shot-b')?.assetIntegrityOk).toBe(false);
+
+    // Real .cube byte tampering inside persisted project LUT payload fails SHA-256 verification
+    const existingStoredLuts = reopened.pluginData[SHOT_MATCH_LUT_PLUGIN_KEY] as Record<
+      string,
+      Record<string, JsonValue>
+    >;
+    const tamperedCubePayload = {
+      ...reopened,
+      pluginData: {
+        ...reopened.pluginData,
+        [SHOT_MATCH_LUT_PLUGIN_KEY]: {
+          ...existingStoredLuts,
+          [bundle.assetRecord.id]: {
+            ...existingStoredLuts[bundle.assetRecord.id]!,
+            cubeText: bundle.cubeText.replace('TITLE "', 'TITLE "Tampered '),
+          },
+        } as unknown as JsonValue,
+      },
+    };
+    expect(readShotMatchAssetFromProject(tamperedCubePayload, 'clip-shot-b')?.assetIntegrityOk).toBe(false);
+
+    // External cubeBytes tampering also fails verification
+    expect(
+      readShotMatchAssetFromProject(reopened, 'clip-shot-b', {
+        cubeBytes: bundle.cubeText.replace('LUT_3D_SIZE 9', 'LUT_3D_SIZE 8'),
+      })?.assetIntegrityOk,
+    ).toBe(false);
+
+    // Missing persisted .cube bytes fails closed
+    const missingCubePayload = {
+      ...reopened,
+      pluginData: {
+        ...reopened.pluginData,
+        [SHOT_MATCH_LUT_PLUGIN_KEY]: {},
+      },
+    };
+    expect(readShotMatchAssetFromProject(missingCubePayload, 'clip-shot-b')?.assetIntegrityOk).toBe(false);
+
+    // Grade tampering (disabled grade or changed LUT intensity) fails gradeMatches
+    const disabledGrade = {
+      ...reopened,
+      clipColorGrades: {
+        ...reopened.clipColorGrades,
+        'clip-shot-b': { ...bundle.record.grade, enabled: false },
+      },
+    };
+    expect(readShotMatchAssetFromProject(disabledGrade, 'clip-shot-b')?.gradeMatches).toBe(false);
+
+    const intensityTamperedGrade = {
+      ...reopened,
+      clipColorGrades: {
+        ...reopened.clipColorGrades,
+        'clip-shot-b': {
+          ...bundle.record.grade,
+          lut: { ...bundle.record.grade.lut!, intensity: 0.5 },
+        },
+      },
+    };
+    expect(readShotMatchAssetFromProject(intensityTamperedGrade, 'clip-shot-b')?.gradeMatches).toBe(false);
   });
 });

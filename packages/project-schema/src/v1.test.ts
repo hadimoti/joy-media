@@ -5,6 +5,8 @@ import { canonicalBindingKey } from './property-animation.js';
 import { rational } from './time.js';
 import { validateJoyProjectV1 } from './v1.js';
 import { DEFAULT_TEXT_STYLE_V1 } from './text-style.js';
+import { createDefaultEditableSceneDocument } from './scene-primitives.js';
+import { validateSceneClipV1 } from './scene-validators.js';
 
 function v0Fixture(): SpikeProject {
   return {
@@ -999,5 +1001,59 @@ describe('v1 visual object crop validation', () => {
       'left',
       'repair',
     );
+  });
+});
+
+describe('v1 SceneClipV1.take validation', () => {
+  it('fails closed when SceneClipV1 specifies take on an animation-less SceneDocumentV1', () => {
+    const base = migrateV0ToV1(v0Fixture()).project;
+    const staticScene = createDefaultEditableSceneDocument('static-scene');
+    expect(staticScene.animations).toBeUndefined();
+
+    const clipWithBogusTake = {
+      id: 'scene-clip-1',
+      sceneId: 'static-scene',
+      compositionId: base.rootCompositionId,
+      trackId: 'video-1',
+      startUs: 0,
+      durationUs: 1_000_000,
+      sourceInUs: 0,
+      take: { animationId: 'missing-take', loopDurationUs: 500_000 },
+    };
+
+    expect(
+      validateSceneClipV1(clipWithBogusTake, 'scene-clip-1', { 'static-scene': staticScene }),
+    ).toBe(false);
+
+    const diagnostics = validateJoyProjectV1({
+      ...base,
+      sceneDocuments: { 'static-scene': staticScene },
+      sceneClips: { 'scene-clip-1': clipWithBogusTake },
+    });
+    expect(
+      diagnostics.some(
+        (d) => d.code === 'PROJECT_SCHEMA_V1_SCENE_CLIPS' && d.path === 'sceneClips',
+      ),
+    ).toBe(true);
+
+    const clipWithoutTake = {
+      id: 'scene-clip-1',
+      sceneId: 'static-scene',
+      compositionId: base.rootCompositionId,
+      trackId: 'video-1',
+      startUs: 0,
+      durationUs: 1_000_000,
+      sourceInUs: 0,
+    };
+    expect(
+      validateSceneClipV1(clipWithoutTake, 'scene-clip-1', { 'static-scene': staticScene }),
+    ).toBe(true);
+    expect(
+      validateJoyProjectV1({
+        ...base,
+        sceneDocuments: { 'static-scene': staticScene },
+        sceneClips: { 'scene-clip-1': clipWithoutTake },
+      }),
+    ).toEqual([]);
   });
 });

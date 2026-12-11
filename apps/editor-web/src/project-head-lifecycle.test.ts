@@ -192,6 +192,52 @@ function lifecycle(
 }
 
 describe('DesktopProjectHeadLifecycle', () => {
+  it('checks the live draft against its confirmed revision without saving or advancing the witness', async () => {
+    const project = entry();
+    const initial = bundle(project, 'Initial');
+    const dirty = bundle(project, 'Draft');
+    const client = new FakeClient();
+    client.head = found(project.id, 'revision-1', initial);
+    const { controller, storage } = lifecycle(client);
+    await controller.open(project, () => initial);
+    const key = `${PROJECT_HEAD_BINDING_KEY_PREFIX}${project.id}`;
+    const witness = storage.getItem(key);
+    await expect(controller.matchesConfirmedDraft('revision-1', () => initial, () => true)).resolves.toBe(true);
+    await expect(controller.matchesConfirmedDraft('revision-2', () => initial, () => true)).resolves.toBe(false);
+    await expect(controller.matchesConfirmedDraft('revision-1', () => dirty, () => true)).resolves.toBe(false);
+    let live = initial;
+    const check = controller.matchesConfirmedDraft('revision-1', () => live, () => true);
+    live = dirty;
+    await expect(check).resolves.toBe(false);
+    expect(storage.getItem(key)).toBe(witness);
+    expect(client.saves).toHaveLength(0);
+  });
+
+  it('detects an external revision without changing the witness or dirty local bundle, then opens recovery', async () => {
+    const project = entry();
+    const initial = bundle(project, 'Initial');
+    const dirty = bundle(project, 'Draft');
+    const remote = bundle(project, 'Remote');
+    const client = new FakeClient();
+    client.head = found(project.id, 'revision-1', initial);
+    const { controller, storage } = lifecycle(client);
+    await controller.open(project, () => initial);
+    const key = `${PROJECT_HEAD_BINDING_KEY_PREFIX}${project.id}`;
+    const witness = storage.getItem(key);
+    expect(await controller.hasExternalRevision(() => true)).toBe(false);
+    client.head = found(project.id, 'revision-2', remote);
+    expect(await controller.hasExternalRevision(() => true)).toBe(true);
+    expect(storage.getItem(key)).toBe(witness);
+    expect(client.saves).toHaveLength(0);
+    await expect(controller.open(project, () => dirty)).resolves.toMatchObject({
+      kind: 'conflict',
+      headRevision: 'revision-2',
+      headBundle: remote,
+      localBundle: dirty,
+    });
+    expect(storage.getItem(key)).toBe(witness);
+  });
+
   it('promotes a missing head with explicit null CAS and stores only a bounded witness', async () => {
     const project = entry();
     const local = bundle(project, 'Initial');

@@ -1,12 +1,47 @@
 import { describe, expect, it } from 'vitest';
+import { renderOfflineAudio } from '@joy-media/audio-core';
 import {
   audioConfigForOccurrence,
   clipAudioAudibleBySolo,
+  createExportOccurrenceAudioConfigs,
   hasEligibleAudioClipSolo,
   hasEligibleClipSolo,
 } from './audio-solo-eligibility.js';
 
 describe('audio clip Solo eligibility', () => {
+  it('renders clip mute automation while retaining occurrence-specific track mute', () => {
+    const configs = createExportOccurrenceAudioConfigs();
+    const authored = { gain: 1, pan: -1, mute: true, solo: false };
+    const audibleTrack = configs.forOccurrence({ id: 'voice' }, authored);
+    const mutedTrack = configs.forOccurrence({ id: 'voice', isTrackMuted: true }, authored);
+    const render = (fallback: typeof authored) =>
+      renderOfflineAudio(
+        [
+          {
+            clipId: 'voice',
+            samples: new Float32Array(4).fill(1),
+            startUs: 0,
+            config: fallback,
+            effects: [],
+          },
+        ],
+        [],
+        {
+          sampleRate: 1_000_000,
+          channels: 2,
+          startUs: 0,
+          endUs: 4,
+          automation: {
+            blockSize: 2,
+            clipAt: (_id, timeUs, original) =>
+              configs.applyAutomation(original, { ...original, mute: timeUs < 2 }),
+          },
+        },
+      );
+    expect([...render(audibleTrack).channelData[0]!]).toEqual([0, 0, 1, 1]);
+    expect([...render(mutedTrack).channelData[0]!]).toEqual([0, 0, 0, 0]);
+  });
+
   it('ignores a soloed clip when every occurrence is track-muted', () => {
     expect(
       hasEligibleClipSolo([{ id: 'voice', isTrackMuted: true }], {

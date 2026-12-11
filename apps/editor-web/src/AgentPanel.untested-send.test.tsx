@@ -3,13 +3,34 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildEditorContext } from '@joy-media/agent-tools';
+import { DUAL_LENS_FLAG_KEY } from '@joy-media/project-schema';
 import { buildReferenceSpikeProject } from '@joy-media/test-fixtures';
-import { AgentPanel } from './AgentPanel.js';
-import { DEFAULT_AGENT_POLICY, type AgentPolicyPreferences } from './agent-policy-settings.js';
+import {
+  AgentPanel,
+  type ActiveAgentConnectionRoute,
+  type AgentPanelCommand,
+  type AgentPanelNativeApproval,
+} from './AgentPanel.js';
+import {
+  CLEAN_PROFILE_AGENT_POLICY,
+  DEFAULT_AGENT_POLICY,
+  type AgentPolicyPreferences,
+} from './agent-policy-settings.js';
+import {
+  createDesktopJoyCodeNativeApprovalHost,
+  type NativeApprovedProjectHeadPort,
+} from './desktop-joy-code-native-approval-host.js';
 import { EditorSession } from './editor-session.js';
+import { readCompleteEditorSessionBundle } from './editor-session-hydration.js';
 import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
-import type { JoyAgentEngineClient } from './joy-agent/engine-client.js';
+import type { JoyAgentEngineClient, JoyAgentRunHost } from './joy-agent/engine-client.js';
+import type { HostRpcHandlerContext, HostRpcMethod } from './joy-agent/host-rpc.js';
 import type { ByokSessionStatus } from './joy-agent/protocol.js';
+import type { JoyAgentGenerationToolAdapter } from './joy-agent/tool-bridge.js';
+import { AGENT_RUN_USAGE_LEDGER_KEY, type UsageLedgerEntry } from './joy-agent/transfer-controls.js';
+import type { ProjectCatalogEntry } from './project-catalog.js';
+import type { ProjectHeadReadResult } from './project-head-client.js';
+import type { ProjectWriterHandle, ProjectWriterStorage } from './project-writer.js';
 
 (
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -332,6 +353,666 @@ describe('AgentPanel: local-only privacy', () => {
     expect(container?.textContent).toContain('Recipes are paused');
     expect(assistantTexts().some((text) => text.includes('Local-only mode is enabled.'))).toBe(
       false,
+    );
+  });
+
+  it('wires full-auto-limited execution mode, TransferControlGuard telemetry, AgentRunUsageLedger, and mid-run Stop revocation (AI-01 R2 Defect 2)', async () => {
+    let release!: () => void;
+    const pendingResponse = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const startRun = vi.fn((request: { runId: string }) => {
+      const iterator = (async function* () {
+        await pendingResponse;
+        yield {
+          protocolVersion: 1,
+          runId: request.runId,
+          runEpoch: 1,
+          seq: 1,
+          at: '2026-12-10T00:00:00.000Z',
+          phase: 'completed',
+          result: { kind: 'answer', text: 'Late response after Stop button click' },
+        } as never;
+      })();
+      return Object.assign(iterator, { run: { runId: request.runId, epoch: 1 } });
+    });
+    const cancel = vi.fn(async () => undefined);
+    const client = {
+      getStatus: () => TOOL_LOOP,
+      getMediaCapabilities: () => undefined,
+      startRun,
+      cancel,
+    } as unknown as JoyAgentEngineClient;
+
+    const { session } = renderPanel(client, {
+      ...CLEAN_PROFILE_AGENT_POLICY,
+      privacyMode: 'ask-before-remote',
+    });
+    const composerSection = container?.querySelector<HTMLElement>('.joy-code-composer');
+    expect(composerSection?.dataset.agentExecutionMode).toBe('full-auto-limited');
+    expect(composerSection?.dataset.usageBillableJobs).toBe('0');
+    expect(composerSection?.dataset.transferRemoteBytes).toBe('0');
+
+    const before = {
+      revision: session.projectRevisionId,
+      timeline: JSON.stringify(session.timelineProject),
+      visual: JSON.stringify(session.visualProject),
+    };
+
+    typeText(PROMPT);
+    const sendButton = container?.querySelector<HTMLButtonElement>(
+      '.joy-code-footer .joy-code-input button.joy-code-send',
+    );
+    expect(sendButton).not.toBeNull();
+    expect({
+      value: composer().textarea.value,
+      disabled: sendButton?.disabled,
+      ariaLabel: sendButton?.getAttribute('aria-label'),
+      phase: composerSection?.dataset.agentPhase ?? null,
+      action: sendButton?.dataset.agentAction ?? null,
+    }).toEqual({
+      value: PROMPT,
+      disabled: false,
+      ariaLabel: 'Send message',
+      phase: null,
+      action: 'submit',
+    });
+    await act(async () => {
+      sendButton?.click();
+      await Promise.resolve();
+    });
+    expect(startRun).toHaveBeenCalledTimes(1);
+    const runId = startRun.mock.calls[0]![0].runId;
+
+    // Outbound excerpt telemetry was logged on run dispatch
+    expect(Number(composerSection?.dataset.transferRemoteBytes)).toBeGreaterThan(0);
+
+    // Click Stop mid-run -> revokes TransferControlGuard & AgentRunRevocationGuard immediately
+    const stopBtn = container?.querySelector<HTMLButtonElement>(
+      '.joy-code-footer .joy-code-input button.joy-code-send[data-agent-action="stop"]',
+    );
+    expect(stopBtn).not.toBeNull();
+    await act(async () => {
+      stopBtn?.click();
+      await Promise.resolve();
+    });
+    expect(cancel).toHaveBeenCalledWith(runId);
+
+    try {
+      await act(async () => {
+        release();
+        await pendingResponse;
+      });
+      expect(container?.textContent).not.toContain('Late response after Stop button click');
+      expect({
+        revision: session.projectRevisionId,
+        timeline: JSON.stringify(session.timelineProject),
+        visual: JSON.stringify(session.visualProject),
+      }).toEqual(before);
+    } finally {
+      await act(async () => {
+        release();
+        await pendingResponse;
+      });
+    }
+  });
+
+  it('classifies local loopback, OAuth subscription, and remote BYOK usage routes accurately with post-execution outcome reconciliation (AI-01 R3 Fix 3)', async () => {
+    const renderCustom = (options: {
+      readonly status: ByokSessionStatus;
+      readonly activeConnectionRoute?: ActiveAgentConnectionRoute;
+      readonly policy?: AgentPolicyPreferences;
+      readonly phase?: 'completed' | 'failed';
+    }) => {
+      const storage = memoryStorage();
+      const project = buildReferenceSpikeProject();
+      const session = new EditorSession(memoryStorage(), project, INITIAL_EDITOR_PROJECT);
+      const startRun = vi.fn((request: { runId: string }) => {
+        const iterator = (async function* () {
+          yield {
+            protocolVersion: 1,
+            runId: request.runId,
+            runEpoch: 1,
+            seq: 1,
+            at: '2026-12-10T00:00:00.000Z',
+            phase: options.phase ?? 'completed',
+            ...(options.phase === 'failed'
+              ? { errorCode: 'JOY_AGENT_PROVIDER_UNAVAILABLE' }
+              : { result: { kind: 'answer', text: 'Done.' } }),
+          } as never;
+        })();
+        return Object.assign(iterator, { run: { runId: request.runId, epoch: 1 } });
+      });
+      const client = {
+        getStatus: () => options.status,
+        getMediaCapabilities: () => undefined,
+        startRun,
+        cancel: vi.fn(async () => undefined),
+      } as unknown as JoyAgentEngineClient;
+
+      container = document.createElement('div');
+      document.body.append(container);
+      root = createRoot(container);
+      act(() => {
+        root?.render(
+          <AgentPanel
+            project={project}
+            selectedClipIds={[]}
+            playheadUs={0}
+            agentContext={buildEditorContext(project)}
+            onUndo={() => undefined}
+            session={session}
+            settings={options.policy ?? DEFAULT_AGENT_POLICY}
+            {...(options.activeConnectionRoute === undefined
+              ? {}
+              : { activeConnectionRoute: options.activeConnectionRoute })}
+            storage={storage as never}
+            joyAgentEngineClient={client}
+            creativeBriefOptedIn
+            creativeBriefRunner={() => new Promise(() => undefined)}
+          />,
+        );
+      });
+      return { storage };
+    };
+
+    const readLedger = (storage: ReturnType<typeof memoryStorage>): UsageLedgerEntry[] => {
+      const raw = storage.getItem(AGENT_RUN_USAGE_LEDGER_KEY);
+      return raw === null ? [] : (JSON.parse(raw) as UsageLedgerEntry[]);
+    };
+
+    const clickFooterSend = async () => {
+      const btn = container?.querySelector<HTMLButtonElement>(
+        '.joy-code-footer .joy-code-input button.joy-code-send',
+      );
+      expect(btn).not.toBeNull();
+      expect(btn?.disabled).toBe(false);
+      await act(async () => {
+        btn?.click();
+        await Promise.resolve();
+      });
+    };
+
+    // 1. Remote BYOK openai-compatible (succeeded) -> paid, billableJobs=1, remote bytes > 0
+    const remoteOk = renderCustom({
+      status: TOOL_LOOP,
+      activeConnectionRoute: {
+        connectionId: 'byok-openai',
+        category: 'api-key',
+        routeKind: 'api-key',
+        baseUrl: 'https://api.openai.com/v1',
+      },
+      phase: 'completed',
+    });
+    typeText(PROMPT);
+    await clickFooterSend();
+    await vi.waitFor(() => expect(readLedger(remoteOk.storage)).toHaveLength(1));
+    expect(readLedger(remoteOk.storage)[0]).toMatchObject({
+      routeKind: 'paid',
+      billable: true,
+      outcome: 'succeeded',
+    });
+    const comp1 = container?.querySelector<HTMLElement>('.joy-code-composer');
+    expect(comp1?.dataset.usageBillableJobs).toBe('1');
+    expect(Number(comp1?.dataset.transferRemoteBytes)).toBeGreaterThan(0);
+
+    // 2. Failed remote BYOK run -> outcome='failed' (never unconditionally recorded as 'succeeded')
+    act(() => root?.unmount());
+    container?.remove();
+    const remoteFail = renderCustom({
+      status: { provider: 'custom', modelId: 'custom-model', capability: 'tool-loop' },
+      activeConnectionRoute: {
+        connectionId: 'custom-remote',
+        category: 'api-key',
+        routeKind: 'api-key',
+        baseUrl: 'https://llm.vendor.example/v1',
+      },
+      phase: 'failed',
+    });
+    typeText(PROMPT);
+    await clickFooterSend();
+    await vi.waitFor(() => expect(readLedger(remoteFail.storage)).toHaveLength(1));
+    expect(readLedger(remoteFail.storage)[0]).toMatchObject({
+      routeKind: 'paid',
+      outcome: 'failed',
+    });
+
+    // 3. Loopback local endpoint -> local, billableJobs=0, remoteBytes=0
+    act(() => root?.unmount());
+    container?.remove();
+    const localRun = renderCustom({
+      status: TOOL_LOOP,
+      activeConnectionRoute: {
+        connectionId: 'local-ollama',
+        category: 'local-endpoint',
+        routeKind: 'local-loopback',
+        baseUrl: 'http://127.0.0.1:11434/v1',
+      },
+      phase: 'completed',
+    });
+    typeText(PROMPT);
+    await clickFooterSend();
+    await vi.waitFor(() => expect(readLedger(localRun.storage)).toHaveLength(1));
+    expect(readLedger(localRun.storage)[0]).toMatchObject({
+      routeKind: 'local',
+      billable: false,
+      outcome: 'succeeded',
+    });
+    const compLocal = container?.querySelector<HTMLElement>('.joy-code-composer');
+    expect(compLocal?.dataset.usageBillableJobs).toBe('0');
+    expect(compLocal?.dataset.transferRemoteBytes).toBe('0');
+
+    // 4. OAuth / subscription session -> subscription, billableJobs=0
+    act(() => root?.unmount());
+    container?.remove();
+    const oauthRun = renderCustom({
+      status: TOOL_LOOP,
+      activeConnectionRoute: {
+        connectionId: 'oauth-chatgpt',
+        category: 'subscription-oauth',
+        routeKind: 'oauth',
+        baseUrl: 'https://chatgpt.com/backend-api/codex',
+      },
+      phase: 'completed',
+    });
+    typeText(PROMPT);
+    await clickFooterSend();
+    await vi.waitFor(() => expect(readLedger(oauthRun.storage)).toHaveLength(1));
+    expect(readLedger(oauthRun.storage)[0]).toMatchObject({
+      routeKind: 'subscription',
+      billable: false,
+      outcome: 'succeeded',
+    });
+    expect(
+      container?.querySelector<HTMLElement>('.joy-code-composer')?.dataset.usageBillableJobs,
+    ).toBe('0');
+  });
+
+  it('auto-applies eligible reversible proposals under full-auto-limited in Browser and Desktop nativeApprovalRequired modes, and aborts Stop during async Desktop coordinator yield (AI-01 R3 Fix 2)', async () => {
+    const stageProposalRun = (
+      titleContent: string,
+      requestHolder?: { readonly onRun?: (runId: string) => void },
+    ) =>
+      vi.fn((request: { runId: string }, host?: JoyAgentRunHost) => {
+        requestHolder?.onRun?.(request.runId);
+        const iterator = (async function* () {
+          await Promise.resolve();
+          const validate = host?.methods.validate_proposal as
+            | HostRpcMethod<Record<string, unknown>, Record<string, unknown>>
+            | undefined;
+          if (validate === undefined) throw new Error('validate_proposal missing');
+          const rpcContext: HostRpcHandlerContext = {
+            run: { runId: request.runId, epoch: 1 },
+            requestId: 'proposal-rpc-1',
+            signal: new AbortController().signal,
+            deadlineAt: Number.MAX_SAFE_INTEGER,
+          };
+          const parsedProposal = validate.parseArgs({
+            summary: 'Insert clean title',
+            operations: [
+              {
+                id: 'title-op',
+                dependsOn: [],
+                kind: 'text.insertTemplate',
+                templateId: 'clean-title',
+                content: titleContent,
+                startUs: 0,
+                durationUs: 1_000_000,
+                placementPreset: 'center',
+              },
+            ],
+          });
+          const prepared = await validate.execute(parsedProposal, rpcContext);
+          yield {
+            protocolVersion: 1,
+            runId: request.runId,
+            runEpoch: 1,
+            seq: 1,
+            at: '2026-12-10T00:00:00.000Z',
+            phase: 'previewing',
+            proposal: prepared,
+          } as never;
+          yield {
+            protocolVersion: 1,
+            runId: request.runId,
+            runEpoch: 1,
+            seq: 2,
+            at: '2026-12-10T00:00:01.000Z',
+            phase: 'awaiting-approval',
+          } as never;
+        })();
+        return Object.assign(iterator, { run: { runId: request.runId, epoch: 1 } });
+      });
+
+    // 1. Browser auto-apply under full-auto-limited (CLEAN_PROFILE_AGENT_POLICY)
+    const browserStorage = memoryStorage();
+    const browserSessionStorage = memoryStorage();
+    browserSessionStorage.setItem(DUAL_LENS_FLAG_KEY, 'on');
+    const browserProject = buildReferenceSpikeProject();
+    const browserSession = new EditorSession(
+      browserSessionStorage,
+      browserProject,
+      INITIAL_EDITOR_PROJECT,
+    );
+    const initialRev = browserSession.projectRevisionId;
+    const browserClient = {
+      getStatus: () => TOOL_LOOP,
+      getMediaCapabilities: () => undefined,
+      startRun: stageProposalRun('Auto Title Browser'),
+      cancel: vi.fn(async () => undefined),
+    } as unknown as JoyAgentEngineClient;
+
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    act(() => {
+      root?.render(
+        <AgentPanel
+          project={browserProject}
+          selectedClipIds={[]}
+          playheadUs={0}
+          agentContext={buildEditorContext(browserProject)}
+          onUndo={() => undefined}
+          session={browserSession}
+          settings={{ ...CLEAN_PROFILE_AGENT_POLICY, privacyMode: 'ask-before-remote' }}
+          storage={browserStorage as never}
+          joyAgentEngineClient={browserClient}
+          creativeBriefOptedIn
+          creativeBriefRunner={() => new Promise(() => undefined)}
+        />,
+      );
+    });
+    typeText('Add a clean title');
+    const browserSend = container.querySelector<HTMLButtonElement>(
+      '.joy-code-footer .joy-code-input button.joy-code-send',
+    );
+    await act(async () => {
+      browserSend?.click();
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+    await vi.waitFor(() => expect(browserSession.projectRevisionId).not.toBe(initialRev));
+    expect(JSON.stringify(browserSession.visualProject)).toContain('Auto Title Browser');
+
+    // 2. Desktop nativeApprovalRequired: Stop issued during async coordinator import yield aborts before host.submit
+    act(() => root?.unmount());
+    container.remove();
+
+    const makeNativeHarness = () => {
+      const storage = memoryStorage();
+      storage.setItem(DUAL_LENS_FLAG_KEY, 'on');
+      const timeline = buildReferenceSpikeProject();
+      const visual = { ...INITIAL_EDITOR_PROJECT, id: `${timeline.id}-visual` };
+      const session = new EditorSession(storage, timeline, visual);
+      const entry: ProjectCatalogEntry = {
+        id: 'catalog-native-ai01',
+        title: 'AI01 Native Project',
+        createdAt: '2026-12-10T00:00:00.000Z',
+        updatedAt: '2026-12-10T00:00:00.000Z',
+        timelineProjectId: timeline.id,
+        visualProjectId: visual.id,
+      };
+      const writer = {
+        fence: 1,
+        assertActive: () => undefined,
+        guardStorage: (v: ProjectWriterStorage) => v,
+        release: async () => undefined,
+      } as unknown as ProjectWriterHandle;
+      const initialBundle = readCompleteEditorSessionBundle(session);
+      if (initialBundle === undefined) throw new Error('Expected bundle');
+      let head: ProjectHeadReadResult = {
+        kind: 'found',
+        projectId: entry.id,
+        revision: 'native-rev-0',
+        bundle: initialBundle,
+      };
+      const submitSpy = vi.fn(
+        async (
+          req: Parameters<NativeApprovedProjectHeadPort['submit']>[0],
+          canDispatch: () => boolean,
+        ) => {
+          if (!canDispatch()) return { kind: 'cancelled' } as const;
+          head = {
+            kind: 'found',
+            projectId: req.projectId,
+            revision: 'native-rev-1',
+            bundle: req.bundle,
+          };
+          return {
+            kind: 'saved',
+            receipt: {
+              projectId: req.projectId,
+              baseRevision: req.expectedRevision,
+              resultingRevision: 'native-rev-1',
+            },
+          } as const;
+        },
+      );
+      const port: NativeApprovedProjectHeadPort = {
+        get: vi.fn(async () => head),
+        submit: submitSpy,
+        reconcile: vi.fn(async () => ({ kind: 'none' as const })),
+      };
+      const host = createDesktopJoyCodeNativeApprovalHost({ native: port, entry, session, writer });
+      const acceptProjectedHead = vi.fn(async () => true);
+      const nativeApproval: AgentPanelNativeApproval = {
+        host,
+        catalogProjectId: entry.id,
+        observedRevision: 'native-rev-0',
+        beginApprovedWrite: () => () => undefined,
+        acceptProjectedHead,
+      };
+      return { storage, timeline, session, nativeApproval, submitSpy, acceptProjectedHead };
+    };
+
+    const nativeStopHarness = makeNativeHarness();
+    let capturedRunId = '';
+    const nativeStopClient = {
+      getStatus: () => TOOL_LOOP,
+      getMediaCapabilities: () => undefined,
+      startRun: stageProposalRun('Aborted Native Title', {
+        onRun: (id) => {
+          capturedRunId = id;
+        },
+      }),
+      cancel: vi.fn(async () => undefined),
+    } as unknown as JoyAgentEngineClient;
+
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    const renderNativeStop = (command?: AgentPanelCommand) =>
+      act(() => {
+        root?.render(
+          <AgentPanel
+            project={nativeStopHarness.timeline}
+            selectedClipIds={[]}
+            playheadUs={0}
+            agentContext={buildEditorContext(nativeStopHarness.timeline)}
+            onUndo={() => undefined}
+            session={nativeStopHarness.session}
+            settings={DEFAULT_AGENT_POLICY}
+            {...(command === undefined ? {} : { command })}
+            storage={nativeStopHarness.storage as never}
+            joyAgentEngineClient={nativeStopClient}
+            nativeApprovalRequired
+            nativeApproval={nativeStopHarness.nativeApproval}
+            creativeBriefOptedIn
+            creativeBriefRunner={() => new Promise(() => undefined)}
+          />,
+        );
+      });
+    renderNativeStop();
+
+    typeText('Add title then stop');
+    const nativeSend1 = container.querySelector<HTMLButtonElement>(
+      '.joy-code-footer .joy-code-input button.joy-code-send',
+    );
+    await act(async () => {
+      nativeSend1?.click();
+      await Promise.resolve();
+    });
+    const approveBtn = await vi.waitFor(() => {
+      const btn = [...container!.querySelectorAll<HTMLButtonElement>('button')].find(
+        (b) => b.textContent?.includes('Approve & apply') && !b.disabled,
+      );
+      if (btn === undefined) throw new Error('Waiting for native Approve & apply');
+      return btn;
+    });
+
+    await act(async () => {
+      // Trigger apply (starts async coordinator import), then immediately issue Stop before import resolves
+      approveBtn.click();
+      renderNativeStop({ serial: 1, type: 'stop', runId: capturedRunId });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(nativeStopHarness.submitSpy).not.toHaveBeenCalled();
+    expect(nativeStopHarness.acceptProjectedHead).not.toHaveBeenCalled();
+
+    // 3. Desktop nativeApprovalRequired clean auto-apply under full-auto-limited
+    act(() => root?.unmount());
+    container.remove();
+    const nativeAutoHarness = makeNativeHarness();
+    const nativeAutoClient = {
+      getStatus: () => TOOL_LOOP,
+      getMediaCapabilities: () => undefined,
+      startRun: stageProposalRun('Native Auto Title'),
+      cancel: vi.fn(async () => undefined),
+    } as unknown as JoyAgentEngineClient;
+
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    act(() => {
+      root?.render(
+        <AgentPanel
+          project={nativeAutoHarness.timeline}
+          selectedClipIds={[]}
+          playheadUs={0}
+          agentContext={buildEditorContext(nativeAutoHarness.timeline)}
+          onUndo={() => undefined}
+          session={nativeAutoHarness.session}
+          settings={{ ...CLEAN_PROFILE_AGENT_POLICY, privacyMode: 'ask-before-remote' }}
+          storage={nativeAutoHarness.storage as never}
+          joyAgentEngineClient={nativeAutoClient}
+          nativeApprovalRequired
+          nativeApproval={nativeAutoHarness.nativeApproval}
+          creativeBriefOptedIn
+          creativeBriefRunner={() => new Promise(() => undefined)}
+        />,
+      );
+    });
+    typeText('Add auto native title');
+    const nativeSend2 = container.querySelector<HTMLButtonElement>(
+      '.joy-code-footer .joy-code-input button.joy-code-send',
+    );
+    await act(async () => {
+      nativeSend2?.click();
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => expect(nativeAutoHarness.submitSpy).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(nativeAutoHarness.acceptProjectedHead).toHaveBeenCalledTimes(1));
+  });
+
+  it('fails closed in allowGeneration after transfer consent or run revocation (CONSENT_REVOKED) with 0 adapter calls and 0 billable jobs (AI-01 R3 Fix 1)', async () => {
+    const adapter: JoyAgentGenerationToolAdapter = {
+      enqueue: vi.fn(() => 'gen-revoked-req-1'),
+      start: vi.fn(async () => 'job-should-not-start'),
+      awaitJob: vi.fn(async () => ({
+        jobId: 'job-1',
+        kind: 'image' as const,
+        status: 'completed' as const,
+      })),
+      attach: vi.fn(async () => ({ assetId: 'asset-gen', placed: false })),
+      canAttachCompletedJob: vi.fn(async () => true),
+      requestApproval: vi.fn(async () => false),
+    };
+    const startRun = vi.fn((request: { runId: string }, host?: JoyAgentRunHost) => {
+      const iterator = (async function* () {
+        await Promise.resolve();
+        const gen = host?.methods.generate_media as
+          | HostRpcMethod<Record<string, unknown>, Record<string, unknown>>
+          | undefined;
+        if (gen === undefined) throw new Error('generate_media missing');
+        const rpcContext: HostRpcHandlerContext = {
+          run: { runId: request.runId, epoch: 1 },
+          requestId: 'gen-rpc-1',
+          signal: new AbortController().signal,
+          deadlineAt: Number.MAX_SAFE_INTEGER,
+        };
+        const enqueued = await gen.execute(
+          { kind: 'image', prompt: 'sunrise over calm sea', aspect: '16:9' },
+          rpcContext,
+        );
+        yield {
+          protocolVersion: 1,
+          runId: request.runId,
+          runEpoch: 1,
+          seq: 1,
+          at: '2026-12-10T00:00:00.000Z',
+          phase: 'completed',
+          result: { kind: 'generation', requestId: enqueued.requestId, mediaKind: 'image' },
+        } as never;
+      })();
+      return Object.assign(iterator, { run: { runId: request.runId, epoch: 1 } });
+    });
+    const client = {
+      getStatus: () => ({ provider: 'openrouter', modelId: 'flux-model', capability: 'tool-loop' }),
+      getMediaCapabilities: () => undefined,
+      startRun,
+      cancel: vi.fn(async () => undefined),
+    } as unknown as JoyAgentEngineClient;
+
+    const project = buildReferenceSpikeProject();
+    const session = new EditorSession(memoryStorage(), project, INITIAL_EDITOR_PROJECT);
+    const storage = memoryStorage();
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    const renderPanelGen = (policy: AgentPolicyPreferences) =>
+      act(() => {
+        root?.render(
+          <AgentPanel
+            project={project}
+            selectedClipIds={[]}
+            playheadUs={0}
+            agentContext={buildEditorContext(project)}
+            onUndo={() => undefined}
+            session={session}
+            settings={policy}
+            storage={storage as never}
+            joyAgentEngineClient={client}
+            generationAdapter={adapter as never}
+            creativeBriefOptedIn
+            creativeBriefRunner={() => new Promise(() => undefined)}
+          />,
+        );
+      });
+    renderPanelGen(DEFAULT_AGENT_POLICY);
+
+    typeText('Create a picture of sunrise over calm sea');
+    const sendBtn = container.querySelector<HTMLButtonElement>(
+      '.joy-code-footer .joy-code-input button.joy-code-send',
+    );
+    await act(async () => {
+      sendBtn?.click();
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => expect(container?.textContent).toContain('Generation Cost Card'));
+
+    // Tighten to local-only then loosen back to ask-before-remote: revokes both run & TransferControlGuard
+    renderPanelGen({ ...DEFAULT_AGENT_POLICY, privacyMode: 'local-only' });
+    renderPanelGen(DEFAULT_AGENT_POLICY);
+
+    const allowBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Allow generation"]');
+    expect(allowBtn).not.toBeNull();
+    await act(async () => {
+      allowBtn?.click();
+      await Promise.resolve();
+    });
+
+    expect(adapter.start).not.toHaveBeenCalled();
+    expect(container.textContent).toContain(
+      'Transfer consent or privacy policy blocked this generation request.',
     );
   });
 });

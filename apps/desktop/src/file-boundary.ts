@@ -100,7 +100,7 @@ export function createFileBoundary(
       if (!isSafeLocalPathSyntax(path)) throw new Error('Selection must be an absolute local path');
       const id = tokenFactory();
       approved.add(id);
-      return { kind: 'local-file', id, displayName: basename(displayName).slice(0, 255) };
+      return { kind: 'local-file', id, displayName: sanitizeDisplayName(displayName) };
     },
     revoke(ref) {
       approved.delete(ref.id);
@@ -114,4 +114,28 @@ export function createFileBoundary(
 }
 function basename(value: string): string {
   return value.split(/[\\/]/).pop() || 'selected-file';
+}
+
+function stripControlChars(value: string): string {
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code > 0x1f && code !== 0x7f) out += value[i];
+  }
+  return out;
+}
+
+function sanitizeDisplayName(value: string): string {
+  const cleaned = stripControlChars(value.normalize('NFC'));
+  const base = basename(cleaned);
+  if (base === '' || base === '.' || base === '..') return 'selected-file';
+  return sliceUtf16Safe(base, 255) || 'selected-file';
+}
+
+function sliceUtf16Safe(value: string, maxUnits: number): string {
+  if (value.length <= maxUnits) return value;
+  const end = maxUnits;
+  const last = value.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) return value.slice(0, end - 1);
+  return value.slice(0, end);
 }

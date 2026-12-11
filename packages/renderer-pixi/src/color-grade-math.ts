@@ -184,7 +184,7 @@ export function applyColorGradeV2(
     number,
     number,
   ];
-  if (cubeLut !== undefined && lut?.assetId !== undefined) {
+  if (cubeLut !== undefined && (lut?.assetId !== undefined || !!lut?.sha256)) {
     const sampled = sampleCubeLut(cubeLut, ...rgb);
     rgb = rgb.map((value, channel) => value + (sampled[channel]! - value) * intensity) as [
       number,

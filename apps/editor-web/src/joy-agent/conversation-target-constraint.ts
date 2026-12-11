@@ -58,10 +58,14 @@ function directTargetsForOperation(operation: JoyCodePlanOperationV1): readonly 
       return [operation.outgoingClipId, operation.incomingClipId];
     case 'transition.remove':
       return [operation.transitionId];
+    case 'scene.placeScene':
+      return [operation.sceneId];
     // Existing title/object target constraints must not be broadened by a
-    // global caption setting or by creating a different text object.
+    // global caption setting or by creating a different text/scene object.
     case 'caption.setBurnIn':
     case 'text.insertTemplate':
+    case 'scene.importAndPlace':
+    case 'scene.placePreset':
       return [];
   }
 }

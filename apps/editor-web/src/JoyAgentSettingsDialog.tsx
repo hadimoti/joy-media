@@ -72,6 +72,7 @@ import {
   requireCustomEndpointAcknowledgement,
 } from './custom-endpoint-acknowledgement.js';
 import { ProviderSignInPanel } from './ProviderSignInPanel.js';
+import { useDialogConnectionsHub } from './ProviderSignInPanel.hub.js';
 import {
   allowedToolsTag,
   budgetTag,
@@ -1036,6 +1037,44 @@ export function JoyAgentSettingsDialog({
     }
   };
 
+  const signOutHubConnection = async (connectionId: string): Promise<void> => {
+    const target = profiles.find((p) => p.id === connectionId);
+    if (target === undefined || !isDesktopHost() || profileActionId !== undefined) return;
+    if (target.provider === 'chatgpt') {
+      await signOutChatGptProfile(target);
+      return;
+    }
+    setProfileActionId(target.id);
+    setConnectionNotice(undefined);
+    try {
+      await signOutDesktopProviderProfile(target.id);
+      await loadProfiles();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : SETTINGS_MESSAGES.signOutFailed;
+      setConnectionNotice({ kind: 'error', message });
+      onNotice?.(message, 'error');
+    } finally {
+      setProfileActionId(undefined);
+    }
+  };
+
+  const deleteHubConnection = async (connectionId: string): Promise<void> => {
+    const target = profiles.find((p) => p.id === connectionId);
+    if (target === undefined || !isDesktopHost()) return;
+    await removeProfile(target);
+  };
+
+  const connectionsHub = useDialogConnectionsHub({
+    policy,
+    profiles,
+    xaiSignIn,
+    activeModelId: modelId,
+    onConnectProfile: connectSavedProfile,
+    onModelSelected: setModelId,
+    onLogoutProfile: signOutHubConnection,
+    onDeleteProfile: deleteHubConnection,
+  });
+
   const canProbeMediaCapabilities =
     connectionStatus?.capability === 'tool-loop' || connectionStatus?.capability === 'plan-only';
 
@@ -1355,20 +1394,6 @@ export function JoyAgentSettingsDialog({
 
                     {openAccordions['models-endpoint'] && (
                       <div className="joy-accordion-content">
-                        <ProviderSignInPanel
-                          onSignedIn={() => void loadProfiles()}
-                          onSaved={() => void loadProfiles()}
-                          xaiSignIn={xaiSignIn}
-                          signedInProviderIds={profiles
-                            .filter(
-                              (p) =>
-                                p.provider !== 'xai' &&
-                                (p.state ?? 'active') === 'active' &&
-                                isSignInProfile(p),
-                            )
-                            .map((p) => p.provider)}
-                        />
-
                         {/* Your own API key: the add form. */}
                         <section className="joy-own-key" aria-label={SETTINGS_MODELS.presetTitle}>
                           <div className="joy-own-key-head">
@@ -1634,6 +1659,21 @@ export function JoyAgentSettingsDialog({
                             </button>
                           </div>
                         </section>
+
+                        <ProviderSignInPanel
+                          onSignedIn={() => void loadProfiles()}
+                          onSaved={() => void loadProfiles()}
+                          xaiSignIn={xaiSignIn}
+                          connectionsHub={connectionsHub}
+                          signedInProviderIds={profiles
+                            .filter(
+                              (p) =>
+                                p.provider !== 'xai' &&
+                                (p.state ?? 'active') === 'active' &&
+                                isSignInProfile(p),
+                            )
+                            .map((p) => p.provider)}
+                        />
                       </div>
                     )}
                   </div>

@@ -36,6 +36,31 @@ describe('canvas reframe confirmation', () => {
 });
 
 describe('reframeProjectClips', () => {
+  it('reframes root universal timeline bindings once and leaves nested objects alone', () => {
+    const base = projectWithClips({ clip: 'picture', nested: 'nested-picture' }, {
+      picture: visualObject('picture', { x: 0, y: 0, scaleX: 12, scaleY: 12 }),
+      direct: visualObject('direct', { x: 0, y: 0 }),
+      'nested-picture': visualObject('nested-picture', { x: 0, y: 0 }),
+    });
+    const project: JoyProjectV1 = { ...base, compositions: { ...base.compositions, root: {
+      ...base.compositions.root!, width: 1920, height: 1080, tracks: [],
+    } }, universalTimeline: { schemaVersion: 1, items: [
+      { id: 'clip', compositionId: 'root', trackId: 'v', elementKind: 'video', startUs: 0,
+        durationUs: 1_000_000, source: { kind: 'asset', id: 'asset' }, withinTrackOrder: 0 },
+      { id: 'direct-item', compositionId: 'root', trackId: 'v', elementKind: 'image', startUs: 0,
+        durationUs: 1_000_000, source: { kind: 'object', id: 'direct' }, withinTrackOrder: 1 },
+      { id: 'picture-item', compositionId: 'root', trackId: 'v', elementKind: 'image', startUs: 0,
+        durationUs: 1_000_000, source: { kind: 'object', id: 'picture' }, withinTrackOrder: 2 },
+      { id: 'nested', compositionId: 'nested', trackId: 'v', elementKind: 'video', startUs: 0,
+        durationUs: 1_000_000, source: { kind: 'asset', id: 'nested-asset' }, withinTrackOrder: 0 },
+    ] } };
+    const result = reframeProjectClips(project, { width: 1080, height: 1920 }, 'fill');
+    expect(result.visualObjects.picture!.transform.x).toBeCloseTo(-1166.6666667);
+    expect(result.visualObjects.picture!.transform.scaleX).toBeCloseTo(21.3333333);
+    expect(result.visualObjects.direct!.transform.scaleX).toBeCloseTo(1920 / 1080);
+    expect(result.visualObjects['nested-picture']).toEqual(project.visualObjects['nested-picture']);
+    expect(project.visualObjects.picture!.transform.scaleX).toBe(12);
+  });
   it('reframes a 9:16 clip with an offset, rotation, and crop into a square', () => {
     const project = projectWithClips(
       { 'reframe-clip': 'picture' },

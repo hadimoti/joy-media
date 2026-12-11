@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { BigIntStats } from 'node:fs';
-import type { FileHandle } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile, type FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -13,6 +13,11 @@ import {
 import type { LocalOriginalWriter } from './local-originals.js';
 import type { LocalAssetRegistration } from '../store/local-assets.js';
 import type { FolderRecoveryBegin, FolderRecoveryRequest } from '../store/project-folder-recovery.js';
+import {
+  createAssetLibrary,
+  createAssetLibraryCatalogWitnesses,
+  type AssetLibraryRootBinding,
+} from '../store/asset-library.js';
 
 const DROP_ROOT = path.join(tmpdir(), 'joy-dropped-media-test');
 
@@ -37,6 +42,7 @@ interface TestFileSystem {
     }>;
   }>;
   readonly stat: (filePath: string) => Promise<BigIntStats>;
+  readonly lstat?: (filePath: string) => Promise<BigIntStats>;
   readonly realpathNative: (filePath: string) => Promise<string>;
 }
 
@@ -45,6 +51,8 @@ function makeHarness(
     readonly onProgress?: (ticketId: string, stage: string) => void;
     readonly onFinished?: (assetId: string) => void;
     readonly libraryError?: string;
+    readonly onLibraryAdd?: (id: string, onNewEntry?: (root: AssetLibraryRootBinding) => void) => Promise<{ ok: true } | { ok: false; error: string }>;
+    readonly onLibraryRemove?: (id: string, root?: string | AssetLibraryRootBinding) => Promise<{ removed: boolean }>;
     readonly fileSystem?: TestFileSystem;
     readonly afterOpen?: (filePath: string, files: Map<string, FakeFileInfo>) => void;
     readonly beforeOpen?: (filePath: string, files: Map<string, FakeFileInfo>) => void;
@@ -212,13 +220,14 @@ function makeHarness(
     originals,
     fileSystem,
     library: {
-      addAsset: async (assetId: string) => {
+      addAsset: async (assetId: string, onNewEntry?: (root: AssetLibraryRootBinding) => void) => {
         libraryAddedAssetIds.push(assetId);
+        if (options.onLibraryAdd !== undefined) return options.onLibraryAdd(assetId, onNewEntry);
         return options.libraryError === undefined
           ? { ok: true as const }
           : { ok: false as const, error: options.libraryError };
       },
-      removeEntry: async () => ({ removed: true }),
+      removeEntry: options.onLibraryRemove ?? (async () => ({ removed: true })),
       removeInternalAsset: async () => ({ removed: false }),
       removeInternalEntries: async () => undefined,
     },
@@ -254,6 +263,7 @@ function makeHarness(
     abortedAssetIds,
     libraryAddedAssetIds,
     originals,
+    ticketRegistry,
     service,
   };
 }
@@ -287,6 +297,50 @@ describe.skipIf(process.platform !== 'win32')('dropped media import', () => {
     return {projectId:'native',expectedRevision:revision,request};
   }
 
+  it('streams a witnessed large catalog original only into its bound project folder', async () => {
+    const base = await mkdtemp(path.join(tmpdir(), 'joy-library-stream-'));
+    const root = path.join(base, 'library');
+    try {
+      await mkdir(path.join(root, 'video'), { recursive: true });
+      const bytes = Buffer.alloc(33 * 1024 * 1024 + 1, 7);
+      const sha256 = createHash('sha256').update(bytes).digest('hex');
+      const id = `joylib-${sha256}`;
+      await writeFile(path.join(root, 'catalog.json'), JSON.stringify({ assets: [{
+        id,
+        kind: 'video',
+        sha256,
+        bytes: bytes.length,
+        displayName: 'large.mp4',
+        descriptor: { mimeType: 'video/mp4' },
+      }] }));
+      const source = path.join(root, 'video', id);
+      await writeFile(source, bytes);
+
+      const witnesses = createAssetLibraryCatalogWitnesses(() => [root]);
+      const token = await witnesses.finishRead(await witnesses.beginRead(root));
+      const binding = witnesses.resolve(token)!;
+      const harness = makeHarness();
+      harness.files.set(source, { kind: 'file', bytes });
+      const ticket = await harness.service.prepareLibraryFolderSource(binding, id, 'native');
+
+      expect(JSON.stringify(ticket)).not.toContain(root);
+      expect(() => harness.ticketRegistry.resolvePath(ticket)).toThrow();
+      expect(await harness.service.importTicket(ticket.id)).toMatchObject({ ok: false });
+      expect(await harness.service.importTicket(ticket.id, {}, { ...folderTarget(), projectId: 'other' }))
+        .toMatchObject({ ok: false });
+
+      const target = folderTarget();
+      expect(await harness.service.importTicket(ticket.id, { durationUs: 1_000 }, target)).toMatchObject({
+        ok: true,
+        data: { kind: 'video', sha256, bytes: bytes.length, folderRevision: 'r1' },
+      });
+      expect(target.request.mock.calls.at(-1)?.[0].action).toBe('finish');
+      expect(harness.originals.beginOriginalUpload).not.toHaveBeenCalled();
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  });
+
   it('folder-ticket imports direct files and immediate directory children without shared storage',async()=>{
     const harness=makeHarness();
     const direct=dropPath('clip.wav'),directory=dropPath('folder'),child=dropPath('folder','child.wav');
@@ -315,9 +369,9 @@ describe.skipIf(process.platform !== 'win32')('dropped media import', () => {
   });
 
   it('folder-ticket cancellation during staging aborts only private upload',async()=>{
-    let service:DroppedMediaImportService|undefined;
+
     const harness=makeHarness({onProgress:(id,stage)=>{if(stage==='store')void service?.cancel(id);}});
-    service=harness.service;
+    const service=harness.service;
     harness.files.set(dropPath('clip.wav'),{kind:'file',bytes:new Uint8Array([1,2,3,4])});
     const batch=await service.prepareDroppedPaths([{path:dropPath('clip.wav'),name:'clip.wav'}]);
     const target=folderTarget();
@@ -339,11 +393,11 @@ describe.skipIf(process.platform !== 'win32')('dropped media import', () => {
   });
 
   it('folder-ticket project close cancels hashing before worker admission only for the selected project',async()=>{
-    let service:DroppedMediaImportService|undefined;
+
     const harness=makeHarness({onProgress:(_id,stage)=>{
       if(stage==='hash'){service?.cancelFolderImports('other');service?.cancelFolderImports('native');}
     }});
-    service=harness.service;
+    const service=harness.service;
     const input=dropPath('clip.wav');
     harness.files.set(input,{kind:'file',bytes:new Uint8Array([1,2,3,4])});
     const batch=await service.prepareDroppedPaths([{path:input,name:'clip.wav'}]);
@@ -407,6 +461,23 @@ describe.skipIf(process.platform !== 'win32')('dropped media import', () => {
     expect(result.tickets[0]).toMatchObject({ displayName: 'clip.mp4', mediaKind: 'video' });
     expect(result.skippedMessage).toBe('2 files were skipped: notes.docx, data.zip');
     expect(JSON.stringify(result)).not.toContain(dropPath());
+  });
+
+  it('classifies selected paths rather than display names and skips prototype-named extensions', async () => {
+    const harness = makeHarness();
+    for (const name of ['یادداشت.txt', 'invalid.constructor', 'عکس.PNG']) {
+      harness.files.set(dropPath(name), { kind: 'file', bytes: new Uint8Array([1]) });
+    }
+    const batch = await harness.service.prepareDroppedPaths([
+      { path: dropPath('یادداشت.txt'), name: 'pretend.mp4' },
+      { path: dropPath('invalid.constructor'), name: 'invalid.constructor' },
+      { path: dropPath('عکس.PNG'), name: 'alias.mp3' },
+    ]);
+
+    expect(batch.tickets).toHaveLength(1);
+    expect(batch.tickets[0]).toMatchObject({ displayName: 'alias.mp3', mimeType: 'image/png', mediaKind: 'image', sourceIndex: 2 });
+    expect(batch.skippedMessage).toContain('pretend.mp4');
+    expect(batch.skippedMessage).toContain('invalid.constructor');
   });
 
   it('does not import a ticket id that the main process did not mint', async () => {
@@ -663,7 +734,10 @@ describe.skipIf(process.platform !== 'win32')('dropped media import', () => {
 
     const result = await harness.service.importTicket(batch.tickets[0]!.id);
 
-    expect(result).toEqual({ ok: false, error: 'The asset library could not be updated' });
+    expect(result).toEqual({
+      ok: false,
+      error: 'The asset library update could not be confirmed; an asset registration or library entry may remain',
+    });
     expect(JSON.stringify(result)).not.toContain('C:\\private');
   });
 
@@ -787,11 +861,18 @@ describe.skipIf(process.platform !== 'win32')('dropped media import', () => {
 
   it('cancels after finishing the original but before writing the library catalogue', async () => {
     const serviceRef: { current?: DroppedMediaImportService } = {};
+    const remove = vi.fn(async () => ({ removed: true }));
+    let reusedRegistration: LocalAssetRegistration | undefined;
+    const assetsRef: { current?: { get(id: string): LocalAssetRegistration | undefined } } = {};
     const harness = makeHarness({
-      onFinished: () => {
+      onFinished: (assetId) => {
+        // An independent writer may already have reused this registration.
+        reusedRegistration = assetsRef.current?.get(assetId);
         void serviceRef.current?.cancel('ticket-1');
       },
+      onLibraryRemove: remove,
     });
+    assetsRef.current = harness.assets;
     serviceRef.current = harness.service;
     harness.files.set(dropPath('clip.mp4'), { kind: 'file', bytes: new Uint8Array([4, 5, 6]) });
     const batch = await harness.service.prepareDroppedPaths([
@@ -800,10 +881,224 @@ describe.skipIf(process.platform !== 'win32')('dropped media import', () => {
 
     const result = await harness.service.importTicket(batch.tickets[0]!.id);
 
-    expect(result).toEqual({ ok: false, error: 'Import cancelled' });
+    expect(result).toEqual({
+      ok: false,
+      error: 'Import cancelled; an asset registration may remain',
+    });
     expect(harness.libraryAddedAssetIds).toEqual([]);
+    expect(remove).not.toHaveBeenCalled();
     expect(harness.abortedAssetIds).toHaveLength(1);
-    expect(harness.assets.size).toBe(0);
+    expect(reusedRegistration).toBeDefined();
+    expect(harness.assets.get(harness.storedAssetIds[0]!)).toBe(reusedRegistration);
+  });
+
+  it('retains and reports an incomplete registration when original storage fails', async () => {
+    const harness = makeHarness();
+    vi.mocked(harness.originals.finishOriginalUpload).mockResolvedValueOnce({
+      ok: false,
+      error: 'synthetic storage failure',
+    });
+    const file = dropPath('clip.mp4');
+    harness.files.set(file, { kind: 'file', bytes: new Uint8Array([4, 5, 6]) });
+    const batch = await harness.service.prepareDroppedPaths([{ path: file, name: 'clip.mp4' }]);
+
+    expect(await harness.service.importTicket(batch.tickets[0]!.id)).toEqual({
+      ok: false,
+      error: 'The original could not be stored; an asset registration may remain',
+    });
+    expect([...harness.assets.values()]).toEqual([
+      expect.objectContaining({ displayName: 'clip.mp4' }),
+    ]);
+    expect([...harness.assets.values()][0]?.storedPath).toBeUndefined();
+  });
+
+  it.each([
+    ['cancel', false],
+    ['cancel', true],
+    ['failure', false],
+    ['failure', true],
+    ['exception', false],
+  ] as const)(
+    'retains a reused row after %s when the configured root changed: %s',
+    async (mode, rootChanged) => {
+      const originalRoot = { directory: 'first', dev: 1n, ino: 2n, birthtimeNs: 3n };
+      let configuredRoot = 'first';
+      const catalog = new Map<string, { readonly name: string }>();
+      let reusedRow: { readonly name: string } | undefined;
+      let reusedRegistration: LocalAssetRegistration | undefined;
+      const assetsRef: { current?: { get(id: string): LocalAssetRegistration | undefined } } = {};
+
+      const remove = vi.fn(async (id: string, root?: string | AssetLibraryRootBinding) => ({
+        removed: typeof root === 'object' && root.directory === configuredRoot && catalog.delete(id),
+      }));
+      const harness = makeHarness({
+        onLibraryAdd: async (id, onNewEntry) => {
+          catalog.set(id, { name: 'clip.mp4' });
+          expect(onNewEntry).toBeDefined();
+          onNewEntry?.(originalRoot);
+          // A second writer may reuse an identical row without modifying it.
+          reusedRow = catalog.get(id);
+          reusedRegistration = assetsRef.current?.get(id);
+          if (rootChanged) configuredRoot = 'second';
+          if (mode === 'cancel') void service.cancel('ticket-1');
+          if (mode === 'exception') throw new Error('publication uncertain');
+          return mode === 'failure' ? { ok: false, error: 'partial failure' } : { ok: true };
+        },
+        onLibraryRemove: remove,
+      });
+      assetsRef.current = harness.assets;
+      const service = harness.service;
+      const file = dropPath('clip.mp4');
+      harness.files.set(file, { kind: 'file', bytes: new Uint8Array([4, 5, 6]) });
+      const batch = await service.prepareDroppedPaths([{ path: file, name: 'clip.mp4' }]);
+      const result = await service.importTicket(batch.tickets[0]!.id);
+
+      expect(result).toEqual({
+        ok: false,
+        error: mode === 'cancel'
+          ? 'Import cancelled; an asset registration or library entry may remain'
+          : mode === 'failure'
+            ? 'The asset library update could not be confirmed; an asset registration or library entry may remain'
+            : 'The selected media file could not be imported; an asset registration or library entry may remain',
+      });
+      const id = harness.libraryAddedAssetIds[0]!;
+      expect(reusedRow).toBeDefined();
+      expect(catalog.get(id)).toBe(reusedRow);
+      expect(reusedRegistration).toBeDefined();
+      expect(harness.assets.get(id)).toBe(reusedRegistration);
+      expect(remove).not.toHaveBeenCalled();
+    },
+  );
+
+  it('retains a row reused unchanged by another library writer after the add lock is released', async () => {
+    // This creates only synthetic fixture data in a uniquely named local directory.
+    const fixture = await mkdtemp(path.join(process.platform === 'win32' ? 'C:\\jgp' : tmpdir(), 'joy-port04-synthetic-'));
+    const directory = path.join(fixture, 'library');
+    const original = path.join(fixture, 'original.mp4');
+    const bytes = Buffer.from([4, 5, 6]);
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    const id = `joylib-${sha256}`;
+    await writeFile(original, bytes);
+    const asset = {
+      id,
+      kind: 'video' as const,
+      displayName: 'clip.mp4',
+      sha256,
+      bytes: bytes.length,
+      descriptor: { mimeType: 'video/mp4' },
+      storedPath: original,
+    };
+    const options = {
+      directory: () => directory,
+      registrations: { get: (key: string) => key === id ? asset : undefined },
+    };
+    const firstWriter = createAssetLibrary(options);
+    const secondWriter = createAssetLibrary(options);
+    let firstResult: Awaited<ReturnType<typeof firstWriter.addAsset>> | undefined;
+    let secondResult: Awaited<ReturnType<typeof secondWriter.addAsset>> | undefined;
+    let beforeReuse: string | undefined;
+    let afterReuse: string | undefined;
+    let callbackSupplied = false;
+    const harness = makeHarness({
+      onLibraryAdd: async (assetId, onNewEntry) => {
+        callbackSupplied = onNewEntry !== undefined;
+        firstResult = await firstWriter.addAsset(assetId, onNewEntry);
+        if (firstResult.ok) {
+          beforeReuse = await readFile(path.join(directory, 'catalog.json'), 'utf8');
+          secondResult = await secondWriter.addAsset(assetId);
+          afterReuse = await readFile(path.join(directory, 'catalog.json'), 'utf8');
+          void service.cancel('ticket-1');
+        }
+        return firstResult;
+      },
+      onLibraryRemove: (assetId, root) => firstWriter.removeEntry(assetId, root),
+    });
+    const service = harness.service;
+    const file = dropPath('clip.mp4');
+    harness.files.set(file, { kind: 'file', bytes });
+    const batch = await service.prepareDroppedPaths([{ path: file, name: 'clip.mp4' }]);
+    const result = await service.importTicket(batch.tickets[0]!.id);
+
+    expect(callbackSupplied).toBe(true);
+    expect(firstResult).toEqual({ ok: true });
+    expect(secondResult).toEqual({ ok: true });
+    expect(afterReuse).toBe(beforeReuse);
+    expect(result).toEqual({
+      ok: false,
+      error: 'Import cancelled; an asset registration or library entry may remain',
+    });
+    const catalog = JSON.parse(await readFile(path.join(directory, 'catalog.json'), 'utf8')) as {
+      assets: { id: string }[];
+    };
+    expect(catalog.assets.map((entry) => entry.id)).toEqual([id]);
+    expect(harness.assets.has(id)).toBe(true);
+  });
+
+  it('reports an uncertain library entry when add fails before providing a publication receipt', async () => {
+    const remove = vi.fn(async () => ({ removed: true }));
+    const harness = makeHarness({
+      onLibraryAdd: async () => ({ ok: false, error: 'publication identity unconfirmed' }),
+      onLibraryRemove: remove,
+    });
+    const file = dropPath('clip.mp4');
+    harness.files.set(file, { kind: 'file', bytes: new Uint8Array([4, 5, 6]) });
+    const batch = await harness.service.prepareDroppedPaths([{ path: file, name: 'clip.mp4' }]);
+
+    expect(await harness.service.importTicket(batch.tickets[0]!.id)).toEqual({
+      ok: false,
+      error: 'The asset library update could not be confirmed; an asset registration or library entry may remain',
+    });
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it('does not remove a pre-existing library row when cancellation follows an add', async () => {
+
+    const remove = vi.fn(async () => ({ removed: true }));
+    const harness = makeHarness({
+      onLibraryAdd: async () => {
+        void service.cancel('ticket-1');
+        return { ok: true };
+      },
+      onLibraryRemove: remove,
+    });
+    const service = harness.service;
+    const file = dropPath('clip.mp4');
+    harness.files.set(file, { kind: 'file', bytes: new Uint8Array([4, 5, 6]) });
+    const batch = await service.prepareDroppedPaths([{ path: file, name: 'clip.mp4' }]);
+    expect(await service.importTicket(batch.tickets[0]!.id)).toEqual({
+      ok: false,
+      error: 'Import cancelled; an asset registration or library entry may remain',
+    });
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it('retains the library row on cancellation on the deduplicated-original path', async () => {
+    const root = { directory: 'first', dev: 1n, ino: 2n, birthtimeNs: 3n };
+
+    let calls = 0;
+    const remove = vi.fn(async () => ({ removed: true }));
+    const harness = makeHarness({
+      onLibraryAdd: async (_id, onNewEntry) => {
+        if (++calls === 2) {
+          onNewEntry?.(root);
+          void service.cancel('ticket-2');
+        }
+        return { ok: true };
+      },
+      onLibraryRemove: remove,
+    });
+    const service = harness.service;
+    const file = dropPath('clip.mp4');
+    harness.files.set(file, { kind: 'file', bytes: new Uint8Array([4, 5, 6]) });
+    const first = await service.prepareDroppedPaths([{ path: file, name: 'clip.mp4' }]);
+    expect((await service.importTicket(first.tickets[0]!.id)).ok).toBe(true);
+    const second = await service.prepareDroppedPaths([{ path: file, name: 'clip.mp4' }]);
+    expect(await service.importTicket(second.tickets[0]!.id)).toEqual({
+      ok: false,
+      error: 'Import cancelled; an asset registration or library entry may remain',
+    });
+    expect(remove).not.toHaveBeenCalled();
+    expect(harness.assets.size).toBe(1);
   });
 
   it.skipIf(process.platform !== 'win32')(
@@ -825,4 +1120,187 @@ describe.skipIf(process.platform !== 'win32')('dropped media import', () => {
       expect(harness.readHandles).toHaveLength(1);
     },
   );
+
+  it('normalizes NFD Persian ZWNJ display names to NFC, separates duplicate filenames by content digest, and leaves external sources untouched', async () => {
+    const base = await mkdtemp(path.join(tmpdir(), 'joy-ai02-t1-real-'));
+    try {
+      const dirA = path.join(base, 'a');
+      const dirB = path.join(base, 'b');
+      const storeDir = path.join(base, 'originals');
+      await mkdir(dirA, { recursive: true });
+      await mkdir(dirB, { recursive: true });
+      await mkdir(storeDir, { recursive: true });
+
+      const clipABytes = Buffer.from('clip-A-unique-payload');
+      const clipBBytes = Buffer.from('clip-B-different-payload');
+      const zwnjBytes = Buffer.from('persian-zwnj-video-bytes');
+      const emptyBytes = Buffer.alloc(0);
+      const malwareBytes = Buffer.from('MZ-not-media');
+
+      const clipA = path.join(dirA, 'clip.mp4');
+      const clipB = path.join(dirB, 'clip.mp4');
+      const zwnjNfcName = 'تیزر\u200Cاصلی با فاصله.mp4';
+      const zwnjFile = path.join(dirA, zwnjNfcName);
+      const emptyFile = path.join(dirA, 'empty.mp4');
+      const malwareFile = path.join(dirA, 'malware.exe');
+
+      await writeFile(clipA, clipABytes);
+      await writeFile(clipB, clipBBytes);
+      await writeFile(zwnjFile, zwnjBytes);
+      await writeFile(emptyFile, emptyBytes);
+      await writeFile(malwareFile, malwareBytes);
+
+      const assets = new Map<string, LocalAssetRegistration & { storedPath?: string }>();
+      const ticketRegistry = createFileRegistry();
+      let uploadSeq = 0;
+      const stagedBuffers = new Map<string, Buffer>();
+      const originals: LocalOriginalWriter = {
+        storeOriginal: vi.fn(async () => ({ ok: false as const, error: 'unused' })),
+        beginOriginalUpload: vi.fn(async (id) => {
+          stagedBuffers.set(id, Buffer.alloc(0));
+          return { ok: true as const };
+        }),
+        appendOriginalChunk: vi.fn(async (id, offset, chunk) => {
+          const prev = offset === 0 ? Buffer.alloc(0) : (stagedBuffers.get(id) ?? Buffer.alloc(0));
+          stagedBuffers.set(id, Buffer.concat([prev, chunk]));
+          return { ok: true as const };
+        }),
+        finishOriginalUpload: vi.fn(async (uploadId, assetId = uploadId) => {
+          const buf = stagedBuffers.get(uploadId);
+          stagedBuffers.delete(uploadId);
+          const reg = assets.get(assetId);
+          if (!buf || !reg) return { ok: false as const, error: 'missing' };
+          const actualSha = createHash('sha256').update(buf).digest('hex');
+          if (actualSha !== reg.sha256 || buf.byteLength !== reg.bytes) {
+            return { ok: false as const, error: 'digest mismatch' };
+          }
+          const storedPath = path.join(storeDir, `${actualSha}.bin`);
+          await writeFile(storedPath, buf);
+          assets.set(assetId, { ...reg, storedPath });
+          uploadSeq += 1;
+          return { ok: true as const };
+        }),
+        commitOriginalUpload: vi.fn(),
+        abortOriginalUpload: vi.fn(async (id) => {
+          stagedBuffers.delete(id);
+        }),
+        abortAllOriginalUploads: vi.fn(async () => {
+          stagedBuffers.clear();
+        }),
+      };
+
+      const service = createDroppedMediaImportService({
+        fileRegistry: ticketRegistry,
+        assets: {
+          get: (id) => assets.get(id),
+          remove: (id) => {
+            assets.delete(id);
+          },
+          register: (reg) => {
+            assets.set(reg.id, reg);
+            return { kind: 'registered' };
+          },
+        },
+        originals,
+      });
+
+      const nfdVariant = 'گ\u0650\u200C'.normalize('NFD') + zwnjNfcName;
+      const batch = await service.prepareDroppedPaths([
+        { path: clipA, name: 'clip.mp4' },
+        { path: clipB, name: 'clip.mp4' },
+        { path: zwnjFile, name: nfdVariant },
+        { path: emptyFile, name: 'empty.mp4' },
+        { path: malwareFile, name: 'malware.exe' },
+      ]);
+
+      expect(batch.tickets).toHaveLength(3);
+      expect(batch.tickets[2]?.displayName).toBe(nfdVariant.normalize('NFC'));
+      expect(batch.tickets[2]?.displayName).toContain('\u200C');
+      expect(batch.rejectedItems).toEqual([
+        expect.objectContaining({ displayName: 'empty.mp4', reason: 'empty-file' }),
+        expect.objectContaining({ displayName: 'malware.exe', reason: 'unsupported-type' }),
+      ]);
+      expect(batch.skippedMessage).toContain('empty.mp4');
+      expect(batch.skippedMessage).toContain('malware.exe');
+
+      const resA = await service.importTicket(batch.tickets[0]!.id);
+      const resB = await service.importTicket(batch.tickets[1]!.id);
+      const resZwnj = await service.importTicket(batch.tickets[2]!.id);
+
+      expect(resA.ok).toBe(true);
+      expect(resB.ok).toBe(true);
+      expect(resZwnj.ok).toBe(true);
+      if (!resA.ok || !resB.ok || !resZwnj.ok) throw new Error('expected ok');
+
+      expect(resA.data.id).not.toBe(resB.data.id);
+      expect(resA.data.sha256).toBe(createHash('sha256').update(clipABytes).digest('hex'));
+      expect(resB.data.sha256).toBe(createHash('sha256').update(clipBBytes).digest('hex'));
+      expect(resZwnj.data.sha256).toBe(createHash('sha256').update(zwnjBytes).digest('hex'));
+      expect(uploadSeq).toBe(3);
+
+      // Re-importing identical bytes with a duplicate filename verifies and deduplicates without overwriting.
+      const dupBatch = await service.prepareDroppedPaths([{ path: clipA, name: 'clip.mp4' }]);
+      const resDup = await service.importTicket(dupBatch.tickets[0]!.id);
+      expect(resDup).toMatchObject({
+        ok: true,
+        data: { id: resA.data.id, sha256: resA.data.sha256, deduplicated: true },
+      });
+      expect(uploadSeq).toBe(3);
+
+      // External source files remain untouched.
+      expect(await readFile(clipA)).toEqual(clipABytes);
+      expect(await readFile(clipB)).toEqual(clipBBytes);
+      expect(await readFile(zwnjFile)).toEqual(zwnjBytes);
+      expect(await readFile(malwareFile)).toEqual(malwareBytes);
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a target swapped to a symlink via lstat before opening in importTicket', async () => {
+    const file = dropPath('clip.mp4');
+    let isSymlinkOnSecondLstat = false;
+    let lstatCalls = 0;
+    const files = new Map<string, FakeFileInfo>([
+      [file, { kind: 'file', bytes: new Uint8Array([1, 2, 3]) }],
+    ]);
+    const harness = makeHarness({
+      fileSystem: {
+        open: vi.fn(async () => {
+          throw new Error('open must not be called after symlink swap');
+        }),
+        opendir: vi.fn(),
+        stat: async (p) => ({
+          dev: 1n,
+          ino: 1n,
+          size: BigInt(files.get(p)?.bytes?.byteLength ?? 0),
+          mtimeNs: 1n,
+          ctimeNs: 1n,
+          isFile: () => files.get(p)?.kind === 'file',
+        }) as unknown as BigIntStats,
+        lstat: async () => {
+          lstatCalls += 1;
+          const symlinkFlag = isSymlinkOnSecondLstat;
+          return {
+            dev: 1n,
+            ino: 1n,
+            size: 3n,
+            mtimeNs: 1n,
+            ctimeNs: 1n,
+            isFile: () => !symlinkFlag,
+            isSymbolicLink: () => symlinkFlag,
+          } as unknown as BigIntStats;
+        },
+        realpathNative: async (p) => p,
+      },
+    });
+    harness.files.set(file, { kind: 'file', bytes: new Uint8Array([1, 2, 3]) });
+    const batch = await harness.service.prepareDroppedPaths([{ path: file, name: 'clip.mp4' }]);
+    expect(lstatCalls).toBe(1);
+    isSymlinkOnSecondLstat = true;
+
+    const result = await harness.service.importTicket(batch.tickets[0]!.id);
+    expect(result).toEqual({ ok: false, error: 'Dropped media ticket is invalid' });
+    expect(harness.originals.beginOriginalUpload).not.toHaveBeenCalled();
+  });
 });

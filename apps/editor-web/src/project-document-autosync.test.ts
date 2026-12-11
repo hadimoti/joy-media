@@ -12,6 +12,7 @@ import {
 } from './project-control-plane.js';
 import type { SyncProjectDocument } from './project-document-sync.js';
 import type { ProjectHydrationSession } from './project-document-hydration.js';
+import type { BrowserProjectDocument } from './control-plane-client.js';
 
 function memoryStorage() {
   const values = new Map<string, string>();
@@ -65,6 +66,120 @@ class ConflictError extends Error {
 }
 
 describe('ordinary project document autosync', () => {
+  it('does not hydrate or write a binding when a pending read completes after stop', async () => {
+    const storage = memoryStorage();
+    const autosync = new ProjectDocumentAutosync({ storage, syncProjectDocument: syncTransport() });
+    const session = sessionFor();
+    let resolve!: (value: BrowserProjectDocument) => void;
+    const pending = autosync.bootstrap(session, binding, () => new Promise((done) => { resolve = done; }), 'owner-1');
+    autosync.stop();
+    resolve({ projectId: binding.controlPlaneProjectId, revisionId: 'remote-stop', document: document('Stale') });
+
+    await expect(pending).resolves.toEqual({ kind: 'cancelled' });
+    expect(session.synchronizeDocuments).not.toHaveBeenCalled();
+    expect(getControlPlaneProjectBinding(storage, binding.editorProjectId, 'owner-1')).toBeUndefined();
+  });
+
+  it('cancels an effect-owned read and suppresses late missing errors', async () => {
+    const storage = memoryStorage();
+    const autosync = new ProjectDocumentAutosync({
+      storage,
+      syncProjectDocument: syncTransport(),
+      isDocumentMissing: (error) => error instanceof MissingDocumentError,
+    });
+    const controller = new AbortController();
+    let reject!: (error: Error) => void;
+    const pending = autosync.bootstrap(sessionFor(), binding, () => new Promise((_, fail) => { reject = fail; }), 'owner-1', controller.signal);
+    controller.abort();
+    reject(new MissingDocumentError('not found'));
+    await expect(pending).resolves.toEqual({ kind: 'cancelled' });
+    expect(getControlPlaneProjectBinding(storage, binding.editorProjectId, 'owner-1')).toBeUndefined();
+  });
+
+  it('does not apply an effect-owned response after a project transition', async () => {
+    const storage = memoryStorage();
+    const autosync = new ProjectDocumentAutosync({ storage, syncProjectDocument: syncTransport() });
+    const session = sessionFor();
+    const controller = new AbortController();
+    let resolve!: (value: BrowserProjectDocument) => void;
+    const pending = autosync.bootstrap(
+      session, binding, () => new Promise((done) => { resolve = done; }), 'owner-1', controller.signal,
+    );
+    controller.abort();
+    resolve({ projectId: binding.controlPlaneProjectId, revisionId: 'remote-old', document: document('Old project') });
+    await expect(pending).resolves.toEqual({ kind: 'cancelled' });
+    expect(session.synchronizeDocuments).not.toHaveBeenCalled();
+    expect(getControlPlaneProjectBinding(storage, binding.editorProjectId, 'owner-1')).toBeUndefined();
+  });
+
+  it('lets the newest bootstrap win when an older read resolves last', async () => {
+    const storage = memoryStorage();
+    const autosync = new ProjectDocumentAutosync({ storage, syncProjectDocument: syncTransport() });
+    const session = sessionFor();
+    let resolveOld!: (value: BrowserProjectDocument) => void;
+    const old = autosync.bootstrap(session, binding, () => new Promise((done) => { resolveOld = done; }), 'owner-1');
+    await expect(autosync.bootstrap(session, binding, async () => ({
+      projectId: binding.controlPlaneProjectId, revisionId: 'remote-new', document: document('Newest'),
+    }), 'owner-1')).resolves.toEqual({ kind: 'hydrated', revisionId: 'remote-new' });
+    resolveOld({ projectId: binding.controlPlaneProjectId, revisionId: 'remote-old', document: document('Older') });
+
+    await expect(old).resolves.toEqual({ kind: 'cancelled' });
+    expect(session.synchronizeDocuments).toHaveBeenCalledTimes(1);
+    expect(session.synchronizeDocuments).toHaveBeenCalledWith(document('Newest'), undefined);
+    expect(getControlPlaneProjectBinding(storage, binding.editorProjectId, 'owner-1'))
+      .toEqual({ ...binding, documentRevisionId: 'remote-new' });
+  });
+
+  it('does not start a new read after stop', async () => {
+    const autosync = new ProjectDocumentAutosync({ storage: memoryStorage(), syncProjectDocument: syncTransport() });
+    const load = vi.fn();
+    autosync.stop();
+    await expect(autosync.bootstrap(sessionFor(), binding, load, 'owner-1'))
+      .resolves.toEqual({ kind: 'cancelled' });
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it('reports a conflict when bootstrap replaces the binding before an older sync completes', async () => {
+    vi.useFakeTimers();
+    try {
+      const storage = memoryStorage();
+      let completeSync!: (response: { projectId: string; revisionId: string }) => void;
+      const sync: SyncProjectDocument = vi.fn().mockImplementation(
+        () => new Promise((resolve) => { completeSync = resolve; }),
+      );
+      const onResult = vi.fn();
+      const autosync = new ProjectDocumentAutosync({ storage, syncProjectDocument: sync, onResult });
+      const session = sessionFor();
+
+      await autosync.bootstrap(session, binding, async () => ({
+        projectId: binding.controlPlaneProjectId,
+        revisionId: 'remote-base',
+        document: document(),
+      }), 'owner-1');
+      autosync.schedule(binding, document('Local edit'), 'local-r1', 'owner-1');
+      await vi.advanceTimersByTimeAsync(DOCUMENT_AUTOSYNC_DEBOUNCE_MS);
+      expect(sync).toHaveBeenCalledTimes(1);
+
+      await autosync.bootstrap(session, binding, async () => ({
+        projectId: binding.controlPlaneProjectId,
+        revisionId: 'remote-r2',
+        document: document(),
+      }), 'owner-1');
+      completeSync({ projectId: binding.controlPlaneProjectId, revisionId: 'local-r1' });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(getControlPlaneProjectBinding(storage, binding.editorProjectId, 'owner-1'))
+        .toEqual({ ...binding, documentRevisionId: 'remote-r2' });
+      expect(onResult).toHaveBeenCalledWith(expect.objectContaining({ kind: 'conflict' }));
+      autosync.schedule(binding, document('Later edit'), 'local-r3', 'owner-1');
+      await vi.advanceTimersByTimeAsync(DOCUMENT_AUTOSYNC_DEBOUNCE_MS);
+      expect(sync).toHaveBeenCalledTimes(1);
+      autosync.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('hydrates an existing remote head before saving and does not echo local initial state', async () => {
     vi.useFakeTimers();
     try {

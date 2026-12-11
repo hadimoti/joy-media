@@ -44,5 +44,8 @@ describe('canonical content fonts', () => {
     expect(isContentFontFamily('system-ui')).toBe(true);
     expect(isContentFontFamily('')).toBe(false);
     expect(isContentFontFamily(undefined)).toBe(false);
+    // Project font bytes must not silently broaden the persisted static-font schema.
+    expect(isContentFontFamily(`joy-project-${'a'.repeat(64)}`)).toBe(false);
+    expect(isContentFontFamily('https://example.invalid/font.woff2')).toBe(false);
   });
 });

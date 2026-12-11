@@ -24,9 +24,13 @@ describe('one home for each library item (T-V06)', () => {
     expect([...allLibraryEffectIds()].sort()).toEqual(registryIds);
   });
 
-  it('keeps fifteen filters and eighteen effects', () => {
+  it('keeps fifteen filters and the registered effects', () => {
     expect(filterEffectIds()).toHaveLength(15);
-    expect(effectEffectIds()).toHaveLength(18);
+    expect(effectEffectIds()).toHaveLength(22);
+    expect(effectEffectIds()).toContain('chroma-key');
+    expect(effectEffectIds()).toContain('log100-input');
+    expect(effectEffectIds()).toContain('rectangle-mask');
+    expect(effectEffectIds()).toContain('bezier-mask');
   });
 
   it('moves the five drawn styles to Effects', () => {

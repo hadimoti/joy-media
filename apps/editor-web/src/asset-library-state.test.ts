@@ -3,11 +3,14 @@ import {
   ASSET_RENDER_PAGE_SIZE,
   assetCollectionId,
   assetCollectionsForCategory,
+  assetLibraryItemKey,
   filterAssetLibrary,
   includeOwnedAsset,
+  indexAssetLibraryCatalogs,
   importedAssetRevealState,
   preferredDerivative,
   type AssetLibraryItem,
+  type AssetLibrarySource,
 } from './asset-library-state.js';
 
 describe('includeOwnedAsset', () => {
@@ -38,6 +41,24 @@ describe('includeOwnedAsset', () => {
     expect(refreshed.ownedAssetIds.has(imported.id)).toBe(true);
     expect(refreshed.items).toHaveLength(1);
     expect(refreshed.items[0]?.asset.tags).toEqual(['category-clips']);
+  });
+
+  it('does not replace a catalog entry with an import of unknown root', () => {
+    const sources: readonly AssetLibrarySource[] = [
+      { root: 'fixture-root-a', witness: 'witness-a' },
+      {},
+    ];
+    for (const source of sources) {
+      const catalog = indexAssetLibraryCatalogs([{ source, assets: [imported] }]);
+      const result = includeOwnedAsset(catalog, new Set(), {
+        ...imported,
+        displayName: 'Different root.mp4',
+      });
+
+      expect(result.items).toEqual(catalog);
+      expect(result.items[0]?.source).toBe(source);
+      expect(result.items[0]?.asset.displayName).toBe('fixture.mp4');
+    }
   });
 
   it('reveals an actionable import on the first page despite earlier alphabetical pages', () => {
@@ -153,6 +174,99 @@ const items: readonly AssetLibraryItem[] = [
 ];
 
 describe('asset library state', () => {
+  it('indexes and filters matching IDs from different roots without merging their witnesses', () => {
+    const firstSource = { root: 'fixture-root-a', witness: 'witness-a' };
+    const secondSource = { root: 'fixture-root-b', witness: 'witness-b' };
+    const video = { ...items[0]!.asset, id: 'shared-id', displayName: 'Blue video' };
+    const image = { ...items[1]!.asset, id: 'shared-id', displayName: 'Blue image' };
+    const catalogs = Object.freeze([
+      Object.freeze({ source: Object.freeze(firstSource), assets: Object.freeze([video]) }),
+      Object.freeze({ source: Object.freeze(secondSource), assets: Object.freeze([image]) }),
+    ]);
+
+    const indexed = indexAssetLibraryCatalogs(catalogs);
+    const results = filterAssetLibrary(indexed, 'all', 'browse', 'blue', 'all', 'name');
+
+    expect(results).toHaveLength(2);
+    expect(results.map((item) => item.source)).toEqual([secondSource, firstSource]);
+    expect(new Set(results.map(assetLibraryItemKey)).size).toBe(2);
+    expect(filterAssetLibrary(indexed, 'video', 'browse', 'blue', 'all', 'name')).toEqual([
+      indexed[0],
+    ]);
+    expect(catalogs[0]?.assets).toEqual([video]);
+    expect(catalogs[1]?.assets).toEqual([image]);
+  });
+
+  it('keeps root-qualified keys distinct when paths and IDs contain delimiters', () => {
+    const asset = items[0]!.asset;
+    const indexed = indexAssetLibraryCatalogs([
+      { source: { root: 'a:b', witness: 'first' }, assets: [{ ...asset, id: 'c' }] },
+      { source: { root: 'a', witness: 'second' }, assets: [{ ...asset, id: 'b:c' }] },
+    ]);
+    const unbound = indexAssetLibraryCatalogs([
+      { source: {}, assets: [{ ...asset, id: 'c' }] },
+    ]);
+
+    expect(new Set([...indexed, ...unbound].map(assetLibraryItemKey)).size).toBe(3);
+    expect(unbound[0]?.source?.witness).toBeUndefined();
+  });
+
+  it('rejects multiple snapshots when any root is unknown or repeated', () => {
+    const asset = items[0]!.asset;
+    expect(() => indexAssetLibraryCatalogs([
+      { source: { root: 'fixture-root', witness: 'first' }, assets: [asset] },
+      { source: {}, assets: [asset] },
+    ])).toThrow('Multiple asset catalogs require distinct, known roots.');
+    expect(() => indexAssetLibraryCatalogs([
+      { source: { root: 'fixture-root', witness: 'first' }, assets: [asset] },
+      { source: { root: 'fixture-root', witness: 'second' }, assets: [asset] },
+    ])).toThrow('Multiple asset catalogs require distinct, known roots.');
+  });
+
+  it('finds the declared media kind even when the MIME type is generic', () => {
+    const video = Object.freeze({
+      ...items[0]!,
+      asset: Object.freeze({
+        ...items[0]!.asset,
+        id: 'asset-a',
+        displayName: 'Launch cut',
+        descriptor: Object.freeze({ mimeType: 'application/octet-stream' }),
+        tags: Object.freeze(['category-clips']),
+      }),
+    });
+    const image = Object.freeze({
+      ...items[1]!,
+      asset: Object.freeze({
+        ...items[1]!.asset,
+        id: 'asset-b',
+        displayName: 'Launch still',
+        descriptor: Object.freeze({ mimeType: 'application/octet-stream' }),
+      }),
+    });
+    const catalog = Object.freeze([video, image]);
+
+    expect(filterAssetLibrary(catalog, 'all', 'browse', 'launch VIDEO', 'all', 'name')).toEqual([
+      video,
+    ]);
+    expect(filterAssetLibrary(catalog, 'image', 'browse', 'launch video', 'all', 'name')).toEqual([]);
+    expect(catalog).toEqual([video, image]);
+  });
+
+  it('matches all search terms across names, tags and media types in any order', () => {
+    expect(filterAssetLibrary(items, 'image', 'browse', 'PNG  logo lower', 'all', 'name')).toEqual([
+      items[1],
+    ]);
+    expect(filterAssetLibrary(items, 'video', 'browse', 'logo png', 'all', 'name')).toEqual([]);
+    expect(filterAssetLibrary(items, 'image', 'browse', 'logo missing', 'all', 'name')).toEqual([]);
+  });
+
+  it('matches canonically equivalent Unicode in synthetic asset names', () => {
+    const accented = [{ ...items[1]!, asset: { ...items[1]!.asset, displayName: 'Café' } }];
+    expect(filterAssetLibrary(accented, 'image', 'browse', 'CAFE\u0301', 'all', 'name')).toEqual(
+      accented,
+    );
+  });
+
   it('combines media type, collection, search, availability, and sort without changing catalog records', () => {
     expect(
       filterAssetLibrary(items, 'video', 'category:clips', 'launch', 'available-cloud', 'recent'),

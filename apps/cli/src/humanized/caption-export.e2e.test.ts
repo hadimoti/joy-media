@@ -124,6 +124,28 @@ it('exports saved clip-relative Persian captions without replacing a file or mut
     const file = readFileSync(vttFile, 'utf8');
     expect(file).toMatch(/^WEBVTT\n\n/u);
     expect(file).toContain('00:00:00.400 --> 00:00:01.240\nحالا می‌رویم');
+    const assFile = sandbox.path('Saved Persian captions.ass');
+    const ass = await sandbox.run([
+      'caption',
+      'export',
+      '--output',
+      assFile,
+      '--expected-revision',
+      before.resultingRevision,
+      ...scope,
+    ]);
+    expect(ass.code, ass.all).toBe(0);
+    const assText = readFileSync(assFile, 'utf8');
+    expect(assText).toContain(
+      'Dialogue: 0,0:00:00.40,0:00:01.24,Default,,0,0,0,,حالا می‌رویم',
+    );
+    expect(ass.json()).toMatchObject({
+      result: {
+        revision: before.resultingRevision,
+        format: 'ass',
+        sha256: createHash('sha256').update(assText).digest('hex'),
+      },
+    });
     const timelineSrtPath = sandbox.path('timeline captions.srt');
     const timelineSrt = await sandbox.run([
       'caption',
@@ -286,6 +308,77 @@ it('exports saved clip-relative Persian captions without replacing a file or mut
     expect(nestedExport.json()).toMatchObject({ error: { code: 'CAPTION_EXPORT_TIMELINE_SCOPE' } });
     expect(existsSync(nestedFile)).toBe(false);
     expect(store.readHead(projectId)?.revision).toBe(nested.resultingRevision);
+
+    const unsafeDocument = {
+      ...captionDocument,
+      segments: captionDocument.segments.map((segment) => ({
+        ...segment,
+        textOverride: 'literal {\\i1} text',
+      })),
+    };
+    const unsafe = store.commit({
+      projectId,
+      expectedRevision: nested.resultingRevision,
+      requestKey: 'seed-unsafe-ass-caption',
+      policyDigest: 'fixture',
+      operationDigest: 'seed-unsafe-ass-caption',
+      bundle: {
+        timeline,
+        visual: { ...render, captionDocuments: { [unsafeDocument.id]: unsafeDocument } },
+        lookInstances: emptyLookInstancesDocument(projectId),
+      },
+    });
+    const unsafeFile = sandbox.path('unsupported-ass-text.ass');
+    const unsafeExport = await sandbox.run([
+      'caption',
+      'export',
+      '--output',
+      unsafeFile,
+      '--expected-revision',
+      unsafe.resultingRevision,
+      ...scope,
+    ]);
+    expect(unsafeExport.code).toBe(1);
+    expect(unsafeExport.json()).toMatchObject({
+      error: { code: 'CAPTION_EXPORT_ASS_UNREPRESENTABLE' },
+    });
+    expect(existsSync(unsafeFile)).toBe(false);
+
+    const collapsedDocument = {
+      ...captionDocument,
+      segments: captionDocument.segments.map((segment) => ({
+        ...segment,
+        startUs: 0,
+        endUs: 4_000,
+      })),
+    };
+    const collapsed = store.commit({
+      projectId,
+      expectedRevision: unsafe.resultingRevision,
+      requestKey: 'seed-ass-centisecond-collapse',
+      policyDigest: 'fixture',
+      operationDigest: 'seed-ass-centisecond-collapse',
+      bundle: {
+        timeline,
+        visual: { ...render, captionDocuments: { [collapsedDocument.id]: collapsedDocument } },
+        lookInstances: emptyLookInstancesDocument(projectId),
+      },
+    });
+    const collapsedFile = sandbox.path('collapsed-ass-timing.ass');
+    const collapsedExport = await sandbox.run([
+      'caption',
+      'export',
+      '--output',
+      collapsedFile,
+      '--expected-revision',
+      collapsed.resultingRevision,
+      ...scope,
+    ]);
+    expect(collapsedExport.code).toBe(1);
+    expect(collapsedExport.json()).toMatchObject({
+      error: { code: 'CAPTION_EXPORT_ASS_UNREPRESENTABLE' },
+    });
+    expect(existsSync(collapsedFile)).toBe(false);
   } finally {
     store.close();
   }

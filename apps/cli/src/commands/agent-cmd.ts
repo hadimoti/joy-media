@@ -443,6 +443,19 @@ async function dispatch(args: string[], flags: CliFlags, out: AgentOutput): Prom
       return handleChat(flags);
     case 'run':
       return handleRun(args, flags, out);
+    case 'mcp': {
+      const { resolveMcpHostOptions, serveMcp } = await import('../mcp-stdio.js');
+      await serveMcp(
+        process.stdin,
+        process.stdout,
+        resolveMcpHostOptions({
+          ...(flags.sqlitePath === undefined ? {} : { sqlitePath: flags.sqlitePath }),
+          ...(flags.projectsRoot === undefined ? {} : { projectsRoot: flags.projectsRoot }),
+          ...(flags.outputRoot === undefined ? {} : { outputRoot: flags.outputRoot }),
+        }),
+      );
+      return 0;
+    }
     default:
       out.error(`Unknown agent subcommand: ${sub}`);
       out.line(

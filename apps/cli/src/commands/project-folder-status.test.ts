@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
@@ -9,6 +11,7 @@ import {
   createProjectFolder,
   materializeProjectFolderAsset,
   openProjectFolder,
+  readLegacyProjectFenceMetadata,
   readSavedProjectHeadFromDatabase,
   SqliteProjectFolderCatalog,
   SqliteProjectHeadStore,
@@ -642,7 +645,23 @@ describe('CLI legacy v1.1.2 migration rollback and corrupt-input refusal (PORT-0
     const folderRoot = migrated.body.result.folderRoot as string;
     const backupManifestSha256 = migrated.body.result.backupManifestSha256 as string;
     const snapshotSha256 = migrated.body.result.snapshotSha256 as string;
-    expect(readFileSync(fixtureData.sourceDbPath)).toEqual(sourceBytesBefore);
+    expect(migrated.body.result.sourceSha256).toBe(
+      createHash('sha256').update(sourceBytesBefore).digest('hex'),
+    );
+    const fenceMetaAfterMigrate = readLegacyProjectFenceMetadata(fixtureData.sourceDbPath, projectId);
+    expect(fenceMetaAfterMigrate).toMatchObject({
+      projectId,
+      backupManifestSha256,
+      migrationState: 'migrated',
+    });
+    expect(() => {
+      const probeDb = new DatabaseSync(fixtureData.sourceDbPath);
+      try {
+        probeDb.prepare('DELETE FROM project_heads WHERE project_id = ?').run(projectId);
+      } finally {
+        probeDb.close();
+      }
+    }).toThrow(/JOY_LEGACY_PROJECT_FENCED/u);
 
     const statusBeforeRollback = await status([projectId, '--sqlite-path', catalogPath]);
     expect(statusBeforeRollback.code).toBe(0);
@@ -706,10 +725,12 @@ describe('CLI legacy v1.1.2 migration rollback and corrupt-input refusal (PORT-0
       },
     });
 
-    // T1 backup bytes, restored DB snapshot, source DB, UUID, and folder media bindings stay intact.
+    // T1 backup bytes, fenced legacy DB state, restored DB snapshot, UUID, and folder media bindings stay intact.
     expect(readFileSync(join(backupDir, 'snapshot.sqlite'))).toEqual(backupSnapshotBytesBefore);
     expect(readFileSync(join(backupDir, 'backup-manifest.json'))).toEqual(backupManifestBytesBefore);
-    expect(readFileSync(fixtureData.sourceDbPath)).toEqual(sourceBytesBefore);
+    expect(readLegacyProjectFenceMetadata(fixtureData.sourceDbPath, projectId)).toEqual(
+      fenceMetaAfterMigrate,
+    );
     expect(
       createHash('sha256').update(readFileSync(restoreDbPath)).digest('hex'),
     ).toBe(snapshotSha256);
@@ -873,6 +894,8 @@ describe('CLI legacy v1.1.2 migration rollback and corrupt-input refusal (PORT-0
       projectId,
       '--backup-dir',
       tamperedBackupDir,
+      '--expected-backup-digest',
+      validManifestSha256,
       '--restore-db',
       restoreAttemptPath,
       '--idempotency-key',
@@ -1084,5 +1107,170 @@ describe('CLI legacy v1.1.2 migration rollback and corrupt-input refusal (PORT-0
       result: { projectId, status: 'found', title: 'CLI Edited After Migration' },
     });
     expect(readFileSync(ownedOriginalPath)).toEqual(mediaPayload);
+  });
+
+  it('refuses CLI migration when legacy DB is actively locked by a writer (Part 1)', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-cli-port02-locked-'));
+    roots.push(root);
+    const projectId = 'ba7b6c5d-4321-4abc-9def-0123456789ab';
+    const fixtureData = createDisposableLegacyV112Fixture({
+      root,
+      projectId,
+      title: 'CLI Locked Source',
+      mediaFileName: 'locked.bin',
+      mediaPayload: Buffer.from('locked-legacy-bytes'),
+    });
+    const sourceBefore = readFileSync(fixtureData.sourceDbPath);
+    const catalogPath = join(root, 'locked-catalog.sqlite');
+
+    const lockHolder = spawn(process.execPath, ['-e', `
+      const { DatabaseSync } = require('node:sqlite');
+      const db = new DatabaseSync(process.argv[1]);
+      db.exec('BEGIN IMMEDIATE');
+      process.stdout.write('locked\\n');
+      process.stdin.resume();
+      process.stdin.on('end', () => { try { db.exec('ROLLBACK'); } catch {} db.close(); process.exit(0); });
+    `, fixtureData.sourceDbPath], { stdio: ['pipe', 'pipe', 'pipe'] });
+    const exit = once(lockHolder, 'exit');
+    try {
+      const [ready] = await once(lockHolder.stdout, 'data');
+      expect(String(ready).trim()).toBe('locked');
+      const lockedMigrate = await runJson([
+        'project',
+        'migrate',
+        projectId,
+        '--source-db',
+        fixtureData.sourceDbPath,
+        '--backup-dir',
+        join(root, 'backup-locked'),
+        '--projects-root',
+        join(root, 'projects'),
+        '--idempotency-key',
+        'locked-migrate-1',
+        '--apply',
+        '--sqlite-path',
+        catalogPath,
+      ]);
+      expect(lockedMigrate.code).toBe(1);
+      expect(lockedMigrate.body).toMatchObject({ ok: false, error: { code: 'PROJECT_FOLDER_BUSY' } });
+      expect(readFileSync(fixtureData.sourceDbPath)).toEqual(sourceBefore);
+      expect(existsSync(catalogPath)).toBe(false);
+    } finally {
+      lockHolder.stdin.end();
+      await exit;
+    }
+  });
+
+  it('enforces detect-refuse-preserve on CLI rollback for divergent --source-db and preserves V12-32 unknown claims', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-cli-port02-preserve-'));
+    roots.push(root);
+    const projectId = 'ca7b6c5d-4321-4abc-9def-0123456789ab';
+    const mediaPayload = Buffer.from('cli-v12-32-media');
+    const fixtureData = createDisposableLegacyV112Fixture({
+      root,
+      projectId,
+      title: 'CLI Preserve Both',
+      mediaFileName: 'preserve.bin',
+      mediaPayload,
+    });
+    const backupDir = join(root, 'backup');
+    const projectsRoot = join(root, 'projects');
+    const catalogPath = join(root, 'catalog.sqlite');
+
+    const migrated = await runJson([
+      'project',
+      'migrate',
+      projectId,
+      '--source-db',
+      fixtureData.sourceDbPath,
+      '--backup-dir',
+      backupDir,
+      '--projects-root',
+      projectsRoot,
+      '--idempotency-key',
+      'preserve-migrate-1',
+      '--apply',
+      '--sqlite-path',
+      catalogPath,
+    ]);
+    expect(migrated.code).toBe(0);
+    const folderRoot = migrated.body.result.folderRoot as string;
+    const backupManifestSha256 = migrated.body.result.backupManifestSha256 as string;
+
+    // Verify unknown legacyField and single canonical UUID survived into migrated folder.
+    const opened = await openProjectFolder(folderRoot, projectId, 'read-only');
+    expect(opened.ok).toBe(true);
+    if (opened.ok) {
+      try {
+        const head = await withProjectFolderOperation(opened.value, projectId, false, db => readSavedProjectHeadFromDatabase(db, projectId));
+        expect(head.ok).toBe(true);
+        if (head.ok && head.value) {
+          expect(head.value.projectId).toBe(projectId);
+          expect((head.value.bundle.visual as unknown as Record<string, unknown>)['legacyField']).toEqual({ v: '1.1.2', tags: ['fa', 'en'] });
+        }
+      } finally { await opened.value.close(); }
+    }
+
+    // Simulate non-cooperating post-fence write dropping a fence trigger and mutating sourceDbPath.
+    const rogue = new DatabaseSync(fixtureData.sourceDbPath);
+    try {
+      rogue.exec('DROP TRIGGER joy_legacy_fence_project_heads_update');
+      rogue.prepare("UPDATE project_heads SET bundle_json = json_set(bundle_json, '$.rogueCliEdit', 'diverged') WHERE project_id = ?").run(projectId);
+    } finally { rogue.close(); }
+
+    const restoreAttemptPath = join(root, 'restored', 'should-not-exist.sqlite');
+    const divergedRollback = await runJson([
+      'project',
+      'migrate-rollback',
+      projectId,
+      '--backup-dir',
+      backupDir,
+      '--expected-backup-digest',
+      backupManifestSha256,
+      '--source-db',
+      fixtureData.sourceDbPath,
+      '--restore-db',
+      restoreAttemptPath,
+      '--idempotency-key',
+      'preserve-rollback-1',
+      '--apply',
+      '--sqlite-path',
+      catalogPath,
+    ]);
+    expect(divergedRollback.code).toBe(1);
+    expect(divergedRollback.body).toMatchObject({ ok: false, error: { code: 'PROJECT_FOLDER_CHANGED' } });
+    expect(existsSync(restoreAttemptPath)).toBe(false);
+
+    // Omitting --source-db STILL catches post-fence divergence via catalog source_identity and refuses destructive rollback.
+    const omittedSourceRollback = await runJson([
+      'project',
+      'migrate-rollback',
+      projectId,
+      '--backup-dir',
+      backupDir,
+      '--expected-backup-digest',
+      backupManifestSha256,
+      '--restore-db',
+      restoreAttemptPath,
+      '--idempotency-key',
+      'preserve-rollback-omitted-1',
+      '--apply',
+      '--sqlite-path',
+      catalogPath,
+    ]);
+    expect(omittedSourceRollback.code).toBe(1);
+    expect(omittedSourceRollback.body).toMatchObject({ ok: false, error: { code: 'PROJECT_FOLDER_CHANGED' } });
+    expect(existsSync(restoreAttemptPath)).toBe(false);
+
+    // Both generations remain intact and readable.
+    const statusAfter = await runJson(['project', 'status', projectId, '--sqlite-path', catalogPath]);
+    expect(statusAfter.code).toBe(0);
+    expect(statusAfter.body).toMatchObject({ ok: true, result: { projectId, status: 'found' } });
+    const rogueRead = new DatabaseSync(fixtureData.sourceDbPath, { readOnly: true });
+    try {
+      const row = rogueRead.prepare('SELECT bundle_json FROM project_heads WHERE project_id = ?').get(projectId) as { bundle_json: string };
+      expect(JSON.parse(row.bundle_json).rogueCliEdit).toBe('diverged');
+    } finally { rogueRead.close(); }
+    expect(readFileSync(fixtureData.mediaPath)).toEqual(mediaPayload);
   });
 });

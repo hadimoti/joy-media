@@ -54,3 +54,25 @@ export {
   resolveTextWrapWidth,
   TEXT_SAFE_AREA_MARGIN_FRACTION,
 } from './text-layout.js';
+export type {
+  SceneClipPlaybackModeIR,
+  SceneClipTakeIR,
+  SceneClipTimingInput,
+  SceneClipAncestorWindowIR,
+  EvaluateSceneDocumentOptions,
+  SceneClipTimingEvaluation,
+  EvaluatedSceneNode3DIR,
+  EvaluatedSceneCamera3DIR,
+  EvaluatedSceneLight3DIR,
+  EvaluatedSceneRig3DIR,
+  EvaluatedScene3DIR,
+  SceneClipFrameEvaluationResult,
+} from './scene3d.js';
+export {
+  resolveSceneClipTimingAtRationalNumerator,
+  evaluateSceneClipTiming,
+  evaluateSceneDocumentAtSeconds,
+  evaluateNestedSceneClipAtRationalFrame,
+  evaluateSceneClipAtRationalFrame,
+  evaluateSceneClipAtTimeUs,
+} from './scene3d.js';

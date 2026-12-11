@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { decodeExportAudioWindow } from './export-audio-window.js';
+import { decodeExportAudioWindow, decodeStrictExportAudioWindow } from './export-audio-window.js';
 
 interface CopyOptions {
   readonly planeIndex: number;
@@ -19,6 +19,9 @@ const fake = vi.hoisted(() => {
     closed: 0,
     disposed: 0,
     onYield: undefined as ((count: number) => void) | undefined,
+    skipStarts: [] as number[],
+    silent: false,
+    sampleRateOverride: undefined as number | undefined,
     async *samples(startSec: number, endSec: number) {
       const startFrame = startSec * state.rate;
       const endFrame = Math.min(endSec * state.rate, state.totalFrames);
@@ -29,10 +32,12 @@ const fake = vi.hoisted(() => {
       ) {
         // Like a real sink, a sample that only starts before the request is still returned.
         if (start + state.framesPerSample <= startFrame) continue;
+        if (state.skipStarts.includes(start)) continue;
         state.yielded += 1;
         state.onYield?.(state.yielded);
         yield {
           timestamp: start / state.rate,
+          sampleRate: state.sampleRateOverride ?? state.rate,
           numberOfFrames: state.framesPerSample,
           numberOfChannels: state.track?.numberOfChannels ?? 2,
           copyTo(destination: Float32Array, options: CopyOptions) {
@@ -40,7 +45,7 @@ const fake = vi.hoisted(() => {
             const count = options.frameCount ?? state.framesPerSample;
             for (let index = 0; index < count; index++) {
               const frame = start + from + index;
-              destination[index] = options.planeIndex === 0 ? frame : -frame;
+              destination[index] = state.silent ? 0 : options.planeIndex === 0 ? frame : -frame;
             }
           },
           close() {
@@ -58,7 +63,9 @@ vi.mock('mediabunny', () => ({
   BlobSource: class {},
   Input: class {
     async getPrimaryAudioTrack() {
-      return fake.track;
+      return fake.track === null
+        ? null
+        : { ...fake.track, computeDuration: async () => fake.totalFrames / fake.rate };
     }
     dispose() {
       fake.disposed += 1;
@@ -91,6 +98,10 @@ beforeEach(() => {
   fake.closed = 0;
   fake.disposed = 0;
   fake.onYield = undefined;
+  fake.skipStarts = [];
+  fake.silent = false;
+  fake.sampleRateOverride = undefined;
+  fake.totalFrames = 60_000;
 });
 
 afterEach(() => {
@@ -138,6 +149,18 @@ describe('decodeExportAudioWindow', () => {
     expect(fake.closed).toBe(fake.yielded);
   });
 
+  it('refuses decoded audio with a different sample rate and closes resources', async () => {
+    fake.onYield = (count) => {
+      if (count === 2) fake.sampleRateOverride = 2_000;
+    };
+    await expect(decode({ sourceInUs: 0, durationUs: 1_000_000 })).rejects.toThrow(
+      'Export audio changed its sample rate part way through the file',
+    );
+    expect(fake.yielded).toBe(2);
+    expect(fake.closed).toBe(2);
+    expect(fake.disposed).toBe(1);
+  });
+
   it('stops between samples when the export is cancelled, and still closes the input', async () => {
     const controller = new AbortController();
     fake.onYield = (count) => {
@@ -162,5 +185,61 @@ describe('decodeExportAudioWindow', () => {
     );
     expect(fake.requested).toEqual([]);
     expect(fake.disposed).toBe(1);
+  });
+});
+
+describe('strict decoded audio coverage', () => {
+  const strict = (startSample: number, endSample: number, signal = new AbortController().signal) =>
+    decodeStrictExportAudioWindow({
+      blob: new Blob([]),
+      sourceWindow: () => ({ startSample, endSample }),
+      label: 'fixture',
+      signal,
+    });
+
+  it('counts silent decoded samples as covered at exact packet boundaries', async () => {
+    fake.silent = true;
+    const result = await strict(99, 201);
+    expect(result.status).toBe('complete');
+    if (result.status !== 'complete') throw new Error('expected complete');
+    expect(result.firstSample).toBe(99);
+    expect(result.channels[0]).toEqual(new Float32Array(102));
+    expect(fake.requested).toEqual([[0.099, 0.201]]);
+    expect(fake.closed).toBe(fake.yielded);
+  });
+
+  it('reports an internal gap and the demuxed EOF separately', async () => {
+    fake.totalFrames = 300;
+    fake.skipStarts = [100];
+    const result = await strict(50, 350);
+    expect(result.status).toBe('incomplete');
+    if (result.status !== 'incomplete') throw new Error('expected incomplete');
+    expect(result.missing).toEqual([
+      { startSample: 100, endSample: 200, reason: 'gap' },
+      { startSample: 300, endSample: 350, reason: 'eof' },
+    ]);
+    expect(result.channels[0]![49]).toBe(99);
+    expect(result.channels[0]![50]).toBe(0);
+    expect(result.channels[0]![150]).toBe(200);
+  });
+
+  it('distinguishes missing audio tracks and wholly incomplete windows', async () => {
+    fake.track = null;
+    expect(await strict(0, 100)).toEqual({ status: 'no-audio' });
+    fake.track = { sampleRate: fake.rate, numberOfChannels: 2 };
+    fake.totalFrames = 100;
+    expect(await strict(100, 101)).toMatchObject({
+      status: 'incomplete',
+      missing: [{ startSample: 100, endSample: 101, reason: 'eof' }],
+    });
+  });
+
+  it('rejects invalid ranges and cancellation, closing decoded samples and input', async () => {
+    await expect(strict(3, 3)).rejects.toThrow('Invalid strict export audio window');
+    const controller = new AbortController();
+    fake.onYield = () => controller.abort();
+    await expect(strict(0, 300, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fake.closed).toBe(fake.yielded);
+    expect(fake.disposed).toBe(2);
   });
 });

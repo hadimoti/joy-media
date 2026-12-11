@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type {
@@ -12,6 +12,8 @@ import type {
 import { createLegacyAnimationFixture, emptySpikeProject } from '@joy-media/test-fixtures';
 import type { ProjectDocumentBundle } from './project-package.js';
 import { SqliteJoyCodeSessionStore } from './joy-code-session-store.js';
+import { verifyCanonicalProjectIdPositions } from './project-bundle-identity.js';
+import { migrateLegacyProjectToFolder } from './project-folder-migration.js';
 import {
   InvalidProjectHeadInputError,
   ProjectHeadPublicationInProgressError,
@@ -893,6 +895,19 @@ describe('SqliteProjectHeadStore', () => {
     store.close();
   });
 
+  it('R4-04 clears reused attribution after a stale commit', () => {
+    const filePath = join(mkdtempSync(join(tmpdir(), 'joy-project-attribution-')), 'head.sqlite3');
+    const store = new SqliteProjectHeadStore(filePath);
+    try {
+      const first = store.commit(request('catalog-a', bundle(), 'first', null));
+      const attribution: { disposition?: 'new' | 'replay' } = {};
+      store.commitWithUndo(request('catalog-a', bundle('Current'), 'second', first.resultingRevision), undefined, attribution);
+      expect(attribution.disposition).toBe('new');
+      expect(() => store.commitWithUndo(request('catalog-a', bundle('Stale'), 'third', first.resultingRevision), undefined, attribution)).toThrow();
+      expect(attribution.disposition).toBeUndefined();
+    } finally { store.close(); }
+  });
+
   it('rolls back the head and keeps the prior inverse when receipt insertion fails', () => {
     const filePath = join(mkdtempSync(join(tmpdir(), 'joy-project-rollback-')), 'head.sqlite3');
     const store = new SqliteProjectHeadStore(filePath);
@@ -1201,3 +1216,152 @@ it('reads head and lifecycle from an existing connection without provisioning or
     expect(db.prepare('SELECT 1 AS value').get()).toMatchObject({ value: 1 });
   } finally { db.close(); }
 });
+
+it('rewrites all canonical projectId positions on duplicateProjectFromSource so PORT-02 migration succeeds without wrong-project errors', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'joy-legacy-dup-v1232-'));
+  try {
+    const dbPath = join(dir, 'legacy.sqlite');
+    const projectsRoot = join(dir, 'projects');
+    const catalogPath = join(dir, 'catalog.sqlite');
+    const backupDir = join(dir, 'backup');
+    mkdirSync(projectsRoot);
+    const sourceId = 'legacy-source-rich';
+    const targetId = 'legacy-duplicate-rich';
+    const mediaBytes = Buffer.from('legacy-v1232-media-bytes');
+    const mediaSha = createHash('sha256').update(mediaBytes).digest('hex');
+    const base = bundle('Populated Legacy');
+    const richBundle = {
+      ...base,
+      projectId: sourceId,
+      timeline: {
+        ...base.timeline,
+        id: sourceId,
+        projectId: sourceId,
+        compositions: {
+          root: { ...base.timeline.compositions.root!, projectId: sourceId },
+        },
+      },
+      visual: {
+        ...base.visual,
+        id: sourceId,
+        projectId: sourceId,
+        compositions: {
+          root: { ...base.visual.compositions.root!, projectId: sourceId },
+        },
+        assets: {
+          'clip-a': {
+            id: 'clip-a',
+            projectId: sourceId,
+            kind: 'video' as const,
+            displayName: 'clip.mp4',
+            sha256: mediaSha,
+            bytes: mediaBytes.byteLength,
+          },
+        },
+        captionDocuments: {
+          'cap-1': {
+            id: 'cap-1',
+            projectId: sourceId,
+            language: 'fa-IR',
+            direction: 'rtl' as const,
+            speakers: [{ id: 's1', name: 'Speaker' }],
+            words: { w1: { id: 'w1', text: 'Hi', startUs: 0, endUs: 500_000 } },
+            segments: [{ id: 'seg1', startUs: 0, endUs: 500_000, wordIds: ['w1'] }],
+            transcriptSource: {
+              version: 1,
+              sourceBytes: 'unverified' as const,
+              projectId: sourceId,
+              editorProjectId: sourceId,
+              timelineProjectId: sourceId,
+              visualProjectId: sourceId,
+              controlPlaneProjectId: sourceId,
+              compositionId: 'root',
+              documentId: 'cap-1',
+              media: {
+                trackId: 'track-0',
+                clip: { id: 'v1', kind: 'video' as const, assetId: 'clip-a', startUs: 0, durationUs: 500_000, sourceInUs: 0 },
+                sourceEndUs: 500_000,
+                asset: { id: 'clip-a', kind: 'video' as const, sha256: mediaSha, bytes: mediaBytes.byteLength },
+              },
+              caption: {
+                visualTrackId: 'caption-track',
+                timelineTrackId: 'track-0',
+                visualClip: { id: 'c1', kind: 'caption' as const, captionDocumentId: 'cap-1', startUs: 0, durationUs: 500_000 },
+                timelineClip: { id: 'c1', kind: 'video' as const, assetId: 'joy-caption-layer', startUs: 0, durationUs: 500_000, sourceInUs: 0 },
+              },
+              language: 'fa-IR',
+              speakers: [{ id: 's1', name: 'Speaker' }],
+              sourceWords: { w1: { id: 'w1', text: 'Hi', startUs: 0, endUs: 500_000 } },
+              placedWords: { w1: { id: 'w1', text: 'Hi', startUs: 0, endUs: 500_000 } },
+              placedSegments: [{ id: 'seg1', startUs: 0, endUs: 500_000, wordIds: ['w1'] }],
+            },
+          },
+        },
+      },
+      lookInstances: { ...base.lookInstances, id: sourceId, projectId: sourceId },
+      graph: {
+        ...base.graph!,
+        projectId: sourceId,
+        nodes: base.graph!.nodes.map((n) => ({ ...n, projectId: sourceId })),
+        groups: [{ id: 'g1', label: 'Grp', nodeIds: ['trim-a'], projectId: sourceId }],
+      },
+      artifacts: {
+        projectId: sourceId,
+        artifacts: {
+          'script-a': {
+            ...base.artifacts!.artifacts['script-a']!,
+            projectId: sourceId,
+            provenance: { ...base.artifacts!.artifacts['script-a']!.provenance, projectId: sourceId },
+          },
+        },
+        versions: {
+          'script-a': base.artifacts!.versions['script-a']!.map((v) => ({
+            ...v,
+            projectId: sourceId,
+            provenance: { ...v.provenance, projectId: sourceId },
+          })),
+        },
+      },
+    } as unknown as ProjectDocumentBundle;
+
+    const mediaFile = join(dir, 'clip.mp4');
+    writeFileSync(mediaFile, mediaBytes);
+
+    const store = new SqliteProjectHeadStore(dbPath);
+    let sourceRev: string;
+    try {
+      const seed = store.commit({
+        projectId: sourceId,
+        requestKey: 'seed-rich-legacy',
+        expectedRevision: null,
+        policyDigest: 'seed',
+        operationDigest: 'seed',
+        bundle: richBundle,
+      });
+      sourceRev = seed.resultingRevision;
+      store.duplicateProjectFromSource({
+        sourceProjectId: sourceId,
+        expectedSourceRevision: sourceRev,
+        projectId: targetId,
+        requestKey: 'dup-rich-legacy',
+        title: 'Duplicated Legacy',
+      });
+      const dupHead = store.readHead(targetId)!;
+      expect(verifyCanonicalProjectIdPositions(dupHead.bundle, targetId)).toEqual({ ok: true, value: true });
+    } finally {
+      store.close();
+    }
+
+    const migrated = await migrateLegacyProjectToFolder({
+      sourceDbPath: dbPath,
+      projectId: targetId,
+      backupDir,
+      projectsRoot,
+      catalogPath,
+      mediaSourcePaths: { 'clip-a': mediaFile },
+    });
+    expect(migrated.ok).toBe(true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 20_000);

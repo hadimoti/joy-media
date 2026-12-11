@@ -1,7 +1,12 @@
-import { resolveContentFontFamily } from '@joy-media/project-schema';
+import {
+  declaredProjectFontFamilies,
+  resolveContentFontFamily,
+  type JoyProjectV1,
+} from '@joy-media/project-schema';
 
 export interface FontReadinessPlatform {
   readonly check: (family: string) => boolean;
+  readonly hasRegisteredFont?: (family: string) => boolean;
   readonly load?: (family: string) => Promise<unknown>;
   readonly ready: Promise<unknown>;
 }
@@ -18,16 +23,24 @@ export class FontReadinessError extends Error {
 
 export async function waitForContentFonts(
   families: readonly string[],
-  options: { readonly timeoutMs?: number; readonly platform?: FontReadinessPlatform } = {},
+  options: {
+    readonly timeoutMs?: number;
+    readonly platform?: FontReadinessPlatform;
+    readonly projectFontFamilies?: ReadonlySet<string>;
+  } = {},
 ): Promise<void> {
   const unique = [
     ...new Set(
       families
         .filter((family) => family.trim().length > 0)
-        .map((family) => resolveContentFontFamily(family)),
+        .map((family) => family.startsWith('joy-project-') ? family : resolveContentFontFamily(family)),
     ),
   ];
   if (unique.length === 0) return;
+  const undeclared = unique.filter(
+    (family) => family.startsWith('joy-project-') && !options.projectFontFamilies?.has(family),
+  );
+  if (undeclared.length > 0) throw new FontReadinessError(undeclared);
   const platform = options.platform ?? resolvePlatform();
   const timeoutMs = options.timeoutMs ?? 3_000;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -43,8 +56,21 @@ export async function waitForContentFonts(
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
-  const missing = unique.filter((family) => !platform.check(family));
+  const missing = unique.filter(
+    (family) =>
+      !platform.check(family) ||
+      (family.startsWith('joy-project-') && platform.hasRegisteredFont?.(family) !== true),
+  );
   if (missing.length > 0) throw new FontReadinessError(missing);
+}
+
+export function waitForProjectContentFonts(
+  families: readonly string[],
+  project: JoyProjectV1,
+): Promise<void> {
+  return waitForContentFonts(families, {
+    projectFontFamilies: declaredProjectFontFamilies(project),
+  });
 }
 
 function resolvePlatform(): FontReadinessPlatform {
@@ -53,6 +79,13 @@ function resolvePlatform(): FontReadinessPlatform {
     ? { check: () => true, ready: Promise.resolve() }
     : {
         check: (family) => fonts.check(`16px "${family}"`),
+        hasRegisteredFont: (family) => {
+          let found = false;
+          fonts.forEach((face) => {
+            if (face.family === family && face.status === 'loaded') found = true;
+          });
+          return found;
+        },
         // Hidden renderers have no DOM text to trigger a font-face load.
         load: (family) =>
           Promise.all(

@@ -91,6 +91,29 @@ describe('CanvasFormatPopover', () => {
     expect(markup).toContain('aria-label="Close format options"');
     expect(markup).toContain('title="Close"');
   });
+
+  it('shows next-export options and explains an unavailable selected codec', () => {
+    const markup = renderToStaticMarkup(
+      <CanvasFormatPopover popup={openPopup} width={1920} height={1080} presetId="youtube-1080"
+        onApplyCanvas={() => undefined} onApplyPreset={() => undefined}
+        exportOptions={{ exporting: true, normalizeAudio: true, videoFormat: 'vp9',
+          codecVerifierAvailable: { hevc: true, vp9: false },
+          onNormalizeAudioChange: () => undefined, onVideoFormatChange: () => undefined,
+          frameRateChoice: 'ntsc', onFrameRateChoiceChange: () => undefined,
+          selectedRanges: true, onSelectedRangesChange: () => undefined }} />,
+    );
+    expect(markup).toContain('>Export options</h3>');
+    expect(markup).toContain('Retries keep their original settings.');
+    expect(markup).toMatch(/<select[^>]*disabled/);
+    expect(markup).toMatch(/<option value="vp9" disabled="" selected=""/);
+    expect(markup).toMatch(/<input type="checkbox" disabled=""[^>]*checked=""/);
+    expect(markup).toContain('VP9 verification is unavailable or still being checked');
+    expect(markup).toContain('29.97 fps (30000/1001)');
+    expect(markup).toContain('Project frame rate');
+    expect(markup).toContain('Export selected root clip ranges');
+    expect(markup).toContain('aria-describedby="canvas-export-codec-help"');
+    expect(markup).toContain('Unavailable codecs cannot be verified on this device at this size.');
+  });
 });
 
 describe('the Format control replaces the old export preset menu', () => {
@@ -116,6 +139,12 @@ describe('the Format control replaces the old export preset menu', () => {
     expect(appSource).toContain('ref={formatMenu.rootRef}');
   });
 
+  it('keeps the codec warning live even when the popover is closed', () => {
+    expect(appSource).toContain("exportVideoFormat !== 'h264' && !codecVerifierAvailable[exportVideoFormat]");
+    expect(appSource).toContain('<span className="sr-only" role="status">{codecWarning ?? \'\'}</span>');
+    expect(appSource.indexOf('role="status">{codecWarning')).toBeLessThan(appSource.indexOf('{formatMenu.open && ('));
+  });
+
   it('lists presets grouped by shape and keeps the header button and preset icons aligned', () => {
     expect(EXPORT_PRESET_MENU_IDS.slice(0, 3)).toEqual([
       'youtube-1080',
@@ -136,7 +165,7 @@ describe('the Format control replaces the old export preset menu', () => {
 
   it('the header Format button keeps its full read-out as an accessible name at every width', () => {
     // At 75rem and below .header-format-btn-label is display:none, so the name must be explicit.
-    expect(appSource).toContain('aria-label={`Format: ${formatReadout}`}');
-    expect(appSource).toContain('title={`Format: ${formatReadout}. Canvas and export preset.`}');
+    expect(appSource).toContain('aria-label={`Format: ${formatReadout}${codecWarning');
+    expect(appSource).toContain('title={`Format: ${formatReadout}. Canvas and export options.');
   });
 });

@@ -2,9 +2,13 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { buildReferenceSpikeProject } from '@joy-media/test-fixtures';
 import { AudioPanel } from './AudioPanel.js';
 import { AUDIO_WORKFLOW_PRESETS } from './audio-studio-runtime.js';
-import { EMPTY_AUDIO_STATE } from './audio-session.js';
+import { EMPTY_AUDIO_STATE, withProjectAudio } from './audio-session.js';
+import { BrowserControlPlaneClient } from './control-plane-client.js';
+import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
+import { EditorSession } from './editor-session.js';
 import { PopupProvider, usePopup } from './popup-manager.js';
 import { POPUP_IDS } from './popup-ids.js';
 
@@ -26,6 +30,7 @@ afterEach(() => {
   container?.remove();
   root = undefined;
   container = undefined;
+  vi.restoreAllMocks();
 });
 
 /** A second popup on the same manager, to test the one-popup rule. */
@@ -83,6 +88,74 @@ function button(label: string): HTMLButtonElement {
 function popover(): Element | null {
   return container?.querySelector('#audio-engine-status-popover') ?? null;
 }
+
+describe('AudioPanel mixer fade edits', () => {
+  it('retains the processed source when a fade is saved, reopened, undone and redone', async () => {
+    vi.spyOn(BrowserControlPlaneClient.prototype, 'workers').mockResolvedValue([]);
+    vi.spyOn(BrowserControlPlaneClient.prototype, 'reasoningProviders').mockResolvedValue([]);
+    const values = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        values.set(key, value);
+      },
+    };
+    const audio = {
+      ...EMPTY_AUDIO_STATE,
+      clips: {
+        'voice-a': { gain: 1, pan: 0, mute: false, solo: false, sourceAssetId: 'processed-voice' },
+      },
+    };
+    const timeline = buildReferenceSpikeProject();
+    const visual = withProjectAudio(INITIAL_EDITOR_PROJECT, audio);
+    const session = new EditorSession(storage, timeline, visual);
+
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => {
+      root?.render(
+        <PopupProvider>
+          <AudioPanel
+            clipIds={['voice-a']}
+            audioState={audio}
+            onAudioChange={(next) =>
+              session.replaceVisualProject(withProjectAudio(session.visualProject, next))
+            }
+          />
+        </PopupProvider>,
+      );
+    });
+    const mix = Array.from(container.querySelectorAll('button')).find(
+      (candidate) => candidate.textContent === 'Mix',
+    );
+    expect(mix).toBeDefined();
+    act(() => mix!.click());
+    const fade = container.querySelector<HTMLInputElement>('[aria-label="Fade in Audio 1 (ms)"]');
+    expect(fade).not.toBeNull();
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(fade, '500');
+      fade!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    expect(session.visualProject.audio?.clips['voice-a']).toMatchObject({
+      sourceAssetId: 'processed-voice',
+      fadeInUs: 500_000,
+    });
+    const reopened = new EditorSession(storage, timeline, visual);
+    expect(reopened.visualProject.audio?.clips['voice-a']).toMatchObject({
+      sourceAssetId: 'processed-voice',
+      fadeInUs: 500_000,
+    });
+    session.undo();
+    expect(session.visualProject.audio?.clips['voice-a']).toEqual(audio.clips['voice-a']);
+    session.redo();
+    expect(session.visualProject.audio?.clips['voice-a']).toMatchObject({
+      sourceAssetId: 'processed-voice',
+      fadeInUs: 500_000,
+    });
+  });
+});
 
 describe('AudioPanel presets (T-D15)', () => {
   it('lists the six presets as cards', () => {

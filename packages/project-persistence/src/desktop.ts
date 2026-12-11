@@ -1,5 +1,16 @@
 /** Desktop-only filesystem persistence entry point. */
 
+export { createPreparedEditPlan, digestPreparedEditIntent } from './prepared-edit-digest.js';
+export {
+  compilePreparedTrackColor,
+  preparedTrackColorCommand,
+  PreparedTrackColorPreviewError,
+  validatePreparedTrackColorPlan,
+} from './prepared-track-color.js';
+export type { PreparedTrackColorOperation, PreparedTrackColorPlan } from './prepared-track-color.js';
+export { executePreparedEdit, PreparedEditError, PREPARED_EDIT_POLICY } from './prepared-edit-execution.js';
+export { compileTitleInsertion, type TextInsertTemplateOperation } from './prepared-title.js';
+
 export {
   acquireAssetCatalogLock,
   createAssetCatalogLockToken,
@@ -11,6 +22,15 @@ export {
 export type { AcquireAssetCatalogLockOptions } from './asset-catalog-lock.js';
 export { JsonFileProjectStore } from './desktop-store.js';
 export { SqliteProjectStore } from './sqlite-store.js';
+export {
+  executeSqliteProjectCommand,
+  readSqliteProjectCommandReceipt,
+  readExactSqliteProjectCommandReceipt,
+  undoSqliteProjectCommand,
+  redoSqliteProjectCommand,
+} from './command-head-writer.js';
+export type { ProjectCommandHistoryRequest } from './command-head-writer.js';
+export { validateCommandEnvelope } from '@joy-media/commands';
 export {
   PRE_MIGRATION_BACKUP_DB_FILENAME,
   PRE_MIGRATION_BACKUP_FORMAT,
@@ -76,6 +96,9 @@ export {
   SqliteJoyCodeSessionStore,
 } from './joy-code-session-store.js';
 export type {
+  ExternalAgentSlotReadResult,
+  ExternalAgentSlotSaveRequest,
+  ExternalAgentSlotSaveResult,
   JoyCodeSessionCommitRequest,
   JoyCodeSessionCommitResult,
   JoyCodeSessionProjectCommitRequest,
@@ -99,8 +122,22 @@ export type { FolderErrorCode, FolderResult, FolderRecovery, ProjectFolderHandle
   FolderAssetSource, FolderAssetQuery } from './project-folder-contract.js';
 
 export { SqliteProjectFolderCatalog } from './project-folder-catalog.js';
-export type { ProjectFolderCatalogRecord, ProjectFolderCatalogRegistration } from './project-folder-catalog.js';
+export type {
+  ProjectFolderCatalogRecord,
+  ProjectFolderCatalogRegistration,
+  ProjectFolderTrashRecord,
+  ProjectLibraryIndexRecord,
+} from './project-folder-catalog.js';
 
+export {
+  LEGACY_PROJECT_FENCE_METADATA_TABLE,
+  readLegacyProjectFenceMetadata,
+  verifyLegacyProjectFenceIntegrity,
+} from './legacy-migration-fence.js';
+export type {
+  LegacyFenceMigrationState,
+  LegacyProjectFenceMetadata,
+} from './legacy-migration-fence.js';
 export {
   migrateLegacyProjectToFolder,
   rollbackLegacyProjectMigration,
@@ -110,6 +147,7 @@ export type {
   MigrateLegacyProjectOptions,
   MigrateLegacyProjectResult,
   MigratedFolderProject,
+  PreservedMigrationGenerations,
   ProjectMigrationErrorCode,
   RollbackLegacyProjectOptions,
   RollbackLegacyProjectResult,
@@ -119,10 +157,39 @@ export type {
 export { createFolderProject, validateFolderProjectInitialOriginals } from './project-folder-create.js';
 export type { CreateFolderProjectOptions, CreatedFolderProject, CreateFolderProjectResult } from './project-folder-create.js';
 
-export { selectProjectFoldersDirectory } from './project-folder-location.js';
-export type { ProjectFolderLocationInput } from './project-folder-location.js';
+export {
+  assertCanonicalSubtreeSafe,
+  duplicateProjectFolder,
+  moveProjectFolder,
+  renameProjectFolder,
+  rewriteStagedProjectDatabaseIdentity,
+  selectProjectFoldersDirectory,
+  validateProjectFolderBoundaryPath,
+  validateProjectFolderSegment,
+} from './project-folder-location.js';
+export type {
+  CanonicalBoundaryResult,
+  DuplicateProjectFolderOptions,
+  DuplicatedProjectFolder,
+  MoveProjectFolderOptions,
+  ProjectFolderLocationInput,
+  RelocatedProjectFolder,
+  RenameProjectFolderOptions,
+  ValidateBoundaryOptions,
+} from './project-folder-location.js';
 
-export { assertLegacyProjectAdmission, ProjectFolderLegacyAdmissionError } from './project-folder-admission.js';
+export {
+  rewriteProjectBundleIdentity,
+  rewriteProjectDocumentRowIdentity,
+  verifyCanonicalProjectIdPositions,
+} from './project-bundle-identity.js';
+export type { RewriteBundleIdentityOptions } from './project-bundle-identity.js';
+
+export {
+  assertLegacyProjectAdmission,
+  hasLegacyProjectIdentity,
+  ProjectFolderLegacyAdmissionError,
+} from './project-folder-admission.js';
 
 export {
   MAX_PROJECT_PACKAGE_FILE_BYTES,
@@ -148,3 +215,16 @@ export {
   prepareFolderProjectPackage,
 } from './native-package-import-plan.js';
 export type { PackageImportIdentityOptions } from './native-package-import-plan.js';
+export {
+  connectPairedEdit,
+  isPairedEditHandoff,
+  pairedEditFrame,
+  readPairedEditFrame,
+  readPairedEditHandoff,
+  PAIRED_EDIT_DEADLINE_MS,
+  PAIRED_EDIT_OFFER_LIFETIME_MS,
+  PAIRED_EDIT_REFUSAL,
+  PAIRED_EDIT_SESSION_ID,
+  PairedEditTransportError,
+  type PairedEditHandoff,
+} from './paired-edit-wire.js';

@@ -1,4 +1,8 @@
-import type { SecretStore } from '@joy-media/provider-sdk';
+import {
+  redactDiagnosticText,
+  scrubProcessArgs,
+  type SecretStore,
+} from '@joy-media/provider-sdk';
 import type { LocalDatabase } from '../../store/local-database.js';
 
 /**
@@ -15,22 +19,106 @@ export interface SafeStorageLike {
   decryptString(encrypted: Buffer): string;
 }
 
+export type ElectronCredentialRevocationCode = 'SESSION_REVOKED' | 'CREDENTIAL_DELETED';
+
+export interface ElectronSecretRevocationRecord {
+  readonly code: ElectronCredentialRevocationCode;
+  readonly updatedAt: string;
+}
+
+export const ELECTRON_SECRET_REVOCATIONS_KEY = 'joy-media.secret-revocations.v1';
+
+export type ElectronSecretAcquireResult =
+  | { readonly ok: true; readonly secret: string }
+  | {
+      readonly ok: false;
+      readonly code: ElectronCredentialRevocationCode | 'CREDENTIAL_UNAVAILABLE';
+      readonly message: string;
+    };
+
+export interface ElectronSecretStore extends SecretStore {
+  revokeSession(handleId: string, updatedAt?: string): Promise<void>;
+  getRevocationStatus(handleId: string): ElectronCredentialRevocationCode | undefined;
+  acquireOrReason(handleId: string): Promise<ElectronSecretAcquireResult>;
+}
+
+function readRevocationMap(database: LocalDatabase): Record<string, ElectronSecretRevocationRecord> {
+  const raw = database.getSetting(ELECTRON_SECRET_REVOCATIONS_KEY);
+  if (raw === undefined) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      throw new Error('Corrupted revocation settings record.');
+    }
+    const result: Record<string, ElectronSecretRevocationRecord> = {};
+    for (const [handleId, entry] of Object.entries(parsed)) {
+      if (
+        typeof entry === 'object' &&
+        entry !== null &&
+        ((entry as Partial<ElectronSecretRevocationRecord>).code === 'SESSION_REVOKED' ||
+          (entry as Partial<ElectronSecretRevocationRecord>).code === 'CREDENTIAL_DELETED') &&
+        typeof (entry as Partial<ElectronSecretRevocationRecord>).updatedAt === 'string'
+      ) {
+        result[handleId] = entry as ElectronSecretRevocationRecord;
+      } else {
+        throw new Error(`Invalid revocation tombstone for handle '${handleId}'.`);
+      }
+    }
+    return result;
+  } catch (error) {
+    throw new Error(
+      `Persisted secret revocation metadata is corrupted; failing closed (${
+        error instanceof Error ? error.message : 'parse error'
+      }).`,
+    );
+  }
+}
+
+export function recordElectronSecretRevocation(
+  database: LocalDatabase,
+  handleId: string,
+  code: ElectronCredentialRevocationCode,
+  updatedAt = new Date().toISOString(),
+): void {
+  const map = readRevocationMap(database);
+  map[handleId] = { code, updatedAt };
+  database.setSetting(ELECTRON_SECRET_REVOCATIONS_KEY, JSON.stringify(map));
+}
+
+export function clearElectronSecretRevocation(database: LocalDatabase, handleId: string): void {
+  const raw = database.getSetting(ELECTRON_SECRET_REVOCATIONS_KEY);
+  if (raw === undefined) return;
+  const map = readRevocationMap(database);
+  if (!(handleId in map)) return;
+  delete map[handleId];
+  database.setSetting(ELECTRON_SECRET_REVOCATIONS_KEY, JSON.stringify(map));
+}
+
+export function getElectronSecretRevocation(
+  database: LocalDatabase,
+  handleId: string,
+): ElectronCredentialRevocationCode | undefined {
+  return readRevocationMap(database)[handleId]?.code;
+}
+
+export function scrubElectronProcessArgs(
+  args: readonly string[],
+  store?: SecretStore,
+  extraSecrets: readonly string[] = [],
+): readonly string[] {
+  return scrubProcessArgs(args, store, extraSecrets);
+}
+
 /**
- * Implements `@joy-media/provider-sdk`'s `SecretStore` contract (the same interface
- * `createMemorySecretStore` implements) over Electron's OS-level encryption plus
- * `LocalDatabase`'s `secrets` table for ciphertext persistence.
- *
- * Mirrors the reference in-memory implementation's `redact()` behavior: every value this
- * store has encrypted or decrypted during the process lifetime stays redactable, even after
- * `delete()` — a log line written before a key was deleted must still be redactable after.
- * This is deliberately a volatile, in-memory redaction set, never persisted: it exists only so
- * `redact()` can work synchronously (the `SecretStore` contract does not allow an async
- * redact), and it never contains anything that was not already decrypted for a real use.
+ * Implements `@joy-media/provider-sdk`'s `SecretStore` contract over Electron's OS-level
+ * encryption (`safeStorage`) plus `LocalDatabase`'s `secrets` table and persisted revocation
+ * tombstones (`SESSION_REVOKED` / `CREDENTIAL_DELETED`) so neither logged-out nor deleted
+ * handles can be reused across restarts or spawned processes.
  */
 export function createElectronSecretStore(
   database: LocalDatabase,
   safeStorage: SafeStorageLike,
-): SecretStore {
+): ElectronSecretStore {
   const knownPlaintextValues = new Set<string>();
 
   return {
@@ -43,12 +131,26 @@ export function createElectronSecretStore(
       }
       const ciphertext = safeStorage.encryptString(value);
       database.setSecretCiphertext(handleId, ciphertext.toString('base64'));
+      clearElectronSecretRevocation(database, handleId);
       if (value.length > 0) knownPlaintextValues.add(value);
     },
 
     async get(handleId) {
+      try {
+        if (getElectronSecretRevocation(database, handleId) !== undefined) {
+          return null;
+        }
+      } catch {
+        // Corrupted revocation map fails closed.
+        return null;
+      }
       const ciphertextBase64 = database.getSecretCiphertext(handleId);
       if (ciphertextBase64 === undefined) return null;
+      if (!safeStorage.isEncryptionAvailable()) {
+        throw new Error(
+          'OS-level secret encryption is unavailable on this machine; refusing secret read',
+        );
+      }
       const value = safeStorage.decryptString(Buffer.from(ciphertextBase64, 'base64'));
       if (value.length > 0) knownPlaintextValues.add(value);
       return value;
@@ -56,14 +158,56 @@ export function createElectronSecretStore(
 
     async delete(handleId) {
       database.deleteSecretCiphertext(handleId);
+      recordElectronSecretRevocation(database, handleId, 'CREDENTIAL_DELETED');
+    },
+
+    async revokeSession(handleId, updatedAt) {
+      database.deleteSecretCiphertext(handleId);
+      recordElectronSecretRevocation(database, handleId, 'SESSION_REVOKED', updatedAt);
+    },
+
+    getRevocationStatus(handleId) {
+      return getElectronSecretRevocation(database, handleId);
+    },
+
+    async acquireOrReason(handleId) {
+      let tombstone: ElectronCredentialRevocationCode | undefined;
+      try {
+        tombstone = getElectronSecretRevocation(database, handleId);
+      } catch {
+        return {
+          ok: false,
+          code: 'CREDENTIAL_UNAVAILABLE',
+          message: 'Persisted credential revocation state is corrupted.',
+        };
+      }
+      if (tombstone === 'SESSION_REVOKED') {
+        return {
+          ok: false,
+          code: 'SESSION_REVOKED',
+          message: 'Session was logged out and revoked.',
+        };
+      }
+      if (tombstone === 'CREDENTIAL_DELETED') {
+        return {
+          ok: false,
+          code: 'CREDENTIAL_DELETED',
+          message: 'Stored credentials were deleted.',
+        };
+      }
+      const secret = await this.get(handleId);
+      if (secret === null) {
+        return {
+          ok: false,
+          code: 'CREDENTIAL_UNAVAILABLE',
+          message: 'Stored credential is unavailable.',
+        };
+      }
+      return { ok: true, secret };
     },
 
     redact(logLine, _providerId) {
-      let result = logLine;
-      for (const value of knownPlaintextValues) {
-        result = result.replaceAll(value, '***REDACTED***');
-      }
-      return result;
+      return redactDiagnosticText(logLine, [...knownPlaintextValues]);
     },
   };
 }

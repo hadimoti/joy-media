@@ -1,13 +1,16 @@
 import {
   closeSync,
+  createReadStream,
   copyFileSync,
   fstatSync,
+  linkSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   openSync,
   readSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -33,8 +36,43 @@ import {
   runWindowsOwnedSpeechProcess,
   SpeechOwnershipUnverified,
 } from './speech-owned-process.js';
+import {
+  SPEECH_WAV_MAX_BYTES,
+  inspectWavPcmFraming,
+  normalizeSpeechInputText,
+  runConfiguredSpeechTts,
+  scrubSpeechSecrets,
+  validateConfiguredSpeechEndpoint,
+  validateSpeechRequestCompatibility,
+  type ConfiguredSpeechTransferConsent,
+  type ConfiguredSpeechTtsOptions,
+  type ConfiguredSpeechTtsResult,
+  type SpeechCloningConsentInput,
+  type SpeechCompatibilityInput,
+  type WavPcmFramingInfo,
+} from './configured-speech.js';
+import { SpeechWorkerError, type SpeechWorkerErrorCode } from './speech-errors.js';
 
-export const SPEECH_WAV_MAX_BYTES = 32 * 1024 * 1024;
+export {
+  SPEECH_WAV_MAX_BYTES,
+  SpeechWorkerError,
+  inspectWavPcmFraming,
+  normalizeSpeechInputText,
+  runConfiguredSpeechTts,
+  scrubSpeechSecrets,
+  validateConfiguredSpeechEndpoint,
+  validateSpeechRequestCompatibility,
+};
+export type {
+  ConfiguredSpeechTransferConsent,
+  ConfiguredSpeechTtsOptions,
+  ConfiguredSpeechTtsResult,
+  SpeechCloningConsentInput,
+  SpeechCompatibilityInput,
+  SpeechWorkerErrorCode,
+  WavPcmFramingInfo,
+};
+
 export const SPEECH_TRANSCRIPT_MAX_BYTES = 8 * 1024 * 1024;
 
 export interface SpeechRunner {
@@ -96,28 +134,15 @@ export interface SpeechRunnerOptions {
   readonly sourceFd?: number;
   readonly sourceBytes?: number;
   readonly sourceSha256?: string;
-  readonly consent?: SpeechConsentRequest;
+  readonly consent?: SpeechConsentRequest & { readonly revoked?: boolean };
+  readonly cloningConsent?: SpeechCloningConsentInput;
+  readonly isConsentRevoked?: () => boolean;
   readonly downloadJobAsset?: (
     jobId: string,
     leaseToken: string | undefined,
     destinationPath: string,
   ) => Promise<void>;
   readonly leaseToken?: string;
-}
-
-export class SpeechWorkerError extends Error {
-  constructor(
-    readonly code:
-      | 'SETUP_REQUIRED'
-      | 'SOURCE_UNAVAILABLE'
-      | 'CONSENT_DENIED'
-      | 'CANCELED'
-      | 'CLEANUP_UNVERIFIED',
-    message: string,
-  ) {
-    super(message);
-    this.name = 'SpeechWorkerError';
-  }
 }
 
 const dependencyProbeCache = new Map<string, boolean>();
@@ -146,6 +171,7 @@ export function speechAvailabilityFromEnvironment(env: NodeJS.ProcessEnv): Speec
   const scriptDir = runnerDir || env.JOY_MEDIA_SPEECH_SCRIPT_DIR?.trim() || speechRoot;
   const modelDir = env.JOY_MEDIA_SPEECH_MODEL_DIR?.trim();
   const ffmpegPath = env.JOY_MEDIA_SPEECH_FFMPEG?.trim();
+  const supervisorPython = env.JOY_MEDIA_SPEECH_SUPERVISOR_PYTHON?.trim();
   const transcribeModel =
     env.JOY_MEDIA_SPEECH_STT_MODEL_PATH?.trim() ||
     (modelDir ? resolve(modelDir, 'faster-whisper-large-v3-turbo') : '');
@@ -155,7 +181,7 @@ export function speechAvailabilityFromEnvironment(env: NodeJS.ProcessEnv): Speec
     isLocalDirectory(transcribeModel) &&
     isLocalFile(transcribeScript) &&
     dependenciesAvailable(sttPython, ['faster_whisper', 'torch'])
-      ? modelRunner(sttPython, transcribeScript, transcribeModel, ffmpegPath)
+      ? modelRunner(sttPython, transcribeScript, transcribeModel, ffmpegPath, supervisorPython)
       : undefined;
   const synthesis: Partial<
     Record<'kokoro-82m' | 'chatterbox-en' | 'chatterbox-fa', SpeechModelRunner>
@@ -204,7 +230,13 @@ export function speechAvailabilityFromEnvironment(env: NodeJS.ProcessEnv): Speec
       isLocalFile(scriptPath) &&
       dependenciesAvailable(ttsPython, modules);
     if (runtimeAvailable && chatterboxReason === undefined)
-      synthesis[modelId] = modelRunner(ttsPython, scriptPath, modelPath, ffmpegPath);
+      synthesis[modelId] = modelRunner(
+        ttsPython,
+        scriptPath,
+        modelPath,
+        ffmpegPath,
+        supervisorPython,
+      );
     else if (runtimeAvailable && chatterboxReason !== undefined)
       setupRequired[modelId as 'chatterbox-en' | 'chatterbox-fa'] = chatterboxReason;
   }
@@ -272,9 +304,16 @@ function modelRunner(
   scriptPath: string,
   modelPath: string,
   ffmpegPath?: string,
+  supervisorPython?: string,
 ): SpeechModelRunner {
   return {
-    runner: { command: python, prefixArgs: [scriptPath] },
+    runner: {
+      command: python,
+      prefixArgs: [scriptPath],
+      ...(isLocalFile(supervisorPython ?? '')
+        ? { supervisorPython: resolve(supervisorPython!) }
+        : {}),
+    },
     modelPath: resolve(modelPath),
     scriptPath: resolve(scriptPath),
     ...(isLocalFile(ffmpegPath ?? '') ? { ffmpegPath: resolve(ffmpegPath!) } : {}),
@@ -328,10 +367,22 @@ export async function runSpeechJob(options: SpeechRunnerOptions): Promise<Speech
   if (model === undefined)
     throw new SpeechWorkerError('SETUP_REQUIRED', 'Local speech model setup is required');
   if (options.cancelled()) throw new SpeechWorkerError('CANCELED', 'Speech job canceled');
+  // A partial held-source claim must never fall through to a pathname or download.
+  // This only selects the checked descriptor route; it does not attest a project revision.
+  if (options.sourceFd !== undefined || options.sourceBytes !== undefined || options.sourceSha256 !== undefined) {
+    if (!Number.isSafeInteger(options.sourceFd) || options.sourceFd! < 0 ||
+        !Number.isSafeInteger(options.sourceBytes) || options.sourceBytes! < 1 ||
+        options.sourceBytes! > 128 * 1024 * 1024 ||
+        typeof options.sourceSha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(options.sourceSha256))
+      throw new SpeechWorkerError('SOURCE_UNAVAILABLE', 'Speech source is unavailable');
+  }
   const purpose = synthesize?.purpose ?? 'general';
   if (
     synthesize !== undefined &&
-    (!options.consent?.acknowledged || options.consent.purpose !== purpose)
+    (!options.consent?.acknowledged ||
+      options.consent.purpose !== purpose ||
+      options.consent.revoked === true ||
+      options.isConsentRevoked?.() === true)
   )
     throw new SpeechWorkerError('CONSENT_DENIED', 'Speech synthesis consent is required');
   if (
@@ -342,6 +393,63 @@ export async function runSpeechJob(options: SpeechRunnerOptions): Promise<Speech
       'CONSENT_DENIED',
       'Chatterbox Fa is restricted to personal noncommercial use',
     );
+  const hasReferenceSource =
+    options.assetId !== undefined || options.sourcePath !== undefined || options.sourceFd !== undefined;
+  if (synthesize !== undefined) {
+    normalizeSpeechInputText(synthesize.text);
+    validateSpeechRequestCompatibility({
+      language: synthesize.language,
+      modelId: synthesize.modelId,
+      ...(synthesize.voiceId === undefined ? {} : { voiceId: synthesize.voiceId }),
+      purpose,
+      responseFormat: 'wav',
+      hasReferenceAudio: hasReferenceSource,
+    });
+    if (options.cloningConsent !== undefined) {
+      if (!hasReferenceSource) {
+        throw new SpeechWorkerError(
+          'INCOMPATIBLE_REQUEST',
+          'Voice-cloning consent requires a reference audio source',
+        );
+      }
+      if (
+        !options.cloningConsent.acknowledged ||
+        options.cloningConsent.revoked === true ||
+        options.isConsentRevoked?.() === true
+      ) {
+        throw new SpeechWorkerError(
+          'CONSENT_DENIED',
+          'Voice-cloning consent was denied or revoked',
+        );
+      }
+      const consentedSpeaker = options.cloningConsent.speakerId?.trim() ?? '';
+      if (
+        consentedSpeaker.length === 0 ||
+        (synthesize.voiceId !== undefined && consentedSpeaker !== synthesize.voiceId)
+      ) {
+        throw new SpeechWorkerError(
+          'CONSENT_DENIED',
+          'Voice-cloning consent must explicitly bind a matching speakerId',
+        );
+      }
+      const consentedRefSha = options.cloningConsent.referenceSha256?.trim().toLowerCase() ?? '';
+      if (!/^[a-f0-9]{64}$/u.test(consentedRefSha)) {
+        throw new SpeechWorkerError(
+          'CONSENT_DENIED',
+          'Voice-cloning consent requires an explicit SHA-256 referenceSha256 digest',
+        );
+      }
+      if (
+        options.cloningConsent.scope !== 'single-synthesis' &&
+        options.cloningConsent.scope !== 'project-takes'
+      ) {
+        throw new SpeechWorkerError(
+          'CONSENT_DENIED',
+          'Voice-cloning consent requires an explicit scope (single-synthesis or project-takes)',
+        );
+      }
+    }
+  }
 
   let scratch: Awaited<ReturnType<typeof acquireSpeechScratch>> | undefined;
   let privateDir: string;
@@ -363,160 +471,220 @@ export async function runSpeechJob(options: SpeechRunnerOptions): Promise<Speech
   }
   const outputDir = join(privateDir, 'output');
   const requestPath = join(privateDir, 'request.json');
-  let retainedPath: string | undefined;
-  let committed = false;
+  let stagedDir: string | undefined;
+  let stagedPath: string | undefined;
+  let finalPath: string | undefined;
+  let result: SpeechWorkerDerivative;
   let preservePrivate = false;
-  try {
-    mkdirSync(outputDir, { recursive: true, mode: 0o700 });
-    const sourcePath =
-      transcribe !== undefined
-        ? await stageSource(options, privateDir)
-        : synthesize!.modelId.startsWith('chatterbox-') && options.assetId !== undefined
+  {
+    try {
+      mkdirSync(outputDir, { recursive: true, mode: 0o700 });
+      const sourcePath =
+        transcribe !== undefined
           ? await stageSource(options, privateDir)
+          : synthesize!.modelId.startsWith('chatterbox-') && hasReferenceSource
+            ? await stageSource(options, privateDir)
+            : undefined;
+      if (options.cancelled()) throw new SpeechWorkerError('CANCELED', 'Speech job canceled');
+      // This receipt records a two-instant observation, not proof of decoded bytes.
+      if (transcribe !== undefined && sourcePath === undefined)
+        throw new SpeechWorkerError('SOURCE_UNAVAILABLE', 'Speech source is unavailable');
+      const sourceInput =
+        sourcePath !== undefined && (transcribe !== undefined || options.cloningConsent !== undefined)
+          ? await hashSpeechSource(sourcePath, options.cancelled)
           : undefined;
-    if (options.cancelled()) throw new SpeechWorkerError('CANCELED', 'Speech job canceled');
-    const isStt = transcribe !== undefined;
-    const speechModelId = isStt ? transcribe.modelId : synthesize!.modelId;
-    const request = {
-      protocol: 'joy.speech.v1',
-      type: options.jobType,
-      language: isStt ? transcribe.language : synthesize!.language,
-      modelId: speechModelId,
-      modelPath: model.modelPath,
-      ...(sourcePath === undefined ? {} : isStt ? { sourcePath } : { referencePath: sourcePath }),
-      ...(model.ffmpegPath === undefined ? {} : { ffmpegPath: model.ffmpegPath }),
-      ...(isStt && transcribe.range !== undefined ? { range: transcribe.range } : {}),
-      ...(synthesize === undefined ? {} : { text: synthesize.text }),
-      ...(synthesize?.modelId === 'chatterbox-fa' ? { nonCommercial: true } : {}),
-    };
-    writeFileSync(requestPath, JSON.stringify(request), { encoding: 'utf8', mode: 0o600 });
-    if (options.cancelled()) throw new SpeechWorkerError('CANCELED', 'Speech job canceled');
-    await options.progress(5);
-    const completed = await runRunner(
-      model.runner,
-      ['--request', requestPath, '--output-dir', outputDir],
-      options.cancelled,
-      options.progress,
-    );
-    if (!completed || options.cancelled())
-      throw new SpeechWorkerError('CANCELED', 'Speech job canceled');
-
-    let outputPath: string;
-    let descriptor: SpeechWorkerDerivative['descriptor'];
-    let speech: SpeechSynthesisTiming | undefined;
-    if (transcribe !== undefined) {
-      outputPath = join(outputDir, 'transcript.json');
-      const raw = readBounded(outputPath, SPEECH_TRANSCRIPT_MAX_BYTES);
-      const parsed = parseSpeechTranscript(JSON.parse(raw.toString('utf8')));
-      if (
-        parsed === undefined ||
-        parsed.language !== transcribe.language ||
-        parsed.provenance.modelId !== transcribe.modelId
-      )
-        throw new Error('speech runner returned an invalid transcript');
-      descriptor = { mimeType: 'application/json' };
-    } else {
-      outputPath = join(outputDir, 'voice.wav');
-      const wav = readBounded(outputPath, SPEECH_WAV_MAX_BYTES);
-      const durationUs = validateWav(wav);
-      const timingPath = join(outputDir, 'timings.json');
-      let parsedTiming = parseSpeechSynthesisTiming(
-        JSON.parse(readBounded(timingPath, SPEECH_TRANSCRIPT_MAX_BYTES).toString('utf8')),
-      );
-      if (parsedTiming === undefined || parsedTiming.durationUs !== durationUs)
-        throw new Error('speech runner returned invalid timing metadata');
-      if (
-        parsedTiming.timingSource === 'unavailable' &&
-        options.availability.transcribe !== undefined &&
-        synthesize !== undefined
-      ) {
-        parsedTiming =
-          (await alignSpeech(
-            options,
-            options.availability.transcribe,
-            model.modelPath,
-            outputPath,
-            privateDir,
-            durationUs,
-            synthesize.language,
-          )) ?? parsedTiming;
-      }
-      speech = parsedTiming;
-      descriptor = { mimeType: 'audio/wav', durationUs };
-    }
-
-    if (options.cancelled()) throw new SpeechWorkerError('CANCELED', 'Speech job canceled');
-    await options.progress(90);
-    const { sha256, bytes } = await hashFile(
-      outputPath,
-      isStt ? SPEECH_TRANSCRIPT_MAX_BYTES : SPEECH_WAV_MAX_BYTES,
-    );
-    const ext = isStt ? 'json' : 'wav';
-    const localRef = `speech-${safeId(options.jobId)}-${sha256.slice(0, 16)}`;
-    let data: Uint8Array | undefined;
-    if (options.returnBytes === true) {
-      data = readBounded(outputPath, isStt ? SPEECH_TRANSCRIPT_MAX_BYTES : SPEECH_WAV_MAX_BYTES);
-      if (data.byteLength !== bytes || createHash('sha256').update(data).digest('hex') !== sha256)
-        throw new Error('speech derivative integrity check failed');
-    } else {
-      mkdirSync(options.derivativeDirectory, { recursive: true });
-      const finalPath = join(options.derivativeDirectory, `${localRef}.${ext}`);
-      retainedPath = finalPath;
-      copyFileSync(outputPath, finalPath);
-      const verified = await hashFile(
-        finalPath,
-        isStt ? SPEECH_TRANSCRIPT_MAX_BYTES : SPEECH_WAV_MAX_BYTES,
-      );
-      if (verified.sha256 !== sha256 || verified.bytes !== bytes)
-        throw new Error('speech derivative integrity check failed');
-      if (options.cancelled()) {
-        rmSync(finalPath, { force: true });
-        throw new SpeechWorkerError('CANCELED', 'Speech job canceled');
-      }
-    }
-    await options.progress(100);
-    if (options.cancelled()) throw new SpeechWorkerError('CANCELED', 'Speech job canceled');
-    committed = true;
-    return {
-      kind: options.jobType,
-      ...(options.assetId === undefined || sourcePath === undefined
-        ? {}
-        : { assetId: options.assetId }),
-      sha256,
-      bytes,
-      localRef,
-      ...(data === undefined ? {} : { data }),
-      descriptor,
-      ...(speech === undefined ? {} : { speech }),
-    };
-  } catch (error) {
-    if (error instanceof SpeechWorkerError && error.code === 'CLEANUP_UNVERIFIED')
-      preservePrivate = true;
-    throw error;
-  } finally {
-    if (scratch !== undefined) {
-      if (preservePrivate) await scratch.preserve();
-      else {
-        try {
-          await settleSpeechScratch(
-            scratch,
-            !committed && retainedPath !== undefined
-              ? () => rmSync(retainedPath!, { force: true })
-              : undefined,
-          );
-        } catch {
-          // Cleanup uncertainty must override the job result so callers do not report success.
-          // eslint-disable-next-line no-unsafe-finally
+      if (synthesize !== undefined && options.cloningConsent !== undefined) {
+        if (sourceInput === undefined) {
+          throw new SpeechWorkerError('SOURCE_UNAVAILABLE', 'Speech cloning reference audio is unavailable');
+        }
+        if (
+          options.cloningConsent.referenceSha256 !== undefined &&
+          options.cloningConsent.referenceSha256 !== sourceInput.sha256
+        ) {
           throw new SpeechWorkerError(
-            'CLEANUP_UNVERIFIED',
-            'The local speech workspace could not be verified as cleaned; private work was preserved.',
+            'CONSENT_DENIED',
+            'Voice-cloning reference audio digest does not match consent binding',
+          );
+        }
+        if (options.isConsentRevoked?.() === true) {
+          throw new SpeechWorkerError(
+            'CONSENT_DENIED',
+            'Voice-cloning consent was revoked before synthesis',
           );
         }
       }
-    } else if (!preservePrivate) {
-      if (!committed && retainedPath !== undefined) rmSync(retainedPath, { force: true });
-      rmSync(privateDir, { recursive: true, force: true });
+      const isStt = transcribe !== undefined;
+      const speechModelId = isStt ? transcribe.modelId : synthesize!.modelId;
+      const request = {
+        protocol: 'joy.speech.v1',
+        type: options.jobType,
+        language: isStt ? transcribe.language : synthesize!.language,
+        modelId: speechModelId,
+        modelPath: model.modelPath,
+        ...(sourcePath === undefined ? {} : isStt ? { sourcePath } : { referencePath: sourcePath }),
+        ...(model.ffmpegPath === undefined ? {} : { ffmpegPath: model.ffmpegPath }),
+        ...(isStt && transcribe.range !== undefined ? { range: transcribe.range } : {}),
+        ...(synthesize === undefined ? {} : { text: synthesize.text }),
+        ...(synthesize?.modelId === 'chatterbox-fa' ? { nonCommercial: true } : {}),
+      };
+      writeFileSync(requestPath, JSON.stringify(request), { encoding: 'utf8', mode: 0o600 });
+      if (options.cancelled()) throw new SpeechWorkerError('CANCELED', 'Speech job canceled');
+      await options.progress(5);
+      const completed = await runRunner(
+        model.runner,
+        ['--request', requestPath, '--output-dir', outputDir],
+        options.cancelled,
+        options.progress,
+      );
+      if (!completed || options.cancelled())
+        throw new SpeechWorkerError('CANCELED', 'Speech job canceled');
+      if (synthesize !== undefined && options.isConsentRevoked?.() === true)
+        throw new SpeechWorkerError(
+          'CONSENT_DENIED',
+          'Speech synthesis consent revoked at synthesis time',
+        );
+
+      let outputPath: string;
+      let descriptor: SpeechWorkerDerivative['descriptor'];
+      let speech: SpeechSynthesisTiming | undefined;
+      if (transcribe !== undefined) {
+        outputPath = join(outputDir, 'transcript.json');
+        const raw = readBounded(outputPath, SPEECH_TRANSCRIPT_MAX_BYTES);
+        const parsed = parseSpeechTranscript(JSON.parse(raw.toString('utf8')));
+        if (
+          parsed === undefined ||
+          parsed.language !== transcribe.language ||
+          parsed.provenance.modelId !== transcribe.modelId
+        )
+          throw new Error('speech runner returned an invalid transcript');
+        if (sourcePath === undefined || sourceInput === undefined)
+          throw new SpeechWorkerError('SOURCE_UNAVAILABLE', 'Speech source is unavailable');
+        const after = await hashSpeechSource(sourcePath, options.cancelled);
+        if (after.sha256 !== sourceInput.sha256 || after.bytes !== sourceInput.bytes)
+          throw new SpeechWorkerError('SOURCE_UNAVAILABLE', 'Speech source changed during transcription');
+        if (options.cancelled()) throw new SpeechWorkerError('CANCELED', 'Speech job canceled');
+        // The runner's own receipt is discarded; oversized results remain compatible but unbound.
+        const receipt = { version: 1, ...sourceInput, jobId: options.jobId,
+          ...(options.assetId === undefined ? {} : { assetId: options.assetId }) };
+        // Explicitly whitelist the validated fields, even if the parser later retains extras.
+        const canonical = { language: parsed.language, words: parsed.words,
+          speakers: parsed.speakers, provenance: parsed.provenance };
+        const withReceipt = Buffer.from(JSON.stringify({ ...canonical, sourceInput: receipt }));
+        const published = withReceipt.byteLength <= SPEECH_TRANSCRIPT_MAX_BYTES
+          ? withReceipt : Buffer.from(JSON.stringify(canonical));
+        if (published.byteLength > SPEECH_TRANSCRIPT_MAX_BYTES)
+          throw new Error('speech runner output exceeds its byte limit');
+        const tempPath = join(outputDir, 'transcript-published.tmp');
+        writeFileSync(tempPath, published, { flag: 'wx', mode: 0o600 });
+        if (options.cancelled()) throw new SpeechWorkerError('CANCELED', 'Speech job canceled');
+        renameSync(tempPath, outputPath);
+        descriptor = { mimeType: 'application/json' };
+      } else {
+        outputPath = join(outputDir, 'voice.wav');
+        const wav = readBounded(outputPath, SPEECH_WAV_MAX_BYTES);
+        const durationUs = validateWav(wav);
+        const timingPath = join(outputDir, 'timings.json');
+        let parsedTiming = parseSpeechSynthesisTiming(
+          JSON.parse(readBounded(timingPath, SPEECH_TRANSCRIPT_MAX_BYTES).toString('utf8')),
+        );
+        if (parsedTiming === undefined || parsedTiming.durationUs !== durationUs)
+          throw new Error('speech runner returned invalid timing metadata');
+        if (
+          parsedTiming.timingSource === 'unavailable' &&
+          options.availability.transcribe !== undefined &&
+          synthesize !== undefined
+        ) {
+          parsedTiming =
+            (await alignSpeech(
+              options,
+              options.availability.transcribe,
+              model.modelPath,
+              outputPath,
+              privateDir,
+              durationUs,
+              synthesize.language,
+            )) ?? parsedTiming;
+        }
+        speech = parsedTiming;
+        descriptor = { mimeType: 'audio/wav', durationUs };
+      }
+
+      if (options.cancelled()) throw new SpeechWorkerError('CANCELED', 'Speech job canceled');
+      if (synthesize !== undefined && options.isConsentRevoked?.() === true) {
+        throw new SpeechWorkerError(
+          'CONSENT_DENIED',
+          'Speech synthesis consent revoked at synthesis time',
+        );
+      }
+      await options.progress(90);
+      const { sha256, bytes } = await hashFile(
+        outputPath,
+        isStt ? SPEECH_TRANSCRIPT_MAX_BYTES : SPEECH_WAV_MAX_BYTES,
+      );
+      const ext = isStt ? 'json' : 'wav';
+      const localRef = `speech-${safeId(options.jobId)}-${sha256.slice(0, 16)}`;
+      let data: Uint8Array | undefined;
+      if (options.returnBytes === true) {
+        data = readBounded(outputPath, isStt ? SPEECH_TRANSCRIPT_MAX_BYTES : SPEECH_WAV_MAX_BYTES);
+        if (data.byteLength !== bytes || createHash('sha256').update(data).digest('hex') !== sha256)
+          throw new Error('speech derivative integrity check failed');
+      } else {
+        mkdirSync(options.derivativeDirectory, { recursive: true });
+        finalPath = join(options.derivativeDirectory, `${localRef}.${ext}`);
+        stagedDir = mkdtempSync(join(options.derivativeDirectory, '.joy-speech-stage-'));
+        stagedPath = join(stagedDir, `derivative.${ext}`);
+        copyFileSync(outputPath, stagedPath);
+        const verified = await hashFile(
+          stagedPath,
+          isStt ? SPEECH_TRANSCRIPT_MAX_BYTES : SPEECH_WAV_MAX_BYTES,
+        );
+        if (verified.sha256 !== sha256 || verified.bytes !== bytes)
+          throw new Error('speech derivative integrity check failed');
+      }
+      await options.progress(100);
+      if (options.cancelled()) throw new SpeechWorkerError('CANCELED', 'Speech job canceled');
+      result = {
+        kind: options.jobType,
+        ...(options.assetId === undefined || sourcePath === undefined
+          ? {}
+          : { assetId: options.assetId }),
+        sha256,
+        bytes,
+        localRef,
+        ...(data === undefined ? {} : { data }),
+        descriptor,
+        ...(speech === undefined ? {} : { speech }),
+      };
+    } catch (error) {
+      if (error instanceof SpeechWorkerError && error.code === 'CLEANUP_UNVERIFIED')
+        preservePrivate = true;
+      throw error;
+    } finally {
+      if (scratch !== undefined) {
+        if (preservePrivate) await scratch.preserve();
+        else {
+          try {
+            await settleSpeechScratch(scratch);
+          } catch {
+            // Cleanup uncertainty must override the job result so callers do not report success.
+            // eslint-disable-next-line no-unsafe-finally
+            throw new SpeechWorkerError(
+              'CLEANUP_UNVERIFIED',
+              'The local speech workspace could not be verified as cleaned; private work was preserved.',
+            );
+          }
+        }
+      } else if (!preservePrivate) {
+        rmSync(privateDir, { recursive: true, force: true });
+      }
     }
+    if (options.cancelled()) throw new SpeechWorkerError('CANCELED', 'Speech job canceled');
+    if (stagedPath !== undefined && finalPath !== undefined) {
+      // The same-filesystem link publishes atomically and cannot replace an existing entry.
+      linkSync(stagedPath, finalPath);
+    }
+    // Retain staging until its identity can be safely verified during cleanup.
+    return result;
   }
 }
 
@@ -831,6 +999,30 @@ function readBounded(path: string, maxBytes: number): Buffer {
   return readFileSync(path);
 }
 
+/** Hash the entire staged original; local Desktop sources may be up to 5 GiB. */
+async function hashSpeechSource(
+  path: string,
+  cancelled: () => boolean,
+): Promise<{ sha256: string; bytes: number }> {
+  try {
+    const hash = createHash('sha256');
+    let bytes = 0;
+    for await (const chunk of createReadStream(path)) {
+      if (cancelled()) throw new SpeechWorkerError('CANCELED', 'Speech job canceled');
+      const data = chunk as Buffer;
+      bytes += data.length;
+      if (!Number.isSafeInteger(bytes)) throw new Error('source too large');
+      hash.update(data);
+    }
+    if (cancelled()) throw new SpeechWorkerError('CANCELED', 'Speech job canceled');
+    if (bytes === 0) throw new Error('empty source');
+    return { sha256: hash.digest('hex'), bytes };
+  } catch (error) {
+    if (error instanceof SpeechWorkerError && error.code === 'CANCELED') throw error;
+    throw new SpeechWorkerError('SOURCE_UNAVAILABLE', 'Speech source is unavailable or changed');
+  }
+}
+
 async function hashFile(
   path: string,
   maxBytes: number,
@@ -841,41 +1033,8 @@ async function hashFile(
   return { sha256: createHash('sha256').update(bytes).digest('hex'), bytes: bytes.length };
 }
 
-function validateWav(bytes: Buffer): number {
-  if (
-    bytes.length < 44 ||
-    bytes.toString('ascii', 0, 4) !== 'RIFF' ||
-    bytes.toString('ascii', 8, 12) !== 'WAVE' ||
-    bytes.toString('ascii', 12, 16) !== 'fmt '
-  )
-    throw new Error('speech runner returned an invalid WAV');
-  const format = bytes.readUInt16LE(20);
-  const channels = bytes.readUInt16LE(22);
-  const sampleRate = bytes.readUInt32LE(24);
-  const byteRate = bytes.readUInt32LE(28);
-  const blockAlign = bytes.readUInt16LE(32);
-  const bitsPerSample = bytes.readUInt16LE(34);
-  const dataOffset = bytes.indexOf('data', 36, 'ascii');
-  if (
-    format !== 1 ||
-    channels < 1 ||
-    channels > 2 ||
-    sampleRate < 8_000 ||
-    sampleRate > 192_000 ||
-    bitsPerSample !== 16 ||
-    blockAlign !== channels * 2 ||
-    byteRate !== sampleRate * blockAlign ||
-    dataOffset < 36 ||
-    dataOffset + 8 > bytes.length
-  )
-    throw new Error('speech runner returned an unsupported WAV format');
-  const dataBytes = bytes.readUInt32LE(dataOffset + 4);
-  if (dataBytes < 1 || dataOffset + 8 + dataBytes > bytes.length || dataBytes % blockAlign !== 0)
-    throw new Error('speech runner returned a truncated WAV');
-  const durationUs = Math.round(((dataBytes / blockAlign) * 1_000_000) / sampleRate);
-  if (!Number.isSafeInteger(durationUs) || durationUs < 1)
-    throw new Error('speech runner returned invalid WAV duration');
-  return durationUs;
+export function validateWav(bytes: Buffer): number {
+  return inspectWavPcmFraming(bytes).durationUs;
 }
 
 function safeId(value: string): string {

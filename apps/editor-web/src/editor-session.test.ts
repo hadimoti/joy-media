@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { buildReferenceSpikeProject } from '@joy-media/test-fixtures';
 import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
-import { EditorSession, type EditorSessionWriter } from './editor-session.js';
+import { EditorSession, LOOK_INSTANCES_LOG_KEY, TIMELINE_PROJECT_LOG_KEY, VISUAL_OBJECT_PROJECT_LOG_KEY, type EditorSessionWriter } from './editor-session.js';
 
 function memoryStorage() {
   const values = new Map<string, string>();
@@ -30,6 +30,92 @@ function controlledWriter(fence = 1): {
 }
 
 describe('EditorSession', () => {
+  it('rejects a stale compound visual precondition before any participant writes', () => {
+    const values = new Map<string, string>();
+    const setItem = vi.fn((key: string, value: string) => { values.set(key, value); });
+    const session = new EditorSession(
+      { getItem: (key) => values.get(key) ?? null, setItem },
+      buildReferenceSpikeProject(), INITIAL_EDITOR_PROJECT,
+    );
+    const timeline = session.timelineProject;
+    const history = session.historyEntries;
+    setItem.mockClear();
+    expect(() => session.dispatchCompound('Stale', {
+      expectedVisualProject: { ...session.visualProject, title: 'Stale' },
+      document: { ...session.visualProject, title: 'Next' },
+      timeline: { label: 'Split', commands: [{ type: 'timeline.splitClip', payload: {
+        compositionId: timeline.rootCompositionId, trackId: 'track-0', clipId: 'product',
+        atUs: 15_000_000, newClipId: 'guarded-split',
+      } }] },
+    })).toThrow('compound conflict');
+    expect(setItem).not.toHaveBeenCalled();
+    expect(session.timelineProject).toEqual(timeline);
+    expect(session.historyEntries).toEqual(history);
+    expect(session.visualProject.title).toBe(INITIAL_EDITOR_PROJECT.title);
+  });
+
+  it('rechecks the captured visual snapshot on redo without a guard-only document write', () => {
+    const values = new Map<string, string>();
+    const setItem = vi.fn((key: string, value: string) => { values.set(key, value); });
+    const session = new EditorSession(
+      { getItem: (key) => values.get(key) ?? null, setItem },
+      buildReferenceSpikeProject(), INITIAL_EDITOR_PROJECT,
+    );
+    const expected = structuredClone(session.visualProject);
+    const timeline = session.timelineProject;
+    setItem.mockClear();
+    session.dispatchCompound('Guarded split', {
+      expectedVisualProject: expected,
+      timeline: { label: 'Split', commands: [{ type: 'timeline.splitClip', payload: {
+        compositionId: timeline.rootCompositionId, trackId: 'track-0', clipId: 'product',
+        atUs: 15_000_000, newClipId: 'guarded-split',
+      } }] },
+    });
+    expect(setItem.mock.calls.some(([key]) => key === VISUAL_OBJECT_PROJECT_LOG_KEY)).toBe(false);
+    session.undo();
+    session.synchronizeVisualProject({ ...session.visualProject, title: 'Changed after undo' });
+    const beforeRedo = session.timelineProject;
+    const history = session.historyEntries;
+    setItem.mockClear();
+    expect(() => session.redo()).toThrow('compound conflict');
+    expect(setItem).not.toHaveBeenCalled();
+    expect(session.timelineProject).toEqual(beforeRedo);
+    expect(session.historyEntries).toEqual(history);
+    expect(session.canRedo).toBe(true);
+    session.synchronizeVisualProject(expected);
+    setItem.mockClear();
+    session.redo();
+    expect(session.canUndo).toBe(true);
+    expect(setItem.mock.calls.some(([key]) => key === VISUAL_OBJECT_PROJECT_LOG_KEY)).toBe(false);
+  });
+
+  it('preserves unguarded compound redo after visual metadata changes', () => {
+    const session = new EditorSession(memoryStorage(), buildReferenceSpikeProject(), INITIAL_EDITOR_PROJECT);
+    const timeline = session.timelineProject;
+    session.dispatchCompound('Legacy split', {
+      timeline: { label: 'Split', commands: [{ type: 'timeline.splitClip', payload: {
+        compositionId: timeline.rootCompositionId, trackId: 'track-0', clipId: 'product',
+        atUs: 15_000_000, newClipId: 'legacy-split',
+      } }] },
+    });
+    session.undo();
+    session.synchronizeVisualProject({ ...session.visualProject, title: 'Changed after undo' });
+    expect(() => session.redo()).not.toThrow();
+    expect(session.canUndo).toBe(true);
+    expect(session.visualProject.title).toBe('Changed after undo');
+  });
+
+  it.each([TIMELINE_PROJECT_LOG_KEY, VISUAL_OBJECT_PROJECT_LOG_KEY, LOOK_INSTANCES_LOG_KEY])(
+    'preserves corrupt shared browser data in %s when opening a project',
+    (key) => {
+      const storage = memoryStorage();
+      const corrupt = '{"projects":';
+      storage.setItem(key, corrupt);
+      expect(() => new EditorSession(storage, buildReferenceSpikeProject(), INITIAL_EDITOR_PROJECT))
+        .toThrow(/corrupt/i);
+      expect(storage.getItem(key)).toBe(corrupt);
+    },
+  );
   it('persists and reopens an undone lock with the original optional field shape', () => {
     const storage = memoryStorage();
     const initial = buildReferenceSpikeProject();

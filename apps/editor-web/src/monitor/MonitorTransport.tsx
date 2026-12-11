@@ -45,6 +45,8 @@ export interface MonitorTransportProps {
   readonly hasTimelineContent: boolean;
   readonly seek: (timeUs: number) => void;
   readonly togglePlayback: () => void;
+  readonly proxyPlayback?: boolean;
+  readonly onProxyPlaybackChange?: (enabled: boolean) => void;
   readonly previewQuality: PreviewQuality;
   readonly activePreviewQuality: FixedPreviewQuality;
   readonly setPreviewQuality: Dispatch<SetStateAction<PreviewQuality>>;
@@ -79,6 +81,8 @@ export function MonitorTransport({
   hasTimelineContent,
   seek,
   togglePlayback,
+  proxyPlayback = false,
+  onProxyPlaybackChange = () => undefined,
   previewQuality,
   activePreviewQuality,
   setPreviewQuality,
@@ -234,6 +238,11 @@ export function MonitorTransport({
         <MonitorTimeControls />
       </div>
       <div className="monitor-transport-end">
+        <label className="monitor-proxy-toggle">
+          <input type="checkbox" aria-label="Use proxy playback" checked={proxyPlayback}
+            onChange={(event) => onProxyPlaybackChange(event.target.checked)} />
+          <span>Proxy</span>
+        </label>
         <label className="monitor-preview-control">
           <span>Preview quality</span>
           <select

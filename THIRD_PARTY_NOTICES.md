@@ -5,6 +5,15 @@
 Unless a file or directory is listed below with its own terms, JOY Media
 source code is released under the MIT License in [`LICENSE`](LICENSE).
 
+The local speech preflight does not verify the selected Persian Chatterbox
+checkpoint. The upstream [MIT license change](https://huggingface.co/ramin-mahmoodi/Chatterbox-Persian-Expressive/commit/db2ce3243b6e93af0b3e44bda1287cb530731a24)
+and [checkpoint record](https://huggingface.co/ramin-mahmoodi/Chatterbox-Persian-Expressive/commit/036bc77f73899e38a068c011ab554ae4b073e77b)
+identify a weights release with SHA-256
+`6afe503b1b1202633ecaa3bc931358c26769d3532775cd4df1020ff014e53847`
+and size 2,143,989,752 bytes. Older checkpoints may have noncommercial terms.
+The engine, tokenizer, base weights, reference audio and dependencies require
+separate review; this reference does not establish distribution rights.
+
 ## JOY Agent Engine dependencies
 
 - `ai` 7.0.92 — Apache-2.0; provider-neutral AI SDK Core used behind the JOY
@@ -133,3 +142,11 @@ defined by ADR-0033.
   and source record.
 - `nodemailer` 10.0.12 — MIT-0; API production dependency. This package is not
   bundled in the browser application.
+
+## Shipped Agent Skills
+
+- `skills/joy-film-craft/` — modified adaptation of [JamesDimachkie/make-the-film](https://github.com/JamesDimachkie/make-the-film)
+  by James Dimachkie, licensed under Apache-2.0. Modified for JOY Media's bounded project
+  inspection, single-revision scene placement, synchronous workprint inspection, one-repair
+  circuit breaker, RTL `U+200C` shaping preservation, and decoded master delivery receipts.
+  See `skills/joy-film-craft/NOTICE.md` for full attribution and Apache-2.0 Section 4 notices.

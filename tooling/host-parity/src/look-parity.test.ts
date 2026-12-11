@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -23,6 +24,8 @@ import {
   type ProjectHead,
 } from '../../../packages/project-persistence/src/desktop.js';
 import type { ProjectDocumentBundle } from '../../../packages/project-persistence/src/index.js';
+import type { RenderFrameIR } from '../../../packages/render-ir/src/index.js';
+import { renderPixiPreview } from '../../../packages/renderer-pixi/src/index.js';
 import { runCli, parseStudioEditArguments, type CliFlags } from '../../../apps/cli/src/cli.js';
 import {
   handleEditCommand,
@@ -1758,4 +1761,208 @@ describe('native Living Looks saved-project parity', () => {
       }
     },
   );
+});
+
+describe('LOOK-01-T3 graded chart and FFmpeg export parity', () => {
+  it('round-trips known gray, RGB and alpha patches through the ProRes 4444 export pixel format', () => {
+    const patchSize = 16;
+    const patches = [
+      { id: 'transparent', color: { r: 255, g: 0, b: 255, a: 0 } },
+      { id: 'black', color: { r: 0, g: 0, b: 0, a: 255 } },
+      { id: 'gray-64', color: { r: 64, g: 64, b: 64, a: 255 } },
+      { id: 'gray-128', color: { r: 128, g: 128, b: 128, a: 255 } },
+      { id: 'gray-224', color: { r: 224, g: 224, b: 224, a: 255 } },
+      { id: 'white', color: { r: 255, g: 255, b: 255, a: 255 } },
+      { id: 'red', color: { r: 255, g: 0, b: 0, a: 255 } },
+      { id: 'green', color: { r: 0, g: 255, b: 0, a: 255 } },
+      { id: 'blue', color: { r: 0, g: 0, b: 255, a: 255 } },
+      { id: 'half-alpha', color: { r: 32, g: 128, b: 224, a: 128 } },
+    ] as const;
+    const width = patches.length * patchSize;
+    const height = patchSize;
+    const frame: RenderFrameIR = {
+      version: 1,
+      compositionId: 'look-chart',
+      timeUs: 0,
+      viewport: { width, height, dpr: 1 },
+      background: { r: 0, g: 0, b: 0, a: 0 },
+      colorGrade: {
+        version: 2,
+        enabled: true,
+        lift: 0,
+        gamma: 1,
+        gain: 1,
+        saturation: 1,
+        adjust: {
+          exposure: 0.12,
+          contrast: 0.08,
+          pivot: 0.42,
+          temperature: 0.025,
+          tint: -0.015,
+          saturation: 1.08,
+        },
+      },
+      nodes: patches.map((patch, index) => ({
+        kind: 'sprite',
+        id: patch.id,
+        width: patchSize,
+        height: patchSize,
+        color: patch.color,
+        zIndex: index,
+        opacity: 1,
+        transform: { translateX: index * patchSize, translateY: 0, scaleX: 1, scaleY: 1 },
+      })),
+    };
+    const preview = renderPixiPreview(frame).pixels;
+    const configuredEvidenceDir = process.env.JOY_LOOK_PARITY_EVIDENCE_DIR?.trim();
+    const evidenceDir = configuredEvidenceDir
+      ? configuredEvidenceDir
+      : mkdtempSync(join(tmpdir(), 'joy-look-chart-parity-'));
+    mkdirSync(evidenceDir, { recursive: true });
+    const png = spawnSync(
+      'ffmpeg',
+      [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-f',
+        'rawvideo',
+        '-pixel_format',
+        'rgba',
+        '-video_size',
+        `${width}x${height}`,
+        '-i',
+        'pipe:0',
+        '-frames:v',
+        '1',
+        '-c:v',
+        'png',
+        '-f',
+        'image2pipe',
+        'pipe:1',
+      ],
+      { input: Buffer.from(preview), maxBuffer: 16 * 1024 * 1024 },
+    );
+    if (png.error) throw png.error;
+    expect(png.status, png.stderr.toString()).toBe(0);
+    const pngFrame = Buffer.from(png.stdout);
+    expect(pngFrame.byteLength).toBeGreaterThan(0);
+    writeFileSync(join(evidenceDir, 'look-color-chart-source.png'), pngFrame);
+
+    const outputPath = join(evidenceDir, 'look-color-chart-prores4444.mov');
+    const encode = spawnSync(
+      'ffmpeg',
+      [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-y',
+        '-f',
+        'image2pipe',
+        '-framerate',
+        '1',
+        '-c:v',
+        'png',
+        '-i',
+        'pipe:0',
+        '-frames:v',
+        '1',
+        '-an',
+        '-c:v',
+        'prores_ks',
+        '-profile:v',
+        '4',
+        '-pix_fmt',
+        'yuva444p10le',
+        '-alpha_bits',
+        '16',
+        '-f',
+        'mov',
+        outputPath,
+      ],
+      { input: pngFrame, maxBuffer: 16 * 1024 * 1024 },
+    );
+    if (encode.error) throw encode.error;
+    expect(encode.status, encode.stderr.toString()).toBe(0);
+
+    const decode = spawnSync(
+      'ffmpeg',
+      [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-i',
+        outputPath,
+        '-frames:v',
+        '1',
+        '-map',
+        '0:v:0',
+        '-f',
+        'rawvideo',
+        '-pix_fmt',
+        'rgba',
+        'pipe:1',
+      ],
+      { maxBuffer: 16 * 1024 * 1024 },
+    );
+    if (decode.error) throw decode.error;
+    expect(decode.status, decode.stderr.toString()).toBe(0);
+    const decoded = Buffer.from(decode.stdout);
+    expect(decoded.byteLength).toBe(preview.byteLength);
+
+    const sampleAt = (pixels: Uint8Array, patchIndex: number) => {
+      const offset =
+        (Math.floor(height / 2) * width + patchIndex * patchSize + Math.floor(patchSize / 2)) * 4;
+      return [...pixels.slice(offset, offset + 4)];
+    };
+    const samples = patches.map((patch, index) => {
+      const expected = sampleAt(preview, index);
+      const actual = sampleAt(decoded, index);
+      return {
+        id: patch.id,
+        expectedRgba: expected,
+        decodedRgba: actual,
+        maxRgbDelta: Math.max(
+          Math.abs(expected[0]! - actual[0]!),
+          Math.abs(expected[1]! - actual[1]!),
+          Math.abs(expected[2]! - actual[2]!),
+        ),
+        alphaDelta: Math.abs(expected[3]! - actual[3]!),
+      };
+    });
+    const maxRgbDelta = Math.max(...samples.map((sample) => sample.maxRgbDelta));
+    const maxAlphaDelta = Math.max(...samples.map((sample) => sample.alphaDelta));
+    expect(samples[0]!.expectedRgba[3]).toBe(0);
+    expect(samples.at(-1)!.expectedRgba[3]).toBe(128);
+    expect(maxRgbDelta).toBeLessThanOrEqual(4);
+    expect(maxAlphaDelta).toBeLessThanOrEqual(1);
+
+    const report = {
+      schema: 'joy-look-01-t3-color-chart-parity-v1',
+      previewRoute:
+        'renderPixiPreview -> effects-cpu.applyColorGradeToPixels -> color-grade-math.applyColorGradeV2',
+      exportRoute:
+        'ffmpeg image2pipe PNG frames -> prores_ks profile 4, yuva444p10le, alpha_bits 16',
+      independentDecode: 'ffmpeg rawvideo rgba',
+      width,
+      height,
+      limits: { maxPatchCenterRgbDelta: 4, maxPatchCenterAlphaDelta: 1 },
+      maxPatchCenterRgbDelta: maxRgbDelta,
+      maxPatchCenterAlphaDelta: maxAlphaDelta,
+      samples,
+      hashes: {
+        previewRgba: createHash('sha256').update(preview).digest('hex'),
+        sourcePng: createHash('sha256').update(pngFrame).digest('hex'),
+        encodedMov: createHash('sha256').update(readFileSync(outputPath)).digest('hex'),
+        decodedRgba: createHash('sha256').update(decoded).digest('hex'),
+      },
+      proresMovPath: outputPath,
+    };
+    writeFileSync(
+      join(evidenceDir, 'look-color-chart-parity.json'),
+      JSON.stringify(report, null, 2),
+    );
+    writeFileSync(join(evidenceDir, 'look-color-chart-preview.rgba'), preview);
+    writeFileSync(join(evidenceDir, 'look-color-chart-decoded.rgba'), decoded);
+  });
 });

@@ -289,20 +289,47 @@ export async function importMediaFile(options: MediaImportOptions): Promise<Brow
 const FOLDER_DROPPED_CHANNEL='desktop.media.project.folder.import-dropped';
 const asRecord=(value:unknown):value is Record<string,unknown>=>typeof value==='object'&&value!==null&&!Array.isArray(value);
 
+function resolveTicketSourceFile(
+  files: readonly File[],
+  ticket: DesktopDroppedFileTicket,
+  consumedIndices: Set<number>,
+): File | undefined {
+  const expectedName = ticket.displayName.normalize('NFC');
+  const indexed = files[ticket.sourceIndex];
+  if (
+    !consumedIndices.has(ticket.sourceIndex) &&
+    indexed !== undefined &&
+    indexed.name.normalize('NFC') === expectedName
+  ) {
+    consumedIndices.add(ticket.sourceIndex);
+    return indexed;
+  }
+  for (let index = 0; index < files.length; index += 1) {
+    if (consumedIndices.has(index)) continue;
+    const candidate = files[index];
+    if (candidate !== undefined && candidate.name.normalize('NFC') === expectedName) {
+      consumedIndices.add(index);
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
 async function importFolderDroppedBatch(options:DroppedMediaImportOptions,batch:DesktopDroppedFileBatch,
-  target:FolderMediaImportTarget):Promise<DroppedMediaImportBatchResult>{
+  target:FolderMediaImportTarget,libraryDescriptor?:BrowserMediaDescriptor):Promise<DroppedMediaImportBatchResult>{
   const bridge=window.joyDesktop;
   if(bridge===undefined||!bridge.channels.includes(FOLDER_DROPPED_CHANNEL))
     throw new Error('Native folder dropped import unavailable; no shared library fallback');
   const wanted=()=>folderImportWanted(target);
-  const assets:BrowserAsset[]=[],failures:{displayName:string;message:string}[]=[],folderReceipts:FolderDroppedReceipt[]=[];
+  const assets:BrowserAsset[]=[],failures:{displayName:string;message:string}[]=(batch.rejectedItems??[]).map((item)=>({displayName:item.displayName,message:item.message})),folderReceipts:FolderDroppedReceipt[]=[];
+  const consumedSourceIndices=new Set<number>();
   let active:DesktopDroppedFileTicket|undefined;
   let cancelled=false;
   const progress=(ticket:DesktopDroppedFileTicket,index:number,ratio:number,message:string)=>{
     try{options.onProgress?.({ratio:Math.max(0,Math.min(1,ratio)),message,fileName:ticket.displayName,current:index+1,total:batch.tickets.length});}catch{/* Observational only. */}
   };
   const cancelActive=()=>{
-    if(active!==undefined)try{void Promise.resolve(bridge.invoke('desktop.media.asset.cancel-dropped-import',{ticketId:active.id})).catch(()=>undefined);}catch{}
+    if(active!==undefined)try{void Promise.resolve(bridge.invoke('desktop.media.asset.cancel-dropped-import',{ticketId:active.id})).catch(()=>undefined);}catch{/* Cancellation is best effort. */}
   };
   const unsubscribe=onDesktopDroppedImportProgress(event=>{
     if(active===undefined||active.id!==event.ticketId)return;
@@ -324,10 +351,10 @@ async function importFolderDroppedBatch(options:DroppedMediaImportOptions,batch:
         const disposition=await inspectFolderMediaImport(target.projectId);
         if(!wanted()){cancelled=true;break;}
         if(disposition.kind!=='ready')throw new Error('Native folder import target changed or unavailable; no shared library fallback');
-        const source=options.files[ticket.sourceIndex],file=source?.name===ticket.displayName?source:undefined;
+        const file=resolveTicketSourceFile(options.files,ticket,consumedSourceIndices);
         if(file!==undefined&&ticket.mediaKind==='image'&&file.size>32*1024*1024)
           throw new Error('Folder image metadata is limited to 32 MiB; choose a smaller image');
-        const descriptor=file===undefined?{mimeType:ticket.mimeType}:await describeDroppedMedia(file,ticket.mediaKind,ticket.mimeType);
+        const descriptor=libraryDescriptor ?? (file===undefined?{mimeType:ticket.mimeType}:await describeDroppedMedia(file,ticket.mediaKind,ticket.mimeType));
         if(!wanted()){cancelled=true;break;}
         progress(ticket,index,0.02,'Importing '+ticket.displayName+' into the project folder...');
         if(!wanted()){cancelled=true;break;}
@@ -365,6 +392,47 @@ async function importFolderDroppedBatch(options:DroppedMediaImportOptions,batch:
   if(!wanted())cancelled=true;
   return {assets:cancelled?[]:assets,folderReceipts,failures,cancelled,
     ...(batch.skippedMessage===undefined?{}:{skippedMessage:batch.skippedMessage}),folderDepth:batch.folderDepth,folderCount:batch.folderCount};
+}
+
+/** Stream a witnessed catalog original directly into the active project folder. */
+export async function importLibraryFolderMedia(
+  options: DroppedMediaImportOptions,
+  target: FolderMediaImportTarget,
+  source: { readonly witness: string; readonly asset: BrowserAsset },
+): Promise<DroppedMediaImportBatchResult> {
+  const bridge = window.joyDesktop;
+  if (!/^joylib-[a-f0-9]{64}$/u.test(source.asset.id) ||
+      source.asset.sha256 !== source.asset.id.slice('joylib-'.length) ||
+      !Number.isSafeInteger(source.asset.bytes) || Number(source.asset.bytes) < 1 ||
+      !folderImportWanted(target) || window.location.origin !== 'joy-media-app://renderer' ||
+      bridge === undefined || !bridge.channels.includes(FOLDER_DROPPED_CHANNEL))
+    throw new Error('Native folder library import unavailable; no shared library fallback');
+  const value: unknown = await bridge.invoke(FOLDER_DROPPED_CHANNEL, {
+    version: 1,
+    action: 'prepare-library',
+    witness: source.witness,
+    assetId: source.asset.id,
+    projectId: target.projectId,
+  });
+  if (!asRecord(value) || typeof value.id !== 'string' || !/^library-[a-f0-9]{32}$/u.test(value.id))
+    throw new Error('The library original is unavailable or changed.');
+  const ticketId = value.id;
+  try {
+    if (value.kind !== 'local-file' || value.mediaKind !== source.asset.kind ||
+        value.mimeType !== source.asset.descriptor.mimeType || value.displayName !== source.asset.displayName ||
+        value.sourceIndex !== 0)
+      throw new Error('The library original is unavailable or changed.');
+    const ticket = value as unknown as DesktopDroppedFileTicket;
+    if (!folderImportWanted(target)) throw new Error('Folder media import cancelled or project changed');
+    return await importFolderDroppedBatch(
+      { ...options, files: [] },
+      { tickets: [ticket], folderDepth: 1, folderCount: 0 },
+      target,
+      source.asset.descriptor,
+    );
+  } finally {
+    await revokeDesktopDroppedFileTickets([ticketId]).catch(() => undefined);
+  }
 }
 
 /** Imports OS-dropped files through main-process tickets; browser imports keep the regular path. */
@@ -405,11 +473,15 @@ export async function importDroppedMediaFiles(
   const legacyWanted=()=>scopedTarget===undefined?!options.signal?.aborted:folderImportWanted(scopedTarget);
   const client = options.client ?? new BrowserControlPlaneClient();
   const assets: BrowserAsset[] = [];
-  const failures: { displayName: string; message: string }[] = [];
+  const failures: { displayName: string; message: string }[] = (batch.rejectedItems ?? []).map(
+    (item) => ({ displayName: item.displayName, message: item.message }),
+  );
   const ticketIds = batch.tickets.map((ticket) => ticket.id);
   let activeTicketId: string | undefined;
   let activeName = '';
   let cancelled = false;
+  const consumedSourceIndices = new Set<number>();
+  const submittedNames: string[] = [];
   const reportTicketProgress = (
     ticket: DesktopDroppedFileTicket,
     index: number,
@@ -458,8 +530,7 @@ export async function importDroppedMediaFiles(
       const ticket = batch.tickets[index]!;
       activeTicketId = ticket.id;
       activeName = ticket.displayName;
-      const source = options.files[ticket.sourceIndex];
-      const file = source?.name === ticket.displayName ? source : undefined;
+      const file = resolveTicketSourceFile(options.files, ticket, consumedSourceIndices);
       try {
         reportTicketProgress(ticket, index, 0.01, `Preparing ${activeName}...`);
         if(scopedTarget!==undefined&&!legacyWanted()){cancelled=true;break;}
@@ -484,6 +555,7 @@ export async function importDroppedMediaFiles(
             cancelled=true;break;
           }
         }
+        submittedNames.push(ticket.displayName);
         const imported = await client.importDroppedAsset(options.projectId, ticket.id, descriptor);
         if (!legacyWanted()) {
           cancelled = true;
@@ -528,6 +600,15 @@ export async function importDroppedMediaFiles(
     await revokeDesktopDroppedFileTickets(ticketIds).catch(() => undefined);
   }
 
+  if (!legacyWanted()) cancelled = true;
+  if (cancelled) {
+    for (const displayName of submittedNames) {
+      failures.push({
+        displayName,
+        message: 'Import stopped; an asset registration or library entry may remain',
+      });
+    }
+  }
   if(scopedTarget!==undefined&&(cancelled||!legacyWanted()))return {assets:[],failures,cancelled:true,
     ...(batch.skippedMessage===undefined?{}:{skippedMessage:batch.skippedMessage}),folderDepth:batch.folderDepth,folderCount:batch.folderCount};
   return {

@@ -1,5 +1,74 @@
-import type { Clip, TimeUs } from '@joy-media/project-schema';
-import type { CommandTransaction, SpikeCommand } from '@joy-media/commands';
+import type { Clip, SpikeProject, TimeUs } from '@joy-media/project-schema';
+import { frameIndexAtUs, frameStartUs, rational } from '@joy-media/project-schema';
+import type { CommandTransaction, SpikeCommand, TransactionResult } from '@joy-media/commands';
+import { applyTransaction } from '@joy-media/commands';
+
+export { exportOtioCuts, importOtioCuts } from './otio-cuts.js';
+export type { OtioCutIssue, OtioCutResult } from './otio-cuts.js';
+export {
+  buildFidelityReport,
+  dbToLinearGain,
+  inferTextDirection,
+  linearGainToDb,
+  normalizeBundledMediaPath,
+  resolveEffectiveGain,
+} from './interchange-types.js';
+export type {
+  InterchangeFidelityCounts,
+  InterchangeFidelityReport,
+  InterchangeFormatId,
+  InterchangeIssue,
+  InterchangeIssueSeverity,
+  InterchangeMarker,
+  InterchangeMediaAsset,
+  InterchangeRational,
+  InterchangeTimelineClip,
+  InterchangeTimelineDocument,
+  InterchangeTimelineTrack,
+  InterchangeTitleStyle,
+  InterchangeTransform,
+  InterchangeUnsupportedEffect,
+} from './interchange-types.js';
+export { exportOtioTimeline, importOtioTimeline } from './otio-interchange.js';
+export type { OtioTimelineExportResult, OtioTimelineImportResult } from './otio-interchange.js';
+export {
+  exportCapcutDraft,
+  exportJianyingDraft,
+  importCapcutDraft,
+  importJianyingDraft,
+} from './capcut.js';
+export type {
+  CapcutDraftBundle,
+  CapcutExportResult,
+  CapcutImportResult,
+  CapcutVariant,
+} from './capcut.js';
+export {
+  interchangeTimelineToJoyProject,
+  joyProjectToInterchangeTimeline,
+} from './joy-interchange.js';
+export type {
+  JoyInterchangeProjectResult,
+  JoyInterchangeToProjectOptions,
+  JoyProjectBundleInput,
+} from './joy-interchange.js';
+export {
+  applyRippleTrim,
+  applyRollEdit,
+  applySlideEdit,
+  applySlipEdit,
+  applyMulticamAngleSwitch,
+  applyRationalClipRate,
+  applyRationalFreezeFrame,
+  multicamAngleAt,
+  validateMulticamGroup,
+} from './rational-edits.js';
+export type {
+  MulticamGroup,
+  RationalEditTarget,
+  RationalFreezeIds,
+  RationalTrimEdge,
+} from './rational-edits.js';
 
 export const MIN_PIXELS_PER_SECOND = 5;
 export const MAX_PIXELS_PER_SECOND = 200;
@@ -284,6 +353,45 @@ export function trimCommand(
         payload: { compositionId, trackId, clipId, newEndUs: timeUs },
       };
 }
+
+/** Apply an inward, frame-indexed trim to a normal-speed video and its embedded audio. */
+export function applyFrameTrim(
+  project: SpikeProject,
+  compositionId: string,
+  trackId: string,
+  clipId: string,
+  edge: 'start' | 'end',
+  frameIndex: number,
+): TransactionResult {
+  const composition = project.compositions[compositionId];
+  const track = composition?.tracks.find((item) => item.id === trackId);
+  const clip = track?.clips.find((item) => item.id === clipId);
+  if (composition === undefined || track === undefined || clip === undefined) {
+    throw new RangeError('unknown trim target');
+  }
+  if (track.locked === true) throw new RangeError('cannot trim a locked track');
+  if (
+    clip.kind !== 'video' ||
+    (clip.playbackRate !== undefined && clip.playbackRate !== 1) ||
+    clip.reversed === true ||
+    clip.timeRemap !== undefined
+  ) {
+    throw new RangeError('frame trim requires a forward normal-speed video');
+  }
+  const timeUs = frameStartUs(
+    frameIndex,
+    rational(composition.frameRate.num, composition.frameRate.den),
+  );
+  const endUs = clip.startUs + clip.durationUs;
+  if (timeUs <= clip.startUs || timeUs >= endUs) {
+    throw new RangeError('frame trim must be strictly inside the clip');
+  }
+  return applyTransaction(project, {
+    label: 'Frame trim',
+    commands: [trimCommand(compositionId, trackId, clipId, edge, timeUs)],
+  });
+}
+
 export function splitCommand(
   compositionId: string,
   trackId: string,
@@ -320,6 +428,90 @@ export function rippleDelete(
       },
     });
   return { label: 'Ripple delete', commands };
+}
+
+/**
+ * Validate only the SpikeProject portion of an embedded A/V ripple delete.
+ * This does not establish that media has embedded audio, or check external
+ * timeline items, locks, render bindings, or changes after this snapshot.
+ * Callers must check those separately and revalidate at the point of commit.
+ * Throws on an unsupported target; never changes the project.
+ */
+export function validateEmbeddedAvFrameRippleDelete(
+  project: SpikeProject,
+  compositionId: string,
+  trackId: string,
+  clipId: string,
+): void {
+  const composition = project.compositions[compositionId];
+  const track = composition?.tracks.find((item) => item.id === trackId);
+  const target = track?.clips.find((item) => item.id === clipId);
+  if (composition === undefined || track === undefined || target === undefined) {
+    throw new RangeError('unknown ripple target');
+  }
+  if (
+    new Set(composition.tracks.map((item) => item.id)).size !== composition.tracks.length ||
+    composition.tracks.some(
+      (item) => item.locked === true || (item !== track && item.clips.length > 0),
+    ) ||
+    !Number.isSafeInteger(composition.durationUs) ||
+    composition.durationUs < 0 ||
+    (track.family !== undefined && track.family !== 'visual') ||
+    new Set(track.clips.map((clip) => clip.id)).size !== track.clips.length
+  ) {
+    throw new RangeError('ripple requires unlocked tracks and one populated visual track');
+  }
+
+  const rate = rational(composition.frameRate.num, composition.frameRate.den);
+  const aligned = (timeUs: number): boolean =>
+    Number.isSafeInteger(timeUs) &&
+    timeUs >= 0 &&
+    frameStartUs(frameIndexAtUs(timeUs, rate), rate) === timeUs;
+  let previousEnd = 0;
+  for (const clip of track.clips) {
+    const end = clip.startUs + clip.durationUs;
+    if (
+      clip.kind !== 'video' ||
+      (clip.playbackRate !== undefined && clip.playbackRate !== 1) ||
+      clip.reversed === true ||
+      clip.timeRemap !== undefined ||
+      !Number.isSafeInteger(clip.durationUs) ||
+      clip.durationUs <= 0 ||
+      !aligned(clip.startUs) ||
+      !aligned(end) ||
+      clip.startUs < previousEnd ||
+      end > composition.durationUs
+    ) {
+      throw new RangeError('ripple requires ordered, nonoverlapping frame-aligned video');
+    }
+    previousEnd = end;
+  }
+
+  const targetEnd = target.startUs + target.durationUs;
+  for (const clip of track.clips) {
+    if (
+      clip.startUs >= targetEnd &&
+      (!aligned(clip.startUs - target.durationUs) ||
+        !aligned(clip.startUs + clip.durationUs - target.durationUs))
+    ) {
+      throw new RangeError('ripple would move a boundary off the frame grid');
+    }
+  }
+}
+
+/**
+ * Ripple one visual track containing only normal-speed video with embedded audio.
+ * Callers must also check any locks or timeline items stored outside SpikeProject.
+ */
+export function applyEmbeddedAvFrameRippleDelete(
+  project: SpikeProject,
+  compositionId: string,
+  trackId: string,
+  clipId: string,
+): TransactionResult {
+  validateEmbeddedAvFrameRippleDelete(project, compositionId, trackId, clipId);
+  const track = project.compositions[compositionId]!.tracks.find((item) => item.id === trackId)!;
+  return applyTransaction(project, rippleDelete(compositionId, trackId, track.clips, clipId));
 }
 
 export function duplicateClipCommand(

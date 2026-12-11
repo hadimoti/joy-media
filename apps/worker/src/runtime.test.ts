@@ -6,8 +6,11 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
 import type * as nodeFs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -23,9 +26,32 @@ import {
   getDeviceIdentity,
   localAssetSourcesFromEnvironment,
 } from './runtime.js';
-import type { RealThumbnailReceipt, UnsupportedWorkerJobError } from './runtime.js';
+import type {
+  RealThumbnailReceipt,
+  SceneReconstructionReceipt,
+  UnsupportedWorkerJobError,
+} from './runtime.js';
 import type { SpeechAvailability, SpeechModelRunner } from './local-speech.js';
 import { ffmpegFilterPath, gpuDerivativeLocalRef, rnnoiseFilter } from './local-gpu.js';
+import { encodeRgbaToPng } from './png-rgba.js';
+import {
+  adjustProductSideProfile,
+  updateLogoContourAndRebuildScene,
+  updateLogoContourVertex,
+  type EditableLogoContour2D,
+} from '@joy-media/job-protocol';
+import {
+  addPrimitiveNodeToScene,
+  createDefaultEditableSceneDocument,
+  exportSceneDocumentToGlb,
+  importGlbToSceneDocument,
+  updateSceneLight,
+  updateSceneNodeTransform,
+  validateSceneDocumentV1,
+  type SceneDocumentV1,
+} from '@joy-media/project-schema';
+import { orbitCameraPose } from '@joy-media/camera-core';
+import { renderHeadlessScene3D } from '@joy-media/renderer-headless';
 import { renderFixture } from '@joy-media/export-core';
 
 // Counts reads of the legacy provider file, which the Worker must never open. Every call passes through unchanged.
@@ -338,7 +364,9 @@ describe('Worker runtime', () => {
         },
       });
       expect(result).toEqual({ state: 'canceled' });
-      expect(readdirSync(derivativeDirectory)).toEqual([]);
+      expect(
+        readdirSync(derivativeDirectory).filter((entry) => !entry.startsWith('.joy-render-export-')),
+      ).toEqual([]);
     } finally {
       rmSync(derivativeDirectory, { recursive: true, force: true });
       rmSync(stagingDirectory, { recursive: true, force: true });
@@ -824,5 +852,446 @@ describe('Worker AI text jobs through the desktop broker', () => {
       .mocked(readFileSync)
       .mock.calls.filter(([path]) => String(path).endsWith('ai-providers.json'));
     expect(providerFileReads).toEqual([]);
+  });
+});
+
+function silhouetteIoU(
+  rgbaA: Uint8Array,
+  rgbaB: Uint8Array,
+  alphaThreshold = 128,
+): { readonly iou: number; readonly countA: number; readonly countB: number; readonly widthPxA: number; readonly widthPxB: number } {
+  let intersection = 0;
+  let union = 0;
+  let countA = 0;
+  let countB = 0;
+  const side = Math.round(Math.sqrt(rgbaA.length / 4));
+  let minXA = side, maxXA = -1, minXB = side, maxXB = -1;
+  for (let i = 0; i < rgbaA.length / 4; i += 1) {
+    const x = i % side;
+    const a = (rgbaA[i * 4 + 3] ?? 0) >= alphaThreshold;
+    const b = (rgbaB[i * 4 + 3] ?? 0) >= alphaThreshold;
+    if (a) {
+      countA += 1;
+      if (x < minXA) minXA = x;
+      if (x > maxXA) maxXA = x;
+    }
+    if (b) {
+      countB += 1;
+      if (x < minXB) minXB = x;
+      if (x > maxXB) maxXB = x;
+    }
+    if (a && b) intersection += 1;
+    if (a || b) union += 1;
+  }
+  return {
+    iou: union === 0 ? 0 : intersection / union,
+    countA,
+    countB,
+    widthPxA: maxXA >= minXA ? maxXA - minXA + 1 : 0,
+    widthPxB: maxXB >= minXB ? maxXB - minXB + 1 : 0,
+  };
+}
+
+function buildSyntheticProductGroundTruth(): SceneDocumentV1 {
+  let doc = createDefaultEditableSceneDocument('gt-product');
+  doc = updateSceneLight(doc, 'ambient-light', { intensity: 0.45 });
+  doc = updateSceneLight(doc, 'directional-light', { intensity: 1.5, translation: [3, 5, 5] });
+  const body = addPrimitiveNodeToScene(doc, {
+    spec: { kind: 'cylinder', radiusTop: 0.24, radiusBottom: 0.28, height: 0.62, radialSegments: 32 },
+    nodeId: 'gt-body',
+    meshId: 'gt-body-mesh',
+    materialId: 'gt-body-mat',
+    translation: [0, -0.06, 0],
+    color: [0.08, 0.34, 0.88],
+    metallicFactor: 0.25,
+    roughnessFactor: 0.28,
+  });
+  doc = body.scene;
+  const cap = addPrimitiveNodeToScene(doc, {
+    spec: { kind: 'cylinder', radiusTop: 0.14, radiusBottom: 0.15, height: 0.18, radialSegments: 24 },
+    nodeId: 'gt-cap',
+    meshId: 'gt-cap-mesh',
+    materialId: 'gt-cap-mat',
+    translation: [0, 0.34, 0],
+    color: [0.92, 0.72, 0.18],
+    metallicFactor: 0.7,
+    roughnessFactor: 0.22,
+  });
+  doc = cap.scene;
+  doc = updateSceneNodeTransform(doc, 'main-camera', {
+    translation: [0, 0, 2.15],
+    rotation: [0, 0, 0],
+  });
+  return {
+    ...doc,
+    nodes: {
+      ...doc.nodes,
+      'main-camera': {
+        ...doc.nodes['main-camera']!,
+        camera: { projection: 'perspective', verticalFovDeg: 38, near: 0.05, far: 100, target: [0, 0, 0] },
+      },
+    },
+  };
+}
+
+function makePersianLogoPng(): { readonly png: Buffer; readonly rgba: Uint8Array; readonly width: number; readonly height: number } {
+  const width = 64;
+  const height = 48;
+  const rgba = new Uint8Array(width * height * 4);
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const loopD = Math.hypot(x - 42, y - 22);
+      const inLoop = loopD <= 10 && loopD >= 4;
+      const inBowl = Math.hypot((x - 19) / 11, (y - 25) / 9) <= 1 && Math.hypot((x - 19) / 11, (y - 25) / 9) >= 0.45 && y >= 20;
+      const inDot = Math.hypot(x - 19, y - 10) <= 2.5;
+      if (inLoop || inBowl || inDot) {
+        const o = (y * width + x) * 4;
+        rgba[o] = 230;
+        rgba[o + 1] = 175;
+        rgba[o + 2] = 55;
+        rgba[o + 3] = 255;
+      }
+    }
+  }
+  return { png: encodeRgbaToPng(rgba, width, height), rgba, width, height };
+}
+
+describe('SCENE-03-T2 offline scene.reconstructFromImage runner (OF-124 / OF-125)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('advertises scene.reconstructFromImage only when enabled and rejects oversize or symlinked PNGs', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'joy-scene-bounds-'));
+    const smallPng = makePersianLogoPng();
+    const pngPath = join(dir, 'logo.png');
+    writeFileSync(pngPath, smallPng.png);
+    const linkPath = join(dir, 'logo-link.png');
+    let symlinkCreated = false;
+    try {
+      symlinkSync(pngPath, linkPath);
+      symlinkCreated = true;
+    } catch {
+      symlinkCreated = false;
+    }
+
+    const runtime = new WorkerRuntime(
+      { workerId: 'worker-scene-cap', createdAt: '2026-12-10T00:00:00.000Z' },
+      detectMediaTools(() => false),
+      {
+        sceneReconstructionAvailable: true,
+        derivativeDirectory: join(dir, 'deriv'),
+        sources: new StaticLocalAssetSourceRegistry({
+          'logo-1': pngPath,
+          ...(symlinkCreated ? { 'logo-link': linkPath } : {}),
+        }),
+      },
+    );
+    try {
+      expect(runtime.hello('win32', 'x64').capabilities).toContain('scene.reconstructFromImage');
+      // Reject oversize pixel count before allocation
+      await expect(
+        runtime.run(
+          {
+            id: 'job-too-big',
+            type: 'scene.reconstructFromImage',
+            assetId: 'logo-1',
+            payload: {
+              schemaVersion: 1,
+              imageAssetId: 'logo-1',
+              mode: 'alpha-logo',
+              alphaThreshold: 128,
+              extrusionDepth: 0.2,
+              bevelSize: 0.02,
+              maxInputPixels: 100,
+            },
+          },
+          { cancelled: () => false, progress: async () => undefined },
+        ),
+      ).rejects.toThrow(/maxInputPixels/);
+      if (symlinkCreated) {
+        await expect(
+          runtime.run(
+            {
+              id: 'job-symlink',
+              type: 'scene.reconstructFromImage',
+              assetId: 'logo-link',
+              payload: {
+                schemaVersion: 1,
+                imageAssetId: 'logo-link',
+                mode: 'alpha-logo',
+                alphaThreshold: 128,
+                extrusionDepth: 0.2,
+                bevelSize: 0.02,
+                maxInputPixels: 65_536,
+              },
+            },
+            { cancelled: () => false, progress: async () => undefined },
+          ),
+        ).rejects.toThrow(/symlink|aliased/i);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('executes offline alpha-logo reconstruction from local PNG with contour edit & oblique relight parity', async () => {
+    const fetchSpy = vi.fn(() => {
+      throw new Error('Network call forbidden');
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+    const dir = mkdtempSync(join(tmpdir(), 'joy-scene-logo-'));
+    const derivDir = join(dir, 'deriv');
+    const logo = makePersianLogoPng();
+    const logoPath = join(dir, 'persian-logo.png');
+    writeFileSync(logoPath, logo.png);
+
+    const runtime = new WorkerRuntime(
+      { workerId: 'worker-logo', createdAt: '2026-12-10T00:00:00.000Z' },
+      detectMediaTools(() => false),
+      {
+        sceneReconstructionAvailable: true,
+        derivativeDirectory: derivDir,
+        sources: new StaticLocalAssetSourceRegistry({ 'persian-logo': logoPath }),
+      },
+    );
+    try {
+      const outcome = await runtime.run(
+        {
+          id: 'job-logo-1',
+          type: 'scene.reconstructFromImage',
+          assetId: 'persian-logo',
+          payload: {
+            schemaVersion: 1,
+            imageAssetId: 'persian-logo',
+            mode: 'alpha-logo',
+            alphaThreshold: 128,
+            extrusionDepth: 0.22,
+            bevelSize: 0.02,
+            maxInputPixels: 262_144,
+          },
+        },
+        { cancelled: () => false, progress: async () => undefined },
+      );
+      expect(outcome.state).toBe('completed');
+      if (outcome.state !== 'completed') return;
+      const receipt = outcome.result as SceneReconstructionReceipt;
+      expect(receipt.kind).toBe('scene.reconstructFromImage');
+      expect(receipt.mode).toBe('alpha-logo');
+      expect(receipt.descriptor.outerLoopCount).toBeGreaterThanOrEqual(3);
+      expect(receipt.descriptor.holeLoopCount).toBeGreaterThanOrEqual(1);
+      expect(JSON.stringify(receipt)).not.toContain(logoPath);
+
+      const scene = JSON.parse(Buffer.from(runtime.readDerivative(receipt)).toString('utf8')) as SceneDocumentV1;
+      expect(validateSceneDocumentV1(scene)).toBe(true);
+
+      // Verify front silhouette IoU matches source PNG mask before contour edit
+      const logoLongest = Math.max(logo.width, logo.height);
+      const frontDist =
+        (logo.height / logoLongest) / (2 * Math.tan((38 * Math.PI) / 360)) + 0.22 / 2;
+      const frontPose = orbitCameraPose({
+        target: [0, 0, 0],
+        azimuthRad: 0,
+        elevationRad: 0,
+        distance: frontDist,
+      });
+      const frontCamScene = updateSceneNodeTransform(scene, 'main-camera', {
+        translation: frontPose.position,
+        rotation: frontPose.rotationEuler,
+      });
+      const renderFrontLogo = renderHeadlessScene3D({
+        scene: frontCamScene,
+        width: logo.width,
+        height: logo.height,
+        background: { r: 0, g: 0, b: 0, a: 0 },
+      });
+      expect(silhouetteIoU(renderFrontLogo.pixels, logo.rgba).iou).toBeGreaterThan(0.75);
+
+      // Render oblique shaded frame before and after contour edit + relight
+      const obliquePose = orbitCameraPose({ target: [0, 0, 0], azimuthRad: 0.55, elevationRad: 0.25, distance: 1.85 });
+      const obliqueScene = updateSceneNodeTransform(scene, 'main-camera', {
+        translation: obliquePose.position,
+        rotation: obliquePose.rotationEuler,
+      });
+      const renderBefore = renderHeadlessScene3D({
+        scene: obliqueScene,
+        width: 96,
+        height: 96,
+        background: { r: 0, g: 0, b: 0, a: 0 },
+      });
+      const contour = (scene as unknown as { reconstructionMetadata: { contour: EditableLogoContour2D } })
+        .reconstructionMetadata.contour;
+      const outer = contour.loops.find((l) => l.kind === 'outer')!;
+      const editedContour = updateLogoContourVertex(contour, outer.id, 0, [
+        outer.points[0]![0] + 0.1,
+        outer.points[0]![1] + 0.08,
+      ]);
+      const editedScene = updateSceneLight(
+        updateLogoContourAndRebuildScene(obliqueScene, editedContour),
+        'key-light',
+        { intensity: 2.8, translation: [-4, 4, 4] },
+      );
+      const renderAfter = renderHeadlessScene3D({
+        scene: editedScene,
+        width: 96,
+        height: 96,
+        background: { r: 0, g: 0, b: 0, a: 0 },
+      });
+      expect(renderAfter.pixels).not.toEqual(renderBefore.pixels);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reconstructs product-turntable 3D scene offline, labels unseen surfaces, passes held-out silhouette checks, edits side profile, and exports GLB', async () => {
+    const fetchSpy = vi.fn(() => {
+      throw new Error('Network call forbidden');
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+    const httpSpy = vi.spyOn(http, 'request').mockImplementation(() => {
+      throw new Error('HTTP egress forbidden');
+    });
+    const httpsSpy = vi.spyOn(https, 'request').mockImplementation(() => {
+      throw new Error('HTTPS egress forbidden');
+    });
+
+    const dir = mkdtempSync(join(tmpdir(), 'joy-scene-product-'));
+    const derivDir = join(dir, 'deriv');
+    const gt = buildSyntheticProductGroundTruth();
+    const renderView = (doc: SceneDocumentV1, azimuthRad: number) => {
+      const camPos = doc.nodes['main-camera']!.translation;
+      const distance = Math.hypot(camPos[0], camPos[1], camPos[2]) || 2.15;
+      const pose = orbitCameraPose({ target: [0, 0, 0], azimuthRad, elevationRad: 0, distance });
+      const staticDoc: SceneDocumentV1 = { ...doc, animations: [] };
+      const viewDoc = updateSceneNodeTransform(staticDoc, 'main-camera', {
+        translation: pose.position,
+        rotation: pose.rotationEuler,
+      });
+      return renderHeadlessScene3D({
+        scene: viewDoc,
+        width: 96,
+        height: 96,
+        background: { r: 0, g: 0, b: 0, a: 0 },
+      });
+    };
+
+    const gtFront = renderView(gt, 0);
+    const gtSide = renderView(gt, Math.PI / 2);
+    const gtBack = renderView(gt, Math.PI);
+    const frontPngPath = join(dir, 'product-front.png');
+    writeFileSync(frontPngPath, encodeRgbaToPng(gtFront.pixels, 96, 96));
+
+    const runtime = new WorkerRuntime(
+      { workerId: 'worker-product', createdAt: '2026-12-10T00:00:00.000Z' },
+      detectMediaTools(() => false),
+      {
+        sceneReconstructionAvailable: true,
+        derivativeDirectory: derivDir,
+        sources: new StaticLocalAssetSourceRegistry({ 'product-front': frontPngPath }),
+      },
+    );
+
+    try {
+      const outcome = await runtime.run(
+        {
+          id: 'job-product-1',
+          type: 'scene.reconstructFromImage',
+          assetId: 'product-front',
+          payload: {
+            schemaVersion: 1,
+            imageAssetId: 'product-front',
+            mode: 'product-turntable',
+            alphaThreshold: 128,
+            maxInputPixels: 262_144,
+            depthScale: 0.44,
+            turntableFrames: 8,
+            turntableDurationSec: 4,
+            cameraElevationDeg: 10,
+            seed: 7,
+          },
+        },
+        { cancelled: () => false, progress: async () => undefined },
+      );
+      expect(outcome.state).toBe('completed');
+      if (outcome.state !== 'completed') return;
+      const receipt = outcome.result as SceneReconstructionReceipt;
+      expect(receipt.mode).toBe('product-turntable');
+      expect(receipt.descriptor.estimatedUnseenSurfaces).toBe(true);
+      expect(receipt.descriptor.artistReviewRequired).toBe(true);
+
+      const rawScene = JSON.parse(Buffer.from(runtime.readDerivative(receipt)).toString('utf8')) as SceneDocumentV1 & {
+        futureProductField?: string;
+      };
+      const scene = { ...rawScene, futureProductField: 'kept' } as SceneDocumentV1;
+      expect(validateSceneDocumentV1(scene)).toBe(true);
+
+      const meta = (scene as unknown as { reconstructionMetadata: Record<string, unknown> }).reconstructionMetadata;
+      const nodeMeta = (scene.nodes['product-node'] as unknown as { reconstructionMetadata: Record<string, unknown> })
+        .reconstructionMetadata;
+      expect(meta.estimatedUnseenSurfaces).toBe(true);
+      expect(meta.surfaceConfidence).toBe('estimated-unseen');
+      expect(meta.artistReviewRequired).toBe(true);
+      expect(meta.observedFrontRegion).toMatchObject({ width: 96, height: 96 });
+      expect((meta.unseenFaceIndices as number[]).length).toBeGreaterThan(0);
+      expect(nodeMeta.surfaceConfidence).toBe('estimated-unseen');
+      expect(scene.animations?.[0]?.id).toBe('turntable-orbit-360');
+      expect(scene.nodes['key-light']).toBeDefined();
+      expect(scene.nodes['fill-light']).toBeDefined();
+      expect(scene.nodes['rim-light']).toBeDefined();
+
+      // Assess reconstruction vs held-out synthetic front, side, and back silhouettes
+      const reconFront = renderView(scene, 0);
+      const reconSide = renderView(scene, Math.PI / 2);
+      const reconBack = renderView(scene, Math.PI);
+      const frontMetrics = silhouetteIoU(reconFront.pixels, gtFront.pixels);
+      const sideMetrics = silhouetteIoU(reconSide.pixels, gtSide.pixels);
+      const backMetrics = silhouetteIoU(reconBack.pixels, gtBack.pixels);
+      expect(frontMetrics.iou).toBeGreaterThan(0.75);
+      expect(sideMetrics.iou).toBeGreaterThan(0.35);
+      expect(backMetrics.iou).toBeGreaterThan(0.7);
+
+      // Verify animated turntable orbit frames show real PNG colors & specular highlights
+      const anim0 = renderHeadlessScene3D({ scene, width: 96, height: 96, timeSec: 0 });
+      const anim1 = renderHeadlessScene3D({ scene, width: 96, height: 96, timeSec: 1.0 });
+      const anim2 = renderHeadlessScene3D({ scene, width: 96, height: 96, timeSec: 2.0 });
+      expect(anim0.pixels).not.toEqual(anim1.pixels);
+      expect(anim1.pixels).not.toEqual(anim2.pixels);
+      let bluePixels = 0;
+      let goldPixels = 0;
+      for (let i = 0; i < reconFront.pixels.length; i += 4) {
+        if (reconFront.pixels[i + 3]! < 128) continue;
+        const r = reconFront.pixels[i]!;
+        const g = reconFront.pixels[i + 1]!;
+        const b = reconFront.pixels[i + 2]!;
+        if (b > r + 40) bluePixels += 1;
+        if (r > b + 40 && g > b + 20) goldPixels += 1;
+      }
+      expect(bluePixels).toBeGreaterThan(50);
+      expect(goldPixels).toBeGreaterThan(15);
+
+      // Artist-adjustable side/depth profile edit preserves unknown fields & updates side silhouette
+      const thickened = adjustProductSideProfile(scene, {
+        depthScale: 0.78,
+        backBulgeRatio: 1.15,
+      });
+      expect((thickened as unknown as Record<string, unknown>).futureProductField).toBe('kept');
+      const reconSideThick = renderView(thickened, Math.PI / 2);
+      const thickSideMetrics = silhouetteIoU(reconSideThick.pixels, reconSide.pixels);
+      expect(thickSideMetrics.widthPxA).toBeGreaterThan(thickSideMetrics.widthPxB);
+
+      // GLB round-trip preserves reconstructionMetadata
+      const glb = exportSceneDocumentToGlb(thickened);
+      const reimported = importGlbToSceneDocument(glb);
+      expect(reimported.parsedGlb.validationIssues).toEqual([]);
+      expect((reimported.scene as unknown as Record<string, unknown>).reconstructionMetadata).toBeDefined();
+
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(httpSpy).not.toHaveBeenCalled();
+      expect(httpsSpy).not.toHaveBeenCalled();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

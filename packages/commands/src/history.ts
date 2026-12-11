@@ -53,23 +53,44 @@ export function applyTransaction(
   }
   return {
     project: current,
-    record: {
+    // Keep the inverse and replay commands independent of caller-owned objects
+    // and of any objects retained in the resulting project.
+    record: structuredClone({
       label: transaction.label,
       commands: [...transaction.commands],
       inverses,
       ...(transaction.coalesceKey === undefined ? {} : { coalesceKey: transaction.coalesceKey }),
-    },
+    }),
   };
 }
 
-/** Single-user linear undo/redo (§11.5). A new transaction clears the redo stack. */
+/** Apply a persisted record without sharing its commands with the resulting project. */
+export function applyRecordedTransaction(
+  project: SpikeProject,
+  record: Pick<TransactionRecord, 'commands' | 'inverses'>,
+  direction: 'undo' | 'redo',
+): SpikeProject {
+  let current = project;
+  const commands = structuredClone(direction === 'undo' ? record.inverses : record.commands);
+  for (const command of commands) {
+    current = applyCommand(current, command).project;
+  }
+  return current;
+}
+
+/**
+ * Single-user linear undo/redo (§11.5). A new transaction clears the redo stack.
+ * Exposed projects are shared views and must be treated as immutable by callers.
+ */
 export class ProjectHistory {
   #present: SpikeProject;
   readonly #undo: TransactionRecord[] = [];
   readonly #redo: TransactionRecord[] = [];
+  // Only a successful apply can start or extend a coalescing sequence.
+  #canCoalesce = false;
 
   constructor(initial: SpikeProject) {
-    this.#present = initial;
+    this.#present = structuredClone(initial);
   }
 
   get present(): SpikeProject {
@@ -94,21 +115,28 @@ export class ProjectHistory {
     return this.#redo[this.#redo.length - 1]?.label;
   }
 
-  /** Returns a copy of the undo stack (newest first, most recent at index 0). */
+  /** Returns detached undo records (newest first, most recent at index 0). */
   get undoRecords(): readonly TransactionRecord[] {
-    return [...this.#undo].reverse();
+    return structuredClone([...this.#undo].reverse());
   }
 
-  /** Returns a copy of the redo stack (newest first, most recent at index 0). */
+  /** Returns detached redo records (newest first, most recent at index 0). */
   get redoRecords(): readonly TransactionRecord[] {
-    return [...this.#redo].reverse();
+    return structuredClone([...this.#redo].reverse());
   }
 
   apply(transaction: CommandTransaction): SpikeProject {
-    const result = applyTransaction(this.#present, transaction);
+    // Command handlers can retain payload objects in the resulting project.
+    const { label, commands, coalesceKey } = transaction;
+    const result = applyTransaction(this.#present, {
+      label,
+      commands: structuredClone(commands),
+      ...(coalesceKey === undefined ? {} : { coalesceKey }),
+    });
     this.#present = result.project;
     const previous = this.#undo[this.#undo.length - 1];
     if (
+      this.#canCoalesce &&
       result.record.coalesceKey !== undefined &&
       previous !== undefined &&
       previous.coalesceKey === result.record.coalesceKey
@@ -123,6 +151,7 @@ export class ProjectHistory {
       this.#undo.push(result.record);
     }
     this.#redo.length = 0;
+    this.#canCoalesce = true;
     return this.#present;
   }
 
@@ -132,17 +161,17 @@ export class ProjectHistory {
 
   /** Exposes the applied inverses so a durable editor log can record an undo. */
   undoWithRecord(): HistoryMutation {
-    const record = this.#undo.pop();
+    const record = this.#undo[this.#undo.length - 1];
     if (record === undefined) {
       throw new CommandError('COMMAND_HISTORY_EMPTY', 'nothing to undo');
     }
-    let current = this.#present;
-    for (const inverse of record.inverses) {
-      current = applyCommand(current, inverse).project;
-    }
+    const returnedRecord = structuredClone(record);
+    const current = applyRecordedTransaction(this.#present, record, 'undo');
+    this.#undo.pop();
     this.#present = current;
     this.#redo.push(record);
-    return { project: this.#present, record };
+    this.#canCoalesce = false;
+    return { project: this.#present, record: returnedRecord };
   }
 
   redo(): SpikeProject {
@@ -151,16 +180,16 @@ export class ProjectHistory {
 
   /** Exposes the reapplied commands so a durable editor log can record a redo. */
   redoWithRecord(): HistoryMutation {
-    const record = this.#redo.pop();
+    const record = this.#redo[this.#redo.length - 1];
     if (record === undefined) {
       throw new CommandError('COMMAND_HISTORY_EMPTY', 'nothing to redo');
     }
-    let current = this.#present;
-    for (const command of record.commands) {
-      current = applyCommand(current, command).project;
-    }
+    const returnedRecord = structuredClone(record);
+    const current = applyRecordedTransaction(this.#present, record, 'redo');
+    this.#redo.pop();
     this.#present = current;
     this.#undo.push(record);
-    return { project: this.#present, record };
+    this.#canCoalesce = false;
+    return { project: this.#present, record: returnedRecord };
   }
 }

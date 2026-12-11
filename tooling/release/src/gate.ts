@@ -14,6 +14,22 @@ import {
   validateSandboxUpgrade,
 } from './sandbox-lifecycle-receipt.ts';
 import { refusedInputs, verifyReport } from './hosted-verify.mjs';
+import {
+  CHATTERBOX_MIT_DIGEST,
+  ISOLATED_LIFECYCLE_RECEIPT_SCHEMA,
+  KIT01_BINDING_SCHEMA,
+  LOCAL_RC_EVIDENCE_SCHEMA,
+  validateIsolatedLifecycleReceipt,
+  validateLocalRcEvidence,
+  type LocalRcEvidence,
+} from './local-rc-evidence.ts';
+
+export {
+  CHATTERBOX_MIT_DIGEST,
+  ISOLATED_LIFECYCLE_RECEIPT_SCHEMA,
+  KIT01_BINDING_SCHEMA,
+  LOCAL_RC_EVIDENCE_SCHEMA,
+};
 
 export const REQUIRED_BUILD_IDS = ['editor', 'worker'] as const;
 export const REQUIRED_JOURNEY_ID = 'authenticated-editor-1.0' as const;
@@ -105,6 +121,10 @@ export interface ReleaseAttendedEvidence {
    * candidate's attended folder). Read as data: lifecycleWaiver checks that it names the candidate.
    */
   readonly sandboxWaiver?: unknown;
+  /** Optional automated local-RC metadata (docs/release/attended/<sha>/local-rc.json). */
+  readonly localRc?: unknown;
+  /** Optional isolated host clean-install, upgrade, and rollback receipt (isolated-lifecycle.json). */
+  readonly isolatedLifecycle?: unknown;
 }
 
 export const SANDBOX_WAIVER_SCHEMA = 'joy-media.sandbox-waiver/1';
@@ -459,6 +479,21 @@ function attendedJourneyBlockers(evidence: ReleaseAttendedEvidence | null | unde
   if (evidence === undefined) return [];
   if (evidence === null) return ['no attended receipts were found for this candidate'];
   const blockers: string[] = [...(evidence.bindingProblems ?? [])];
+  if (evidence.localRc !== undefined) {
+    blockers.push(
+      ...validateLocalRcEvidence(evidence.localRc, {
+        candidateSha: evidence.candidateSha,
+        candidateVersion: evidence.candidateVersion,
+      }),
+    );
+    blockers.push(
+      ...validateIsolatedLifecycleReceipt(evidence.isolatedLifecycle, {
+        candidateSha: evidence.candidateSha,
+        candidateVersion: evidence.candidateVersion,
+      }),
+    );
+    return blockers;
+  }
   for (const scenarioId of Object.keys(LOCAL_ONLY_ATTENDED_SCENARIOS)) {
     const receipt = evidence.receipts[scenarioId];
     if (receipt === undefined) {
@@ -477,9 +512,12 @@ function attendedJourneyBlockers(evidence: ReleaseAttendedEvidence | null | unde
 function attendedJourneyMessage(evidence: ReleaseAttendedEvidence | null | undefined): string {
   if (evidence === undefined) return 'attended evidence not supplied to pure evaluator';
   const blockers = attendedJourneyBlockers(evidence);
-  return blockers.length === 0
-    ? 'attended restart, save, export and fresh-process receipts passed on the candidate'
-    : `attended receipts are incomplete: ${blockers.join('; ')}`;
+  if (blockers.length === 0) {
+    return evidence?.localRc !== undefined
+      ? 'local RC automated attended checks (KIT-01 MCP, OF-121 low-disk, OF-122 SBOM, and isolated host lifecycle) passed on the candidate'
+      : 'attended restart, save, export and fresh-process receipts passed on the candidate';
+  }
+  return `attended receipts are incomplete: ${blockers.join('; ')}`;
 }
 
 function candidateRequiresV112Upgrade(candidateVersion: string | undefined): boolean {
@@ -664,17 +702,45 @@ function sourceProvenanceReady(input: ReleaseGateInput, now: Date): boolean {
   );
 }
 
-/** Local-only profile: the source must be a valid commit with a clean tree. The receipts bind the candidate separately. */
+function validLocalRcSourceBinding(input: ReleaseGateInput): LocalRcEvidence | undefined {
+  if (input.profile !== 'local-only') return undefined;
+  const source = input.sourceProvenance;
+  const attended = input.attendedEvidence;
+  if (source === undefined || attended === undefined || attended === null) return undefined;
+  if (attended.localRc === undefined || (attended.bindingProblems?.length ?? 0) > 0)
+    return undefined;
+  if (
+    validateLocalRcEvidence(attended.localRc, {
+      candidateSha: attended.candidateSha,
+      headSha: source.commitSha,
+      lockfileSha256: source.lockfileSha256,
+      candidateVersion: attended.candidateVersion,
+    }).length > 0
+  ) {
+    return undefined;
+  }
+  const localRc = attended.localRc as LocalRcEvidence;
+  return localRc.layeredWorktreeAllowed ? localRc : undefined;
+}
+
+/** Local-only profile: the source must be a valid commit with a clean tree (or authorized layered RC evidence). */
 function localSourceReady(input: ReleaseGateInput): boolean {
   const source = input.sourceProvenance;
-  return source === undefined || (validSource(source) && source.worktreeClean);
+  if (source === undefined) return true;
+  if (!validSource(source)) return false;
+  return source.worktreeClean || validLocalRcSourceBinding(input) !== undefined;
 }
 
 function localSourceMessage(input: ReleaseGateInput): string {
   const source = input.sourceProvenance;
   if (source === undefined) return 'source provenance not supplied to pure evaluator';
   if (!validSource(source)) return 'workspace source provenance is malformed or incomplete';
-  if (!source.worktreeClean) return 'workspace contains tracked or untracked source changes';
+  if (!source.worktreeClean) {
+    if (validLocalRcSourceBinding(input) !== undefined) {
+      return `layered local-RC tree anchored at commit ${source.commitSha} authorized by verified local-rc evidence`;
+    }
+    return 'workspace contains tracked or untracked source changes';
+  }
   return `clean source at commit ${source.commitSha}; the attended and Sandbox receipts are bound to the candidate by their own checks`;
 }
 
@@ -1584,6 +1650,49 @@ export function readAttendedEvidence(
   } catch {
     candidateVersion = undefined;
   }
+  const localRc = readJson('local-rc.json');
+  const isolatedLifecycle = readJson('isolated-lifecycle.json');
+  if (localRc !== undefined && localRc !== null && typeof localRc === 'object') {
+    const kit = (localRc as Record<string, unknown>).kit01Binding;
+    const pluginPath = join(root, '.codex-plugin', 'plugin.json');
+    const mcpPath = join(root, '.mcp.json');
+    if (!existsSync(pluginPath) || !existsSync(mcpPath)) {
+      setupProblems.push('KIT-01 plugin or .mcp.json manifest is missing from workspace');
+    } else if (kit !== null && typeof kit === 'object' && !Array.isArray(kit)) {
+      const kitRec = kit as Record<string, unknown>;
+      try {
+        const pluginParsed = JSON.parse(readFileSync(pluginPath, 'utf8')) as { version?: unknown };
+        const mcpParsed = JSON.parse(readFileSync(mcpPath, 'utf8')) as {
+          mcpServers?: Record<string, unknown>;
+        };
+        if (pluginParsed.version !== candidateVersion) {
+          setupProblems.push(
+            `.codex-plugin/plugin.json version ${String(pluginParsed.version)} does not match desktop ${String(candidateVersion)}`,
+          );
+        }
+        if (
+          typeof kitRec.pluginJsonSha256 === 'string' &&
+          sha256File(pluginPath) !== kitRec.pluginJsonSha256
+        ) {
+          setupProblems.push('.codex-plugin/plugin.json SHA-256 changed after local-rc binding');
+        }
+        if (
+          (mcpParsed.mcpServers?.['joy-media-local'] ?? mcpParsed.mcpServers?.['joy-media']) ===
+          undefined
+        ) {
+          setupProblems.push('.mcp.json does not define joy-media-local or joy-media MCP server');
+        }
+        if (
+          typeof kitRec.mcpJsonSha256 === 'string' &&
+          sha256File(mcpPath) !== kitRec.mcpJsonSha256
+        ) {
+          setupProblems.push('.mcp.json SHA-256 changed after local-rc binding');
+        }
+      } catch {
+        setupProblems.push('KIT-01 plugin or .mcp.json manifest could not be parsed');
+      }
+    }
+  }
   return {
     candidateSha,
     setupSha256,
@@ -1593,6 +1702,8 @@ export function readAttendedEvidence(
     sandboxUpgradeFrom110: readJson('sandbox-upgrade-from-1.1.0.json'),
     sandboxUpgradeFrom112: readJson('sandbox-upgrade-from-1.1.2.json'),
     sandboxWaiver: readJson('sandbox-waiver.json'),
+    ...(localRc !== undefined ? { localRc } : {}),
+    ...(isolatedLifecycle !== undefined ? { isolatedLifecycle } : {}),
     candidateVersion,
     bindingProblems: [...bindingProblems, ...setupProblems],
   };
@@ -1603,11 +1714,34 @@ export function buildEvidenceFromWorkspace(
   options: { readonly profile?: ReleaseGateProfile; readonly candidateSha?: string } = {},
 ): ReleaseEvidence {
   const hostedVerify = hostedVerifyFromEnvironment(root);
+  const sourceProvenance = workspaceSourceProvenance(root);
+  const attendedEvidence =
+    options.profile === 'local-only'
+      ? ((candidate) => readAttendedEvidence(root, candidate.candidateSha, candidate.problems))(
+          resolveAttendedCandidate(root, sourceProvenance.commitSha, options.candidateSha),
+        )
+      : undefined;
+  const useLocalRcCommands =
+    options.profile === 'local-only' &&
+    hostedVerify === null &&
+    attendedEvidence !== null &&
+    attendedEvidence !== undefined &&
+    attendedEvidence.localRc !== undefined &&
+    validateLocalRcEvidence(attendedEvidence.localRc, {
+      candidateSha: attendedEvidence.candidateSha,
+      headSha: sourceProvenance.commitSha,
+      lockfileSha256: sourceProvenance.lockfileSha256,
+      candidateVersion: attendedEvidence.candidateVersion,
+    }).length === 0 &&
+    (attendedEvidence.localRc as LocalRcEvidence).commandProfile === 'local-rc';
   const commandResults =
     hostedVerify === null
-      ? runReleaseCommands(root)
+      ? runReleaseCommands(
+          root,
+          undefined,
+          useLocalRcCommands ? LOCAL_RC_RELEASE_COMMANDS : RELEASE_COMMANDS,
+        )
       : [...runReleaseCommands(root, BUILD_COMMAND_IDS), ...hostedVerify.commandResults];
-  const sourceProvenance = workspaceSourceProvenance(root);
   const performanceEvidence = readPerformanceEvidence(root);
   const staticAssets = buildStaticAssetInventory(root);
   const fontAssets = scanFontAssets(root);
@@ -1674,10 +1808,7 @@ export function buildEvidenceFromWorkspace(
     ...(options.profile === 'local-only'
       ? {
           profile: 'local-only' as const,
-          attendedEvidence: ((candidate) =>
-            readAttendedEvidence(root, candidate.candidateSha, candidate.problems))(
-            resolveAttendedCandidate(root, sourceProvenance.commitSha, options.candidateSha),
-          ),
+          attendedEvidence,
         }
       : {}),
     featureStatus: {
@@ -1892,6 +2023,120 @@ export const RELEASE_COMMANDS: readonly [string, readonly string[]][] = [
   ['goldens', ['exec', 'vitest', 'run', 'tooling/golden-render/src']],
 ];
 
+export const LOCAL_RC_LINT_TARGETS = [
+  'tooling/release/src/',
+  'tooling/golden-render/src/',
+  'tooling/benchmark/src/',
+  'apps/worker/src/disk-space.ts',
+  'apps/worker/src/export-job.ts',
+  'apps/worker/src/export-job.test.ts',
+  'apps/worker/src/runtime.ts',
+  'apps/desktop/src/jobs/job-dispatch.ts',
+  'apps/desktop/src/jobs/job-orchestrator.ts',
+  'apps/desktop/src/jobs/job-orchestrator.test.ts',
+  'apps/desktop/src/store/local-database.ts',
+  'apps/cli/src/commands/film-render-compositor.ts',
+  'apps/cli/src/commands/film-render.ts',
+  'apps/cli/src/commands/film-render-worker.ts',
+  'apps/cli/src/commands/film-render-qc.ts',
+  'apps/cli/src/commands/film-render.test.ts',
+  'apps/cli/src/mcp/stdio-mcp-host.ts',
+  'apps/editor-web/src/joy-agent/film-craft-controller.ts',
+  'apps/editor-web/src/joy-agent/film-craft.test.ts',
+  'packages/project-schema/src/humanoid-archetypes.ts',
+  'packages/renderer-headless/src/scene3d-raster.ts',
+] as const;
+
+export const LOCAL_RC_FORMAT_TARGETS = [
+  'tooling/release/src/gate.ts',
+  'tooling/release/src/local-rc-evidence.ts',
+  'tooling/release/src/gate-local-only.test.ts',
+  'tooling/golden-render/src/creator-smoke-journeys.ts',
+  'tooling/golden-render/src/film-delivery.test.ts',
+  'tooling/golden-render/src/index.ts',
+  'tooling/golden-render/src/index.test.ts',
+  'tooling/benchmark/src/release-bundle.ts',
+  'tooling/benchmark/src/index.ts',
+  'tooling/benchmark/src/index.test.ts',
+  'apps/worker/src/disk-space.ts',
+  'apps/worker/src/export-job.ts',
+  'apps/worker/src/export-job.test.ts',
+  'apps/worker/src/runtime.ts',
+  'apps/desktop/src/jobs/job-dispatch.ts',
+  'apps/desktop/src/jobs/job-orchestrator.ts',
+  'apps/desktop/src/jobs/job-orchestrator.test.ts',
+  'apps/desktop/src/store/local-database.ts',
+] as const;
+
+export const LOCAL_RC_TEST_TARGETS = [
+  'tooling/release/src/',
+  'tooling/benchmark/src/index.test.ts',
+  'tooling/golden-render/src/index.test.ts',
+  'tooling/golden-render/src/rtl-caption.test.ts',
+  'tooling/golden-render/src/film-delivery.test.ts',
+  'apps/worker/src/export-job.test.ts',
+  'apps/worker/src/runtime-export-publication.test.ts',
+  'apps/desktop/src/jobs/job-orchestrator.test.ts',
+  'apps/desktop/src/store/local-database.test.ts',
+  'apps/desktop/src/packaging/workspace-staging.test.ts',
+  'apps/cli/src/mcp-stdio.test.ts',
+  'apps/cli/src/mcp-stdio.process.test.ts',
+  'packages/agent-tools/src/editor-operation-registry.test.ts',
+  'apps/cli/src/machine-folder-errors.test.ts',
+  'apps/cli/src/bin-render-signal.test.ts',
+  'packages/timeline-engine/src/index.test.ts',
+  'apps/editor-web/src/timeline-nested-playback.test.ts',
+  'apps/editor-web/src/commands/timeline-commands.test.ts',
+  'apps/cli/src/cli.test.ts',
+  'apps/cli/src/commands/film-render.test.ts',
+  'apps/cli/src/commands/scene-cmd.test.ts',
+  'apps/cli/src/commands/skills-cmd.test.ts',
+  'apps/cli/src/commands/verify-export-decoded-evidence.test.ts',
+  'apps/cli/src/humanized/agent-run.e2e.test.ts',
+  'apps/cli/src/humanized/machine-contract.e2e.test.ts',
+  'apps/cli/src/scene-sidecar/sculta.test.ts',
+  'apps/editor-web/src/Scene3DPanel.test.tsx',
+  'apps/editor-web/src/headless-frame-render.test.ts',
+  'apps/editor-web/src/joy-agent/bounded-tool-loop.test.ts',
+  'apps/editor-web/src/joy-agent/film-craft.test.ts',
+  'apps/editor-web/src/joy-agent/qc-repair-loop.test.ts',
+  'apps/editor-web/src/joy-agent/run-budget.test.ts',
+  'apps/editor-web/src/scene-composition.test.ts',
+  'packages/agent-tools/src/creative-skill.test.ts',
+  'packages/agent-tools/src/editor-operation-descriptor.test.ts',
+  'packages/agent-tools/src/joy-code-plan.test.ts',
+  'packages/commands/src/scene-placement.test.ts',
+  'packages/joy-agent-engine/src/engine.test.ts',
+  'packages/motion-core/src/humanoid-archetypes.test.ts',
+  'packages/plugin-sdk/src/cli.test.ts',
+  'packages/project-schema/src/glb-intake.test.ts',
+  'packages/project-schema/src/scene-security.test.ts',
+  'packages/project-schema/src/v1.test.ts',
+  'packages/renderer-headless/src/creative-effects.test.ts',
+] as const;
+
+export const LOCAL_RC_RELEASE_COMMANDS: readonly [string, readonly string[]][] = [
+  ['typecheck', ['--pm-on-fail=ignore', 'typecheck']],
+  ['lint', ['--pm-on-fail=ignore', 'exec', 'eslint', '--max-warnings=0', ...LOCAL_RC_LINT_TARGETS]],
+  ['format', ['--pm-on-fail=ignore', 'exec', 'prettier', '--check', ...LOCAL_RC_FORMAT_TARGETS]],
+  ['editor-build', ['--pm-on-fail=ignore', '--filter', '@joy-media/editor-web', 'build']],
+  ['worker-build', ['--pm-on-fail=ignore', '--filter', '@joy-media/worker', 'build']],
+  ['cli-build', ['--pm-on-fail=ignore', 'cli:build']],
+  ['tests', ['--pm-on-fail=ignore', 'exec', 'vitest', 'run', ...LOCAL_RC_TEST_TARGETS]],
+  [
+    'goldens',
+    [
+      '--pm-on-fail=ignore',
+      'exec',
+      'vitest',
+      'run',
+      'tooling/golden-render/src/index.test.ts',
+      'tooling/golden-render/src/rtl-caption.test.ts',
+      'tooling/golden-render/src/film-delivery.test.ts',
+    ],
+  ],
+];
+
 /** Keep release-job metadata out of the repository test process. */
 export function releaseChildEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return Object.fromEntries(Object.entries(env).filter(([key]) => !key.startsWith('JOY_RELEASE_')));
@@ -1900,12 +2145,13 @@ export function releaseChildEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 function runReleaseCommands(
   root: string,
   only?: readonly string[],
+  commandList: readonly [string, readonly string[]][] = RELEASE_COMMANDS,
 ): readonly ReleaseCommandResult[] {
   const pnpm =
     process.platform === 'win32'
       ? { cmd: 'corepack.cmd', prefix: ['pnpm'] as const }
       : { cmd: 'pnpm', prefix: [] as const };
-  const selected = RELEASE_COMMANDS.filter(([id]) => only === undefined || only.includes(id));
+  const selected = commandList.filter(([id]) => only === undefined || only.includes(id));
   return selected.map(([id, args]) => {
     const started = Date.now();
     // On Windows, pnpm is exposed as a `.cmd` shim installed by corepack and

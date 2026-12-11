@@ -1,7 +1,14 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createEmptyEditorProject, DEFAULT_TEXT_STYLE_V1, emptyLookInstancesDocument } from '@joy-media/project-schema';
+import { createProjectFolder, SqliteProjectHeadStore } from '@joy-media/project-persistence/desktop';
 import { runCli } from '../cli.js';
 import { resolveAgentConfig } from '../agent/provider.js';
 import { oauthProfileLockPath } from '../agent/oauth-runtime.js';
@@ -1039,4 +1046,751 @@ describe('OAuth provider profiles', () => {
     expect('apiKey' in config).toBe(false);
     expect(vi.mocked(globalThis.fetch)).not.toHaveBeenCalled();
   });
+});
+
+describe('KIT-01-T3 real joy-media mcp stdio child process', () => {
+  const cliBin = fileURLToPath(new URL('../../bin/joy-media.mjs', import.meta.url));
+  const tempRoots: string[] = [];
+
+  afterEach(() => {
+    while (tempRoots.length > 0) {
+      rmSync(tempRoots.pop()!, { recursive: true, force: true });
+    }
+  });
+
+  function spawnMcpProc(
+    sandboxDir: string,
+    projectsRoot: string,
+    outputRoot: string,
+    sqlitePath: string,
+    mode: 'ndjson' | 'content-length' = 'ndjson',
+  ) {
+    const child = spawn(
+      process.execPath,
+      [
+        cliBin,
+        'mcp',
+        '--projects-root',
+        projectsRoot,
+        '--output-root',
+        outputRoot,
+        '--sqlite-path',
+        sqlitePath,
+      ],
+      {
+        env: {
+          ...process.env,
+          HOME: sandboxDir,
+          USERPROFILE: sandboxDir,
+          APPDATA: join(sandboxDir, 'appdata'),
+          LOCALAPPDATA: join(sandboxDir, 'localappdata'),
+          JOY_MEDIA_HOME: join(sandboxDir, 'joy-home'),
+        },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      },
+    );
+
+    let stderr = '';
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk: string) => {
+      stderr += chunk;
+    });
+
+    let rawBuf: Buffer = Buffer.alloc(0);
+    const queued: Array<Record<string, unknown>> = [];
+    const waiters: Array<(msg: Record<string, unknown>) => void> = [];
+    const rl = mode === 'ndjson' ? createInterface({ input: child.stdout }) : undefined;
+
+    const pushMessage = (parsed: Record<string, unknown>) => {
+      const waiter = waiters.shift();
+      if (waiter) waiter(parsed);
+      else queued.push(parsed);
+    };
+
+    if (mode === 'ndjson' && rl !== undefined) {
+      rl.on('line', (line) => {
+        if (line.trim().length > 0) pushMessage(JSON.parse(line) as Record<string, unknown>);
+      });
+    } else {
+      child.stdout.on('data', (chunk: Buffer) => {
+        rawBuf = Buffer.concat([rawBuf, chunk]);
+        while (true) {
+          const sepIdx = rawBuf.indexOf('\r\n\r\n');
+          if (sepIdx < 0) break;
+          const header = rawBuf.subarray(0, sepIdx).toString('utf8');
+          const m = /content-length:\s*(\d+)/iu.exec(header);
+          if (!m?.[1]) break;
+          const len = Number.parseInt(m[1], 10);
+          const bodyEnd = sepIdx + 4 + len;
+          if (rawBuf.length < bodyEnd) break;
+          const body = rawBuf.subarray(sepIdx + 4, bodyEnd).toString('utf8');
+          rawBuf = rawBuf.subarray(bodyEnd);
+          pushMessage(JSON.parse(body) as Record<string, unknown>);
+        }
+      });
+    }
+
+    const send = (msg: unknown) => {
+      const json = JSON.stringify(msg);
+      if (mode === 'content-length') {
+        child.stdin.write(`Content-Length: ${Buffer.byteLength(json, 'utf8')}\r\n\r\n${json}`);
+      } else {
+        child.stdin.write(`${json}\n`);
+      }
+    };
+
+    const receive = async (): Promise<Record<string, unknown>> => {
+      const next = queued.shift();
+      if (next !== undefined) return next;
+      return await new Promise<Record<string, unknown>>((resolveMsg, rejectMsg) => {
+        const timer = setTimeout(
+          () => rejectMsg(new Error(`Timed out waiting for MCP response (${stderr})`)),
+          10_000,
+        );
+        waiters.push((msg) => {
+          clearTimeout(timer);
+          resolveMsg(msg);
+        });
+      });
+    };
+
+    const terminate = async () => {
+      rl?.close();
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill();
+        await new Promise<void>((resolveExit) => child.once('exit', () => resolveExit()));
+      }
+    };
+
+    const close = async () => {
+      rl?.close();
+      child.stdin.end();
+      const code = await new Promise<number | null>((resolveExit) => {
+        if (child.exitCode !== null) resolveExit(child.exitCode);
+        else child.once('exit', (exitCode) => resolveExit(exitCode));
+      });
+      return { code, stderr };
+    };
+
+    return { child, send, receive, terminate, close, getStderr: () => stderr };
+  }
+
+  function parseToolPayload(res: Record<string, unknown>) {
+    const result = res.result as {
+      isError?: boolean;
+      content: Array<{ text: string }>;
+    };
+    return {
+      isError: result.isError === true,
+      body: JSON.parse(result.content[0]!.text) as Record<string, unknown>,
+    };
+  }
+
+  async function seedProject(projectsRoot: string, sqlitePath: string) {
+    const projectId = 'proj-kit01-proc';
+    const pair = createEmptyEditorProject({
+      projectId,
+      title: 'KIT-01 E2E',
+      now: '2026-12-10T00:00:00.000Z',
+      width: 320,
+      height: 180,
+      fps: 30,
+      durationUs: 10_000_000,
+    });
+    const visual = {
+      ...pair.visual,
+      visualObjects: {
+        ...pair.visual.visualObjects,
+        'title-1': {
+          id: 'title-1',
+          kind: 'text' as const,
+          transform: {
+            x: 160,
+            y: 90,
+            scaleX: 1,
+            scaleY: 1,
+            rotationDeg: 0,
+            opacity: 1,
+            anchorX: 0.5,
+            anchorY: 0.5,
+            crop: { left: 0, top: 0, right: 0, bottom: 0 },
+          },
+          text: 'Initial Title',
+          textStyle: {
+            ...DEFAULT_TEXT_STYLE_V1,
+            fontFamily: 'Vazirmatn',
+            fontSizePx: 24,
+            fill: { kind: 'solid' as const, color: '#ffffff' },
+          },
+        },
+      },
+    };
+    const bundle = {
+      timeline: pair.timeline,
+      visual,
+      lookInstances: emptyLookInstancesDocument(projectId),
+    };
+
+    const store = new SqliteProjectHeadStore(sqlitePath);
+    let rev1: string;
+    try {
+      const receipt = store.commit({
+        projectId,
+        requestKey: 'seed-kit01-1',
+        expectedRevision: null,
+        bundle,
+        policyDigest: 'kit01-seed',
+        operationDigest: 'seed-1',
+      });
+      rev1 = receipt.resultingRevision;
+    } finally {
+      store.close();
+    }
+
+    // Also seed a confined .joyproj folder under a distinct ID to verify path confinement + folder open
+    const folderProjectId = 'proj-kit01-folder';
+    const folderPair = createEmptyEditorProject({
+      projectId: folderProjectId,
+      title: 'Confined Folder',
+      now: '2026-12-10T00:00:00.000Z',
+      width: 320,
+      height: 180,
+      fps: 30,
+      durationUs: 10_000_000,
+    });
+    const folderResult = await createProjectFolder(projectsRoot, 'Confined', folderProjectId);
+    if (folderResult.ok) {
+      const fStore = new SqliteProjectHeadStore(folderResult.value.databasePath);
+      try {
+        fStore.commit({
+          projectId: folderProjectId,
+          requestKey: 'seed-folder-1',
+          expectedRevision: null,
+          bundle: {
+            timeline: folderPair.timeline,
+            visual: folderPair.visual,
+            lookInstances: emptyLookInstancesDocument(folderProjectId),
+          },
+          policyDigest: 'kit01-seed',
+          operationDigest: 'seed-1',
+        });
+      } finally {
+        fStore.close();
+        await folderResult.value.close();
+      }
+    }
+
+    return { projectId, rev1, folderPath: folderResult.ok ? folderResult.value.root : undefined };
+  }
+
+  it('enforces handshake/confinement, CAS races, reconnect idempotency replay, undo, cancel, and CLI render SHA parity', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-kit01-e2e-'));
+    tempRoots.push(root);
+    const projectsRoot = join(root, 'projects');
+    const outputRoot = join(root, 'outputs');
+    const sqlitePath = join(root, 'profile.sqlite');
+    mkdirSync(projectsRoot, { recursive: true });
+    mkdirSync(outputRoot, { recursive: true });
+
+    const { projectId, rev1, folderPath } = await seedProject(projectsRoot, sqlitePath);
+
+    const clientA = spawnMcpProc(root, projectsRoot, outputRoot, sqlitePath, 'ndjson');
+    const clientB = spawnMcpProc(root, projectsRoot, outputRoot, sqlitePath, 'content-length');
+    try {
+      // 1. Fail-closed uninitialized & unsupported version on Client A
+      clientA.send({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+      expect(await clientA.receive()).toMatchObject({
+        id: 1,
+        error: { code: -32002, data: { code: 'MCP_NOT_INITIALIZED' } },
+      });
+      clientA.send({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2099-01-01',
+          capabilities: {},
+          clientInfo: { name: 'kit01-a', version: '1.0' },
+        },
+      });
+      expect(await clientA.receive()).toMatchObject({
+        id: 2,
+        error: { code: -32602, data: { code: 'MCP_PROTOCOL_UNSUPPORTED' } },
+      });
+
+      // Initialize Client A (ndjson, 2025-03-26) & Client B (Content-Length, 2024-11-05)
+      clientA.send({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-03-26',
+          capabilities: {},
+          clientInfo: { name: 'kit01-a', version: '1.0' },
+        },
+      });
+      expect(await clientA.receive()).toMatchObject({
+        id: 3,
+        result: { protocolVersion: '2025-03-26', serverInfo: { name: 'joy-media', version: '1.1.4' } },
+      });
+      clientA.send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+
+      clientB.send({
+        jsonrpc: '2.0',
+        id: 100,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2024-11-05',
+          capabilities: {},
+          clientInfo: { name: 'kit01-b', version: '1.0' },
+        },
+      });
+      expect(await clientB.receive()).toMatchObject({
+        id: 100,
+        result: { protocolVersion: '2024-11-05', serverInfo: { name: 'joy-media', version: '1.1.4' } },
+      });
+      clientB.send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+
+      // Traversal / symlink confinement checks
+      clientA.send({
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'tools/call',
+        params: {
+          name: 'joy_project_open',
+          arguments: { projectPath: join(projectsRoot, '..', 'escape.joyproj') },
+        },
+      });
+      expect(await clientA.receive()).toMatchObject({
+        id: 4,
+        error: { code: -32602, data: { code: 'MCP_PATH_CONFINEMENT_VIOLATION' } },
+      });
+
+      if (folderPath !== undefined) {
+        clientA.send({
+          jsonrpc: '2.0',
+          id: 41,
+          method: 'tools/call',
+          params: { name: 'joy_project_open', arguments: { projectPath: folderPath } },
+        });
+        const folderOpen = parseToolPayload(await clientA.receive());
+        expect(folderOpen.isError).toBe(false);
+        expect(folderOpen.body.sourceKind).toBe('joyproj-folder');
+      }
+
+      const outsideTarget = join(root, 'outside-symlink-target');
+      mkdirSync(outsideTarget, { recursive: true });
+      const symlinkOut = join(outputRoot, 'sym-out');
+      let symlinkCreated = false;
+      try {
+        symlinkSync(outsideTarget, symlinkOut, process.platform === 'win32' ? 'junction' : 'dir');
+        symlinkCreated = true;
+      } catch {
+        symlinkCreated = false;
+      }
+      if (symlinkCreated) {
+        clientA.send({
+          jsonrpc: '2.0',
+          id: 5,
+          method: 'tools/call',
+          params: {
+            name: 'joy_render',
+            arguments: {
+              projectId,
+              expectedRevision: rev1,
+              idempotencyKey: 'sym-render',
+              preset: 'png',
+              outputPath: join(symlinkOut, 'escape.png'),
+            },
+          },
+        });
+        expect(await clientA.receive()).toMatchObject({
+          id: 5,
+          error: { code: -32602, data: { code: 'MCP_PATH_CONFINEMENT_VIOLATION' } },
+        });
+      }
+
+      // 2. Discover target & execute CAS edit on Client A (rev1 -> rev2 with Persian RTL title)
+      clientA.send({
+        jsonrpc: '2.0',
+        id: 6,
+        method: 'tools/call',
+        params: { name: 'joy_targets_discover', arguments: { projectId, kind: 'objects' } },
+      });
+      const discovered = parseToolPayload(await clientA.receive());
+      expect(discovered.isError).toBe(false);
+      expect(discovered.body.objects).toEqual([
+        { id: 'title-1', kind: 'text', text: 'Initial Title' },
+      ]);
+
+      clientA.send({
+        jsonrpc: '2.0',
+        id: 7,
+        method: 'tools/call',
+        params: {
+          name: 'joy_edit',
+          arguments: {
+            projectId,
+            expectedRevision: rev1,
+            idempotencyKey: 'kit01-race-edit',
+            operation: { kind: 'text.setContent', objectId: 'title-1', content: 'سلام جوی' },
+          },
+        },
+      });
+      const editA = parseToolPayload(await clientA.receive());
+      expect(editA.isError).toBe(false);
+      const rev2 = String(editA.body.revision);
+      expect(rev2).not.toBe(rev1);
+
+      // Client B attempts stale edit at rev1 -> must fail closed with REVISION_CONFLICT + actualRevision
+      clientB.send({
+        jsonrpc: '2.0',
+        id: 101,
+        method: 'tools/call',
+        params: {
+          name: 'joy_edit',
+          arguments: {
+            projectId,
+            expectedRevision: rev1,
+            idempotencyKey: 'kit01-stale-b',
+            operation: { kind: 'text.setContent', objectId: 'title-1', content: 'Stale B' },
+          },
+        },
+      });
+      const staleB = parseToolPayload(await clientB.receive());
+      expect(staleB.isError).toBe(true);
+      expect(staleB.body).toMatchObject({
+        code: 'REVISION_CONFLICT',
+        expectedRevision: rev1,
+        actualRevision: rev2,
+      });
+
+      // 3. Kill Client A, spawn fresh reconnect Client C, replay idempotencyKey + conflict test
+      await clientA.terminate();
+      const clientC = spawnMcpProc(root, projectsRoot, outputRoot, sqlitePath, 'ndjson');
+      try {
+        clientC.send({
+          jsonrpc: '2.0',
+          id: 200,
+          method: 'initialize',
+          params: {
+            protocolVersion: '2025-03-26',
+            capabilities: {},
+            clientInfo: { name: 'kit01-c', version: '1.0' },
+          },
+        });
+        await clientC.receive();
+        clientC.send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+
+        clientC.send({
+          jsonrpc: '2.0',
+          id: 201,
+          method: 'tools/call',
+          params: {
+            name: 'joy_edit',
+            arguments: {
+              projectId,
+              expectedRevision: rev1,
+              idempotencyKey: 'kit01-race-edit',
+              operation: { kind: 'text.setContent', objectId: 'title-1', content: 'سلام جوی' },
+            },
+          },
+        });
+        const replayed = parseToolPayload(await clientC.receive());
+        expect(replayed.isError).toBe(false);
+        expect(replayed.body).toMatchObject({ revision: rev2, replayed: true });
+
+        clientC.send({
+          jsonrpc: '2.0',
+          id: 202,
+          method: 'tools/call',
+          params: {
+            name: 'joy_edit',
+            arguments: {
+              projectId,
+              expectedRevision: rev1,
+              idempotencyKey: 'kit01-race-edit',
+              operation: { kind: 'text.setContent', objectId: 'title-1', content: 'Different' },
+            },
+          },
+        });
+        const conflict = parseToolPayload(await clientC.receive());
+        expect(conflict.isError).toBe(true);
+        expect(conflict.body).toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+
+        // 4. Render via MCP at rev2 & compare SHA-256 byte-for-byte with independent CLI render
+        const mcpPng = join(outputRoot, 'mcp-rev2.png');
+        const cliPng = join(outputRoot, 'cli-rev2.png');
+        clientC.send({
+          jsonrpc: '2.0',
+          id: 203,
+          method: 'tools/call',
+          params: {
+            name: 'joy_render',
+            arguments: {
+              projectId,
+              expectedRevision: rev2,
+              idempotencyKey: 'render-rev2-png',
+              preset: 'png',
+              outputPath: mcpPng,
+            },
+          },
+        });
+        const mcpRender = parseToolPayload(await clientC.receive());
+        expect(mcpRender.isError).toBe(false);
+        expect(mcpRender.body.status).toBe('completed');
+
+        const cliExit = await new Promise<{ code: number | null; stdout: string; stderr: string }>(
+          (resolveRun) => {
+            const p = spawn(
+              process.execPath,
+              [
+                cliBin,
+                'render',
+                'headless',
+                '--project',
+                projectId,
+                '--out',
+                cliPng,
+                '--preset',
+                'png',
+                '--sqlite-path',
+                sqlitePath,
+                '--json',
+              ],
+              {
+                env: { ...process.env, HOME: root, USERPROFILE: root },
+                stdio: ['ignore', 'pipe', 'pipe'],
+              },
+            );
+            let stdout = '';
+            let stderr = '';
+            p.stdout.on('data', (c: Buffer) => (stdout += c.toString('utf8')));
+            p.stderr.on('data', (c: Buffer) => (stderr += c.toString('utf8')));
+            p.once('exit', (code) => resolveRun({ code, stdout, stderr }));
+          },
+        );
+        expect(cliExit.code).toBe(0);
+        const mcpBytes = readFileSync(mcpPng);
+        const cliBytes = readFileSync(cliPng);
+        expect(mcpBytes.equals(cliBytes)).toBe(true);
+        const shaMcp = createHash('sha256').update(mcpBytes).digest('hex');
+        const shaCli = createHash('sha256').update(cliBytes).digest('hex');
+        expect(shaMcp).toBe(shaCli);
+        expect(mcpRender.body.sha256).toBe(shaMcp);
+
+        // 5. Undo rev2 -> rev3 restores 'Initial Title'
+        clientC.send({
+          jsonrpc: '2.0',
+          id: 204,
+          method: 'tools/call',
+          params: {
+            name: 'joy_undo',
+            arguments: {
+              projectId,
+              expectedRevision: rev2,
+              idempotencyKey: 'undo-rev2',
+            },
+          },
+        });
+        const undone = parseToolPayload(await clientC.receive());
+        expect(undone.isError).toBe(false);
+        expect(undone.body.restoredRevision).toBe(rev1);
+
+        clientC.send({
+          jsonrpc: '2.0',
+          id: 205,
+          method: 'tools/call',
+          params: { name: 'joy_targets_discover', arguments: { projectId, kind: 'objects' } },
+        });
+        const afterUndo = parseToolPayload(await clientC.receive());
+        expect(afterUndo.body.objects).toEqual([
+          { id: 'title-1', kind: 'text', text: 'Initial Title' },
+        ]);
+
+        // 6. Async render + joy_job_cancel guarantees canceled terminal status & zero partial file
+        const canceledPng = join(outputRoot, 'canceled.png');
+        clientC.send({
+          jsonrpc: '2.0',
+          id: 206,
+          method: 'tools/call',
+          params: {
+            name: 'joy_render',
+            arguments: {
+              projectId,
+              expectedRevision: String(undone.body.revision),
+              idempotencyKey: 'render-cancel',
+              preset: 'png',
+              outputPath: canceledPng,
+              async: true,
+            },
+          },
+        });
+        const started = parseToolPayload(await clientC.receive());
+        expect(started.body.status).toBe('running');
+        const jobId = String(started.body.jobId);
+
+        clientC.send({
+          jsonrpc: '2.0',
+          id: 207,
+          method: 'tools/call',
+          params: { name: 'joy_job_cancel', arguments: { jobId } },
+        });
+        const canceled = parseToolPayload(await clientC.receive());
+        expect(canceled.isError).toBe(false);
+        expect(canceled.body).toMatchObject({
+          jobId,
+          status: 'canceled',
+          partialFilePresent: false,
+        });
+        expect(existsSync(canceledPng)).toBe(false);
+
+        const closedC = await clientC.close();
+        expect(closedC.code).toBe(0);
+        expect(closedC.stderr).toBe('');
+      } finally {
+        await clientC.terminate();
+      }
+      const closedB = await clientB.close();
+      expect(closedB.code).toBe(0);
+    } finally {
+      await clientA.terminate();
+      await clientB.terminate();
+    }
+  }, 30_000);
+
+  it('opens, inspects, discovers, and renders a pristine .joyproj folder read-only without mutating its SQLite or creating mcp_* tables', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-kit01-pristine-'));
+    tempRoots.push(root);
+    const projectsRoot = join(root, 'projects');
+    const outputRoot = join(root, 'outputs');
+    const sqlitePath = join(root, 'profile.sqlite');
+    mkdirSync(projectsRoot, { recursive: true });
+    mkdirSync(outputRoot, { recursive: true });
+
+    const { folderPath } = await seedProject(projectsRoot, sqlitePath);
+    if (folderPath === undefined) {
+      throw new Error('Expected createProjectFolder to succeed on qualified local volume');
+    }
+    const folderProjectId = 'proj-kit01-folder';
+    const folderDbPath = join(folderPath, 'project.sqlite');
+    const beforeBytes = readFileSync(folderDbPath);
+    const beforeSha256 = createHash('sha256').update(beforeBytes).digest('hex');
+    const beforeMtimeMs = statSync(folderDbPath).mtimeMs;
+
+    const folderDbImmutableUri = `${pathToFileURL(folderDbPath).href}?immutable=1`;
+    const inspectDb = new DatabaseSync(folderDbImmutableUri, { readOnly: true });
+    let initialRev: string;
+    try {
+      const mcpTablesBefore = inspectDb
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'mcp_%'")
+        .all();
+      expect(mcpTablesBefore).toEqual([]);
+      const row = inspectDb
+        .prepare('SELECT revision FROM project_heads WHERE project_id = ?')
+        .get(folderProjectId) as { readonly revision: string };
+      initialRev = row.revision;
+    } finally {
+      inspectDb.close();
+    }
+
+    // Exercise joy_project_open, joy_project_inspect, joy_targets_discover, and joy_render
+    const mcp = spawnMcpProc(root, projectsRoot, outputRoot, sqlitePath, 'ndjson');
+    try {
+      mcp.send({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-03-26',
+          capabilities: {},
+          clientInfo: { name: 'pristine-ro', version: '1.0' },
+        },
+      });
+      await mcp.receive();
+      mcp.send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+
+      mcp.send({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'joy_project_open', arguments: { projectPath: folderPath } },
+      });
+      const opened = parseToolPayload(await mcp.receive());
+      expect(opened.isError).toBe(false);
+      expect(opened.body).toMatchObject({
+        projectId: folderProjectId,
+        revision: initialRev,
+        sourceKind: 'joyproj-folder',
+      });
+
+      mcp.send({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: { name: 'joy_project_inspect', arguments: { projectId: folderProjectId } },
+      });
+      const inspected = parseToolPayload(await mcp.receive());
+      expect(inspected.isError).toBe(false);
+      expect(inspected.body.revision).toBe(initialRev);
+
+      mcp.send({
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'tools/call',
+        params: {
+          name: 'joy_targets_discover',
+          arguments: { projectPath: folderPath, kind: 'tracks' },
+        },
+      });
+      const discovered = parseToolPayload(await mcp.receive());
+      expect(discovered.isError).toBe(false);
+      expect(Array.isArray(discovered.body.tracks)).toBe(true);
+
+      const outPng = join(outputRoot, 'pristine-ro.png');
+      mcp.send({
+        jsonrpc: '2.0',
+        id: 5,
+        method: 'tools/call',
+        params: {
+          name: 'joy_render',
+          arguments: {
+            projectId: folderProjectId,
+            expectedRevision: initialRev,
+            idempotencyKey: 'ro-render-1',
+            preset: 'png',
+            outputPath: outPng,
+          },
+        },
+      });
+      const rendered = parseToolPayload(await mcp.receive());
+      expect(rendered.isError).toBe(false);
+      expect(rendered.body.status).toBe('completed');
+      expect(existsSync(outPng)).toBe(true);
+
+      const closed = await mcp.close();
+      expect(closed).toEqual({ code: 0, stderr: '' });
+    } finally {
+      await mcp.terminate();
+    }
+
+    const afterBytes = readFileSync(folderDbPath);
+    const afterSha256 = createHash('sha256').update(afterBytes).digest('hex');
+    const afterMtimeMs = statSync(folderDbPath).mtimeMs;
+    expect(afterSha256).toBe(beforeSha256);
+    expect(afterBytes.equals(beforeBytes)).toBe(true);
+    expect(afterMtimeMs).toBe(beforeMtimeMs);
+    expect(existsSync(`${folderDbPath}-wal`)).toBe(false);
+    expect(existsSync(`${folderDbPath}-shm`)).toBe(false);
+
+    const checkDb = new DatabaseSync(folderDbImmutableUri, { readOnly: true });
+    try {
+      const mcpTablesAfter = checkDb
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'mcp_%'")
+        .all();
+      expect(mcpTablesAfter).toEqual([]);
+    } finally {
+      checkDb.close();
+    }
+  }, 30_000);
 });

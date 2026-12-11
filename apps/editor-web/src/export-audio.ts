@@ -9,21 +9,216 @@
  * mistake cannot be reintroduced.
  */
 
+import {
+  sourceTimeAtVideoClipTime,
+  validateTimeRemap,
+  type VideoClip,
+} from '@joy-media/project-schema';
+
+/** Experimental, bounded PCM primitive. Export selection remains guarded until integration is proved. */
+export function renderSyntheticRemappedAudio(
+  channels: readonly Float32Array[],
+  sourceSampleRate: number,
+  outputSampleRate: number,
+  clip: VideoClip,
+  sourceFirstSample: number,
+  signal: AbortSignal,
+): readonly Float32Array[] {
+  const frames = prepareRemappedAudio(
+    channels,
+    sourceSampleRate,
+    outputSampleRate,
+    clip,
+    sourceFirstSample,
+    signal,
+  );
+  const output = channels.map(() => new Float32Array(frames));
+  renderRemappedFrames(
+    channels,
+    sourceSampleRate,
+    outputSampleRate,
+    clip,
+    sourceFirstSample,
+    signal,
+    output,
+    0,
+    frames,
+  );
+  signal.throwIfAborted();
+  return output;
+}
+
+function prepareRemappedAudio(
+  channels: readonly Float32Array[],
+  sourceSampleRate: number,
+  outputSampleRate: number,
+  clip: VideoClip,
+  sourceFirstSample: number,
+  signal: AbortSignal,
+): number {
+  signal.throwIfAborted();
+  const remap = clip.timeRemap;
+  if (
+    remap === undefined ||
+    !['forward', 'reverse'].includes(remap.direction) ||
+    remap.keyframes.some((keyframe) => !['linear', 'hold'].includes(keyframe.interpolation)) ||
+    validateTimeRemap(remap, clip.durationUs).length > 0
+  )
+    throw new Error('Unsupported audio time remap');
+  if (
+    !Number.isSafeInteger(clip.startUs) ||
+    !Number.isSafeInteger(clip.durationUs) ||
+    clip.durationUs <= 0 ||
+    !Number.isSafeInteger(sourceSampleRate) ||
+    sourceSampleRate <= 0 ||
+    !Number.isSafeInteger(outputSampleRate) ||
+    outputSampleRate <= 0 ||
+    !Number.isSafeInteger(sourceFirstSample) ||
+    sourceFirstSample < 0 ||
+    channels.length < 1 ||
+    channels.length > 2 ||
+    channels.some((channel) => channel.length !== channels[0]!.length)
+  )
+    throw new Error('Invalid synthetic audio input');
+  const frames = Math.ceil((clip.durationUs * outputSampleRate) / 1_000_000);
+  if (!Number.isSafeInteger(frames) || frames > 1_000_000)
+    throw new Error('Synthetic audio output too long');
+  return frames;
+}
+
+function renderRemappedFrames(
+  channels: readonly Float32Array[],
+  sourceSampleRate: number,
+  outputSampleRate: number,
+  clip: VideoClip,
+  sourceFirstSample: number,
+  signal: AbortSignal,
+  output: readonly Float32Array[],
+  start: number,
+  end: number,
+): void {
+  for (let i = start; i < end; i++) {
+    if (i % 1024 === 0) signal.throwIfAborted();
+    const timeUs = clip.startUs + Math.floor((i * 1_000_000) / outputSampleRate);
+    if (!Number.isSafeInteger(timeUs)) throw new Error('Invalid synthetic audio time');
+    const product = sourceTimeAtVideoClipTime(clip, timeUs) * sourceSampleRate;
+    if (!Number.isSafeInteger(product)) throw new Error('Invalid synthetic audio source time');
+    const before = Math.floor(product / 1_000_000) - sourceFirstSample;
+    const fraction = (product % 1_000_000) / 1_000_000;
+    if (
+      before < 0 ||
+      before >= channels[0]!.length ||
+      (fraction !== 0 && before + 1 >= channels[0]!.length)
+    )
+      throw new Error('Synthetic audio source window is incomplete');
+    channels.forEach((channel, index) => {
+      output[index]![i] =
+        channel[before]! * (1 - fraction) + (fraction === 0 ? 0 : channel[before + 1]! * fraction);
+    });
+  }
+}
+
+/** Cooperative rendering yields to cancellation between bounded chunks. */
+export async function renderRemappedAudio(
+  channels: readonly Float32Array[],
+  sourceSampleRate: number,
+  outputSampleRate: number,
+  clip: VideoClip,
+  sourceFirstSample: number,
+  signal: AbortSignal,
+): Promise<readonly Float32Array[]> {
+  const frames = prepareRemappedAudio(
+    channels,
+    sourceSampleRate,
+    outputSampleRate,
+    clip,
+    sourceFirstSample,
+    signal,
+  );
+  const output = channels.map(() => new Float32Array(frames));
+  for (let start = 0; start < frames; start += 1024) {
+    signal.throwIfAborted();
+    renderRemappedFrames(
+      channels,
+      sourceSampleRate,
+      outputSampleRate,
+      clip,
+      sourceFirstSample,
+      signal,
+      output,
+      start,
+      Math.min(start + 1024, frames),
+    );
+    if (start + 1024 < frames) await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  }
+  signal.throwIfAborted();
+  return output;
+}
+
+/** Exact sample interval consumed by the monotonic authoritative remap, end exclusive. */
+export function remappedAudioSourceWindow(
+  clip: VideoClip,
+  sourceSampleRate: number,
+  outputSampleRate: number,
+): { readonly startSample: number; readonly endSample: number } {
+  const frames = prepareRemappedAudio(
+    [new Float32Array(0)],
+    sourceSampleRate,
+    outputSampleRate,
+    clip,
+    0,
+    new AbortController().signal,
+  );
+  const position = (index: number): number => {
+    const timeUs = clip.startUs + Math.floor((index * 1_000_000) / outputSampleRate);
+    if (!Number.isSafeInteger(timeUs)) throw new Error('Invalid synthetic audio time');
+    const product = sourceTimeAtVideoClipTime(clip, timeUs) * sourceSampleRate;
+    if (!Number.isSafeInteger(product) || product < 0)
+      throw new Error('Invalid synthetic audio source time');
+    return product;
+  };
+  const first = position(0);
+  const last = position(frames - 1);
+  const startSample = Math.floor(Math.min(first, last) / 1_000_000);
+  const maximum = Math.max(first, last);
+  const endSample = Math.floor(maximum / 1_000_000) + (maximum % 1_000_000 === 0 ? 1 : 2);
+  if (!Number.isSafeInteger(endSample) || endSample - startSample > 1_000_000)
+    throw new Error('Remapped audio source window too long');
+  return { startSample, endSample };
+}
+
 export interface MonoBufferAudioContext {
   createBuffer(numberOfChannels: number, length: number, sampleRate: number): AudioBuffer;
 }
 
-export function selectExportAudioClips<T extends { readonly id: string; readonly assetId: string }>(
+export function selectExportAudioClips<
+  T extends {
+    readonly id: string;
+    readonly assetId: string;
+    readonly timeRemap?: unknown;
+  },
+>(
   timelineClips: readonly T[],
   assets: Readonly<Record<string, { readonly kind: string }>>,
   configs: Readonly<Record<string, { readonly sourceAssetId?: string }>>,
+  options?: {
+    readonly allowRemappedForVerifiedEditorExport?: boolean;
+    readonly configForClip?: (clip: T) => { readonly sourceAssetId?: string } | undefined;
+  },
 ): readonly T[] {
-  return timelineClips.filter(
+  const selected = timelineClips.filter(
     (clip) =>
       assets[clip.assetId]?.kind === 'audio' ||
       assets[clip.assetId]?.kind === 'video' ||
-      configs[clip.id]?.sourceAssetId !== undefined,
+      (options?.configForClip?.(clip) ?? configs[clip.id])?.sourceAssetId !== undefined,
   );
+  const unsupported = options?.allowRemappedForVerifiedEditorExport === true
+    ? undefined : selected.find((clip) => clip.timeRemap !== undefined);
+  if (unsupported !== undefined)
+    throw new Error(
+      `Cannot export time-remapped audio for clip "${unsupported.id}": audio time remapping is not supported.`,
+    );
+  return selected;
 }
 
 /** Allocate and populate planar audio without collapsing stereo to mono. */

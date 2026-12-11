@@ -22,7 +22,11 @@ import type {
   VisualObjectTransformV1,
   VisualObjectV1,
 } from '@joy-media/project-schema';
-import { DEFAULT_TRANSFORM_ANCHOR, resolveContentFontFamily } from '@joy-media/project-schema';
+import {
+  DEFAULT_TRANSFORM_ANCHOR,
+  declaredProjectFontFamilies,
+  resolveContentFontFamily,
+} from '@joy-media/project-schema';
 import type {
   RenderNode,
   RenderFrameIR,
@@ -38,6 +42,7 @@ import type { TimeUs, TransitionV1 } from '@joy-media/project-schema';
 import {
   mergeTransitionParams,
   resolveTransitionShaderId,
+  transitionComponentValue,
   transitionLocalTimeRange,
 } from '@joy-media/transition-shaders';
 import {
@@ -63,6 +68,7 @@ export interface ResolvedObject {
 export type ClipTimingLookup = ReadonlyMap<string, { readonly startUs: TimeUs }>;
 
 export interface BuildRenderFrameOptions {
+  readonly projectFontFamilies?: ReadonlySet<string>;
   readonly transitions?: readonly TransitionV1[];
   /** Right-clip start times used to activate transitions at the junction. */
   readonly clipTimes?: ClipTimingLookup;
@@ -122,6 +128,7 @@ export function buildRenderFrameIRFromProject(
     });
   return buildRenderFrameIR(compositionId, timeUs, width, height, resolvedObjects, {
     ...options,
+    projectFontFamilies: declaredProjectFontFamilies(project),
     propertyAnimations: options.propertyAnimations ?? project.propertyAnimations,
     ...(options.colorGrade === undefined && project.colorGrade !== undefined
       ? {
@@ -160,6 +167,7 @@ export function visualObjectToRenderNode(
   effects?: readonly EffectInstanceIR[],
   imageSize?: { readonly width: number; readonly height: number },
   imageGrade?: ColorGradeIR,
+  projectFontFamilies?: ReadonlySet<string>,
 ): RenderNode | undefined {
   const { object, transform } = resolved;
   if (object.kind === 'null' || object.kind === 'camera') return undefined;
@@ -174,7 +182,7 @@ export function visualObjectToRenderNode(
     const text = document === undefined ? (object.text ?? '') : textDocumentText(document);
     const fill = style?.fill === undefined ? undefined : textFillToIR(style.fill);
     const color = fill?.kind === 'solid' ? fill.color : (fill?.stops[0]?.color ?? WHITE);
-    const spans = document === undefined ? undefined : textDocumentSpans(document, style);
+    const spans = document === undefined ? undefined : textDocumentSpans(document, style, projectFontFamilies);
     return {
       kind: 'text',
       id: object.id,
@@ -189,7 +197,7 @@ export function visualObjectToRenderNode(
         : {}),
       ...(style?.fontFamily === undefined
         ? {}
-        : { fontFamily: resolveContentFontFamily(style.fontFamily) }),
+        : { fontFamily: resolveRenderFontFamily(style.fontFamily, projectFontFamilies) }),
       ...(style?.fontSizePx === undefined ? {} : { fontSizePx: style.fontSizePx }),
       ...(style?.maxWidth === undefined ? {} : { maxWidth: style.maxWidth }),
       ...(style?.fontWeight === undefined ? {} : { fontWeight: style.fontWeight }),
@@ -310,6 +318,7 @@ export function buildRenderFrameIR(
       effects,
       imageSize,
       options.clipGradesByImageId?.[resolved.object.id],
+      options.projectFontFamilies,
     );
     if (node) {
       const rotationRadians = ((node.transform.rotationDeg ?? 0) * Math.PI) / 180;
@@ -442,9 +451,23 @@ export function sampleTransitionParams(
   const defaults = mergeTransitionParams(transition.type, transition.params);
   if (right === undefined) return numericParams(defaults);
   const range = transitionLocalTimeRange(right.startUs, transition.durationUs);
+  const staticParams = numericParams(defaults);
+  // Vector components can be animated without a matching static project override.
+  // Start those bindings from the resolved catalogue/project value, then sample normally.
+  for (const animation of Object.values(propertyAnimations ?? {})) {
+    const binding = animation.binding;
+    if (
+      binding.ownerKind !== 'transition' ||
+      binding.ownerId !== transition.id ||
+      binding.timeDomain !== 'transition-local' ||
+      binding.propertyId in staticParams
+    )
+      continue;
+    const value = transitionComponentValue(transition.type, defaults, binding.propertyId);
+    if (value !== undefined) staticParams[binding.propertyId] = value;
+  }
   const params: Record<string, number> = {};
-  for (const [propertyId, staticValue] of Object.entries(defaults)) {
-    if (typeof staticValue !== 'number') continue;
+  for (const [propertyId, staticValue] of Object.entries(staticParams)) {
     const binding = {
       ownerKind: 'transition' as const,
       ownerId: transition.id,
@@ -466,7 +489,7 @@ export function sampleTransitionParams(
 
 function numericParams(
   params: Readonly<Record<string, number | readonly number[]>>,
-): Readonly<Record<string, number>> {
+): Record<string, number> {
   return Object.fromEntries(
     Object.entries(params).filter(
       (entry): entry is [string, number] => typeof entry[1] === 'number',
@@ -529,7 +552,8 @@ export function evaluateEffectInstances(
     id: e.id,
     kind: e.effectId as EffectInstanceIR['kind'],
     enabled: e.enabled,
-    params: mapParamsToNumbers(sampleEffectParams(e, timeUs, propertyAnimations)),
+    params: { ...mapParamsToNumbers(sampleEffectParams(e, timeUs, propertyAnimations)),
+      ...(e.effectId === 'chroma-key' ? { screen: e.params.screen === 'blue' ? 1 : 0 } : {}) },
   }));
 }
 
@@ -692,7 +716,19 @@ function textDocumentText(document: TextDocumentV1): string {
   return document.blocks.map((block) => block.runs.map((run) => run.text).join('')).join('\n');
 }
 
-function textDocumentSpans(document: TextDocumentV1, baseStyle?: TextStyleV1): readonly TextSpan[] {
+function resolveRenderFontFamily(family: string, projectFonts?: ReadonlySet<string>): string {
+  if (family.startsWith('joy-project-')) {
+    if (!projectFonts?.has(family)) throw new Error('The project font is missing or not declared.');
+    return family;
+  }
+  return resolveContentFontFamily(family);
+}
+
+function textDocumentSpans(
+  document: TextDocumentV1,
+  baseStyle?: TextStyleV1,
+  projectFontFamilies?: ReadonlySet<string>,
+): readonly TextSpan[] {
   const spans: TextSpan[] = [];
   document.blocks.forEach((block, blockIndex) => {
     if (blockIndex > 0) spans.push({ text: '\n', color: parseTextColor('#ffffff') });
@@ -708,7 +744,7 @@ function textDocumentSpans(document: TextDocumentV1, baseStyle?: TextStyleV1): r
         ...(run.style?.highlightColor === undefined ? {} : { emphasis: true }),
         ...(run.style?.fontFamily === undefined
           ? {}
-          : { fontFamily: resolveContentFontFamily(run.style.fontFamily) }),
+          : { fontFamily: resolveRenderFontFamily(run.style.fontFamily, projectFontFamilies) }),
         ...(run.style?.fontSizePx === undefined ? {} : { fontSizePx: run.style.fontSizePx }),
         ...(run.style?.fontWeight === undefined ? {} : { fontWeight: run.style.fontWeight }),
         ...(run.style?.italic === undefined ? {} : { italic: run.style.italic }),

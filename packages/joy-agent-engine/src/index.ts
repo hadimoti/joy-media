@@ -68,6 +68,8 @@ export {
   createJoyAgentProvider,
 } from './provider.js';
 export type {
+  CreateJoyAgentToolsOptions,
+  JoyAgentRunBudgetGuard,
   JoyAgentToolBridge,
   JoyAgentToolMetadata,
   JoyAgentToolName,
@@ -76,6 +78,8 @@ export type {
 } from './tools.js';
 export {
   JOY_AGENT_TOOL_METADATA,
+  JoyAgentBudgetError,
+  createJoyAgentRunBudgetGuard,
   createJoyAgentTools,
   parseJoyDocumentOperations,
   parseJoyTimelineOperations,

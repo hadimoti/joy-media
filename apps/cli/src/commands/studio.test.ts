@@ -15,9 +15,10 @@ import {
 } from '@joy-media/project-persistence';
 import { parseSrt } from '@joy-media/captions-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { parseStudioEditArguments, type CliFlags } from '../cli.js';
+import { parseStudioEditArguments, printCommandHelp, printHelp, type CliFlags } from '../cli.js';
 import { createDefaultProject } from '../utils/project-loader.js';
 import * as monitor from './monitor-frame.js';
+import * as editCommand from './edit-cmd.js';
 import { handleStudioCommand as runStudio, type StudioIo } from './studio.js';
 import * as render from './render-encode.js';
 
@@ -177,6 +178,29 @@ function handleStudioCommand(args: string[], flags: CliFlags, io: StudioIo): Pro
 }
 
 describe('joy-media studio', () => {
+  it('lists registry-supported edits and refuses unlisted edits before dispatch', async () => {
+    const head = { projectId, revision: 'synthetic-revision', bundle: bundle() };
+    const readHead = vi.spyOn(desktopPersistence, 'readSavedProjectHead').mockReturnValue(head);
+    const dispatch = vi.spyOn(editCommand, 'handleEditCommand').mockResolvedValue(0);
+    const listing = streams('edit\nedit text.setContent\nquit\n', true);
+
+    expect(await handleStudioCommand([], flags('unused-synthetic-path'), listing)).toBe(0);
+    expect(listing.text()).toContain('text.setContent');
+    expect(listing.text()).not.toContain('timeline.setTrackLabelColor');
+    expect(listing.text()).not.toContain('caption.setTemplate');
+
+    const rejected = streams(
+      'edit timeline.setTrackLabelColor track-1 forest\n' +
+        'edit caption.setTemplate example\n' +
+        'edit future.unsupported value\nquit\n',
+      true,
+    );
+    expect(await handleStudioCommand([], flags('unused-synthetic-path'), rejected)).toBe(0);
+    expect(rejected.text().match(/Unknown native operation\./gu)).toHaveLength(3);
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(readHead).toHaveBeenCalledTimes(2);
+  });
+
   it('routes interactive speech synthesis and requires consent before reading text or changing the project', async () => {
     profile = mkdtempSync(join(tmpdir(), 'joy-studio-speech-interactive-'));
     const database = join(profile, 'projects.sqlite3');
@@ -1802,4 +1826,64 @@ describe('joy-media studio', () => {
       expect(io.text()).not.toContain(String.fromCharCode(27));
     },
   );
+
+  it('keeps --help, Studio terminal boundary, and skills/joy-media-cli docs in parity (KIT-03-T3)', async () => {
+    const skillText = readFileSync(
+      new URL('../../../../skills/joy-media-cli/SKILL.md', import.meta.url),
+      'utf8',
+    );
+    const recipesText = readFileSync(
+      new URL('../../../../skills/joy-media-cli/RECIPES.md', import.meta.url),
+      'utf8',
+    );
+    const captured: string[] = [];
+    const logSpy = vi.spyOn(console, 'log').mockImplementation((...values) => {
+      captured.push(values.map(String).join(' '));
+    });
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      printHelp();
+      const topHelp = captured.join('\n');
+      expect(topHelp).toContain('render [plan|headless|encode');
+      expect(topHelp).toContain('verify export <file.mp4|file.mov>');
+      expect(topHelp).toContain('skills install --local | list');
+      expect(topHelp).toContain('mcp [--projects-root <dir>]');
+
+      for (const cmd of ['studio', 'render', 'verify', 'scene', 'caption', 'skills', 'mcp', 'edit']) {
+        captured.length = 0;
+        expect(printCommandHelp(cmd)).toBe(true);
+        const cmdHelp = captured.join('\n');
+        if (cmd === 'studio') {
+          expect(cmdHelp).toContain('joy-media studio [--project <catalog-id>]');
+          expect(cmdHelp).toContain('speech status');
+          expect(cmdHelp).toContain('speech transcribe');
+          expect(cmdHelp).toContain('speech synthesize');
+        } else if (cmd === 'render') {
+          expect(cmdHelp).toContain('render headless');
+          expect(cmdHelp).toContain('render encode');
+        } else if (cmd === 'verify') {
+          expect(cmdHelp).toContain('verify export <file.mp4|file.mov>');
+        } else if (cmd === 'scene') {
+          expect(cmdHelp).toContain('Offscreen MP4 encoding currently refuses 3D scene objects');
+        }
+      }
+
+      // Non-TTY Studio refusal while direct speech status remains scriptable ahead of TTY check
+      const nonTty = streams(undefined, false);
+      expect(await handleStudioCommand([], flags('unused-non-tty.sqlite3'), nonTty)).toBe(2);
+      expect(errSpy).toHaveBeenCalledWith(
+        expect.stringContaining('studio requires an interactive terminal'),
+      );
+    } finally {
+      logSpy.mockRestore();
+      errSpy.mockRestore();
+    }
+
+    expect(skillText).toContain('joy-media studio [--project <catalog-id>]');
+    expect(skillText).toContain('joy-media studio speech status');
+    expect(skillText).toContain('joy-media render headless');
+    expect(skillText).toContain('joy-media verify export PATH_TO_EXISTING_FILE.mp4 --json');
+    expect(skillText).toContain('joy-media skills install --local --dir <workspace> --json');
+    expect(recipesText).toContain('joy-media edit undo');
+  });
 });

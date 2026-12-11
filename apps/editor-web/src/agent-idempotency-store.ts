@@ -212,13 +212,26 @@ export class BrowserAgentIdempotencyStore implements IdempotencyTracker {
   }
 
   #write(record: IdempotencyRecord): void {
-    const next = new Map(this.#records);
-    next.set(record.key, record);
+    const persisted = readState(this.storage.getItem(this.#storageKey), this.projectId);
+    const next = new Map(mergeIdempotencyRecords(persisted.records, this.#records));
+    if (next.get(record.key)?.status !== 'completed') next.set(record.key, record);
+    const receipts = collectExecutionReceipts([
+      ...executionReceiptCandidates(persisted),
+      ...executionReceiptCandidates({
+        executionReceipts: [...this.#executionReceipts.values()],
+        executionReceiptConflicts: conflictsFromMap(this.#executionReceiptConflicts),
+      }),
+    ]);
     this.storage.setItem(
       this.#storageKey,
-      serializeState(next, this.#executionReceipts, this.#executionReceiptConflicts),
+      serializeState(next, receipts.receipts, receipts.conflicts),
     );
-    this.#records.set(record.key, record);
+    this.#records.clear();
+    for (const [key, value] of next) this.#records.set(key, value);
+    this.#executionReceipts.clear();
+    for (const [key, value] of receipts.receipts) this.#executionReceipts.set(key, value);
+    this.#executionReceiptConflicts.clear();
+    for (const [key, value] of receipts.conflicts) this.#executionReceiptConflicts.set(key, value);
   }
 }
 

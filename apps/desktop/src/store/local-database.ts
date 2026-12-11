@@ -40,6 +40,7 @@ export interface AssetLibraryInfo {
 /** The settings the dialog reads: the library's state and the drive it is on. */
 export interface AssetLibrarySettings extends AssetLibraryInfo {
   readonly driveType: AssetLibraryDriveType;
+  readonly additionalDirectories: readonly string[];
 }
 
 export type MediaKind = 'video' | 'audio' | 'image' | 'other';
@@ -300,11 +301,24 @@ export class LocalDatabase {
     const interrupted = this.listJobs().filter(
       (job) => job.status === 'queued' || job.status === 'running',
     );
-    return interrupted.map((job) => {
-      const updated = this.updateJobStatus(job.id, 'cancelled', 'interrupted by shutdown');
-      if (updated === undefined) throw new Error(`job ${job.id} disappeared during recovery`);
-      return updated;
-    });
+    if (interrupted.length === 0) return [];
+    const clearLeaseStmt = this.db.prepare(
+      'UPDATE job_dispatch SET lease_token = NULL, lease_expires_at = NULL WHERE job_id = ?',
+    );
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const recovered = interrupted.map((job) => {
+        const updated = this.updateJobStatus(job.id, 'cancelled', 'interrupted by shutdown');
+        if (updated === undefined) throw new Error(`job ${job.id} disappeared during recovery`);
+        clearLeaseStmt.run(job.id);
+        return updated;
+      });
+      this.db.exec('COMMIT');
+      return recovered;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
 
   // ===== Encrypted secret ciphertext (see main/secrets/electron-secret-store.ts) =====
@@ -459,6 +473,85 @@ export class LocalDatabase {
 
   getDefaultAssetLibraryDirectory(): string {
     return path.join(os.homedir(), 'joy-media-assets');
+  }
+
+  private assetLibraryAdditionalDirectories(): string[] {
+    const stored = this.getSetting('asset_library_additional_directories');
+    if (stored === undefined) return [];
+    let value: unknown;
+    try {
+      value = JSON.parse(stored);
+    } catch {
+      throw new Error('Additional library roots are invalid.');
+    }
+    if (
+      !Array.isArray(value) ||
+      value.length > 32 ||
+      value.some(
+        (item) =>
+          typeof item !== 'string' ||
+          item.length > 4096 ||
+          !path.isAbsolute(item) ||
+          item.includes('\0'),
+      )
+    )
+      throw new Error('Additional library roots are invalid.');
+    return value;
+  }
+
+  private assetLibraryDirectoryKey(directory: string): string {
+    const normalized = path.normalize(directory);
+    return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+  }
+
+  getAssetLibraryDirectories(): string[] {
+    const result: string[] = [];
+    const seen = new Set<string>();
+    for (const directory of [
+      this.getAssetLibraryDirectory(),
+      ...this.assetLibraryAdditionalDirectories(),
+    ]) {
+      const key = this.assetLibraryDirectoryKey(directory);
+      if (!seen.has(key)) {
+        seen.add(key);
+        result.push(directory);
+      }
+    }
+    return result;
+  }
+
+  addAssetLibraryDirectory(directory: string): void {
+    if (
+      typeof directory !== 'string' ||
+      directory.length > 4096 ||
+      !path.isAbsolute(directory) ||
+      directory.includes('\0')
+    )
+      throw new Error('Invalid library root.');
+    const additional = this.assetLibraryAdditionalDirectories();
+    const key = this.assetLibraryDirectoryKey(directory);
+    if (
+      this.getAssetLibraryDirectories().some(
+        (existing) => this.assetLibraryDirectoryKey(existing) === key,
+      )
+    )
+      return;
+    if (additional.length >= 32) throw new Error('Too many library roots.');
+    this.setSetting(
+      'asset_library_additional_directories',
+      JSON.stringify([...additional, directory]),
+    );
+  }
+
+  removeAssetLibraryDirectory(directory: string): void {
+    const key = this.assetLibraryDirectoryKey(directory);
+    const additional = this.assetLibraryAdditionalDirectories();
+    this.setSetting(
+      'asset_library_additional_directories',
+      JSON.stringify(
+        additional.filter((existing) => this.assetLibraryDirectoryKey(existing) !== key),
+      ),
+    );
   }
 
   getAssetLibraryDirectory(): string {

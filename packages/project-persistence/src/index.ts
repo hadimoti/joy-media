@@ -15,6 +15,7 @@ export {
 } from './persistence.js';
 export type { BrowserKeyValueStore } from './browser-store.js';
 export { BrowserProjectStore } from './browser-store.js';
+export { projectCommandBundle } from './project-command-projection.js';
 export type {
   EmittedProjectPackageV1,
   PortableMediaEntry,
@@ -57,3 +58,31 @@ export {
 
 export * from './profile-settings-contract.js';
 export * from './folder-duplicate-contract.js';
+export {
+  JOY_AGENT_POINTER_SCHEME,
+  JOY_AGENT_POINTER_VERSION,
+  createJoyAgentTimelinePointer,
+  createJoyAgentTimelinePointerAtUs,
+  encodeJoyAgentPointerUri,
+  parseJoyAgentPointerUri,
+  resolveJoyAgentTimelinePointer,
+} from './joy-agent-pointer.js';
+export type {
+  CreateJoyAgentTimelinePointerInput,
+  JoyAgentFrameRegion,
+  JoyAgentPointerResolution,
+  JoyAgentTimelinePointer,
+} from './joy-agent-pointer.js';
+export {
+  EXTERNAL_AGENT_SLOT_IDS,
+  EXTERNAL_AGENT_SLOT_RECORD_VERSION,
+  parseExternalAgentSlotConfig,
+  serializeExternalAgentSlotConfig,
+  validateExternalAgentSlotBinding,
+} from './external-agent-slot-store.js';
+export type {
+  ExternalAgentCliConfigDocument,
+  ExternalAgentSlotBinding,
+  ExternalAgentSlotRoleId,
+  ExternalAgentSlotValidationResult,
+} from './external-agent-slot-store.js';

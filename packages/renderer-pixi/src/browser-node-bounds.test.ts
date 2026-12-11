@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as Pixi from 'pixi.js';
 import type { RenderFrameIR, RenderNode, Transform2D } from '@joy-media/render-ir';
 import { textPlateBounds } from '@joy-media/render-ir';
-import { createBrowserPixiRenderer } from './browser.js';
+import { createBrowserPixiRenderer, waitForFrameTextFonts } from './browser.js';
 
 /**
  * T-M15 `nodeBounds(id)` on the browser renderer. As in
@@ -283,6 +283,31 @@ describe('nodeBounds without rotation', () => {
 });
 
 describe('inline text spans', () => {
+  it.each([
+    ['ltr', 'left', [0, 12]],
+    ['rtl', 'right', [-12, -48]],
+  ] as const)('positions unwrapped mixed-size %s runs with their own synthetic widths', async (direction, align, expected) => {
+    const renderer = await createBrowserPixiRenderer();
+    const node = {
+      ...kinds.text,
+      id: `mixed-${direction}`,
+      text: 'abCD',
+      direction,
+      align,
+      fontSizePx: 10,
+      spans: [
+        { text: 'ab', color: WHITE, fontSizePx: 10 },
+        { text: 'CD', color: WHITE, fontSizePx: 30, fontFamily: 'Synthetic' },
+      ],
+    };
+    renderer.render(frame([node]));
+    const visual = layerOf(node.id).getChildByLabel(`text:${node.id}`, true) as Pixi.Container;
+    const children = visual.children as Pixi.Text[];
+    expect(children.map((child) => child.position.x)).toEqual(expected);
+    expect(children.map((child) => child.style)).toMatchObject([{ fontSize: 10 }, { fontSize: 30 }]);
+    renderer.destroy();
+  });
+
   it('renders LTR and Persian RTL runs in measured order and reuses their Text children', async () => {
     const renderer = await createBrowserPixiRenderer();
     const colors = [
@@ -393,6 +418,105 @@ describe('inline text spans', () => {
       height: renderer.nodeBounds(plain.id)!.height,
       aabb: renderer.nodeBounds(plain.id)!.aabb,
     });
+    renderer.destroy();
+  });
+
+  it('applies per-run typography overrides to single and multi-run RTL titles', async () => {
+    const renderer = await createBrowserPixiRenderer();
+    const single = {
+      ...kinds.text,
+      id: 'rtl-title-single-run',
+      align: 'start' as const,
+      direction: 'rtl' as const,
+      text: 'متن عنوان',
+      fontFamily: 'Vazirmatn Variable',
+      fontSizePx: 96,
+      fontWeight: 800,
+      italic: false,
+      spans: [
+        {
+          text: 'متن عنوان',
+          color: WHITE,
+          fontFamily: 'Vazirmatn Variable',
+          fontSizePx: 56,
+          fontWeight: 650,
+          italic: true,
+        },
+      ],
+    };
+    const multi = {
+      ...kinds.text,
+      id: 'rtl-title-multi-run',
+      align: 'start' as const,
+      direction: 'rtl' as const,
+      text: 'داستان JOY',
+      fontFamily: 'Vazirmatn Variable',
+      fontSizePx: 96,
+      fontWeight: 800,
+      italic: false,
+      spans: [
+        { text: 'داستان ', color: WHITE, fontSizePx: 64, fontWeight: 700, italic: false },
+        {
+          text: 'JOY',
+          color: { r: 67, g: 224, b: 172, a: 255 },
+          fontFamily: 'Inter Variable',
+          fontSizePx: 36,
+          fontWeight: 500,
+          italic: true,
+        },
+      ],
+    };
+    renderer.render(frame([single, multi]));
+
+    const singleText = layerOf(single.id).getChildByLabel(`text:${single.id}`, true) as Pixi.Text;
+    expect(singleText.text).toBe(single.text);
+    expect(singleText.style).toMatchObject({
+      fontSize: 56,
+      fontWeight: '650',
+      fontStyle: 'italic',
+      fontFamily: expect.arrayContaining(['Vazirmatn Variable']),
+    });
+
+    const multiVisual = layerOf(multi.id).getChildByLabel(
+      `text:${multi.id}`,
+      true,
+    ) as Pixi.Container;
+    const multiTexts = multiVisual.children as Pixi.Text[];
+    expect(multiTexts.map((text) => text.text)).toEqual(['داستان ', 'JOY']);
+    expect(multiTexts.map((text) => text.style)).toMatchObject([
+      {
+        fontSize: 64,
+        fontWeight: '700',
+        fontStyle: 'normal',
+        fontFamily: expect.arrayContaining(['Vazirmatn Variable']),
+      },
+      {
+        fill: '#43e0ac',
+        fontSize: 36,
+        fontWeight: '500',
+        fontStyle: 'italic',
+        fontFamily: expect.arrayContaining(['Inter Variable']),
+      },
+    ]);
+    const loadedFonts: string[] = [];
+    vi.stubGlobal('document', {
+      fonts: {
+        load: async (font: string, text: string) => {
+          loadedFonts.push(`${font}|${text}`);
+          return [];
+        },
+      },
+    });
+    try {
+      await waitForFrameTextFonts(frame([single, multi]), new AbortController().signal);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(
+      loadedFonts.some(
+        (request) => request.includes('"Inter Variable"') && request.includes('JOY'),
+      ),
+    ).toBe(true);
     renderer.destroy();
   });
 });

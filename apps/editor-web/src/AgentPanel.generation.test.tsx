@@ -336,6 +336,49 @@ beforeEach(() => {
 
 describe('AgentPanel generation approval and jobs', () => {
   it.each(['plan-only', 'tool-loop'] as const)(
+    'reports the desktop approval fence without offering an Allow button in %s mode',
+    async (capability) => {
+      const invoke = vi.fn(async (channel: string) => {
+        if (channel === 'desktop.generation.list') return [];
+        throw new Error(`unexpected ${channel}`);
+      });
+      window.joyDesktop = { channels: [], invoke };
+      const project = buildReferenceSpikeProject();
+      const session = new EditorSession(memoryStorage(), project, INITIAL_EDITOR_PROJECT);
+      const host = createDesktopGenerationHost({
+        projectId: project.id,
+        projectTitle: 'Test project',
+        session,
+        audioState: audioStateFromProject(session.visualProject),
+        client: {
+          ensureProject: vi.fn(),
+          registerAsset: vi.fn(),
+          assets: vi.fn(),
+          uploadAssetOriginal: vi.fn(),
+        } as never,
+        getPlayheadUs: () => 0,
+        onAudioState: vi.fn(),
+      });
+      const start = vi.spyOn(host.adapter, 'start');
+      const { view } = componentHarness({ adapter: host.adapter, capability });
+
+      await sendPrompt(view);
+
+      await vi.waitFor(() =>
+        expect(view.textContent).toContain(
+          'Generation is unavailable until per-request cost approval is supported. No job was started.',
+        ),
+      );
+      expect(view.querySelector('[aria-label="Generation Cost Card"]')).toBeNull();
+      expect(view.querySelector('[aria-label="Allow generation"]')).toBeNull();
+      expect(start).not.toHaveBeenCalled();
+      expect(invoke.mock.calls.some(([channel]) => channel === 'desktop.generation.start')).toBe(
+        false,
+      );
+    },
+  );
+
+  it.each(['plan-only', 'tool-loop'] as const)(
     'waits for Allow after a %s generation handoff',
     async (capability) => {
       const adapter = generationAdapter();

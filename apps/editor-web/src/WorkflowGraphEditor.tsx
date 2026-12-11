@@ -64,7 +64,9 @@ export function WorkflowGraphEditor({
   const [checkedIds, setCheckedIds] = useState<readonly string[]>([]);
   const [openGroupId, setOpenGroupId] = useState<string | undefined>(undefined);
   /** Which group's name is being edited, kept apart from which group is open. */
-  const [rename, setRename] = useState<{ groupId: string; value: string } | undefined>(undefined);
+  const [rename, setRename] = useState<
+    { groupId: string; value: string; original: string } | undefined
+  >(undefined);
 
   // A cached docked panel can mount before its writer context. Once attached,
   // resolve the preference through the fenced adapter rather than raw storage.
@@ -107,10 +109,11 @@ export function WorkflowGraphEditor({
     const preview = dryRunGraphTransaction(graph, transaction);
     if (!preview.ok) {
       setError(preview.errors[0] ?? 'the graph rejected that change');
-      return;
+      return false;
     }
-    setError(undefined);
     onDispatch(transaction);
+    setError(undefined);
+    return true;
   };
 
   const selectionCount = selectedClipIds?.length ?? 0;
@@ -235,16 +238,31 @@ export function WorkflowGraphEditor({
     if (openGroupId === groupId) setOpenGroupId(undefined);
   };
 
-  const commitRename = (groupId: string, previousLabel: string) => {
-    const next = rename?.groupId === groupId ? rename.value.trim() : undefined;
-    setRename(undefined);
+  const commitRename = (groupId: string) => {
+    if (rename?.groupId !== groupId) return;
+    const next = rename.value.trim();
     // An empty name is refused rather than stored: the validator rejects it, and
     // a group with no name cannot be a breadcrumb.
-    if (next === undefined || next === '' || next === previousLabel) return;
-    dispatch({
-      label: `Rename ${previousLabel} to ${next}`,
-      commands: [{ type: 'graph.group.setLabel', payload: { groupId, label: next } }],
-    });
+    if (next === '' || next === rename.original) {
+      setRename(undefined);
+      return;
+    }
+    try {
+      if (
+        dispatch({
+          label: `Rename ${rename.original} to ${next}`,
+          commands: [
+            {
+              type: 'graph.group.setLabel',
+              payload: { groupId, label: next, expectedLabel: rename.original },
+            },
+          ],
+        })
+      )
+        setRename(undefined);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'the graph rejected that change');
+    }
   };
 
   return (
@@ -306,13 +324,38 @@ export function WorkflowGraphEditor({
                 className="workflow-group-name"
                 aria-label={`Rename ${group.label}`}
                 value={rename?.groupId === group.id ? rename.value : group.label}
-                onFocus={() => setRename({ groupId: group.id, value: group.label })}
-                onChange={(event) => setRename({ groupId: group.id, value: event.target.value })}
-                onBlur={() => commitRename(group.id, group.label)}
+                disabled={
+                  error !== undefined && rename !== undefined && rename.groupId !== group.id
+                }
+                onFocus={() =>
+                  setRename(
+                    (current) =>
+                      current ?? { groupId: group.id, value: group.label, original: group.label },
+                  )
+                }
+                onChange={(event) =>
+                  setRename((current) =>
+                    current?.groupId === group.id
+                      ? { ...current, value: event.target.value }
+                      : current,
+                  )
+                }
+                onBlur={() => commitRename(group.id)}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter') event.currentTarget.blur();
                 }}
               />
+              {rename?.groupId === group.id && error !== undefined && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRename(undefined);
+                    setError(undefined);
+                  }}
+                >
+                  Discard name draft
+                </button>
+              )}
               <span className="workflow-group-count">
                 {group.nodeIds.length} node{group.nodeIds.length === 1 ? '' : 's'}
               </span>

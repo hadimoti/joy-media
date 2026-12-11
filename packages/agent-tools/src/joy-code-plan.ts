@@ -20,6 +20,9 @@ export const JOY_CODE_OPERATION_KINDS = [
   'caption.setBurnIn',
   'transition.addAtJunction',
   'transition.remove',
+  'scene.importAndPlace',
+  'scene.placeScene',
+  'scene.placePreset',
 ] as const;
 
 export type JoyCodeOperationKind = (typeof JOY_CODE_OPERATION_KINDS)[number];
@@ -234,6 +237,94 @@ export interface JoyCodeRemoveTransitionOperationV1 extends JoyCodeOperationBase
   readonly transitionId: string;
 }
 
+export type JoyCodeSceneCameraSpecV1 =
+  | 'fit'
+  | 'imported'
+  | 'full-body-three-quarter'
+  | 'medium-reaction'
+  | {
+      readonly position: readonly [number, number, number];
+      readonly target: readonly [number, number, number];
+      readonly fovDeg?: number;
+    };
+
+export type JoyCodeSceneLightingSpecV1 = 'three-point' | 'imported' | 'none';
+
+export type JoyCodeScenePresetIdV1 =
+  | 'default-cube'
+  | 'studio-pedestal'
+  | 'product-stage'
+  | 'wayfinder-beacon'
+  | 'miniature-stage-set'
+  | 'proportioned-human'
+  | 'stylized-character';
+
+export interface JoyCodeSceneTakeSpecV1 {
+  readonly animationId: string;
+  readonly loopDurationUs?: number;
+}
+
+export interface JoyCodeSceneImportAndPlaceOperationV1 extends JoyCodeOperationBase {
+  readonly kind: 'scene.importAndPlace';
+  readonly glbPath?: string;
+  readonly scultaSource?: string;
+  readonly scultaInlineSource?: string;
+  readonly presetFallback?: JoyCodeScenePresetIdV1;
+  readonly expectedSha256?: string;
+  readonly sceneId?: string;
+  readonly compositionId?: string;
+  readonly targetTrack: string;
+  readonly startUs: number;
+  readonly durationUs: number;
+  readonly sourceInUs?: number;
+  readonly camera?: JoyCodeSceneCameraSpecV1;
+  readonly lighting?: JoyCodeSceneLightingSpecV1;
+  readonly take?: JoyCodeSceneTakeSpecV1;
+  readonly playbackMode?: 'clamp' | 'hold' | 'loop';
+  readonly loopDurationUs?: number;
+  readonly clipId?: string;
+  readonly newTrackId?: string;
+  readonly newTrackName?: string;
+}
+
+export interface JoyCodeScenePlaceExistingOperationV1 extends JoyCodeOperationBase {
+  readonly kind: 'scene.placeScene';
+  readonly sceneId: string;
+  readonly compositionId?: string;
+  readonly targetTrack: string;
+  readonly startUs: number;
+  readonly durationUs: number;
+  readonly sourceInUs?: number;
+  readonly camera?: JoyCodeSceneCameraSpecV1;
+  readonly lighting?: JoyCodeSceneLightingSpecV1;
+  readonly activeCameraNodeId?: string;
+  readonly take?: JoyCodeSceneTakeSpecV1;
+  readonly playbackMode?: 'clamp' | 'hold' | 'loop';
+  readonly loopDurationUs?: number;
+  readonly clipId?: string;
+  readonly newTrackId?: string;
+  readonly newTrackName?: string;
+}
+
+export interface JoyCodeScenePlacePresetOperationV1 extends JoyCodeOperationBase {
+  readonly kind: 'scene.placePreset';
+  readonly presetId: JoyCodeScenePresetIdV1;
+  readonly sceneId?: string;
+  readonly compositionId?: string;
+  readonly targetTrack: string;
+  readonly startUs: number;
+  readonly durationUs: number;
+  readonly sourceInUs?: number;
+  readonly camera?: JoyCodeSceneCameraSpecV1;
+  readonly lighting?: JoyCodeSceneLightingSpecV1;
+  readonly take?: JoyCodeSceneTakeSpecV1;
+  readonly playbackMode?: 'clamp' | 'hold' | 'loop';
+  readonly loopDurationUs?: number;
+  readonly clipId?: string;
+  readonly newTrackId?: string;
+  readonly newTrackName?: string;
+}
+
 export type JoyCodePlanOperationV1 =
   | JoyCodeTrimClipOperationV1
   | JoyCodeSplitClipOperationV1
@@ -250,7 +341,10 @@ export type JoyCodePlanOperationV1 =
   | JoyCodeSetCaptionTemplateOperationV1
   | JoyCodeSetCaptionBurnInOperationV1
   | JoyCodeAddTransitionOperationV1
-  | JoyCodeRemoveTransitionOperationV1;
+  | JoyCodeRemoveTransitionOperationV1
+  | JoyCodeSceneImportAndPlaceOperationV1
+  | JoyCodeScenePlaceExistingOperationV1
+  | JoyCodeScenePlacePresetOperationV1;
 
 export interface JoyCodeModelPlanV1 {
   readonly schemaVersion: typeof JOY_CODE_PLAN_SCHEMA_VERSION;
@@ -1037,10 +1131,360 @@ function parseOperation(
     return { ...base, kind, outgoingClipId, incomingClipId, transitionId, durationUs };
   }
 
-  checkKnownKeys(value, ['id', 'dependsOn', 'kind', 'transitionId'], errors, path);
-  const transitionId = readId(value, 'transitionId', errors, path);
-  if (transitionId === undefined) return undefined;
-  return { ...base, kind: 'transition.remove', transitionId };
+  if (kind === 'transition.remove') {
+    checkKnownKeys(value, ['id', 'dependsOn', 'kind', 'transitionId'], errors, path);
+    const transitionId = readId(value, 'transitionId', errors, path);
+    if (transitionId === undefined) return undefined;
+    return { ...base, kind: 'transition.remove', transitionId };
+  }
+
+  if (
+    kind === 'scene.importAndPlace' ||
+    kind === 'scene.placeScene' ||
+    kind === 'scene.placePreset'
+  ) {
+    return parseScenePlacementOperation(kind, value, base, errors, path);
+  }
+  return undefined;
+}
+
+function readSceneCameraSpec(
+  raw: unknown,
+  errors: JoyCodePlanValidationError[],
+  path: string,
+): JoyCodeSceneCameraSpecV1 | undefined {
+  if (raw === undefined) return undefined;
+  if (
+    raw === 'fit' ||
+    raw === 'imported' ||
+    raw === 'full-body-three-quarter' ||
+    raw === 'medium-reaction'
+  ) {
+    return raw;
+  }
+  if (!isRecord(raw)) {
+    error(
+      errors,
+      'invalid-camera',
+      'camera must be "fit", "imported", "full-body-three-quarter", "medium-reaction", or { position, target, fovDeg? }',
+      path,
+    );
+    return undefined;
+  }
+  checkKnownKeys(raw, ['position', 'target', 'fovDeg'], errors, path);
+  const pos = raw.position;
+  const tgt = raw.target;
+  const isVec3 = (v: unknown): v is readonly [number, number, number] =>
+    Array.isArray(v) && v.length === 3 && v.every((n) => typeof n === 'number' && Number.isFinite(n));
+  if (!isVec3(pos) || !isVec3(tgt)) {
+    error(errors, 'invalid-camera', 'camera requires finite 3-tuples for position and target', path);
+    return undefined;
+  }
+  if (Math.hypot(pos[0] - tgt[0], pos[1] - tgt[1], pos[2] - tgt[2]) <= 1e-5) {
+    error(errors, 'invalid-camera', 'camera position and target must differ', path);
+    return undefined;
+  }
+  let fovDeg: number | undefined;
+  if (raw.fovDeg !== undefined) {
+    if (typeof raw.fovDeg !== 'number' || !Number.isFinite(raw.fovDeg) || raw.fovDeg <= 0 || raw.fovDeg >= 180) {
+      error(errors, 'invalid-camera', 'camera fovDeg must be between 0 and 180', path + '.fovDeg');
+      return undefined;
+    }
+    fovDeg = raw.fovDeg;
+  }
+  return {
+    position: [pos[0], pos[1], pos[2]],
+    target: [tgt[0], tgt[1], tgt[2]],
+    ...(fovDeg === undefined ? {} : { fovDeg }),
+  };
+}
+
+function readSceneLightingSpec(
+  raw: unknown,
+  errors: JoyCodePlanValidationError[],
+  path: string,
+): JoyCodeSceneLightingSpecV1 | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === 'three-point' || raw === 'imported' || raw === 'none') return raw;
+  error(errors, 'invalid-lighting', 'lighting must be "three-point", "imported", or "none"', path);
+  return undefined;
+}
+
+function readSceneTakeSpec(
+  raw: unknown,
+  errors: JoyCodePlanValidationError[],
+  path: string,
+): JoyCodeSceneTakeSpecV1 | undefined {
+  if (raw === undefined) return undefined;
+  if (!isRecord(raw)) {
+    error(errors, 'invalid-take', 'take must be an object { animationId, loopDurationUs? }', path);
+    return undefined;
+  }
+  checkKnownKeys(raw, ['animationId', 'loopDurationUs'], errors, path);
+  const animationId = readId(raw, 'animationId', errors, path);
+  let loopDurationUs: number | undefined;
+  if (raw.loopDurationUs !== undefined) {
+    loopDurationUs = readPositiveInteger(raw, 'loopDurationUs', errors, path);
+  }
+  if (animationId === undefined || (raw.loopDurationUs !== undefined && loopDurationUs === undefined)) {
+    return undefined;
+  }
+  return {
+    animationId,
+    ...(loopDurationUs === undefined ? {} : { loopDurationUs }),
+  };
+}
+
+function parseScenePlacementOperation(
+  kind: 'scene.importAndPlace' | 'scene.placeScene' | 'scene.placePreset',
+  value: RecordValue,
+  base: { readonly id: string; readonly dependsOn: readonly string[] },
+  errors: JoyCodePlanValidationError[],
+  path: string,
+): JoyCodePlanOperationV1 | undefined {
+  const initialErrors = errors.length;
+  const commonKeys = [
+    'id',
+    'dependsOn',
+    'kind',
+    'compositionId',
+    'targetTrack',
+    'startUs',
+    'durationUs',
+    'sourceInUs',
+    'camera',
+    'lighting',
+    'take',
+    'playbackMode',
+    'loopDurationUs',
+    'clipId',
+    'newTrackId',
+    'newTrackName',
+  ];
+  const specificKeys =
+    kind === 'scene.importAndPlace'
+      ? ['glbPath', 'scultaSource', 'scultaInlineSource', 'presetFallback', 'expectedSha256', 'sceneId']
+      : kind === 'scene.placeScene'
+        ? ['sceneId', 'activeCameraNodeId']
+        : ['presetId', 'sceneId'];
+  checkKnownKeys(value, [...commonKeys, ...specificKeys], errors, path);
+
+  const targetTrack = readId(value, 'targetTrack', errors, path);
+  const startUs = readNonNegativeInteger(value, 'startUs', errors, path);
+  const durationUs = readPositiveInteger(value, 'durationUs', errors, path);
+  const compositionId =
+    value.compositionId === undefined ? undefined : readId(value, 'compositionId', errors, path);
+  const sourceInUs =
+    value.sourceInUs === undefined ? undefined : readNonNegativeInteger(value, 'sourceInUs', errors, path);
+  const camera = readSceneCameraSpec(value.camera, errors, path + '.camera');
+  const lighting = readSceneLightingSpec(value.lighting, errors, path + '.lighting');
+  const take = readSceneTakeSpec(value.take, errors, path + '.take');
+  let playbackMode: 'clamp' | 'hold' | 'loop' | undefined;
+  if (value.playbackMode !== undefined) {
+    if (value.playbackMode === 'clamp' || value.playbackMode === 'hold' || value.playbackMode === 'loop') {
+      playbackMode = value.playbackMode;
+    } else {
+      error(errors, 'invalid-playback-mode', 'playbackMode must be clamp, hold, or loop', path + '.playbackMode');
+    }
+  }
+  const loopDurationUs =
+    value.loopDurationUs === undefined
+      ? undefined
+      : readPositiveInteger(value, 'loopDurationUs', errors, path);
+  const clipId = value.clipId === undefined ? undefined : readId(value, 'clipId', errors, path);
+  const newTrackId =
+    value.newTrackId === undefined ? undefined : readId(value, 'newTrackId', errors, path);
+  const newTrackName =
+    value.newTrackName === undefined
+      ? undefined
+      : readNonEmptyString(value, 'newTrackName', errors, path, JOY_CODE_PLAN_LIMITS.genericId);
+
+  const optionalCommon = {
+    ...(compositionId === undefined ? {} : { compositionId }),
+    ...(sourceInUs === undefined ? {} : { sourceInUs }),
+    ...(camera === undefined ? {} : { camera }),
+    ...(lighting === undefined ? {} : { lighting }),
+    ...(take === undefined ? {} : { take }),
+    ...(playbackMode === undefined ? {} : { playbackMode }),
+    ...(loopDurationUs === undefined ? {} : { loopDurationUs }),
+    ...(clipId === undefined ? {} : { clipId }),
+    ...(newTrackId === undefined ? {} : { newTrackId }),
+    ...(newTrackName === undefined ? {} : { newTrackName }),
+  };
+
+  if (kind === 'scene.importAndPlace') {
+    const glbPath = value.glbPath === undefined ? undefined : readNonEmptyString(value, 'glbPath', errors, path, 4096);
+    if (
+      glbPath !== undefined &&
+      (glbPath.includes('\0') ||
+        /[\r\n]/u.test(glbPath) ||
+        glbPath.startsWith('\\\\') ||
+        glbPath.startsWith('//') ||
+        glbPath.split(/[\\/]+/u).includes('..') ||
+        /^[A-Za-z][A-Za-z0-9+.-]{1,}:/u.test(glbPath))
+    ) {
+      error(
+        errors,
+        'invalid-glb-path',
+        'glbPath must be a local confined path without traversal, UNC/device prefixes, or URI schemes',
+        path + '.glbPath',
+      );
+    }
+    const scultaSource =
+      value.scultaSource === undefined ? undefined : readNonEmptyString(value, 'scultaSource', errors, path, 4096);
+    if (
+      scultaSource !== undefined &&
+      (scultaSource.includes('\0') ||
+        /[\r\n]/u.test(scultaSource) ||
+        scultaSource.startsWith('\\\\') ||
+        scultaSource.startsWith('//') ||
+        scultaSource.split(/[\\/]+/u).includes('..') ||
+        /^[A-Za-z][A-Za-z0-9+.-]{1,}:/u.test(scultaSource))
+    ) {
+      error(
+        errors,
+        'invalid-sculta-source',
+        'scultaSource must be a local confined path without traversal, UNC/device prefixes, or URI schemes',
+        path + '.scultaSource',
+      );
+    }
+    const scultaInlineSource =
+      value.scultaInlineSource === undefined
+        ? undefined
+        : readNonEmptyString(value, 'scultaInlineSource', errors, path, 256 * 1024);
+    let presetFallback: JoyCodeScenePresetIdV1 | undefined;
+    if (value.presetFallback !== undefined) {
+      if (
+        value.presetFallback === 'default-cube' ||
+        value.presetFallback === 'studio-pedestal' ||
+        value.presetFallback === 'product-stage' ||
+        value.presetFallback === 'wayfinder-beacon' ||
+        value.presetFallback === 'miniature-stage-set' ||
+        value.presetFallback === 'proportioned-human' ||
+        value.presetFallback === 'stylized-character'
+      ) {
+        presetFallback = value.presetFallback;
+      } else {
+        error(
+          errors,
+          'invalid-preset',
+          'presetFallback must be a valid built-in MIT scene preset ID',
+          path + '.presetFallback',
+        );
+      }
+    }
+    if (
+      glbPath === undefined &&
+      scultaSource === undefined &&
+      scultaInlineSource === undefined &&
+      presetFallback === undefined
+    ) {
+      error(
+        errors,
+        'missing-scene-source',
+        'scene.importAndPlace requires glbPath, scultaSource, scultaInlineSource, or presetFallback',
+        path,
+      );
+    }
+    let expectedSha256: string | undefined;
+    if (value.expectedSha256 !== undefined) {
+      if (typeof value.expectedSha256 !== 'string' || !/^[0-9a-f]{64}$/iu.test(value.expectedSha256)) {
+        error(errors, 'invalid-sha256', 'expectedSha256 must be a 64-character hex digest', path + '.expectedSha256');
+      } else {
+        expectedSha256 = value.expectedSha256.toLowerCase();
+      }
+    }
+    const sceneId = value.sceneId === undefined ? undefined : readId(value, 'sceneId', errors, path);
+    if (
+      targetTrack === undefined ||
+      startUs === undefined ||
+      durationUs === undefined ||
+      errors.length > initialErrors
+    ) {
+      return undefined;
+    }
+    return {
+      ...base,
+      kind,
+      ...(glbPath === undefined ? {} : { glbPath }),
+      ...(scultaSource === undefined ? {} : { scultaSource }),
+      ...(scultaInlineSource === undefined ? {} : { scultaInlineSource }),
+      ...(presetFallback === undefined ? {} : { presetFallback }),
+      targetTrack,
+      startUs,
+      durationUs,
+      ...(expectedSha256 === undefined ? {} : { expectedSha256 }),
+      ...(sceneId === undefined ? {} : { sceneId }),
+      ...optionalCommon,
+    };
+  }
+
+  if (kind === 'scene.placeScene') {
+    const sceneId = readId(value, 'sceneId', errors, path);
+    const activeCameraNodeId =
+      value.activeCameraNodeId === undefined
+        ? undefined
+        : readId(value, 'activeCameraNodeId', errors, path);
+    if (
+      sceneId === undefined ||
+      targetTrack === undefined ||
+      startUs === undefined ||
+      durationUs === undefined ||
+      errors.length > initialErrors
+    ) {
+      return undefined;
+    }
+    return {
+      ...base,
+      kind,
+      sceneId,
+      targetTrack,
+      startUs,
+      durationUs,
+      ...(activeCameraNodeId === undefined ? {} : { activeCameraNodeId }),
+      ...optionalCommon,
+    };
+  }
+
+  let presetId: JoyCodeScenePresetIdV1 | undefined;
+  if (
+    value.presetId === 'default-cube' ||
+    value.presetId === 'studio-pedestal' ||
+    value.presetId === 'product-stage' ||
+    value.presetId === 'wayfinder-beacon' ||
+    value.presetId === 'miniature-stage-set' ||
+    value.presetId === 'proportioned-human' ||
+    value.presetId === 'stylized-character'
+  ) {
+    presetId = value.presetId;
+  } else {
+    error(
+      errors,
+      'invalid-preset',
+      'presetId must be "default-cube", "studio-pedestal", "product-stage", "wayfinder-beacon", "miniature-stage-set", "proportioned-human", or "stylized-character"',
+      path + '.presetId',
+    );
+  }
+  const sceneId = value.sceneId === undefined ? undefined : readId(value, 'sceneId', errors, path);
+  if (
+    presetId === undefined ||
+    targetTrack === undefined ||
+    startUs === undefined ||
+    durationUs === undefined ||
+    errors.length > initialErrors
+  ) {
+    return undefined;
+  }
+  return {
+    ...base,
+    kind,
+    presetId,
+    targetTrack,
+    startUs,
+    durationUs,
+    ...(sceneId === undefined ? {} : { sceneId }),
+    ...optionalCommon,
+  };
 }
 
 function checkDependencies(

@@ -410,3 +410,8 @@ function isSafeText(value: unknown, maximum: number): value is string {
     !UNSAFE_TEXT.test(value)
   );
 }
+
+/** Lazy loader keeping AI-05 editing recipes out of eager editor/AgentPanel chunks. */
+export async function loadAi05EditingRecipes() {
+  return import('./editing-recipes.js');
+}

@@ -3,6 +3,7 @@ import {
   clearTimelineMediaCaches,
   getCachedFilmstripFrames,
   getCachedWaveformPeaks,
+  TimelineMediaCacheScope,
 } from './timeline-media-cache.js';
 import {
   scheduleFilmstripFrameTimes,
@@ -63,12 +64,13 @@ describe('timeline media scheduling', () => {
 
   it('reuses cached filmstrip frames for the same asset and source timestamps', async () => {
     clearTimelineMediaCaches();
+    const scope = new TimelineMediaCacheScope();
     const decode = vi.fn(
       async (times: readonly number[]) => new Map(times.map((time) => [time, `frame-${time}`])),
     );
 
-    const first = await getCachedFilmstripFrames('asset-a', [0, 1_000_000], decode);
-    const second = await getCachedFilmstripFrames('asset-a', [1_000_000, 0], decode);
+    const first = await getCachedFilmstripFrames(scope, 'asset-a', [0, 1_000_000], decode);
+    const second = await getCachedFilmstripFrames(scope, 'asset-a', [1_000_000, 0], decode);
 
     expect(first.get(0)).toBe('frame-0');
     expect(second.get(1_000_000)).toBe('frame-1000000');
@@ -77,11 +79,12 @@ describe('timeline media scheduling', () => {
 
   it('shares the waveform peak promise and cached peak data per asset', async () => {
     clearTimelineMediaCaches();
+    const scope = new TimelineMediaCacheScope();
     const peaks = [{ min: -0.5, max: 0.75 }];
     const decode = vi.fn(async () => peaks);
 
-    expect(await getCachedWaveformPeaks('asset-a', decode)).toBe(peaks);
-    expect(await getCachedWaveformPeaks('asset-a', decode)).toBe(peaks);
+    expect(await getCachedWaveformPeaks(scope, 'asset-a', decode)).toBe(peaks);
+    expect(await getCachedWaveformPeaks(scope, 'asset-a', decode)).toBe(peaks);
     expect(decode).toHaveBeenCalledOnce();
   });
 });

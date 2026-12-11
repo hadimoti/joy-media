@@ -165,6 +165,7 @@ export function assertTransitionArguments(
       ([key, value]) =>
         value !== undefined &&
         value !== false &&
+        !(key === 'repeatedOptions' && Array.isArray(value) && value.length === 0) &&
         !common.includes(key as keyof CliFlags) &&
         !controls.includes(key as keyof CliFlags),
     )

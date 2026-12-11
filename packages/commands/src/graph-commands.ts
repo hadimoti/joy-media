@@ -95,7 +95,11 @@ export type WorkflowGraphCommand =
     }
   | {
       readonly type: 'graph.group.setLabel';
-      readonly payload: { readonly groupId: string; readonly label: string };
+      readonly payload: {
+        readonly groupId: string;
+        readonly label: string;
+        readonly expectedLabel?: string;
+      };
     };
 
 export type WorkflowGraphCommandType = WorkflowGraphCommand['type'];
@@ -181,7 +185,17 @@ function applyGraphCommandUnchecked(
       return applyGroupPatch(
         graph,
         command.payload.groupId,
-        (group) => ({ ...group, label: command.payload.label }),
+        (group) => {
+          if (
+            command.payload.expectedLabel !== undefined &&
+            group.label !== command.payload.expectedLabel
+          )
+            throw new GraphCommandError(
+              'GRAPH_GROUP_CHANGED',
+              'The group name changed while you were editing it.',
+            );
+          return { ...group, label: command.payload.label };
+        },
         (previous) => ({
           type: 'graph.group.setLabel',
           payload: { groupId: previous.id, label: previous.label },

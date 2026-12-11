@@ -3,19 +3,20 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
-import { IPC_CHANNELS } from '../ipc.js';
+import { IPC_CHANNELS, PAIRED_TITLE_CHANNEL } from '../ipc.js';
 
 const require = createRequire(import.meta.url);
 
-function loadPreloadForTest() {
+function loadPreloadForTest(argv: string[] = [], isMainFrame = true) {
   const listeners = new Map<string, (event: unknown) => void>();
+  const timers: Array<() => void> = [];
   const exposed: Record<string, unknown> = {};
   const ipcRenderer = {
     invoke: vi.fn(async (): Promise<{ ok: boolean; data?: unknown; error?: string }> => ({
       ok: true,
       data: { tickets: [] },
     })),
-    sendSync: vi.fn((): { ok: boolean; data?: unknown; error?: string; code?: string } => ({
+    sendSync: vi.fn((): unknown => ({
       ok: true,
       data: { schemaVersion: 1 },
     })),
@@ -34,13 +35,17 @@ function loadPreloadForTest() {
     },
   };
   const module = { exports: {} as Record<string, unknown> };
+  const localStorage = { getItem: vi.fn((): string | null => null) };
   const sandbox = {
+    process: { argv, isMainFrame },
+    setTimeout: (callback: () => void) => { timers.push(callback); },
     require: (id: string) => (id === 'electron' ? electron : require(id)),
     module,
     window: {
+      localStorage,
       location: { origin: 'joy-media-app://renderer' },
       addEventListener: (type: string, listener: (event: unknown) => void) => {
-        if (type === 'drop') listeners.set(type, listener);
+        if (type === 'drop' || type === 'click' || type === 'change') listeners.set(type, listener);
       },
     },
   };
@@ -48,16 +53,85 @@ function loadPreloadForTest() {
   vm.runInNewContext(source, sandbox, { filename: 'preload.cjs' });
   return {
     api: exposed['joyDesktop'] as {
+      channels: readonly string[];
       importDroppedFiles(files: readonly unknown[]): Promise<unknown>;
       profileSettings(request: unknown): unknown;
+      claimFreshAgentPolicy(): boolean;
       invoke(channel: string, payload?: unknown): Promise<unknown>;
+      beginVoiceoverMicrophoneAccess(): string;
+      endVoiceoverMicrophoneAccess(id: string): void;
     },
     dropListener: listeners.get('drop'),
+    changeListener: listeners.get('change'),
+    clickListener: listeners.get('click'),
+    expireClicks: () => { for (const timer of timers.splice(0)) timer(); },
     ipcRenderer,
+    localStorage,
   };
 }
 
 describe('preload channel allow-list', () => {
+  it('asks main to spend fresh provenance only for the actual main-frame policy state', () => {
+    const fresh = loadPreloadForTest();
+    fresh.ipcRenderer.sendSync.mockReturnValueOnce(true);
+    expect(fresh.api.claimFreshAgentPolicy()).toBe(true);
+    expect(fresh.ipcRenderer.sendSync).toHaveBeenLastCalledWith('joy-desktop-fresh-agent-policy', 'absent');
+    fresh.localStorage.getItem.mockReturnValueOnce('{broken');
+    fresh.ipcRenderer.sendSync.mockReturnValueOnce(false);
+    expect(fresh.api.claimFreshAgentPolicy()).toBe(false);
+    expect(fresh.ipcRenderer.sendSync).toHaveBeenLastCalledWith('joy-desktop-fresh-agent-policy', 'existing');
+    fresh.localStorage.getItem.mockImplementationOnce(() => { throw new Error('unavailable'); });
+    fresh.api.claimFreshAgentPolicy();
+    expect(fresh.ipcRenderer.sendSync).toHaveBeenLastCalledWith('joy-desktop-fresh-agent-policy', 'unknown');
+    const subframe = loadPreloadForTest([], false);
+    expect(subframe.api.claimFreshAgentPolicy()).toBe(false);
+    expect(subframe.ipcRenderer.sendSync).not.toHaveBeenCalled();
+  });
+  it('authorizes voiceover only during a trusted recorder click, once per click', () => {
+    const { api, ipcRenderer, clickListener, expireClicks } = loadPreloadForTest();
+    const button = { disabled: false };
+    const target = { closest: (selector: string) =>
+      selector === 'button[data-joy-voiceover-record="true"]' ? button : null };
+    expect(() => api.beginVoiceoverMicrophoneAccess()).toThrow(/recorder/i);
+    clickListener?.({ isTrusted: false, target });
+    expect(() => api.beginVoiceoverMicrophoneAccess()).toThrow(/recorder/i);
+    clickListener?.({ isTrusted: true, target: { closest: () => null } });
+    expect(() => api.beginVoiceoverMicrophoneAccess()).toThrow(/recorder/i);
+    clickListener?.({ isTrusted: true, target });
+    ipcRenderer.sendSync.mockReturnValueOnce({ ok: true, grant: 'grant-1' });
+    expect(api.beginVoiceoverMicrophoneAccess()).toBe('grant-1');
+    expect(() => api.beginVoiceoverMicrophoneAccess()).toThrow(/recorder/i);
+    api.endVoiceoverMicrophoneAccess('grant-1');
+    expect(ipcRenderer.sendSync).toHaveBeenLastCalledWith('joy-desktop-voiceover-permission', {
+      action: 'cancel', id: 'grant-1',
+    });
+    clickListener?.({ isTrusted: true, target });
+    expireClicks();
+    expect(() => api.beginVoiceoverMicrophoneAccess()).toThrow(/recorder/i);
+  });
+  it('does not arm from subframes or a disabled recorder control', () => {
+    const subframe = loadPreloadForTest([], false);
+    subframe.clickListener?.({ isTrusted: true, target: { closest: () => ({ disabled: false }) } });
+    expect(() => subframe.api.beginVoiceoverMicrophoneAccess()).toThrow(/recorder/i);
+    expect(subframe.ipcRenderer.sendSync).not.toHaveBeenCalled();
+    const main = loadPreloadForTest();
+    main.clickListener?.({ isTrusted: true, target: { closest: () => ({ disabled: true }) } });
+    expect(() => main.api.beginVoiceoverMicrophoneAccess()).toThrow(/recorder/i);
+    expect(main.ipcRenderer.sendSync).not.toHaveBeenCalled();
+  });
+  it('advertises and forwards the title action only when main enables it', async () => {
+    const disabled = loadPreloadForTest();
+    expect(disabled.api.channels).not.toContain(PAIRED_TITLE_CHANNEL);
+    await expect(disabled.api.invoke(PAIRED_TITLE_CHANNEL)).rejects.toThrow('Blocked IPC channel');
+    expect(disabled.ipcRenderer.invoke).not.toHaveBeenCalled();
+    const { api, ipcRenderer } = loadPreloadForTest(['--joy-media-paired-title']);
+    expect(api.channels).toContain(PAIRED_TITLE_CHANNEL);
+    const payload = { version: 1, projectId: 'p1', expectedRevision: 'r1', verb: 'prepare', title: 'Title' };
+    await api.invoke(PAIRED_TITLE_CHANNEL, payload);
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('joy-desktop-ipc', {
+      origin: 'joy-media-app://renderer', channel: PAIRED_TITLE_CHANNEL, payload,
+    });
+  });
   it('rejects a native exact-restore refusal through the actual preload bridge', async () => {
     const { api, ipcRenderer } = loadPreloadForTest();
     ipcRenderer.invoke.mockResolvedValueOnce({ ok: false, error: 'restore refused' });
@@ -213,5 +287,44 @@ describe('preload channel allow-list', () => {
     preload.dropListener?.({ isTrusted: true, dataTransfer: { files: [texture, poster] } });
     await expect(preload.api.importDroppedFiles([poster])).rejects.toThrow(/drop/i);
     expect(preload.ipcRenderer.invoke).not.toHaveBeenCalled();
+  });
+
+  it('authorizes keyboard file-picker selections from trusted file inputs and rejects untrusted change events', async () => {
+    const preload = loadPreloadForTest();
+    const file = {
+      name: 'تیزر\u200Cاصلی.mp4',
+      size: 24,
+      lastModified: 2,
+      type: 'video/mp4',
+      path: 'C:\\drop\\تیزر\u200Cاصلی.mp4',
+    };
+    preload.changeListener?.({
+      isTrusted: false,
+      target: { tagName: 'INPUT', type: 'file', files: [file] },
+    });
+    await expect(preload.api.importDroppedFiles([file])).rejects.toThrow(/drop/i);
+    expect(preload.ipcRenderer.invoke).not.toHaveBeenCalled();
+
+    preload.changeListener?.({
+      isTrusted: true,
+      target: { tagName: 'INPUT', type: 'file', files: [file] },
+    });
+    await expect(preload.api.importDroppedFiles([file])).resolves.toEqual({ tickets: [] });
+    expect(preload.ipcRenderer.invoke).toHaveBeenCalledWith('joy-desktop-drop-files', [
+      expect.objectContaining({
+        path: 'C:\\drop\\تیزر\u200Cاصلی.mp4',
+        name: 'تیزر\u200Cاصلی.mp4',
+      }),
+    ]);
+
+    const subframe = loadPreloadForTest([], false);
+    subframe.dropListener?.({ isTrusted: true, dataTransfer: { files: [file] } });
+    await expect(subframe.api.importDroppedFiles([file])).rejects.toThrow(/drop/i);
+    subframe.changeListener?.({
+      isTrusted: true,
+      target: { tagName: 'INPUT', type: 'file', files: [file] },
+    });
+    await expect(subframe.api.importDroppedFiles([file])).rejects.toThrow(/drop/i);
+    expect(subframe.ipcRenderer.invoke).not.toHaveBeenCalled();
   });
 });

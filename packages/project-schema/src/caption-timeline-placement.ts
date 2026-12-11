@@ -1,8 +1,5 @@
 import type { JoyProjectV1, SpikeProject, Track, VideoClip, VisualObjectV1 } from './index.js';
-import {
-  normalizeUniversalTimeline,
-  UNIVERSAL_TIMELINE_SCHEMA_VERSION,
-} from './universal-timeline.js';
+import { normalizeUniversalTimeline } from './universal-timeline.js';
 
 export const CLASSIC_CAPTION_ASSET_ID = 'joy-caption-layer';
 export const CLASSIC_CAPTION_KIND_MAP_KEY = 'joy.timelineElementKinds';
@@ -35,10 +32,14 @@ export function addClassicCaptionTimelinePlacement(input: {
     throw new RangeError('caption placement requires matching root composition identities');
   if (!input.project.captionDocuments[input.documentId])
     throw new RangeError('caption placement requires a saved caption document');
+  const visualClips = Object.values(input.project.compositions).flatMap((composition) =>
+    composition.tracks.flatMap((candidate) => candidate.clips.filter((clip) => clip.id === input.clipId)),
+  );
   const visualClip = visualComposition.tracks
     .flatMap((candidate) => candidate.clips)
     .find((candidate) => candidate.id === input.clipId);
   if (
+    visualClips.length !== 1 ||
     visualClip?.kind !== 'caption' ||
     visualClip.captionDocumentId !== input.documentId ||
     visualClip.startUs !== input.startUs ||
@@ -53,7 +54,17 @@ export function addClassicCaptionTimelinePlacement(input: {
           candidate.clips.some((clip) => clip.id === input.clipId),
       ),
     ) ||
-    input.project.visualObjects[input.controllerId] !== undefined
+    Object.prototype.hasOwnProperty.call(input.project.visualObjects, input.controllerId) ||
+    Object.values(input.project.compositions).some((composition) =>
+      composition.tracks.some((track) => track.id === input.trackId),
+    ) ||
+    input.project.universalTimeline?.items.some(
+      (item) => item.id === input.clipId || item.trackId === input.trackId,
+    ) ||
+    !isOptionalRecord(input.project.pluginData[CLASSIC_CAPTION_KIND_MAP_KEY]) ||
+    !isOptionalRecord(input.project.pluginData[CLASSIC_CLIP_OBJECT_MAP_KEY]) ||
+    hasRecordKey(input.project.pluginData[CLASSIC_CAPTION_KIND_MAP_KEY], input.clipId) ||
+    hasRecordKey(input.project.pluginData[CLASSIC_CLIP_OBJECT_MAP_KEY], input.clipId)
   )
     throw new RangeError('caption placement identifiers already exist');
   if (
@@ -67,7 +78,7 @@ export function addClassicCaptionTimelinePlacement(input: {
   const deckRows = [...(input.project.timelineTrackDeck?.rows ?? [])];
   if (
     deckRows.some(
-      (row) => row.compositionId === timelineComposition.id && row.trackId === input.trackId,
+      (row) => row.trackId === input.trackId,
     )
   )
     throw new RangeError('caption placement identifiers already exist');
@@ -113,9 +124,16 @@ export function addClassicCaptionTimelinePlacement(input: {
       crop: { left: 0, top: 0, right: 0, bottom: 0 },
     },
   };
-  const baseItems = normalizeUniversalTimeline(input.project).document.items.filter(
-    (item) => item.id !== input.clipId,
-  );
+  const baseDocument = normalizeUniversalTimeline(input.project).document;
+  // Legacy projection includes the visual clip supplied by the caller. Persisted
+  // documents, by contrast, must never have an existing item removed.
+  if (
+    input.project.universalTimeline === undefined &&
+    baseDocument.items.filter((item) => item.id === input.clipId).length !== 1
+  ) throw new RangeError('caption placement identifiers already exist');
+  const baseItems = input.project.universalTimeline === undefined
+    ? baseDocument.items.filter((item) => item.id !== input.clipId)
+    : baseDocument.items;
   const trackItems = baseItems.filter(
     (item) => item.compositionId === timelineComposition.id && item.trackId === track.id,
   );
@@ -155,10 +173,11 @@ export function addClassicCaptionTimelinePlacement(input: {
     visualObjects: { ...input.project.visualObjects, [controller.id]: controller },
     pluginData: {
       ...pluginData,
-      [CLASSIC_CAPTION_KIND_MAP_KEY]: { ...kindMap, [input.clipId]: 'caption' },
-      [CLASSIC_CLIP_OBJECT_MAP_KEY]: { ...clipObjectMap, [input.clipId]: controller.id },
+      [CLASSIC_CAPTION_KIND_MAP_KEY]: { ...kindMap, ...jsonRecord(pluginData[CLASSIC_CAPTION_KIND_MAP_KEY]), [input.clipId]: 'caption' },
+      [CLASSIC_CLIP_OBJECT_MAP_KEY]: { ...jsonRecord(pluginData[CLASSIC_CLIP_OBJECT_MAP_KEY]), [input.clipId]: controller.id },
     },
     timelineTrackDeck: {
+      ...input.project.timelineTrackDeck,
       schemaVersion: 1,
       rows: [
         ...deckRows,
@@ -174,7 +193,7 @@ export function addClassicCaptionTimelinePlacement(input: {
       ],
     },
     universalTimeline: {
-      schemaVersion: UNIVERSAL_TIMELINE_SCHEMA_VERSION,
+      ...baseDocument,
       items: [...baseItems, universalItem],
     },
     updatedAt: new Date().toISOString(),
@@ -195,6 +214,21 @@ export function addClassicCaptionTimelinePlacement(input: {
     clip,
     controllerId: controller.id,
   };
+}
+
+function hasRecordKey(value: unknown, key: string): boolean {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) &&
+    Object.prototype.hasOwnProperty.call(value, key);
+}
+
+function isOptionalRecord(value: unknown): boolean {
+  return value === undefined || (value !== null && typeof value === 'object' && !Array.isArray(value));
+}
+
+function jsonRecord(value: JoyProjectV1['pluginData'][string] | undefined): JoyProjectV1['pluginData'] {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as JoyProjectV1['pluginData']
+    : {};
 }
 
 function stringRecord(value: unknown): Record<string, string> {

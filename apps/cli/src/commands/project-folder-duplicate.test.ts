@@ -6,8 +6,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createEmptyEditorProject, emptyLookInstancesDocument } from '@joy-media/project-schema';
 import {
   createFolderProject, importProjectFolderAsset, openProjectFolder, projectFolderName, readSavedProjectHeadFromDatabase,
-  SqliteProjectFolderCatalog, SqliteProjectHeadStore, withProjectFolderOperation,
+  SqliteProjectFolderCatalog, SqliteProjectHeadStore, verifyCanonicalProjectIdPositions, withProjectFolderOperation,
 } from '@joy-media/project-persistence/desktop';
+import { packProjectFolderArchive, unpackProjectFolderArchive } from '@joy-media/archive';
 import { runCli } from '../cli.js';
 import * as persistence from '@joy-media/project-persistence/desktop';
 import { withFolderDuplicateCleanup, FolderDuplicateCleanupFailure, FOLDER_DUPLICATE_CLEANUP_WARNING } from './project-folder-duplicate.js';
@@ -336,5 +337,209 @@ describe('saved folder project duplication', () => {
     expect(readFileSync(join(rows[0]!.root, 'assets', f.asset.sha256 + '.bin'))).toEqual(f.bytes);
     expect(inventory(held)).toEqual(before); expect(records(f.database)).toHaveLength(1);
     expect(existsSync(join(held, 'fresh.sqlite3'))).toBe(false);
+  });
+
+  it('Batch A: refuses trashed target ID before staging media and produces archive-portable duplicates with complete projectId rewrite', async () => {
+    const f1 = await fixture();
+    // 1. Delete source asset file so reaching materializeProjectFolderAsset would yield PROJECT_FOLDER_MISSING;
+    // trashed target preflight must fail fast with PROJECT_DUPLICATE_ID_CONFLICT first.
+    rmSync(join(f1.source, 'assets', f1.asset.sha256 + '.bin'));
+    const trashedTargetId = 'trashed-target-cli';
+    const cat = new SqliteProjectFolderCatalog(f1.database);
+    try {
+      cat.recordTrash({
+        trashId: 'trash-cli-dup-1',
+        projectId: trashedTargetId,
+        originalRoot: join(f1.projects, projectFolderName('Gone', trashedTargetId)),
+        trashedRoot: join(f1.projects, '.joy-trash', 'trash-cli-dup-1', projectFolderName('Gone', trashedTargetId)),
+        manifestSha256: 'a'.repeat(64),
+        trashedAt: '2026-12-10T00:00:00.000Z',
+        receiptJson: '{}',
+      });
+    } finally {
+      cat.close();
+    }
+    const missingSrcCheck = await duplicateRoute.tryDuplicateFolderProject({
+      catalogPath: f1.database,
+      sourceProjectId: f1.id,
+      expectedSourceRevision: f1.revision,
+      projectId: trashedTargetId,
+      requestKey: 'cli-dup-trashed-target',
+      title: 'Blocked Copy',
+    }).catch((err: unknown) => err);
+    expect(missingSrcCheck).toMatchObject({ code: 'PROJECT_DUPLICATE_ID_CONFLICT' });
+
+    const f = await fixture();
+    // 2. Populated source bundle (captionDocuments.transcriptSource, graph, artifacts, assets.projectId, compositions.projectId)
+    // -> CLI duplicate -> PORT-03 pack -> exact non-remix unpack with 0 ARCHIVE_IDENTITY_INVALID errors
+    const richCat = new SqliteProjectFolderCatalog(f.database, { readOnly: true });
+    const srcRec = richCat.get(f.id)!;
+    richCat.close();
+    const openedSrc = await openProjectFolder(srcRec.root, f.id, 'write', undefined, srcRec.binding);
+    if (!openedSrc.ok) throw new Error(openedSrc.message);
+    let richRev = f.revision;
+    try {
+      const commitRes = await withProjectFolderOperation(openedSrc.value, f.id, true, (db) => {
+        const cur = readSavedProjectHeadFromDatabase(db, f.id)!;
+        const richBundle = {
+          ...cur.bundle,
+          projectId: f.id,
+          timeline: {
+            ...cur.bundle.timeline,
+            projectId: f.id,
+            compositions: Object.fromEntries(
+              Object.entries(cur.bundle.timeline.compositions).map(([k, v]) => [k, { ...v, projectId: f.id }]),
+            ),
+          },
+          visual: {
+            ...cur.bundle.visual,
+            projectId: f.id,
+            compositions: Object.fromEntries(
+              Object.entries(cur.bundle.visual.compositions).map(([k, v]) => [k, { ...v, projectId: f.id }]),
+            ),
+            assets: Object.fromEntries(
+              Object.entries(cur.bundle.visual.assets).map(([k, v]) => [k, { ...v, projectId: f.id }]),
+            ),
+            captionDocuments: {
+              'cap-1': {
+                id: 'cap-1',
+                projectId: f.id,
+                language: 'en',
+                direction: 'ltr' as const,
+                speakers: [{ id: 's1', name: 'Host' }],
+                words: { w1: { id: 'w1', text: 'Hi', startUs: 0, endUs: 500_000 } },
+                segments: [{ id: 'seg1', startUs: 0, endUs: 500_000, wordIds: ['w1'] }],
+                transcriptSource: {
+                  version: 1,
+                  sourceBytes: 'unverified' as const,
+                  projectId: f.id,
+                  editorProjectId: f.id,
+                  timelineProjectId: f.id,
+                  visualProjectId: f.id,
+                  controlPlaneProjectId: f.id,
+                  compositionId: 'root',
+                  documentId: 'cap-1',
+                  media: {
+                    trackId: 'track-0',
+                    clip: { id: 'v1', kind: 'video' as const, assetId: f.asset.id, startUs: 0, durationUs: 500_000, sourceInUs: 0 },
+                    sourceEndUs: 500_000,
+                    asset: { id: f.asset.id, kind: 'audio' as const, sha256: f.asset.sha256, bytes: f.asset.bytes },
+                  },
+                  caption: {
+                    visualTrackId: 'caption-track',
+                    timelineTrackId: 'track-0',
+                    visualClip: { id: 'c1', kind: 'caption' as const, captionDocumentId: 'cap-1', startUs: 0, durationUs: 500_000 },
+                    timelineClip: { id: 'c1', kind: 'video' as const, assetId: 'joy-caption-layer', startUs: 0, durationUs: 500_000, sourceInUs: 0 },
+                  },
+                  language: 'en',
+                  speakers: [{ id: 's1', name: 'Host' }],
+                  sourceWords: { w1: { id: 'w1', text: 'Hi', startUs: 0, endUs: 500_000 } },
+                  placedWords: { w1: { id: 'w1', text: 'Hi', startUs: 0, endUs: 500_000 } },
+                  placedSegments: [{ id: 'seg1', startUs: 0, endUs: 500_000, wordIds: ['w1'] }],
+                },
+              },
+            },
+          },
+          lookInstances: { ...cur.bundle.lookInstances, projectId: f.id },
+          graph: {
+            schemaVersion: 1,
+            projectId: f.id,
+            nodes: [{ id: 'trim-a', projectId: f.id, type: 'transform.trim', schemaVersion: 1, label: 'Trim', inputs: [], outputs: [], config: {}, executionPolicy: { requiredCapabilities: [], requiresApproval: false } }],
+            edges: [],
+            groups: [{ id: 'g1', label: 'Grp', nodeIds: ['trim-a'], projectId: f.id }],
+          },
+          artifacts: {
+            projectId: f.id,
+            artifacts: {
+              a1: {
+                id: 'a1',
+                kind: 'script',
+                schemaVersion: 1,
+                revision: 1,
+                label: 'Art',
+                contentRef: { type: 'inline', value: 'x' },
+                binding: { type: 'none' },
+                provenance: { sourceArtifactIds: [], inputHashes: [], createdBy: { type: 'human', id: 'u1' }, projectId: f.id },
+                createdAt: '2026-12-09T00:00:00.000Z',
+                updatedAt: '2026-12-09T00:00:00.000Z',
+                projectId: f.id,
+              },
+            },
+            versions: {
+              a1: [
+                {
+                  id: 'av1',
+                  artifactId: 'a1',
+                  revision: 1,
+                  contentRef: { type: 'inline', value: 'x' },
+                  provenance: { sourceArtifactIds: [], inputHashes: [], createdBy: { type: 'human', id: 'u1' }, projectId: f.id },
+                  createdAt: '2026-12-09T00:00:00.000Z',
+                  projectId: f.id,
+                },
+              ],
+            },
+          },
+        } as unknown as typeof cur.bundle;
+        const headStore = new SqliteProjectHeadStore({ database: db });
+        const rec = headStore.commit({
+          projectId: f.id,
+          requestKey: 'seed-rich-cli-dup',
+          expectedRevision: cur.revision,
+          policyDigest: 'test',
+          operationDigest: 'test',
+          bundle: richBundle,
+        });
+        headStore.close();
+        return rec.resultingRevision;
+      });
+      if (!commitRes.ok) throw new Error(commitRes.message);
+      richRev = commitRes.value;
+    } finally {
+      await openedSrc.value.close();
+    }
+
+    const dupId = 'cli-dup-rich-copy';
+    const dupRes = await duplicateRoute.tryDuplicateFolderProject({
+      catalogPath: f.database,
+      sourceProjectId: f.id,
+      expectedSourceRevision: richRev,
+      projectId: dupId,
+      requestKey: 'cli-dup-rich-req',
+      title: 'CLI Duplicated Rich',
+    });
+    expect(dupRes).toBeDefined();
+
+    const catAfter = new SqliteProjectFolderCatalog(f.database, { readOnly: true });
+    const dupFolder = catAfter.get(dupId)!.root;
+    catAfter.close();
+
+    const archivePath = join(f.root, 'cli-dup-rich.joyarchive');
+    const unpackRoot = join(f.root, 'unpacked');
+    mkdirSync(unpackRoot);
+    await packProjectFolderArchive({
+      projectFolder: dupFolder,
+      projectsRoot: f.projects,
+      archivePath,
+      encrypt: false,
+    });
+    const unpacked = await unpackProjectFolderArchive({
+      archivePath,
+      targetProjectsRoot: unpackRoot,
+      remix: false,
+    });
+    expect(unpacked.projectId).toBe(dupId);
+
+    const reopened = await openProjectFolder(unpacked.folder, dupId, 'read-only');
+    expect(reopened.ok).toBe(true);
+    if (!reopened.ok) throw new Error(reopened.message);
+    try {
+      const check = await withProjectFolderOperation(reopened.value, dupId, false, (db) => {
+        const head = readSavedProjectHeadFromDatabase(db, dupId)!;
+        expect(verifyCanonicalProjectIdPositions(head.bundle, dupId)).toEqual({ ok: true, value: true });
+      });
+      expect(check.ok).toBe(true);
+    } finally {
+      await reopened.value.close();
+    }
   });
 });

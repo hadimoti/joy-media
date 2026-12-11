@@ -24,12 +24,19 @@ export type {
   AudioEffectInstance,
   AudioGraphState,
 } from './graph.js';
-export { DEFAULT_CLIP_CONFIG } from './graph.js';
+export { DEFAULT_CLIP_CONFIG, projectTrackBusInputs } from './graph.js';
 
 export { applyGain, applyPan, applyFade, applyCrossfade, mixBuses } from './processing.js';
 
 export type { CompressorConfig, GateConfig } from './effects.js';
-export { applyEq, applyCompressor, applyLimiter, applyGate } from './effects.js';
+export {
+  applyEq,
+  applyCompressor,
+  applyLimiter,
+  applyStereoLimiter,
+  StereoPeakLimiter,
+  applyGate,
+} from './effects.js';
 
 export type {
   PeakMeasurement,
@@ -47,6 +54,7 @@ export { normalizeDialogue } from './normalization.js';
 
 export type { VoiceOverSession } from './voiceover.js';
 export {
+  VOICEOVER_MAX_DURATION_MS,
   createVoiceOverSession,
   startRecording,
   pauseRecording,

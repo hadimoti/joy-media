@@ -42,7 +42,9 @@ export interface WorkerJobResult {
     | 'image'
     | 'media.qc'
     | 'speech.transcribe'
-    | 'speech.synthesize';
+    | 'speech.synthesize'
+    | 'scene.reconstructFromImage';
+  readonly mode?: 'alpha-logo' | 'product-turntable' | 'rigged-humanoid';
   readonly speech?: SpeechSynthesisTiming;
   readonly assetId?: string;
   /** The QC report of a `media.qc` job (ADR-0045). It travels in the result, not as a derivative file. */

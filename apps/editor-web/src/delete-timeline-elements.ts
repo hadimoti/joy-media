@@ -1,5 +1,6 @@
 import type { CommandTransaction } from '@joy-media/commands';
 import type { Composition } from '@joy-media/project-schema';
+import { rippleDelete } from '@joy-media/timeline-engine';
 
 export interface TimelineDeleteTrackState {
   readonly id: string;
@@ -13,6 +14,47 @@ export type TimelineDeletePlan =
       readonly clipIds: readonly string[];
     }
   | { readonly ok: false; readonly reason: string };
+
+/** Refuse ripple edits when other rows could contain an unmodelled A/V counterpart. */
+export function buildTimelineRippleDeletePlan(input: {
+  readonly composition: Composition;
+  readonly trackId: string;
+  readonly clipId: string;
+  readonly tracks?: readonly TimelineDeleteTrackState[];
+}):
+  | { readonly ok: true; readonly transaction: CommandTransaction }
+  | { readonly ok: false; readonly reason: string } {
+  const source = input.composition.tracks.find((track) => track.id === input.trackId);
+  if (source === undefined || !source.clips.some((clip) => clip.id === input.clipId)) {
+    return { ok: false, reason: 'The selected clip is no longer available.' };
+  }
+  const trackViews = new Map((input.tracks ?? []).map((track) => [track.id, track]));
+  if (source.locked === true || trackViews.get(source.id)?.locked === true) {
+    return { ok: false, reason: `Unlock ${source.id} before ripple deleting.` };
+  }
+  if (
+    input.composition.tracks.some(
+      (track) =>
+        track.id !== source.id &&
+        (track.locked === true || trackViews.get(track.id)?.locked === true),
+    )
+  ) {
+    return {
+      ok: false,
+      reason: 'Ripple delete is unavailable while another track is locked; linked audio cannot be verified.',
+    };
+  }
+  if (input.composition.tracks.some((track) => track.id !== source.id && track.clips.length > 0)) {
+    return {
+      ok: false,
+      reason: 'Ripple delete is unavailable with clips on other tracks because linked counterparts cannot be verified.',
+    };
+  }
+  return {
+    ok: true,
+    transaction: rippleDelete(input.composition.id, source.id, source.clips, input.clipId),
+  };
+}
 
 /**
  * Builds one non-ripple transaction for the complete selection. The command
@@ -39,7 +81,9 @@ export function buildTimelineDeletePlan(input: {
     };
   }
 
-  const locked = entries.find((entry) => trackViews.get(entry.track.id)?.locked === true);
+  const locked = entries.find(
+    (entry) => entry.track.locked === true || trackViews.get(entry.track.id)?.locked === true,
+  );
   if (locked !== undefined) {
     return { ok: false, reason: `Unlock ${locked.track.id} before deleting the selection.` };
   }

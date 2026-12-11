@@ -1,0 +1,41 @@
+Chatterbox Persian Expressive — Pinned MIT Checkpoint Attribution Notice
+
+Upstream Project: https://huggingface.co/ramin-mahmoodi/Chatterbox-Persian-Expressive
+Author: Ramin Mahmoodi
+Upstream MIT License Commit: db2ce3243b6e93af0b3e44bda1287cb530731a24
+Upstream Checkpoint Commit: 036bc77f73899e38a068c011ab554ae4b073e77b
+Pinned Checkpoint File: t3_fa_expressive.safetensors
+Pinned Size (bytes): 2143989752
+Pinned SHA-256: 6afe503b1b1202633ecaa3bc931358c26769d3532775cd4df1020ff014e53847
+
+MIT License
+
+Copyright (c) 2026 Ramin Mahmoodi
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Scope & Product Policy Note:
+The MIT License above applies solely to the exact t3_fa_expressive.safetensors
+checkpoint bytes matching size 2143989752 and SHA-256
+6afe503b1b1202633ecaa3bc931358c26769d3532775cd4df1020ff014e53847.
+Older/unrecognized checkpoints remain under historical CC-BY-NC-4.0 terms.
+Companion files (persian_tts_engine.py, tokenizer JSON, English Chatterbox
+base weights ve.safetensors/s3gen.safetensors, Python dependencies) require
+separate license review. JOY Media product-level voice cloning consent and
+personal non-commercial usage gates remain enforced independently.

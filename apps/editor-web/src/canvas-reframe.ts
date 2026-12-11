@@ -161,9 +161,15 @@ function collectCanvasReframeObjectIds(project: JoyProjectV1): Set<string> {
   const clipIds = new Set(
     composition.tracks.flatMap((track) => track.clips.map((clip) => clip.id)),
   );
-  const boundObjectIds = Object.entries(readClipObjectIdsMap(project))
-    .filter(([clipId]) => clipIds.has(clipId))
-    .flatMap(([, objectIds]) => objectIds);
+  const boundObjectIds: string[] = [];
+  for (const item of project.universalTimeline?.items ?? []) {
+    if (item.compositionId === project.rootCompositionId) {
+      clipIds.add(item.id);
+      if (item.source.kind === 'object') boundObjectIds.push(item.source.id);
+    }
+  }
+  for (const [clipId, objectIds] of Object.entries(readClipObjectIdsMap(project)))
+    if (clipIds.has(clipId)) boundObjectIds.push(...objectIds);
   const roots = new Set<string>();
 
   // Transforms are parent-local: remap each safe parentless root once, then let descendants inherit it.

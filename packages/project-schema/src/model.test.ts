@@ -2,6 +2,21 @@ import { describe, expect, it } from 'vitest';
 import type { SpikeProject } from './model.js';
 import { sourceTimeAtVideoClipTime, validateSpikeProject, validateTimeRemap } from './model.js';
 import { rational } from './time.js';
+import { validateSceneDocumentV1 } from './v1.js';
+import {
+  BIPED_HUMANOID_BONE_IDS,
+  buildConsentedHumanoidRigFromRgba,
+  MAX_BIPED_JOINTS,
+  MAX_BIPED_RIGS,
+  MAX_BIPED_VERTICES,
+} from './biped-rig.js';
+import {
+  assertOffline3dBudgetPreflight,
+  evaluateOffline3dBudgetPreflight,
+  OFFLINE_3D_16GB_PROFILE,
+  Offline3dBudgetError,
+} from './offline-3d-budget.js';
+import { exportSceneDocumentToGlb, importGlbToSceneDocument } from './scene-interchange.js';
 
 function baseProject(): SpikeProject {
   return {
@@ -215,5 +230,174 @@ describe('validateSpikeProject', () => {
     };
     const codes = validateSpikeProject(mutated).map((d) => d.code);
     expect(codes).toContain('PROJECT_SCHEMA_COMPOSITION_CYCLE');
+  });
+});
+
+describe('biped scene rig validation', () => {
+  function fixture() {
+    const hierarchy: [string, string | null][] = [
+      ['hips', null], ['spine', 'hips'], ['head', 'spine'],
+      ['leftUpperArm', 'spine'], ['leftLowerArm', 'leftUpperArm'], ['leftHand', 'leftLowerArm'],
+      ['rightUpperArm', 'spine'], ['rightLowerArm', 'rightUpperArm'], ['rightHand', 'rightLowerArm'],
+      ['leftUpperLeg', 'hips'], ['leftLowerLeg', 'leftUpperLeg'], ['leftFoot', 'leftLowerLeg'],
+      ['rightUpperLeg', 'hips'], ['rightLowerLeg', 'rightUpperLeg'], ['rightFoot', 'rightLowerLeg'],
+    ];
+    const joints = hierarchy.map(([id, parentId]) => ({
+      id, parentId, role: id, translation: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1], future: 'kept',
+    }));
+    return {
+      version: 1, id: 'scene', future: { kept: true }, materials: {},
+      nodes: { mesh: { id: 'mesh', parentId: null, name: 'Mesh', model: 'mesh.glb', translation: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] } },
+      rigs: [{ version: 1, meshNodeId: 'mesh', joints, weights: [[{ jointId: 'hips', weight: 0.4 }, { jointId: 'spine', weight: 0.6 }]], future: 42 }],
+    };
+  }
+
+  it('accepts an optional rig and preserves unknown fields without mutation', () => {
+    const scene = fixture();
+    const original = structuredClone(scene);
+    expect(validateSceneDocumentV1(scene)).toBe(true);
+    expect(scene).toEqual(original);
+    expect(validateSceneDocumentV1({ ...scene, rigs: undefined })).toBe(true);
+  });
+
+  it('rejects invalid weights, influences and mesh references', () => {
+    for (const weights of [
+      [[]], [[{ jointId: 'hips', weight: 0.5 }]], [[{ jointId: 'hips', weight: NaN }]],
+      [[{ jointId: 'hips', weight: -1 }, { jointId: 'spine', weight: 2 }]],
+      [[{ jointId: 'unknown', weight: 1 }]],
+      [[{ jointId: 'hips', weight: 0.5 }, { jointId: 'hips', weight: 0.5 }]],
+      [Array.from({ length: 5 }, () => ({ jointId: 'hips', weight: 0.2 }))],
+    ]) {
+      const scene = fixture();
+      scene.rigs[0]!.weights = weights;
+      expect(validateSceneDocumentV1(scene)).toBe(false);
+    }
+    const scene = fixture();
+    scene.rigs[0]!.meshNodeId = 'missing';
+    expect(validateSceneDocumentV1(scene)).toBe(false);
+  });
+
+  it('rejects malformed, disconnected, cyclic and anatomically misparented skeletons', () => {
+    for (const mutate of [
+      (s: ReturnType<typeof fixture>) => { s.rigs[0]!.joints[0]!.parentId = 'head'; },
+      (s: ReturnType<typeof fixture>) => { s.rigs[0]!.joints[1]!.parentId = 'head'; },
+      (s: ReturnType<typeof fixture>) => { s.rigs[0]!.joints[1]!.parentId = 'missing'; },
+      (s: ReturnType<typeof fixture>) => { s.rigs[0]!.joints[2]!.parentId = null; },
+      (s: ReturnType<typeof fixture>) => { s.rigs[0]!.joints[3]!.parentId = 'leftFoot'; },
+      (s: ReturnType<typeof fixture>) => { s.rigs[0]!.joints[2]!.role = 'hips'; },
+      (s: ReturnType<typeof fixture>) => { s.rigs[0]!.joints[2]!.rotation[0] = Infinity; },
+      (s: ReturnType<typeof fixture>) => { s.rigs[0]!.joints[2]!.id = 'hips'; },
+    ]) {
+      const scene = fixture();
+      mutate(scene);
+      expect(validateSceneDocumentV1(scene)).toBe(false);
+    }
+  });
+
+  it('bounds rigs, joints and total vertex weights before walking them', () => {
+    const scene = fixture();
+    const rig = scene.rigs[0]!;
+    expect(validateSceneDocumentV1({ ...scene, rigs: Array(MAX_BIPED_RIGS + 1).fill(rig) })).toBe(false);
+    expect(validateSceneDocumentV1({ ...scene, rigs: [{ ...rig, joints: Array(MAX_BIPED_JOINTS + 1).fill(rig.joints[0]) }] })).toBe(false);
+    expect(validateSceneDocumentV1({ ...scene, rigs: [{ ...rig, weights: Array(MAX_BIPED_VERTICES + 1).fill(rig.weights[0]) }] })).toBe(false);
+    const other = { ...scene.nodes.mesh, id: 'other' };
+    expect(validateSceneDocumentV1({ ...scene, nodes: { ...scene.nodes, other }, rigs: [
+      { ...rig, weights: Array(MAX_BIPED_VERTICES).fill(rig.weights[0]) },
+      { ...rig, meshNodeId: 'other' },
+    ] })).toBe(false);
+  });
+
+  it('builds an offline 16-bone consented humanoid rig from PNG RGBA with artist review labels and GLB round-trip', () => {
+    const width = 48;
+    const height = 72;
+    const rgba = new Uint8Array(width * height * 4);
+    for (let y = 6; y < 68; y += 1) {
+      for (let x = 14; x < 34; x += 1) {
+        const o = (y * width + x) * 4;
+        rgba[o] = y < 22 ? 225 : 40;
+        rgba[o + 1] = y < 22 ? 185 : 110;
+        rgba[o + 2] = y < 22 ? 160 : 210;
+        rgba[o + 3] = 255;
+      }
+    }
+
+    expect(() =>
+      buildConsentedHumanoidRigFromRgba({
+        width,
+        height,
+        rgba,
+        alphaThreshold: 128,
+        sourceAssetId: 'char-1',
+        consent: { imageConsentGranted: false, consentScope: 'local-offline-character-rig' },
+      }),
+    ).toThrow(expect.objectContaining({ code: 'HUMANOID_CONSENT_REQUIRED', cloudFallbackAttempted: false }));
+
+    const result = buildConsentedHumanoidRigFromRgba({
+      width,
+      height,
+      rgba,
+      alphaThreshold: 128,
+      sourceAssetId: 'char-1',
+      sceneId: 'hero-char',
+      consent: { imageConsentGranted: true, consentScope: 'local-offline-character-rig', consentActor: 'artist-local' },
+      seed: 101,
+    });
+    expect(result.boneIds).toEqual(BIPED_HUMANOID_BONE_IDS);
+    expect(result.scene.rigs?.[0]?.joints.map((j) => j.id)).toEqual([...BIPED_HUMANOID_BONE_IDS]);
+    expect(result.reconstructionMetadata).toMatchObject({
+      imageConsentGranted: true,
+      estimatedUnseenSurfaces: true,
+      inferredSurfacesLabeled: true,
+      artistReviewRequired: true,
+      noCloudModelFallback: true,
+    });
+    const withExtra = {
+      ...result.scene,
+      futureHumanoidExtra: { keepMe: true },
+    };
+    expect(validateSceneDocumentV1(withExtra)).toBe(true);
+    const reimported = importGlbToSceneDocument(exportSceneDocumentToGlb(withExtra));
+    expect(reimported.scene.rigs?.[0]?.joints.map((j) => j.id)).toEqual([...BIPED_HUMANOID_BONE_IDS]);
+  });
+
+  it('enforces 16 GB RTX 5070 Ti class preflight budgets without cloud model fallback', () => {
+    expect(OFFLINE_3D_16GB_PROFILE.noCloudModelFallback).toBe(true);
+    expect(OFFLINE_3D_16GB_PROFILE.vramBudgetMiB).toBe(16_384);
+
+    const okPreflight = evaluateOffline3dBudgetPreflight({
+      mode: 'rigged-humanoid',
+      inputWidth: 512,
+      inputHeight: 512,
+      availableVramMiB: 13_553,
+      availableRamMiB: 12_000,
+      imageConsentGranted: true,
+    });
+    expect(okPreflight.ok).toBe(true);
+    expect(okPreflight.cloudFallbackAttempted).toBe(false);
+
+    const exceeded = evaluateOffline3dBudgetPreflight({
+      mode: 'rigged-humanoid',
+      inputWidth: 4096,
+      inputHeight: 4096,
+      targetVertices: 150_000,
+      availableVramMiB: 1024,
+      imageConsentGranted: true,
+    });
+    expect(exceeded.ok).toBe(false);
+    expect(exceeded.code).toBe('LOCAL_BUDGET_EXCEEDED_NO_CLOUD_FALLBACK');
+    expect(exceeded.cloudFallbackAttempted).toBe(false);
+    expect(exceeded.noCloudModelFallback).toBe(true);
+    expect(exceeded.guidance.length).toBeGreaterThanOrEqual(2);
+    expect(exceeded.recommendedLocalOverrides?.maxInputPixels).toBeLessThanOrEqual(1_048_576);
+
+    expect(() =>
+      assertOffline3dBudgetPreflight({
+        mode: 'rigged-humanoid',
+        inputWidth: 256,
+        inputHeight: 256,
+        imageConsentGranted: true,
+        localWeightsAvailable: false,
+      }),
+    ).toThrowError(Offline3dBudgetError);
   });
 });

@@ -1,4 +1,4 @@
-import type { CommandTransaction } from '@joy-media/commands';
+import { syncSceneClipsForTransaction, type CommandTransaction } from '@joy-media/commands';
 import type {
   Clip,
   JoyProjectV1,
@@ -527,14 +527,18 @@ export function updateUniversalTimelineForTransaction(
         break;
     }
   }
-  if (!changed) return project;
+  if (!changed) return syncSceneClipsForTransaction(project, transaction, timeline);
   items = reindexUniversalItems(items);
   const deckProject = syncTrackDeckMetadata(project, transaction, timeline);
-  return {
-    ...deckProject,
-    universalTimeline: { schemaVersion: UNIVERSAL_TIMELINE_SCHEMA_VERSION, items },
-    updatedAt: new Date().toISOString(),
-  };
+  return syncSceneClipsForTransaction(
+    {
+      ...deckProject,
+      universalTimeline: { schemaVersion: UNIVERSAL_TIMELINE_SCHEMA_VERSION, items },
+      updatedAt: new Date().toISOString(),
+    },
+    transaction,
+    timeline,
+  );
 }
 
 function sourceInAfterStartTrim(

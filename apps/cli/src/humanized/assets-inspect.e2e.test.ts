@@ -61,6 +61,8 @@ describe('saved asset inspection through separate CLI processes', () => {
       'create',
       'Synthetic asset inspect',
       '--native',
+      '--idempotency-key',
+      'synthetic-asset-inspect',
       ...db,
     ]);
     expect(created.code, created.all).toBe(0);
@@ -156,6 +158,8 @@ describe('saved asset inspection through separate CLI processes', () => {
       'create',
       'Other synthetic project',
       '--native',
+      '--idempotency-key',
+      'synthetic-other-project',
       ...db,
     ]);
     const otherId = other.json<{ result: { projectId: string } }>().result.projectId;
@@ -171,7 +175,8 @@ describe('saved asset inspection through separate CLI processes', () => {
     mkdirSync(profile);
     const database = join(profile, 'joy-media.sqlite3');
     const db = ['--sqlite-path', database, '--format=json'];
-    const created = await sandbox.run(['project', 'create', 'PNG asset safety', '--native', ...db]);
+    const created = await sandbox.run(['project', 'create', 'PNG asset safety', '--native',
+      '--idempotency-key', 'synthetic-png-asset', ...db]);
     expect(created.code, created.all).toBe(0);
     const { projectId, revision: before } = created.json<{
       result: { projectId: string; revision: string };

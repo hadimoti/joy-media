@@ -3,6 +3,7 @@ import {
   buildPixiTransitionFragment,
   getTransitionShader,
   listTransitionShaders,
+  transitionComponentValue,
 } from './index.js';
 
 /** Software sample of gl-transitions `fade` — proves A↔B blend math (not an overlay plate). */
@@ -21,6 +22,13 @@ function sampleFade(
 }
 
 describe('dual-texture transition blend proof', () => {
+  it('resolves vector component defaults and project overrides for animation', () => {
+    expect(transitionComponentValue('slide', {}, 'direction.y')).toBe(0);
+    expect(transitionComponentValue('slide', { 'direction.x': -1 }, 'direction.x')).toBe(-1);
+    expect(transitionComponentValue('gl:CircleCrop', {}, 'bgcolor.a')).toBe(1);
+    expect(transitionComponentValue('slide', {}, 'direction.z')).toBeUndefined();
+  });
+
   it('keeps a curated allowlist with dual-sampler Pixi fragments', () => {
     const curated = listTransitionShaders();
     expect(curated.length).toBeGreaterThanOrEqual(12);

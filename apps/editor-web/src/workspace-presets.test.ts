@@ -118,12 +118,12 @@ describe('workspace presets', () => {
     expect(workspacePresetLayout('edit', 'vertical')).toBeDefined();
   });
 
-  it('shares graphite tokens and keeps panel headers readable across presets', async () => {
+  it('keeps a solid-black app canvas and the existing panel tokens, and keeps panel headers readable across presets', async () => {
     const stylesheet = await readFile(new URL('./app.css', import.meta.url), 'utf8');
     const appSource = await readFile(new URL('./App.tsx', import.meta.url), 'utf8');
     const tokens = cssRuleBody(stylesheet, ':root');
 
-    expect(tokens).toMatch(/--joy-bg-app:\s*#1e1e1e;/);
+    expect(tokens).toMatch(/--joy-bg-app:\s*#000000;/);
     expect(tokens).toMatch(/--joy-bg-panel:\s*#232324;/);
     expect(tokens).toMatch(/--joy-bg-chrome:\s*#2b2b2d;/);
     expect(tokens).toMatch(/--space-1:\s*4px;/);

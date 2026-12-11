@@ -20,8 +20,13 @@ const playbackCaptureBlock = appSource.slice(
 );
 
 describe('App loop and Space transport contract', () => {
+  it('keeps paused still and transition capture on the existing non-video path', () => {
+    expect(appSource).toContain('placements = play ? audioOnlyPlacements(session.timelineProject, session.visualProject) : undefined;');
+    expect(appSource).toContain('if (transition !== undefined && clip !== undefined && !play) {');
+    expect(appSource).toContain('await captureTransitionPartnerFrames(playheadUs).catch(() => undefined);');
+  });
   it('moves the authoritative playhead before loading the next or wrapped clip', () => {
-    const target = boundaryBlock.indexOf('playbackTargetAfterClip(');
+    const target = boundaryBlock.indexOf('playbackNextForProject(');
     const stateRef = boundaryBlock.indexOf('stateRef.current =', target);
     const sync = boundaryBlock.indexOf('syncMediaToPlayhead(nextPlayheadUs, true, epoch)', target);
 
@@ -48,7 +53,7 @@ describe('App loop and Space transport contract', () => {
     );
     expect(captureAndSchedule).not.toContain('activeVideoClipAt(');
     expect(captureAndSchedule).toContain('const { clip, mode } = live.owner;');
-    expect(appSource).toContain('playbackOperationRef.current.mediaOwner?.clip');
+    expect(appSource).toContain("owner?.mode === 'audio-only' ? undefined : owner?.clip");
     expect(appSource).toContain('applyPreparedAudioMixRef.current(clip, playheadUs)');
     expect(playbackCaptureBlock).toContain('reverseFrameInFlightRef.current === reverse.epoch');
   });
@@ -61,6 +66,18 @@ describe('App loop and Space transport contract', () => {
       'stateRef.current = { ...current, playheadUs: startUs, playing: true }',
     );
     expect(toggleBlock).toContain('if (ready || !operation.isCurrent(epoch)) return;');
+  });
+
+  it('stops and reports an unsupported projection in both transport paths', () => {
+    const next = boundaryBlock.slice(boundaryBlock.indexOf('playbackNextForProject('));
+    const start = toggleBlock.slice(toggleBlock.indexOf('playbackStartForProject('));
+    expect(next).toContain('stopPlaybackForEpoch(ownerEpoch)');
+    expect(next).toContain("showToast(UNSUPPORTED_PLAYBACK_MESSAGE, 'error')");
+    expect(next).toContain('if (unsupported) return;');
+    expect(start).toContain('operation.begin(false)');
+    expect(start).toContain('videoRef.current?.pause()');
+    expect(start).toContain('replacementAudioRef.current?.pause()');
+    expect(start).toContain("showToast(UNSUPPORTED_PLAYBACK_MESSAGE, 'error')");
   });
 
   it('rehydrates replaced media resolvers at the live playhead', () => {
@@ -80,6 +97,6 @@ describe('App loop and Space transport contract', () => {
   it('guards repeated Space and shortcut-owned controls', () => {
     expect(appSource).toContain("action === 'playback.toggle' && event.repeat");
     expect(appSource).toContain('isInteractiveTarget(event.target)');
-    expect(appSource).toContain('if (event.defaultPrevented) return;');
+    expect(appSource).toContain('if (event.defaultPrevented || event.isComposing || keyboardShortcutsOpen) return;');
   });
 });

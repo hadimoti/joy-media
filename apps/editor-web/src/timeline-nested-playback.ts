@@ -1,5 +1,6 @@
 import {
   sourceTimeAtVideoClipTime,
+  validateTimeRemap,
   type AssetRecordV1,
   type Composition,
   type JoyProjectV1,
@@ -9,6 +10,7 @@ import {
   type VideoClip,
 } from '@joy-media/project-schema';
 import { timelineEffectiveDurationUs } from './timeline-layout.js';
+import { playbackStartAtOrAfter, playbackTargetAfterClip } from './timeline-playback.js';
 import { timelinePlaybackTracks } from './timeline-track-family.js';
 import {
   isControlTimelineElement,
@@ -17,6 +19,8 @@ import {
   type TimelineElementKindMap,
 } from './timeline-element-kind.js';
 
+const remapOrigin = Symbol('projected remap origin');
+
 /**
  * A video leaf projected into the root timeline coordinate space. Compound
  * clips are ordinary nested compositions in the project model; the browser
@@ -24,11 +28,43 @@ import {
  */
 export interface RootTimelineVideoClip extends VideoClip {
   readonly compositionPath: readonly string[];
+  /** Authored leaf scope, retained for track-bound audio routing. */
+  readonly sourceTrack?: { readonly compositionId: string; readonly trackId: string };
+  /** Runtime-only origin for a clipped remap. The curve stays in its original time domain. */
+  readonly [remapOrigin]?: { readonly clip: VideoClip; readonly offsetUs: TimeUs };
   /** Present only when this leaf or an ancestor compound lane is muted. */
   readonly isTrackMuted?: true;
   /** Present when this clip or an ancestor is disabled or excluded by visual solo. */
   readonly isTrackHidden?: true;
 }
+
+export function hasProjectedTimeRemap(clip: VideoClip): boolean {
+  return remapOrigin in clip;
+}
+
+/** Frame consumers may hold the first or last visible sample outside the projected range. */
+export function sourceTimeAtRootTimelineRemap(
+  clip: VideoClip & Pick<RootTimelineVideoClip, typeof remapOrigin>,
+  timeUs: TimeUs,
+): TimeUs {
+  const endUs = clip.startUs + clip.durationUs;
+  const boundedUs = timeUs >= endUs ? endUs - 1 : Math.max(clip.startUs, timeUs);
+  const origin = clip[remapOrigin];
+  if (origin === undefined) return sourceTimeAtVideoClipTime(clip, boundedUs);
+  if (!Number.isSafeInteger(timeUs)) throw new RangeError('Invalid projected remap sample time');
+  const originalLocalUs = origin.offsetUs + (boundedUs - clip.startUs);
+  return sourceTimeAtVideoClipTime(origin.clip, origin.clip.startUs + originalLocalUs);
+}
+
+export class UnsupportedClippedTimeRemapError extends Error {
+  constructor(clipId: string) {
+    super(`Unsupported clipped time remap for clip "${clipId}"`);
+    this.name = 'UnsupportedClippedTimeRemapError';
+  }
+}
+
+export const UNSUPPORTED_PLAYBACK_MESSAGE =
+  'Playback cannot preview a time-remapped clip trimmed by a nested composition. Adjust the compound clip boundaries or remove the time remap, then try again.';
 
 /** Media that the Program Monitor's video decoder can use to drive transport. */
 export function isPlayablePreviewVideo(
@@ -60,6 +96,7 @@ function flattenComposition(
   output: RootTimelineVideoClip[],
   leafTrackFamily: TimelineTrackFamily | undefined,
   authority: JoyProjectV1 | undefined,
+  remapBounds: { readonly endUs: number; readonly allowClipping: boolean },
 ): void {
   const tracks = timelinePlaybackTracks(composition.id, composition.tracks, authority);
   const soloFamilies = new Set(tracks.filter((track) => track.solo).map((track) => track.family));
@@ -73,17 +110,49 @@ function flattenComposition(
       const absoluteStartUs = baseUs + clip.startUs;
       const absoluteEndUs = absoluteStartUs + clip.durationUs;
       const startUs = Math.max(absoluteStartUs, visibleStartUs);
-      const endUs = Math.min(absoluteEndUs, visibleEndUs);
-      if (endUs <= startUs) continue;
+      const effectiveEndUs = Math.min(absoluteEndUs, visibleEndUs);
+      if (effectiveEndUs <= startUs) continue;
       if (clip.kind === 'video') {
         if (leafTrackFamily !== undefined && family !== leafTrackFamily) continue;
-        const localCompositionTimeUs = clip.startUs + (startUs - absoluteStartUs);
+        const remap = clip.timeRemap;
+        // The evaluator stops remapped frame sampling at the authored child boundary.
+        const endUs =
+          remap === undefined ? effectiveEndUs : Math.min(effectiveEndUs, remapBounds.endUs);
+        const offsetUs = startUs - absoluteStartUs;
+        const clippedRemap = remap !== undefined && (offsetUs !== 0 || endUs !== absoluteEndUs);
+        if (clippedRemap && !remapBounds.allowClipping)
+          throw new UnsupportedClippedTimeRemapError(clip.id);
+        if (endUs <= startUs) continue;
+        const durationUs = endUs - startUs;
+        if (clippedRemap) {
+          if (
+            ![
+              absoluteStartUs,
+              absoluteEndUs,
+              startUs,
+              endUs,
+              offsetUs,
+              clip.startUs,
+              clip.startUs + clip.durationUs,
+            ].every(Number.isSafeInteger) ||
+            offsetUs < 0 ||
+            offsetUs + durationUs > clip.durationUs ||
+            (remap.direction !== 'forward' && remap.direction !== 'reverse') ||
+            remap.keyframes.some(
+              ({ interpolation }) => interpolation !== 'linear' && interpolation !== 'hold',
+            ) ||
+            validateTimeRemap(remap, clip.durationUs).length > 0
+          )
+            throw new UnsupportedClippedTimeRemapError(clip.id);
+        }
         output.push({
           ...clip,
           startUs,
-          durationUs: endUs - startUs,
-          sourceInUs: sourceTimeAtVideoClipTime(clip, localCompositionTimeUs),
+          durationUs,
+          sourceInUs: sourceTimeAtVideoClipTime(clip, clip.startUs + offsetUs),
           compositionPath: [...path, clip.id],
+          sourceTrack: { compositionId: composition.id, trackId: track.id },
+          ...(clippedRemap ? { [remapOrigin]: { clip, offsetUs } } : {}),
           ...(trackMuted ? { isTrackMuted: true as const } : {}),
           ...(trackHidden ? { isTrackHidden: true as const } : {}),
         });
@@ -95,12 +164,20 @@ function flattenComposition(
       // Parent time t maps to child time `childOffsetUs + (t - startUs)`.
       // Therefore child local time 0 maps to the root coordinate below.
       const childBaseUs = absoluteStartUs - clip.childOffsetUs;
+      const childFrameEndUs = childBaseUs + child.durationUs;
+      if (
+        remapBounds.allowClipping &&
+        ![absoluteStartUs, absoluteEndUs, clip.childOffsetUs, childBaseUs, childFrameEndUs].every(
+          Number.isSafeInteger,
+        )
+      )
+        throw new UnsupportedClippedTimeRemapError(clip.id);
       flattenComposition(
         project,
         child,
         childBaseUs,
         startUs,
-        Math.min(endUs, childBaseUs + timelineEffectiveDurationUs(child)),
+        Math.min(effectiveEndUs, childBaseUs + timelineEffectiveDurationUs(child)),
         trackMuted,
         trackHidden,
         [...path, clip.id],
@@ -108,6 +185,7 @@ function flattenComposition(
         output,
         leafTrackFamily,
         authority,
+        { ...remapBounds, endUs: Math.min(remapBounds.endUs, childFrameEndUs) },
       );
     }
   }
@@ -119,15 +197,34 @@ export function flattenRootTimelineVideoClips(
   leafTrackFamily?: TimelineTrackFamily,
   authority?: JoyProjectV1,
 ): readonly RootTimelineVideoClip[] {
+  return flattenRootVideoClips(project, leafTrackFamily, authority, false);
+}
+
+/** Only for bounded frame sampling. Transport and audio still use the guarded projection. */
+export function flattenRootTimelineVideoClipsForFrameSampling(
+  project: SpikeProject,
+  authority?: JoyProjectV1,
+  leafTrackFamily?: TimelineTrackFamily,
+): readonly RootTimelineVideoClip[] {
+  return flattenRootVideoClips(project, leafTrackFamily, authority, true);
+}
+
+function flattenRootVideoClips(
+  project: SpikeProject,
+  leafTrackFamily: TimelineTrackFamily | undefined,
+  authority: JoyProjectV1 | undefined,
+  frameSampling: boolean,
+): readonly RootTimelineVideoClip[] {
   const root = project.compositions[project.rootCompositionId];
   if (root === undefined) return [];
+  const rootEndUs = timelineEffectiveDurationUs(root);
   const output: RootTimelineVideoClip[] = [];
   flattenComposition(
     project,
     root,
     0,
     0,
-    timelineEffectiveDurationUs(root),
+    rootEndUs,
     false,
     false,
     [],
@@ -135,6 +232,7 @@ export function flattenRootTimelineVideoClips(
     output,
     leafTrackFamily,
     authority,
+    { endUs: rootEndUs, allowClipping: frameSampling },
   );
   return output.sort(
     (a, b) =>
@@ -175,6 +273,52 @@ export function withFlattenedRootTimeline(
       },
     },
   };
+}
+
+function playbackTargetForProject(
+  project: SpikeProject,
+  authority: JoyProjectV1 | undefined,
+  timeUs: number,
+  onUnsupported: () => void,
+  target: typeof playbackStartAtOrAfter,
+): number | undefined {
+  try {
+    return target(withFlattenedRootTimeline(project, authority), timeUs);
+  } catch (error) {
+    if (!(error instanceof UnsupportedClippedTimeRemapError)) throw error;
+    onUnsupported();
+    return undefined;
+  }
+}
+
+export function playbackStartForProject(
+  project: SpikeProject,
+  authority: JoyProjectV1 | undefined,
+  timeUs: number,
+  onUnsupported: () => void,
+): number | undefined {
+  return playbackTargetForProject(
+    project,
+    authority,
+    timeUs,
+    onUnsupported,
+    playbackStartAtOrAfter,
+  );
+}
+
+export function playbackNextForProject(
+  project: SpikeProject,
+  authority: JoyProjectV1 | undefined,
+  timeUs: number,
+  onUnsupported: () => void,
+): number | undefined {
+  return playbackTargetForProject(
+    project,
+    authority,
+    timeUs,
+    onUnsupported,
+    playbackTargetAfterClip,
+  );
 }
 
 /** Resolve bound clips by placement, including Creative-only clips without Classic leaves. */

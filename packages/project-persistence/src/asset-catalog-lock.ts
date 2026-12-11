@@ -12,6 +12,8 @@ export interface AcquireAssetCatalogLockOptions {
   readonly ownerToken: string;
   readonly onAcquired: () => void;
   readonly writeOwnerToken: (handle: FileHandle, token: string) => Promise<void>;
+  /** Optional path-identity guard for callers whose lock directory may change. */
+  readonly verifyBeforeMutation?: () => Promise<void>;
 }
 
 /** PID-bearing token lets peers distinguish a stalled owner from a killed one. */
@@ -58,6 +60,7 @@ export async function acquireAssetCatalogLock(
 ): Promise<boolean> {
   const startedAt = Date.now();
   while (true) {
+    if (options.verifyBeforeMutation !== undefined) await options.verifyBeforeMutation();
     let handle: FileHandle | undefined;
     try {
       handle = await open(options.lockPath, 'wx');
@@ -71,6 +74,7 @@ export async function acquireAssetCatalogLock(
           const currentStat = await stat(options.lockPath);
           if (currentStat.mtimeMs === lockStat.mtimeMs && currentContent.equals(lockContent)) {
             // Rechecking narrows replacement races; atomic unlink/claim is out of scope.
+            if (options.verifyBeforeMutation !== undefined) await options.verifyBeforeMutation();
             await unlink(options.lockPath);
           }
           continue;
@@ -91,6 +95,7 @@ export async function acquireAssetCatalogLock(
     }
     options.onAcquired();
     try {
+      if (options.verifyBeforeMutation !== undefined) await options.verifyBeforeMutation();
       await options.writeOwnerToken(handle, options.ownerToken);
     } finally {
       await handle.close();

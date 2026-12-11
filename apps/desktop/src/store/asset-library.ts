@@ -1,6 +1,6 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { copyFile, mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, open, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import {
@@ -10,18 +10,73 @@ import {
 } from '@joy-media/project-persistence/desktop';
 import type { LocalAsset } from './local-assets.js';
 
+export const ASSET_LIBRARY_ROOT_CHANGED =
+  'The asset library folder changed. Refresh and try again.';
+export const ASSET_LIBRARY_IDENTITY_UNSUPPORTED =
+  'This filesystem does not provide a supported asset library identity. Catalog deletion is unavailable.';
+export const ASSET_LIBRARY_IDENTITY_UNAVAILABLE =
+  'The asset library identity is unavailable. Refresh and try again before deleting.';
+
+interface DirectoryIdentity {
+  readonly dev: bigint;
+  readonly ino: bigint;
+  readonly birthtimeNs: bigint;
+  readonly ctimeNs: bigint;
+  readonly mtimeNs: bigint;
+  isDirectory(): boolean;
+  isSymbolicLink?(): boolean;
+}
+
+type ReadDirectoryIdentity = (directory: string) => Promise<DirectoryIdentity>;
+const readDirectoryIdentity: ReadDirectoryIdentity = (directory) => lstat(directory, { bigint: true });
+
+export interface AssetLibraryRootBinding {
+  readonly directory: string;
+  readonly dev: bigint;
+  readonly ino: bigint;
+  readonly birthtimeNs: bigint;
+  /** Parent metadata helps detect a root moved away and returned to the same name. */
+  readonly parent?: DirectoryIdentity;
+  /** Main-process witness validity; never serialized to the renderer. */
+  readonly isValid?: () => boolean;
+}
+
+interface AssetLibraryCatalogRead {
+  readonly binding: AssetLibraryRootBinding;
+  readonly generation: number;
+}
+
+export interface AssetLibraryCatalogWitnesses {
+  beginRead(directory: string): Promise<AssetLibraryCatalogRead>;
+  finishRead(read: AssetLibraryCatalogRead): Promise<string>;
+  resolve(token: string): AssetLibraryRootBinding | undefined;
+  invalidate(): void;
+}
+
 export interface AssetLibraryPort {
   addAsset(
     assetId: string,
+    onNewEntry?: (root: AssetLibraryRootBinding) => void,
+    /** Receives the verified catalog root for an internal registration in this process. */
+    onInternalReference?: (root: AssetLibraryRootBinding) => void,
   ): Promise<{ readonly ok: true } | { readonly ok: false; readonly error: string }>;
-  removeEntry(id: string): Promise<{ readonly removed: boolean }>;
-  removeInternalAsset(assetId: string): Promise<{ readonly removed: boolean }>;
+  removeEntry(
+    id: string,
+    expectedRoot?: string | AssetLibraryRootBinding,
+  ): Promise<{ readonly removed: boolean }>;
+  removeInternalAsset(
+    assetId: string,
+    expectedRoot: AssetLibraryRootBinding,
+  ): Promise<{ readonly removed: boolean }>;
+  /** Bulk sweep only; this does not establish per-registration provenance. */
   removeInternalEntries(): Promise<void>;
 }
 
 interface AssetLibraryOptions {
   readonly directory: () => string;
   readonly registrations: { get(assetId: string): LocalAsset | undefined };
+  /** Must be the witness registry invalidated by library settings changes. */
+  readonly catalogWitnesses?: AssetLibraryCatalogWitnesses;
   readonly lockWaitMs?: number;
   /** Test seam for simulating owner-token write failures. */
   readonly writeOwnerToken?: (handle: FileHandle, token: string) => Promise<void>;
@@ -87,8 +142,31 @@ interface CatalogAssetUpdate {
 async function updateCatalogAssets(
   options: AssetLibraryOptions,
   update: (assets: readonly unknown[]) => CatalogAssetUpdate,
+  expectedRoot?: AssetLibraryRootBinding,
 ): Promise<boolean> {
-  const directory = options.directory();
+  const directory = expectedRoot?.directory ?? options.directory();
+  const witnesses = options.catalogWitnesses;
+  if (witnesses === undefined) throw new Error(ASSET_LIBRARY_IDENTITY_UNAVAILABLE);
+  const binding =
+    expectedRoot ?? witnesses.resolve(await witnesses.finishRead(await witnesses.beginRead(directory)));
+  if (binding === undefined || binding.directory !== directory) {
+    throw new Error(ASSET_LIBRARY_ROOT_CHANGED);
+  }
+  if (binding.parent === undefined || binding.isValid === undefined) {
+    throw new Error(ASSET_LIBRARY_IDENTITY_UNAVAILABLE);
+  }
+  const physicalBinding: AssetLibraryRootBinding = {
+    directory: binding.directory,
+    dev: binding.dev,
+    ino: binding.ino,
+    birthtimeNs: binding.birthtimeNs,
+    ...(binding.parent === undefined ? {} : { parent: binding.parent }),
+  };
+  const requireCurrentRoot = async (): Promise<void> => {
+    if (options.directory() !== directory) throw new Error(ASSET_LIBRARY_ROOT_CHANGED);
+    await requireRootBinding(binding);
+    if (options.directory() !== directory) throw new Error(ASSET_LIBRARY_ROOT_CHANGED);
+  };
   const catalogPath = path.join(directory, 'catalog.json');
   const backupPath = `${catalogPath}.joy-media-backup`;
   const lockPath = `${catalogPath}.lock`;
@@ -99,7 +177,7 @@ async function updateCatalogAssets(
   let cleanupError: unknown;
   let operationError: unknown;
   try {
-    await mkdir(directory, { recursive: true });
+    await requireCurrentRoot();
     locked = await acquireLock(
       lockPath,
       options.lockWaitMs ?? 10_000,
@@ -108,8 +186,10 @@ async function updateCatalogAssets(
         locked = true;
       },
       options.writeOwnerToken ?? ((handle, token) => handle.writeFile(token)),
+      requireCurrentRoot,
     );
     if (!locked) throw new Error(BUSY_MESSAGE);
+    await requireCurrentRoot();
 
     let catalog: Record<string, unknown> & { assets: unknown[] };
     let catalogExists = true;
@@ -128,15 +208,18 @@ async function updateCatalogAssets(
       }
     }
 
+    await requireCurrentRoot();
     const result = update(catalog.assets);
     if (result.changed) {
       if (catalogExists) {
+        await requireCurrentRoot();
         try {
           await copyFile(catalogPath, backupPath, constants.COPYFILE_EXCL);
         } catch (error) {
           if (!isAlreadyExists(error)) throw error;
         }
       }
+      await requireCurrentRoot();
       temporaryPath = `${catalogPath}.${process.pid}.${randomUUID()}.tmp`;
       await (options.writeCatalogTemporaryFile ?? ((filePath, data) => writeFile(filePath, data)))(
         temporaryPath,
@@ -146,6 +229,8 @@ async function updateCatalogAssets(
           2,
         ),
       );
+      // As with removeEntry, this check cannot make a path-based rename atomic.
+      await requireCurrentRoot();
       await (options.renameCatalogTemporaryFile ?? rename)(temporaryPath, catalogPath);
       temporaryPath = undefined;
       catalogWritten = true;
@@ -153,10 +238,16 @@ async function updateCatalogAssets(
   } catch (error) {
     operationError = error;
   } finally {
-    if (temporaryPath !== undefined) await unlink(temporaryPath).catch(() => undefined);
-    if (locked) {
+    // A settings change invalidates publication, but our own lock and temporary
+    // file can still be removed if their original physical root is unchanged.
+    const samePhysicalRoot = () => requireRootBinding(physicalBinding).then(() => true, () => false);
+    if (temporaryPath !== undefined && await samePhysicalRoot()) {
+      await unlink(temporaryPath).catch(() => undefined);
+    }
+    if (locked && await samePhysicalRoot()) {
       try {
         if ((await readFile(lockPath, 'utf8')) === ownerToken) {
+          await requireRootBinding(physicalBinding);
           await (options.unlinkLock ?? unlink)(lockPath);
         }
       } catch (error) {
@@ -166,6 +257,7 @@ async function updateCatalogAssets(
   }
   if (operationError !== undefined) throw operationError;
   if (cleanupError !== undefined && !catalogWritten) throw cleanupError;
+  if (!catalogWritten) await requireCurrentRoot();
   return catalogWritten;
 }
 
@@ -191,12 +283,127 @@ async function pathExists(filePath: string): Promise<boolean> {
   }
 }
 
+async function rootBinding(directory: string): Promise<AssetLibraryRootBinding> {
+  try {
+    const info = await lstat(directory, { bigint: true });
+    if (!info.isDirectory() || info.isSymbolicLink() || info.ino === 0n)
+      throw new Error(ASSET_LIBRARY_ROOT_CHANGED);
+    return { directory, dev: info.dev, ino: info.ino, birthtimeNs: info.birthtimeNs };
+  } catch {
+    throw new Error(ASSET_LIBRARY_ROOT_CHANGED);
+  }
+}
+
+async function requireRootBinding(binding: AssetLibraryRootBinding): Promise<void> {
+  if (binding.isValid?.() === false) throw new Error(ASSET_LIBRARY_ROOT_CHANGED);
+  const current = await rootBinding(binding.directory);
+  if (current.dev !== binding.dev || current.ino !== binding.ino ||
+      current.birthtimeNs !== binding.birthtimeNs) {
+    throw new Error(ASSET_LIBRARY_ROOT_CHANGED);
+  }
+  if (binding.parent !== undefined) {
+    let parent: DirectoryIdentity;
+    try {
+      parent = await readDirectoryIdentity(path.dirname(path.resolve(binding.directory)));
+    } catch {
+      throw new Error(ASSET_LIBRARY_ROOT_CHANGED);
+    }
+    if (!sameDirectoryIdentity(parent, binding.parent)) throw new Error(ASSET_LIBRARY_ROOT_CHANGED);
+  }
+  if (binding.isValid?.() === false) throw new Error(ASSET_LIBRARY_ROOT_CHANGED);
+}
+
+function sameDirectoryIdentity(a: DirectoryIdentity, b: DirectoryIdentity): boolean {
+  return a.isDirectory() && b.isDirectory() && a.isSymbolicLink?.() !== true &&
+    b.isSymbolicLink?.() !== true && a.dev === b.dev && a.ino === b.ino &&
+    a.birthtimeNs === b.birthtimeNs;
+}
+
+/** Captured before catalog I/O, then checked again before issuing an opaque witness. */
+export async function captureAssetLibraryCatalogBinding(
+  directory: string,
+  readIdentity: ReadDirectoryIdentity = readDirectoryIdentity,
+): Promise<AssetLibraryRootBinding> {
+  const resolved = path.resolve(directory);
+  const parentPath = path.dirname(resolved);
+  if (resolved === parentPath) throw new Error(ASSET_LIBRARY_IDENTITY_UNSUPPORTED);
+  let root: DirectoryIdentity;
+  let parent: DirectoryIdentity;
+  try {
+    root = await readIdentity(directory);
+    parent = await readIdentity(parentPath);
+  } catch {
+    throw new Error(ASSET_LIBRARY_IDENTITY_UNAVAILABLE);
+  }
+  if ([root, parent].some((info) => !info.isDirectory() || info.isSymbolicLink?.() === true ||
+      [info.dev, info.ino, info.birthtimeNs, info.ctimeNs, info.mtimeNs]
+        .some((value) => typeof value !== 'bigint' || value <= 0n))) {
+    throw new Error(ASSET_LIBRARY_IDENTITY_UNSUPPORTED);
+  }
+  return { directory, dev: root.dev, ino: root.ino, birthtimeNs: root.birthtimeNs, parent };
+}
+
+export function createAssetLibraryCatalogWitnesses(
+  directory: () => string | readonly string[],
+): AssetLibraryCatalogWitnesses {
+  let generation = 0;
+  const issued = new Map<string, AssetLibraryRootBinding>();
+  const containsRoot = (root: string): boolean => {
+    const configured = directory();
+    return typeof configured === 'string' ? configured === root : configured.includes(root);
+  };
+  const checkRead = (read: AssetLibraryCatalogRead): void => {
+    if (generation !== read.generation || !containsRoot(read.binding.directory)) {
+      throw new Error(ASSET_LIBRARY_ROOT_CHANGED);
+    }
+  };
+  return {
+    async beginRead(root) {
+      const started = generation;
+      if (!containsRoot(root)) throw new Error(ASSET_LIBRARY_ROOT_CHANGED);
+      const binding = await captureAssetLibraryCatalogBinding(root);
+      const read = { binding, generation: started };
+      checkRead(read);
+      return read;
+    },
+    async finishRead(read) {
+      checkRead(read);
+      await requireRootBinding(read.binding);
+      checkRead(read);
+      for (const [token, binding] of issued) {
+        if (binding.isValid?.() !== false && binding.directory === read.binding.directory &&
+            binding.dev === read.binding.dev && binding.ino === read.binding.ino &&
+            binding.birthtimeNs === read.binding.birthtimeNs && binding.parent !== undefined &&
+            read.binding.parent !== undefined && sameDirectoryIdentity(binding.parent, read.binding.parent)) {
+          return token;
+        }
+      }
+      const token = randomUUID();
+      const binding: AssetLibraryRootBinding = {
+        ...read.binding,
+        isValid: () => issued.get(token) === binding && generation === read.generation && containsRoot(binding.directory),
+      };
+      issued.set(token, binding);
+      if (issued.size > 128) issued.delete(issued.keys().next().value!);
+      return token;
+    },
+    resolve(token) {
+      return issued.get(token);
+    },
+    invalidate() {
+      generation += 1;
+      issued.clear();
+    },
+  };
+}
+
 async function acquireLock(
   lockPath: string,
   lockWaitMs: number,
   ownerToken: string,
   onAcquired: () => void,
   writeOwnerToken: (handle: FileHandle, token: string) => Promise<void>,
+  verifyBeforeMutation?: () => Promise<void>,
 ): Promise<boolean> {
   return acquireAssetCatalogLock({
     lockPath,
@@ -204,13 +411,14 @@ async function acquireLock(
     ownerToken,
     onAcquired,
     writeOwnerToken,
+    ...(verifyBeforeMutation === undefined ? {} : { verifyBeforeMutation }),
   });
 }
 
 export function createAssetLibrary(options: AssetLibraryOptions): AssetLibraryPort {
   const lockWaitMs = options.lockWaitMs ?? ASSET_CATALOG_LOCK_WAIT_MS;
   return {
-    async addAsset(assetId) {
+    async addAsset(assetId, onNewEntry, onInternalReference) {
       let locked = false;
       let catalogWritten = false;
       let temporaryPath: string | undefined;
@@ -220,6 +428,8 @@ export function createAssetLibrary(options: AssetLibraryOptions): AssetLibraryPo
       let cleanupError: string | undefined;
       let lockPath: string | undefined;
       let ownerToken: string | undefined;
+      let binding: AssetLibraryRootBinding | undefined;
+      let internalBindingRequired = false;
       try {
         const registration = options.registrations.get(assetId);
         if (registration === undefined) throw new Error('Asset is not registered');
@@ -244,7 +454,35 @@ export function createAssetLibrary(options: AssetLibraryOptions): AssetLibraryPo
         const backupPath = `${catalogPath}.joy-media-backup`;
         lockPath = `${catalogPath}.lock`;
         ownerToken = createAssetCatalogLockToken();
+        internalBindingRequired =
+          registration.internal === true && onInternalReference !== undefined;
+        if (internalBindingRequired && options.catalogWitnesses === undefined) {
+          throw new Error(ASSET_LIBRARY_IDENTITY_UNAVAILABLE);
+        }
         await mkdir(directory, { recursive: true });
+        if (internalBindingRequired) {
+          const witnesses = options.catalogWitnesses;
+          if (witnesses === undefined) throw new Error(ASSET_LIBRARY_IDENTITY_UNAVAILABLE);
+          const read = await witnesses.beginRead(directory);
+          binding = witnesses.resolve(await witnesses.finishRead(read));
+          if (binding === undefined || binding.directory !== directory) {
+            throw new Error(ASSET_LIBRARY_ROOT_CHANGED);
+          }
+          if (binding.parent === undefined || binding.isValid === undefined) {
+            throw new Error(ASSET_LIBRARY_IDENTITY_UNAVAILABLE);
+          }
+        } else {
+          binding = onNewEntry === undefined ? undefined : await rootBinding(directory);
+        }
+        const requireInternalRoot = async (): Promise<void> => {
+          if (!internalBindingRequired) return;
+          if (options.directory() !== directory || binding === undefined) {
+            throw new Error(ASSET_LIBRARY_ROOT_CHANGED);
+          }
+          await requireRootBinding(binding);
+          if (options.directory() !== directory) throw new Error(ASSET_LIBRARY_ROOT_CHANGED);
+        };
+        await requireInternalRoot();
         await mkdir(path.dirname(target), { recursive: true });
         // The media is staged before the lock so a slow copy cannot hold it, but a
         // content-addressed file that is already stored is kept: rename() replaces its
@@ -253,11 +491,14 @@ export function createAssetLibrary(options: AssetLibraryOptions): AssetLibraryPo
         if (!(await pathExists(target))) {
           const mediaTemporaryPath = `${target}.${process.pid}.${randomUUID()}.tmp`;
           temporaryPath = mediaTemporaryPath;
+          await requireInternalRoot();
           await copyFile(registration.storedPath, mediaTemporaryPath, constants.COPYFILE_EXCL);
           try {
+            await requireInternalRoot();
             await rename(mediaTemporaryPath, target);
             temporaryPath = undefined;
           } catch (error) {
+            await requireInternalRoot();
             // The rename failed, so the media is only staged when another writer put the
             // same content-addressed file there first; keep the file that is there.
             const staged = await pathExists(target).catch(() => false);
@@ -274,10 +515,12 @@ export function createAssetLibrary(options: AssetLibraryOptions): AssetLibraryPo
             locked = true;
           },
           options.writeOwnerToken ?? ((handle, token) => handle.writeFile(token)),
+          internalBindingRequired ? requireInternalRoot : undefined,
         );
         if (!locked) {
           result = { ok: false, error: BUSY_MESSAGE };
         } else {
+          await requireInternalRoot();
           let catalog: Record<string, unknown> & { assets: unknown[] };
           let catalogExists = true;
           let previousCatalog: Buffer | undefined;
@@ -386,6 +629,7 @@ export function createAssetLibrary(options: AssetLibraryOptions): AssetLibraryPo
           if (changed) {
             if (catalogExists && previousCatalog !== undefined) {
               try {
+                await requireInternalRoot();
                 await copyFile(catalogPath, backupPath, constants.COPYFILE_EXCL);
               } catch (error) {
                 if (!isAlreadyExists(error)) throw error;
@@ -393,24 +637,66 @@ export function createAssetLibrary(options: AssetLibraryOptions): AssetLibraryPo
             }
             const updatedCatalog = { ...catalog, counts: catalogCounts(assets), assets };
             temporaryPath = `${catalogPath}.${process.pid}.${randomUUID()}.tmp`;
+            await requireInternalRoot();
             await writeFile(temporaryPath, JSON.stringify(updatedCatalog, null, 2));
+            await requireInternalRoot();
+            if (binding !== undefined) await requireRootBinding(binding);
             await rename(temporaryPath, catalogPath);
             temporaryPath = undefined;
             catalogWritten = true;
+            if (binding !== undefined) {
+              await requireRootBinding(binding);
+              if (!hasEntry && registration.internal !== true) onNewEntry?.(binding);
+            }
             result = { ok: true };
           } else if (result === undefined) {
             result = { ok: true };
+          }
+          if (
+            result?.ok === true &&
+            registration.internal === true &&
+            onInternalReference !== undefined
+          ) {
+            await requireInternalRoot();
+            onInternalReference(binding!);
           }
         }
       } catch (error) {
         operationError = errorMessage(error);
       } finally {
-        if (temporaryPath !== undefined) await unlink(temporaryPath).catch(() => undefined);
-        if (locked && lockPath !== undefined && ownerToken !== undefined) {
+        const cleanupBinding =
+          binding === undefined
+            ? undefined
+            : {
+                directory: binding.directory,
+                dev: binding.dev,
+                ino: binding.ino,
+                birthtimeNs: binding.birthtimeNs,
+                ...(binding.parent === undefined ? {} : { parent: binding.parent }),
+              };
+        const sameRoot =
+          (onNewEntry === undefined && !internalBindingRequired) ||
+          (cleanupBinding !== undefined &&
+            (await requireRootBinding(cleanupBinding).then(() => true, () => false)));
+        if (
+          sameRoot &&
+          temporaryPath !== undefined &&
+          (!internalBindingRequired ||
+            (cleanupBinding !== undefined &&
+              (await requireRootBinding(cleanupBinding).then(() => true, () => false))))
+        ) {
+          await unlink(temporaryPath).catch(() => undefined);
+        }
+        if (sameRoot && locked && lockPath !== undefined && ownerToken !== undefined) {
           try {
             const lockContent = await readFile(lockPath, 'utf8');
             // A replacement lock may be empty or partial; only a full token proves ownership, so failed writes wait for 60-second stale cleanup.
-            if (lockContent === ownerToken) await unlink(lockPath);
+            if (lockContent === ownerToken) {
+              if (internalBindingRequired && cleanupBinding !== undefined) {
+                await requireRootBinding(cleanupBinding);
+              }
+              await unlink(lockPath);
+            }
           } catch (error) {
             if (!isNotFound(error)) cleanupError = errorMessage(error);
           }
@@ -427,7 +713,7 @@ export function createAssetLibrary(options: AssetLibraryOptions): AssetLibraryPo
         result ?? { ok: false, error: `The asset library could not be updated: ${BUSY_MESSAGE}` }
       );
     },
-    async removeEntry(id) {
+    async removeEntry(id, expectedRoot) {
       if (
         typeof id !== 'string' ||
         !LIBRARY_ENTRY_ID_PATTERN.test(id) ||
@@ -440,6 +726,19 @@ export function createAssetLibrary(options: AssetLibraryOptions): AssetLibraryPo
       }
 
       const directory = options.directory();
+      const expectedDirectory =
+        typeof expectedRoot === 'string' ? expectedRoot : expectedRoot?.directory;
+      const requireOriginalRoot = () => {
+        if (expectedDirectory !== undefined && options.directory() !== expectedDirectory) {
+          throw new Error(ASSET_LIBRARY_ROOT_CHANGED);
+        }
+      };
+      if (
+        expectedDirectory !== undefined &&
+        (expectedDirectory.length === 0 || directory !== expectedDirectory)
+      ) {
+        throw new Error(ASSET_LIBRARY_ROOT_CHANGED);
+      }
       const catalogPath = path.join(directory, 'catalog.json');
       const lockPath = `${catalogPath}.lock`;
       const ownerToken = createAssetCatalogLockToken();
@@ -447,8 +746,11 @@ export function createAssetLibrary(options: AssetLibraryOptions): AssetLibraryPo
       let temporaryPath: string | undefined;
       let removed = false;
       let cleanupError: unknown;
+      let binding: AssetLibraryRootBinding | undefined;
       try {
-        await mkdir(directory, { recursive: true });
+        if (expectedRoot === undefined) await mkdir(directory, { recursive: true });
+        binding = typeof expectedRoot === 'object' ? expectedRoot : await rootBinding(directory);
+        await requireRootBinding(binding);
         locked = await acquireLock(
           lockPath,
           lockWaitMs,
@@ -459,6 +761,8 @@ export function createAssetLibrary(options: AssetLibraryOptions): AssetLibraryPo
           options.writeOwnerToken ?? ((handle, token) => handle.writeFile(token)),
         );
         if (!locked) throw new Error(BUSY_MESSAGE);
+        requireOriginalRoot();
+        await requireRootBinding(binding);
 
         let catalog: Record<string, unknown> & { assets: unknown[] };
         try {
@@ -480,6 +784,8 @@ export function createAssetLibrary(options: AssetLibraryOptions): AssetLibraryPo
           }
         }
 
+        requireOriginalRoot();
+        await requireRootBinding(binding);
         const assets = catalog.assets.filter(
           (entry) =>
             !(
@@ -496,13 +802,20 @@ export function createAssetLibrary(options: AssetLibraryOptions): AssetLibraryPo
             temporaryPath,
             JSON.stringify({ ...catalog, assets, counts: catalogCounts(assets) }, null, 2),
           );
+          // Path-based rename cannot make the identity check atomic with publication.
+          requireOriginalRoot();
+          await requireRootBinding(binding);
           await (options.renameCatalogTemporaryFile ?? rename)(temporaryPath, catalogPath);
           temporaryPath = undefined;
           removed = true;
         }
       } finally {
-        if (temporaryPath !== undefined) await unlink(temporaryPath).catch(() => undefined);
-        if (locked) {
+        const sameRoot = binding !== undefined &&
+          (await requireRootBinding(binding).then(() => true, () => false));
+        if (sameRoot && temporaryPath !== undefined) {
+          await unlink(temporaryPath).catch(() => undefined);
+        }
+        if (sameRoot && locked) {
           try {
             if ((await readFile(lockPath, 'utf8')) === ownerToken) {
               await (options.unlinkLock ?? unlink)(lockPath);
@@ -513,29 +826,38 @@ export function createAssetLibrary(options: AssetLibraryOptions): AssetLibraryPo
         }
       }
       if (cleanupError !== undefined && !removed) throw cleanupError;
+      if (!removed) {
+        requireOriginalRoot();
+        if (binding !== undefined) await requireRootBinding(binding);
+      }
       return { removed };
     },
-    async removeInternalAsset(assetId) {
+    async removeInternalAsset(assetId, expectedRoot) {
+      if (expectedRoot === undefined) throw new Error(ASSET_LIBRARY_IDENTITY_UNAVAILABLE);
       let removed = false;
-      await updateCatalogAssets(options, (assets) => {
-        let found = false;
-        const updated = assets.flatMap((entry) => {
-          if (!isInternalEntry(entry) || !isRecord(entry)) return [entry];
-          const ids = Array.isArray(entry['internalAssetIds'])
-            ? entry['internalAssetIds'].filter(
-                (candidate): candidate is string => typeof candidate === 'string',
-              )
-            : [];
-          if (!ids.includes(assetId)) return [entry];
-          found = true;
-          const remainingIds = ids.filter((candidate) => candidate !== assetId);
-          return remainingIds.length === 0
-            ? []
-            : [{ ...entry, internal: true, internalAssetIds: remainingIds }];
-        });
-        removed = found;
-        return { assets: updated, changed: found };
-      });
+      await updateCatalogAssets(
+        options,
+        (assets) => {
+          let found = false;
+          const updated = assets.flatMap((entry) => {
+            if (!isInternalEntry(entry) || !isRecord(entry)) return [entry];
+            const ids = Array.isArray(entry['internalAssetIds'])
+              ? entry['internalAssetIds'].filter(
+                  (candidate): candidate is string => typeof candidate === 'string',
+                )
+              : [];
+            if (!ids.includes(assetId)) return [entry];
+            found = true;
+            const remainingIds = ids.filter((candidate) => candidate !== assetId);
+            return remainingIds.length === 0
+              ? []
+              : [{ ...entry, internal: true, internalAssetIds: remainingIds }];
+          });
+          removed = found;
+          return { assets: updated, changed: found };
+        },
+        expectedRoot,
+      );
       return { removed };
     },
     async removeInternalEntries() {
@@ -543,6 +865,172 @@ export function createAssetLibrary(options: AssetLibraryOptions): AssetLibraryPo
         const updated = assets.filter((entry) => !isInternalEntry(entry));
         return { assets: updated, changed: updated.length !== assets.length };
       });
+    },
+  };
+}
+
+async function readBoundedLibraryFile(
+  filePath: string,
+  max: number,
+  invalidMessage = 'Invalid library original.',
+): Promise<Uint8Array> {
+  const before = await lstat(filePath, { bigint: true });
+  if (!before.isFile() || before.isSymbolicLink() || before.size < 1n || before.size > BigInt(max))
+    throw new Error(invalidMessage);
+  const file = await open(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const opened = await file.stat({ bigint: true });
+    if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino || opened.size !== before.size)
+      throw new Error('Library source changed.');
+    const data = Buffer.alloc(Number(opened.size) + 1);
+    let offset = 0;
+    while (offset < data.length) {
+      const read = await file.read(data, offset, data.length - offset, offset);
+      if (!read.bytesRead) break;
+      offset += read.bytesRead;
+    }
+    const after = await file.stat({ bigint: true });
+    const named = await lstat(filePath, { bigint: true });
+    if (offset !== Number(opened.size) || !named.isFile() || named.isSymbolicLink() ||
+        after.dev !== opened.dev || after.ino !== opened.ino || after.size !== opened.size ||
+        named.dev !== opened.dev || named.ino !== opened.ino || named.size !== opened.size)
+      throw new Error('Library source changed.');
+    return data.subarray(0, offset);
+  } finally {
+    await file.close();
+  }
+}
+
+/** Read and parse a catalog only after enforcing its byte limit before allocation/parsing. */
+export async function readAssetLibraryCatalog(directory: string): Promise<unknown> {
+  const catalogPath = path.join(directory, 'catalog.json');
+  const bytes = await readBoundedLibraryFile(
+    catalogPath,
+    8 * 1024 * 1024,
+    'Invalid asset library catalog.',
+  );
+  try {
+    return JSON.parse(Buffer.from(bytes).toString('utf8')) as unknown;
+  } catch {
+    throw new Error('Invalid asset library catalog.');
+  }
+}
+
+/** Read only a catalog-declared content-addressed original from a witnessed root. */
+export async function readVerifiedAssetLibraryOriginal(binding: AssetLibraryRootBinding, id: string): Promise<{
+  data: Uint8Array;
+  sha256: string;
+  kind: 'image' | 'audio' | 'video';
+  mimeType: string;
+  displayName: string;
+}> {
+  const match = /^joylib-([a-f0-9]{64})$/u.exec(id);
+  if (!binding || !match || binding.isValid?.() !== true) throw new Error(ASSET_LIBRARY_ROOT_CHANGED);
+  await requireRootBinding(binding);
+  const root = await realpath(binding.directory);
+  const catalog = await readAssetLibraryCatalog(root) as { assets?: unknown };
+  if (!Array.isArray(catalog.assets)) throw new Error('Invalid library catalog.');
+  const matches = catalog.assets.filter((entry) => isRecord(entry) && entry['id'] === id && !isInternalEntry(entry));
+  if (matches.length !== 1 || !isRecord(matches[0])) throw new Error('Library entry is unavailable.');
+  const entry = matches[0];
+  const kind = entry['kind'];
+  if ((kind !== 'image' && kind !== 'audio' && kind !== 'video') || entry['sha256'] !== match[1] ||
+      !Number.isSafeInteger(entry['bytes']) || Number(entry['bytes']) < 1 || Number(entry['bytes']) > 32 * 1024 * 1024)
+    throw new Error('Invalid library entry.');
+  const folder = kind === 'image' ? 'images' : kind;
+  const parent = path.join(root, folder);
+  const parentInfo = await lstat(parent, { bigint: true });
+  if (!parentInfo.isDirectory() || parentInfo.isSymbolicLink() || await realpath(parent) !== parent)
+    throw new Error('Invalid library folder.');
+  const data = await readBoundedLibraryFile(path.join(parent, id), 32 * 1024 * 1024);
+  const parentAfter = await lstat(parent, { bigint: true });
+  if (!parentAfter.isDirectory() || parentAfter.isSymbolicLink() || parentAfter.dev !== parentInfo.dev ||
+      parentAfter.ino !== parentInfo.ino || data.byteLength !== entry['bytes'] ||
+      createHash('sha256').update(data).digest('hex') !== match[1])
+    throw new Error('Library original changed.');
+  await requireRootBinding(binding);
+  const descriptor = isRecord(entry['descriptor']) ? entry['descriptor'] : {};
+  const mime = descriptor['mimeType'];
+  if (typeof mime !== 'string' || !/^[a-z]+\/[a-z0-9.+-]+$/iu.test(mime) || !mime.toLowerCase().startsWith(`${kind}/`))
+    throw new Error('Invalid library media type.');
+  return {
+    data: new Uint8Array(data),
+    sha256: match[1]!,
+    kind,
+    mimeType: mime,
+    displayName: typeof entry['displayName'] === 'string' ? entry['displayName'].slice(0, 255) : id,
+  };
+}
+
+/** Main-process-only source capability; its path must never be sent to the renderer. */
+export interface LibraryFolderSource {
+  readonly sourcePath: string;
+  readonly id: string;
+  readonly sha256: string;
+  readonly bytes: number;
+  readonly kind: 'image' | 'audio' | 'video';
+  readonly mimeType: string;
+  readonly displayName: string;
+  valid(): Promise<boolean>;
+}
+
+export async function resolveLibraryFolderSource(
+  binding: AssetLibraryRootBinding,
+  id: string,
+): Promise<LibraryFolderSource> {
+  const match = /^joylib-([a-f0-9]{64})$/u.exec(id);
+  if (!match || binding.isValid?.() !== true) throw new Error(ASSET_LIBRARY_ROOT_CHANGED);
+  await requireRootBinding(binding);
+  const root = await realpath(binding.directory);
+  const catalog = await readAssetLibraryCatalog(root) as { assets?: unknown };
+  if (!Array.isArray(catalog.assets)) throw new Error('Invalid library catalog.');
+  const matches = catalog.assets.filter((entry) => isRecord(entry) && entry['id'] === id && !isInternalEntry(entry));
+  if (matches.length !== 1 || !isRecord(matches[0])) throw new Error('Library entry is unavailable.');
+  const entry = matches[0];
+  const kind = entry['kind'];
+  const descriptor = isRecord(entry['descriptor']) ? entry['descriptor'] : {};
+  const mimeType = descriptor['mimeType'];
+  if ((kind !== 'image' && kind !== 'audio' && kind !== 'video') || entry['sha256'] !== match[1] ||
+      !Number.isSafeInteger(entry['bytes']) || Number(entry['bytes']) < 1 || Number(entry['bytes']) > 5 * 1024 ** 3 ||
+      typeof mimeType !== 'string' || !/^[a-z]+\/[a-z0-9.+-]+$/iu.test(mimeType) || !mimeType.toLowerCase().startsWith(`${kind}/`))
+    throw new Error('Invalid library entry.');
+  const parent = path.join(root, kind === 'image' ? 'images' : kind);
+  const parentInfo = await lstat(parent, { bigint: true });
+  if (!parentInfo.isDirectory() || parentInfo.isSymbolicLink() || await realpath(parent) !== parent)
+    throw new Error('Invalid library folder.');
+  const sourcePath = path.join(parent, id);
+  const sourceInfo = await lstat(sourcePath, { bigint: true });
+  if (!sourceInfo.isFile() || sourceInfo.isSymbolicLink() || sourceInfo.size !== BigInt(Number(entry['bytes'])))
+    throw new Error('Library original changed.');
+  await requireRootBinding(binding);
+  const displayName = typeof entry['displayName'] === 'string' ? path.basename(entry['displayName']).slice(0, 255) : id;
+  return {
+    sourcePath,
+    id,
+    sha256: match[1]!,
+    bytes: Number(entry['bytes']),
+    kind,
+    mimeType,
+    displayName,
+    async valid() {
+      try {
+        await requireRootBinding(binding);
+        const [currentParent, currentFile, latest] = await Promise.all([
+          lstat(parent, { bigint: true }),
+          lstat(sourcePath, { bigint: true }),
+          resolveLibraryFolderSource(binding, id),
+        ]);
+        return latest.sha256 === match[1] && latest.bytes === Number(entry['bytes']) &&
+          latest.kind === kind && latest.mimeType === mimeType && latest.displayName === displayName &&
+          binding.isValid?.() === true && currentParent.isDirectory() && !currentParent.isSymbolicLink() &&
+          currentParent.dev === parentInfo.dev && currentParent.ino === parentInfo.ino &&
+          await realpath(parent) === parent && currentFile.isFile() && !currentFile.isSymbolicLink() &&
+          currentFile.dev === sourceInfo.dev && currentFile.ino === sourceInfo.ino &&
+          currentFile.size === sourceInfo.size && currentFile.mtimeNs === sourceInfo.mtimeNs &&
+          currentFile.ctimeNs === sourceInfo.ctimeNs;
+      } catch {
+        return false;
+      }
     },
   };
 }

@@ -10,6 +10,8 @@ export type AppMenuActionId =
   | 'file.projects'
   | 'file.projectImport'
   | 'file.projectExport'
+  | 'file.applyCliEditPlan'
+  | 'file.savedProjectTitle'
   | 'file.export'
   | 'edit.undo'
   | 'edit.redo'
@@ -85,6 +87,8 @@ export const APP_MENU_GROUPS: readonly AppMenuGroup[] = [
       { id: 'file.projects', label: 'Projects Library…', separatorAfter: true },
       { id: 'file.projectImport', label: 'Import Editable Project…' },
       { id: 'file.projectExport', label: 'Export Editable Project…', separatorAfter: true },
+      { id: 'file.applyCliEditPlan', label: 'Apply CLI edit plan…' },
+      { id: 'file.savedProjectTitle', label: 'Saved project title…' },
       { id: 'file.export', label: 'Export', separatorAfter: true },
     ],
   },

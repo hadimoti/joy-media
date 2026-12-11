@@ -7,7 +7,8 @@
 
 /** A host that is never a public endpoint: local names, private and link-local addresses, and cloud metadata. */
 export function isPrivateOrInternalHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[/, '').replace(/\]$/, '');
+  // DNS absolute names end in a root dot; classify them like their relative spelling.
+  const host = hostname.toLowerCase().replace(/^\[/, '').replace(/\]$/, '').replace(/\.$/, '');
   if (host === 'localhost' || host.endsWith('.localhost')) return true;
   if (host === 'metadata' || host === 'metadata.google.internal') return true;
   if (host.endsWith('.internal') || host.endsWith('.local')) return true;

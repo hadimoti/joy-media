@@ -22,9 +22,11 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
   buildNodeLibrary,
+  executeCanvasWorkflow,
   parseWorkflowJson,
   renderRunDashboardText,
   runWorkflowHeadless,
+  validateCanvasWorkflowBoard,
 } from '../dist/index.js';
 
 function usage() {
@@ -33,6 +35,11 @@ function usage() {
     '       joy-workflow run <workflow.json> --inputs <inputs.json> --out <dir> ' +
       '[--resume <checkpoint.json>] [--human-inputs <responses.json>] ' +
       '[--run-id <id>] [--project-revision <rev>] [--reuse-nondeterministic]',
+  );
+  console.error('       joy-workflow canvas-validate <canvas-board.json>');
+  console.error(
+    '       joy-workflow canvas-run <canvas-board.json> [--out <dir>] ' +
+      '[--run-id <id>] [--project-revision <rev>] [--allow-stale]',
   );
   console.error('       joy-workflow dashboard <dashboard.json>');
   process.exit(2);
@@ -48,6 +55,8 @@ function parseFlags(args) {
     const arg = args[i];
     if (arg === '--reuse-nondeterministic') {
       flags.reuseNondeterministic = true;
+    } else if (arg === '--allow-stale') {
+      flags.allowStale = true;
     } else if (arg.startsWith('--')) {
       flags[arg.slice(2)] = args[i + 1];
       i += 1;
@@ -76,6 +85,68 @@ if (command === 'validate') {
 if (command === 'dashboard') {
   console.log(renderRunDashboardText(readJsonFile(target)));
   process.exit(0);
+}
+
+if (command === 'canvas-validate') {
+  try {
+    const board = readJsonFile(target);
+    const { order } = validateCanvasWorkflowBoard(board);
+    console.log(JSON.stringify({ ok: true, boardId: board.id, order }, null, 2));
+    process.exit(0);
+  } catch (error) {
+    console.error(
+      JSON.stringify(
+        {
+          ok: false,
+          code: error?.code ?? 'canvas/invalid-board',
+          message: error instanceof Error ? error.message : String(error),
+        },
+        null,
+        2,
+      ),
+    );
+    process.exit(1);
+  }
+}
+
+if (command === 'canvas-run') {
+  const flags = parseFlags(rest);
+  try {
+    const board = readJsonFile(target);
+    const result = executeCanvasWorkflow({
+      board,
+      runId: flags['run-id'] ?? `canvas-run-${Date.now().toString(36)}`,
+      projectRevision: flags['project-revision'] ?? 'rev-0',
+      failOnStale: flags.allowStale !== true,
+    });
+    if (flags.out !== undefined) {
+      const outDir = resolve(flags.out);
+      mkdirSync(outDir, { recursive: true });
+      writeFileSync(
+        join(outDir, 'canvas-receipt.json'),
+        `${JSON.stringify(result.receipt, null, 2)}\n`,
+      );
+      writeFileSync(
+        join(outDir, 'checkpoint.json'),
+        `${JSON.stringify(result.checkpoint, null, 2)}\n`,
+      );
+    }
+    console.log(JSON.stringify({ ok: true, receipt: result.receipt }, null, 2));
+    process.exit(0);
+  } catch (error) {
+    console.error(
+      JSON.stringify(
+        {
+          ok: false,
+          code: error?.code ?? 'canvas/execution-failed',
+          message: error instanceof Error ? error.message : String(error),
+        },
+        null,
+        2,
+      ),
+    );
+    process.exit(1);
+  }
 }
 
 if (command !== 'run') {

@@ -468,6 +468,15 @@ describe('export history', () => {
     expect(loadProjectExportHistory(storage, 'project-a').map(({ id }) => id)).toEqual(['valid']);
   });
 
+  it('drops a null range row without losing other valid history', () => {
+    const storage = memoryStorage();
+    const valid = projectEntry('project-a', 'valid', 'failed');
+    storage.setItem(PROJECT_EXPORT_HISTORY_KEY, JSON.stringify({ version: 2, legacy: [], entries: [
+      valid, { ...projectEntry('project-a', 'bad', 'failed'), manifest: { ...valid.manifest, sourceRange: null } },
+    ] }));
+    expect(loadProjectExportHistory(storage, 'project-a').map(({ id }) => id)).toEqual(['valid']);
+  });
+
   it('drops an unsafe persisted final-verification receipt instead of trusting arbitrary data', () => {
     const storage = memoryStorage();
     storage.setItem(

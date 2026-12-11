@@ -26,7 +26,10 @@ import type {
 
 /** The shape `preload.cjs` actually installs on `window.joyDesktop`. */
 export interface DesktopJoyBridge {
+  claimFreshAgentPolicy?(): boolean;
   profileSettings?(request: ProfileSettingsBridgeRequest): ProfileSettingsSnapshot;
+  beginVoiceoverMicrophoneAccess?(): string;
+  endVoiceoverMicrophoneAccess?(id: string): void;
   readonly channels: readonly string[];
   invoke(channel: string, payload?: unknown): Promise<unknown>;
   importDroppedFiles?(files: readonly File[]): Promise<DesktopDroppedFileBatch>;
@@ -42,9 +45,23 @@ export interface DesktopDroppedFileTicket {
   readonly sourceIndex: number;
 }
 
+export interface DesktopDroppedRejectedItem {
+  readonly displayName: string;
+  readonly reason:
+    | 'unsupported-type'
+    | 'empty-file'
+    | 'too-large'
+    | 'directory'
+    | 'unsafe-path'
+    | 'unreadable'
+    | 'invalid-input';
+  readonly message: string;
+}
+
 export interface DesktopDroppedFileBatch {
   readonly tickets: readonly DesktopDroppedFileTicket[];
   readonly skippedMessage?: string;
+  readonly rejectedItems?: readonly DesktopDroppedRejectedItem[];
   readonly folderDepth: 1;
   readonly folderCount: number;
 }
@@ -149,6 +166,8 @@ export interface DesktopProviderProfile {
   readonly cachedModels?: readonly string[] | undefined;
   readonly createdAt: string;
   readonly updatedAt: string;
+  /** Current main-process eligibility state; omitted only for older profile responses. */
+  readonly state?: 'active' | 'disabled-legacy' | 'credential-unavailable';
   /** False until the saved key is confirmed for this endpoint. Such a profile asks for its key again. */
   /** Main-process metadata for a bound xAI sign-in. API-key profiles have no expiration here. */
   readonly xaiAuthorizationExpiresAt?: number | undefined;
@@ -406,10 +425,16 @@ export interface DesktopAssetLibrarySettings {
   readonly counts: DesktopAssetLibraryCounts;
   /** Absent on builds that cannot tell, which is treated as "unknown". */
   readonly driveType?: DesktopAssetLibraryDriveType;
+  readonly additionalDirectories?: readonly string[];
 }
 
 export interface DesktopAssetCatalog {
   readonly version: number;
+  /** Root captured by the desktop at the same time as the catalog read. */
+  readonly libraryRoot?: string;
+  /** Opaque main-process witness authorizing deletion against that catalog root. */
+  readonly libraryWitness?: string;
+  readonly libraryIdentityError?: string;
   readonly generatedAt?: string;
   readonly counts: {
     readonly total: number;
@@ -460,8 +485,20 @@ export async function resetDesktopAssetLibraryDirectory(): Promise<DesktopAssetL
 /**
  * Loads the local catalog.json from the configured local asset library folder.
  */
-export async function getDesktopAssetLibraryCatalog(): Promise<DesktopAssetCatalog> {
-  return (await requireBridge().invoke('desktop.asset-library.get-catalog')) as DesktopAssetCatalog;
+export async function getDesktopAssetLibraryCatalog(directory?: string): Promise<DesktopAssetCatalog> {
+  const bridge = requireBridge();
+  const result = directory === undefined
+    ? bridge.invoke('desktop.asset-library.get-catalog')
+    : bridge.invoke('desktop.asset-library.get-catalog', { directory });
+  return (await result) as DesktopAssetCatalog;
+}
+
+export async function addDesktopAssetLibraryDirectory(): Promise<DesktopAssetLibrarySettings | null> {
+  return (await requireBridge().invoke('desktop.asset-library.add-directory')) as DesktopAssetLibrarySettings | null;
+}
+
+export async function removeDesktopAssetLibraryDirectory(directory: string): Promise<DesktopAssetLibrarySettings> {
+  return (await requireBridge().invoke('desktop.asset-library.remove-directory', { directory })) as DesktopAssetLibrarySettings;
 }
 
 /** Stores a checksum-bound WAV project reference without changing the shared library catalog. */
@@ -509,4 +546,34 @@ function decodeSegment(segment: string): string {
   } catch {
     return segment;
   }
+}
+
+/** Materialize a selected catalog item only after matching its exact root-bound original. */
+export async function readDesktopLibraryOriginal(witness: string, asset: {
+  readonly id: string;
+  readonly kind: string;
+  readonly sha256?: string | undefined;
+  readonly bytes?: number | undefined;
+  readonly displayName: string;
+  readonly descriptor: { readonly mimeType: string };
+}): Promise<File> {
+  const fail = () => new Error('The library original is unavailable or changed.');
+  const bridge = requireBridge();
+  if (window.location.origin !== 'joy-media-app://renderer' ||
+      !bridge.channels.includes('desktop.asset-library.read-original') ||
+      typeof witness !== 'string' || witness.length < 1 ||
+      !/^joylib-[a-f0-9]{64}$/u.test(asset.id) ||
+      asset.sha256 !== asset.id.slice('joylib-'.length) || !Number.isSafeInteger(asset.bytes) ||
+      Number(asset.bytes) < 1 || Number(asset.bytes) > 32 * 1024 * 1024) throw fail();
+  const reply = await bridge.invoke('desktop.asset-library.read-original', { witness, assetId: asset.id });
+  if (!reply || typeof reply !== 'object' || Array.isArray(reply)) throw fail();
+  const value = reply as Record<string, unknown>;
+  if (!(value.data instanceof Uint8Array) || value.data.byteLength !== asset.bytes ||
+      value.sha256 !== asset.sha256 || value.kind !== asset.kind ||
+      value.mimeType !== asset.descriptor.mimeType) throw fail();
+  const copy = new Uint8Array(value.data);
+  const actual = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', copy.buffer)),
+    (byte) => byte.toString(16).padStart(2, '0')).join('');
+  if (actual !== asset.sha256) throw fail();
+  return new File([copy], asset.displayName, { type: asset.descriptor.mimeType });
 }

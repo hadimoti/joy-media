@@ -51,6 +51,8 @@ import type { ExportAudioClipSources } from './export-missing-media.js';
 export interface MissingMediaSession {
   readonly visualProject: JoyProjectV1;
   readonly timelineProject: SpikeProject;
+  /** Present on the live editor; recovery-only snapshots need no timeline cache. */
+  readonly timelineMediaCacheScope?: { invalidateAsset(assetId: string): void };
   /** The undo and redo history, so the host can tell whether an edit can still be undone or redone. */
   readonly historyEntries: readonly { readonly sequence: number }[];
   /** Sequence of the newest applied history entry (0 when there is none). */
@@ -255,7 +257,7 @@ export function createMissingMediaHost(
      */
     readonly catalogSnapshot?: () => Promise<ReadonlyMap<string, IntegrityClaim> | undefined>;
     readonly catalogWaitMs?: number;
-    /** Invalidate playback sources only after a successful exact restore. */
+    /** Invalidate playback sources when a restore may have changed the original. */
     readonly onExactRelink?: () => void;
     readonly restoreNative?: (
       entry: MissingMediaEntry,
@@ -685,6 +687,10 @@ export function createMissingMediaHost(
     list,
 
     async relink(entry, file, controls) {
+      const refreshRestoredSource = () => {
+        options.onExactRelink?.();
+        session.timelineMediaCacheScope?.invalidateAsset(entry.assetId);
+      };
       if (controls?.signal?.aborted) return { ok:false, reason:'cancelled' };
       // A row listed before the project changed is refused before anything is read or written.
       if (!isEntryCurrent(entry)) return { ok: false, reason: 'stale-entry' };
@@ -701,10 +707,13 @@ export function createMissingMediaHost(
         const result = await restoreFolderMedia(session.visualProject.id, entry.assetId,
           entry.folderExactRestoreRevision, file, stillWanted, recordedIntegrity(entry.record)?.sha256, controls);
         if (result === 'stale' || result==='cancelled') return { ok: false, reason: result };
-        if (result === 'unconfirmed') return { ok: false, reason: 'folder-restore-unconfirmed' };
+        if (result === 'unconfirmed') {
+          refreshRestoredSource();
+          return { ok: false, reason: 'folder-restore-unconfirmed' };
+        }
         if (result !== 'restored' && result !== 'restored-cleanup-pending') return { ok: false, reason: 'folder-recovery-unavailable' };
+        refreshRestoredSource();
         if (!fence()) return { ok: false, reason: 'stale-kept' };
-        options.onExactRelink?.();
         return result==='restored-cleanup-pending'?{ok:true,cleanupWarning:true}:{ok:true};
       }
       if (options.restoreNative !== undefined) {
@@ -720,8 +729,11 @@ export function createMissingMediaHost(
         try {
           native = await options.restoreNative(entry, file, stillWanted);
         } catch {
+          refreshRestoredSource();
           return { ok: false, reason: 'write-failed' };
         }
+        // A failed or lost native response can leave publication unconfirmed.
+        refreshRestoredSource();
         if (!native.ok) return native.reason==='stale'&&controls?.signal?.aborted?{ok:false,reason:'cancelled'}:native;
         if (!stillWanted()) return { ok: false, reason: 'stale-kept' };
       }
@@ -732,7 +744,8 @@ export function createMissingMediaHost(
         return { ok: false, reason: 'write-failed' };
       }
       const verdict = await relinkMissingMedia(store, entry.record, file, { stillWanted });
-      if (verdict.ok && stillWanted()) options.onExactRelink?.();
+      if (verdict.ok || verdict.reason === 'write-failed' || verdict.reason === 'read-failed')
+        refreshRestoredSource();
       if (!verdict.ok || stillWanted()) return !verdict.ok&&verdict.reason==='stale'&&controls?.signal?.aborted?{ok:false,reason:'cancelled'}:verdict;
       // The project changed after the cache committed the write under its lock and released it.
       // The file is kept: removing the id now could delete a later writer's bytes.

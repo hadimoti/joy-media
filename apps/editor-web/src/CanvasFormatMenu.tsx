@@ -14,6 +14,9 @@ import type { PopupControl } from './popup-manager.js';
 export const CANVAS_FORMAT_POPOVER_ID = 'canvas-format-popover';
 const CANVAS_HEADING_ID = 'canvas-format-heading-canvas';
 const PRESET_HEADING_ID = 'canvas-format-heading-preset';
+const EXPORT_OPTIONS_HEADING_ID = 'canvas-format-heading-export-options';
+
+type ExportVideoFormat = 'h264' | 'hevc' | 'vp9';
 
 export interface CanvasFormatPopoverProps {
   /** The `canvas-format` popup. Escape, an outside click and a choice close it. */
@@ -24,6 +27,20 @@ export interface CanvasFormatPopoverProps {
   readonly presetId: ExportPresetId;
   readonly onApplyCanvas: (width: number, height: number, label: string) => void;
   readonly onApplyPreset: (presetId: ExportPresetId) => void;
+  readonly exportOptions?: {
+    readonly exporting: boolean;
+    readonly normalizeAudio: boolean;
+    readonly videoFormat: ExportVideoFormat;
+    readonly codecVerifierAvailable: Readonly<Record<'hevc' | 'vp9', boolean>>;
+    readonly onNormalizeAudioChange: (value: boolean) => void;
+    readonly onVideoFormatChange: (value: ExportVideoFormat) => void;
+    readonly frameRateChoice?: 'preset' | 'project' | 'ntsc';
+    readonly onFrameRateChoiceChange?: (value: 'preset' | 'project' | 'ntsc') => void;
+    readonly markedRange?: boolean;
+    readonly onMarkedRangeChange?: (value: boolean) => void;
+    readonly selectedRanges?: boolean;
+    readonly onSelectedRangesChange?: (value: boolean) => void;
+  };
 }
 
 /**
@@ -38,6 +55,7 @@ export function CanvasFormatPopover({
   presetId,
   onApplyCanvas,
   onApplyPreset,
+  exportOptions,
 }: CanvasFormatPopoverProps) {
   const readout = canvasFormatReadout({ width, height }, presetId);
   const currentShape = canvasShapeForSize(width, height);
@@ -109,6 +127,63 @@ export function CanvasFormatPopover({
           <CloseIcon />
         </button>
       </div>
+
+      {exportOptions !== undefined && (
+        <section className="canvas-format-section canvas-export-options" aria-labelledby={EXPORT_OPTIONS_HEADING_ID}>
+          <h3 id={EXPORT_OPTIONS_HEADING_ID}>Export options</h3>
+          <p>Applies to the next new export. Retries keep their original settings.</p>
+          {exportOptions.markedRange !== undefined && exportOptions.onMarkedRangeChange !== undefined && (
+            <label className="canvas-export-normalize">
+              <input type="checkbox" checked={exportOptions.markedRange} disabled={exportOptions.exporting}
+                onChange={(event) => exportOptions.onMarkedRangeChange?.(event.currentTarget.checked)} />
+              <span>Export Monitor In/Out range</span>
+            </label>
+          )}
+          {exportOptions.selectedRanges !== undefined && exportOptions.onSelectedRangesChange !== undefined && (
+            <label className="canvas-export-normalize">
+              <input type="checkbox" checked={exportOptions.selectedRanges} disabled={exportOptions.exporting}
+                onChange={(event) => exportOptions.onSelectedRangesChange?.(event.currentTarget.checked)} />
+              <span>Export selected root clip ranges</span>
+            </label>
+          )}
+          {exportOptions.frameRateChoice !== undefined && exportOptions.onFrameRateChoiceChange !== undefined && (
+            <label className="canvas-export-codec">
+              <span>Frame rate</span>
+              <select value={exportOptions.frameRateChoice} disabled={exportOptions.exporting} onChange={(event) => {
+                const value = event.currentTarget.value;
+                if (value === 'preset' || value === 'project' || value === 'ntsc') exportOptions.onFrameRateChoiceChange?.(value);
+              }}>
+                <option value="preset">Preset frame rate</option>
+                <option value="project">Project frame rate</option>
+                <option value="ntsc">29.97 fps (30000/1001)</option>
+              </select>
+            </label>
+          )}
+          <label className="canvas-export-codec">
+            <span>Video codec</span>
+            <select value={exportOptions.videoFormat} disabled={exportOptions.exporting}
+              aria-describedby="canvas-export-codec-help"
+              onChange={(event) => {
+                const value = event.currentTarget.value;
+                if (value === 'h264' || value === 'hevc' || value === 'vp9')
+                  exportOptions.onVideoFormatChange(value);
+              }}>
+              <option value="h264">H.264 MP4</option>
+              <option value="hevc" disabled={!exportOptions.codecVerifierAvailable.hevc}>HEVC MP4</option>
+              <option value="vp9" disabled={!exportOptions.codecVerifierAvailable.vp9}>VP9 MP4</option>
+            </select>
+          </label>
+          <p id="canvas-export-codec-help">Unavailable codecs cannot be verified on this device at this size.</p>
+          {exportOptions.videoFormat !== 'h264' && !exportOptions.codecVerifierAvailable[exportOptions.videoFormat] && (
+            <p role="status">{exportOptions.videoFormat.toUpperCase()} verification is unavailable or still being checked for this size.</p>
+          )}
+          <label className="canvas-export-normalize">
+            <input type="checkbox" checked={exportOptions.normalizeAudio} disabled={exportOptions.exporting}
+              onChange={(event) => exportOptions.onNormalizeAudioChange(event.currentTarget.checked)} />
+            <span>Normalize audio (−23 LUFS target)</span>
+          </label>
+        </section>
+      )}
 
       <section className="canvas-format-section" aria-labelledby={CANVAS_HEADING_ID}>
         <h3 id={CANVAS_HEADING_ID}>Canvas</h3>

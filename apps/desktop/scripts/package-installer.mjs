@@ -11,6 +11,7 @@ import {
   validateCliSbom,
   assertStagedFiles,
 } from './host-inventory.mjs';
+import { validateWindowsInstallPayload } from './isolated-install-lifecycle.mjs';
 
 const preserveBuildOutputs = process.env.JOY_MEDIA_PRESERVE_BUILD_OUTPUTS === '1';
 
@@ -370,6 +371,12 @@ await writeFile(
   `${JSON.stringify(hostMetadata, null, 2)}\n`,
   'utf8',
 );
+const validatedInstallerPayload = validateWindowsInstallPayload(standaloneDir);
+if (validatedInstallerPayload.version !== version) {
+  throw new Error(
+    `Installer payload version ${validatedInstallerPayload.version} does not match ${version}`,
+  );
+}
 // 4. Create Distributable Releases Directory and Package
 console.log('4. Creating distributable zip release...');
 await prepareBuildOutputDirectory(releasesDir, preserveBuildOutputs);

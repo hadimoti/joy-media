@@ -131,6 +131,32 @@ describe('speech job contracts', () => {
     ).toBeUndefined();
   });
 
+  it('does not promote an asserted source digest from a runner result', () => {
+    const digest = 'a'.repeat(64);
+    const parsed = parseSpeechTranscript({
+      language: 'en-US',
+      words: [],
+      speakers: [],
+      sourceSha256: digest,
+      provenance: {
+        providerId: 'local',
+        modelId: 'faster-whisper-large-v3-turbo',
+        createdAt: '2026-11-22T10:00:00.000Z',
+        sourceSha256: digest,
+      },
+    });
+    expect(parsed).toEqual({
+      language: 'en-US',
+      words: [],
+      speakers: [],
+      provenance: {
+        providerId: 'local',
+        modelId: 'faster-whisper-large-v3-turbo',
+        createdAt: '2026-11-22T10:00:00.000Z',
+      },
+    });
+  });
+
   it('rejects unordered, overlapping, zero-length and out-of-range timings', () => {
     const word = (startUs: number, endUs: number, extra: Record<string, unknown> = {}) => ({
       text: 'word',

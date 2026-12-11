@@ -5,6 +5,7 @@ import { basename, dirname, extname, join, resolve } from 'node:path';
 import {
   parseSrt,
   parseWebVtt,
+  formatAss,
   formatSrt,
   formatWebVtt,
   segmentDisplayText,
@@ -64,12 +65,12 @@ export async function handleCaptionCommand(args: string[], flags: CliFlags): Pro
       clip === undefined ||
       !ID.test(clip) ||
       requestedOutput === undefined ||
-      (extension !== '.srt' && extension !== '.vtt') ||
+      (extension !== '.srt' && extension !== '.vtt' && extension !== '.ass') ||
       flags.replace ||
       flags.apply
     ) {
       throw usageFailure(
-        'Use caption export --project <id> --clip <id> --output <file.srt|file.vtt>.',
+        'Use caption export --project <id> --clip <id> --output <file.srt|file.vtt|file.ass>.',
       );
     }
 
@@ -167,11 +168,25 @@ export async function handleCaptionCommand(args: string[], flags: CliFlags): Pro
         'CAPTION_EXPORT_TIMING_INVALID',
         'A caption cue cannot be represented at subtitle millisecond precision.',
       );
-    const format = extension === '.srt' ? 'srt' : 'vtt';
-    const bytes = Buffer.from(
-      format === 'srt' ? formatSrt(exportDocument) : formatWebVtt(exportDocument),
-      'utf8',
-    );
+    const format = extension === '.srt' ? 'srt' : extension === '.vtt' ? 'vtt' : 'ass';
+    let formattedText: string;
+    try {
+      formattedText =
+        format === 'srt'
+          ? formatSrt(exportDocument)
+          : format === 'vtt'
+            ? formatWebVtt(exportDocument)
+            : formatAss(exportDocument);
+    } catch (error) {
+      if (format !== 'ass') throw error;
+      throw new CommandFailure(
+        'CAPTION_EXPORT_ASS_UNREPRESENTABLE',
+        error instanceof Error
+          ? error.message
+          : 'The saved captions cannot be represented in ASS format.',
+      );
+    }
+    const bytes = Buffer.from(formattedText, 'utf8');
     if (bytes.length > MAX_EXPORT_BYTES)
       throw new CommandFailure(
         'CAPTION_EXPORT_LIMIT',

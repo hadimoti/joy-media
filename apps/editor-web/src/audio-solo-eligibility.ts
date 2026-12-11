@@ -65,6 +65,21 @@ export function audioConfigForOccurrence<T extends AudioClipSoloConfig>(
   return { ...config, mute: true, solo: false };
 }
 
+/** Keep track mute separate from an authored clip mute when resolving export automation. */
+export function createExportOccurrenceAudioConfigs() {
+  const trackMuted = new WeakSet<object>();
+  return {
+    forOccurrence<T extends AudioClipSoloConfig>(occurrence: AudioSoloOccurrence, config: T) {
+      const result = audioConfigForOccurrence(occurrence, config);
+      if (occurrence.isTrackMuted === true) trackMuted.add(result);
+      return result;
+    },
+    applyAutomation<T extends AudioClipSoloConfig>(fallback: object, evaluated: T): T {
+      return trackMuted.has(fallback) ? { ...evaluated, mute: true } : evaluated;
+    },
+  };
+}
+
 export function clipAudioAudibleBySolo(
   hasSolo: boolean,
   config: { readonly solo?: boolean } | undefined,

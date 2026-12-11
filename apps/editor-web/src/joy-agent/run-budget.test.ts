@@ -1,9 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_JOY_AGENT_RUN_BUDGET,
+  JoyAgentRunBudgetExhaustedError,
+  computeEffectiveStageDeadlineMs,
   consumeJoyAgentRunBudget,
+  createJoyAgentRunBudgetLedger,
   createJoyAgentRunBudgetState,
+  isJoyAgentRunFenceValid,
   parseJoyAgentRunBudget,
+  remainingJoyAgentRunBudgetMs,
+  reserveJoyAgentRunBudgetToolSlots,
 } from './run-budget.js';
 
 describe('JOY Agent run budget', () => {
@@ -384,5 +390,77 @@ describe('JOY Agent run budget', () => {
     expect(() => consumeJoyAgentRunBudget(forged, { kind: 'check', atMs: 501 })).toThrow(
       'JOY_AGENT_INVALID_RUN_BUDGET',
     );
+  });
+
+  it('reserves batch/parallel tool slots atomically pre-dispatch and propagates min(stageLimit, remaining)', () => {
+    const budget = parseJoyAgentRunBudget({
+      version: 1,
+      maxToolSteps: 3,
+      maxOutputBytes: 1024,
+      maxWallTimeMs: 10_000,
+      maxRepairAttempts: 1,
+    });
+    let clock = 1_000;
+    const ledger = createJoyAgentRunBudgetLedger(budget, 1_000, () => clock);
+
+    const first = ledger.reserveToolSlots(2, 20_000);
+    expect(first).toEqual({ remainingMs: 10_000, stageDeadlineMs: 10_000 });
+
+    clock = 4_000;
+    expect(remainingJoyAgentRunBudgetMs(ledger.state, clock)).toBe(7_000);
+    expect(computeEffectiveStageDeadlineMs(ledger.state, 20_000, clock)).toBe(7_000);
+    expect(computeEffectiveStageDeadlineMs(ledger.state, 2_000, clock)).toBe(2_000);
+
+    // Parallel batch requesting 2 more slots (when only 1 remains) must fail pre-dispatch cleanly.
+    let capturedErr: unknown;
+    try {
+      ledger.reserveToolSlots(2, 5_000);
+    } catch (error) {
+      capturedErr = error;
+    }
+    expect(capturedErr).toBeInstanceOf(JoyAgentRunBudgetExhaustedError);
+    expect((capturedErr as JoyAgentRunBudgetExhaustedError).code).toBe('TOOL_CALL_LIMIT_EXCEEDED');
+    expect(() => ledger.reserveToolSlots(2, 5_000)).toThrow('BUDGET_EXHAUSTED');
+
+    clock = 11_000;
+    const ledger2 = createJoyAgentRunBudgetLedger(budget, 1_000, () => clock);
+    expect(() => ledger2.reserveToolSlots(1, 5_000)).toThrow('BUDGET_EXHAUSTED');
+
+    const overflow = reserveJoyAgentRunBudgetToolSlots(
+      createJoyAgentRunBudgetState(budget, 1_000),
+      4,
+      1_200,
+    );
+    expect(overflow.kind).toBe('cancel');
+    if (overflow.kind === 'cancel') {
+      expect(overflow.errorCode).toBe('TOOL_CALL_LIMIT_EXCEEDED');
+    }
+
+    const fence = {
+      runId: 'run-42',
+      expectedRevision: 'rev-1',
+      allowedStates: ['running', 'prepared'] as const,
+    };
+    expect(
+      isJoyAgentRunFenceValid(fence, {
+        runId: 'run-42',
+        revision: 'rev-1',
+        jobState: 'running',
+      }),
+    ).toBe(true);
+    expect(
+      isJoyAgentRunFenceValid(fence, {
+        runId: 'run-42',
+        revision: 'rev-2',
+        jobState: 'running',
+      }),
+    ).toBe(false);
+    expect(
+      isJoyAgentRunFenceValid(fence, {
+        runId: 'run-42',
+        revision: 'rev-1',
+        jobState: 'cancelled',
+      }),
+    ).toBe(false);
   });
 });

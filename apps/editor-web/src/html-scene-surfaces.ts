@@ -23,6 +23,8 @@ export interface HtmlSceneExportCaptureOptions {
   /** Current-frame RGBA budget, independent of project duration. */
   readonly maxFrameBytes?: number;
   readonly variables?: SceneVariables;
+  /** Optional per-object occurrence-local timestamps (falls back to `timeUs`). */
+  readonly objectTimesUs?: ReadonlyMap<string, number>;
 }
 
 function waitForCapture<T>(
@@ -217,8 +219,9 @@ export class HtmlSceneSurfaceCache {
         }
         await waitForCapture(host.ready, controller.signal, timeoutMs);
         controller.signal.throwIfAborted();
+        const sampleTimeUs = options.objectTimesUs?.get(object.id) ?? timeUs;
         if (
-          !host.update(timeUs, {
+          !host.update(sampleTimeUs, {
             ...defaultVariablesForScene(packageId),
             ...options.variables?.[object.id],
           })

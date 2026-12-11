@@ -476,6 +476,8 @@ export interface JoyAgentGeneratedAttachResult {
  * and return immediately with an opaque request identity.
  */
 export interface JoyAgentGenerationToolAdapter {
+  /** The host cannot start new jobs; show this instead of an approval card. */
+  readonly unavailableReason?: string;
   /** Enqueues generation outside Host RPC's bounded request lifetime. */
   enqueue?(input: JoyAgentGenerateMediaRequest, context: HostRpcHandlerContext): string;
   /** Optional desktop lifecycle surface used by the durable conversation cards. */

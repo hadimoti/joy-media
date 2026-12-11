@@ -17,7 +17,13 @@ import {
 } from './contracts.js';
 import { DEFAULT_JOY_AGENT_LIMITS, clampJoyAgentLimits, type JoyAgentLimits } from './limits.js';
 import { joyAgentErrorMessage, toSafeJoyAgentError } from './redaction.js';
-import { createJoyAgentTools, type JoyAgentToolBridge } from './tools.js';
+import {
+  createJoyAgentRunBudgetGuard,
+  createJoyAgentTools,
+  type CreateJoyAgentToolsOptions,
+  type JoyAgentRunBudgetGuard,
+  type JoyAgentToolBridge,
+} from './tools.js';
 
 export const JOY_AGENT_INSTRUCTIONS = [
   'You are the JOY Media editing assistant.',
@@ -52,6 +58,8 @@ export interface JoyAgentEngineOptions {
   readonly onEvent?: (event: JoyAgentSafeEvent) => void;
   readonly now?: () => Date;
   readonly slot?: JoyAgentSlotSettings;
+  readonly stageLimitMs?: number;
+  readonly onToolDispatch?: CreateJoyAgentToolsOptions['onToolDispatch'];
 }
 
 /** The built-in rules, with the slot's instructions after them when there are any. */
@@ -173,11 +181,22 @@ export class JoyAgentEngine {
       activityCode: 'agent.thinking',
     });
     try {
+      let fenced = false;
+      const runNowMs = () => this.now().getTime();
+      const guard = createJoyAgentRunBudgetGuard({
+        limits: this.limits,
+        startedAtMs: runNowMs(),
+        now: runNowMs,
+      });
       const result = await withTimeout(
-        (signal) => this.runWithCapability(request, emit, signal),
+        (signal) => this.runWithCapability(request, emit, signal, guard, () => fenced),
         this.limits.wallTimeMs,
         abortSignal,
+        () => {
+          fenced = true;
+        },
       );
+      if (fenced) throw new Error('BUDGET_EXHAUSTED: run-fenced');
       emit({ type: 'completed' });
       return result;
     } catch (error) {
@@ -191,6 +210,8 @@ export class JoyAgentEngine {
     request: JoyAgentRunRequest,
     emit: (event: JoyAgentEventPayload) => void,
     abortSignal: AbortSignal,
+    guard: JoyAgentRunBudgetGuard,
+    isFenced: () => boolean,
   ): Promise<JoyAgentRunResult> {
     if (this.capability === 'plan-only') {
       emit({
@@ -224,7 +245,15 @@ export class JoyAgentEngine {
       surface: 'joy-code',
       activityCode: 'agent.inspecting',
     });
-    const tools = createJoyAgentTools(this.options.bridge, this.limits);
+    const tools = createJoyAgentTools(this.options.bridge, this.limits, {
+      guard,
+      abortSignal,
+      isFenced,
+      ...(this.options.stageLimitMs === undefined ? {} : { stageLimitMs: this.options.stageLimitMs }),
+      ...(this.options.onToolDispatch === undefined
+        ? {}
+        : { onToolDispatch: this.options.onToolDispatch }),
+    });
     const toolCallLimit: StopCondition<typeof tools> = ({ steps }) =>
       steps.reduce((count, step) => count + step.toolCalls.length, 0) >= this.limits.maxToolCalls;
     const slot = this.options.slot;
@@ -269,17 +298,21 @@ async function withTimeout<T>(
   operation: (signal: AbortSignal) => Promise<T>,
   timeoutMs: number,
   parent?: AbortSignal,
+  onTimeoutOrAbort?: () => void,
 ): Promise<T> {
   const controller = new AbortController();
-  const forwardAbort = (): void => controller.abort();
-  if (parent?.aborted === true) controller.abort();
-  parent?.addEventListener('abort', forwardAbort, { once: true });
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const triggerAbort = (): void => {
+    onTimeoutOrAbort?.();
+    controller.abort();
+  };
+  if (parent?.aborted === true) triggerAbort();
+  parent?.addEventListener('abort', triggerAbort, { once: true });
+  const timer = setTimeout(triggerAbort, timeoutMs);
   try {
     return await operation(controller.signal);
   } finally {
     clearTimeout(timer);
-    parent?.removeEventListener('abort', forwardAbort);
+    parent?.removeEventListener('abort', triggerAbort);
   }
 }
 

@@ -1541,3 +1541,117 @@
   font-size: var(--joy-type-sm);
   line-height: 1;
 }
+
+/* ─── Connections Hub, Transfer Controls & Usage Ledger (AI-01) ────────── */
+
+.joy-connections-hub {
+  direction: ltr;
+  display: flex;
+  flex-direction: column;
+  gap: var(--joy-gap-field);
+  padding: var(--joy-pad-card);
+  border: 1px solid var(--joy-border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--joy-bg-app);
+  color: var(--joy-text);
+  text-align: left;
+}
+
+.joy-connections-hub-header {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.joy-connections-hub-header h4 {
+  margin: 0;
+  color: var(--joy-text);
+  font-size: var(--joy-type-md);
+  font-weight: 600;
+}
+
+.joy-connections-category-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.joy-connections-category {
+  direction: ltr;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: var(--joy-pad-card);
+  border: 1px solid var(--joy-border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--joy-bg-panel);
+  text-align: left;
+}
+
+.joy-connections-list {
+  direction: ltr;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.joy-hub-connection-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--joy-border);
+  border-radius: var(--radius-sm);
+  background: var(--joy-bg-inset);
+}
+
+.joy-hub-connection-card.is-active {
+  border-color: var(--joy-accent);
+}
+
+.joy-modality-badges {
+  direction: ltr;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.joy-transfer-controls-panel {
+  direction: ltr;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: var(--joy-pad-card);
+  border: 1px solid var(--joy-border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--joy-bg-panel);
+  text-align: left;
+}
+
+.joy-transfer-controls-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.joy-transfer-log {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  color: var(--joy-text-secondary);
+  font-size: var(--joy-type-xs);
+}
+
+.joy-usage-ledger-panel {
+  direction: ltr;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: var(--joy-pad-card);
+  border: 1px solid var(--joy-border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--joy-bg-panel);
+  text-align: left;
+}

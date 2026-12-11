@@ -3,14 +3,25 @@
  * scripting the same cuts. Real binary, throw-away HOME, state read back by a
  * second process.
  */
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createSandbox, describeRun, hasAnsi, type Sandbox } from './harness.js';
+import { createDefaultProject } from '../utils/project-loader.js';
+import { createSandbox, describeRun, hasAnsi, REPO_ROOT, type Sandbox } from './harness.js';
 import {
   addClip,
-  createProject,
   defaultProjectDbPath,
   exportAndValidate,
   expectExit,
@@ -26,6 +37,18 @@ import {
 } from './project-helpers.js';
 
 vi.setConfig({ testTimeout: 60_000 });
+
+/** Seed a legacy SQLite timeline project via real `project import` without polluting `sb.cwd`. */
+async function createProject(sb: Sandbox, name = 'Test Project'): Promise<string> {
+  const seedFile = join(sb.home, '.seed-legacy-timeline.json');
+  writeFileSync(seedFile, JSON.stringify(createDefaultProject(name)), 'utf8');
+  try {
+    const r = expectOk(await sb.run(['project', 'import', seedFile, '--json']));
+    return singleJson<{ id: string }>(r).id;
+  } finally {
+    if (existsSync(seedFile)) unlinkSync(seedFile);
+  }
+}
 
 let sb: Sandbox;
 beforeEach(() => {
@@ -943,5 +966,331 @@ describe('editing a project file instead of the database', () => {
     expect(r.err).toMatch(/broken\.json is not valid JSON/);
     expect(readFileSync(sb.path('broken.json'), 'utf8')).toBe('{ not json');
     expect(readdirSync(sb.cwd).sort()).toEqual(['broken.json']);
+  });
+});
+
+describe('KIT-03-T2 headless CLI recipe smoke test', () => {
+  it('completes create -> import -> bilingual & scoped edit -> headless render -> stale/usage refusal -> undo restoring baseline', async () => {
+    const projectsRoot = sb.path('projects');
+    const outDir = sb.path('out');
+    const dbPath = sb.path('kit03-t2.sqlite3');
+    const sourceCopy = join(sb.home, 'source-poster.png');
+    mkdirSync(projectsRoot, { recursive: true });
+    mkdirSync(outDir, { recursive: true });
+    copyFileSync(join(REPO_ROOT, 'packages', 'test-fixtures', 'media', 'image.png'), sourceCopy);
+    const sha256File = (filePath: string) =>
+      createHash('sha256').update(readFileSync(filePath)).digest('hex');
+    const sourceHashBefore = sha256File(sourceCopy);
+
+    const created = expectOk(
+      await sb.run([
+        'project',
+        'create',
+        'طرح KIT-03',
+        '--projects-root',
+        projectsRoot,
+        '--sqlite-path',
+        dbPath,
+        '--idempotency-key',
+        'kit03-t2-create',
+        '--format',
+        'json',
+      ]),
+    );
+    const { projectId } = created.json<{ result: { projectId: string; revision: string } }>().result;
+
+    const imported = expectOk(
+      await sb.run([
+        'assets',
+        'import',
+        sourceCopy,
+        '--project',
+        projectId,
+        '--sqlite-path',
+        dbPath,
+        '--json',
+      ]),
+    );
+    const importDoc = imported.json<{ assetId: string; revision: string; sha256: string }>();
+    expect(importDoc.sha256).toBe(sourceHashBefore);
+
+    const basePng = join(outDir, 'baseline.png');
+    expectOk(
+      await sb.run([
+        'render',
+        'headless',
+        '--project',
+        projectId,
+        '--out',
+        basePng,
+        '--preset',
+        'png',
+        '--sqlite-path',
+        dbPath,
+        '--json',
+      ]),
+    );
+    const baselinePngHash = sha256File(basePng);
+
+    // 1. Insert imported media onto visual track-0
+    const insertPrep = expectOk(
+      await sb.run([
+        'edit',
+        'prepare',
+        'timeline.insertExistingAsset',
+        '--asset',
+        importDoc.assetId,
+        '--track',
+        'track-0',
+        '--start',
+        '0',
+        '--duration',
+        '2',
+        '--project',
+        projectId,
+        '--expected-revision',
+        importDoc.revision,
+        '--sqlite-path',
+        dbPath,
+      ]),
+    );
+    const insertPlan = sb.path('insert-plan.json');
+    writeFileSync(insertPlan, insertPrep.stdout, 'utf8');
+    const insertApplied = expectOk(
+      await sb.run([
+        'edit',
+        'apply',
+        insertPlan,
+        '--project',
+        projectId,
+        '--expected-revision',
+        importDoc.revision,
+        '--apply',
+        '--sqlite-path',
+        dbPath,
+        '--format',
+        'json',
+      ]),
+    );
+    const revAfterInsert = insertApplied.json<{ result: { receipt: { resultingRevision: string } } }>()
+      .result.receipt.resultingRevision;
+
+    // Verify insert changed rendered frame + MP4 export, then undo restores exact baseline PNG
+    const editedPng = join(outDir, 'edited.png');
+    const editedMp4 = join(outDir, 'edited.mp4');
+    expectOk(
+      await sb.run([
+        'render',
+        'headless',
+        '--project',
+        projectId,
+        '--out',
+        editedPng,
+        '--preset',
+        'png',
+        '--sqlite-path',
+        dbPath,
+        '--json',
+      ]),
+    );
+    expect(sha256File(editedPng)).not.toBe(baselinePngHash);
+
+    expectOk(
+      await sb.run([
+        'render',
+        'headless',
+        '--project',
+        projectId,
+        '--out',
+        editedMp4,
+        '--preset',
+        'mp4',
+        '--sqlite-path',
+        dbPath,
+        '--json',
+      ]),
+    );
+    expect(readFileSync(editedMp4).subarray(4, 8).toString('ascii')).toBe('ftyp');
+    const ffprobeJson = execFileSync(
+      'ffprobe',
+      [
+        '-v',
+        'error',
+        '-select_streams',
+        'v:0',
+        '-show_entries',
+        'stream=codec_name,width,height,nb_frames',
+        '-of',
+        'json',
+        editedMp4,
+      ],
+      { encoding: 'utf8', windowsHide: true },
+    );
+    const probed = JSON.parse(ffprobeJson) as {
+      streams: Array<{ codec_name: string; width: number; height: number; nb_frames: string }>;
+    };
+    expect(probed.streams[0]).toMatchObject({ codec_name: 'h264', nb_frames: '4' });
+
+    const insertUndone = expectOk(
+      await sb.run([
+        'edit',
+        'undo',
+        insertPlan,
+        '--project',
+        projectId,
+        '--expected-revision',
+        revAfterInsert,
+        '--apply',
+        '--sqlite-path',
+        dbPath,
+        '--format',
+        'json',
+      ]),
+    );
+    const revAfterUndoInsert = insertUndone.json<{ result: { receipt: { resultingRevision: string } } }>()
+      .result.receipt.resultingRevision;
+
+    const restoredInsertPng = join(outDir, 'restored-insert.png');
+    expectOk(
+      await sb.run([
+        'render',
+        'headless',
+        '--project',
+        projectId,
+        '--out',
+        restoredInsertPng,
+        '--preset',
+        'png',
+        '--sqlite-path',
+        dbPath,
+        '--json',
+      ]),
+    );
+    expect(sha256File(restoredInsertPng)).toBe(baselinePngHash);
+
+    // 2. Bilingual EN/FA + ZWNJ (U+200C) title insertion on current revision
+    const titleContent = 'JOY Studio — استودیو جوی\u200C۱';
+    const titlePrep = expectOk(
+      await sb.run([
+        'edit',
+        'prepare',
+        'text.insertTemplate',
+        'clean-title',
+        titleContent,
+        '--start',
+        '0',
+        '--duration',
+        '2',
+        '--project',
+        projectId,
+        '--expected-revision',
+        revAfterUndoInsert,
+        '--sqlite-path',
+        dbPath,
+      ]),
+    );
+    const titlePlan = sb.path('title-plan.json');
+    writeFileSync(titlePlan, titlePrep.stdout, 'utf8');
+    const titleApplied = expectOk(
+      await sb.run([
+        'edit',
+        'apply',
+        titlePlan,
+        '--project',
+        projectId,
+        '--expected-revision',
+        revAfterUndoInsert,
+        '--apply',
+        '--sqlite-path',
+        dbPath,
+        '--format',
+        'json',
+      ]),
+    );
+    const revAfterTitle = titleApplied.json<{ result: { receipt: { resultingRevision: string } } }>()
+      .result.receipt.resultingRevision;
+    const shown = expectOk(
+      await sb.run(['project', 'show', projectId, '--sqlite-path', dbPath, '--format', 'json']),
+    );
+    const folderPath = shown.json<{ result: { path: string } }>().result.path;
+    const folderDb = new DatabaseSync(
+      `${pathToFileURL(join(folderPath, 'project.sqlite')).href}?immutable=1`,
+      { readOnly: true },
+    );
+    try {
+      const headRow = folderDb
+        .prepare('SELECT bundle_json FROM project_heads WHERE project_id = ?')
+        .get(projectId) as { bundle_json: string };
+      expect(headRow.bundle_json).toContain(titleContent);
+    } finally {
+      folderDb.close();
+    }
+
+    // 3. Stale revision (exit 1) and bad usage (exit 2) must refuse cleanly
+    const stale = await sb.run([
+      'edit',
+      'prepare',
+      'text.insertTemplate',
+      'clean-title',
+      'Stale attempt',
+      '--start',
+      '0',
+      '--duration',
+      '1',
+      '--project',
+      projectId,
+      '--expected-revision',
+      importDoc.revision,
+      '--sqlite-path',
+      dbPath,
+      '--format',
+      'json',
+    ]);
+    expect(stale.code, describeRun(stale)).toBe(1);
+    expect(stale.json()).toMatchObject({ ok: false, error: { code: 'STALE_REVISION' } });
+
+    const badUsage = await sb.run(['timeline', 'split', '--project', projectId, '--clip', 'c1']);
+    expect(badUsage.code, describeRun(badUsage)).toBe(2);
+
+    // 4. Reversible Undo restoring pre-edit baseline frame & keeping original media intact
+    expectOk(
+      await sb.run([
+        'edit',
+        'undo',
+        titlePlan,
+        '--project',
+        projectId,
+        '--expected-revision',
+        revAfterTitle,
+        '--apply',
+        '--sqlite-path',
+        dbPath,
+        '--format',
+        'json',
+      ]),
+    );
+    const queryAfterUndo = expectOk(
+      await sb.run(['timeline', 'query', '--project', projectId, '--sqlite-path', dbPath, '--format', 'json']),
+    );
+    expect(queryAfterUndo.json<{ result: { items: unknown[] } }>().result.items).toEqual([]);
+
+    const restoredPng = join(outDir, 'restored.png');
+    expectOk(
+      await sb.run([
+        'render',
+        'headless',
+        '--project',
+        projectId,
+        '--out',
+        restoredPng,
+        '--preset',
+        'png',
+        '--sqlite-path',
+        dbPath,
+        '--json',
+      ]),
+    );
+    expect(sha256File(restoredPng)).toBe(baselinePngHash);
+    expect(sha256File(sourceCopy)).toBe(sourceHashBefore);
   });
 });

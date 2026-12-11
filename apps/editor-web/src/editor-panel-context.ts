@@ -19,7 +19,8 @@ import type {
 import type { TimelineTrackView, TimelineViewport } from '@joy-media/timeline-engine';
 import type { VideoFrameNode } from '@joy-media/render-ir';
 import type { VisualObjectTransaction } from '@joy-media/property-system';
-import type { AgentPanelCommand, JoyAgentAttachedAsset } from './AgentPanel.js';
+import type { AgentPanelCommand } from './AgentPanel.js';
+import type { JoyCodeAttachmentChips, JoyCodeAttachmentOwner } from './joy-code-attachment-chips.js';
 import type { InspectorTabRequest } from './InspectorPanel.js';
 import type { AgentPolicyPreferences } from './agent-policy-settings.js';
 import type { TreatmentLayerEffectSeed, TreatmentLayerKind } from './adjustment-layer.js';
@@ -32,8 +33,7 @@ import type { createEditorPluginHost } from './plugin-host.js';
 import type { ControlPlaneProjectBinding } from './project-control-plane.js';
 import type { ProjectWriterStorage } from './project-writer.js';
 import type { JoyCode3DRenderAsset } from './JoyCode3DViewer.js';
-import type { SpeechSynthesizeV1 } from '@joy-media/job-protocol';
-import type { SpeechGenerationOptions, SpeechModelStatus } from './SpeechGenerationPanel.js';
+import type { SpeechGenerationRequest, SpeechModelStatus } from './SpeechGenerationPanel.js';
 import type { SpeechSynthesisTiming } from './local-media-client.js';
 import type { TimelineMediaPlacement } from './timeline-media-placement.js';
 import type { MonitorTransportControls } from './monitor/useMonitorTransportControls.js';
@@ -98,6 +98,7 @@ export interface EditorPanelContextValue {
   readonly controlPlaneProject: ControlPlaneProjectBinding;
   readonly controlPlaneReady: boolean;
   readonly loadProjectAssetBlob: (assetId: string) => Promise<Blob | undefined>;
+  readonly applyOriginalImageFit?: (clipId: string, objectId: string, mode: 'fit' | 'fill') => void;
   readonly playback: PlaybackDiagnosticsSnapshot;
   readonly canUndo: boolean;
   readonly canRedo: boolean;
@@ -112,6 +113,8 @@ export interface EditorPanelContextValue {
   readonly artifacts: ArtifactStore | undefined;
   readonly dispatchArtifacts: (transaction: ArtifactTransaction) => void;
   readonly togglePlayback: () => void;
+  readonly proxyPlayback: boolean;
+  readonly onProxyPlaybackChange: (enabled: boolean) => void;
   readonly seek: (timeUs: number, selectedIds?: readonly string[]) => void;
   readonly toggleSelection: (id: string) => void;
   readonly selectClips: (clipIds: readonly string[]) => void;
@@ -136,6 +139,7 @@ export interface EditorPanelContextValue {
   ) => void;
   readonly dispatchProject: (transaction: VisualObjectTransaction) => void;
   readonly replaceVisualProject: (next: JoyProjectV1) => void;
+  readonly importProjectFont?: ((file: File, objectId: string, stillSelected: () => boolean) => Promise<void>) | undefined;
   readonly replaceVisualProjectAndAudio: (next: JoyProjectV1, audio: AudioState) => void;
   readonly addStickerFromAsset: (asset: {
     readonly assetId: string;
@@ -148,7 +152,7 @@ export interface EditorPanelContextValue {
     targetClipId: string,
     effect?: TreatmentLayerEffectSeed,
   ) => void;
-  readonly addCaptionLayer: () => void;
+  readonly addCaptionLayer: (language?: 'en-US' | 'fa-IR') => void;
   readonly addHtmlSceneToSelectedClip: (scenePackageId: string) => void;
   readonly makeSeedTitleEditable: (clipId: string) => void;
   readonly addJoyCode3DRender: (asset: JoyCode3DRenderAsset) => Promise<void>;
@@ -156,13 +160,15 @@ export interface EditorPanelContextValue {
   readonly audioState: AudioState;
   readonly setAudioState: (next: AudioState, label?: string) => void;
   readonly transcribe: (documentId: string, language: 'fa-IR' | 'en-US') => Promise<void>;
+  readonly trimTranscriptWord: (documentId: string, wordId: string) => Promise<void>;
+  readonly canTrimTranscriptWords: (documentId: string) => boolean;
+  readonly wordTrimError: string | undefined;
   readonly transcriptionError: string | undefined;
   /** Which local speech engines are ready. Read from here: a dock panel keeps its first render's closure. */
   readonly speechModelStatus: readonly SpeechModelStatus[];
   /** Makes a voice at the CURRENT playhead (a closure would use the playhead of the panel's first render). */
   readonly generateSpeech: (
-    request: SpeechSynthesizeV1,
-    options: SpeechGenerationOptions,
+    request: SpeechGenerationRequest,
   ) => Promise<{
     readonly availability: 'ready' | 'setup-required';
     readonly timing?: SpeechSynthesisTiming;
@@ -190,9 +196,10 @@ export interface EditorPanelContextValue {
   readonly creativeBriefOptedIn: boolean;
   readonly creativeBriefRunner: (requestText: string) => Promise<CreativeBriefV1>;
   readonly onCreativeBriefOptIn: () => Promise<void>;
-  readonly joyAgentAttachedAssets: readonly JoyAgentAttachedAsset[];
-  readonly attachJoyAgentAsset: (asset: JoyAgentAttachedAsset) => void;
-  readonly detachJoyAgentAsset: (assetId: string) => void;
+  readonly joyCodeAttachmentChips: JoyCodeAttachmentChips;
+  readonly joyCodeAttachmentOwner: JoyCodeAttachmentOwner | undefined;
+  readonly initialJoyCodeAttachmentOwner: JoyCodeAttachmentOwner;
+  readonly setJoyCodeAttachmentOwner: (owner: JoyCodeAttachmentOwner | undefined) => void;
   readonly pluginHost: ReturnType<typeof createEditorPluginHost>;
   readonly bumpProjectRevision: () => void;
   readonly bumpPluginRevision: () => void;
@@ -226,6 +233,9 @@ export interface EditorPanelContextValue {
   readonly monitorTransport?: MonitorTransportControls;
   /** Reads the preview audio tap for the Monitor level meter; null until audio starts. */
   readonly readPreviewMeterAnalyser?: () => AnalyserNode | null;
+  /** Null is silent; undefined means a currently active lane cannot be measured. */
+  readonly readAudioTrackAnalyser?: (compositionId: string, trackId: string) => { readonly left: AnalyserNode; readonly right: AnalyserNode } | null | undefined;
+  readonly readAudioLaneAnalyser?: (clipId: string) => { readonly left: AnalyserNode; readonly right: AnalyserNode; readonly position: 'pre-track' | 'post-master' } | null | undefined;
 }
 
 export const EditorPanelContext = createContext<EditorPanelContextValue | undefined>(undefined);

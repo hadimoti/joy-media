@@ -58,12 +58,33 @@ export interface DesktopGenerationHost {
 export function createDesktopGenerationHost(
   options: DesktopGenerationHostOptions,
 ): DesktopGenerationHost {
+  const approvalUnavailableMessage =
+    'Generation is unavailable until per-request cost approval is supported. No job was started.';
+  const approvalUnavailable = () => {
+    const error = new Error(approvalUnavailableMessage);
+    error.name = 'GENERATION_APPROVAL_UNAVAILABLE';
+    return error;
+  };
   const invoke = async <T>(channel: string, payload?: unknown): Promise<T | undefined> => {
     const bridge = typeof window === 'undefined' ? undefined : window.joyDesktop;
     if (bridge === undefined) throw new Error('Desktop generation is unavailable.');
-    const response = await bridge.invoke(channel, payload);
+    let response: unknown;
+    try {
+      response = await bridge.invoke(channel, payload);
+    } catch (error) {
+      // Preload converts a refused IPC result to an Error and preserves its message.
+      if (channel === 'desktop.generation.start' && isRecord(error) && error.message === approvalUnavailableMessage) {
+        throw approvalUnavailable();
+      }
+      throw error;
+    }
     if (isRecord(response) && typeof response.ok === 'boolean') {
-      if (!response.ok) return undefined;
+      if (!response.ok) {
+        if (channel === 'desktop.generation.start' && response.code === 'GENERATION_APPROVAL_UNAVAILABLE') {
+          throw approvalUnavailable();
+        }
+        return undefined;
+      }
       return response.data as T;
     }
     return response as T | undefined;
@@ -123,6 +144,7 @@ export function createDesktopGenerationHost(
   };
 
   const adapter: JoyAgentGenerationToolAdapter = {
+    unavailableReason: approvalUnavailableMessage,
     enqueue: () => `generation-request-${crypto.randomUUID()}`,
     status,
     list: async () =>

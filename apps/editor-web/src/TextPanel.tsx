@@ -1,5 +1,5 @@
 import { editableSeedScene, seedSceneText, updateSeedSceneText } from './seed-scene-text.js';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import type {
   JoyProjectV1,
   TextDocumentV1,
@@ -11,6 +11,7 @@ import {
   CONTENT_FONT_CATALOG,
   DEFAULT_TEXT_STYLE_V1,
   canonicalizeContentFontFamily,
+  declaredProjectFontFamilies,
   resolveContentFontFamily,
   textDocumentToString,
 } from '@joy-media/project-schema';
@@ -27,6 +28,26 @@ import { getPageFontCatalogSession, type FontCatalogEntry } from './font-catalog
 type TextTab = 'templates' | 'edit';
 type TextCategory = 'All' | TextTemplateV1['category'];
 
+export function createProjectFontSelectionGuard() {
+  let objectId: string | undefined;
+  let generation = 0;
+  return {
+    update(nextObjectId: string | undefined) {
+      if (objectId === nextObjectId) return;
+      objectId = nextObjectId;
+      generation++;
+    },
+    capture(selectedObjectId: string) {
+      const capturedGeneration = generation;
+      return () => objectId === selectedObjectId && generation === capturedGeneration;
+    },
+    invalidate() {
+      objectId = undefined;
+      generation++;
+    },
+  };
+}
+
 const CATEGORIES: readonly TextCategory[] = [
   'All',
   'Titles',
@@ -42,6 +63,7 @@ export function TextPanel({
   onSelectClip,
   onProjectChange,
   onProjectRevision,
+  onImportProjectFont,
 }: {
   readonly project: JoyProjectV1;
   readonly session: EditorSession;
@@ -50,6 +72,7 @@ export function TextPanel({
   readonly onSelectClip: (clipIds: readonly string[]) => void;
   readonly onProjectChange: (project: JoyProjectV1) => void;
   readonly onProjectRevision: () => void;
+  readonly onImportProjectFont?: ((file: File, objectId: string, stillSelected: () => boolean) => Promise<void>) | undefined;
 }) {
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<TextCategory>('All');
@@ -60,6 +83,11 @@ export function TextPanel({
   const objectId = sceneId === undefined ? resolveTextObjectId(project, selectedIds) : sceneId;
   const selectedObject = objectId === undefined ? undefined : project.visualObjects[objectId];
   const selectedText = selectedObject?.kind === 'text' ? selectedObject : undefined;
+  const projectFontSelection = useMemo(createProjectFontSelectionGuard, []);
+  useLayoutEffect(() => {
+    projectFontSelection.update(selectedText?.id);
+  }, [projectFontSelection, selectedText?.id]);
+  useLayoutEffect(() => () => projectFontSelection.invalidate(), [projectFontSelection]);
 
   useEffect(() => {
     if (selectedText === undefined && sceneId === undefined && activeTab === 'edit')
@@ -162,6 +190,20 @@ export function TextPanel({
       ) : (
         <TextEditor
           object={selectedText}
+          projectFonts={Object.values(project.projectFonts ?? {}).flatMap((font) => {
+            const family = `joy-project-${font.sha256}`;
+            const asset = project.assets[font.assetId];
+            return declaredProjectFontFamilies(project).has(family) && asset
+              ? [{ family, label: asset.displayName ?? 'Project font' }]
+              : [];
+          })}
+          onImportProjectFont={onImportProjectFont === undefined
+            ? undefined
+            : (file: File) => onImportProjectFont(
+                file,
+                selectedText.id,
+                projectFontSelection.capture(selectedText.id),
+              )}
           onChange={(next) =>
             onProjectChange({
               ...project,
@@ -174,8 +216,63 @@ export function TextPanel({
   );
 }
 
-/** The same plain-text document edit used by the Text panel and Monitor overlay. */
+/** Apply a draft only when exactly one existing run can account for the change. */
 export function textObjectWithDraftText(object: VisualObjectV1, draftText: string): VisualObjectV1 {
+  const currentText = object.textDocument === undefined
+    ? (object.text ?? '')
+    : textDocumentToString(object.textDocument);
+  if (draftText === currentText) return object;
+  const validUnicode = (text: string) => Array.from(text).every((character) => {
+    const code = character.charCodeAt(0);
+    return character.length > 1 || code < 0xd800 || code > 0xdfff;
+  });
+  const reject = () => {
+    throw new Error('This edit crosses styled text boundaries or cannot be mapped safely. Your draft was not saved.');
+  };
+  if (!validUnicode(draftText)) return reject();
+  // Invisible direction controls must not disappear as a side effect of editing.
+  const bidiControls = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+  const oldControls = currentText.match(bidiControls) ?? [];
+  const newControls = draftText.match(bidiControls) ?? [];
+  let controlIndex = 0;
+  for (const control of newControls) {
+    if (control === oldControls[controlIndex]) controlIndex++;
+  }
+  if (controlIndex !== oldControls.length) return reject();
+  if (object.textDocument !== undefined) {
+    const document = object.textDocument;
+    const candidates: { block: number; run: number; text: string }[] = [];
+    let offset = 0;
+    for (let blockIndex = 0; blockIndex < document.blocks.length; blockIndex++) {
+      const block = document.blocks[blockIndex]!;
+      for (let runIndex = 0; runIndex < block.runs.length; runIndex++) {
+        const run = block.runs[runIndex]!;
+        if (!validUnicode(run.text)) return reject();
+        const prefix = currentText.slice(0, offset);
+        const suffix = currentText.slice(offset + run.text.length);
+        if (draftText.length >= prefix.length + suffix.length &&
+            draftText.startsWith(prefix) && draftText.endsWith(suffix)) {
+          const text = draftText.slice(prefix.length, draftText.length - suffix.length);
+          if (validUnicode(text)) candidates.push({ block: blockIndex, run: runIndex, text });
+        }
+        offset += run.text.length;
+      }
+      if (blockIndex < document.blocks.length - 1) offset++;
+    }
+    if (candidates.length !== 1) return reject();
+    const edit = candidates[0]!;
+    return {
+      ...object,
+      text: draftText,
+      textDocument: {
+        ...document,
+        blocks: document.blocks.map((block, blockIndex) => blockIndex !== edit.block ? block : {
+          ...block,
+          runs: block.runs.map((run, runIndex) => runIndex !== edit.run ? run : { ...run, text: edit.text }),
+        }),
+      },
+    };
+  }
   return {
     ...object,
     text: draftText,
@@ -183,7 +280,7 @@ export function textObjectWithDraftText(object: VisualObjectV1, draftText: strin
       version: 1,
       blocks: [
         {
-          id: object.textDocument?.blocks[0]?.id ?? 'text-block-1',
+          id: 'text-block-1',
           runs: [{ text: draftText }],
         },
       ],
@@ -209,7 +306,7 @@ function TemplatePreview({ template }: { readonly template: TextTemplateV1 }) {
   return (
     <span
       className={`text-template-preview${outline ? ' is-outline' : ''}`}
-      dir={template.style.direction === 'rtl' ? 'rtl' : 'auto'}
+      dir={template.style.direction}
       style={{
         color: fill.kind === 'solid' ? fill.color : fill.stops[0]?.color,
         WebkitTextStroke:
@@ -233,12 +330,16 @@ function TemplatePreview({ template }: { readonly template: TextTemplateV1 }) {
   );
 }
 
-function TextEditor({
+export function TextEditor({
   object,
   onChange,
+  projectFonts = [],
+  onImportProjectFont,
 }: {
   readonly object: VisualObjectV1;
   readonly onChange: (next: VisualObjectV1) => void;
+  readonly projectFonts?: readonly { readonly family: string; readonly label: string }[];
+  readonly onImportProjectFont?: ((file: File) => Promise<void>) | undefined;
 }) {
   const document = useMemo(
     () =>
@@ -250,6 +351,8 @@ function TextEditor({
   );
   const style = object.textStyle ?? DEFAULT_TEXT_STYLE_V1;
   const [draftText, setDraftText] = useState(textDocumentToString(document));
+  const [draftError, setDraftError] = useState('');
+  const [selectedRunKey, setSelectedRunKey] = useState('0:0');
   const fontCatalogSession = useMemo(() => getPageFontCatalogSession(), []);
   const [fontCatalogKey, setFontCatalogKey] = useState('');
   const [fontCatalogEntries, setFontCatalogEntries] = useState<readonly FontCatalogEntry[]>(
@@ -259,7 +362,11 @@ function TextEditor({
   const [fontCatalogStatus, setFontCatalogStatus] = useState('');
   const bundledFontCount = fontCatalogEntries.filter((entry) => entry.bundled).length;
   const discoveredFontEntries = fontCatalogEntries.slice(fontCatalogSession.localEntries.length);
-  useEffect(() => setDraftText(textDocumentToString(document)), [document]);
+  useEffect(() => {
+    setDraftText(textDocumentToString(document));
+    setDraftError('');
+  }, [document]);
+  useEffect(() => setSelectedRunKey('0:0'), [object.id]);
   useEffect(() => {
     if (fontCatalogSession.hasGoogleApiKey()) {
       setFontCatalogStatus('Google Fonts key is active for this page session.');
@@ -308,9 +415,48 @@ function TextEditor({
       ...document,
       blocks: document.blocks.map((block) => ({ ...block, runs: block.runs.map(mapper) })),
     });
+  const textRuns = document.blocks.flatMap((block, blockIndex) =>
+    block.runs.map((run, runIndex) => ({
+      key: `${blockIndex}:${runIndex}`,
+      blockIndex,
+      runIndex,
+      run,
+      direction: block.direction ?? style.direction,
+    })),
+  );
+  const selectedRun = textRuns.find((entry) => entry.key === selectedRunKey) ?? textRuns[0];
+  const updateSelectedRun = (mapper: (run: TextRunV1) => TextRunV1) => {
+    if (selectedRun === undefined) return;
+    updateDocument({
+      ...document,
+      blocks: document.blocks.map((block, blockIndex) =>
+        blockIndex !== selectedRun.blockIndex
+          ? block
+          : {
+              ...block,
+              runs: block.runs.map((run, runIndex) =>
+                runIndex === selectedRun.runIndex ? mapper(run) : run,
+              ),
+            },
+      ),
+    });
+  };
+  const updateSelectedRunStyle = (patch: NonNullable<TextRunV1['style']>) =>
+    updateSelectedRun((run) => ({ ...run, style: { ...(run.style ?? {}), ...patch } }));
+  const clearSelectedRunStyle = (key: keyof NonNullable<TextRunV1['style']>) =>
+    updateSelectedRun((run) => {
+      if (run.style?.[key] === undefined) return run;
+      const nextStyle = { ...run.style };
+      delete nextStyle[key];
+      if (Object.keys(nextStyle).length > 0) return { ...run, style: nextStyle };
+      const { style: _style, ...withoutStyle } = run;
+      return withoutStyle;
+    });
 
   const fill = style.fill;
   const solidColor = fill.kind === 'solid' ? fill.color : (fill.stops[0]?.color ?? '#ffffff');
+  const selectedRunColor = selectedRun?.run.style?.highlightColor ??
+    (selectedRun?.run.style?.fill?.kind === 'solid' ? selectedRun.run.style.fill.color : solidColor);
   const secondGradientColor =
     fill.kind === 'linear-gradient'
       ? (fill.stops[fill.stops.length - 1]?.color ?? '#f6c453')
@@ -322,11 +468,24 @@ function TextEditor({
         <h4>Content</h4>
         <textarea
           value={draftText}
-          dir={style.direction === 'rtl' ? 'rtl' : 'auto'}
+          dir={style.direction}
           aria-label="Text content"
-          onChange={(event) => setDraftText(event.currentTarget.value)}
-          onBlur={() => onChange(textObjectWithDraftText(object, draftText))}
+          aria-invalid={draftError !== ''}
+          onChange={(event) => {
+            setDraftText(event.currentTarget.value);
+            setDraftError('');
+          }}
+          onBlur={() => {
+            try {
+              const next = textObjectWithDraftText(object, draftText);
+              if (next !== object) onChange(next);
+              setDraftError('');
+            } catch (reason) {
+              setDraftError(reason instanceof Error ? reason.message : String(reason));
+            }
+          }}
         />
+        {draftError !== '' && <p role="alert">{draftError}</p>}
         <div className="text-highlight-actions">
           <button
             type="button"
@@ -358,6 +517,77 @@ function TextEditor({
           </button>
         </div>
       </section>
+      <section className="text-editor-section" aria-label="Selected text span">
+        <h4>Span overrides</h4>
+        {selectedRun === undefined ? (
+          <p>No text spans to style.</p>
+        ) : (
+          <>
+            <label className="text-editor-row">
+              <span>Text span</span>
+              <select
+                aria-label="Text span"
+                value={selectedRun.key}
+                onChange={(event) => setSelectedRunKey(event.currentTarget.value)}
+              >
+                {textRuns.map(({ key, blockIndex, runIndex, run }) => {
+                  const sample = run.text.replace(/\s+/g, ' ').trim();
+                  return (
+                    <option key={key} value={key}>
+                      {`Block ${blockIndex + 1}, span ${runIndex + 1}: ${sample || '(empty)'}`}
+                    </option>
+                  );
+                })}
+              </select>
+            </label>
+            <span className="text-span-preview" dir={selectedRun.direction}>
+              {selectedRun.run.text}
+            </span>
+            <label className="text-editor-row">
+              <span>Span font</span>
+              <select
+                aria-label="Selected span font"
+                value={selectedRun.run.style?.fontFamily ?? ''}
+                onChange={(event) =>
+                  event.currentTarget.value === ''
+                    ? clearSelectedRunStyle('fontFamily')
+                    : updateSelectedRunStyle({ fontFamily: event.currentTarget.value })
+                }
+              >
+                <option value="">Use title font</option>
+                {CONTENT_FONT_CATALOG.map((font) => (
+                  <option key={font.family} value={font.family}>
+                    {font.label} · {font.scripts}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="text-color-row">
+              <span>Span accent</span>
+              <ColorSwatchPicker
+                label="Selected span accent"
+                value={selectedRunColor}
+                onChange={(hex) => updateSelectedRunStyle({ highlightColor: hex })}
+              />
+            </label>
+            <button
+              type="button"
+              className="text-inline-action"
+              aria-label="Toggle selected span accent"
+              aria-pressed={selectedRun.run.style?.highlightColor !== undefined}
+              onClick={() =>
+                selectedRun.run.style?.highlightColor === undefined
+                  ? updateSelectedRunStyle({ highlightColor: '#f6c453' })
+                  : clearSelectedRunStyle('highlightColor')
+              }
+            >
+              {selectedRun.run.style?.highlightColor === undefined
+                ? 'Emphasize selected span'
+                : 'Clear selected span accent'}
+            </button>
+          </>
+        )}
+      </section>
       <section className="text-editor-section">
         <h4>Typography</h4>
         <label className="text-editor-row">
@@ -366,6 +596,11 @@ function TextEditor({
             value={canonicalizeContentFontFamily(style.fontFamily)}
             onChange={(event) => update({ fontFamily: event.currentTarget.value })}
           >
+            {projectFonts.map((font) => (
+              <option key={font.family} value={font.family}>
+                {font.label} · Project
+              </option>
+            ))}
             {CONTENT_FONT_CATALOG.map((font) => (
               <option key={font.family} value={font.family}>
                 {font.label} · {font.scripts}
@@ -373,6 +608,21 @@ function TextEditor({
             ))}
           </select>
         </label>
+        {onImportProjectFont !== undefined && (
+          <label>
+            Import project font
+            <input
+              type="file"
+              aria-label="Import project font"
+              accept=".ttf,.otf,.woff,.woff2"
+              onChange={(event) => {
+                const file = event.currentTarget.files?.[0];
+                event.currentTarget.value = '';
+                if (file !== undefined) void onImportProjectFont(file);
+              }}
+            />
+          </label>
+        )}
         <PropertyRow label="Size" value={`${Math.round(style.fontSizePx)}px`}>
           <input
             type="range"

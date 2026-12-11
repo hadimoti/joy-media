@@ -1,5 +1,6 @@
 import { getCreativeSkill, type CreativeSkillManifest } from '@joy-media/agent-tools';
 import type { JoyAgentHostToolName } from './host-tool-contract.js';
+import { QC_HOST_TOOL_NAMES } from './qc-request-intent.js';
 import type { CreativeSkillRunScope } from './skill-runner.js';
 import type { CreativeSkillHostPrimitives } from './creative-skill-host-adapter.js';
 import type { DirectorVerificationReport } from './director-verifier.js';
@@ -108,7 +109,11 @@ const RECIPE_PROMPTS: Readonly<Record<CreativeSkillManifest['id'], string>> = Ob
     'Measure bounded audio evidence and uncertainty, then prepare a mix proposal through the verified adapter. Only prepare a change; never apply it.',
   'verify-deliverable':
     'Capture the frozen composed output and verify the final encoded media timing and tracks against explicit predicates. Make no editor change.',
+  'film-craft':
+    'Say the film in two causal sentences, inspect revision, tracks, capabilities, and fonts once, then prepare one reversible placement, camera, lighting, motion, audio, and bilingual EN/FA title-and-caption staging plan keeping U+200C literal. Preview the workprint and verify decoded delivery with at most one batched repair.',
 });
+
+export const CREATIVE_SKILL_RECIPE_PROMPTS = RECIPE_PROMPTS;
 
 /** Compute the manifest-derived host tool allow-list for one recipe. */
 export function buildCreativeSkillToolAllowList(
@@ -121,6 +126,7 @@ export function buildCreativeSkillToolAllowList(
   if (needsObservation) tools.push(...OBSERVE_TOOLS);
   if (skill.evidenceRequirements.includes('transcript')) tools.push('media_transcript');
   if (skill.requiredOperationKinds.length > 0) tools.push('validate_proposal');
+  if (skill.id === 'film-craft') tools.push(...QC_HOST_TOOL_NAMES);
   return Object.freeze([...new Set(tools)]);
 }
 

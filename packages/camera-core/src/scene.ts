@@ -32,14 +32,15 @@ export function worldDepth(
   objectId: string,
   objectsById: Readonly<Record<string, VisualObjectV1>>,
   timeUs: TimeUs,
+  resolveLocal: (
+    object: VisualObjectV1,
+    timeUs: TimeUs,
+  ) => VisualObjectTransformV1 = resolveObjectTransform,
 ): number {
   const object = objectsById[objectId];
   if (object === undefined) throw new CameraSceneError(`unknown visual object ${objectId}`);
   const chain: readonly VisualObjectV1[] = [object, ...parentChain(objectId, objectsById)];
-  return chain.reduce(
-    (sum, node) => sum + (resolveObjectTransform(node, timeUs).positionZ ?? 0),
-    0,
-  );
+  return chain.reduce((sum, node) => sum + (resolveLocal(node, timeUs).positionZ ?? 0), 0);
 }
 
 /** Resolves a `kind: 'camera'` object's world position/roll/FOV at `timeUs`. */

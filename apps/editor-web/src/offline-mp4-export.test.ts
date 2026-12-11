@@ -346,6 +346,13 @@ describe('exportOfflineMp4', () => {
     expect(result.frameCount).toBe(4);
   });
 
+  it('encodes a fractional frame grid from its rational rather than rounding fps', async () => {
+    const source = baseSource();
+    await exportOfflineMp4({ ...source, manifest: { ...source.manifest,
+      frameRate: 30000 / 1001, frameRateRational: { num: 30000, den: 1001 } } }, deps);
+    expect(state.adds.map((sample) => sample.timestamp)).toEqual([0, 1001 / 30000, 2002 / 30000, 3003 / 30000]);
+  });
+
   it('reports progress after every frame', async () => {
     const source: OfflineMp4ExportSource = {
       ...baseSource(),

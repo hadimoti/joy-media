@@ -22,6 +22,7 @@ import {
   type CursorFrame,
   type SequentialFrameCursor,
 } from './sequential-frame-cursor.js';
+import { runExportPreloadStage } from './export-preload.js';
 
 /**
  * Source frames for an export, decoded forward-only instead of by seeking a video element.
@@ -70,6 +71,25 @@ interface DecodedSample extends CursorFrame {
 
 const decodeTimedOut = Symbol('decode timed out');
 
+/** Inspect only explicit video transfer metadata; absent or unreadable metadata remains unknown. */
+export async function explicitHdrTransfer(blob: Blob | Source, signal: AbortSignal): Promise<'pq' | 'hlg' | undefined> {
+  const input = new Input({ formats: ALL_FORMATS, source: blob instanceof Blob
+    ? new BlobSource(blob, { maxCacheSize: SOURCE_CACHE_BYTES }) : blob });
+  try {
+    abortIfCancelled(signal);
+    const track = await abortable(input.getPrimaryVideoTrack(), signal);
+    if (track === null) return undefined;
+    const config = await abortable(track.getDecoderConfig(), signal);
+    // Chromium reports PQ/HLG even when the bundled DOM typings omit them.
+    const transfer: unknown = config?.colorSpace?.transfer;
+    return transfer === 'pq' || transfer === 'hlg' ? transfer : undefined;
+  } catch (error) {
+    abortIfCancelled(signal);
+    if (error instanceof DOMException && error.name === 'AbortError') throw error;
+    return undefined;
+  } finally { input.dispose(); }
+}
+
 /**
  * Use a ranged URL source when the server proves it supports byte ranges. URLs without that
  * guarantee keep the existing Blob path, including blob: and data: URLs.
@@ -80,7 +100,7 @@ export async function openExportSourceFromUrl(
 ): Promise<Source | undefined> {
   if (signal.aborted) abortIfCancelled(signal);
   let source: Source | undefined;
-  if (/^(joy-asset|https?):/i.test(sourceUrl)) {
+  if (/^(joy-media-app|joy-asset|https?):/i.test(sourceUrl)) {
     try {
       const probe = await fetch(sourceUrl, {
         headers: { Range: 'bytes=0-0' },
@@ -113,6 +133,41 @@ export async function openExportSourceFromUrl(
     return new BlobSource(await response.blob(), { maxCacheSize: SOURCE_CACHE_BYTES });
   } catch (error) {
     abortIfCancelled(signal);
+    if (error instanceof DOMException && error.name === 'AbortError') throw error;
+    return undefined;
+  }
+}
+
+/** One export checks each verified original only once before any video decode path. */
+export function createSdrSourceChecker(): (url: string, signal: AbortSignal) => Promise<void> {
+  const checked = new Set<string>();
+  return async (url, signal) => {
+    abortIfCancelled(signal);
+    if (checked.has(url)) return;
+    const source = await openExportSourceFromUrl(url, signal);
+    if (source === undefined) { checked.add(url); return; }
+    const transfer = await explicitHdrTransfer(source, signal);
+    if (transfer !== undefined)
+      throw new Error(`This ${transfer.toUpperCase()} video cannot preserve HDR in the SDR BT.709 export. HDR conversion is not supported.`);
+    checked.add(url);
+  };
+}
+
+/** Open a forward source with bounded fallback; dispose a late successful open. */
+export async function openForwardExportFrameSource(
+  sourceUrl: string, assetId: string, signal: AbortSignal,
+): Promise<ExportFrameSource | undefined> {
+  let opening: Promise<ExportFrameSource | undefined> | undefined;
+  try {
+    return await runExportPreloadStage('loading detached video', stageSignal => {
+      opening = (async () => {
+        const source = await openExportSourceFromUrl(sourceUrl, stageSignal);
+        return source === undefined ? undefined : openExportFrameSource(source, assetId, { signal: stageSignal });
+      })();
+      return opening;
+    }, signal);
+  } catch (error) {
+    void opening?.then(late => late?.close(), () => undefined);
     if (error instanceof DOMException && error.name === 'AbortError') throw error;
     return undefined;
   }

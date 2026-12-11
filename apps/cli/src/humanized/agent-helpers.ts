@@ -17,10 +17,11 @@ import {
   type ServerResponse,
 } from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
+import { createDefaultProject } from '../utils/project-loader.js';
 import {
   CLI_ROOT,
   createSandbox,
@@ -652,15 +653,22 @@ export function readTree(dir: string): Array<{ path: string; content: string }> 
   return out;
 }
 
-/** Create a project through the real binary and return its id. */
+/** Create a legacy SQLite project through the real binary and return its id. */
 export async function createProject(sb: Sandbox, title: string): Promise<string> {
   const before = new Set(readProjects(sb).map((p) => p.id));
-  const r = await sb.run(['project', 'create', title], {
-    env: { JOY_MEDIA_SQLITE_PATH: projectDbPath(sb) },
-  });
-  if (r.code !== 0) throw new Error(`project create failed:\n${r.all}`);
+  const seedFile = join(sb.home, '.seed-legacy-agent.json');
+  writeFileSync(seedFile, JSON.stringify(createDefaultProject(title)), 'utf8');
+  let r: RunResult;
+  try {
+    r = await sb.run(['project', 'import', seedFile, '--json'], {
+      env: { JOY_MEDIA_SQLITE_PATH: projectDbPath(sb) },
+    });
+  } finally {
+    if (existsSync(seedFile)) unlinkSync(seedFile);
+  }
+  if (r.code !== 0) throw new Error(`project import failed:\n${r.all}`);
   const created = readProjects(sb).find((p) => !before.has(p.id));
-  if (!created) throw new Error(`project create did not persist a project:\n${r.all}`);
+  if (!created) throw new Error(`project import did not persist a project:\n${r.all}`);
   return created.id;
 }
 

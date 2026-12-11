@@ -3,7 +3,7 @@ import {
   createLocalWhisperProvider,
   ProviderUnavailableError,
 } from '@joy-media/provider-sdk';
-import type { CaptionDocumentV1 } from '@joy-media/project-schema';
+import type { CaptionDocumentV1, CaptionTranscriptSourceV1 } from '@joy-media/project-schema';
 import { BrowserControlPlaneClient } from './control-plane-client.js';
 import { DesktopSpeechError, type SpeechTranscribeV1 } from './local-media-client.js';
 
@@ -165,12 +165,18 @@ export async function transcribeReferenceCaption(
       readonly projectId: string;
       readonly assetId: string;
       readonly request: SpeechTranscribeV1;
+      readonly folderSource?: { readonly projectId: string; readonly revision: string };
     };
     readonly loadMedia?: () => Promise<{ readonly media: Blob; readonly mediaType?: string }>;
+    /** Disable alternate byte sources; this alone does not establish source provenance. */
+    readonly allowUnverifiedFallback?: boolean;
     readonly signal?: AbortSignal;
     readonly onProgress?: (percent: number) => void;
+    readonly onWorkerSource?: (source: NonNullable<CaptionTranscriptSourceV1['workerSource']>) => void;
   } = {},
 ): Promise<CaptionDocumentV1> {
+  if (options.allowUnverifiedFallback === false && options.workerRequest === undefined)
+    throw new Error('A worker transcription request is required when fallback is disabled.');
   if (options.workerRequest !== undefined) {
     const worker = options.workerRequest;
     try {
@@ -180,10 +186,14 @@ export async function transcribeReferenceCaption(
         worker.request,
         options.signal,
         options.onProgress,
+        worker.folderSource,
       );
-      return captionDocumentFromTranscription(documentId, transcript);
+      const document = captionDocumentFromTranscription(documentId, transcript);
+      if (transcript.sourceInput !== undefined) options.onWorkerSource?.(transcript.sourceInput);
+      return document;
     } catch (error) {
       const canUseLoopback =
+        options.allowUnverifiedFallback !== false &&
         error instanceof DesktopSpeechError &&
         (error.code === 'SETUP_REQUIRED' || error.code === 'SOURCE_UNAVAILABLE');
       if (!canUseLoopback || options.loadMedia === undefined) throw error;

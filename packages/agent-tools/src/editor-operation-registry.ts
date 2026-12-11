@@ -142,6 +142,24 @@ const OPERATION_EVIDENCE: Readonly<
     source: 'apps/editor-web/src/joy-code-transition-operations.ts',
     tests: ['apps/editor-web/src/joy-code-transition-operations.test.ts'],
   },
+  'scene.importAndPlace': {
+    id: 'joy-code.scene-placement-compiler',
+    status: 'verified',
+    source: 'apps/editor-web/src/joy-code-compound-compiler.ts',
+    tests: ['apps/editor-web/src/joy-code-compound-compiler.test.ts'],
+  },
+  'scene.placeScene': {
+    id: 'joy-code.scene-placement-compiler',
+    status: 'verified',
+    source: 'apps/editor-web/src/joy-code-compound-compiler.ts',
+    tests: ['apps/editor-web/src/joy-code-compound-compiler.test.ts'],
+  },
+  'scene.placePreset': {
+    id: 'joy-code.scene-placement-compiler',
+    status: 'verified',
+    source: 'apps/editor-web/src/joy-code-compound-compiler.ts',
+    tests: ['apps/editor-web/src/joy-code-compound-compiler.test.ts'],
+  },
 };
 
 function createOperationInputSchema(
@@ -184,6 +202,57 @@ function createMotionBindingSchema(): JsonSchema {
     required: ['ownerKind', 'propertyId', 'timeDomain'],
     oneOf: [{ required: ['ownerId'] }, { required: ['ownerRef'] }],
     additionalProperties: false,
+  };
+}
+
+function createSceneCameraSchema(): JsonSchema {
+  return {
+    oneOf: [
+      { const: 'fit' },
+      { const: 'imported' },
+      { const: 'full-body-three-quarter' },
+      { const: 'medium-reaction' },
+      {
+        type: 'object',
+        properties: {
+          position: { type: 'array', items: { type: 'number' }, maxItems: 3 },
+          target: { type: 'array', items: { type: 'number' }, maxItems: 3 },
+          fovDeg: { type: 'number', minimum: 1, maximum: 179 },
+        },
+        required: ['position', 'target'],
+        additionalProperties: false,
+      },
+    ],
+  };
+}
+
+function createSceneTakeSchema(): JsonSchema {
+  return {
+    type: 'object',
+    properties: {
+      animationId: { type: 'string', minLength: 1, maxLength: 256 },
+      loopDurationUs: { type: 'integer', minimum: 1 },
+    },
+    required: ['animationId'],
+    additionalProperties: false,
+  };
+}
+
+function createSceneCommonProperties(): Readonly<Record<string, JsonSchema>> {
+  return {
+    compositionId: { type: 'string', minLength: 1, maxLength: 256 },
+    targetTrack: { type: 'string', minLength: 1, maxLength: 256 },
+    startUs: { type: 'integer', minimum: 0 },
+    durationUs: { type: 'integer', minimum: 1 },
+    sourceInUs: { type: 'integer', minimum: 0 },
+    camera: createSceneCameraSchema(),
+    lighting: { enum: ['three-point', 'imported', 'none'] },
+    take: createSceneTakeSchema(),
+    playbackMode: { enum: ['clamp', 'hold', 'loop'] },
+    loopDurationUs: { type: 'integer', minimum: 1 },
+    clipId: { type: 'string', minLength: 1, maxLength: 256 },
+    newTrackId: { type: 'string', minLength: 1, maxLength: 256 },
+    newTrackName: { type: 'string', minLength: 1, maxLength: 256 },
   };
 }
 
@@ -352,6 +421,57 @@ const OPERATION_INPUT_SCHEMAS = {
     { transitionId: { type: 'string' } },
     ['transitionId'],
   ),
+  'scene.importAndPlace': createOperationInputSchema(
+    'scene.importAndPlace',
+    {
+      glbPath: { type: 'string', minLength: 1, maxLength: 4096 },
+      scultaSource: { type: 'string', minLength: 1, maxLength: 4096 },
+      scultaInlineSource: { type: 'string', minLength: 1, maxLength: 256 * 1024 },
+      presetFallback: {
+        enum: [
+          'default-cube',
+          'studio-pedestal',
+          'product-stage',
+          'wayfinder-beacon',
+          'miniature-stage-set',
+          'proportioned-human',
+          'stylized-character',
+        ],
+      },
+      expectedSha256: { type: 'string', minLength: 64, maxLength: 64 },
+      sceneId: { type: 'string', minLength: 1, maxLength: 256 },
+      ...createSceneCommonProperties(),
+    },
+    ['targetTrack', 'startUs', 'durationUs'],
+  ),
+  'scene.placeScene': createOperationInputSchema(
+    'scene.placeScene',
+    {
+      sceneId: { type: 'string', minLength: 1, maxLength: 256 },
+      activeCameraNodeId: { type: 'string', minLength: 1, maxLength: 256 },
+      ...createSceneCommonProperties(),
+    },
+    ['sceneId', 'targetTrack', 'startUs', 'durationUs'],
+  ),
+  'scene.placePreset': createOperationInputSchema(
+    'scene.placePreset',
+    {
+      presetId: {
+        enum: [
+          'default-cube',
+          'studio-pedestal',
+          'product-stage',
+          'wayfinder-beacon',
+          'miniature-stage-set',
+          'proportioned-human',
+          'stylized-character',
+        ],
+      },
+      sceneId: { type: 'string', minLength: 1, maxLength: 256 },
+      ...createSceneCommonProperties(),
+    },
+    ['presetId', 'targetTrack', 'startUs', 'durationUs'],
+  ),
 } satisfies Readonly<Record<JoyCodeOperationKind, JoyEditorOperationModelInputSchema>>;
 
 const seeds = [
@@ -474,6 +594,30 @@ const seeds = [
     'transitions',
     'Remove an existing transition.',
     ['transitionId'],
+    [],
+  ],
+  [
+    'scene.importAndPlace',
+    'scene-3d',
+    'scene-3d',
+    'Import a confined GLB file (or run optional supervised sculta sidecar with MIT preset fallback), stage camera/lighting/take, and place it on a visual track in one atomic commit.',
+    ['targetTrack', 'startUs', 'durationUs'],
+    [],
+  ],
+  [
+    'scene.placeScene',
+    'scene-3d',
+    'scene-3d',
+    'Place an existing saved SceneDocumentV1 on a visual track with optional camera/lighting/take overrides.',
+    ['sceneId', 'targetTrack', 'startUs', 'durationUs'],
+    [],
+  ],
+  [
+    'scene.placePreset',
+    'scene-3d',
+    'scene-3d',
+    'Instantiate a built-in MIT 3D scene preset with fused camera, lighting, and take staging in one commit.',
+    ['presetId', 'targetTrack', 'startUs', 'durationUs'],
     [],
   ],
 ] satisfies readonly DefinitionSeed[];

@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
+import { applyRecordedTransaction } from '@joy-media/commands';
+import { frameIndexAtUs, frameStartUs, type SpikeProject } from '@joy-media/project-schema';
 import {
+  applyFrameTrim,
+  applyRippleTrim,
+  applyRollEdit,
+  applySlideEdit,
+  applySlipEdit,
+  applyEmbeddedAvFrameRippleDelete,
+  validateEmbeddedAvFrameRippleDelete,
   buildRulerTicks,
   clampPixelsPerSecond,
   clipRateLabel,
@@ -21,6 +30,200 @@ import {
   virtualTracks,
   visibleRange,
 } from './index.js';
+
+describe('embedded A/V frame ripple deletion', () => {
+  for (const rate of [{ num: 24000, den: 1001 }, { num: 30000, den: 1001 }, { num: 25, den: 1 }]) {
+    const { num, den } = rate;
+    const frame = (n: number) => frameStartUs(n, rate);
+    const fixture = (): SpikeProject => ({
+      schemaVersion: 0,
+      id: 'synthetic-ripple',
+      rootCompositionId: 'root',
+      compositions: {
+        root: {
+          id: 'root', name: 'Root', width: 1920, height: 1080,
+          frameRate: rate, durationUs: frame(100),
+          tracks: [
+            { id: 'v', kind: 'video', family: 'visual', order: 0, enabled: true, clips: [
+              { kind: 'video', id: 'first', assetId: 'av-1', startUs: 0, durationUs: frame(30), sourceInUs: 0 },
+              { kind: 'video', id: 'second', assetId: 'av-2', startUs: frame(30), durationUs: frame(60) - frame(30), sourceInUs: 1234 },
+            ] },
+            { id: 'a', kind: 'video', family: 'audio', order: 1, enabled: true, clips: [] },
+          ],
+        },
+      },
+    });
+
+    it(`moves embedded audio with video at ${num}/${den} and supports undo and redo`, () => {
+      const project = fixture();
+      const before = structuredClone(project);
+      expect(validateEmbeddedAvFrameRippleDelete(project, 'root', 'v', 'first')).toBeUndefined();
+      expect(project).toEqual(before);
+      const result = applyEmbeddedAvFrameRippleDelete(project, 'root', 'v', 'first');
+      expect(project).toEqual(before);
+      expect(result.project.compositions.root!.tracks[0]!.clips).toEqual([
+        { kind: 'video', id: 'second', assetId: 'av-2', startUs: 0, durationUs: frame(30), sourceInUs: 1234 },
+      ]);
+      const undone = applyRecordedTransaction(result.project, result.record, 'undo');
+      expect(undone).toEqual(project);
+      expect(applyRecordedTransaction(undone, result.record, 'redo')).toEqual(result.project);
+    });
+
+    it(`refuses locked, populated, or overlapping tracks at ${num}/${den}`, () => {
+      const base = fixture();
+      const root = base.compositions.root!;
+      const video = root.tracks[0]!;
+      const audio = root.tracks[1]!;
+      const firstClip = video.clips[0]!;
+      if (firstClip.kind !== 'video') throw new Error('Expected synthetic video clip');
+      const withTracks = (tracks: typeof root.tracks): SpikeProject => ({
+        ...base, compositions: { root: { ...root, tracks } },
+      });
+      const cases = [
+        withTracks([{ ...video, locked: true }, audio]),
+        withTracks([video, { ...audio, locked: true }]),
+        withTracks([video, { ...audio, clips: [{ ...video.clips[0]!, id: 'separate-audio' }] }]),
+        withTracks([{ ...video, clips: [video.clips[0]!, { ...video.clips[1]!, startUs: frame(29) }] }, audio]),
+        withTracks([{ ...video, clips: [{ ...video.clips[0]!, durationUs: frame(30) - 1 }, video.clips[1]!] }, audio]),
+        withTracks([{ ...video, clips: [video.clips[0]!, { ...video.clips[1]!, id: 'first' }] }, audio]),
+        withTracks([{ ...video, clips: [{ ...firstClip, playbackRate: 2 }, video.clips[1]!] }, audio]),
+      ];
+      for (const project of cases) {
+        const before = structuredClone(project);
+        expect(() => validateEmbeddedAvFrameRippleDelete(project, 'root', 'v', 'first')).toThrow();
+        expect(() => applyEmbeddedAvFrameRippleDelete(project, 'root', 'v', 'first')).toThrow();
+        expect(project).toEqual(before);
+      }
+    });
+
+    it(`requires revalidation against a changed snapshot at ${num}/${den}`, () => {
+      const project = fixture();
+      expect(() => validateEmbeddedAvFrameRippleDelete(project, 'root', 'v', 'first')).not.toThrow();
+      const root = project.compositions.root!;
+      const changed: SpikeProject = {
+        ...project,
+        compositions: { root: { ...root, tracks: [
+          { ...root.tracks[0]!, clips: root.tracks[0]!.clips.filter((clip) => clip.id !== 'first') },
+          root.tracks[1]!,
+        ] } },
+      };
+      const before = structuredClone(changed);
+      expect(() => validateEmbeddedAvFrameRippleDelete(changed, 'root', 'v', 'first')).toThrow(/unknown ripple target/);
+      expect(() => applyEmbeddedAvFrameRippleDelete(changed, 'root', 'v', 'first')).toThrow(/unknown ripple target/);
+      expect(changed).toEqual(before);
+    });
+
+    if (den === 1001) it(`refuses a fractional-frame phase shift at ${num}/${den}`, () => {
+      const base = fixture();
+      const root = base.compositions.root!;
+      const video = root.tracks[0]!;
+      const audio = root.tracks[1]!;
+      const project: SpikeProject = {
+        ...base,
+        compositions: { root: { ...root, tracks: [
+          { ...video, clips: [
+            { ...video.clips[0]!, durationUs: frame(1) },
+            { ...video.clips[1]!, startUs: frame(2), durationUs: frame(3) - frame(2) },
+          ] },
+          audio,
+        ] } },
+      };
+      const before = structuredClone(project);
+      expect(() => validateEmbeddedAvFrameRippleDelete(project, 'root', 'v', 'first')).toThrow(/frame grid/);
+      expect(() => applyEmbeddedAvFrameRippleDelete(project, 'root', 'v', 'first')).toThrow(/frame grid/);
+      expect(project).toEqual(before);
+    });
+  }
+});
+
+describe('frame-indexed trim', () => {
+  for (const num of [24000, 30000]) {
+    it(`trims at exact ${num}/1001 frame boundaries and undoes without drift`, () => {
+      const rate = { num, den: 1001 };
+      const frame = (n: number) => frameStartUs(n, rate);
+      const project: SpikeProject = {
+        schemaVersion: 0,
+        id: 'synthetic',
+        rootCompositionId: 'root',
+        compositions: {
+          root: {
+            id: 'root',
+            name: 'Root',
+            width: 1920,
+            height: 1080,
+            frameRate: rate,
+            durationUs: frame(300),
+            tracks: [
+              {
+                id: 'v',
+                kind: 'video',
+                order: 0,
+                enabled: true,
+                clips: [
+                  {
+                    kind: 'video',
+                    id: 'av',
+                    assetId: 'synthetic-av',
+                    startUs: frame(10),
+                    durationUs: frame(200) - frame(10),
+                    sourceInUs: 1_000_000,
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      };
+      let current = project;
+      for (let n = 11; n <= 110; n++) {
+        current = applyFrameTrim(current, 'root', 'v', 'av', 'start', n).project;
+      }
+      const clip = current.compositions.root!.tracks[0]!.clips[0]!;
+      expect(clip).toMatchObject({
+        startUs: frame(110),
+        durationUs: frame(200) - frame(110),
+        sourceInUs: 1_000_000 + frame(110) - frame(10),
+        assetId: 'synthetic-av',
+      });
+      const result = applyFrameTrim(current, 'root', 'v', 'av', 'end', 150);
+      expect(result.project.compositions.root!.tracks[0]!.clips[0]!.durationUs).toBe(
+        frame(150) - frame(110),
+      );
+      expect(applyRecordedTransaction(result.project, result.record, 'undo')).toEqual(current);
+      const startTrim = applyFrameTrim(project, 'root', 'v', 'av', 'start', 11);
+      const undone = applyRecordedTransaction(startTrim.project, startTrim.record, 'undo');
+      expect(undone).toEqual(project);
+      expect(applyRecordedTransaction(undone, startTrim.record, 'redo')).toEqual(startTrim.project);
+      const locked = {
+        ...project,
+        compositions: {
+          root: {
+            ...project.compositions.root!,
+            tracks: [{ ...project.compositions.root!.tracks[0]!, locked: true }],
+          },
+        },
+      };
+      const before = structuredClone(locked);
+      expect(() => applyFrameTrim(locked, 'root', 'v', 'av', 'start', 11)).toThrow(/locked/);
+      expect(locked).toEqual(before);
+      expect(() => applyFrameTrim(project, 'root', 'v', 'av', 'end', 201)).toThrow(/inside/);
+      expect(() => applyFrameTrim(project, 'root', 'v', 'missing', 'end', 100)).toThrow(/target/);
+      const changedRate = structuredClone(project);
+      const track = changedRate.compositions.root!.tracks[0]!;
+      const speedClip = { ...track.clips[0]!, playbackRate: 2 };
+      const speedProject = {
+        ...project,
+        compositions: {
+          root: { ...project.compositions.root!, tracks: [{ ...track, clips: [speedClip] }] },
+        },
+      };
+      expect(() => applyFrameTrim(speedProject, 'root', 'v', 'av', 'start', 11)).toThrow(
+        /normal-speed/,
+      );
+      expect(project.compositions.root!.tracks[0]!.clips[0]!.startUs).toBe(frame(10));
+    });
+  }
+});
 describe('timeline coordinates', () => {
   it('round trips coordinates and snaps inside the pixel threshold', () => {
     const viewport = { originUs: 1_000_000, pixelsPerSecond: 100 };
@@ -180,4 +383,183 @@ describe('snapTime binary search', () => {
     const shuffled = [...sorted].reverse();
     expect(snapTime(40_400_000, shuffled, viewport)).toBe(40_000_000);
   });
+});
+
+describe('EDIT-01-T1 rational-tick ripple, roll, slip and slide', () => {
+  const target = { compositionId: 'root', trackId: 'v' };
+  for (const rate of [{ num: 24000, den: 1001 }, { num: 30000, den: 1001 }, { num: 30, den: 1 }]) {
+    const { num, den } = rate;
+    const frame = (n: number) => frameStartUs(n, rate);
+    const fixture = (): SpikeProject => ({
+      schemaVersion: 0,
+      id: 'synthetic-rational',
+      rootCompositionId: 'root',
+      compositions: {
+        root: {
+          id: 'root', name: 'Root', width: 1920, height: 1080,
+          frameRate: rate, durationUs: frame(400),
+          tracks: [
+            { id: 'v', kind: 'video', family: 'visual', order: 0, enabled: true, clips: [
+              { kind: 'video', id: 'a', assetId: 'av-a', startUs: 0, durationUs: frame(30), sourceInUs: 0 },
+              { kind: 'video', id: 'b', assetId: 'av-b', startUs: frame(30), durationUs: frame(60) - frame(30), sourceInUs: frame(100) },
+              { kind: 'video', id: 'c', assetId: 'av-c', startUs: frame(60), durationUs: frame(90) - frame(60), sourceInUs: frame(200) },
+            ] },
+            { id: 'locked-audio', kind: 'video', family: 'audio', order: 1, enabled: true, locked: true, clips: [
+              { kind: 'video', id: 'music', assetId: 'music', startUs: 0, durationUs: frame(90), sourceInUs: 0 },
+            ] },
+          ],
+        },
+      },
+    });
+    const clips = (project: SpikeProject, trackIndex = 0) =>
+      Object.fromEntries(project.compositions.root!.tracks[trackIndex]!.clips.map((clip) => [clip.id, clip]));
+    const onGrid = (project: SpikeProject) => {
+      for (const clip of project.compositions.root!.tracks[0]!.clips) {
+        for (const time of [clip.startUs, clip.startUs + clip.durationUs]) {
+          expect(frame(frameIndexAtUs(time, rate)), `${clip.id}@${time}`).toBe(time);
+        }
+      }
+    };
+    const roundTrip = (project: SpikeProject, result: ReturnType<typeof applyRippleTrim>) => {
+      expect(result.record.commands.length).toBeGreaterThan(0);
+      for (const command of result.record.commands) {
+        expect(['timeline.trimClipStart', 'timeline.trimClipEnd', 'timeline.moveClip']).toContain(command.type);
+      }
+      const undone = applyRecordedTransaction(result.project, result.record, 'undo');
+      expect(undone).toEqual(project);
+      expect(applyRecordedTransaction(undone, result.record, 'redo')).toEqual(result.project);
+      expect(clips(result.project, 1)).toEqual(clips(project, 1));
+      onGrid(result.project);
+    };
+
+    it(`ripples end and start edges on the ${num}/${den} grid`, () => {
+      const project = fixture();
+      const before = structuredClone(project);
+      const shorter = applyRippleTrim(project, target, 'b', 'end', 50);
+      expect(project).toEqual(before);
+      expect(clips(shorter.project)).toMatchObject({
+        a: { startUs: 0, durationUs: frame(30) },
+        b: { startUs: frame(30), durationUs: frame(50) - frame(30), sourceInUs: frame(100) },
+        c: { startUs: frame(50), durationUs: frame(80) - frame(50), sourceInUs: frame(200) },
+      });
+      roundTrip(project, shorter);
+
+      const longer = applyRippleTrim(project, target, 'b', 'end', 71);
+      expect(clips(longer.project)).toMatchObject({
+        b: { startUs: frame(30), durationUs: frame(71) - frame(30) },
+        c: { startUs: frame(71), durationUs: frame(101) - frame(71) },
+      });
+      roundTrip(project, longer);
+
+      const head = applyRippleTrim(project, target, 'b', 'start', 40);
+      expect(clips(head.project)).toMatchObject({
+        b: { startUs: frame(30), durationUs: frame(50) - frame(30), sourceInUs: frame(100) + frame(40) - frame(30) },
+        c: { startUs: frame(50), durationUs: frame(80) - frame(50) },
+      });
+      roundTrip(project, head);
+
+      const restored = applyRippleTrim(head.project, target, 'b', 'start', 20);
+      expect(clips(restored.project).b).toMatchObject({ startUs: frame(30), durationUs: frame(60) - frame(30) });
+      expect(clips(restored.project).c).toMatchObject({ startUs: frame(60), durationUs: frame(90) - frame(60) });
+    });
+
+    it(`rolls, slips and slides without moving the locked track at ${num}/${den}`, () => {
+      const project = fixture();
+      const roll = applyRollEdit(project, target, 'a', 'b', 35);
+      expect(clips(roll.project)).toMatchObject({
+        a: { startUs: 0, durationUs: frame(35) },
+        b: { startUs: frame(35), durationUs: frame(60) - frame(35), sourceInUs: frame(100) + frame(35) - frame(30) },
+        c: { startUs: frame(60) },
+      });
+      roundTrip(project, roll);
+      const rollBack = applyRollEdit(project, target, 'a', 'b', 25);
+      expect(clips(rollBack.project).b).toMatchObject({
+        startUs: frame(25), durationUs: frame(60) - frame(25), sourceInUs: frame(100) - (frame(30) - frame(25)),
+      });
+      roundTrip(project, rollBack);
+
+      for (const [delta, source] of [[5, frame(205)], [-5, frame(195)]] as const) {
+        const slip = applySlipEdit(project, target, 'c', delta);
+        expect(clips(slip.project).c).toMatchObject({
+          startUs: frame(60), durationUs: frame(90) - frame(60), sourceInUs: source,
+        });
+        expect(clips(slip.project).b).toEqual(clips(project).b);
+        roundTrip(project, slip);
+      }
+
+      const slide = applySlideEdit(project, target, 'b', 4);
+      expect(clips(slide.project)).toMatchObject({
+        a: { startUs: 0, durationUs: frame(34) },
+        b: { startUs: frame(34), durationUs: frame(64) - frame(34), sourceInUs: frame(100) },
+        c: { startUs: frame(64), durationUs: frame(90) - frame(64), sourceInUs: frame(200) + frame(64) - frame(60) },
+      });
+      roundTrip(project, slide);
+      const slideBack = applySlideEdit(project, target, 'b', -7);
+      expect(clips(slideBack.project)).toMatchObject({
+        a: { durationUs: frame(23) },
+        b: { startUs: frame(23), durationUs: frame(53) - frame(23) },
+        c: { startUs: frame(53), durationUs: frame(90) - frame(53), sourceInUs: frame(200) - (frame(60) - frame(53)) },
+      });
+      roundTrip(project, slideBack);
+    });
+
+    it(`stays on the grid and undoes 120 mixed edits exactly at ${num}/${den}`, () => {
+      const project = fixture();
+      const history: Array<ReturnType<typeof applyRippleTrim>> = [];
+      let current = project;
+      const step = (result: ReturnType<typeof applyRippleTrim>) => {
+        history.push(result);
+        current = result.project;
+        onGrid(current);
+      };
+      for (let index = 1; index <= 30; index++) {
+        const cut = 30 + (index % 7) + 1;
+        if (frameIndexAtUs(clips(current).b!.startUs, rate) !== cut) step(applyRollEdit(current, target, 'a', 'b', cut));
+        step(applySlideEdit(current, target, 'b', index % 2 === 0 ? 1 : -1));
+        step(applySlipEdit(current, target, 'c', index % 3 === 0 ? 2 : -1));
+        const c = clips(current).c!;
+        const endFrame = frameIndexAtUs(c.startUs + c.durationUs, rate);
+        const wanted = frameIndexAtUs(c.startUs, rate) + 20 + (index % 5);
+        if (wanted !== endFrame) step(applyRippleTrim(current, target, 'c', 'end', wanted));
+      }
+      expect(history.length).toBeGreaterThanOrEqual(90);
+      let undone = current;
+      for (const result of [...history].reverse()) {
+        undone = applyRecordedTransaction(undone, result.record, 'undo');
+      }
+      expect(undone).toEqual(project);
+      let rolled = project;
+      for (const cut of [31, 37, 29, 45, 30]) rolled = applyRollEdit(rolled, target, 'a', 'b', cut).project;
+      expect(rolled).toEqual(project);
+    });
+
+    it(`refuses locked tracks, linked A/V members, off-grid and speed-changed clips at ${num}/${den}`, () => {
+      const project = fixture();
+      const root = project.compositions.root!;
+      const video = root.tracks[0]!;
+      const withVideo = (track: typeof video, extra: Partial<SpikeProject> = {}): SpikeProject => ({
+        ...project, ...extra, compositions: { root: { ...root, tracks: [track, root.tracks[1]!] } },
+      });
+      const cases: Array<[SpikeProject, () => unknown, RegExp]> = [];
+      const locked = withVideo({ ...video, locked: true });
+      cases.push([locked, () => applyRippleTrim(locked, target, 'b', 'end', 50), /locked/]);
+      cases.push([project, () => applyRollEdit(project, { compositionId: 'root', trackId: 'locked-audio' }, 'music', 'music', 10), /locked/]);
+      const linked = withVideo(video, { linkGroups: [{ id: 'av', compositionId: 'root', clipIds: ['c', 'music'] }] });
+      cases.push([linked, () => applyRippleTrim(linked, target, 'b', 'end', 50), /linked A\/V/]);
+      cases.push([linked, () => applySlipEdit(linked, target, 'c', 1), /linked A\/V/]);
+      const offGrid = withVideo({ ...video, clips: [video.clips[0]!, { ...video.clips[1]!, durationUs: video.clips[1]!.durationUs - 1 }, video.clips[2]!] });
+      cases.push([offGrid, () => applyRollEdit(offGrid, target, 'a', 'b', 35), /frame grid/]);
+      const speed = withVideo({ ...video, clips: [video.clips[0]!, video.clips[1]!, { ...video.clips[2]!, playbackRate: 2 } as typeof video.clips[number]] });
+      cases.push([speed, () => applySlipEdit(speed, target, 'c', 1), /normal-speed/]);
+      cases.push([project, () => applyRollEdit(project, target, 'a', 'c', 40), /adjacent/]);
+      cases.push([project, () => applySlideEdit(project, target, 'a', 1), /adjacent/]);
+      cases.push([project, () => applyRippleTrim(project, target, 'b', 'end', 30), /at least one frame/]);
+      cases.push([project, () => applySlideEdit(project, target, 'b', 40), /each neighbour/]);
+      for (const [subject, edit, message] of cases) {
+        const before = structuredClone(subject);
+        expect(edit).toThrow(message);
+        expect(subject).toEqual(before);
+      }
+    });
+  }
 });

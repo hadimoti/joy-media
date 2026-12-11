@@ -68,6 +68,30 @@ export function formatWebVtt(document: CaptionDocumentV1): string {
   return ['WEBVTT', ...cues].join('\n\n').concat('\n');
 }
 
+/** Serializes display text as UTF-8-ready Advanced SubStation Alpha. */
+export function formatAss(document: CaptionDocumentV1): string {
+  const header = [
+    '[Script Info]',
+    'Title: JOY Media Captions',
+    'ScriptType: v4.00+',
+    'WrapStyle: 2',
+    'ScaledBorderAndShadow: yes',
+    '',
+    '[V4+ Styles]',
+    'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
+    'Style: Default,Arial,48,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,2,0,2,40,40,40,1',
+    '',
+    '[Events]',
+    'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
+  ];
+  const events = document.segments.map((segment) => {
+    if (Math.round(segment.endUs / 10_000) <= Math.round(segment.startUs / 10_000))
+      throw new Error('ASS export cannot represent a caption shorter than its time precision.');
+    return `Dialogue: 0,${formatAssTimestamp(segment.startUs)},${formatAssTimestamp(segment.endUs)},Default,,0,0,0,,${escapeAssText(segmentDisplayText(document, segment))}`;
+  });
+  return [...header, ...events].join('\n').concat('\n');
+}
+
 const TIMING_LINE =
   /^(?:(\d{1,2}):)?(\d{1,2}):(\d{1,2})[.,](\d{3})\s+-->\s+(?:(\d{1,2}):)?(\d{1,2}):(\d{1,2})[.,](\d{3})(?=\s|$)/;
 
@@ -205,6 +229,33 @@ function tokenizeCue(
 
 function escapeWebVttText(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function escapeAssText(text: string): string {
+  if (/[\\{}]/u.test(text))
+    throw new Error('ASS export cannot safely preserve backslashes or braces in caption text.');
+  let escaped = '';
+  for (let index = 0; index < text.length; index += 1) {
+    const character = text[index]!;
+    if (character === '\r' && text[index + 1] === '\n') {
+      escaped += '\\N';
+      index += 1;
+    } else if (character === '\r' || character === '\n') escaped += '\\N';
+    else escaped += character;
+  }
+  return escaped;
+}
+
+function formatAssTimestamp(timeUs: number): string {
+  const totalCentiseconds = Math.round(timeUs / 10_000);
+  const centiseconds = totalCentiseconds % 100;
+  const totalSeconds = (totalCentiseconds - centiseconds) / 100;
+  const seconds = totalSeconds % 60;
+  const totalMinutes = (totalSeconds - seconds) / 60;
+  const minutes = totalMinutes % 60;
+  const hours = (totalMinutes - minutes) / 60;
+  const pad = (value: number, width: number) => String(value).padStart(width, '0');
+  return `${hours}:${pad(minutes, 2)}:${pad(seconds, 2)}.${pad(centiseconds, 2)}`;
 }
 
 function timestampUs(

@@ -3,6 +3,8 @@ import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CommandTransaction } from '@joy-media/commands';
+import { ProjectHistory } from '@joy-media/commands';
+import { frameStartUs } from '@joy-media/project-schema';
 import { emptySpikeProject, makeVideoClip } from '@joy-media/test-fixtures';
 import { TimelinePanel } from './TimelinePanel.js';
 import { clearTimelineClipClipboard, copyTimelineClips } from './timeline-clip-clipboard.js';
@@ -31,6 +33,7 @@ interface Mounted {
     readonly toggleSelection: ReturnType<typeof vi.fn>;
     readonly removeMarker: ReturnType<typeof vi.fn>;
     readonly activeCompositionChange: ReturnType<typeof vi.fn>;
+    readonly toast: ReturnType<typeof vi.fn>;
   };
 }
 
@@ -95,6 +98,7 @@ async function mount(options: MountOptions = {}): Promise<Mounted> {
     toggleSelection: vi.fn(),
     removeMarker: vi.fn(),
     activeCompositionChange: vi.fn(),
+    toast: vi.fn(),
   };
   const noop = vi.fn();
   const render = () =>
@@ -122,6 +126,7 @@ async function mount(options: MountOptions = {}): Promise<Mounted> {
         onToggleSelection={callbacks.toggleSelection}
         onClearSelection={callbacks.clearSelection}
         onDispatch={dispatch}
+        showToast={callbacks.toast}
         onAddMarker={callbacks.addMarker}
         onRemoveMarker={callbacks.removeMarker}
         onPasteClips={callbacks.paste}
@@ -386,6 +391,56 @@ describe('TimelinePanel toolbar and track controls', () => {
     await click(remove);
     expect(mounted.dispatch.mock.calls[0]?.[0].commands[0]?.type).toBe('timeline.removeClip');
   });
+
+  it('reports why ripple delete is refused when another track may contain a counterpart', async () => {
+    const base = emptySpikeProject({ trackCount: 2, durationUs: 10 * SECOND_US });
+    const root = base.compositions.root!;
+    const customProject = {
+      ...base,
+      compositions: { ...base.compositions, root: { ...root, tracks: root.tracks.map((track, index) => ({
+        ...track, clips: [makeVideoClip(index === 0 ? 'clip-a' : 'other', 0, SECOND_US)],
+      })) } },
+    };
+    mounted = await mount({ customProject });
+    await click(mounted.container.querySelector<HTMLButtonElement>('button[aria-label="Ripple delete"]')!);
+    expect(mounted.dispatch).not.toHaveBeenCalled();
+    expect(mounted.callbacks.toast).toHaveBeenCalledWith(expect.stringMatching(/link|counterpart/i), 'info');
+  });
+
+  it.each([false, true])(
+    'deletes the full selection atomically and refuses a locked track: locked=%s',
+    async (locked) => {
+      const base = emptySpikeProject({ trackCount: 2, durationUs: 10 * SECOND_US });
+      const composition = base.compositions.root!;
+      const customProject = {
+        ...base,
+        compositions: {
+          ...base.compositions,
+          root: {
+            ...composition,
+            tracks: composition.tracks.map((track, index) => ({
+              ...track,
+              locked: index === 1 && locked,
+              clips: [makeVideoClip(index === 0 ? 'a' : 'b', 0, SECOND_US)],
+            })),
+          },
+        },
+      };
+      mounted = await mount({ customProject, selectedIds: ['a', 'b'] });
+      const panel = mounted.container.querySelector('.timeline-panel')!;
+      await act(async () =>
+        panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true })),
+      );
+      if (locked) {
+        expect(mounted.dispatch).not.toHaveBeenCalled();
+        expect(mounted.callbacks.clearSelection).not.toHaveBeenCalled();
+      } else {
+        expect(mounted.dispatch).toHaveBeenCalledOnce();
+        expect(mounted.dispatch.mock.calls[0]![0].commands).toHaveLength(2);
+        expect(mounted.callbacks.clearSelection).toHaveBeenCalledOnce();
+      }
+    },
+  );
 
   it('wires track lock, visibility, mute, solo, color, and empty-track actions', async () => {
     mounted = await mount();
@@ -725,6 +780,125 @@ describe('TimelinePanel toolbar and track controls', () => {
       payload: { clipId: 'clip-a', newEndUs: 6 * SECOND_US - 100_000 },
     });
   });
+
+  it.each([24000, 30000])('dispatches an undoable frame trim at %s/1001', async (num) => {
+    const base = project();
+    const composition = base.compositions.root!;
+    const rate = { num, den: 1001 };
+    const frame = (n: number) => frameStartUs(n, rate);
+    const original = {
+      ...base,
+      compositions: {
+        root: {
+          ...composition,
+          frameRate: rate,
+          tracks: [
+            {
+              ...composition.tracks[0]!,
+              clips: [makeVideoClip('clip-a', frame(10), frame(200) - frame(10))],
+            },
+          ],
+        },
+      },
+    };
+    mounted = await mount({ customProject: original });
+    const start = mounted.container.querySelector<HTMLButtonElement>(
+      'button[data-trim-edge="start"]',
+    )!;
+    await act(async () =>
+      start.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowRight', altKey: true, bubbles: true }),
+      ),
+    );
+    const transaction = mounted.dispatch.mock.calls[0]![0];
+    expect(transaction.commands[0]).toMatchObject({
+      type: 'timeline.trimClipStart',
+      payload: { newStartUs: frame(11) },
+    });
+    const history = new ProjectHistory(original);
+    const changed = history.apply(transaction);
+    expect(changed.compositions.root!.tracks[0]!.clips[0]).toMatchObject({
+      startUs: frame(11),
+      durationUs: frame(200) - frame(11),
+    });
+    expect(history.undo()).toEqual(original);
+    expect(history.redo()).toEqual(changed);
+    const end = mounted.container.querySelector<HTMLButtonElement>('button[data-trim-edge="end"]')!;
+    await act(async () =>
+      end.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowLeft', altKey: true, bubbles: true }),
+      ),
+    );
+    expect(mounted.dispatch.mock.calls[1]![0].commands[0]).toMatchObject({
+      type: 'timeline.trimClipEnd',
+      payload: { newEndUs: frame(199) },
+    });
+  });
+
+  it.each(['speed', 'reverse', 'remap', 'linked', 'locked', 'locked-audio'] as const)(
+    'refuses unsafe frame trim: %s',
+    async (reason) => {
+      const base = project();
+      const composition = base.compositions.root!;
+      const track = composition.tracks[0]!;
+      const clip = track.clips[0]!;
+      if (clip.kind !== 'video') throw new Error('fixture must be video');
+      const changed = {
+        ...clip,
+        ...(reason === 'speed' ? { playbackRate: 2 } : {}),
+        ...(reason === 'reverse' ? { reversed: true } : {}),
+        ...(reason === 'remap'
+          ? {
+              timeRemap: {
+                version: 2 as const,
+                direction: 'forward' as const,
+                keyframes: [{ timeUs: 0, sourceTimeUs: 0, interpolation: 'linear' as const }],
+              },
+            }
+          : {}),
+      };
+      const tracks = [
+        { ...track, locked: reason === 'locked', clips: [changed] },
+        ...(reason === 'linked' || reason === 'locked-audio'
+          ? [
+              {
+                ...track,
+                id: 'audio',
+                locked: true,
+                family: 'audio' as const,
+                clips:
+                  reason === 'linked'
+                    ? [{ ...clip, id: 'audio-clip', assetId: 'different-source' }]
+                    : [],
+              },
+            ]
+          : []),
+      ];
+      const input = { ...base, compositions: { root: { ...composition, tracks } } };
+      const before = structuredClone(input);
+      mounted = await mount({ customProject: input });
+      const start = mounted.container.querySelector<HTMLButtonElement>(
+        'button[data-trim-edge="start"]',
+      );
+      if (start)
+        await act(async () =>
+          start.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'ArrowRight', altKey: true, bubbles: true }),
+          ),
+        );
+      expect(mounted.dispatch).not.toHaveBeenCalled();
+      expect(input).toEqual(before);
+      if (reason === 'speed' && start) {
+        await act(async () =>
+          start.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })),
+        );
+        expect(mounted.dispatch.mock.calls[0]![0].commands[0]).toMatchObject({
+          type: 'timeline.trimClipStart',
+          payload: { newStartUs: 2_100_000 },
+        });
+      }
+    },
+  );
 
   it('splits the selected unlocked clip at an interior playhead without activating Split tool', async () => {
     mounted = await mount();

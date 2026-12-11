@@ -44,6 +44,14 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
 }
 
 describe('project color LUT resolver', () => {
+  it('refuses deterministic export when a file-backed project LUT is unavailable', async () => {
+    const sha256 = await sha256Hex(cubeBytes);
+    const base = projectWithLut(sha256);
+    const project = { ...base, assets: { ...base.assets, 'lut-1': { ...base.assets['lut-1']!,
+      descriptor: { mimeType: 'application/x-cube' }, bytes: cubeBytes.length } } };
+    const resolver = createProjectColorLutResolver({ project, loadProjectAssetBlob: async () => undefined });
+    await expect(resolver.prepareProjectColorLuts()).rejects.toThrow(/restore it before export/i);
+  });
   it('reads and parses a small .cube asset through the project asset channel', async () => {
     const sha256 = await sha256Hex(cubeBytes);
     const loadProjectAssetBlob = vi.fn(async (assetId: string) => {

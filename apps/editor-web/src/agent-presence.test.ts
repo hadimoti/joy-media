@@ -1,10 +1,23 @@
-import { describe, expect, it, vi } from 'vitest';
+// @vitest-environment jsdom
+import { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 import {
   EMPTY_AGENT_PRESENCE,
   createAgentPresenceStore,
   reduceAgentPresence,
   type JoyAgentPresenceEvent,
 } from './agent-presence.js';
+import { AgentPresenceOverlay } from './AgentPresenceOverlay.js';
+import {
+  anchorPointForSurface,
+  resolveSemanticSurfaceAnchor,
+  scrollOverflowTargetTabIntoView,
+} from './agent-presence-flight.js';
+import { PanelTab } from './PanelTab.js';
+import type { IDockviewPanelHeaderProps } from 'dockview';
 
 const target = { panelId: 'timeline' as const, sectionId: 'timeline' };
 const event = (overrides: Partial<JoyAgentPresenceEvent> = {}): JoyAgentPresenceEvent => ({
@@ -20,6 +33,27 @@ const event = (overrides: Partial<JoyAgentPresenceEvent> = {}): JoyAgentPresence
 });
 
 describe('JOY agent presence reducer', () => {
+  it('preserves distinct target identities while removing exact duplicates', () => {
+    const edit = { panelId: 'agent' as const, sectionId: 'composer', capability: 'edit' as const };
+    const brief = { ...edit, capability: 'creative-brief' as const };
+    const first = {
+      panelId: 'timeline' as const,
+      sectionId: 'a:clip',
+      entity: { kind: 'clip' as const, id: 'b' },
+    };
+    const second = {
+      panelId: 'timeline' as const,
+      sectionId: 'a',
+      entity: { kind: 'clip' as const, id: 'clip:b' },
+    };
+    const state = reduceAgentPresence(
+      EMPTY_AGENT_PRESENCE,
+      event({ targets: [edit, brief, first, second, { ...edit }] }),
+    );
+
+    expect(state.targets).toEqual([edit, brief, first, second]);
+  });
+
   it('measures a phase from its first event and does not reset it for same-phase updates', () => {
     const started = reduceAgentPresence(
       EMPTY_AGENT_PRESENCE,
@@ -161,5 +195,566 @@ describe('JOY agent presence reducer', () => {
       }),
     );
     expect(listener).toHaveBeenCalledTimes(1);
+  });
+});
+
+interface MockPanelRects {
+  composer: { left: number; top: number; width: number; height: number };
+  timeline: { left: number; top: number; width: number; height: number };
+  monitor: { left: number; top: number; width: number; height: number };
+  captions: { left: number; top: number; width: number; height: number };
+  inspector: { left: number; top: number; width: number; height: number };
+}
+
+function makeWorkspaceFixture(
+  initialTab: 'media' | 'captions' | 'inspector' = 'media',
+  mountCaptionsWhenOpened = true,
+) {
+  const rects: MockPanelRects = {
+    composer: { left: 960, top: 620, width: 300, height: 140 },
+    timeline: { left: 40, top: 460, width: 880, height: 260 },
+    monitor: { left: 320, top: 48, width: 600, height: 380 },
+    captions: { left: 16, top: 60, width: 280, height: 420 },
+    inspector: { left: 680, top: 60, width: 260, height: 380 },
+  };
+
+  let activeTab: string = initialTab;
+  const openTabs: string[] = [initialTab];
+  const selectedClipIds = ['clip-hero-1', 'clip-hero-2'];
+
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+
+  const composerDock = document.createElement('div');
+  composerDock.className = 'joy-code-compose-dock';
+  const composerInput = document.createElement('textarea');
+  composerInput.setAttribute('aria-label', 'Message Joy Code');
+  composerDock.appendChild(composerInput);
+
+  const timelinePanel = document.createElement('div');
+  timelinePanel.className = 'timeline-panel';
+
+  const monitorPanel = document.createElement('article');
+  monitorPanel.className = 'monitor-panel';
+
+  const captionsTabBtn = document.createElement('button');
+  captionsTabBtn.type = 'button';
+  captionsTabBtn.dataset.featureTool = 'captions';
+  const scrollIntoViewMock = vi.fn();
+  captionsTabBtn.scrollIntoView = scrollIntoViewMock;
+
+  const captionsPanel = document.createElement('div');
+  captionsPanel.className = 'captions-panel';
+
+  const inspectorPanel = document.createElement('section');
+  inspectorPanel.className = 'inspector-panel';
+
+  const applyRectMock = (
+    el: HTMLElement,
+    getter: () => { left: number; top: number; width: number; height: number },
+  ) => {
+    el.getBoundingClientRect = () => {
+      const r = getter();
+      return {
+        left: r.left,
+        top: r.top,
+        width: r.width,
+        height: r.height,
+        right: r.left + r.width,
+        bottom: r.top + r.height,
+        x: r.left,
+        y: r.top,
+        toJSON: () => r,
+      };
+    };
+  };
+
+  applyRectMock(composerDock, () => rects.composer);
+  applyRectMock(timelinePanel, () => rects.timeline);
+  applyRectMock(monitorPanel, () => rects.monitor);
+  applyRectMock(captionsPanel, () =>
+    activeTab === 'captions' ? rects.captions : { left: 0, top: 0, width: 0, height: 0 },
+  );
+  applyRectMock(inspectorPanel, () =>
+    activeTab === 'inspector' ? rects.inspector : { left: 0, top: 0, width: 0, height: 0 },
+  );
+
+  inspectorPanel.style.display = initialTab === 'inspector' ? 'block' : 'none';
+  container.append(composerDock, timelinePanel, monitorPanel, inspectorPanel);
+  if (mountCaptionsWhenOpened) {
+    container.appendChild(captionsTabBtn);
+  }
+  if (initialTab === 'captions' && mountCaptionsWhenOpened) {
+    container.appendChild(captionsPanel);
+  }
+
+  const revealSurface = vi.fn((surface: string) => {
+    activeTab = surface;
+    openTabs.push(surface);
+    if (surface === 'captions') {
+      captionsTabBtn.setAttribute('aria-selected', 'true');
+      if (mountCaptionsWhenOpened && !captionsPanel.isConnected) {
+        container.appendChild(captionsPanel);
+      }
+    }
+    if (surface === 'inspector') {
+      inspectorPanel.style.display = 'block';
+    }
+  });
+
+  return {
+    container,
+    composerInput,
+    scrollIntoViewMock,
+    revealSurface,
+    rects,
+    getActiveTab: () => activeTab,
+    getOpenTabs: () => [...openTabs],
+    selectedClipIds,
+  };
+}
+
+describe('AgentPresenceOverlay live flight & workspace fidelity (AI-03-T2)', () => {
+  let activeRoot: Root | null = null;
+  let cleanupContainer: HTMLElement | null = null;
+
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  });
+
+  afterEach(() => {
+    if (activeRoot !== null) {
+      act(() => {
+        activeRoot?.unmount();
+      });
+      activeRoot = null;
+    }
+    if (cleanupContainer !== null) {
+      cleanupContainer.remove();
+      cleanupContainer = null;
+    }
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('animates the real logo.png along validated targets, auto-opens hidden tabs, leaves the last opened tab open, preserves focus & selection, and returns home', () => {
+    vi.useFakeTimers();
+    const fixture = makeWorkspaceFixture('media', true);
+    cleanupContainer = fixture.container;
+    fixture.composerInput.focus();
+    expect(document.activeElement).toBe(fixture.composerInput);
+
+    const store = createAgentPresenceStore();
+    const overlayHost = document.createElement('div');
+    fixture.container.appendChild(overlayHost);
+    activeRoot = createRoot(overlayHost);
+
+    act(() => {
+      activeRoot!.render(
+        createElement(AgentPresenceOverlay, {
+          store,
+          rootRef: { current: fixture.container },
+          onRevealSurface: fixture.revealSurface,
+        }),
+      );
+    });
+
+    act(() => {
+      store.beginRun('run-flight', 1, 'proj-1');
+      store.dispatch({
+        protocolVersion: 1,
+        projectId: 'proj-1',
+        runId: 'run-flight',
+        seq: 1,
+        at: '2026-12-10T10:00:01.000Z',
+        revision: 1,
+        kind: 'activity',
+        phase: 'inspecting',
+        stepLabel: 'Trimming clip in Timeline',
+        operationKind: 'timeline.trimClip',
+        targetSurface: 'timeline',
+        targets: [{ panelId: 'timeline', sectionId: 'timeline' }],
+        autoOpenTarget: true,
+        canStop: true,
+      });
+    });
+
+    const overlay = () =>
+      fixture.container.querySelector<HTMLElement>('.joy-presence-overlay');
+    const logoImg = () =>
+      fixture.container.querySelector<HTMLImageElement>('.joy-moving-logo-img');
+
+    expect(overlay()).not.toBeNull();
+    expect(overlay()!.style.pointerEvents).toBe('none');
+    expect(logoImg()!.getAttribute('src')).toBe('/assets/logo.png');
+    expect(document.activeElement).toBe(fixture.composerInput);
+
+    // Advance flight + bounded wiggle on Timeline.
+    act(() => {
+      vi.advanceTimersByTime(310);
+    });
+    const timelineAnchor = anchorPointForSurface(fixture.rects.timeline, 'timeline');
+    expect(Number(overlay()!.dataset.presenceX)).toBeCloseTo(timelineAnchor.x, -1);
+    expect(Number(overlay()!.dataset.presenceY)).toBeCloseTo(timelineAnchor.y, -1);
+    expect(overlay()!.dataset.presencePhase).toBe('arrived-wiggle');
+
+    // Now target hidden Captions (starting from Assets/media): auto-opens tab & scrolls overflow without stealing focus.
+    act(() => {
+      vi.advanceTimersByTime(340);
+    });
+    act(() => {
+      store.dispatch({
+        protocolVersion: 1,
+        projectId: 'proj-1',
+        runId: 'run-flight',
+        seq: 2,
+        at: '2026-12-10T10:00:02.000Z',
+        revision: 1,
+        kind: 'activity',
+        phase: 'applying',
+        stepLabel: 'Updating caption text in Captions',
+        operationKind: 'caption.setSegmentText',
+        targetSurface: 'captions',
+        targets: [{ panelId: 'media', sectionId: 'captions' }],
+        autoOpenTarget: true,
+        canStop: true,
+      });
+    });
+
+    expect(fixture.revealSurface).toHaveBeenCalledWith('captions', {
+      panelId: 'media',
+      sectionId: 'captions',
+    });
+    expect(fixture.scrollIntoViewMock).toHaveBeenCalled();
+    expect(fixture.getActiveTab()).toBe('captions');
+    expect(document.activeElement).toBe(fixture.composerInput);
+
+    act(() => {
+      vi.advanceTimersByTime(320);
+    });
+    const captionsAnchor = anchorPointForSurface(fixture.rects.captions, 'captions');
+    expect(Number(overlay()!.dataset.presenceX)).toBeCloseTo(captionsAnchor.x, -1);
+    expect(Number(overlay()!.dataset.presenceY)).toBeCloseTo(captionsAnchor.y, -1);
+
+    // Move to Monitor and then hidden Inspector (flush React commit between dispatches).
+    act(() => {
+      store.dispatch({
+        protocolVersion: 1,
+        projectId: 'proj-1',
+        runId: 'run-flight',
+        seq: 3,
+        at: '2026-12-10T10:00:03.000Z',
+        revision: 1,
+        kind: 'preview',
+        phase: 'previewing',
+        stepLabel: 'Verifying frame in Monitor',
+        operationKind: 'render.preview',
+        targetSurface: 'monitor',
+        targets: [{ panelId: 'monitor', sectionId: 'preview' }],
+        autoOpenTarget: true,
+        canStop: true,
+      });
+    });
+    act(() => {
+      vi.advanceTimersByTime(320);
+    });
+    const monitorAnchor = anchorPointForSurface(fixture.rects.monitor, 'monitor');
+    expect(Number(overlay()!.dataset.presenceX)).toBeCloseTo(monitorAnchor.x, -1);
+
+    act(() => {
+      store.dispatch({
+        protocolVersion: 1,
+        projectId: 'proj-1',
+        runId: 'run-flight',
+        seq: 4,
+        at: '2026-12-10T10:00:04.000Z',
+        revision: 1,
+        kind: 'activity',
+        phase: 'applying',
+        stepLabel: 'Setting keyframe in Inspector',
+        operationKind: 'motion.setKeyframe',
+        targetSurface: 'inspector',
+        targets: [{ panelId: 'inspector', sectionId: 'visual' }],
+        autoOpenTarget: true,
+        canStop: true,
+      });
+    });
+    act(() => {
+      vi.advanceTimersByTime(350);
+    });
+
+    expect(fixture.getActiveTab()).toBe('inspector');
+    const inspectorAnchor = anchorPointForSurface(fixture.rects.inspector, 'inspector');
+    expect(Number(overlay()!.dataset.presenceX)).toBeCloseTo(inspectorAnchor.x, -1);
+
+    // Resize updates live target geometry cleanly.
+    act(() => {
+      vi.advanceTimersByTime(350);
+      fixture.rects.inspector = { left: 740, top: 90, width: 280, height: 400 };
+      window.dispatchEvent(new Event('resize'));
+    });
+    const resizedAnchor = anchorPointForSurface(fixture.rects.inspector, 'inspector');
+    expect(Number(overlay()!.dataset.presenceX)).toBeCloseTo(resizedAnchor.x, -1);
+    expect(Number(overlay()!.dataset.presenceY)).toBeCloseTo(resizedAnchor.y, -1);
+
+    // Run completes: logo returns smoothly to Composer and settles while leaving Inspector open.
+    act(() => {
+      store.dispatch({
+        protocolVersion: 1,
+        projectId: 'proj-1',
+        runId: 'run-flight',
+        seq: 5,
+        at: '2026-12-10T10:00:05.000Z',
+        revision: 1,
+        kind: 'completed',
+        phase: 'completed',
+        stepLabel: 'Approved edits applied — returning to Joy Code',
+        operationKind: 'run.complete',
+        targetSurface: 'composer',
+        targets: [{ panelId: 'agent', sectionId: 'composer' }],
+        autoOpenTarget: false,
+        canStop: false,
+      });
+    });
+    act(() => {
+      vi.advanceTimersByTime(280);
+    });
+
+    const composerAnchor = anchorPointForSurface(fixture.rects.composer, 'composer');
+    expect(overlay()!.dataset.presencePhase).toBe('settled');
+    expect(Number(overlay()!.dataset.presenceX)).toBeCloseTo(composerAnchor.x, -1);
+    expect(Number(overlay()!.dataset.presenceY)).toBeCloseTo(composerAnchor.y, -1);
+
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
+
+    expect(overlay()).toBeNull();
+    expect(store.getState().status).toBe('idle');
+    expect(fixture.getActiveTab()).toBe('inspector');
+    expect(fixture.selectedClipIds).toEqual(['clip-hero-1', 'clip-hero-2']);
+    expect(document.activeElement).toBe(fixture.composerInput);
+  });
+
+  it('returns the logo home cleanly on Stop cancellation and logs unavailable targets without fabricating (0, 0)', () => {
+    vi.useFakeTimers();
+    const fixture = makeWorkspaceFixture('media', false);
+    cleanupContainer = fixture.container;
+
+    const store = createAgentPresenceStore();
+    const overlayHost = document.createElement('div');
+    fixture.container.appendChild(overlayHost);
+    activeRoot = createRoot(overlayHost);
+
+    act(() => {
+      activeRoot!.render(
+        createElement(AgentPresenceOverlay, {
+          store,
+          rootRef: { current: fixture.container },
+          onRevealSurface: fixture.revealSurface,
+        }),
+      );
+    });
+
+    // Attempt to visit unavailable Captions (mountCaptionsWhenOpened=false): must log diagnostic, never fly to (0,0).
+    act(() => {
+      store.beginRun('run-stop', 2, 'proj-1');
+      store.dispatch({
+        protocolVersion: 1,
+        projectId: 'proj-1',
+        runId: 'run-stop',
+        seq: 1,
+        at: '2026-12-10T10:01:00.000Z',
+        revision: 2,
+        kind: 'activity',
+        phase: 'inspecting',
+        stepLabel: 'Inspecting Captions',
+        operationKind: 'caption.setSegmentText',
+        targetSurface: 'captions',
+        targets: [{ panelId: 'media', sectionId: 'captions' }],
+        autoOpenTarget: true,
+        canStop: true,
+      });
+    });
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+
+    expect(store.getState().diagnostics).toHaveLength(1);
+    expect(store.getState().diagnostics[0]).toMatchObject({
+      surface: 'captions',
+      code: 'unavailable',
+    });
+    expect(store.getState().visitedSurfaces).toEqual(['composer']);
+
+    // Move to Monitor, then hit Stop mid-run.
+    act(() => {
+      store.dispatch({
+        protocolVersion: 1,
+        projectId: 'proj-1',
+        runId: 'run-stop',
+        seq: 3,
+        at: '2026-12-10T10:01:01.000Z',
+        revision: 2,
+        kind: 'preview',
+        phase: 'previewing',
+        stepLabel: 'Previewing in Monitor',
+        operationKind: 'render.preview',
+        targetSurface: 'monitor',
+        targets: [{ panelId: 'monitor', sectionId: 'preview' }],
+        autoOpenTarget: true,
+        canStop: true,
+      });
+    });
+    act(() => {
+      vi.advanceTimersByTime(310);
+    });
+
+    const overlay = () =>
+      fixture.container.querySelector<HTMLElement>('.joy-presence-overlay');
+    const monitorAnchor = anchorPointForSurface(fixture.rects.monitor, 'monitor');
+    expect(Number(overlay()!.dataset.presenceX)).toBeCloseTo(monitorAnchor.x, -1);
+
+    act(() => {
+      store.dispatch({
+        protocolVersion: 1,
+        projectId: 'proj-1',
+        runId: 'run-stop',
+        seq: 4,
+        at: '2026-12-10T10:01:02.000Z',
+        revision: 2,
+        kind: 'cancelled',
+        phase: 'cancelled',
+        stepLabel: 'Stopped Joy Code run — returning to composer',
+        operationKind: 'run.cancel',
+        targetSurface: 'composer',
+        targets: [],
+        autoOpenTarget: false,
+        canStop: false,
+      });
+    });
+
+    expect(overlay()!.dataset.presencePhase).toBe('returning');
+
+    act(() => {
+      vi.advanceTimersByTime(280);
+    });
+    const composerAnchor = anchorPointForSurface(fixture.rects.composer, 'composer');
+    expect(overlay()!.dataset.presencePhase).toBe('settled');
+    expect(Number(overlay()!.dataset.presenceX)).toBeCloseTo(composerAnchor.x, -1);
+
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
+    expect(overlay()).toBeNull();
+    expect(store.getState().status).toBe('idle');
+  });
+
+  it('matches real rendered PanelTab Dockview IDs and labels across Program Monitor, Create, Flow, Timeline, Inspector, and Captions', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    cleanupContainer = container;
+
+    const tabsMount = document.createElement('div');
+    container.appendChild(tabsMount);
+    activeRoot = createRoot(tabsMount);
+
+    const tabIds = ['agent', 'monitor', 'media', 'flow', 'timeline', 'inspector'] as const;
+    const store = createAgentPresenceStore();
+
+    act(() => {
+      activeRoot!.render(
+        createElement(
+          'div',
+          { className: 'tabs-strip' },
+          ...tabIds.map((id) =>
+            createElement(
+              'div',
+              { key: id, className: 'dv-tab dv-active-tab' },
+              createElement(PanelTab, {
+                ...({ api: { id } } as unknown as IDockviewPanelHeaderProps),
+              }),
+            ),
+          ),
+          createElement(
+            'button',
+            {
+              type: 'button',
+              role: 'tab',
+              'data-feature-tool': 'captions',
+              'aria-selected': 'true',
+            },
+            'Captions',
+          ),
+          createElement(AgentPresenceOverlay, { store, rootRef: { current: container } }),
+        ),
+      );
+    });
+
+    const tabRects: Record<string, { left: number; top: number; width: number; height: number }> = {
+      agent: { left: 900, top: 8, width: 88, height: 28 },
+      monitor: { left: 320, top: 8, width: 120, height: 28 },
+      media: { left: 40, top: 8, width: 88, height: 28 },
+      flow: { left: 160, top: 8, width: 88, height: 28 },
+      timeline: { left: 480, top: 8, width: 88, height: 28 },
+      inspector: { left: 680, top: 8, width: 88, height: 28 },
+    };
+
+    for (const id of tabIds) {
+      const el = container.querySelector<HTMLElement>(`.panel-tab[data-panel-id="${id}"]`);
+      expect(el, `PanelTab for ${id}`).not.toBeNull();
+      const scrollSpy = vi.fn();
+      el!.scrollIntoView = scrollSpy;
+      const r = tabRects[id]!;
+      el!.getBoundingClientRect = () => ({
+        ...r,
+        right: r.left + r.width,
+        bottom: r.top + r.height,
+        x: r.left,
+        y: r.top,
+        toJSON: () => r,
+      });
+    }
+    const captionsBtn = container.querySelector<HTMLElement>('button[data-feature-tool="captions"]')!;
+    const captionsScrollSpy = vi.fn();
+    captionsBtn.scrollIntoView = captionsScrollSpy;
+    captionsBtn.getBoundingClientRect = () => ({
+      left: 120,
+      top: 44,
+      width: 90,
+      height: 28,
+      right: 210,
+      bottom: 72,
+      x: 120,
+      y: 44,
+      toJSON: () => ({}),
+    });
+
+    expect(
+      container.querySelector('.panel-tab[data-panel-id="monitor"]')?.getAttribute('aria-label'),
+    ).toBe('Program Monitor');
+    expect(
+      container.querySelector('.panel-tab[data-panel-id="media"]')?.getAttribute('aria-label'),
+    ).toBe('Create');
+    expect(
+      container.querySelector('.panel-tab[data-panel-id="flow"]')?.getAttribute('aria-label'),
+    ).toBe('Flow');
+
+    for (const [surface, expectedLeft] of [
+      ['monitor', 320],
+      ['media', 40],
+      ['flow', 160],
+      ['timeline', 480],
+      ['inspector', 680],
+      ['captions', 120],
+    ] as const) {
+      const resolved = resolveSemanticSurfaceAnchor(container, surface);
+      expect(resolved.verified).toBe(true);
+      if (resolved.verified) {
+        expect(resolved.rect.left).toBe(expectedLeft);
+      }
+      expect(scrollOverflowTargetTabIntoView(container, surface)).toBe(true);
+    }
+    expect(captionsScrollSpy).toHaveBeenCalled();
   });
 });

@@ -14,6 +14,7 @@ import type { ResolvedObject } from './index.js';
 import type { JoyProjectV1, TransitionV1, VisualObjectV1 } from '@joy-media/project-schema';
 import { DEFAULT_TEXT_STYLE_V1, canonicalBindingKey } from '@joy-media/project-schema';
 import { validateRenderFrameIR } from '@joy-media/render-ir';
+import { resolveTransitionUniforms } from '@joy-media/transition-shaders';
 
 function makeObject(
   overrides: Partial<VisualObjectV1> & { id: string; kind: VisualObjectV1['kind'] },
@@ -683,6 +684,55 @@ describe('transition timing', () => {
     expect(nodeFor(slide).shaderId).toBe('gl:Directional');
     expect(nodeFor(slide).params).toEqual({ 'direction.x': 0, 'direction.y': -1 });
     expect(nodeFor(crop).params).toEqual({ 'bgcolor.r': 1, 'bgcolor.g': 1, 'bgcolor.b': 1 });
+  });
+
+  it('carries an animated default vector component into the renderer uniform', () => {
+    const transition: TransitionV1 = {
+      id: 'slide-1',
+      trackId: 'v',
+      leftClipId: 'a',
+      rightClipId: 'b',
+      type: 'slide',
+      durationUs: 1_000_000,
+    };
+    const binding = {
+      ownerKind: 'transition' as const,
+      ownerId: transition.id,
+      propertyId: 'direction.y',
+      timeDomain: 'transition-local' as const,
+    };
+    const propertyAnimations = {
+      [canonicalBindingKey(binding)]: {
+        binding,
+        value: {
+          kind: 'scalar' as const,
+          curve: {
+            keyframes: [
+              { timeUs: 0, value: 0, interpolation: 'linear' as const },
+              { timeUs: 1_000_000, value: 1, interpolation: 'linear' as const },
+            ],
+          },
+        },
+      },
+    };
+    const frame = buildRenderFrameIR('c', 4_500_000, 100, 100, [], {
+      transitions: [transition],
+      clipTimes: clipTimesFromTracks([
+        {
+          clips: [
+            { id: 'a', startUs: 0 },
+            { id: 'b', startUs: 5_000_000 },
+          ],
+        },
+      ]),
+      propertyAnimations,
+    });
+    const node = frame.nodes.find((item) => item.kind === 'transition');
+    if (node?.kind !== 'transition') throw new Error('expected transition');
+    expect(
+      resolveTransitionUniforms(node.shaderId, node.params).find((u) => u.name === 'direction')
+        ?.value,
+    ).toEqual([1, 0.5]);
   });
 
   it('samples transition uniforms in transition-local time', () => {

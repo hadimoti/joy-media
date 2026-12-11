@@ -20,6 +20,14 @@ import {
 import { providerLabel } from './provider-labels.js';
 import { ChevronDownIcon } from './icons.js';
 import { SETTINGS_PROVIDER_SIGN_IN } from './settings-wording.js';
+import {
+  ConnectionsHubView,
+  DEFAULT_CONNECTIONS_HUB_PANEL_PROPS,
+  type ConnectionsHubPanelProps,
+} from './ProviderSignInPanel.hub.js';
+
+export type { ConnectionsHubPanelProps };
+export { ConnectionsHubView };
 
 /** Minutes and seconds, such as 4:59. */
 export function formatSignInCountdown(ms: number): string {
@@ -53,12 +61,14 @@ export function ProviderSignInPanel({
   onSaved,
   signedInProviderIds,
   xaiSignIn,
+  connectionsHub,
 }: {
   readonly onSignedIn: (profile: DesktopProviderProfile) => void;
   readonly onSaved?: (profile: DesktopProviderProfile) => void;
   /** Providers with a saved profile the person can use. Their sign-in route shows that it is signed in. */
   readonly signedInProviderIds?: readonly string[] | undefined;
   readonly xaiSignIn?: { readonly profileId: string; readonly expiresAt: number } | undefined;
+  readonly connectionsHub?: ConnectionsHubPanelProps | undefined;
 }) {
   const [busy, setBusy] = useState<RegistryProviderId | undefined>(undefined);
   const [signInStatus, setSignInStatus] = useState<
@@ -87,9 +97,8 @@ export function ProviderSignInPanel({
     .map((provider) => findRegistryProvider(provider))
     .filter((provider): provider is RegistryProvider => provider !== undefined);
 
-  if (!isDesktopHost()) return null;
-
   const signIn = async (target: RegistryProviderId): Promise<void> => {
+    if (!isDesktopHost()) return;
     cancelledRef.current = undefined;
     const startedAt = Date.now();
     setBusy(target);
@@ -149,8 +158,10 @@ export function ProviderSignInPanel({
 
   return (
     <div className="joy-provider-route-accordions">
-      {providers.map((provider) => (
-        <ProviderRouteAccordion
+      <ConnectionsHubView {...(connectionsHub ?? DEFAULT_CONNECTIONS_HUB_PANEL_PROPS)} />
+      {isDesktopHost() &&
+        providers.map((provider) => (
+          <ProviderRouteAccordion
           key={provider.id}
           provider={provider}
           signInBusy={busy === provider.id}
@@ -169,9 +180,9 @@ export function ProviderSignInPanel({
           onSignIn={() => void signIn(provider.id)}
           onCancelSignIn={() => cancelSignIn(provider.id)}
           onReopenSignIn={() => reopenSignIn(provider.id)}
-          onSaved={onSaved}
-        />
-      ))}
+            onSaved={onSaved}
+          />
+        ))}
     </div>
   );
 }

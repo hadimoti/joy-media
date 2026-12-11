@@ -56,7 +56,77 @@ export { ProviderUnavailableError } from './errors.js';
 export { resolveProvider } from './resolution.js';
 export { ProviderLifecycle } from './lifecycle.js';
 export { computePrivacyPreflight } from './privacy.js';
-export { createMemorySecretStore } from './secrets.js';
+export type {
+  AcquireCredentialResult,
+  ConnectionCredentialManager,
+  ConnectionCredentialStateStore,
+  CredentialKind,
+  CredentialStatus,
+  DeleteCredentialResult,
+  EncryptedSecretStore,
+  KeychainBackend,
+  LogoutConnectionResult,
+  NodeAes256GcmKeychainOptions,
+  NodeAes256GcmStorage,
+  StoredConnectionCredentialMeta,
+} from './secrets.js';
+export {
+  REDACTED_SECRET_MARKER,
+  createConnectionCredentialManager,
+  createEncryptedSecretStore,
+  createMemoryCredentialStateStore,
+  createMemorySecretStore,
+  createNodeAes256GcmKeychainBackend,
+  createNodeAes256GcmSecretStore,
+  createSecretHandle,
+  createStorageCredentialStateStore,
+  deleteConnectionCredentials,
+  expandSecretVariants,
+  findLeakedCredentials,
+  logoutConnection,
+  redactDiagnosticText,
+  redactDiagnostics,
+  redactSecretValues,
+  scrubProcessArgs,
+} from './secrets.js';
+export type {
+  CategorizedConnections,
+  ConnectionAuthState,
+  ConnectionCategory,
+  ConnectionDataEgressDisclosure,
+  ConnectionEntitlement,
+  ConnectionFailureCode,
+  ConnectionFailureDetail,
+  ConnectionRouteKind,
+  ConnectionTermsEvidence,
+  ConnectionsHubSnapshot,
+  ConnectionsHubStorage,
+  EffortTier,
+  HubConnectionDescriptor,
+  HubConnectionInput,
+  HubModalityCapability,
+  ModalityCapabilityEntry,
+  ModalityMatrixItem,
+  ModalityRouteRequest,
+  ModalityRouteResolution,
+  ModalityUnavailableCode,
+  PersistedConnectionSelection,
+} from './connections-hub.js';
+export {
+  CONNECTIONS_HUB_STORAGE_KEY,
+  HUB_MODALITY_CAPABILITIES,
+  REMOVED_JOY_ACCOUNT_PROVIDERS,
+  assertNotRemovedJoyAccount,
+  categorizeConnections,
+  classifyConnectionError,
+  createConnectionDescriptor,
+  inspectModalityCapabilities,
+  isRemovedJoyAccountProvider,
+  loadConnectionsHubSnapshot,
+  reopenConnectionsHub,
+  routeModalityCapability,
+  saveConnectionsHubSnapshot,
+} from './connections-hub.js';
 export type { AgentHostManifestValidation } from './agent-host.js';
 export { validateAgentHostManifest } from './agent-host.js';
 export { aggregateUsage } from './provenance.js';
@@ -192,6 +262,89 @@ export {
   CHATGPT_TOKEN_URL,
   OPENROUTER_BASE_URL,
 } from './sign-in-endpoints.js';
+
+// Re-export EXT-03 direct user-credential / OAuth / MCP connector consent & allowlist contract.
+export type {
+  ConnectorAuthScheme,
+  ConnectorConsentErrorCode,
+  ConnectorConsentGuard,
+  ConnectorConsentPolicy,
+  ConnectorFetchRequest,
+  ConnectorFetchResponse,
+  ConnectorUrlDecision,
+} from './connector-consent.js';
+export {
+  ConnectorConsentError,
+  createConnectorConsentGuard,
+  evaluateConnectorEndpoint,
+  revokeConnectorConsent,
+} from './connector-consent.js';
+
+// Re-export AI-04 external coding/creative agent discovery and no-paid-fallback routing.
+export type {
+  BuiltinExternalAgentId,
+  DiscoverExternalAgentsOptions,
+  DiscoveredExternalAgent,
+  ExternalAgentDefinition,
+  ExternalAgentDiagnosticCode,
+  ExternalAgentDiscoveryReport,
+  ExternalAgentFsProbe,
+  ExternalAgentFsStat,
+  ExternalAgentId,
+  ExternalAgentLocalInvokeInput,
+  ExternalAgentLocalInvokeResult,
+  ExternalAgentRouteKind,
+  ExternalAgentRouteSelection,
+  ExternalAgentSlotRole,
+  ExternalAgentTransport,
+  InjectedExternalAgentEntry,
+  SelectExternalAgentRouteInput,
+} from './external-agents.js';
+export {
+  BUILTIN_EXTERNAL_AGENTS,
+  EXTERNAL_AGENT_IDS,
+  discoverInstalledExternalAgents,
+  invokeExternalAgentLocal,
+  readEnvSearchPaths,
+  selectExternalAgentRoute,
+  toExternalAgentHubConnection,
+} from './external-agents.js';
+
+// Re-export AI-05 visual generation capabilities, mask preservation, and atomic project storage.
+export type {
+  ImageToVideoGenerationRequest,
+  MaskAwareInpaintGenerationRequest,
+  MaskPreservationCheck,
+  MaskPreservationEnforcement,
+  ProjectMediaStorageSink,
+  ProjectMediaWriteInput,
+  ProjectMediaWriteReceipt,
+  ReferenceGuidedGenerationRequest,
+  TextToImageGenerationRequest,
+  VisualGenerationAdapter,
+  VisualGenerationAdapterOutput,
+  VisualGenerationAspect,
+  VisualGenerationBaseRequest,
+  VisualGenerationCapabilityMatrix,
+  VisualGenerationCapabilityOptions,
+  VisualGenerationErrorCode,
+  VisualGenerationMode,
+  VisualGenerationModeSupport,
+  VisualGenerationProvenance,
+  VisualGenerationReferenceImage,
+  VisualGenerationRequest,
+  VisualGenerationResult,
+} from './registry.generation.js';
+export {
+  VISUAL_GENERATION_MODES,
+  createAtomicNodeProjectMediaSink,
+  createInMemoryProjectMediaSink,
+  enforceOutsideMaskPreservation,
+  executeVisualGeneration,
+  getVisualGenerationCapabilities,
+  sha256HexBytes,
+  verifyOutsideMaskPreservation,
+} from './registry.generation.js';
 
 // ===== V1 Backward Compatibility =====
 

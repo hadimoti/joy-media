@@ -6,6 +6,12 @@
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { isJoyCodeProjectSessionContract } from './joy-code-session-validation.js';
+import {
+  EXTERNAL_AGENT_SLOT_IDS,
+  validateExternalAgentSlotBinding,
+  type ExternalAgentSlotBinding,
+  type ExternalAgentSlotRoleId,
+} from './external-agent-slot-store.js';
 
 export const JOY_CODE_SESSION_RECORD_VERSION = 1 as const;
 export const JOY_CODE_SESSION_MAX_PAYLOAD_BYTES = 512 * 1024;
@@ -97,6 +103,27 @@ export type JoyCodeSessionScopedReadResult =
       readonly status: 'ready';
       readonly projectRevision: string;
       readonly record: JoyCodeSessionRecord;
+    };
+
+export interface ExternalAgentSlotSaveRequest {
+  readonly projectId: string;
+  readonly expectedRevision: string | null;
+  readonly revision: string;
+  readonly binding: ExternalAgentSlotBinding;
+}
+
+export type ExternalAgentSlotSaveResult =
+  | { readonly status: 'committed'; readonly revision: string; readonly binding: ExternalAgentSlotBinding }
+  | { readonly status: 'stale'; readonly actualRevision: string | null }
+  | { readonly status: 'invalid'; readonly code: 'INVALID_SLOT_BINDING' | 'SECRET_REJECTED'; readonly reason: string };
+
+export type ExternalAgentSlotReadResult =
+  | { readonly status: 'missing' }
+  | { readonly status: 'corrupt' }
+  | {
+      readonly status: 'ready';
+      readonly revision: string;
+      readonly binding: ExternalAgentSlotBinding;
     };
 
 export type JoyCodeSessionProjectReadResult =
@@ -217,6 +244,17 @@ export class SqliteJoyCodeSessionStore {
          source_session_id NOT NULL, source_schema_version, source_revision, source_payload, source_payload_sha256,
          archived_at TEXT NOT NULL,
          UNIQUE(project_id, fingerprint, source_session_id)
+       )`,
+    );
+    this.db.exec(
+      `CREATE TABLE IF NOT EXISTS joy_code_external_agent_slots (
+         project_id TEXT NOT NULL,
+         slot_id TEXT NOT NULL,
+         schema_version INTEGER NOT NULL,
+         revision TEXT NOT NULL,
+         payload TEXT NOT NULL,
+         payload_sha256 TEXT NOT NULL,
+         PRIMARY KEY (project_id, slot_id)
        )`,
     );
   }
@@ -680,6 +718,20 @@ export class SqliteJoyCodeSessionStore {
            VALUES (?, ?, 1, ?, ?)`,
         )
         .run(request.projectId, sha256(request.operationId), requestHash, request.revision);
+      if (this.projectRowReadable(request.projectId) !== true)
+        throw new Error('JOY_CODE_SESSION_READBACK_MISMATCH');
+      const readback = this.db
+        .prepare(
+          `SELECT schema_version, project_id, revision, payload, payload_sha256, CAST(payload AS BLOB) AS payload_bytes FROM joy_code_session_project_records WHERE project_id = ?`,
+        )
+        .get(request.projectId) as ProjectRow | undefined;
+      if (
+        readback === undefined ||
+        !isValidProjectRow(readback, request.projectId) ||
+        readback.revision !== request.revision ||
+        readback.payload !== request.payload
+      )
+        throw new Error('JOY_CODE_SESSION_READBACK_MISMATCH');
       return { status: 'committed', revision: request.revision } as const;
     });
   }
@@ -935,6 +987,134 @@ export class SqliteJoyCodeSessionStore {
     );
   }
 
+  /** Persist an external-agent slot binding under project-scoped CAS + SHA-256 verification. */
+  saveExternalAgentSlot(request: ExternalAgentSlotSaveRequest): ExternalAgentSlotSaveResult {
+    assertScope(request.projectId, 'project ID');
+    if (
+      request.expectedRevision !== null &&
+      (!isRevision(request.expectedRevision) || request.expectedRevision.length > 256)
+    ) {
+      throw new Error('JOY_CODE_SESSION_INVALID_EXPECTED_REVISION');
+    }
+    if (!isRevision(request.revision) || request.revision.length > 256) {
+      throw new Error('JOY_CODE_SESSION_INVALID_REVISION');
+    }
+    const validation = validateExternalAgentSlotBinding(request.binding);
+    if (!validation.ok) {
+      return { status: 'invalid', code: validation.code, reason: validation.reason };
+    }
+    const binding = validation.binding;
+    const payload = JSON.stringify(binding);
+    if (byteLength(payload) > JOY_CODE_SESSION_MAX_PAYLOAD_BYTES) {
+      throw new Error('JOY_CODE_SESSION_PAYLOAD_EXCEEDS_BOUND');
+    }
+    const payloadHash = sha256(payload);
+
+    return this.transaction(() => {
+      const existing = this.readExternalAgentSlot(request.projectId, binding.slotId);
+      if (existing.status === 'corrupt') {
+        throw new Error('JOY_CODE_EXTERNAL_SLOT_CORRUPT');
+      }
+      const actualRevision = existing.status === 'ready' ? existing.revision : null;
+      if (actualRevision !== request.expectedRevision) {
+        return { status: 'stale', actualRevision } as const;
+      }
+      if (actualRevision === request.revision) {
+        throw new Error('JOY_CODE_SESSION_REVISION_MUST_CHANGE');
+      }
+      this.db
+        .prepare(
+          `INSERT INTO joy_code_external_agent_slots
+           (project_id, slot_id, schema_version, revision, payload, payload_sha256)
+           VALUES (?, ?, 1, ?, ?, ?)
+           ON CONFLICT(project_id, slot_id) DO UPDATE SET
+             schema_version = excluded.schema_version,
+             revision = excluded.revision,
+             payload = excluded.payload,
+             payload_sha256 = excluded.payload_sha256`,
+        )
+        .run(request.projectId, binding.slotId, request.revision, payload, payloadHash);
+
+      const readback = this.readExternalAgentSlot(request.projectId, binding.slotId);
+      if (
+        readback.status !== 'ready' ||
+        readback.revision !== request.revision ||
+        JSON.stringify(readback.binding) !== payload
+      ) {
+        throw new Error('JOY_CODE_SESSION_READBACK_MISMATCH');
+      }
+      return { status: 'committed', revision: request.revision, binding: readback.binding } as const;
+    });
+  }
+
+  /** Read and integrity-verify one external-agent slot binding for a project. */
+  readExternalAgentSlot(
+    projectId: string,
+    slotId: ExternalAgentSlotRoleId,
+  ): ExternalAgentSlotReadResult {
+    assertScope(projectId, 'project ID');
+    if (!(EXTERNAL_AGENT_SLOT_IDS as readonly string[]).includes(slotId)) {
+      throw new Error('JOY_CODE_EXTERNAL_SLOT_INVALID');
+    }
+    const row = this.db
+      .prepare(
+        `SELECT schema_version, project_id, slot_id, revision, payload, payload_sha256, CAST(payload AS BLOB) AS payload_bytes
+         FROM joy_code_external_agent_slots WHERE project_id = ? AND slot_id = ?`,
+      )
+      .get(projectId, slotId) as
+      | {
+          readonly schema_version: unknown;
+          readonly project_id: unknown;
+          readonly slot_id: unknown;
+          readonly revision: unknown;
+          readonly payload: unknown;
+          readonly payload_sha256: unknown;
+          readonly payload_bytes: unknown;
+        }
+      | undefined;
+    if (row === undefined) return { status: 'missing' };
+    if (
+      row.schema_version !== 1 ||
+      row.project_id !== projectId ||
+      row.slot_id !== slotId ||
+      !isRevision(row.revision) ||
+      typeof row.payload !== 'string' ||
+      byteLength(row.payload) > JOY_CODE_SESSION_MAX_PAYLOAD_BYTES ||
+      !isSha256(row.payload_sha256) ||
+      !(row.payload_bytes instanceof Uint8Array) ||
+      !isValidUtf8Payload(row.payload, row.payload_bytes, row.payload_sha256)
+    ) {
+      return { status: 'corrupt' };
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(row.payload);
+    } catch {
+      return { status: 'corrupt' };
+    }
+    const verdict = validateExternalAgentSlotBinding(parsed);
+    if (!verdict.ok || verdict.binding.slotId !== slotId) {
+      return { status: 'corrupt' };
+    }
+    return { status: 'ready', revision: row.revision, binding: verdict.binding };
+  }
+
+  /** Lists every persisted external-agent slot binding for a project. */
+  listExternalAgentSlots(
+    projectId: string,
+  ): readonly { readonly revision: string; readonly binding: ExternalAgentSlotBinding }[] {
+    assertScope(projectId, 'project ID');
+    const results: { readonly revision: string; readonly binding: ExternalAgentSlotBinding }[] = [];
+    for (const slotId of EXTERNAL_AGENT_SLOT_IDS) {
+      const entry = this.readExternalAgentSlot(projectId, slotId);
+      if (entry.status === 'corrupt') throw new Error('JOY_CODE_EXTERNAL_SLOT_CORRUPT');
+      if (entry.status === 'ready') {
+        results.push({ revision: entry.revision, binding: entry.binding });
+      }
+    }
+    return results;
+  }
+
   close(): void {
     if (this.ownsDatabase) this.db.close();
   }
@@ -999,6 +1179,9 @@ export function deleteJoyCodeSessionProjectRowsInTransaction(
     db.prepare('DELETE FROM joy_code_session_legacy_quarantine WHERE project_id = ?').run(
       projectId,
     );
+  }
+  if (table.get('joy_code_external_agent_slots') !== undefined) {
+    db.prepare('DELETE FROM joy_code_external_agent_slots WHERE project_id = ?').run(projectId);
   }
 }
 

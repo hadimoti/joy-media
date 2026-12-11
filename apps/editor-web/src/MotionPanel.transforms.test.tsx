@@ -235,6 +235,7 @@ async function showGraph(
   channel: AnimatablePropertyV1 = 'x',
   objectId = ID,
   playheadUs = 500_000,
+  duration = 1_000_000,
 ) {
   view();
   await act(async () =>
@@ -243,7 +244,7 @@ async function showGraph(
         object={project.visualObjects[objectId]!}
         project={project}
         channel={channel}
-        duration={1_000_000}
+        duration={duration}
         playheadUs={playheadUs}
         onSeek={() => undefined}
         onDispatch={onDispatch}
@@ -330,6 +331,34 @@ describe('Inspector to canonical Motion graph route', () => {
     expect(history.present.visualObjects).toEqual(project.visualObjects);
     expect(history.undo().project).toEqual(project);
     expect(history.canUndo).toBe(false);
+  });
+
+  it('does not expose misleading handles on equal-value segments', async () => {
+    const project = fixture();
+    const flat: AnimationCurveV1 = { keyframes: [
+      { timeUs: 250_000, value: 40, interpolation: 'bezier', bezier: { x1: 0.2, y1: -1, x2: 0.8, y2: 2 } },
+      { timeUs: 750_000, value: 40, interpolation: 'linear' },
+    ] };
+    const onDispatch = vi.fn();
+    const svg = await showGraph(withPosition(project, { ...vectors(project), y: flat }), onDispatch, 'y');
+    expect(svg.querySelectorAll('circle')).toHaveLength(0);
+    expect(svg.querySelectorAll('rect')).toHaveLength(2);
+    expect(onDispatch).not.toHaveBeenCalled();
+  });
+
+  it('keeps wrapped-angle crossings visible without misleading handles', async () => {
+    const project = fixture();
+    const crossing: AnimationCurveV1 = { keyframes: [
+      { timeUs: 250_000, value: 350, interpolation: 'bezier', bezier: { x1: 0.2, y1: 0.1, x2: 0.8, y2: 0.9 } },
+      { timeUs: 750_000, value: 10, interpolation: 'linear' },
+    ] };
+    const withCrossing = { ...project, propertyAnimations: { ...project.propertyAnimations,
+      [animationKey(ROTATION)]: { binding: binding(ROTATION), value: { kind: 'angle' as const, curve: crossing } } } };
+    const onDispatch = vi.fn();
+    const svg = await showGraph(withCrossing, onDispatch, 'rotationDeg');
+    expect(svg.querySelectorAll('circle')).toHaveLength(0);
+    expect(svg.querySelectorAll('rect')).toHaveLength(2);
+    expect(onDispatch).not.toHaveBeenCalled();
   });
   it('applies both scale components of a preset atomically without overwriting either canonical curve', async () => {
     const project = fixture();
@@ -503,14 +532,59 @@ describe('Canonical graph gesture authority and display', () => {
         expect(Math.abs(points[i]![1]! - points[i - 1]![1]!)).toBeLessThan(52);
   });
 
-  it('edits a canonical bezier handle without changing its companion curve', async () => {
+  it('plots a cubic angle at integer microseconds for a duration not divisible by 80', async () => {
+    const project = fixture();
+    const angleCurve: AnimationCurveV1 = {
+      keyframes: [
+        {
+          timeUs: 0,
+          value: 20,
+          interpolation: 'bezier',
+          bezier: { x1: 0.2, y1: 0.1, x2: 0.8, y2: 0.9 },
+        },
+        { timeUs: 1_000_001, value: 40, interpolation: 'linear' },
+      ],
+    };
+    const angle = {
+      ...project,
+      propertyAnimations: {
+        ...project.propertyAnimations,
+        [animationKey(ROTATION)]: {
+          binding: binding(ROTATION),
+          value: { kind: 'angle' as const, curve: angleCurve },
+        },
+      },
+    };
+    const before = structuredClone(angleCurve);
+    const onDispatch = vi.fn();
+    const svg = await showGraph(angle, onDispatch, 'rotationDeg', ID, 500_000, 1_000_001);
+    const points = svg.querySelector('polyline')!.getAttribute('points')!.split(' ');
+    expect(points).toHaveLength(81);
+    expect(points[0]).toBe('0.0,112.0');
+    expect(points[80]).toBe('280.0,8.0');
+    expect(
+      points.every((point) => point.split(',').every((value) => Number.isFinite(Number(value)))),
+    ).toBe(true);
+    expect(angleCurve).toEqual(before);
+    expect(onDispatch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { handle: 'out', startX: 98, startY: 101.6, endX: 126, endY: 86,
+      expected: { x1: 0.4, y1: 0.25, x2: 0.8, y2: 0.9 } },
+    { handle: 'in', startX: 182, startY: 18.4, endX: 168, endY: 34,
+      expected: { x1: 0.2, y1: 0.1, x2: 0.7, y2: 0.75 } },
+  ])('edits the segment $handle handle in one Undo without changing the companion curve', async ({ handle, startX, startY, endX, endY, expected }) => {
     const project = fixture();
     const onDispatch = vi.fn<(transaction: VisualObjectTransaction) => void>();
     const svg = await showGraph(project, onDispatch, 'y');
-    await pointer(svg.querySelector('circle')!, 'pointerdown', 224, 12);
-    await pointer(svg, 'pointermove', 252, 24);
+    const circle = svg.querySelector(`circle[aria-label="y ${handle} handle at 250000 microseconds"]`)!;
+    expect(Number(circle.getAttribute('cx'))).toBeCloseTo(startX);
+    expect(Number(circle.getAttribute('cy'))).toBeCloseTo(startY);
+    await pointer(circle, 'pointerdown', startX, startY);
+    await pointer(svg, 'pointermove', endX, endY);
     expect(onDispatch).not.toHaveBeenCalled();
-    await pointer(svg, 'pointerup', 252, 24);
+    await pointer(svg, 'pointerup', endX, endY);
     expect(onDispatch).toHaveBeenCalledTimes(1);
     const history = new VisualObjectProjectHistory(project);
     history.apply(onDispatch.mock.calls[0]![0]);
@@ -518,11 +592,44 @@ describe('Canonical graph gesture authority and display', () => {
       timeUs: 250_000,
       value: 40,
       interpolation: 'bezier',
-      bezier: { x1: 0.2, y1: 0.1, x2: 0.9, y2: 0.8 },
+      bezier: expected,
     });
     expect(vectors(history.present).y?.keyframes[1]).toEqual(vectors(project).y?.keyframes[1]);
     expect(vectors(history.present).x).toEqual(vectors(project).x);
     expect(history.present.visualObjects).toEqual(project.visualObjects);
+    expect(history.undo().project).toEqual(project);
+    expect(history.canUndo).toBe(false);
+  });
+
+  it('keeps a wrapped-angle overshoot handle visible after one Undoable drag', async () => {
+    const initial = fixture();
+    const angleCurve: AnimationCurveV1 = { keyframes: [
+      { timeUs: 250_000, value: 10, interpolation: 'bezier', bezier: { x1: 0.2, y1: 0.1, x2: 0.8, y2: 0.9 } },
+      { timeUs: 750_000, value: 100, interpolation: 'linear' },
+    ] };
+    const project = { ...initial, propertyAnimations: { ...initial.propertyAnimations,
+      [animationKey(ROTATION)]: { binding: binding(ROTATION), value: { kind: 'angle' as const, curve: angleCurve } } } };
+    const onDispatch = vi.fn<(transaction: VisualObjectTransaction) => void>();
+    const svg = await showGraph(project, onDispatch, 'rotationDeg');
+    const out = svg.querySelector('circle[aria-label="rotationDeg out handle at 250000 microseconds"]')!;
+    await pointer(out, 'pointerdown', 98, 101.6);
+    await pointer(svg, 'pointermove', 98, -200);
+    expect([...view().querySelectorAll('.motion-graph-scale span')].map((node) => node.textContent))
+      .toEqual(['100.00', '10.00']);
+    expect(onDispatch).not.toHaveBeenCalled();
+    await pointer(svg, 'pointerup', 98, -200);
+    expect(onDispatch).toHaveBeenCalledTimes(1);
+    const history = new VisualObjectProjectHistory(project);
+    history.apply(onDispatch.mock.calls[0]![0]);
+    const committed = history.present.propertyAnimations?.[animationKey(ROTATION)]?.value;
+    if (committed?.kind !== 'angle') throw new Error('Expected angle animation');
+    expect(committed.curve.keyframes[0]?.bezier?.y1).toBeCloseTo(3);
+    expect(committed.curve.keyframes[1]).toEqual(angleCurve.keyframes[1]);
+    const updated = await showGraph(history.present, onDispatch, 'rotationDeg');
+    const handle = updated.querySelector('circle[aria-label="rotationDeg out handle at 250000 microseconds"]')!;
+    expect(Number(handle.getAttribute('cy'))).toBeCloseTo(8);
+    expect([...view().querySelectorAll('.motion-graph-scale span')].map((node) => node.textContent))
+      .toEqual(['280.00', '10.00']);
     expect(history.undo().project).toEqual(project);
     expect(history.canUndo).toBe(false);
   });

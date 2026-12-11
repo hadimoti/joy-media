@@ -48,6 +48,8 @@ export type AudioCommand =
         readonly mute?: boolean;
         readonly solo?: boolean;
         readonly inputs?: readonly string[];
+        readonly track?: AudioBus['track'];
+        readonly masterLimiter?: AudioBus['masterLimiter'];
       };
     }
   | {
@@ -65,6 +67,10 @@ export type AudioCommand =
   | {
       readonly type: 'audioBus.setMute';
       readonly payload: { readonly busId: string; readonly mute: boolean };
+    }
+  | {
+      readonly type: 'audioBus.setMasterLimiter';
+      readonly payload: { readonly busId: string; readonly masterLimiter: AudioBus['masterLimiter'] };
     }
   | {
       readonly type: 'audioEffect.add';
@@ -119,6 +125,8 @@ export function applyAudioCommand(state: AudioState, command: AudioCommand): Aud
       return applyBusSetPan(state, command.payload);
     case 'audioBus.setMute':
       return applyBusSetMute(state, command.payload);
+    case 'audioBus.setMasterLimiter':
+      return applyBusSetMasterLimiter(state, command.payload);
     case 'audioEffect.add':
       return applyEffectAdd(state, command.payload);
     case 'audioEffect.remove':
@@ -256,12 +264,9 @@ function applyClipSetFade(
       ? payload.fadeOutUs
       : clip.fadeOutUs;
 
-  const clipWithoutFades: Omit<AudioClipConfig, 'fadeInUs' | 'fadeOutUs'> = {
-    gain: clip.gain,
-    pan: clip.pan,
-    mute: clip.mute,
-    solo: clip.solo,
-  };
+  // A fade edit must not replace the clip's selected audio source or discard
+  // other properties carried by the project document.
+  const { fadeInUs: _fadeInUs, fadeOutUs: _fadeOutUs, ...clipWithoutFades } = clip;
   const newConfig: AudioClipConfig = {
     ...clipWithoutFades,
     ...(nextFadeInUs !== undefined ? { fadeInUs: nextFadeInUs } : {}),
@@ -308,6 +313,8 @@ function applyBusCreate(
     readonly mute?: boolean;
     readonly solo?: boolean;
     readonly inputs?: readonly string[];
+    readonly track?: AudioBus['track'];
+    readonly masterLimiter?: AudioBus['masterLimiter'];
   },
 ): AudioApplyResult {
   if (state.buses.some((b) => b.id === payload.id)) {
@@ -325,6 +332,8 @@ function applyBusCreate(
     mute: payload.mute ?? false,
     solo: payload.solo ?? false,
     inputs: payload.inputs ?? [],
+    ...(payload.track === undefined ? {} : { track: payload.track }),
+    ...(payload.masterLimiter === undefined ? {} : { masterLimiter: payload.masterLimiter }),
   };
 
   const newBuses = [...state.buses, newBus];
@@ -361,6 +370,8 @@ function applyBusRemove(state: AudioState, payload: { readonly busId: string }):
         mute: bus.mute,
         solo: bus.solo,
         inputs: bus.inputs,
+        ...(bus.track === undefined ? {} : { track: bus.track }),
+        ...(bus.masterLimiter === undefined ? {} : { masterLimiter: bus.masterLimiter }),
       },
     },
   };
@@ -426,6 +437,31 @@ function applyBusSetMute(
       ),
     },
     inverse: { type: 'audioBus.setMute', payload: { busId: bus.id, mute: bus.mute } },
+  };
+}
+
+function applyBusSetMasterLimiter(
+  state: AudioState,
+  payload: { readonly busId: string; readonly masterLimiter: AudioBus['masterLimiter'] },
+): AudioApplyResult {
+  const bus = state.buses.find((candidate) => candidate.id === 'master') ?? state.buses[0];
+  if (bus === undefined || bus.id !== payload.busId) {
+    throw new AudioCommandError('AUDIO_COMMAND_UNKNOWN_TARGET', `unknown master bus "${payload.busId}"`);
+  }
+  const setting = payload.masterLimiter;
+  if (setting !== undefined && (
+    setting === null || typeof setting !== 'object' || Array.isArray(setting) ||
+    typeof setting.enabled !== 'boolean' || typeof setting.ceiling !== 'number' ||
+    !Number.isFinite(setting.ceiling) || setting.ceiling < -120 || setting.ceiling > 0 ||
+    !Number.isSafeInteger(setting.releaseUs) || setting.releaseUs < 0
+  )) {
+    throw new AudioCommandError('AUDIO_COMMAND_INVALID_VALUE', 'invalid master limiter setting');
+  }
+  const { masterLimiter: _previous, ...withoutLimiter } = bus;
+  const next = setting === undefined ? withoutLimiter : { ...withoutLimiter, masterLimiter: setting };
+  return {
+    state: { ...state, buses: state.buses.map((candidate) => candidate === bus ? next : candidate) },
+    inverse: { type: 'audioBus.setMasterLimiter', payload: { busId: bus.id, masterLimiter: bus.masterLimiter } },
   };
 }
 

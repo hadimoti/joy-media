@@ -54,10 +54,8 @@ export function measureLoudness(samples: Float32Array, sampleRate: number): Loud
   // gain and positive LUFS values for ordinary signals. A correct K-weighted
   // design can be restored later; this version returns a stable, monotonic
   // loudness estimate based on gated RMS blocks.
-  void sampleRate;
-
-  const blockSamples = Math.floor(0.4 * sampleRate);
-  const hopSamples = Math.floor(0.1 * sampleRate);
+  const blockSamples = Math.max(1, Math.floor(0.4 * sampleRate));
+  const hopSamples = Math.max(1, Math.floor(0.1 * sampleRate));
   const blocks: number[] = [];
 
   for (let i = 0; i + blockSamples <= samples.length; i += hopSamples) {
@@ -76,7 +74,7 @@ export function measureLoudness(samples: Float32Array, sampleRate: number): Loud
   const integrated =
     gatedBlocks.length > 0 ? gatedBlocks.reduce((sum, l) => sum + l, 0) / gatedBlocks.length : -70;
 
-  const shortTermSamples = Math.floor(3 * sampleRate);
+  const shortTermSamples = Math.max(1, Math.floor(3 * sampleRate));
   const shortTermBlocks: number[] = [];
 
   for (let i = 0; i + shortTermSamples <= samples.length; i += hopSamples) {
@@ -141,7 +139,7 @@ export function detectSilence(samples: Float32Array, thresholdDb: number): Silen
 
   return {
     silent:
-      silentRegions.length > 0 &&
+      silentRegions.length === 1 &&
       silentRegions[0]!.start === 0 &&
       silentRegions[silentRegions.length - 1]!.end === samples.length,
     silentRegions,

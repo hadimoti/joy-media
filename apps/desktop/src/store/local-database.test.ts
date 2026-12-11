@@ -264,6 +264,19 @@ describe('LocalDatabase provider profiles', () => {
     expect(db.getAssetLibraryInfo().isDefault).toBe(true);
   });
 
+  it('keeps additional library roots distinct while preserving the configured primary root', () => {
+    const db = testDb();
+    const primary = path.join(os.tmpdir(), 'joy-root-primary');
+    const secondary = path.join(os.tmpdir(), 'joy-root-secondary');
+    db.setAssetLibraryDirectory(primary);
+    db.addAssetLibraryDirectory(secondary);
+    db.addAssetLibraryDirectory(secondary);
+    expect(db.getAssetLibraryDirectories()).toEqual([primary, secondary]);
+    db.removeAssetLibraryDirectory(secondary);
+    expect(db.getAssetLibraryDirectories()).toEqual([primary]);
+    expect(db.getAssetLibraryDirectory()).toBe(primary);
+  });
+
   it('treats a catalogue without an assets array as an empty library, ignoring stored counts', () => {
     const db = testDb();
     const existsSync = vi.spyOn(fs, 'existsSync').mockReturnValue(true);

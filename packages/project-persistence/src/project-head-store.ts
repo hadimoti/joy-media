@@ -12,6 +12,7 @@ import {
   type Stats,
 } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
+import type { SpikeCommand } from '@joy-media/commands';
 import { assertLegacyProjectAdmission } from './project-folder-admission.js';
 import { dirname, join, resolve } from 'node:path';
 import {
@@ -25,13 +26,17 @@ import {
   validateWorkflowGraph,
 } from '@joy-media/project-schema';
 import type { ProjectDocumentBundle } from './project-package.js';
+import { rewriteProjectBundleIdentity, verifyCanonicalProjectIdPositions } from './project-bundle-identity.js';
 import { isLocalProcessAlive } from './asset-catalog-lock.js';
 import { deleteJoyCodeSessionProjectRowsInTransaction } from './joy-code-session-store.js';
+import { canCarrySnapshotHistory, type StoredCommandHistoryRow } from './project-command-history-rebase.js';
 
 export const MAX_PROJECT_HEAD_RESPONSE_BYTES = 32 * 1024 * 1024;
 const MAX_PROJECT_PACKAGE_IMPORT_MEDIA_BYTES = 128 * 1024 * 1024;
 const PACKAGE_IMPORT_POLICY_DIGEST = 'project-package-import-v1';
 const PACKAGE_IMPORT_SHA256 = /^[a-f0-9]{64}$/u;
+const DESKTOP_SNAPSHOT_POLICY = 'desktop-editor-authority-v1';
+const DESKTOP_SNAPSHOT_OPERATION = 'desktop-editor-snapshot-v1';
 
 export interface ProjectHeadCommitRequest {
   readonly projectId: string;
@@ -41,6 +46,16 @@ export interface ProjectHeadCommitRequest {
   readonly bundle: ProjectDocumentBundle;
   readonly policyDigest: string;
   readonly operationDigest: string;
+}
+
+export type ProjectCommandHistoryChange =
+  | { readonly kind: 'apply'; readonly command: SpikeCommand; readonly inverse: SpikeCommand }
+  | { readonly kind: 'undo' | 'redo'; readonly position: number };
+
+export interface ProjectCommandHistoryEntry {
+  readonly position: number;
+  readonly command: SpikeCommand;
+  readonly inverse: SpikeCommand;
 }
 
 export interface ProjectHeadDuplicateRequest {
@@ -303,6 +318,8 @@ export class SqliteProjectHeadStore {
       resulting_revision TEXT NOT NULL,
       PRIMARY KEY (project_id, request_key_digest)
     )`);
+    this.db.exec(`CREATE INDEX IF NOT EXISTS project_head_receipts_by_revision
+      ON project_head_receipts (project_id, resulting_revision)`);
     this.db.exec(`CREATE TABLE IF NOT EXISTS project_head_retired_requests (
       project_id TEXT NOT NULL,
       request_key_digest TEXT NOT NULL,
@@ -320,6 +337,16 @@ export class SqliteProjectHeadStore {
       applied_revision TEXT NOT NULL,
       base_revision TEXT NOT NULL,
       bundle_json TEXT NOT NULL
+    )`);
+    // History contains command metadata only; project_heads remains the sole document head.
+    this.db.exec(`CREATE TABLE IF NOT EXISTS project_head_command_history (
+      project_id TEXT NOT NULL,
+      position INTEGER NOT NULL,
+      command_json TEXT NOT NULL,
+      inverse_json TEXT NOT NULL,
+      applied INTEGER NOT NULL,
+      head_revision TEXT NOT NULL,
+      PRIMARY KEY (project_id, position)
     )`);
     this.db.exec(`CREATE TABLE IF NOT EXISTS project_lifecycle_v1 (
       project_id TEXT PRIMARY KEY NOT NULL,
@@ -380,8 +407,15 @@ export class SqliteProjectHeadStore {
   }
 
   /** Record an exact inverse snapshot for the latest reviewed edit in the receipt transaction. */
-  commitWithUndo(request: ProjectHeadCommitRequest): ProjectHeadReceipt {
-    return this.#commit(request, true);
+  commitWithUndo(
+    request: ProjectHeadCommitRequest,
+    historyChange?: ProjectCommandHistoryChange,
+    /** Out-only; valid only after a successful return. */
+    attribution?: { disposition?: 'new' | 'replay' },
+    inTransactionHook?: (db: DatabaseSync) => void,
+  ): ProjectHeadReceipt {
+    if (attribution !== undefined) delete attribution.disposition;
+    return this.#commit(request, true, () => [], historyChange, attribution, inTransactionHook);
   }
 
   /** Atomically change reversible lifecycle metadata and record its replay receipt. */
@@ -619,18 +653,15 @@ export class SqliteProjectHeadStore {
       if (!Number.isFinite(updatedAtMs))
         throw new InvalidProjectHeadInputError('The source update timestamp is invalid.');
       const updatedAt = new Date(updatedAtMs + 1).toISOString();
-      const bundle: ProjectDocumentBundle = {
-        ...source.bundle,
-        timeline: { ...source.bundle.timeline, id: request.projectId },
-        visual: {
-          ...source.bundle.visual,
-          id: request.projectId,
-          title: request.title,
-          createdAt: updatedAt,
-          updatedAt,
-        },
-        lookInstances: { ...source.bundle.lookInstances, id: request.projectId },
-      };
+      const bundle = rewriteProjectBundleIdentity(
+        source.bundle as unknown as Record<string, unknown>,
+        request.projectId,
+        { newTitle: request.title, timestamp: updatedAt },
+      ) as unknown as ProjectDocumentBundle;
+      const verifiedIdentity = verifyCanonicalProjectIdPositions(bundle, request.projectId);
+      if (!verifiedIdentity.ok) {
+        throw new InvalidProjectHeadInputError(verifiedIdentity.message);
+      }
       const commitRequest: ProjectHeadCommitRequest = {
         projectId: request.projectId,
         requestKey: request.requestKey,
@@ -674,7 +705,11 @@ export class SqliteProjectHeadStore {
     request: ProjectHeadCommitRequest,
     keepUndo: boolean,
     privateAssets: () => readonly VerifiedPackageOriginal[] = () => [],
+    historyChange?: ProjectCommandHistoryChange,
+    attribution?: { disposition?: 'new' | 'replay' },
+    inTransactionHook?: (db: DatabaseSync) => void,
   ): ProjectHeadReceipt {
+    if (attribution !== undefined) delete attribution.disposition;
     const { serializedBundle, inputDigest } = validateRequest(request);
     this.db.exec('BEGIN IMMEDIATE');
     let verifiedPrivateAssets: readonly VerifiedPackageOriginal[] = [];
@@ -702,6 +737,7 @@ export class SqliteProjectHeadStore {
         ) {
           throw new ProjectHeadRequestConflictError();
         }
+        if (attribution !== undefined) attribution.disposition = 'replay';
         this.db.exec('COMMIT');
         return receiptFromRow(previous);
       }
@@ -754,6 +790,8 @@ export class SqliteProjectHeadStore {
           .prepare('DELETE FROM project_head_undo WHERE project_id = ?')
           .run(request.projectId);
       }
+      this.#updateCommandHistory(request, resultingRevision, historyChange,
+        !keepUndo && head !== undefined ? { oldJson: head.bundle_json, newJson: serializedBundle } : undefined);
       this.db
         .prepare(
           `INSERT INTO project_head_receipts
@@ -770,14 +808,285 @@ export class SqliteProjectHeadStore {
           hash(request.operationDigest),
           resultingRevision,
         );
+      if (attribution !== undefined) attribution.disposition = 'new';
       assertManagedPackageOriginalContents(verifiedPrivateAssets);
       assertManagedPackageOriginalPathsUnchanged(verifiedPrivateAssets);
+      inTransactionHook?.(this.db);
       this.db.exec('COMMIT');
       return {
         projectId: request.projectId,
         baseRevision: request.expectedRevision,
         resultingRevision,
       };
+    } catch (error) {
+      if (attribution !== undefined) delete attribution.disposition;
+      if (this.db.isTransaction) this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  #updateCommandHistory(
+    request: ProjectHeadCommitRequest,
+    resultingRevision: string,
+    change: ProjectCommandHistoryChange | undefined,
+    snapshot: { readonly oldJson: string; readonly newJson: string } | undefined,
+  ): void {
+    const projectId = request.projectId;
+    if (change === undefined) {
+      if (snapshot !== undefined && request.expectedRevision !== null &&
+          request.policyDigest === DESKTOP_SNAPSHOT_POLICY && request.operationDigest === DESKTOP_SNAPSHOT_OPERATION) {
+        const rows = this.db.prepare(`SELECT position, applied, head_revision, command_json, inverse_json
+          FROM project_head_command_history WHERE project_id = ? ORDER BY position LIMIT 33`)
+          .all(projectId) as unknown as StoredCommandHistoryRow[];
+        if (canCarrySnapshotHistory(snapshot.oldJson, snapshot.newJson, request.expectedRevision, rows)) {
+          this.db.prepare('UPDATE project_head_command_history SET head_revision = ? WHERE project_id = ? AND position = ?')
+            .run(resultingRevision, projectId, rows[rows.length - 1]!.position as number);
+        }
+        // When proof fails, retain the old revision binding as a durable fence.
+        // A later snapshot cannot revive it, and a new command clears stale history.
+        return;
+      }
+      this.db
+        .prepare('DELETE FROM project_head_command_history WHERE project_id = ?')
+        .run(projectId);
+      return;
+    }
+    const tip = this.db
+      .prepare(
+        'SELECT position, head_revision FROM project_head_command_history WHERE project_id = ? ORDER BY position DESC LIMIT 1',
+      )
+      .get(projectId);
+    if (change.kind === 'apply') {
+      if (tip !== undefined && tip['head_revision'] !== request.expectedRevision) {
+        this.db
+          .prepare('DELETE FROM project_head_command_history WHERE project_id = ?')
+          .run(projectId);
+      }
+      this.db
+        .prepare('DELETE FROM project_head_command_history WHERE project_id = ? AND applied = 0')
+        .run(projectId);
+      const last = this.db
+        .prepare(
+          'SELECT MAX(position) AS position FROM project_head_command_history WHERE project_id = ?',
+        )
+        .get(projectId);
+      const position = Number(last?.['position'] ?? 0) + 1;
+      if (!Number.isSafeInteger(position))
+        throw new InvalidProjectHeadInputError('Command history is full.');
+      this.db
+        .prepare(
+          'INSERT INTO project_head_command_history (project_id, position, command_json, inverse_json, applied, head_revision) VALUES (?, ?, ?, ?, 1, ?)',
+        )
+        .run(
+          projectId,
+          position,
+          JSON.stringify(change.command),
+          JSON.stringify(change.inverse),
+          resultingRevision,
+        );
+      return;
+    }
+    if (tip === undefined || tip['head_revision'] !== request.expectedRevision) {
+      throw new StaleProjectHeadError(request.expectedRevision);
+    }
+    const expectedApplied = change.kind === 'undo' ? 1 : 0;
+    const candidate = this.db
+      .prepare(
+        `SELECT position FROM project_head_command_history WHERE project_id = ? AND applied = ? ORDER BY position ${change.kind === 'undo' ? 'DESC' : 'ASC'} LIMIT 1`,
+      )
+      .get(projectId, expectedApplied);
+    if (candidate?.['position'] !== change.position) {
+      throw new InvalidProjectHeadInputError('Command history changed before commit.');
+    }
+    this.db
+      .prepare(
+        'UPDATE project_head_command_history SET applied = ? WHERE project_id = ? AND position = ?',
+      )
+      .run(1 - expectedApplied, projectId, change.position);
+    this.db
+      .prepare(
+        'UPDATE project_head_command_history SET head_revision = ? WHERE project_id = ? AND position = ?',
+      )
+      .run(resultingRevision, projectId, tip['position'] as number);
+  }
+
+  /** Read one inverse only while its stored history still matches the current head. */
+  readCommandHistory(
+    projectId: string,
+    expectedRevision: string,
+    direction: 'undo' | 'redo',
+  ): ProjectCommandHistoryEntry | undefined {
+    validateProjectId(projectId);
+    validateBoundedString(expectedRevision, 'expectedRevision', 256);
+    const row = this.db
+      .prepare(
+        `SELECT position, command_json, inverse_json FROM project_head_command_history
+       WHERE project_id = ? AND applied = ? AND ? = (
+         SELECT head_revision FROM project_head_command_history
+         WHERE project_id = ? ORDER BY position DESC LIMIT 1
+       ) AND ? = (SELECT revision FROM project_heads WHERE project_id = ?)
+       ORDER BY position ${direction === 'undo' ? 'DESC' : 'ASC'} LIMIT 1`,
+      )
+      .get(projectId, direction === 'undo' ? 1 : 0, expectedRevision, projectId, expectedRevision, projectId);
+    if (row === undefined) return undefined;
+    return {
+      position: row['position'] as number,
+      command: JSON.parse(row['command_json'] as string) as SpikeCommand,
+      inverse: JSON.parse(row['inverse_json'] as string) as SpikeCommand,
+    };
+  }
+
+  /**
+   * Check the bounded chain from a command's exact apply receipt to the
+   * current retained tip. Only Desktop snapshots can occur on this path;
+   * snapshot proof and history retention were committed with each receipt.
+   */
+  hasRetainedDesktopSnapshotLineage(
+    projectId: string,
+    appliedRevision: string,
+    currentRevision: string,
+  ): boolean {
+    validateProjectId(projectId);
+    validateBoundedString(appliedRevision, 'appliedRevision', 256);
+    validateBoundedString(currentRevision, 'currentRevision', 256);
+    const head = this.db.prepare('SELECT revision FROM project_heads WHERE project_id = ?').get(projectId);
+    const tip = this.db.prepare(`SELECT head_revision FROM project_head_command_history
+      WHERE project_id = ? ORDER BY position DESC LIMIT 1`).get(projectId);
+    const undo = this.db.prepare('SELECT 1 FROM project_head_command_history WHERE project_id = ? AND applied = 1 LIMIT 1')
+      .get(projectId);
+    if (head?.['revision'] !== currentRevision || tip?.['head_revision'] !== currentRevision || undo === undefined)
+      return false;
+    if (appliedRevision === currentRevision) return true;
+    const lookup = this.db.prepare(`SELECT base_revision, policy_digest_hash, operation_digest_hash
+      FROM project_head_receipts WHERE project_id = ? AND resulting_revision = ? LIMIT 2`);
+    let revision = currentRevision;
+    const seen = new Set<string>();
+    for (let step = 0; step < 32 && revision !== appliedRevision; step += 1) {
+      if (seen.has(revision)) return false;
+      seen.add(revision);
+      const matches = lookup.all(projectId, revision);
+      if (matches.length !== 1) return false;
+      const receipt = matches[0];
+      const parent = receipt?.['base_revision'];
+      if (!receipt || receipt['policy_digest_hash'] !== hash(DESKTOP_SNAPSHOT_POLICY) ||
+          receipt['operation_digest_hash'] !== hash(DESKTOP_SNAPSHOT_OPERATION) || !isStoredRevision(parent))
+        return false;
+      revision = parent;
+    }
+    return revision === appliedRevision;
+  }
+
+  /** Reconcile a command only after the same admission and tombstone checks as a write. */
+  readGuardedOperationReceipt(
+    request: Omit<ProjectHeadCommitRequest, 'bundle'>,
+  ): ProjectHeadReceipt | undefined {
+    validateRequestIdentity(request);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      assertLegacyProjectAdmission(this.db, request.projectId);
+      if (this.#isPurged(request.projectId)) throw new StaleProjectHeadError(null);
+      const receipt = this.readOperationReceipt(request);
+      this.db.exec('COMMIT');
+      return receipt;
+    } catch (error) {
+      if (this.db.isTransaction) this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  /** Adopt a verified T1 inverse only while its receipt, head and undo snapshot still agree. */
+  adoptLegacyCommandHistory(
+    legacy: Omit<ProjectHeadCommitRequest, 'bundle'>,
+    current: Omit<ProjectHeadCommitRequest, 'bundle'>,
+    evidence: {
+      readonly baseBundleJson: string;
+      readonly resultBundleJson: string;
+      readonly command: SpikeCommand;
+      readonly inverse: SpikeCommand;
+    },
+  ): ProjectHeadReceipt {
+    validateRequestIdentity(legacy);
+    validateRequestIdentity(current);
+    if (
+      legacy.projectId !== current.projectId ||
+      legacy.requestKey !== current.requestKey ||
+      legacy.expectedRevision !== current.expectedRevision ||
+      legacy.policyDigest !== current.policyDigest
+    ) {
+      throw new ProjectHeadRequestConflictError();
+    }
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      assertLegacyProjectAdmission(this.db, current.projectId);
+      if (this.#isPurged(current.projectId)) throw new StaleProjectHeadError(null);
+      const retired = this.#readRetiredRequest(current.projectId, current.requestKey);
+      if (retired !== undefined) {
+        assertRetiredIdentityMatches(retired, current);
+        throw new ProjectHeadRequestRetiredError();
+      }
+      const row = this.db
+        .prepare(
+          `SELECT project_id, request_key_digest, base_revision, input_digest, policy_digest_hash,
+          operation_digest_hash, resulting_revision FROM project_head_receipts
+         WHERE project_id = ? AND request_key_digest = ?`,
+        )
+        .get(current.projectId, hash(current.requestKey)) as unknown as ReceiptRow | undefined;
+      if (
+        row === undefined ||
+        !isStoredRevision(row.resulting_revision) ||
+        row.base_revision !== current.expectedRevision ||
+        row.policy_digest_hash !== hash(current.policyDigest)
+      ) {
+        throw new ProjectHeadRequestConflictError();
+      }
+      if (row.operation_digest_hash === hash(current.operationDigest)) {
+        this.db.exec('COMMIT');
+        return receiptFromRow(row);
+      }
+      if (row.operation_digest_hash !== hash(legacy.operationDigest)) {
+        throw new ProjectHeadRequestConflictError();
+      }
+      const head = this.db
+        .prepare('SELECT revision, bundle_json FROM project_heads WHERE project_id = ?')
+        .get(current.projectId);
+      const undo = this.db
+        .prepare(
+          'SELECT applied_revision, base_revision, bundle_json FROM project_head_undo WHERE project_id = ?',
+        )
+        .get(current.projectId);
+      const history = this.db
+        .prepare('SELECT 1 FROM project_head_command_history WHERE project_id = ? LIMIT 1')
+        .get(current.projectId);
+      if (
+        head?.['revision'] !== row.resulting_revision ||
+        head['bundle_json'] !== evidence.resultBundleJson ||
+        row.input_digest !== hash(evidence.resultBundleJson) ||
+        undo?.['applied_revision'] !== row.resulting_revision ||
+        undo['base_revision'] !== current.expectedRevision ||
+        undo['bundle_json'] !== evidence.baseBundleJson ||
+        history !== undefined
+      ) {
+        throw new ProjectHeadRequestConflictError();
+      }
+      this.db
+        .prepare(
+          `INSERT INTO project_head_command_history
+         (project_id, position, command_json, inverse_json, applied, head_revision)
+         VALUES (?, 1, ?, ?, 1, ?)`,
+        )
+        .run(
+          current.projectId,
+          JSON.stringify(evidence.command),
+          JSON.stringify(evidence.inverse),
+          row.resulting_revision,
+        );
+      this.db
+        .prepare(
+          'UPDATE project_head_receipts SET operation_digest_hash = ? WHERE project_id = ? AND request_key_digest = ?',
+        )
+        .run(hash(current.operationDigest), current.projectId, hash(current.requestKey));
+      this.db.exec('COMMIT');
+      return receiptFromRow(row);
     } catch (error) {
       if (this.db.isTransaction) this.db.exec('ROLLBACK');
       throw error;
@@ -909,6 +1218,9 @@ export class SqliteProjectHeadStore {
           .prepare('DELETE FROM project_head_retired_requests WHERE project_id = ?')
           .run(projectId);
         this.db.prepare('DELETE FROM project_head_undo WHERE project_id = ?').run(projectId);
+        this.db
+          .prepare('DELETE FROM project_head_command_history WHERE project_id = ?')
+          .run(projectId);
         this.db.prepare('DELETE FROM project_lifecycle_v1 WHERE project_id = ?').run(projectId);
         deleteJoyCodeSessionProjectRowsInTransaction(this.db, projectId);
         const renderJobs = this.db

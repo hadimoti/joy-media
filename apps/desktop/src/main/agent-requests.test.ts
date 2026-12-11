@@ -1,9 +1,28 @@
+import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { deflateSync, inflateSync } from 'node:zlib';
+import {
+  createProjectFolder,
+  SqliteProjectHeadStore,
+} from '@joy-media/project-persistence/desktop';
+import {
+  createEmptyEditorProject,
+  DEFAULT_TEXT_STYLE_V1,
+  emptyLookInstancesDocument,
+} from '@joy-media/project-schema';
 import ts from 'typescript';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { AgentRequestRegistry, cancelWhenPageGoes } from './agent-requests.js';
+import {
+  createDesktopSkillCoordinator,
+  createJoyMcpStdioClient,
+  DesktopSkillSessionError,
+  type JoyMcpStdioClient,
+} from './agent-skill-session.js';
 
 describe('AgentRequestRegistry', () => {
   it('refuses an id that is already in use, rather than sharing it', () => {
@@ -117,3 +136,504 @@ function isWiringCall(node: ts.Node): boolean {
     )
   );
 }
+
+const PNG_CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i += 1) {
+    let c = i;
+    for (let k = 0; k < 8; k += 1) {
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32Bytes(bytes: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (let i = 0; i < bytes.length; i += 1) {
+    crc = (PNG_CRC32_TABLE[(crc ^ bytes[i]!) & 0xff]! ^ (crc >>> 8)) >>> 0;
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function makePngChunk(type: string, data: Uint8Array): Buffer {
+  const len = Buffer.allocUnsafe(4);
+  len.writeUInt32BE(data.length, 0);
+  const body = Buffer.concat([Buffer.from(type, 'ascii'), Buffer.from(data)]);
+  const crc = Buffer.allocUnsafe(4);
+  crc.writeUInt32BE(crc32Bytes(body), 0);
+  return Buffer.concat([len, body, crc]);
+}
+
+function createSolidRgbaPng(width: number, height: number, rgba: readonly [number, number, number, number]): Buffer {
+  const stride = width * 4;
+  const raw = Buffer.allocUnsafe((stride + 1) * height);
+  for (let y = 0; y < height; y += 1) {
+    const row = y * (stride + 1);
+    raw[row] = 0;
+    for (let x = 0; x < width; x += 1) {
+      const px = row + 1 + x * 4;
+      raw[px] = rgba[0];
+      raw[px + 1] = rgba[1];
+      raw[px + 2] = rgba[2];
+      raw[px + 3] = rgba[3];
+    }
+  }
+  const ihdr = Buffer.allocUnsafe(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    makePngChunk('IHDR', ihdr),
+    makePngChunk('IDAT', deflateSync(raw, { level: 6 })),
+    makePngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+function decodePngPixels(pngBytes: Buffer): { readonly width: number; readonly height: number; readonly raw: Buffer } {
+  expect(pngBytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))).toBe(true);
+  let offset = 8;
+  let width = 0;
+  let height = 0;
+  const idatParts: Buffer[] = [];
+  while (offset + 8 <= pngBytes.length) {
+    const length = pngBytes.readUInt32BE(offset);
+    const type = pngBytes.subarray(offset + 4, offset + 8).toString('ascii');
+    const data = pngBytes.subarray(offset + 8, offset + 8 + length);
+    offset += 12 + length;
+    if (type === 'IHDR') {
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+    } else if (type === 'IDAT') {
+      idatParts.push(data);
+    } else if (type === 'IEND') {
+      break;
+    }
+  }
+  const raw = inflateSync(Buffer.concat(idatParts));
+  expect(width).toBeGreaterThan(0);
+  expect(height).toBeGreaterThan(0);
+  expect(raw.byteLength).toBe((width * 4 + 1) * height);
+  return { width, height, raw };
+}
+
+function sha256Of(data: Buffer): string {
+  return createHash('sha256').update(data).digest('hex');
+}
+
+describe('KIT-02-T2 Desktop MCP/IPC skill session coordinator & bilingual smoke workflow', () => {
+  const tempRoots: string[] = [];
+
+  afterEach(() => {
+    while (tempRoots.length > 0) {
+      try {
+        rmSync(tempRoots.pop()!, { recursive: true, force: true });
+      } catch {
+        // Safe on Windows transient SQLite cleanup
+      }
+    }
+  });
+
+  it('rejects unidentified, mismatched, non-JOY, or read-only Desktop windows', () => {
+    const coordinator = createDesktopSkillCoordinator();
+    const browserWindow = Object.assign(new EventEmitter(), { webContents: new EventEmitter() });
+
+    expect(() =>
+      coordinator.verifyTargetWindow({ windowId: 999, projectId: 'proj-1', requireWritable: false }),
+    ).toThrow(expect.objectContaining({ code: 'WINDOW_NOT_IDENTIFIED' }));
+
+    expect(() =>
+      coordinator.bindWindow({
+        windowId: 10,
+        title: 'Untitled Notepad',
+        projectId: 'proj-1',
+        workspaceState: 'Writable',
+        browserWindow,
+      }),
+    ).toThrow(expect.objectContaining({ code: 'WINDOW_NOT_IDENTIFIED' }));
+
+    coordinator.bindWindow({
+      windowId: 10,
+      title: 'JOY Media — proj-1',
+      projectId: 'proj-1',
+      workspaceState: 'Observed',
+      browserWindow,
+    });
+
+    expect(() =>
+      coordinator.verifyTargetWindow({ windowId: 10, projectId: 'other-proj', requireWritable: false }),
+    ).toThrow(expect.objectContaining({ code: 'PROJECT_MISMATCH' }));
+
+    expect(() =>
+      coordinator.verifyTargetWindow({ windowId: 10, projectId: 'proj-1', requireWritable: true }),
+    ).toThrow(expect.objectContaining({ code: 'WORKSPACE_READ_ONLY' }));
+
+    coordinator.setWorkspaceState(10, 'Conflict');
+    expect(() =>
+      coordinator.verifyTargetWindow({ windowId: 10, projectId: 'proj-1', requireWritable: true }),
+    ).toThrow(expect.objectContaining({ code: 'WORKSPACE_CONFLICT' }));
+  });
+
+  it.each(['did-start-loading', 'render-process-gone', 'closed'] as const)(
+    'aborts bound MCP operations and invalidates workspace when Desktop emits %s',
+    async (lifecycleEvent) => {
+      const coordinator = createDesktopSkillCoordinator();
+      const webContents = new EventEmitter();
+      const browserWindow = Object.assign(new EventEmitter(), { webContents });
+      coordinator.bindWindow({
+        windowId: 77,
+        title: 'JOY Media Desktop',
+        projectId: 'proj-live',
+        workspaceState: 'Writable',
+        browserWindow,
+      });
+
+      const fakeClient: JoyMcpStdioClient = {
+        initialize: async () => ({}),
+        listTools: async () => [],
+        close: async () => undefined,
+        callTool: (_name, _args, options) =>
+          new Promise((_resolve, reject) => {
+            options?.signal?.addEventListener(
+              'abort',
+              () => reject(new DesktopSkillSessionError('REQUEST_ABORTED', 'Aborted by window lifecycle.')),
+              { once: true },
+            );
+          }),
+      };
+
+      const pending = coordinator.runWindowBoundMcpCall({
+        windowId: 77,
+        projectId: 'proj-live',
+        requestId: 'req-inflight-1',
+        requireWritable: true,
+        client: fakeClient,
+        toolName: 'joy_edit',
+        arguments: {},
+      });
+
+      if (lifecycleEvent === 'closed') browserWindow.emit('closed');
+      else webContents.emit(lifecycleEvent);
+
+      await expect(pending).rejects.toMatchObject({ code: 'REQUEST_ABORTED' });
+      expect(coordinator.getWindowBinding(77)).toMatchObject({
+        active: false,
+        workspaceState: 'Unavailable',
+      });
+      expect(() =>
+        coordinator.verifyTargetWindow({ windowId: 77, projectId: 'proj-live', requireWritable: false }),
+      ).toThrow(expect.objectContaining({ code: 'WINDOW_MISMATCH' }));
+    },
+  );
+
+  it(
+    'executes a bilingual EN/FA title edit via local MCP, renders & decodes output while preserving originals, and cleanly undoes',
+    async () => {
+      const cliBundle = fileURLToPath(
+        new URL('../../../../apps/cli/dist/joy-media-bundle.mjs', import.meta.url),
+      );
+      if (!existsSync(cliBundle)) {
+        throw new Error(`Built CLI bundle missing for Desktop MCP smoke test: ${cliBundle}`);
+      }
+
+      const root = mkdtempSync(join(tmpdir(), 'joy-kit02-desktop-smoke-'));
+      tempRoots.push(root);
+      const envHome = join(root, 'env-home');
+      const projectsRoot = join(root, 'projects');
+      const outputRoot = join(root, 'outputs');
+      const sqlitePath = join(root, 'desktop-smoke.sqlite3');
+      mkdirSync(envHome, { recursive: true });
+      mkdirSync(projectsRoot, { recursive: true });
+      mkdirSync(outputRoot, { recursive: true });
+
+      const projectId = 'proj-kit02-bilingual';
+      const initialTitle = 'Initial Studio Title';
+      const bilingualTitle = 'JOY Studio — استودیو جوی';
+      const pair = createEmptyEditorProject({
+        projectId,
+        title: 'Desktop Bilingual Smoke',
+        now: '2026-12-10T00:00:00.000Z',
+        width: 320,
+        height: 180,
+        fps: 30,
+        durationUs: 4_000_000,
+      });
+      const visual = {
+        ...pair.visual,
+        visualObjects: {
+          ...pair.visual.visualObjects,
+          'title-1': {
+            id: 'title-1',
+            kind: 'text' as const,
+            transform: {
+              x: 160,
+              y: 90,
+              scaleX: 1,
+              scaleY: 1,
+              rotationDeg: 0,
+              opacity: 1,
+              anchorX: 0.5,
+              anchorY: 0.5,
+              crop: { left: 0, top: 0, right: 0, bottom: 0 },
+            },
+            text: initialTitle,
+            textStyle: {
+              ...DEFAULT_TEXT_STYLE_V1,
+              fontFamily: 'Vazirmatn',
+              fontSizePx: 24,
+              fill: { kind: 'solid' as const, color: '#ffffff' },
+            },
+          },
+        },
+      };
+
+      const folderResult = await createProjectFolder(projectsRoot, 'Desktop Smoke', projectId);
+      if (!folderResult.ok) throw new Error(folderResult.message);
+      const folderRoot = folderResult.value.root;
+      const store = new SqliteProjectHeadStore(folderResult.value.databasePath);
+      let rev1 = '';
+      try {
+        rev1 = store.commit({
+          projectId,
+          requestKey: 'seed-kit02-smoke',
+          expectedRevision: null,
+          bundle: {
+            timeline: pair.timeline,
+            visual,
+            lookInstances: emptyLookInstancesDocument(projectId),
+          },
+          policyDigest: 'kit02-seed',
+          operationDigest: 'seed-1',
+        }).resultingRevision;
+      } finally {
+        store.close();
+        await folderResult.value.close();
+      }
+
+      const originalMediaPath = join(folderRoot, 'media', 'original-still.png');
+      mkdirSync(join(folderRoot, 'media'), { recursive: true });
+      const originalMediaBytes = createSolidRgbaPng(16, 16, [244, 183, 47, 255]);
+      writeFileSync(originalMediaPath, originalMediaBytes);
+      const originalMediaSha256 = sha256Of(originalMediaBytes);
+
+      const browserWindow = Object.assign(new EventEmitter(), { webContents: new EventEmitter() });
+      const coordinator = createDesktopSkillCoordinator();
+      coordinator.bindWindow({
+        windowId: 404,
+        title: 'JOY Media — Desktop Bilingual Smoke',
+        projectId,
+        projectFolder: folderRoot,
+        workspaceState: 'Writable',
+        browserWindow,
+      });
+
+      const client = createJoyMcpStdioClient({
+        command: process.execPath,
+        args: [
+          cliBundle,
+          'mcp',
+          '--projects-root',
+          projectsRoot,
+          '--output-root',
+          outputRoot,
+          '--sqlite-path',
+          sqlitePath,
+        ],
+        cwd: root,
+        env: {
+          ...process.env,
+          USERPROFILE: envHome,
+          HOME: envHome,
+          APPDATA: join(envHome, 'AppData', 'Roaming'),
+          LOCALAPPDATA: join(envHome, 'AppData', 'Local'),
+          JOY_MEDIA_HOME: join(envHome, '.joy-media'),
+          HTTP_PROXY: 'http://127.0.0.1:9',
+          HTTPS_PROXY: 'http://127.0.0.1:9',
+        },
+      });
+
+      try {
+        const init = await client.initialize({ name: 'joy-desktop-smoke', version: '1.1.4' });
+        expect(init).toMatchObject({
+          protocolVersion: '2025-03-26',
+          serverInfo: { name: 'joy-media', version: '1.1.4' },
+        });
+        const tools = await client.listTools();
+        expect(tools.map((t) => t.name)).toContain('joy_edit');
+
+        const opened = await coordinator.runWindowBoundMcpCall({
+          windowId: 404,
+          projectId,
+          requestId: 'open-1',
+          requireWritable: false,
+          client,
+          toolName: 'joy_project_open',
+          arguments: { projectPath: folderRoot },
+        });
+        expect(opened).toMatchObject({ projectId, revision: rev1, sourceKind: 'joyproj-folder' });
+
+        const prePngPath = join(outputRoot, 'pre-edit.png');
+        await coordinator.runWindowBoundMcpCall({
+          windowId: 404,
+          projectId,
+          requestId: 'render-pre',
+          requireWritable: false,
+          client,
+          toolName: 'joy_render',
+          arguments: {
+            projectId,
+            expectedRevision: rev1,
+            idempotencyKey: 'desktop-smoke-render-pre',
+            preset: 'png',
+            outputPath: prePngPath,
+            timeUs: 0,
+          },
+        });
+        const preDecoded = decodePngPixels(readFileSync(prePngPath));
+
+        const editReceipt = await coordinator.runWindowBoundMcpCall<{ revision: string }>({
+          windowId: 404,
+          projectId,
+          requestId: 'edit-bilingual',
+          requireWritable: true,
+          client,
+          toolName: 'joy_edit',
+          arguments: {
+            projectId,
+            expectedRevision: rev1,
+            idempotencyKey: 'desktop-smoke-bilingual-edit',
+            operation: {
+              kind: 'text.setContent',
+              objectId: 'title-1',
+              content: bilingualTitle,
+            },
+          },
+        });
+        const rev2 = editReceipt.revision;
+        expect(rev2).not.toBe(rev1);
+
+        // Stale CAS revision transitions Desktop binding to Conflict and stops writes until re-observed
+        await expect(
+          coordinator.runWindowBoundMcpCall({
+            windowId: 404,
+            projectId,
+            requestId: 'edit-stale',
+            requireWritable: true,
+            client,
+            toolName: 'joy_edit',
+            arguments: {
+              projectId,
+              expectedRevision: rev1,
+              idempotencyKey: 'desktop-smoke-stale',
+              operation: { kind: 'text.setContent', objectId: 'title-1', content: 'Stale write' },
+            },
+          }),
+        ).rejects.toMatchObject({ code: 'REVISION_CONFLICT' });
+        expect(coordinator.getWindowBinding(404)?.workspaceState).toBe('Conflict');
+
+        coordinator.setWorkspaceState(404, 'Writable');
+        const inspectedAfterEdit = await coordinator.runWindowBoundMcpCall<{
+          visualObjects: Array<{ id: string; text?: string }>;
+          revision: string;
+        }>({
+          windowId: 404,
+          projectId,
+          requestId: 'inspect-post-edit',
+          requireWritable: false,
+          client,
+          toolName: 'joy_project_inspect',
+          arguments: { projectId },
+        });
+        expect(inspectedAfterEdit.revision).toBe(rev2);
+        expect(inspectedAfterEdit.visualObjects.find((obj) => obj.id === 'title-1')?.text).toBe(
+          bilingualTitle,
+        );
+
+        const postPngPath = join(outputRoot, 'post-edit.png');
+        await coordinator.runWindowBoundMcpCall({
+          windowId: 404,
+          projectId,
+          requestId: 'render-post',
+          requireWritable: false,
+          client,
+          toolName: 'joy_render',
+          arguments: {
+            projectId,
+            expectedRevision: rev2,
+            idempotencyKey: 'desktop-smoke-render-post',
+            preset: 'png',
+            outputPath: postPngPath,
+            timeUs: 0,
+          },
+        });
+        const postDecoded = decodePngPixels(readFileSync(postPngPath));
+        expect(postDecoded.width).toBe(preDecoded.width);
+        expect(postDecoded.height).toBe(preDecoded.height);
+        expect(postDecoded.raw.equals(preDecoded.raw)).toBe(false);
+
+        const undoReceipt = await coordinator.runWindowBoundMcpCall<{
+          revision: string;
+          restoredRevision: string;
+        }>({
+          windowId: 404,
+          projectId,
+          requestId: 'undo-bilingual',
+          requireWritable: true,
+          client,
+          toolName: 'joy_undo',
+          arguments: {
+            projectId,
+            expectedRevision: rev2,
+            idempotencyKey: 'desktop-smoke-bilingual-undo',
+          },
+        });
+        expect(undoReceipt.restoredRevision).toBe(rev1);
+
+        const inspectedAfterUndo = await coordinator.runWindowBoundMcpCall<{
+          visualObjects: Array<{ id: string; text?: string }>;
+        }>({
+          windowId: 404,
+          projectId,
+          requestId: 'inspect-post-undo',
+          requireWritable: false,
+          client,
+          toolName: 'joy_project_inspect',
+          arguments: { projectId },
+        });
+        expect(inspectedAfterUndo.visualObjects.find((obj) => obj.id === 'title-1')?.text).toBe(
+          initialTitle,
+        );
+
+        const undoPngPath = join(outputRoot, 'post-undo.png');
+        await coordinator.runWindowBoundMcpCall({
+          windowId: 404,
+          projectId,
+          requestId: 'render-undo',
+          requireWritable: false,
+          client,
+          toolName: 'joy_render',
+          arguments: {
+            projectId,
+            expectedRevision: undoReceipt.revision,
+            idempotencyKey: 'desktop-smoke-render-undo',
+            preset: 'png',
+            outputPath: undoPngPath,
+            timeUs: 0,
+          },
+        });
+        const undoDecoded = decodePngPixels(readFileSync(undoPngPath));
+        expect(undoDecoded.raw.equals(preDecoded.raw)).toBe(true);
+        expect(sha256Of(readFileSync(originalMediaPath))).toBe(originalMediaSha256);
+      } finally {
+        await client.close();
+      }
+    },
+    30_000,
+  );
+});

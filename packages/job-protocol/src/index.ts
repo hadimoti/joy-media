@@ -5,6 +5,41 @@
  * thumbnail job lifecycle with progress, cancellation, and retry.
  */
 export const PACKAGE_NAME = '@joy-media/job-protocol' as const;
+export { exportFrameRate, exportFrameCount, exportFramePtsUs } from './export-frame-rate.js';
+
+export { parseSceneReconstructionJob } from './scene-reconstruction.js';
+export type {
+  SceneReconstructionAlphaLogoPayload,
+  SceneReconstructionJob,
+  SceneReconstructionMode,
+  SceneReconstructionPayload,
+  SceneReconstructionProductTurntablePayload,
+  SceneReconstructionRiggedHumanoidPayload,
+} from './scene-reconstruction.js';
+export {
+  buildExtrudedLogoMeshFromContours,
+  buildLogoSceneDocumentFromContours,
+  extractLogoContoursFromRgba,
+  logoContoursFromSvgPath,
+  updateLogoContourAndRebuildScene,
+  updateLogoContourVertex,
+} from './logo-extrusion.js';
+export type {
+  EditableLogoContour2D,
+  ExtrudedLogoMeshResult,
+  LogoLoop2D,
+  Vec2 as LogoContourVec2,
+} from './logo-extrusion.js';
+export {
+  adjustProductSideProfile,
+  buildProductTurntableReconstruction,
+  encodeUint8ArrayBase64,
+} from './product-turntable.js';
+export type {
+  ProductSideProfileAdjustment,
+  ProductTurntableReconstructionInput,
+  ProductTurntableReconstructionResult,
+} from './product-turntable.js';
 
 export {
   MAX_H264_EXPORT_DIMENSION,

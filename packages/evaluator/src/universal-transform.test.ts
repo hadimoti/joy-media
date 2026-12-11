@@ -163,7 +163,56 @@ describe('universal transform evaluation', () => {
     );
 
     expect(result.transform.rotationDeg).toBe(40);
-    expect(result.transform.scaleX).toBeLessThan(1);
+    expect(result.transform.scaleX).toBeCloseTo(540 / 800);
     expect(hasUniversalTransformAnimation(camera.id, animations)).toBe(true);
+  });
+
+  it('samples V2 rig and layer depth at absolute time and keeps expression precedence', () => {
+    const rig = baseObject('rig', {
+      kind: 'null',
+      transform: { ...baseObject('r').transform, positionZ: -100 },
+    });
+    const camera = baseObject('camera', {
+      kind: 'camera',
+      parentId: rig.id,
+      transform: { ...baseObject('c').transform, positionZ: -400 },
+      camera: { fieldOfViewDeg: 90 },
+    });
+    const layer = baseObject('layer', {
+      transform: { ...baseObject('l').transform, x: 100, positionZ: 500 },
+    });
+    const objects = { rig, camera, layer };
+    const makeDepth = (ownerId: string, first: number, last: number) =>
+      animation(
+        { ownerKind: 'visual-object', ownerId, propertyId: 'positionZ', timeDomain: 'composition' },
+        {
+          kind: 'scalar',
+          curve: {
+            keyframes: [
+              { timeUs: 0, value: first, interpolation: 'linear' },
+              { timeUs: 1_000_000, value: last, interpolation: 'linear' },
+            ],
+          },
+        },
+      );
+    const animations = { ...makeDepth('rig', -100, 100), ...makeDepth('layer', 500, 700) };
+    const sample = (time: number) =>
+      evaluateUniversalCameraTransform('layer', 'camera', objects, time, 1080, animations)
+        .transform;
+    expect(sample(0).scaleX).toBeCloseTo(540 / 1000);
+    expect(sample(500_000).scaleX).toBeCloseTo(540 / 1000);
+    expect(sample(1_000_000).scaleX).toBeCloseTo(540 / 1000);
+    expect(sample(500_000)).toEqual(sample(500_000));
+    const expressionRig = { ...rig, expressions: { positionZ: '200' } };
+    const expressionResult = evaluateUniversalCameraTransform(
+      'layer',
+      'camera',
+      { ...objects, rig: expressionRig },
+      500_000,
+      1080,
+      animations,
+    );
+    expect(expressionResult.transform.scaleX).toBeCloseTo(540 / 800);
+    expect(expressionResult.diagnostics).toEqual([]);
   });
 });

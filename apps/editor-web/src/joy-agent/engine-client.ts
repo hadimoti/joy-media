@@ -332,7 +332,10 @@ function matchesSession(
 export function createSingleWorkerEngineClient(
   workerFactory?: () => Worker,
   providerCall: ProviderCall = requestAgentCompletion,
+  clientOptions: { readonly maxRunWallTimeMs?: number; readonly abortGraceMs?: number } = {},
 ): JoyAgentEngineClient {
+  const maxRunWallTimeMs = clientOptions.maxRunWallTimeMs ?? 60_500;
+  const abortGraceMs = clientOptions.abortGraceMs ?? 500;
   let worker: Worker | undefined;
   let generation = 0;
   // Provider calls this client started and has not finished, by the Worker's request id. Ending the worker
@@ -345,6 +348,18 @@ export function createSingleWorkerEngineClient(
   const terminateWorker = (): void => {
     abortProviderCalls();
     worker?.terminate();
+  };
+  const runWatchdogs = new Map<
+    string,
+    { readonly wallTimer: ReturnType<typeof setTimeout>; graceTimer?: ReturnType<typeof setTimeout> }
+  >();
+  const pendingWorkerGraceTimers = new Set<ReturnType<typeof setTimeout>>();
+  const clearRunWatchdog = (queueKey: string): void => {
+    const entry = runWatchdogs.get(queueKey);
+    if (entry === undefined) return;
+    clearTimeout(entry.wallTimer);
+    if (entry.graceTimer !== undefined) clearTimeout(entry.graceTimer);
+    runWatchdogs.delete(queueKey);
   };
   let configured = false;
   /** The session the main thread configured. A provider request must match it (PLAN-v4 §6a). */
@@ -401,6 +416,7 @@ export function createSingleWorkerEngineClient(
   };
 
   const finishQueue = (queue: RunQueue, options: { readonly cancelled: boolean }): void => {
+    clearRunWatchdog(runQueueKey(queue.run));
     if (queue.done) return;
     queue.done = true;
     while (queue.waiters.length) queue.waiters.shift()!.resolve({ value: undefined, done: true });
@@ -411,6 +427,7 @@ export function createSingleWorkerEngineClient(
   };
 
   const failQueue = (queue: RunQueue, error: Error): void => {
+    clearRunWatchdog(runQueueKey(queue.run));
     if (queue.done) return;
     queue.error = error;
     queue.done = true;
@@ -864,6 +881,9 @@ export function createSingleWorkerEngineClient(
       pendingMediaProbe.reject(new Error('JOY Agent connection cleared'));
       pendingMediaProbe = undefined;
     }
+    for (const key of [...runWatchdogs.keys()]) clearRunWatchdog(key);
+    for (const timer of pendingWorkerGraceTimers) clearTimeout(timer);
+    pendingWorkerGraceTimers.clear();
     for (const queue of [...runQueues.values()]) {
       queue.done = true;
       queue.events.length = 0;
@@ -1082,6 +1102,37 @@ export function createSingleWorkerEngineClient(
       const queueKey = runQueueKey(run);
       runQueues.set(queueKey, queue);
       activeQueueKeysByRunId.set(run.runId, queueKey);
+      const runDeadlineMs = Math.max(1, maxRunWallTimeMs);
+      const wallTimer = setTimeout(() => {
+        const current = queueFor(run.runId, run.epoch);
+        if (current !== queue || current.done) return;
+        const ownerAtTimeout = worker;
+        const genAtTimeout = generation;
+        try {
+          ownerAtTimeout?.postMessage({
+            protocolVersion: JOY_AGENT_PROTOCOL_VERSION,
+            type: 'cancel',
+            runId: run.runId,
+            runEpoch: run.epoch,
+          });
+        } catch {
+          // Ignore worker postMessage errors before hard termination.
+        }
+        failQueue(queue, new Error('JOY_AGENT_TIMEOUT: Worker run deadline exceeded'));
+        const graceTimer = setTimeout(() => {
+          pendingWorkerGraceTimers.delete(graceTimer);
+          if (generation === genAtTimeout && worker === ownerAtTimeout && worker !== undefined) {
+            generation += 1;
+            terminateWorker();
+            worker = undefined;
+            configured = false;
+          }
+        }, Math.max(0, abortGraceMs));
+        graceTimer.unref?.();
+        pendingWorkerGraceTimers.add(graceTimer);
+      }, runDeadlineMs);
+      wallTimer.unref?.();
+      runWatchdogs.set(queueKey, { wallTimer });
       ensureWorker().postMessage({
         protocolVersion: JOY_AGENT_PROTOCOL_VERSION,
         type: 'run',
@@ -1127,13 +1178,14 @@ export function createSingleWorkerEngineClient(
 export function createJoyAgentEngineClient(
   workerFactory?: () => Worker,
   providerCall?: ProviderCall,
+  clientOptions?: { readonly maxRunWallTimeMs?: number; readonly abortGraceMs?: number },
 ): JoyAgentEngineClient {
   let singleClient: JoyAgentEngineClient | undefined;
   let currentStatus: ByokSessionStatus | undefined;
 
   const ensureSingleClient = (): JoyAgentEngineClient => {
     if (!singleClient) {
-      singleClient = createSingleWorkerEngineClient(workerFactory, providerCall);
+      singleClient = createSingleWorkerEngineClient(workerFactory, providerCall, clientOptions);
     }
     return singleClient;
   };

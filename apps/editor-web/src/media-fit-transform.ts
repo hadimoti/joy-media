@@ -22,6 +22,7 @@ export interface MediaFitTransformInput {
 
 export type MediaFitSelection = Omit<MediaFitTransformInput, 'mode'> & {
   readonly disabledReason?: string;
+  readonly requiresOriginalDimensions?: boolean;
 };
 
 /**
@@ -46,6 +47,7 @@ export function mediaFitSelection(
   project: JoyProjectV1 | undefined,
   object: VisualObjectV1 | undefined,
   selectedClipId: string | undefined,
+  originalDimensions?: { readonly width: number; readonly height: number },
 ): MediaFitSelection | undefined {
   if (project === undefined || object === undefined || selectedClipId === undefined)
     return undefined;
@@ -55,8 +57,11 @@ export function mediaFitSelection(
 
   const assetId = drawnAssetId(project, object, selectedClipId);
   const asset = assetId === undefined ? undefined : project.assets[assetId];
-  const sourceWidth = asset?.descriptor?.width;
-  const sourceHeight = asset?.descriptor?.height;
+  const missingImageDimensions = asset?.kind === 'image' &&
+    (asset.descriptor?.width === undefined || asset.descriptor?.height === undefined);
+  const requiresOriginalDimensions = missingImageDimensions && originalDimensions === undefined;
+  const sourceWidth = missingImageDimensions ? (originalDimensions?.width ?? 1) : asset?.descriptor?.width;
+  const sourceHeight = missingImageDimensions ? (originalDimensions?.height ?? 1) : asset?.descriptor?.height;
   if (
     (asset?.kind !== 'video' && asset?.kind !== 'image') ||
     sourceWidth === undefined ||
@@ -87,6 +92,7 @@ export function mediaFitSelection(
     rotationDeg: object.transform.rotationDeg,
     crop: object.transform.crop,
     anchor: { x: object.transform.anchorX ?? 0.5, y: object.transform.anchorY ?? 0.5 },
+    ...(requiresOriginalDimensions ? { requiresOriginalDimensions: true } : {}),
     ...(disabledReason === undefined ? {} : { disabledReason }),
   };
 }
@@ -119,7 +125,7 @@ export function buildMediaFitTransaction(
   input: MediaFitSelection,
   mode: MediaFitMode,
 ): VisualObjectTransaction | undefined {
-  if (input.disabledReason !== undefined) return undefined;
+  if (input.disabledReason !== undefined || input.requiresOriginalDimensions) return undefined;
   const transform = calculateMediaFitTransform({ ...input, mode });
   if (transform === undefined) return undefined;
   return {

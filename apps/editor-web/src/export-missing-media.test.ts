@@ -44,6 +44,8 @@ describe('missingExportClips (T-R04 pre-export list)', () => {
     expect(clips).toEqual([
       {
         clipId: 'clip-missing',
+        compositionPath: ['clip-missing'],
+        occurrenceKey: JSON.stringify([null, ['clip-missing']]),
         assetId: 'asset-missing',
         name: 'intro.mp4',
         missingVisualSource: true,
