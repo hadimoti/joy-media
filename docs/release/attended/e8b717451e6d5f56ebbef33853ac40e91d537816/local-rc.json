@@ -1,0 +1,30 @@
+{
+  "schema": "joy-media.local-rc-evidence/1",
+  "candidateSha": "e8b717451e6d5f56ebbef33853ac40e91d537816",
+  "headSha": "e8b717451e6d5f56ebbef33853ac40e91d537816",
+  "lockfileSha256": "e29c0d711a0e80aad3f05aade1d243995f94a59e35f1f4713c55fccbebaed808",
+  "candidateVersion": "1.1.4",
+  "releaseProfile": "local-only",
+  "layeredWorktreeAllowed": true,
+  "sandboxHypervisorUsed": false,
+  "commandProfile": "local-rc",
+  "kit01Binding": {
+    "schema": "joy-media.kit01-binding/1",
+    "version": "1.1.4",
+    "mcpServerName": "joy-media",
+    "toolsCount": 9,
+    "pluginJsonSha256": "5ac72fc96b5815bddbeed85595211fd0d62cbb640a36ed3759a11c880efa59ad",
+    "mcpJsonSha256": "269fcf954a2d936ae01cb50ca59217b571489a9232f682abc280b2b013467e49"
+  },
+  "of121LowDiskRecovery": {
+    "verified": true,
+    "stagedCleanupVerified": true,
+    "sourcePreservedVerified": true
+  },
+  "of122RightsSbom": {
+    "verified": true,
+    "chatterboxMitSha256": "6afe503b1b1202633ecaa3bc931358c26769d3532775cd4df1020ff014e53847",
+    "separatedCategories": 4
+  },
+  "recordedAt": "2026-12-11T20:49:44.818Z"
+}
