@@ -27,6 +27,14 @@ export const JOY_CODE_OPERATION_KINDS = [
 
 export type JoyCodeOperationKind = (typeof JOY_CODE_OPERATION_KINDS)[number];
 
+export const JOY_MCP_ONLY_OPERATION_KINDS = ['stock.importAndPlace'] as const;
+export type JoyMcpOnlyOperationKind = (typeof JOY_MCP_ONLY_OPERATION_KINDS)[number];
+export const JOY_MCP_OPERATION_KINDS = [
+  ...JOY_CODE_OPERATION_KINDS,
+  ...JOY_MCP_ONLY_OPERATION_KINDS,
+] as const;
+export type JoyMcpOperationKind = (typeof JOY_MCP_OPERATION_KINDS)[number];
+
 export const JOY_CODE_PLACEMENT_PRESETS = ['center', 'top', 'bottom', 'lower-third'] as const;
 
 export type JoyCodePlacementPreset = (typeof JOY_CODE_PLACEMENT_PRESETS)[number];
@@ -325,6 +333,16 @@ export interface JoyCodeScenePlacePresetOperationV1 extends JoyCodeOperationBase
   readonly newTrackName?: string;
 }
 
+export interface JoyStockImportAndPlaceOperationV1 {
+  readonly id: string;
+  readonly dependsOn: readonly string[];
+  readonly kind: 'stock.importAndPlace';
+  readonly stockId: string;
+  readonly trackId?: string;
+  readonly startUs?: number;
+  readonly durationUs?: number;
+}
+
 export type JoyCodePlanOperationV1 =
   | JoyCodeTrimClipOperationV1
   | JoyCodeSplitClipOperationV1
@@ -345,6 +363,8 @@ export type JoyCodePlanOperationV1 =
   | JoyCodeSceneImportAndPlaceOperationV1
   | JoyCodeScenePlaceExistingOperationV1
   | JoyCodeScenePlacePresetOperationV1;
+
+export type JoyMcpOperation = JoyCodePlanOperationV1 | JoyStockImportAndPlaceOperationV1;
 
 export interface JoyCodeModelPlanV1 {
   readonly schemaVersion: typeof JOY_CODE_PLAN_SCHEMA_VERSION;

@@ -443,7 +443,11 @@ import {
 import { MotionPanel } from './MotionPanel.js';
 import { CameraPanel } from './CameraPanel.js';
 import { JobsPanel } from './JobsPanel.js';
-import { ASSET_LIBRARY_CHANGED_EVENT, AssetLibraryPanel } from './AssetLibraryPanel.js';
+import {
+  ASSET_LIBRARY_CHANGED_EVENT,
+  STOCK_PROVIDERS_CHANGED_EVENT,
+  AssetLibraryPanel,
+} from './AssetLibraryPanel.js';
 import {
   BrowserControlPlaneRequestError,
   type BrowserAsset,
@@ -568,6 +572,7 @@ import { ModelDrawer } from './ModelDrawer.js';
 import { AssetLibrarySettingsDialog } from './AssetLibrarySettingsDialog.js';
 import {
   isDesktopHost,
+  hasDesktopStockBridge,
   getDesktopAssetLibraryCatalog,
   storeDesktopSpeechReference,
   listDesktopAgentSlots,
@@ -899,6 +904,7 @@ import {
 } from './export-missing-media.js';
 import { MissingExportDialog } from './MissingExportDialog.js';
 import { createDesktopGenerationHost } from './joy-agent/desktop-generation-host.js';
+import { createDesktopStockHost } from './joy-agent/desktop-stock-host.js';
 
 const originalAssetCachePromise = openOpfsOriginalAssetCache();
 // One missing-media host per editor session, so the panel's list and operations share state.
@@ -3234,6 +3240,9 @@ function EditorWorkspace({
   );
   const [modelDrawerOpen, setModelDrawerOpen] = useState(false);
   const [assetLibrarySettingsOpen, setAssetLibrarySettingsOpen] = useState(false);
+  const [assetLibrarySettingsFocus, setAssetLibrarySettingsFocus] = useState<'folders' | 'stock'>(
+    'folders',
+  );
   const notifyAssetLibraryChanged = useCallback(
     () => window.dispatchEvent(new Event(ASSET_LIBRARY_CHANGED_EVENT)),
     [],
@@ -11244,6 +11253,12 @@ function EditorWorkspace({
             originalAssetCache: originalAssetCachePromise,
           })
         : undefined;
+    const desktopStockHost =
+      api.id === 'agent' && isDesktopHost() && hasDesktopStockBridge()
+        ? createDesktopStockHost({
+            onLibraryChanged: notifyAssetLibraryChanged,
+          })
+        : undefined;
     const previewVisualProject =
       agentPreviewState.document?.baseRevision === context.session.projectRevisionId
         ? agentPreviewState.document.preview
@@ -13413,9 +13428,11 @@ function EditorWorkspace({
             addAssetToTimeline(asset);
           }}
           folderProjectBound={isFolderProjectBound()}
-          onResolveLibraryAssetForPlacement={(source, commitInQueue, surfaceGuard) =>
+          onCapturePlacementFence={() => libraryPlacementController.captureFence()}
+          onResolveLibraryAssetForPlacement={(source, commitInQueue, surfaceGuard, fence) =>
             libraryPlacementController.resolve(source, {
               toastOnError: false,
+              ...(fence === undefined ? {} : { fence }),
               ...(commitInQueue === undefined ? {} : { commitInQueue }),
               ...(surfaceGuard === undefined ? {} : { surfaceGuard }),
             })
@@ -13478,7 +13495,10 @@ function EditorWorkspace({
             context.activatePanel('agent');
             return owner !== undefined && owner.projectId === context.joyAgentRunProjectId;
           }}
-          onOpenAssetSettings={() => setAssetLibrarySettingsOpen(true)}
+          onOpenAssetSettings={(section = 'folders') => {
+            setAssetLibrarySettingsFocus(section);
+            setAssetLibrarySettingsOpen(true);
+          }}
           missingMedia={{
             host: missingMediaHostFor(session),
             revision: `${session.projectRevisionId}:${missingMediaTick}`,
@@ -13572,6 +13592,7 @@ function EditorWorkspace({
                 generationAdapter: desktopGenerationHost.adapter,
                 generatedMedia: desktopGenerationHost.generatedMedia,
               })}
+          {...(desktopStockHost === undefined ? {} : { stockAdapter: desktopStockHost })}
           resolveAudioAssetUrl={resolveAudioAssetUrl}
           agentPresenceStore={appAgentPresenceStore}
           agentPreviewStore={appAgentPreviewStore}
@@ -14763,8 +14784,12 @@ function EditorWorkspace({
           {assetLibrarySettingsOpen && (
             <AssetLibrarySettingsDialog
               open={assetLibrarySettingsOpen}
+              focusSection={assetLibrarySettingsFocus}
               onClose={() => setAssetLibrarySettingsOpen(false)}
               onDirectoryChanged={notifyAssetLibraryChanged}
+              onStockKeysChanged={() =>
+                window.dispatchEvent(new Event(STOCK_PROVIDERS_CHANGED_EVENT))
+              }
             />
           )}
           {previewLimiterStatus !== 'disabled' && previewLimiterStatus !== 'active' && (

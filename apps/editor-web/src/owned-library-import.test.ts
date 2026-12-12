@@ -673,6 +673,32 @@ describe('createLibraryFolderPlacementController (Findings #4, #7, #8, #9, #12)'
     expect(nestedClips[0]!.startUs).toBe(2 * SECOND_US);
   });
 
+  it('freezes insertion playhead time inside captureFence across later scrubs', () => {
+    const harness = createControllerTestHarness();
+    harness.setRootPlayheadUs(12 * SECOND_US);
+    const controller = createLibraryFolderPlacementController(harness.baseHost);
+    const fence = controller.captureFence();
+    // Moving the playhead during an async download/import must NOT move where the clip lands.
+    harness.setRootPlayheadUs(45 * SECOND_US);
+    controller.placeAtCapturedDestination(
+      {
+        assetId: FOLDER_ASSET_ID,
+        kind: 'image',
+        displayName: '24 Badge.png',
+        sha256: BADGE_SHA256,
+        bytes: 81_937,
+        descriptor: { mimeType: 'image/png', width: 512, height: 512 },
+      },
+      fence,
+    );
+    const placedClips =
+      harness.session.timelineProject.compositions[
+        harness.session.timelineProject.rootCompositionId
+      ]!.tracks[0]!.clips;
+    expect(placedClips).toHaveLength(1);
+    expect(placedClips[0]!.startUs).toBe(12 * SECOND_US);
+  });
+
   it('probes duration from the witnessed Additional original when catalog durationUs is absent (#9) and leaves receipt not-attached if commit throws (#12)', async () => {
     const harness = createControllerTestHarness();
     const additionalVideoSha = '7744cc'.padEnd(64, 'd');

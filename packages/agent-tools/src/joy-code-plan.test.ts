@@ -531,4 +531,22 @@ describe('Joy Code plan contract', () => {
       expect(result.errors).toEqual([]);
     }
   });
+
+  it('rejects MCP-only stock.importAndPlace inside JoyCode editor proposal plans', () => {
+    const result = validateJoyCodeModelPlan(
+      validPlan({
+        operations: [
+          {
+            id: 'op-stock-1',
+            dependsOn: [],
+            kind: 'stock.importAndPlace',
+            stockId: 'pexels:video:12345',
+          } as unknown as JoyCodeModelPlanV1['operations'][number],
+        ],
+      }),
+      CATALOGS,
+    );
+    expect(result.valid).toBe(false);
+    expect(result.errors.some((e) => e.code === 'invalid-operation-kind')).toBe(true);
+  });
 });

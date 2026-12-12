@@ -120,6 +120,19 @@ export interface JoyAgentToolBridge {
     readonly sceneId: string;
     readonly summary: string;
   }) => Promise<unknown>;
+  readonly searchStock?: (
+    input: {
+      readonly query: string;
+      readonly kind?: 'all' | 'image' | 'video' | undefined;
+      readonly provider?: 'all' | 'pexels' | 'pixabay' | 'unsplash' | 'coverr' | undefined;
+      readonly limit?: number | undefined;
+    },
+    signal?: AbortSignal,
+  ) => Promise<unknown>;
+  readonly importStock?: (
+    input: { readonly stockId: string },
+    signal?: AbortSignal,
+  ) => Promise<unknown>;
 }
 
 export interface JoyAgentToolMetadata {
@@ -221,6 +234,20 @@ export const JOY_AGENT_TOOL_METADATA: Readonly<Record<string, JoyAgentToolMetada
       capability: 'render.preview',
       activityCode: 'preview.scene-3d',
       surface: 'scene-3d',
+      parallel: false,
+    },
+    stock_search: {
+      access: 'read',
+      capability: 'assets.read',
+      activityCode: 'read.stock-search',
+      surface: 'asset-library',
+      parallel: true,
+    },
+    stock_import: {
+      access: 'preview',
+      capability: 'assets.import',
+      activityCode: 'import.stock-asset',
+      surface: 'asset-library',
       parallel: false,
     },
   });
@@ -492,7 +519,10 @@ export function createJoyAgentTools(
     DEFAULT_JOY_AGENT_LIMITS.toolPayloadBytes,
   );
   const guard = execution.guard ?? createJoyAgentRunBudgetGuard({ limits });
-  const runTool = async <T>(toolId: JoyAgentToolName, operation: () => Promise<T>): Promise<T> => {
+  const runTool = async <T>(
+    toolId: JoyAgentToolName,
+    operation: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T> => {
     if (execution.abortSignal?.aborted === true) {
       throw new JoyAgentBudgetError('JOY_AGENT_TIMEOUT', 'aborted', 0);
     }
@@ -512,7 +542,7 @@ export function createJoyAgentTools(
     });
     try {
       const result = await runWithStageDeadline(
-        operation,
+        () => operation(stageController.signal),
         reserved.stageDeadlineMs,
         stageController.signal,
         execution.isFenced,
@@ -522,8 +552,10 @@ export function createJoyAgentTools(
       execution.abortSignal?.removeEventListener('abort', forward);
     }
   };
-  const runRead = <T>(toolId: JoyAgentToolName, operation: () => Promise<T>): Promise<T> =>
-    runTool(toolId, () => reads.run(operation));
+  const runRead = <T>(
+    toolId: JoyAgentToolName,
+    operation: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T> => runTool(toolId, (signal) => reads.run(() => operation(signal)));
   const operationLimit = Math.min(limits.maxOperations, DEFAULT_JOY_AGENT_LIMITS.maxOperations);
   return {
     read_project_summary: tool({
@@ -622,6 +654,41 @@ export function createJoyAgentTools(
           return bridge.proposeScene3d(input);
         }),
     }),
+    ...(bridge.searchStock === undefined
+      ? {}
+      : {
+          stock_search: tool({
+            description:
+              'Search configured cloud stock media providers (Pexels, Pixabay, Unsplash, Coverr).',
+            inputSchema: z
+              .object({
+                query: z.string().trim().min(1).max(200),
+                kind: z.enum(['all', 'image', 'video']).optional(),
+                provider: z.enum(['all', 'pexels', 'pixabay', 'unsplash', 'coverr']).optional(),
+                limit: z.number().int().min(1).max(30).optional(),
+              })
+              .strict(),
+            execute: async (input) =>
+              runRead('stock_search', (signal) => bridge.searchStock!(input, signal)),
+          }),
+        }),
+    ...(bridge.importStock === undefined
+      ? {}
+      : {
+          stock_import: tool({
+            description:
+              'Download a cloud stock asset into the local Asset Library; propose timeline placement separately via standard approved edit proposals.',
+            inputSchema: z
+              .object({
+                stockId: z
+                  .string()
+                  .regex(/^(pexels|pixabay|unsplash|coverr):(image|video):[A-Za-z0-9_-]{1,128}$/),
+              })
+              .strict(),
+            execute: async (input) =>
+              runTool('stock_import', (signal) => bridge.importStock!(input, signal)),
+          }),
+        }),
     submit_plan: tool({
       description: 'Finalize the staged plan for JOY approval.',
       inputSchema: z.object({}).strict(),

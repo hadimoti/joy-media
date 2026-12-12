@@ -3,6 +3,7 @@ import { handleCatalogCommand } from './commands/catalog.js';
 /* global console, process */
 import { handleAgentCommand } from './commands/agent-cmd.js';
 import { handleAssetsCommand } from './commands/assets-cmd.js';
+import { handleStockCommand } from './commands/stock-cmd.js';
 import {
   handleCapabilityCommand,
   handleMachineSchemaCommand,
@@ -104,6 +105,8 @@ export interface CliFlags {
   provider: string | undefined;
   model: string | undefined;
   apiKey: string | undefined;
+  key?: string | undefined;
+  keyStdin?: boolean | undefined;
   baseUrl: string | undefined;
   output: string | undefined;
   width: number | undefined;
@@ -175,6 +178,9 @@ export interface CliFlags {
   kind?: string | undefined;
   search?: string | undefined;
   library?: string | undefined;
+  libraryDir?: string | undefined;
+  page?: number | undefined;
+  place?: boolean | undefined;
   composition?: string | undefined;
   limit?: number | undefined;
   cursor?: string | undefined;
@@ -257,6 +263,8 @@ export const CLI_OPTIONS = {
   'library-reference': { type: 'boolean' },
   purpose: { type: 'string' },
   'api-key': { type: 'string' },
+  key: { type: 'string' },
+  'key-stdin': { type: 'boolean' },
   'base-url': { type: 'string' },
   url: { type: 'string', short: 'u' },
   output: { type: 'string', short: 'o' },
@@ -331,6 +339,9 @@ export const CLI_OPTIONS = {
   kind: { type: 'string' },
   search: { type: 'string' },
   library: { type: 'string' },
+  'library-dir': { type: 'string' },
+  page: { type: 'string', numeric: true },
+  place: { type: 'boolean' },
   composition: { type: 'string' },
   limit: { type: 'string', numeric: true },
   cursor: { type: 'string' },
@@ -1331,6 +1342,58 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       ['--sqlite-path <file>', 'Profile SQLite catalog/head database path'],
     ],
   },
+  stock: {
+    summary:
+      'Configure stock media keys, search providers, and pull assets into the local library or project',
+    usage:
+      'joy-media stock <auth list|auth set|auth remove|auth test|providers|search|pull> [options]',
+    subcommands: [
+      [
+        'auth list',
+        'List all stock media providers (pexels, pixabay, unsplash, coverr) and status',
+      ],
+      ['providers', 'Alias for stock auth list'],
+      [
+        'auth set <provider>',
+        'Store a provider API key (--api-key <KEY>, --key <KEY>, or --key-stdin)',
+      ],
+      ['auth remove <provider>', 'Remove the stored key for a stock provider'],
+      [
+        'auth test [provider]',
+        'Verify one or all configured stock provider keys against the provider API',
+      ],
+      [
+        'search <query>',
+        'Search configured stock providers (--kind all|image|video --provider all|pexels|pixabay|unsplash|coverr)',
+      ],
+      [
+        'pull <stockId>',
+        'Download <provider>:<image|video>:<id> into the Asset Library and optionally import/place in a project',
+      ],
+    ],
+    options: [
+      ['--api-key <KEY>, --key <KEY>', 'API key for stock auth set (or "-" to read stdin)'],
+      ['--key-stdin', 'Read the provider API key cleanly from piped stdin'],
+      ['--kind <all|image|video>', 'Filter stock search media kind (default: all)'],
+      ['--provider <all|pexels|pixabay|unsplash|coverr>', 'Filter stock provider (default: all)'],
+      ['--limit <n>', 'Maximum items per search request (default: 12)'],
+      ['--page <n>', 'Search result page number (default: 1)'],
+      ['--library-dir <dir>', 'Override the target local Asset Library directory'],
+      [
+        '--project <id-or-path>',
+        'Also import the pulled stock asset into a saved project or .joyproj',
+      ],
+      ['--project-folder <dir>', 'Explicit .joyproj folder path for stock pull'],
+      ['--place', 'Also insert the pulled stock asset onto the project timeline'],
+      ['--track <track-id>', 'Target visual timeline track ID when --place is set'],
+      ['--start <seconds>', 'Clip placement start time in seconds when --place is set'],
+      ['--duration <seconds>', 'Clip duration in seconds when --place is set'],
+      ['--expected-revision <rev>', 'Require exact project revision before importing/placing'],
+      ['--idempotency-key <key>', 'Idempotency key for project commit when pulling into a project'],
+      ['--sqlite-path <path>', 'Profile catalog/head SQLite database path'],
+      ['--json', 'Emit machine-readable JSON output'],
+    ],
+  },
 };
 
 const COMMANDS = Object.keys(COMMAND_HELP);
@@ -1353,6 +1416,9 @@ export function printHelp(): void {
   );
   console.log(
     `    ${c('assets', 'cyan')} [list|show|path|import]         Read and import local assets`,
+  );
+  console.log(
+    `    ${c('stock', 'cyan')} [auth|providers|search|pull]   Search and pull stock photos & videos`,
   );
   console.log(
     `    ${c('operations', 'cyan')} [--json]                          Read editor operation availability`,
@@ -1503,6 +1569,8 @@ function parseFlags(v: Record<string, string | boolean | undefined>): CliFlags {
     libraryReference: v['library-reference'] === true,
     purpose: str('purpose'),
     apiKey: str('api-key'),
+    key: str('key'),
+    keyStdin: v['key-stdin'] === true,
     baseUrl: str('base-url') ?? str('url'),
     output: str('output'),
     width: parseIntFlag('width', v.width, NUMERIC_RANGES.width),
@@ -1581,6 +1649,9 @@ function parseFlags(v: Record<string, string | boolean | undefined>): CliFlags {
     kind: str('kind'),
     search: str('search'),
     library: str('library'),
+    libraryDir: str('library-dir'),
+    page: parseIntFlag('page', v.page, { min: 1, max: 10_000 }),
+    place: v.place === true,
     composition: str('composition'),
     limit: parseIntFlag('limit', v.limit, { min: 1, max: 200 }),
     cursor: str('cursor'),
@@ -1998,6 +2069,7 @@ async function dispatchParsed(
           (subArgs[0] === 'package' && subArgs[1] === 'pack') ||
           (subArgs[0] === 'interchange' && interchangeExportSubs.includes(subArgs[1] ?? '')))) ||
       (command === 'assets' && subArgs[0] === 'inspect') ||
+      (command === 'stock' && subArgs[0] === 'pull') ||
       (command === 'render' &&
         (subArgs[0] === 'headless' ||
           subArgs[0] === 'encode' ||
@@ -2034,6 +2106,8 @@ async function dispatchParsed(
         return await handleAgentCommand(subArgs, flags);
       case 'assets':
         return await handleAssetsCommand(subArgs, flags);
+      case 'stock':
+        return await handleStockCommand(subArgs, flags);
       case 'operations':
         return await handleOperationsCommand(subArgs, flags);
       case 'caption':

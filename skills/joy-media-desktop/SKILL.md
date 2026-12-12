@@ -35,11 +35,11 @@ joy-media mcp --projects-root <confined-projects-dir> --output-root <confined-ou
 
 - **Protocol versions:** `2025-03-26` (NDJSON, default) and `2024-11-05` (`Content-Length` framing). Host semver `1.1.4`; max 4 MiB JSON-RPC message; stdout carries JSON-RPC frames only.
 - **Live shipped MCP tools (9 total):**
-  - `joy_capabilities` — Inspect host version, supported MCP protocol versions, active `allowedProjectRoots` / `allowedOutputRoots`, render presets, and supported edit operations.
+  - `joy_capabilities` — Inspect host version, supported MCP protocol versions, active `allowedProjectRoots` / `allowedOutputRoots`, render presets, configured `stockProviders` status (boolean/source only; zero key characters disclosed), and supported edit operations.
   - `joy_project_open` — Open a saved project by `projectId` or confined `projectPath` (read-only `?immutable=1` SQLite for `.joyproj`) and read `revision` and summary.
   - `joy_project_inspect` — Inspect composition dimensions, tracks, clips, `visualObjects`, captions, 3D scenes, assets, `capabilities` (`geometry` sidecar + supported ops/presets), and `fonts`.
-  - `joy_targets_discover` — Paginate addressable `clips`, `tracks`, `markers`, `captions`, `scenes`, and `objects`.
-  - `joy_edit` — Apply one schema-validated operation (`dependsOn: []`, including fused `scene.importAndPlace`, `scene.placeScene`, and `scene.placePreset`) under CAS `expectedRevision` and `idempotencyKey`.
+  - `joy_targets_discover` — Paginate addressable project targets (`clips`, `tracks`, `markers`, `captions`, `scenes`, `objects`, `assets`) or search configured stock media via `kind: "stock"` (`query`, optional `mediaKind`, `provider`, `limit`, `page`; `projectId` optional).
+  - `joy_edit` — Apply one schema-validated operation (`dependsOn: []`, including fused `scene.importAndPlace`, `scene.placeScene`, `scene.placePreset`, and `stock.importAndPlace` to download, stage into `.joyproj`, and place stock media onto a timeline track in one atomic commit) under CAS `expectedRevision` and `idempotencyKey`.
   - `joy_undo` — Roll back the latest committed edit under CAS `expectedRevision` and `idempotencyKey`.
   - `joy_render` — Render deterministic `png`, `rgba`, `mp4`, `prores`, `headless-png`, `headless-mp4`, zero-poll QC `workprint`, async `master`, or bounded `deliver: true` master delivery into confined `allowedOutputRoots`.
   - `joy_job_cancel` — Cancel an async `joy_render` job cleanly with zero partial artifact (`partialFilePresent: false`).
@@ -62,7 +62,7 @@ See [TOOLS.md](./TOOLS.md) for complete schemas, arguments, and error handling.
 ## 6. Original Media Safety & Honest Output Verification
 
 - **Preserve originals:** Never overwrite, rename, or delete imported source media or project-owned originals. `joy_render` outputs are confined to `--output-root` and strictly refused inside `.joyproj` directories (`MCP_PATH_CONFINEMENT_VIOLATION`).
-- **Offline / zero unexpected spend:** Local MCP and CLI tools run offline with zero external network calls.
+- **Offline / scoped stock network boundary:** Project opens, edits, and renders run offline with zero external network requests; only explicit stock actions (`joy_targets_discover` with `kind: "stock"`, `joy_edit` with `stock.importAndPlace`, or `joy-media stock ...`) contact configured stock providers (`pexels`, `pixabay`, `unsplash`, `coverr`).
 - **Honest verification:** Separate each claim in your final report:
   1. Handshake (`initialize` / `ping` / `tools/list`)
   2. Window binding + observed `projectId` and `revision`

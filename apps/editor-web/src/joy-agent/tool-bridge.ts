@@ -20,6 +20,8 @@ import {
   GENERATION_ASPECTS,
   GENERATION_MAX_SECONDS,
   GENERATION_PROMPT_MAX_CHARS,
+  STOCK_PROVIDER_CHOICES,
+  STOCK_SEARCH_KINDS,
 } from './host-tool-contract.js';
 import { createLookHostRpcMethods, type PrepareLookHandler } from './look-tool-bridge.js';
 import {
@@ -505,6 +507,31 @@ export interface JoyAgentGenerationToolAdapter {
   ): JoyAgentGeneratedAttachResult | Promise<JoyAgentGeneratedAttachResult>;
 }
 
+export type JoyAgentStockSearchKind = 'all' | 'image' | 'video';
+export type JoyAgentStockProviderChoice = 'all' | 'pexels' | 'pixabay' | 'unsplash' | 'coverr';
+
+export interface JoyAgentStockSearchRequest {
+  readonly query: string;
+  readonly kind?: JoyAgentStockSearchKind;
+  readonly provider?: JoyAgentStockProviderChoice;
+  readonly limit?: number;
+}
+
+export interface JoyAgentStockImportRequest {
+  readonly stockId: string;
+}
+
+export interface JoyAgentStockToolAdapter {
+  search(
+    request: JoyAgentStockSearchRequest,
+    context: HostRpcHandlerContext,
+  ): HostRpcJson | Promise<HostRpcJson>;
+  importStock(
+    request: JoyAgentStockImportRequest,
+    context: HostRpcHandlerContext,
+  ): HostRpcJson | Promise<HostRpcJson>;
+}
+
 export interface JoyAgentHostToolBridgeOptions {
   /** Frozen, sanitized project facts retained only on the trusted main thread. */
   readonly context: JoyAgentPagedContext;
@@ -535,6 +562,8 @@ export interface JoyAgentHostToolBridgeOptions {
   readonly qc?: JoyAgentQcToolAdapter;
   /** Available only when the trusted host wires generated media (T-C04). */
   readonly generation?: JoyAgentGenerationToolAdapter;
+  /** Available on Desktop host for cloud stock search & library/timeline import. */
+  readonly stock?: JoyAgentStockToolAdapter;
   /**
    * Private host notification after a bounded source observation completes.
    * It is never serialized through Host RPC and cannot widen the model tool
@@ -1881,6 +1910,98 @@ function createGenerationHostRpcMethods(
   };
 }
 
+function parseStockSearchArgs(value: HostRpcJson): JoyAgentStockSearchRequest {
+  const record = readObservationRecord(value, ['query'], ['kind', 'provider', 'limit']);
+  const queryRaw = record.query;
+  if (typeof queryRaw !== 'string') invalidObservationRequest('query');
+  const query = queryRaw.trim();
+  if (query.length === 0 || query.length > 200) invalidObservationRequest('query');
+  const kind = record.kind;
+  if (kind !== undefined && !(STOCK_SEARCH_KINDS as readonly unknown[]).includes(kind)) {
+    invalidObservationRequest('kind');
+  }
+  const provider = record.provider;
+  if (
+    provider !== undefined &&
+    !(STOCK_PROVIDER_CHOICES as readonly unknown[]).includes(provider)
+  ) {
+    invalidObservationRequest('provider');
+  }
+  const limit =
+    record.limit === undefined ? undefined : readPositiveInteger(record.limit, 'limit', 30);
+  return Object.freeze({
+    query,
+    ...(kind === undefined ? {} : { kind: kind as JoyAgentStockSearchKind }),
+    ...(provider === undefined ? {} : { provider: provider as JoyAgentStockProviderChoice }),
+    ...(limit === undefined ? {} : { limit }),
+  });
+}
+
+function parseStockImportArgs(value: HostRpcJson): JoyAgentStockImportRequest {
+  const record = readObservationRecord(value, ['stockId']);
+  const stockIdRaw = record.stockId;
+  if (typeof stockIdRaw !== 'string') invalidObservationRequest('stockId');
+  const stockId = stockIdRaw.trim();
+  if (!/^(?:pexels|pixabay|unsplash|coverr):(?:image|video):[A-Za-z0-9_-]{1,128}$/.test(stockId)) {
+    invalidObservationRequest('stockId');
+  }
+  return Object.freeze({ stockId });
+}
+
+function parseStockResult(value: HostRpcJson): HostRpcJson {
+  if (!isRecord(value) || typeof value.ok !== 'boolean') {
+    throw diagnostic('JOY_AGENT_RPC_INVALID_REQUEST', { field: 'result' });
+  }
+  return value;
+}
+
+function createStockHostRpcMethods(
+  adapter: JoyAgentStockToolAdapter,
+): Readonly<Record<'stock_search' | 'stock_import', HostRpcMethod<unknown, unknown>>> {
+  const stockSearch: HostRpcMethod<JoyAgentStockSearchRequest, HostRpcJson> = {
+    parseArgs: parseStockSearchArgs,
+    execute: async (input, context) => {
+      context.signal.throwIfAborted();
+      try {
+        const res = await adapter.search(input, context);
+        context.signal.throwIfAborted();
+        return res;
+      } catch (error) {
+        if (context.signal.aborted) throw error;
+        return {
+          ok: false,
+          code: 'STOCK_REQUEST_FAILED',
+          message: 'Cloud stock search failed.',
+        };
+      }
+    },
+    parseResult: parseStockResult,
+  };
+  const stockImport: HostRpcMethod<JoyAgentStockImportRequest, HostRpcJson> = {
+    parseArgs: parseStockImportArgs,
+    execute: async (input, context) => {
+      context.signal.throwIfAborted();
+      try {
+        const res = await adapter.importStock(input, context);
+        context.signal.throwIfAborted();
+        return res;
+      } catch (error) {
+        if (context.signal.aborted) throw error;
+        return {
+          ok: false,
+          code: 'STOCK_STORAGE_ERROR',
+          message: 'Could not save the stock media asset to the local Asset Library.',
+        };
+      }
+    },
+    parseResult: parseStockResult,
+  };
+  return {
+    stock_search: stockSearch as HostRpcMethod<unknown, unknown>,
+    stock_import: stockImport as HostRpcMethod<unknown, unknown>,
+  };
+}
+
 /**
  * Build the production host method map. The Worker sees only the returned
  * JSON pages and prepared identities; the full frozen project and canonical
@@ -2052,6 +2173,7 @@ export function createJoyAgentHostRpcMethods(
         }),
     ...(options.prepareLook === undefined ? {} : createLookHostRpcMethods(options.prepareLook)),
     ...(options.generation === undefined ? {} : createGenerationHostRpcMethods(options.generation)),
+    ...(options.stock === undefined ? {} : createStockHostRpcMethods(options.stock)),
   } as const;
   const observation = options.observation;
   if (observation === undefined) return baseMethods as HostRpcMethods;
@@ -2189,6 +2311,7 @@ export function createJoyAgentHostRpcMethodsForSnapshot(
   readLibraryCatalog?: JoyAgentHostToolBridgeOptions['readLibraryCatalog'],
   qc?: JoyAgentHostToolBridgeOptions['qc'],
   generation?: JoyAgentHostToolBridgeOptions['generation'],
+  stock?: JoyAgentHostToolBridgeOptions['stock'],
 ): HostRpcMethods {
   return createJoyAgentHostRpcMethods({
     context: createJoyAgentPagedContext(input),
@@ -2198,5 +2321,6 @@ export function createJoyAgentHostRpcMethodsForSnapshot(
     ...(readLibraryCatalog === undefined ? {} : { readLibraryCatalog }),
     ...(qc === undefined ? {} : { qc }),
     ...(generation === undefined ? {} : { generation }),
+    ...(stock === undefined ? {} : { stock }),
   });
 }

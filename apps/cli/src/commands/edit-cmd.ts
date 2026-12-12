@@ -95,7 +95,7 @@ import {
   compileTextContentEdit,
   compileTextStyleEdit,
   compileTextTemplateEdit,
-  type JoyCodePlanOperationV1,
+  type JoyMcpOperation,
 } from '@joy-media/agent-tools';
 import { listBuiltinEffects } from '@joy-media/visual-effects';
 import { isEditableSavedScene } from './scene-cmd.js';
@@ -130,6 +130,7 @@ import type {
 import type { CommandEnvelope, SpikeCommand } from '@joy-media/commands';
 import type {
   AnimationCurveV1,
+  AssetRecordV1,
   ClipV1,
   ColorGradeV2,
   EffectInstanceV1,
@@ -1452,7 +1453,7 @@ function compileEdit(
  */
 export function compileMcpEditorOperation(
   head: ProjectHead,
-  operation: JoyCodePlanOperationV1,
+  operation: JoyMcpOperation,
   requestKey: string,
 ): ProjectDocumentBundle {
   switch (operation.kind) {
@@ -1818,7 +1819,273 @@ export function compileMcpEditorOperation(
         'scene.importAndPlace must execute via the confined scene intake store.',
         2,
       );
+    case 'stock.importAndPlace':
+      throw new CommandFailure(
+        'STOCK_INTAKE_REQUIRED',
+        'stock.importAndPlace must execute via the stock intake flow.',
+        2,
+      );
   }
+}
+
+export interface StockMediaInsertInput {
+  readonly asset: AssetRecordV1;
+  readonly clipId: string;
+  readonly trackId?: string | undefined;
+  readonly startUs?: number | undefined;
+  readonly durationUs?: number | undefined;
+}
+
+export interface CompiledStockMediaInsert {
+  readonly bundle: ProjectDocumentBundle;
+  readonly compositionId: string;
+  readonly trackId: string;
+  readonly clipId: string;
+  readonly startUs: number;
+  readonly durationUs: number;
+}
+
+function isEditableVisualTrack(head: ProjectHead, compositionId: string, track: Track): boolean {
+  if ((track.family ?? 'visual') !== 'visual') return false;
+  try {
+    assertPreparedMediaTrackEditable(head, compositionId, track.id, true);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function timelineTrackEndUs(track: Track): number {
+  return track.clips.reduce((maxEnd, clip) => Math.max(maxEnd, clip.startUs + clip.durationUs), 0);
+}
+
+function hasTrackOverlap(track: Track, startUs: number, durationUs: number): boolean {
+  const endUs = startUs + durationUs;
+  return track.clips.some(
+    (clip) => startUs < clip.startUs + clip.durationUs && clip.startUs < endUs,
+  );
+}
+
+function resolveStockTargetTrack(
+  head: ProjectHead,
+  composition: NonNullable<ProjectHead['bundle']['timeline']['compositions'][string]>,
+  requestedTrackId: string | undefined,
+  requestedStartUs: number | undefined,
+  requestedDurationUs: number | undefined,
+): Track {
+  if (requestedTrackId !== undefined) {
+    const explicit = composition.tracks.find((candidate) => candidate.id === requestedTrackId);
+    if (explicit === undefined) {
+      throw new CommandFailure(
+        'EDIT_TARGET_MISSING',
+        `Track "${requestedTrackId}" was not found.`,
+        2,
+      );
+    }
+    if ((explicit.family ?? 'visual') !== 'visual') {
+      throw new CommandFailure(
+        'EDIT_MEDIA_TRACK_MISMATCH',
+        'Visual stock media requires a visual timeline track.',
+        2,
+      );
+    }
+    assertPreparedMediaTrackEditable(head, composition.id, explicit.id, true);
+    return explicit;
+  }
+  const editable = composition.tracks.filter((track) =>
+    isEditableVisualTrack(head, composition.id, track),
+  );
+  if (editable.length === 0) {
+    throw new CommandFailure(
+      'EDIT_TRACK_LOCKED',
+      'No editable visual timeline track is available.',
+      2,
+    );
+  }
+  const enabled = editable.filter((track) => track.enabled);
+  const candidates = enabled.length > 0 ? enabled : editable;
+  if (requestedStartUs === undefined) {
+    return (
+      candidates.find((track) => timelineTrackEndUs(track) < composition.durationUs) ??
+      candidates[0]!
+    );
+  }
+  const probeDuration = Math.max(1, requestedDurationUs ?? 1);
+  return (
+    candidates.find((track) => !hasTrackOverlap(track, requestedStartUs, probeDuration)) ??
+    candidates[0]!
+  );
+}
+
+/** Pre-validate composition, track, and range constraints before fetching stock media over the network. */
+export function precheckStockPlacementRequest(
+  head: ProjectHead,
+  input: {
+    readonly trackId?: string | undefined;
+    readonly startUs?: number | undefined;
+    readonly durationUs?: number | undefined;
+  },
+): {
+  readonly composition: NonNullable<ProjectHead['bundle']['timeline']['compositions'][string]>;
+  readonly targetTrack: Track;
+  readonly startUs: number;
+  readonly remainingUs: number;
+} {
+  const compositionId = head.bundle.timeline.rootCompositionId;
+  const composition = head.bundle.timeline.compositions[compositionId];
+  if (composition === undefined || head.bundle.visual.compositions[compositionId] === undefined) {
+    throw new CommandFailure(
+      'EDIT_COMPOSITION_MISMATCH',
+      'The root timeline composition is missing.',
+      2,
+    );
+  }
+  if (input.startUs !== undefined && (!Number.isSafeInteger(input.startUs) || input.startUs < 0)) {
+    throw new CommandFailure('EDIT_RANGE_INVALID', 'startUs must be a non-negative integer.', 2);
+  }
+  if (
+    input.durationUs !== undefined &&
+    (!Number.isSafeInteger(input.durationUs) || input.durationUs <= 0)
+  ) {
+    throw new CommandFailure('EDIT_RANGE_INVALID', 'durationUs must be a positive integer.', 2);
+  }
+  const targetTrack = resolveStockTargetTrack(
+    head,
+    composition,
+    input.trackId,
+    input.startUs,
+    input.durationUs,
+  );
+  const startUs = input.startUs ?? timelineTrackEndUs(targetTrack);
+  const remainingUs = composition.durationUs - startUs;
+  if (remainingUs <= 0) {
+    throw new CommandFailure(
+      'EDIT_RANGE_INVALID',
+      `Placement start ${startUs}us leaves no remaining room inside composition duration ${composition.durationUs}us.`,
+      2,
+    );
+  }
+  if (input.durationUs !== undefined && input.durationUs > remainingUs) {
+    throw new CommandFailure(
+      'EDIT_RANGE_INVALID',
+      'The stock media placement must fit within the composition and source asset duration.',
+      2,
+    );
+  }
+  return { composition, targetTrack, startUs, remainingUs };
+}
+
+/** Compile a stock image/video asset registration and timeline placement with controller metadata. */
+export function compileStockMediaInsert(
+  head: ProjectHead,
+  input: StockMediaInsertInput,
+): CompiledStockMediaInsert {
+  if (input.asset.kind !== 'image' && input.asset.kind !== 'video') {
+    throw new CommandFailure(
+      'EDIT_ASSET_UNAVAILABLE',
+      `Stock placement only supports image and video assets (got "${input.asset.kind}").`,
+      2,
+    );
+  }
+  const stockKind: 'image' | 'video' = input.asset.kind;
+  const previousAsset = head.bundle.visual.assets[input.asset.id];
+  if (
+    previousAsset !== undefined &&
+    (previousAsset.kind !== input.asset.kind ||
+      previousAsset.sha256 !== input.asset.sha256 ||
+      previousAsset.bytes !== input.asset.bytes)
+  ) {
+    throw new CommandFailure(
+      'ASSET_ID_CONFLICT',
+      'This project already has conflicting metadata for this content ID.',
+      1,
+    );
+  }
+  const effectiveAsset: AssetRecordV1 = previousAsset ?? input.asset;
+  const headWithAsset: ProjectHead = {
+    ...head,
+    bundle: {
+      ...head.bundle,
+      visual: {
+        ...head.bundle.visual,
+        assets: {
+          ...head.bundle.visual.assets,
+          [effectiveAsset.id]: effectiveAsset,
+        },
+      },
+    },
+  };
+  const { composition, targetTrack, startUs, remainingUs } = precheckStockPlacementRequest(
+    headWithAsset,
+    {
+      trackId: input.trackId,
+      startUs: input.startUs,
+      durationUs: input.durationUs,
+    },
+  );
+  const compositionId = composition.id;
+  const sourceDurationUs = effectiveAsset.descriptor?.durationUs;
+  const defaultDurationUs =
+    effectiveAsset.kind === 'video' && sourceDurationUs !== undefined && sourceDurationUs > 0
+      ? Math.min(sourceDurationUs, remainingUs)
+      : Math.min(5_000_000, remainingUs);
+  const durationUs = input.durationUs ?? defaultDurationUs;
+  if (
+    startUs + durationUs > composition.durationUs ||
+    (effectiveAsset.kind === 'video' &&
+      sourceDurationUs !== undefined &&
+      durationUs > sourceDurationUs)
+  ) {
+    throw new CommandFailure(
+      'EDIT_RANGE_INVALID',
+      'The stock media placement must fit within the composition and source asset duration.',
+      2,
+    );
+  }
+
+  const operation: TimelineInsertAssetOperation = {
+    kind: 'timeline.insertExistingAsset',
+    compositionId,
+    targetTrackId: targetTrack.id,
+    assetId: effectiveAsset.id,
+    startUs,
+    durationUs,
+    clipId: input.clipId,
+    controllerIntentVersion: 1,
+  };
+  const timeline = applyEditTransaction(headWithAsset, `Place stock media ${effectiveAsset.id}`, [
+    {
+      type: 'timeline.insertClip',
+      payload: {
+        compositionId,
+        trackId: targetTrack.id,
+        expectedFamily: 'visual',
+        clip: {
+          id: input.clipId,
+          kind: 'video',
+          assetId: effectiveAsset.id,
+          startUs,
+          durationUs,
+          sourceInUs: 0,
+        },
+      },
+    },
+  ]);
+  const visual = addMediaPlacement(
+    headWithAsset.bundle.visual,
+    operation,
+    stockKind,
+    targetTrack,
+    effectiveAsset,
+  );
+  return {
+    bundle: { ...headWithAsset.bundle, timeline, visual },
+    compositionId,
+    trackId: targetTrack.id,
+    clipId: input.clipId,
+    startUs,
+    durationUs,
+  };
 }
 function compileEditOperation(
   head: ProjectHead,

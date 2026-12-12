@@ -32,9 +32,17 @@ export const JOY_AGENT_HOST_TOOL_NAMES = [
   'look_update',
   'look_reset_overrides',
   'look_detach',
+  'stock_search',
+  'stock_import',
 ] as const;
 
 export type JoyAgentHostToolName = (typeof JOY_AGENT_HOST_TOOL_NAMES)[number];
+
+/** Cloud stock search/import vocabulary shared between model schema and host parser. */
+export const STOCK_PROVIDER_CHOICES = ['all', 'pexels', 'pixabay', 'unsplash', 'coverr'] as const;
+export const STOCK_SEARCH_KINDS = ['all', 'image', 'video'] as const;
+export const STOCK_ID_PATTERN =
+  '^(?:pexels|pixabay|unsplash|coverr):(?:image|video):[A-Za-z0-9_-]{1,128}$';
 
 /** Generated media limits shared by the model schema and the host parser (T-C04). */
 export const GENERATION_ASPECTS = ['1:1', '4:3', '3:4', '16:9', '9:16'] as const;

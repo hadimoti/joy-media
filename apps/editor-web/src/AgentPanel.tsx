@@ -204,6 +204,7 @@ import {
   type JoyAgentGenerateMediaRequest,
   type JoyAgentGenerationToolAdapter,
   type JoyAgentGenerationJobSnapshot,
+  type JoyAgentStockToolAdapter,
 } from './joy-agent/tool-bridge.js';
 import type { JoyAgentObservationAdapterFactory } from './joy-agent/observation-host-factory.js';
 import type {
@@ -421,7 +422,11 @@ const LEGACY_JOY_AGENT_TOOL_NAMES = Object.freeze([
 const OBSERVATION_JOY_AGENT_TOOL_NAMES: readonly JoyAgentHostToolName[] = Object.freeze(
   JOY_AGENT_HOST_TOOL_NAMES.filter(
     (name) =>
-      !isQcHostToolName(name) && name !== 'generate_media' && name !== 'attach_generated_media',
+      !isQcHostToolName(name) &&
+      name !== 'generate_media' &&
+      name !== 'attach_generated_media' &&
+      name !== 'stock_search' &&
+      name !== 'stock_import',
   ),
 );
 
@@ -1010,6 +1015,7 @@ export function AgentPanel({
   onOpenSettings,
   generatedMedia,
   generationAdapter,
+  stockAdapter,
   onSeek,
 }: {
   readonly project: SpikeProject;
@@ -1079,6 +1085,8 @@ export function AgentPanel({
   readonly generatedMedia?: Omit<JoyCodeMediaPartsProps, 'parts'>;
   /** Present only when this host can safely start, inspect, and attach generated jobs. */
   readonly generationAdapter?: JoyAgentGenerationToolAdapter;
+  /** Present on Desktop host when cloud stock tools are supported. */
+  readonly stockAdapter?: JoyAgentStockToolAdapter;
   /** Moves the editor playhead (microseconds). A QC report card's timecodes call it. */
   readonly onSeek?: (timeUs: number) => void;
 }) {
@@ -4974,9 +4982,10 @@ export function AgentPanel({
             },
             qcAdapter,
             generationRpcAdapter,
+            stockAdapter,
           );
           const host =
-            !structured && generationRpcAdapter === undefined
+            !structured && generationRpcAdapter === undefined && stockAdapter === undefined
               ? undefined
               : {
                   methods: instrumentJoyAgentHostRpcMethods(rawHostMethods, {
@@ -4994,6 +5003,9 @@ export function AgentPanel({
                           ...(generationRpcAdapter === undefined
                             ? []
                             : (['generate_media', 'attach_generated_media'] as const)),
+                          ...(stockAdapter === undefined
+                            ? []
+                            : (['stock_search', 'stock_import'] as const)),
                         ],
                       }
                     : {}),

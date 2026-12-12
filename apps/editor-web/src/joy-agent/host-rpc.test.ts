@@ -1,5 +1,8 @@
+import { DEFAULT_DOWNLOAD_TIMEOUT_MS } from '@joy-media/project-persistence/stock-providers';
 import { describe, expect, it, vi } from 'vitest';
+import { createDesktopStockHost } from './desktop-stock-host.js';
 import {
+  HOST_RPC_STOCK_IMPORT_DEADLINE_MS,
   HostRpcDiagnosticError,
   createHostRpcClient,
   createHostRpcHost,
@@ -46,6 +49,7 @@ const parseMatches = (value: HostRpcJson): { readonly matches: readonly string[]
 
 function createHarness(
   method: HostRpcMethod<{ readonly query: string }, { readonly matches: readonly string[] }>,
+  methodName = 'find_titles',
 ) {
   const toHost: HostRpcWireMessage[] = [];
   const toClient: HostRpcWireMessage[] = [];
@@ -58,7 +62,7 @@ function createHarness(
   });
   const host = createHostRpcHost({
     transport: { postMessage: (message) => toClient.push(message) },
-    methods: { find_titles: method },
+    methods: { [methodName]: method },
   });
   return { client, host, toClient, toHost };
 }
@@ -73,6 +77,120 @@ const queryMethod: HostRpcMethod<
 };
 
 describe('JOY Agent host RPC', () => {
+  it('accepts the stock import deadline on both sides and keeps other methods bounded at 30 seconds', async () => {
+    expect(HOST_RPC_STOCK_IMPORT_DEADLINE_MS).toBeGreaterThanOrEqual(60_000);
+    expect(HOST_RPC_STOCK_IMPORT_DEADLINE_MS).toBeGreaterThan(DEFAULT_DOWNLOAD_TIMEOUT_MS);
+    const stock = createHarness(queryMethod, 'stock_import');
+    const result = stock.client.call(
+      stock.client.beginRun('stock-run'),
+      'stock_import',
+      { query: 'fixture' },
+      { deadlineMs: HOST_RPC_STOCK_IMPORT_DEADLINE_MS },
+    );
+    const request = stock.toHost[0];
+    try {
+      expect(request).toMatchObject({
+        type: 'host-rpc-request',
+        deadlineMs: HOST_RPC_STOCK_IMPORT_DEADLINE_MS,
+      });
+      expect(stock.host.receive(request)).toBe(true);
+      await flush();
+      stock.client.receive(stock.toClient[0]);
+      await expect(result).resolves.toEqual({ matches: ['title:fixture'] });
+    } finally {
+      void result.catch(() => undefined);
+      stock.client.dispose();
+      stock.host.dispose();
+    }
+
+    const other = createHarness(queryMethod);
+    const capped = other.client.call(
+      other.client.beginRun('other-run'),
+      'find_titles',
+      { query: 'fixture' },
+      { deadlineMs: 30_000 },
+    );
+    try {
+      expect(other.toHost[0]).toMatchObject({ type: 'host-rpc-request', deadlineMs: 30_000 });
+      expect(other.host.receive({ ...other.toHost[0], deadlineMs: 30_001 })).toBe(false);
+      await expect(
+        other.client.call(
+          other.client.beginRun('long-other-run'),
+          'find_titles',
+          { query: 'fixture' },
+          {
+            deadlineMs: 30_001,
+          },
+        ),
+      ).rejects.toThrow('JOY_AGENT_RPC_INVALID_LIMIT');
+    } finally {
+      void capped.catch(() => undefined);
+      other.client.dispose();
+      other.host.dispose();
+    }
+  });
+
+  it('immediately forwards stock import cancellation to Desktop for the same download request', async () => {
+    const stockId = 'pexels:image:10930';
+    const invoke = vi
+      .fn<(channel: string, payload: unknown) => Promise<unknown>>()
+      .mockImplementation((channel) =>
+        channel === 'desktop.stock.download'
+          ? new Promise(() => {})
+          : Promise.resolve({ cancelled: true }),
+      );
+    vi.stubGlobal('window', {
+      joyDesktop: {
+        channels: [
+          'desktop.stock.list-providers',
+          'desktop.stock.download',
+          'desktop.stock.cancel-download',
+        ],
+        invoke,
+      },
+    });
+    const adapter = createDesktopStockHost();
+    const { client, host, toHost } = createHarness(
+      {
+        ...queryMethod,
+        execute: async (_args, context) => {
+          await adapter.importStock({ stockId }, context);
+          return { matches: [] };
+        },
+      },
+      'stock_import',
+    );
+    const run = client.beginRun('stock-cancel');
+    const result = client.call(
+      run,
+      'stock_import',
+      { query: 'fixture' },
+      {
+        deadlineMs: HOST_RPC_STOCK_IMPORT_DEADLINE_MS,
+      },
+    );
+    const rejection = expect(result).rejects.toMatchObject({
+      diagnostic: { code: 'JOY_AGENT_RPC_CANCELLED' },
+    });
+    try {
+      expect(host.receive(toHost[0])).toBe(true);
+      await flush();
+      expect(invoke).toHaveBeenCalledExactlyOnceWith('desktop.stock.download', {
+        stockId,
+        requestId: expect.any(String),
+      });
+      const { requestId } = invoke.mock.calls[0]![1] as { requestId: string };
+      client.cancelRun(run);
+      expect(host.receive(toHost[1])).toBe(true);
+      expect(invoke).toHaveBeenNthCalledWith(2, 'desktop.stock.cancel-download', { requestId });
+      await rejection;
+    } finally {
+      client.dispose();
+      host.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('correlates concurrent responses to their originating request IDs', async () => {
     const { client, host, toClient, toHost } = createHarness(queryMethod);
     const run = client.beginRun('run-1');

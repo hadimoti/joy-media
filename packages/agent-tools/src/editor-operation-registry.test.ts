@@ -2,9 +2,14 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { JOY_CODE_OPERATION_KINDS, JOY_CODE_PLAN_LIMITS } from './joy-code-plan.js';
+import {
+  JOY_CODE_OPERATION_KINDS,
+  JOY_CODE_PLAN_LIMITS,
+  JOY_MCP_ONLY_OPERATION_KINDS,
+} from './joy-code-plan.js';
 import {
   JOY_EDITOR_OPERATION_DEFINITIONS,
+  JOY_MCP_OPERATION_DEFINITIONS,
   createModelVisibleJoyCodeProposalParameters,
   getJoyEditorOperationDefinition,
   listModelVisibleJoyCodeOperationKinds,
@@ -125,10 +130,16 @@ describe('JOY editor operation registry', () => {
     ).toBeUndefined();
     expect(studio.some(({ id }) => id === 'caption.setTemplate')).toBe(false);
   });
-  it('covers every operation accepted by the plan validator', () => {
+  it('covers every operation accepted by the plan validator while isolating MCP-only operations', () => {
     expect(new Set(JOY_EDITOR_OPERATION_DEFINITIONS.map((definition) => definition.kind))).toEqual(
       new Set(JOY_CODE_OPERATION_KINDS),
     );
+    expect(JOY_CODE_OPERATION_KINDS as readonly string[]).not.toContain('stock.importAndPlace');
+    expect(
+      JOY_EDITOR_OPERATION_DEFINITIONS.some((d) => (d.kind as string) === 'stock.importAndPlace'),
+    ).toBe(false);
+    expect(JOY_MCP_ONLY_OPERATION_KINDS).toEqual(['stock.importAndPlace']);
+    expect(JOY_MCP_OPERATION_DEFINITIONS.some((d) => d.kind === 'stock.importAndPlace')).toBe(true);
   });
 
   it('describes keyframe operations as source-backed reversible editor work', () => {

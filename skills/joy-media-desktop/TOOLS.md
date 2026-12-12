@@ -27,7 +27,7 @@ joy-media mcp [--projects-root <dir>] [--output-root <dir>] [--sqlite-path <file
 Read-only capability discovery.
 
 - **Arguments:** `{}` (`additionalProperties: false`)
-- **Returns:** `{ ok: true, joyVersion, mcpProtocolVersions, confinement: { allowedProjectRoots, allowedOutputRoots }, host: { available, platform, renderPresets }, operations }`
+- **Returns:** `{ ok: true, joyVersion, mcpProtocolVersions, confinement: { allowedProjectRoots, allowedOutputRoots }, host: { available, platform, renderPresets }, capabilities, sidecars, stockProviders, operations }` (`stockProviders` reports `{ id, label, supports, configured, source, docsUrl }`; zero key characters or secrets are ever returned)
 
 ### 2. `joy_project_open`
 
@@ -45,10 +45,14 @@ Read-only full structural inspection.
 
 ### 4. `joy_targets_discover`
 
-Paginated discovery of editable target IDs.
+Paginated discovery of editable project target IDs or live stock media search (`kind: "stock"`).
 
-- **Arguments:** `{ projectId?: string, projectPath?: string, kind?: "all" | "clips" | "tracks" | "markers" | "captions" | "scenes" | "objects", offset?: integer >= 0, limit?: integer 1..100 }`
-- **Returns:** `{ ok: true, projectId, revision, kind, offset, limit, tracks, clips, objects, markers, captions, scenes, nextOffset? }`
+- **Arguments:**
+  - Project targets: `{ projectId?, projectPath?, kind?: "all" | "clips" | "tracks" | "markers" | "captions" | "scenes" | "objects" | "assets", offset?: integer >= 0, limit?: integer 1..100 }` (`projectId` or `projectPath` required).
+  - Stock search: `{ kind: "stock", query: string, mediaKind?: "all" | "image" | "video", provider?: "all" | "pexels" | "pixabay" | "unsplash" | "coverr", limit?: integer 1..100, page?: integer >= 1, projectId?, projectPath? }` (`projectId`/`projectPath` optional).
+- **Returns:**
+  - Project targets: `{ ok: true, projectId, revision, kind, offset, limit, tracks, clips, objects, markers, captions, scenes, assets?, nextOffset? }`
+  - Stock search: `{ ok: true, kind: "stock", query, mediaKind, page, items, configuredProviders, providerErrors }` (`items` contains public metadata `id, provider, providerAssetId, kind, title, author, authorUrl?, sourceUrl?, thumbnailToken, previewToken, width, height, durationSec?, mimeType, tags` — zero raw signed URLs cross MCP)
 
 ### 5. `joy_edit`
 
@@ -68,9 +72,10 @@ CAS-guarded, idempotent single-operation edit.
   }
   ```
 - **Notes:** Optional `id` and `dependsOn: []` (must be empty for single-op MCP calls) are defaulted if omitted.
-- **Returns:** `{ ok: true, projectId, previousRevision, revision, receiptId, operationKind, replayed }`
-- **Supported `operation.kind` values (19 verified kinds):**
+- **Returns:** `{ ok: true, projectId, previousRevision, revision, receiptId, operationKind, assetId?, clipId?, trackId?, sourceSha256?, attributionTracked?, attribution?, replayed }`
+- **Supported `operation.kind` values (20 verified kinds):**
   - Timeline: `timeline.trimClip` (`compositionId, trackId, clipId, newStartUs, newEndUs`), `timeline.splitClip` (`compositionId, trackId, clipId, atUs`), `timeline.moveClip` (`compositionId, sourceTrackId, targetTrackId, clipId, newStartUs`), `timeline.removeClip` (`compositionId, trackId, clipId`), `timeline.insertExistingAsset` (`compositionId, targetTrackId, assetId, startUs, durationUs`)
+  - Stock media (fused download, `.joyproj` stage, and placement): `stock.importAndPlace` (`stockId, trackId?, startUs?, durationUs?`) — returns `assetId`, `clipId`, `trackId`, `sourceSha256`, `attributionTracked?`, and `attribution` (`{ provider, author, authorUrl?, sourceUrl? }`)
   - Text: `text.insertTemplate` (`templateId, content, startUs, durationUs, placementPreset`), `text.setContent` (`objectId, content`), `text.setTemplate` (`objectId, templateId`)
   - Motion: `motion.setKeyframe` (`binding, key`), `motion.removeKeyframe` (`binding, timeUs`)
   - Captions: `caption.setSegmentText` (`captionClipId, segmentId, text`), `caption.setSegmentTiming` (`captionClipId, segmentId, startUs, endUs`), `caption.setTemplate` (`captionClipId, templateId`), `caption.setBurnIn` (`enabled`)

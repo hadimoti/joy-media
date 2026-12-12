@@ -13,6 +13,9 @@ import {
   GENERATION_ASPECTS,
   GENERATION_MAX_SECONDS,
   GENERATION_PROMPT_MAX_CHARS,
+  STOCK_ID_PATTERN,
+  STOCK_PROVIDER_CHOICES,
+  STOCK_SEARCH_KINDS,
   isJoyAgentHostToolName,
   type JoyAgentHostToolName,
 } from './host-tool-contract.js';
@@ -682,6 +685,44 @@ const ATTACH_GENERATED_MEDIA_TOOL: BrowserAgentToolDefinition = {
   },
 };
 
+const STOCK_SEARCH_TOOL: BrowserAgentToolDefinition = {
+  type: 'function',
+  function: {
+    name: 'stock_search',
+    description:
+      'Search configured cloud stock media providers (Pexels, Pixabay, Unsplash, Coverr) for royalty-free photos or footage. Returns compact asset metadata (id, provider, kind, title, author, dimensions, durationSec) and configuredProviders.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['query'],
+      properties: {
+        query: { type: 'string', minLength: 1, maxLength: 200 },
+        kind: { type: 'string', enum: [...STOCK_SEARCH_KINDS] },
+        provider: { type: 'string', enum: [...STOCK_PROVIDER_CHOICES] },
+        limit: { type: 'integer', minimum: 1, maximum: 30 },
+      },
+    },
+  },
+};
+
+const STOCK_IMPORT_TOOL: BrowserAgentToolDefinition = {
+  type: 'function',
+  function: {
+    name: 'stock_import',
+    description:
+      'Download a cloud stock asset returned by stock_search into the local Asset Library and return its assetId and attribution metadata. Timeline edits must always be staged through validate_proposal for user approval.',
+    strict: true,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['stockId'],
+      properties: {
+        stockId: { type: 'string', minLength: 5, maxLength: 160, pattern: STOCK_ID_PATTERN },
+      },
+    },
+  },
+};
+
 const LOOK_TOOL_NAME_SET: ReadonlySet<JoyAgentHostToolName> = new Set(
   Object.keys(LOOK_TOOLS) as (keyof typeof LOOK_TOOLS)[],
 );
@@ -704,6 +745,8 @@ function toolDefinitionFor(
   if (LOOK_TOOL_NAME_SET.has(name)) return LOOK_TOOLS[name as keyof typeof LOOK_TOOLS];
   if (name === 'generate_media') return GENERATE_MEDIA_TOOL;
   if (name === 'attach_generated_media') return ATTACH_GENERATED_MEDIA_TOOL;
+  if (name === 'stock_search') return STOCK_SEARCH_TOOL;
+  if (name === 'stock_import') return STOCK_IMPORT_TOOL;
   return OBSERVATION_TOOLS[name as ObservationToolName];
 }
 
@@ -1117,6 +1160,8 @@ export async function runBoundedToolExchange(
           } else if (name === 'generate_media' || name === 'attach_generated_media') {
             // The host already returns `ok` plus a readable refusal code; wrapping
             // it as a success would hide a declined card or a refused attach.
+            result = hostResult;
+          } else if (name === 'stock_search' || name === 'stock_import') {
             result = hostResult;
           } else {
             result = { ok: true, evidence: hostResult, applied: false };

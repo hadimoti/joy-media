@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { JOY_EDITOR_OPERATION_DEFINITIONS } from './editor-operation-registry.js';
+import {
+  JOY_EDITOR_OPERATION_DEFINITIONS,
+  JOY_MCP_OPERATION_DEFINITIONS,
+} from './editor-operation-registry.js';
 import { createJoyEditorOperationDescriptor } from './editor-operation-descriptor.js';
 import type { EditorContext } from './context.js';
 import { discoverReadOnlyClipTargets } from './read-only-target-discovery.js';
@@ -491,7 +494,7 @@ describe('KIT-01-T1 pure MCP server handshake & read-only project/target tools',
       discoverTargets: async ({ projectId, kind, offset, limit }) => ({
         projectId: projectId ?? 'proj-confined-1',
         revision: 'revision-r1',
-        kind,
+        kind: kind === 'stock' ? 'all' : kind,
         offset,
         limit,
         tracks: [
@@ -735,7 +738,58 @@ describe('KIT-01-T1 pure MCP server handshake & read-only project/target tools',
         allowedOutputRoots: ['/confined/outputs'],
       },
     });
-    expect(caps.operations.length).toBe(JOY_EDITOR_OPERATION_DEFINITIONS.length);
+    expect(caps.operations.length).toBe(JOY_MCP_OPERATION_DEFINITIONS.length);
+    expect(
+      caps.operations.some((op: { readonly id: string }) => op.id === 'stock.importAndPlace'),
+    ).toBe(true);
+    const toolsByName = new Map(
+      (
+        listed?.result as {
+          tools: Array<{ name: string; annotations?: { openWorldHint?: boolean } }>;
+        }
+      ).tools.map((t) => [t.name, t]),
+    );
+    expect(toolsByName.get('joy_targets_discover')?.annotations?.openWorldHint).toBe(true);
+    expect(toolsByName.get('joy_edit')?.annotations?.openWorldHint).toBe(true);
+    const invalidStockCall = await server.handleRequest({
+      jsonrpc: '2.0',
+      id: 301,
+      method: 'tools/call',
+      params: { name: 'joy_targets_discover', arguments: { kind: 'stock' } },
+    });
+    expect((invalidStockCall as { error?: { code?: number } } | null)?.error?.code).toBe(-32602);
+    const invalidProjectCall = await server.handleRequest({
+      jsonrpc: '2.0',
+      id: 302,
+      method: 'tools/call',
+      params: { name: 'joy_targets_discover', arguments: { kind: 'clips' } },
+    });
+    expect((invalidProjectCall as { error?: { code?: number } } | null)?.error?.code).toBe(-32602);
+
+    const invalidStockWithOffset = await server.handleRequest({
+      jsonrpc: '2.0',
+      id: 303,
+      method: 'tools/call',
+      params: {
+        name: 'joy_targets_discover',
+        arguments: { kind: 'stock', query: 'sunrise', offset: 0 },
+      },
+    });
+    expect((invalidStockWithOffset as { error?: { code?: number } } | null)?.error?.code).toBe(
+      -32602,
+    );
+    const invalidProjectWithQuery = await server.handleRequest({
+      jsonrpc: '2.0',
+      id: 304,
+      method: 'tools/call',
+      params: {
+        name: 'joy_targets_discover',
+        arguments: { projectId: 'proj-confined-1', kind: 'clips', query: 'sunrise' },
+      },
+    });
+    expect((invalidProjectWithQuery as { error?: { code?: number } } | null)?.error?.code).toBe(
+      -32602,
+    );
 
     const openedCall = await server.handleRequest({
       jsonrpc: '2.0',

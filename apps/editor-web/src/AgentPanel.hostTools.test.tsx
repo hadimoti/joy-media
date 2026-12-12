@@ -36,6 +36,8 @@ const CONNECTED: ByokSessionStatus = {
 const NOT_OFFERED_IN_THIS_PANEL = [
   'generate_media',
   'attach_generated_media',
+  'stock_search',
+  'stock_import',
   'qc_report_read',
   'qc_repair_run',
   'media_frames_view',

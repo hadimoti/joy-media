@@ -206,7 +206,7 @@ describe('KIT-01-T2 CAS-guarded joy_edit, joy_undo, joy_render, joy_job_cancel',
       discoverTargets: async ({ kind, offset, limit }) => ({
         projectId: 'proj-1',
         revision: currentRevision,
-        kind,
+        kind: kind === 'stock' ? 'all' : kind,
         offset,
         limit,
         tracks: [],

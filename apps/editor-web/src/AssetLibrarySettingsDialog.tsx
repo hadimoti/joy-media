@@ -4,6 +4,7 @@ import './JoyAgentSettingsDialog.css';
 import { CheckIcon, CloseIcon, InfoIcon, RefreshIcon, WarningIcon } from './icons.js';
 import {
   isDesktopHost,
+  hasDesktopStockBridge,
   getDesktopAssetLibrarySettings,
   addDesktopAssetLibraryDirectory,
   removeDesktopAssetLibraryDirectory,
@@ -11,7 +12,14 @@ import {
   selectDesktopAssetLibraryDirectory,
   resetDesktopAssetLibraryDirectory,
   openDesktopAssetLibraryDirectory,
+  listDesktopStockProviders,
+  setDesktopStockProviderKey,
+  removeDesktopStockProviderKey,
+  testDesktopStockProviderKey,
+  DESKTOP_STOCK_PROVIDERS,
   type DesktopAssetLibrarySettings,
+  type DesktopStockProviderStatus,
+  type StockProviderId,
 } from './desktop-client.js';
 import {
   INTERMITTENT_DRIVE_WARNING,
@@ -22,12 +30,35 @@ export interface AssetLibrarySettingsDialogProps {
   readonly open: boolean;
   readonly onClose: () => void;
   readonly onDirectoryChanged?: () => void;
+  readonly focusSection?: 'folders' | 'stock';
+  readonly onStockKeysChanged?: () => void;
+}
+
+function defaultStockProviderStatuses(): readonly DesktopStockProviderStatus[] {
+  return DESKTOP_STOCK_PROVIDERS.map((entry) => ({
+    id: entry.id,
+    label: entry.label,
+    supports: entry.supports,
+    configured: false,
+    source: 'none',
+    docsUrl: '',
+  }));
+}
+
+function formatSupportsBadge(supports: readonly ('image' | 'video')[]): string {
+  const hasImage = supports.includes('image');
+  const hasVideo = supports.includes('video');
+  if (hasImage && hasVideo) return 'Images · Video';
+  if (hasImage) return 'Images';
+  return 'Video';
 }
 
 export function AssetLibrarySettingsDialog({
   open,
   onClose,
   onDirectoryChanged,
+  focusSection = 'folders',
+  onStockKeysChanged,
 }: AssetLibrarySettingsDialogProps) {
   const [settings, setSettings] = useState<DesktopAssetLibrarySettings | undefined>(undefined);
   const [customPath, setCustomPath] = useState('');
@@ -36,7 +67,20 @@ export function AssetLibrarySettingsDialog({
   const [notice, setNotice] = useState<
     { kind: 'info' | 'success' | 'error'; message: string } | undefined
   >(undefined);
+  const [stockProviders, setStockProviders] = useState<readonly DesktopStockProviderStatus[]>(() =>
+    defaultStockProviderStatuses(),
+  );
+  const [stockDraftKeys, setStockDraftKeys] = useState<Partial<Record<StockProviderId, string>>>(
+    {},
+  );
+  const [stockBusy, setStockBusy] = useState<Partial<Record<StockProviderId, boolean>>>({});
+  const [stockStatusMessages, setStockStatusMessages] = useState<
+    Partial<
+      Record<StockProviderId, { readonly kind: 'ok' | 'error' | 'info'; readonly text: string }>
+    >
+  >({});
   const pickerButtonRef = useRef<HTMLButtonElement>(null);
+  const stockSectionRef = useRef<HTMLElement>(null);
   const restorePickerFocus = useRef(false);
 
   const loadSettings = async () => {
@@ -62,6 +106,122 @@ export function AssetLibrarySettingsDialog({
       void loadSettings();
     }
   }, [open]);
+
+  useEffect(() => {
+    if (!open || !isDesktopHost() || !hasDesktopStockBridge()) return;
+    let cancelled = false;
+    setStockDraftKeys({});
+    setStockStatusMessages({});
+    void listDesktopStockProviders()
+      .then((list) => {
+        if (!cancelled && Array.isArray(list) && list.length > 0) setStockProviders(list);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || focusSection !== 'stock') return;
+    stockSectionRef.current?.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
+  }, [open, focusSection]);
+
+  const upsertProviderStatus = (updated: DesktopStockProviderStatus) => {
+    setStockProviders((current) =>
+      current.map((entry) => (entry.id === updated.id ? updated : entry)),
+    );
+  };
+
+  const handleSaveStockKey = async (provider: StockProviderId) => {
+    const rawKey = (stockDraftKeys[provider] ?? '').trim();
+    if (!rawKey) return;
+    setStockBusy((current) => ({ ...current, [provider]: true }));
+    setStockStatusMessages((current) => ({
+      ...current,
+      [provider]: { kind: 'info', text: 'Saving key…' },
+    }));
+    try {
+      const updated = await setDesktopStockProviderKey(provider, rawKey);
+      upsertProviderStatus(updated);
+      setStockDraftKeys((current) => ({ ...current, [provider]: '' }));
+      setStockStatusMessages((current) => ({
+        ...current,
+        [provider]: { kind: 'ok', text: `${updated.label} API key saved.` },
+      }));
+      onStockKeysChanged?.();
+    } catch (err: unknown) {
+      setStockStatusMessages((current) => ({
+        ...current,
+        [provider]: {
+          kind: 'error',
+          text: err instanceof Error ? err.message : 'Failed to save API key.',
+        },
+      }));
+    } finally {
+      setStockBusy((current) => ({ ...current, [provider]: false }));
+    }
+  };
+
+  const handleTestStockKey = async (provider: StockProviderId) => {
+    const rawKey = (stockDraftKeys[provider] ?? '').trim();
+    setStockBusy((current) => ({ ...current, [provider]: true }));
+    setStockStatusMessages((current) => ({
+      ...current,
+      [provider]: { kind: 'info', text: 'Testing connection…' },
+    }));
+    try {
+      const res = await testDesktopStockProviderKey(provider, rawKey || undefined);
+      setStockStatusMessages((current) => ({
+        ...current,
+        [provider]: { kind: res.ok ? 'ok' : 'error', text: res.message },
+      }));
+    } catch (err: unknown) {
+      setStockStatusMessages((current) => ({
+        ...current,
+        [provider]: {
+          kind: 'error',
+          text: err instanceof Error ? err.message : 'Connection test failed.',
+        },
+      }));
+    } finally {
+      setStockBusy((current) => ({ ...current, [provider]: false }));
+    }
+  };
+
+  const handleClearStockKey = async (provider: StockProviderId) => {
+    setStockBusy((current) => ({ ...current, [provider]: true }));
+    setStockStatusMessages((current) => ({
+      ...current,
+      [provider]: { kind: 'info', text: 'Removing stored key…' },
+    }));
+    try {
+      const updated = await removeDesktopStockProviderKey(provider);
+      upsertProviderStatus(updated);
+      setStockDraftKeys((current) => ({ ...current, [provider]: '' }));
+      setStockStatusMessages((current) => ({
+        ...current,
+        [provider]: {
+          kind: 'info',
+          text:
+            updated.source === 'env'
+              ? 'Stored key cleared; still using environment key.'
+              : 'Stored key removed.',
+        },
+      }));
+      onStockKeysChanged?.();
+    } catch (err: unknown) {
+      setStockStatusMessages((current) => ({
+        ...current,
+        [provider]: {
+          kind: 'error',
+          text: err instanceof Error ? err.message : 'Failed to clear API key.',
+        },
+      }));
+    } finally {
+      setStockBusy((current) => ({ ...current, [provider]: false }));
+    }
+  };
 
   useEffect(() => {
     if (saving || !restorePickerFocus.current) return;
@@ -421,6 +581,111 @@ export function AssetLibrarySettingsDialog({
                     that folder; files are not moved or deleted.
                   </p>
                 )}
+              </section>
+
+              <section
+                ref={stockSectionRef}
+                className="agent-settings-section asset-library-stock-section"
+                aria-label="Cloud Stock API Keys"
+              >
+                <div className="agent-settings-section-heading">
+                  <div>
+                    <span className="agent-settings-kicker">Cloud Integrations</span>
+                    <h3>Cloud Stock API Keys</h3>
+                  </div>
+                </div>
+                <p className="agent-settings-hint">
+                  Optional free API keys for searching and importing stock photos &amp; videos.
+                </p>
+                <div className="asset-library-stock-list">
+                  {stockProviders.map((provider) => {
+                    const busy = stockBusy[provider.id] === true;
+                    const draft = stockDraftKeys[provider.id] ?? '';
+                    const rowMsg = stockStatusMessages[provider.id];
+                    const stockBridgeReady = hasDesktopStockBridge();
+                    const statusLabel =
+                      provider.source === 'env'
+                        ? 'Env'
+                        : provider.configured
+                          ? 'Connected'
+                          : 'Not set';
+                    return (
+                      <div key={provider.id} className="asset-library-stock-row">
+                        <div className="asset-library-stock-row-head">
+                          <div className="asset-library-stock-row-title">
+                            <strong>{provider.label}</strong>
+                            <span className="asset-library-stock-media-badge">
+                              {formatSupportsBadge(provider.supports)}
+                            </span>
+                          </div>
+                          <div className="asset-library-stock-row-badges">
+                            <span
+                              className={
+                                provider.configured
+                                  ? 'asset-library-storage-chip is-ready'
+                                  : 'asset-library-stock-status-chip'
+                              }
+                            >
+                              {statusLabel}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="asset-library-stock-row-controls">
+                          <input
+                            type="password"
+                            value={draft}
+                            onChange={(e) => {
+                              const value = e.currentTarget.value;
+                              setStockDraftKeys((current) => ({
+                                ...current,
+                                [provider.id]: value,
+                              }));
+                            }}
+                            placeholder={
+                              provider.configured ? 'Replace API key…' : 'Enter API key…'
+                            }
+                            autoComplete="off"
+                            aria-label={`${provider.label} API key`}
+                            disabled={busy || !stockBridgeReady}
+                          />
+                          <button
+                            type="button"
+                            className="button-secondary button-sm"
+                            onClick={() => void handleSaveStockKey(provider.id)}
+                            disabled={busy || !stockBridgeReady || draft.trim().length === 0}
+                          >
+                            Save
+                          </button>
+                          <button
+                            type="button"
+                            className="button-secondary button-sm"
+                            onClick={() => void handleTestStockKey(provider.id)}
+                            disabled={
+                              busy ||
+                              !stockBridgeReady ||
+                              (!provider.configured && draft.trim().length === 0)
+                            }
+                          >
+                            Test
+                          </button>
+                          <button
+                            type="button"
+                            className="button-secondary button-sm"
+                            onClick={() => void handleClearStockKey(provider.id)}
+                            disabled={busy || !stockBridgeReady || provider.source !== 'stored'}
+                          >
+                            Clear
+                          </button>
+                        </div>
+                        {rowMsg !== undefined && (
+                          <p className={`asset-library-stock-row-note is-${rowMsg.kind}`}>
+                            {rowMsg.text}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
               </section>
             </>
           )}

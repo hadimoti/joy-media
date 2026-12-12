@@ -1,4 +1,4 @@
-import type { JoyCodeOperationKind } from './joy-code-plan.js';
+import type { JoyCodeOperationKind, JoyMcpOperationKind } from './joy-code-plan.js';
 import type { JsonSchema } from './types.js';
 
 /**
@@ -88,6 +88,10 @@ export interface JoyEditorOperationDefinition {
   readonly postconditions: readonly string[];
 }
 
+export type JoyMcpOperationDefinition = Omit<JoyEditorOperationDefinition, 'kind'> & {
+  readonly kind: JoyMcpOperationKind;
+};
+
 /** A model can see a capability only after both source and test evidence exist. */
 export function canAdvertiseOperation(row: OperationEvidence): boolean {
   return (
@@ -104,7 +108,7 @@ export function canAdvertiseOperation(row: OperationEvidence): boolean {
  * and the browser host can use the same guard without importing editor code.
  */
 export function assertJoyEditorOperationDefinitions(
-  definitions: readonly JoyEditorOperationDefinition[],
+  definitions: readonly JoyMcpOperationDefinition[],
 ): void {
   const kinds = new Set<string>();
   for (const definition of definitions) {
@@ -122,7 +126,7 @@ export function assertJoyEditorOperationDefinitions(
   }
 }
 
-function assertModelInputSchema(definition: JoyEditorOperationDefinition): void {
+function assertModelInputSchema(definition: JoyMcpOperationDefinition): void {
   const schema = definition.modelInputSchema;
   if (
     !isRecord(schema) ||

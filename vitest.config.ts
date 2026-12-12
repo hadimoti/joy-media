@@ -45,6 +45,12 @@ export default defineConfig({
       '@joy-media/project-persistence/joy-media-home': pkg(
         './packages/project-persistence/src/joy-media-home.ts',
       ),
+      '@joy-media/project-persistence/stock-providers': pkg(
+        './packages/project-persistence/src/stock-providers.ts',
+      ),
+      '@joy-media/project-persistence/stock-errors': pkg(
+        './packages/project-persistence/src/stock-errors.ts',
+      ),
       '@joy-media/project-persistence': pkg('./packages/project-persistence/src/index.ts'),
       '@joy-media/joy-agent-engine/node': pkg('./packages/joy-agent-engine/src/process-tree.ts'),
       '@joy-media/joy-agent-engine': pkg('./packages/joy-agent-engine/src/index.ts'),

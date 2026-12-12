@@ -5,10 +5,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import {
   createJoyMcpServer,
-  JOY_CODE_OPERATION_KINDS,
   JOY_MCP_ERROR_CODES,
   JOY_MCP_HOST_VERSION,
   JOY_MCP_MAX_MESSAGE_BYTES,
+  JOY_MCP_OPERATION_KINDS,
   JoyMcpError,
   scrubMcpSecrets,
   validateConfinedPathSyntax,
@@ -16,10 +16,13 @@ import {
   type JoyMcpGeometrySidecarCapability,
   type JoyMcpHostAdapter,
   type JoyMcpJobCancelReceipt,
+  type JoyMcpOperation,
   type JoyMcpProjectInspection,
   type JoyMcpProjectQuery,
   type JoyMcpProjectSnapshot,
   type JoyMcpRenderReceipt,
+  type JoyMcpStockProviderId,
+  type JoyMcpStockProviderStatus,
   type JoyMcpTargetKind,
   type JoyMcpTargetsDiscoveryResult,
   type JoyMcpUndoReceipt,
@@ -30,14 +33,31 @@ import {
   openProjectFolder,
   openProjectFolderDiscover,
   PREPARED_EDIT_POLICY,
+  ProjectHeadRequestConflictError,
   readSavedProjectHeadFromDatabase,
   SqliteProjectHeadStore,
   StaleProjectHeadError,
   type ProjectFolderHandle,
   type ProjectHead,
 } from '@joy-media/project-persistence/desktop';
+import { STOCK_DOWNLOAD_ERROR } from '@joy-media/project-persistence/stock-errors';
+import {
+  downloadStockAssetToLibrary,
+  listStockProvidersStatus,
+  parseStockAssetId,
+  searchStockAssets,
+  toPublicStockAssetItem,
+  toSafeStockErrorMessage,
+} from '@joy-media/project-persistence/stock-providers';
 import { CONTENT_FONT_CATALOG } from '@joy-media/project-schema';
-import { compileMcpEditorOperation } from '../commands/edit-cmd.js';
+import { resolveAssetLibraryDirectory } from '../commands/assets-cmd.js';
+import { compileMcpEditorOperation, precheckStockPlacementRequest } from '../commands/edit-cmd.js';
+import {
+  buildStockProjectUpdateBundle,
+  stageStockAssetInFolder,
+  stageStockAssetInSqliteStorage,
+  upsertNativeLocalAssetRow,
+} from '../commands/stock-project-import.js';
 import {
   deliverOrStatusFilmJob,
   FilmRenderCommandError,
@@ -92,6 +112,180 @@ function stableJson(value: unknown): string {
 
 function sha256Hex(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex');
+}
+
+function readMcpOperationReplay<T extends { readonly replayed: boolean }>(
+  db: DatabaseSync,
+  projectId: string,
+  toolName: 'joy_edit' | 'joy_undo',
+  idempotencyKey: string,
+  requestDigest: string,
+  contextLabel: string,
+): T | undefined {
+  const tableExists = db
+    .prepare(
+      `SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'mcp_operation_receipts'`,
+    )
+    .get() as { readonly ok: number } | undefined;
+  if (tableExists === undefined) return undefined;
+  const existingRow = db
+    .prepare(
+      `SELECT request_digest, receipt_json FROM mcp_operation_receipts
+       WHERE project_id = ? AND tool_name = ? AND idempotency_key = ?`,
+    )
+    .get(projectId, toolName, idempotencyKey) as
+    { readonly request_digest: string; readonly receipt_json: string } | undefined;
+  if (existingRow === undefined) return undefined;
+  if (existingRow.request_digest !== requestDigest) {
+    throw new JoyMcpError(
+      JOY_MCP_ERROR_CODES.IDEMPOTENCY_CONFLICT,
+      `idempotencyKey "${idempotencyKey}" was already used with different ${contextLabel} arguments.`,
+      'tool',
+      -32002,
+    );
+  }
+  const prior = JSON.parse(existingRow.receipt_json) as T;
+  return { ...prior, replayed: true };
+}
+
+function checkProjectHead(
+  head: ProjectHead | undefined,
+  projectId: string,
+  expectedRevision: string,
+): ProjectHead {
+  if (head === undefined) {
+    throw new JoyMcpError(
+      JOY_MCP_ERROR_CODES.PROJECT_NOT_FOUND,
+      `Project "${projectId}" was not found.`,
+      'tool',
+      -32002,
+    );
+  }
+  if (head.revision !== expectedRevision) {
+    throw new JoyMcpError(
+      JOY_MCP_ERROR_CODES.REVISION_CONFLICT,
+      `Expected revision "${expectedRevision}", but current saved revision is "${head.revision}".`,
+      'tool',
+      -32002,
+      { expectedRevision, actualRevision: head.revision },
+    );
+  }
+  return head;
+}
+
+function commitMcpEditTransaction(params: {
+  readonly headDb: DatabaseSync;
+  readonly store: SqliteProjectHeadStore;
+  readonly projectId: string;
+  readonly head: ProjectHead;
+  readonly expectedRevision: string;
+  readonly idempotencyKey: string;
+  readonly requestDigest: string;
+  readonly operationKind: string;
+  readonly operationDigest: string;
+  readonly bundle: ProjectDocumentBundle;
+  readonly extraReceiptFields?: Omit<
+    Partial<JoyMcpEditReceipt>,
+    'projectId' | 'previousRevision' | 'revision' | 'receiptId' | 'operationKind' | 'replayed'
+  >;
+  readonly beforeReceiptInsert?: (txDb: DatabaseSync) => void;
+}): JoyMcpEditReceipt {
+  const baseBundleJson = JSON.stringify(params.head.bundle);
+  const attribution: { disposition?: 'new' | 'replay' } = {};
+  let receiptOut: JoyMcpEditReceipt | undefined;
+  const readReplay = () =>
+    readMcpOperationReplay<JoyMcpEditReceipt>(
+      params.headDb,
+      params.projectId,
+      'joy_edit',
+      params.idempotencyKey,
+      params.requestDigest,
+      'joy_edit',
+    );
+  try {
+    params.store.commitWithUndo(
+      {
+        projectId: params.projectId,
+        requestKey: `mcp-edit:${params.idempotencyKey}`,
+        expectedRevision: params.expectedRevision,
+        bundle: params.bundle,
+        policyDigest: PREPARED_EDIT_POLICY,
+        operationDigest: params.operationDigest,
+      },
+      undefined,
+      attribution,
+      (txDb) => {
+        params.beforeReceiptInsert?.(txDb);
+        const row = txDb
+          .prepare('SELECT revision FROM project_heads WHERE project_id = ?')
+          .get(params.projectId) as { readonly revision: string } | undefined;
+        const resultingRevision = row?.revision ?? '';
+        const receipt: JoyMcpEditReceipt = {
+          projectId: params.projectId,
+          previousRevision: params.expectedRevision,
+          revision: resultingRevision,
+          receiptId: `rcpt-${resultingRevision}`,
+          operationKind: params.operationKind,
+          ...params.extraReceiptFields,
+          replayed: false,
+        };
+        const inserted = txDb
+          .prepare(
+            `INSERT OR IGNORE INTO mcp_operation_receipts
+             (project_id, tool_name, idempotency_key, request_digest, receipt_json, created_at)
+             VALUES (?, 'joy_edit', ?, ?, ?, ?)`,
+          )
+          .run(
+            params.projectId,
+            params.idempotencyKey,
+            params.requestDigest,
+            JSON.stringify(receipt),
+            Date.now(),
+          );
+        if (inserted.changes === 0) {
+          throw new Error('Edit receipt already exists.');
+        }
+        receiptOut = receipt;
+        txDb
+          .prepare(
+            `INSERT INTO mcp_undo_stack
+             (project_id, applied_revision, base_revision, base_bundle_json, undone)
+             VALUES (?, ?, ?, ?, 0)`,
+          )
+          .run(params.projectId, resultingRevision, params.head.revision, baseBundleJson);
+      },
+    );
+  } catch (error) {
+    // The head store compares the full serialized bundle. The MCP request digest
+    // is authoritative when concurrent identical imports prepared different metadata.
+    const replay = readReplay();
+    if (replay !== undefined) return replay;
+    if (error instanceof ProjectHeadRequestConflictError) {
+      throw new JoyMcpError(
+        JOY_MCP_ERROR_CODES.IDEMPOTENCY_CONFLICT,
+        'The idempotency key is already associated with a different edit.',
+        'tool',
+        -32002,
+      );
+    }
+    if (error instanceof StaleProjectHeadError) {
+      const actualRevision = params.store.readHead(params.projectId)?.revision ?? null;
+      throw new JoyMcpError(
+        JOY_MCP_ERROR_CODES.REVISION_CONFLICT,
+        `Concurrent edit conflict: expected "${params.expectedRevision}", actual is "${actualRevision}".`,
+        'tool',
+        -32002,
+        { expectedRevision: params.expectedRevision, actualRevision },
+      );
+    }
+    throw error;
+  }
+  if (attribution.disposition === 'replay' || receiptOut === undefined) {
+    const replay = readReplay();
+    if (replay !== undefined) return replay;
+    throw new Error('Persisted edit receipt is missing.');
+  }
+  return receiptOut;
 }
 
 function canonicalRootPath(rawRoot: string): string {
@@ -414,7 +608,7 @@ function buildInspection(
     scenes,
     assets,
     capabilities: {
-      supportedOperations: [...JOY_CODE_OPERATION_KINDS],
+      supportedOperations: [...JOY_MCP_OPERATION_KINDS],
       renderPresets: ['png', 'rgba', 'mp4', 'prores'],
       supports3dScenes: true,
       supportsHtmlScenes: true,
@@ -452,7 +646,7 @@ function formatSceneReceiptForMcp(receipt: SceneIntakeCommitReceipt): JoyMcpEdit
 
 function buildTargetsDiscovery(
   head: ProjectHead,
-  kind: JoyMcpTargetKind,
+  kind: Exclude<JoyMcpTargetKind, 'stock'>,
   offset: number,
   limit: number,
 ): JoyMcpTargetsDiscoveryResult {
@@ -461,7 +655,7 @@ function buildTargetsDiscovery(
   const rootComp = visual.compositions[visual.rootCompositionId];
   const tracksSource = tlComp?.tracks ?? rootComp?.tracks ?? [];
   const compId = tlComp?.id ?? visual.rootCompositionId;
-  const include = (targetKind: Exclude<JoyMcpTargetKind, 'all'>): boolean =>
+  const include = (targetKind: Exclude<JoyMcpTargetKind, 'all' | 'stock'>): boolean =>
     kind === 'all' || kind === targetKind;
 
   const captionClipByDoc = new Map<string, string>();
@@ -542,6 +736,13 @@ function buildTargetsDiscovery(
         })),
       }))
     : [];
+  const allAssets = include('assets')
+    ? Object.values(visual.assets).map((asset) => ({
+        id: asset.id,
+        kind: asset.kind,
+        displayName: asset.displayName,
+      }))
+    : [];
 
   const slicedTracks = allTracks.slice(offset, offset + limit);
   const slicedClips = allClips.slice(offset, offset + limit);
@@ -549,13 +750,15 @@ function buildTargetsDiscovery(
   const slicedMarkers = allMarkers.slice(offset, offset + limit);
   const slicedCaptions = allCaptions.slice(offset, offset + limit);
   const slicedScenes = allScenes.slice(offset, offset + limit);
+  const slicedAssets = allAssets.slice(offset, offset + limit);
   const hasMore =
     allTracks.length > offset + limit ||
     allClips.length > offset + limit ||
     allObjects.length > offset + limit ||
     allMarkers.length > offset + limit ||
     allCaptions.length > offset + limit ||
-    allScenes.length > offset + limit;
+    allScenes.length > offset + limit ||
+    allAssets.length > offset + limit;
 
   return {
     projectId: head.projectId,
@@ -569,6 +772,7 @@ function buildTargetsDiscovery(
     markers: slicedMarkers,
     captions: slicedCaptions,
     scenes: slicedScenes,
+    ...(include('assets') ? { assets: slicedAssets } : {}),
     ...(hasMore ? { nextOffset: offset + limit } : {}),
   };
 }
@@ -730,6 +934,7 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
     fn: (ctx: {
       readonly projectId: string;
       readonly projectPath?: string;
+      readonly folder?: ProjectFolderHandle;
       readonly headDb: DatabaseSync;
       readonly hostDb: DatabaseSync;
       readonly store: SqliteProjectHeadStore;
@@ -749,6 +954,7 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
       | ((ctx: {
           readonly projectId: string;
           readonly projectPath?: string;
+          readonly folder?: ProjectFolderHandle;
           readonly headDb: DatabaseSync;
           readonly hostDb: DatabaseSync;
           readonly store: SqliteProjectHeadStore;
@@ -853,6 +1059,7 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
         return await fn({
           projectId,
           ...(resolvedFolderPath === undefined ? {} : { projectPath: resolvedFolderPath }),
+          folder: openedFolder,
           headDb: folderDb,
           hostDb,
           store,
@@ -903,6 +1110,10 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
         projectRoots: [...allowedProjectRoots, ...allowedOutputRoots],
       });
       return toMcpGeometrySidecarCapability(discovery);
+    },
+
+    async getStockProvidersStatus(): Promise<readonly JoyMcpStockProviderStatus[]> {
+      return listStockProvidersStatus();
     },
 
     async openProject(query: JoyMcpProjectQuery): Promise<JoyMcpProjectSnapshot> {
@@ -956,9 +1167,32 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
         readonly kind: JoyMcpTargetKind;
         readonly offset: number;
         readonly limit: number;
+        readonly query?: string;
+        readonly mediaKind?: 'all' | 'image' | 'video';
+        readonly provider?: 'all' | JoyMcpStockProviderId;
+        readonly page?: number;
       },
     ): Promise<JoyMcpTargetsDiscoveryResult> {
       try {
+        if (query.kind === 'stock') {
+          const result = await searchStockAssets({
+            query: query.query ?? '',
+            kind: query.mediaKind ?? 'all',
+            provider: query.provider ?? 'all',
+            limit: query.limit,
+            page: query.page ?? 1,
+          });
+          return {
+            kind: 'stock',
+            query: result.query,
+            mediaKind: result.kind,
+            page: result.page,
+            items: result.items.map((item) => toPublicStockAssetItem(item)),
+            configuredProviders: result.configuredProviders,
+            providerErrors: result.providerErrors,
+          };
+        }
+        const projectTargetKind = query.kind;
         return await withProjectStore(query, 'read-only', ({ projectId, store }) => {
           const head = store.readHead(projectId);
           if (head === undefined) {
@@ -969,7 +1203,7 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
               -32002,
             );
           }
-          return buildTargetsDiscovery(head, query.kind, query.offset, query.limit);
+          return buildTargetsDiscovery(head, projectTargetKind, query.offset, query.limit);
         });
       } catch (error) {
         translateHostError(error);
@@ -1045,138 +1279,219 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
             },
           );
         }
+        if (input.operation.kind === 'stock.importAndPlace') {
+          const op = input.operation as Extract<
+            JoyMcpOperation,
+            { readonly kind: 'stock.importAndPlace' }
+          >;
+          try {
+            parseStockAssetId(op.stockId);
+          } catch (error) {
+            throw new JoyMcpError(
+              JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+              toSafeStockErrorMessage(error, 'Invalid stock asset ID.'),
+              'tool',
+              -32002,
+            );
+          }
+          const requestDigest = sha256Hex(
+            stableJson({
+              expectedRevision: input.expectedRevision,
+              operation: op,
+            }),
+          );
+          const precheck = await withProjectStore(
+            { projectId: input.projectId },
+            'read-only',
+            ({ projectId, headDb, store }) => {
+              const savedHead = store.readHead(projectId);
+              const replay = readMcpOperationReplay<JoyMcpEditReceipt>(
+                headDb,
+                projectId,
+                'joy_edit',
+                input.idempotencyKey,
+                requestDigest,
+                'joy_edit',
+              );
+              if (replay !== undefined) return { kind: 'replay' as const, receipt: replay };
+              const head = checkProjectHead(savedHead, projectId, input.expectedRevision);
+              precheckStockPlacementRequest(head, {
+                ...(op.trackId === undefined ? {} : { trackId: op.trackId }),
+                ...(op.startUs === undefined ? {} : { startUs: op.startUs }),
+                ...(op.durationUs === undefined ? {} : { durationUs: op.durationUs }),
+              });
+              return { kind: 'proceed' as const, preDownloadRevision: head.revision };
+            },
+          );
+          if (precheck.kind === 'replay') {
+            return precheck.receipt;
+          }
+
+          let downloaded: Awaited<ReturnType<typeof downloadStockAssetToLibrary>>;
+          try {
+            downloaded = await downloadStockAssetToLibrary({
+              stockId: op.stockId,
+              libraryDirectory: resolveAssetLibraryDirectory(),
+            });
+          } catch (error) {
+            throw new JoyMcpError(
+              JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+              toSafeStockErrorMessage(error, STOCK_DOWNLOAD_ERROR),
+              'tool',
+              -32002,
+            );
+          }
+
+          return await withProjectStore(
+            { projectId: input.projectId },
+            'write',
+            async ({ projectId, folder, headDb, store }) => {
+              const savedHead = store.readHead(projectId);
+              const replay = readMcpOperationReplay<JoyMcpEditReceipt>(
+                headDb,
+                projectId,
+                'joy_edit',
+                input.idempotencyKey,
+                requestDigest,
+                'joy_edit',
+              );
+              if (replay !== undefined) return replay;
+
+              const head = checkProjectHead(savedHead, projectId, precheck.preDownloadRevision);
+              let staged: Awaited<ReturnType<typeof stageStockAssetInFolder>>;
+              try {
+                staged =
+                  folder !== undefined
+                    ? await stageStockAssetInFolder(folder, head, downloaded)
+                    : await stageStockAssetInSqliteStorage(sqlitePath, head, downloaded);
+              } catch (error) {
+                throw new JoyMcpError(
+                  JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+                  'Failed to stage verified stock asset into project storage.',
+                  'tool',
+                  -32002,
+                  error instanceof CommandFailure && error.code === 'ASSET_UNSAFE_SOURCE'
+                    ? { reasonCode: 'ASSET_UNSAFE_SOURCE' }
+                    : undefined,
+                );
+              }
+
+              const updated = buildStockProjectUpdateBundle(head, staged.asset, downloaded, {
+                requestKey: `mcp-edit-${input.idempotencyKey}`,
+                ...(op.trackId === undefined ? {} : { trackId: op.trackId }),
+                ...(op.startUs === undefined ? {} : { startUs: op.startUs }),
+                ...(op.durationUs === undefined ? {} : { durationUs: op.durationUs }),
+              });
+
+              const attribution = {
+                provider: downloaded.attribution.provider,
+                author: downloaded.attribution.author,
+                ...(downloaded.attribution.authorUrl === undefined
+                  ? {}
+                  : { authorUrl: downloaded.attribution.authorUrl }),
+                ...(downloaded.attribution.sourceUrl === undefined
+                  ? {}
+                  : { sourceUrl: downloaded.attribution.sourceUrl }),
+              };
+              try {
+                return commitMcpEditTransaction({
+                  headDb,
+                  store,
+                  projectId,
+                  head,
+                  expectedRevision: precheck.preDownloadRevision,
+                  idempotencyKey: input.idempotencyKey,
+                  requestDigest,
+                  operationKind: op.kind,
+                  operationDigest: sha256Hex(stableJson(op)),
+                  bundle: updated.bundle,
+                  extraReceiptFields: {
+                    assetId: staged.asset.id,
+                    ...(updated.placement === undefined
+                      ? {}
+                      : {
+                          clipId: updated.placement.clipId,
+                          trackId: updated.placement.trackId,
+                        }),
+                    sourceSha256: downloaded.sha256,
+                    ...(downloaded.attributionTracked === undefined
+                      ? {}
+                      : { attributionTracked: downloaded.attributionTracked }),
+                    attribution,
+                  },
+                  ...(folder === undefined && staged.sqliteOriginalPath !== undefined
+                    ? {
+                        beforeReceiptInsert: (txDb) =>
+                          upsertNativeLocalAssetRow(txDb, staged.asset, staged.sqliteOriginalPath!),
+                      }
+                    : {}),
+                });
+              } catch (error) {
+                if (error instanceof JoyMcpError) throw error;
+                throw new JoyMcpError(
+                  JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+                  'Failed to commit stock import and timeline placement.',
+                  'tool',
+                  -32002,
+                );
+              }
+            },
+          );
+        }
         return await withProjectStore(
           { projectId: input.projectId },
           'write',
           ({ projectId, headDb, store }) => {
+            const savedHead = store.readHead(projectId);
             const requestDigest = sha256Hex(
               stableJson({
                 expectedRevision: input.expectedRevision,
                 operation: input.operation,
               }),
             );
-            const existingRow = headDb
-              .prepare(
-                `SELECT request_digest, receipt_json FROM mcp_operation_receipts
-                 WHERE project_id = ? AND tool_name = 'joy_edit' AND idempotency_key = ?`,
-              )
-              .get(projectId, input.idempotencyKey) as
-              { readonly request_digest: string; readonly receipt_json: string } | undefined;
-            if (existingRow !== undefined) {
-              if (existingRow.request_digest !== requestDigest) {
-                throw new JoyMcpError(
-                  JOY_MCP_ERROR_CODES.IDEMPOTENCY_CONFLICT,
-                  `idempotencyKey "${input.idempotencyKey}" was already used with different joy_edit arguments.`,
-                  'tool',
-                  -32002,
-                );
-              }
-              const prior = JSON.parse(existingRow.receipt_json) as JoyMcpEditReceipt;
-              return { ...prior, replayed: true };
-            }
+            const existingRow = readMcpOperationReplay<JoyMcpEditReceipt>(
+              headDb,
+              projectId,
+              'joy_edit',
+              input.idempotencyKey,
+              requestDigest,
+              'joy_edit',
+            );
+            if (existingRow !== undefined) return existingRow;
 
-            const head = store.readHead(projectId);
-            if (head === undefined) {
-              throw new JoyMcpError(
-                JOY_MCP_ERROR_CODES.PROJECT_NOT_FOUND,
-                `Project "${projectId}" was not found.`,
-                'tool',
-                -32002,
-              );
-            }
-            if (head.revision !== input.expectedRevision) {
-              throw new JoyMcpError(
-                JOY_MCP_ERROR_CODES.REVISION_CONFLICT,
-                `Expected revision "${input.expectedRevision}", but current saved revision is "${head.revision}".`,
-                'tool',
-                -32002,
-                { expectedRevision: input.expectedRevision, actualRevision: head.revision },
-              );
-            }
-
+            const head = checkProjectHead(savedHead, projectId, input.expectedRevision);
             const nextBundle = compileMcpEditorOperation(
               head,
               input.operation,
               input.idempotencyKey,
             );
-            const baseBundleJson = JSON.stringify(head.bundle);
-            const operationDigest = sha256Hex(stableJson(input.operation));
-            let receiptOut: JoyMcpEditReceipt | undefined;
-
-            try {
-              const committed = store.commitWithUndo(
-                {
-                  projectId,
-                  requestKey: `mcp-edit:${input.idempotencyKey}`,
-                  expectedRevision: input.expectedRevision,
-                  bundle: nextBundle,
-                  policyDigest: PREPARED_EDIT_POLICY,
-                  operationDigest,
-                },
-                undefined,
-                undefined,
-                (txDb) => {
-                  const row = txDb
-                    .prepare('SELECT revision FROM project_heads WHERE project_id = ?')
-                    .get(projectId) as { readonly revision: string } | undefined;
-                  const resultingRevision = row?.revision ?? '';
-                  const receipt: JoyMcpEditReceipt = {
-                    projectId,
-                    previousRevision: input.expectedRevision,
-                    revision: resultingRevision,
-                    receiptId: `rcpt-${resultingRevision}`,
-                    operationKind: input.operation.kind,
-                    replayed: false,
-                  };
-                  receiptOut = receipt;
-                  txDb
-                    .prepare(
-                      `INSERT INTO mcp_undo_stack
-                       (project_id, applied_revision, base_revision, base_bundle_json, undone)
-                       VALUES (?, ?, ?, ?, 0)`,
-                    )
-                    .run(projectId, resultingRevision, head.revision, baseBundleJson);
-                  txDb
-                    .prepare(
-                      `INSERT INTO mcp_operation_receipts
-                       (project_id, tool_name, idempotency_key, request_digest, receipt_json, created_at)
-                       VALUES (?, 'joy_edit', ?, ?, ?, ?)`,
-                    )
-                    .run(
-                      projectId,
-                      input.idempotencyKey,
-                      requestDigest,
-                      JSON.stringify(receipt),
-                      Date.now(),
-                    );
-                },
-              );
-              return (
-                receiptOut ?? {
-                  projectId,
-                  previousRevision: committed.baseRevision ?? input.expectedRevision,
-                  revision: committed.resultingRevision,
-                  receiptId: `rcpt-${committed.resultingRevision}`,
-                  operationKind: input.operation.kind,
-                  replayed: false,
-                }
-              );
-            } catch (error) {
-              if (error instanceof StaleProjectHeadError) {
-                const actualRevision = store.readHead(projectId)?.revision ?? null;
-                throw new JoyMcpError(
-                  JOY_MCP_ERROR_CODES.REVISION_CONFLICT,
-                  `Concurrent edit conflict: expected "${input.expectedRevision}", actual is "${actualRevision}".`,
-                  'tool',
-                  -32002,
-                  { expectedRevision: input.expectedRevision, actualRevision },
-                );
-              }
-              throw error;
-            }
+            return commitMcpEditTransaction({
+              headDb,
+              store,
+              projectId,
+              head,
+              expectedRevision: input.expectedRevision,
+              idempotencyKey: input.idempotencyKey,
+              requestDigest,
+              operationKind: input.operation.kind,
+              operationDigest: sha256Hex(stableJson(input.operation)),
+              bundle: nextBundle,
+            });
           },
         );
       } catch (error) {
+        if (
+          input.operation.kind === 'stock.importAndPlace' &&
+          !(error instanceof JoyMcpError) &&
+          !(error instanceof CommandFailure)
+        ) {
+          throw new JoyMcpError(
+            JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+            toSafeStockErrorMessage(error, 'Stock import and placement failed.'),
+            'tool',
+            -32002,
+          );
+        }
         translateHostError(error);
       }
     },
@@ -1190,25 +1505,17 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
             const requestDigest = sha256Hex(
               stableJson({ expectedRevision: input.expectedRevision }),
             );
-            const existingRow = headDb
-              .prepare(
-                `SELECT request_digest, receipt_json FROM mcp_operation_receipts
-                 WHERE project_id = ? AND tool_name = 'joy_undo' AND idempotency_key = ?`,
-              )
-              .get(projectId, input.idempotencyKey) as
-              { readonly request_digest: string; readonly receipt_json: string } | undefined;
-            if (existingRow !== undefined) {
-              if (existingRow.request_digest !== requestDigest) {
-                throw new JoyMcpError(
-                  JOY_MCP_ERROR_CODES.IDEMPOTENCY_CONFLICT,
-                  `idempotencyKey "${input.idempotencyKey}" was already used with different joy_undo arguments.`,
-                  'tool',
-                  -32002,
-                );
-              }
-              const prior = JSON.parse(existingRow.receipt_json) as JoyMcpUndoReceipt;
-              return { ...prior, replayed: true };
-            }
+            const readReplay = () =>
+              readMcpOperationReplay<JoyMcpUndoReceipt>(
+                headDb,
+                projectId,
+                'joy_undo',
+                input.idempotencyKey,
+                requestDigest,
+                'joy_undo',
+              );
+            const existing = readReplay();
+            if (existing !== undefined) return existing;
 
             const head = store.readHead(projectId);
             if (head === undefined) {
@@ -1220,6 +1527,8 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
               );
             }
             if (head.revision !== input.expectedRevision) {
+              const replay = readReplay();
+              if (replay !== undefined) return replay;
               throw new JoyMcpError(
                 JOY_MCP_ERROR_CODES.REVISION_CONFLICT,
                 `Expected revision "${input.expectedRevision}", but current saved revision is "${head.revision}".`,
@@ -1258,6 +1567,8 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
             }
 
             if (baseBundle === undefined || baseRevision === undefined) {
+              const replay = readReplay();
+              if (replay !== undefined) return replay;
               throw new JoyMcpError(
                 JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
                 `No undo snapshot is available for revision "${input.expectedRevision}".`,
@@ -1266,9 +1577,10 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
               );
             }
 
+            const attribution: { disposition?: 'new' | 'replay' } = {};
             let receiptOut: JoyMcpUndoReceipt | undefined;
             try {
-              const committed = store.commitWithUndo(
+              store.commitWithUndo(
                 {
                   projectId,
                   requestKey: `mcp-undo:${input.idempotencyKey}`,
@@ -1278,7 +1590,7 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
                   operationDigest: sha256Hex(`undo:${input.expectedRevision}:${baseRevision}`),
                 },
                 undefined,
-                undefined,
+                attribution,
                 (txDb) => {
                   const row = txDb
                     .prepare('SELECT revision FROM project_heads WHERE project_id = ?')
@@ -1293,15 +1605,9 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
                     receiptId: `undo-${resultingRevision}`,
                     replayed: false,
                   };
-                  receiptOut = receipt;
-                  if (stackRow !== undefined) {
-                    txDb
-                      .prepare('UPDATE mcp_undo_stack SET undone = 1 WHERE seq = ?')
-                      .run(stackRow.seq);
-                  }
-                  txDb
+                  const inserted = txDb
                     .prepare(
-                      `INSERT INTO mcp_operation_receipts
+                      `INSERT OR IGNORE INTO mcp_operation_receipts
                        (project_id, tool_name, idempotency_key, request_digest, receipt_json, created_at)
                        VALUES (?, 'joy_undo', ?, ?, ?, ?)`,
                     )
@@ -1312,20 +1618,21 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
                       JSON.stringify(receipt),
                       Date.now(),
                     );
+                  if (inserted.changes === 0) {
+                    // Roll back the head change before resolving the already-persisted receipt.
+                    throw new Error('Undo receipt already exists.');
+                  }
+                  if (stackRow !== undefined) {
+                    txDb
+                      .prepare('UPDATE mcp_undo_stack SET undone = 1 WHERE seq = ?')
+                      .run(stackRow.seq);
+                  }
+                  receiptOut = receipt;
                 },
               );
-              return (
-                receiptOut ?? {
-                  projectId,
-                  previousRevision: input.expectedRevision,
-                  revision: committed.resultingRevision,
-                  undoneRevision: input.expectedRevision,
-                  restoredRevision: baseRevision,
-                  receiptId: `undo-${committed.resultingRevision}`,
-                  replayed: false,
-                }
-              );
             } catch (error) {
+              const replay = readReplay();
+              if (replay !== undefined) return replay;
               if (error instanceof StaleProjectHeadError) {
                 const actualRevision = store.readHead(projectId)?.revision ?? null;
                 throw new JoyMcpError(
@@ -1338,6 +1645,12 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
               }
               throw error;
             }
+            if (attribution.disposition === 'replay' || receiptOut === undefined) {
+              const replay = readReplay();
+              if (replay !== undefined) return replay;
+              throw new Error('Persisted undo receipt is missing.');
+            }
+            return receiptOut;
           },
         );
       } catch (error) {

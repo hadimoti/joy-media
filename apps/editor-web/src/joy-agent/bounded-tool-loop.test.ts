@@ -97,6 +97,8 @@ describe('mounted Worker bounded semantic tool exchange', () => {
       'look_update',
       'look_reset_overrides',
       'look_detach',
+      'stock_search',
+      'stock_import',
     ]);
 
     const allowedToolNames = [
@@ -977,6 +979,8 @@ describe('mounted Worker bounded semantic tool exchange', () => {
       'look_update',
       'look_reset_overrides',
       'look_detach',
+      'stock_search',
+      'stock_import',
     ]);
     expect(catalog.tools.map((tool) => tool.function.name)).toEqual([
       'read_project_context',
@@ -984,6 +988,8 @@ describe('mounted Worker bounded semantic tool exchange', () => {
       'look_update',
       'look_reset_overrides',
       'look_detach',
+      'stock_search',
+      'stock_import',
     ]);
     const applyTool = catalog.tools.find((tool) => tool.function.name === 'look_apply');
     expect(applyTool?.function.parameters).toMatchObject({

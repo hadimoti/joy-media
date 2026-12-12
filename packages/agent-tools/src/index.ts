@@ -2,12 +2,16 @@ export const PACKAGE_NAME = '@joy-media/agent-tools' as const;
 
 export {
   JOY_EDITOR_OPERATION_DEFINITIONS,
+  JOY_MCP_ONLY_OPERATION_DEFINITIONS,
+  JOY_MCP_OPERATION_DEFINITIONS,
   canAdvertiseOperation,
   createModelVisibleJoyCodeProposalParameters,
   getJoyEditorOperationDefinition,
+  getJoyMcpOperationDefinition,
   listJoyEditorOperations,
   listModelVisibleJoyCodeOperationKinds,
   listModelVisibleJoyEditorOperationDefinitions,
+  listModelVisibleJoyMcpOperationDefinitions,
 } from './editor-operation-registry.js';
 export type {
   CoverageStatus,
@@ -19,6 +23,7 @@ export type {
   JoyEditorOperationPreview,
   JoyEditorOperationStatus,
   JoyEditorOperationSurface,
+  JoyMcpOperationDefinition,
   OperationAccess,
   OperationEvidence,
 } from './editor-operation-registry.js';
@@ -277,6 +282,8 @@ export type {
   JoyCodePlanValidationResult,
   JoyCodeValidationOptions,
   JoyCodePlanOperationV1,
+  JoyStockImportAndPlaceOperationV1,
+  JoyMcpOperation,
   JoyCodeTrimClipOperationV1,
   JoyCodeSplitClipOperationV1,
   JoyCodeMoveClipOperationV1,
@@ -313,12 +320,15 @@ export { finalizeJoyCodePlan } from './async-joy-code-plan.js';
 export {
   JOY_CODE_PLAN_SCHEMA_VERSION,
   JOY_CODE_OPERATION_KINDS,
+  JOY_MCP_ONLY_OPERATION_KINDS,
+  JOY_MCP_OPERATION_KINDS,
   JOY_CODE_PLACEMENT_PRESETS,
   JOY_CODE_PLAN_LIMITS,
   validateJoyCodeModelPlan,
   validateJoyCodePlanProposal,
   containsJoyCodeForbiddenData,
 } from './joy-code-plan.js';
+export type { JoyMcpOnlyOperationKind, JoyMcpOperationKind } from './joy-code-plan.js';
 
 export type { AuditEntry, AuditAction } from './audit.js';
 export { AuditTrail, createAuditTrail } from './audit.js';
@@ -466,11 +476,16 @@ export {
   type JoyMcpProjectInspection,
   type JoyMcpProjectQuery,
   type JoyMcpProjectSnapshot,
+  type JoyMcpProjectTargetsDiscoveryResult,
   type JoyMcpProtocolVersion,
   type JoyMcpRenderFormat,
   type JoyMcpRenderPreset,
   type JoyMcpRenderReceipt,
   type JoyMcpServer,
+  type JoyMcpStockAssetItem,
+  type JoyMcpStockProviderId,
+  type JoyMcpStockProviderStatus,
+  type JoyMcpStockTargetsDiscoveryResult,
   type JoyMcpTargetKind,
   type JoyMcpTargetsDiscoveryResult,
   type JoyMcpToolDefinition,

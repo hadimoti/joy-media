@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type MouseEvent,
 } from 'react';
 import { confirmDialog } from './app-dialogs.js';
 import { AuthorizedDerivativeResolver } from './asset-resolver.js';
@@ -46,8 +47,11 @@ import {
   usePendingObjectUrlOwner,
   useReleasableObjectUrl,
 } from './media-object-url.js';
+import './library-panels.css';
 import {
   CloseIcon,
+  CloudSearchIcon,
+  DownloadIcon,
   ImageIcon,
   PlayIcon,
   PlusIcon,
@@ -63,11 +67,24 @@ import {
   FolderIcon,
 } from './icons.js';
 import {
+  buildStockPreviewUrl,
+  cancelDesktopStockDownload,
+  DESKTOP_STOCK_PROVIDERS,
+  downloadDesktopStockAsset,
   isDesktopHost,
+  hasDesktopStockBridge,
   getDesktopAssetLibraryCatalog,
   getDesktopAssetLibrarySettings,
+  listDesktopStockProviders,
+  openDesktopStockAttribution,
   readDesktopLibraryOriginal,
   resolveDesktopAssetUrl,
+  searchDesktopStockAssets,
+  type DesktopStockAssetItem,
+  type DesktopStockProviderError,
+  type DesktopStockProviderStatus,
+  type StockProviderId,
+  type StockSearchKind,
 } from './desktop-client.js';
 import { PanelShell, type PanelTabSpec } from './PanelShell.js';
 import { DroppedImportProgress, type DroppedImportProgressState } from './DroppedImportProgress.js';
@@ -162,6 +179,8 @@ export function withAssetTimelineTimeout<T>(
 
 /** Window event: files were added to the library catalog outside the panel (defect 206). */
 export const ASSET_LIBRARY_CHANGED_EVENT = 'joy-media:asset-library-changed';
+/** Window event: cloud stock provider API keys changed in Settings. */
+export const STOCK_PROVIDERS_CHANGED_EVENT = 'joy-media:stock-providers-changed';
 
 /**
  * Asset discovery stays metadata-only. A preview is hydrated through the
@@ -180,6 +199,7 @@ export function AssetLibraryPanel({
   onImportLibraryToTimeline,
   folderProjectBound = false,
   onResolveLibraryAssetForPlacement,
+  onCapturePlacementFence,
   droppedImportProgress,
   onCancelDroppedImport,
   missingMedia,
@@ -211,7 +231,7 @@ export function AssetLibraryPanel({
     readonly kind: 'image' | 'video';
     readonly displayName: string;
   }) => boolean | void;
-  readonly onOpenAssetSettings?: () => void;
+  readonly onOpenAssetSettings?: (section?: 'folders' | 'stock') => void;
   /** Import OS-dropped files through the shared desktop bridge flow. */
   readonly onImportFiles?: (files: readonly File[]) => void | Promise<void>;
   /** Import small, verified library originals into the active saved project. */
@@ -230,7 +250,10 @@ export function AssetLibraryPanel({
       resolution: Extract<LibraryPlacementResolution, { kind: 'resolved' | 'passthrough' }>,
     ) => void | Promise<void>,
     surfaceGuard?: LibraryPlacementSurfaceGuard,
+    fence?: LibraryPlacementFence,
   ) => Promise<LibraryPlacementResolution>;
+  /** Captures the active project/composition destination fence before an async stock download starts. */
+  readonly onCapturePlacementFence?: () => LibraryPlacementFence;
   readonly droppedImportProgress?: DroppedImportProgressState;
   readonly onCancelDroppedImport?: () => void;
   /** Missing project media, relinked from the panel's Missing media section. */
@@ -303,8 +326,31 @@ export function AssetLibraryPanel({
   const [importOpen, setImportOpen] = useState(false);
   const [importProgress, setImportProgress] = useState<number | undefined>(undefined);
   const [dropActive, setDropActive] = useState(false);
+  const [cloudOpen, setCloudOpen] = useState(false);
+  const [cloudQuery, setCloudQuery] = useState('');
+  const [cloudProvider, setCloudProvider] = useState<'all' | StockProviderId>('all');
+  const [cloudProviders, setCloudProviders] = useState<readonly DesktopStockProviderStatus[]>([]);
+  const [cloudProvidersLoaded, setCloudProvidersLoaded] = useState(false);
+  const [cloudItems, setCloudItems] = useState<readonly DesktopStockAssetItem[]>([]);
+  const [cloudErrors, setCloudErrors] = useState<readonly DesktopStockProviderError[]>([]);
+  const [cloudLoading, setCloudLoading] = useState(false);
+  const [cloudBusyIds, setCloudBusyIds] = useState<ReadonlySet<string>>(() => new Set());
+  const cloudRequestSeqRef = useRef(0);
+  const projectGenerationRef = useRef(0);
+  const activeProjectIdRef = useRef(projectId);
+  activeProjectIdRef.current = projectId;
+  const cloudInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const assetLibraryContentRef = useRef<HTMLDivElement | null>(null);
+  const stockBridgeAvailable = hasDesktopStockBridge();
+  const cloudKind: StockSearchKind | undefined =
+    category === 'image'
+      ? 'image'
+      : category === 'video'
+        ? 'video'
+        : category === 'all'
+          ? 'all'
+          : undefined;
   const filterActive = availability !== 'all' || sort !== 'name';
   const canImport = selectedFile !== undefined && importProgress === undefined;
 
@@ -334,9 +380,12 @@ export function AssetLibraryPanel({
   }, [pendingPreviewOwner]);
   useLayoutEffect(() => {
     activeCatalogContextRef.current = undefined;
+    projectGenerationRef.current += 1;
     return () => {
       activeCatalogContextRef.current = undefined;
       refreshSeqRef.current += 1;
+      cloudRequestSeqRef.current += 1;
+      projectGenerationRef.current += 1;
     };
   }, [projectId]);
 
@@ -526,6 +575,137 @@ export function AssetLibraryPanel({
     window.addEventListener(ASSET_LIBRARY_CHANGED_EVENT, reload);
     return () => window.removeEventListener(ASSET_LIBRARY_CHANGED_EVENT, reload);
   }, [refresh]);
+
+  const loadCloudProviders = useCallback(async () => {
+    if (!stockBridgeAvailable) {
+      setCloudProviders([]);
+      setCloudProvidersLoaded(true);
+      return;
+    }
+    try {
+      const list = await listDesktopStockProviders();
+      if (mountedRef.current) {
+        setCloudProviders(list);
+        setCloudProvidersLoaded(true);
+      }
+    } catch {
+      if (mountedRef.current) {
+        setCloudProviders([]);
+        setCloudProvidersLoaded(true);
+      }
+    }
+  }, [stockBridgeAvailable]);
+
+  useEffect(() => {
+    if (!cloudOpen) return;
+    void loadCloudProviders();
+    window.setTimeout(() => cloudInputRef.current?.focus(), 0);
+  }, [cloudOpen, loadCloudProviders]);
+
+  const invalidateCloudResults = useCallback(() => {
+    cloudRequestSeqRef.current += 1;
+    setCloudItems([]);
+    setCloudErrors([]);
+  }, []);
+
+  useEffect(() => {
+    const refreshProviders = () => {
+      invalidateCloudResults();
+      if (cloudOpen) void loadCloudProviders();
+    };
+    window.addEventListener(STOCK_PROVIDERS_CHANGED_EVENT, refreshProviders);
+    return () => window.removeEventListener(STOCK_PROVIDERS_CHANGED_EVENT, refreshProviders);
+  }, [cloudOpen, invalidateCloudResults, loadCloudProviders]);
+
+  const configuredCloudProviders = useMemo(
+    () => cloudProviders.filter((provider) => provider.configured),
+    [cloudProviders],
+  );
+  const configuredProvidersKey = useMemo(
+    () =>
+      configuredCloudProviders
+        .map((provider) => provider.id)
+        .sort()
+        .join(','),
+    [configuredCloudProviders],
+  );
+  const hasConfiguredCloudProvider = configuredCloudProviders.length > 0;
+
+  const runCloudSearch = useCallback(
+    async (
+      queryText: string,
+      providerChoice: 'all' | StockProviderId,
+      kindChoice?: StockSearchKind,
+    ) => {
+      const trimmed = queryText.trim();
+      const seq = ++cloudRequestSeqRef.current;
+      // Always clear previous query results immediately so stale cards never remain actionable.
+      setCloudItems([]);
+      setCloudErrors([]);
+      if (!trimmed || kindChoice === undefined || !stockBridgeAvailable) {
+        setCloudLoading(false);
+        return;
+      }
+      setCloudLoading(true);
+      try {
+        const res = await searchDesktopStockAssets({
+          query: trimmed,
+          kind: kindChoice,
+          provider: providerChoice,
+          limit: 18,
+        });
+        if (!mountedRef.current || seq !== cloudRequestSeqRef.current) return;
+        setCloudItems(res.items);
+        setCloudErrors(res.providerErrors);
+        if (res.providerErrors.length > 0 && res.items.length === 0) {
+          setStatus(res.providerErrors.map((err) => `${err.provider}: ${err.message}`).join(' · '));
+        }
+      } catch (error) {
+        if (!mountedRef.current || seq !== cloudRequestSeqRef.current) return;
+        setCloudItems([]);
+        setCloudErrors([]);
+        setStatus(`Cloud stock search failed: ${message(error)}`);
+      } finally {
+        if (mountedRef.current && seq === cloudRequestSeqRef.current) {
+          setCloudLoading(false);
+        }
+      }
+    },
+    [stockBridgeAvailable],
+  );
+
+  useEffect(() => {
+    cloudRequestSeqRef.current += 1;
+    setCloudItems([]);
+    setCloudErrors([]);
+    if (!cloudOpen || !stockBridgeAvailable) {
+      setCloudLoading(false);
+      return;
+    }
+    if (cloudProvidersLoaded && !hasConfiguredCloudProvider) {
+      setCloudLoading(false);
+      return;
+    }
+    const trimmed = cloudQuery.trim();
+    if (!trimmed || cloudKind === undefined) {
+      setCloudLoading(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void runCloudSearch(trimmed, cloudProvider, cloudKind);
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [
+    cloudOpen,
+    stockBridgeAvailable,
+    cloudQuery,
+    cloudProvider,
+    cloudKind,
+    cloudProvidersLoaded,
+    configuredProvidersKey,
+    hasConfiguredCloudProvider,
+    runCloudSearch,
+  ]);
   useEffect(() => {
     mountedRef.current = true;
     const timelineAdd = timelineAddRef.current;
@@ -694,6 +874,7 @@ export function AssetLibraryPanel({
       },
       librarySource?: WitnessedLibrarySource,
       catalogItem?: AssetLibraryItem,
+      preCapturedFence?: LibraryPlacementFence,
     ): Promise<'placed' | 'aborted'> => {
       const setMountedStatus = (next: string | undefined) => {
         if (mountedRef.current) setStatus(next);
@@ -783,6 +964,7 @@ export function AssetLibraryPanel({
               isCurrent: () => mountedRef.current,
               signal: surfaceAbortRef.current.signal,
             },
+            preCapturedFence,
           );
           if (resolution.kind === 'aborted') {
             setMountedStatus(undefined);
@@ -797,7 +979,7 @@ export function AssetLibraryPanel({
           return 'aborted';
         }
       }
-      return await placeDirectCatalogAsset(asset, catalogItem, undefined);
+      return await placeDirectCatalogAsset(asset, catalogItem, preCapturedFence);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
@@ -811,6 +993,201 @@ export function AssetLibraryPanel({
       originalAssetCache,
       projectId,
     ],
+  );
+
+  const previewStockItem = useCallback(
+    (item: DesktopStockAssetItem) => {
+      previewSeqRef.current += 1;
+      pendingPreviewOwner.revokePending();
+      setAudioPreviewPlaying(false);
+      setPreview({
+        derivativeId: `stock:${item.id}`,
+        displayName: `${item.title} (${item.author})`,
+        mimeType: item.kind === 'video' ? 'video/mp4' : 'image/jpeg',
+        url: buildStockPreviewUrl(item.previewToken),
+        revoke: () => undefined,
+        source: 'library',
+      });
+    },
+    [pendingPreviewOwner],
+  );
+
+  const setCloudItemBusy = useCallback((stockId: string, busy: boolean) => {
+    setCloudBusyIds((current) => {
+      const next = new Set(current);
+      if (busy) next.add(stockId);
+      else next.delete(stockId);
+      return next;
+    });
+  }, []);
+
+  const saveStockItemToLibrary = useCallback(
+    async (item: DesktopStockAssetItem) => {
+      const requestId =
+        typeof crypto?.randomUUID === 'function' ? `stock-save-${crypto.randomUUID()}` : undefined;
+      const surfaceSignal = surfaceAbortRef.current.signal;
+      const onSurfaceAbort = () => {
+        if (requestId !== undefined) {
+          void cancelDesktopStockDownload(requestId).catch(() => undefined);
+        }
+      };
+      surfaceSignal.addEventListener('abort', onSurfaceAbort, { once: true });
+      setCloudItemBusy(item.id, true);
+      try {
+        setStatus(`Saving ${item.title} to Asset Library…`);
+        const downloaded = await downloadDesktopStockAsset(
+          item.id,
+          requestId === undefined ? undefined : { requestId },
+        );
+        if (!mountedRef.current || surfaceSignal.aborted) return;
+        void refresh(true);
+        if (downloaded.provider === 'unsplash' && downloaded.attributionTracked === false) {
+          setStatus(`Saved ${item.title} (Unsplash download tracking could not be confirmed).`);
+        } else {
+          setStatus(
+            downloaded.alreadyInLibrary
+              ? `${item.title} is already in Asset Library`
+              : `Saved ${item.title} to Asset Library`,
+          );
+        }
+      } catch (error) {
+        if (mountedRef.current && !surfaceSignal.aborted) {
+          setStatus(`Could not save ${item.title}: ${message(error)}`);
+        }
+      } finally {
+        surfaceSignal.removeEventListener('abort', onSurfaceAbort);
+        if (mountedRef.current) setCloudItemBusy(item.id, false);
+      }
+    },
+    [refresh, setCloudItemBusy],
+  );
+
+  const handleAddStockToTimeline = useCallback(
+    async (item: DesktopStockAssetItem) => {
+      // Capture placement destination, playhead time, & project identity BEFORE starting network download.
+      const capturedProjectId = projectId;
+      const capturedGeneration = projectGenerationRef.current;
+      const capturedFence = onCapturePlacementFence?.();
+      const getDestinationMismatch = (): 'project' | 'destination' | undefined => {
+        if (
+          activeProjectIdRef.current !== capturedProjectId ||
+          projectGenerationRef.current !== capturedGeneration
+        ) {
+          return 'project';
+        }
+        if (
+          capturedFence !== undefined &&
+          (!capturedFence.isCurrent() || capturedFence.signal?.aborted === true)
+        ) {
+          return 'destination';
+        }
+        return undefined;
+      };
+
+      const requestId =
+        typeof crypto?.randomUUID === 'function' ? `stock-add-${crypto.randomUUID()}` : undefined;
+      const surfaceSignal = surfaceAbortRef.current.signal;
+      const onSurfaceAbort = () => {
+        if (requestId !== undefined) {
+          void cancelDesktopStockDownload(requestId).catch(() => undefined);
+        }
+      };
+      surfaceSignal.addEventListener('abort', onSurfaceAbort, { once: true });
+      setCloudItemBusy(item.id, true);
+      try {
+        setStatus(`Downloading ${item.title}…`);
+        const downloaded = await downloadDesktopStockAsset(
+          item.id,
+          requestId === undefined ? undefined : { requestId },
+        );
+        if (!mountedRef.current || surfaceSignal.aborted) return;
+        const trackingNote =
+          downloaded.provider === 'unsplash' && downloaded.attributionTracked === false
+            ? ' (Unsplash download tracking could not be confirmed)'
+            : '';
+
+        const mismatchAfterDownload = getDestinationMismatch();
+        if (mismatchAfterDownload !== undefined) {
+          void refresh(true);
+          setStatus(
+            `Saved ${item.title} to Asset Library (${mismatchAfterDownload} changed before placement).${trackingNote}`,
+          );
+          return;
+        }
+
+        const [, freshCatalog] = await Promise.all([
+          refresh(true),
+          getDesktopAssetLibraryCatalog(),
+        ]);
+        if (!mountedRef.current || surfaceSignal.aborted) return;
+
+        const mismatchAfterRefresh = getDestinationMismatch();
+        if (mismatchAfterRefresh !== undefined) {
+          setStatus(
+            `Saved ${item.title} to Asset Library (${mismatchAfterRefresh} changed before placement).${trackingNote}`,
+          );
+          return;
+        }
+
+        const matchedAsset = (freshCatalog.assets as readonly BrowserAsset[]).find(
+          (asset) => asset.id === downloaded.assetId,
+        );
+        if (matchedAsset === undefined) {
+          throw new Error('Downloaded asset was not found in the refreshed library catalog.');
+        }
+        const catalogSource: AssetLibrarySource = {
+          ...(typeof freshCatalog.libraryRoot === 'string' && freshCatalog.libraryRoot.length > 0
+            ? { root: freshCatalog.libraryRoot }
+            : {}),
+          ...(typeof freshCatalog.libraryWitness === 'string' &&
+          freshCatalog.libraryWitness.length > 0
+            ? { witness: freshCatalog.libraryWitness }
+            : {}),
+        };
+        const witnessedSource =
+          typeof catalogSource.witness === 'string'
+            ? { witness: catalogSource.witness, asset: matchedAsset }
+            : undefined;
+        const outcome = await addAssetToTimeline(
+          {
+            assetId: matchedAsset.id,
+            kind: matchedAsset.kind,
+            displayName: matchedAsset.displayName,
+            sha256: matchedAsset.sha256,
+            bytes: matchedAsset.bytes,
+            descriptor: matchedAsset.descriptor,
+          },
+          witnessedSource,
+          { source: catalogSource, asset: matchedAsset, derivatives: [] },
+          capturedFence,
+        );
+        if (mountedRef.current && outcome === 'placed' && trackingNote.length > 0) {
+          setStatus(`${matchedAsset.displayName} added to the timeline.${trackingNote}`);
+        }
+      } catch (error) {
+        if (mountedRef.current && !surfaceSignal.aborted) {
+          setStatus(`Could not add ${item.title} to timeline: ${message(error)}`);
+        }
+      } finally {
+        surfaceSignal.removeEventListener('abort', onSurfaceAbort);
+        if (mountedRef.current) setCloudItemBusy(item.id, false);
+      }
+    },
+    [addAssetToTimeline, onCapturePlacementFence, projectId, refresh, setCloudItemBusy],
+  );
+
+  const openStockAttributionLink = useCallback(
+    (event: MouseEvent<HTMLAnchorElement>, provider: StockProviderId, url: string) => {
+      event.stopPropagation();
+      if (!isDesktopHost() || !stockBridgeAvailable) return;
+      event.preventDefault();
+      void openDesktopStockAttribution(provider, url).catch((error) => {
+        if (mountedRef.current) {
+          setStatus(`Could not open attribution link: ${message(error)}`);
+        }
+      });
+    },
+    [stockBridgeAvailable],
   );
 
   async function placeDirectCatalogAsset(
@@ -1678,6 +2055,9 @@ export function AssetLibraryPanel({
       tabs={categoryTabs}
       activeTab={category}
       onTabChange={(id) => {
+        if ((id as AssetCategory) !== category) {
+          invalidateCloudResults();
+        }
         setCategory(id as AssetCategory);
         setCollection('browse');
       }}
@@ -1692,7 +2072,7 @@ export function AssetLibraryPanel({
               className="icon-button"
               aria-label="Asset Library Folder Settings"
               title="Configure asset library folder…"
-              onClick={onOpenAssetSettings}
+              onClick={() => onOpenAssetSettings('folders')}
             >
               <FolderIcon />
             </button>
@@ -1785,6 +2165,27 @@ export function AssetLibraryPanel({
               <ListIcon />
             </button>
           </div>
+          {isDesktopHost() && (
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="Cloud stock search"
+              title="Search cloud stock (Pexels, Pixabay, Unsplash, Coverr)"
+              aria-expanded={cloudOpen}
+              aria-pressed={cloudOpen}
+              data-active={cloudOpen ? 'true' : undefined}
+              onClick={() => {
+                const next = !cloudOpen;
+                invalidateCloudResults();
+                if (!next && preview?.derivativeId.startsWith('stock:')) {
+                  clearPreview();
+                }
+                setCloudOpen(next);
+              }}
+            >
+              <CloudSearchIcon />
+            </button>
+          )}
         </>
       }
     >
@@ -1831,6 +2232,109 @@ export function AssetLibraryPanel({
           onDragLeave={handleDropLeave}
           onDrop={(event) => void handleDrop(event)}
         >
+          {cloudOpen && (
+            <section className="asset-cloud-stock-bar" aria-label="Cloud stock search">
+              <div className="asset-cloud-stock-input-row">
+                <input
+                  ref={cloudInputRef}
+                  type="search"
+                  className="asset-cloud-stock-input"
+                  value={cloudQuery}
+                  onChange={(event) => {
+                    const nextQuery = event.currentTarget.value;
+                    invalidateCloudResults();
+                    setCloudQuery(nextQuery);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault();
+                      void runCloudSearch(cloudQuery, cloudProvider, cloudKind);
+                    } else if (event.key === 'Escape') {
+                      invalidateCloudResults();
+                      setCloudOpen(false);
+                      if (preview?.derivativeId.startsWith('stock:')) clearPreview();
+                    }
+                  }}
+                  placeholder="Search Pixabay, Pexels, Coverr, Unsplash…"
+                  aria-label="Search cloud stock query"
+                />
+                {cloudQuery.length > 0 && (
+                  <button
+                    type="button"
+                    className="icon-button"
+                    aria-label="Clear cloud stock search"
+                    title="Clear search"
+                    onClick={() => {
+                      invalidateCloudResults();
+                      setCloudQuery('');
+                      cloudInputRef.current?.focus();
+                    }}
+                  >
+                    <RefreshIcon />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label="Close cloud stock search"
+                  title="Close cloud stock search"
+                  onClick={() => {
+                    invalidateCloudResults();
+                    setCloudOpen(false);
+                    if (preview?.derivativeId.startsWith('stock:')) clearPreview();
+                  }}
+                >
+                  <CloseIcon />
+                </button>
+              </div>
+              <div className="asset-cloud-stock-toolbar">
+                <div className="asset-cloud-stock-pills" role="group" aria-label="Stock providers">
+                  {(
+                    [
+                      { id: 'all', label: 'All' },
+                      ...DESKTOP_STOCK_PROVIDERS.map((entry) => ({
+                        id: entry.id,
+                        label: entry.label,
+                      })),
+                    ] as const
+                  ).map((pill) => (
+                    <button
+                      key={pill.id}
+                      type="button"
+                      className={`asset-cloud-stock-pill${cloudProvider === pill.id ? ' is-active' : ''}`}
+                      aria-pressed={cloudProvider === pill.id}
+                      onClick={() => {
+                        invalidateCloudResults();
+                        setCloudProvider(pill.id);
+                      }}
+                    >
+                      {pill.label}
+                    </button>
+                  ))}
+                </div>
+                {onOpenAssetSettings && (
+                  <button
+                    type="button"
+                    className="asset-cloud-stock-keys-btn"
+                    onClick={() => onOpenAssetSettings('stock')}
+                  >
+                    Keys
+                  </button>
+                )}
+              </div>
+              {cloudKind === undefined && (
+                <p className="asset-cloud-stock-hint">
+                  Cloud stock supports Images &amp; Video. Switch to All, Images, or Video to
+                  search.
+                </p>
+              )}
+              {cloudErrors.length > 0 && (
+                <p className="asset-cloud-stock-hint">
+                  {cloudErrors.map((err) => `${err.provider}: ${err.message}`).join(' · ')}
+                </p>
+              )}
+            </section>
+          )}
           {droppedImportProgress !== undefined && onCancelDroppedImport !== undefined && (
             <DroppedImportProgress
               progress={droppedImportProgress}
@@ -2006,11 +2510,13 @@ export function AssetLibraryPanel({
               <div>
                 <strong>{preview.displayName}</strong>
                 <span>
-                  {preview.source === 'library'
-                    ? 'Library original'
-                    : preview.source === 'opfs'
-                      ? 'Local original'
-                      : 'Verified private derivative'}
+                  {preview.derivativeId.startsWith('stock:')
+                    ? 'Cloud stock preview'
+                    : preview.source === 'library'
+                      ? 'Library original'
+                      : preview.source === 'opfs'
+                        ? 'Local original'
+                        : 'Verified private derivative'}
                 </span>
               </div>
               <button
@@ -2056,310 +2562,481 @@ export function AssetLibraryPanel({
               )}
             </section>
           )}
-          {selectedAssetKeys.size > 0 && (
-            <div className="asset-bulk-bar" role="toolbar" aria-label="Bulk asset actions">
-              <span
-                className="asset-bulk-count"
-                aria-label={`${selectedCount} selected in current results`}
-              >
-                {selectedCount}
-              </span>
-              {outsideResultsCount > 0 && (
-                <span className="asset-bulk-count">
-                  {outsideResultsCount} outside current results
-                </span>
-              )}
-              <button
-                type="button"
-                className="icon-button"
-                aria-label="Edit selected with AI"
-                title="Edit with AI"
-                data-guide="Edit with AI"
-                disabled={selectedCount === 0}
-                onClick={bulkEditWithAi}
-              >
-                <AiEffectIcon />
-              </button>
-              <button
-                type="button"
-                className="icon-button"
-                aria-label="Delete selected assets"
-                title="Delete"
-                data-guide="Delete"
-                disabled={selectedCount === 0}
-                onClick={() => void bulkDelete()}
-              >
-                <TrashIcon />
-              </button>
-              <button
-                type="button"
-                className="icon-button"
-                aria-label="Clear all selections"
-                title="Clear all selections"
-                data-guide="Clear"
-                onClick={() => setSelectedAssetKeys(new Set())}
-              >
-                <CloseIcon />
-              </button>
-            </div>
-          )}
-          {visible.length === 0 ? (
-            <div className="asset-library-empty">
-              {isDesktopHost() && status?.includes('Failed to load media catalog') ? (
-                // The status line is the shell's note now — do not print it twice.
-                <p>Failed to load media catalog.</p>
-              ) : items.length === 0 ? (
-                // An empty library says one thing and offers one way out: drop a
-                // file here, or use the gold Import button.
-                <div className={`asset-library-drop-zone${dropActive ? ' is-drag-active' : ''}`}>
-                  <p className="asset-library-drop-hint">Drop video, audio or images here</p>
+          {cloudOpen ? (
+            !stockBridgeAvailable || (cloudProvidersLoaded && !hasConfiguredCloudProvider) ? (
+              <div className="asset-cloud-stock-empty">
+                <p>
+                  Add a free Pexels, Pixabay, Unsplash, or Coverr API key to search stock photos
+                  &amp; footage
+                </p>
+                {onOpenAssetSettings && (
                   <button
                     type="button"
                     className="button-primary"
-                    onClick={() => setImportOpen(true)}
-                    disabled={importProgress !== undefined}
+                    onClick={() => onOpenAssetSettings('stock')}
                   >
-                    Import
+                    Configure API Keys
                   </button>
-                </div>
-              ) : (
-                <p>No library assets match the current filters.</p>
-              )}
-            </div>
-          ) : (
-            <>
-              {viewMode === 'list' && (
-                <div className="asset-list-header" aria-hidden={false}>
-                  <label className="asset-card-tick">
-                    <input
-                      type="checkbox"
-                      checked={allVisibleSelected}
-                      aria-label={
-                        allVisibleSelected ? 'Clear visible selection' : 'Select all visible'
-                      }
-                      onChange={() => {
-                        setSelectedAssetKeys((current) => {
-                          const next = new Set(current);
-                          for (const key of visibleKeys) {
-                            if (allVisibleSelected) next.delete(key);
-                            else next.add(key);
-                          }
-                          return next;
-                        });
-                      }}
-                    />
-                  </label>
-                  <span className="asset-list-header-thumb" />
-                  <span className="asset-list-header-name">Name</span>
-                  <span className="asset-list-header-collection">Collection</span>
-                  <span className="asset-list-header-size">Size</span>
-                  <span className="asset-list-header-actions">Actions</span>
-                </div>
-              )}
-              <ul className={`asset-grid asset-grid--${viewMode}`} aria-label="Assets">
-                {rendered.map((item) => {
-                  const { asset, derivatives } = item;
-                  const itemKey = assetLibraryItemKey(item);
-                  const selected = selectedAssetKeys.has(itemKey);
-                  const isAdditional =
-                    item.source?.root !== undefined && item.source.root !== libraryRoot;
-                  const assetCollection = assetCollectionLabel(assetCollectionId(asset));
-                  const detailHint = [
-                    asset.kind,
-                    assetCollection,
-                    asset.descriptor.mimeType,
-                    formatBytes(asset.bytes),
-                  ].join(' · ');
+                )}
+              </div>
+            ) : cloudLoading && cloudItems.length === 0 ? (
+              <div className="asset-cloud-stock-empty">
+                <p>Searching cloud stock…</p>
+              </div>
+            ) : cloudItems.length === 0 ? (
+              <div className="asset-cloud-stock-empty">
+                <p>
+                  {cloudKind === undefined
+                    ? 'Switch to All, Images, or Video to search cloud stock.'
+                    : cloudQuery.trim().length > 0
+                      ? 'No matching cloud stock assets found.'
+                      : 'Enter keywords above to search Pexels, Pixabay, Unsplash, or Coverr.'}
+                </p>
+              </div>
+            ) : (
+              <ul className={`asset-grid asset-grid--${viewMode}`} aria-label="Cloud stock results">
+                {cloudItems.map((item) => {
+                  const busy = cloudBusyIds.has(item.id);
+                  const providerMeta = DESKTOP_STOCK_PROVIDERS.find(
+                    (entry) => entry.id === item.provider,
+                  );
+                  const providerLabel = providerMeta?.label ?? item.provider;
+                  const safeHttpsUrl = (raw?: string): string | undefined =>
+                    raw !== undefined && /^https:\/\//i.test(raw) ? raw : undefined;
+                  const providerHref = safeHttpsUrl(item.sourceUrl) ?? providerMeta?.homeUrl;
+                  const authorHref = safeHttpsUrl(item.authorUrl) ?? safeHttpsUrl(item.sourceUrl);
+                  const resolutionLabel =
+                    item.height >= 2160
+                      ? '4K'
+                      : item.height >= 1080
+                        ? '1080p'
+                        : item.height >= 720
+                          ? '720p'
+                          : `${item.width}×${item.height}`;
+                  const durationLabel =
+                    item.durationSec !== undefined && item.durationSec > 0
+                      ? `${Math.floor(item.durationSec / 60)}:${String(
+                          Math.round(item.durationSec) % 60,
+                        ).padStart(2, '0')}`
+                      : undefined;
+                  const badgeText =
+                    durationLabel === undefined
+                      ? resolutionLabel
+                      : `${resolutionLabel} · ${durationLabel}`;
                   return (
                     <li
-                      key={itemKey}
-                      data-asset-id={asset.id}
-                      className={`asset-card${selected ? ' is-selected' : ''}`}
-                      onPointerDown={(event) => {
-                        if (isAdditional) return;
-                        if (
-                          (event.target as HTMLElement).closest(
-                            '.asset-card-actions, input, label, [data-no-drag]',
-                          ) !== null
-                        )
-                          return;
-                        beginEditorPointerDrag(
-                          event.nativeEvent,
-                          event.currentTarget,
-                          {
-                            kind: 'media',
-                            asset: {
-                              assetId: asset.id,
-                              kind: asset.kind,
-                              displayName: asset.displayName,
-                              sha256: asset.sha256,
-                              bytes: asset.bytes,
-                              descriptor: asset.descriptor,
-                            },
-                            ...(item.source?.witness === undefined
-                              ? {}
-                              : { librarySource: { witness: item.source.witness, asset } }),
-                          },
-                          { allowInteractiveTarget: true },
-                        );
-                      }}
-                      title={
-                        isAdditional
-                          ? `${asset.displayName} — ${detailHint}. Additional library: ${item.source?.root}. Use Add to copy the verified original into this project.`
-                          : `${asset.displayName} — ${detailHint}. Drag onto the timeline or Monitor. Ctrl inserts; Alt replaces a clip.`
-                      }
-                      // The editor's pointer drag above moves the card; the browser's own image drag
-                      // would start first on the thumbnail and drop it as a skipped file.
-                      onDragStart={(event) => event.preventDefault()}
-                      onClick={(event) => {
-                        if (
-                          isAdditional ||
-                          (event.target as HTMLElement).closest('button, input, label') !== null
-                        )
-                          return;
-                        if (asset.kind === 'video' || asset.kind === 'audio') {
-                          void openPreview(asset, derivatives);
-                        }
-                      }}
+                      key={item.id}
+                      className="asset-card asset-card--stock"
+                      title={`${item.title} by ${item.author} (${providerLabel}, ${item.width}×${item.height})`}
                     >
-                      <label
-                        className="asset-card-tick"
-                        onClick={(event) => event.stopPropagation()}
-                        onPointerDown={(event) => event.stopPropagation()}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={selected}
-                          disabled={isAdditional}
-                          aria-label={`Select ${asset.displayName}`}
-                          onChange={() => toggleSelected(itemKey)}
-                        />
-                      </label>
+                      <span className="asset-card-tick sr-only" aria-hidden="true" />
                       <div className="asset-card-media-wrap">
-                        {isAdditional ? (
-                          <span aria-label="Additional library item">{asset.kind}</span>
-                        ) : (
-                          <AssetCardMedia
-                            asset={asset}
-                            derivatives={derivatives}
-                            projectId={projectId}
-                            resolverPromise={resolver}
-                            originalCachePromise={originalAssetCache}
-                            libraryRoot={libraryRoot}
-                            retryKey={mediaRetryKey}
-                            audioPlaying={audioPreviewPlaying && preview?.derivativeId === asset.id}
-                            {...(asset.kind === 'video' || asset.kind === 'audio'
-                              ? { onOpenDerivative: () => void openPreview(asset, derivatives) }
-                              : {})}
+                        <div className="asset-card-media">
+                          <img
+                            src={buildStockPreviewUrl(item.thumbnailToken)}
+                            alt={item.title}
+                            loading="lazy"
+                            draggable={false}
                           />
-                        )}
+                        </div>
+                        <span className="asset-stock-provider-pill">{providerLabel}</span>
+                        <span className="asset-stock-badge">{badgeText}</span>
                       </div>
-                      <strong className="asset-card-name" title={asset.displayName}>
-                        {asset.displayName}
+                      <strong className="asset-card-name" title={item.title}>
+                        {item.title}
                       </strong>
                       <span
                         className="asset-card-collection"
-                        title={isAdditional ? item.source?.root : assetCollection}
+                        title={`${providerLabel} · ${item.author}`}
                       >
-                        {isAdditional ? `Library: ${item.source?.root}` : assetCollection}
+                        {providerHref !== undefined ? (
+                          <a
+                            className="asset-stock-attr-link"
+                            href={providerHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={(event) =>
+                              openStockAttributionLink(event, item.provider, providerHref)
+                            }
+                          >
+                            {providerLabel}
+                          </a>
+                        ) : (
+                          providerLabel
+                        )}
+                        {' · '}
+                        {authorHref !== undefined ? (
+                          <a
+                            className="asset-stock-attr-link"
+                            href={authorHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={(event) =>
+                              openStockAttributionLink(event, item.provider, authorHref)
+                            }
+                          >
+                            {item.author}
+                          </a>
+                        ) : (
+                          item.author
+                        )}
                       </span>
-                      <span className="asset-card-meta">
-                        {formatBytes(asset.bytes)}
-                        {asset.descriptor.animation !== undefined ? ' · Animated' : ''}
-                      </span>
+                      <span className="asset-card-meta">{badgeText}</span>
                       <div className="asset-card-actions">
-                        {!isAdditional && (asset.kind === 'image' || asset.kind === 'video') && (
-                          <button
-                            type="button"
-                            className="icon-button"
-                            aria-label={`Edit ${asset.displayName} with AI`}
-                            title="Edit with AI"
-                            data-guide="Edit with AI"
-                            onClick={() => editWithAi(asset)}
-                          >
-                            <AiEffectIcon />
-                          </button>
-                        )}
-                        {(onAddToTimeline !== undefined ||
-                          (isAdditional &&
-                            (onImportFilesToTimeline !== undefined ||
-                              onResolveLibraryAssetForPlacement !== undefined))) && (
-                          <button
-                            type="button"
-                            className="icon-button asset-card-add"
-                            aria-label={
-                              isAdditional
-                                ? `Add ${asset.displayName} from ${item.source?.root} to timeline`
-                                : `Add ${asset.displayName} to timeline`
-                            }
-                            title={
-                              isAdditional
-                                ? 'Copy verified original into this project and add to timeline'
-                                : 'Add to timeline'
-                            }
-                            data-guide="Add to timeline"
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              if (isAdditional) {
-                                void addAdditionalLibraryAsset(item);
-                                return;
-                              }
-                              const witnessedSource =
-                                item.source?.witness === undefined
-                                  ? undefined
-                                  : { witness: item.source.witness, asset };
-                              void addAssetToTimeline(
-                                {
-                                  assetId: asset.id,
-                                  kind: asset.kind,
-                                  displayName: asset.displayName,
-                                  sha256: asset.sha256,
-                                  bytes: asset.bytes,
-                                  descriptor: asset.descriptor,
-                                },
-                                witnessedSource,
-                                item,
-                              );
-                            }}
-                          >
-                            <PlusIcon />
-                          </button>
-                        )}
-                        {!isAdditional && asset.kind === 'video' && (
-                          <AssetLocateOriginalButton
-                            asset={asset}
-                            originalCachePromise={originalAssetCache}
-                            onRecover={(file) => void recoverOriginal(asset, file)}
-                          />
-                        )}
-                        {!isAdditional && (
-                          <button
-                            type="button"
-                            className="icon-button"
-                            aria-label={`Delete ${asset.displayName}`}
-                            title="Delete"
-                            data-guide="Delete"
-                            onClick={() => void deleteAsset(item)}
-                          >
-                            <TrashIcon />
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          className="icon-button"
+                          aria-label={`Preview ${item.title}`}
+                          title="Preview"
+                          disabled={busy}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            previewStockItem(item);
+                          }}
+                        >
+                          <PlayIcon />
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-button"
+                          aria-label={`Save ${item.title} to Asset Library`}
+                          title="Save to Asset Library"
+                          disabled={busy}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            void saveStockItemToLibrary(item);
+                          }}
+                        >
+                          <DownloadIcon />
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-button asset-card-add"
+                          aria-label={`Add ${item.title} to timeline`}
+                          title="Add to Timeline"
+                          disabled={busy}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            void handleAddStockToTimeline(item);
+                          }}
+                        >
+                          <PlusIcon />
+                        </button>
                       </div>
                     </li>
                   );
                 })}
               </ul>
-              {rendered.length < visible.length && (
-                <AssetListEnd
-                  onReached={() =>
-                    setRenderLimit((current) =>
-                      Math.min(visible.length, current + ASSET_RENDER_PAGE_SIZE),
-                    )
-                  }
-                />
-              )}
-            </>
+            )
+          ) : (
+            selectedAssetKeys.size > 0 && (
+              <div className="asset-bulk-bar" role="toolbar" aria-label="Bulk asset actions">
+                <span
+                  className="asset-bulk-count"
+                  aria-label={`${selectedCount} selected in current results`}
+                >
+                  {selectedCount}
+                </span>
+                {outsideResultsCount > 0 && (
+                  <span className="asset-bulk-count">
+                    {outsideResultsCount} outside current results
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label="Edit selected with AI"
+                  title="Edit with AI"
+                  data-guide="Edit with AI"
+                  disabled={selectedCount === 0}
+                  onClick={bulkEditWithAi}
+                >
+                  <AiEffectIcon />
+                </button>
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label="Delete selected assets"
+                  title="Delete"
+                  data-guide="Delete"
+                  disabled={selectedCount === 0}
+                  onClick={() => void bulkDelete()}
+                >
+                  <TrashIcon />
+                </button>
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label="Clear all selections"
+                  title="Clear all selections"
+                  data-guide="Clear"
+                  onClick={() => setSelectedAssetKeys(new Set())}
+                >
+                  <CloseIcon />
+                </button>
+              </div>
+            )
           )}
+          {!cloudOpen &&
+            (visible.length === 0 ? (
+              <div className="asset-library-empty">
+                {isDesktopHost() && status?.includes('Failed to load media catalog') ? (
+                  // The status line is the shell's note now — do not print it twice.
+                  <p>Failed to load media catalog.</p>
+                ) : items.length === 0 ? (
+                  // An empty library says one thing and offers one way out: drop a
+                  // file here, or use the gold Import button.
+                  <div className={`asset-library-drop-zone${dropActive ? ' is-drag-active' : ''}`}>
+                    <p className="asset-library-drop-hint">Drop video, audio or images here</p>
+                    <button
+                      type="button"
+                      className="button-primary"
+                      onClick={() => setImportOpen(true)}
+                      disabled={importProgress !== undefined}
+                    >
+                      Import
+                    </button>
+                  </div>
+                ) : (
+                  <p>No library assets match the current filters.</p>
+                )}
+              </div>
+            ) : (
+              <>
+                {viewMode === 'list' && (
+                  <div className="asset-list-header" aria-hidden={false}>
+                    <label className="asset-card-tick">
+                      <input
+                        type="checkbox"
+                        checked={allVisibleSelected}
+                        aria-label={
+                          allVisibleSelected ? 'Clear visible selection' : 'Select all visible'
+                        }
+                        onChange={() => {
+                          setSelectedAssetKeys((current) => {
+                            const next = new Set(current);
+                            for (const key of visibleKeys) {
+                              if (allVisibleSelected) next.delete(key);
+                              else next.add(key);
+                            }
+                            return next;
+                          });
+                        }}
+                      />
+                    </label>
+                    <span className="asset-list-header-thumb" />
+                    <span className="asset-list-header-name">Name</span>
+                    <span className="asset-list-header-collection">Collection</span>
+                    <span className="asset-list-header-size">Size</span>
+                    <span className="asset-list-header-actions">Actions</span>
+                  </div>
+                )}
+                <ul className={`asset-grid asset-grid--${viewMode}`} aria-label="Assets">
+                  {rendered.map((item) => {
+                    const { asset, derivatives } = item;
+                    const itemKey = assetLibraryItemKey(item);
+                    const selected = selectedAssetKeys.has(itemKey);
+                    const isAdditional =
+                      item.source?.root !== undefined && item.source.root !== libraryRoot;
+                    const assetCollection = assetCollectionLabel(assetCollectionId(asset));
+                    const detailHint = [
+                      asset.kind,
+                      assetCollection,
+                      asset.descriptor.mimeType,
+                      formatBytes(asset.bytes),
+                    ].join(' · ');
+                    return (
+                      <li
+                        key={itemKey}
+                        data-asset-id={asset.id}
+                        className={`asset-card${selected ? ' is-selected' : ''}`}
+                        onPointerDown={(event) => {
+                          if (isAdditional) return;
+                          if (
+                            (event.target as HTMLElement).closest(
+                              '.asset-card-actions, input, label, [data-no-drag]',
+                            ) !== null
+                          )
+                            return;
+                          beginEditorPointerDrag(
+                            event.nativeEvent,
+                            event.currentTarget,
+                            {
+                              kind: 'media',
+                              asset: {
+                                assetId: asset.id,
+                                kind: asset.kind,
+                                displayName: asset.displayName,
+                                sha256: asset.sha256,
+                                bytes: asset.bytes,
+                                descriptor: asset.descriptor,
+                              },
+                              ...(item.source?.witness === undefined
+                                ? {}
+                                : { librarySource: { witness: item.source.witness, asset } }),
+                            },
+                            { allowInteractiveTarget: true },
+                          );
+                        }}
+                        title={
+                          isAdditional
+                            ? `${asset.displayName} — ${detailHint}. Additional library: ${item.source?.root}. Use Add to copy the verified original into this project.`
+                            : `${asset.displayName} — ${detailHint}. Drag onto the timeline or Monitor. Ctrl inserts; Alt replaces a clip.`
+                        }
+                        // The editor's pointer drag above moves the card; the browser's own image drag
+                        // would start first on the thumbnail and drop it as a skipped file.
+                        onDragStart={(event) => event.preventDefault()}
+                        onClick={(event) => {
+                          if (
+                            isAdditional ||
+                            (event.target as HTMLElement).closest('button, input, label') !== null
+                          )
+                            return;
+                          if (asset.kind === 'video' || asset.kind === 'audio') {
+                            void openPreview(asset, derivatives);
+                          }
+                        }}
+                      >
+                        <label
+                          className="asset-card-tick"
+                          onClick={(event) => event.stopPropagation()}
+                          onPointerDown={(event) => event.stopPropagation()}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={selected}
+                            disabled={isAdditional}
+                            aria-label={`Select ${asset.displayName}`}
+                            onChange={() => toggleSelected(itemKey)}
+                          />
+                        </label>
+                        <div className="asset-card-media-wrap">
+                          {isAdditional ? (
+                            <span aria-label="Additional library item">{asset.kind}</span>
+                          ) : (
+                            <AssetCardMedia
+                              asset={asset}
+                              derivatives={derivatives}
+                              projectId={projectId}
+                              resolverPromise={resolver}
+                              originalCachePromise={originalAssetCache}
+                              libraryRoot={libraryRoot}
+                              retryKey={mediaRetryKey}
+                              audioPlaying={
+                                audioPreviewPlaying && preview?.derivativeId === asset.id
+                              }
+                              {...(asset.kind === 'video' || asset.kind === 'audio'
+                                ? { onOpenDerivative: () => void openPreview(asset, derivatives) }
+                                : {})}
+                            />
+                          )}
+                        </div>
+                        <strong className="asset-card-name" title={asset.displayName}>
+                          {asset.displayName}
+                        </strong>
+                        <span
+                          className="asset-card-collection"
+                          title={isAdditional ? item.source?.root : assetCollection}
+                        >
+                          {isAdditional ? `Library: ${item.source?.root}` : assetCollection}
+                        </span>
+                        <span className="asset-card-meta">
+                          {formatBytes(asset.bytes)}
+                          {asset.descriptor.animation !== undefined ? ' · Animated' : ''}
+                        </span>
+                        <div className="asset-card-actions">
+                          {!isAdditional && (asset.kind === 'image' || asset.kind === 'video') && (
+                            <button
+                              type="button"
+                              className="icon-button"
+                              aria-label={`Edit ${asset.displayName} with AI`}
+                              title="Edit with AI"
+                              data-guide="Edit with AI"
+                              onClick={() => editWithAi(asset)}
+                            >
+                              <AiEffectIcon />
+                            </button>
+                          )}
+                          {(onAddToTimeline !== undefined ||
+                            (isAdditional &&
+                              (onImportFilesToTimeline !== undefined ||
+                                onResolveLibraryAssetForPlacement !== undefined))) && (
+                            <button
+                              type="button"
+                              className="icon-button asset-card-add"
+                              aria-label={
+                                isAdditional
+                                  ? `Add ${asset.displayName} from ${item.source?.root} to timeline`
+                                  : `Add ${asset.displayName} to timeline`
+                              }
+                              title={
+                                isAdditional
+                                  ? 'Copy verified original into this project and add to timeline'
+                                  : 'Add to timeline'
+                              }
+                              data-guide="Add to timeline"
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                if (isAdditional) {
+                                  void addAdditionalLibraryAsset(item);
+                                  return;
+                                }
+                                const witnessedSource =
+                                  item.source?.witness === undefined
+                                    ? undefined
+                                    : { witness: item.source.witness, asset };
+                                void addAssetToTimeline(
+                                  {
+                                    assetId: asset.id,
+                                    kind: asset.kind,
+                                    displayName: asset.displayName,
+                                    sha256: asset.sha256,
+                                    bytes: asset.bytes,
+                                    descriptor: asset.descriptor,
+                                  },
+                                  witnessedSource,
+                                  item,
+                                );
+                              }}
+                            >
+                              <PlusIcon />
+                            </button>
+                          )}
+                          {!isAdditional && asset.kind === 'video' && (
+                            <AssetLocateOriginalButton
+                              asset={asset}
+                              originalCachePromise={originalAssetCache}
+                              onRecover={(file) => void recoverOriginal(asset, file)}
+                            />
+                          )}
+                          {!isAdditional && (
+                            <button
+                              type="button"
+                              className="icon-button"
+                              aria-label={`Delete ${asset.displayName}`}
+                              title="Delete"
+                              data-guide="Delete"
+                              onClick={() => void deleteAsset(item)}
+                            >
+                              <TrashIcon />
+                            </button>
+                          )}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+                {rendered.length < visible.length && (
+                  <AssetListEnd
+                    onReached={() =>
+                      setRenderLimit((current) =>
+                        Math.min(visible.length, current + ASSET_RENDER_PAGE_SIZE),
+                      )
+                    }
+                  />
+                )}
+              </>
+            ))}
         </div>
       </div>
     </PanelShell>

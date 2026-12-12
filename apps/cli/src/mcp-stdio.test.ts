@@ -1,8 +1,9 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { PassThrough } from 'node:stream';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createJoyEditorOperationDescriptor,
   listJoyEditorOperations,
@@ -10,9 +11,24 @@ import {
   type JoyEditorOperationDescriptor,
   type JoyEditorOperationDescriptorContract,
 } from '@joy-media/agent-tools';
+import { EMPTY_ARTIFACT_STORE } from '@joy-media/commands';
+import { SqliteProjectHeadStore } from '@joy-media/project-persistence/desktop';
+import * as stockProviders from '@joy-media/project-persistence/stock-providers';
+import {
+  createEmptyEditorProject,
+  emptyLookInstancesDocument,
+  EMPTY_WORKFLOW_GRAPH,
+} from '@joy-media/project-schema';
 import type { CliFlags } from './cli.js';
 import { handleOperationsCommand } from './commands/operations-cmd.js';
-import { MCP_MAX_LINE_BYTES, MCP_PROTOCOL_VERSION, serveMcp } from './mcp-stdio.js';
+import { handleStockCommand } from './commands/stock-cmd.js';
+import * as stockProjectImport from './commands/stock-project-import.js';
+import {
+  createNodeJoyMcpAdapter,
+  MCP_MAX_LINE_BYTES,
+  MCP_PROTOCOL_VERSION,
+  serveMcp,
+} from './mcp-stdio.js';
 import { withStructuredCliOutput } from './utils/logger.js';
 
 const frame = (value: unknown): string => `${JSON.stringify(value)}\n`;
@@ -31,15 +47,21 @@ const initialized = { jsonrpc: '2.0', method: 'notifications/initialized' };
 const tempDirs: string[] = [];
 
 afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!;
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-function session() {
+function makeTempDir() {
   const root = mkdtempSync(join(tmpdir(), 'joy-mcp-stdio-unit-'));
   tempDirs.push(root);
+  return root;
+}
+
+function session(root = makeTempDir()) {
   const input = new PassThrough();
   const output = new PassThrough();
   let text = '';
@@ -304,5 +326,412 @@ describe('local MCP stdio handshake', () => {
     expect(s.responses()).toEqual([
       { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } },
     ]);
+  });
+});
+
+const STOCK_ID = 'pexels:image:10930';
+const STOCK_JPEG = Buffer.from('ffd8ffe000104a46494600010100000100010000ffd9', 'hex');
+const STOCK_MEDIA_URL = 'https://images.pexels.com/photos/10930/fixture.jpg';
+const STOCK_PHOTO = {
+  id: 10930,
+  alt: 'Test landscape',
+  photographer: 'Test photographer',
+  width: 640,
+  height: 480,
+  src: { large2x: STOCK_MEDIA_URL, medium: STOCK_MEDIA_URL },
+};
+
+function stockFixture() {
+  const root = makeTempDir();
+  const sqlitePath = join(root, 'profile.sqlite');
+  const projectId = 'mcp-stock-fixture';
+  const base = createEmptyEditorProject({
+    projectId,
+    title: 'Stock fixture',
+    now: '2026-01-01T00:00:00Z',
+    width: 640,
+    height: 480,
+    fps: 30,
+  });
+  const bundle = {
+    ...base,
+    graph: EMPTY_WORKFLOW_GRAPH,
+    artifacts: EMPTY_ARTIFACT_STORE,
+    lookInstances: emptyLookInstancesDocument(projectId),
+  };
+  const store = new SqliteProjectHeadStore(sqlitePath);
+  const revision = store.commit({
+    projectId,
+    expectedRevision: null,
+    requestKey: 'seed-stock-fixture',
+    policyDigest: 'fixture',
+    operationDigest: 'seed',
+    bundle,
+  }).resultingRevision;
+  store.close();
+
+  const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+    const url = new URL(String(input));
+    if (url.href === STOCK_MEDIA_URL) {
+      return new Response(STOCK_JPEG, { headers: { 'content-type': 'image/jpeg' } });
+    }
+    if (url.origin === 'https://api.pexels.com' && url.pathname === '/v1/search') {
+      return Response.json({ photos: [STOCK_PHOTO] });
+    }
+    if (url.href === 'https://api.pexels.com/v1/photos/10930') {
+      return Response.json(STOCK_PHOTO);
+    }
+    throw new Error('Unexpected request in the offline stock fixture.');
+  });
+  const fetchOptions = {
+    fetchImpl,
+    env: { PEXELS_API_KEY: 'offline-fixture-key' },
+    storePath: join(root, 'stock-providers.json'),
+  };
+  const { downloadStockAssetToLibrary, searchStockAssets } = stockProviders;
+  const download = vi
+    .spyOn(stockProviders, 'downloadStockAssetToLibrary')
+    .mockImplementation((input) => downloadStockAssetToLibrary(input, fetchOptions));
+  vi.spyOn(stockProviders, 'searchStockAssets').mockImplementation((input) =>
+    searchStockAssets(input, fetchOptions),
+  );
+  vi.stubEnv('JOY_MEDIA_ASSET_LIBRARY', join(root, 'library'));
+
+  function readHead() {
+    const reader = new SqliteProjectHeadStore(sqlitePath);
+    try {
+      return reader.readHead(projectId)!;
+    } finally {
+      reader.close();
+    }
+  }
+
+  return {
+    root,
+    sqlitePath,
+    projectId,
+    revision,
+    bundle,
+    readHead,
+    download,
+    fetchImpl,
+    edit: {
+      projectId,
+      expectedRevision: revision,
+      idempotencyKey: 'place-stock',
+      operation: {
+        kind: 'stock.importAndPlace',
+        stockId: STOCK_ID,
+        trackId: 'track-0',
+        startUs: 1_000_000,
+        durationUs: 2_000_000,
+      },
+    },
+  };
+}
+
+async function callTools(
+  root: string,
+  ...calls: ReadonlyArray<readonly [name: string, args: object]>
+) {
+  const s = session(root);
+  s.input.end(
+    frame(initialize) +
+      frame(initialized) +
+      calls
+        .map(([name, args], index) =>
+          frame({
+            jsonrpc: '2.0',
+            id: index + 2,
+            method: 'tools/call',
+            params: { name, arguments: args },
+          }),
+        )
+        .join(''),
+  );
+  await s.done;
+  const replies = s.responses();
+  return calls.map((_, index) => {
+    const reply = replies.find((response) => response.id === index + 2);
+    return reply.error ?? JSON.parse(reply.result.content[0].text);
+  });
+}
+
+describe('MCP stock discovery and placement', () => {
+  it('validates stock and project discovery as separate schema branches before provider access', async () => {
+    const f = stockFixture();
+    const stockProps = [
+      { query: 'landscape' },
+      { mediaKind: 'image' },
+      { provider: 'pexels' },
+      { page: 1 },
+    ];
+    const [stock, project, ...invalid] = await callTools(
+      f.root,
+      [
+        'joy_targets_discover',
+        { kind: 'stock', query: 'landscape', mediaKind: 'image', provider: 'pexels' },
+      ],
+      ['joy_targets_discover', { kind: 'tracks', projectId: f.projectId, offset: 0 }],
+      ['joy_targets_discover', { kind: 'stock', query: 'landscape', offset: 0 }],
+      ['joy_targets_discover', { kind: 'stock' }],
+      ...stockProps.map(
+        (props) =>
+          ['joy_targets_discover', { kind: 'tracks', projectId: f.projectId, ...props }] as const,
+      ),
+    );
+    for (const result of invalid) {
+      expect(result).toMatchObject({ code: -32602, data: { code: 'MCP_INVALID_ARGUMENTS' } });
+    }
+    expect(stock).toMatchObject({ ok: true, kind: 'stock', items: [{ id: STOCK_ID }] });
+    expect(project).toMatchObject({ ok: true, kind: 'tracks' });
+    expect(f.fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects invalid stock edit arguments before accessing the provider', async () => {
+    const f = stockFixture();
+    const [invalidDuration, invalidId, missingStockId] = await callTools(
+      f.root,
+      ['joy_edit', { ...f.edit, operation: { ...f.edit.operation, durationUs: 0 } }],
+      ['joy_edit', { ...f.edit, operation: { ...f.edit.operation, stockId: 'invalid' } }],
+      ['joy_edit', { ...f.edit, operation: { kind: 'stock.importAndPlace' } }],
+    );
+    for (const invalid of [invalidDuration, missingStockId, invalidId]) {
+      expect(invalid).toMatchObject({
+        code: -32602,
+        data: { code: 'OPERATION_VALIDATION_FAILED' },
+      });
+    }
+    expect(f.download).not.toHaveBeenCalled();
+    expect(f.readHead().revision).toBe(f.revision);
+  });
+
+  it('stages the original, places one clip, and persists the receipt for replay and conflicts', async () => {
+    const f = stockFixture();
+    const [receipt] = await callTools(f.root, ['joy_edit', f.edit]);
+    expect(receipt).toMatchObject({
+      ok: true,
+      projectId: f.projectId,
+      previousRevision: f.revision,
+      operationKind: 'stock.importAndPlace',
+      assetId: expect.stringMatching(/^joylib-[a-f0-9]{64}$/),
+      clipId: expect.any(String),
+      trackId: 'track-0',
+      replayed: false,
+    });
+    expect(receipt.revision).not.toBe(f.revision);
+    expect(readFileSync(join(f.root, 'media', 'originals', `${receipt.sourceSha256}.bin`))).toEqual(
+      STOCK_JPEG,
+    );
+    const db = new DatabaseSync(f.sqlitePath, { readOnly: true });
+    try {
+      const row = db
+        .prepare(
+          "SELECT receipt_json FROM mcp_operation_receipts WHERE tool_name = 'joy_edit' AND idempotency_key = ?",
+        )
+        .get(f.edit.idempotencyKey);
+      const { ok, ...persisted } = receipt;
+      expect(JSON.parse(String(row?.receipt_json))).toEqual(persisted);
+      expect(db.prepare('SELECT asset_id FROM local_assets').all()).toEqual([
+        { asset_id: receipt.assetId },
+      ]);
+    } finally {
+      db.close();
+    }
+    const [replay, conflict, stale] = await callTools(
+      f.root,
+      ['joy_edit', f.edit],
+      ['joy_edit', { ...f.edit, operation: { ...f.edit.operation, startUs: 3_000_000 } }],
+      ['joy_edit', { ...f.edit, idempotencyKey: 'stale-place-stock' }],
+    );
+    expect(replay).toEqual({ ...receipt, replayed: true });
+    expect(conflict).toMatchObject({ ok: false, code: 'IDEMPOTENCY_CONFLICT' });
+    expect(stale).toMatchObject({
+      ok: false,
+      code: 'REVISION_CONFLICT',
+      expectedRevision: f.revision,
+      actualRevision: receipt.revision,
+    });
+    expect(f.download).toHaveBeenCalledTimes(1);
+    const head = f.readHead();
+    expect(head.revision).toBe(receipt.revision);
+    expect(head.bundle.visual.assets[receipt.assetId]).toMatchObject({
+      id: receipt.assetId,
+      sha256: receipt.sourceSha256,
+    });
+    expect(head.bundle.timeline.compositions.root?.tracks[0]?.clips).toEqual([
+      expect.objectContaining({ id: receipt.clipId, startUs: 1_000_000, durationUs: 2_000_000 }),
+    ]);
+  });
+
+  it.each(['media', 'originals'])(
+    'rejects a linked %s directory during project staging',
+    async (leaf) => {
+      const f = stockFixture();
+      const outside = makeTempDir();
+      const media = join(f.root, 'media');
+      if (leaf === 'originals') mkdirSync(media);
+      symlinkSync(outside, leaf === 'media' ? media : join(media, 'originals'), 'junction');
+      const [result] = await callTools(f.root, ['joy_edit', f.edit]);
+      expect(result).toEqual({
+        ok: false,
+        code: 'OPERATION_VALIDATION_FAILED',
+        message: 'Failed to stage verified stock asset into project storage.',
+        reasonCode: 'ASSET_UNSAFE_SOURCE',
+      });
+      expect(readdirSync(outside)).toEqual([]);
+      expect(f.readHead().revision).toBe(f.revision);
+    },
+  );
+
+  it('rejects placement if a competing edit advances the revision while downloading', async () => {
+    const f = stockFixture();
+    const download = f.download.getMockImplementation()!;
+    let competingRevision: string | undefined;
+    f.download.mockImplementationOnce(async (input) => {
+      const downloaded = await download(input);
+      const store = new SqliteProjectHeadStore(f.sqlitePath);
+      try {
+        competingRevision = store.commit({
+          projectId: f.projectId,
+          expectedRevision: f.revision,
+          requestKey: 'competing-edit',
+          policyDigest: 'fixture',
+          operationDigest: 'retitle',
+          bundle: { ...f.bundle, visual: { ...f.bundle.visual, title: 'Updated fixture' } },
+        }).resultingRevision;
+      } finally {
+        store.close();
+      }
+      return downloaded;
+    });
+
+    const [result] = await callTools(f.root, ['joy_edit', f.edit]);
+    expect(competingRevision).toEqual(expect.any(String));
+    expect(result).toMatchObject({
+      ok: false,
+      code: 'REVISION_CONFLICT',
+      expectedRevision: f.revision,
+      actualRevision: competingRevision,
+    });
+    expect(f.readHead().revision).toBe(competingRevision);
+    expect(f.readHead().bundle.timeline).toEqual(f.bundle.timeline);
+  });
+
+  it.each(['identical', 'conflicting'])(
+    'resolves %s stock placements that both reach staging for the same key',
+    async (kind) => {
+      const f = stockFixture();
+      const legacy = new DatabaseSync(f.sqlitePath);
+      try {
+        legacy.exec(`CREATE TABLE local_assets (
+          asset_id TEXT PRIMARY KEY, kind TEXT NOT NULL, display_name TEXT NOT NULL,
+          sha256 TEXT NOT NULL, bytes INTEGER NOT NULL, stored_path TEXT, created_at TEXT NOT NULL
+        )`);
+      } finally {
+        legacy.close();
+      }
+      const stage = stockProjectImport.stageStockAssetInSqliteStorage;
+      let stagedCount = 0;
+      let release!: () => void;
+      const bothStaged = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      vi.spyOn(stockProjectImport, 'stageStockAssetInSqliteStorage').mockImplementation(
+        async (...args) => {
+          const staged = await stage(...args);
+          if (++stagedCount === 2) release();
+          await bothStaged;
+          return staged;
+        },
+      );
+      const other =
+        kind === 'identical'
+          ? f.edit
+          : { ...f.edit, operation: { ...f.edit.operation, startUs: 3_000_000 } };
+
+      const replies = (
+        await Promise.all([
+          callTools(f.root, ['joy_edit', f.edit]),
+          callTools(f.root, ['joy_edit', other]),
+        ])
+      ).flat();
+      expect(stagedCount).toBe(2);
+      const committed = replies.find((reply) => reply.ok && !reply.replayed);
+      expect(committed).toMatchObject({ ok: true, replayed: false });
+      const contender = replies.find((reply) => reply !== committed);
+      if (kind === 'identical') {
+        expect(contender).toEqual({ ...committed, replayed: true });
+      } else {
+        expect(contender).toMatchObject({ ok: false, code: 'IDEMPOTENCY_CONFLICT' });
+      }
+      expect(f.readHead().bundle.timeline.compositions.root?.tracks[0]?.clips).toHaveLength(1);
+    },
+  );
+
+  it('uses a fixed public message for unknown download errors', async () => {
+    const f = stockFixture();
+    f.download.mockRejectedValueOnce(new Error("EACCES: mkdir '/data/private/stock library'"));
+    const [result] = await callTools(f.root, ['joy_edit', f.edit]);
+    expect(result).toEqual({
+      ok: false,
+      code: 'OPERATION_VALIDATION_FAILED',
+      message: 'Stock asset download failed.',
+    });
+    expect(f.readHead().revision).toBe(f.revision);
+  });
+
+  it('uses the same fixed download error in CLI stock pull', async () => {
+    const f = stockFixture();
+    f.download.mockRejectedValueOnce(new Error("EACCES: mkdir '/data/private/stock library'"));
+    const emit = vi.fn<(value: unknown) => void>();
+    const exit = await withStructuredCliOutput({ emit, diagnostics: false }, () =>
+      handleStockCommand(['pull', STOCK_ID], { json: true } as CliFlags),
+    );
+    expect(exit).toBe(1);
+    expect(emit).toHaveBeenCalledExactlyOnceWith({
+      type: 'error',
+      code: 'STOCK_DOWNLOAD_FAILED',
+      message: 'Stock asset download failed.',
+    });
+  });
+
+  it('returns the persisted undo receipt when an identical request wins after the replay precheck', async () => {
+    const f = stockFixture();
+    const [edit] = await callTools(f.root, ['joy_edit', f.edit]);
+    const input = {
+      projectId: f.projectId,
+      expectedRevision: edit.revision,
+      idempotencyKey: 'undo-stock',
+    };
+    const competingAdapter = createNodeJoyMcpAdapter({
+      sqlitePath: f.sqlitePath,
+      allowedProjectRoots: [join(f.root, 'projects')],
+      allowedOutputRoots: [join(f.root, 'outputs')],
+    });
+    let winner: ReturnType<typeof competingAdapter.undoEdit> | undefined;
+    const commit = SqliteProjectHeadStore.prototype.commitWithUndo;
+    vi.spyOn(SqliteProjectHeadStore.prototype, 'commitWithUndo').mockImplementationOnce(function (
+      this: SqliteProjectHeadStore,
+      ...args: Parameters<typeof commit>
+    ) {
+      // The competing adapter commits synchronously on its own connection before returning its promise.
+      winner = competingAdapter.undoEdit(input);
+      return commit.apply(this, args);
+    });
+
+    const [concurrentReplay, duplicate, conflict] = await callTools(
+      f.root,
+      ['joy_undo', input],
+      ['joy_undo', input],
+      ['joy_undo', { ...input, expectedRevision: f.revision }],
+    );
+    const persisted = await winner;
+    expect(persisted).toMatchObject({ replayed: false, restoredRevision: f.revision });
+    expect(concurrentReplay).toEqual({ ...persisted, ok: true, replayed: true });
+    expect(duplicate).toEqual(concurrentReplay);
+    expect(conflict).toMatchObject({ ok: false, code: 'IDEMPOTENCY_CONFLICT' });
+    expect(f.readHead().revision).toBe(concurrentReplay.revision);
+    expect(f.readHead().bundle.timeline).toEqual(f.bundle.timeline);
   });
 });

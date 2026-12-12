@@ -65,6 +65,7 @@ import type { IpcRequest } from '../ipc.js';
 import {
   isApprovedProjectHeadChannel,
   isJoyCodeSessionChannel,
+  isStockChannel,
   PAIRED_TITLE_CHANNEL,
   SAVED_FOLDER_ORIGINAL_CHANNEL,
 } from '../ipc.js';
@@ -88,6 +89,7 @@ import { registerShutdownHooks } from './shutdown.js';
 import { resolveDesktopPaths } from '../store/paths.js';
 import { LocalDatabase } from '../store/local-database.js';
 import { SqliteProjectFolderCatalog } from '@joy-media/project-persistence/desktop';
+import { fetchStockPreviewByToken } from '@joy-media/project-persistence/stock-providers';
 import { desktopProjectFoldersDirectory } from '../store/project-folder-location.js';
 import {
   startProjectFolderWorker,
@@ -261,6 +263,15 @@ protocol.registerSchemesAsPrivileged([
       secure: true,
       supportFetchAPI: true,
       corsEnabled: true,
+      stream: true,
+    },
+  },
+  {
+    scheme: 'joy-stock-preview',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
       stream: true,
     },
   },
@@ -794,6 +805,11 @@ if (invalidManagedProfile) {
     )
       return { ok: false, error: 'Blocked IPC request' };
     if (
+      isStockChannel(request?.channel ?? '') &&
+      (shuttingDown || !isProfileSettingsMainFrame(event, mainWindow))
+    )
+      return { ok: false, error: 'Blocked IPC request' };
+    if (
       (request?.channel === 'desktop.media.project.folder.create' ||
         request?.channel === 'desktop.media.project.folder.close' ||
         request?.channel === 'desktop.media.project.folder.preview' ||
@@ -831,7 +847,8 @@ if (invalidManagedProfile) {
       request?.channel === 'desktop.media.project.folder.import-replacement' ||
       (!isDev &&
         typeof request?.channel === 'string' &&
-        (request.channel.startsWith('desktop.media.project.head.') ||
+        (isStockChannel(request.channel) ||
+          request.channel.startsWith('desktop.media.project.head.') ||
           request.channel.startsWith('desktop.media.project.import.')));
     if (senderOrigin === undefined || !isAllowedEditorOrigin(senderOrigin, packagedScopedChannel)) {
       console.error(`[joy-desktop] refused IPC from ${senderOrigin ?? 'an unreadable frame'}`);
@@ -1073,6 +1090,87 @@ if (invalidManagedProfile) {
         return new Response('Server Error', {
           status: 500,
           headers: { 'Access-Control-Allow-Origin': '*' },
+        });
+      }
+    });
+
+    protocol.handle('joy-stock-preview', async (request) => {
+      const previewCsp = "default-src 'none'; sandbox";
+      if (request.method === 'OPTIONS') {
+        return new Response(null, {
+          status: 204,
+          headers: {
+            'access-control-allow-origin': '*',
+            'access-control-allow-methods': 'GET, HEAD, OPTIONS',
+            'access-control-allow-headers': 'Range',
+            'content-security-policy': previewCsp,
+          },
+        });
+      }
+      if (request.method !== 'GET' && request.method !== 'HEAD') {
+        return new Response('Method Not Allowed', {
+          status: 405,
+          headers: { 'content-security-policy': previewCsp },
+        });
+      }
+      let tokenMatch: RegExpExecArray | null = null;
+      try {
+        const pathname = new URL(request.url).pathname;
+        tokenMatch = /^\/([0-9a-f-]{36})$/i.exec(pathname);
+      } catch {
+        tokenMatch = null;
+      }
+      if (tokenMatch === null) {
+        return new Response('Forbidden', {
+          status: 403,
+          headers: { 'content-security-policy': previewCsp },
+        });
+      }
+      try {
+        const preview = await fetchStockPreviewByToken(tokenMatch[1]!);
+        const total = preview.body.byteLength;
+        const headers = new Headers();
+        headers.set('content-type', preview.contentType);
+        headers.set('accept-ranges', 'bytes');
+        headers.set('cache-control', 'private, max-age=600');
+        headers.set('content-security-policy', previewCsp);
+        headers.set('access-control-allow-origin', '*');
+
+        const rangeHeader = request.headers.get('range');
+        const rangeMatch =
+          rangeHeader !== null ? /^bytes=(\d+)-(\d*)$/i.exec(rangeHeader.trim()) : null;
+        if (rangeMatch !== null && total > 0) {
+          const start = Number(rangeMatch[1]);
+          const end = rangeMatch[2] ? Math.min(total - 1, Number(rangeMatch[2])) : total - 1;
+          if (
+            !Number.isSafeInteger(start) ||
+            !Number.isSafeInteger(end) ||
+            start > end ||
+            start >= total
+          ) {
+            headers.set('content-range', `bytes */${total}`);
+            return new Response(null, { status: 416, headers });
+          }
+          const slice = preview.body.subarray(start, end + 1);
+          headers.set('content-length', String(slice.byteLength));
+          headers.set('content-range', `bytes ${start}-${end}/${total}`);
+          return new Response(request.method === 'HEAD' ? null : new Uint8Array(slice), {
+            status: 206,
+            headers,
+          });
+        }
+
+        headers.set('content-length', String(total));
+        return new Response(request.method === 'HEAD' ? null : new Uint8Array(preview.body), {
+          status: 200,
+          headers,
+        });
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : '';
+        const status = /unknown or expired/i.test(msg) ? 403 : 502;
+        return new Response(status === 403 ? 'Forbidden' : 'Upstream Preview Failed', {
+          status,
+          headers: { 'content-security-policy': previewCsp },
         });
       }
     });

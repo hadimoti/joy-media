@@ -72,6 +72,7 @@ export interface LibraryPlacementSurfaceGuard {
 
 export interface LibraryPlacementFence {
   readonly destination: LibraryPlacementDestination;
+  readonly rootPlayheadUs?: number;
   readonly isCurrent: () => boolean;
   readonly signal?: AbortSignal;
 }
@@ -1071,6 +1072,7 @@ export function createLibraryFolderPlacementController(
     const presetAtCapture = host.getWorkspacePreset();
     const modeAtCapture = host.getViewMode();
     const bridgeAtCapture = host.getDesktopBridge();
+    const capturedRootPlayheadUs = host.getRootPlayheadUs();
     const isCurrent = () =>
       surfaceGuard?.signal?.aborted !== true &&
       (surfaceGuard?.isCurrent?.() ?? true) &&
@@ -1087,6 +1089,7 @@ export function createLibraryFolderPlacementController(
       ) !== undefined;
     return {
       destination,
+      rootPlayheadUs: capturedRootPlayheadUs,
       isCurrent,
       ...(surfaceGuard?.signal === undefined ? {} : { signal: surfaceGuard.signal }),
     };
@@ -1110,7 +1113,10 @@ export function createLibraryFolderPlacementController(
       );
     }
     const composition = view.composition;
-    const localPlayheadUs = timelineViewLocalTime(view, host.getRootPlayheadUs());
+    const localPlayheadUs = timelineViewLocalTime(
+      view,
+      fence.rootPlayheadUs ?? host.getRootPlayheadUs(),
+    );
     const locked = new Set(
       composition.tracks
         .filter((track) => track.locked === true || host.isTrackLocked(track.id))
@@ -2339,6 +2345,9 @@ export function createLibraryFolderPlacementController(
 
     const itemFence: LibraryPlacementFence = {
       destination: baseFence.destination,
+      ...(baseFence.rootPlayheadUs === undefined
+        ? {}
+        : { rootPlayheadUs: baseFence.rootPlayheadUs }),
       signal: controller.signal,
       isCurrent: () => !controller.signal.aborted && baseFence.isCurrent(),
     };

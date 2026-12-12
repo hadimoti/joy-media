@@ -6,9 +6,15 @@ import {
   type JoyEditorOperationDomain,
   type JoyEditorOperationModelInputSchema,
   type JoyEditorOperationSurface,
+  type JoyMcpOperationDefinition,
   type OperationAccess,
 } from './editor-operation-definition.js';
-import { JOY_CODE_PLAN_LIMITS, type JoyCodeOperationKind } from './joy-code-plan.js';
+import {
+  JOY_CODE_PLAN_LIMITS,
+  type JoyCodeOperationKind,
+  type JoyMcpOnlyOperationKind,
+  type JoyMcpOperationKind,
+} from './joy-code-plan.js';
 import type { JsonSchema } from './types.js';
 
 /**
@@ -25,6 +31,7 @@ export type {
   JoyEditorOperationPolicy,
   JoyEditorOperationPreview,
   JoyEditorOperationSurface,
+  JoyMcpOperationDefinition,
   OperationAccess,
   OperationEvidence,
 } from './editor-operation-definition.js';
@@ -34,8 +41,8 @@ export type JoyEditorOperationAccess = OperationAccess;
 /** @deprecated Use CoverageStatus. */
 export type JoyEditorOperationStatus = CoverageStatus;
 
-type DefinitionSeed = readonly [
-  JoyCodeOperationKind,
+type DefinitionSeed<K extends JoyMcpOperationKind = JoyCodeOperationKind> = readonly [
+  K,
   JoyEditorOperationDomain,
   JoyEditorOperationSurface,
   string,
@@ -162,8 +169,19 @@ const OPERATION_EVIDENCE: Readonly<
   },
 };
 
+const MCP_ONLY_OPERATION_EVIDENCE: Readonly<
+  Record<JoyMcpOnlyOperationKind, JoyEditorOperationDefinition['evidence']>
+> = {
+  'stock.importAndPlace': {
+    id: 'joy-mcp.stock-import-and-place',
+    status: 'verified',
+    source: 'apps/cli/src/mcp/stdio-mcp-host.ts',
+    tests: ['apps/cli/src/mcp-stdio.test.ts'],
+  },
+};
+
 function createOperationInputSchema(
-  kind: JoyCodeOperationKind,
+  kind: JoyMcpOperationKind,
   operationProperties: Readonly<Record<string, JsonSchema>>,
   operationRequired: readonly string[],
 ): JoyEditorOperationModelInputSchema {
@@ -474,6 +492,19 @@ const OPERATION_INPUT_SCHEMAS = {
   ),
 } satisfies Readonly<Record<JoyCodeOperationKind, JoyEditorOperationModelInputSchema>>;
 
+const MCP_ONLY_OPERATION_INPUT_SCHEMAS = {
+  'stock.importAndPlace': createOperationInputSchema(
+    'stock.importAndPlace',
+    {
+      stockId: { type: 'string', minLength: 1, maxLength: 256 },
+      trackId: { type: 'string', minLength: 1, maxLength: 256 },
+      startUs: { type: 'integer', minimum: 0 },
+      durationUs: { type: 'integer', minimum: 1 },
+    },
+    ['stockId'],
+  ),
+} satisfies Readonly<Record<JoyMcpOnlyOperationKind, JoyEditorOperationModelInputSchema>>;
+
 const seeds = [
   [
     'timeline.trimClip',
@@ -622,44 +653,83 @@ const seeds = [
   ],
 ] satisfies readonly DefinitionSeed[];
 
-const definitions: readonly JoyEditorOperationDefinition[] = seeds.map(
-  ([kind, domain, surface, description, requiredFields, outputRefs]) => ({
+const mcpOnlySeeds = [
+  [
+    'stock.importAndPlace',
+    'assets',
+    'asset-library',
+    'Download a stock media asset from a configured provider into the local library, import it into the project, and place a clip onto the timeline in one CAS-fenced commit.',
+    ['stockId'],
+    ['assetId', 'clipId'],
+  ],
+] satisfies readonly DefinitionSeed<JoyMcpOnlyOperationKind>[];
+
+function buildOperationDefinitions<K extends JoyMcpOperationKind>(
+  rows: readonly DefinitionSeed<K>[],
+  evidenceMap: Readonly<Record<K, JoyEditorOperationDefinition['evidence']>>,
+  schemaMap: Readonly<Record<K, JoyEditorOperationModelInputSchema>>,
+): readonly (Omit<JoyEditorOperationDefinition, 'kind'> & { readonly kind: K })[] {
+  return rows.map(([kind, domain, surface, description, requiredFields, outputRefs]) => ({
     kind,
     domain,
     surface,
     access: 'reversible-edit' as const,
     description,
     requiredFields,
-    modelInputSchema: OPERATION_INPUT_SCHEMAS[kind],
+    modelInputSchema: schemaMap[kind],
     outputRefs,
-    evidence: OPERATION_EVIDENCE[kind],
+    evidence: evidenceMap[kind],
     contextSelectors: ['project.timeline', 'project.assets', 'project.visual-document'],
     targetResolver: 'joy-code-operation-references',
     prepareAdapter: 'joy-code-compound-compiler',
     preview: 'compound-draft' as const,
     policy: 'approval-required' as const,
     postconditions: ['canonical compiler accepts the operation', 'approved draft remains undoable'],
-  }),
+  }));
+}
+
+const definitions: readonly JoyEditorOperationDefinition[] = buildOperationDefinitions(
+  seeds,
+  OPERATION_EVIDENCE,
+  OPERATION_INPUT_SCHEMAS,
 );
 
-assertJoyEditorOperationDefinitions(definitions);
+const mcpOnlyDefinitions: readonly JoyMcpOperationDefinition[] = buildOperationDefinitions(
+  mcpOnlySeeds,
+  MCP_ONLY_OPERATION_EVIDENCE,
+  MCP_ONLY_OPERATION_INPUT_SCHEMAS,
+);
+
+const mcpDefinitions: readonly JoyMcpOperationDefinition[] = [
+  ...definitions,
+  ...mcpOnlyDefinitions,
+];
+
+assertJoyEditorOperationDefinitions(mcpDefinitions);
 
 export const JOY_EDITOR_OPERATION_DEFINITIONS = definitions;
+export const JOY_MCP_ONLY_OPERATION_DEFINITIONS = mcpOnlyDefinitions;
+export const JOY_MCP_OPERATION_DEFINITIONS = mcpDefinitions;
 
-/** Pure, model-facing projection: only source- and test-backed operations. */
+/** Pure, model-facing projection: only source- and test-backed JoyCode proposal operations. */
 export function listModelVisibleJoyEditorOperationDefinitions(
-  definitions: readonly JoyEditorOperationDefinition[] = JOY_EDITOR_OPERATION_DEFINITIONS,
+  defs: readonly JoyEditorOperationDefinition[] = JOY_EDITOR_OPERATION_DEFINITIONS,
 ): readonly JoyEditorOperationDefinition[] {
-  return definitions.filter((definition) => canAdvertiseOperation(definition.evidence));
+  return defs.filter((definition) => canAdvertiseOperation(definition.evidence));
+}
+
+/** Pure MCP-facing projection: only source- and test-backed MCP executable operations. */
+export function listModelVisibleJoyMcpOperationDefinitions(
+  defs: readonly JoyMcpOperationDefinition[] = JOY_MCP_OPERATION_DEFINITIONS,
+): readonly JoyMcpOperationDefinition[] {
+  return defs.filter((definition) => canAdvertiseOperation(definition.evidence));
 }
 
 /** Pure model-facing operation-kind projection, ordered as its definitions. */
 export function listModelVisibleJoyCodeOperationKinds(
-  definitions: readonly JoyEditorOperationDefinition[] = JOY_EDITOR_OPERATION_DEFINITIONS,
+  defs: readonly JoyEditorOperationDefinition[] = JOY_EDITOR_OPERATION_DEFINITIONS,
 ): readonly JoyCodeOperationKind[] {
-  return listModelVisibleJoyEditorOperationDefinitions(definitions).map(
-    (definition) => definition.kind,
-  );
+  return listModelVisibleJoyEditorOperationDefinitions(defs).map((definition) => definition.kind);
 }
 
 /**
@@ -668,9 +738,9 @@ export function listModelVisibleJoyCodeOperationKinds(
  * a schema that no longer corresponds to an advertised operation.
  */
 export function createModelVisibleJoyCodeProposalParameters(
-  definitions: readonly JoyEditorOperationDefinition[] = JOY_EDITOR_OPERATION_DEFINITIONS,
+  defs: readonly JoyEditorOperationDefinition[] = JOY_EDITOR_OPERATION_DEFINITIONS,
 ): JsonSchema | undefined {
-  const visibleDefinitions = listModelVisibleJoyEditorOperationDefinitions(definitions);
+  const visibleDefinitions = listModelVisibleJoyEditorOperationDefinitions(defs);
   // A JSON Schema `oneOf: []` is invalid. Withhold proposal parameters when
   // no verified operations are visible so hosts can omit the mutation tool.
   if (visibleDefinitions.length === 0) return undefined;
@@ -695,6 +765,10 @@ export function getJoyEditorOperationDefinition(
   kind: string,
 ): JoyEditorOperationDefinition | undefined {
   return definitions.find((definition) => definition.kind === kind);
+}
+
+export function getJoyMcpOperationDefinition(kind: string): JoyMcpOperationDefinition | undefined {
+  return mcpDefinitions.find((definition) => definition.kind === kind);
 }
 
 export function listJoyEditorOperations(options?: {

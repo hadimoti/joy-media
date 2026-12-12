@@ -1,10 +1,15 @@
-import { createJoyEditorOperationDescriptor } from './editor-operation-descriptor.js';
-import type { JoyEditorOperationDefinition } from './editor-operation-definition.js';
 import {
-  JOY_EDITOR_OPERATION_DEFINITIONS,
+  collectMicrosecondFields,
+  createJoyEditorOperationDescriptor,
+} from './editor-operation-descriptor.js';
+import type { JoyMcpOperationDefinition } from './editor-operation-definition.js';
+import {
+  JOY_MCP_ONLY_OPERATION_DEFINITIONS,
+  JOY_MCP_OPERATION_DEFINITIONS,
   listJoyEditorOperations,
+  listModelVisibleJoyMcpOperationDefinitions,
 } from './editor-operation-registry.js';
-import type { JoyCodePlanOperationV1 } from './joy-code-plan.js';
+import type { JoyMcpOperation } from './joy-code-plan.js';
 import type { JsonSchema } from './types.js';
 
 export const JOY_MCP_SUPPORTED_PROTOCOL_VERSIONS = ['2024-11-05', '2025-03-26'] as const;
@@ -34,7 +39,8 @@ export const JOY_MCP_ERROR_CODES = {
 
 export type JoyMcpErrorCode = (typeof JOY_MCP_ERROR_CODES)[keyof typeof JOY_MCP_ERROR_CODES];
 export type JoyMcpTargetKind =
-  'all' | 'clips' | 'tracks' | 'markers' | 'captions' | 'scenes' | 'objects';
+  'all' | 'clips' | 'tracks' | 'markers' | 'captions' | 'scenes' | 'objects' | 'assets' | 'stock';
+export type JoyMcpStockProviderId = 'pexels' | 'pixabay' | 'unsplash' | 'coverr';
 export type JoyMcpRenderPreset =
   'png' | 'rgba' | 'mp4' | 'prores' | 'headless-png' | 'headless-mp4' | 'workprint' | 'master';
 export type JoyMcpRenderFormat = 'png' | 'rgba' | 'mp4' | 'prores';
@@ -167,10 +173,37 @@ export interface JoyMcpProjectInspection extends JoyMcpProjectSnapshot {
   }[];
 }
 
-export interface JoyMcpTargetsDiscoveryResult {
+export interface JoyMcpStockProviderStatus {
+  readonly id: JoyMcpStockProviderId;
+  readonly label: string;
+  readonly supports: readonly ('image' | 'video')[];
+  readonly configured: boolean;
+  readonly source: 'stored' | 'env' | 'none';
+  readonly docsUrl: string;
+}
+
+export interface JoyMcpStockAssetItem {
+  readonly id: string;
+  readonly provider: JoyMcpStockProviderId;
+  readonly providerAssetId: string;
+  readonly kind: 'image' | 'video';
+  readonly title: string;
+  readonly author: string;
+  readonly authorUrl?: string;
+  readonly sourceUrl?: string;
+  readonly thumbnailToken?: string;
+  readonly previewToken?: string;
+  readonly width: number;
+  readonly height: number;
+  readonly durationSec?: number;
+  readonly mimeType: string;
+  readonly tags: readonly string[];
+}
+
+export interface JoyMcpProjectTargetsDiscoveryResult {
   readonly projectId: string;
   readonly revision: string;
-  readonly kind: JoyMcpTargetKind;
+  readonly kind: Exclude<JoyMcpTargetKind, 'stock'>;
   readonly offset: number;
   readonly limit: number;
   readonly tracks: readonly {
@@ -217,8 +250,29 @@ export interface JoyMcpTargetsDiscoveryResult {
       readonly kind: string;
     }[];
   }[];
+  readonly assets?: readonly {
+    readonly id: string;
+    readonly kind: string;
+    readonly displayName: string;
+  }[];
   readonly nextOffset?: number;
 }
+
+export interface JoyMcpStockTargetsDiscoveryResult {
+  readonly kind: 'stock';
+  readonly query: string;
+  readonly mediaKind: 'all' | 'image' | 'video';
+  readonly page: number;
+  readonly items: readonly JoyMcpStockAssetItem[];
+  readonly configuredProviders: readonly JoyMcpStockProviderId[];
+  readonly providerErrors: readonly {
+    readonly provider: JoyMcpStockProviderId;
+    readonly message: string;
+  }[];
+}
+
+export type JoyMcpTargetsDiscoveryResult =
+  JoyMcpProjectTargetsDiscoveryResult | JoyMcpStockTargetsDiscoveryResult;
 
 export interface JoyMcpEditReceipt {
   readonly projectId: string;
@@ -227,11 +281,19 @@ export interface JoyMcpEditReceipt {
   readonly receiptId: string;
   readonly operationKind: string;
   readonly replayed: boolean;
+  readonly assetId?: string;
   readonly sceneId?: string;
   readonly clipId?: string;
   readonly objectId?: string;
   readonly trackId?: string;
   readonly sourceSha256?: string;
+  readonly attributionTracked?: boolean;
+  readonly attribution?: {
+    readonly provider: JoyMcpStockProviderId;
+    readonly author: string;
+    readonly authorUrl?: string;
+    readonly sourceUrl?: string;
+  };
   readonly mode?: 'imported' | 'generated' | 'preset-fallback';
   readonly substitutedPreset?: string | null;
   readonly fallbackReason?: string | null;
@@ -311,6 +373,8 @@ export interface JoyMcpHostAdapter {
   readonly allowedOutputRoots: readonly string[];
   readonly getGeometrySidecarCapability?: () =>
     Promise<JoyMcpGeometrySidecarCapability> | JoyMcpGeometrySidecarCapability;
+  readonly getStockProvidersStatus?: () =>
+    Promise<readonly JoyMcpStockProviderStatus[]> | readonly JoyMcpStockProviderStatus[];
   readonly resolveConfinedPath?: (
     rawPath: string,
     rootKind: 'project' | 'output',
@@ -322,13 +386,17 @@ export interface JoyMcpHostAdapter {
       readonly kind: JoyMcpTargetKind;
       readonly offset: number;
       readonly limit: number;
+      readonly query?: string;
+      readonly mediaKind?: 'all' | 'image' | 'video';
+      readonly provider?: 'all' | JoyMcpStockProviderId;
+      readonly page?: number;
     },
   ) => Promise<JoyMcpTargetsDiscoveryResult>;
   readonly applyEdit: (input: {
     readonly projectId: string;
     readonly expectedRevision: string;
     readonly idempotencyKey: string;
-    readonly operation: JoyCodePlanOperationV1;
+    readonly operation: JoyMcpOperation;
   }) => Promise<JoyMcpEditReceipt>;
   readonly undoEdit: (input: {
     readonly projectId: string;
@@ -367,7 +435,7 @@ export interface JoyMcpToolDefinition {
     readonly readOnlyHint: boolean;
     readonly destructiveHint: boolean;
     readonly idempotentHint?: boolean;
-    readonly openWorldHint: false;
+    readonly openWorldHint: boolean;
   };
 }
 
@@ -764,7 +832,7 @@ function validateAgainstJsonSchema(
 export function validateJoyMcpOperation(
   rawOperation: unknown,
   defaultOperationId = 'mcp-op',
-): JoyCodePlanOperationV1 {
+): JoyMcpOperation {
   assertSafeJsonStructure(rawOperation);
   assertNoInjectionStrings(rawOperation, false);
   if (!isPlainRecord(rawOperation) || typeof rawOperation.kind !== 'string') {
@@ -775,8 +843,9 @@ export function validateJoyMcpOperation(
       -32602,
     );
   }
-  const definition: JoyEditorOperationDefinition | undefined =
-    JOY_EDITOR_OPERATION_DEFINITIONS.find((entry) => entry.kind === rawOperation.kind);
+  const definition: JoyMcpOperationDefinition | undefined = JOY_MCP_OPERATION_DEFINITIONS.find(
+    (entry) => entry.kind === rawOperation.kind,
+  );
   if (definition === undefined || definition.evidence.status !== 'verified') {
     throw new JoyMcpError(
       JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
@@ -1002,7 +1071,75 @@ export function validateJoyMcpOperation(
       }
     }
   }
-  return candidate as unknown as JoyCodePlanOperationV1;
+  if (candidate.kind === 'stock.importAndPlace') {
+    const stockId = typeof candidate.stockId === 'string' ? candidate.stockId.trim() : '';
+    const stockParts = stockId.split(':');
+    const [stockProvider, stockKind, stockAssetId] = stockParts;
+    if (
+      stockParts.length !== 3 ||
+      (stockProvider !== 'pexels' &&
+        stockProvider !== 'pixabay' &&
+        stockProvider !== 'unsplash' &&
+        stockProvider !== 'coverr') ||
+      (stockKind !== 'image' && stockKind !== 'video') ||
+      !stockAssetId ||
+      !/^[A-Za-z0-9_-]{1,128}$/u.test(stockAssetId)
+    ) {
+      throw new JoyMcpError(
+        JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+        'stock.importAndPlace requires stockId in "<pexels|pixabay|unsplash|coverr>:<image|video>:<id>" format.',
+        'protocol',
+        -32602,
+      );
+    }
+    if (candidate.trackId !== undefined && !isSafeId(candidate.trackId)) {
+      throw new JoyMcpError(
+        JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+        'trackId must be a valid timeline track identifier.',
+        'protocol',
+        -32602,
+      );
+    }
+    if (
+      candidate.startUs !== undefined &&
+      (typeof candidate.startUs !== 'number' ||
+        !Number.isSafeInteger(candidate.startUs) ||
+        candidate.startUs < 0)
+    ) {
+      throw new JoyMcpError(
+        JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+        'startUs must be a bounded non-negative safe integer.',
+        'protocol',
+        -32602,
+      );
+    }
+    if (
+      candidate.durationUs !== undefined &&
+      (typeof candidate.durationUs !== 'number' ||
+        !Number.isSafeInteger(candidate.durationUs) ||
+        candidate.durationUs <= 0)
+    ) {
+      throw new JoyMcpError(
+        JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+        'durationUs must be a bounded positive safe integer.',
+        'protocol',
+        -32602,
+      );
+    }
+    if (
+      typeof candidate.startUs === 'number' &&
+      typeof candidate.durationUs === 'number' &&
+      !Number.isSafeInteger(candidate.startUs + candidate.durationUs)
+    ) {
+      throw new JoyMcpError(
+        JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+        'startUs + durationUs exceeds safe integer range.',
+        'protocol',
+        -32602,
+      );
+    }
+  }
+  return candidate as unknown as JoyMcpOperation;
 }
 
 const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:[-+][0-9A-Za-z.-]+)?$/u;
@@ -1077,20 +1214,51 @@ const TOOL_DEFINITIONS: readonly JoyMcpToolDefinition[] = [
   {
     name: 'joy_targets_discover',
     description:
-      'Discover addressable timeline clips, tracks, visual objects, markers, captions, and 3D scene nodes for typed edits.',
+      'Discover addressable timeline clips, tracks, visual objects, markers, captions, 3D scene nodes, project assets, or online stock media (kind="stock").',
     inputSchema: {
       type: 'object',
-      properties: {
-        projectId: { type: 'string', minLength: 1, maxLength: 256 },
-        projectPath: { type: 'string', minLength: 1, maxLength: 4096 },
-        kind: { enum: ['all', 'clips', 'tracks', 'markers', 'captions', 'scenes', 'objects'] },
-        offset: { type: 'integer', minimum: 0 },
-        limit: { type: 'integer', minimum: 1, maximum: 100 },
-      },
-      oneOf: [{ required: ['projectId'] }, { required: ['projectPath'] }],
-      additionalProperties: false,
+      oneOf: [
+        {
+          type: 'object',
+          properties: {
+            kind: { const: 'stock' },
+            query: { type: 'string', minLength: 1, maxLength: 256 },
+            mediaKind: { enum: ['all', 'image', 'video'] },
+            provider: { enum: ['all', 'pexels', 'pixabay', 'unsplash', 'coverr'] },
+            limit: { type: 'integer', minimum: 1, maximum: 100 },
+            page: { type: 'integer', minimum: 1 },
+            projectId: { type: 'string', minLength: 1, maxLength: 256 },
+            projectPath: { type: 'string', minLength: 1, maxLength: 4096 },
+          },
+          required: ['kind', 'query'],
+          additionalProperties: false,
+        },
+        {
+          type: 'object',
+          properties: {
+            projectId: { type: 'string', minLength: 1, maxLength: 256 },
+            projectPath: { type: 'string', minLength: 1, maxLength: 4096 },
+            kind: {
+              enum: [
+                'all',
+                'clips',
+                'tracks',
+                'markers',
+                'captions',
+                'scenes',
+                'objects',
+                'assets',
+              ],
+            },
+            offset: { type: 'integer', minimum: 0 },
+            limit: { type: 'integer', minimum: 1, maximum: 100 },
+          },
+          oneOf: [{ required: ['projectId'] }, { required: ['projectPath'] }],
+          additionalProperties: false,
+        },
+      ],
     },
-    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
   },
   {
     name: 'joy_edit',
@@ -1115,7 +1283,7 @@ const TOOL_DEFINITIONS: readonly JoyMcpToolDefinition[] = [
       readOnlyHint: false,
       destructiveHint: false,
       idempotentHint: true,
-      openWorldHint: false,
+      openWorldHint: true,
     },
   },
   {
@@ -1469,6 +1637,9 @@ export function createJoyMcpServer(adapter: JoyMcpHostAdapter): JoyMcpServer {
         const geometry = adapter.getGeometrySidecarCapability
           ? await adapter.getGeometrySidecarCapability()
           : DEFAULT_UNAVAILABLE_GEOMETRY_CAPABILITY;
+        const stockProviders = adapter.getStockProvidersStatus
+          ? await adapter.getStockProvidersStatus()
+          : [];
         return {
           ok: true,
           joyVersion: adapter.hostVersion,
@@ -1490,15 +1661,29 @@ export function createJoyMcpServer(adapter: JoyMcpHostAdapter): JoyMcpServer {
           sidecars: {
             geometry,
           },
-          operations: descriptor.operations.map((op) => ({
-            id: op.id,
-            domain: op.domain,
-            description: op.description,
-            access: op.access,
-            argumentSchema: op.argumentSchema,
-            units: op.units,
-            mcpSupported: true,
-          })),
+          stockProviders,
+          operations: [
+            ...descriptor.operations.map((op) => ({
+              id: op.id,
+              domain: op.domain,
+              description: op.description,
+              access: op.access,
+              argumentSchema: op.argumentSchema,
+              units: op.units,
+              mcpSupported: true,
+            })),
+            ...listModelVisibleJoyMcpOperationDefinitions(JOY_MCP_ONLY_OPERATION_DEFINITIONS).map(
+              (op) => ({
+                id: op.kind,
+                domain: op.domain,
+                description: op.description,
+                access: op.access,
+                argumentSchema: op.modelInputSchema,
+                units: collectMicrosecondFields(op.modelInputSchema),
+                mcpSupported: true,
+              }),
+            ),
+          ].sort((left, right) => left.id.localeCompare(right.id)),
         };
       }
       case 'joy_project_open': {
@@ -1512,10 +1697,62 @@ export function createJoyMcpServer(adapter: JoyMcpHostAdapter): JoyMcpServer {
         return { ok: true, ...inspection };
       }
       case 'joy_targets_discover': {
-        const query = await resolveQuery(args);
         const kind = (args.kind as JoyMcpTargetKind | undefined) ?? 'all';
         const offset = (args.offset as number | undefined) ?? 0;
-        const limit = (args.limit as number | undefined) ?? 50;
+        const limit = (args.limit as number | undefined) ?? (kind === 'stock' ? 12 : 50);
+        if (kind === 'stock') {
+          const searchText = typeof args.query === 'string' ? args.query.trim() : '';
+          if (searchText.length === 0) {
+            throw new JoyMcpError(
+              JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
+              'joy_targets_discover with kind="stock" requires a non-empty query.',
+              'protocol',
+              -32602,
+            );
+          }
+          const query =
+            args.projectId !== undefined || args.projectPath !== undefined
+              ? await resolveQuery(args)
+              : {};
+          const mediaKind = (args.mediaKind as 'all' | 'image' | 'video' | undefined) ?? 'all';
+          const provider = (args.provider as 'all' | JoyMcpStockProviderId | undefined) ?? 'all';
+          const page = (args.page as number | undefined) ?? 1;
+          const targets = await adapter.discoverTargets({
+            ...query,
+            kind,
+            offset: 0,
+            limit: Math.min(48, limit),
+            query: searchText,
+            mediaKind,
+            provider,
+            page,
+          });
+          return { ok: true, ...targets };
+        }
+        if (
+          args.query !== undefined ||
+          args.mediaKind !== undefined ||
+          args.provider !== undefined ||
+          args.page !== undefined
+        ) {
+          throw new JoyMcpError(
+            JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
+            'query, mediaKind, provider, and page are only valid when kind="stock".',
+            'protocol',
+            -32602,
+          );
+        }
+        const hasProjectId = args.projectId !== undefined;
+        const hasProjectPath = args.projectPath !== undefined;
+        if (hasProjectId === hasProjectPath) {
+          throw new JoyMcpError(
+            JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
+            'joy_targets_discover requires exactly one of projectId or projectPath unless kind="stock".',
+            'protocol',
+            -32602,
+          );
+        }
+        const query = await resolveQuery(args);
         const targets = await adapter.discoverTargets({ ...query, kind, offset, limit });
         return { ok: true, ...targets };
       }

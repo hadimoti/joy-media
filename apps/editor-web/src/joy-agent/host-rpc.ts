@@ -11,6 +11,8 @@ export const HOST_RPC_PROTOCOL_VERSION = 1 as const;
 export const HOST_RPC_MAX_PAYLOAD_BYTES = 65_536;
 export const HOST_RPC_DEFAULT_DEADLINE_MS = 15_000;
 export const HOST_RPC_MAX_DEADLINE_MS = 30_000;
+// Metadata resolution, attribution callback, 45-second media download, and local catalog staging.
+export const HOST_RPC_STOCK_IMPORT_DEADLINE_MS = 75_000;
 
 export type HostRpcJsonScalar = null | boolean | number | string;
 export type HostRpcJson =
@@ -389,6 +391,7 @@ function parseRequest(
   value: unknown,
   maxPayloadBytes: number,
   maxDeadlineMs: number,
+  stockImportMaxDeadlineMs: number,
 ): HostRpcRequestMessage {
   if (
     !isPlainRecord(value) ||
@@ -412,7 +415,11 @@ function parseRequest(
     !isSafeId(value.runId) ||
     !safeInteger(value.runEpoch, 1, Number.MAX_SAFE_INTEGER) ||
     !isSafeId(value.method) ||
-    !safeInteger(value.deadlineMs, 1, maxDeadlineMs)
+    !safeInteger(
+      value.deadlineMs,
+      1,
+      value.method === 'stock_import' ? stockImportMaxDeadlineMs : maxDeadlineMs,
+    )
   ) {
     throw new HostRpcError(createDiagnostic('JOY_AGENT_RPC_INVALID_REQUEST'));
   }
@@ -584,6 +591,7 @@ export function createHostRpcHost(options: HostRpcHostOptions): HostRpcHost {
     HOST_RPC_MAX_DEADLINE_MS,
     HOST_RPC_MAX_DEADLINE_MS,
   );
+  const stockImportMaxDeadlineMs = options.maxDeadlineMs ?? HOST_RPC_STOCK_IMPORT_DEADLINE_MS;
   const now = options.now ?? Date.now;
   const schedule = options.setTimeout ?? ((callback, delayMs) => setTimeout(callback, delayMs));
   const cancelTimer = options.clearTimeout ?? ((timer) => clearTimeout(timer));
@@ -809,7 +817,7 @@ export function createHostRpcHost(options: HostRpcHostOptions): HostRpcHost {
       }
       if (message.type !== 'host-rpc-request') return false;
       try {
-        runRequest(parseRequest(message, maxPayloadBytes, maxDeadlineMs));
+        runRequest(parseRequest(message, maxPayloadBytes, maxDeadlineMs, stockImportMaxDeadlineMs));
         return true;
       } catch (error) {
         const routing = routingForMalformedRequest(message);
@@ -864,6 +872,7 @@ export function createHostRpcClient(options: HostRpcClientOptions): HostRpcClien
     HOST_RPC_MAX_DEADLINE_MS,
     HOST_RPC_MAX_DEADLINE_MS,
   );
+  const stockImportMaxDeadlineMs = options.maxDeadlineMs ?? HOST_RPC_STOCK_IMPORT_DEADLINE_MS;
   const defaultDeadlineMs =
     options.defaultDeadlineMs === undefined
       ? Math.min(HOST_RPC_DEFAULT_DEADLINE_MS, maxDeadlineMs)
@@ -947,7 +956,11 @@ export function createHostRpcClient(options: HostRpcClientOptions): HostRpcClien
         throw new HostRpcError(
           createDiagnostic('JOY_AGENT_RPC_INVALID_REQUEST', { field: 'method' }),
         );
-      const deadlineMs = normaliseLimit(callOptions.deadlineMs, defaultDeadlineMs, maxDeadlineMs);
+      const deadlineMs = normaliseLimit(
+        callOptions.deadlineMs,
+        defaultDeadlineMs,
+        method === 'stock_import' ? stockImportMaxDeadlineMs : maxDeadlineMs,
+      );
       const safeArgs = cloneBoundedJson(args, maxPayloadBytes, 'JOY_AGENT_RPC_ARGUMENT_TOO_LARGE');
       const requestId = options.requestIdFactory?.() ?? `host-rpc-${++fallbackRequestSequence}`;
       if (!isSafeId(requestId) || pending.has(requestId))

@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {
   isAllowedIpcRequest,
@@ -71,6 +72,24 @@ import {
   isJoyCodeProjectSessionContract,
   validateJoyCodeProjectSessionRecord,
 } from '@joy-media/project-persistence';
+import {
+  STOCK_CREDENTIAL_STORAGE_ERROR,
+  STOCK_LIBRARY_STORAGE_ERROR,
+} from '@joy-media/project-persistence/stock-errors';
+import {
+  downloadStockAssetToLibrary,
+  isStockProviderId,
+  listStockProvidersStatus,
+  removeStockProviderKey,
+  sanitizePublicAttributionUrl,
+  searchStockAssets,
+  setStockProviderKey,
+  testStockProviderKey,
+  toPublicStockAssetItem,
+  toSafeStockErrorMessage,
+  type StockProviderId,
+  type StockSearchKind,
+} from '@joy-media/project-persistence/stock-providers';
 import {
   clearElectronSecretRevocation,
   recordElectronSecretRevocation,
@@ -182,6 +201,7 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
   const newId = deps.newId ?? (() => crypto.randomUUID());
   const agentRequests = deps.agentRequests ?? new AgentRequestRegistry();
   const providerSpeechRequests = new Map<string, AbortController>();
+  const activeStockDownloads = new Map<string, AbortController>();
 
   /** The kind of drive a folder is on, asked for gently: a failure means "unknown",
    * never a broken settings dialog. */
@@ -1150,6 +1170,144 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
           ok: false,
           error: err instanceof Error ? err.message : 'Failed to read asset catalog',
         };
+      }
+    },
+    'desktop.stock.list-providers': (payload): IpcResult => {
+      if (!isEmptyStockPayload(payload)) {
+        return { ok: false, error: 'Invalid stock provider list request.' };
+      }
+      try {
+        return { ok: true, data: listStockProvidersStatus() };
+      } catch (err: unknown) {
+        return {
+          ok: false,
+          error: toSafeStockErrorMessage(err, STOCK_CREDENTIAL_STORAGE_ERROR),
+        };
+      }
+    },
+    'desktop.stock.set-key': async (payload): Promise<IpcResult> => {
+      const req = asStockSetKeyPayload(payload);
+      if (req === undefined) return { ok: false, error: 'Invalid stock API key request.' };
+      try {
+        return { ok: true, data: await setStockProviderKey(req.provider, req.apiKey) };
+      } catch (err: unknown) {
+        return {
+          ok: false,
+          error: toSafeStockErrorMessage(err, STOCK_CREDENTIAL_STORAGE_ERROR),
+        };
+      }
+    },
+    'desktop.stock.remove-key': async (payload): Promise<IpcResult> => {
+      const provider = asStockProviderPayload(payload);
+      if (provider === undefined) return { ok: false, error: 'Invalid stock provider request.' };
+      try {
+        return { ok: true, data: await removeStockProviderKey(provider) };
+      } catch (err: unknown) {
+        return {
+          ok: false,
+          error: toSafeStockErrorMessage(err, STOCK_CREDENTIAL_STORAGE_ERROR),
+        };
+      }
+    },
+    'desktop.stock.test-key': async (payload): Promise<IpcResult> => {
+      const req = asStockTestKeyPayload(payload);
+      if (req === undefined) return { ok: false, error: 'Invalid stock key test request.' };
+      try {
+        const result = await testStockProviderKey(
+          req.provider,
+          req.apiKey === undefined ? undefined : { overrideKey: req.apiKey },
+        );
+        return { ok: true, data: result };
+      } catch (err: unknown) {
+        return {
+          ok: false,
+          error: toSafeStockErrorMessage(err, 'Failed to verify stock API key.'),
+        };
+      }
+    },
+    'desktop.stock.search': async (payload): Promise<IpcResult> => {
+      const req = asStockSearchPayload(payload);
+      if (req === undefined) return { ok: false, error: 'Invalid stock search request.' };
+      try {
+        const res = await searchStockAssets(req);
+        return {
+          ok: true,
+          data: {
+            ...res,
+            items: res.items.map((item) => toPublicStockAssetItem(item)),
+          },
+        };
+      } catch (err: unknown) {
+        return {
+          ok: false,
+          error: toSafeStockErrorMessage(err, 'Stock media search failed.'),
+        };
+      }
+    },
+    'desktop.stock.download': async (payload): Promise<IpcResult> => {
+      const req = asStockDownloadPayload(payload);
+      if (req === undefined) return { ok: false, error: 'Invalid stock download request.' };
+      if (req.requestId !== undefined && activeStockDownloads.has(req.requestId)) {
+        return { ok: false, error: 'Duplicate stock download request.' };
+      }
+      const controller = new AbortController();
+      if (req.requestId !== undefined) {
+        activeStockDownloads.set(req.requestId, controller);
+      }
+      try {
+        const configuredDir = deps.localDatabase.getAssetLibraryDirectory().trim();
+        const libraryDirectory = configuredDir || path.join(os.homedir(), 'joy-media-assets');
+        const downloaded = await downloadStockAssetToLibrary(
+          { stockId: req.stockId, libraryDirectory },
+          { signal: controller.signal },
+        );
+        if (controller.signal.aborted) {
+          return { ok: false, error: 'Stock request was canceled.' };
+        }
+        deps.assetLibraryWitnesses?.invalidate();
+        const { absolutePath: _omitPath, ...safeDownload } = downloaded;
+        return { ok: true, data: safeDownload };
+      } catch (err: unknown) {
+        return {
+          ok: false,
+          error: toSafeStockErrorMessage(err, STOCK_LIBRARY_STORAGE_ERROR),
+        };
+      } finally {
+        if (req.requestId !== undefined && activeStockDownloads.get(req.requestId) === controller) {
+          activeStockDownloads.delete(req.requestId);
+        }
+      }
+    },
+    'desktop.stock.cancel-download': (payload): IpcResult => {
+      const requestId = asStockCancelDownloadPayload(payload);
+      if (requestId === undefined) {
+        return { ok: false, error: 'Invalid stock download cancel request.' };
+      }
+      const controller = activeStockDownloads.get(requestId);
+      if (controller === undefined) {
+        return { ok: true, data: { cancelled: false } };
+      }
+      activeStockDownloads.delete(requestId);
+      controller.abort();
+      return { ok: true, data: { cancelled: true } };
+    },
+    'desktop.stock.open-attribution': async (payload): Promise<IpcResult> => {
+      const req = asStockOpenAttributionPayload(payload);
+      if (req === undefined) {
+        return { ok: false, error: 'Invalid stock attribution link request.' };
+      }
+      const safeUrl = sanitizePublicAttributionUrl(req.provider, req.url);
+      if (safeUrl === undefined) {
+        return { ok: false, error: 'Disallowed stock attribution link.' };
+      }
+      if (deps.openExternal === undefined) {
+        return { ok: false, error: 'Opening external links is unavailable.' };
+      }
+      try {
+        await deps.openExternal(safeUrl);
+        return { ok: true, data: { opened: true } };
+      } catch {
+        return { ok: false, error: 'Could not open stock attribution link.' };
       }
     },
   };
@@ -2203,6 +2361,182 @@ function mediaChannelTable(
   return Object.fromEntries(
     MEDIA_CHANNELS.map((channel) => [channel, handlers?.[channel] ?? refused]),
   ) as Record<MediaChannel, IpcHandler>;
+}
+
+function asPlainObject(value: unknown): Record<string, unknown> | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  return value as Record<string, unknown>;
+}
+
+function hasOnlyAllowedKeys(rec: Record<string, unknown>, allowedKeys: readonly string[]): boolean {
+  return Object.keys(rec).every((key) => allowedKeys.includes(key));
+}
+
+function isEmptyStockPayload(value: unknown): boolean {
+  if (value === undefined) return true;
+  const rec = asPlainObject(value);
+  return rec !== undefined && Object.keys(rec).length === 0;
+}
+
+function asStockProviderPayload(value: unknown): StockProviderId | undefined {
+  const rec = asPlainObject(value);
+  if (
+    rec === undefined ||
+    !hasOnlyAllowedKeys(rec, ['provider']) ||
+    typeof rec['provider'] !== 'string'
+  ) {
+    return undefined;
+  }
+  return isStockProviderId(rec['provider']) ? rec['provider'] : undefined;
+}
+
+function asStockSetKeyPayload(
+  value: unknown,
+): { readonly provider: StockProviderId; readonly apiKey: string } | undefined {
+  const rec = asPlainObject(value);
+  if (rec === undefined || !hasOnlyAllowedKeys(rec, ['provider', 'apiKey'])) return undefined;
+  const rawProvider = rec['provider'];
+  const rawKey = rec['apiKey'];
+  if (
+    typeof rawProvider !== 'string' ||
+    !isStockProviderId(rawProvider) ||
+    typeof rawKey !== 'string' ||
+    rawKey.trim().length === 0 ||
+    rawKey.length > 512 ||
+    /[\r\n\0]/.test(rawKey)
+  ) {
+    return undefined;
+  }
+  return { provider: rawProvider, apiKey: rawKey.trim() };
+}
+
+function asStockTestKeyPayload(
+  value: unknown,
+): { readonly provider: StockProviderId; readonly apiKey?: string } | undefined {
+  const rec = asPlainObject(value);
+  if (rec === undefined || !hasOnlyAllowedKeys(rec, ['provider', 'apiKey'])) return undefined;
+  const rawProvider = rec['provider'];
+  if (typeof rawProvider !== 'string' || !isStockProviderId(rawProvider)) return undefined;
+  const rawKey = rec['apiKey'];
+  if (rawKey === undefined) return { provider: rawProvider };
+  if (
+    typeof rawKey !== 'string' ||
+    rawKey.trim().length === 0 ||
+    rawKey.length > 512 ||
+    /[\r\n\0]/.test(rawKey)
+  ) {
+    return undefined;
+  }
+  return { provider: rawProvider, apiKey: rawKey.trim() };
+}
+
+function asStockSearchPayload(value: unknown):
+  | {
+      readonly query: string;
+      readonly kind?: StockSearchKind;
+      readonly provider?: 'all' | StockProviderId;
+      readonly limit?: number;
+      readonly page?: number;
+    }
+  | undefined {
+  const rec = asPlainObject(value);
+  if (
+    rec === undefined ||
+    !hasOnlyAllowedKeys(rec, ['query', 'kind', 'provider', 'limit', 'page']) ||
+    typeof rec['query'] !== 'string'
+  ) {
+    return undefined;
+  }
+  const query = rec['query'].trim();
+  if (query.length === 0 || query.length > 200) return undefined;
+  const rawKind = rec['kind'];
+  if (rawKind !== undefined && rawKind !== 'all' && rawKind !== 'image' && rawKind !== 'video') {
+    return undefined;
+  }
+  const rawProvider = rec['provider'];
+  if (
+    rawProvider !== undefined &&
+    rawProvider !== 'all' &&
+    (typeof rawProvider !== 'string' || !isStockProviderId(rawProvider))
+  ) {
+    return undefined;
+  }
+  const rawLimit = rec['limit'];
+  if (
+    rawLimit !== undefined &&
+    (typeof rawLimit !== 'number' ||
+      !Number.isSafeInteger(rawLimit) ||
+      rawLimit < 1 ||
+      rawLimit > 30)
+  ) {
+    return undefined;
+  }
+  const rawPage = rec['page'];
+  if (
+    rawPage !== undefined &&
+    (typeof rawPage !== 'number' || !Number.isSafeInteger(rawPage) || rawPage < 1 || rawPage > 20)
+  ) {
+    return undefined;
+  }
+  return {
+    query,
+    ...(rawKind === undefined ? {} : { kind: rawKind }),
+    ...(rawProvider === undefined ? {} : { provider: rawProvider as 'all' | StockProviderId }),
+    ...(rawLimit === undefined ? {} : { limit: rawLimit }),
+    ...(rawPage === undefined ? {} : { page: rawPage }),
+  };
+}
+
+function asStockDownloadPayload(
+  value: unknown,
+): { readonly stockId: string; readonly requestId?: string } | undefined {
+  const rec = asPlainObject(value);
+  if (
+    rec === undefined ||
+    !hasOnlyAllowedKeys(rec, ['stockId', 'requestId']) ||
+    typeof rec['stockId'] !== 'string'
+  ) {
+    return undefined;
+  }
+  const stockId = rec['stockId'].trim();
+  const match = /^([a-z]+):(image|video):([A-Za-z0-9_-]{1,128})$/.exec(stockId);
+  if (match === null || !isStockProviderId(match[1]!)) return undefined;
+  const rawRequestId = rec['requestId'];
+  if (rawRequestId !== undefined) {
+    if (typeof rawRequestId !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(rawRequestId)) {
+      return undefined;
+    }
+    return { stockId, requestId: rawRequestId };
+  }
+  return { stockId };
+}
+
+function asStockCancelDownloadPayload(value: unknown): string | undefined {
+  const rec = asPlainObject(value);
+  if (rec === undefined || !hasOnlyAllowedKeys(rec, ['requestId'])) return undefined;
+  const requestId = rec['requestId'];
+  return typeof requestId === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(requestId)
+    ? requestId
+    : undefined;
+}
+
+function asStockOpenAttributionPayload(
+  value: unknown,
+): { readonly provider: StockProviderId; readonly url: string } | undefined {
+  const rec = asPlainObject(value);
+  if (rec === undefined || !hasOnlyAllowedKeys(rec, ['provider', 'url'])) return undefined;
+  const provider = rec['provider'];
+  const url = rec['url'];
+  if (
+    typeof provider !== 'string' ||
+    !isStockProviderId(provider) ||
+    typeof url !== 'string' ||
+    url.trim().length === 0 ||
+    url.length > 2048
+  ) {
+    return undefined;
+  }
+  return { provider, url: url.trim() };
 }
 
 export type { WorkerStatus };

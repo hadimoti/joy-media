@@ -53,6 +53,14 @@ export const IPC_CHANNELS = [
   'desktop.asset-library.reset-directory',
   'desktop.asset-library.remove-entry',
   'desktop.asset-library.open-directory',
+  'desktop.stock.list-providers',
+  'desktop.stock.set-key',
+  'desktop.stock.remove-key',
+  'desktop.stock.test-key',
+  'desktop.stock.search',
+  'desktop.stock.download',
+  'desktop.stock.cancel-download',
+  'desktop.stock.open-attribution',
   'desktop.media.asset.register',
   'desktop.media.asset.store-speech-reference',
   'desktop.media.asset.remove-internal',
@@ -147,5 +155,18 @@ export function isApprovedProjectHeadChannel(channel: string): boolean {
     channel === 'desktop.media.project.head.commit-approved' ||
     channel === 'desktop.media.project.head.retire-approved' ||
     channel === 'desktop.media.project.head.receipt'
+  );
+}
+
+export function isStockChannel(channel: string): boolean {
+  return (
+    channel === 'desktop.stock.list-providers' ||
+    channel === 'desktop.stock.set-key' ||
+    channel === 'desktop.stock.remove-key' ||
+    channel === 'desktop.stock.test-key' ||
+    channel === 'desktop.stock.search' ||
+    channel === 'desktop.stock.download' ||
+    channel === 'desktop.stock.cancel-download' ||
+    channel === 'desktop.stock.open-attribution'
   );
 }

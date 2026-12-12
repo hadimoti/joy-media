@@ -22,6 +22,14 @@
     "./desktop": {
       "types": "./dist/desktop.d.ts",
       "default": "./dist/desktop.js"
+    },
+    "./stock-providers": {
+      "types": "./dist/stock-providers.d.ts",
+      "default": "./dist/stock-providers.js"
+    },
+    "./stock-errors": {
+      "types": "./dist/stock-errors.d.ts",
+      "default": "./dist/stock-errors.js"
     }
   },
   "scripts": {

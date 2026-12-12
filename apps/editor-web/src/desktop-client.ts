@@ -605,3 +605,187 @@ export async function readDesktopLibraryOriginal(
   if (actual !== asset.sha256) throw fail();
   return new File([copy], asset.displayName, { type: asset.descriptor.mimeType });
 }
+
+export type StockProviderId = 'pexels' | 'pixabay' | 'unsplash' | 'coverr';
+export type StockMediaKind = 'image' | 'video';
+export type StockSearchKind = 'all' | StockMediaKind;
+
+export interface DesktopStockProviderStatus {
+  readonly id: StockProviderId;
+  readonly label: string;
+  readonly supports: readonly StockMediaKind[];
+  readonly configured: boolean;
+  readonly source: 'stored' | 'env' | 'none';
+  readonly docsUrl: string;
+}
+
+export interface DesktopStockAssetItem {
+  readonly id: string;
+  readonly provider: StockProviderId;
+  readonly providerAssetId: string;
+  readonly kind: StockMediaKind;
+  readonly title: string;
+  readonly author: string;
+  readonly authorUrl?: string | undefined;
+  readonly sourceUrl?: string | undefined;
+  readonly thumbnailToken: string;
+  readonly previewToken: string;
+  readonly width: number;
+  readonly height: number;
+  readonly durationSec?: number | undefined;
+  readonly mimeType: string;
+  readonly tags: readonly string[];
+}
+
+export interface DesktopStockProviderError {
+  readonly provider: StockProviderId;
+  readonly message: string;
+}
+
+export interface DesktopStockSearchResult {
+  readonly query: string;
+  readonly kind: StockSearchKind;
+  readonly page: number;
+  readonly items: readonly DesktopStockAssetItem[];
+  readonly configuredProviders: readonly StockProviderId[];
+  readonly providerErrors: readonly DesktopStockProviderError[];
+}
+
+export interface DesktopStockDownloadResult {
+  readonly stockId: string;
+  readonly provider: StockProviderId;
+  readonly assetId: string;
+  readonly sha256: string;
+  readonly bytes: number;
+  readonly kind: StockMediaKind;
+  readonly displayName: string;
+  readonly mimeType: string;
+  readonly relativePath: string;
+  readonly width: number;
+  readonly height: number;
+  readonly durationUs?: number | undefined;
+  readonly alreadyInLibrary: boolean;
+  readonly attributionTracked?: boolean | undefined;
+  readonly attribution: {
+    readonly provider: StockProviderId;
+    readonly author: string;
+    readonly authorUrl?: string | undefined;
+    readonly sourceUrl?: string | undefined;
+  };
+}
+
+export const DESKTOP_STOCK_PROVIDERS: readonly {
+  readonly id: StockProviderId;
+  readonly label: string;
+  readonly supports: readonly StockMediaKind[];
+  readonly homeUrl: string;
+}[] = [
+  {
+    id: 'pexels',
+    label: 'Pexels',
+    supports: ['image', 'video'],
+    homeUrl: 'https://www.pexels.com',
+  },
+  {
+    id: 'pixabay',
+    label: 'Pixabay',
+    supports: ['image', 'video'],
+    homeUrl: 'https://pixabay.com',
+  },
+  { id: 'unsplash', label: 'Unsplash', supports: ['image'], homeUrl: 'https://unsplash.com' },
+  { id: 'coverr', label: 'Coverr', supports: ['video'], homeUrl: 'https://coverr.co' },
+];
+
+export function hasDesktopStockBridge(): boolean {
+  if (!isDesktopHost()) return false;
+  const channels = window.joyDesktop?.channels;
+  return Array.isArray(channels) && channels.includes('desktop.stock.list-providers');
+}
+
+export function buildStockPreviewUrl(token: string): string {
+  return `joy-stock-preview://media/${encodeURIComponent(token)}`;
+}
+
+export async function listDesktopStockProviders(): Promise<readonly DesktopStockProviderStatus[]> {
+  return (await requireBridge().invoke(
+    'desktop.stock.list-providers',
+  )) as readonly DesktopStockProviderStatus[];
+}
+
+export async function setDesktopStockProviderKey(
+  provider: StockProviderId,
+  apiKey: string,
+): Promise<DesktopStockProviderStatus> {
+  return (await requireBridge().invoke('desktop.stock.set-key', {
+    provider,
+    apiKey,
+  })) as DesktopStockProviderStatus;
+}
+
+export async function removeDesktopStockProviderKey(
+  provider: StockProviderId,
+): Promise<DesktopStockProviderStatus> {
+  return (await requireBridge().invoke('desktop.stock.remove-key', {
+    provider,
+  })) as DesktopStockProviderStatus;
+}
+
+export async function testDesktopStockProviderKey(
+  provider: StockProviderId,
+  apiKey?: string,
+): Promise<{ readonly ok: boolean; readonly provider: StockProviderId; readonly message: string }> {
+  return (await requireBridge().invoke('desktop.stock.test-key', {
+    provider,
+    ...(apiKey === undefined || apiKey.trim().length === 0 ? {} : { apiKey: apiKey.trim() }),
+  })) as { readonly ok: boolean; readonly provider: StockProviderId; readonly message: string };
+}
+
+export async function searchDesktopStockAssets(params: {
+  readonly query: string;
+  readonly kind?: StockSearchKind | undefined;
+  readonly provider?: 'all' | StockProviderId | undefined;
+  readonly limit?: number | undefined;
+  readonly page?: number | undefined;
+}): Promise<DesktopStockSearchResult> {
+  return (await requireBridge().invoke('desktop.stock.search', {
+    query: params.query,
+    ...(params.kind === undefined ? {} : { kind: params.kind }),
+    ...(params.provider === undefined ? {} : { provider: params.provider }),
+    ...(params.limit === undefined ? {} : { limit: params.limit }),
+    ...(params.page === undefined ? {} : { page: params.page }),
+  })) as DesktopStockSearchResult;
+}
+
+export async function downloadDesktopStockAsset(
+  stockId: string,
+  options?: { readonly requestId?: string | undefined },
+): Promise<DesktopStockDownloadResult> {
+  const requestId = options?.requestId?.trim();
+  return (await requireBridge().invoke('desktop.stock.download', {
+    stockId,
+    ...(requestId !== undefined && requestId.length > 0 ? { requestId } : {}),
+  })) as DesktopStockDownloadResult;
+}
+
+export async function cancelDesktopStockDownload(requestId: string): Promise<boolean> {
+  const bridge = requireBridge();
+  if (
+    Array.isArray(bridge.channels) &&
+    !bridge.channels.includes('desktop.stock.cancel-download')
+  ) {
+    return false;
+  }
+  const result = (await bridge.invoke('desktop.stock.cancel-download', { requestId })) as
+    { readonly cancelled?: boolean } | undefined;
+  return result?.cancelled === true;
+}
+
+export async function openDesktopStockAttribution(
+  provider: StockProviderId,
+  url: string,
+): Promise<void> {
+  await requireBridge().invoke('desktop.stock.open-attribution', {
+    provider,
+    url,
+  });
+}

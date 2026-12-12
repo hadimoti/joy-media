@@ -62,6 +62,8 @@ export type JoyAgentToolName =
   | 'propose_scene_3d'
   | 'preview_changes'
   | 'submit_plan'
+  | 'stock_search'
+  | 'stock_import'
   | (string & {});
 
 export interface AgentTargetSnapshot {
@@ -129,6 +131,8 @@ const TOOL_TARGETS: Readonly<Record<string, AgentUiTargetMap>> = {
   propose_scene_3d: { panelId: 'scene3d', sectionId: 'scene' },
   preview_changes: { panelId: 'monitor', sectionId: 'preview' },
   submit_plan: { panelId: 'agent', sectionId: 'composer' },
+  stock_search: { panelId: 'media', sectionId: 'media', kind: 'asset', featureTool: 'media' },
+  stock_import: { panelId: 'media', sectionId: 'media', kind: 'asset', featureTool: 'media' },
 };
 
 const TASK_TARGETS: Readonly<Record<JoyAgentTaskKind, JoyAgentTarget>> = {
@@ -424,6 +428,8 @@ const TOOL_STEP_LABELS: Readonly<Record<string, string>> = {
   propose_scene_3d: 'Staging 3D Scene edits',
   preview_changes: 'Verifying frame in Monitor',
   submit_plan: 'Submitting verified plan in Joy Code',
+  stock_search: 'Searching cloud stock media',
+  stock_import: 'Importing stock asset into project',
 };
 
 export interface ValidatedOperationStep {

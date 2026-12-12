@@ -182,7 +182,10 @@ const COMPOUND_PREVIEW_RESULT_SCHEMA: JsonSchema = {
   ],
 };
 
-function collectMicrosecondFields(schema: JsonSchema, prefix = ''): Record<string, 'microseconds'> {
+export function collectMicrosecondFields(
+  schema: JsonSchema,
+  prefix = '',
+): Record<string, 'microseconds'> {
   const units: Record<string, 'microseconds'> = {};
   const properties = schema.properties;
   if (!isRecord(properties)) return units;

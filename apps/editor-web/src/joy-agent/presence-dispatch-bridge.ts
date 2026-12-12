@@ -140,6 +140,26 @@ export function describeHostRpcPresence(
     };
   }
 
+  if (methodName === 'stock_search') {
+    return {
+      surface: 'media',
+      target: { panelId: 'media', sectionId: 'media' },
+      operationKind: 'tool.stock_search',
+      stepLabel: 'Searching cloud stock media',
+      autoOpenTarget: false,
+    };
+  }
+
+  if (methodName === 'stock_import') {
+    return {
+      surface: 'media',
+      target: { panelId: 'media', sectionId: 'media' },
+      operationKind: 'tool.stock_import',
+      stepLabel: 'Saving stock asset to Asset Library',
+      autoOpenTarget: false,
+    };
+  }
+
   if (
     methodName === 'look_apply' ||
     methodName === 'look_update' ||
