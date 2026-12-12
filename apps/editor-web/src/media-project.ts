@@ -28,30 +28,42 @@ export function projectWithImportedAsset(
   project: JoyProjectV1,
   asset: ImportedMediaAsset,
 ): JoyProjectV1 {
+  const existing = project.assets[asset.id];
+  const hasExplicitDescriptor =
+    asset.descriptor !== undefined &&
+    (asset.descriptor.mimeType !== undefined ||
+      asset.descriptor.durationUs !== undefined ||
+      asset.descriptor.width !== undefined ||
+      asset.descriptor.height !== undefined ||
+      asset.descriptor.animation !== undefined);
   return {
     ...project,
     assets: {
       ...project.assets,
       [asset.id]: {
-        ...project.assets[asset.id],
+        ...existing,
         id: asset.id,
         kind: asset.kind,
         displayName: asset.displayName,
         ...(asset.sha256 === undefined ? {} : { sha256: asset.sha256 }),
         ...(asset.bytes === undefined ? {} : { bytes: asset.bytes }),
-        ...(asset.descriptor === undefined
+        ...(!hasExplicitDescriptor
           ? {}
           : {
               descriptor: {
-                mimeType: asset.descriptor.mimeType ?? 'application/octet-stream',
-                ...(asset.descriptor.durationUs === undefined
+                ...existing?.descriptor,
+                mimeType:
+                  asset.descriptor?.mimeType ??
+                  existing?.descriptor?.mimeType ??
+                  'application/octet-stream',
+                ...(asset.descriptor?.durationUs === undefined
                   ? {}
                   : { durationUs: asset.descriptor.durationUs }),
-                ...(asset.descriptor.width === undefined ? {} : { width: asset.descriptor.width }),
-                ...(asset.descriptor.height === undefined
+                ...(asset.descriptor?.width === undefined ? {} : { width: asset.descriptor.width }),
+                ...(asset.descriptor?.height === undefined
                   ? {}
                   : { height: asset.descriptor.height }),
-                ...(asset.descriptor.animation === undefined
+                ...(asset.descriptor?.animation === undefined
                   ? {}
                   : { animation: asset.descriptor.animation }),
               },

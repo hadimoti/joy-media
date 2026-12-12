@@ -150,6 +150,29 @@ export class SqliteLocalAssetStore {
     return this.get(assetId)?.storedPath;
   }
 
+  hasStoredReference(storedPath: string, excludingAssetId?: string | ReadonlySet<string>): boolean {
+    if (excludingAssetId === undefined) {
+      return (
+        this.db
+          .prepare('SELECT 1 AS found FROM local_assets WHERE stored_path = ? LIMIT 1')
+          .get(storedPath) !== undefined
+      );
+    }
+    if (typeof excludingAssetId === 'string') {
+      return (
+        this.db
+          .prepare(
+            'SELECT 1 AS found FROM local_assets WHERE stored_path = ? AND asset_id != ? LIMIT 1',
+          )
+          .get(storedPath, excludingAssetId) !== undefined
+      );
+    }
+    const rows = this.db
+      .prepare('SELECT asset_id FROM local_assets WHERE stored_path = ?')
+      .all(storedPath) as { readonly asset_id: string }[];
+    return rows.some((row) => !excludingAssetId.has(row.asset_id));
+  }
+
   markStored(assetId: string, storedPath: string): boolean {
     const result = this.db
       .prepare('UPDATE local_assets SET stored_path = ? WHERE asset_id = ?')

@@ -157,6 +157,16 @@ export function toggleWindowFullscreen(win: DesktopWindowPresentation): boolean 
   return fullscreen;
 }
 
+/** Maximizes the main window to the display work area (leaving the OS taskbar visible) before showing it. */
+export function presentMainWindow(
+  win: Pick<DesktopWindowPresentation, 'isFullScreen' | 'isMaximized' | 'maximize'> & {
+    show(): void;
+  },
+): void {
+  if (!win.isFullScreen() && !win.isMaximized()) win.maximize();
+  win.show();
+}
+
 export function buildMainWindowOptions(
   preloadPath: string,
   show: boolean,
@@ -165,7 +175,7 @@ export function buildMainWindowOptions(
   return {
     width: 1440,
     height: 900,
-    fullscreen: true,
+    fullscreen: false,
     show,
     frame: false,
     titleBarStyle: 'hidden' as const,

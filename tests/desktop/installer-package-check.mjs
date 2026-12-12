@@ -37,6 +37,14 @@ function runWindowsPowerShell(args, options = {}) {
 console.log('1. Verifying distribution files in joy-media-win32-x64...');
 const requiredFiles = [
   'joy-media.exe',
+  'host-capabilities.json',
+  'icudtl.dat',
+  'resources.pak',
+  'v8_context_snapshot.bin',
+  'snapshot_blob.bin',
+  'chrome_100_percent.pak',
+  'chrome_200_percent.pak',
+  'ffmpeg.dll',
   // The CLI launchers live in bin\, the folder registered on the user PATH. The install root holds the GUI
   // joy-media.exe, and PowerShell resolves .exe before .cmd in one folder, so a root joy-media.cmd on PATH
   // would be shadowed: "joy-media doctor" would open the app instead of running the CLI.
@@ -47,6 +55,7 @@ const requiredFiles = [
   'Setup-JoyMedia.ps1',
   'install.cmd',
   'uninstall.cmd',
+  'resources/app/package.json',
   'resources/app/worker/joy-worker.exe',
   // The packaged Worker script and the third-party package it imports at start. Without the package
   // the Worker exits at start, and exports wait forever for it.
@@ -54,7 +63,9 @@ const requiredFiles = [
   'resources/app/node_modules/playwright-core/package.json',
   'resources/app/cli/joy-media-bundle.mjs',
   'resources/app/renderer/index.html',
+  'resources/app/renderer/headless-render.html',
   'resources/app/dist/main/electron-entry.js',
+  'resources/app/dist/preload/preload.cjs',
 ];
 
 for (const relPath of requiredFiles) {
@@ -171,50 +182,82 @@ const cleanupBannerIndexes = uninstallLines.flatMap((line, index) =>
 );
 assert.strictEqual(cleanupBannerIndexes.length, 1, 'Uninstaller cleanup boundary must occur once');
 const cleanupBannerIndex = cleanupBannerIndexes[0];
-const integrationStartIndex = uninstallLines.findIndex((line) => line.startsWith('del "%APPDATA%'));
-assert.ok(
-  integrationStartIndex > 0 && integrationStartIndex < cleanupBannerIndex,
-  'Uninstaller host-integration block was not found before file cleanup',
+const integrationStartIndex = uninstallLines.findIndex(
+  (line) => line.trim() === 'rem BEGIN_JOY_HOST_INTEGRATION',
 );
-const safetyPreflightIndex = uninstallLines.findIndex(
-  (line) =>
-    line.startsWith('powershell.exe') &&
-    line.includes('GetPathRoot') &&
-    line.includes('joy-media.exe'),
+const integrationEndIndex = uninstallLines.findIndex(
+  (line) => line.trim() === 'rem END_JOY_HOST_INTEGRATION',
 );
 assert.ok(
-  safetyPreflightIndex > 0 && safetyPreflightIndex < integrationStartIndex,
-  'Install-directory safety preflight must run before host integrations',
+  integrationStartIndex > 0 &&
+    integrationEndIndex > integrationStartIndex &&
+    integrationEndIndex < cleanupBannerIndex,
+  'Uninstaller host-integration payload markers were not found in expected order',
 );
-const pathCleanupCommand = uninstallLines.find((line) =>
-  line.includes("[Environment]::GetEnvironmentVariable('Path', 'User')"),
+
+const decodeChunkedBase64Var = (lines, prefix) => {
+  const re = new RegExp(`^rem ${prefix}:([A-Za-z0-9+/=]+)$`);
+  const chunks = [];
+  for (const line of lines) {
+    const m = re.exec(line.trim());
+    if (m) {
+      chunks.push(m[1]);
+    }
+  }
+  assert.ok(chunks.length > 0, `Missing Base64 chunks for ${prefix}`);
+  return Buffer.from(chunks.join(''), 'base64').toString('utf8');
+};
+
+const decodedCorePs = decodeChunkedBase64Var(uninstallLines, 'JOY_UNINSTALL_CORE_B64');
+const decodedHostPs = decodeChunkedBase64Var(uninstallLines, 'JOY_UNINSTALL_HOST_B64');
+
+const mutexWaitIndex = decodedCorePs.indexOf('$installerMutex.WaitOne(');
+const lockOpenIndex = decodedCorePs.indexOf('[System.IO.FileShare]::None');
+const journalPublishIndex = decodedCorePs.indexOf(
+  '[JoyMedia.UninstallWin32Path]::PublishUninstallJournalAtomically(',
 );
-assert.ok(pathCleanupCommand, 'User PATH cleanup command was not found');
+const fileDeleteLoopIndex = decodedCorePs.indexOf(
+  '[JoyMedia.UninstallWin32Path]::DeleteOwnedRelativeFileSafely(',
+);
+const journalDeleteIndex = decodedCorePs.indexOf('[System.IO.File]::Delete($uninstallJournalPath)');
+const hostInvokeIndex = decodedCorePs.indexOf(
+  '& ([scriptblock]::Create($preloadedHostScriptText))',
+);
+const lockDisposeIndex = decodedCorePs.indexOf('$lockStream.Dispose()');
 assert.ok(
-  pathCleanupCommand.includes('$target = $env:JOY_MEDIA_INSTALL_DIR.TrimEnd') &&
-    pathCleanupCommand.includes('-ine $target') &&
-    !pathCleanupCommand.includes('%INSTALL_DIR%'),
-  'User PATH cleanup must compare the normalized runtime install path without a literal batch variable',
+  decodedCorePs.includes('Local\\JoyMediaInstaller_') &&
+    mutexWaitIndex > 0 &&
+    lockOpenIndex > mutexWaitIndex &&
+    journalPublishIndex > lockOpenIndex &&
+    fileDeleteLoopIndex > journalPublishIndex &&
+    journalDeleteIndex > fileDeleteLoopIndex &&
+    hostInvokeIndex > journalDeleteIndex &&
+    lockDisposeIndex > hostInvokeIndex,
+  'Uninstaller must hold Local\\JoyMediaInstaller_ mutex + .joy-upgrade.lock continuously, publish .joy-uninstall-journal.json before deleting files, and remove host integrations after journal retirement',
 );
-const hostIntegrationBlock = uninstallLines
-  .slice(integrationStartIndex, cleanupBannerIndex)
-  .join('\n');
+
 assert.match(
-  hostIntegrationBlock,
-  /del "%APPDATA%/i,
+  decodedHostPs,
+  /Microsoft\\Windows\\Start Menu\\Programs\\JOY Media\.lnk/i,
   'Start Menu shortcut operation was not found',
 );
+assert.match(decodedHostPs, /JOY Media\.lnk/i, 'Desktop shortcut operation was not found');
 assert.match(
-  hostIntegrationBlock,
-  /del "%USERPROFILE%/i,
-  'Desktop shortcut operation was not found',
+  decodedHostPs,
+  /HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\JoyMedia[\s\S]*InstallLocation[\s\S]*Remove-Item/i,
+  'Gated Apps & Features registry cleanup was not found',
 );
-assert.match(hostIntegrationBlock, /reg\s+delete/i, 'Registry operation was not found');
-assert.match(hostIntegrationBlock, /powershell\.exe/i, 'User PATH operation was not found');
 assert.match(
-  hostIntegrationBlock,
-  /Software\\+Classes\\+joy[\s\S]*JOY_MEDIA_INSTALL_DIR[\s\S]*Remove-Item/i,
+  decodedHostPs,
+  /Software\\Classes\\joy[\s\S]*Test-CommandNamesInstall[\s\S]*Remove-Item/i,
   'The joy:// handler cleanup (only when it names this install) was not found',
+);
+assert.ok(
+  decodedHostPs.includes("[Environment]::GetEnvironmentVariable('Path', 'User')") &&
+    decodedHostPs.includes("$target = $LexicalInstall.TrimEnd('\\', '/')") &&
+    decodedHostPs.includes('-ine $target') &&
+    !decodedHostPs.includes('%INSTALL_DIR%'),
+  'User PATH cleanup must compare the normalized runtime install path without a literal batch variable',
 );
 
 // The test copy preserves the generated file-cleanup logic while removing all
@@ -222,8 +265,9 @@ assert.match(
 const sandboxUninstaller = [
   ...uninstallLines.slice(0, integrationStartIndex),
   'rem Host integration is intentionally disabled by this isolated test.',
-  ...uninstallLines.slice(cleanupBannerIndex),
+  ...uninstallLines.slice(integrationEndIndex + 1),
 ].join('\r\n');
+assert.doesNotMatch(sandboxUninstaller, /^rem JOY_UNINSTALL_HOST_B64:/m);
 assert.doesNotMatch(sandboxUninstaller, /\breg(?:\.exe)?\s+(?:delete|add)\b/i);
 assert.doesNotMatch(sandboxUninstaller, /Environment\]::(?:Get|Set)EnvironmentVariable/i);
 assert.doesNotMatch(sandboxUninstaller, /%APPDATA%|%USERPROFILE%/i);
@@ -234,20 +278,61 @@ try {
   const sandboxAppData = join(uninstallSandboxRoot, 'AppData');
   const sandboxUserProfile = join(uninstallSandboxRoot, 'UserProfile');
   const sandboxInstallDir = join(sandboxLocalAppData, 'Programs', 'JOY Media');
-  mkdirSync(sandboxInstallDir, { recursive: true });
   mkdirSync(sandboxAppData, { recursive: true });
   mkdirSync(sandboxUserProfile, { recursive: true });
-  writeFileSync(join(sandboxInstallDir, 'uninstall.cmd'), sandboxUninstaller, 'utf8');
-  writeFileSync(join(sandboxInstallDir, 'marker.txt'), 'sandbox-only');
-  writeFileSync(join(sandboxInstallDir, 'joy-media.exe'), 'sandbox-only');
+
+  const populateSandboxInstall = (targetDir) => {
+    mkdirSync(join(targetDir, 'resources', 'app', 'dist', 'main'), { recursive: true });
+    writeFileSync(join(targetDir, 'uninstall.cmd'), sandboxUninstaller, 'utf8');
+    writeFileSync(join(targetDir, 'joy-media.exe'), 'sandbox-only', 'utf8');
+    const pkgBody = JSON.stringify({
+      name: '@joy-media/desktop',
+      version: packageVersion,
+      main: 'dist/main/electron-entry.js',
+    });
+    const entryBody = 'export const ENTRY = true;\n';
+    writeFileSync(join(targetDir, 'resources', 'app', 'package.json'), pkgBody, 'utf8');
+    writeFileSync(
+      join(targetDir, 'resources', 'app', 'dist', 'main', 'electron-entry.js'),
+      entryBody,
+      'utf8',
+    );
+    const hcFiles = [
+      'joy-media.exe',
+      'uninstall.cmd',
+      'resources/app/package.json',
+      'resources/app/dist/main/electron-entry.js',
+    ].map((rel) => {
+      const full = join(targetDir, ...rel.split('/'));
+      return {
+        path: rel,
+        bytes: readFileSync(full).byteLength,
+        sha256: fileSha256(full),
+      };
+    });
+    writeFileSync(
+      join(targetDir, 'host-capabilities.json'),
+      `${JSON.stringify(
+        {
+          schema: 'joy-media-host-capabilities/v1',
+          platform: 'windows-x64',
+          productVersion: packageVersion,
+          files: hcFiles,
+        },
+        null,
+        2,
+      )}\n`,
+      'utf8',
+    );
+  };
+
+  populateSandboxInstall(sandboxInstallDir);
 
   const originalPath = process.env.PATH;
-  // Full path: cmd does not search the current folder when NoDefaultCurrentDirectoryInExePath is set.
-  const uninstallResult = spawnSync(
-    'cmd.exe',
-    ['/d', '/c', join(sandboxInstallDir, 'uninstall.cmd')],
-    {
-      cwd: sandboxInstallDir,
+  const runSandboxUninstaller = (targetDir) =>
+    // Full path: cmd does not search the current folder when NoDefaultCurrentDirectoryInExePath is set.
+    spawnSync('cmd.exe', ['/d', '/c', join(targetDir, 'uninstall.cmd')], {
+      cwd: targetDir,
       env: {
         ...process.env,
         LOCALAPPDATA: sandboxLocalAppData,
@@ -259,8 +344,9 @@ try {
       encoding: 'utf8',
       timeout: 30000,
       windowsHide: true,
-    },
-  );
+    });
+
+  const uninstallResult = runSandboxUninstaller(sandboxInstallDir);
   assert.strictEqual(
     uninstallResult.status,
     0,
@@ -279,9 +365,45 @@ try {
       windowsHide: true,
     });
   }
-  assert.ok(removed, 'Temporary install directory was not removed by uninstall.cmd');
+  assert.ok(removed, 'Temporary clean install directory was not removed by uninstall.cmd');
+
+  // Verify scoped uninstall preserves `.joy-upgrade-backup-*` and unrelated user files.
+  const sandboxPreserveDir = join(sandboxLocalAppData, 'Programs', 'JOY Media Custom');
+  populateSandboxInstall(sandboxPreserveDir);
+  mkdirSync(join(sandboxPreserveDir, '.joy-upgrade-backup-prior'), { recursive: true });
+  writeFileSync(
+    join(sandboxPreserveDir, '.joy-upgrade-backup-prior', 'rescued.txt'),
+    'keep-safe',
+    'utf8',
+  );
+  writeFileSync(join(sandboxPreserveDir, 'unrelated-notes.txt'), 'user-owned-note', 'utf8');
+
+  const preserveUninstallResult = runSandboxUninstaller(sandboxPreserveDir);
+  assert.strictEqual(
+    preserveUninstallResult.status,
+    0,
+    `scoped uninstall.cmd failed: ${preserveUninstallResult.stderr || preserveUninstallResult.stdout}`,
+  );
+  assert.ok(
+    !existsSync(join(sandboxPreserveDir, 'joy-media.exe')) &&
+      !existsSync(join(sandboxPreserveDir, 'resources')) &&
+      !existsSync(join(sandboxPreserveDir, 'host-capabilities.json')) &&
+      !existsSync(join(sandboxPreserveDir, 'uninstall.cmd')),
+    'Scoped uninstall.cmd left installer-owned files behind',
+  );
+  assert.strictEqual(
+    readFileSync(join(sandboxPreserveDir, '.joy-upgrade-backup-prior', 'rescued.txt'), 'utf8'),
+    'keep-safe',
+    'uninstall.cmd deleted preserved .joy-upgrade-backup-prior/rescued.txt',
+  );
+  assert.strictEqual(
+    readFileSync(join(sandboxPreserveDir, 'unrelated-notes.txt'), 'utf8'),
+    'user-owned-note',
+    'uninstall.cmd deleted unrelated user file in custom install directory',
+  );
+
   assert.strictEqual(process.env.PATH, originalPath, 'The test changed the parent process PATH');
-  console.log('✔ Standalone uninstall.cmd isolated cleanup passed.');
+  console.log('✔ Standalone uninstall.cmd isolated & scoped cleanup passed.');
 } finally {
   rmSync(uninstallSandboxRoot, { recursive: true, force: true });
 }
@@ -318,9 +440,21 @@ try {
     /Set-ItemProperty/i,
     'Registry integration block was not found',
   );
+  assert.match(
+    setupIntegrationBlock,
+    /\$uninstallerCmd\s*=\s*Join-Path\s+\$resolvedInstall\s+"uninstall\.cmd"/,
+    'Registry uninstaller path assignment ($uninstallerCmd) was not found',
+  );
+  assert.match(
+    setupIntegrationBlock,
+    /Set-ItemProperty\s+-Path\s+\$uninstallKey\s+-Name\s+"UninstallString"\s+-Value\s+\('"'\s*\+\s*\$uninstallerCmd\s*\+\s*'"'\)\s+-Force/,
+    'Registry UninstallString registration for $uninstallerCmd was not found',
+  );
   const isolatedSetup =
     setupSource.slice(0, integrationStart) +
     '# Host shortcut, User PATH, and registry integration is excluded by this test.\r\n' +
+    '[System.IO.Directory]::CreateDirectory($env:LOCALAPPDATA) | Out-Null\r\n' +
+    '[System.IO.File]::WriteAllText((Join-Path $env:LOCALAPPDATA "registered-uninstaller.txt"), $uninstallerCmd)\r\n' +
     setupSource.slice(integrationEnd);
   assert.doesNotMatch(
     isolatedSetup,
@@ -330,22 +464,72 @@ try {
   mkdirSync(fixtureSourceDir, { recursive: true });
   const fixtureFiles = [
     'joy-media.exe',
+    'uninstall.cmd',
+    'icudtl.dat',
+    'resources.pak',
+    'v8_context_snapshot.bin',
+    'snapshot_blob.bin',
+    'chrome_100_percent.pak',
+    'chrome_200_percent.pak',
+    'ffmpeg.dll',
+    'bin/joy-cli-node.exe',
     'bin/joy.cmd',
+    'bin/joy-media.cmd',
+    'bin/NODE-LICENSE.txt',
+    'resources/app/package.json',
+    'resources/app/dist/main/electron-entry.js',
+    'resources/app/dist/preload/preload.cjs',
+    'resources/app/renderer/index.html',
+    'resources/app/renderer/headless-render.html',
     'resources/app/cli/joy-media-bundle.mjs',
     'resources/app/worker/joy-worker.exe',
+    'resources/app/worker/index.js',
+    'resources/app/node_modules/playwright-core/package.json',
   ];
+  const manifestEntries = [];
   for (const relativePath of fixtureFiles) {
     const fixturePath = join(fixtureSourceDir, relativePath);
     mkdirSync(resolve(fixturePath, '..'), { recursive: true });
-    writeFileSync(fixturePath, `fixture: ${relativePath}`);
+    const body =
+      relativePath === 'resources/app/package.json'
+        ? JSON.stringify({
+            name: '@joy-media/desktop',
+            version: packageVersion,
+            main: 'dist/main/electron-entry.js',
+          })
+        : relativePath === 'uninstall.cmd'
+          ? '@echo off\r\nrem fixture uninstaller\r\n'
+          : `fixture: ${relativePath}`;
+    writeFileSync(fixturePath, body, 'utf8');
+    manifestEntries.push({
+      path: relativePath,
+      bytes: Buffer.byteLength(body, 'utf8'),
+      sha256: fileSha256(fixturePath),
+    });
   }
+  writeFileSync(
+    join(fixtureSourceDir, 'host-capabilities.json'),
+    `${JSON.stringify(
+      {
+        schema: 'joy-media-host-capabilities/v1',
+        platform: 'windows-x64',
+        productVersion: packageVersion,
+        files: manifestEntries,
+      },
+      null,
+      2,
+    )}\n`,
+    'utf8',
+  );
   writeFileSync(join(fixtureSourceDir, 'Setup-JoyMedia.ps1'), isolatedSetup, 'utf8');
   writeFileSync(join(fixtureSourceDir, 'install.cmd'), '@echo off\r\n');
-  writeFileSync(join(fixtureSourceDir, 'uninstall.cmd'), '@echo off\r\n');
 
   const installResult = runWindowsPowerShell(
     [
       '-NoProfile',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-NonInteractive',
       '-File',
       join(fixtureSourceDir, 'Setup-JoyMedia.ps1'),
       '-InstallPath',
@@ -369,7 +553,7 @@ try {
     0,
     `Isolated Setup-JoyMedia.ps1 failed: ${installResult.stderr || installResult.stdout}`,
   );
-  for (const relativePath of fixtureFiles) {
+  for (const relativePath of [...fixtureFiles, 'host-capabilities.json']) {
     assert.ok(
       existsSync(join(fixtureInstallDir, relativePath)),
       `Fixture file was not copied: ${relativePath}`,
@@ -384,8 +568,21 @@ try {
     'install.cmd should be excluded from install',
   );
   assert.ok(
-    !existsSync(join(fixtureInstallDir, 'uninstall.cmd')),
-    'uninstall.cmd should be excluded from install',
+    existsSync(join(fixtureInstallDir, 'uninstall.cmd')),
+    'uninstall.cmd should be staged into install directory',
+  );
+  const registeredUninstallerPath = readFileSync(
+    join(setupSandboxRoot, 'LocalAppData', 'registered-uninstaller.txt'),
+    'utf8',
+  ).trim();
+  assert.strictEqual(
+    registeredUninstallerPath,
+    join(fixtureInstallDir, 'uninstall.cmd'),
+    'Setup-JoyMedia.ps1 $uninstallerCmd must point to the installed uninstall.cmd',
+  );
+  assert.ok(
+    existsSync(registeredUninstallerPath),
+    'Registered $uninstallerCmd target must exist on disk',
   );
   console.log('✔ Isolated Setup-JoyMedia.ps1 file copying passed.');
 } finally {
@@ -507,9 +704,15 @@ ${csCases
 console.log('5b2. Checking that uninstall.cmd removes the bin and install-root PATH entries...');
 {
   const uninstallSource = readFileSync(resolve(standaloneDir, 'uninstall.cmd'), 'utf8');
+  const hostChunks = [
+    ...uninstallSource.matchAll(/^rem JOY_UNINSTALL_HOST_B64:([A-Za-z0-9+/=]+)$/gm),
+  ]
+    .map((m) => m[1])
+    .join('');
+  const hostPs = Buffer.from(hostChunks, 'base64').toString('utf8');
   assert.match(
-    uninstallSource,
-    /JOY_MEDIA_INSTALL_DIR \+ '\\bin'/,
+    hostPs,
+    /\$bin = \$target \+ '\\\\bin'/,
     'uninstall.cmd does not remove the bin PATH entry',
   );
 }

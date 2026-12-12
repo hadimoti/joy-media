@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   deriveFolderDuplicateBundle,
@@ -23,6 +24,9 @@ import { createProjectFolderWorkerRuntime } from './project-folder-worker.js';
 import { duplicateSavedFolder } from './project-folder-duplicate.js';
 import { ProjectFolderServiceError } from './project-folder-worker-protocol.js';
 
+const demoProjectFixture = fileURLToPath(
+  new URL('../../../../tests/desktop/fixtures/demo-project.json', import.meta.url),
+);
 const roots: string[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
@@ -99,9 +103,7 @@ describe('ordinary native saved-folder duplicate', () => {
     mkdirSync(projectsRoot);
     mkdirSync(scratch);
     const projectId = 'source';
-    const selected = readVerifiedSelectedProjectPackageFile(
-      join(process.cwd(), 'tests/desktop/fixtures/demo-project.json'),
-    );
+    const selected = readVerifiedSelectedProjectPackageFile(demoProjectFixture);
     const plan = prepareFolderProjectPackage(selected.verified, {
       projectId,
       requestKey: 'import-source',
@@ -318,9 +320,7 @@ describe('ordinary native saved-folder duplicate', () => {
     mkdirSync(projectsRoot);
     mkdirSync(scratch);
 
-    const selected = readVerifiedSelectedProjectPackageFile(
-      join(process.cwd(), 'tests/desktop/fixtures/demo-project.json'),
-    );
+    const selected = readVerifiedSelectedProjectPackageFile(demoProjectFixture);
     const sourceId = 'source-rich-dup';
     const plan = prepareFolderProjectPackage(selected.verified, {
       projectId: sourceId,

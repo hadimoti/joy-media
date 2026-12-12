@@ -163,8 +163,10 @@ import {
   registerEditorPointerDndRoot,
   type EditorPointerDragPayload,
   type EditorPointerDropTarget,
+  type EditorPointerLibrarySource,
   type EditorPointerMediaAsset,
 } from '../editor-pointer-dnd.js';
+import type { LibraryPlacementSurfaceGuard } from '../owned-library-import.js';
 
 /**
  * The Program Monitor panel: the preview canvas, its renderer lifecycle and the
@@ -188,7 +190,11 @@ export function MonitorPanel({
 }: {
   readonly agentPreviewSurfaceVisible?: boolean;
   readonly onFilesDrop?: (files: readonly File[]) => void;
-  readonly onAssetDrop?: (asset: EditorPointerMediaAsset) => void;
+  readonly onAssetDrop?: (
+    asset: EditorPointerMediaAsset,
+    librarySource?: EditorPointerLibrarySource,
+    surfaceGuard?: LibraryPlacementSurfaceGuard,
+  ) => void | Promise<void>;
   readonly droppedImportProgress?: DroppedImportProgressState;
   readonly onCancelDroppedImport?: () => void;
   /** The App-owned Format popup; the monitor bar's read-out opens the same popover. */
@@ -232,7 +238,13 @@ function MonitorPanelContent({
   readonly context: EditorPanelContextValue;
   readonly agentPreviewSurfaceVisible: boolean;
   readonly onFilesDrop?: ((files: readonly File[]) => void) | undefined;
-  readonly onAssetDrop?: ((asset: EditorPointerMediaAsset) => void) | undefined;
+  readonly onAssetDrop?:
+    | ((
+        asset: EditorPointerMediaAsset,
+        librarySource?: EditorPointerLibrarySource,
+        surfaceGuard?: LibraryPlacementSurfaceGuard,
+      ) => void | Promise<void>)
+    | undefined;
   readonly droppedImportProgress?: DroppedImportProgressState | undefined;
   readonly missingAssetIds?: ReadonlySet<string> | undefined;
   readonly onRelinkMissing?: (() => void) | undefined;
@@ -1500,6 +1512,18 @@ function MonitorPanelContent({
     [],
   );
 
+  const monitorMountedRef = useRef(true);
+  const monitorSurfaceAbortRef = useRef<AbortController>(new AbortController());
+  useEffect(() => {
+    monitorMountedRef.current = true;
+    const abortController = new AbortController();
+    monitorSurfaceAbortRef.current = abortController;
+    return () => {
+      monitorMountedRef.current = false;
+      abortController.abort();
+    };
+  }, []);
+
   const handlePointerDndDrop = useCallback(
     (payload: EditorPointerDragPayload, target: EditorPointerDropTarget) => {
       setMonitorDragOver(false);
@@ -1509,7 +1533,20 @@ function MonitorPanelContent({
           showToast('The Monitor cannot add media in this workspace.', 'info');
           return;
         }
-        onAssetDrop(payload.asset);
+        Promise.resolve(
+          onAssetDrop(payload.asset, payload.librarySource, {
+            isCurrent: () => monitorMountedRef.current,
+            signal: monitorSurfaceAbortRef.current.signal,
+          }),
+        ).catch((error: unknown) => {
+          if (!monitorMountedRef.current) return;
+          showToast(
+            `Failed to add media to the timeline: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+            'error',
+          );
+        });
       } else if (payload.kind === 'effect') {
         applyMonitorEffect(payload.effectId);
       }

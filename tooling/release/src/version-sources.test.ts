@@ -46,9 +46,13 @@ describe('product version sources', () => {
     const setupWindowVersion = setupDisplayVersion;
 
     const packagerSource = readRepositoryFile('apps/desktop/scripts/package-installer.mjs');
+    const installerLifecycleSource = readRepositoryFile(
+      'apps/desktop/scripts/isolated-install-lifecycle.mjs',
+    );
     expect(packagerSource).toMatch(/desktopPackage\s*=\s*JSON\.parse/);
     expect(packagerSource).toMatch(/const version\s*=\s*desktopPackage\.version/);
-    expect(packagerSource).toContain(
+    expect(packagerSource).toContain('const setupPs1 = buildSetupJoyMediaPs1(version);');
+    expect(installerLifecycleSource).toContain(
       'Set-ItemProperty -Path $uninstallKey -Name "DisplayVersion" -Value "${version}" -Force',
     );
     expect(packagerSource).toContain(

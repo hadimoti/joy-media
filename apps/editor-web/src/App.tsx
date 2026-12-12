@@ -353,11 +353,7 @@ import { restoreDesktopOriginal } from './desktop-exact-relink.js';
 import type { ProjectWriterHandle } from './project-writer.js';
 import { runReleaseObserverTimelineProbe } from './release-observer-timeline.js';
 import { prepareTimelinePresentation } from './timeline-presentation.js';
-import {
-  applyTimelineMediaPlacement,
-  type TimelineClipCopy,
-  type TimelineMediaPlacement,
-} from './timeline-media-placement.js';
+import type { TimelineClipCopy, TimelineMediaPlacement } from './timeline-media-placement.js';
 import { TimelinePanel, type TimelinePickerBatch } from './TimelinePanel.js';
 import { dispatchTimelineEditGesture } from './commands/timeline-commands.js';
 import type { DroppedImportProgressState } from './DroppedImportProgress.js';
@@ -470,9 +466,27 @@ import {
   type FolderDroppedReceipt,
   type FolderMediaImportTarget,
 } from './media-import.js';
+import { inspectFolderMediaImport } from './folder-media-preview.js';
 import {
+  applyLiveTimelineMediaPlacement,
+  commitLiveProjectAudioState,
+  createFolderPublicationPersister,
+  createImportProgressCoordinator,
+  createLibraryFolderPlacementController,
+  createPendingImportCleanupRegistry,
   importLibraryFolderAssetToProject,
   importOwnedLibraryFiles as runOwnedLibraryImport,
+  importUnboundAdditionalOriginalToProject,
+  isPlaceableCatalogBrowserAsset,
+  LIBRARY_CATALOG_ASSET_ID_PATTERN,
+  retainedFolderPublicationKey,
+  writeFolderPublicationToLedger,
+  type LibraryFolderPlacementController,
+  type LibraryPlacementFence,
+  type LibraryPlacementResolution,
+  type LibraryPlacementSurfaceGuard,
+  type PendingImportCleanupRegistry,
+  type RetainedFolderPublication,
 } from './owned-library-import.js';
 import { AudioPanel, type AudioEnhanceScopeOption } from './AudioPanel.js';
 import { EffectsPanel } from './EffectsPanel.js';
@@ -1466,6 +1480,7 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
     () => workspaceNavigationGuard.current?.() === true,
     [],
   );
+  const [pendingImportCleanupRegistry] = useState(() => createPendingImportCleanupRegistry());
   const [activeProjectId, setActiveProjectId] = useState<string | null>(() => {
     const id = loadActiveProjectId(storage);
     if (id === null) return null;
@@ -1483,6 +1498,11 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
     }
     return id;
   });
+  useEffect(() => {
+    if (pendingImportCleanupRegistry.size() > 0) {
+      void pendingImportCleanupRegistry.retryAll().catch(() => undefined);
+    }
+  }, [activeProjectId, pendingImportCleanupRegistry]);
   // The durable pending record is read before any editor can open or allocate.
   useLayoutEffect(() => {
     const owner = Symbol('native-package-owner');
@@ -1757,6 +1777,7 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
           nativeMediaChannels.every((channel) => bridge.channels?.includes(channel) === true);
         const nativeImportId = nativeMediaImport ? crypto.randomUUID() : undefined;
         nativeImportIdForAbort = nativeImportId;
+        let packageSettlementPending = false;
         const imported = await importProjectPackage(storage, pkg, {
           allocateNewId,
           assetWriter: async ({ assetId, blob, record }) => {
@@ -1809,17 +1830,46 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
             ? {}
             : {
                 afterCommit: async () => {
-                  await bridge!.invoke('desktop.media.project.import.commit', {
-                    importId: nativeImportId,
-                  });
+                  if (attemptedImportedAssetIds.size === 0) return;
+                  let packageSettled = false;
+                  const settlePackageImport = async (): Promise<void> => {
+                    if (packageSettled) return;
+                    const res = await bridge!.invoke('desktop.media.project.import.commit', {
+                      importId: nativeImportId,
+                      settleAttached: true,
+                    });
+                    if (
+                      typeof res === 'object' &&
+                      res !== null &&
+                      'ok' in res &&
+                      (res as { readonly ok?: unknown }).ok === false
+                    ) {
+                      const resRecord = res as Record<string, unknown>;
+                      const errText =
+                        typeof resRecord['error'] === 'string'
+                          ? resRecord['error']
+                          : 'Project import settlement acknowledgement failed.';
+                      throw new Error(errText);
+                    }
+                    packageSettled = true;
+                  };
+                  try {
+                    await settlePackageImport();
+                  } catch {
+                    pendingImportCleanupRegistry.register(settlePackageImport);
+                    packageSettlementPending = true;
+                  }
                 },
               }),
         });
         const missing = imported.missingAssetIds.length;
-        const resultNotice =
+        const baseResultNotice =
           missing === 0
             ? `Imported “${imported.entry.title}” with all media available.`
             : `Imported “${imported.entry.title}”; ${missing} media ${missing === 1 ? 'file needs' : 'files need'} relinking.`;
+        const resultNotice = packageSettlementPending
+          ? `${baseResultNotice} Native media settlement acknowledgement will retry automatically.`
+          : baseResultNotice;
         // Package import is already committed. Activation refusal is not an
         // import failure and must not enter the asset rollback path.
         const opened = await openProject(imported.entry).catch(() => 'unavailable' as const);
@@ -1862,7 +1912,7 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
         });
       }
     },
-    [openProject, storage, assertPackageAllocationAvailable],
+    [openProject, pendingImportCleanupRegistry, storage, assertPackageAllocationAvailable],
   );
 
   const importNativePackage = useCallback(async () => {
@@ -2850,6 +2900,7 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
       onProjectPackageNoticeShown={acknowledgeProjectPackageNotice}
       nativeSave={nativeSave}
       initialSession={adoptedDraft?.session}
+      pendingImportCleanupRegistry={pendingImportCleanupRegistry}
     />
   );
   if (createDesktopProjectLifecycle === undefined || activeEntry === undefined) {
@@ -2905,39 +2956,12 @@ type ImportOwnerScope = {
   readonly canNotify: () => boolean;
 };
 
-type RetainedFolderPublication =
-  | {
-      readonly kind: 'confirmed';
-      readonly projectId: string;
-      readonly asset: BrowserAsset;
-      readonly revision?: string;
-      readonly cleanupWarning?: true;
-    }
-  | {
-      readonly kind: 'reported-retained' | 'unresolved';
-      readonly projectId: string;
-      // A local reconciliation key is not a native asset identity.
-      readonly receiptId: string;
-      readonly assetId?: string;
-      readonly displayName?: string;
-      readonly detail: string;
-      readonly cleanupWarning?: true;
-    };
-
 // Metadata-only retry buffer: if the writer is revoked after native publication,
 // keep the exact returned receipt in memory. Never circumvent the guarded ledger.
 const pendingFolderPublicationRecords = new Map<
   string,
   { readonly record: RetainedFolderPublication; readonly attached: boolean }
 >();
-
-function publicationAssetId(record: RetainedFolderPublication): string {
-  return record.kind === 'confirmed' ? record.asset.id : record.receiptId;
-}
-
-function retainedPublicationKey(record: RetainedFolderPublication): string {
-  return JSON.stringify([record.projectId, record.kind, publicationAssetId(record)]);
-}
 
 function EditorWorkspace({
   projectId,
@@ -2953,6 +2977,7 @@ function EditorWorkspace({
   onProjectPackageNoticeShown,
   nativeSave,
   initialSession,
+  pendingImportCleanupRegistry,
 }: {
   readonly projectId: string;
   readonly joyCodeAttachmentChips: JoyCodeAttachmentChips;
@@ -2967,6 +2992,7 @@ function EditorWorkspace({
   readonly onProjectPackageNoticeShown: (notice: { readonly message: string }) => void;
   readonly nativeSave?: DesktopProjectSaveStatus | undefined;
   readonly initialSession?: EditorSession | undefined;
+  readonly pendingImportCleanupRegistry?: PendingImportCleanupRegistry | undefined;
 }) {
   const [joyCodeSessionId, setJoyCodeSessionId] = useState(() => {
     const loaded = loadJoyCodeLocalSessionProject(storage, projectId);
@@ -3107,10 +3133,21 @@ function EditorWorkspace({
     DroppedImportProgressState | undefined
   >(undefined);
   const droppedImportControllerRef = useRef<AbortController | null>(null);
+  const importProgressCoordinator = useMemo(
+    () => createImportProgressCoordinator(setDroppedImportProgress),
+    [],
+  );
+  const importProgressCoordinatorRef = useRef(importProgressCoordinator);
+  importProgressCoordinatorRef.current = importProgressCoordinator;
+  const libraryPlacementControllerRef = useRef<LibraryFolderPlacementController | null>(null);
   const importOwnerRef = useRef({ active: false, epoch: 0 });
   const invalidateMediaImports = useCallback(() => {
     importOwnerRef.current.epoch += 1;
-    droppedImportControllerRef.current?.abort();
+    const activeFile = droppedImportControllerRef.current;
+    droppedImportControllerRef.current = null;
+    activeFile?.abort();
+    libraryPlacementControllerRef.current?.invalidate();
+    importProgressCoordinatorRef.current.clearAll();
   }, []);
   const [exportHistory, setExportHistory] = useState<readonly ProjectExportProcessEntry[]>(() =>
     recoverInterruptedProjectExports(storage, projectId),
@@ -3165,6 +3202,8 @@ function EditorWorkspace({
           allowLegacy: false,
         }),
   );
+  const audioStateRef = useRef<AudioState>(audioState);
+  audioStateRef.current = audioState;
   const [audioHydrated, setAudioHydrated] = useState(false);
   const processesMenu = usePopup(POPUP_IDS.recentProcesses);
   const [processFilter, setProcessFilter] = useState<EditorUiPreferencesV2['processFilter']>(
@@ -3805,38 +3844,12 @@ function EditorWorkspace({
       return false;
     }
   };
-  const persistFolderPublication = (record: RetainedFolderPublication, attached = false) => {
-    const key = retainedPublicationKey(record);
-    const effectiveAttached =
-      attached || pendingFolderPublicationRecords.get(key)?.attached === true;
-    pendingFolderPublicationRecords.set(key, { record, attached: effectiveAttached });
-    try {
-      writer.assertActive();
-      const id = 'folder-publication:' + record.kind + ':' + publicationAssetId(record);
-      const fingerprint =
-        record.kind === 'confirmed'
-          ? JSON.stringify([record.asset.id, record.asset.sha256, record.asset.bytes])
-          : record.receiptId;
-      operationLedger.begin({
-        id,
-        type: 'import',
-        fingerprint,
-        revision: session.historyCursorSequence,
-      });
-      operationLedger.finish(id, effectiveAttached ? 'applied' : 'review', {
-        resultRef: JSON.stringify({
-          ...record,
-          // Historical outcome at attachment commit, not current undo/redo membership.
-          attachment: effectiveAttached ? 'attached' : 'not-attached',
-        }),
-        ...(record.kind !== 'confirmed' ? { error: record.detail } : {}),
-      });
-      pendingFolderPublicationRecords.delete(key);
-      return true;
-    } catch {
-      return false;
-    }
-  };
+  const persistFolderPublication = createFolderPublicationPersister({
+    operationLedger,
+    getRevision: () => session.historyCursorSequence,
+    assertWriterActive: () => writer.assertActive(),
+    pendingRecords: pendingFolderPublicationRecords,
+  });
   const retainImportFailure = (error: unknown, displayName?: string) => {
     const detail = error instanceof Error ? error.message : String(error);
     // These are adapter outcome messages, not arbitrary filenames. Retain only
@@ -3894,25 +3907,13 @@ function EditorWorkspace({
         // Persistence failures remain in the buffer, and are not reported as saved.
         try {
           writer.assertActive();
-          const id = 'folder-publication:' + record.kind + ':' + publicationAssetId(record);
-          const fingerprint =
-            record.kind === 'confirmed'
-              ? JSON.stringify([record.asset.id, record.asset.sha256, record.asset.bytes])
-              : record.receiptId;
-          operationLedger.begin({
-            id,
-            type: 'import',
-            fingerprint,
-            revision: session.historyCursorSequence,
-          });
-          operationLedger.finish(id, attached ? 'applied' : 'review', {
-            resultRef: JSON.stringify({
-              ...record,
-              attachment: attached ? 'attached' : 'not-attached',
-            }),
-            ...(record.kind !== 'confirmed' ? { error: record.detail } : {}),
-          });
-          pendingFolderPublicationRecords.delete(retainedPublicationKey(record));
+          writeFolderPublicationToLedger(
+            operationLedger,
+            record,
+            session.historyCursorSequence,
+            attached,
+          );
+          pendingFolderPublicationRecords.delete(retainedFolderPublicationKey(record));
         } catch {
           /* guarded storage is unavailable; preserve the metadata buffer */
         }
@@ -4340,6 +4341,7 @@ function EditorWorkspace({
       session.synchronizeVisualProject(withProjectAudio(session.visualProject, canonical));
       setRevision((revision) => revision + 1);
     }
+    audioStateRef.current = canonical;
     setAudioStateRaw(canonical);
     setAudioHydrated(true);
   }, [allowLegacyAudio, readProjectAudio, session]);
@@ -6370,7 +6372,7 @@ function EditorWorkspace({
     (transaction: CommandTransaction) => {
       const prepared = prepareTimelinePresentation(
         session.visualProject,
-        audioState,
+        audioStateRef.current,
         session.timelineProject,
         transaction,
       );
@@ -6379,6 +6381,7 @@ function EditorWorkspace({
           timeline: transaction,
           document: prepared.project,
         });
+        audioStateRef.current = prepared.audio;
         setAudioStateRaw(prepared.audio);
       } else {
         session.dispatchTimeline(transaction);
@@ -6387,7 +6390,7 @@ function EditorWorkspace({
       resyncTimelineMedia();
       setRevision((revision) => revision + 1);
     },
-    [audioState, resyncTimelineMedia, session],
+    [resyncTimelineMedia, session],
   );
   const makeSeedTitleEditable = useCallback(
     (clipId: string) => {
@@ -6417,6 +6420,7 @@ function EditorWorkspace({
         document: withProjectAudio(nextVisualProject, nextAudioState),
       });
       invalidateAgentPreviewAfterEdit(session);
+      audioStateRef.current = nextAudioState;
       setAudioStateRaw(nextAudioState);
       resyncTimelineMedia();
       setRevision((revision) => revision + 1);
@@ -6429,9 +6433,9 @@ function EditorWorkspace({
       transaction: CommandTransaction,
       copies: readonly TimelineClipCopy[] = [],
     ) => {
-      const nextAudio = applyTimelineMediaPlacement(
+      const nextAudio = applyLiveTimelineMediaPlacement(
         session,
-        audioState,
+        audioStateRef,
         transaction,
         placements,
         copies,
@@ -6441,10 +6445,78 @@ function EditorWorkspace({
       resyncTimelineMedia();
       setRevision((revision) => revision + 1);
     },
-    [audioState, resyncTimelineMedia, session],
+    [resyncTimelineMedia, session],
   );
   const latestImportPlacementRef = useRef({ dispatchMediaPlacement, timelineTrackFlags });
   latestImportPlacementRef.current = { dispatchMediaPlacement, timelineTrackFlags };
+  const libraryPlacementHostRef = useRef({
+    controlPlaneProject,
+    missingAssetIds: confirmedMissingAssetIds ?? missingAssetIds,
+    showToast,
+    importOwnerIsCurrent,
+    persistFolderPublication,
+    retainImportFailure,
+  });
+  libraryPlacementHostRef.current = {
+    controlPlaneProject,
+    missingAssetIds: confirmedMissingAssetIds ?? missingAssetIds,
+    showToast,
+    importOwnerIsCurrent,
+    persistFolderPublication,
+    retainImportFailure,
+  };
+  const libraryPlacementController = useMemo(
+    () =>
+      createLibraryFolderPlacementController(
+        {
+          isDesktopHost: () => isDesktopHost(),
+          getDesktopBridge: () => window.joyDesktop,
+          isOwnerCurrent: () => libraryPlacementHostRef.current.importOwnerIsCurrent(),
+          isFolderBound: () =>
+            nativeApprovalPanelPropsRef.current.nativeSave !== undefined ||
+            nativeApprovalPanelPropsRef.current.nativeApprovalRequired === true,
+          getProjectId: () => projectId,
+          getControlPlaneProject: () => libraryPlacementHostRef.current.controlPlaneProject,
+          getClient: () => mediaControlPlaneClient,
+          getOriginalAssetCache: () => originalAssetCachePromise,
+          importUnboundOriginalFile: (input) => importUnboundAdditionalOriginalToProject(input),
+          getEpoch: () => importOwnerRef.current.epoch,
+          getWorkspacePreset: () => workspacePresetRef.current,
+          getViewMode: () => viewModeRef.current,
+          getActiveDestination: () => activeImportDestinationRef.current,
+          getTimelineProject: () => session.timelineProject,
+          getVisualProject: () => session.visualProject,
+          getMissingAssetIds: () => libraryPlacementHostRef.current.missingAssetIds,
+          getRootPlayheadUs: () => stateRef.current.playheadUs,
+          isTrackLocked: (trackId) =>
+            latestImportPlacementRef.current.timelineTrackFlags.find((flag) => flag.id === trackId)
+              ?.locked === true,
+          dispatchMediaPlacement: (placements, transaction) =>
+            latestImportPlacementRef.current.dispatchMediaPlacement(placements, transaction),
+          persistPublication: (publication, attached = false) =>
+            libraryPlacementHostRef.current.persistFolderPublication(publication, attached),
+          retainImportFailure: (error, displayName) =>
+            libraryPlacementHostRef.current.retainImportFailure(error, displayName),
+          showToast: (message, kind) => libraryPlacementHostRef.current.showToast(message, kind),
+          onLibraryChanged: () => window.dispatchEvent(new Event(ASSET_LIBRARY_CHANGED_EVENT)),
+          onProgressStart: (controller, fileName) => {
+            importProgressCoordinator.startLibraryImport(controller, fileName);
+          },
+          onProgressUpdate: (controller, progress, fileName) => {
+            importProgressCoordinator.updateLibraryImport(controller, progress, fileName);
+          },
+          onProgressEnd: (controller) => {
+            importProgressCoordinator.endLibraryImport(controller);
+          },
+        },
+        { cleanupRegistry: pendingImportCleanupRegistry },
+      ),
+    [importProgressCoordinator, pendingImportCleanupRegistry, projectId, session],
+  );
+  libraryPlacementControllerRef.current = libraryPlacementController;
+  useEffect(() => {
+    void libraryPlacementController.retryPendingCleanups().catch(() => undefined);
+  }, [libraryPlacementController]);
   const dispatchGraph = useCallback(
     (transaction: GraphTransaction) => {
       session.dispatchGraph(transaction);
@@ -6614,6 +6686,7 @@ function EditorWorkspace({
     (next: JoyProjectV1, nextAudio: AudioState) => {
       session.replaceVisualProject(withProjectAudio(next, nextAudio));
       invalidateAgentPreviewAfterEdit(session);
+      audioStateRef.current = nextAudio;
       setAudioStateRaw(nextAudio);
       setRevision((revision) => revision + 1);
     },
@@ -7027,7 +7100,7 @@ function EditorWorkspace({
 
   const setAudioState = useCallback(
     (next: AudioState) => {
-      session.replaceVisualProject(withProjectAudio(session.visualProject, next));
+      commitLiveProjectAudioState(session, audioStateRef, next);
       setAudioStateRaw(next);
       setRevision((revision) => revision + 1);
     },
@@ -7063,6 +7136,7 @@ function EditorWorkspace({
       // Persisting defaults on open invalidates exact apply and Undo receipts.
       if (allowLegacyAudio)
         session.synchronizeVisualProject(withProjectAudio(session.visualProject, next));
+      audioStateRef.current = next;
       setAudioStateRaw(next);
     } catch (error) {
       showToast(
@@ -7457,14 +7531,18 @@ function EditorWorkspace({
   const undo = useCallback(() => {
     session.undo();
     reconcileSelection();
-    setAudioStateRaw(readProjectAudio());
+    const nextAudio = readProjectAudio();
+    audioStateRef.current = nextAudio;
+    setAudioStateRaw(nextAudio);
     reconcileWorkerResultOperations();
     setRevision((revision) => revision + 1);
   }, [readProjectAudio, reconcileSelection, reconcileWorkerResultOperations, session]);
   const redo = useCallback(() => {
     session.redo();
     reconcileSelection();
-    setAudioStateRaw(readProjectAudio());
+    const nextAudio = readProjectAudio();
+    audioStateRef.current = nextAudio;
+    setAudioStateRaw(nextAudio);
     reconcileWorkerResultOperations();
     setRevision((revision) => revision + 1);
   }, [readProjectAudio, reconcileSelection, reconcileWorkerResultOperations, session]);
@@ -7472,7 +7550,9 @@ function EditorWorkspace({
     (sequence: number) => {
       session.jumpToHistory(sequence);
       reconcileSelection();
-      setAudioStateRaw(readProjectAudio());
+      const nextAudio = readProjectAudio();
+      audioStateRef.current = nextAudio;
+      setAudioStateRaw(nextAudio);
       reconcileWorkerResultOperations();
       setRevision((revision) => revision + 1);
     },
@@ -11207,8 +11287,12 @@ function EditorWorkspace({
               importOrigin.destination.instancePath,
             ) !== undefined));
       if (!isOrigin()) throw new Error('The import destination is no longer current.');
-      droppedImportControllerRef.current?.abort();
+      const previousController = droppedImportControllerRef.current;
       droppedImportControllerRef.current = controller;
+      if (previousController !== null) {
+        importProgressCoordinator.endFileImport(previousController);
+        previousController.abort();
+      }
       const canNotify = () =>
         importOwnerIsCurrent() && droppedImportControllerRef.current === controller;
       const current = () => canNotify() && !controller.signal.aborted && isOrigin();
@@ -11258,11 +11342,11 @@ function EditorWorkspace({
       if (!importOwnerRef.current.active || droppedImportControllerRef.current !== scope.controller)
         return;
       droppedImportControllerRef.current = null;
-      setDroppedImportProgress(undefined);
+      importProgressCoordinator.endFileImport(scope.controller);
     };
     const showImportProgress = (scope: ImportOwnerScope, fileName: string, total: number) => {
       if (scope.current())
-        setDroppedImportProgress({ fileName, current: 0, total, percentage: 0, cancelling: false });
+        importProgressCoordinator.startFileImport(scope.controller, fileName, total);
     };
     const updateImportProgress = (
       scope: ImportOwnerScope,
@@ -11271,17 +11355,13 @@ function EditorWorkspace({
       total: number,
       index = 1,
     ) => {
-      if (!scope.current()) return;
-      setDroppedImportProgress((current) =>
-        droppedImportControllerRef.current !== scope.controller
-          ? current
-          : {
-              fileName: progress.fileName ?? current?.fileName ?? fileName,
-              current: progress.current ?? current?.current ?? index,
-              total: progress.total ?? current?.total ?? total,
-              percentage: Math.round(progress.ratio * 100),
-              cancelling: current?.cancelling ?? false,
-            },
+      if (!scope.current() || droppedImportControllerRef.current !== scope.controller) return;
+      importProgressCoordinator.updateFileImport(
+        scope.controller,
+        progress,
+        fileName,
+        total,
+        index,
       );
     };
     const activeTimelineDurationUs = timelineEffectiveDurationUs(activeTimelineView.composition);
@@ -11505,29 +11585,51 @@ function EditorWorkspace({
         readonly animation?: AnimationDescriptorV1;
       };
     }) => {
-      const composition =
-        context.timelineProject.compositions[context.activeTimelineCompositionId] ??
-        context.timelineProject.compositions[context.timelineProject.rootCompositionId];
-      if (composition === undefined) {
+      const liveTimeline = session.timelineProject;
+      const liveDestination = activeImportDestinationRef.current;
+      const targetView =
+        timelineCompositionView(
+          liveTimeline,
+          liveDestination.compositionId,
+          liveDestination.instancePath,
+        ) ??
+        timelineCompositionView(
+          liveTimeline,
+          context.activeTimelineCompositionId,
+          context.activeTimelineInstancePath,
+        ) ??
+        timelineCompositionView(liveTimeline, liveTimeline.rootCompositionId);
+      const composition = targetView?.composition;
+      if (targetView === undefined || composition === undefined) {
         throw new Error(
           'The active timeline composition is unavailable. Refresh the project and retry.',
         );
       }
-      const clipId = `${asset.kind === 'audio' ? 'voice' : 'clip'}-${asset.assetId}-${Date.now()}`;
+      const clipId = `${asset.kind === 'audio' ? 'voice' : 'clip'}-${asset.assetId}-${crypto.randomUUID()}`;
       // The shared media placement writes the clip into the timeline, the project's own composition (the
       // Monitor and the export read the clip's time range from there) and the media binding as one Undo step.
-      // The playhead comes from the live ref: a dock panel can keep the closure of its first render. "first-free"
-      // puts the clip at the playhead on the first track that is free there, as speech and generation placement do.
-      const playheadUs = stateRef.current.playheadUs;
+      // The playhead comes from the live ref converted into the active composition view's local time.
+      const playheadUs = timelineViewLocalTime(targetView, stateRef.current.playheadUs);
+      const locked = new Set(
+        composition.tracks
+          .filter(
+            (track) =>
+              track.locked === true ||
+              latestImportPlacementRef.current.timelineTrackFlags.find(
+                (flag) => flag.id === track.id,
+              )?.locked === true,
+          )
+          .map((track) => track.id),
+      );
       const transaction = buildTimelineMediaImportTransaction(
         composition,
         [{ id: asset.assetId, ...asset }],
         playheadUs,
-        new Set(),
+        locked,
         () => clipId,
         { mode: 'first-free', startUs: playheadUs },
       );
-      context.dispatchMediaPlacement(
+      latestImportPlacementRef.current.dispatchMediaPlacement(
         [
           {
             asset: {
@@ -12421,12 +12523,9 @@ function EditorWorkspace({
         />,
       );
     const cancelDroppedImport = () => {
-      const controller = droppedImportControllerRef.current;
-      if (controller === null || controller.signal.aborted) return;
-      setDroppedImportProgress((current) =>
-        current === undefined ? current : { ...current, cancelling: true },
+      importProgressCoordinatorRef.current.cancelActiveBanner(
+        () => libraryPlacementControllerRef.current?.cancelActive() ?? false,
       );
-      controller.abort();
     };
     const handleDroppedFiles = async (files: readonly File[], target: DroppedFilesTarget) => {
       const orderedFiles = sortDroppedMediaFiles(files);
@@ -12772,6 +12871,14 @@ function EditorWorkspace({
         )
           throw new Error('The picker batch identity changed; no media was attached.');
         const composition = currentImportComposition(scope);
+        const targetView = timelineCompositionView(
+          session.timelineProject,
+          scope.destination.compositionId,
+          scope.destination.instancePath,
+        );
+        if (targetView === undefined)
+          throw new Error('The original timeline instance is unavailable.');
+        const liveLocalPlayheadUs = timelineViewLocalTime(targetView, stateRef.current.playheadUs);
         const assets = imported.map((asset) => asset as BrowserAsset);
         const locked = new Set(
           composition.tracks
@@ -12797,10 +12904,10 @@ function EditorWorkspace({
         const transaction = buildTimelineMediaImportTransaction(
           composition,
           assets,
-          activeTimelinePlayheadUs,
+          liveLocalPlayheadUs,
           locked,
           (_asset, index) => clipIds[index]!,
-          requireFolder ? { mode: 'first-free', startUs: activeTimelinePlayheadUs } : undefined,
+          requireFolder ? { mode: 'first-free', startUs: liveLocalPlayheadUs } : undefined,
         );
         const placements = assets.map((asset, index) => ({
           asset,
@@ -12859,6 +12966,111 @@ function EditorWorkspace({
     ): Promise<void> => {
       await runOwnedLibraryImport(files, (selected) =>
         beginPickerBatch(selected, true, librarySource),
+      );
+    };
+    const isFolderProjectBound = () =>
+      nativeApprovalPanelPropsRef.current.nativeSave !== undefined ||
+      nativeApprovalPanelPropsRef.current.nativeApprovalRequired === true;
+    const resolveHtmlDraggedAssetForPlacement = async (
+      assetId: string,
+      surfaceGuard?: LibraryPlacementSurfaceGuard,
+      commitInQueue?: (
+        resolution: Extract<LibraryPlacementResolution, { kind: 'resolved' | 'passthrough' }>,
+      ) => void | Promise<void>,
+    ): Promise<LibraryPlacementResolution> => {
+      const fence = libraryPlacementController.captureFence(undefined, surfaceGuard);
+      if (!fence.isCurrent()) return { kind: 'aborted' };
+      if (!isDesktopHost()) {
+        const passthrough: Extract<LibraryPlacementResolution, { kind: 'passthrough' }> = {
+          kind: 'passthrough',
+          fence,
+        };
+        await commitInQueue?.(passthrough);
+        return passthrough;
+      }
+      const existing = session.visualProject.assets[assetId];
+      if (
+        existing !== undefined &&
+        (existing.kind === 'video' || existing.kind === 'audio' || existing.kind === 'image') &&
+        !LIBRARY_CATALOG_ASSET_ID_PATTERN.test(assetId) &&
+        libraryPlacementHostRef.current.missingAssetIds?.has(assetId) !== true
+      ) {
+        const reused: Extract<LibraryPlacementResolution, { kind: 'resolved' }> = {
+          kind: 'resolved',
+          asset: {
+            id: existing.id,
+            projectId,
+            kind: existing.kind,
+            displayName: existing.displayName,
+            sha256: existing.sha256 ?? '',
+            bytes: existing.bytes ?? 0,
+            descriptor: existing.descriptor ?? { mimeType: 'application/octet-stream' },
+            createdAt: 0,
+            cloudBacked: false,
+          },
+          reused: true,
+          fence,
+          markAttached: () => undefined,
+        };
+        await commitInQueue?.(reused);
+        return reused;
+      }
+      let catalog: Awaited<ReturnType<typeof getDesktopAssetLibraryCatalog>>;
+      try {
+        catalog = await getDesktopAssetLibraryCatalog();
+      } catch (error) {
+        if (fence.isCurrent() && importOwnerIsCurrent()) {
+          context.showToast(
+            `Unable to verify the asset library: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+            'error',
+          );
+        }
+        return { kind: 'aborted' };
+      }
+      if (!fence.isCurrent()) return { kind: 'aborted' };
+      const match = catalog.assets.find(
+        (candidate): candidate is BrowserAsset =>
+          isPlaceableCatalogBrowserAsset(candidate) && candidate.id === assetId,
+      );
+      if (match === undefined || !catalog.libraryWitness) {
+        if (isFolderProjectBound() || LIBRARY_CATALOG_ASSET_ID_PATTERN.test(assetId)) {
+          if (importOwnerIsCurrent()) {
+            context.showToast(
+              'Unable to verify the asset library item. Refresh the Assets panel and try again.',
+              'error',
+            );
+          }
+          return { kind: 'aborted' };
+        }
+        const disposition = await inspectFolderMediaImport(projectId).catch(() => ({
+          kind: 'unavailable' as const,
+        }));
+        if (!fence.isCurrent()) return { kind: 'aborted' };
+        if (disposition.kind !== 'unbound') {
+          if (importOwnerIsCurrent()) {
+            context.showToast(
+              'Unable to verify project folder binding; refresh the project and try again.',
+              'error',
+            );
+          }
+          return { kind: 'aborted' };
+        }
+        const passthrough: Extract<LibraryPlacementResolution, { kind: 'passthrough' }> = {
+          kind: 'passthrough',
+          fence,
+        };
+        await commitInQueue?.(passthrough);
+        return passthrough;
+      }
+      return libraryPlacementController.resolve(
+        { witness: catalog.libraryWitness, asset: match },
+        {
+          toastOnError: true,
+          fence,
+          ...(commitInQueue === undefined ? {} : { commitInQueue }),
+        },
       );
     };
     if (api.id === 'timeline') {
@@ -12926,6 +13138,15 @@ function EditorWorkspace({
           )}
           onImportFiles={handleDroppedFiles}
           onMediaPlacement={context.dispatchMediaPlacement}
+          folderProjectBound={isFolderProjectBound()}
+          onResolveLibraryAssetForPlacement={(source, surfaceGuard, commitInQueue) =>
+            libraryPlacementController.resolve(source, {
+              toastOnError: true,
+              ...(surfaceGuard === undefined ? {} : { surfaceGuard }),
+              ...(commitInQueue === undefined ? {} : { commitInQueue }),
+            })
+          }
+          onResolveHtmlDraggedAssetForPlacement={resolveHtmlDraggedAssetForPlacement}
           onTogglePlayback={context.togglePlayback}
           onSeek={(timeUs) => context.seek(timelineViewRootTime(activeTimelineView, timeUs))}
           onSelectClips={context.selectClips}
@@ -13174,13 +13395,77 @@ function EditorWorkspace({
           projectId={controlPlaneProject.controlPlaneProjectId}
           projectTitle={controlPlaneProject.title}
           storage={context.storage}
-          onAddSticker={(asset) => void context.addStickerFromAsset(asset)}
-          onAddToTimeline={addAssetToTimeline}
+          onAddSticker={(asset) => {
+            if (isFolderProjectBound() && LIBRARY_CATALOG_ASSET_ID_PATTERN.test(asset.assetId)) {
+              context.showToast(
+                'Unable to add an unimported library asset directly to this project folder.',
+                'error',
+              );
+              return;
+            }
+            void context.addStickerFromAsset(asset);
+          }}
+          onAddToTimeline={(asset, fence) => {
+            if (fence !== undefined) {
+              libraryPlacementController.placeAtCapturedDestination(asset, fence);
+              return;
+            }
+            addAssetToTimeline(asset);
+          }}
+          folderProjectBound={isFolderProjectBound()}
+          onResolveLibraryAssetForPlacement={(source, commitInQueue, surfaceGuard) =>
+            libraryPlacementController.resolve(source, {
+              toastOnError: false,
+              ...(commitInQueue === undefined ? {} : { commitInQueue }),
+              ...(surfaceGuard === undefined ? {} : { surfaceGuard }),
+            })
+          }
           onImportFiles={(files) => handleDroppedFiles(files, { surface: 'media' })}
           onImportFilesToTimeline={(files) => importOwnedLibraryFiles(files)}
-          onImportLibraryToTimeline={(witness, asset) => {
-            const file = new File([], asset.displayName, { type: asset.descriptor.mimeType });
-            return importOwnedLibraryFiles([file], { witness, asset });
+          onImportLibraryToTimeline={async (witness, asset) => {
+            const fence = libraryPlacementController.captureFence();
+            const resolution = await libraryPlacementController.resolve(
+              { witness, asset, isAdditional: true },
+              {
+                toastOnError: false,
+                fence,
+                commitInQueue: async (resolved) => {
+                  if (resolved.kind === 'passthrough') return;
+                  const activeFence = resolved.fence ?? fence;
+                  if (!activeFence.isCurrent()) {
+                    await resolved.rollbackAttachment?.();
+                    return;
+                  }
+                  await resolved.prepareAttachment?.();
+                  if (!activeFence.isCurrent()) {
+                    await resolved.rollbackAttachment?.();
+                    return;
+                  }
+                  try {
+                    libraryPlacementController.placeAtCapturedDestination(
+                      {
+                        assetId: resolved.asset.id,
+                        kind: resolved.asset.kind,
+                        displayName: resolved.asset.displayName,
+                        sha256: resolved.asset.sha256,
+                        bytes: resolved.asset.bytes,
+                        descriptor: resolved.asset.descriptor,
+                      },
+                      activeFence,
+                    );
+                  } catch (placementError) {
+                    await resolved.rollbackAttachment?.();
+                    throw placementError;
+                  }
+                  resolved.markAttached?.();
+                },
+              },
+            );
+            if (resolution.kind === 'passthrough') {
+              throw new Error(
+                'A saved project folder is required to import library files larger than 32 MB.',
+              );
+            }
           }}
           {...(context.droppedImportProgress === undefined
             ? {}
@@ -13199,7 +13484,9 @@ function EditorWorkspace({
             revision: `${session.projectRevisionId}:${missingMediaTick}`,
             onChanged: () => {
               resyncTimelineMedia();
-              setAudioStateRaw(readProjectAudio());
+              const nextAudio = readProjectAudio();
+              audioStateRef.current = nextAudio;
+              setAudioStateRaw(nextAudio);
               setRevision((current) => current + 1);
               setMissingMediaTick((current) => current + 1);
             },
@@ -13261,7 +13548,10 @@ function EditorWorkspace({
           onUndo={context.undo}
           onProjectRevision={context.bumpProjectRevision}
           session={context.session}
-          onQcAudioApplied={(next) => setAudioStateRaw(next)}
+          onQcAudioApplied={(next) => {
+            audioStateRef.current = next;
+            setAudioStateRaw(next);
+          }}
           settings={context.agentPolicy}
           {...(context.agentPanelCommand === undefined
             ? {}
@@ -13331,7 +13621,151 @@ function EditorWorkspace({
       return (
         <MonitorPanel
           agentPreviewSurfaceVisible={agentPreviewSurfaceVisible}
-          onAssetDrop={(asset) => addAssetToTimeline(asset)}
+          onAssetDrop={async (asset, librarySource, surfaceGuard) => {
+            const fence = libraryPlacementController.captureFence(undefined, surfaceGuard);
+            if (librarySource !== undefined) {
+              let committedInQueue = false;
+              const placePassthrough = async (
+                activeFence: LibraryPlacementFence,
+                passthroughResolution: Extract<LibraryPlacementResolution, { kind: 'passthrough' }>,
+              ) => {
+                if (!activeFence.isCurrent()) return;
+                if (
+                  isFolderProjectBound() &&
+                  LIBRARY_CATALOG_ASSET_ID_PATTERN.test(asset.assetId)
+                ) {
+                  context.showToast(
+                    'Unable to verify the asset library item. Refresh the Assets panel and try again.',
+                    'error',
+                  );
+                  return;
+                }
+                await passthroughResolution.prepareAttachment?.();
+                if (!activeFence.isCurrent()) return;
+                const saved = session.visualProject.assets[asset.assetId];
+                const baseAsset =
+                  passthroughResolution.verifiedAsset === undefined
+                    ? asset
+                    : {
+                        assetId: passthroughResolution.verifiedAsset.id,
+                        kind: passthroughResolution.verifiedAsset.kind,
+                        displayName: passthroughResolution.verifiedAsset.displayName,
+                        sha256: passthroughResolution.verifiedAsset.sha256,
+                        bytes: passthroughResolution.verifiedAsset.bytes,
+                        descriptor: passthroughResolution.verifiedAsset.descriptor,
+                      };
+                const authoritativeAsset =
+                  saved !== undefined &&
+                  (saved.kind === 'video' || saved.kind === 'audio' || saved.kind === 'image')
+                    ? {
+                        assetId: saved.id,
+                        kind: saved.kind,
+                        displayName: saved.displayName,
+                        sha256: saved.sha256 ?? baseAsset.sha256,
+                        bytes: saved.bytes ?? baseAsset.bytes,
+                        descriptor: {
+                          mimeType: saved.descriptor?.mimeType ?? baseAsset.descriptor.mimeType,
+                          ...(saved.descriptor?.durationUs === undefined
+                            ? {}
+                            : { durationUs: saved.descriptor.durationUs }),
+                          ...(saved.descriptor?.width === undefined
+                            ? {}
+                            : { width: saved.descriptor.width }),
+                          ...(saved.descriptor?.height === undefined
+                            ? {}
+                            : { height: saved.descriptor.height }),
+                          ...(saved.descriptor?.animation === undefined
+                            ? {}
+                            : { animation: saved.descriptor.animation }),
+                        },
+                      }
+                    : baseAsset;
+                libraryPlacementController.placeAtCapturedDestination(
+                  authoritativeAsset,
+                  activeFence,
+                );
+              };
+              let resolution: LibraryPlacementResolution;
+              try {
+                resolution = await libraryPlacementController.resolve(librarySource, {
+                  toastOnError: true,
+                  fence,
+                  commitInQueue: async (resolved) => {
+                    committedInQueue = true;
+                    const activeFence = resolved.fence ?? fence;
+                    if (resolved.kind === 'passthrough') {
+                      await placePassthrough(activeFence, resolved);
+                      return;
+                    }
+                    if (!activeFence.isCurrent()) {
+                      await resolved.rollbackAttachment?.();
+                      return;
+                    }
+                    await resolved.prepareAttachment?.();
+                    if (!activeFence.isCurrent()) {
+                      await resolved.rollbackAttachment?.();
+                      return;
+                    }
+                    try {
+                      libraryPlacementController.placeAtCapturedDestination(
+                        {
+                          assetId: resolved.asset.id,
+                          kind: resolved.asset.kind,
+                          displayName: resolved.asset.displayName,
+                          sha256: resolved.asset.sha256,
+                          bytes: resolved.asset.bytes,
+                          descriptor: resolved.asset.descriptor,
+                        },
+                        activeFence,
+                      );
+                    } catch (placementError) {
+                      await resolved.rollbackAttachment?.();
+                      throw placementError;
+                    }
+                    resolved.markAttached?.();
+                  },
+                });
+              } catch (error) {
+                if (
+                  importOwnerIsCurrent() &&
+                  surfaceGuard?.signal?.aborted !== true &&
+                  fence.signal?.aborted !== true
+                ) {
+                  context.showToast(
+                    error instanceof Error ? error.message : String(error),
+                    'error',
+                  );
+                }
+                return;
+              }
+              if (resolution.kind === 'aborted') return;
+              if (!committedInQueue && resolution.kind === 'passthrough') {
+                try {
+                  await placePassthrough(resolution.fence ?? fence, resolution);
+                } catch (error) {
+                  if (importOwnerIsCurrent()) {
+                    context.showToast(
+                      error instanceof Error ? error.message : String(error),
+                      'error',
+                    );
+                  }
+                }
+              }
+              return;
+            }
+            if (
+              LIBRARY_CATALOG_ASSET_ID_PATTERN.test(asset.assetId) &&
+              (isFolderProjectBound() || isDesktopHost())
+            ) {
+              context.showToast(
+                'Unable to verify the asset library item. Refresh the Assets panel and try again.',
+                'error',
+              );
+              return;
+            }
+            if (!fence.isCurrent()) return;
+            libraryPlacementController.placeAtCapturedDestination(asset, fence);
+          }}
           onFilesDrop={(files) =>
             handleDroppedFiles(files, { surface: 'monitor', timeUs: activeTimelinePlayheadUs })
           }

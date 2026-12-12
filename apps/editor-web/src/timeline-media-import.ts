@@ -1,5 +1,11 @@
 import type { CommandTransaction } from '@joy-media/commands';
-import type { Clip, Composition, Track, VideoClip } from '@joy-media/project-schema';
+import type {
+  AnimationDescriptorV1,
+  Clip,
+  Composition,
+  Track,
+  VideoClip,
+} from '@joy-media/project-schema';
 import { nextProfessionalTrackId, timelineTrackFamily } from './timeline-track-family.js';
 
 const SNAP_US = 100_000;
@@ -9,11 +15,14 @@ export interface TimelineMediaAsset {
   readonly id: string;
   readonly kind: 'video' | 'audio' | 'image';
   readonly displayName: string;
+  readonly sha256?: string;
+  readonly bytes?: number;
   readonly descriptor: {
     readonly mimeType?: string;
     readonly durationUs?: number;
     readonly width?: number;
     readonly height?: number;
+    readonly animation?: AnimationDescriptorV1;
   };
 }
 

@@ -2,7 +2,18 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { rename, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { ProviderUnavailableError, createVoiceConsentManager } from '@joy-media/provider-sdk';
 import { createLegacyAnimationFixture, emptySpikeProject } from '@joy-media/test-fixtures';
@@ -485,6 +496,44 @@ describe('desktop.media channels', () => {
       originals,
       library,
     });
+    const abortedNewBytes = new TextEncoder().encode('aborted-new-project-import-bytes');
+    const abortedNewSha256 = createHash('sha256').update(abortedNewBytes).digest('hex');
+    const abortedNewImportId = 'import-batch-aborted-new';
+    const abortedNewAssetId = 'asset-import-aborted-new';
+    expect(
+      await handlers['desktop.media.project.import.asset.begin']({
+        importId: abortedNewImportId,
+        id: abortedNewAssetId,
+        kind: 'video',
+        displayName: 'cancelled.mp4',
+        sha256: abortedNewSha256,
+        bytes: abortedNewBytes.byteLength,
+        descriptor: { mimeType: 'video/mp4' },
+      }),
+    ).toMatchObject({ ok: true });
+    expect(
+      await handlers['desktop.media.project.import.asset.chunk']({
+        importId: abortedNewImportId,
+        assetId: abortedNewAssetId,
+        offset: 0,
+        bytes: abortedNewBytes,
+      }),
+    ).toMatchObject({ ok: true });
+    expect(
+      await handlers['desktop.media.project.import.asset.finish']({
+        importId: abortedNewImportId,
+        assetId: abortedNewAssetId,
+      }),
+    ).toMatchObject({ ok: true });
+    // Before commit, finished project-import bytes stay in transaction-owned staging:
+    expect(existsSync(join(originalDirectory, `${abortedNewSha256}.bin`))).toBe(false);
+    expect(
+      await handlers['desktop.media.project.import.abort']({ importId: abortedNewImportId }),
+    ).toMatchObject({ ok: true, data: { aborted: true } });
+    expect(db.localAssets.get(abortedNewAssetId)).toBeUndefined();
+    expect(existsSync(join(originalDirectory, `${abortedNewSha256}.bin`))).toBe(false);
+    expect(readdirSync(originalDirectory)).toEqual([]);
+
     const original = new TextEncoder().encode('project-private-media');
     const sha256 = createHash('sha256').update(original).digest('hex');
     const importId = 'import-batch-1';
@@ -520,19 +569,8 @@ describe('desktop.media channels', () => {
       await handlers['desktop.media.project.import.asset.finish']({ importId, assetId }),
     ).toMatchObject({ ok: true });
     expect(db.localAssets.get(assetId)).toMatchObject({ id: assetId, internal: true, sha256 });
-    expect(
-      resolveNativeProjectOriginal(databasePath, {
-        id: assetId,
-        kind: 'video',
-        displayName: 'synthetic.mp4',
-        sha256,
-        bytes: original.byteLength,
-      }),
-    ).toMatchObject({
-      status: 'ready',
-      sha256,
-      bytes: original.byteLength,
-    });
+    expect(db.localAssets.get(assetId)?.storedPath).toBeUndefined();
+    expect(existsSync(join(originalDirectory, `${sha256}.bin`))).toBe(false);
     expect(library.addAsset).not.toHaveBeenCalled();
 
     const dedupImportId = 'import-batch-2';
@@ -556,12 +594,16 @@ describe('desktop.media channels', () => {
       assetId: dedupAssetId,
     });
     expect(
-      await handlers['desktop.media.project.import.commit']({ importId: dedupImportId }),
+      await handlers['desktop.media.project.import.commit']({
+        importId: dedupImportId,
+        settleAttached: true,
+      }),
     ).toMatchObject({
       ok: true,
     });
     await handlers['desktop.media.project.import.abort']({ importId });
     expect(db.localAssets.get(assetId)).toBeUndefined();
+    expect(readdirSync(originalDirectory)).toEqual([`${sha256}.bin`]);
     expect(db.localAssets.get(dedupAssetId)).toMatchObject({
       internal: true,
       sha256,
@@ -625,6 +667,1149 @@ describe('desktop.media channels', () => {
     expect(db.localAssets.get(quittingAssetId)).toBeUndefined();
     expect(readFileSync(join(originalDirectory, `${sha256}.bin`))).toEqual(Buffer.from(original));
     db.close();
+  });
+
+  it('rolls back earlier batch assets on multi-asset commit failure, retries incomplete abort cleanups, replaces corrupt equal-length blobs, and probes committed native originals (Round 5 #2, #3, #4)', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-project-import-round5-'));
+    tempDirs.push(root);
+    const databasePath = join(root, 'desktop.sqlite');
+    const db = new LocalDatabase({ filePath: databasePath, now: () => 'T0' });
+    try {
+      const originalDirectory = join(root, 'media', 'originals');
+      let blockStagedUnlink = false;
+      const originals = createLocalOriginalWriter({
+        directory: originalDirectory,
+        assets: db.localAssets,
+        unlinkFile: async (path) => {
+          if (blockStagedUnlink && String(path).endsWith('.upload')) {
+            throw Object.assign(new Error('EPERM: operation not permitted, unlink'), {
+              code: 'EPERM',
+            });
+          }
+          await unlink(path);
+        },
+      });
+      let ids = 0;
+      const orchestrator = createJobOrchestrator({
+        store: db.jobDispatch,
+        now: () => 'T0',
+        newId: () => `job-${++ids}`,
+        newLeaseToken: () => 'lease-token',
+      });
+      const handlers = createMediaChannelHandlers({
+        orchestrator,
+        jobStore: db.jobDispatch,
+        projectDocuments: db.projectDocuments,
+        projectHeads: db.projectHeads,
+        assets: db.localAssets,
+        originals,
+      });
+
+      // 1) Round 5 #3: EPERM during project.import.abort returns incomplete error and retains staged .upload for retry:
+      const abortRetryBytes = new TextEncoder().encode('round5-abort-retry-staged-bytes');
+      const abortRetrySha = createHash('sha256').update(abortRetryBytes).digest('hex');
+      const abortRetryImportId = 'import-round5-abort-retry';
+      const abortRetryAssetId = 'asset-round5-abort-retry';
+
+      expect(
+        await handlers['desktop.media.project.import.asset.begin']({
+          importId: abortRetryImportId,
+          id: abortRetryAssetId,
+          kind: 'video',
+          displayName: 'locked.mp4',
+          sha256: abortRetrySha,
+          bytes: abortRetryBytes.byteLength,
+          descriptor: { mimeType: 'video/mp4' },
+        }),
+      ).toMatchObject({ ok: true });
+      expect(
+        await handlers['desktop.media.project.import.asset.chunk']({
+          importId: abortRetryImportId,
+          assetId: abortRetryAssetId,
+          offset: 0,
+          bytes: abortRetryBytes,
+        }),
+      ).toMatchObject({ ok: true });
+      expect(
+        await handlers['desktop.media.project.import.asset.finish']({
+          importId: abortRetryImportId,
+          assetId: abortRetryAssetId,
+        }),
+      ).toMatchObject({ ok: true });
+
+      const stagedFiles = readdirSync(originalDirectory).filter((name) => name.endsWith('.upload'));
+      expect(stagedFiles).toHaveLength(1);
+
+      blockStagedUnlink = true;
+      expect(
+        await handlers['desktop.media.project.import.abort']({ importId: abortRetryImportId }),
+      ).toEqual({
+        ok: false,
+        error: 'Project import media cleanup is incomplete',
+      });
+      expect(readdirSync(originalDirectory).filter((name) => name.endsWith('.upload'))).toEqual(
+        stagedFiles,
+      );
+      expect(db.localAssets.get(abortRetryAssetId)).toMatchObject({ id: abortRetryAssetId });
+      expect(
+        await handlers['desktop.media.project.import.commit']({ importId: abortRetryImportId }),
+      ).toEqual({
+        ok: false,
+        error: 'Project import is already closed',
+      });
+
+      blockStagedUnlink = false;
+      expect(
+        await handlers['desktop.media.project.import.abort']({ importId: abortRetryImportId }),
+      ).toEqual({
+        ok: true,
+        data: { aborted: true },
+      });
+      expect(db.localAssets.get(abortRetryAssetId)).toBeUndefined();
+      expect(readdirSync(originalDirectory)).toEqual([]);
+
+      // 2) Round 5 #2a: Multi-asset commit failure rolls back earlier newly-created .bin while preserving pre-existing shared .bin:
+      const sharedBytes = new TextEncoder().encode('round5-preexisting-shared-blob');
+      const sharedSha = createHash('sha256').update(sharedBytes).digest('hex');
+      mkdirSync(originalDirectory, { recursive: true });
+      writeFileSync(join(originalDirectory, `${sharedSha}.bin`), sharedBytes);
+
+      const freshFirstBytes = new TextEncoder().encode('round5-fresh-first-batch-asset');
+      const freshFirstSha = createHash('sha256').update(freshFirstBytes).digest('hex');
+      const failingThirdBytes = new TextEncoder().encode('round5-failing-third-batch-asset');
+      const failingThirdSha = createHash('sha256').update(failingThirdBytes).digest('hex');
+
+      const batchImportId = 'import-round5-atomic-batch';
+      for (const entry of [
+        { id: 'asset-batch-fresh', bytes: freshFirstBytes, sha256: freshFirstSha },
+        { id: 'asset-batch-shared', bytes: sharedBytes, sha256: sharedSha },
+        { id: 'asset-batch-fail', bytes: failingThirdBytes, sha256: failingThirdSha },
+      ]) {
+        expect(
+          await handlers['desktop.media.project.import.asset.begin']({
+            importId: batchImportId,
+            id: entry.id,
+            kind: 'video',
+            displayName: `${entry.id}.mp4`,
+            sha256: entry.sha256,
+            bytes: entry.bytes.byteLength,
+          }),
+        ).toMatchObject({ ok: true });
+        expect(
+          await handlers['desktop.media.project.import.asset.chunk']({
+            importId: batchImportId,
+            assetId: entry.id,
+            offset: 0,
+            bytes: entry.bytes,
+          }),
+        ).toMatchObject({ ok: true });
+        expect(
+          await handlers['desktop.media.project.import.asset.finish']({
+            importId: batchImportId,
+            assetId: entry.id,
+          }),
+        ).toMatchObject({ ok: true });
+      }
+
+      // Remove the 3rd asset's SQLite row right before batch commit so asset #3 fails after assets #1 & #2 commit:
+      db.localAssets.remove('asset-batch-fail');
+      expect(
+        await handlers['desktop.media.project.import.commit']({ importId: batchImportId }),
+      ).toEqual({
+        ok: false,
+        error: 'Asset is not registered',
+      });
+
+      // Asset #1's newly created .bin was rolled back; pre-existing shared .bin was preserved; all 3 rows are gone:
+      expect(existsSync(join(originalDirectory, `${freshFirstSha}.bin`))).toBe(false);
+      expect(existsSync(join(originalDirectory, `${failingThirdSha}.bin`))).toBe(false);
+      expect(readdirSync(originalDirectory)).toEqual([`${sharedSha}.bin`]);
+      expect(readFileSync(join(originalDirectory, `${sharedSha}.bin`))).toEqual(
+        Buffer.from(sharedBytes),
+      );
+      expect(db.localAssets.get('asset-batch-fresh')).toBeUndefined();
+      expect(db.localAssets.get('asset-batch-shared')).toBeUndefined();
+      expect(db.localAssets.get('asset-batch-fail')).toBeUndefined();
+
+      // 3) Round 5 #4 & #2c: Corrupt equal-length ${sha256}.bin is replaced with verified staged bytes, and probe-committed reports true only once stored on disk:
+      const targetBytes = new TextEncoder().encode('round5-verified-destination-bytes');
+      const targetSha = createHash('sha256').update(targetBytes).digest('hex');
+      const corruptBytes = new Uint8Array(targetBytes);
+      corruptBytes[0] = corruptBytes[0]! ^ 0xff;
+      writeFileSync(join(originalDirectory, `${targetSha}.bin`), corruptBytes);
+
+      const corruptImportId = 'import-round5-corrupt-replace';
+      const corruptAssetId = 'asset-round5-corrupt-replace';
+      expect(
+        await handlers['desktop.media.project.import.asset.begin']({
+          action: 'probe-committed',
+          assetId: corruptAssetId,
+          sha256: targetSha,
+          bytes: targetBytes.byteLength,
+        }),
+      ).toEqual({ ok: true, data: { available: false } });
+
+      await handlers['desktop.media.project.import.asset.begin']({
+        importId: corruptImportId,
+        id: corruptAssetId,
+        kind: 'video',
+        displayName: 'verified.mp4',
+        sha256: targetSha,
+        bytes: targetBytes.byteLength,
+      });
+      await handlers['desktop.media.project.import.asset.chunk']({
+        importId: corruptImportId,
+        assetId: corruptAssetId,
+        offset: 0,
+        bytes: targetBytes,
+      });
+      await handlers['desktop.media.project.import.asset.finish']({
+        importId: corruptImportId,
+        assetId: corruptAssetId,
+      });
+      // Still staged (not committed), so probe-committed must report false:
+      expect(
+        await handlers['desktop.media.project.import.asset.begin']({
+          action: 'probe-committed',
+          assetId: corruptAssetId,
+          sha256: targetSha,
+          bytes: targetBytes.byteLength,
+        }),
+      ).toEqual({ ok: true, data: { available: false } });
+
+      expect(
+        await handlers['desktop.media.project.import.commit']({ importId: corruptImportId }),
+      ).toEqual({
+        ok: true,
+        data: { committed: true },
+      });
+      expect(readFileSync(join(originalDirectory, `${targetSha}.bin`))).toEqual(
+        Buffer.from(targetBytes),
+      );
+      expect(
+        resolveNativeProjectOriginal(databasePath, {
+          id: corruptAssetId,
+          kind: 'video',
+          displayName: 'verified.mp4',
+          sha256: targetSha,
+          bytes: targetBytes.byteLength,
+        }),
+      ).toMatchObject({ status: 'ready', sha256: targetSha, bytes: targetBytes.byteLength });
+      expect(
+        await handlers['desktop.media.project.import.asset.begin']({
+          action: 'probe-committed',
+          assetId: corruptAssetId,
+          sha256: targetSha,
+          bytes: targetBytes.byteLength,
+        }),
+      ).toEqual({ ok: true, data: { available: true } });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('closes Round 6 findings #1, #2, #3, and #4 across overlapping commits/rollbacks, cross-session repairs, retryable batch/committed EPERM cleanups, and equal-length corrupt probe-committed checks', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-project-import-round6-'));
+    tempDirs.push(root);
+    const databasePath = join(root, 'desktop.sqlite');
+    const originalDirectory = join(root, 'media', 'originals');
+
+    // --- Round 6 #2 seed: Session 1 persists an older project's asset row in SQLite ---
+    const legacyBytes = new TextEncoder().encode('round6-cross-session-shared-media-bytes');
+    const legacySha = createHash('sha256').update(legacyBytes).digest('hex');
+    const legacyTargetPath = join(originalDirectory, `${legacySha}.bin`);
+    {
+      const session1Db = new LocalDatabase({ filePath: databasePath, now: () => 'T0' });
+      const session1Originals = createLocalOriginalWriter({
+        directory: originalDirectory,
+        assets: session1Db.localAssets,
+      });
+      expect(
+        session1Db.localAssets.register({
+          id: 'legacy-session1-asset',
+          kind: 'video',
+          displayName: 'older-project.mp4',
+          sha256: legacySha,
+          bytes: legacyBytes.byteLength,
+          internal: true,
+        }),
+      ).toEqual({ kind: 'registered' });
+      expect(await session1Originals.storeOriginal('legacy-session1-asset', legacyBytes)).toEqual({
+        ok: true,
+      });
+      session1Db.close();
+    }
+
+    // Corrupt the older project's ${sha256}.bin in-place with equal-length wrong bytes:
+    const corruptLegacyBytes = new Uint8Array(legacyBytes);
+    corruptLegacyBytes[0] = corruptLegacyBytes[0]! ^ 0xff;
+    writeFileSync(legacyTargetPath, corruptLegacyBytes);
+
+    // --- Session 2 opens the persisted SQLite database with a fresh writer ---
+    const db = new LocalDatabase({ filePath: databasePath, now: () => 'T1' });
+    try {
+      let pauseStagedUnlink = false;
+      let signalStagedUnlink!: () => void;
+      let releaseStagedUnlink!: () => void;
+      const stagedUnlinkEntered = new Promise<void>((resolve) => {
+        signalStagedUnlink = resolve;
+      });
+
+      let blockRenameForAssetId: string | undefined;
+      let blockBinUnlink = false;
+      let blockUploadUnlink = false;
+
+      const originals = createLocalOriginalWriter({
+        directory: originalDirectory,
+        assets: db.localAssets,
+        renameFile: async (oldPath, newPath) => {
+          if (blockRenameForAssetId !== undefined) {
+            throw Object.assign(new Error('EPERM: operation not permitted, rename'), {
+              code: 'EPERM',
+            });
+          }
+          await rename(oldPath, newPath);
+        },
+        unlinkFile: async (path) => {
+          const text = String(path);
+          if (pauseStagedUnlink && text.endsWith('.upload')) {
+            pauseStagedUnlink = false;
+            signalStagedUnlink();
+            await new Promise<void>((resolve) => {
+              releaseStagedUnlink = resolve;
+            });
+          }
+          if (blockUploadUnlink && text.endsWith('.upload')) {
+            throw Object.assign(new Error('EPERM: operation not permitted, unlink'), {
+              code: 'EPERM',
+            });
+          }
+          if (blockBinUnlink && text.endsWith('.bin')) {
+            throw Object.assign(new Error('EPERM: operation not permitted, unlink'), {
+              code: 'EPERM',
+            });
+          }
+          await unlink(path);
+        },
+      });
+      let ids = 0;
+      const orchestrator = createJobOrchestrator({
+        store: db.jobDispatch,
+        now: () => 'T1',
+        newId: () => `job-${++ids}`,
+        newLeaseToken: () => 'lease-token',
+      });
+      const handlers = createMediaChannelHandlers({
+        orchestrator,
+        jobStore: db.jobDispatch,
+        projectDocuments: db.projectDocuments,
+        projectHeads: db.projectHeads,
+        assets: db.localAssets,
+        originals,
+      });
+
+      const stageOneAsset = async (
+        importId: string,
+        assetId: string,
+        bytes: Uint8Array,
+        sha256: string,
+      ) => {
+        expect(
+          await handlers['desktop.media.project.import.asset.begin']({
+            importId,
+            id: assetId,
+            kind: 'video',
+            displayName: `${assetId}.mp4`,
+            sha256,
+            bytes: bytes.byteLength,
+          }),
+        ).toMatchObject({ ok: true });
+        expect(
+          await handlers['desktop.media.project.import.asset.chunk']({
+            importId,
+            assetId,
+            offset: 0,
+            bytes,
+          }),
+        ).toMatchObject({ ok: true });
+        expect(
+          await handlers['desktop.media.project.import.asset.finish']({
+            importId,
+            assetId,
+          }),
+        ).toMatchObject({ ok: true });
+      };
+
+      // 1) Round 6 #4: probe-committed detects equal-length byte corruption on an already-registered native original:
+      expect(
+        await handlers['desktop.media.project.import.asset.begin']({
+          action: 'probe-committed',
+          assetId: 'legacy-session1-asset',
+          sha256: legacySha,
+          bytes: legacyBytes.byteLength,
+        }),
+      ).toEqual({ ok: true, data: { available: false } });
+
+      // 2) Round 6 #2: Repairing import heals ${legacySha}.bin, and rolling back the repair preserves the repaired file for legacy-session1-asset:
+      await stageOneAsset('import-r6-repair', 'asset-r6-repair', legacyBytes, legacySha);
+      expect(
+        await handlers['desktop.media.project.import.commit']({ importId: 'import-r6-repair' }),
+      ).toEqual({ ok: true, data: { committed: true } });
+      expect(readFileSync(legacyTargetPath)).toEqual(Buffer.from(legacyBytes));
+
+      expect(
+        await handlers['desktop.media.project.import.abort']({
+          importId: 'import-r6-repair',
+          rollbackCommitted: true,
+        }),
+      ).toEqual({ ok: true, data: { aborted: true } });
+      expect(db.localAssets.get('asset-r6-repair')).toBeUndefined();
+      expect(existsSync(legacyTargetPath)).toBe(true);
+      expect(readFileSync(legacyTargetPath)).toEqual(Buffer.from(legacyBytes));
+      expect(
+        await handlers['desktop.media.project.import.asset.begin']({
+          action: 'probe-committed',
+          assetId: 'legacy-session1-asset',
+          sha256: legacySha,
+          bytes: legacyBytes.byteLength,
+        }),
+      ).toEqual({ ok: true, data: { available: true } });
+
+      // 3) Round 6 #1: Overlapping imports with distinct asset IDs sharing a checksum never leave a committed asset missing its .bin:
+      const raceBytes = new TextEncoder().encode('round6-overlapping-checksum-race-bytes');
+      const raceSha = createHash('sha256').update(raceBytes).digest('hex');
+      const raceTargetPath = join(originalDirectory, `${raceSha}.bin`);
+
+      await stageOneAsset('import-r6-race-1', 'asset-r6-race-1', raceBytes, raceSha);
+      await stageOneAsset('import-r6-race-2', 'asset-r6-race-2', raceBytes, raceSha);
+
+      expect(
+        await handlers['desktop.media.project.import.commit']({ importId: 'import-r6-race-1' }),
+      ).toEqual({ ok: true, data: { committed: true } });
+
+      pauseStagedUnlink = true;
+      const commitRace2 = Promise.resolve(
+        handlers['desktop.media.project.import.commit']({ importId: 'import-r6-race-2' }),
+      );
+      await stagedUnlinkEntered;
+
+      const rollbackRace1 = Promise.resolve(
+        handlers['desktop.media.project.import.abort']({
+          importId: 'import-r6-race-1',
+          rollbackCommitted: true,
+        }),
+      );
+      releaseStagedUnlink();
+
+      expect(await commitRace2).toEqual({ ok: true, data: { committed: true } });
+      expect(await rollbackRace1).toEqual({ ok: true, data: { aborted: true } });
+
+      expect(db.localAssets.get('asset-r6-race-1')).toBeUndefined();
+      expect(existsSync(raceTargetPath)).toBe(true);
+      expect(readFileSync(raceTargetPath)).toEqual(Buffer.from(raceBytes));
+      expect(
+        await handlers['desktop.media.project.import.asset.begin']({
+          action: 'probe-committed',
+          assetId: 'asset-r6-race-2',
+          sha256: raceSha,
+          bytes: raceBytes.byteLength,
+        }),
+      ).toEqual({ ok: true, data: { available: true } });
+
+      // Clean up race-2 via retryable committed rollback check (#3b):
+      blockBinUnlink = true;
+      expect(
+        await handlers['desktop.media.project.import.abort']({
+          importId: 'import-r6-race-2',
+          rollbackCommitted: true,
+        }),
+      ).toEqual({
+        ok: false,
+        error: 'Project import media cleanup is incomplete',
+      });
+      expect(existsSync(raceTargetPath)).toBe(true);
+      // While rollback is pending retry, probe-committed must NOT report available: true:
+      expect(
+        await handlers['desktop.media.project.import.asset.begin']({
+          action: 'probe-committed',
+          assetId: 'asset-r6-race-2',
+          sha256: raceSha,
+          bytes: raceBytes.byteLength,
+        }),
+      ).toEqual({ ok: true, data: { available: false } });
+
+      blockBinUnlink = false;
+      expect(
+        await handlers['desktop.media.project.import.abort']({
+          importId: 'import-r6-race-2',
+          rollbackCommitted: true,
+        }),
+      ).toEqual({ ok: true, data: { aborted: true } });
+      expect(existsSync(raceTargetPath)).toBe(false);
+      expect(db.localAssets.get('asset-r6-race-2')).toBeUndefined();
+
+      // 4) Round 6 #3a & #3c: Batch commit failure where asset #1 commits .bin, asset #2 fails rename with EPERM,
+      // and EPERM simultaneously blocks unlinking asset #1's .bin and asset #2's .upload -> keeps import retryable!
+      const batchBytes1 = new TextEncoder().encode('round6-batch-retry-first-asset-bytes');
+      const batchSha1 = createHash('sha256').update(batchBytes1).digest('hex');
+      const batchTarget1 = join(originalDirectory, `${batchSha1}.bin`);
+      const batchBytes2 = new TextEncoder().encode('round6-batch-retry-second-asset-bytes');
+      const batchSha2 = createHash('sha256').update(batchBytes2).digest('hex');
+
+      await stageOneAsset('import-r6-batch-retry', 'asset-r6-b1', batchBytes1, batchSha1);
+      await stageOneAsset('import-r6-batch-retry', 'asset-r6-b2', batchBytes2, batchSha2);
+
+      const originalCommit = originals.commitOriginalUpload.bind(originals);
+      vi.spyOn(originals, 'commitOriginalUpload').mockImplementation((uploadId: string) => {
+        if (uploadId === 'asset-r6-b2') {
+          blockRenameForAssetId = 'asset-r6-b2';
+          blockBinUnlink = true;
+          blockUploadUnlink = true;
+        }
+        return originalCommit(uploadId);
+      });
+
+      const failedBatchCommit = await handlers['desktop.media.project.import.commit']({
+        importId: 'import-r6-batch-retry',
+      });
+      expect(failedBatchCommit).toEqual({
+        ok: false,
+        error: 'Original could not be stored; project import media cleanup is incomplete',
+      });
+      // Both asset #1's .bin and asset #2's .upload are still locked on disk, and importId was NOT closed:
+      expect(existsSync(batchTarget1)).toBe(true);
+      expect(
+        readdirSync(originalDirectory).filter((name) => name.endsWith('.upload')),
+      ).toHaveLength(1);
+
+      // Clear EPERM faults and retry abort({ importId }) -> deletes BOTH .bin and .upload and closes importId!
+      blockRenameForAssetId = undefined;
+      blockBinUnlink = false;
+      blockUploadUnlink = false;
+      expect(
+        await handlers['desktop.media.project.import.abort']({
+          importId: 'import-r6-batch-retry',
+        }),
+      ).toEqual({ ok: true, data: { aborted: true } });
+
+      expect(existsSync(batchTarget1)).toBe(false);
+      expect(readdirSync(originalDirectory).filter((name) => name.endsWith('.upload'))).toEqual([]);
+      expect(db.localAssets.get('asset-r6-b1')).toBeUndefined();
+      expect(db.localAssets.get('asset-r6-b2')).toBeUndefined();
+      expect(readdirSync(originalDirectory)).toEqual([`${legacySha}.bin`]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('closes Round 7 findings #3, #4, and #5 across failed-verification/markStored EPERM retries, concurrent committed rollbacks, and symlink replacement verified by resolveNativeProjectOriginal', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-project-import-round7-'));
+    tempDirs.push(root);
+    const databasePath = join(root, 'desktop.sqlite');
+    const originalDirectory = join(root, 'media', 'originals');
+    mkdirSync(originalDirectory, { recursive: true });
+
+    const db = new LocalDatabase({ filePath: databasePath, now: () => 'T1' });
+    try {
+      let blockUploadUnlink = false;
+      let blockBinUnlink = false;
+      let throwOnMarkStoredFor: string | undefined;
+
+      const realMarkStored = db.localAssets.markStored.bind(db.localAssets);
+      vi.spyOn(db.localAssets, 'markStored').mockImplementation((assetId, storedPath) => {
+        if (assetId === throwOnMarkStoredFor) {
+          throw new Error('SQLITE_BUSY: simulated markStored failure');
+        }
+        return realMarkStored(assetId, storedPath);
+      });
+
+      const originals = createLocalOriginalWriter({
+        directory: originalDirectory,
+        assets: db.localAssets,
+        unlinkFile: async (path) => {
+          const text = String(path);
+          if (blockUploadUnlink && text.endsWith('.upload')) {
+            throw Object.assign(new Error('EPERM: operation not permitted, unlink'), {
+              code: 'EPERM',
+            });
+          }
+          if (blockBinUnlink && text.endsWith('.bin')) {
+            throw Object.assign(new Error('EPERM: operation not permitted, unlink'), {
+              code: 'EPERM',
+            });
+          }
+          await unlink(path);
+        },
+      });
+      let ids = 0;
+      const handlers = createMediaChannelHandlers({
+        orchestrator: createJobOrchestrator({
+          store: db.jobDispatch,
+          now: () => 'T1',
+          newId: () => `job-${++ids}`,
+          newLeaseToken: () => 'lease-token',
+        }),
+        jobStore: db.jobDispatch,
+        projectDocuments: db.projectDocuments,
+        projectHeads: db.projectHeads,
+        assets: db.localAssets,
+        originals,
+      });
+
+      const stageAsset = async (
+        importId: string,
+        assetId: string,
+        bytes: Uint8Array,
+        sha256: string,
+      ) => {
+        expect(
+          await handlers['desktop.media.project.import.asset.begin']({
+            importId,
+            id: assetId,
+            kind: 'video',
+            displayName: `${assetId}.mp4`,
+            sha256,
+            bytes: bytes.byteLength,
+          }),
+        ).toMatchObject({ ok: true });
+        expect(
+          await handlers['desktop.media.project.import.asset.chunk']({
+            importId,
+            assetId,
+            offset: 0,
+            bytes,
+          }),
+        ).toMatchObject({ ok: true });
+        return handlers['desktop.media.project.import.asset.finish']({
+          importId,
+          assetId,
+        });
+      };
+
+      // 1) Round 7 #3 Gap A: Checksum mismatch during finish + EPERM on .upload unlink keeps upload owned until abort retry succeeds:
+      const verifyBytes = new TextEncoder().encode('round7-verify-mismatch-bytes');
+      const verifySha = createHash('sha256').update(verifyBytes).digest('hex');
+      const wrongVerifyBytes = new Uint8Array(verifyBytes);
+      wrongVerifyBytes[0] = wrongVerifyBytes[0]! ^ 0xff;
+
+      blockUploadUnlink = true;
+      expect(
+        await stageAsset(
+          'import-r7-verify-fail',
+          'asset-r7-verify-fail',
+          wrongVerifyBytes,
+          verifySha,
+        ),
+      ).toEqual({
+        ok: false,
+        error: 'Original does not match its registered checksum',
+      });
+      expect(
+        readdirSync(originalDirectory).filter((name) => name.endsWith('.upload')),
+      ).toHaveLength(1);
+      expect(
+        await handlers['desktop.media.project.import.abort']({
+          importId: 'import-r7-verify-fail',
+        }),
+      ).toEqual({
+        ok: false,
+        error: 'Project import media cleanup is incomplete',
+      });
+      expect(
+        readdirSync(originalDirectory).filter((name) => name.endsWith('.upload')),
+      ).toHaveLength(1);
+
+      blockUploadUnlink = false;
+      expect(
+        await handlers['desktop.media.project.import.abort']({
+          importId: 'import-r7-verify-fail',
+        }),
+      ).toEqual({ ok: true, data: { aborted: true } });
+      expect(readdirSync(originalDirectory)).toEqual([]);
+      expect(db.localAssets.get('asset-r7-verify-fail')).toBeUndefined();
+
+      // 2) Round 7 #3 Gap B: markStored throws after .bin rename while .bin unlink hits EPERM -> project.import.abort retries blob rollback even though entry.committed was false!
+      const markBytes = new TextEncoder().encode('round7-mark-stored-throw-bytes');
+      const markSha = createHash('sha256').update(markBytes).digest('hex');
+      const markTarget = join(originalDirectory, `${markSha}.bin`);
+
+      expect(
+        await stageAsset('import-r7-mark-fail', 'asset-r7-mark-fail', markBytes, markSha),
+      ).toMatchObject({ ok: true });
+      throwOnMarkStoredFor = 'asset-r7-mark-fail';
+      blockBinUnlink = true;
+
+      expect(
+        await handlers['desktop.media.project.import.commit']({ importId: 'import-r7-mark-fail' }),
+      ).toEqual({
+        ok: false,
+        error: 'Original could not be stored; project import media cleanup is incomplete',
+      });
+      expect(existsSync(markTarget)).toBe(true);
+
+      throwOnMarkStoredFor = undefined;
+      blockBinUnlink = false;
+      expect(
+        await handlers['desktop.media.project.import.abort']({ importId: 'import-r7-mark-fail' }),
+      ).toEqual({ ok: true, data: { aborted: true } });
+      expect(existsSync(markTarget)).toBe(false);
+      expect(db.localAssets.get('asset-r7-mark-fail')).toBeUndefined();
+      expect(readdirSync(originalDirectory)).toEqual([]);
+
+      // 3) Round 7 #4: Two concurrent project.import.abort({ rollbackCommitted: true }) calls sharing a session-created ${sha256}.bin delete BOTH rows AND ${sha256}.bin:
+      const sharedRollbackBytes = new TextEncoder().encode('round7-concurrent-rollback-bytes');
+      const sharedRollbackSha = createHash('sha256').update(sharedRollbackBytes).digest('hex');
+      const sharedRollbackTarget = join(originalDirectory, `${sharedRollbackSha}.bin`);
+
+      expect(
+        await stageAsset(
+          'import-r7-conc-1',
+          'asset-r7-conc-1',
+          sharedRollbackBytes,
+          sharedRollbackSha,
+        ),
+      ).toMatchObject({ ok: true });
+      expect(
+        await stageAsset(
+          'import-r7-conc-2',
+          'asset-r7-conc-2',
+          sharedRollbackBytes,
+          sharedRollbackSha,
+        ),
+      ).toMatchObject({ ok: true });
+      expect(
+        await handlers['desktop.media.project.import.commit']({ importId: 'import-r7-conc-1' }),
+      ).toEqual({ ok: true, data: { committed: true } });
+      expect(
+        await handlers['desktop.media.project.import.commit']({ importId: 'import-r7-conc-2' }),
+      ).toEqual({ ok: true, data: { committed: true } });
+      expect(existsSync(sharedRollbackTarget)).toBe(true);
+
+      const [abortConc1, abortConc2] = await Promise.all([
+        handlers['desktop.media.project.import.abort']({
+          importId: 'import-r7-conc-1',
+          rollbackCommitted: true,
+        }),
+        handlers['desktop.media.project.import.abort']({
+          importId: 'import-r7-conc-2',
+          rollbackCommitted: true,
+        }),
+      ]);
+      expect(abortConc1).toEqual({ ok: true, data: { aborted: true } });
+      expect(abortConc2).toEqual({ ok: true, data: { aborted: true } });
+      expect(db.localAssets.get('asset-r7-conc-1')).toBeUndefined();
+      expect(db.localAssets.get('asset-r7-conc-2')).toBeUndefined();
+      expect(existsSync(sharedRollbackTarget)).toBe(false);
+      expect(readdirSync(originalDirectory)).toEqual([]);
+
+      // 4) Round 7 #5: Pre-existing symlink at media/originals/${sha256}.bin pointing to external identical bytes is rejected by probe-committed and replaced with a regular file accepted by resolveNativeProjectOriginal:
+      const symBytes = new TextEncoder().encode('round7-symlink-destination-bytes');
+      const symSha = createHash('sha256').update(symBytes).digest('hex');
+      const externalSymTarget = join(root, 'external-sym-source.bin');
+      writeFileSync(externalSymTarget, symBytes);
+      const symOriginalPath = join(originalDirectory, `${symSha}.bin`);
+      symlinkSync(externalSymTarget, symOriginalPath, 'file');
+      expect(lstatSync(symOriginalPath).isSymbolicLink()).toBe(true);
+
+      expect(
+        await stageAsset('import-r7-symlink', 'asset-r7-symlink', symBytes, symSha),
+      ).toMatchObject({ ok: true });
+      expect(
+        await handlers['desktop.media.project.import.commit']({ importId: 'import-r7-symlink' }),
+      ).toEqual({ ok: true, data: { committed: true } });
+
+      expect(lstatSync(symOriginalPath).isSymbolicLink()).toBe(false);
+      expect(lstatSync(symOriginalPath).isFile()).toBe(true);
+      expect(readFileSync(externalSymTarget)).toEqual(Buffer.from(symBytes));
+      expect(
+        await handlers['desktop.media.project.import.asset.begin']({
+          action: 'probe-committed',
+          assetId: 'asset-r7-symlink',
+          sha256: symSha,
+          bytes: symBytes.byteLength,
+        }),
+      ).toEqual({ ok: true, data: { available: true } });
+      expect(
+        resolveNativeProjectOriginal(databasePath, {
+          id: 'asset-r7-symlink',
+          kind: 'video',
+          displayName: 'asset-r7-symlink.mp4',
+          sha256: symSha,
+          bytes: symBytes.byteLength,
+        }),
+      ).toMatchObject({
+        status: 'ready',
+        sha256: symSha,
+        bytes: symBytes.byteLength,
+      });
+
+      // 5) Round 8 #3: Post-rename verification read failure during project.import.commit cleans up .bin immediately or retries via project.import.abort after EPERM:
+      db.localAssets.remove('asset-r7-symlink');
+      rmSync(symOriginalPath, { force: true });
+      const r8ReadFailBytes = new TextEncoder().encode('round8-post-rename-read-failure-bytes');
+      const r8ReadFailSha = createHash('sha256').update(r8ReadFailBytes).digest('hex');
+      const r8ReadFailTarget = join(originalDirectory, `${r8ReadFailSha}.bin`);
+      const { open: fsOpen, rename: fsRename } = await import('node:fs/promises');
+      let r8RenamedToTarget = false;
+      let r8FailPostRenameOpen = false;
+
+      const r8Originals = createLocalOriginalWriter({
+        directory: originalDirectory,
+        assets: db.localAssets,
+        renameFile: async (oldPath, newPath) => {
+          await fsRename(oldPath, newPath);
+          if (String(newPath) === r8ReadFailTarget) {
+            r8RenamedToTarget = true;
+          }
+        },
+        openFile: async (path, flags, mode) => {
+          if (r8FailPostRenameOpen && r8RenamedToTarget && String(path) === r8ReadFailTarget) {
+            throw Object.assign(new Error('EIO: simulated post-rename read failure'), {
+              code: 'EIO',
+            });
+          }
+          return fsOpen(path, flags, mode);
+        },
+        unlinkFile: async (path) => {
+          if (blockBinUnlink && String(path).endsWith('.bin')) {
+            throw Object.assign(new Error('EPERM: operation not permitted, unlink'), {
+              code: 'EPERM',
+            });
+          }
+          await unlink(path);
+        },
+      });
+      const r8Handlers = createMediaChannelHandlers({
+        orchestrator: createJobOrchestrator({
+          store: db.jobDispatch,
+          now: () => 'T1',
+          newId: () => `job-${++ids}`,
+          newLeaseToken: () => 'lease-token',
+        }),
+        jobStore: db.jobDispatch,
+        projectDocuments: db.projectDocuments,
+        projectHeads: db.projectHeads,
+        assets: db.localAssets,
+        originals: r8Originals,
+      });
+      const stageR8Asset = async (
+        importId: string,
+        assetId: string,
+        bytes: Uint8Array,
+        sha256: string,
+      ) => {
+        expect(
+          await r8Handlers['desktop.media.project.import.asset.begin']({
+            importId,
+            id: assetId,
+            kind: 'video',
+            displayName: `${assetId}.mp4`,
+            sha256,
+            bytes: bytes.byteLength,
+          }),
+        ).toMatchObject({ ok: true });
+        expect(
+          await r8Handlers['desktop.media.project.import.asset.chunk']({
+            importId,
+            assetId,
+            offset: 0,
+            bytes,
+          }),
+        ).toMatchObject({ ok: true });
+        return r8Handlers['desktop.media.project.import.asset.finish']({
+          importId,
+          assetId,
+        });
+      };
+
+      // 5a) Immediate unlink succeeds after post-rename read failure -> 0 rows and 0 .bin blobs:
+      expect(
+        await stageR8Asset(
+          'import-r8-read-fail-imm',
+          'asset-r8-read-fail-imm',
+          r8ReadFailBytes,
+          r8ReadFailSha,
+        ),
+      ).toMatchObject({ ok: true });
+      r8RenamedToTarget = false;
+      r8FailPostRenameOpen = true;
+      expect(
+        await r8Handlers['desktop.media.project.import.commit']({
+          importId: 'import-r8-read-fail-imm',
+        }),
+      ).toEqual({
+        ok: false,
+        error: 'Original could not be stored',
+      });
+      expect(r8RenamedToTarget).toBe(true);
+      expect(existsSync(r8ReadFailTarget)).toBe(false);
+      expect(db.localAssets.get('asset-r8-read-fail-imm')).toBeUndefined();
+      expect(readdirSync(originalDirectory)).toEqual([]);
+
+      // 5b) Post-rename read failure + EPERM on immediate .bin unlink -> abort retry unlinks .bin and removes SQLite row:
+      expect(
+        await stageR8Asset(
+          'import-r8-read-fail-eperm',
+          'asset-r8-read-fail-eperm',
+          r8ReadFailBytes,
+          r8ReadFailSha,
+        ),
+      ).toMatchObject({ ok: true });
+      r8RenamedToTarget = false;
+      blockBinUnlink = true;
+      expect(
+        await r8Handlers['desktop.media.project.import.commit']({
+          importId: 'import-r8-read-fail-eperm',
+        }),
+      ).toEqual({
+        ok: false,
+        error: 'Original could not be stored; project import media cleanup is incomplete',
+      });
+      expect(r8RenamedToTarget).toBe(true);
+      expect(existsSync(r8ReadFailTarget)).toBe(true);
+      expect(
+        await r8Handlers['desktop.media.project.import.abort']({
+          importId: 'import-r8-read-fail-eperm',
+        }),
+      ).toEqual({
+        ok: false,
+        error: 'Project import media cleanup is incomplete',
+      });
+
+      blockBinUnlink = false;
+      r8FailPostRenameOpen = false;
+      expect(
+        await r8Handlers['desktop.media.project.import.abort']({
+          importId: 'import-r8-read-fail-eperm',
+        }),
+      ).toEqual({ ok: true, data: { aborted: true } });
+      expect(existsSync(r8ReadFailTarget)).toBe(false);
+      expect(db.localAssets.get('asset-r8-read-fail-eperm')).toBeUndefined();
+      expect(readdirSync(originalDirectory)).toEqual([]);
+
+      // 6) Round 8 #4: Failed committed rollback is exempt from the 64-entry committedProjectImports eviction cap across 70 subsequent commits:
+      const victimBytes = new TextEncoder().encode('round8-failed-rollback-eviction-victim');
+      const victimSha = createHash('sha256').update(victimBytes).digest('hex');
+      const victimTarget = join(originalDirectory, `${victimSha}.bin`);
+
+      expect(
+        await stageR8Asset(
+          'import-r8-evict-victim',
+          'asset-r8-evict-victim',
+          victimBytes,
+          victimSha,
+        ),
+      ).toMatchObject({ ok: true });
+      expect(
+        await r8Handlers['desktop.media.project.import.commit']({
+          importId: 'import-r8-evict-victim',
+        }),
+      ).toEqual({ ok: true, data: { committed: true } });
+      expect(existsSync(victimTarget)).toBe(true);
+      expect(db.localAssets.get('asset-r8-evict-victim')).toBeDefined();
+
+      // First rollbackCommitted abort fails with EPERM:
+      blockBinUnlink = true;
+      expect(
+        await r8Handlers['desktop.media.project.import.abort']({
+          importId: 'import-r8-evict-victim',
+          rollbackCommitted: true,
+        }),
+      ).toEqual({
+        ok: false,
+        error: 'Project import media cleanup is incomplete',
+      });
+
+      // Commit 70 subsequent independent imports (exceeding the 64-entry settled history cap):
+      const fillerBytes = new TextEncoder().encode('round8-filler-committed-import-bytes');
+      const fillerSha = createHash('sha256').update(fillerBytes).digest('hex');
+      for (let i = 0; i < 70; i += 1) {
+        const laterImportId = `import-r8-later-${i}`;
+        const laterAssetId = `asset-r8-later-${i}`;
+        expect(
+          await stageR8Asset(laterImportId, laterAssetId, fillerBytes, fillerSha),
+        ).toMatchObject({ ok: true });
+        expect(
+          await r8Handlers['desktop.media.project.import.commit']({ importId: laterImportId }),
+        ).toEqual({ ok: true, data: { committed: true } });
+      }
+
+      // Victim record was NOT evicted: while EPERM persists, retry still reports incomplete cleanup (never false success) and probe-committed blocks reuse:
+      expect(
+        await r8Handlers['desktop.media.project.import.asset.begin']({
+          action: 'probe-committed',
+          assetId: 'asset-r8-evict-victim',
+          sha256: victimSha,
+          bytes: victimBytes.byteLength,
+        }),
+      ).toEqual({ ok: true, data: { available: false } });
+      expect(
+        await r8Handlers['desktop.media.project.import.abort']({
+          importId: 'import-r8-evict-victim',
+          rollbackCommitted: true,
+        }),
+      ).toEqual({
+        ok: false,
+        error: 'Project import media cleanup is incomplete',
+      });
+      expect(db.localAssets.get('asset-r8-evict-victim')).toBeDefined();
+      expect(existsSync(victimTarget)).toBe(true);
+
+      // Clear EPERM and retry abort -> victim's SQLite row AND .bin blob are both removed:
+      blockBinUnlink = false;
+      expect(
+        await r8Handlers['desktop.media.project.import.abort']({
+          importId: 'import-r8-evict-victim',
+          rollbackCommitted: true,
+        }),
+      ).toEqual({ ok: true, data: { aborted: true } });
+      expect(db.localAssets.get('asset-r8-evict-victim')).toBeUndefined();
+      expect(existsSync(victimTarget)).toBe(false);
+
+      // 7) Round 9 #8: An unsettled native commit (before renderer attachment settles OR before its first rollbackCommitted abort)
+      // is NEVER evicted by 70 later settled commits, so its very first rollbackCommitted abort removes both SQLite registration and .bin:
+      const unsettledBytes = new TextEncoder().encode('round9-unsettled-pre-first-abort-victim');
+      const unsettledSha = createHash('sha256').update(unsettledBytes).digest('hex');
+      const unsettledTarget = join(originalDirectory, `${unsettledSha}.bin`);
+
+      expect(
+        await stageR8Asset(
+          'import-r9-unsettled-victim',
+          'asset-r9-unsettled-victim',
+          unsettledBytes,
+          unsettledSha,
+        ),
+      ).toMatchObject({ ok: true });
+      expect(
+        await r8Handlers['desktop.media.project.import.commit']({
+          importId: 'import-r9-unsettled-victim',
+        }),
+      ).toEqual({ ok: true, data: { committed: true } });
+      expect(existsSync(unsettledTarget)).toBe(true);
+      expect(db.localAssets.get('asset-r9-unsettled-victim')).toBeDefined();
+
+      // Commit AND explicitly settle 70 subsequent imports (exceeding the 64-entry settled cap):
+      const r9FillerBytes = new TextEncoder().encode('round9-settled-filler-import-bytes');
+      const r9FillerSha = createHash('sha256').update(r9FillerBytes).digest('hex');
+      for (let i = 0; i < 70; i += 1) {
+        const settledImportId = `import-r9-settled-${i}`;
+        const settledAssetId = `asset-r9-settled-${i}`;
+        expect(
+          await stageR8Asset(settledImportId, settledAssetId, r9FillerBytes, r9FillerSha),
+        ).toMatchObject({ ok: true });
+        expect(
+          await r8Handlers['desktop.media.project.import.commit']({ importId: settledImportId }),
+        ).toEqual({ ok: true, data: { committed: true } });
+        expect(
+          await r8Handlers['desktop.media.project.import.commit']({
+            importId: settledImportId,
+            settleAttached: true,
+          }),
+        ).toEqual({ ok: true, data: { committed: true, settled: true } });
+      }
+
+      // Now issue the VERY FIRST rollbackCommitted abort on import-r9-unsettled-victim -> must NOT be evicted!
+      expect(
+        await r8Handlers['desktop.media.project.import.abort']({
+          importId: 'import-r9-unsettled-victim',
+          rollbackCommitted: true,
+        }),
+      ).toEqual({ ok: true, data: { aborted: true } });
+      expect(db.localAssets.get('asset-r9-unsettled-victim')).toBeUndefined();
+      expect(existsSync(unsettledTarget)).toBe(false);
+
+      // 8) Round 10 #7: Unsettled commits remain settleable after > 512 closed/aborted imports roll closedProjectImports over,
+      // settled commits survive discardProjectImports(), AND unsettled commits that never receive settleAttached ARE rolled back on shutdown!
+      const r10SettledBytes = new TextEncoder().encode(
+        'round10-unsettled-across-550-closed-then-settled',
+      );
+      const r10SettledSha = createHash('sha256').update(r10SettledBytes).digest('hex');
+      const r10SettledTarget = join(originalDirectory, `${r10SettledSha}.bin`);
+
+      const r10OrphanBytes = new TextEncoder().encode(
+        'round10-unsettled-across-550-closed-never-settled-shutdown',
+      );
+      const r10OrphanSha = createHash('sha256').update(r10OrphanBytes).digest('hex');
+      const r10OrphanTarget = join(originalDirectory, `${r10OrphanSha}.bin`);
+
+      expect(
+        await stageR8Asset(
+          'import-r10-late-settle',
+          'asset-r10-late-settle',
+          r10SettledBytes,
+          r10SettledSha,
+        ),
+      ).toMatchObject({ ok: true });
+      expect(
+        await r8Handlers['desktop.media.project.import.commit']({
+          importId: 'import-r10-late-settle',
+        }),
+      ).toEqual({ ok: true, data: { committed: true } });
+
+      expect(
+        await stageR8Asset(
+          'import-r10-unsettled-shutdown',
+          'asset-r10-unsettled-shutdown',
+          r10OrphanBytes,
+          r10OrphanSha,
+        ),
+      ).toMatchObject({ ok: true });
+      expect(
+        await r8Handlers['desktop.media.project.import.commit']({
+          importId: 'import-r10-unsettled-shutdown',
+        }),
+      ).toEqual({ ok: true, data: { committed: true } });
+
+      expect(existsSync(r10SettledTarget)).toBe(true);
+      expect(existsSync(r10OrphanTarget)).toBe(true);
+
+      // Roll the 512-entry closedProjectImports history ring over with 550 closed/aborted imports:
+      for (let i = 0; i < 550; i += 1) {
+        expect(
+          await r8Handlers['desktop.media.project.import.abort']({
+            importId: `import-r10-closed-ring-${i}`,
+          }),
+        ).toEqual({ ok: true, data: { aborted: true } });
+      }
+
+      // Unknown / never-committed importId cannot claim settlement:
+      expect(
+        await r8Handlers['desktop.media.project.import.commit']({
+          importId: 'import-r10-never-committed',
+          settleAttached: true,
+        }),
+      ).toEqual({
+        ok: false,
+        error: 'Project import is not awaiting attachment settlement',
+      });
+
+      // Late settleAttached on 'import-r10-late-settle' AFTER 550 closed imports still marks it settled (and is idempotent):
+      expect(
+        await r8Handlers['desktop.media.project.import.commit']({
+          importId: 'import-r10-late-settle',
+          settleAttached: true,
+        }),
+      ).toEqual({ ok: true, data: { committed: true, settled: true } });
+      expect(
+        await r8Handlers['desktop.media.project.import.commit']({
+          importId: 'import-r10-late-settle',
+          settleAttached: true,
+        }),
+      ).toEqual({ ok: true, data: { committed: true, settled: true } });
+
+      // Simulate renderer loss / app shutdown via discardProjectImports():
+      // - 'import-r10-late-settle' (settled!) MUST survive intact.
+      // - 'import-r10-unsettled-shutdown' (never settled!) MUST be rolled back (SQLite row + .bin deleted).
+      await r8Handlers.discardProjectImports();
+
+      expect(db.localAssets.get('asset-r10-late-settle')).toBeDefined();
+      expect(existsSync(r10SettledTarget)).toBe(true);
+
+      expect(db.localAssets.get('asset-r10-unsettled-shutdown')).toBeUndefined();
+      expect(existsSync(r10OrphanTarget)).toBe(false);
+    } finally {
+      db.close();
+    }
   });
 
   it('reports speech model readiness from the local worker presence', () => {

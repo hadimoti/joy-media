@@ -1,5 +1,6 @@
 import { hasExceededDragThreshold } from './timeline-clip-interaction.js';
 import type { AnimationDescriptorV1 } from '@joy-media/project-schema';
+import type { BrowserAsset } from './control-plane-client.js';
 
 export interface EditorPointerMediaAsset {
   readonly assetId: string;
@@ -16,10 +17,16 @@ export interface EditorPointerMediaAsset {
   };
 }
 
+export interface EditorPointerLibrarySource {
+  readonly witness: string;
+  readonly asset: BrowserAsset;
+}
+
 export type EditorPointerDragPayload =
   | {
       readonly kind: 'media';
       readonly asset: EditorPointerMediaAsset;
+      readonly librarySource?: EditorPointerLibrarySource;
     }
   | { readonly kind: 'effect'; readonly effectId: string }
   | { readonly kind: 'transition'; readonly transitionId: string };

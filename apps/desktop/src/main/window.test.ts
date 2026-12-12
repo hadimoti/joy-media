@@ -7,6 +7,7 @@ import {
   PACKAGED_RENDERER_ORIGIN,
   buildSecureWebPreferences,
   isWindowMaximizedOrFullscreen,
+  presentMainWindow,
   toggleWindowFullscreen,
   toggleWindowMaximize,
   devLoadingPageHtml,
@@ -146,9 +147,48 @@ describe('desktop window presentation', () => {
     };
   }
 
-  it('starts the desktop window in native fullscreen by default', () => {
-    expect(windowModule.buildMainWindowOptions('/preload.cjs', true).fullscreen).toBe(true);
-    expect(windowModule.buildMainWindowOptions('/preload.cjs', false).fullscreen).toBe(true);
+  it('starts the desktop window outside native fullscreen so maximizing leaves the taskbar visible', () => {
+    expect(windowModule.buildMainWindowOptions('/preload.cjs', true).fullscreen).toBe(false);
+    expect(windowModule.buildMainWindowOptions('/preload.cjs', false).fullscreen).toBe(false);
+  });
+
+  it('maximizes the main window before showing it when neither fullscreen nor maximized', () => {
+    const calls: string[] = [];
+    const base = windowState();
+    const win = {
+      ...base,
+      maximize: () => {
+        calls.push('maximize');
+        base.maximize();
+      },
+      show: () => {
+        calls.push(`show(maximized=${String(base.isMaximized())})`);
+      },
+    };
+    presentMainWindow(win);
+    expect(calls).toEqual(['maximize', 'show(maximized=true)']);
+    expect(win.isFullScreen()).toBe(false);
+    expect(win.isMaximized()).toBe(true);
+  });
+
+  it('preserves explicit fullscreen without calling maximize when presenting', () => {
+    const base = windowState({ fullscreen: true });
+    const maximize = vi.fn(() => base.maximize());
+    const show = vi.fn();
+    presentMainWindow({ ...base, maximize, show });
+    expect(maximize).not.toHaveBeenCalled();
+    expect(base.isFullScreen()).toBe(true);
+    expect(show).toHaveBeenCalledOnce();
+  });
+
+  it('does not re-maximize an already maximized window when presenting', () => {
+    const base = windowState({ maximized: true });
+    const maximize = vi.fn(() => base.maximize());
+    const show = vi.fn();
+    presentMainWindow({ ...base, maximize, show });
+    expect(maximize).not.toHaveBeenCalled();
+    expect(base.isMaximized()).toBe(true);
+    expect(show).toHaveBeenCalledOnce();
   });
 
   it('lets the restore control leave fullscreen for a normal window', () => {

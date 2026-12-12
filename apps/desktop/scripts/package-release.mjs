@@ -14,6 +14,7 @@ import {
 } from './workspace-staging.mjs';
 import { stageSpeechRunners } from './speech-staging.mjs';
 import { prepareBuildOutputDirectory, writeBuildPlan } from './build-output-directory.mjs';
+import { pruneEmptyDirectories } from './isolated-install-lifecycle.mjs';
 
 const preserveBuildOutputs = process.env.JOY_MEDIA_PRESERVE_BUILD_OUTPUTS === '1';
 
@@ -131,6 +132,7 @@ async function assembleUnpacked() {
       filter: (source) => !/\.test\.(js|d\.ts)(\.map)?$/.test(source.replaceAll('\\', '/')),
     });
   }
+  pruneEmptyDirectories(unpackedDistDir);
 
   await cp(rendererStagingDir, resolve(unpackedDir, 'renderer'), { recursive: true });
 
@@ -320,6 +322,7 @@ async function assembleUnpacked() {
     `${JSON.stringify(unpackedManifest, null, 2)}\n`,
     'utf8',
   );
+  pruneEmptyDirectories(unpackedDir);
   process.stderr.write(`Assembled unpacked release at ${unpackedDir}\n`);
 }
 

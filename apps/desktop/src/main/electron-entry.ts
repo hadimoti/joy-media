@@ -78,6 +78,7 @@ import {
   buildMainWindowOptions,
   createPackagedLoadingGate,
   devLoadingPageHtml,
+  presentMainWindow,
   resolveRendererTarget,
   isWindowMaximizedOrFullscreen,
   toggleWindowFullscreen,
@@ -206,7 +207,7 @@ function showPackagedWindowWhenLoaded(win: BrowserWindow): void {
   const showEditor = (): void => {
     loaded = true;
     closeSplash();
-    if (!win.isDestroyed()) win.show();
+    if (!win.isDestroyed()) presentMainWindow(win);
   };
   const gate = createPackagedLoadingGate(openSplash, showEditor);
   win.webContents.once('did-finish-load', gate.rendererReady);
@@ -1089,20 +1090,17 @@ if (invalidManagedProfile) {
     }
 
     const win = new BrowserWindow({
-      // Packaged windows remain hidden until their renderer loads; fullscreen is still active on first show.
-      ...buildMainWindowOptions(
-        join(__dirname, '..', 'preload', 'preload.cjs'),
-        isDev && !isSmokeMode,
-        [
-          ...(testApiBaseUrl === undefined
-            ? []
-            : [`${DESKTOP_TEST_API_BASE_ARGUMENT}${testApiBaseUrl}`]),
-          ...(pairedTitleAvailable ? ['--joy-media-paired-title'] : []),
-        ],
-      ),
+      // Main windows start hidden so presentMainWindow maximizes them to the display work area (leaving the OS taskbar visible) before first show.
+      ...buildMainWindowOptions(join(__dirname, '..', 'preload', 'preload.cjs'), false, [
+        ...(testApiBaseUrl === undefined
+          ? []
+          : [`${DESKTOP_TEST_API_BASE_ARGUMENT}${testApiBaseUrl}`]),
+        ...(pairedTitleAvailable ? ['--joy-media-paired-title'] : []),
+      ]),
       ...windowIconOption(),
     });
     mainWindow = win;
+    if (isDev && !isSmokeMode) presentMainWindow(win);
     win.webContents.on('render-process-gone', () => hostHealth.record('renderer-gone'));
     win.webContents.on('did-finish-load', () => hostHealth.record('renderer-loaded'));
     const revokeVoiceover = () => {

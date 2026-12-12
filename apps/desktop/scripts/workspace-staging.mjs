@@ -281,6 +281,7 @@ export {
   WINDOWS_INSTALL_REQUIRED_FILES,
   assertDisjointSandboxRoots,
   assertIsolatedSandboxTarget,
+  buildSetupJoyMediaPs1,
   installIsolatedWindowsApp,
   snapshotDirectoryDigests,
   uninstallIsolatedWindowsApp,

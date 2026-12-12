@@ -169,7 +169,16 @@ import {
   registerEditorPointerDndRoot,
   type EditorPointerDropTarget,
   type EditorPointerDragPayload,
+  type EditorPointerMediaAsset,
 } from './editor-pointer-dnd.js';
+import { isDesktopHost } from './desktop-client.js';
+import {
+  LIBRARY_CATALOG_ASSET_ID_PATTERN,
+  type LibraryPlacementFence,
+  type LibraryPlacementResolution,
+  type LibraryPlacementSurfaceGuard,
+  type WitnessedLibrarySource,
+} from './owned-library-import.js';
 import { TimelinePropertyLanes } from './TimelinePropertyLanes.js';
 import { TimelineElementGlyph, TimelineElementMedia } from './TimelineElementVisual.js';
 import { TimelineLinkedAudioStrips } from './TimelineLinkedAudio.js';
@@ -1201,6 +1210,9 @@ export function TimelinePanel({
   onCancelDroppedImport,
   onMediaPlaced,
   onMediaPlacement,
+  folderProjectBound = false,
+  onResolveLibraryAssetForPlacement,
+  onResolveHtmlDraggedAssetForPlacement,
   onPasteClips,
   visualProject,
   assetDisplayNames,
@@ -1277,6 +1289,24 @@ export function TimelinePanel({
     placements: readonly TimelineMediaPlacement[],
     transaction: CommandTransaction,
   ) => void;
+  /** True when the active Desktop project is bound to a native `.joyproj` folder. */
+  readonly folderProjectBound?: boolean;
+  /** Imports or reuses a witnessed library original inside the active `.joyproj` folder before placement. */
+  readonly onResolveLibraryAssetForPlacement?: (
+    source: WitnessedLibrarySource,
+    surfaceGuard?: LibraryPlacementSurfaceGuard,
+    commitInQueue?: (
+      resolution: Extract<LibraryPlacementResolution, { kind: 'resolved' | 'passthrough' }>,
+    ) => void | Promise<void>,
+  ) => Promise<LibraryPlacementResolution>;
+  /** Resolves an HTML5-dragged asset reference against the witnessed primary library when folder-bound. */
+  readonly onResolveHtmlDraggedAssetForPlacement?: (
+    assetId: string,
+    surfaceGuard?: LibraryPlacementSurfaceGuard,
+    commitInQueue?: (
+      resolution: Extract<LibraryPlacementResolution, { kind: 'resolved' | 'passthrough' }>,
+    ) => void | Promise<void>,
+  ) => Promise<LibraryPlacementResolution>;
   /** Pastes the clipboard at the playhead (the App binds pasted media and copies clip state). */
   readonly onPasteClips?: () => void;
   /** The visual project, so toolbar Copy and Cut keep each clip's controller and animations. */
@@ -1609,16 +1639,30 @@ export function TimelinePanel({
     [composition.tracks, onToggleSelection, openCompoundComposition, replaceSelection],
   );
   const compositionRef = useRef(composition);
+  const visualProjectRef = useRef(visualProject);
+  const instancePathRef = useRef(instancePath);
   const tracksRef = useRef(tracks);
+  const playheadUsRef = useRef(playheadUs);
+  const elementKindsRef = useRef(elementKinds);
+  const showToastRef = useRef(showToast);
   const importingRef = useRef(false);
   const activePickerBatch = useRef<TimelinePickerBatch | null>(null);
   const mountedRef = useRef(true);
+  const surfaceAbortRef = useRef<AbortController>(new AbortController());
   compositionRef.current = composition;
+  visualProjectRef.current = visualProject;
+  instancePathRef.current = instancePath;
   tracksRef.current = tracks;
+  playheadUsRef.current = playheadUs;
+  elementKindsRef.current = elementKinds;
+  showToastRef.current = showToast;
   useEffect(() => {
     mountedRef.current = true;
+    const abortController = new AbortController();
+    surfaceAbortRef.current = abortController;
     return () => {
       mountedRef.current = false;
+      abortController.abort();
       const batch = activePickerBatch.current;
       activePickerBatch.current = null;
       batch?.cancel();
@@ -2424,8 +2468,10 @@ export function TimelinePanel({
       for (const placement of placements) onMediaPlaced?.(placement.asset, placement.clipId);
       onDispatch(transaction);
     },
-    [composition.height, composition.width, onDispatch, onMediaPlaced, onMediaPlacement],
+    [composition, onDispatch, onMediaPlaced, onMediaPlacement],
   );
+  const dispatchMediaPlacementsRef = useRef(dispatchMediaPlacements);
+  dispatchMediaPlacementsRef.current = dispatchMediaPlacements;
 
   const insertAssetOnTrack = useCallback(
     (
@@ -2434,20 +2480,23 @@ export function TimelinePanel({
         readonly assetId: string;
         readonly kind: string;
         readonly displayName?: string;
-        readonly descriptor?: { readonly durationUs?: number };
+        readonly sha256?: string;
+        readonly bytes?: number;
+        readonly descriptor?: TimelineMediaAsset['descriptor'];
       },
       dropUs: number,
-    ) => {
-      const source = composition.tracks.find((t) => t.id === trackId);
-      if (source === undefined) return;
-      if (source.locked === true) return;
+    ): boolean => {
+      const liveComposition = compositionRef.current;
+      const source = liveComposition.tracks.find((t) => t.id === trackId);
+      if (source === undefined) return false;
+      if (source.locked === true) return false;
       const elementKind = asset.kind === 'audio' ? 'audio' : 'video';
-      if (!canPlaceTimelineElement(elementKind, source, elementKinds)) {
+      if (!canPlaceTimelineElement(elementKind, source, elementKindsRef.current)) {
         showToast?.(
           `${asset.kind === 'audio' ? 'Audio' : 'Visual'} media must be dropped on a compatible ${trackFamilyForElement(elementKind)} track.`,
           'info',
         );
-        return;
+        return false;
       }
       const durationUs = safeAssetDuration(asset);
       const pxPerUs = viewport.pixelsPerSecond / 1_000_000;
@@ -2456,7 +2505,7 @@ export function TimelinePanel({
         snapping,
         anchorsUs: snapAnchors,
         frameUs,
-        frameRate: composition.frameRate,
+        frameRate: liveComposition.frameRate,
         toleranceUs: DEFAULT_SNAP_THRESHOLD_PX / pxPerUs,
       });
       let startUs = Math.max(0, snapped);
@@ -2471,15 +2520,17 @@ export function TimelinePanel({
         id: asset.assetId,
         kind: isAudio ? 'audio' : asset.kind === 'image' ? 'image' : 'video',
         displayName: asset.displayName ?? asset.assetId,
+        ...(asset.sha256 === undefined ? {} : { sha256: asset.sha256 }),
+        ...(asset.bytes === undefined ? {} : { bytes: asset.bytes }),
         descriptor: asset.descriptor ?? {},
       };
-      dispatchMediaPlacements([{ asset: timelineAsset, clipId }], {
+      dispatchMediaPlacementsRef.current([{ asset: timelineAsset, clipId }], {
         label: `Insert ${asset.displayName ?? 'media'}`,
         commands: [
           {
             type: 'timeline.insertClip',
             payload: {
-              compositionId: composition.id,
+              compositionId: liveComposition.id,
               trackId,
               clip: {
                 id: clipId,
@@ -2493,20 +2544,12 @@ export function TimelinePanel({
           },
         ],
       });
+      return true;
     },
-    [
-      composition.frameRate,
-      composition.id,
-      composition.tracks,
-      elementKinds,
-      frameUs,
-      dispatchMediaPlacements,
-      showToast,
-      snapAnchors,
-      snapping,
-      viewport.pixelsPerSecond,
-    ],
+    [frameUs, showToast, snapAnchors, snapping, viewport.pixelsPerSecond],
   );
+  const insertAssetOnTrackRef = useRef(insertAssetOnTrack);
+  insertAssetOnTrackRef.current = insertAssetOnTrack;
 
   /** Create a NEW real track for a dropped asset and place the clip on it. */
   const createTrackFromAssetDrop = useCallback(
@@ -2515,17 +2558,21 @@ export function TimelinePanel({
         readonly assetId: string;
         readonly kind: string;
         readonly displayName?: string;
-        readonly descriptor?: { readonly durationUs?: number };
+        readonly sha256?: string;
+        readonly bytes?: number;
+        readonly descriptor?: TimelineMediaAsset['descriptor'];
       },
       dropUs: number,
-    ) => {
+    ): boolean => {
+      const liveComposition = compositionRef.current;
       const order =
-        composition.tracks.reduce((highest, track) => Math.max(highest, track.order), -1) + 1;
+        liveComposition.tracks.reduce((highest, track) => Math.max(highest, track.order), -1) + 1;
       const family = asset.kind === 'audio' ? 'audio' : 'visual';
       const familyIndex =
-        composition.tracks.filter((track) => timelineTrackFamily(track, elementKinds) === family)
-          .length + 1;
-      const trackId = nextProfessionalTrackId(composition.tracks, family);
+        liveComposition.tracks.filter(
+          (track) => timelineTrackFamily(track, elementKindsRef.current) === family,
+        ).length + 1;
+      const trackId = nextProfessionalTrackId(liveComposition.tracks, family);
       const durationUs = safeAssetDuration(asset);
       const pxPerUs = viewport.pixelsPerSecond / 1_000_000;
       const startUs = Math.max(
@@ -2535,7 +2582,7 @@ export function TimelinePanel({
           snapping,
           anchorsUs: snapAnchors,
           frameUs,
-          frameRate: composition.frameRate,
+          frameRate: liveComposition.frameRate,
           toleranceUs: DEFAULT_SNAP_THRESHOLD_PX / pxPerUs,
         }),
       );
@@ -2544,15 +2591,17 @@ export function TimelinePanel({
         id: asset.assetId,
         kind: asset.kind === 'audio' ? 'audio' : asset.kind === 'image' ? 'image' : 'video',
         displayName: asset.displayName ?? asset.assetId,
+        ...(asset.sha256 === undefined ? {} : { sha256: asset.sha256 }),
+        ...(asset.bytes === undefined ? {} : { bytes: asset.bytes }),
         descriptor: asset.descriptor ?? {},
       };
-      dispatchMediaPlacements([{ asset: timelineAsset, clipId }], {
+      dispatchMediaPlacementsRef.current([{ asset: timelineAsset, clipId }], {
         label: `Add ${asset.displayName ?? 'media'}`,
         commands: [
           {
             type: 'timeline.addTrack',
             payload: {
-              compositionId: composition.id,
+              compositionId: liveComposition.id,
               track: {
                 id: trackId,
                 kind: 'video',
@@ -2567,7 +2616,7 @@ export function TimelinePanel({
           {
             type: 'timeline.insertClip',
             payload: {
-              compositionId: composition.id,
+              compositionId: liveComposition.id,
               trackId,
               clip: {
                 id: clipId,
@@ -2581,17 +2630,241 @@ export function TimelinePanel({
           },
         ],
       });
+      return true;
+    },
+    [frameUs, snapAnchors, snapping, viewport.pixelsPerSecond],
+  );
+  const createTrackFromAssetDropRef = useRef(createTrackFromAssetDrop);
+  createTrackFromAssetDropRef.current = createTrackFromAssetDrop;
+
+  const resolveAuthoritativeDropAsset = useCallback(
+    <
+      T extends {
+        readonly assetId: string;
+        readonly kind: string;
+        readonly displayName?: string;
+        readonly sha256?: string;
+        readonly bytes?: number;
+        readonly descriptor?: TimelineMediaAsset['descriptor'];
+      },
+    >(
+      candidate: T,
+    ):
+      | T
+      | {
+          readonly assetId: string;
+          readonly kind: 'video' | 'audio' | 'image';
+          readonly displayName: string;
+          readonly sha256?: string;
+          readonly bytes?: number;
+          readonly descriptor?: TimelineMediaAsset['descriptor'];
+        } => {
+      const saved = visualProjectRef.current?.assets[candidate.assetId];
+      if (
+        saved === undefined ||
+        (saved.kind !== 'video' && saved.kind !== 'audio' && saved.kind !== 'image')
+      ) {
+        return candidate;
+      }
+      return {
+        assetId: saved.id,
+        kind: saved.kind,
+        displayName: saved.displayName,
+        ...(saved.sha256 === undefined ? {} : { sha256: saved.sha256 }),
+        ...(saved.bytes === undefined ? {} : { bytes: saved.bytes }),
+        ...(saved.descriptor === undefined ? {} : { descriptor: saved.descriptor }),
+      };
+    },
+    [],
+  );
+
+  const deliverHtmlDraggedAssetDrop = useCallback(
+    (
+      asset: {
+        readonly assetId: string;
+        readonly kind: string;
+        readonly displayName?: string;
+        readonly sha256?: string;
+        readonly bytes?: number;
+        readonly descriptor?: TimelineMediaAsset['descriptor'];
+      },
+      placeResolved: (resolvedAsset: {
+        readonly assetId: string;
+        readonly kind: string;
+        readonly displayName?: string;
+        readonly sha256?: string;
+        readonly bytes?: number;
+        readonly descriptor?: TimelineMediaAsset['descriptor'];
+      }) => boolean,
+    ) => {
+      const reportPlacementError = (error: unknown) => {
+        if (!mountedRef.current) return;
+        showToastRef.current?.(
+          `Failed to add media to the timeline: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+          'error',
+        );
+      };
+      const placeAuthoritative = (candidate: {
+        readonly assetId: string;
+        readonly kind: string;
+        readonly displayName?: string;
+        readonly sha256?: string;
+        readonly bytes?: number;
+        readonly descriptor?: TimelineMediaAsset['descriptor'];
+      }): boolean => placeResolved(resolveAuthoritativeDropAsset(candidate));
+
+      const existingProjectRecord = visualProjectRef.current?.assets[asset.assetId];
+      const isVerifiedProjectAsset =
+        !LIBRARY_CATALOG_ASSET_ID_PATTERN.test(asset.assetId) &&
+        existingProjectRecord !== undefined &&
+        (existingProjectRecord.kind === 'video' ||
+          existingProjectRecord.kind === 'audio' ||
+          existingProjectRecord.kind === 'image') &&
+        missingAssetIds?.has(asset.assetId) !== true &&
+        liveConfirmedMissingAssetIds?.has(asset.assetId) !== true;
+
+      if (isVerifiedProjectAsset) {
+        try {
+          placeAuthoritative(asset);
+        } catch (error) {
+          reportPlacementError(error);
+        }
+        return;
+      }
+
+      if (
+        !folderProjectBound &&
+        !isDesktopHost() &&
+        onResolveHtmlDraggedAssetForPlacement === undefined
+      ) {
+        try {
+          placeAuthoritative(asset);
+        } catch (error) {
+          reportPlacementError(error);
+        }
+        return;
+      }
+
+      if (onResolveHtmlDraggedAssetForPlacement === undefined) {
+        if (
+          LIBRARY_CATALOG_ASSET_ID_PATTERN.test(asset.assetId) ||
+          (folderProjectBound &&
+            visualProjectRef.current !== undefined &&
+            existingProjectRecord === undefined)
+        ) {
+          showToastRef.current?.(
+            'Unable to verify the asset library item. Refresh the Assets panel and try again.',
+            'error',
+          );
+          return;
+        }
+        try {
+          placeAuthoritative(asset);
+        } catch (error) {
+          reportPlacementError(error);
+        }
+        return;
+      }
+
+      const compositionIdAtDrop = compositionRef.current.id;
+      const instancePathKeyAtDrop = JSON.stringify(instancePathRef.current);
+      let committedInQueue = false;
+      const commitHtmlDraggedDrop = async (
+        resolution: Extract<LibraryPlacementResolution, { kind: 'resolved' | 'passthrough' }>,
+      ) => {
+        committedInQueue = true;
+        const isCancelled = () =>
+          !mountedRef.current ||
+          surfaceAbortRef.current.signal.aborted ||
+          resolution.fence?.signal?.aborted === true;
+        const isDropCurrent = () =>
+          !isCancelled() &&
+          compositionRef.current.id === compositionIdAtDrop &&
+          JSON.stringify(instancePathRef.current) === instancePathKeyAtDrop &&
+          (resolution.fence === undefined || resolution.fence.isCurrent());
+        if (!isDropCurrent()) {
+          if (resolution.kind === 'resolved') {
+            await resolution.rollbackAttachment?.();
+          }
+          return;
+        }
+        if (resolution.kind === 'passthrough') {
+          if (folderProjectBound && LIBRARY_CATALOG_ASSET_ID_PATTERN.test(asset.assetId)) {
+            showToastRef.current?.(
+              'Unable to verify the asset library item. Refresh the Assets panel and try again.',
+              'error',
+            );
+            return;
+          }
+          const passthroughCandidate =
+            resolution.verifiedAsset === undefined
+              ? asset
+              : {
+                  assetId: resolution.verifiedAsset.id,
+                  kind: resolution.verifiedAsset.kind,
+                  displayName: resolution.verifiedAsset.displayName,
+                  sha256: resolution.verifiedAsset.sha256,
+                  bytes: resolution.verifiedAsset.bytes,
+                  descriptor: resolution.verifiedAsset.descriptor,
+                };
+          try {
+            await resolution.prepareAttachment?.();
+            if (!isDropCurrent()) return;
+            placeAuthoritative(passthroughCandidate);
+          } catch (error) {
+            if (isCancelled()) return;
+            reportPlacementError(error);
+          }
+          return;
+        }
+        try {
+          await resolution.prepareAttachment?.();
+          if (!isDropCurrent()) {
+            await resolution.rollbackAttachment?.();
+            return;
+          }
+          const placed = placeAuthoritative({
+            assetId: resolution.asset.id,
+            kind: resolution.asset.kind,
+            displayName: resolution.asset.displayName,
+            sha256: resolution.asset.sha256,
+            bytes: resolution.asset.bytes,
+            descriptor: resolution.asset.descriptor,
+          });
+          if (placed) resolution.markAttached?.();
+          else await resolution.rollbackAttachment?.();
+        } catch (error) {
+          await resolution.rollbackAttachment?.();
+          if (isCancelled()) return;
+          reportPlacementError(error);
+        }
+      };
+      Promise.resolve(
+        onResolveHtmlDraggedAssetForPlacement(
+          asset.assetId,
+          {
+            isCurrent: () => mountedRef.current,
+            signal: surfaceAbortRef.current.signal,
+          },
+          commitHtmlDraggedDrop,
+        ),
+      )
+        .then(async (resolution) => {
+          if (resolution.kind === 'aborted') return;
+          if (!committedInQueue) {
+            await commitHtmlDraggedDrop(resolution);
+          }
+        })
+        .catch(reportPlacementError);
     },
     [
-      composition.frameRate,
-      composition.id,
-      composition.tracks,
-      elementKinds,
-      frameUs,
-      dispatchMediaPlacements,
-      snapAnchors,
-      snapping,
-      viewport.pixelsPerSecond,
+      folderProjectBound,
+      liveConfirmedMissingAssetIds,
+      missingAssetIds,
+      onResolveHtmlDraggedAssetForPlacement,
+      resolveAuthoritativeDropAsset,
     ],
   );
 
@@ -2707,9 +2980,12 @@ export function TimelinePanel({
       clientX: number,
       rect: DOMRect,
     ) => {
-      createTrackFromAssetDrop(asset, timelineDropTimeAt(clientX, rect));
+      const dropUs = timelineDropTimeAt(clientX, rect);
+      deliverHtmlDraggedAssetDrop(asset, (resolved) =>
+        createTrackFromAssetDropRef.current(resolved, dropUs),
+      );
     },
-    [createTrackFromAssetDrop, timelineDropTimeAt],
+    [deliverHtmlDraggedAssetDrop, timelineDropTimeAt],
   );
 
   const dispatchDelete = (trackId: string, clipId: string) => {
@@ -3453,28 +3729,48 @@ export function TimelinePanel({
       readonly assetId: string;
       readonly kind: string;
       readonly displayName?: string;
+      readonly sha256?: string;
+      readonly bytes?: number;
       readonly descriptor?: TimelineMediaAsset['descriptor'];
-    }) => {
+    }): boolean => {
+      const liveComposition = compositionRef.current;
       const kind = asset.kind === 'audio' || asset.kind === 'image' ? asset.kind : 'video';
       const timelineAsset: TimelineMediaAsset = {
         id: asset.assetId,
         kind,
         displayName: asset.displayName ?? asset.assetId,
+        ...(asset.sha256 === undefined ? {} : { sha256: asset.sha256 }),
+        ...(asset.bytes === undefined ? {} : { bytes: asset.bytes }),
         descriptor: asset.descriptor ?? {},
       };
       const clipId = `${kind === 'audio' ? 'voice' : 'clip'}-${asset.assetId}-${Date.now()}`;
-      dispatchMediaPlacements(
+      dispatchMediaPlacementsRef.current(
         [{ asset: timelineAsset, clipId }],
         buildTimelineMediaImportTransaction(
-          composition,
+          liveComposition,
           [timelineAsset],
-          playheadUs,
+          playheadUsRef.current,
           new Set(tracksRef.current.filter((track) => track.locked).map((track) => track.id)),
           () => clipId,
         ),
       );
+      return true;
     },
-    [composition, dispatchMediaPlacements, playheadUs],
+    [],
+  );
+  const handleAssetDropRef = useRef(handleAssetDrop);
+  handleAssetDropRef.current = handleAssetDrop;
+
+  const handleEmptyStateAssetDrop = useCallback(
+    (asset: {
+      readonly assetId: string;
+      readonly kind: string;
+      readonly displayName?: string;
+      readonly descriptor?: { readonly durationUs?: number; readonly mimeType?: string };
+    }) => {
+      deliverHtmlDraggedAssetDrop(asset, (resolved) => handleAssetDropRef.current(resolved));
+    },
+    [deliverHtmlDraggedAssetDrop],
   );
 
   const handleEditorPointerDndMove = useCallback(
@@ -3529,88 +3825,471 @@ export function TimelinePanel({
         const asset = payload.asset;
         const kind: TimelineMediaAsset['kind'] =
           asset.kind === 'audio' ? 'audio' : asset.kind === 'image' ? 'image' : 'video';
-        const timelineAsset: TimelineMediaAsset = {
-          id: asset.assetId,
-          kind,
-          displayName: asset.displayName ?? asset.assetId,
-          descriptor: asset.descriptor ?? {},
-        };
 
+        type CapturedPointerTrackIntent =
+          | {
+              readonly mode: 'replace';
+              readonly trackId: string;
+              readonly clipId: string;
+              readonly clipKind: Clip['kind'];
+              readonly assetId: string | undefined;
+              readonly sourceInUs: number | undefined;
+              readonly playbackRate: number | undefined;
+              readonly reversed: boolean | undefined;
+              readonly startUs: number;
+              readonly durationUs: number;
+            }
+          | {
+              readonly mode: 'insert-before-clip';
+              readonly trackId: string;
+              readonly clipId: string;
+              readonly clipKind: Clip['kind'];
+              readonly startUs: number;
+              readonly durationUs: number;
+            }
+          | {
+              readonly mode: 'insert-at-cut';
+              readonly trackId: string;
+              readonly leftClipId: string;
+              readonly rightClipId: string;
+              readonly leftStartUs: number;
+              readonly leftDurationUs: number;
+              readonly leftEndUs: number;
+              readonly rightStartUs: number;
+              readonly rightDurationUs: number;
+            }
+          | {
+              readonly mode: 'insert-at-time';
+              readonly trackId: string;
+              readonly startUs: number;
+            }
+          | {
+              readonly mode: 'normal';
+              readonly trackId: string;
+            };
+
+        let dropUs = 0;
+        let capturedTrackIntent: CapturedPointerTrackIntent | undefined;
         if (target.kind === 'timeline-empty') {
-          handleAssetDrop(asset);
-          return;
-        }
-        if (target.kind === 'timeline-runway') {
+          // Valid empty-timeline target.
+        } else if (target.kind === 'timeline-runway') {
           if ((kind === 'audio' ? 'audio' : 'visual') !== target.family) {
             showToast?.('Audio and visual media must use their matching runway.', 'info');
             return;
           }
-          handleRunwayDrop(asset, event.clientX, target.element.getBoundingClientRect());
+          dropUs = timelineDropTimeAt(event.clientX, target.element.getBoundingClientRect());
+        } else if (
+          target.kind === 'timeline-track' ||
+          target.kind === 'timeline-clip' ||
+          target.kind === 'timeline-cut'
+        ) {
+          const track = composition.tracks.find((candidate) => candidate.id === target.trackId);
+          if (track === undefined || track.locked === true) return;
+          const elementKind = kind === 'audio' ? 'audio' : 'video';
+          if (!canPlaceTimelineElement(elementKind, track, elementKinds)) {
+            showToast?.(
+              `${kind === 'audio' ? 'Audio' : 'Visual'} media must be dropped on a compatible ${trackFamilyForElement(elementKind)} track.`,
+              'info',
+            );
+            return;
+          }
+          dropUs = timelineDropTimeAt(event.clientX, pointerTimelineDropRect(target));
+          const existingClip =
+            target.kind === 'timeline-clip'
+              ? track.clips.find((candidate) => candidate.id === target.clipId)
+              : undefined;
+          const altKey = event.altKey;
+          const insertMode = !altKey && (event.ctrlKey || event.metaKey);
+
+          if (altKey) {
+            if (target.kind !== 'timeline-clip' || existingClip === undefined) {
+              showToast?.('Drop onto a clip while holding Alt to replace it.', 'info');
+              return;
+            }
+            capturedTrackIntent = {
+              mode: 'replace',
+              trackId: track.id,
+              clipId: existingClip.id,
+              clipKind: existingClip.kind,
+              assetId: 'assetId' in existingClip ? existingClip.assetId : undefined,
+              sourceInUs: 'sourceInUs' in existingClip ? existingClip.sourceInUs : undefined,
+              playbackRate: 'playbackRate' in existingClip ? existingClip.playbackRate : undefined,
+              reversed: 'reversed' in existingClip ? existingClip.reversed : undefined,
+              startUs: existingClip.startUs,
+              durationUs: existingClip.durationUs,
+            };
+          } else if (insertMode) {
+            let insertStartUs = dropUs;
+            if (target.kind === 'timeline-clip') {
+              if (existingClip === undefined) return;
+              insertStartUs = existingClip.startUs;
+              capturedTrackIntent = {
+                mode: 'insert-before-clip',
+                trackId: track.id,
+                clipId: existingClip.id,
+                clipKind: existingClip.kind,
+                startUs: existingClip.startUs,
+                durationUs: existingClip.durationUs,
+              };
+            } else if (target.kind === 'timeline-cut') {
+              const leftClip = track.clips.find((candidate) => candidate.id === target.leftClipId);
+              const rightClip = track.clips.find(
+                (candidate) => candidate.id === target.rightClipId,
+              );
+              if (leftClip === undefined || rightClip === undefined) return;
+              insertStartUs = rightClip.startUs;
+              capturedTrackIntent = {
+                mode: 'insert-at-cut',
+                trackId: track.id,
+                leftClipId: leftClip.id,
+                rightClipId: rightClip.id,
+                leftStartUs: leftClip.startUs,
+                leftDurationUs: leftClip.durationUs,
+                leftEndUs: leftClip.startUs + leftClip.durationUs,
+                rightStartUs: rightClip.startUs,
+                rightDurationUs: rightClip.durationUs,
+              };
+            } else {
+              capturedTrackIntent = {
+                mode: 'insert-at-time',
+                trackId: track.id,
+                startUs: dropUs,
+              };
+            }
+            const precheck = buildTimelineClipInsertTransaction({
+              composition,
+              trackId: track.id,
+              asset: {
+                assetId: asset.assetId,
+                displayName: asset.displayName ?? asset.assetId,
+                durationUs: safeAssetDuration(asset),
+              },
+              clipId: 'precheck',
+              startUs: insertStartUs,
+            });
+            if (precheck === undefined) {
+              showToast?.('Drop in a clear timeline position to insert media.', 'info');
+              return;
+            }
+          } else {
+            capturedTrackIntent = {
+              mode: 'normal',
+              trackId: track.id,
+            };
+          }
+        } else {
           return;
         }
-        if (
-          target.kind !== 'timeline-track' &&
-          target.kind !== 'timeline-clip' &&
-          target.kind !== 'timeline-cut'
-        )
-          return;
 
-        const track = composition.tracks.find((candidate) => candidate.id === target.trackId);
-        if (track === undefined || track.locked === true) return;
-        const elementKind = kind === 'audio' ? 'audio' : 'video';
-        if (!canPlaceTimelineElement(elementKind, track, elementKinds)) {
+        if (
+          LIBRARY_CATALOG_ASSET_ID_PATTERN.test(asset.assetId) &&
+          ((folderProjectBound &&
+            (payload.librarySource === undefined ||
+              onResolveLibraryAssetForPlacement === undefined)) ||
+            (isDesktopHost() &&
+              onResolveLibraryAssetForPlacement !== undefined &&
+              payload.librarySource === undefined))
+        ) {
           showToast?.(
-            `${kind === 'audio' ? 'Audio' : 'Visual'} media must be dropped on a compatible ${trackFamilyForElement(elementKind)} track.`,
-            'info',
+            'Unable to verify the asset library item. Refresh the Assets panel and try again.',
+            'error',
           );
           return;
         }
 
-        const existingClip =
-          target.kind === 'timeline-clip'
-            ? track.clips.find((candidate) => candidate.id === target.clipId)
-            : undefined;
-        if (event.altKey && existingClip !== undefined) {
-          const transaction = buildTimelineClipReplaceTransaction({
-            composition,
-            trackId: track.id,
-            clip: existingClip,
-            assetId: asset.assetId,
-            displayName: timelineAsset.displayName,
-          });
-          if (transaction === undefined) return;
-          dispatchMediaPlacements([{ asset: timelineAsset, clipId: existingClip.id }], transaction);
-          return;
-        }
+        const compositionIdAtDrop = composition.id;
+        const instancePathKeyAtDrop = JSON.stringify(instancePath);
+        const reportDropError = (error: unknown) => {
+          if (!mountedRef.current) return;
+          showToastRef.current?.(
+            `Failed to add media to the timeline: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+            'error',
+          );
+        };
 
-        const dropUs = timelineDropTimeAt(event.clientX, pointerTimelineDropRect(target));
-        if (event.ctrlKey || event.metaKey) {
-          const insertBeforeClip =
-            existingClip ??
-            (target.kind === 'timeline-cut'
-              ? track.clips.find((candidate) => candidate.id === target.rightClipId)
-              : undefined);
-          const clipId = `${kind === 'audio' ? 'voice' : 'clip'}-${asset.assetId}-${Date.now()}`;
-          const transaction = buildTimelineClipInsertTransaction({
-            composition,
-            trackId: track.id,
-            asset: {
-              assetId: asset.assetId,
-              displayName: timelineAsset.displayName,
-              durationUs: safeAssetDuration(asset),
-            },
-            clipId,
-            startUs: insertBeforeClip?.startUs ?? dropUs,
-          });
-          if (transaction === undefined) {
-            showToast?.('Drop in a clear timeline position to insert media.', 'info');
-            return;
+        const applyMediaDrop = (
+          rawResolvedAsset: EditorPointerMediaAsset,
+          fence?: LibraryPlacementFence,
+        ): boolean => {
+          const liveComposition = compositionRef.current;
+          if (
+            !mountedRef.current ||
+            liveComposition.id !== compositionIdAtDrop ||
+            JSON.stringify(instancePathRef.current) !== instancePathKeyAtDrop ||
+            (fence !== undefined && !fence.isCurrent())
+          ) {
+            return false;
           }
-          dispatchMediaPlacements([{ asset: timelineAsset, clipId }], transaction);
+          const resolvedAsset = resolveAuthoritativeDropAsset(rawResolvedAsset);
+          const resolvedKind: TimelineMediaAsset['kind'] =
+            resolvedAsset.kind === 'audio'
+              ? 'audio'
+              : resolvedAsset.kind === 'image'
+                ? 'image'
+                : 'video';
+          const timelineAsset: TimelineMediaAsset = {
+            id: resolvedAsset.assetId,
+            kind: resolvedKind,
+            displayName: resolvedAsset.displayName ?? resolvedAsset.assetId,
+            ...(resolvedAsset.sha256 === undefined ? {} : { sha256: resolvedAsset.sha256 }),
+            ...(resolvedAsset.bytes === undefined ? {} : { bytes: resolvedAsset.bytes }),
+            descriptor: resolvedAsset.descriptor ?? {},
+          };
+
+          if (target.kind === 'timeline-empty') {
+            return handleAssetDropRef.current(resolvedAsset);
+          }
+          if (target.kind === 'timeline-runway') {
+            return createTrackFromAssetDropRef.current(resolvedAsset, dropUs);
+          }
+          if (capturedTrackIntent === undefined) return false;
+
+          const liveTrack = liveComposition.tracks.find(
+            (candidate) => candidate.id === capturedTrackIntent.trackId,
+          );
+          if (liveTrack === undefined || liveTrack.locked === true) return false;
+          const liveElementKind = resolvedKind === 'audio' ? 'audio' : 'video';
+          if (!canPlaceTimelineElement(liveElementKind, liveTrack, elementKindsRef.current))
+            return false;
+
+          if (capturedTrackIntent.mode === 'replace') {
+            const liveClip = liveTrack.clips.find(
+              (candidate) => candidate.id === capturedTrackIntent.clipId,
+            );
+            const liveAssetId =
+              liveClip !== undefined && 'assetId' in liveClip ? liveClip.assetId : undefined;
+            const liveSourceInUs =
+              liveClip !== undefined && 'sourceInUs' in liveClip ? liveClip.sourceInUs : undefined;
+            const livePlaybackRate =
+              liveClip !== undefined && 'playbackRate' in liveClip
+                ? liveClip.playbackRate
+                : undefined;
+            const liveReversed =
+              liveClip !== undefined && 'reversed' in liveClip ? liveClip.reversed : undefined;
+            if (
+              liveClip === undefined ||
+              liveClip.kind !== capturedTrackIntent.clipKind ||
+              liveAssetId !== capturedTrackIntent.assetId ||
+              liveSourceInUs !== capturedTrackIntent.sourceInUs ||
+              livePlaybackRate !== capturedTrackIntent.playbackRate ||
+              liveReversed !== capturedTrackIntent.reversed ||
+              liveClip.startUs !== capturedTrackIntent.startUs ||
+              liveClip.durationUs !== capturedTrackIntent.durationUs
+            ) {
+              showToastRef.current?.(
+                'The target clip changed before media replacement could finish.',
+                'info',
+              );
+              return false;
+            }
+            const transaction = buildTimelineClipReplaceTransaction({
+              composition: liveComposition,
+              trackId: liveTrack.id,
+              clip: liveClip,
+              assetId: resolvedAsset.assetId,
+              displayName: timelineAsset.displayName,
+            });
+            if (transaction === undefined) return false;
+            dispatchMediaPlacementsRef.current(
+              [{ asset: timelineAsset, clipId: liveClip.id }],
+              transaction,
+            );
+            return true;
+          }
+
+          if (
+            capturedTrackIntent.mode === 'insert-before-clip' ||
+            capturedTrackIntent.mode === 'insert-at-cut' ||
+            capturedTrackIntent.mode === 'insert-at-time'
+          ) {
+            let insertStartUs: number;
+            if (capturedTrackIntent.mode === 'insert-before-clip') {
+              const liveClip = liveTrack.clips.find(
+                (candidate) => candidate.id === capturedTrackIntent.clipId,
+              );
+              if (
+                liveClip === undefined ||
+                liveClip.kind !== capturedTrackIntent.clipKind ||
+                liveClip.startUs !== capturedTrackIntent.startUs ||
+                liveClip.durationUs !== capturedTrackIntent.durationUs
+              ) {
+                showToastRef.current?.(
+                  'The target clip changed before media insertion could finish.',
+                  'info',
+                );
+                return false;
+              }
+              insertStartUs = liveClip.startUs;
+            } else if (capturedTrackIntent.mode === 'insert-at-cut') {
+              const intent = capturedTrackIntent;
+              const liveLeft = liveTrack.clips.find(
+                (candidate) => candidate.id === intent.leftClipId,
+              );
+              const liveRight = liveTrack.clips.find(
+                (candidate) => candidate.id === intent.rightClipId,
+              );
+              const cutOccupied = liveTrack.clips.some(
+                (candidate) =>
+                  candidate.id !== intent.leftClipId &&
+                  candidate.id !== intent.rightClipId &&
+                  candidate.startUs + candidate.durationUs > intent.leftEndUs &&
+                  candidate.startUs < intent.rightStartUs,
+              );
+              if (
+                liveLeft === undefined ||
+                liveRight === undefined ||
+                cutOccupied ||
+                liveLeft.startUs !== intent.leftStartUs ||
+                liveLeft.durationUs !== intent.leftDurationUs ||
+                liveLeft.startUs + liveLeft.durationUs !== intent.leftEndUs ||
+                liveRight.startUs !== intent.rightStartUs ||
+                liveRight.durationUs !== intent.rightDurationUs
+              ) {
+                showToastRef.current?.(
+                  'The target cut changed before media insertion could finish.',
+                  'info',
+                );
+                return false;
+              }
+              insertStartUs = liveRight.startUs;
+            } else {
+              insertStartUs = capturedTrackIntent.startUs;
+            }
+
+            const clipId = `${resolvedKind === 'audio' ? 'voice' : 'clip'}-${resolvedAsset.assetId}-${Date.now()}`;
+            const transaction = buildTimelineClipInsertTransaction({
+              composition: liveComposition,
+              trackId: liveTrack.id,
+              asset: {
+                assetId: resolvedAsset.assetId,
+                displayName: timelineAsset.displayName,
+                durationUs: safeAssetDuration(resolvedAsset),
+              },
+              clipId,
+              startUs: insertStartUs,
+            });
+            if (transaction === undefined) {
+              showToastRef.current?.('Drop in a clear timeline position to insert media.', 'info');
+              return false;
+            }
+            dispatchMediaPlacementsRef.current([{ asset: timelineAsset, clipId }], transaction);
+            return true;
+          }
+
+          return insertAssetOnTrackRef.current(liveTrack.id, resolvedAsset, dropUs);
+        };
+
+        if (
+          payload.librarySource !== undefined &&
+          onResolveLibraryAssetForPlacement !== undefined
+        ) {
+          let committedInQueue = false;
+          const commitPointerLibraryDrop = async (
+            resolution: Extract<LibraryPlacementResolution, { kind: 'resolved' | 'passthrough' }>,
+          ) => {
+            committedInQueue = true;
+            const isCancelled = () =>
+              !mountedRef.current ||
+              surfaceAbortRef.current.signal.aborted ||
+              resolution.fence?.signal?.aborted === true;
+            if (
+              isCancelled() ||
+              (resolution.fence !== undefined && !resolution.fence.isCurrent())
+            ) {
+              if (resolution.kind === 'resolved') {
+                await resolution.rollbackAttachment?.();
+              }
+              return;
+            }
+            if (resolution.kind === 'passthrough') {
+              if (folderProjectBound && LIBRARY_CATALOG_ASSET_ID_PATTERN.test(asset.assetId)) {
+                showToastRef.current?.(
+                  'Unable to verify the asset library item. Refresh the Assets panel and try again.',
+                  'error',
+                );
+                return;
+              }
+              const passthroughCandidate =
+                resolution.verifiedAsset === undefined
+                  ? asset
+                  : {
+                      assetId: resolution.verifiedAsset.id,
+                      kind: resolution.verifiedAsset.kind,
+                      displayName: resolution.verifiedAsset.displayName,
+                      sha256: resolution.verifiedAsset.sha256,
+                      bytes: resolution.verifiedAsset.bytes,
+                      descriptor: resolution.verifiedAsset.descriptor,
+                    };
+              try {
+                await resolution.prepareAttachment?.();
+                if (
+                  isCancelled() ||
+                  (resolution.fence !== undefined && !resolution.fence.isCurrent())
+                ) {
+                  return;
+                }
+                applyMediaDrop(passthroughCandidate, resolution.fence);
+              } catch (error) {
+                if (isCancelled()) return;
+                reportDropError(error);
+              }
+              return;
+            }
+            try {
+              await resolution.prepareAttachment?.();
+              if (
+                isCancelled() ||
+                (resolution.fence !== undefined && !resolution.fence.isCurrent())
+              ) {
+                await resolution.rollbackAttachment?.();
+                return;
+              }
+              const placed = applyMediaDrop(
+                {
+                  assetId: resolution.asset.id,
+                  kind: resolution.asset.kind,
+                  displayName: resolution.asset.displayName,
+                  sha256: resolution.asset.sha256,
+                  bytes: resolution.asset.bytes,
+                  descriptor: resolution.asset.descriptor,
+                },
+                resolution.fence,
+              );
+              if (placed) resolution.markAttached?.();
+              else await resolution.rollbackAttachment?.();
+            } catch (error) {
+              await resolution.rollbackAttachment?.();
+              if (isCancelled()) return;
+              reportDropError(error);
+            }
+          };
+          Promise.resolve(
+            onResolveLibraryAssetForPlacement(
+              payload.librarySource,
+              {
+                isCurrent: () => mountedRef.current,
+                signal: surfaceAbortRef.current.signal,
+              },
+              commitPointerLibraryDrop,
+            ),
+          )
+            .then(async (resolution) => {
+              if (resolution.kind === 'aborted') return;
+              if (!committedInQueue) {
+                await commitPointerLibraryDrop(resolution);
+              }
+            })
+            .catch(reportDropError);
           return;
         }
 
-        insertAssetOnTrack(track.id, asset, dropUs);
+        try {
+          applyMediaDrop(asset);
+        } catch (error) {
+          reportDropError(error);
+        }
         return;
       }
 
@@ -3637,13 +4316,13 @@ export function TimelinePanel({
     [
       composition,
       elementKinds,
-      dispatchMediaPlacements,
-      handleAssetDrop,
-      handleRunwayDrop,
-      insertAssetOnTrack,
+      folderProjectBound,
+      instancePath,
       onEffectDrop,
+      onResolveLibraryAssetForPlacement,
       onTransitionDrop,
       libraryDragAutoScroll,
+      resolveAuthoritativeDropAsset,
       showToast,
       timelineDropTimeAt,
     ],
@@ -4131,7 +4810,7 @@ export function TimelinePanel({
         onImportClick={handleImportClick}
         onAddFromLibrary={handleAddFromLibrary}
         onFilesDrop={handleFilesDrop}
-        onAssetDrop={handleAssetDrop}
+        onAssetDrop={handleEmptyStateAssetDrop}
         onContextMenu={(x, y) => {
           const items = buildEmptyCanvasContextMenu(
             handleImportClick,
@@ -4699,7 +5378,9 @@ export function TimelinePanel({
                           originUs: 0,
                           pixelsPerSecond: viewport.pixelsPerSecond,
                         });
-                        insertAssetOnTrack(track.id, asset, dropUs);
+                        deliverHtmlDraggedAssetDrop(asset, (resolved) =>
+                          insertAssetOnTrackRef.current(track.id, resolved, dropUs),
+                        );
                       } catch {
                         /* ignore malformed payload */
                       }

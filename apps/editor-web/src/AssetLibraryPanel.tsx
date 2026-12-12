@@ -83,6 +83,13 @@ import {
 import { ASSET_CATEGORY_ICONS, assetCollectionIconUrl } from './asset-library-icons.js';
 import { beginEditorPointerDrag } from './editor-pointer-dnd.js';
 import {
+  LIBRARY_CATALOG_ASSET_ID_PATTERN,
+  type LibraryPlacementFence,
+  type LibraryPlacementResolution,
+  type LibraryPlacementSurfaceGuard,
+  type WitnessedLibrarySource,
+} from './owned-library-import.js';
+import {
   summarizeBulkDeleteOutcomes,
   type BulkDeleteOutcome,
 } from './asset-library-bulk-delete.js';
@@ -171,6 +178,8 @@ export function AssetLibraryPanel({
   onImportFiles,
   onImportFilesToTimeline,
   onImportLibraryToTimeline,
+  folderProjectBound = false,
+  onResolveLibraryAssetForPlacement,
   droppedImportProgress,
   onCancelDroppedImport,
   missingMedia,
@@ -184,15 +193,18 @@ export function AssetLibraryPanel({
     readonly displayName?: string;
     readonly blob?: Blob;
   }) => void;
-  readonly onAddToTimeline?: (asset: {
-    readonly assetId: string;
-    readonly kind: 'image' | 'video' | 'audio';
-    readonly displayName: string;
-    /** Import-time integrity metadata required by the observation bridge. */
-    readonly sha256: BrowserAsset['sha256'];
-    readonly bytes: BrowserAsset['bytes'];
-    readonly descriptor: BrowserAsset['descriptor'];
-  }) => void;
+  readonly onAddToTimeline?: (
+    asset: {
+      readonly assetId: string;
+      readonly kind: 'image' | 'video' | 'audio';
+      readonly displayName: string;
+      /** Import-time integrity metadata required by the observation bridge. */
+      readonly sha256: BrowserAsset['sha256'];
+      readonly bytes: BrowserAsset['bytes'];
+      readonly descriptor: BrowserAsset['descriptor'];
+    },
+    fence?: LibraryPlacementFence,
+  ) => void | Promise<void>;
   /** Add image/video to the active Joy Code draft. False means its session is unavailable. */
   readonly onEditWithAi?: (asset: {
     readonly assetId: string;
@@ -209,6 +221,16 @@ export function AssetLibraryPanel({
     witness: string,
     asset: BrowserAsset,
   ) => void | Promise<void>;
+  /** True when the active Desktop project is bound to a native `.joyproj` folder. */
+  readonly folderProjectBound?: boolean;
+  /** Imports or reuses a witnessed library original inside the active `.joyproj` folder before placement. */
+  readonly onResolveLibraryAssetForPlacement?: (
+    source: WitnessedLibrarySource,
+    commitInQueue?: (
+      resolution: Extract<LibraryPlacementResolution, { kind: 'resolved' | 'passthrough' }>,
+    ) => void | Promise<void>,
+    surfaceGuard?: LibraryPlacementSurfaceGuard,
+  ) => Promise<LibraryPlacementResolution>;
   readonly droppedImportProgress?: DroppedImportProgressState;
   readonly onCancelDroppedImport?: () => void;
   /** Missing project media, relinked from the panel's Missing media section. */
@@ -236,6 +258,8 @@ export function AssetLibraryPanel({
   );
   const originalAssetCache = useMemo(() => openOpfsOriginalAssetCache(), []);
   const timelineAddRef = useRef<Set<string>>(new Set());
+  const mountedRef = useRef(true);
+  const surfaceAbortRef = useRef<AbortController>(new AbortController());
   const refreshSeqRef = useRef(0);
   const deleteNoticeSeqRef = useRef(0);
   const previewSeqRef = useRef(0);
@@ -503,7 +527,14 @@ export function AssetLibraryPanel({
     return () => window.removeEventListener(ASSET_LIBRARY_CHANGED_EVENT, reload);
   }, [refresh]);
   useEffect(() => {
+    mountedRef.current = true;
+    const timelineAdd = timelineAddRef.current;
+    const abortController = new AbortController();
+    surfaceAbortRef.current = abortController;
     return () => {
+      mountedRef.current = false;
+      abortController.abort();
+      timelineAdd.clear();
       refreshSeqRef.current += 1;
       previewSeqRef.current += 1;
     };
@@ -652,172 +683,674 @@ export function AssetLibraryPanel({
     [importFile, onImportFiles, refresh],
   );
   const addAssetToTimeline = useCallback(
-    async (asset: {
+    async (
+      asset: {
+        readonly assetId: string;
+        readonly kind: 'image' | 'video' | 'audio';
+        readonly displayName: string;
+        readonly sha256: BrowserAsset['sha256'];
+        readonly bytes: BrowserAsset['bytes'];
+        readonly descriptor: BrowserAsset['descriptor'];
+      },
+      librarySource?: WitnessedLibrarySource,
+      catalogItem?: AssetLibraryItem,
+    ): Promise<'placed' | 'aborted'> => {
+      const setMountedStatus = (next: string | undefined) => {
+        if (mountedRef.current) setStatus(next);
+      };
+      if (
+        LIBRARY_CATALOG_ASSET_ID_PATTERN.test(asset.assetId) &&
+        ((folderProjectBound &&
+          (librarySource === undefined || onResolveLibraryAssetForPlacement === undefined)) ||
+          (isDesktopHost() &&
+            onResolveLibraryAssetForPlacement !== undefined &&
+            librarySource === undefined))
+      ) {
+        setMountedStatus(
+          `Could not add ${asset.displayName} to this project: ${
+            libraryIdentityError ?? 'Unable to verify the asset library. Refresh and try again.'
+          }`,
+        );
+        return 'aborted';
+      }
+      if (librarySource !== undefined && onResolveLibraryAssetForPlacement !== undefined) {
+        try {
+          setMountedStatus(`Preparing ${asset.displayName} for this project…`);
+          let committedInQueue = false;
+          let queuedOutcome: 'placed' | 'aborted' = 'aborted';
+          const commitResolvedOrPassthrough = async (
+            resolution: Extract<LibraryPlacementResolution, { kind: 'resolved' | 'passthrough' }>,
+          ) => {
+            committedInQueue = true;
+            if (
+              !mountedRef.current ||
+              surfaceAbortRef.current.signal.aborted ||
+              Boolean(resolution.fence?.signal?.aborted) ||
+              (resolution.fence !== undefined && !resolution.fence.isCurrent())
+            ) {
+              setMountedStatus(undefined);
+              queuedOutcome = 'aborted';
+              return;
+            }
+            if (resolution.kind === 'passthrough') {
+              queuedOutcome = await placeDirectCatalogAsset(asset, catalogItem, resolution.fence, {
+                serializedInQueue: true,
+                ...(resolution.prepareAttachment === undefined
+                  ? {}
+                  : { prepareAttachment: resolution.prepareAttachment }),
+              });
+              return;
+            }
+            if (onAddToTimeline === undefined)
+              throw new Error('Timeline insertion is unavailable; refresh the editor and retry.');
+            await resolution.prepareAttachment?.();
+            if (
+              !mountedRef.current ||
+              surfaceAbortRef.current.signal.aborted ||
+              Boolean(resolution.fence?.signal?.aborted) ||
+              (resolution.fence !== undefined && !resolution.fence.isCurrent())
+            ) {
+              await resolution.rollbackAttachment?.();
+              setMountedStatus(undefined);
+              queuedOutcome = 'aborted';
+              return;
+            }
+            const resolvedAsset = {
+              assetId: resolution.asset.id,
+              kind: resolution.asset.kind,
+              displayName: resolution.asset.displayName,
+              sha256: resolution.asset.sha256,
+              bytes: resolution.asset.bytes,
+              descriptor: resolution.asset.descriptor,
+            };
+            try {
+              await withAssetTimelineTimeout(
+                onAddToTimeline(resolvedAsset, resolution.fence),
+                `Adding ${resolvedAsset.displayName} to the timeline`,
+              );
+            } catch (placementError) {
+              await resolution.rollbackAttachment?.();
+              throw placementError;
+            }
+            resolution.markAttached?.();
+            setMountedStatus(`${resolvedAsset.displayName} added to the timeline.`);
+            queuedOutcome = 'placed';
+          };
+          const resolution = await onResolveLibraryAssetForPlacement(
+            librarySource,
+            commitResolvedOrPassthrough,
+            {
+              isCurrent: () => mountedRef.current,
+              signal: surfaceAbortRef.current.signal,
+            },
+          );
+          if (resolution.kind === 'aborted') {
+            setMountedStatus(undefined);
+            return 'aborted';
+          }
+          if (!committedInQueue) {
+            await commitResolvedOrPassthrough(resolution);
+          }
+          return queuedOutcome;
+        } catch (error) {
+          setMountedStatus(`Could not add ${asset.displayName} to this project: ${message(error)}`);
+          return 'aborted';
+        }
+      }
+      return await placeDirectCatalogAsset(asset, catalogItem, undefined);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      client,
+      folderProjectBound,
+      items,
+      libraryIdentityError,
+      libraryRoot,
+      onAddToTimeline,
+      onResolveLibraryAssetForPlacement,
+      originalAssetCache,
+      projectId,
+    ],
+  );
+
+  async function placeDirectCatalogAsset(
+    asset: {
       readonly assetId: string;
       readonly kind: 'image' | 'video' | 'audio';
       readonly displayName: string;
       readonly sha256: BrowserAsset['sha256'];
       readonly bytes: BrowserAsset['bytes'];
       readonly descriptor: BrowserAsset['descriptor'];
-    }) => {
+    },
+    catalogItem: AssetLibraryItem | undefined,
+    fence: LibraryPlacementFence | undefined,
+    options?: {
+      readonly serializedInQueue?: boolean;
+      readonly prepareAttachment?: () => Promise<void>;
+    },
+  ): Promise<'placed' | 'aborted'> {
+    const setMountedStatus = (next: string | undefined) => {
+      if (mountedRef.current) setStatus(next);
+    };
+    const trackInAddSet = options?.serializedInQueue !== true;
+    if (trackInAddSet) {
       if (timelineAddRef.current.has(asset.assetId)) {
-        setStatus(`${asset.displayName} is already being prepared for this project.`);
-        return;
+        setMountedStatus(`${asset.displayName} is already being prepared for this project.`);
+        return 'aborted';
       }
       timelineAddRef.current.add(asset.assetId);
-      try {
-        let descriptor = asset.descriptor;
-        if (
-          (asset.kind === 'video' || asset.kind === 'audio') &&
-          descriptor.durationUs === undefined
-        ) {
-          setStatus(`Reading ${asset.displayName} duration…`);
-          try {
-            const cache = await originalAssetCache;
-            let blob = await cache.get(asset.assetId);
-            if (blob === undefined) {
-              if (isDesktopHost()) {
-                const catalogAsset = items.find(
-                  (candidate) => candidate.asset.id === asset.assetId,
-                )?.asset;
-                const relativePath =
-                  catalogAsset?.relativePath ||
-                  (asset.kind === 'audio' ? `audio/${asset.assetId}` : `images/${asset.assetId}`);
-                try {
-                  const res = await fetch(resolveDesktopAssetUrl(relativePath));
-                  if (res.ok) {
-                    blob = await res.blob();
-                    const sha256 = catalogAsset?.sha256 || (await sha256Hex(blob));
-                    await cache.put(
-                      {
-                        assetId: asset.assetId,
-                        sha256,
-                        bytes: blob.size,
-                        mimeType:
-                          catalogAsset?.descriptor.mimeType ||
-                          descriptor.mimeType ||
-                          blob.type ||
-                          'application/octet-stream',
-                      },
-                      blob,
-                    );
+    }
+    try {
+      const isActive = () =>
+        mountedRef.current &&
+        !surfaceAbortRef.current.signal.aborted &&
+        fence?.signal?.aborted !== true &&
+        (fence === undefined || fence.isCurrent());
+      const abortDirectPlacement = (): 'aborted' => {
+        setMountedStatus(undefined);
+        return 'aborted';
+      };
+      const cacheOriginalIfActive = async (
+        cache: Awaited<typeof originalAssetCache>,
+        cacheDescriptor: {
+          readonly assetId: string;
+          readonly sha256: string;
+          readonly bytes: number;
+          readonly mimeType: string;
+        },
+        blobToCache: Blob,
+      ): Promise<void> => {
+        if (!isActive()) return;
+        if (typeof cache.supportsGuardedWrite === 'function' && cache.supportsGuardedWrite()) {
+          if (typeof cache.putIfAbsentOrCorrupt === 'function') {
+            await cache.putIfAbsentOrCorrupt(cacheDescriptor, blobToCache, {
+              stillWanted: isActive,
+            });
+            return;
+          }
+          await cache.putIfAbsent(cacheDescriptor, blobToCache, { stillWanted: isActive });
+          return;
+        }
+        if (!isActive()) return;
+        await cache.put(cacheDescriptor, blobToCache);
+      };
+      if (!isActive()) {
+        return abortDirectPlacement();
+      }
+      const catalogAsset = items.find(
+        (candidate) =>
+          (candidate.source?.root === undefined || candidate.source.root === libraryRoot) &&
+          candidate.asset.id === asset.assetId,
+      )?.asset;
+      const effectiveCatalogAsset = catalogItem?.asset ?? catalogAsset;
+      const isCatalogLibraryAsset =
+        LIBRARY_CATALOG_ASSET_ID_PATTERN.test(asset.assetId) ||
+        effectiveCatalogAsset?.relativePath !== undefined ||
+        catalogItem?.source?.witness !== undefined;
+      const expectedSha256 = effectiveCatalogAsset?.sha256 ?? asset.sha256;
+      const expectedBytes = effectiveCatalogAsset?.bytes ?? asset.bytes;
+      const defaultFolder = asset.kind === 'image' ? 'images' : asset.kind;
+      const relativePath =
+        effectiveCatalogAsset?.relativePath || `${defaultFolder}/${asset.assetId}`;
+      const isVerifiedCatalogBlob = async (candidate: Blob | undefined): Promise<boolean> => {
+        if (candidate === undefined || candidate.size !== expectedBytes) return false;
+        const digest = await sha256Hex(candidate).catch(() => undefined);
+        return digest === expectedSha256;
+      };
+      const fetchInit = fence?.signal === undefined ? undefined : { signal: fence.signal };
+      let descriptor = asset.descriptor;
+      let desktopFetchedBlob: Blob | undefined;
+      if (
+        (asset.kind === 'video' || asset.kind === 'audio') &&
+        descriptor.durationUs === undefined
+      ) {
+        setMountedStatus(`Reading ${asset.displayName} duration…`);
+        try {
+          const cache = await originalAssetCache;
+          if (!isActive()) {
+            return abortDirectPlacement();
+          }
+          let blob = await cache.get(asset.assetId);
+          if (!isActive()) {
+            return abortDirectPlacement();
+          }
+          if (!(await isVerifiedCatalogBlob(blob))) {
+            blob = undefined;
+          }
+          if (!isActive()) {
+            return abortDirectPlacement();
+          }
+          if (blob === undefined) {
+            if (isDesktopHost() && isCatalogLibraryAsset && expectedBytes <= 32 * 1024 * 1024) {
+              try {
+                const res = await fetch(resolveDesktopAssetUrl(relativePath), fetchInit);
+                if (!isActive()) {
+                  return abortDirectPlacement();
+                }
+                if (res.ok) {
+                  const candidateBlob = await res.blob();
+                  if (!isActive()) {
+                    return abortDirectPlacement();
                   }
+                  if (await isVerifiedCatalogBlob(candidateBlob)) {
+                    blob = candidateBlob;
+                    desktopFetchedBlob = candidateBlob;
+                  }
+                }
+              } catch {
+                // Handled by fail-closed Desktop original verification below.
+              }
+            }
+            if (!isActive()) {
+              return abortDirectPlacement();
+            }
+            if (blob === undefined && !isDesktopHost()) {
+              blob = await client.originalBytes(projectId, asset.assetId);
+            }
+          }
+          if (!isActive()) {
+            return abortDirectPlacement();
+          }
+          if (blob !== undefined) {
+            const file = new File([blob], asset.displayName, { type: descriptor.mimeType });
+            descriptor = await describeMedia(file, asset.kind, descriptor.mimeType);
+          }
+        } catch {
+          if (!isActive()) {
+            return abortDirectPlacement();
+          }
+          setMountedStatus(
+            `Could not read ${asset.displayName} duration; using the default timeline segment.`,
+          );
+        }
+      }
+      if (!isActive()) {
+        return abortDirectPlacement();
+      }
+      if (isDesktopHost() && isCatalogLibraryAsset) {
+        const cache = await originalAssetCache;
+        if (!isActive()) {
+          return abortDirectPlacement();
+        }
+        const existing = await cache.get(asset.assetId).catch(() => undefined);
+        if (!isActive()) {
+          return abortDirectPlacement();
+        }
+        const existingVerified =
+          options?.serializedInQueue === true &&
+          expectedBytes > 32 * 1024 * 1024 &&
+          existing !== undefined &&
+          existing.size === expectedBytes
+            ? true
+            : await isVerifiedCatalogBlob(existing);
+        if (!isActive()) {
+          return abortDirectPlacement();
+        }
+        if (!existingVerified) {
+          if (
+            desktopFetchedBlob === undefined &&
+            expectedBytes > 32 * 1024 * 1024 &&
+            typeof cache.putStreamIfAbsentOrCorrupt === 'function'
+          ) {
+            const streamOutcome = await cache.putStreamIfAbsentOrCorrupt(
+              {
+                assetId: asset.assetId,
+                sha256: expectedSha256,
+                bytes: expectedBytes,
+                mimeType:
+                  effectiveCatalogAsset?.descriptor.mimeType ||
+                  descriptor.mimeType ||
+                  'application/octet-stream',
+              },
+              async () => {
+                const res = await fetch(resolveDesktopAssetUrl(relativePath), fetchInit);
+                if (!isActive()) {
+                  await res.body?.cancel().catch(() => undefined);
+                  throw new Error('aborted');
+                }
+                if (!res.ok) {
+                  await res.body?.cancel().catch(() => undefined);
+                  throw new Error(
+                    `The library original for ${asset.displayName} is unavailable (HTTP ${res.status}). Refresh Media and try again.`,
+                  );
+                }
+                if (res.body !== null && typeof res.body?.getReader === 'function') {
+                  return res.body;
+                }
+                const fallback = await res.blob();
+                const sliceBytes = 8 * 1024 * 1024;
+                let offset = 0;
+                return new ReadableStream<Uint8Array>({
+                  async pull(streamController) {
+                    if (!isActive() || offset >= fallback.size) {
+                      streamController.close();
+                      return;
+                    }
+                    const nextEnd = Math.min(fallback.size, offset + sliceBytes);
+                    const buf = await fallback.slice(offset, nextEnd).arrayBuffer();
+                    offset = nextEnd;
+                    streamController.enqueue(new Uint8Array(buf));
+                  },
+                });
+              },
+              {
+                stillWanted: isActive,
+                ...(fence?.signal === undefined ? {} : { signal: fence.signal }),
+              },
+            );
+            if (!isActive()) {
+              return abortDirectPlacement();
+            }
+            if (!streamOutcome.verified) {
+              throw new Error(
+                `The library original for ${asset.displayName} failed SHA-256 verification. Refresh Media and try again.`,
+              );
+            }
+            if (
+              (typeof cache.isAvailable !== 'function' || cache.isAvailable()) &&
+              !streamOutcome.cached
+            ) {
+              throw new Error(
+                `Could not cache a verified local copy of ${asset.displayName}. Refresh Media and try again.`,
+              );
+            }
+            if (
+              streamOutcome.cached &&
+              (asset.kind === 'video' || asset.kind === 'audio') &&
+              descriptor.durationUs === undefined
+            ) {
+              try {
+                const cachedBlob = await cache.get(asset.assetId);
+                if (cachedBlob !== undefined && isActive()) {
+                  const file = new File([cachedBlob], asset.displayName, {
+                    type: descriptor.mimeType,
+                  });
+                  descriptor = await describeMedia(file, asset.kind, descriptor.mimeType);
+                }
+              } catch {
+                // Keep catalog or default timeline segment duration when browser decoding fails.
+              }
+            }
+          } else {
+            let verifiedBlob = desktopFetchedBlob;
+            if (verifiedBlob === undefined) {
+              let fetchFailure: unknown;
+              try {
+                const res = await fetch(resolveDesktopAssetUrl(relativePath), fetchInit);
+                if (!isActive()) {
+                  return abortDirectPlacement();
+                }
+                if (!res.ok) {
+                  throw new Error(
+                    `The library original for ${asset.displayName} is unavailable (HTTP ${res.status}). Refresh Media and try again.`,
+                  );
+                }
+                const candidateBlob = await res.blob();
+                if (!isActive()) {
+                  return abortDirectPlacement();
+                }
+                if (candidateBlob.size !== expectedBytes) {
+                  throw new Error(
+                    `The library original for ${asset.displayName} changed size (${candidateBlob.size} vs ${expectedBytes} bytes). Refresh Media and try again.`,
+                  );
+                }
+                const actualSha256 = await sha256Hex(candidateBlob);
+                if (!isActive()) {
+                  return abortDirectPlacement();
+                }
+                if (actualSha256 !== expectedSha256) {
+                  throw new Error(
+                    `The library original for ${asset.displayName} failed SHA-256 verification. Refresh Media and try again.`,
+                  );
+                }
+                verifiedBlob = candidateBlob;
+              } catch (err) {
+                if (!isActive()) {
+                  return abortDirectPlacement();
+                }
+                fetchFailure = err;
+              }
+              if (
+                verifiedBlob === undefined &&
+                catalogItem?.source?.witness !== undefined &&
+                effectiveCatalogAsset !== undefined &&
+                expectedBytes <= 32 * 1024 * 1024
+              ) {
+                try {
+                  verifiedBlob = await readDesktopLibraryOriginal(
+                    catalogItem.source.witness,
+                    effectiveCatalogAsset,
+                  );
                 } catch {
-                  // ignore
+                  // Preserve primary fetch failure when witnessed read is also unavailable.
+                }
+                if (!isActive()) {
+                  return abortDirectPlacement();
                 }
               }
-              if (blob === undefined) {
-                blob = await client.originalBytes(projectId, asset.assetId);
+              if (verifiedBlob === undefined) {
+                throw fetchFailure instanceof Error
+                  ? fetchFailure
+                  : new Error(
+                      `The library original for ${asset.displayName} is unavailable. Refresh Media and try again.`,
+                    );
               }
             }
-            if (blob !== undefined) {
-              const file = new File([blob], asset.displayName, { type: descriptor.mimeType });
-              descriptor = await describeMedia(file, asset.kind, descriptor.mimeType);
-            }
-          } catch {
-            setStatus(
-              `Could not read ${asset.displayName} duration; using the default timeline segment.`,
-            );
-          }
-        }
-        if (isDesktopHost()) {
-          try {
-            const cache = await originalAssetCache;
-            const existing = await cache.get(asset.assetId);
-            if (existing === undefined) {
-              const catalogAsset = items.find(
-                (candidate) => candidate.asset.id === asset.assetId,
-              )?.asset;
-              const relativePath =
-                catalogAsset?.relativePath ||
-                (asset.kind === 'audio' ? `audio/${asset.assetId}` : `images/${asset.assetId}`);
-              const res = await fetch(resolveDesktopAssetUrl(relativePath));
-              if (res.ok) {
-                const fetchedBlob = await res.blob();
-                const sha256 = catalogAsset?.sha256 || (await sha256Hex(fetchedBlob));
-                await cache.put(
-                  {
-                    assetId: asset.assetId,
-                    sha256,
-                    bytes: fetchedBlob.size,
-                    mimeType:
-                      catalogAsset?.descriptor.mimeType ||
-                      descriptor.mimeType ||
-                      fetchedBlob.type ||
-                      'application/octet-stream',
-                  },
-                  fetchedBlob,
+            if (typeof cache.isAvailable !== 'function' || cache.isAvailable()) {
+              await cacheOriginalIfActive(
+                cache,
+                {
+                  assetId: asset.assetId,
+                  sha256: expectedSha256,
+                  bytes: verifiedBlob.size,
+                  mimeType:
+                    effectiveCatalogAsset?.descriptor.mimeType ||
+                    descriptor.mimeType ||
+                    verifiedBlob.type ||
+                    'application/octet-stream',
+                },
+                verifiedBlob,
+              );
+              if (!isActive()) {
+                return abortDirectPlacement();
+              }
+              const cachedAfterWrite = await cache.get(asset.assetId).catch(() => undefined);
+              if (!isActive()) {
+                return abortDirectPlacement();
+              }
+              if (!(await isVerifiedCatalogBlob(cachedAfterWrite))) {
+                if (!isActive()) {
+                  return abortDirectPlacement();
+                }
+                throw new Error(
+                  `Could not cache a verified local copy of ${asset.displayName}. Refresh Media and try again.`,
                 );
               }
             }
-          } catch {
-            // cache put failure is non-fatal
           }
         }
-        const catalogAsset = items.find((candidate) => candidate.asset.id === asset.assetId)?.asset;
-        let scopedAsset = asset;
-        if (catalogAsset !== undefined && catalogAsset.projectId !== projectId) {
-          if (!isDesktopHost()) {
-            setStatus(`Preparing ${asset.displayName} for this project…`);
-            const associated = await withAssetTimelineTimeout(
-              client.associateAsset(projectId, catalogAsset.id),
-              `Preparing ${asset.displayName}`,
-            );
-            scopedAsset = {
-              ...asset,
-              assetId: associated.id,
-              kind: associated.kind,
-              displayName: associated.displayName,
-              sha256: associated.sha256,
-              bytes: associated.bytes,
-              descriptor: associated.descriptor,
-            };
-          }
+      }
+      if (!isActive()) {
+        return abortDirectPlacement();
+      }
+      let scopedAsset = asset;
+      if (catalogAsset !== undefined && catalogAsset.projectId !== projectId) {
+        if (!isDesktopHost()) {
+          setMountedStatus(`Preparing ${asset.displayName} for this project…`);
+          const associated = await withAssetTimelineTimeout(
+            client.associateAsset(projectId, catalogAsset.id),
+            `Preparing ${asset.displayName}`,
+          );
+          scopedAsset = {
+            ...asset,
+            assetId: associated.id,
+            kind: associated.kind,
+            displayName: associated.displayName,
+            sha256: associated.sha256,
+            bytes: associated.bytes,
+            descriptor: associated.descriptor,
+          };
         }
-        if (onAddToTimeline === undefined)
-          throw new Error('Timeline insertion is unavailable; refresh the editor and retry.');
-        await withAssetTimelineTimeout(
-          onAddToTimeline({ ...scopedAsset, descriptor }),
-          `Adding ${scopedAsset.displayName} to the timeline`,
-        );
+      }
+      if (!isActive()) {
+        return abortDirectPlacement();
+      }
+      await options?.prepareAttachment?.();
+      if (!isActive()) {
+        return abortDirectPlacement();
+      }
+      if (onAddToTimeline === undefined)
+        throw new Error('Timeline insertion is unavailable; refresh the editor and retry.');
+      await withAssetTimelineTimeout(
+        onAddToTimeline({ ...scopedAsset, descriptor }, fence),
+        `Adding ${scopedAsset.displayName} to the timeline`,
+      );
+      if (mountedRef.current) {
         setStatus(`${scopedAsset.displayName} added to the timeline.`);
-      } catch (error) {
+      }
+      return 'placed';
+    } catch (error) {
+      if (mountedRef.current) {
         setStatus(`Could not add ${asset.displayName} to this project: ${message(error)}`);
-      } finally {
+      }
+      return 'aborted';
+    } finally {
+      if (trackInAddSet) {
         timelineAddRef.current.delete(asset.assetId);
       }
-    },
-    [client, items, onAddToTimeline, originalAssetCache, projectId],
-  );
+    }
+  }
 
   const addAdditionalLibraryAsset = useCallback(
     async (item: AssetLibraryItem) => {
+      const setMountedStatus = (next: string | undefined) => {
+        if (mountedRef.current) setStatus(next);
+      };
       const witness = item.source?.witness;
-      if (!witness || onImportFilesToTimeline === undefined) {
-        setStatus('This library item is unavailable. Refresh and try again.');
+      if (
+        !witness ||
+        (onResolveLibraryAssetForPlacement === undefined &&
+          onImportFilesToTimeline === undefined &&
+          onImportLibraryToTimeline === undefined)
+      ) {
+        setMountedStatus('This library item is unavailable. Refresh and try again.');
         return;
       }
       const generation = refreshSeqRef.current;
       try {
-        setStatus(`Verifying ${item.asset.displayName} from its library…`);
+        setMountedStatus(`Verifying ${item.asset.displayName} from its library…`);
+        if (onResolveLibraryAssetForPlacement !== undefined && onAddToTimeline !== undefined) {
+          let committedInQueue = false;
+          let placedDisplayName: string | undefined;
+          const commitAdditional = async (
+            resolution: Extract<LibraryPlacementResolution, { kind: 'resolved' | 'passthrough' }>,
+          ) => {
+            committedInQueue = true;
+            if (resolution.kind === 'passthrough') {
+              return;
+            }
+            const isAttachmentActive = () =>
+              mountedRef.current &&
+              !surfaceAbortRef.current.signal.aborted &&
+              resolution.fence?.signal?.aborted !== true &&
+              (resolution.fence === undefined || resolution.fence.isCurrent());
+            if (!isAttachmentActive()) {
+              await resolution.rollbackAttachment?.();
+              return;
+            }
+            await resolution.prepareAttachment?.();
+            if (!isAttachmentActive()) {
+              await resolution.rollbackAttachment?.();
+              return;
+            }
+            const resolvedAsset = {
+              assetId: resolution.asset.id,
+              kind: resolution.asset.kind,
+              displayName: resolution.asset.displayName,
+              sha256: resolution.asset.sha256,
+              bytes: resolution.asset.bytes,
+              descriptor: resolution.asset.descriptor,
+            };
+            try {
+              await withAssetTimelineTimeout(
+                onAddToTimeline(resolvedAsset, resolution.fence),
+                `Adding ${resolvedAsset.displayName} to the timeline`,
+              );
+            } catch (placementError) {
+              await resolution.rollbackAttachment?.();
+              throw placementError;
+            }
+            resolution.markAttached?.();
+            placedDisplayName = resolvedAsset.displayName;
+          };
+          const resolution = await onResolveLibraryAssetForPlacement(
+            { witness, asset: item.asset, isAdditional: true },
+            commitAdditional,
+            {
+              isCurrent: () => mountedRef.current,
+              signal: surfaceAbortRef.current.signal,
+            },
+          );
+          if (resolution.kind === 'aborted') {
+            setMountedStatus(undefined);
+            return;
+          }
+          if (!committedInQueue) {
+            await commitAdditional(resolution);
+          }
+          if (resolution.kind === 'resolved') {
+            if (placedDisplayName === undefined) {
+              setMountedStatus(undefined);
+              return;
+            }
+            setMountedStatus(`${placedDisplayName} added to the timeline.`);
+            return;
+          }
+          setMountedStatus(
+            `Could not import ${item.asset.displayName}: Unable to verify project folder binding.`,
+          );
+          return;
+        }
+        if (!mountedRef.current || surfaceAbortRef.current.signal.aborted) {
+          return;
+        }
         if (item.asset.bytes > 32 * 1024 * 1024) {
           if (onImportLibraryToTimeline === undefined)
-            throw new Error('Native folder import is unavailable.');
+            throw new Error(
+              'A saved project folder is required to import library files larger than 32 MB.',
+            );
           await onImportLibraryToTimeline(witness, item.asset);
         } else {
+          if (onImportFilesToTimeline === undefined)
+            throw new Error('This library item is unavailable. Refresh and try again.');
           const file = await readDesktopLibraryOriginal(witness, item.asset);
-          if (generation !== refreshSeqRef.current) {
-            setStatus('The libraries changed. Refresh and try again.');
+          if (
+            !mountedRef.current ||
+            surfaceAbortRef.current.signal.aborted ||
+            generation !== refreshSeqRef.current
+          ) {
+            if (mountedRef.current && !surfaceAbortRef.current.signal.aborted) {
+              setMountedStatus('The libraries changed. Refresh and try again.');
+            }
             return;
           }
           await onImportFilesToTimeline([file]);
         }
-        setStatus('Import request finished. See project notifications for its result.');
+        if (mountedRef.current && !surfaceAbortRef.current.signal.aborted) {
+          setMountedStatus('Import request finished. See project notifications for its result.');
+        }
       } catch (error) {
-        setStatus(`Could not import ${item.asset.displayName}: ${message(error)}`);
+        if (mountedRef.current && !surfaceAbortRef.current.signal.aborted) {
+          setMountedStatus(`Could not import ${item.asset.displayName}: ${message(error)}`);
+        }
       }
     },
-    [onImportFilesToTimeline, onImportLibraryToTimeline],
+    [
+      onAddToTimeline,
+      onImportFilesToTimeline,
+      onImportLibraryToTimeline,
+      onResolveLibraryAssetForPlacement,
+    ],
   );
 
   const openPreview = useCallback(
@@ -1663,6 +2196,9 @@ export function AssetLibraryPanel({
                               bytes: asset.bytes,
                               descriptor: asset.descriptor,
                             },
+                            ...(item.source?.witness === undefined
+                              ? {}
+                              : { librarySource: { witness: item.source.witness, asset } }),
                           },
                           { allowInteractiveTarget: true },
                         );
@@ -1745,7 +2281,9 @@ export function AssetLibraryPanel({
                           </button>
                         )}
                         {(onAddToTimeline !== undefined ||
-                          (isAdditional && onImportFilesToTimeline !== undefined)) && (
+                          (isAdditional &&
+                            (onImportFilesToTimeline !== undefined ||
+                              onResolveLibraryAssetForPlacement !== undefined))) && (
                           <button
                             type="button"
                             className="icon-button asset-card-add"
@@ -1766,14 +2304,22 @@ export function AssetLibraryPanel({
                                 void addAdditionalLibraryAsset(item);
                                 return;
                               }
-                              addAssetToTimeline({
-                                assetId: asset.id,
-                                kind: asset.kind,
-                                displayName: asset.displayName,
-                                sha256: asset.sha256,
-                                bytes: asset.bytes,
-                                descriptor: asset.descriptor,
-                              });
+                              const witnessedSource =
+                                item.source?.witness === undefined
+                                  ? undefined
+                                  : { witness: item.source.witness, asset };
+                              void addAssetToTimeline(
+                                {
+                                  assetId: asset.id,
+                                  kind: asset.kind,
+                                  displayName: asset.displayName,
+                                  sha256: asset.sha256,
+                                  bytes: asset.bytes,
+                                  descriptor: asset.descriptor,
+                                },
+                                witnessedSource,
+                                item,
+                              );
                             }}
                           >
                             <PlusIcon />

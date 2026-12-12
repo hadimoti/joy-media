@@ -11,7 +11,12 @@ import {
   validateCliSbom,
   assertStagedFiles,
 } from './host-inventory.mjs';
-import { validateWindowsInstallPayload } from './isolated-install-lifecycle.mjs';
+import {
+  buildSetupJoyMediaPs1,
+  buildUninstallCmd,
+  pruneEmptyDirectories,
+  validateWindowsInstallPayload,
+} from './isolated-install-lifecycle.mjs';
 
 const preserveBuildOutputs = process.env.JOY_MEDIA_PRESERVE_BUILD_OUTPUTS === '1';
 
@@ -202,129 +207,13 @@ await writeFile(resolve(cliBinDir, 'joy-media.cmd'), cliCmdContent, 'utf8');
 console.log('Generated bin\\joy.cmd and bin\\joy-media.cmd launchers');
 // 3. Generate Windows installer setup script and uninstaller
 console.log('3. Generating Windows installer setup script...');
-const setupPs1 = `# JOY Media Windows Installer Setup Script
-param (
-    [switch]$Silent = $false,
-    [string]$InstallPath = "$env:LOCALAPPDATA\\Programs\\JOY Media"
-)
-
-$ErrorActionPreference = 'Stop'
-
-Write-Host "Installing JOY Media to: $InstallPath" -ForegroundColor Cyan
-
-if (-not (Test-Path $InstallPath)) {
-    New-Item -ItemType Directory -Path $InstallPath -Force | Out-Null
-}
-
-$sourceDir = $PSScriptRoot
-
-# Copy files excluding setup scripts
-Get-ChildItem -Path $sourceDir -Exclude "Setup-JoyMedia.ps1", "install.cmd", "uninstall.cmd" | ForEach-Object {
-    Copy-Item -Path $_.FullName -Destination $InstallPath -Recurse -Force
-}
-
-$exePath = Join-Path $InstallPath "joy-media.exe"
-
-# Create Shortcuts
-$wsh = New-Object -ComObject WScript.Shell
-
-# Desktop Shortcut
-$desktopPath = [Environment]::GetFolderPath('Desktop')
-$desktopShortcut = Join-Path $desktopPath "JOY Media.lnk"
-$shortcut = $wsh.CreateShortcut($desktopShortcut)
-$shortcut.TargetPath = $exePath
-$shortcut.WorkingDirectory = $InstallPath
-$shortcut.Description = "JOY Media Desktop Application"
-$shortcut.Save()
-
-# Start Menu Shortcut
-$startMenuDir = Join-Path $env:APPDATA "Microsoft\\Windows\\Start Menu\\Programs"
-$startMenuShortcut = Join-Path $startMenuDir "JOY Media.lnk"
-$smShortcut = $wsh.CreateShortcut($startMenuShortcut)
-$smShortcut.TargetPath = $exePath
-$smShortcut.WorkingDirectory = $InstallPath
-$smShortcut.Description = "JOY Media Desktop Application"
-$smShortcut.Save()
-
-# Register InstallPath\\bin (the CLI launchers) in the User PATH. An InstallPath entry that v1.1.0 or earlier added
-# is removed: that folder holds the GUI joy-media.exe, which would shadow the joy-media CLI in PowerShell.
-function Get-PathWithCliDir([string]$PathValue, [string]$Install) {
-    # @() keeps a single entry an array. Without it, "$parts + $bin" joined a one-entry PATH and the
-    # bin folder into one string with no separator.
-    $parts = @(if ($PathValue) { $PathValue -split ';' | Where-Object { $_ -ne '' } })
-    $root = $Install.TrimEnd('\\')
-    $bin = $root + '\\bin'
-    $kept = @($parts | Where-Object { $_.TrimEnd('\\') -ine $root })
-    $hasBin = @($kept | Where-Object { $_.TrimEnd('\\') -ieq $bin }).Count -gt 0
-    if ($hasBin -and $kept.Count -eq $parts.Count) { return $null }
-    if ($hasBin) { return ($kept -join ';') }
-    return (($kept + $bin) -join ';')
-}
-$userPath = [Environment]::GetEnvironmentVariable("Path", [EnvironmentVariableTarget]::User)
-$newPath = Get-PathWithCliDir $userPath $InstallPath
-if ($null -ne $newPath) {
-    [Environment]::SetEnvironmentVariable("Path", $newPath, [EnvironmentVariableTarget]::User)
-    $env:Path = "$env:Path;$(Join-Path $InstallPath 'bin')"
-    Write-Host "Added $(Join-Path $InstallPath 'bin') to User PATH ('joy' and 'joy-media' commands registered globally)." -ForegroundColor Green
-}
-
-# Register Uninstaller in Windows Registry
-$uninstallKey = "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\JoyMedia"
-New-Item -Path $uninstallKey -Force | Out-Null
-Set-ItemProperty -Path $uninstallKey -Name "DisplayName" -Value "JOY Media" -Force
-Set-ItemProperty -Path $uninstallKey -Name "DisplayVersion" -Value "${version}" -Force
-Set-ItemProperty -Path $uninstallKey -Name "Publisher" -Value "JOY Team" -Force
-Set-ItemProperty -Path $uninstallKey -Name "DisplayIcon" -Value $exePath -Force
-Set-ItemProperty -Path $uninstallKey -Name "InstallLocation" -Value $InstallPath -Force
-$uninstallerCmd = Join-Path $InstallPath "uninstall.cmd"
-Set-ItemProperty -Path $uninstallKey -Name "UninstallString" -Value ('"' + $uninstallerCmd + '"') -Force
-
-Write-Host "JOY Media successfully installed!" -ForegroundColor Green
-if (-not $Silent) {
-    Write-Host "Launch JOY Media from Desktop/Start Menu, or run 'joy doctor' from any terminal."
-}
-`;
+const setupPs1 = buildSetupJoyMediaPs1(version);
 
 const installCmd = `@echo off
 powershell.exe -NoProfile -File "%~dp0Setup-JoyMedia.ps1" %*
 `;
 
-const uninstallCmd = `@echo off
-cd /d "%TEMP%" || (
-    echo Error: Could not change to TEMP directory.
-    exit /b 1
-)
-echo Uninstalling JOY Media...
-
-set "INSTALL_DIR=%~dp0"
-if "%INSTALL_DIR:~-1%" == "\\" set "INSTALL_DIR=%INSTALL_DIR:~0,-1%"
-
-if "%INSTALL_DIR%"=="" (
-    echo Error: Could not determine install directory.
-    exit /b 1
-)
-set "JOY_MEDIA_INSTALL_DIR=%INSTALL_DIR%"
-
-powershell.exe -NoProfile -Command "$target = $env:JOY_MEDIA_INSTALL_DIR; if ([string]::IsNullOrWhiteSpace($target) -or $target -match '^[a-zA-Z]:$') { exit 1 }; try { $full = [System.IO.Path]::GetFullPath($target); $root = [System.IO.Path]::GetPathRoot($full); if ($full.TrimEnd('\\') -ieq $root.TrimEnd('\\') -or ($env:SystemRoot -and $full.TrimEnd('\\') -ieq [System.IO.Path]::GetFullPath($env:SystemRoot).TrimEnd('\\')) -or -not (Test-Path -LiteralPath (Join-Path $full 'joy-media.exe') -PathType Leaf)) { exit 1 } } catch { exit 1 }" 2>nul
-if errorlevel 1 (
-    echo Error: Refusing to remove an invalid JOY Media install directory.
-    exit /b 1
-)
-
-del "%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\JOY Media.lnk" 2>nul
-del "%USERPROFILE%\\Desktop\\JOY Media.lnk" 2>nul
-reg delete "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\JoyMedia" /f 2>nul
-rem Remove the joy:// handler only when it names this install, so another JOY Media build keeps its own.
-powershell.exe -NoProfile -Command "$k = 'HKCU:\\Software\\Classes\\joy'; $c = (Get-ItemProperty -LiteralPath ($k + '\\shell\\open\\command') -ErrorAction SilentlyContinue).'(default)'; if ($c -and $env:JOY_MEDIA_INSTALL_DIR -and $c.IndexOf($env:JOY_MEDIA_INSTALL_DIR, [StringComparison]::OrdinalIgnoreCase) -ge 0) { Remove-Item -LiteralPath $k -Recurse -Force }" 2>nul
-
-powershell.exe -NoProfile -Command "$p = [Environment]::GetEnvironmentVariable('Path', 'User'); $target = $env:JOY_MEDIA_INSTALL_DIR.TrimEnd('\\'); $bin = $env:JOY_MEDIA_INSTALL_DIR + '\\bin'; if ($p) { $np = ($p -split ';' | Where-Object { $_ -ne '' -and $_.TrimEnd('\\') -ine $target -and $_.TrimEnd('\\') -ine $bin.TrimEnd('\\') }) -join ';'; [Environment]::SetEnvironmentVariable('Path', $np, 'User') }" 2>nul
-
-echo Cleaning application files...
-
-start /b "" powershell.exe -NoProfile -NonInteractive -Command "$target = $env:JOY_MEDIA_INSTALL_DIR; if ([string]::IsNullOrWhiteSpace($target)) { exit 0 }; try { $full = [System.IO.Path]::GetFullPath($target); $root = [System.IO.Path]::GetPathRoot($full); if ($target -match '^[a-zA-Z]:$' -or $full.TrimEnd('\\') -ieq $root.TrimEnd('\\') -or ($env:SystemRoot -and $full.TrimEnd('\\') -ieq [System.IO.Path]::GetFullPath($env:SystemRoot).TrimEnd('\\')) -or -not (Test-Path -LiteralPath (Join-Path $full 'joy-media.exe') -PathType Leaf)) { exit 0 } } catch { exit 0 }; Start-Sleep -Seconds 2; $end = [datetime]::UtcNow.AddSeconds(30); while ([datetime]::UtcNow -lt $end -and (Test-Path -LiteralPath $full)) { try { Remove-Item -LiteralPath $full -Recurse -Force -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 500 } }" 2>nul
-
-echo JOY Media has been uninstalled.
-`;
+const uninstallCmd = buildUninstallCmd();
 
 await writeFile(resolve(standaloneDir, 'Setup-JoyMedia.ps1'), setupPs1, 'utf8');
 await writeFile(resolve(standaloneDir, 'install.cmd'), installCmd, 'utf8');
@@ -353,6 +242,7 @@ if (
 )
   throw new Error('Electron runtime identity does not match pinned Windows x64 runtime');
 // Additive staged-byte inventory; legacy release-manifest roles remain unchanged.
+pruneEmptyDirectories(standaloneDir);
 const hostMetadata = await hostInventory(standaloneDir, {
   platform: 'windows-x64',
   productVersion: version,

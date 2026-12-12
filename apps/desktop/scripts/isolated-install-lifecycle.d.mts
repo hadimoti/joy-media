@@ -43,7 +43,7 @@ export interface IsolatedUninstallResult {
   readonly removedInstallRoot: string;
   readonly removedInstallBasename: string;
   readonly removedFilesCount: number;
-  readonly installRootExists: false;
+  readonly installRootExists: boolean;
   readonly userDataPreserved: true;
   readonly profileDigestsAfter: readonly FileDigestEntry[];
   readonly projectsDigestsAfter: readonly FileDigestEntry[];
@@ -106,3 +106,9 @@ export function uninstallIsolatedWindowsApp(options: {
   readonly profileRoot: string;
   readonly projectsRoot: string;
 }): IsolatedUninstallResult;
+
+export function buildSetupJoyMediaPs1(version: string): string;
+
+export function buildUninstallCmd(): string;
+
+export function pruneEmptyDirectories(rootDir: string): number;

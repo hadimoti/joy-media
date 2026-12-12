@@ -67,4 +67,29 @@ describe('SqliteLocalAssetStore', () => {
     expect(assets.get('asset-1')).toEqual(registration);
     db.close();
   });
+
+  it('detects persisted stored-path references across excluded asset IDs and reopened sessions (Round 6 #2)', () => {
+    const db = new DatabaseSync(':memory:');
+    ensureLocalAssetSchema(db);
+    const sessionOne = new SqliteLocalAssetStore(db, () => 'T0');
+    const sharedPath = '/media/originals/shared.bin';
+
+    sessionOne.register(REGISTRATION);
+    sessionOne.register({ ...REGISTRATION, id: 'asset-2' });
+    sessionOne.register({ ...REGISTRATION, id: 'asset-unstored' });
+    expect(sessionOne.hasStoredReference(sharedPath)).toBe(false);
+
+    sessionOne.markStored('asset-1', sharedPath);
+    expect(sessionOne.hasStoredReference(sharedPath)).toBe(true);
+    expect(sessionOne.hasStoredReference(sharedPath, 'asset-1')).toBe(false);
+    expect(sessionOne.hasStoredReference(sharedPath, 'asset-2')).toBe(true);
+
+    // Fresh store instance over the same persisted SQLite table (new Desktop session):
+    const sessionTwo = new SqliteLocalAssetStore(db, () => 'T1');
+    expect(sessionTwo.hasStoredReference(sharedPath, 'asset-2')).toBe(true);
+    sessionTwo.markStored('asset-2', sharedPath);
+    expect(sessionTwo.hasStoredReference(sharedPath, 'asset-2')).toBe(true);
+    expect(sessionTwo.hasStoredReference(sharedPath, new Set(['asset-1', 'asset-2']))).toBe(false);
+    db.close();
+  });
 });
