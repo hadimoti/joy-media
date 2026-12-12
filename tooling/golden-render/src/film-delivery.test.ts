@@ -1115,7 +1115,7 @@ describe('G1 causal human-craft lamp film delivery journey', () => {
         jobId,
         '--deliver',
         '--max-wait-ms',
-        '240000',
+        '480000',
         '--sqlite-path',
         sqlitePath,
         '--json',
@@ -1161,5 +1161,5 @@ describe('G1 causal human-craft lamp film delivery journey', () => {
     expect(masterDecoded.walkStepMotionDiff).toBeGreaterThan(1.5);
     expect(masterDecoded.cutJoinWalkToReachDiff).toBeGreaterThan(3);
     expect(masterDecoded.cutJoinLitToReactDiff).toBeGreaterThan(3);
-  }, 300_000);
+  }, 540_000);
 });

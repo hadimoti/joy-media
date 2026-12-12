@@ -1855,6 +1855,19 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
       primaryBadgeAddBtn.click();
       await flushAsync();
     });
+    await vi.waitFor(
+      async () => {
+        await act(async () => {
+          await flushAsync(4, 1);
+        });
+        expect(
+          setup.session.timelineProject.compositions['comp-nested-30s']!.tracks.flatMap(
+            (track) => track.clips,
+          ),
+        ).toHaveLength(1);
+      },
+      { timeout: 5_000 },
+    );
 
     // 3) Additional + click on B-Roll.mp4 probes real 11s duration via witness (#9) & places at local 2s (#8):
     const additionalVideoAddBtn = container.querySelector<HTMLButtonElement>(
@@ -1865,8 +1878,21 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
       additionalVideoAddBtn.click();
       await flushAsync();
     });
+    await vi.waitFor(
+      async () => {
+        await act(async () => {
+          await flushAsync(4, 1);
+        });
+        expect(describeMediaFile).toHaveBeenCalledOnce();
+        expect(
+          setup.session.timelineProject.compositions['comp-nested-30s']!.tracks.flatMap(
+            (track) => track.clips,
+          ),
+        ).toHaveLength(2);
+      },
+      { timeout: 5_000 },
+    );
 
-    expect(describeMediaFile).toHaveBeenCalledOnce();
     const nestedClips = setup.session.timelineProject.compositions[
       'comp-nested-30s'
     ]!.tracks.flatMap((track) => track.clips);

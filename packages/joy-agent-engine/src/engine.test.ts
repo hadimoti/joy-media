@@ -240,10 +240,9 @@ describe('JOY Agent bounded model loop', () => {
   it('terminates and reaps an uncooperative child process tree across OS processes', async () => {
     const childCode = `
       const { spawn } = require('node:child_process');
-      const { writeFileSync } = require('node:fs');
+      process.on('SIGTERM', () => {});
       const sub = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
       console.log(JSON.stringify({ parentPid: process.pid, childPid: sub.pid }));
-      process.on('SIGTERM', () => {});
       setInterval(() => {}, 1000);
     `;
     const managed = spawnManagedTreeProcess(process.execPath, ['-e', childCode], {

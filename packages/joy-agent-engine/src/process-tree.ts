@@ -143,6 +143,18 @@ export async function terminateProcessTree(options: {
     ]);
     if (winner.kind === 'exited') {
       exitedCleanly = true;
+      if (
+        process.platform !== 'win32' &&
+        pid !== undefined &&
+        Number.isSafeInteger(pid) &&
+        pid > 0
+      ) {
+        try {
+          process.kill(-pid, 'SIGKILL');
+        } catch {
+          // Process group already empty or exited.
+        }
+      }
       return {
         pid,
         exitedCleanly: true,
