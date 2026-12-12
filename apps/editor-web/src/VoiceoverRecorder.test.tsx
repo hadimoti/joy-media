@@ -190,7 +190,8 @@ function deferred<T>() {
 
 function clickButton(container: HTMLElement, label: string) {
   const button = Array.from(container.querySelectorAll('button')).find(
-    (candidate) => candidate.textContent === label,
+    (candidate) =>
+      candidate.textContent === label || candidate.getAttribute('aria-label') === label,
   );
   expect(button, `missing ${label} button`).toBeDefined();
   button!.click();
