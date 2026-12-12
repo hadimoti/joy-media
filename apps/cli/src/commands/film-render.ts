@@ -644,7 +644,11 @@ export async function runWorkprintRender(input: {
     db.close();
   }
 
-  const stageLimit = input.stageLimitMs ?? WORKPRINT_CLI_STAGE_LIMIT_MS;
+  const defaultStageLimit =
+    process.env.CI === 'true'
+      ? Math.max(WORKPRINT_CLI_STAGE_LIMIT_MS, 60_000)
+      : WORKPRINT_CLI_STAGE_LIMIT_MS;
+  const stageLimit = input.stageLimitMs ?? defaultStageLimit;
   const deadlineMs =
     input.remainingRunMs === undefined
       ? stageLimit

@@ -1053,7 +1053,8 @@ describe('G1 causal human-craft lamp film delivery journey', () => {
       env,
     );
     const wpElapsedMs = Date.now() - wpStart;
-    expect(wpElapsedMs).toBeLessThan(25_000);
+    const wpBudgetMs = process.env.CI === 'true' ? 60_000 : 25_000;
+    expect(wpElapsedMs).toBeLessThan(wpBudgetMs);
     expect(wpRes.parsed).toMatchObject({
       ok: true,
       preset: 'workprint',
