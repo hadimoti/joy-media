@@ -228,11 +228,13 @@ export async function terminateProcessTree(options: {
       }
     }
     await delayMs(Math.min(200, graceMs > 0 ? graceMs : 150));
-    if (isProcessAlive(pid)) {
-      try {
-        process.kill(-pid, 'SIGKILL');
-        treeKilled = true;
-      } catch {
+    try {
+      // Signal the entire process group unconditionally so descendants are killed
+      // even if the group leader already exited or became a zombie.
+      process.kill(-pid, 'SIGKILL');
+      treeKilled = true;
+    } catch {
+      if (isProcessAlive(pid)) {
         try {
           process.kill(pid, 'SIGKILL');
           treeKilled = true;

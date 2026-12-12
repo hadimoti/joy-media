@@ -265,7 +265,6 @@ describe('JOY Agent bounded model loop', () => {
 
     const killOutcome = await managed.terminate({ graceMs: 100 });
     expect(killOutcome.reaped).toBe(true);
-    await new Promise((r) => setTimeout(r, 100));
     const alive = (pid: number) => {
       try {
         process.kill(pid, 0);
@@ -274,6 +273,10 @@ describe('JOY Agent bounded model loop', () => {
         return false;
       }
     };
+    const deadline = Date.now() + 2_000;
+    while ((alive(pids.parentPid) || alive(pids.childPid)) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
     expect(alive(pids.parentPid)).toBe(false);
     expect(alive(pids.childPid)).toBe(false);
   });

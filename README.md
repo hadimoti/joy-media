@@ -18,16 +18,16 @@ Core editing, 3D rendering, and MP4 encoding run locally without a JOY account o
 
 ## From type and 3D on a canvas to a finished MP4
 
-[![JOY Media Studio showing a logo animation in the Program Monitor, five populated Timeline tracks, and a Joy Code conversation.](docs/images/v1.1.2/github/joy-code-kimi-studio.png)](docs/images/v1.1.2/github/joy-code-kimi-studio.png)
+[![JOY Media v1.1.4 Studio showing a logo reveal in the Program Monitor, multi-track Timeline clips, Inspector transform controls, and the Joy Code sidebar.](docs/images/v1.1.4/studio.webp)](docs/images/v1.1.4/studio.webp)
 
 1. **Build the frame.** Choose a canvas format, bring in video, artwork, `.glb` props, or a built-in rigged 3D actor, and stack elements across tracks.
 2. **Shape the type, look, and lighting.** Position titles and 3D cameras in the Monitor, apply Living Looks or `.cube` LUTs, and refine bilingual English/Persian RTL captions.
 3. **Verify and cut.** Scrub keyframes on the rational timeline or run a synchronous `render workprint` contact sheet check from Joy Code or the CLI.
 4. **Export the master.** Select **Export MP4** (or `joy-media render master`) to encode and decode-verify the final H.264/AAC MP4 on your PC.
 
-[![Frame from the Form & Time MP4 showing Persian and English titles beside gold rings on a dark grid.](docs/images/v1.1.2/rendered-frame.png)](docs/images/v1.1.2/rendered-frame.png)
+[![Frame from the Form & Time MP4 showing Persian and English titles beside gold rings on a dark grid.](docs/images/v1.1.4/rendered-frame.webp)](docs/images/v1.1.4/rendered-frame.webp)
 
-[Projects workspace](docs/images/v1.1.2/projects.png) · [Typography panel](docs/images/v1.1.2/typography.png) · [Color panel](docs/images/v1.1.2/color.png) · [Joy Code settings](docs/images/v1.1.2/joy-code-settings.png)
+[Projects workspace](docs/images/v1.1.4/projects.webp) · [3D Scene panel](docs/images/v1.1.4/3d-scene.webp) · [Typography panel](docs/images/v1.1.4/typography.webp) · [Color & Enhance panel](docs/images/v1.1.4/color.webp) · [Joy Code settings](docs/images/v1.1.4/joy-code-settings.webp)
 
 ## Install on Windows
 
