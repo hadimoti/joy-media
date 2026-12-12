@@ -166,18 +166,18 @@ import {
   type TimelineToolKeyAction,
 } from './timeline-tool-keys.js';
 import {
+  LIBRARY_CATALOG_ASSET_ID_PATTERN,
   registerEditorPointerDndRoot,
   type EditorPointerDropTarget,
   type EditorPointerDragPayload,
   type EditorPointerMediaAsset,
 } from './editor-pointer-dnd.js';
 import { isDesktopHost } from './desktop-client.js';
-import {
-  LIBRARY_CATALOG_ASSET_ID_PATTERN,
-  type LibraryPlacementFence,
-  type LibraryPlacementResolution,
-  type LibraryPlacementSurfaceGuard,
-  type WitnessedLibrarySource,
+import type {
+  LibraryPlacementFence,
+  LibraryPlacementResolution,
+  LibraryPlacementSurfaceGuard,
+  WitnessedLibrarySource,
 } from './owned-library-import.js';
 import { TimelinePropertyLanes } from './TimelinePropertyLanes.js';
 import { TimelineElementGlyph, TimelineElementMedia } from './TimelineElementVisual.js';

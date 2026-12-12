@@ -2,6 +2,9 @@ import { hasExceededDragThreshold } from './timeline-clip-interaction.js';
 import type { AnimationDescriptorV1 } from '@joy-media/project-schema';
 import type { BrowserAsset } from './control-plane-client.js';
 
+/** Canonical Primary / Additional Desktop Asset Library catalog identifier (`joylib-<64hex>`). */
+export const LIBRARY_CATALOG_ASSET_ID_PATTERN = /^joylib-[a-f0-9]{64}$/u;
+
 export interface EditorPointerMediaAsset {
   readonly assetId: string;
   readonly kind: 'video' | 'audio' | 'image';

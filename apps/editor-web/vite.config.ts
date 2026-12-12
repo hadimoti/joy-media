@@ -47,8 +47,9 @@ function editorChunk(id: string): string | undefined {
   // Original and preview media resolution is shared by the shell and monitor.
   if (moduleId.endsWith('/apps/editor-web/src/project-media-resolver.ts'))
     return 'joy-media-resolver';
-  // Font readiness is a project-schema leaf; keep the export gate out of the shell entry.
+  // Font readiness and icon-assets are pure static leaves; keep them out of panel chunks to prevent circular chunk TDZ.
   if (moduleId.endsWith('/apps/editor-web/src/font-readiness.ts')) return 'joy-font-readiness';
+  if (moduleId.endsWith('/apps/editor-web/src/icon-assets.ts')) return 'joy-platform';
 
   // The observation bridge and its static dependencies are used by the shell
   // without importing it back. Keep them eager in a separate chunk.

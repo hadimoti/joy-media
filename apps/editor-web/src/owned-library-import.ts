@@ -95,7 +95,8 @@ export type LibraryPlacementResolution =
   | { readonly kind: 'aborted' };
 
 export const FOLDER_IMPORTED_ASSET_ID_PATTERN = /^folder-import-[a-f0-9]{32}$/u;
-export const LIBRARY_CATALOG_ASSET_ID_PATTERN = /^joylib-[a-f0-9]{64}$/u;
+import { LIBRARY_CATALOG_ASSET_ID_PATTERN } from './editor-pointer-dnd.js';
+export { LIBRARY_CATALOG_ASSET_ID_PATTERN };
 const MAX_WITNESSED_METADATA_PROBE_BYTES = 32 * 1024 * 1024;
 
 export function isPlaceableCatalogBrowserAsset(value: unknown): value is BrowserAsset {
