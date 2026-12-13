@@ -742,6 +742,12 @@
   font-size: var(--joy-type-xs);
 }
 
+.asset-cloud-load-more {
+  flex: none;
+  align-self: center;
+  margin: 0.75rem auto;
+}
+
 .asset-cloud-stock-empty {
   display: flex;
   flex-direction: column;
@@ -789,6 +795,17 @@
   position: relative;
 }
 
+.asset-stock-thumbnail-placeholder {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: #333a39;
+  color: #e0e5e3;
+  font-size: 0.75rem;
+}
+.asset-stock-thumbnail-observer { position: absolute; inset: 0; display: block; }
+
 .asset-card--stock .asset-card-media img {
   width: 100%;
   height: 100%;
@@ -825,3 +842,12 @@
   color: var(--joy-accent);
   text-decoration: underline;
 }
+
+/* Keep stock controls and labels usable in narrow editor panes. */
+.asset-cloud-stock-toolbar, .asset-cloud-stock-pills { min-width: 0; }
+.asset-cloud-stock-keys-btn { flex: 0 0 auto; }
+.asset-card--stock .asset-stock-provider-pill { top: auto; bottom: 0.34rem; max-width: 45%; overflow: hidden; text-overflow: ellipsis; }
+.asset-stock-saved { color: var(--joy-accent); font-size: var(--joy-type-xs); }
+.asset-preview video, .asset-preview img { justify-self: center; object-fit: contain; }
+
+.asset-library-content--cloud .asset-library-main { grid-column: 1 / -1; }

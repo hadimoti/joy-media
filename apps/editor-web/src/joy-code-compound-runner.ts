@@ -121,6 +121,8 @@ export class JoyCodeCompoundRunner {
     } = resolution;
     // The store is the only place that can turn an opaque approval handle
     // back to a compiler payload. The resolver is read-only and shared by stage/apply.
+    if (preparedChanges.requiresPublication(view.changeSetId))
+      throw new Error('JOY_CODE_FOLDER_PUBLICATION_REQUIRED');
     let receipt: ExecutionReceipt;
     try {
       receipt = session.commitAgentCompound(
@@ -144,6 +146,7 @@ export class JoyCodeCompoundRunner {
         );
       throw error;
     }
+    preparedChanges.takeAttachments(view.changeSetId)?.(true);
     assertCommittedPreparedPayload(
       session,
       receipt,

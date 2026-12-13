@@ -45,6 +45,8 @@ type OpenState =
       readonly kind: 'native';
       readonly projectId: string;
       readonly requestSave: () => void;
+      readonly flushSave: () => Promise<string | undefined>;
+      readonly readConfirmedRevision: () => string;
       readonly confirmedRevision: string;
       readonly canReopen: () => boolean;
       readonly matchesSavedDraft: (
@@ -73,6 +75,8 @@ type OpenState =
 
 export interface DesktopProjectSaveStatus {
   readonly requestSave: () => void;
+  readonly flushSave: () => Promise<string | undefined>;
+  readonly readConfirmedRevision: () => string;
   readonly confirmedRevision: string;
   readonly matchesSavedDraft?: (
     revision: string,
@@ -445,6 +449,8 @@ export function DesktopProjectOpenGate({
           };
           let queued = false;
           let saving = false;
+          let activeSave: Promise<void> | undefined;
+          let activeRevisionCheck: Promise<void> | undefined;
           let reconciling = false;
           let approvedWrite = false;
           let stopped = false;
@@ -497,11 +503,31 @@ export function DesktopProjectOpenGate({
               saving = false;
             }
           };
+          const startSave = () => {
+            if (activeSave !== undefined) return activeSave;
+            activeSave = drain().finally(() => {
+              activeSave = undefined;
+              if (
+                queued &&
+                !reconciling &&
+                !approvedWrite &&
+                !stopped &&
+                !revisionCheckFailed &&
+                isWriterCurrent()
+              )
+                void startSave();
+            });
+            return activeSave;
+          };
           stopWatching = watchProjectRevision(
             async () => {
               if (!isWriterCurrent() || saving || reconciling || approvedWrite || stopped)
                 return false;
               reconciling = true;
+              let finishRevisionCheck!: () => void;
+              activeRevisionCheck = new Promise((resolve) => {
+                finishRevisionCheck = resolve;
+              });
               try {
                 const changed = await nativeLifecycle.hasExternalRevision(isWriterCurrent);
                 if (changed) stopped = true;
@@ -531,7 +557,9 @@ export function DesktopProjectOpenGate({
                 return false;
               } finally {
                 reconciling = false;
-                if (queued && !stopped && !revisionCheckFailed) void drain();
+                activeRevisionCheck = undefined;
+                if (queued && !stopped && !revisionCheckFailed) void startSave();
+                finishRevisionCheck();
               }
             },
             () =>
@@ -543,6 +571,25 @@ export function DesktopProjectOpenGate({
             kind: 'native',
             projectId: entry.id,
             confirmedRevision: initialRevision,
+            readConfirmedRevision: () => savedRevision,
+            flushSave: async () => {
+              await activeRevisionCheck;
+              if (!isWriterCurrent() || stopped || revisionCheckFailed || approvedWrite)
+                return undefined;
+              queued = true;
+              await startSave();
+              if (
+                !isWriterCurrent() ||
+                stopped ||
+                saving ||
+                queued ||
+                reconciling ||
+                approvedWrite ||
+                revisionCheckFailed
+              )
+                return undefined;
+              return savedRevision;
+            },
             canReopen: () => isWriterCurrent() && pairedProjection?.session.canRedo !== true,
             matchesSavedDraft: async (revision, readDraft) => {
               if (
@@ -577,7 +624,7 @@ export function DesktopProjectOpenGate({
             ...(initialNotice === undefined ? {} : { notice: initialNotice }),
             requestSave: () => {
               queued = true;
-              void drain();
+              void startSave();
             },
             runPairedTitle: async (input, expectedRevision, readDraft, projection) => {
               const bridge = getPairedTitleBridge();
@@ -709,7 +756,7 @@ export function DesktopProjectOpenGate({
                 return 'unavailable';
               } finally {
                 approvedWrite = false;
-                if (queued && !stopped) void drain();
+                if (queued && !stopped) void startSave();
               }
             },
             runPreparedPlanImport: async (expectedRevision, readDraft, projection) => {
@@ -872,7 +919,7 @@ export function DesktopProjectOpenGate({
                 return { kind: 'unavailable' };
               } finally {
                 approvedWrite = false;
-                if (queued && !stopped) void drain();
+                if (queued && !stopped) void startSave();
               }
             },
             beginApprovedWrite: () => {
@@ -891,7 +938,7 @@ export function DesktopProjectOpenGate({
                 if (released) return;
                 released = true;
                 approvedWrite = false;
-                if (queued) void drain();
+                if (queued) void startSave();
               };
             },
             acceptProjectedHead: async (bundle, revision, isProjectionCurrent) => {
@@ -924,7 +971,7 @@ export function DesktopProjectOpenGate({
                 // The exact native receipt remains available for recovery.
               } finally {
                 reconciling = false;
-                if (accepted && queued) void drain();
+                if (accepted && queued) void startSave();
               }
               reportFailure(
                 'Could not confirm the new saved revision. Open the project again to recover it.',
@@ -975,6 +1022,8 @@ export function DesktopProjectOpenGate({
     return children(
       {
         requestSave: state.requestSave,
+        flushSave: state.flushSave,
+        readConfirmedRevision: state.readConfirmedRevision,
         confirmedRevision: state.confirmedRevision,
         matchesSavedDraft: state.matchesSavedDraft,
         beginApprovedWrite: state.beginApprovedWrite,

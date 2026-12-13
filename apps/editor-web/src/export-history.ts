@@ -66,6 +66,10 @@ interface ProjectExportProcessEntryBase extends Omit<ExportProcessEntry, 'status
   readonly manifest: ExportRetryManifest;
   readonly producer?: 'browser-staged-preview-export';
   readonly workerJobId?: string;
+  readonly nativeSaveJobId?: string;
+  readonly nativeCacheUnavailable?: true;
+  readonly nativeCacheCleanupId?: string;
+  readonly nativeDelivery?: 'saved' | 'cancelled' | 'failed';
   readonly derivativeId?: string;
   readonly stagedAssetId?: string;
   /** At least one internal catalog cleanup could not be confirmed. */
@@ -113,6 +117,8 @@ export function markCompletedExportCacheUnavailable(
 ): ProjectExportProcessEntry {
   if (entry.status !== 'completed')
     throw new TypeError('Only a completed export can transition after cache loss.');
+  if (entry.nativeSaveJobId !== undefined)
+    return Object.freeze({ ...entry, nativeCacheUnavailable: true as const });
   if (!isIsoTimestamp(checkedAt)) throw new TypeError('checkedAt must be an ISO timestamp.');
 
   const {
@@ -439,6 +445,13 @@ function hasProjectEntryBaseFields(value: Partial<ProjectExportProcessEntry>): b
     isRetryManifest(value.manifest) &&
     (value.producer === undefined || value.producer === 'browser-staged-preview-export') &&
     (value.workerJobId === undefined || typeof value.workerJobId === 'string') &&
+    (value.nativeSaveJobId === undefined || typeof value.nativeSaveJobId === 'string') &&
+    (value.nativeCacheUnavailable === undefined || value.nativeCacheUnavailable === true) &&
+    (value.nativeCacheCleanupId === undefined || typeof value.nativeCacheCleanupId === 'string') &&
+    (value.nativeDelivery === undefined ||
+      value.nativeDelivery === 'saved' ||
+      value.nativeDelivery === 'cancelled' ||
+      value.nativeDelivery === 'failed') &&
     (value.derivativeId === undefined || typeof value.derivativeId === 'string') &&
     (value.stagedAssetId === undefined || typeof value.stagedAssetId === 'string') &&
     (value.internalCleanupUnconfirmed === undefined || value.internalCleanupUnconfirmed === true)

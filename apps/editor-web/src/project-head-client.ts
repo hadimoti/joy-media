@@ -257,13 +257,15 @@ export type DesktopFolderCreateOutcome =
         readonly action: string;
       };
     }
-  | { readonly kind: 'pending'; readonly projectId: string };
+  | { readonly kind: 'pending'; readonly projectId: string }
+  | { readonly kind: 'location-unavailable' };
 
 /** Retain the exact request on pending; the same request key and bytes reconcile a retry. */
 export async function createDesktopFolderProject(
   bridge: ProjectHeadIpcBridge,
   title: string,
   request: ProjectHeadWriteRequest,
+  locationToken?: string,
 ): Promise<DesktopFolderCreateOutcome> {
   const pending = { kind: 'pending', projectId: request.projectId } as const;
   if (
@@ -280,8 +282,11 @@ export async function createDesktopFolderProject(
       version: 1,
       title,
       request,
+      ...(locationToken === undefined ? {} : { locationToken }),
     });
     if (!isRecord(value) || value.version !== 1) return pending;
+    if (value.kind === 'location-unavailable' && locationToken !== undefined)
+      return { kind: 'location-unavailable' };
     if (
       value.kind === 'created' &&
       value.projectId === request.projectId &&

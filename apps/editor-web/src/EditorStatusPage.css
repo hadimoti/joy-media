@@ -1,0 +1,117 @@
+.editor-status-page {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: clamp(1rem, 5vw, 3rem);
+  background: var(--joy-bg-app);
+  color: var(--joy-text);
+}
+
+.editor-status-card {
+  box-sizing: border-box;
+  flex: none;
+  width: min(100%, 35rem);
+  margin: auto;
+  padding: clamp(1.25rem, 4vw, 2.5rem);
+  border: 1px solid var(--joy-border);
+  border-radius: var(--joy-radius-panel);
+  background: var(--joy-bg-panel);
+  box-shadow: 0 1.25rem 3rem rgb(0 0 0 / 30%);
+  overflow-wrap: anywhere;
+}
+
+.editor-status-mark {
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  margin-bottom: var(--space-5);
+  border-radius: var(--joy-radius-inner);
+  background: var(--joy-bg-elevated);
+  color: var(--joy-warning);
+  font-size: var(--joy-type-xl);
+  font-weight: 700;
+}
+
+.editor-status-page[data-tone='error'] .editor-status-mark {
+  color: var(--joy-danger);
+}
+
+.editor-status-page[data-tone='pending'] .editor-status-mark::before {
+  content: '';
+  width: 1rem;
+  height: 1rem;
+  border: 2px solid var(--joy-border-strong);
+  border-top-color: var(--joy-accent);
+  border-radius: 50%;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .editor-status-page[data-tone='pending'] .editor-status-mark::before {
+    animation: editor-status-spin 1s linear infinite;
+  }
+}
+
+@keyframes editor-status-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.editor-status-card h1 {
+  margin: 0;
+  font-size: var(--joy-type-2xl);
+  line-height: 1.2;
+}
+
+.editor-status-description {
+  margin: var(--space-3) 0 0;
+  color: var(--joy-text-secondary);
+  line-height: 1.55;
+}
+
+.editor-status-details {
+  margin-top: var(--space-4);
+  color: var(--joy-text-secondary);
+  line-height: 1.55;
+}
+
+.editor-status-details summary {
+  cursor: pointer;
+}
+
+.editor-status-details p {
+  margin: var(--space-2) 0 0;
+  font-family: var(--joy-font-mono);
+  font-size: var(--joy-type-sm);
+  white-space: pre-wrap;
+}
+
+.editor-status-action {
+  min-height: 2.75rem;
+  max-width: 100%;
+  margin-top: var(--space-5);
+  padding: 0.625rem 1rem;
+  border: 1px solid var(--joy-accent);
+  border-radius: var(--joy-radius-inner);
+  background: var(--joy-accent);
+  color: var(--joy-on-accent);
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.editor-status-action:hover {
+  background: var(--joy-accent-hover);
+}
+
+.editor-status-action:focus-visible,
+.editor-status-details summary:focus-visible {
+  outline: 2px solid var(--joy-text);
+  outline-offset: 3px;
+}

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { upsertSceneCameraKeyframe } from '@joy-media/camera-core';
 import {
   applyScenePlacementStaging,
@@ -50,6 +51,8 @@ export interface JoyCode3DRenderAsset {
   readonly displayName: string;
   readonly blob: Blob;
   readonly scene: ThreeDSceneStateV1;
+  readonly sceneDocument?: SceneDocumentV1;
+  readonly sourceClipId?: string;
 }
 
 export interface JoyCode3DExportArtifact {
@@ -158,22 +161,33 @@ function clampPositive(value: number, fallback: number): number {
 
 export function JoyCode3DViewer({
   onAddToTimeline,
+  sourceClipId,
+  prepareCaptureGuard,
   savedScene,
   editableScene,
+  initialDocumentId,
   onCommitSceneDocument,
   onExportScene,
   sourceStore,
+  viewportPortal,
+  viewportVisible = true,
 }: {
   readonly onAddToTimeline?: (asset: JoyCode3DRenderAsset) => Promise<void>;
+  readonly sourceClipId?: string;
+  readonly prepareCaptureGuard?: () => () => boolean;
   readonly savedScene?: ThreeDSceneStateV1;
   readonly editableScene?: SceneDocumentV1;
+  readonly initialDocumentId?: string;
   readonly onCommitSceneDocument?: (scene: SceneDocumentV1, label: string) => void;
   readonly onExportScene?: (artifact: JoyCode3DExportArtifact) => void;
   readonly sourceStore?: ThreeDSourceStore;
+  readonly viewportPortal?: HTMLElement;
+  readonly viewportVisible?: boolean;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
+  const editorHelpersRef = useRef<THREE.Object3D[]>([]);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const orthoCameraRef = useRef<THREE.OrthographicCamera | null>(null);
   const activeProjectionRef = useRef<'perspective' | 'orthographic'>('perspective');
@@ -184,6 +198,9 @@ export function JoyCode3DViewer({
   const authoringRootRef = useRef<THREE.Group | null>(null);
   const authoringObjectMapRef = useRef<ReadonlyMap<string, THREE.Object3D>>(new Map());
   const animFrameRef = useRef<number | undefined>(undefined);
+  const visibilityChangedRef = useRef<(() => void) | undefined>(undefined);
+  const viewportVisibleRef = useRef(viewportVisible);
+  viewportVisibleRef.current = viewportVisible;
   const resizeObserverRef = useRef<ResizeObserver | null>(null);
   const loadSeqRef = useRef(0);
   const sourceWriteAbortRef = useRef<AbortController | null>(null);
@@ -192,11 +209,14 @@ export function JoyCode3DViewer({
   const resourceResolverRef = useRef<{ readonly revokeAll: () => void } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const [initialSceneId] = useState(
+    () => savedScene?.sceneId ?? editableScene?.id ?? initialDocumentId ?? newSceneId(),
+  );
   const initialDoc = useMemo(
     () =>
       editableScene !== undefined
         ? structuredClone(editableScene)
-        : createDefaultEditableSceneDocument(savedScene?.sceneId ?? 'scene-viewport'),
+        : createDefaultEditableSceneDocument(initialSceneId),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
@@ -243,7 +263,7 @@ export function JoyCode3DViewer({
   const [lightColor, setLightColor] = useState('#ffffff');
   const [ambientIntensity, setAmbientIntensity] = useState(0.6);
   const [ambientColor, setAmbientColor] = useState('#ffffff');
-  const sceneIdRef = useRef(savedScene?.sceneId ?? editableScene?.id ?? newSceneId());
+  const sceneIdRef = useRef(initialSceneId);
 
   const onCommitRef = useRef(onCommitSceneDocument);
   onCommitRef.current = onCommitSceneDocument;
@@ -303,12 +323,11 @@ export function JoyCode3DViewer({
     const container = containerRef.current;
     if (!container) return;
 
-    const width = container.clientWidth;
-    const height = container.clientHeight;
+    const width = Math.max(1, container.clientWidth);
+    const height = Math.max(1, container.clientHeight);
     const aspect = width / Math.max(1, height);
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x151515);
     sceneRef.current = scene;
 
     const camera = new THREE.PerspectiveCamera(50, aspect, 0.1, 1000);
@@ -333,6 +352,8 @@ export function JoyCode3DViewer({
       alpha: true,
       preserveDrawingBuffer: true,
     });
+    // The viewer matte belongs behind the transparent canvas, never in the PNG.
+    renderer.domElement.style.backgroundColor = '#151515';
     renderer.setSize(width, height);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -352,22 +373,39 @@ export function JoyCode3DViewer({
       const gizmoHelper = transformControls.getHelper();
       gizmoHelper.userData.joyThreeDGizmo = true;
       scene.add(gizmoHelper);
+      editorHelpersRef.current.push(gizmoHelper);
       transformControls.addEventListener('dragging-changed', (event) => {
         controls.enabled = !(event as { readonly value?: boolean }).value;
       });
+      let gesture: { readonly nodeId: string; readonly project: SceneDocumentV1 } | undefined;
+      let changed = false;
+      transformControls.addEventListener('mouseDown', () => {
+        const nodeId = selectedNodeIdRef.current;
+        gesture = nodeId === undefined ? undefined : { nodeId, project: authoringSceneRef.current };
+        changed = false;
+      });
       transformControls.addEventListener('objectChange', () => {
-        const activeNodeId = selectedNodeIdRef.current;
-        if (activeNodeId === undefined) return;
-        const obj = authoringObjectMapRef.current.get(activeNodeId);
-        if (obj === undefined) return;
+        changed = true;
+      });
+      transformControls.addEventListener('mouseUp', () => {
+        const completed = gesture;
+        gesture = undefined;
+        if (!changed || completed === undefined || !viewportVisibleRef.current) return;
+        const { nodeId, project } = completed;
         const current = authoringSceneRef.current;
-        if (!Object.hasOwn(current.nodes, activeNodeId)) return;
-        const nextScene = updateSceneNodeTransform(current, activeNodeId, {
-          translation: [obj.position.x, obj.position.y, obj.position.z],
-          rotation: [obj.rotation.x, obj.rotation.y, obj.rotation.z],
-          scale: [obj.scale.x, obj.scale.y, obj.scale.z],
-        });
-        commitAuthoringScene(nextScene, `Transform ${activeNodeId}`);
+        const obj = authoringObjectMapRef.current.get(nodeId);
+        if (obj === undefined || current !== project || selectedNodeIdRef.current !== nodeId)
+          return;
+        const nextScene = updateSceneNodeTransform(
+          current,
+          nodeId,
+          transformControls.mode === 'translate'
+            ? { translation: [obj.position.x, obj.position.y, obj.position.z] }
+            : transformControls.mode === 'rotate'
+              ? { rotation: [obj.rotation.x, obj.rotation.y, obj.rotation.z] }
+              : { scale: [obj.scale.x, obj.scale.y, obj.scale.z] },
+        );
+        commitAuthoringScene(nextScene, `Transform ${nodeId}`);
       });
       transformControlsRef.current = transformControls;
     } catch {
@@ -386,10 +424,19 @@ export function JoyCode3DViewer({
 
     const grid = new THREE.GridHelper(10, 20, 0x555555, 0x2a2a2a);
     scene.add(grid);
+    editorHelpersRef.current.push(grid);
 
     setStatus('Scene ready — add primitives or load a GLB/GLTF file');
 
+    let contextLost = false;
+    const stopRender = () => {
+      if (animFrameRef.current === undefined) return;
+      cancelAnimationFrame(animFrameRef.current);
+      animFrameRef.current = undefined;
+    };
     const animate = () => {
+      animFrameRef.current = undefined;
+      if (contextLost || !viewportVisibleRef.current) return;
       animFrameRef.current = requestAnimationFrame(animate);
       controls.update();
       const renderCamera =
@@ -398,7 +445,21 @@ export function JoyCode3DViewer({
           : camera;
       renderer.render(scene, renderCamera);
     };
-    animate();
+    const updateVisibility = () => {
+      const interactive = !contextLost && viewportVisibleRef.current;
+      const transform = transformControlsRef.current;
+      if (!interactive && transform?.dragging === true) {
+        transform.reset();
+        transform.dragging = false;
+        transform.axis = null;
+      }
+      if (transform !== null) transform.enabled = interactive;
+      controls.enabled = interactive && transform?.dragging !== true;
+      if (!interactive) stopRender();
+      else if (animFrameRef.current === undefined) animate();
+    };
+    visibilityChangedRef.current = updateVisibility;
+    updateVisibility();
 
     resizeObserverRef.current = new ResizeObserver((entries) => {
       for (const entry of entries) {
@@ -421,15 +482,14 @@ export function JoyCode3DViewer({
 
     const handleContextLost = (event: Event) => {
       event.preventDefault();
-      if (animFrameRef.current !== undefined) {
-        cancelAnimationFrame(animFrameRef.current);
-        animFrameRef.current = undefined;
-      }
-      setStatus('WebGL context lost — attempting recovery...');
+      contextLost = true;
+      updateVisibility();
+      setStatus('WebGL context lost. Attempting recovery…');
     };
     const handleContextRestored = () => {
-      setStatus('WebGL context restored — reinitializing...');
-      animate();
+      contextLost = false;
+      setStatus('WebGL context restored');
+      updateVisibility();
     };
     contextLostHandlerRef.current = handleContextLost;
     contextRestoredHandlerRef.current = handleContextRestored;
@@ -441,6 +501,8 @@ export function JoyCode3DViewer({
     initScene();
     return () => {
       if (animFrameRef.current !== undefined) cancelAnimationFrame(animFrameRef.current);
+      animFrameRef.current = undefined;
+      visibilityChangedRef.current = undefined;
       loadSeqRef.current += 1;
       resourceResolverRef.current?.revokeAll();
       resourceResolverRef.current = null;
@@ -456,6 +518,9 @@ export function JoyCode3DViewer({
       transformControlsRef.current = null;
       controlsRef.current?.dispose();
       rendererRef.current?.dispose();
+      canvas?.remove();
+      sceneRef.current?.children.find((child) => child instanceof THREE.GridHelper)?.dispose();
+      editorHelpersRef.current = [];
       clearScene();
       sceneRef.current = null;
       cameraRef.current = null;
@@ -468,6 +533,10 @@ export function JoyCode3DViewer({
       contextRestoredHandlerRef.current = undefined;
     };
   }, [initScene, clearScene]);
+
+  useEffect(() => {
+    visibilityChangedRef.current?.();
+  }, [viewportVisible]);
 
   // Synchronize authored SceneDocumentV1 into Three.js whenever scene, scrub time, or selection changes.
   useEffect(() => {
@@ -747,7 +816,9 @@ export function JoyCode3DViewer({
     addingRef.current = true;
     setAdding(true);
     try {
-      renderer.render(scene, camera);
+      const captureCurrent = prepareCaptureGuard?.();
+      const sceneDocument =
+        currentModelName === undefined ? structuredClone(authoringSceneRef.current) : undefined;
       const sceneSnapshot =
         currentModelName !== undefined
           ? captureSceneState(
@@ -760,26 +831,42 @@ export function JoyCode3DViewer({
               savedScene,
             )
           : captureAuthoredSceneSnapshot(
-              authoringScene,
+              sceneDocument!,
               camera,
               controlsRef.current,
               lightRef.current,
             );
       const blob = await new Promise<Blob>((resolve, reject) => {
-        renderer.domElement.toBlob((value) => {
-          if (value === null) reject(new Error('The 3D render could not be captured.'));
-          else resolve(value);
-        }, 'image/png');
+        const helpers = editorHelpersRef.current.map((object) => ({
+          object,
+          visible: object.visible,
+        }));
+        try {
+          for (const { object } of helpers) object.visible = false;
+          renderer.render(scene, camera);
+          // toBlob snapshots synchronously. Restore the viewer before encoding finishes.
+          renderer.domElement.toBlob((value) => {
+            if (value === null) reject(new Error('The 3D render could not be captured.'));
+            else resolve(value);
+          }, 'image/png');
+        } finally {
+          for (const { object, visible } of helpers) object.visible = visible;
+          renderer.render(scene, camera);
+        }
       });
+      if (captureCurrent?.() === false)
+        throw new Error('The project changed while capturing the 3D render.');
       const baseName =
         currentModelName !== undefined
           ? currentModelName.replace(/\.(?:glb|gltf)$/i, '')
-          : authoringScene.id;
+          : sceneDocument!.id;
       await onAddToTimeline({
         assetId: renderAssetId(),
         displayName: `${baseName} · 3D Render`,
         blob,
         scene: sceneSnapshot,
+        ...(sceneDocument === undefined ? {} : { sceneDocument }),
+        ...(sceneDocument === undefined || sourceClipId === undefined ? {} : { sourceClipId }),
       });
       setStatus(`Added ${baseName} to the timeline`);
     } catch (reason) {
@@ -789,12 +876,13 @@ export function JoyCode3DViewer({
       setAdding(false);
     }
   }, [
-    authoringScene,
     currentModelName,
     hasAuthoredMeshes,
     onAddToTimeline,
     persistingSources,
+    prepareCaptureGuard,
     savedScene,
+    sourceClipId,
     sourceRefs,
   ]);
 
@@ -984,6 +1072,13 @@ export function JoyCode3DViewer({
     [activeCameraId, authoringScene.animations],
   );
 
+  // The frame owns the padding. Measure the viewport's content box inside it.
+  const viewport = (
+    <div className="joy-code-3d-frame">
+      <div ref={containerRef} className="joy-code-3d-viewport" />
+    </div>
+  );
+
   return (
     <div className="joy-code-3d" dir="ltr">
       <AgentPreviewBadge surface="3D" />
@@ -1078,12 +1173,14 @@ export function JoyCode3DViewer({
         Prompt camera/lens cues are advisory for image generation only; controls below edit real 3D
         camera keyframes and lights saved in SceneDocumentV1.
       </p>
-      <div className="joy-code-3d-workspace">
-        {/* The frame carries the padding; the measured element (containerRef) has none,
-            so clientWidth and the ResizeObserver contentRect are the card's inner box. */}
-        <div className="joy-code-3d-frame">
-          <div ref={containerRef} className="joy-code-3d-viewport" />
-        </div>
+      <div
+        className={
+          viewportPortal === undefined
+            ? 'joy-code-3d-workspace'
+            : 'joy-code-3d-workspace joy-code-3d-workspace-monitor'
+        }
+      >
+        {viewportPortal === undefined ? viewport : createPortal(viewport, viewportPortal)}
         <aside className="joy-code-3d-sidebar" aria-label="3D Scene Authoring">
           {savedScene === undefined && (
             <>

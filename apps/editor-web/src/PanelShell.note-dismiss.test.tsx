@@ -44,6 +44,27 @@ describe('PanelShell dismissible note', () => {
     expect(dismiss).toHaveBeenCalledTimes(1);
   });
 
+  it('announces loading and failed requests politely without treating filenames as errors', () => {
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    const renderNote = (note: string | { error: string }) => {
+      act(() =>
+        root?.render(
+          <PanelShell title="Assets" note={note}>
+            <p>Body</p>
+          </PanelShell>,
+        ),
+      );
+      return host?.querySelector('[role="status"][aria-live="polite"]');
+    };
+    expect(renderNote('Checking local services…')?.getAttribute('data-tone')).toBeNull();
+    const failure = renderNote({ error: 'Could not open preview.' });
+    expect(failure?.getAttribute('data-tone')).toBe('error');
+    expect(failure?.textContent).toContain('Could not open preview.');
+    expect(renderNote('Failed to open preview.mp4 added.')?.getAttribute('data-tone')).toBeNull();
+  });
+
   it('shows no close icon when the note cannot be dismissed', () => {
     const markup = renderToStaticMarkup(
       <PanelShell title="Inspector" note="Select a clip">
