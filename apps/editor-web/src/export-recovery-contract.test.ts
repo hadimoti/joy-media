@@ -149,7 +149,10 @@ describe('App export recovery contract', () => {
       'session.synchronizeVisualProject({',
       finalRevisionCheck,
     );
-    const completedHistory = exportCallback.indexOf('recordExportEntry(completedEntry)', metadataCommit);
+    const completedHistory = exportCallback.indexOf(
+      'recordExportEntry(completedEntry)',
+      metadataCommit,
+    );
     const completedLedger = exportCallback.indexOf(
       "operationLedger.finish(entryId, 'completed'",
       completedHistory,
