@@ -67,7 +67,13 @@ describe('ProjectWriterGate', () => {
       });
 
       expect(acquire).toHaveBeenCalledOnce();
-      expect(container.textContent).toContain('Opening editor');
+      const pendingStatus = container.querySelector('[role="status"]');
+      expect(pendingStatus?.querySelector('h1')?.textContent).toBe('Opening editor');
+      expect(pendingStatus?.textContent).toContain(
+        'Checking exclusive edit access for this browser.',
+      );
+      expect(pendingStatus?.closest('[aria-busy="true"]')).toBeNull();
+      expect(container.querySelector('button')).toBeNull();
       expect(container.querySelector('output')).toBeNull();
 
       await act(async () => {
@@ -80,9 +86,9 @@ describe('ProjectWriterGate', () => {
     } finally {
       await act(async () => root.unmount());
       await settle();
-      expect(writer.release).toHaveBeenCalledOnce();
       container.remove();
     }
+    expect(writer.release).toHaveBeenCalledOnce();
   });
 
   it('shows a safe unavailable state and acquires again after Retry', async () => {
@@ -109,6 +115,9 @@ describe('ProjectWriterGate', () => {
       await act(async () => vi.runOnlyPendingTimersAsync());
 
       expect(container.textContent).toContain('already open in another tab');
+      expect(container.querySelector('main [role="status"] h1')?.textContent).toBe(
+        'Editor access is unavailable',
+      );
       expect(container.querySelector('output')).toBeNull();
       const retry = container.querySelector<HTMLButtonElement>(
         'button[aria-label="Retry editor access"]',

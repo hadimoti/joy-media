@@ -1,6 +1,6 @@
+import { qualifiedTestRoot } from '../../../../tooling/qa/qualified-test-root.mjs';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readdirSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import * as persistence from '@joy-media/project-persistence/desktop';
@@ -8,7 +8,7 @@ import { runCli } from '../cli.js';
 
 function fixture(): string {
   return mkdtempSync(
-    join(process.platform === 'win32' ? 'C:\\jgp' : tmpdir(), 'joy-create-recovery-'),
+    join(qualifiedTestRoot(), 'joy-create-recovery-'),
   );
 }
 

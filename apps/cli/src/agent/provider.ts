@@ -361,12 +361,12 @@ function resolveProfile(options: ResolveProviderOptions = {}): ResolvedProfile {
   };
 }
 
-/** Resolves a selected OAuth profile and refreshes it before model access (D22 step 3 design §6). */
-export async function resolveAgentConfig(
-  options: ResolveProviderOptions = {},
-  tokenManager: OAuthTokenManager = getDefaultOAuthTokenManager(),
-): Promise<ByokSessionConfig> {
+function selectAgentRoute(options: ResolveProviderOptions) {
   const cliConfig = loadCliConfig();
+  if (options.slot === undefined && options.provider === undefined && options.baseUrl === undefined && cliConfig.activeProvider === undefined) {
+    const workhorse = loadAgentSlot('workhorse');
+    if (isAgentSlotConfigured(workhorse)) options = { ...options, slot: 'workhorse' };
+  }
   const aiProviders = loadAiProviders();
   const slot = options.slot === undefined ? undefined : loadAgentSlot(options.slot);
   if (slot !== undefined && options.provider !== undefined) {
@@ -389,7 +389,7 @@ export async function resolveAgentConfig(
     );
   }
   const profile = aiProviders[name];
-  if (profile?.authKind !== 'oauth') return resolveByokConfig(options);
+  if (profile?.authKind !== 'oauth') return { options, oauth: undefined };
 
   refuseRetired(name);
   const type = profile.provider ?? name;
@@ -418,6 +418,41 @@ export async function resolveAgentConfig(
   if (modelId.length > MAX_MODEL_ID_LENGTH) {
     throw new AgentConfigError(`The model id must be 1-${MAX_MODEL_ID_LENGTH} characters long.`);
   }
+  return { options, oauth: { name, type, modelId } };
+}
+
+/** Display the effective route without opening the OAuth credential store or refreshing tokens. */
+export function resolveAgentConfigurationMetadata(options: ResolveProviderOptions = {}) {
+  const route = selectAgentRoute(options);
+  if (route.oauth === undefined) {
+    resolveByokConfig(route.options);
+    return resolveProviderSettings(route.options);
+  }
+  const { name, type, modelId } = route.oauth;
+  return {
+    providerName: name,
+    kind: engineMode(type),
+    baseUrl:
+      type === 'chatgpt'
+        ? CHATGPT_RESPONSES_BASE_URL
+        : type === 'xai'
+          ? XAI_OAUTH_INFERENCE_BASE_URL
+          : KIMI_CODE_BASE_URL,
+    modelId,
+    apiKey: undefined,
+    apiKeySource: 'oauth',
+    local: false,
+  };
+}
+
+/** Resolves a selected OAuth profile and refreshes it before model access (D22 step 3 design §6). */
+export async function resolveAgentConfig(
+  options: ResolveProviderOptions = {},
+  tokenManager: OAuthTokenManager = getDefaultOAuthTokenManager(),
+): Promise<ByokSessionConfig> {
+  const route = selectAgentRoute(options);
+  if (route.oauth === undefined) return resolveByokConfig(route.options);
+  const { name, type, modelId } = route.oauth;
   let credential: OAuthCredential;
   try {
     credential = await tokenManager.current(name, type as OAuthCredential['provider']);

@@ -29,6 +29,7 @@ import {
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
+import type { JoyProjectV1 } from '@joy-media/project-schema';
 import { createDefaultProject } from '../utils/project-loader.js';
 import {
   CLI_ROOT,
@@ -665,7 +666,7 @@ export function readTree(dir: string): Array<{ path: string; content: string }> 
 export async function createProject(sb: Sandbox, title: string): Promise<string> {
   const before = new Set(readProjects(sb).map((p) => p.id));
   const seedFile = join(sb.home, '.seed-legacy-agent.json');
-  writeFileSync(seedFile, JSON.stringify(createDefaultProject(title)), 'utf8');
+  writeFileSync(seedFile, JSON.stringify(legacyAgentFixtureProject(title)), 'utf8');
   let r: RunResult;
   try {
     r = await sb.run(['project', 'import', seedFile, '--json'], {
@@ -678,6 +679,16 @@ export async function createProject(sb: Sandbox, title: string): Promise<string>
   const created = readProjects(sb).find((p) => !before.has(p.id));
   if (!created) throw new Error(`project import did not persist a project:\n${r.all}`);
   return created.id;
+}
+
+export function legacyAgentFixtureProject(title: string): JoyProjectV1 {
+  return {
+    ...createDefaultProject(title),
+    assets: {
+      'asset-intro': { id: 'asset-intro', kind: 'video', displayName: 'Fixture intro' },
+      'asset-1': { id: 'asset-1', kind: 'video', displayName: 'Fixture clip' },
+    },
+  };
 }
 
 /** Add a clip through the real binary; returns the new clip id. */

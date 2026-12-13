@@ -46,6 +46,13 @@ import {
 } from './new-project-format.js';
 
 type ProjectOperationResult = void | ProjectCatalogEntry;
+import {
+  pickProjectCreationLocation,
+  pickSavedFolderProjectId,
+  PROJECT_DIRECTORY_PICKER_CHANNEL,
+  type ProjectCreationLocation,
+} from './project-directory-picker.js';
+
 type ProjectAction = 'rename' | 'duplicate' | 'trash' | 'restore' | 'purge';
 type DialogState =
   | {
@@ -72,7 +79,11 @@ export function ProjectLibrary({
   readonly storage: BrowserKeyValueStore;
   readonly onOpen: (entry: ProjectCatalogEntry) => void;
   readonly onOpenSaved?: (projectId: string, signal: AbortSignal) => Promise<void>;
-  readonly onCreate: (title: string, spec: NewProjectSpec) => void | Promise<void>;
+  readonly onCreate: (
+    title: string,
+    spec: NewProjectSpec,
+    locationToken?: string,
+  ) => void | Promise<void>;
   readonly pendingFolderCreate?: {
     readonly title: string;
     readonly projectId: string | undefined;
@@ -107,7 +118,12 @@ export function ProjectLibrary({
       createOwner.current = false;
     };
   }, []);
-  const creationBusy = submittingCreate || folderCreateBusy;
+  const supportsDirectoryPicker =
+    window.joyDesktop?.channels?.includes(PROJECT_DIRECTORY_PICKER_CHANNEL) === true;
+  const [location, setLocation] = useState<ProjectCreationLocation>();
+  const [choosingLocation, setChoosingLocation] = useState(false);
+  const choosingLocationRef = useRef(false);
+  const creationBusy = submittingCreate || folderCreateBusy || choosingLocation;
   const [openingSaved, setOpeningSaved] = useState(false);
   const openSavedRequest = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => openSavedRequest.current?.abort(), []);
@@ -196,19 +212,21 @@ export function ProjectLibrary({
     });
   }, [sort, storage, view]);
 
-  async function chooseSavedProject(): Promise<void> {
+  async function chooseSavedProject(browse = false): Promise<void> {
     if (onOpenSaved === undefined || openSavedRequest.current !== undefined) return;
     const controller = new AbortController();
     openSavedRequest.current = controller;
     setOpeningSaved(true);
     setNotice(undefined);
     try {
-      const projectId = await promptDialog({
-        title: 'Open saved project',
-        message: 'Project ID',
-        confirmLabel: 'Open',
-      });
-      if (projectId !== null && !controller.signal.aborted)
+      const projectId = browse
+        ? await pickSavedFolderProjectId()
+        : await promptDialog({
+            title: 'Open saved project',
+            message: 'Project ID',
+            confirmLabel: 'Open',
+          });
+      if (typeof projectId === 'string' && !controller.signal.aborted)
         await onOpenSaved(projectId.trim(), controller.signal);
     } catch (error) {
       if (!controller.signal.aborted)
@@ -344,8 +362,28 @@ export function ProjectLibrary({
     }
   };
 
+  const chooseProjectLocation = async () => {
+    if (choosingLocationRef.current || creationBusy) return;
+    choosingLocationRef.current = true;
+    setChoosingLocation(true);
+    setCreateError(undefined);
+    try {
+      const chosen = await pickProjectCreationLocation();
+      if (createOwner.current && chosen !== undefined) setLocation(chosen);
+    } catch (error) {
+      if (createOwner.current)
+        setCreateError(
+          error instanceof Error ? error.message : 'Could not select the project location.',
+        );
+    } finally {
+      choosingLocationRef.current = false;
+      if (createOwner.current) setChoosingLocation(false);
+    }
+  };
+
   const resetCreateForm = () => {
     setCreating(false);
+    setLocation(undefined);
     setDraftTitle('');
     setCreateError(undefined);
     setFormatId(DEFAULT_NEW_PROJECT_FORMAT_ID);
@@ -384,7 +422,9 @@ export function ProjectLibrary({
       setCreateError('Enter a project name before creating it.');
       return;
     }
-    void runCreate(() => onCreate(title, spec));
+    void runCreate(() =>
+      location === undefined ? onCreate(title, spec) : onCreate(title, spec, location.token),
+    );
   };
 
   const startCreate = () => {
@@ -695,6 +735,32 @@ export function ProjectLibrary({
                 <CloseIcon />
               </button>
             </div>
+            {supportsDirectoryPicker && (
+              <div className="new-project-name-row">
+                <label className="new-project-name">
+                  <span>Location</span>
+                  <input value={location?.path ?? 'Default project folder'} readOnly />
+                </label>
+                <button
+                  type="button"
+                  className="ghost-button"
+                  disabled={creationBusy}
+                  onClick={() => void chooseProjectLocation()}
+                >
+                  Browse…
+                </button>
+                {location !== undefined && (
+                  <button
+                    type="button"
+                    className="ghost-button"
+                    disabled={creationBusy}
+                    onClick={() => setLocation(undefined)}
+                  >
+                    Use default
+                  </button>
+                )}
+              </div>
+            )}
             {createError !== undefined && (
               <p id="project-create-error" className="empty-hint" role="alert">
                 {createError}
@@ -727,6 +793,19 @@ export function ProjectLibrary({
                 >
                   <PlusIcon />
                   <span>New project</span>
+                </button>
+              </li>
+            )}
+            {!showTrash && onOpenSaved !== undefined && supportsDirectoryPicker && (
+              <li>
+                <button
+                  type="button"
+                  className="project-library-new-tile"
+                  disabled={openingSaved || creationBusy}
+                  onClick={() => void chooseSavedProject(true)}
+                >
+                  <FolderIcon />
+                  <span>Open project folder</span>
                 </button>
               </li>
             )}

@@ -9,7 +9,7 @@ export const JOY_CODE_CONNECT_MODEL_MESSAGE = 'No model connected';
 export const JOY_CODE_CONNECT_MODEL_ACTION = 'Connect a model';
 
 export interface JoyCodeConnectModelCardProps {
-  /** Opens JOY Agent Settings. Without it the card shows the message only. */
+  /** Opens Joy Code Settings. Without it the card shows the message only. */
   readonly onConnect?: (() => void) | undefined;
   /** Accessible name of the card, e.g. "Edit readiness". */
   readonly ariaLabel?: string | undefined;
@@ -46,7 +46,7 @@ export interface JoyCodeReadinessSlotProps {
   readonly readinessText: string;
   /** Accessible name of the slot, e.g. "Edit readiness". */
   readonly ariaLabel: string;
-  /** Opens JOY Agent Settings. */
+  /** Opens Joy Code Settings. */
   readonly onOpenSettings?: (() => void) | undefined;
 }
 
@@ -80,7 +80,7 @@ export function JoyCodeReadinessSlot({
           className="button-secondary joy-code-configure-agent-btn"
           onClick={onOpenSettings}
         >
-          Open JOY Agent Settings
+          Open Joy Code Settings
         </button>
       )}
     </div>

@@ -1,3 +1,4 @@
+import { qualifiedTestRoot } from '../../../../tooling/qa/qualified-test-root.mjs';
 import { mkdtempSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
@@ -111,7 +112,7 @@ function checkLiveWal(databasePath: string, receipts: number, applied: number): 
 it.skipIf(process.platform !== 'win32')(
   'persists real folder-worker command receipts and history across worker restarts with a live WAL',
   async () => {
-    const base = resolve('C:\\jgp');
+    const base = resolve(qualifiedTestRoot());
     if (realpathSync(base).toLowerCase() !== base.toLowerCase())
       throw new Error('Fixture parent is an alias');
     const fixture = mkdtempSync(join(base, 'joy-ops01-folder-worker-'));
@@ -131,6 +132,7 @@ it.skipIf(process.platform !== 'win32')(
       if (!created.ok) throw new Error(`Fixture folder creation failed: ${created.code}`);
       folder = created.value;
       const databasePath = folder.databasePath;
+      const selectedFolder = folder.root;
       const documents = createEmptyEditorProject({
         projectId,
         title: 'Synthetic OPS-01',
@@ -254,6 +256,29 @@ it.skipIf(process.platform !== 'win32')(
         }),
       ).toMatchObject({ ok: false, code: 'stale', currentRevision: applied.resultingRevision });
       checkLiveWal(databasePath, 2, 1);
+      expect(
+        await client.request('worker-control', 'folder.register-selected', {
+          folder: selectedFolder,
+        }),
+      ).toMatchObject({ ok: true, value: { kind: 'opened', projectId } });
+      expect(await readHead()).toEqual(afterApply);
+      checkLiveWal(databasePath, 2, 1);
+
+      const externallyHeld = await createProjectFolder(
+        projectsRoot,
+        'Synthetic externally held',
+        'synthetic-picker-external',
+      );
+      if (!externallyHeld.ok) throw new Error(`Fixture creation failed: ${externallyHeld.code}`);
+      try {
+        expect(
+          await client.request('worker-control', 'folder.register-selected', {
+            folder: externallyHeld.value.root,
+          }),
+        ).toMatchObject({ ok: true, value: { kind: 'error', code: 'busy' } });
+      } finally {
+        await externallyHeld.value.close();
+      }
 
       await restart();
       expect(await readHead()).toEqual(afterApply);

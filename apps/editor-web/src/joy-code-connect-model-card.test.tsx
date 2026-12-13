@@ -70,7 +70,7 @@ describe('Joy Code connect card', () => {
     const rendered = await render(
       <JoyCodeReadinessSlot
         showConnectCard={false}
-        readinessText="The model capability is untested. Test a model in Agent Settings."
+        readinessText="The model capability is untested. Test a model in Joy Code Settings."
         ariaLabel="Recipes readiness"
         onOpenSettings={onOpenSettings}
       />,
@@ -81,7 +81,7 @@ describe('Joy Code connect card', () => {
     expect(rendered.textContent).not.toContain(JOY_CODE_CONNECT_MODEL_MESSAGE);
 
     const button = rendered.querySelector<HTMLButtonElement>('.joy-code-configure-agent-btn');
-    expect(button?.textContent).toBe('Open JOY Agent Settings');
+    expect(button?.textContent).toBe('Open Joy Code Settings');
     await act(async () => {
       button!.click();
     });

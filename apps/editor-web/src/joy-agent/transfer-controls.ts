@@ -378,7 +378,7 @@ export class TransferControlGuard {
   }
 }
 
-export type UsageRouteKind = 'disabled' | 'local' | 'subscription' | 'paid';
+export type UsageRouteKind = 'disabled' | 'local' | 'subscription' | 'paid' | 'unknown';
 
 export interface UsageLedgerEntry {
   readonly runId: string;
@@ -388,8 +388,8 @@ export interface UsageLedgerEntry {
   readonly routeKind: UsageRouteKind;
   readonly capability: string;
   readonly modelId: string;
-  readonly billable: boolean;
-  readonly estimatedCostUsd: number;
+  readonly billable: boolean | null;
+  readonly estimatedCostUsd: number | null;
   readonly attempts: number;
   readonly retryAttempts: number;
   readonly outcome: 'skipped-disabled' | 'succeeded' | 'failed' | 'cancelled';
@@ -402,9 +402,10 @@ export interface RunUsageSummary {
   readonly billableJobs: number;
   readonly disabledOrLocalJobs: number;
   readonly subscriptionJobs: number;
+  readonly unknownJobs: number;
   readonly totalAttempts: number;
   readonly retryAttempts: number;
-  readonly estimatedCostUsd: number;
+  readonly estimatedCostUsd: number | null;
   readonly records: readonly UsageLedgerEntry[];
 }
 
@@ -474,9 +475,12 @@ export class AgentRunUsageLedger {
       throw new RangeError('estimatedCostUsd must be a non-negative finite number.');
     }
     const key = entryKey(input.runId, input.idempotencyKey);
-    const billable = input.routeKind === 'paid' && input.outcome !== 'skipped-disabled';
-    const effectiveCost = billable ? input.estimatedCostUsd : 0;
-    const fingerprint = `${input.connectionId}|${input.routeKind}|${input.capability}|${input.modelId}|${effectiveCost.toFixed(6)}`;
+    const billable =
+      input.routeKind === 'unknown'
+        ? null
+        : input.routeKind === 'paid' && input.outcome !== 'skipped-disabled';
+    const effectiveCost = billable === null ? null : billable ? input.estimatedCostUsd : 0;
+    const fingerprint = `${input.connectionId}|${input.routeKind}|${input.capability}|${input.modelId}|${effectiveCost === null ? 'unknown' : effectiveCost.toFixed(6)}`;
     const now = input.now ?? new Date().toISOString();
 
     const existing = this.#records.get(key);
@@ -523,19 +527,24 @@ export class AgentRunUsageLedger {
       (item) => item.routeKind === 'disabled' || item.routeKind === 'local',
     ).length;
     const subscriptionJobs = records.filter((item) => item.routeKind === 'subscription').length;
+    const unknownJobs = records.filter((item) => item.routeKind === 'unknown').length;
     const totalAttempts = records.reduce((sum, item) => sum + item.attempts, 0);
     const retryAttempts = records.reduce((sum, item) => sum + item.retryAttempts, 0);
-    const estimatedCostUsd = Number(
-      records
-        .reduce((sum, item) => sum + (item.billable ? item.estimatedCostUsd : 0), 0)
-        .toFixed(6),
-    );
+    const estimatedCostUsd =
+      unknownJobs > 0
+        ? null
+        : Number(
+            records
+              .reduce((sum, item) => sum + (item.billable ? (item.estimatedCostUsd ?? 0) : 0), 0)
+              .toFixed(6),
+          );
 
     return Object.freeze({
       runId,
       billableJobs,
       disabledOrLocalJobs,
       subscriptionJobs,
+      unknownJobs,
       totalAttempts,
       retryAttempts,
       estimatedCostUsd,
@@ -583,14 +592,17 @@ function isUsageLedgerEntry(value: unknown): value is UsageLedgerEntry {
     (r.routeKind === 'disabled' ||
       r.routeKind === 'local' ||
       r.routeKind === 'subscription' ||
-      r.routeKind === 'paid') &&
+      r.routeKind === 'paid' ||
+      r.routeKind === 'unknown') &&
     typeof r.capability === 'string' &&
     r.capability.length > 0 &&
     typeof r.modelId === 'string' &&
-    typeof r.billable === 'boolean' &&
-    typeof r.estimatedCostUsd === 'number' &&
-    Number.isFinite(r.estimatedCostUsd) &&
-    r.estimatedCostUsd >= 0 &&
+    (r.routeKind === 'unknown'
+      ? r.billable === null && r.estimatedCostUsd === null
+      : typeof r.billable === 'boolean' &&
+        typeof r.estimatedCostUsd === 'number' &&
+        Number.isFinite(r.estimatedCostUsd) &&
+        r.estimatedCostUsd >= 0) &&
     typeof r.attempts === 'number' &&
     Number.isSafeInteger(r.attempts) &&
     r.attempts >= 1 &&

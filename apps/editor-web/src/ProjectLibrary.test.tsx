@@ -277,8 +277,52 @@ describe('ProjectLibrary project menu on the popup manager', () => {
   });
 });
 
+it('opens a native picked project by its verified identity and ignores cancellation', async () => {
+  const invoke = vi
+    .fn()
+    .mockResolvedValueOnce({ kind: 'cancelled' })
+    .mockResolvedValueOnce({ kind: 'opened', projectId: 'external-folder-id' });
+  Object.defineProperty(window, 'joyDesktop', {
+    configurable: true,
+    value: {
+      channels: ['desktop.media.project.folder.pick'],
+      invoke: (channel: string, payload: unknown) =>
+        channel === 'desktop.media.project.folder.pick'
+          ? invoke(channel, payload)
+          : Promise.resolve(undefined),
+    },
+  });
+  const onOpenSaved = vi.fn();
+  await render(
+    <PopupProvider>
+      <ProjectLibrary
+        storage={memoryStore()}
+        onOpen={noop}
+        onOpenSaved={onOpenSaved}
+        onCreate={noop}
+        onRename={noop}
+        onDuplicate={noop}
+        onTrash={noop}
+        onRestore={noop}
+        onPurge={noop}
+      />
+    </PopupProvider>,
+  );
+  const browse = Array.from(container!.querySelectorAll('button')).find(
+    (button) => button.textContent?.trim() === 'Open project folder',
+  )!;
+  await click(browse);
+  expect(onOpenSaved).not.toHaveBeenCalled();
+  await click(browse);
+  expect(invoke).toHaveBeenCalledWith('desktop.media.project.folder.pick', { kind: 'open' });
+  expect(onOpenSaved).toHaveBeenCalledExactlyOnceWith(
+    'external-folder-id',
+    expect.any(AbortSignal),
+  );
+});
+
 describe('ProjectLibrary New project asks for the format first', () => {
-  function renderCreate(onCreate: (title: string, spec: unknown) => void) {
+  function renderCreate(onCreate: (title: string, spec: unknown, token?: string) => void) {
     return render(
       <PopupProvider>
         <ProjectLibrary
@@ -323,6 +367,47 @@ describe('ProjectLibrary New project asks for the format first', () => {
     if (button === null) throw new Error('missing Create project button');
     await click(button);
   }
+
+  it('passes a native location grant on create and preserves the choice when browsing is cancelled', async () => {
+    const token = '11111111-1111-4111-8111-111111111111';
+    const path = 'C:/jgp/v115-live-qa/Chosen';
+    const invoke = vi
+      .fn()
+      .mockResolvedValueOnce({ kind: 'selected', token, path })
+      .mockResolvedValueOnce({ kind: 'cancelled' });
+    Object.defineProperty(window, 'joyDesktop', {
+      configurable: true,
+      value: {
+        channels: ['desktop.media.project.folder.pick'],
+        invoke: (channel: string, payload: unknown) =>
+          channel === 'desktop.media.project.folder.pick'
+            ? invoke(channel, payload)
+            : Promise.resolve(undefined),
+      },
+    });
+    const onCreate = vi.fn();
+    await renderCreate(onCreate);
+    await openNewProjectForm();
+    const browse = Array.from(container!.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'Browse…',
+    )!;
+    const location = Array.from(container!.querySelectorAll('input')).find(
+      (input) => input.readOnly,
+    )!;
+    expect(location.value).toBe('Default project folder');
+    await click(browse);
+    expect(location.value).toBe(path);
+    await click(browse);
+    expect(location.value).toBe(path);
+    await typeName('Custom folder project');
+    await submit();
+    expect(invoke).toHaveBeenCalledWith('desktop.media.project.folder.pick', { kind: 'location' });
+    expect(onCreate).toHaveBeenCalledExactlyOnceWith(
+      'Custom folder project',
+      expect.any(Object),
+      token,
+    );
+  });
 
   it('shows the five formats, with 16:9 selected, before the name field', async () => {
     await renderCreate(vi.fn());

@@ -25,6 +25,16 @@ export const EMPTY_ASSET_LIBRARY_COUNTS: AssetLibraryCounts = {
   other: 0,
 };
 
+/** Exclude internal and temporary catalog rows without changing stored originals or provenance. */
+export function isVisibleLibraryAsset(entry: unknown): boolean {
+  if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return true;
+  const { internal, displayName } = entry as Record<string, unknown>;
+  return (
+    internal !== true &&
+    (typeof displayName !== 'string' || !/\.(?:stage|tmp|upload)$/iu.test(displayName))
+  );
+}
+
 function kindOf(entry: unknown): string | undefined {
   if (typeof entry !== 'object' || entry === null) return undefined;
   const kind = (entry as Record<string, unknown>).kind;

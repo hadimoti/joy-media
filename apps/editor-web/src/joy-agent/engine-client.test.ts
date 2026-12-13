@@ -29,7 +29,7 @@ class FakeWorker {
           status: {
             provider: message.config.provider,
             modelId: message.config.modelId,
-            capability: 'untested',
+            capability: message.restoredCapability ?? 'untested',
           },
         }),
       );
@@ -122,6 +122,114 @@ async function configuredClient(): Promise<{
 }
 
 describe('JOY Agent Engine client V2 lifecycle', () => {
+  it('saves an explicit desktop probe and configures a fresh client from its exact receipt', async () => {
+    const config = {
+      provider: 'openrouter',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      modelId: 'fixture-model',
+      profileId: 'fixture-profile',
+      slot: 'workhorse',
+    } as const;
+    const binding = 'b'.repeat(64);
+    let saved: unknown;
+    const invoke = vi.fn(async (_channel, request: Record<string, unknown>) => {
+      if (request.profileId !== config.profileId) return null;
+      if (request.binding === binding && typeof request.requestId === 'string') {
+        saved = 'tool-loop';
+        return { binding, capability: saved };
+      }
+      return { binding, capability: saved };
+    });
+    vi.stubGlobal('window', { joyDesktop: { invoke } });
+    const first = new FakeWorker();
+    const second = new FakeWorker();
+    const original = createJoyAgentEngineClient(() => first as unknown as Worker);
+    const restored = createJoyAgentEngineClient(() => second as unknown as Worker);
+    try {
+      await expect(original.configure(config)).resolves.toMatchObject({ capability: 'untested' });
+      await expect(original.testConnection()).resolves.toMatchObject({ capability: 'tool-loop' });
+      expect(invoke).toHaveBeenLastCalledWith('desktop.agent-capability', {
+        profileId: config.profileId,
+        baseUrl: config.baseUrl,
+        modelId: config.modelId,
+        binding,
+        requestId: expect.stringMatching(/^workhorse-probe-/),
+      });
+      original.dispose();
+      await expect(restored.configure(config)).resolves.toMatchObject({ capability: 'tool-loop' });
+      expect(
+        second.messages.filter(
+          (message) =>
+            isMainMessage(message) && (message.type === 'configure' || message.type === 'test'),
+        ),
+      ).toEqual([expect.objectContaining({ type: 'configure', restoredCapability: 'tool-loop' })]);
+      await expect(restored.configure({ ...config, profileId: 'other' })).resolves.toMatchObject({
+        capability: 'untested',
+      });
+    } finally {
+      original.dispose();
+      restored.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('tracks only the configured profile identity and clears it on disconnect', async () => {
+    const { client } = await configuredClient();
+    expect(client.getConfiguredProfileId?.()).toBe('profile-test');
+    await client.configure({
+      provider: 'openrouter',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      modelId: 'other',
+      profileId: 'profile-next',
+    });
+    expect(client.getConfiguredProfileId?.()).toBe('profile-next');
+    client.clear();
+    expect(client.getConfiguredProfileId?.()).toBeUndefined();
+  });
+
+  it.each([false, true])(
+    'bounds the watchdog from run start with stock activity %s',
+    async (active) => {
+      const { worker, client } = await configuredClient();
+      vi.useFakeTimers();
+      try {
+        const cancelled = vi.fn();
+        const iterator = client.startRun(
+          { runId: 'clock', mode: 'tool-loop', prompt: 'inspect', baseRevision: 'revision-1' },
+          {
+            methods: { ...hostMethods, stock_search: hostMethods.read_project_context! },
+            allowedToolNames: ['read_project_context', 'stock_search', 'stock_import'],
+            onCancelled: cancelled,
+          },
+        );
+        await vi.advanceTimersByTimeAsync(30_000);
+        if (active)
+          worker.emit({
+            protocolVersion: JOY_AGENT_PROTOCOL_VERSION,
+            type: 'host-rpc',
+            message: {
+              protocolVersion: 1,
+              type: 'host-rpc-request',
+              requestId: 'rpc-1',
+              runId: 'clock',
+              runEpoch: 1,
+              method: 'stock_search',
+              arguments: { query: 'night' },
+              deadlineMs: 100,
+            },
+          });
+        await vi.advanceTimersByTimeAsync(active ? 150_499 : 30_499);
+        expect(cancelled).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(cancelled).toHaveBeenCalledTimes(1);
+        await expect(iterator.next()).rejects.toThrow('JOY_AGENT_TIMEOUT');
+      } finally {
+        client.clear();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('mints an epoch, strips structured context, and routes only matching host RPC', async () => {
     const { worker, client } = await configuredClient();
     const cancelled = vi.fn();

@@ -1,3 +1,4 @@
+import { qualifiedTestRoot } from '../../../../tooling/qa/qualified-test-root.mjs';
 import { mkdtempSync, mkdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
@@ -146,7 +147,7 @@ function expectLiveWal(databasePath: string): void {
 it.skipIf(process.platform !== 'win32')(
   'coordinates a real staged folder command and retains receipts across restarts without automatic replay',
   async () => {
-    const base = resolve('C:\\jgp');
+    const base = resolve(qualifiedTestRoot());
     if (realpathSync(base).toLowerCase() !== base.toLowerCase())
       throw new Error('Fixture parent is an alias');
     const fixture = mkdtempSync(join(base, 'joy-ops01-coordinator-'));

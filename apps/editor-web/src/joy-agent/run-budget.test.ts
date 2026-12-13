@@ -56,9 +56,11 @@ describe('JOY Agent run budget', () => {
   });
 
   it.each([
-    { maxToolSteps: 9 },
+    { maxToolSteps: 17 },
     { maxOutputBytes: 2 * 1024 * 1024 + 1 },
     { maxWallTimeMs: 60_001 },
+    { maxToolSteps: 16, maxWallTimeMs: 180_001 },
+    { maxToolSteps: 8, maxWallTimeMs: 180_000 },
     { maxRepairAttempts: 3 },
     { maxToolSteps: 1.5 },
     { maxOutputBytes: 0 },

@@ -1,3 +1,4 @@
+import { qualifiedTestRoot } from '../../../../tooling/qa/qualified-test-root.mjs';
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -65,7 +66,7 @@ it.each([
   'retains the recovery key after a committed create loses its %s response',
   async (format, outputFlags) => {
     const root = mkdtempSync(
-      join(process.platform === 'win32' ? 'C:\\jgp' : tmpdir(), 'joy-cli-create-outcome-'),
+      join(qualifiedTestRoot(), 'joy-cli-create-outcome-'),
     );
     fixtures.push(root);
     // Keep any runtime default paths inside this synthetic fixture as well as

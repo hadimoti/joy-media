@@ -15,6 +15,7 @@ import type {
 } from './control-plane-client.js';
 import {
   readDesktopLibraryOriginal,
+  revokeDesktopDroppedFileTickets,
   resolveDesktopAssetUrl,
   type DesktopAssetCatalog,
 } from './desktop-client.js';
@@ -30,6 +31,8 @@ import {
   assertFolderImportAttachable,
   describeMedia,
   importLibraryFolderMedia,
+  reserveLibraryFolderMedia,
+  type FolderLibraryTicket,
   type DroppedMediaImportOptions,
   type FolderMediaImportTarget,
 } from './media-import.js';
@@ -44,6 +47,7 @@ import {
 } from './timeline-media-placement.js';
 
 export interface WitnessedLibrarySource {
+  readonly ticket?: FolderLibraryTicket;
   readonly witness: string;
   readonly asset: BrowserAsset;
   readonly isAdditional?: boolean;
@@ -84,6 +88,8 @@ export type LibraryPlacementResolution =
       readonly reused?: true;
       readonly fence?: LibraryPlacementFence;
       readonly prepareAttachment?: () => Promise<void>;
+      readonly publishOnApproval?: () => Promise<void>;
+      readonly expiresAt?: number;
       readonly rollbackAttachment?: () => Promise<void>;
       readonly markAttached?: () => void;
     }
@@ -999,6 +1005,7 @@ export interface LibraryFolderPlacementController {
     source: WitnessedLibrarySource,
     options?: {
       readonly toastOnError?: boolean;
+      readonly reserveForProposal?: boolean;
       readonly fence?: LibraryPlacementFence;
       readonly surfaceGuard?: LibraryPlacementSurfaceGuard;
       /**
@@ -1192,6 +1199,7 @@ export function createLibraryFolderPlacementController(
     controller: AbortController,
     toastOnError: boolean,
     hasCommitInQueue: boolean,
+    reserveForProposal: boolean,
   ): Promise<QueuedResolutionOutcome> => {
     const stillWanted = () => !controller.signal.aborted && fence.isCurrent();
     if (!stillWanted()) {
@@ -1239,6 +1247,7 @@ export function createLibraryFolderPlacementController(
       }
       if (!stillWanted()) return { resolution: { kind: 'aborted' } };
       if (disposition?.kind === 'unbound') {
+        if (source.ticket) throw new Error('The approved folder is no longer bound.');
         if (source.isAdditional !== true) {
           const failPrimaryLibraryUnavailable = (detail?: string): QueuedResolutionOutcome => {
             const staleError = new Error(
@@ -2164,13 +2173,19 @@ export function createLibraryFolderPlacementController(
       }
     }
 
-    const reusable = await findReusableFolderImportedLibraryAsset({
-      projectId,
-      projectAssets: host.getVisualProject().assets,
-      sourceAsset: source.asset,
-      missingAssetIds: host.getMissingAssetIds(),
-      ...(host.probeFolderAsset === undefined ? {} : { probeFolderAsset: host.probeFolderAsset }),
-    });
+    // A reserved proposal is bound to the exact ID issued by main. A later
+    // reuse candidate must not replace the identity in the approved draft.
+    const reusable = source.ticket
+      ? undefined
+      : await findReusableFolderImportedLibraryAsset({
+          projectId,
+          projectAssets: host.getVisualProject().assets,
+          sourceAsset: source.asset,
+          missingAssetIds: host.getMissingAssetIds(),
+          ...(host.probeFolderAsset === undefined
+            ? {}
+            : { probeFolderAsset: host.probeFolderAsset }),
+        });
     if (!stillWanted()) return { resolution: { kind: 'aborted' } };
     if (reusable !== undefined) {
       return {
@@ -2217,6 +2232,102 @@ export function createLibraryFolderPlacementController(
       signal: controller.signal,
     };
 
+    if (reserveForProposal) {
+      // Preview reserves authority only. It never writes an original or a recovery receipt.
+      const ticket = await reserveLibraryFolderMedia(folderTarget, enrichedSource, true);
+      const id = ticket.folderAssetId;
+      const release = () => revokeDesktopDroppedFileTickets([ticket.id]);
+      if (
+        !id ||
+        !ticket.expiresAt ||
+        !Number.isSafeInteger(ticket.expiresAt) ||
+        ticket.expiresAt <= Date.now() ||
+        !FOLDER_IMPORTED_ASSET_ID_PATTERN.test(id) ||
+        !stillWanted() ||
+        Object.hasOwn(host.getVisualProject().assets, id)
+      ) {
+        await release();
+        throw new Error('The project import reservation is no longer valid.');
+      }
+      let markAttached: (() => void) | undefined;
+      let published = false;
+      let attached = false;
+      const warning =
+        'Stock staging cleanup is pending. Close any app using the temporary file. JOY will retry on the next import or project close.';
+      const retryDiscard = async () => {
+        const result: unknown = await window.joyDesktop?.invoke(
+          'desktop.media.project.folder.import-dropped',
+          {
+            version: 1,
+            action: 'discard-stock',
+            projectId,
+            assetId: id,
+          },
+        );
+        if (
+          !result ||
+          typeof result !== 'object' ||
+          !('kind' in result) ||
+          result.kind !== 'discarded' ||
+          ('cleanupWarning' in result && result.cleanupWarning === true)
+        )
+          throw new Error(warning);
+      };
+      const discard = async (afterSave = false) => {
+        try {
+          await retryDiscard();
+          cleanupRegistry.unregister?.(retryDiscard);
+        } catch {
+          cleanupRegistry.register(retryDiscard);
+          if (host.isOwnerCurrent() && host.getProjectId() === projectId)
+            host.showToast(
+              afterSave ? 'Stock edit saved. ' + warning : warning,
+              afterSave ? 'info' : 'error',
+            );
+          throw new IncompleteImportCleanupError(warning, retryDiscard);
+        }
+      };
+      return {
+        resolution: {
+          kind: 'resolved',
+          asset: { ...enrichedSource.asset, id, projectId },
+          fence,
+          expiresAt: ticket.expiresAt,
+          publishOnApproval: async () => {
+            if (published) return;
+            if (
+              !stillWanted() ||
+              host.getProjectId() !== projectId ||
+              Object.hasOwn(host.getVisualProject().assets, id)
+            )
+              throw new Error('The original project changed before approval.');
+            const imported = await resolve(
+              { ...enrichedSource, ticket },
+              { fence, surfaceGuard: { signal: controller.signal } },
+            ).finally(async () => {
+              if (controller.signal.aborted) await discard();
+            });
+            if (imported.kind !== 'resolved' || imported.asset.id !== id)
+              throw new Error('The approved original could not be verified.');
+            markAttached = imported.markAttached;
+            published = true;
+          },
+          rollbackAttachment: async () => {
+            controller.abort();
+            await Promise.all([release(), discard()]);
+          },
+          markAttached: () => {
+            if (!published || attached) return;
+            attached = true;
+            // A confirmed head is final even if the worker could not remove a
+            // locked scratch file. Check its idempotent cleanup separately.
+            void discard(true).catch(() => undefined);
+            markAttached?.();
+          },
+        },
+      };
+    }
+
     beginProgress(controller, source.asset.displayName);
     try {
       const controlPlane = host.getControlPlaneProject();
@@ -2246,7 +2357,8 @@ export function createLibraryFolderPlacementController(
         asset,
         ...(result.cleanupWarning ? { cleanupWarning: true as const } : {}),
       };
-      if (!host.persistPublication(publication, false)) {
+      // Proposal bytes are still private worker staging until the exact head commits.
+      if (!source.ticket && !host.persistPublication(publication, false)) {
         throw new Error(
           'Verified original ' + asset.id + ' retained; receipt persistence needs reconciliation.',
         );
@@ -2363,6 +2475,7 @@ export function createLibraryFolderPlacementController(
           controller,
           toastOnError,
           options.commitInQueue !== undefined,
+          options.reserveForProposal === true,
         );
         if (
           options.commitInQueue !== undefined &&

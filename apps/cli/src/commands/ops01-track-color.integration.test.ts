@@ -1,7 +1,7 @@
+import { qualifiedTestRoot } from '../../../../tooling/qa/qualified-test-root.mjs';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import { expect, it, vi } from 'vitest';
 import {
   createPreparedEditPlan,
@@ -15,7 +15,7 @@ import { locateFolderProject } from '../utils/project-folder-route.js';
 
 it('uses the typed history for catalog-bound track color with replay and undo', async () => {
   const root = mkdtempSync(
-    join(process.platform === 'win32' ? 'C:\\jgp' : tmpdir(), 'joy-ops01-cli-'),
+    join(qualifiedTestRoot(), 'joy-ops01-cli-'),
   );
   const db = join(root, 'profile.sqlite');
   const planFile = join(root, 'plan.json');
@@ -136,7 +136,7 @@ it.each([true, false])(
   'undoes the original plan after disjoint Desktop snapshots (explicit revision: %s)',
   async (explicit) => {
     const root = mkdtempSync(
-      join(process.platform === 'win32' ? 'C:\\jgp' : tmpdir(), 'joy-ops01-cli-history-'),
+      join(qualifiedTestRoot(), 'joy-ops01-cli-history-'),
     );
     const db = join(root, 'profile.sqlite');
     const planFile = join(root, 'plan.json');
@@ -290,7 +290,7 @@ it.each([true, false])(
 
 it('refuses an older plan even when a later command has identical track-color bytes', async () => {
   const root = mkdtempSync(
-    join(process.platform === 'win32' ? 'C:\\jgp' : tmpdir(), 'joy-ops01-cli-identical-'),
+    join(qualifiedTestRoot(), 'joy-ops01-cli-identical-'),
   );
   const db = join(root, 'profile.sqlite');
   const firstFile = join(root, 'first.json');

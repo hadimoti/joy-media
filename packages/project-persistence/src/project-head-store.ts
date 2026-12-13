@@ -387,8 +387,11 @@ export class SqliteProjectHeadStore {
       BEGIN SELECT RAISE(ABORT, 'PROJECT_PURGE_REQUIRED'); END`);
   }
 
-  commit(request: ProjectHeadCommitRequest): ProjectHeadReceipt {
-    return this.#commit(request, false);
+  commit(
+    request: ProjectHeadCommitRequest,
+    inTransactionHook?: (db: DatabaseSync) => void,
+  ): ProjectHeadReceipt {
+    return this.#commit(request, false, () => [], undefined, undefined, inTransactionHook);
   }
 
   /**

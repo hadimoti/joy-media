@@ -1,6 +1,6 @@
+import { qualifiedTestRoot } from '../../../../tooling/qa/qualified-test-root.mjs';
 import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readdir, realpath, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { expect, it } from 'vitest';
@@ -27,7 +27,7 @@ const unavailable = { kind: 'unavailable' };
 it('authorizes saved originals only and revokes bounded streams on revision change or close', async () => {
   const root = await mkdtemp(
     join(
-      await realpath(process.platform === 'win32' ? 'C:\\jgp' : tmpdir()),
+      await realpath(qualifiedTestRoot()),
       'joy-saved-original-test-',
     ),
   );

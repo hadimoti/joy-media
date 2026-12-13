@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { deriveFolderDuplicateBundle } from '@joy-media/project-persistence';
 import {
   createProjectFolder,
@@ -290,6 +290,110 @@ describe('unpackProjectFolderArchive & path normalization (PORT-03-T3)', () => {
       'assets//double-slash.bin',
     ]) {
       expect(() => normalizePortableArchivePath(unsafe)).toThrow();
+    }
+  });
+
+  it('does not publish a remix when rebuilding its private pages fails', async () => {
+    const root = makeTempRoot();
+    const projectsRoot = path.join(root, 'projects');
+    const targetProjectsRoot = path.join(root, 'imports');
+    mkdirSync(projectsRoot);
+    mkdirSync(targetProjectsRoot);
+    const source = await createClosedProject(projectsRoot, 'Archive');
+    const original = path.join(source.folder, 'project.sqlite');
+    const before = readFileSync(original);
+    const archivePath = path.join(root, 'fixture.joyarchive');
+    await packProjectFolderArchive({
+      projectFolder: source.folder,
+      projectsRoot,
+      archivePath,
+      encrypt: false,
+    });
+    const exec = DatabaseSync.prototype.exec;
+    const fault = vi.spyOn(DatabaseSync.prototype, 'exec').mockImplementation(function (
+      this: DatabaseSync,
+      sql: string,
+    ) {
+      if (sql === 'VACUUM') throw new Error('Simulated private rebuild failure');
+      return exec.call(this, sql);
+    });
+    try {
+      await expect(
+        unpackProjectFolderArchive({ archivePath, targetProjectsRoot, remix: true }),
+      ).rejects.toThrow('Simulated private rebuild failure');
+    } finally {
+      fault.mockRestore();
+    }
+    expect(readdirSync(targetProjectsRoot)).toEqual([]);
+    expect(readFileSync(original).equals(before)).toBe(true);
+  });
+
+  it('scrubs current and freed conversation bytes on remix but preserves the exact backup', async () => {
+    const root = makeTempRoot();
+    const projectsRoot = path.join(root, 'projects');
+    const targetProjectsRoot = path.join(root, 'imports');
+    mkdirSync(projectsRoot);
+    mkdirSync(targetProjectsRoot);
+    const source = await createClosedProject(projectsRoot, 'Private notes');
+    const original = path.join(source.folder, 'project.sqlite');
+    const live = 'SYNTHETIC-CURRENT-CONVERSATION-';
+    const freed = 'SYNTHETIC-HISTORICAL-CONVERSATION-';
+    const db = new DatabaseSync(original);
+    try {
+      db.exec(
+        'PRAGMA journal_mode=WAL; PRAGMA secure_delete=OFF;' +
+          'CREATE TABLE joy_code_session_project_records (project_id TEXT PRIMARY KEY NOT NULL, schema_version INTEGER NOT NULL, revision TEXT NOT NULL, payload TEXT NOT NULL, payload_sha256 TEXT NOT NULL);' +
+          "CREATE TABLE vendor_data (id INTEGER PRIMARY KEY, label TEXT); INSERT INTO vendor_data VALUES (42, 'preserved')",
+      );
+      const insert = db.prepare(
+        'INSERT INTO joy_code_session_project_records VALUES (?, 1, ?, ?, ?)',
+      );
+      const put = (marker: string, count: number) => {
+        const payload = JSON.stringify({ message: marker.repeat(count) });
+        insert.run(source.projectId, randomUUID(), payload, sha256Hex(Buffer.from(payload)));
+      };
+      put(freed, 2048);
+      db.exec('DELETE FROM joy_code_session_project_records');
+      put(live, 256);
+      expect(Number(db.prepare('PRAGMA freelist_count').get()?.freelist_count)).toBeGreaterThan(0);
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    } finally {
+      db.close();
+    }
+    const before = readFileSync(original);
+    for (const marker of [live, freed]) expect(before.includes(marker)).toBe(true);
+    const archivePath = path.join(root, 'fixture.joyarchive');
+    await packProjectFolderArchive({
+      projectFolder: source.folder,
+      projectsRoot,
+      archivePath,
+      encrypt: false,
+    });
+    const exact = await unpackProjectFolderArchive({ archivePath, targetProjectsRoot });
+    const remix = await unpackProjectFolderArchive({
+      archivePath,
+      targetProjectsRoot,
+      remix: true,
+    });
+    expect(readFileSync(original).equals(before)).toBe(true);
+    expect(readFileSync(path.join(exact.folder, 'project.sqlite')).equals(before)).toBe(true);
+    const staged = path.join(remix.folder, 'project.sqlite');
+    const bytes = readFileSync(staged);
+    for (const marker of [live, freed]) expect.soft(bytes.includes(marker), marker).toBe(false);
+    for (const suffix of ['-wal', '-shm', '-journal'])
+      expect(existsSync(staged + suffix)).toBe(false);
+    const check = new DatabaseSync(pathToFileURL(staged).href + '?immutable=1', { readOnly: true });
+    try {
+      expect(check.prepare('PRAGMA integrity_check').get()).toEqual({ integrity_check: 'ok' });
+      expect(check.prepare('SELECT * FROM joy_code_session_project_records').all()).toEqual([]);
+      expect(check.prepare('SELECT project_id FROM joy_folder_metadata').get()).toEqual({
+        project_id: remix.projectId,
+      });
+      expect(check.prepare('SELECT * FROM vendor_data').all()).toEqual([
+        { id: 42, label: 'preserved' },
+      ]);
+    } finally {
+      check.close();
     }
   });
 

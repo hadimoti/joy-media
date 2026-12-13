@@ -1,5 +1,16 @@
 import { inspectFolderMediaImport } from './folder-media-preview.js';
 
+/** Autosave finishes normally even if the caller cancels the export while waiting. */
+export async function awaitExportSave(
+  flushSave: () => Promise<string | undefined>,
+  signal: AbortSignal,
+): Promise<string | undefined> {
+  signal.throwIfAborted();
+  const revision = await flushSave();
+  signal.throwIfAborted();
+  return revision;
+}
+
 /** Check both the live editor and the native folder before using or publishing an export. */
 export async function assertSavedProjectExportCurrent(options: {
   readonly projectId: string;

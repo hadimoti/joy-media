@@ -1,3 +1,4 @@
+import type { VerifiedStockAsset } from './joy-agent/desktop-stock-host.js';
 import {
   useCallback,
   useEffect,
@@ -103,7 +104,7 @@ function NativeSessionRecoveryDialog({
         aria-describedby={descriptionId}
       >
         <p id={descriptionId} className="app-dialog-message">
-          Restore from the current Browser copy? The damaged native original will be preserved
+          Restore from the current local session copy? The damaged native original will be preserved
           locally.
         </p>
         <div className="app-dialog-actions">
@@ -177,6 +178,7 @@ import {
   CloseIcon,
   ColorAdjustIcon,
   EnhanceIcon,
+  TrashIcon,
   ListIcon,
   PlayIcon,
   PlusIcon,
@@ -301,6 +303,7 @@ import {
   type JoyAgentTarget,
   type JoyAgentPresenceEvent,
 } from './agent-presence.js';
+import { numberStockProposalSources, StockProposalFrames } from './StockProposalFrames.js';
 import {
   isAgentPreviewBundleReady,
   type AgentPreviewBundle,
@@ -344,6 +347,7 @@ import {
 } from './joy-code-attachment-intake.js';
 import {
   buildJoyCodeEditBeforeAfterDetails,
+  findCommittedEditForMessage,
   JoyCodeEditPreviewDetails,
   type JoyCodeCommittedEditSummary,
 } from './joy-code-edit-preview-card.js';
@@ -406,7 +410,8 @@ const CONVERSATION_TITLE_WORD =
   /\b(?:title|heading|text)\b|(?<![\p{L}\p{M}])(?:عنوان|تیتر|متن)(?![\p{L}\p{M}])/iu;
 const CONVERSATION_REFERENCE_AMBIGUOUS_MESSAGE =
   'JOY cannot safely determine which previous item to use. Select one item before continuing.';
-const UNTESTED_MODEL_MESSAGE = 'The model capability is untested. Test a model in Agent Settings.';
+const UNTESTED_MODEL_MESSAGE =
+  'The model capability is untested. Test a model in Joy Code Settings.';
 type ComposerCapability = 'edit' | 'creative-brief' | 'recipes' | 'looks';
 
 const LEGACY_JOY_AGENT_TOOL_NAMES = Object.freeze([
@@ -926,23 +931,25 @@ function resolveActiveUsageRouteInfo(input: {
     return { connectionId, host, isLocalEndpoint: false, routeKind: 'disabled' };
   }
 
-  const selectedLower = (snapshot?.selectedConnectionId ?? connectionId).toLowerCase();
   const oauthRegionMatch =
     rawBaseUrl !== undefined &&
     (['chatgpt', 'kimi', 'xai'] as const).some(
       (oauthProvider) => findRegistryRegion(oauthProvider, rawBaseUrl)?.route === 'oauth',
     );
+  // Explicit API-key metadata is authoritative, even for providers that also offer OAuth.
+  if (rawCategory === 'api-key' || rawRouteKind === 'api-key') {
+    return {
+      connectionId,
+      host,
+      isLocalEndpoint: rawBaseUrl !== undefined && isLoopbackOrLocalHost(host),
+      routeKind: 'paid',
+    };
+  }
   const isSubscriptionRoute =
     rawCategory === 'subscription-oauth' ||
     rawRouteKind === 'oauth' ||
     rawRouteKind === 'cli-session' ||
-    oauthRegionMatch ||
-    (input.status.provider !== 'openrouter' &&
-      (selectedLower.startsWith('oauth-') ||
-        selectedLower.startsWith('cli-') ||
-        selectedLower.startsWith('chatgpt') ||
-        selectedLower.startsWith('kimi') ||
-        selectedLower.startsWith('xai')));
+    (rawCategory === undefined && rawRouteKind === undefined && oauthRegionMatch);
   if (isSubscriptionRoute) {
     return { connectionId, host, isLocalEndpoint: false, routeKind: 'subscription' };
   }
@@ -952,22 +959,13 @@ function resolveActiveUsageRouteInfo(input: {
     rawRouteKind === 'local-loopback' ||
     rawRouteKind === 'local-worker';
   const hostIsLoopback = rawBaseUrl !== undefined && isLoopbackOrLocalHost(host);
-  const implicitLocalSelected =
-    rawBaseUrl === undefined &&
-    rawCategory === undefined &&
-    rawRouteKind === undefined &&
-    (selectedLower === 'local-runtime-default' ||
-      selectedLower.startsWith('local-') ||
-      input.status.modelId.toLowerCase().startsWith('local-'));
   const isLocalEndpoint =
-    (declaredLocal && (rawBaseUrl === undefined || hostIsLoopback)) ||
-    hostIsLoopback ||
-    implicitLocalSelected;
+    (declaredLocal && (rawBaseUrl === undefined || hostIsLoopback)) || hostIsLoopback;
   if (isLocalEndpoint) {
     return { connectionId, host, isLocalEndpoint: true, routeKind: 'local' };
   }
 
-  return { connectionId, host, isLocalEndpoint: false, routeKind: 'paid' };
+  return { connectionId, host, isLocalEndpoint: false, routeKind: 'unknown' };
 }
 
 /**
@@ -990,6 +988,7 @@ export function AgentPanel({
   onAttachAsset,
   settings,
   activeConnectionRoute,
+  onRefreshConnectionRoute,
   command,
   creativeBriefOptedIn = false,
   creativeBriefRunner,
@@ -1015,7 +1014,7 @@ export function AgentPanel({
   onOpenSettings,
   generatedMedia,
   generationAdapter,
-  stockAdapter,
+  createStockAdapter,
   onSeek,
 }: {
   readonly project: SpikeProject;
@@ -1036,6 +1035,7 @@ export function AgentPanel({
   readonly settings: AgentPolicyPreferences;
   /** Optional active connection metadata used for local vs subscription vs paid usage attribution. */
   readonly activeConnectionRoute?: ActiveAgentConnectionRoute;
+  readonly onRefreshConnectionRoute?: () => void;
   readonly command?: AgentPanelCommand;
   readonly creativeBriefOptedIn?: boolean;
   readonly creativeBriefRunner?: (
@@ -1086,7 +1086,9 @@ export function AgentPanel({
   /** Present only when this host can safely start, inspect, and attach generated jobs. */
   readonly generationAdapter?: JoyAgentGenerationToolAdapter;
   /** Present on Desktop host when cloud stock tools are supported. */
-  readonly stockAdapter?: JoyAgentStockToolAdapter;
+  readonly createStockAdapter?: (
+    assets: Map<string, VerifiedStockAsset>,
+  ) => JoyAgentStockToolAdapter;
   /** Moves the editor playhead (microseconds). A QC report card's timecodes call it. */
   readonly onSeek?: (timeUs: number) => void;
 }) {
@@ -1184,9 +1186,7 @@ export function AgentPanel({
   const [mentionDismissedQuery, setMentionDismissedQuery] = useState<string | undefined>(undefined);
   const [pending, setPending] = useState<PendingPlan | undefined>(undefined);
   const [lastRun, setLastRun] = useState<LastRun | undefined>(undefined);
-  const [committedEdit, setCommittedEdit] = useState<JoyCodeCommittedEditSummary | undefined>(
-    undefined,
-  );
+  const [committedEdits, setCommittedEdits] = useState<readonly JoyCodeCommittedEditSummary[]>([]);
   const [attachImportProgress, setAttachImportProgress] = useState<
     DroppedImportProgressState | undefined
   >(undefined);
@@ -1232,20 +1232,21 @@ export function AgentPanel({
   let readinessText = '';
   if (capability === undefined) {
     readinessText =
-      'Connect a model with JOY edit tools in Agent Settings to run natural-language JOY edits.';
+      'Connect a model with JOY edit tools in Joy Code Settings to run natural-language JOY edits.';
   } else if (capability === 'untested') {
-    readinessText = 'The model capability is untested. Test a model in Agent Settings.';
+    readinessText = 'The model capability is untested. Test a model in Joy Code Settings.';
   } else if (capability === 'incompatible') {
-    readinessText = 'The configured model is incompatible. Test another model in Agent Settings.';
+    readinessText =
+      'The configured model is incompatible. Test another model in Joy Code Settings.';
   } else if (capability === 'plan-only') {
     readinessText =
-      'This model supports Creative Brief only. Connect a model with JOY edit tools in Agent Settings to run natural-language edits.';
+      'This model supports Creative Brief only. Connect a model with JOY edit tools in Joy Code Settings to run natural-language edits.';
   } else if (capability === 'tool-loop' && privacyMode === 'local-only') {
     readinessText =
-      'Local-only privacy mode prevents natural-language edits. Change privacy in Agent Settings.';
+      'Local-only privacy mode prevents natural-language edits. Change privacy in Joy Code Settings.';
   } else {
     readinessText =
-      'Edit readiness requires a tool-loop capable model. Configure a model in Agent Settings.';
+      'Edit readiness requires a tool-loop capable model. Configure a model in Joy Code Settings.';
   }
   const [sessionContract, setSessionContract] = useState<JoyCodeProjectSessionContract>(() => {
     const loaded = loadJoyCodeLocalSessionProject(storage, project.id);
@@ -1267,7 +1268,7 @@ export function AgentPanel({
     attachmentProjectRef.current = attachmentProjectId ?? project.id;
     sessionScopeEpochRef.current += 1;
     cancelAttachmentIntake(false);
-    setCommittedEdit(undefined);
+    setCommittedEdits([]);
   }, [attachmentProjectId, cancelAttachmentIntake, project.id]);
   useLayoutEffect(
     () => () => {
@@ -1334,7 +1335,7 @@ export function AgentPanel({
       } catch (error) {
         nativeWritesBlockedRef.current = true;
         setSessionPersistenceNotice(
-          'Native session save conflicted or failed. Your Browser copy is preserved; reload before retrying.',
+          'Native session save conflicted or failed. Your local session copy is preserved; reload before retrying.',
         );
         throw error;
       }
@@ -1400,7 +1401,7 @@ export function AgentPanel({
       )
         throw error;
       setSessionPersistenceNotice(
-        'The native session was saved. The Browser copy could not be updated and is preserved.',
+        'The native session was saved. The local session copy could not be updated and is preserved.',
       );
     }
   };
@@ -1463,7 +1464,7 @@ export function AgentPanel({
           nativeSessionReadCompleteRef.current = true;
           const local = loadJoyCodeLocalSessionProject(storage, project.id);
           setSessionPersistenceNotice(
-            'Native sessions are damaged. Your Browser copy is preserved.',
+            'Native sessions are damaged. Your local session copy is preserved.',
           );
           if (local.status === 'ready' && local.source === 'local-index') {
             try {
@@ -1497,7 +1498,7 @@ export function AgentPanel({
           nativeSessionHostRef.current = undefined;
           nativeSessionReadCompleteRef.current = true;
           setSessionPersistenceNotice(
-            'The native and Browser session copies differ. Both are preserved; reload or compare before continuing.',
+            'The native and local session copies differ. Both are preserved; reload or compare before continuing.',
           );
           return;
         }
@@ -1532,7 +1533,7 @@ export function AgentPanel({
         nativeSessionReadCompleteRef.current = true;
         nativeSessionHostRef.current = undefined;
         setSessionPersistenceNotice(
-          'Native sessions are unavailable. Your Browser copy is preserved.',
+          'Native sessions are unavailable. Your local session copy is preserved.',
         );
       });
     return () => {
@@ -2018,7 +2019,7 @@ export function AgentPanel({
     ) {
       setObservationReviewUi({
         status: 'failed',
-        message: 'Test image capability in JOY Agent Settings before reviewing local images.',
+        message: 'Test image capability in Joy Code Settings before reviewing local images.',
       });
       return;
     }
@@ -2274,7 +2275,10 @@ export function AgentPanel({
         },
         state: 'preview-ready',
         at: new Date().toISOString(),
-        display: 'JOY preview rendered and ready for review.',
+        display:
+          previewBundle.stockPending !== undefined
+            ? 'Stock thumbnails and placement details are ready.'
+            : 'JOY preview rendered and ready for review.',
       });
     }
     const ready = runController.getSnapshot().run;
@@ -2552,8 +2556,11 @@ export function AgentPanel({
   const activeThread = conversation;
   const modelView =
     modelChangeSetId === undefined ? undefined : preparedChanges.getView(modelChangeSetId);
+  const stockSourcesOnly =
+    previewBundle?.runId === modelView?.planId && previewBundle?.stockPending !== undefined;
   const modelPreviewReady =
     modelView !== undefined &&
+    (modelView.expiresAt === undefined || Date.now() < modelView.expiresAt) &&
     (agentPreviewStore === undefined ||
       (previewBundle?.runId === modelView.planId && isAgentPreviewBundleReady(previewBundle)));
   const modelAwaitingApproval =
@@ -2633,11 +2640,19 @@ export function AgentPanel({
     },
     [activeMentionQuery, cancelAttachmentIntake, draft],
   );
-  const activeModelPreviewDetails = useMemo(() => {
-    if (modelView === undefined) return [];
+  const activeModelPreview = useMemo(() => {
+    if (modelView === undefined) return undefined;
     const previewDraft = preparedChanges.getPreviewDraft(modelView.changeSetId);
-    if (previewDraft === undefined) return [];
-    return buildJoyCodeEditBeforeAfterDetails({
+    if (previewDraft === undefined) return undefined;
+    const stockFrames =
+      previewBundle?.runId === modelView.planId
+        ? agentPreviewStore?.stockFrames?.(previewBundle.version)
+        : undefined;
+    const numbered =
+      stockFrames === undefined
+        ? undefined
+        : numberStockProposalSources(stockFrames, previewDraft.timeline);
+    const details = buildJoyCodeEditBeforeAfterDetails({
       beforeTimeline: session.timelineProject,
       beforeVisual: session.visualProject,
       ...(previewDraft.timeline === undefined
@@ -2645,8 +2660,17 @@ export function AgentPanel({
         : { afterTimelineTransaction: previewDraft.timeline }),
       afterVisual: previewDraft.document,
       groups: modelView.groups,
+      ...(numbered === undefined ? {} : { stockSourceNumbers: numbered }),
     });
-  }, [modelView, preparedChanges, session.timelineProject, session.visualProject]);
+    return { details, sourceNumbers: numbered };
+  }, [
+    agentPreviewStore,
+    modelView,
+    preparedChanges,
+    previewBundle,
+    session.timelineProject,
+    session.visualProject,
+  ]);
   const candidateId = modelView?.changeSetId;
   const candidateBrowserRevision = modelView?.baseRevision;
   const nativeHost = nativeApproval?.host;
@@ -2870,49 +2894,50 @@ export function AgentPanel({
   let recipeReadinessText = '';
   if (creativeSkillDeps === undefined) {
     recipeReadinessText =
-      'The JOY recipe runner is unavailable in this editor session. Open JOY Agent Settings to check the connection.';
+      'The JOY recipe runner is unavailable in this editor session. Open Joy Code Settings to check the connection.';
   } else if (capability === undefined) {
-    recipeReadinessText = 'Connect a model with JOY edit tools in Agent Settings to run recipes.';
+    recipeReadinessText =
+      'Connect a model with JOY edit tools in Joy Code Settings to run recipes.';
   } else if (capability === 'untested') {
     recipeReadinessText =
-      'The model capability is untested. Test a model in Agent Settings before running recipes.';
+      'The model capability is untested. Test a model in Joy Code Settings before running recipes.';
   } else if (capability === 'incompatible') {
     recipeReadinessText =
-      'The configured model is incompatible. Test another model in Agent Settings.';
+      'The configured model is incompatible. Test another model in Joy Code Settings.';
   } else if (capability === 'plan-only') {
     recipeReadinessText =
-      'This model supports Creative Brief only. Connect a model with JOY edit tools in Agent Settings to run recipes.';
+      'This model supports Creative Brief only. Connect a model with JOY edit tools in Joy Code Settings to run recipes.';
   } else if (capability === 'tool-loop' && privacyMode === 'local-only') {
     recipeReadinessText =
-      'Local-only privacy mode prevents recipe model runs. Change privacy in Agent Settings.';
+      'Local-only privacy mode prevents recipe model runs. Change privacy in Joy Code Settings.';
   } else {
     recipeReadinessText =
-      'Recipes require a tool-loop capable model. Configure one in Agent Settings.';
+      'Recipes require a tool-loop capable model. Configure one in Joy Code Settings.';
   }
 
   const isAgentLookRunnerReady = isEditReady && creativeSkillDeps !== undefined;
   let lookReadinessText = '';
   if (creativeSkillDeps === undefined) {
     lookReadinessText =
-      'The JOY Looks runner is unavailable in this editor session. Open JOY Agent Settings to check the connection.';
+      'The JOY Looks runner is unavailable in this editor session. Open Joy Code Settings to check the connection.';
   } else if (capability === undefined) {
     lookReadinessText =
-      'Ask JOY for Looks needs a model with JOY edit tools. Connect one in Agent Settings.';
+      'Ask JOY for Looks needs a model with JOY edit tools. Connect one in Joy Code Settings.';
   } else if (capability === 'untested') {
     lookReadinessText =
-      'The model capability is untested. Test a model in Agent Settings before asking JOY to work with Looks.';
+      'The model capability is untested. Test a model in Joy Code Settings before asking JOY to work with Looks.';
   } else if (capability === 'incompatible') {
     lookReadinessText =
-      'The configured model is incompatible. Test another model in Agent Settings.';
+      'The configured model is incompatible. Test another model in Joy Code Settings.';
   } else if (capability === 'plan-only') {
     lookReadinessText =
       'This model supports Creative Brief only. Ask JOY for Looks needs a model with JOY edit tools.';
   } else if (capability === 'tool-loop' && privacyMode === 'local-only') {
     lookReadinessText =
-      'Local-only privacy mode prevents Ask JOY for Looks. Change privacy in Agent Settings.';
+      'Local-only privacy mode prevents Ask JOY for Looks. Change privacy in Joy Code Settings.';
   } else {
     lookReadinessText =
-      'Ask JOY for Looks requires a tool-loop capable model. Configure one in Agent Settings.';
+      'Ask JOY for Looks requires a tool-loop capable model. Configure one in Joy Code Settings.';
   }
 
   useEffect(() => {
@@ -3063,14 +3088,14 @@ export function AgentPanel({
       setDraft(selected.draft ?? '');
       setPending(undefined);
       setLastRun(undefined);
-      setCommittedEdit(undefined);
+      setCommittedEdits([]);
       setAgentRunId(undefined);
       try {
         persistLocalSessionContract(preservedForOldSession);
         outgoingDraftSavedToBrowser = true;
       } catch {
         setSessionPersistenceNotice(
-          'The new session is active, but the outgoing draft could not be saved in Browser storage. Keep this panel open and copy the draft before continuing.',
+          'The new session is active, but the outgoing draft could not be saved in local session storage. Keep this panel open and copy the draft before continuing.',
         );
       }
       if (JSON.stringify(preservedForOldSession) !== JSON.stringify(next)) {
@@ -3097,11 +3122,11 @@ export function AgentPanel({
         setDraft(selected.draft ?? '');
         if (outgoingDraftSavedToBrowser) {
           setSessionPersistenceNotice(
-            'The new session is active. The outgoing draft is retained in Browser storage, but its native save conflicted; reload to compare before continuing.',
+            'The new session is active. The outgoing draft is retained in local session storage, but its native save conflicted; reload to compare before continuing.',
           );
         } else {
           setSessionPersistenceNotice(
-            'The new session is active, but the outgoing draft could not be confirmed in Browser storage or native storage. Keep this panel open and copy it before continuing.',
+            'The new session is active, but the outgoing draft could not be confirmed in local session storage or native storage. Keep this panel open and copy it before continuing.',
           );
         }
       } else {
@@ -3161,7 +3186,7 @@ export function AgentPanel({
       setDraft('');
       setPending(undefined);
       setLastRun(undefined);
-      setCommittedEdit(undefined);
+      setCommittedEdits([]);
       if (preserved !== next) {
         try {
           persistLocalSessionContract(preserved);
@@ -3390,16 +3415,18 @@ export function AgentPanel({
     if (command.type === 'stop' && command.runId !== undefined) stopFromMenu(command.runId);
   }, [command]);
 
-  function appendMessage(_threadId: string, role: 'user' | 'assistant', body: string): void {
+  function appendMessage(_threadId: string, role: 'user' | 'assistant', body: string): string {
+    const id = makeJoyCodeId('message');
     const now = new Date().toISOString();
     setConversation((current) =>
       addJoyCodeConversationMessage(current, {
-        id: makeJoyCodeId('message'),
+        id,
         role,
         body,
         createdAt: now,
       }),
     );
+    return id;
   }
 
   function appendMessageWithParts(body: string, parts: readonly JoyCodeMessagePart[]): string {
@@ -4394,12 +4421,13 @@ export function AgentPanel({
       ) {
         let message: string;
         if (connectionStatus.capability === 'incompatible') {
-          message = 'The configured model is incompatible. Test another model in Agent Settings.';
+          message =
+            'The configured model is incompatible. Test another model in Joy Code Settings.';
         } else if (connectionStatus.capability === 'untested') {
           message = UNTESTED_MODEL_MESSAGE;
         } else {
           message =
-            'This model supports Creative Brief only. Connect a model with JOY edit tools in Agent Settings to run natural-language edits.';
+            'This model supports Creative Brief only. Connect a model with JOY edit tools in Joy Code Settings to run natural-language edits.';
         }
         appendMessage(threadId, 'assistant', message);
         return;
@@ -4943,6 +4971,8 @@ export function AgentPanel({
                     return requestId;
                   },
                 };
+          const stockAssets = new Map<string, VerifiedStockAsset>();
+          const stockAdapter = createStockAdapter?.(stockAssets);
           const rawHostMethods = createJoyAgentHostRpcMethodsForSnapshot(
             contextInput,
             createJoyAgentProposalStagingHandler({
@@ -4962,6 +4992,7 @@ export function AgentPanel({
               currentPreparedAuthority,
               agentPreviewStore,
               proposalTargetsRef,
+              stockAssets,
               onStaged: (changeSetId) => {
                 stagedChangeSetId = changeSetId;
               },
@@ -5113,6 +5144,10 @@ export function AgentPanel({
             const expectedPreviewBundleRunId = `${runId}.epoch-${event.runEpoch}`;
             const stagedPreviewBundle = agentPreviewStore?.getBundle();
             const previewRenderRequired = agentPreviewStore !== undefined;
+            const sourceReview = stagedPreviewBundle?.stockPending !== undefined;
+            const reviewMessage = sourceReview
+              ? 'Review the stock thumbnails and proposed placement. Program does not render these clips before approval.'
+              : 'Review the live preview before applying.';
             if (
               event.phase === 'awaiting-approval' &&
               previewRenderRequired &&
@@ -5133,18 +5168,22 @@ export function AgentPanel({
                 acceptRunLifecycle(runIterator.run, 'preparing', {
                   at: event.at,
                   seq: event.seq,
-                  display: 'JOY is rendering the staged preview.',
+                  display: sourceReview
+                    ? 'JOY is loading stock thumbnails.'
+                    : 'JOY is rendering the staged preview.',
                 });
               } else {
                 acceptRunLifecycle(runIterator.run, 'preview-ready', {
                   at: event.at,
                   seq: event.seq,
-                  display: 'JOY preview rendered and ready for review.',
+                  display: sourceReview
+                    ? 'Stock thumbnails and placement details are ready.'
+                    : 'JOY preview rendered and ready for review.',
                 });
                 acceptRunLifecycle(runIterator.run, 'awaiting-approval', {
                   at: event.at,
                   seq: event.seq + 1,
-                  display: 'Review the live preview before applying.',
+                  display: reviewMessage,
                 });
               }
             } else {
@@ -5227,18 +5266,22 @@ export function AgentPanel({
                   run: runIterator.run,
                   threadId,
                   presence: presenceEvent,
-                  display: 'Review the live preview before applying.',
+                  display: reviewMessage,
                 };
                 appendMessage(
                   threadId,
                   'assistant',
-                  'JOY staged the proposal and is rendering the live preview.',
+                  sourceReview
+                    ? 'JOY is loading stock thumbnails. Program does not render the proposed clip placement.'
+                    : 'JOY staged the proposal and is rendering the live preview.',
                 );
               } else {
                 appendMessage(
                   threadId,
                   'assistant',
-                  'JOY prepared a bounded proposal. Review the live preview before applying.',
+                  sourceReview
+                    ? reviewMessage
+                    : 'JOY prepared a bounded proposal. Review the live preview before applying.',
                 );
               }
             }
@@ -6212,24 +6255,35 @@ export function AgentPanel({
     }
   }
 
-  function rejectModelDraft() {
+  useEffect(() => {
+    if (modelCommitting || modelView?.expiresAt === undefined) return;
+    const timeout = setTimeout(
+      () => {
+        if (preparedChanges.getView(modelView.changeSetId))
+          rejectModelDraft(
+            'The stock preview expired. Request a new preview to apply these clips.',
+          );
+      },
+      Math.max(0, modelView.expiresAt - Date.now()),
+    );
+    return () => clearTimeout(timeout);
+  });
+
+  function rejectModelDraft(message = 'JOY preview rejected. No edits were applied.') {
     const prepared = modelView;
     if (prepared === undefined) return;
     const sourceRunId = sourceRunIdForPreparedPlan(prepared.planId);
     const current = runController.getSnapshot().run;
     if (current?.scope.runId === sourceRunId && current.state === 'committing') return;
-    const recipeCancelled = cancelRecipeInvocation(
-      sourceRunId,
-      'JOY preview rejected. No edits were applied.',
-    );
+    const recipeCancelled = cancelRecipeInvocation(sourceRunId, message);
     activeModelRunIdRef.current = undefined;
     if (!recipeCancelled) {
-      cancelRunLifecycle(sourceRunId, 'JOY preview rejected. No edits were applied.');
+      cancelRunLifecycle(sourceRunId, message);
       void joyAgentEngineClient?.cancel(sourceRunId);
       discardPreparedModelChange(sourceRunId);
     }
     setAgentPhase('cancelled');
-    appendMessage(activeThread.id, 'assistant', 'JOY preview rejected. No edits were applied.');
+    appendMessage(activeThread.id, 'assistant', message);
     dispatchStopPresence(sourceRunId);
   }
 
@@ -6717,6 +6771,7 @@ export function AgentPanel({
       }
       onProjectRevision?.();
     }
+    const completionMessageId = makeJoyCodeId('message');
     if (!applied.replayed) {
       const committedDetails = buildJoyCodeEditBeforeAfterDetails({
         beforeTimeline: beforeTimelineForCard,
@@ -6728,24 +6783,44 @@ export function AgentPanel({
         afterVisual: previewDraftForCard?.document ?? session.visualProject,
         groups: prepared.groups,
       });
-      setCommittedEdit({
-        threadId: activeThread.id,
-        executionId: applied.receipt.executionId,
-        title: prepared.groups.map((group) => group.summary).join(' · ') || 'Approved JOY edit',
-        beforeRevision: beforeRevisionForCard,
-        resultRevision: String(applied.receipt.resultRevision),
-        details: committedDetails,
-      });
+      setCommittedEdits((current) => [
+        ...current,
+        {
+          threadId: activeThread.id,
+          executionId: applied.receipt.executionId,
+          messageId: completionMessageId,
+          title: prepared.groups.map((group) => group.summary).join(' · ') || 'Approved JOY edit',
+          beforeRevision: beforeRevisionForCard,
+          resultRevision: String(applied.receipt.resultRevision),
+          details: committedDetails,
+        },
+      ]);
     }
     const completionTargets = proposalTargetsRef.current.get(prepared.planId) ?? [
       { panelId: 'agent', sectionId: 'composer' },
     ];
-    appendMessage(
-      activeThread.id,
-      'assistant',
-      outcome.recoveredFromReceipt
-        ? `JOY edit was committed. Its completion response was interrupted, but revision ${applied.revisionId} was confirmed from its saved receipt; no new edit or Undo entry was created.`
-        : `${applied.replayed ? 'This JOY edit was already committed.' : 'Approved and applied'} Revision ${applied.revisionId} was ${applied.replayed ? 'confirmed from its saved receipt; no new edit or Undo entry was created.' : 'read back successfully; one Undo restores the prior state.'}`,
+    setConversation((current) =>
+      addJoyCodeConversationMessage(current, {
+        id: completionMessageId,
+        role: 'assistant',
+        ...(!applied.replayed && prepared.groups.length > 0 && prepared.groups.length <= 16
+          ? {
+              parts: [
+                {
+                  kind: 'edit-receipt' as const,
+                  version: 1 as const,
+                  changes: prepared.groups.map((group) => group.kind),
+                },
+              ],
+            }
+          : {}),
+        body: outcome.recoveredFromReceipt
+          ? 'JOY edit was committed. Its completion response was interrupted, but the saved receipt was confirmed; no new edit or Undo entry was created.'
+          : applied.replayed
+            ? 'This JOY edit was already committed and confirmed from its saved receipt; no new edit or Undo entry was created.'
+            : 'Approved and applied. The edit was read back successfully.',
+        createdAt: new Date().toISOString(),
+      }),
     );
     activeModelRunIdRef.current = undefined;
     discardPreparedModelChange(sourceRunIdForPreparedPlan(prepared.planId));
@@ -7082,7 +7157,9 @@ export function AgentPanel({
     if (sourceRaw === null || !isJoyCodeProjectSessionContract(sourceRecord, project.id)) {
       setNativeRecoveryConfirm(false);
       setNativeRecoveryAvailable(false);
-      setSessionPersistenceNotice('The Browser copy is unavailable. No native data was changed.');
+      setSessionPersistenceNotice(
+        'The local session copy is unavailable. No native data was changed.',
+      );
       sessionPersistenceStatusRef.current?.focus();
       return;
     }
@@ -7096,7 +7173,7 @@ export function AgentPanel({
       setNativeRecoveryConfirm(false);
       setNativeRecoveryAvailable(false);
       setSessionPersistenceNotice(
-        'The open session differs from the Browser copy. Reload before recovery; your data is preserved.',
+        'The open session differs from the local session copy. Reload before recovery; your data is preserved.',
       );
       sessionPersistenceStatusRef.current?.focus();
       return;
@@ -7186,7 +7263,7 @@ export function AgentPanel({
       ) {
         nativeWritesBlockedRef.current = true;
         setSessionPersistenceNotice(
-          'Native session recovery could not be verified. Your Browser copy is preserved; reload before retrying.',
+          'Native session recovery could not be verified. Your local session copy is preserved; reload before retrying.',
         );
         setNativeRecoveryAvailable(false);
       }
@@ -7397,6 +7474,7 @@ export function AgentPanel({
           }
           data-active-model-id={joyAgentEngineClient?.getStatus()?.modelId ?? ''}
           data-usage-billable-jobs={runUsageSummary?.billableJobs ?? 0}
+          data-usage-unknown-jobs={runUsageSummary?.unknownJobs ?? 0}
           data-transfer-remote-bytes={runTransferSummary?.totalRemoteBytesSent ?? 0}
           data-agent-processing={isProcessing ? 'true' : undefined}
         >
@@ -7405,6 +7483,29 @@ export function AgentPanel({
             role="group"
             aria-label="Joy Code sessions"
           >
+            {resolveActiveUsageRouteInfo({
+              status: joyAgentEngineClient?.getStatus(),
+              storage,
+              activeConnectionRoute,
+            }).routeKind === 'unknown' && (
+              <span className="joy-code-billing-notice" role="status">
+                Billing route unavailable; provider charges may apply.{' '}
+                {onRefreshConnectionRoute && (
+                  <button type="button" onClick={onRefreshConnectionRoute}>
+                    Retry billing route
+                  </button>
+                )}
+              </span>
+            )}
+            {joyAgentEngineClient?.getStatus()?.modelId && (
+              <span
+                className="joy-code-model-pill"
+                aria-label={`Active model: ${joyAgentEngineClient.getStatus()?.provider} · ${joyAgentEngineClient.getStatus()?.modelId}`}
+              >
+                {joyAgentEngineClient.getStatus()?.provider} ·{' '}
+                {joyAgentEngineClient.getStatus()?.modelId}
+              </span>
+            )}
             <select
               aria-label="Project session"
               value={sessionContract.activeSessionId}
@@ -7417,23 +7518,65 @@ export function AgentPanel({
                 </option>
               ))}
             </select>
-            <button type="button" disabled={sessionTransition} onClick={createJoyCodeSession}>
-              New session
+            <button
+              type="button"
+              className="joy-code-session-icon"
+              aria-label="New session"
+              title="New session"
+              disabled={sessionTransition}
+              onClick={createJoyCodeSession}
+            >
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+              >
+                <path d="M8 3v10M3 8h10" />
+              </svg>
             </button>
             <button
               type="button"
+              className="joy-code-session-icon"
+              aria-label="Rename"
+              title="Rename"
               disabled={sessionTransition}
               onClick={() => manageJoyCodeSession('rename')}
             >
-              Rename
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="m3 11.5-.5 2 2-.5 8-8-1.5-1.5-8 8ZM9.5 5.5 11 7" />
+              </svg>
             </button>
             {activeSession?.archivedAt === undefined ? (
               <button
                 type="button"
+                className="joy-code-session-icon"
+                aria-label="Archive"
+                title="Archive"
                 disabled={sessionTransition}
                 onClick={() => manageJoyCodeSession('archive')}
               >
-                Archive
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M3 4h18v5H3zM5 9v11h14V9M10 13h4" />
+                </svg>
               </button>
             ) : (
               <button
@@ -7446,10 +7589,13 @@ export function AgentPanel({
             )}
             <button
               type="button"
+              className="joy-code-session-icon"
+              aria-label="Delete"
+              title="Delete"
               disabled={sessionTransition}
               onClick={() => manageJoyCodeSession('delete')}
             >
-              Delete
+              <TrashIcon />
             </button>
             <JoyCodeSessionDiagnostics
               report={projectJoyCodeSessionSupportReport(
@@ -7481,7 +7627,7 @@ export function AgentPanel({
               disabled={sessionTransition || isThinking || liveAgentBusy}
               onClick={() => setNativeRecoveryConfirm(true)}
             >
-              Restore native sessions from Browser copy
+              Restore native sessions from local session copy
             </button>
           )}
           {nativeRecoveryAvailable && nativeRecoveryConfirm && (
@@ -7492,7 +7638,12 @@ export function AgentPanel({
             />
           )}
           {sessionRenameOpen && (
-            <div role="dialog" aria-modal="true" aria-labelledby="joy-code-session-rename-title">
+            <div
+              className="joy-code-session-rename"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="joy-code-session-rename-title"
+            >
               <form
                 onSubmit={(event) => {
                   event.preventDefault();
@@ -7504,15 +7655,24 @@ export function AgentPanel({
                 </label>
                 <input
                   id="joy-code-session-rename-input"
+                  className="app-dialog-input"
                   autoFocus
                   maxLength={120}
                   value={sessionRenameValue}
                   onChange={(event) => setSessionRenameValue(event.currentTarget.value)}
                 />
-                <button type="submit">Save name</button>
-                <button type="button" onClick={() => setSessionRenameOpen(false)}>
-                  Cancel
-                </button>
+                <div className="app-dialog-actions">
+                  <button type="submit" className="app-dialog-button app-dialog-button-primary">
+                    Save name
+                  </button>
+                  <button
+                    className="app-dialog-button"
+                    type="button"
+                    onClick={() => setSessionRenameOpen(false)}
+                  >
+                    Cancel
+                  </button>
+                </div>
               </form>
             </div>
           )}
@@ -7740,6 +7900,17 @@ export function AgentPanel({
             )}
 
             {activeThread?.messages.map((message) => {
+              const committedEdit = findCommittedEditForMessage(
+                committedEdits,
+                activeThread.id,
+                message.id,
+              );
+              const displayedBody = message.parts?.some((part) => part.kind === 'edit-receipt')
+                ? message.body.replace(
+                    'The edit was read back successfully; one Undo restores the prior state.',
+                    'The edit was read back successfully.',
+                  )
+                : message.body;
               const qcIndex = qcCards.findIndex((card) => card.messageId === message.id);
               const qcCard = qcIndex === -1 ? undefined : qcCards[qcIndex];
               if (message.failureKey === undefined && qcCard !== undefined) {
@@ -7780,20 +7951,20 @@ export function AgentPanel({
                     {message.parts !== undefined && message.parts.length > 0 ? (
                       <>
                         {/* A body that no text part repeats is still shown, so no words are lost. */}
-                        {message.body.length > 0 &&
+                        {displayedBody.length > 0 &&
                           !message.parts.some((part) => part.kind === 'text') && (
                             <p
                               dir="auto"
                               lang={
-                                message.role === 'assistant' && /[؀-ۿ]/u.test(message.body)
+                                message.role === 'assistant' && /[؀-ۿ]/u.test(displayedBody)
                                   ? 'fa'
                                   : undefined
                               }
                             >
                               {message.role === 'assistant' ? (
-                                <JoyCodeInlineText text={message.body} />
+                                <JoyCodeInlineText text={displayedBody} />
                               ) : (
-                                message.body
+                                displayedBody
                               )}
                             </p>
                           )}
@@ -7809,19 +7980,89 @@ export function AgentPanel({
                       <p
                         dir="auto"
                         lang={
-                          message.role === 'assistant' && /[\u0600-\u06ff]/u.test(message.body)
+                          message.role === 'assistant' && /[\u0600-\u06ff]/u.test(displayedBody)
                             ? 'fa'
                             : undefined
                         }
                       >
                         {message.role === 'assistant' ? (
-                          <JoyCodeInlineText text={message.body} />
+                          <JoyCodeInlineText text={displayedBody} />
                         ) : (
-                          message.body
+                          displayedBody
                         )}
                       </p>
                     )}
                   </div>
+                  {committedEdit === undefined &&
+                    message.parts?.map((part, index) =>
+                      part.kind === 'edit-receipt' ? (
+                        <section
+                          key={index}
+                          className="joy-code-run-card is-success joy-code-committed-card"
+                          aria-label="Committed Joy Code edit"
+                        >
+                          <strong>Previously applied edit</strong>
+                          <span>
+                            {part.changes
+                              .map((kind) => (kind === 'scene' ? '3D scene' : kind))
+                              .join(' · ')}{' '}
+                            change{part.changes.length === 1 ? '' : 's'}
+                          </span>
+                        </section>
+                      ) : null,
+                    )}
+                  {committedEdit !== undefined &&
+                    committedEdit.threadId === activeThread?.id &&
+                    committedEdit.messageId === message.id && (
+                      <section
+                        className="joy-code-run-card is-success joy-code-committed-card"
+                        aria-label="Committed Joy Code edit"
+                      >
+                        <div>
+                          <strong>{committedEdit.undone ? 'Edit undone' : 'Edit applied'}</strong>
+                          <span dir="auto">{committedEdit.title}</span>
+                        </div>
+                        <JoyCodeEditPreviewDetails
+                          details={committedEdit.details}
+                          beforeRevision={committedEdit.beforeRevision}
+                          afterLabel={
+                            committedEdit.undone ? 'Reverted' : committedEdit.resultRevision
+                          }
+                        />
+                        <RunActions
+                          rollbackAvailable={
+                            committedEdit.undone !== true &&
+                            session.canUndo &&
+                            session.projectRevisionId === committedEdit.resultRevision
+                          }
+                          canVerifiedUndo={
+                            session.canUndo &&
+                            committedEdit.undone !== true &&
+                            session.projectRevisionId === committedEdit.resultRevision &&
+                            !sessionTransition
+                          }
+                          onVerifiedUndo={() => {
+                            if (
+                              sessionTransitionRef.current ||
+                              !session.canUndo ||
+                              session.projectRevisionId !== committedEdit.resultRevision
+                            ) {
+                              return;
+                            }
+                            onUndo();
+                            setCommittedEdits((current) =>
+                              current.map((edit) =>
+                                edit.executionId === committedEdit.executionId
+                                  ? { ...edit, undone: true }
+                                  : edit,
+                              ),
+                            );
+                          }}
+                          canSave={false}
+                          onSave={() => undefined}
+                        />
+                      </section>
+                    )}
                 </article>
               );
             })}
@@ -7852,50 +8093,6 @@ export function AgentPanel({
                     Saved with ID <bdi>{lastRun.savedWorkflowId}</bdi>.
                   </p>
                 )}
-              </section>
-            )}
-            {committedEdit !== undefined && committedEdit.threadId === activeThread?.id && (
-              <section
-                className="joy-code-run-card is-success joy-code-committed-card"
-                aria-label="Committed Joy Code edit"
-              >
-                <div>
-                  <strong>{committedEdit.undone ? 'Edit undone' : 'Edit applied'}</strong>
-                  <span dir="auto">{committedEdit.title}</span>
-                </div>
-                <JoyCodeEditPreviewDetails
-                  details={committedEdit.details}
-                  beforeRevision={committedEdit.beforeRevision}
-                  afterLabel={committedEdit.undone ? 'Reverted' : committedEdit.resultRevision}
-                />
-                <RunActions
-                  rollbackAvailable={
-                    committedEdit.undone !== true &&
-                    session.canUndo &&
-                    session.projectRevisionId === committedEdit.resultRevision
-                  }
-                  canVerifiedUndo={
-                    session.canUndo &&
-                    committedEdit.undone !== true &&
-                    session.projectRevisionId === committedEdit.resultRevision &&
-                    !sessionTransition
-                  }
-                  onVerifiedUndo={() => {
-                    if (
-                      sessionTransitionRef.current ||
-                      !session.canUndo ||
-                      session.projectRevisionId !== committedEdit.resultRevision
-                    ) {
-                      return;
-                    }
-                    onUndo();
-                    setCommittedEdit((current) =>
-                      current === undefined ? undefined : { ...current, undone: true },
-                    );
-                  }}
-                  canSave={false}
-                  onSave={() => undefined}
-                />
               </section>
             )}
           </div>
@@ -8072,10 +8269,12 @@ export function AgentPanel({
                     data-agent-preview-ready={modelAwaitingApproval ? 'true' : 'false'}
                     data-agent-lifecycle-state={runLifecycle.state}
                   >
-                    <AgentPreviewBadge surface="JOY Code" />
+                    <AgentPreviewBadge surface="JOY Code" stockSourcesOnly={stockSourcesOnly} />
                     <div className="joy-code-plan-head">
                       <div>
-                        <span>JOY Agent preview</span>
+                        <span>
+                          {stockSourcesOnly ? 'Stock sources and placement' : 'JOY Agent preview'}
+                        </span>
                         <strong>Not applied</strong>
                       </div>
                       <span className="agent-decision agent-decision-requires-manual">
@@ -8088,16 +8287,46 @@ export function AgentPanel({
                               : 'rendering preview'}
                       </span>
                     </div>
-                    <p>{modelView.groups.map((group) => group.summary).join(' · ')}</p>
+                    {activeModelPreview?.sourceNumbers === undefined && (
+                      <p>{modelView.groups.map((group) => group.summary).join(' · ')}</p>
+                    )}
+                    {previewBundle?.runId === modelView.planId &&
+                      previewBundle.failure === 'scene-render-failed' && (
+                        <p className="agent-error" role="alert">
+                          3D scene preview failed. The edit cannot be approved until the Program
+                          Monitor renders the preview successfully.
+                        </p>
+                      )}
+                    {agentPreviewStore && previewBundle?.runId === modelView.planId && (
+                      <StockProposalFrames
+                        key={previewBundle.version}
+                        store={agentPreviewStore}
+                        version={previewBundle.version}
+                        {...(activeModelPreview?.sourceNumbers === undefined
+                          ? {}
+                          : { sourceNumbers: activeModelPreview.sourceNumbers })}
+                      />
+                    )}
                     <JoyCodeEditPreviewDetails
-                      details={activeModelPreviewDetails}
+                      details={activeModelPreview?.details ?? []}
                       beforeRevision={modelView.baseRevision}
-                      afterLabel="Preview (staged)"
+                      afterLabel={stockSourcesOnly ? 'Proposed placement' : 'Preview (staged)'}
                     />
                     <p>
-                      Applying this local edit adds no provider cost. BYOK model spend is unknown;
-                      the dollar limit cannot cap provider billing. Requests are limited to four
-                      steps of 2,048 output tokens.
+                      Applying this local edit adds no provider cost.{' '}
+                      {resolveActiveUsageRouteInfo({
+                        status: joyAgentEngineClient?.getStatus(),
+                        storage,
+                        activeConnectionRoute,
+                      }).routeKind === 'paid' &&
+                        'BYOK model spend is unknown; the dollar limit cannot cap provider billing. '}
+                      {resolveActiveUsageRouteInfo({
+                        status: joyAgentEngineClient?.getStatus(),
+                        storage,
+                        activeConnectionRoute,
+                      }).routeKind === 'unknown' &&
+                        'Billing route is unavailable; provider charges may apply and limits cannot cap provider billing. '}
+                      Requests are limited to four steps of 2,048 output tokens.
                     </p>
                     {modelView.warnings.length > 0 && (
                       <p className="agent-error">{modelView.warnings.join(', ')}</p>
@@ -8117,7 +8346,9 @@ export function AgentPanel({
                               ? undefined
                               : modelAwaitingApproval
                                 ? 'Waiting to verify the saved project revision'
-                                : 'Waiting for the live preview and approval state'
+                                : stockSourcesOnly
+                                  ? 'Waiting for stock thumbnails and approval state'
+                                  : 'Waiting for the live preview and approval state'
                           }
                         >
                           <CheckIcon /> Approve &amp; apply
@@ -8125,7 +8356,7 @@ export function AgentPanel({
                       )}
                       <button
                         type="button"
-                        onClick={rejectModelDraft}
+                        onClick={() => rejectModelDraft()}
                         disabled={runLifecycle.run?.state === 'committing'}
                       >
                         <CloseIcon /> Reject
@@ -8621,7 +8852,7 @@ function generationHandoffFromResult(
 }
 
 function partJobId(part: JoyCodeMessagePart): string | undefined {
-  return part.kind === 'text' ? undefined : part.jobId;
+  return part.kind === 'text' || part.kind === 'edit-receipt' ? undefined : part.jobId;
 }
 
 function isActiveGenerationState(state: JoyAgentGenerationJobSnapshot['state']): boolean {

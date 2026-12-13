@@ -1,6 +1,6 @@
+import { qualifiedTestRoot } from '../../../../tooling/qa/qualified-test-root.mjs';
 import type { EventEmitter } from 'node:events';
 import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -46,7 +46,7 @@ vi.mock('node:worker_threads', async (importOriginal) => {
 
 function fixture() {
   const directory = mkdtempSync(
-    join(process.platform === 'win32' ? 'C:\\jgp' : tmpdir(), 'joy-coordinator-'),
+    join(qualifiedTestRoot(), 'joy-coordinator-'),
   );
   const config = {
     catalogPath: join(directory, 'catalog.sqlite'),

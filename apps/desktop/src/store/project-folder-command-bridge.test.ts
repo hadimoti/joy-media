@@ -23,6 +23,7 @@ vi.mock('@joy-media/project-persistence/desktop', async (importOriginal) => {
     },
     openProjectFolder: mocks.open,
     captureProjectFolderBinding: mocks.capture,
+    recoverStockParts: vi.fn(),
     sameProjectFolderBinding: mocks.same,
     withProjectFolderOperation: mocks.operation,
   };

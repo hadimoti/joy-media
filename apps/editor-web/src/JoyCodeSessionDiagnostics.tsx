@@ -1,9 +1,11 @@
 import { useRef, useState } from 'react';
+import { InfoIcon } from './icons.js';
 import { downloadBrowserTextFile } from './browser-text-download.js';
 import {
   serializeJoyCodeSessionSupportReport,
   type JoyCodeSessionSupportReport,
 } from './joy-code-diagnostics.js';
+import { copySupportReport } from './desktop-client.js';
 import './JoyCodeSessionDiagnostics.css';
 
 export function JoyCodeSessionDiagnostics({
@@ -29,8 +31,7 @@ export function JoyCodeSessionDiagnostics({
 
   const copy = async () => {
     try {
-      if (navigator.clipboard?.writeText === undefined) throw new Error('clipboard unavailable');
-      await navigator.clipboard.writeText(serializeJoyCodeSessionSupportReport(report, Date.now()));
+      await copySupportReport(serializeJoyCodeSessionSupportReport(report, Date.now()));
       setFeedback('Report copied.');
     } catch {
       setFeedback('Copy was denied. You can export the JSON file instead.');
@@ -54,6 +55,9 @@ export function JoyCodeSessionDiagnostics({
       <button
         ref={triggerRef}
         type="button"
+        className="joy-code-session-icon"
+        aria-label="Support info"
+        title="Support info"
         aria-expanded={open}
         aria-controls="joy-code-session-support-dialog"
         onClick={() => {
@@ -61,7 +65,7 @@ export function JoyCodeSessionDiagnostics({
           setOpen(true);
         }}
       >
-        Support info
+        <InfoIcon />
       </button>
       {open && (
         <div className="joy-code-session-support-backdrop">
@@ -133,7 +137,7 @@ export function JoyCodeSessionDiagnostics({
             </dl>
             <pre aria-label="Redacted support report">{serialized}</pre>
             <div role="group" aria-label="Support report actions">
-              <button type="button" onClick={() => void copy()}>
+              <button type="button" data-joy-support-copy="true" onClick={() => void copy()}>
                 Copy report
               </button>
               <button type="button" onClick={exportJson}>

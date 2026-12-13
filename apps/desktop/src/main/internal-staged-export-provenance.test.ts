@@ -1,3 +1,4 @@
+import { qualifiedTestRoot } from '../../../../tooling/qa/qualified-test-root.mjs';
 import { createHash } from 'node:crypto';
 import {
   mkdir,
@@ -35,7 +36,7 @@ async function fixture(
     switchDuringCleanup?: boolean;
   } = {},
 ) {
-  const root = await mkdtemp(path.join('C:\\jgp', 'joy-port04-stage-provenance-'));
+  const root = await mkdtemp(path.join(qualifiedTestRoot(), 'joy-port04-stage-provenance-'));
   const first = path.join(root, 'first');
   const second = path.join(root, 'second');
   await mkdir(first);
@@ -255,7 +256,7 @@ describe.skipIf(process.platform !== 'win32')('staged export catalog provenance'
     await registerAndUpload(f);
     const before = await catalog(f.first);
     const displaced = path.join(f.root, 'displaced-first');
-    const actualBase = await realpath('C:\\jgp');
+    const actualBase = await realpath(qualifiedTestRoot());
     const actualRoot = await realpath(f.root);
     const rootRelative = path.relative(actualBase, actualRoot);
     if (

@@ -387,10 +387,18 @@ describe('AgentPresenceOverlay live flight & workspace fidelity (AI-03-T2)', () 
     expect(logoImg()!.getAttribute('src')).toBe('/assets/logo.png');
     expect(document.activeElement).toBe(fixture.composerInput);
 
-    // Advance flight + bounded wiggle on Timeline.
     act(() => {
-      vi.advanceTimersByTime(310);
+      vi.advanceTimersByTime(144);
     });
+    const trail = overlay()!.querySelector<HTMLElement>('.joy-presence-trail')!;
+    expect(trail.getAttribute('aria-hidden')).toBe('true');
+    expect(parseFloat(trail.style.width)).toBeGreaterThan(0);
+    expect(parseFloat(trail.style.width)).toBeLessThanOrEqual(144);
+
+    act(() => {
+      vi.advanceTimersByTime(166);
+    });
+    expect(overlay()!.querySelector('.joy-presence-trail')).toBeNull();
     const timelineAnchor = anchorPointForSurface(fixture.rects.timeline, 'timeline');
     expect(Number(overlay()!.dataset.presenceX)).toBeCloseTo(timelineAnchor.x, -1);
     expect(Number(overlay()!.dataset.presenceY)).toBeCloseTo(timelineAnchor.y, -1);

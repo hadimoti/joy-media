@@ -1,3 +1,8 @@
+import {
+  ensureSessionMigrationTables,
+  readMigrationSessions,
+  SESSION_MIGRATION_TABLES,
+} from './joy-code-session-store.js';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
@@ -459,6 +464,7 @@ export interface LegacyProjectFenceMetadata {
 export const LEGACY_PROJECT_FENCE_METADATA_TABLE = 'joy_legacy_migration_fence_metadata';
 
 const CANDIDATE_PROJECT_TABLES = [
+  ...SESSION_MIGRATION_TABLES,
   'project_documents',
   'snapshots',
   'transactions',
@@ -577,8 +583,12 @@ export function computeLegacyProjectFenceDigest(
   db: DatabaseSync,
   projectId: string,
   assetIds: readonly string[],
+  profile: 'current' | 'before-session-fences' = 'current',
 ): string {
-  const present = presentFenceProtectedTables(db);
+  readMigrationSessions(db, projectId);
+  const present = presentFenceProtectedTables(db).filter(
+    (table) => profile === 'current' || !SESSION_MIGRATION_TABLES.some((name) => name === table),
+  );
   const sortedAssets = [...new Set(assetIds)].sort();
   const tableData: Array<{
     readonly table: string;
@@ -793,6 +803,15 @@ export function installLegacyProjectSourceFence(
       readOnly: true,
     });
     try {
+      if (
+        JSON.stringify(readMigrationSessions(db, input.projectId)) !==
+        JSON.stringify(readMigrationSessions(snapshot, input.projectId))
+      ) {
+        throw new LegacyMigrationFenceError(
+          'DIVERGED',
+          'Joy Code session rows changed after verified backup.',
+        );
+      }
       for (const trig of existingTriggers) {
         if (
           typeof trig.tbl_name !== 'string' ||
@@ -880,7 +899,10 @@ export function installLegacyProjectSourceFence(
       );
     }
 
-    for (const spec of expectedTriggerSpecs) {
+    // Fence even the first session write when the source has never opened
+    // Joy Code. Create these tables only after the immutable snapshot check.
+    ensureSessionMigrationTables(db);
+    for (const spec of validateFenceSafetyOnDatabase(db).flatMap(buildFenceTriggerSpec)) {
       if (schemaSql(db, 'trigger', spec.name) === undefined) {
         db.exec(spec.sql);
       }
@@ -979,9 +1001,14 @@ export function verifyLegacyProjectFenceIntegrity(
     readonly ownerToken?: string;
     readonly expectedPostFenceDigest?: string;
     readonly expectedAssetIds: readonly string[];
+    readonly rollbackSessions?: ReturnType<typeof readMigrationSessions>;
   },
 ):
-  | { readonly ok: true; readonly metadata: LegacyProjectFenceMetadata }
+  | {
+      readonly ok: true;
+      readonly metadata: LegacyProjectFenceMetadata;
+      readonly historical?: boolean;
+    }
   | { readonly ok: false; readonly reason: string; readonly currentDigest?: string } {
   if (!existsSync(sourceDbPath)) {
     return { ok: false, reason: `Legacy source database "${sourceDbPath}" no longer exists.` };
@@ -1024,7 +1051,24 @@ export function verifyLegacyProjectFenceIntegrity(
         reason: `Legacy migration fence ownership or manifest digest drifted for project "${expected.projectId}".`,
       };
     }
+    // Only rollback may recognize a pre-session fence. Its exact old digest
+    // must match and unfenced source sessions must equal the verified backup.
+    const historical =
+      expected.rollbackSessions !== undefined &&
+      computeLegacyProjectFenceDigest(
+        db,
+        expected.projectId,
+        expected.expectedAssetIds,
+        'before-session-fences',
+      ) === metadata.postFenceDigest;
+    if (
+      historical &&
+      JSON.stringify(readMigrationSessions(db, expected.projectId)) !==
+        JSON.stringify(expected.rollbackSessions)
+    )
+      return { ok: false, reason: 'Legacy sessions changed since the verified backup.' };
     for (const table of present) {
+      if (historical && SESSION_MIGRATION_TABLES.some((name) => name === table)) continue;
       for (const spec of buildFenceTriggerSpec(table)) {
         if (schemaSql(db, 'trigger', spec.name) !== spec.sql) {
           return {
@@ -1038,6 +1082,7 @@ export function verifyLegacyProjectFenceIntegrity(
       db,
       expected.projectId,
       expected.expectedAssetIds,
+      historical ? 'before-session-fences' : 'current',
     );
     if (
       currentDigest !== metadata.postFenceDigest ||
@@ -1050,7 +1095,7 @@ export function verifyLegacyProjectFenceIntegrity(
         currentDigest,
       };
     }
-    return { ok: true, metadata };
+    return { ok: true, metadata, historical };
   } catch (error) {
     return {
       ok: false,

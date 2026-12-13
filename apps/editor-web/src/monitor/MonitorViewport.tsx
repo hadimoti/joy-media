@@ -116,6 +116,7 @@ export function zoomShortcutOf(
 export function useMonitorView(
   frame: MonitorSize,
   scopeRef: RefObject<HTMLElement | null>,
+  active = true,
 ): MonitorViewController {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const [viewportSize, setViewportSize] = useState<MonitorSize>(EMPTY_SIZE);
@@ -132,7 +133,7 @@ export function useMonitorView(
 
   useLayoutEffect(() => {
     const element = viewportRef.current;
-    if (element === null) return;
+    if (!active || element === null) return;
     const measure = () => {
       const next = { width: element.clientWidth, height: element.clientHeight };
       setViewportSize((current) => (sameSize(current, next) ? current : next));
@@ -145,7 +146,7 @@ export function useMonitorView(
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
-  }, []);
+  }, [active]);
 
   const setZoom = useCallback((zoom: number, anchor?: MonitorPoint) => {
     const { view: current, viewportSize: size, frame: frameSize } = latest.current;
@@ -174,7 +175,7 @@ export function useMonitorView(
   // listener with passive: false can claim the wheel for the zoom.
   useEffect(() => {
     const element = viewportRef.current;
-    if (element === null) return;
+    if (!active || element === null) return;
     const onWheel = (event: WheelEvent) => {
       if (event.deltaY === 0) return;
       event.preventDefault();
@@ -192,11 +193,12 @@ export function useMonitorView(
     };
     element.addEventListener('wheel', onWheel, { passive: false });
     return () => element.removeEventListener('wheel', onWheel);
-  }, [setZoom]);
+  }, [active, setZoom]);
 
   // Zoom shortcuts only while the pointer is over the Monitor or focus is in
   // it: the Monitor scope of the shared key table. Outside it the global keys apply.
   useEffect(() => {
+    if (!active) return;
     let pointerOver = false;
     const element = scopeRef.current;
     const onEnter = () => {
@@ -231,7 +233,7 @@ export function useMonitorView(
       removeScope();
       removeZoomKeys();
     };
-  }, [scopeRef, setFit, setZoom, stepZoom]);
+  }, [active, scopeRef, setFit, setZoom, stepZoom]);
 
   return {
     view,

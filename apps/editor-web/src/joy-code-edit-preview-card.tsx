@@ -14,11 +14,20 @@ export interface JoyCodeEditChangeDetail {
 export interface JoyCodeCommittedEditSummary {
   readonly threadId: string;
   readonly executionId: string;
+  readonly messageId: string;
   readonly title: string;
   readonly beforeRevision: string;
   readonly resultRevision: string;
   readonly details: readonly JoyCodeEditChangeDetail[];
   readonly undone?: boolean;
+}
+
+export function findCommittedEditForMessage(
+  edits: readonly JoyCodeCommittedEditSummary[],
+  threadId: string,
+  messageId: string,
+): JoyCodeCommittedEditSummary | undefined {
+  return edits.find((edit) => edit.threadId === threadId && edit.messageId === messageId);
 }
 
 function summarizeClipById(project: SpikeProject | undefined, clipId: string): string {
@@ -59,6 +68,7 @@ export function buildJoyCodeEditBeforeAfterDetails(input: {
   readonly afterTimelineTransaction?: CommandTransaction;
   readonly afterVisual: JoyProjectV1;
   readonly groups: readonly JoyCodeCompoundGroup[];
+  readonly stockSourceNumbers?: ReadonlyMap<string, number>;
 }): readonly JoyCodeEditChangeDetail[] {
   let resolvedAfterTimeline = input.afterTimeline;
   if (resolvedAfterTimeline === undefined && input.afterTimelineTransaction !== undefined) {
@@ -74,8 +84,8 @@ export function buildJoyCodeEditBeforeAfterDetails(input: {
   const details: JoyCodeEditChangeDetail[] = [];
   for (const group of input.groups) {
     const targetId = group.affectedIds[0];
-    let before = 'previous state';
-    let after = 'updated state';
+    let before = '';
+    let after = '';
     if (group.kind === 'timeline' && targetId !== undefined) {
       before = summarizeClipById(input.beforeTimeline, targetId);
       after = summarizeClipById(resolvedAfterTimeline ?? input.beforeTimeline, targetId);
@@ -100,10 +110,17 @@ export function buildJoyCodeEditBeforeAfterDetails(input: {
       before = beforeDoc === undefined ? 'no captions' : `${beforeDoc.segments.length} segment(s)`;
       after = afterDoc === undefined ? 'removed' : `${afterDoc.segments.length} segment(s)`;
     }
+    const stockSourceNumber =
+      group.insertedStockAssetId === undefined
+        ? undefined
+        : input.stockSourceNumbers?.get(group.insertedStockAssetId);
     details.push({
       id: group.operationId,
       kind: group.kind,
-      summary: group.summary,
+      summary:
+        stockSourceNumber === undefined
+          ? group.summary
+          : 'Insert stock source ' + stockSourceNumber,
       before,
       after,
     });
@@ -123,24 +140,29 @@ export function JoyCodeEditPreviewDetails({
   if (details.length === 0) return null;
   return (
     <div className="joy-code-edit-diff" aria-label="Before and after edit summary">
-      {beforeRevision !== undefined && afterLabel !== undefined && (
-        <div className="joy-code-edit-diff-revisions">
-          <span>Before: {beforeRevision}</span>
-          <span>After: {afterLabel}</span>
-        </div>
-      )}
+      {beforeRevision !== undefined &&
+        afterLabel !== undefined &&
+        !beforeRevision.startsWith('local-revision:') &&
+        !afterLabel.startsWith('local-revision:') && (
+          <div className="joy-code-edit-diff-revisions">
+            <span>Before: {beforeRevision}</span>
+            <span>After: {afterLabel}</span>
+          </div>
+        )}
       <ul className="joy-code-edit-diff-list">
         {details.map((detail) => (
           <li key={detail.id} className="joy-code-edit-diff-item">
             <strong dir="auto">{detail.summary}</strong>
-            <div className="joy-code-edit-diff-pair">
-              <span className="is-before" dir="auto">
-                Before: {detail.before}
-              </span>
-              <span className="is-after" dir="auto">
-                After: {detail.after}
-              </span>
-            </div>
+            {detail.before && detail.after && (
+              <div className="joy-code-edit-diff-pair">
+                <span className="is-before" dir="auto">
+                  Before: {detail.before}
+                </span>
+                <span className="is-after" dir="auto">
+                  After: {detail.after}
+                </span>
+              </div>
+            )}
           </li>
         ))}
       </ul>

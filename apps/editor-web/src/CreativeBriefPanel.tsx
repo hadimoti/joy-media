@@ -74,7 +74,7 @@ export interface CreativeBriefPanelProps {
   readonly embedded?: boolean;
   /** No model is connected: the Improve control is disabled and the card opens the connect step. */
   readonly noModelConnected?: boolean;
-  /** Opens JOY Agent Settings (the connect step). */
+  /** Opens Joy Code Settings (the connect step). */
   readonly onConnectModel?: () => void;
   /** An active app run that belongs to this Creative Brief. */
   readonly onRunStart?: (runId: string) => void;
@@ -386,7 +386,7 @@ export function CreativeBriefPanel({
               <span className="creative-brief-panel-consent-kicker">Creative Brief</span>
               <h3>Connect a model to start</h3>
               <p className="creative-brief-panel-consent-summary">
-                Add your private BYOK model in JOY Agent Settings, then turn this project into
+                Add your private BYOK model in Joy Code Settings, then turn this project into
                 focused improvement ideas.
               </p>
               <p className="creative-brief-panel-disclosure">
@@ -402,7 +402,7 @@ export function CreativeBriefPanel({
                 className="creative-brief-panel-button"
                 onClick={handleOptIn}
                 disabled={isOptingIn}
-                aria-label="Open JOY Agent Settings"
+                aria-label="Open Joy Code Settings"
               >
                 {isOptingIn ? 'Opening settings…' : 'Connect a model'}
               </button>

@@ -21,7 +21,6 @@ import {
   assetCollectionLabel,
   assetCollectionsForCategory,
   assetLibraryItemKey,
-  ASSET_RENDER_PAGE_SIZE,
   filterAssetLibrary,
   includeOwnedAsset,
   indexAssetLibraryCatalogs,
@@ -34,6 +33,8 @@ import {
   type AssetSort,
   type AssetViewMode,
 } from './asset-library-state.js';
+import { VirtualAssetGrid } from './VirtualAssetGrid.js';
+import { StockThumbnail } from './StockThumbnail.js';
 import { openOpfsDerivativeCache } from './opfs-asset-cache.js';
 import {
   openOpfsOriginalAssetCache,
@@ -69,6 +70,7 @@ import {
 import {
   buildStockPreviewUrl,
   cancelDesktopStockDownload,
+  cancelDesktopStockSearch,
   DESKTOP_STOCK_PROVIDERS,
   downloadDesktopStockAsset,
   isDesktopHost,
@@ -79,7 +81,7 @@ import {
   openDesktopStockAttribution,
   readDesktopLibraryOriginal,
   resolveDesktopAssetUrl,
-  searchDesktopStockAssets,
+  searchDesktopStockPage,
   type DesktopStockAssetItem,
   type DesktopStockProviderError,
   type DesktopStockProviderStatus,
@@ -309,8 +311,8 @@ export function AssetLibraryPanel({
   const [viewMode, setViewMode] = useState<AssetViewMode>(
     initialUiPreferences.current.assetLibrary.view,
   );
-  const [renderLimit, setRenderLimit] = useState(ASSET_RENDER_PAGE_SIZE);
-  const [status, setStatus] = useState<string | undefined>(undefined);
+  const [importRevealVersion, setImportRevealVersion] = useState(0);
+  const [status, setStatus] = useState<string | { error: string; catalogFailed?: true }>();
   const [preview, setPreview] = useState<Preview | undefined>(undefined);
   const [audioPreviewPlaying, setAudioPreviewPlaying] = useState(false);
   // Owns an async preview URL from creation until the hook adopts it on commit.
@@ -334,8 +336,18 @@ export function AssetLibraryPanel({
   const [cloudItems, setCloudItems] = useState<readonly DesktopStockAssetItem[]>([]);
   const [cloudErrors, setCloudErrors] = useState<readonly DesktopStockProviderError[]>([]);
   const [cloudLoading, setCloudLoading] = useState(false);
+  const [cloudSearchError, setCloudSearchError] = useState<string>();
+  const [cloudSavedIds, setCloudSavedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [cloudBusyIds, setCloudBusyIds] = useState<ReadonlySet<string>>(() => new Set());
-  const cloudRequestSeqRef = useRef(0);
+  const [cloudHasMore, setCloudHasMore] = useState(false);
+  const cloudSearchRef = useRef<{ id: string; cursor: string | undefined; busy: boolean } | undefined>(undefined);
+  const cloudSearchTimerRef = useRef<number | undefined>(undefined);
+  const cancelCloudSearch = useCallback(() => {
+    window.clearTimeout(cloudSearchTimerRef.current);
+    const current = cloudSearchRef.current;
+    cloudSearchRef.current = undefined;
+    if (current !== undefined) void cancelDesktopStockSearch(current.id).catch(() => undefined);
+  }, []);
   const projectGenerationRef = useRef(0);
   const activeProjectIdRef = useRef(projectId);
   activeProjectIdRef.current = projectId;
@@ -384,10 +396,10 @@ export function AssetLibraryPanel({
     return () => {
       activeCatalogContextRef.current = undefined;
       refreshSeqRef.current += 1;
-      cloudRequestSeqRef.current += 1;
+      cancelCloudSearch();
       projectGenerationRef.current += 1;
     };
-  }, [projectId]);
+  }, [cancelCloudSearch, projectId]);
 
   const refresh = useCallback(
     async (retryMedia = false) => {
@@ -559,7 +571,7 @@ export function AssetLibraryPanel({
         selectionContextRef.current = undefined;
         setSelectedAssetKeys(new Set());
         setCatalogView({ context: undefined, items: [] });
-        setStatus(`Failed to load media catalog: ${detail}`);
+        setStatus({ error: `Failed to load media catalog: ${detail}`, catalogFailed: true });
       }
     },
     [client, projectId],
@@ -575,6 +587,18 @@ export function AssetLibraryPanel({
     window.addEventListener(ASSET_LIBRARY_CHANGED_EVENT, reload);
     return () => window.removeEventListener(ASSET_LIBRARY_CHANGED_EVENT, reload);
   }, [refresh]);
+
+  useEffect(() => {
+    if (!preview?.derivativeId.startsWith('stock:')) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      clearPreview();
+    };
+    window.addEventListener('keydown', closeOnEscape, true);
+    return () => window.removeEventListener('keydown', closeOnEscape, true);
+  }, [preview, clearPreview]);
 
   const loadCloudProviders = useCallback(async () => {
     if (!stockBridgeAvailable) {
@@ -603,10 +627,13 @@ export function AssetLibraryPanel({
   }, [cloudOpen, loadCloudProviders]);
 
   const invalidateCloudResults = useCallback(() => {
-    cloudRequestSeqRef.current += 1;
+    cancelCloudSearch();
     setCloudItems([]);
     setCloudErrors([]);
-  }, []);
+    setCloudLoading(false);
+    setCloudHasMore(false);
+    setCloudSearchError(undefined);
+  }, [cancelCloudSearch]);
 
   useEffect(() => {
     const refreshProviders = () => {
@@ -621,14 +648,6 @@ export function AssetLibraryPanel({
     () => cloudProviders.filter((provider) => provider.configured),
     [cloudProviders],
   );
-  const configuredProvidersKey = useMemo(
-    () =>
-      configuredCloudProviders
-        .map((provider) => provider.id)
-        .sort()
-        .join(','),
-    [configuredCloudProviders],
-  );
   const hasConfiguredCloudProvider = configuredCloudProviders.length > 0;
 
   const runCloudSearch = useCallback(
@@ -636,48 +655,47 @@ export function AssetLibraryPanel({
       queryText: string,
       providerChoice: 'all' | StockProviderId,
       kindChoice?: StockSearchKind,
+      append = false,
     ) => {
-      const trimmed = queryText.trim();
-      const seq = ++cloudRequestSeqRef.current;
-      // Always clear previous query results immediately so stale cards never remain actionable.
-      setCloudItems([]);
-      setCloudErrors([]);
-      if (!trimmed || kindChoice === undefined || !stockBridgeAvailable) {
-        setCloudLoading(false);
-        return;
+      const query = queryText.trim();
+      if (!append) invalidateCloudResults();
+      if (!query || kindChoice === undefined || !stockBridgeAvailable) return;
+
+      if (!append) {
+        cloudSearchRef.current = { id: crypto.randomUUID(), cursor: undefined, busy: false };
       }
+      const search = cloudSearchRef.current;
+      if (search === undefined || search.busy || (append && search.cursor === undefined)) return;
+      search.busy = true;
+      setCloudSearchError(undefined);
       setCloudLoading(true);
       try {
-        const res = await searchDesktopStockAssets({
-          query: trimmed,
+        const res = await searchDesktopStockPage({
+          query,
           kind: kindChoice,
           provider: providerChoice,
           limit: 18,
+          searchId: search.id,
+          ...(search.cursor === undefined ? {} : { cursor: search.cursor }),
         });
-        if (!mountedRef.current || seq !== cloudRequestSeqRef.current) return;
-        setCloudItems(res.items);
+        if (!mountedRef.current || search !== cloudSearchRef.current) return;
+        search.cursor = res.nextCursor;
+        setCloudHasMore(res.nextCursor !== undefined);
+        setCloudItems((current) => append ? [...current, ...res.items] : res.items);
         setCloudErrors(res.providerErrors);
-        if (res.providerErrors.length > 0 && res.items.length === 0) {
-          setStatus(res.providerErrors.map((err) => `${err.provider}: ${err.message}`).join(' · '));
-        }
       } catch (error) {
-        if (!mountedRef.current || seq !== cloudRequestSeqRef.current) return;
-        setCloudItems([]);
-        setCloudErrors([]);
-        setStatus(`Cloud stock search failed: ${message(error)}`);
+        if (!mountedRef.current || search !== cloudSearchRef.current) return;
+        setCloudSearchError(message(error));
       } finally {
-        if (mountedRef.current && seq === cloudRequestSeqRef.current) {
-          setCloudLoading(false);
-        }
+        search.busy = false;
+        if (mountedRef.current && search === cloudSearchRef.current) setCloudLoading(false);
       }
     },
-    [stockBridgeAvailable],
+    [invalidateCloudResults, stockBridgeAvailable],
   );
 
   useEffect(() => {
-    cloudRequestSeqRef.current += 1;
-    setCloudItems([]);
-    setCloudErrors([]);
+    invalidateCloudResults();
     if (!cloudOpen || !stockBridgeAvailable) {
       setCloudLoading(false);
       return;
@@ -691,18 +709,21 @@ export function AssetLibraryPanel({
       setCloudLoading(false);
       return;
     }
-    const timer = window.setTimeout(() => {
+    cloudSearchTimerRef.current = window.setTimeout(() => {
       void runCloudSearch(trimmed, cloudProvider, cloudKind);
     }, 400);
-    return () => window.clearTimeout(timer);
+    return cancelCloudSearch;
   }, [
     cloudOpen,
     stockBridgeAvailable,
+    cancelCloudSearch,
+    invalidateCloudResults,
+    projectId,
     cloudQuery,
     cloudProvider,
     cloudKind,
     cloudProvidersLoaded,
-    configuredProvidersKey,
+    configuredCloudProviders,
     hasConfiguredCloudProvider,
     runCloudSearch,
   ]);
@@ -778,10 +799,6 @@ export function AssetLibraryPanel({
     () => filterAssetLibrary(sourceItems, category, collection, deferredQuery, availability, sort),
     [sourceItems, category, collection, deferredQuery, availability, sort],
   );
-  useEffect(() => {
-    setRenderLimit(ASSET_RENDER_PAGE_SIZE);
-  }, [sourceItems, category, collection, deferredQuery, availability, sort]);
-  const rendered = useMemo(() => visible.slice(0, renderLimit), [visible, renderLimit]);
   /** Imports one media file: the same path the import drawer uses. */
   const importFile = useCallback(
     async (file: File) => {
@@ -807,7 +824,7 @@ export function AssetLibraryPanel({
         setQuery(reveal.query);
         setAvailability(reveal.availability);
         setSort(reveal.sort);
-        setRenderLimit(reveal.renderLimit);
+        setImportRevealVersion((version) => version + 1);
         setStatus(`${file.name} imported. Agent tags applied; catalog refreshing.`);
         setImportProgress(1);
         setSelectedFile(undefined);
@@ -817,7 +834,7 @@ export function AssetLibraryPanel({
         window.setTimeout(() => setImportProgress(undefined), 350);
       } catch (error) {
         setImportProgress(undefined);
-        setStatus(`Media import failed: ${message(error)}`);
+        setStatus({ error: `Media import failed: ${message(error)}` });
       }
     },
     [client, originalAssetCache, projectId, projectTitle, refresh],
@@ -854,7 +871,7 @@ export function AssetLibraryPanel({
         void Promise.resolve(onImportFiles(files))
           .then(() => refresh())
           .catch((error: unknown) => {
-            setStatus(`Media import failed: ${message(error)}`);
+            setStatus({ error: `Media import failed: ${message(error)}` });
           });
         return;
       }
@@ -876,7 +893,7 @@ export function AssetLibraryPanel({
       catalogItem?: AssetLibraryItem,
       preCapturedFence?: LibraryPlacementFence,
     ): Promise<'placed' | 'aborted'> => {
-      const setMountedStatus = (next: string | undefined) => {
+      const setMountedStatus = (next: typeof status) => {
         if (mountedRef.current) setStatus(next);
       };
       if (
@@ -887,11 +904,11 @@ export function AssetLibraryPanel({
             onResolveLibraryAssetForPlacement !== undefined &&
             librarySource === undefined))
       ) {
-        setMountedStatus(
-          `Could not add ${asset.displayName} to this project: ${
+        setMountedStatus({
+          error: `Could not add ${asset.displayName} to this project: ${
             libraryIdentityError ?? 'Unable to verify the asset library. Refresh and try again.'
           }`,
-        );
+        });
         return 'aborted';
       }
       if (librarySource !== undefined && onResolveLibraryAssetForPlacement !== undefined) {
@@ -975,7 +992,9 @@ export function AssetLibraryPanel({
           }
           return queuedOutcome;
         } catch (error) {
-          setMountedStatus(`Could not add ${asset.displayName} to this project: ${message(error)}`);
+          setMountedStatus({
+            error: `Could not add ${asset.displayName} to this project: ${message(error)}`,
+          });
           return 'aborted';
         }
       }
@@ -1041,6 +1060,7 @@ export function AssetLibraryPanel({
         );
         if (!mountedRef.current || surfaceSignal.aborted) return;
         void refresh(true);
+        setCloudSavedIds((current) => new Set(current).add(item.id));
         if (downloaded.provider === 'unsplash' && downloaded.attributionTracked === false) {
           setStatus(`Saved ${item.title} (Unsplash download tracking could not be confirmed).`);
         } else {
@@ -1052,7 +1072,7 @@ export function AssetLibraryPanel({
         }
       } catch (error) {
         if (mountedRef.current && !surfaceSignal.aborted) {
-          setStatus(`Could not save ${item.title}: ${message(error)}`);
+          setStatus({ error: `Could not save ${item.title}: ${message(error)}` });
         }
       } finally {
         surfaceSignal.removeEventListener('abort', onSurfaceAbort);
@@ -1166,7 +1186,7 @@ export function AssetLibraryPanel({
         }
       } catch (error) {
         if (mountedRef.current && !surfaceSignal.aborted) {
-          setStatus(`Could not add ${item.title} to timeline: ${message(error)}`);
+          setStatus({ error: `Could not add ${item.title} to timeline: ${message(error)}` });
         }
       } finally {
         surfaceSignal.removeEventListener('abort', onSurfaceAbort);
@@ -1183,7 +1203,7 @@ export function AssetLibraryPanel({
       event.preventDefault();
       void openDesktopStockAttribution(provider, url).catch((error) => {
         if (mountedRef.current) {
-          setStatus(`Could not open attribution link: ${message(error)}`);
+          setStatus({ error: `Could not open attribution link: ${message(error)}` });
         }
       });
     },
@@ -1206,7 +1226,7 @@ export function AssetLibraryPanel({
       readonly prepareAttachment?: () => Promise<void>;
     },
   ): Promise<'placed' | 'aborted'> {
-    const setMountedStatus = (next: string | undefined) => {
+    const setMountedStatus = (next: typeof status) => {
       if (mountedRef.current) setStatus(next);
     };
     const trackInAddSet = options?.serializedInQueue !== true;
@@ -1588,7 +1608,9 @@ export function AssetLibraryPanel({
       return 'placed';
     } catch (error) {
       if (mountedRef.current) {
-        setStatus(`Could not add ${asset.displayName} to this project: ${message(error)}`);
+        setStatus({
+          error: `Could not add ${asset.displayName} to this project: ${message(error)}`,
+        });
       }
       return 'aborted';
     } finally {
@@ -1600,7 +1622,7 @@ export function AssetLibraryPanel({
 
   const addAdditionalLibraryAsset = useCallback(
     async (item: AssetLibraryItem) => {
-      const setMountedStatus = (next: string | undefined) => {
+      const setMountedStatus = (next: typeof status) => {
         if (mountedRef.current) setStatus(next);
       };
       const witness = item.source?.witness;
@@ -1610,7 +1632,7 @@ export function AssetLibraryPanel({
           onImportFilesToTimeline === undefined &&
           onImportLibraryToTimeline === undefined)
       ) {
-        setMountedStatus('This library item is unavailable. Refresh and try again.');
+        setMountedStatus({ error: 'This library item is unavailable. Refresh and try again.' });
         return;
       }
       const generation = refreshSeqRef.current;
@@ -1683,9 +1705,9 @@ export function AssetLibraryPanel({
             setMountedStatus(`${placedDisplayName} added to the timeline.`);
             return;
           }
-          setMountedStatus(
-            `Could not import ${item.asset.displayName}: Unable to verify project folder binding.`,
-          );
+          setMountedStatus({
+            error: `Could not import ${item.asset.displayName}: Unable to verify project folder binding.`,
+          });
           return;
         }
         if (!mountedRef.current || surfaceAbortRef.current.signal.aborted) {
@@ -1718,7 +1740,9 @@ export function AssetLibraryPanel({
         }
       } catch (error) {
         if (mountedRef.current && !surfaceAbortRef.current.signal.aborted) {
-          setMountedStatus(`Could not import ${item.asset.displayName}: ${message(error)}`);
+          setMountedStatus({
+            error: `Could not import ${item.asset.displayName}: ${message(error)}`,
+          });
         }
       }
     },
@@ -1759,9 +1783,9 @@ export function AssetLibraryPanel({
           return;
         }
         if (outcome.url === undefined) {
-          setStatus(
-            `Preview unavailable for ${asset.displayName}. Check that the original file is accessible.`,
-          );
+          setStatus({
+            error: `Preview unavailable for ${asset.displayName}. Check that the original file is accessible.`,
+          });
           return;
         }
         const nextPreview: Preview = {
@@ -1783,7 +1807,7 @@ export function AssetLibraryPanel({
         );
       } catch (error) {
         if (requestId !== previewSeqRef.current) return;
-        setStatus(`Failed to open preview: ${message(error)}`);
+        setStatus({ error: `Failed to open preview: ${message(error)}` });
       }
     },
     [
@@ -1817,7 +1841,7 @@ export function AssetLibraryPanel({
         await refresh();
         setStatus(`${asset.displayName} original uploaded.`);
       } catch (error) {
-        setStatus(`Original recovery stopped: ${message(error)}`);
+        setStatus({ error: `Original recovery stopped: ${message(error)}` });
       }
     },
     [client, projectId, refresh],
@@ -1834,9 +1858,10 @@ export function AssetLibraryPanel({
         context.projectId !== projectId
       ) {
         deleteNoticeSeqRef.current += 1;
-        setStatus(
-          libraryIdentityError ?? 'Unable to verify the asset library. Refresh and try again.',
-        );
+        setStatus({
+          error:
+            libraryIdentityError ?? 'Unable to verify the asset library. Refresh and try again.',
+        });
         return;
       }
       const ok = await confirmDialog({
@@ -1885,7 +1910,7 @@ export function AssetLibraryPanel({
             'The library or project changed while deletion was in progress. Check the original catalog for the result.',
           );
         } else {
-          setStatus(`Failed to delete media: ${message(error)}`);
+          setStatus({ error: `Failed to delete media: ${message(error)}` });
         }
       }
     },
@@ -1939,9 +1964,9 @@ export function AssetLibraryPanel({
       context.projectId !== projectId
     ) {
       deleteNoticeSeqRef.current += 1;
-      setStatus(
-        libraryIdentityError ?? 'Unable to verify the asset library. Refresh and try again.',
-      );
+      setStatus({
+        error: libraryIdentityError ?? 'Unable to verify the asset library. Refresh and try again.',
+      });
       return;
     }
     const ok = await confirmDialog({
@@ -2014,15 +2039,16 @@ export function AssetLibraryPanel({
     visible,
   ]);
 
-  const visibleKeys = useMemo(
+  const matchingSelectableKeys = useMemo(
     () =>
-      rendered
+      visible
         .filter((item) => item.source?.root === undefined || item.source.root === libraryRoot)
         .map(assetLibraryItemKey),
-    [libraryRoot, rendered],
+    [libraryRoot, visible],
   );
-  const allVisibleSelected =
-    visibleKeys.length > 0 && visibleKeys.every((key) => selectedAssetKeys.has(key));
+  const allMatchingSelected =
+    matchingSelectableKeys.length > 0 &&
+    matchingSelectableKeys.every((key) => selectedAssetKeys.has(key));
   const selectedCount = visible.filter(
     (item) =>
       (item.source?.root === undefined || item.source.root === libraryRoot) &&
@@ -2190,8 +2216,8 @@ export function AssetLibraryPanel({
       }
     >
       <AgentPreviewBadge surface="Assets" />
-      <div className="asset-library-content" ref={assetLibraryContentRef}>
-        <aside className="asset-library-sidebar" aria-label={`${category} collections`}>
+      <div className={`asset-library-content${cloudOpen ? ' asset-library-content--cloud' : ''}`} ref={assetLibraryContentRef}>
+        {!cloudOpen && <aside className="asset-library-sidebar" aria-label={`${category} collections`}>
           <span className="asset-library-sidebar-title">Collections</span>
           <div
             className="asset-library-collections"
@@ -2225,7 +2251,7 @@ export function AssetLibraryPanel({
               );
             })}
           </div>
-        </aside>
+        </aside>}
         <div
           className={`asset-library-main${dropActive ? ' is-file-drop-target' : ''}`}
           onDragOver={handleDropOver}
@@ -2304,6 +2330,7 @@ export function AssetLibraryPanel({
                       className={`asset-cloud-stock-pill${cloudProvider === pill.id ? ' is-active' : ''}`}
                       aria-pressed={cloudProvider === pill.id}
                       onClick={() => {
+                        if (pill.id === cloudProvider) return;
                         invalidateCloudResults();
                         setCloudProvider(pill.id);
                       }}
@@ -2327,6 +2354,9 @@ export function AssetLibraryPanel({
                   Cloud stock supports Images &amp; Video. Switch to All, Images, or Video to
                   search.
                 </p>
+              )}
+              {cloudSearchError && (
+                <p className="asset-cloud-stock-hint" role="alert">{cloudSearchError}</p>
               )}
               {cloudErrors.length > 0 && (
                 <p className="asset-cloud-stock-hint">
@@ -2548,9 +2578,9 @@ export function AssetLibraryPanel({
                   onEnded={() => setAudioPreviewPlaying(false)}
                   onError={() => {
                     clearPreview();
-                    setStatus(
-                      `Could not play ${preview.displayName}. Check the original file and audio format.`,
-                    );
+                    setStatus({
+                      error: `Could not play ${preview.displayName}. Check the original file and audio format.`,
+                    });
                   }}
                 />
               ) : (
@@ -2581,13 +2611,17 @@ export function AssetLibraryPanel({
               </div>
             ) : cloudLoading && cloudItems.length === 0 ? (
               <div className="asset-cloud-stock-empty">
-                <p>Searching cloud stock…</p>
+                <p role="status">Searching cloud stock…</p>
               </div>
             ) : cloudItems.length === 0 ? (
               <div className="asset-cloud-stock-empty">
                 <p>
                   {cloudKind === undefined
                     ? 'Switch to All, Images, or Video to search cloud stock.'
+                    : cloudProvider === 'unsplash' && cloudKind === 'video'
+                      ? 'Unsplash provides images only. Switch to Images or choose another provider.'
+                      : cloudProvider === 'coverr' && cloudKind === 'image'
+                        ? 'Coverr provides videos only. Switch to Video or choose another provider.'
                     : cloudQuery.trim().length > 0
                       ? 'No matching cloud stock assets found.'
                       : 'Enter keywords above to search Pexels, Pixabay, Unsplash, or Coverr.'}
@@ -2632,12 +2666,12 @@ export function AssetLibraryPanel({
                       <span className="asset-card-tick sr-only" aria-hidden="true" />
                       <div className="asset-card-media-wrap">
                         <div className="asset-card-media">
-                          <img
+                          {item.provider === 'coverr' ? <StockThumbnail key={`${item.thumbnailToken}:${item.thumbnailFallbackToken ?? ''}`} src={buildStockPreviewUrl(item.thumbnailToken)} fallbackSrc={item.thumbnailFallbackToken ? buildStockPreviewUrl(item.thumbnailFallbackToken) : undefined} title={item.title} /> : <img
                             src={buildStockPreviewUrl(item.thumbnailToken)}
                             alt={item.title}
                             loading="lazy"
                             draggable={false}
-                          />
+                          />}
                         </div>
                         <span className="asset-stock-provider-pill">{providerLabel}</span>
                         <span className="asset-stock-badge">{badgeText}</span>
@@ -2682,6 +2716,7 @@ export function AssetLibraryPanel({
                         )}
                       </span>
                       <span className="asset-card-meta">{badgeText}</span>
+                      {cloudSavedIds.has(item.id) && <span className="asset-stock-saved" role="status">Saved ✓</span>}
                       <div className="asset-card-actions">
                         <button
                           type="button"
@@ -2777,10 +2812,20 @@ export function AssetLibraryPanel({
               </div>
             )
           )}
+          {cloudOpen && cloudHasMore && (
+            <button
+              type="button"
+              className="button-primary asset-cloud-load-more"
+              disabled={cloudLoading}
+              onClick={() => void runCloudSearch(cloudQuery, cloudProvider, cloudKind, true)}
+            >
+              {cloudLoading ? 'Loading more…' : 'Load more'}
+            </button>
+          )}
           {!cloudOpen &&
             (visible.length === 0 ? (
               <div className="asset-library-empty">
-                {isDesktopHost() && status?.includes('Failed to load media catalog') ? (
+                {isDesktopHost() && typeof status === 'object' && status.catalogFailed ? (
                   // The status line is the shell's note now — do not print it twice.
                   <p>Failed to load media catalog.</p>
                 ) : items.length === 0 ? (
@@ -2808,15 +2853,17 @@ export function AssetLibraryPanel({
                     <label className="asset-card-tick">
                       <input
                         type="checkbox"
-                        checked={allVisibleSelected}
+                        checked={allMatchingSelected}
                         aria-label={
-                          allVisibleSelected ? 'Clear visible selection' : 'Select all visible'
+                          allMatchingSelected
+                            ? 'Clear matching selection'
+                            : 'Select all matching assets'
                         }
                         onChange={() => {
                           setSelectedAssetKeys((current) => {
                             const next = new Set(current);
-                            for (const key of visibleKeys) {
-                              if (allVisibleSelected) next.delete(key);
+                            for (const key of matchingSelectableKeys) {
+                              if (allMatchingSelected) next.delete(key);
                               else next.add(key);
                             }
                             return next;
@@ -2831,8 +2878,20 @@ export function AssetLibraryPanel({
                     <span className="asset-list-header-actions">Actions</span>
                   </div>
                 )}
-                <ul className={`asset-grid asset-grid--${viewMode}`} aria-label="Assets">
-                  {rendered.map((item) => {
+                <VirtualAssetGrid
+                  items={visible}
+                  viewMode={viewMode}
+                  resetKey={JSON.stringify([
+                    projectId,
+                    libraryRoot,
+                    category,
+                    collection,
+                    deferredQuery,
+                    availability,
+                    sort,
+                    importRevealVersion,
+                  ])}
+                  renderItem={(item, index) => {
                     const { asset, derivatives } = item;
                     const itemKey = assetLibraryItemKey(item);
                     const selected = selectedAssetKeys.has(itemKey);
@@ -2849,6 +2908,11 @@ export function AssetLibraryPanel({
                       <li
                         key={itemKey}
                         data-asset-id={asset.id}
+                        data-asset-index={index}
+                        role="listitem"
+                        aria-posinset={index + 1}
+                        aria-setsize={visible.length}
+                        tabIndex={-1}
                         className={`asset-card${selected ? ' is-selected' : ''}`}
                         onPointerDown={(event) => {
                           if (isAdditional) return;
@@ -3024,44 +3088,14 @@ export function AssetLibraryPanel({
                         </div>
                       </li>
                     );
-                  })}
-                </ul>
-                {rendered.length < visible.length && (
-                  <AssetListEnd
-                    onReached={() =>
-                      setRenderLimit((current) =>
-                        Math.min(visible.length, current + ASSET_RENDER_PAGE_SIZE),
-                      )
-                    }
-                  />
-                )}
+                  }}
+                />
               </>
             ))}
         </div>
       </div>
     </PanelShell>
   );
-}
-
-/**
- * An invisible marker after the last card shown. When scrolling brings it into view the next page of cards is
- * drawn, so a long library reads as one list and needs no "Load more" button.
- */
-function AssetListEnd({ onReached }: { readonly onReached: () => void }) {
-  const markerRef = useRef<HTMLDivElement | null>(null);
-  useEffect(() => {
-    const marker = markerRef.current;
-    if (marker === null || typeof IntersectionObserver === 'undefined') return undefined;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) onReached();
-      },
-      { rootMargin: '600px 0px' },
-    );
-    observer.observe(marker);
-    return () => observer.disconnect();
-  }, [onReached]);
-  return <div ref={markerRef} className="asset-list-end" aria-hidden="true" />;
 }
 
 function AssetLocateOriginalButton({

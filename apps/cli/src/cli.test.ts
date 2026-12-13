@@ -53,6 +53,26 @@ describe('JOY Media CLI (@joy-media/cli)', () => {
     }
   });
 
+  it('names the Unsplash Access Key in stock auth help and missing-key guidance', async () => {
+    const output = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      expect(await runCli(['stock', 'auth', 'set', 'unsplash', '--help'])).toBe(0);
+      expect(output.mock.calls.flat().join('\n')).toContain('Unsplash, use the Access Key (Client-ID)');
+
+      expect(await runCli(['stock', 'auth', 'set', 'unsplash'])).not.toBe(0);
+      expect(errors.mock.calls.flat().join('\n')).toContain('Missing Unsplash Access Key (Client-ID).');
+
+      errors.mockClear();
+      expect(await runCli(['stock', 'auth', 'set', 'pexels'])).not.toBe(0);
+      expect(errors.mock.calls.flat().join('\n')).toContain('Missing API key.');
+      expect(errors.mock.calls.flat().join('\n')).not.toContain('Client-ID');
+    } finally {
+      output.mockRestore();
+      errors.mockRestore();
+    }
+  });
+
   it('exposes the versioned read-only operation descriptor as one JSON document', async () => {
     const output = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     try {
@@ -457,7 +477,16 @@ describe('JOY Media CLI (@joy-media/cli)', () => {
     });
 
     it('stages and applies proposed timeline operations with rollback safety', async () => {
-      const project = createDefaultProject('Staged Mutation Test');
+      const project = {
+        ...createDefaultProject('Staged Mutation Test'),
+        assets: {
+          'asset-video-1': {
+            id: 'asset-video-1',
+            kind: 'video' as const,
+            displayName: 'Fixture video',
+          },
+        },
+      };
       const bridge = new CliJoyAgentToolBridge(project, 1);
 
       // Propose insert operation

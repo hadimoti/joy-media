@@ -1,3 +1,4 @@
+import { qualifiedTestRoot } from '../../../../tooling/qa/qualified-test-root.mjs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
@@ -8,7 +9,6 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { createEmptyEditorProject, emptyLookInstancesDocument } from '@joy-media/project-schema';
@@ -92,7 +92,7 @@ it('preserves synthetic variable frame intervals and omits audio from the proxy'
 
 it('generates and rebuilds a proxy from a declared owned synthetic video', async () => {
   const root = mkdtempSync(
-    join(process.platform === 'win32' ? 'C:\\jgp' : tmpdir(), 'joy-proxy-test-'),
+    join(qualifiedTestRoot(), 'joy-proxy-test-'),
   );
   const projectsRoot = join(root, 'projects'),
     scratch = join(root, 'scratch');

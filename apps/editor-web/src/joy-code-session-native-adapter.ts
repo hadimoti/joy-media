@@ -134,12 +134,20 @@ export function createDesktopJoyCodeProjectSessionNativeHost(options: {
     browserProjectId: options.browserProjectId,
     catalogProjectId: options.catalogProjectId,
     async readProject() {
-      const head = await resolveHead();
-      const response = await transport.readProject({
-        schemaVersion: 1,
-        projectId: head.catalogProjectId,
-        expectedProjectRevision: head.projectRevision,
-      });
+      const read = async () => {
+        const head = await resolveHead();
+        const response = await transport.readProject({
+          schemaVersion: 1,
+          projectId: head.catalogProjectId,
+          expectedProjectRevision: head.projectRevision,
+        });
+        return { head, response };
+      };
+      // Autosave can advance the head between inspecting it and reading the session index.
+      let { head, response } = await read();
+      if (isRecord(response) && response.status === 'stale-project') {
+        ({ head, response } = await read());
+      }
       if (
         isRecord(response) &&
         (response.status === 'ready' || response.status === 'missing') &&

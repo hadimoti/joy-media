@@ -100,6 +100,7 @@ export interface PublicStockAssetItem {
   readonly authorUrl?: string;
   readonly sourceUrl?: string;
   readonly thumbnailToken: string;
+  readonly thumbnailFallbackToken?: string;
   readonly previewToken: string;
   readonly width: number;
   readonly height: number;
@@ -110,8 +111,14 @@ export interface PublicStockAssetItem {
 
 export interface StockAssetItem extends PublicStockAssetItem {
   readonly thumbnailUrl: string;
+  readonly thumbnailFallbackUrl?: string;
   readonly previewUrl: string;
   readonly downloadUrl: string;
+  readonly downloadAlternates?: readonly {
+    readonly link: string;
+    readonly width: number;
+    readonly height: number;
+  }[];
   readonly downloadCallbackUrl?: string;
 }
 
@@ -298,6 +305,7 @@ export function toPublicStockAssetItem(
     ...(authorUrl !== undefined ? { authorUrl } : {}),
     ...(sourceUrl !== undefined ? { sourceUrl } : {}),
     thumbnailToken: item.thumbnailToken,
+    ...(item.thumbnailFallbackToken !== undefined ? { thumbnailFallbackToken: item.thumbnailFallbackToken } : {}),
     previewToken: item.previewToken,
     width: item.width,
     height: item.height,
@@ -331,20 +339,30 @@ function registerPreviewToken(
   url: string,
   provider: StockProviderId,
   kind: StockMediaKind,
+  refresh = false,
 ): string {
-  const existing = sessionPreviewUrlToToken.get(url);
-  if (existing !== undefined && sessionPreviewTokens.has(existing)) {
-    return existing;
+  const cacheKey = JSON.stringify([url, provider, kind]);
+  const existing = sessionPreviewUrlToToken.get(cacheKey);
+  if (existing !== undefined) {
+    const binding = sessionPreviewTokens.get(existing);
+    if (binding !== undefined) {
+      // Keep refreshed entries safe from evictions as the rest of the same page is registered.
+      if (refresh) {
+        sessionPreviewTokens.delete(existing);
+        sessionPreviewTokens.set(existing, binding);
+      }
+      return existing;
+    }
   }
   const token = randomUUID();
   sessionPreviewTokens.set(token, { url, provider, kind });
-  sessionPreviewUrlToToken.set(url, token);
+  sessionPreviewUrlToToken.set(cacheKey, token);
   while (sessionPreviewTokens.size > MAX_CACHED_ITEMS * 3) {
     const oldest = sessionPreviewTokens.keys().next().value;
     if (oldest === undefined) break;
     const binding = sessionPreviewTokens.get(oldest);
     sessionPreviewTokens.delete(oldest);
-    if (binding) sessionPreviewUrlToToken.delete(binding.url);
+    if (binding) sessionPreviewUrlToToken.delete(JSON.stringify([binding.url, binding.provider, binding.kind]));
   }
   return token;
 }
@@ -1104,28 +1122,29 @@ export async function fetchStockPreviewByToken(
   if (!binding) {
     throw new Error('Preview token is unknown or expired.');
   }
-  const enforceDns = options.skipDnsCheck !== true && options.fetchImpl === undefined;
   const result = await fetchBoundedStockBytes({
-    url: binding.url,
-    validateUrl: (candidate) => isAllowedStockMediaUrl(candidate, binding.provider),
-    maxBytes: MAX_PREVIEW_BYTES,
-    timeoutMs: options.timeoutMs ?? DEFAULT_PREVIEW_TIMEOUT_MS,
-    ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
-    enforceDns,
-    allowRedirects: true,
-    ...(options.signal !== undefined ? { signal: options.signal } : {}),
-  });
-  if (!result.ok || result.body.length === 0) {
-    throw new Error('Preview media is unavailable.');
-  }
-  const detected = detectMimeFromBuffer(result.body);
-  if (!detected) {
-    throw new Error('Preview response was not a recognized image or video.');
-  }
-  if (!isDeclaredContentTypeExactMatch(result.contentType, detected, binding.kind)) {
-    throw new Error('Preview response content type did not match its media bytes.');
-  }
+      url: binding.url,
+      validateUrl: (candidate) => isAllowedStockMediaUrl(candidate, binding.provider),
+      maxBytes: MAX_PREVIEW_BYTES,
+      timeoutMs: options.timeoutMs ?? DEFAULT_PREVIEW_TIMEOUT_MS,
+      ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
+      enforceDns: options.skipDnsCheck !== true && options.fetchImpl === undefined,
+      allowRedirects: true,
+      ...(options.signal !== undefined ? { signal: options.signal } : {}),
+    });
+    if (!result.ok || result.body.length === 0) throw new Error('Preview media is unavailable.');
+    const detected = detectMimeFromBuffer(result.body);
+    if (!detected) throw new Error('Preview response was not a recognized image or video.');
+    if (!isDeclaredContentTypeExactMatch(result.contentType, detected, binding.kind)) {
+      throw new Error('Preview response content type did not match its media bytes.');
+    }
   return { body: result.body, contentType: detected };
+}
+
+class StockProviderHttpError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
 }
 
 async function fetchProviderJson(
@@ -1150,12 +1169,12 @@ async function fetchProviderJson(
   });
   if (!result.ok) {
     if (result.status === 401 || result.status === 403) {
-      throw new Error('Invalid or unauthorized API key.');
+      throw new StockProviderHttpError(result.status, 'Invalid or unauthorized API key.');
     }
     if (result.status === 429) {
-      throw new Error('Rate limit reached. Try again shortly.');
+      throw new StockProviderHttpError(result.status, 'Rate limit reached. Try again shortly.');
     }
-    throw new Error(`Stock provider returned HTTP ${result.status}.`);
+    throw new StockProviderHttpError(result.status, `Stock provider returned HTTP ${result.status}.`);
   }
   try {
     return JSON.parse(result.body.toString('utf8')) as unknown;
@@ -1174,7 +1193,12 @@ function pickBestPexelsVideoFile(
   preferPreview: boolean,
 ): { readonly link: string; readonly width: number; readonly height: number } | undefined {
   const mp4s = files
-    .filter((f) => typeof f.link === 'string' && (!f.file_type || f.file_type === 'video/mp4'))
+    .filter(
+      (f) =>
+        typeof f.link === 'string' &&
+        isAllowedStockMediaUrl(f.link, 'pexels') &&
+        (!f.file_type || f.file_type === 'video/mp4'),
+    )
     .map((f) => ({
       link: f.link!,
       width: Number(f.width) || 1280,
@@ -1185,7 +1209,9 @@ function pickBestPexelsVideoFile(
     const sorted = [...mp4s].sort((a, b) => a.width - b.width);
     return sorted.find((f) => f.width >= 480) ?? sorted[0];
   }
-  const hd = mp4s.filter((f) => f.width <= 1920).sort((a, b) => b.width - a.width);
+  const hd = mp4s
+    .filter((f) => Math.max(f.width, f.height) <= 1920 && Math.min(f.width, f.height) <= 1080)
+    .sort((a, b) => b.width * b.height - a.width * a.height);
   if (hd.length > 0) return hd[0];
   return [...mp4s].sort((a, b) => a.width - b.width)[0];
 }
@@ -1243,6 +1269,27 @@ function parsePexelsVideo(
     ? (raw.video_files as Array<Record<string, unknown>>)
     : [];
   const best = pickBestPexelsVideoFile(files, false);
+  const alternates = best
+    ? files
+        .map((f) => ({
+          link: String(f.link || ''),
+          width: Number(f.width),
+          height: Number(f.height),
+          fileType: f.file_type,
+        }))
+        .filter(
+          (f) =>
+            (!f.fileType || f.fileType === 'video/mp4') &&
+            isAllowedStockMediaUrl(f.link, 'pexels') &&
+            Number.isFinite(f.width) &&
+            Number.isFinite(f.height) &&
+            f.width > 0 &&
+            f.height > 0 &&
+            f.width * f.height < best.width * best.height,
+        )
+        .sort((a, b) => b.width * b.height - a.width * a.height)
+        .slice(0, 2)
+    : [];
   const preview = pickBestPexelsVideoFile(files, true);
   const thumb = String(raw.image || '');
   const previewUrl = preview?.link || best?.link || '';
@@ -1280,6 +1327,7 @@ function parsePexelsVideo(
     thumbnailUrl: thumb,
     previewUrl,
     downloadUrl: best.link,
+    downloadAlternates: alternates,
     width: best.width,
     height: best.height,
     ...(Number(raw.duration) > 0 ? { durationSec: Number(raw.duration) } : {}),
@@ -1444,7 +1492,11 @@ function parseCoverrVideo(
   const urls = raw.urls as Record<string, unknown> | undefined;
   const downloadUrl = String(urls?.mp4_download || urls?.mp4 || '');
   const previewUrl = String(urls?.mp4_preview || urls?.mp4 || downloadUrl);
-  const thumbnailUrl = String(raw.poster || raw.thumbnail || '');
+  const thumbnail = typeof raw.thumbnail === 'string' ? raw.thumbnail : '';
+  const poster = typeof raw.poster === 'string' ? raw.poster : '';
+  const safeThumbnail = isAllowedStockMediaUrl(thumbnail, 'coverr') ? thumbnail : '';
+  const safePoster = isAllowedStockMediaUrl(poster, 'coverr') ? poster : '';
+  const thumbnailUrl = safePoster || safeThumbnail;
   if (
     !idStr ||
     !downloadUrl ||
@@ -1470,6 +1522,12 @@ function parseCoverrVideo(
         ? `https://coverr.co/videos/${encodeURIComponent(String(idStr))}`
         : 'https://coverr.co',
     thumbnailToken: registerPreviewToken(thumbnailUrl, 'coverr', 'image'),
+    ...(safeThumbnail && safeThumbnail !== thumbnailUrl
+      ? {
+          thumbnailFallbackToken: registerPreviewToken(safeThumbnail, 'coverr', 'image'),
+          thumbnailFallbackUrl: safeThumbnail,
+        }
+      : {}),
     previewToken: registerPreviewToken(previewUrl, 'coverr', 'video'),
     thumbnailUrl,
     previewUrl,
@@ -1494,10 +1552,30 @@ async function searchSingleProvider(
   enforceDns: boolean,
   secrets: readonly string[],
   signal?: AbortSignal,
+  onBatch?: (hasMore: boolean) => void,
 ): Promise<StockAssetItem[]> {
   const q = encodeURIComponent(query);
   const limit = Math.max(1, Math.min(30, perProviderLimit));
   const items: StockAssetItem[] = [];
+  const noteBatch = (json: unknown, raw: unknown[] | undefined, size: number) => {
+    if (onBatch === undefined) return;
+    if (!Array.isArray(raw)) throw new Error('Invalid stock provider search response.');
+    const data = json as {
+      total_results?: number;
+      totalHits?: number;
+      total_pages?: number;
+      pages?: number;
+      next_page?: string;
+    };
+    // Coverr uses zero-based page indices, while our internal page number starts at one.
+    const pages = provider === 'coverr' ? data.pages : data.total_pages;
+    const total = provider === 'pixabay' ? data.totalHits : data.total_results;
+    if (raw.length === 0) onBatch(false);
+    else if (typeof pages === 'number' && Number.isSafeInteger(pages)) onBatch(page < pages);
+    else if (provider === 'pexels' && typeof data.next_page === 'string') onBatch(true);
+    else if (typeof total === 'number' && Number.isSafeInteger(total)) onBatch(page * size < total);
+    else onBatch(raw.length >= size);
+  };
 
   if (provider === 'pexels') {
     const wantImages = kind === 'all' || kind === 'image';
@@ -1516,6 +1594,7 @@ async function searchSingleProvider(
           signal,
         ).then((json) => {
           const photos = (json as { photos?: unknown[] })?.photos;
+          noteBatch(json, photos, half);
           return Array.isArray(photos)
             ? photos
                 .map((p) => parsePexelsPhoto(p as Record<string, unknown>, secrets))
@@ -1536,6 +1615,7 @@ async function searchSingleProvider(
           signal,
         ).then((json) => {
           const videos = (json as { videos?: unknown[] })?.videos;
+          noteBatch(json, videos, half);
           return Array.isArray(videos)
             ? videos
                 .map((v) => parsePexelsVideo(v as Record<string, unknown>, secrets))
@@ -1546,7 +1626,7 @@ async function searchSingleProvider(
     }
     const settled = await Promise.all(tasks);
     for (const batch of settled) items.push(...batch);
-    return items.slice(0, limit);
+    return onBatch === undefined ? items.slice(0, limit) : items;
   }
 
   if (provider === 'pixabay') {
@@ -1566,6 +1646,7 @@ async function searchSingleProvider(
           signal,
         ).then((json) => {
           const hits = (json as { hits?: unknown[] })?.hits;
+          noteBatch(json, hits, half);
           return Array.isArray(hits)
             ? hits
                 .map((h) => parsePixabayPhoto(h as Record<string, unknown>, secrets))
@@ -1586,6 +1667,7 @@ async function searchSingleProvider(
           signal,
         ).then((json) => {
           const hits = (json as { hits?: unknown[] })?.hits;
+          noteBatch(json, hits, half);
           return Array.isArray(hits)
             ? hits
                 .map((h) => parsePixabayVideo(h as Record<string, unknown>, secrets))
@@ -1596,7 +1678,7 @@ async function searchSingleProvider(
     }
     const settled = await Promise.all(tasks);
     for (const batch of settled) items.push(...batch);
-    return items.slice(0, limit);
+    return onBatch === undefined ? items.slice(0, limit) : items;
   }
 
   if (provider === 'unsplash') {
@@ -1611,6 +1693,7 @@ async function searchSingleProvider(
       signal,
     );
     const results = (json as { results?: unknown[] })?.results;
+    noteBatch(json, results, limit);
     return Array.isArray(results)
       ? results
           .map((r) => parseUnsplashPhoto(r as Record<string, unknown>, secrets))
@@ -1629,6 +1712,7 @@ async function searchSingleProvider(
     signal,
   );
   const hits = (json as { hits?: unknown[] })?.hits;
+  noteBatch(json, hits, limit);
   return Array.isArray(hits)
     ? hits
         .map((h) => parseCoverrVideo(h as Record<string, unknown>, secrets))
@@ -1733,6 +1817,224 @@ export async function searchStockAssets(
   const items = interleaveBatches(batches, limit);
   rememberSessionItems(items);
   return { query, kind, page, items, configuredProviders, providerErrors };
+}
+
+interface StockSearchPageParams {
+  readonly query: string;
+  readonly kind?: StockSearchKind;
+  readonly provider?: 'all' | StockProviderId;
+  readonly limit?: number;
+  readonly searchId: string;
+  readonly cursor?: string;
+}
+
+interface StockSearchStream {
+  readonly provider: StockProviderId;
+  readonly kind: StockMediaKind;
+  items: StockAssetItem[];
+  offset: number;
+  nextPage: number | undefined;
+  error?: string;
+}
+
+interface StockSearchSession {
+  readonly id: string;
+  readonly request: string;
+  readonly expiresAt: number;
+  readonly controller: AbortController;
+  readonly streams: StockSearchStream[];
+  readonly seen: Set<string>;
+  turn: number;
+  page: number;
+  cursor?: string;
+  pending: boolean;
+  replay?: { cursor: string; result: StockCursorPage };
+}
+
+type StockCursorPage = StockSearchResult & { readonly nextCursor?: string };
+
+const STOCK_CURSOR_TTL_MS = 10 * 60 * 1000;
+const STOCK_CURSOR_MAX_OWNERS = 16;
+
+// Buffered and replayed pages can outlive their entries in the shared preview token cache.
+// Reissue from the provider parser's validated, private URLs immediately before delivery.
+function refreshStockPageItems(items: readonly StockAssetItem[]): StockAssetItem[] {
+  const refreshed = items.map((item) => ({
+    ...item,
+    thumbnailToken: registerPreviewToken(item.thumbnailUrl, item.provider, 'image', true),
+    previewToken: registerPreviewToken(item.previewUrl, item.provider, item.kind, true),
+    ...(item.thumbnailFallbackUrl === undefined
+      ? {}
+      : {
+          thumbnailFallbackToken: registerPreviewToken(
+            item.thumbnailFallbackUrl, item.provider, 'image', true,
+          ),
+        }),
+  }));
+  rememberSessionItems(refreshed);
+  return refreshed;
+}
+
+/** Desktop-only sessions. CLI and Joy Code continue to use searchStockAssets. */
+export function createStockSearchPager(options: StockFetchOptions = {}, now = Date.now) {
+  const sessions = new Map<string, StockSearchSession>();
+
+  function cancel(owner: string, searchId: string): boolean {
+    const session = sessions.get(owner);
+    if (session?.id !== searchId) return false;
+    session.controller.abort();
+    sessions.delete(owner);
+    return true;
+  }
+
+  async function search(owner: string, params: StockSearchPageParams): Promise<StockCursorPage> {
+    const query = params.query.trim();
+    const kind = params.kind ?? 'all';
+    const provider = params.provider ?? 'all';
+    const limit = Math.max(1, Math.min(48, Math.floor(params.limit ?? 18)));
+    const request = JSON.stringify([query, kind, provider, limit]);
+    const timestamp = now();
+    for (const [key, active] of sessions) {
+      if (active.expiresAt <= timestamp) cancel(key, active.id);
+    }
+
+    let session = sessions.get(owner);
+    if (params.cursor !== undefined) {
+      if (session?.id !== params.searchId || session.request !== request) {
+        throw new Error('Stock search expired. Search again to see more results.');
+      }
+      if (session.replay?.cursor === params.cursor) {
+        const result = session.replay.result;
+        return { ...result, items: refreshStockPageItems(result.items) };
+      }
+      if (session.cursor !== params.cursor) {
+        throw new Error('Stock search expired. Search again to see more results.');
+      }
+      if (session.pending) throw new Error('Stock search is already loading.');
+    } else {
+      if (session !== undefined) cancel(owner, session.id);
+      if (sessions.size >= STOCK_CURSOR_MAX_OWNERS) throw new Error('Too many stock searches.');
+    }
+
+    const keys = new Map<StockProviderId, string>();
+    for (const id of STOCK_PROVIDER_IDS) {
+      const key = resolveStockProviderKey(id, options).key;
+      if (key !== undefined) keys.set(id, key);
+    }
+
+    if (params.cursor === undefined) {
+      const streams = [...keys.keys()]
+        .filter((id) => query && (provider === 'all' || id === provider))
+        .flatMap((id) =>
+          STOCK_PROVIDER_META[id].supports
+            .filter((mediaKind) => kind === 'all' || kind === mediaKind)
+            .map((mediaKind) => ({ provider: id, kind: mediaKind, items: [], offset: 0, nextPage: 1 })),
+        );
+      session = {
+        id: params.searchId, request, expiresAt: timestamp + STOCK_CURSOR_TTL_MS,
+        streams, controller: new AbortController(), seen: new Set(),
+        turn: 0, page: 0, pending: false,
+      };
+      sessions.set(owner, session);
+    }
+    const active = session!;
+    active.pending = true;
+    try {
+      const items: StockAssetItem[] = [];
+      const drain = () => {
+        while (items.length < limit) {
+          let pendingStreams = 0;
+          for (let count = 0; count < active.streams.length && items.length < limit; count++) {
+            const stream = active.streams[active.turn]!;
+            active.turn = (active.turn + 1) % active.streams.length;
+            const item = stream.items[stream.offset];
+            if (item === undefined) continue;
+            stream.offset++;
+            pendingStreams++;
+            if (!active.seen.has(item.id)) {
+              active.seen.add(item.id);
+              items.push(item);
+            }
+          }
+          if (pendingStreams === 0) break;
+        }
+      };
+      drain();
+
+      const signal = active.controller.signal;
+      if (items.length < limit) {
+        const batchSize = Math.max(4, Math.ceil(limit / active.streams.length));
+        const needingBatch = active.streams.filter((stream) => stream.nextPage !== undefined);
+        const secrets = [...keys.values()];
+        await Promise.all(needingBatch.map(async (stream) => {
+          const key = keys.get(stream.provider);
+          const page = stream.nextPage!;
+          if (key === undefined) {
+            stream.nextPage = undefined;
+            stream.error = `No API key configured for ${STOCK_PROVIDER_META[stream.provider].label}.`;
+            return;
+          }
+          try {
+            let hasMore = false;
+            const batch = await searchSingleProvider(
+              stream.provider, key, query, stream.kind, batchSize, page, options.fetchImpl,
+              options.timeoutMs ?? DEFAULT_SEARCH_TIMEOUT_MS,
+              options.skipDnsCheck !== true && options.fetchImpl === undefined, secrets, signal,
+              (value) => { hasMore = value; },
+            );
+            if (signal.aborted) return;
+            stream.items = batch;
+            stream.offset = 0;
+            stream.nextPage = hasMore ? page + 1 : undefined;
+            delete stream.error;
+          } catch (error) {
+            if (signal.aborted) return;
+            stream.error = toSafeStockErrorMessage(error, 'Stock provider request failed.');
+            if (
+              error instanceof StockProviderHttpError &&
+              error.status >= 400 &&
+              error.status < 500 &&
+              ![408, 425, 429].includes(error.status)
+            ) {
+              stream.nextPage = undefined;
+            }
+          }
+        }));
+        signal.throwIfAborted();
+        drain();
+      }
+
+      signal.throwIfAborted();
+      if (active.expiresAt <= now()) {
+        cancel(owner, active.id);
+        throw new Error('Stock search expired. Search again to see more results.');
+      }
+
+      const hasMore = active.streams.some(
+        (stream) => stream.offset < stream.items.length || stream.nextPage !== undefined,
+      );
+      const nextCursor = hasMore ? randomUUID() : undefined;
+      const errors = new Map<StockProviderId, string>();
+      for (const stream of active.streams) {
+        if (stream.error !== undefined) errors.set(stream.provider, stream.error);
+      }
+      const result: StockCursorPage = {
+        query, kind, page: ++active.page,
+        items: refreshStockPageItems(items), configuredProviders: [...keys.keys()],
+        providerErrors: [...errors].map(([provider, message]) => ({ provider, message })),
+        ...(nextCursor === undefined ? {} : { nextCursor }),
+      };
+      if (nextCursor === undefined) delete active.cursor;
+      else active.cursor = nextCursor;
+      if (params.cursor !== undefined) active.replay = { cursor: params.cursor, result };
+      else if (nextCursor === undefined) sessions.delete(owner);
+      return result;
+    } finally {
+      active.pending = false;
+    }
+  }
+
+  return { search, cancel };
 }
 
 export async function testStockProviderKey(
@@ -2062,6 +2364,7 @@ function isInternalCatalogEntry(entry: CatalogAssetRecord): boolean {
 async function upsertLibraryCatalogLocked(
   libraryDir: string,
   entry: CatalogAssetRecord,
+  data: Buffer,
   signal: AbortSignal | undefined,
 ): Promise<boolean> {
   const catalogPath = join(libraryDir, 'catalog.json');
@@ -2108,6 +2411,9 @@ async function upsertLibraryCatalogLocked(
       video: catalog.assets.filter((a) => a.kind === 'video').length,
       audio: catalog.assets.filter((a) => a.kind === 'audio').length,
     };
+    // Saving and catalog publication run synchronously under the same lock after
+    // the cancellation check, so a queued canceled import cannot leave a blob.
+    saveVerifiedStockOriginal(libraryDir, entry.relativePath, data, entry.sha256);
     writeStockFileAtomically(catalogPath, `${JSON.stringify(catalog, null, 2)}\n`);
     return alreadyInLibrary;
   });
@@ -2165,16 +2471,36 @@ export async function downloadStockAssetToLibrary(
     }
   }
 
-  const downloadRes = await fetchBoundedStockBytes({
-    url: item.downloadUrl,
-    validateUrl: (candidate) => isAllowedStockMediaUrl(candidate, item.provider),
-    maxBytes: MAX_DOWNLOAD_BYTES,
-    timeoutMs,
-    ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
-    enforceDns,
-    allowRedirects: true,
-    ...(options.signal !== undefined ? { signal: options.signal } : {}),
-  });
+  let selected = { link: item.downloadUrl, width: item.width, height: item.height };
+  let downloadRes: Awaited<ReturnType<typeof fetchBoundedStockBytes>> | undefined;
+  const candidates = [
+    selected,
+    ...(item.provider === 'pexels' && item.kind === 'video' ? (item.downloadAlternates ?? []) : []),
+  ].slice(0, 3);
+  for (const candidate of candidates) {
+    try {
+      downloadRes = await fetchBoundedStockBytes({
+        url: candidate.link,
+        validateUrl: (candidate) => isAllowedStockMediaUrl(candidate, item.provider),
+        maxBytes: MAX_DOWNLOAD_BYTES,
+        timeoutMs,
+        ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
+        enforceDns,
+        allowRedirects: true,
+        ...(options.signal !== undefined ? { signal: options.signal } : {}),
+      });
+      selected = candidate;
+      break;
+    } catch (error) {
+      if (
+        !(error instanceof Error) ||
+        error.message !== 'Stock response exceeded maximum allowed size.' ||
+        candidate === candidates[candidates.length - 1]
+      )
+        throw error;
+    }
+  }
+  if (!downloadRes) throw new Error('Stock response exceeded maximum allowed size.');
   if (options.signal?.aborted) {
     throw new Error('Stock request was canceled.');
   }
@@ -2199,7 +2525,7 @@ export async function downloadStockAssetToLibrary(
   const subDir = item.kind === 'image' ? 'images' : 'video';
   const relativePath = `${subDir}/${assetId}`;
   const libraryDir = resolve(input.libraryDirectory || defaultAssetLibraryDir());
-  const absolutePath = saveVerifiedStockOriginal(libraryDir, relativePath, data, sha256);
+  const absolutePath = join(libraryDir, relativePath);
 
   const durationUs =
     item.kind === 'video' && item.durationSec !== undefined && item.durationSec > 0
@@ -2215,8 +2541,8 @@ export async function downloadStockAssetToLibrary(
     sha256,
     bytes: data.length,
     descriptor: {
-      width: item.width,
-      height: item.height,
+      width: selected.width,
+      height: selected.height,
       mimeType: detectedMime,
       ...(durationUs !== undefined ? { durationUs } : {}),
     },
@@ -2236,6 +2562,7 @@ export async function downloadStockAssetToLibrary(
   const alreadyInLibrary = await upsertLibraryCatalogLocked(
     libraryDir,
     catalogEntry,
+    data,
     options.signal,
   ).catch((error: unknown) => {
     throw new Error(toSafeStockErrorMessage(error, STOCK_LIBRARY_STORAGE_ERROR));
@@ -2252,8 +2579,8 @@ export async function downloadStockAssetToLibrary(
     mimeType: detectedMime,
     relativePath,
     absolutePath,
-    width: item.width,
-    height: item.height,
+    width: selected.width,
+    height: selected.height,
     ...(durationUs !== undefined ? { durationUs } : {}),
     alreadyInLibrary,
     ...(attributionTracked !== undefined ? { attributionTracked } : {}),

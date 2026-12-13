@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
 import { buildReferenceSpikeProject } from '@joy-media/test-fixtures';
 import { EditorSession } from './editor-session.js';
-import { DUAL_LENS_FLAG_KEY } from '@joy-media/project-schema';
+import { buildRenderFrameIR, isBoundObjectActive } from '@joy-media/visual-object-renderer';
+import { readClipObjectMap, readClipMediaKindMap } from './sticker-bindings.js';
+import { createEmptyEditorProject, DUAL_LENS_FLAG_KEY } from '@joy-media/project-schema';
 import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
 import {
   compileJoyCodeCompoundDraft,
@@ -359,6 +361,138 @@ describe('Joy Code compound runner', () => {
     });
     expect(session.historyEntries).toHaveLength(historyBefore + 1);
   });
+
+  it.each([true, false])(
+    'binds and fits inserted images through staging, playback, reopen and undo (stock %s)',
+    (stock) => {
+      const { timeline, visual } = createEmptyEditorProject({
+        projectId: 'three-clips',
+        title: 'Synthetic',
+        now: '2026-01-01T00:00:00.000Z',
+        width: 160,
+        height: 90,
+        fps: 30,
+      });
+      const photo = {
+        id: 'portrait',
+        kind: 'image' as const,
+        displayName: 'Portrait',
+        descriptor: { mimeType: 'image/jpeg', width: 20, height: 30 },
+        sha256: 'a'.repeat(64),
+        bytes: 512,
+      };
+      const video = {
+        id: 'street',
+        kind: 'video' as const,
+        displayName: 'Street',
+        descriptor: { mimeType: 'video/mp4', width: 160, height: 90, durationUs: 5000000 },
+      };
+      const initial = {
+        ...visual,
+        assets: { street: video, ...(stock ? {} : { portrait: photo }) },
+      };
+      const durable = storage();
+      const session = new EditorSession(durable, timeline, initial);
+      const before = { timeline: session.timelineProject, visual: session.visualProject };
+      const input = {
+        planId: 'stock-picture',
+        baseRevision: session.projectRevisionId,
+        timeline: before.timeline,
+        visualProject: before.visual,
+        ...(stock ? { stockAssets: new Map([[photo.id, { record: photo }]]) } : {}),
+        operations: [video, video, photo, photo].map((asset, i) => ({
+          id: 'place-' + i,
+          kind: 'timeline.insertExistingAsset' as const,
+          dependsOn: [],
+          compositionId: 'root',
+          targetTrackId: 'track-0',
+          assetId: asset.id,
+          startUs: (5 + i * 3) * 1000000,
+          durationUs: 3000000,
+        })),
+      };
+      const draft = compileJoyCodeCompoundDraft(input);
+      if (!draft.ok) throw Error(draft.error.code);
+      const authority = authorityFor(session);
+      const approved = prepareApproved(draft, authority);
+      const runner = new JoyCodeCompoundRunner();
+      const staged = runner.stage(
+        session,
+        approved.store,
+        approved.approval,
+        authority,
+        'native-before',
+      );
+      if (staged.kind !== 'staged') throw Error('expected staged document');
+      expect(session.timelineProject).toEqual(before.timeline);
+      expect(session.visualProject).toEqual(before.visual);
+      const verify = (bundle: Pick<ProjectDocumentBundle, 'timeline' | 'visual'>) => {
+        const { timeline, visual } = bundle;
+        const clips = timeline.compositions.root!.tracks[0]!.clips;
+        expect(clips.map((clip) => clip.startUs)).toEqual([5000000, 8000000, 11000000, 14000000]);
+        const first = 'media-controller-' + clips[2]!.id;
+        const second = 'media-controller-' + clips[3]!.id;
+        const frameAt = (time: number) =>
+          buildRenderFrameIR(
+            'root',
+            time,
+            160,
+            90,
+            Object.values(visual.visualObjects)
+              .filter((o) => isBoundObjectActive(visual, o.id, time, new Set(), timeline))
+              .map((object) => ({ object, transform: object.transform })),
+            { imageSizesByObjectId: { [first]: photo.descriptor, [second]: photo.descriptor } },
+          ).nodes;
+        expect(frameAt(12000000)).toMatchObject([
+          { id: first, kind: 'video-frame', width: 20, height: 30 },
+        ]);
+        expect(frameAt(10999999)).toEqual([]);
+        expect(frameAt(14000000)).toMatchObject([{ id: second, kind: 'video-frame' }]);
+        expect(frameAt(17000000)).toEqual([]);
+        expect(visual.assets.portrait).toEqual(photo);
+        expect(visual.visualObjects[first]).toMatchObject({
+          kind: 'image',
+          assetId: photo.id,
+          transform: { x: 50, y: 0, scaleX: 3, scaleY: 3 },
+        });
+        expect(readClipObjectMap(visual)[clips[2]!.id]).toBe(first);
+        expect(readClipMediaKindMap(visual)[clips[2]!.id]).toBe('image');
+        expect(visual.universalTimeline?.items.filter((i) => i.id === clips[2]!.id)).toMatchObject([
+          {
+            elementKind: 'image',
+            source: { kind: 'object', id: first },
+            compositionId: 'root',
+            trackId: 'track-0',
+            startUs: 11000000,
+            durationUs: 3000000,
+          },
+        ]);
+        expect(visual.universalTimeline?.items.find((i) => i.id === clips[0]!.id)).toMatchObject({
+          elementKind: 'video',
+          source: { kind: 'asset', id: video.id },
+        });
+      };
+      verify(staged.change.bundle);
+      expect(runner.apply(session, approved.store, approved.approval, authority).applied).toBe(
+        true,
+      );
+      expect(session.visualProject).toEqual(staged.change.bundle.visual);
+      const restored = new EditorSession(durable, timeline, initial);
+      verify({ timeline: restored.timelineProject, visual: restored.visualProject });
+      session.undo();
+      expect(session.timelineProject).toEqual(before.timeline);
+      expect(session.visualProject).toEqual(before.visual);
+      const objects = draft.document.visualObjects;
+      const collision = compileJoyCodeCompoundDraft({
+        ...input,
+        visualProject: { ...before.visual, visualObjects: objects },
+      });
+      expect(collision).toMatchObject({
+        ok: false,
+        error: { code: 'JOY_CODE_COMPOUND_TIMELINE_REJECTED' },
+      });
+    },
+  );
 
   it('applies a trusted audio asset on its audio lane, preserves replay safety after reload, and undoes atomically', () => {
     const durableStorage = storage();

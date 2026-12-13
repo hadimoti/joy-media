@@ -187,53 +187,7 @@ export class SqliteJoyCodeSessionStore {
     this.db.exec('PRAGMA busy_timeout = 5000');
     if (this.ownsDatabase) this.db.exec('PRAGMA journal_mode = WAL');
     this.db.exec('PRAGMA foreign_keys = ON');
-    this.db.exec(
-      `CREATE TABLE IF NOT EXISTS joy_code_session_records (
-         project_id TEXT NOT NULL,
-         session_id TEXT NOT NULL,
-         schema_version INTEGER NOT NULL,
-         revision TEXT NOT NULL,
-         payload TEXT NOT NULL,
-         payload_sha256 TEXT NOT NULL,
-         PRIMARY KEY (project_id, session_id)
-       )`,
-    );
-    this.db.exec(
-      `CREATE TABLE IF NOT EXISTS joy_code_session_receipts (
-         project_id TEXT NOT NULL,
-         session_id TEXT NOT NULL,
-         operation_id_sha256 TEXT NOT NULL,
-         schema_version INTEGER NOT NULL,
-         request_sha256 TEXT NOT NULL,
-         committed_revision TEXT NOT NULL,
-         PRIMARY KEY (project_id, session_id, operation_id_sha256)
-       )`,
-    );
-    this.db.exec(
-      'CREATE INDEX IF NOT EXISTS joy_code_session_receipts_project ON joy_code_session_receipts(project_id)',
-    );
-    this.db.exec(
-      `CREATE TABLE IF NOT EXISTS joy_code_session_project_records (
-         project_id TEXT PRIMARY KEY NOT NULL,
-         schema_version INTEGER NOT NULL,
-         revision TEXT NOT NULL,
-         payload TEXT NOT NULL,
-         payload_sha256 TEXT NOT NULL
-       )`,
-    );
-    this.db.exec(
-      `CREATE TABLE IF NOT EXISTS joy_code_session_project_receipts (
-         project_id TEXT NOT NULL,
-         operation_id_sha256 TEXT NOT NULL,
-         schema_version INTEGER NOT NULL,
-         request_sha256 TEXT NOT NULL,
-         committed_revision TEXT NOT NULL,
-         PRIMARY KEY (project_id, operation_id_sha256)
-       )`,
-    );
-    this.db.exec(
-      'CREATE INDEX IF NOT EXISTS joy_code_session_project_receipts_project ON joy_code_session_project_receipts(project_id)',
-    );
+    ensureSessionMigrationTables(this.db);
     this.db.exec(
       `CREATE TABLE IF NOT EXISTS joy_code_session_project_quarantine (
          project_id TEXT NOT NULL,
@@ -1270,4 +1224,162 @@ function sha256(value: string): string {
 
 function isSha256(value: unknown): value is string {
   return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+}
+
+// Only portable validated records and their replay receipts belong in a
+// migrated project. Raw repair quarantine and agent slots stay in the backup.
+export const SESSION_MIGRATION_TABLES = [
+  'joy_code_session_records',
+  'joy_code_session_receipts',
+  'joy_code_session_project_records',
+  'joy_code_session_project_receipts',
+] as const;
+
+export function ensureSessionMigrationTables(db: DatabaseSync): void {
+  db.exec(
+    `CREATE TABLE IF NOT EXISTS joy_code_session_records (
+         project_id TEXT NOT NULL,
+         session_id TEXT NOT NULL,
+         schema_version INTEGER NOT NULL,
+         revision TEXT NOT NULL,
+         payload TEXT NOT NULL,
+         payload_sha256 TEXT NOT NULL,
+         PRIMARY KEY (project_id, session_id)
+       )`,
+  );
+  db.exec(
+    `CREATE TABLE IF NOT EXISTS joy_code_session_receipts (
+         project_id TEXT NOT NULL,
+         session_id TEXT NOT NULL,
+         operation_id_sha256 TEXT NOT NULL,
+         schema_version INTEGER NOT NULL,
+         request_sha256 TEXT NOT NULL,
+         committed_revision TEXT NOT NULL,
+         PRIMARY KEY (project_id, session_id, operation_id_sha256)
+       )`,
+  );
+  db.exec(
+    'CREATE INDEX IF NOT EXISTS joy_code_session_receipts_project ON joy_code_session_receipts(project_id)',
+  );
+  db.exec(
+    `CREATE TABLE IF NOT EXISTS joy_code_session_project_records (
+         project_id TEXT PRIMARY KEY NOT NULL,
+         schema_version INTEGER NOT NULL,
+         revision TEXT NOT NULL,
+         payload TEXT NOT NULL,
+         payload_sha256 TEXT NOT NULL
+       )`,
+  );
+  db.exec(
+    `CREATE TABLE IF NOT EXISTS joy_code_session_project_receipts (
+         project_id TEXT NOT NULL,
+         operation_id_sha256 TEXT NOT NULL,
+         schema_version INTEGER NOT NULL,
+         request_sha256 TEXT NOT NULL,
+         committed_revision TEXT NOT NULL,
+         PRIMARY KEY (project_id, operation_id_sha256)
+       )`,
+  );
+  db.exec(
+    'CREATE INDEX IF NOT EXISTS joy_code_session_project_receipts_project ON joy_code_session_project_receipts(project_id)',
+  );
+}
+
+export function readMigrationSessions(db: DatabaseSync, projectId: string, folder = false) {
+  const fail = (): never => {
+    throw new Error('JOY_CODE_SESSION_MIGRATION_UNVERIFIED');
+  };
+  return SESSION_MIGRATION_TABLES.map((table) => {
+    const legacy = !table.startsWith('joy_code_session_project_');
+    const receipt = table.endsWith('_receipts');
+    const limit = receipt
+      ? JOY_CODE_SESSION_MAX_RECEIPTS_PER_PROJECT
+      : legacy
+        ? JOY_CODE_SESSION_MAX_SESSIONS_PER_PROJECT
+        : 1;
+    const columns = [
+      'project_id',
+      ...(legacy ? ['session_id'] : []),
+      ...(receipt
+        ? ['operation_id_sha256', 'schema_version', 'request_sha256', 'committed_revision']
+        : ['schema_version', 'revision', 'payload', 'payload_sha256']),
+    ];
+    const rows: Record<string, string | number>[] = [];
+    const schema = db
+      .prepare('SELECT type FROM sqlite_schema WHERE name=? COLLATE NOCASE')
+      .get(table);
+    if (!schema) return { table, columns, rows };
+    if (
+      schema.type !== 'table' ||
+      db
+        .prepare(`PRAGMA table_xinfo(${table})`)
+        .all()
+        .map((row) => row.name)
+        .join(',') !== columns.join(',')
+    )
+      fail();
+    // Bound SQLite values before crossing into JS. Refuse extra project rows
+    // in the destination even when the expected project has no sessions.
+    if (
+      folder &&
+      db.prepare(`SELECT 1 FROM ${table} WHERE project_id IS NOT ? LIMIT 1`).get(projectId)
+    )
+      fail();
+    const guards = columns.map((column) =>
+      column === 'schema_version'
+        ? "typeof(schema_version)='integer' AND schema_version=1"
+        : `typeof(${column})='text' AND length(CAST(${column} AS BLOB)) <= ${column === 'payload' ? JOY_CODE_SESSION_MAX_PAYLOAD_BYTES : 256} AND instr(${column},char(0))=0`,
+    );
+    if (
+      db
+        .prepare(
+          `SELECT 1 FROM ${table} WHERE project_id=? AND NOT (${guards.join(' AND ')}) LIMIT 1`,
+        )
+        .get(projectId)
+    )
+      fail();
+    const result = db
+      .prepare(
+        `SELECT ${columns.join(',')}${receipt ? '' : ', CAST(payload AS BLOB) AS payload_bytes'} FROM ${table} WHERE project_id=? ORDER BY rowid LIMIT ?`,
+      )
+      .all(projectId, limit + 1);
+    if (result.length > limit) fail();
+    for (const row of result) {
+      if (
+        row.project_id !== projectId ||
+        (legacy && (typeof row.session_id !== 'string' || !isRevision(row.session_id)))
+      )
+        fail();
+      if (receipt) {
+        if (
+          !isSha256(row.operation_id_sha256) ||
+          !isSha256(row.request_sha256) ||
+          !isRevision(row.committed_revision)
+        )
+          fail();
+      } else {
+        if (
+          !isRevision(row.revision) ||
+          typeof row.payload !== 'string' ||
+          !(row.payload_bytes instanceof Uint8Array) ||
+          !isSha256(row.payload_sha256) ||
+          !isValidUtf8Payload(row.payload, row.payload_bytes, row.payload_sha256)
+        )
+          fail();
+        try {
+          const contract: unknown = JSON.parse(String(row.payload));
+          if (
+            !isJoyCodeProjectSessionContract(contract, projectId) ||
+            (legacy && !contract.sessions.some((session) => session.id === row.session_id))
+          )
+            fail();
+        } catch {
+          fail();
+        }
+      }
+      delete row.payload_bytes;
+      rows.push(row as Record<string, string | number>);
+    }
+    return { table, columns, rows };
+  });
 }

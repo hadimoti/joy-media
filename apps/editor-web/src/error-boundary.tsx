@@ -1,10 +1,13 @@
 import { Component } from 'react';
 import type { ErrorInfo, ReactNode } from 'react';
+import { EditorStatusPage } from './EditorStatusPage.js';
+import './EditorStatusPage.css';
+
 interface State {
-  readonly error?: Error;
+  readonly error: Error | undefined;
 }
 export class EditorErrorBoundary extends Component<{ readonly children: ReactNode }, State> {
-  override state: State = {};
+  override state: State = { error: undefined };
   static getDerivedStateFromError(error: Error): State {
     return { error };
   }
@@ -13,13 +16,20 @@ export class EditorErrorBoundary extends Component<{ readonly children: ReactNod
     return this.state.error === undefined ? (
       this.props.children
     ) : (
-      <main role="alert">
-        <h1>Editor recovered safely</h1>
-        <p>
-          The editor hit an error. Technical details: <bdi>{this.state.error.message}</bdi>
-        </p>
-        <button onClick={() => this.setState({})}>Try again</button>
-      </main>
+      <EditorStatusPage
+        title="Editor recovered safely"
+        description="The editor hit an error."
+        tone="error"
+        details={
+          <details className="editor-status-details">
+            <summary>Technical details</summary>
+            <p>
+              <bdi>{this.state.error.message}</bdi>
+            </p>
+          </details>
+        }
+        action={{ label: 'Try again', onClick: () => this.setState({ error: undefined }) }}
+      />
     );
   }
 }

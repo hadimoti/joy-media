@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  ASSET_RENDER_PAGE_SIZE,
   assetCollectionId,
   assetCollectionsForCategory,
   assetLibraryItemKey,
@@ -61,8 +60,8 @@ describe('includeOwnedAsset', () => {
     }
   });
 
-  it('reveals an actionable import on the first page despite earlier alphabetical pages', () => {
-    const earlier = Array.from({ length: ASSET_RENDER_PAGE_SIZE + 1 }, (_, index) => ({
+  it('puts a new import first when revealing it from an alphabetically sorted library', () => {
+    const earlier = Array.from({ length: 121 }, (_, index) => ({
       asset: {
         ...imported,
         id: `earlier-${index}`,
@@ -74,7 +73,7 @@ describe('includeOwnedAsset', () => {
     const included = includeOwnedAsset(earlier, new Set(earlier.map(({ asset }) => asset.id)), {
       ...imported,
       displayName: 'Z imported.mp4',
-      createdAt: ASSET_RENDER_PAGE_SIZE + 2,
+      createdAt: 122,
     });
     const reveal = importedAssetRevealState(imported);
     const rendered = filterAssetLibrary(
@@ -84,7 +83,7 @@ describe('includeOwnedAsset', () => {
       reveal.query,
       reveal.availability,
       reveal.sort,
-    ).slice(0, reveal.renderLimit);
+    );
 
     expect(reveal).toEqual({
       assetSource: 'user',
@@ -93,7 +92,6 @@ describe('includeOwnedAsset', () => {
       query: '',
       availability: 'all',
       sort: 'recent',
-      renderLimit: ASSET_RENDER_PAGE_SIZE,
     });
     expect(included.ownedAssetIds.has(imported.id)).toBe(true);
     expect(rendered[0]?.asset.id).toBe(imported.id);

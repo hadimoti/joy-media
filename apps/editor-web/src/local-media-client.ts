@@ -1278,6 +1278,23 @@ export class BrowserControlPlaneClient {
     throw notAvailable('Retrying a job');
   }
 
+  getNativeExportJobId(projectId: string, jobId: string): string {
+    return trackedJob(projectId, jobId).desktopJobId;
+  }
+
+  async saveNativeExport(
+    source: { readonly jobId: string; readonly cacheAssetId?: string },
+    filename: string,
+    sha256: string,
+  ): Promise<'saved' | 'cancelled'> {
+    const result = await call<{ readonly kind: 'saved' | 'cancelled' }>(
+      this.bridge,
+      'desktop.media.render.save-verified',
+      { ...source, filename, sha256 },
+    );
+    return result.kind;
+  }
+
   async derivativeBytes(
     projectId: string,
     _assetId: string,

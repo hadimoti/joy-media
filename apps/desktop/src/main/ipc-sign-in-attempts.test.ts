@@ -94,6 +94,41 @@ function registry() {
   });
 }
 
+it('uses only the host-selected ChatGPT launcher and keeps its attempt cancellable', async () => {
+  const attempts = registry();
+  let delivered = false;
+  const fallback = vi.fn();
+  const handlers = harness(
+    async (_p, _c, call) => {
+      await call?.openExternal?.('synthetic-marker');
+      return await new Promise<never>((_, reject) => {
+        call?.signal?.addEventListener('abort', () => reject(new Error('cancelled')), {
+          once: true,
+        });
+      });
+    },
+    attempts,
+    undefined,
+    fallback,
+  );
+  const request = handlers['desktop.provider-profile.sign-in'](
+    { provider: 'chatgpt' },
+    {
+      openChatGptInChrome: async (value) => {
+        delivered = value === 'synthetic-marker';
+      },
+    },
+  );
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(delivered).toBe(true);
+  expect(fallback).not.toHaveBeenCalled();
+  expect(attempts.running('chatgpt')?.pageOpen).toBe(true);
+  expect(attempts.cancel('chatgpt')).toBe(true);
+  expect((await request).ok).toBe(false);
+  expect(attempts.running('chatgpt')).toBeUndefined();
+});
+
 function jsonResponse(body: unknown): Response {
   return new Response(JSON.stringify(body), {
     status: 200,

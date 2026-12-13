@@ -36,6 +36,9 @@ export interface DroppedFileInput {
 }
 
 export interface DroppedMediaTicket extends OpaqueFileRef {
+  /** Independent of the secret one-use ticket, safe for a staged project record. */
+  readonly folderAssetId?: string;
+  readonly expiresAt?: number;
   readonly mediaKind: 'video' | 'audio' | 'image';
   readonly mimeType: string;
   readonly sourceIndex: number;
@@ -100,6 +103,7 @@ export interface DroppedMediaImportService {
     binding: AssetLibraryRootBinding,
     id: string,
     projectId: string,
+    forProposal?: boolean,
   ): Promise<DroppedMediaTicket>;
   importTicket(
     ticketId: string,
@@ -441,6 +445,7 @@ export function createDroppedMediaImportService(
       readonly mimeType: string;
       readonly librarySource?: Awaited<ReturnType<typeof resolveLibraryFolderSource>>;
       readonly libraryProjectId?: string;
+      readonly folderAssetId?: string;
     }
   >();
   const assetQueues = new Map<string, Promise<void>>();
@@ -470,6 +475,7 @@ export function createDroppedMediaImportService(
       mimeType: ticket.mimeType,
       ...(librarySource === undefined ? {} : { librarySource }),
       ...(libraryProjectId === undefined ? {} : { libraryProjectId }),
+      ...(ticket.folderAssetId === undefined ? {} : { folderAssetId: ticket.folderAssetId }),
     });
   };
   const reportProgress = (progress: DroppedMediaProgress): void => {
@@ -569,7 +575,7 @@ export function createDroppedMediaImportService(
   };
 
   return {
-    async prepareLibraryFolderSource(binding, id, projectId) {
+    async prepareLibraryFolderSource(binding, id, projectId, forProposal = false) {
       const generation = folderGeneration;
       const projectGeneration = projectGenerations.get(projectId) ?? 0;
       const source = await resolveLibraryFolderSource(binding, id);
@@ -582,6 +588,10 @@ export function createDroppedMediaImportService(
       const ticket: DroppedMediaTicket = {
         kind: 'local-file',
         id: `library-${randomBytes(16).toString('hex')}`,
+        folderAssetId: forProposal
+          ? 'folder-import-570caa11' + randomBytes(12).toString('hex')
+          : 'folder-import-' + randomBytes(16).toString('hex'),
+        expiresAt: Date.now() + DROPPED_TICKET_TTL_MS,
         displayName: source.displayName,
         mediaKind: source.kind,
         mimeType: source.mimeType,
@@ -899,7 +909,7 @@ export function createDroppedMediaImportService(
               !(await pending.librarySource.valid()))
           )
             return { ok: false, error: 'Library original changed' };
-          const id = 'folder-import-' + randomBytes(16).toString('hex');
+          const id = pending.folderAssetId ?? 'folder-import-' + randomBytes(16).toString('hex');
           const descriptor = safeDescriptor(mimeType, rawDescriptor);
           const obj = (value: unknown): value is Record<string, unknown> =>
             typeof value === 'object' && value !== null && !Array.isArray(value);

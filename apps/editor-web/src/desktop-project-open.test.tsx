@@ -30,6 +30,8 @@ import {
   VISUAL_OBJECT_PROJECT_LOG_KEY,
 } from './editor-session.js';
 import { readCompleteEditorSessionBundle } from './editor-session-hydration.js';
+import { assertSavedProjectExportCurrent, awaitExportSave } from './export-saved-project-guard.js';
+import * as folderMedia from './folder-media-preview.js';
 import { audioStateFromProject, prepareTimelinePresentation } from './timeline-presentation.js';
 import {
   getCatalogProject,
@@ -2930,6 +2932,121 @@ describe('Desktop project open adoption', () => {
     expect(native.save).not.toHaveBeenCalled();
     expect(status?.notice).toContain('newer saved revision');
     expect(status?.beginApprovedWrite()).toBeUndefined();
+  });
+
+  it.each([false, true])(
+    'confirms the just-edited draft before the export guard runs (autosave already requested: %s)',
+    async (autosaveRequested) => {
+      const fixture = await mountRevisionObservation();
+      const save = fixture.getStatus();
+      const inspect = vi
+        .spyOn(folderMedia, 'inspectFolderMediaImport')
+        .mockImplementation(async () => {
+          const head = fixture.getHead();
+          return head.kind === 'found'
+            ? { kind: 'ready', revision: head.revision }
+            : { kind: 'unavailable' };
+        });
+      const commit = fixture.saveDetailed.getMockImplementation()!;
+      let finishSave!: () => void;
+      const savePending = new Promise<void>((resolve) => {
+        finishSave = resolve;
+      });
+      fixture.saveDetailed.mockImplementationOnce(async (...args) => {
+        await savePending;
+        return commit(...args);
+      });
+      const signal = new AbortController().signal;
+      const readDraft = () => readCompleteEditorSessionBundle(fixture.session);
+      const guard = (revision: string | undefined) =>
+        assertSavedProjectExportCurrent({
+          projectId: entry.id,
+          revision,
+          signal,
+          isSessionCurrent: () => true,
+          matchesSavedDraft: (revision) => save.matchesSavedDraft!(revision, readDraft),
+          assertOriginalsCurrent: async () => undefined,
+        });
+
+      await act(async () => {
+        fixture.session.replaceVisualProject({
+          ...fixture.session.visualProject,
+          title: 'Edited just before export',
+        });
+        if (autosaveRequested) save.requestSave();
+        await expect(guard(save.confirmedRevision)).rejects.toThrow('confirmed saved revision');
+        const flush = save.flushSave();
+        expect(inspect).not.toHaveBeenCalled();
+        finishSave();
+        const revision = await flush;
+        expect(revision).toBe('rev-saved');
+        expect(save.readConfirmedRevision()).toBe(revision);
+        await expect(guard(revision)).resolves.toBeUndefined();
+      });
+      expect(fixture.saveDetailed).toHaveBeenCalledOnce();
+      expect(fixture.getHead()).toMatchObject({
+        bundle: { visual: { title: 'Edited just before export' } },
+      });
+    },
+  );
+
+  it('cancels the export while a native save is pending and still commits the edit', async () => {
+    const fixture = await mountRevisionObservation();
+    const save = fixture.getStatus();
+    const controller = new AbortController();
+    const launchRender = vi.fn();
+    const commit = fixture.saveDetailed.getMockImplementation()!;
+    let finishSave!: () => void;
+    let onSaveStarted!: () => void;
+    const savePending = new Promise<void>((resolve) => {
+      finishSave = resolve;
+    });
+    const saveStarted = new Promise<void>((resolve) => {
+      onSaveStarted = resolve;
+    });
+    fixture.saveDetailed.mockImplementationOnce(async (...args) => {
+      onSaveStarted();
+      await savePending;
+      return commit(...args);
+    });
+
+    await act(async () => {
+      fixture.session.replaceVisualProject({
+        ...fixture.session.visualProject,
+        title: 'Edited while export is pending',
+      });
+      const exportResult = awaitExportSave(save.flushSave, controller.signal).then(launchRender);
+      await saveStarted;
+      controller.abort();
+      finishSave();
+      await expect(exportResult).rejects.toMatchObject({ name: 'AbortError' });
+    });
+    expect(launchRender).not.toHaveBeenCalled();
+    expect(fixture.getHead()).toMatchObject({
+      revision: 'rev-saved',
+      bundle: { visual: { title: 'Edited while export is pending' } },
+    });
+  });
+
+  it('does not release an export against a draft whose save loses the native head', async () => {
+    const fixture = await mountRevisionObservation();
+    const save = fixture.getStatus();
+    await act(async () => {
+      fixture.session.replaceVisualProject({
+        ...fixture.session.visualProject,
+        title: 'Local edit',
+      });
+      fixture.setHead({
+        kind: 'found',
+        projectId: entry.id,
+        revision: 'rev-external',
+        bundle: nativeBundle,
+      });
+      await expect(save.flushSave()).resolves.toBeUndefined();
+    });
+    expect(fixture.getStatus().notice).toContain('newer saved revision');
+    expect(fixture.getHead()).toMatchObject({ revision: 'rev-external' });
+    expect(fixture.session.visualProject.title).toBe('Local edit');
   });
 
   it('keeps a dirty draft and its witness when a failed check later sees a newer head', async () => {

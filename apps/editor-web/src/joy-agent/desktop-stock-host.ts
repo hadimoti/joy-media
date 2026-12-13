@@ -7,8 +7,18 @@ import {
   cancelDesktopStockDownload,
   downloadDesktopStockAsset,
   hasDesktopStockBridge,
+  getDesktopAssetLibraryCatalog,
+  readDesktopLibraryOriginal,
+  resolveDesktopAssetUrl,
+  type DesktopStockDownloadResult,
   searchDesktopStockAssets,
 } from '../desktop-client.js';
+import { sha256OfBlob } from '../blob-sha256.js';
+import type { AssetRecordV1 } from '@joy-media/project-schema';
+import {
+  isPlaceableCatalogBrowserAsset,
+  type LibraryFolderPlacementController,
+} from '../owned-library-import.js';
 import type { HostRpcJson } from './host-rpc.js';
 import type {
   JoyAgentStockImportRequest,
@@ -16,8 +26,116 @@ import type {
   JoyAgentStockToolAdapter,
 } from './tool-bridge.js';
 
+export interface VerifiedStockAsset {
+  readonly record: AssetRecordV1;
+  readonly resolve?: (signal: AbortSignal) => Promise<VerifiedStockAsset>;
+  readonly markAttached?: () => void;
+  readonly publishOnApproval?: () => Promise<void>;
+  readonly expiresAt?: number;
+  readonly previewBlob?: Blob;
+  readonly rollbackAttachment?: () => Promise<void>;
+}
+
 export interface DesktopStockHostOptions {
+  readonly placement?: {
+    readonly controller: Pick<LibraryFolderPlacementController, 'captureFence' | 'resolve'>;
+    readonly assets: Map<string, VerifiedStockAsset>;
+  };
   readonly onLibraryChanged?: () => void;
+}
+
+async function verifyStockOriginal(
+  downloaded: DesktopStockDownloadResult,
+  placement: NonNullable<DesktopStockHostOptions['placement']>,
+  fence: ReturnType<LibraryFolderPlacementController['captureFence']>,
+  signal: AbortSignal,
+): Promise<string> {
+  const catalog = await getDesktopAssetLibraryCatalog();
+  signal.throwIfAborted();
+  const source = catalog.assets.find(
+    (item) => isPlaceableCatalogBrowserAsset(item) && item.id === downloaded.assetId,
+  );
+  if (
+    !fence.isCurrent() ||
+    !catalog.libraryWitness ||
+    !isPlaceableCatalogBrowserAsset(source) ||
+    source.sha256 !== downloaded.sha256 ||
+    source.bytes !== downloaded.bytes ||
+    source.kind !== downloaded.kind
+  )
+    throw new Error('Stock source changed');
+  // stock_import owns only a library download. Resolve a project original only
+  // if the subsequent proposal references this ID and still owns the project.
+  const { id, kind, displayName, sha256, bytes, descriptor } = source;
+  const witness = catalog.libraryWitness;
+  placement.assets.set(id, {
+    record: { id, kind, displayName, sha256, bytes, descriptor },
+    resolve: async (proposalSignal) => {
+      proposalSignal.throwIfAborted();
+      if (!fence.isCurrent()) throw new Error('Stock destination changed');
+      const resolution = await placement.controller.resolve(
+        { asset: source, witness },
+        { fence, surfaceGuard: { signal: proposalSignal }, reserveForProposal: true },
+      );
+      const rollbackAttachment =
+        resolution.kind === 'resolved' ? resolution.rollbackAttachment : undefined;
+      try {
+        proposalSignal.throwIfAborted();
+        if (resolution.kind === 'aborted' || !fence.isCurrent())
+          throw new Error('Stock destination changed');
+        const asset = resolution.kind === 'resolved' ? resolution.asset : resolution.verifiedAsset;
+        if (!asset || asset.kind !== kind || asset.sha256 !== sha256 || asset.bytes !== bytes)
+          throw new Error('Stock identity changed');
+        let previewBlob: Blob | undefined;
+        if (resolution.kind === 'resolved' && resolution.publishOnApproval) {
+          if (bytes <= 32 * 1024 * 1024)
+            previewBlob = await readDesktopLibraryOriginal(witness, source);
+          else {
+            const url = resolveDesktopAssetUrl(
+              source.relativePath || (kind === 'image' ? 'images' : 'video') + '/' + id,
+            );
+            const response = await fetch(url, { signal: proposalSignal });
+            if (!response.ok) throw new Error('Stock media unavailable');
+            const blob = await response.blob();
+            if (
+              blob.size !== bytes ||
+              (await sha256OfBlob(blob, { signal: proposalSignal })) !== sha256
+            )
+              throw new Error('Stock identity changed');
+            previewBlob = blob.slice(0, bytes, source.descriptor.mimeType);
+          }
+        }
+        await resolution.prepareAttachment?.();
+        proposalSignal.throwIfAborted();
+        if (!fence.isCurrent()) throw new Error('Stock destination changed');
+        return {
+          ...(previewBlob ? { previewBlob } : {}),
+          record: {
+            id: asset.id,
+            kind,
+            displayName: asset.displayName,
+            sha256,
+            bytes,
+            descriptor: asset.descriptor,
+          },
+          ...(resolution.kind === 'resolved' && resolution.markAttached
+            ? { markAttached: resolution.markAttached }
+            : {}),
+          ...(resolution.kind === 'resolved' && resolution.expiresAt
+            ? { expiresAt: resolution.expiresAt }
+            : {}),
+          ...(resolution.kind === 'resolved' && resolution.publishOnApproval
+            ? { publishOnApproval: resolution.publishOnApproval }
+            : {}),
+          ...(rollbackAttachment ? { rollbackAttachment } : {}),
+        };
+      } catch (error) {
+        await rollbackAttachment?.();
+        throw error;
+      }
+    },
+  });
+  return id;
 }
 
 function sanitizeStockText(raw: unknown, fallback: string, maxLen: number): string {
@@ -138,15 +256,22 @@ export function createDesktopStockHost(
       };
       context.signal.addEventListener('abort', onAbort, { once: true });
       try {
+        const fence = options.placement?.controller.captureFence(undefined, {
+          signal: context.signal,
+        });
         const downloaded = await raceWithAbortSignal(
           downloadDesktopStockAsset(request.stockId, { requestId }),
           context.signal,
         );
         context.signal.throwIfAborted();
         options.onLibraryChanged?.();
+        const assetId =
+          options.placement && fence
+            ? await verifyStockOriginal(downloaded, options.placement, fence, context.signal)
+            : downloaded.assetId;
         return {
           ok: true,
-          assetId: downloaded.assetId,
+          assetId,
           displayName: sanitizeStockText(downloaded.displayName, downloaded.assetId, 160),
           kind: downloaded.kind,
           width: downloaded.width,
@@ -160,7 +285,7 @@ export function createDesktopStockHost(
             provider: downloaded.attribution.provider,
             author: sanitizeStockText(downloaded.attribution.author, 'Creator', 100),
           },
-          hint: 'Saved in the local Asset Library. Stage timeline placement with insertClip via validate_proposal so the user can approve the edit.',
+          hint: 'Saved in the local Asset Library. Stage timeline placement with timeline.insertExistingAsset via validate_proposal so the user can approve the edit.',
         };
       } catch (error) {
         if (context.signal.aborted) throw error;

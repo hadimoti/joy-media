@@ -1,3 +1,4 @@
+import { qualifiedTestRoot } from '../../../../tooling/qa/qualified-test-root.mjs';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -539,7 +540,9 @@ describe('owned OTIOZ import', () => {
   });
 
   const qualifiedFixture =
-    'C:/jgp/v114-overnight-20261205/xchg01-otioz-native-final-20261206/saved-native-bundle.otioz';
+    process.env.JOY_MEDIA_TEST_FIXTURE_ROOT === undefined
+      ? 'C:/jgp/v114-overnight-20261205/xchg01-otioz-native-final-20261206/saved-native-bundle.otioz'
+      : join(qualifiedTestRoot(), 'inputs', 'saved-native-bundle.otioz');
   it.skipIf(!existsSync(qualifiedFixture))(
     'imports the genuine saved-project bundle with exact cuts and independently hashed owned originals',
     async () => {

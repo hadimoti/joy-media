@@ -327,6 +327,81 @@ describe('AgentSlotsSection', () => {
     expect(buttonNamed(panel, 'Connect ChatGPT')).toBeUndefined();
   });
 
+  it('offers an opaque copy action only during a pending subscription sign-in', async () => {
+    let finish = () => {};
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const copy = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('synthetic failure marker'))
+      .mockResolvedValue(true);
+    window.joyDesktop = {
+      channels: ['desktop.agent-slots.list', 'desktop.provider-profile.sign-in'],
+      copyChatGptSignInLink: copy,
+      invoke: async (channel: string) => {
+        if (channel === 'desktop.agent-slots.list') return [slot({})];
+        if (channel === 'desktop.provider-profile.sign-in') {
+          await pending;
+          return chatGptProfile;
+        }
+        return undefined;
+      },
+    } as unknown as NonNullable<typeof window.joyDesktop>;
+    const panel = await render({
+      profiles: [profile],
+      onUseSlot: vi.fn(),
+      onProfilesChanged: vi.fn(),
+    });
+    const button = () => buttonNamed(panel, 'Copy sign-in link');
+    expect(button()).toBeUndefined();
+    await act(async () => {
+      buttonNamed(panel, 'Connect ChatGPT')?.click();
+    });
+    expect(copy).not.toHaveBeenCalled();
+    expect(button()?.dataset.joyChatgptCopy).toBe('true');
+    await act(async () => {
+      button()?.click();
+    });
+    expect(panel.textContent).toContain('Could not copy');
+    expect(panel.textContent).not.toContain('synthetic failure marker');
+    await act(async () => {
+      button()?.click();
+    });
+    expect(copy.mock.calls).toEqual([[], []]);
+    expect(panel.textContent).toContain('Link copied');
+    await act(async () => {
+      finish();
+      await pending;
+    });
+    expect(button()).toBeUndefined();
+  });
+  it('offers an explicit Chrome Default choice and keeps the selected account without launching the regular flow', async () => {
+    const chrome = vi.fn(async () => true);
+    const invoke = vi.fn(async (channel: string) =>
+      channel === 'desktop.agent-slots.list' ? [slot({})] : undefined,
+    );
+    window.joyDesktop = {
+      channels: ['desktop.agent-slots.list', 'desktop.provider-profile.sign-in'],
+      signInChatGptChrome: chrome,
+      invoke,
+    } as unknown as NonNullable<typeof window.joyDesktop>;
+    const changed = vi.fn();
+    const panel = await render({
+      profiles: [chatGptProfile],
+      onUseSlot: vi.fn(),
+      onProfilesChanged: changed,
+    });
+    expect(chrome).not.toHaveBeenCalled();
+    const button = buttonNamed(panel, 'Sign in with Chrome (Default)');
+    expect(button?.dataset.joyChatgptChrome).toBe('true');
+    await act(async () => {
+      button?.click();
+    });
+    expect(chrome).toHaveBeenCalledExactlyOnceWith(chatGptProfile.id);
+    expect(changed).toHaveBeenCalledOnce();
+    expect(invoke).not.toHaveBeenCalledWith('desktop.provider-profile.sign-in', expect.anything());
+  });
   it('connects ChatGPT from the slots when no connection is saved', async () => {
     const invoke = vi.fn(async (channel: string) => {
       if (channel === 'desktop.agent-slots.list') return [slot({})];

@@ -1,5 +1,7 @@
+import { STOCK_FOLDER_ID, type PendingStockOriginal } from './stock-original-transaction.js';
 import { createHash, randomBytes, type Hash } from 'node:crypto';
-import { mkdtemp, open, realpath, rm, type FileHandle } from 'node:fs/promises';
+import { lstatSync, realpathSync, rmdirSync, unlinkSync, type BigIntStats } from 'node:fs';
+import { mkdtemp, open, realpath, type FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
@@ -285,7 +287,19 @@ function savedIdentity(
   return { kind: 'valid', asset } as const;
 }
 
+function sameScratchEntry(current: BigIntStats, owned: BigIntStats | undefined) {
+  return (
+    owned !== undefined &&
+    owned.ino !== 0n &&
+    owned.ino === current.ino &&
+    owned.dev === current.dev &&
+    owned.birthtimeNs === current.birthtimeNs
+  );
+}
+
 interface Upload {
+  readonly directoryIdentity: BigIntStats;
+  fileIdentity?: BigIntStats;
   readonly projectId: string;
   readonly request: FolderRecoveryBegin;
   readonly token: string;
@@ -302,6 +316,30 @@ interface Upload {
 export class FolderRecoveryUploads {
   private readonly uploads = new Map<string, Upload>();
   private preparing = 0;
+  readonly stock = new Map<string, PendingStockOriginal & { upload: Upload }>();
+  private readonly pendingStockDrops = new Map<string, Upload>();
+  async discardStock(projectId: string, id: string): Promise<boolean> {
+    const upload = this.stock.get(id)?.upload ?? this.pendingStockDrops.get(id);
+    if (!upload) return true;
+    if (upload.projectId !== projectId) return false;
+    // Revoke publication authority immediately. Keep a cleanup-only handle
+    // until the exact owned file and directory have both been removed.
+    this.pendingStockDrops.set(id, upload);
+    this.stock.delete(id);
+    if (!(await this.drop(upload))) return false;
+    this.pendingStockDrops.delete(id);
+    return true;
+  }
+  private async drainStock(projectId?: string) {
+    let ok = true;
+    const ids = new Map(this.pendingStockDrops);
+    for (const [id, staged] of this.stock) ids.set(id, staged.upload);
+    for (const [id, upload] of ids) {
+      if (projectId !== undefined && projectId !== upload.projectId) continue;
+      if (!(await this.discardStock(upload.projectId, id))) ok = false;
+    }
+    return ok;
+  }
   constructor(private readonly scratchRoot?: string) {}
 
   async begin(
@@ -331,12 +369,14 @@ export class FolderRecoveryUploads {
         request: { ...request },
         token,
         directory,
+        directoryIdentity: lstatSync(directory, { bigint: true }),
         path: join(directory, 'original.bin'),
         hash: createHash('sha256'),
         written: 0,
         retired: false,
       };
       upload.file = await open(upload.path, 'wx', 0o600);
+      upload.fileIdentity = await upload.file.stat({ bigint: true });
       this.uploads.set(token, upload);
       return {
         kind: 'begun',
@@ -416,6 +456,13 @@ export class FolderRecoveryUploads {
     } catch {
       /* An unknown publication is not an assertion of rollback. */
     }
+    if (
+      upload.request.action === 'begin-import' &&
+      this.stock.get(upload.request.assetId)?.upload === upload
+    ) {
+      this.uploads.delete(token);
+      return result;
+    }
     const clean = await this.drop(upload);
     return clean ? result : { ...result, cleanupWarning: true };
   }
@@ -438,6 +485,22 @@ export class FolderRecoveryUploads {
     const saved = savedIdentity(handle, db, request);
     if (request.action === 'begin-import' || request.action === 'begin-font-import') {
       if (saved.kind !== 'valid-import') return saved.kind === 'stale' ? saved : unavailable;
+      if (request.action === 'begin-import' && STOCK_FOLDER_ID.test(request.assetId)) {
+        if (
+          this.stock.size + this.pendingStockDrops.size >= 32 ||
+          this.stock.has(request.assetId) ||
+          this.pendingStockDrops.has(request.assetId)
+        )
+          return unavailable;
+        this.stock.set(request.assetId, { upload, root: handle.root, request, path: upload.path });
+        return {
+          kind: 'added',
+          assetId: request.assetId,
+          revision: request.expectedRevision,
+          sha256: request.sha256,
+          bytes: request.bytes,
+        };
+      }
       const imported = await importProjectFolderAsset(handle, {
         id: request.assetId,
         kind: request.action === 'begin-font-import' ? 'other' : request.mediaKind,
@@ -526,7 +589,28 @@ export class FolderRecoveryUploads {
         await upload.file.close();
         delete upload.file;
       }
-      await rm(upload.directory, { recursive: true, force: true, maxRetries: 2, retryDelay: 100 });
+      const directory = lstatSync(upload.directory, { bigint: true, throwIfNoEntry: false });
+      if (directory) {
+        if (
+          !directory.isDirectory() ||
+          !sameScratchEntry(directory, upload.directoryIdentity) ||
+          realpathSync(upload.directory) !== upload.directory
+        )
+          return false;
+        const file = lstatSync(upload.path, { bigint: true, throwIfNoEntry: false });
+        if (file) {
+          if (
+            !file.isFile() ||
+            file.nlink !== 1n ||
+            !sameScratchEntry(file, upload.fileIdentity) ||
+            realpathSync(upload.path) !== upload.path
+          )
+            return false;
+          unlinkSync(upload.path);
+        }
+        // Never recurse into scratch. A foreign entry keeps cleanup pending.
+        rmdirSync(upload.directory);
+      }
       this.uploads.delete(upload.token);
       return true;
     } catch {
@@ -542,13 +626,13 @@ export class FolderRecoveryUploads {
       : { ...unavailable, cleanupWarning: true };
   }
   async abortProject(projectId: string): Promise<boolean> {
-    let ok = true;
+    let ok = await this.drainStock(projectId);
     for (const upload of [...this.uploads.values()])
       if (upload.projectId === projectId && !(await this.drop(upload))) ok = false;
     return ok;
   }
   async abortAll(): Promise<boolean> {
-    let ok = true;
+    let ok = await this.drainStock();
     for (const upload of [...this.uploads.values()]) if (!(await this.drop(upload))) ok = false;
     return ok;
   }

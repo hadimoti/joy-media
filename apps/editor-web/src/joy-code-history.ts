@@ -29,6 +29,13 @@ export const JOY_CODE_JOB_STATES: readonly JoyCodeJobState[] = [
  * carries a path, link or key.
  */
 export type JoyCodeMessagePart =
+  | {
+      readonly kind: 'edit-receipt';
+      readonly version: 1;
+      readonly changes: readonly (
+        'timeline' | 'text' | 'caption' | 'transition' | 'motion' | 'scene'
+      )[];
+    }
   | { readonly kind: 'text'; readonly text: string }
   | { readonly kind: 'image'; readonly jobId: string; readonly label?: string }
   | { readonly kind: 'video'; readonly jobId: string; readonly label?: string }
@@ -237,6 +244,17 @@ function isJoyCodeMessagePart(value: unknown): value is JoyCodeMessagePart {
   if (typeof value !== 'object' || value === null) return false;
   const part = value as Record<string, unknown>;
   switch (part.kind) {
+    case 'edit-receipt':
+      return (
+        Object.keys(part).every((key) => ['kind', 'version', 'changes'].includes(key)) &&
+        part.version === 1 &&
+        Array.isArray(part.changes) &&
+        part.changes.length > 0 &&
+        part.changes.length <= 16 &&
+        part.changes.every((kind) =>
+          ['timeline', 'text', 'caption', 'transition', 'motion', 'scene'].includes(kind),
+        )
+      );
     case 'text':
       return isShortString(part.text, MAX_MESSAGE_BODY_CHARS);
     case 'image':

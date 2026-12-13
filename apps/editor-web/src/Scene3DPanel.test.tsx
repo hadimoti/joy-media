@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act, useEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type * as THREE from 'three';
 import { buildPresetSceneDocument } from '@joy-media/commands';
+import { EditorPanelContext, type EditorPanelContextValue } from './editor-panel-context.js';
+import { Scene3DWorkspaceProvider, useScene3DWorkspace } from './scene3d-workspace.js';
 import {
   computeSceneWorldMatrices,
   importGltfToSceneDocument,
@@ -12,7 +14,8 @@ import {
   validateSceneDocumentV1,
 } from '@joy-media/project-schema';
 import { evaluateSceneWorldGeometry } from '@joy-media/renderer-headless';
-import { Group, PerspectiveCamera } from 'three';
+import { Color, GridHelper, Group, PerspectiveCamera } from 'three';
+import type { TransformControls as ThreeTransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import type * as Viewer from './JoyCode3DViewer.js';
 import type { JoyCode3DExportArtifact, JoyCode3DRenderAsset } from './JoyCode3DViewer.js';
 import { EditorSession } from './editor-session.js';
@@ -26,6 +29,7 @@ const fixture = vi.hoisted(() => ({
   fail: false,
   scene: undefined as THREE.Scene | undefined,
   camera: undefined as THREE.Camera | undefined,
+  gizmo: undefined as ThreeTransformControls | undefined,
 }));
 
 vi.mock('three', async (importOriginal) => {
@@ -55,6 +59,19 @@ vi.mock('three/examples/jsm/controls/OrbitControls.js', async () => {
       dampingFactor = 0;
       update() {}
       dispose() {}
+    },
+  };
+});
+vi.mock('three/examples/jsm/controls/TransformControls.js', async (importOriginal) => {
+  const { TransformControls } = await importOriginal<{
+    TransformControls: typeof ThreeTransformControls;
+  }>();
+  return {
+    TransformControls: class extends TransformControls {
+      constructor(...args: ConstructorParameters<typeof TransformControls>) {
+        super(...args);
+        fixture.gizmo = this;
+      }
     },
   };
 });
@@ -111,6 +128,7 @@ afterEach(async () => {
   fixture.fail = false;
   fixture.scene = undefined;
   fixture.camera = undefined;
+  fixture.gizmo = undefined;
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -171,8 +189,16 @@ describe('Scene3DPanel', () => {
       },
     );
     let completeCapture: ((blob: Blob | null) => void) | undefined;
-    vi.spyOn(HTMLCanvasElement.prototype, 'toBlob')
+    const snapshot = vi.fn();
+    const toBlob = vi
+      .spyOn(HTMLCanvasElement.prototype, 'toBlob')
       .mockImplementationOnce((callback) => {
+        snapshot(
+          fixture.scene!.background,
+          fixture.scene!.children.find((child) => child instanceof GridHelper)?.visible,
+          fixture.gizmo!.getHelper().visible,
+          fixture.scene!.children.find((child) => child.userData.joyThreeDModel === true)?.visible,
+        );
         completeCapture = callback;
       })
       .mockImplementation((callback) => callback(new Blob(['png'])));
@@ -186,10 +212,12 @@ describe('Scene3DPanel', () => {
               visualProject: {
                 pluginData: {
                   'joy.3d.v1': { synthetic: savedScene },
+                  'joy.3d.clipScenes.v1': { 'synthetic-clip': 'synthetic' },
                 },
               },
             } as unknown as EditorSession
           }
+          selectedClipIds={['synthetic-clip']}
           onAdd3DRender={addToTimeline}
         />,
       );
@@ -232,10 +260,16 @@ describe('Scene3DPanel', () => {
     const add = container.querySelector<HTMLButtonElement>(
       '[aria-label="Add current 3D view to timeline"]',
     )!;
+    const grid = fixture.scene!.children.find((child) => child instanceof GridHelper)!;
+    const gizmo = fixture.gizmo!.getHelper();
+    gizmo.visible = true;
     expect(add.disabled).toBe(false);
     await act(async () => {
       add.click();
     });
+    expect(snapshot).toHaveBeenCalledWith(null, false, false, true);
+    expect(grid.visible).toBe(true);
+    expect(gizmo.visible).toBe(true);
     expect(completeCapture).toBeDefined();
     expect(addToTimeline).not.toHaveBeenCalled();
     fixture.camera!.position.set(9, 9, 9);
@@ -257,6 +291,26 @@ describe('Scene3DPanel', () => {
       material: { colors: ['#aabbcc'], futureMaterial: ['keep'] },
       futureScene: { keep: true },
     });
+
+    const backdrop = new Color(0x151515);
+    fixture.scene!.background = backdrop;
+    grid.visible = false;
+    const failedSnapshot = vi.fn();
+    toBlob.mockImplementationOnce(() => {
+      failedSnapshot(fixture.scene!.background, grid.visible, gizmo.visible);
+      throw new Error('Synthetic capture failure');
+    });
+    await act(async () => {
+      add.click();
+    });
+    expect(failedSnapshot).toHaveBeenCalledWith(backdrop, false, false);
+    expect(fixture.scene!.background).toBe(backdrop);
+    expect(grid.visible).toBe(false);
+    expect(gizmo.visible).toBe(true);
+    expect(addToTimeline).toHaveBeenCalledOnce();
+    expect(container.querySelector('.joy-code-3d-status')?.textContent).toContain(
+      'Synthetic capture failure',
+    );
 
     const seed = buildTimelineElementsShowcase();
     addToTimeline.mockImplementationOnce(async (asset) => {
@@ -476,13 +530,58 @@ describe('Scene3DPanel', () => {
 
     // Save, close (unmount), and reopen from serialized JSON
     const serializedVisual = JSON.parse(JSON.stringify(session.visualProject));
+    const otherScene = buildPresetSceneDocument('stylized-character', { sceneId: 'untouched' });
     const serializedTimeline = JSON.parse(JSON.stringify(session.timelineProject));
     await act(async () => {
       root?.unmount();
     });
     root = createRoot(container);
     const reopenedSession = createSession(serializedTimeline, serializedVisual);
-    await renderPanel(reopenedSession);
+    const reopenedProject = reopenedSession.visualProject;
+    reopenedSession.dispatchCompound('Create another draft', {
+      expectedVisualProject: reopenedProject,
+      document: {
+        ...reopenedProject,
+        sceneDocuments: { ...reopenedProject.sceneDocuments, untouched: otherScene },
+      },
+    });
+    function DraftMonitor() {
+      const { registerMonitor, setViewportHost } = useScene3DWorkspace()!;
+      useEffect(() => {
+        registerMonitor(true);
+      }, [registerMonitor]);
+      return <div ref={setViewportHost} />;
+    }
+    const reopenedContext = {
+      session: reopenedSession,
+      visualProject: reopenedSession.visualProject,
+      state: { selectedIds: [], playing: false },
+      clearSelection: () => undefined,
+    } as unknown as EditorPanelContextValue;
+    await act(async () => {
+      root?.render(
+        <EditorPanelContext.Provider value={reopenedContext}>
+          <Scene3DWorkspaceProvider>
+            <DraftMonitor />
+            <Scene3DPanel session={reopenedSession} onAdd3DRender={async () => undefined} />
+          </Scene3DWorkspaceProvider>
+        </EditorPanelContext.Provider>,
+      );
+    });
+    expect(container.querySelector('.joy-code-3d-viewport')).toBeNull();
+    const draftPicker = container.querySelector<HTMLSelectElement>(
+      '[aria-label="Saved 3D drafts"]',
+    )!;
+    await act(async () => {
+      draftPicker.value = sceneId;
+      draftPicker.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await act(async () => {
+      [...container!.querySelectorAll('button')]
+        .find((item) => item.textContent === 'Open Draft')!
+        .click();
+      await vi.dynamicImportSettled();
+    });
 
     const reopenedScene = reopenedSession.visualProject.sceneDocuments![sceneId]!;
     expect(validateSceneDocumentV1(reopenedScene)).toBe(true);
@@ -519,6 +618,29 @@ describe('Scene3DPanel', () => {
     expect(threeChildObj).toBeDefined();
     expect(threeChildObj!.matrixWorld.elements[12]).toBeCloseTo(3, 4);
     expect(threeChildObj!.matrixWorld.elements[13]).toBeCloseTo(0, 4);
+
+    const gizmo = fixture.gizmo!;
+    const historyCount = reopenedSession.historyEntries.length;
+    expect(gizmo.object?.name).toBe('مکعب اصلی');
+    const originalX = gizmo.object!.position.x;
+    await act(async () => {
+      gizmo.dispatchEvent({ type: 'mouseDown', mode: 'translate' });
+      gizmo.object!.position.x += 1;
+      gizmo.dispatchEvent({ type: 'objectChange' });
+      gizmo.object!.position.x += 1;
+      gizmo.dispatchEvent({ type: 'objectChange' });
+    });
+    expect(reopenedSession.historyEntries).toHaveLength(historyCount);
+    await act(async () => gizmo.dispatchEvent({ type: 'mouseUp', mode: 'translate' }));
+    expect(reopenedSession.historyEntries).toHaveLength(historyCount + 1);
+    const getCubeX = () =>
+      reopenedSession.visualProject.sceneDocuments![sceneId]!.nodes[cubeNodeId]!.translation[0];
+    expect(getCubeX()).toBeCloseTo(originalX + 2);
+    expect(reopenedSession.visualProject.sceneDocuments!.untouched).toEqual(otherScene);
+    reopenedSession.undo();
+    expect(getCubeX()).toBeCloseTo(originalX);
+    reopenedSession.redo();
+    expect(getCubeX()).toBeCloseTo(originalX + 2);
 
     // Undo / Redo verification on original session
     expect(session.canUndo).toBe(true);

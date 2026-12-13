@@ -13,6 +13,7 @@
  * the observation tools, and the surrounding run-consumption loop.
  */
 
+import type { VerifiedStockAsset } from './desktop-stock-host.js';
 import type { LookInstancesDocument } from '@joy-media/project-schema';
 import type { AgentPreviewStore } from '../agent-preview-store.js';
 import type { EditorSession } from '../editor-session.js';
@@ -40,6 +41,7 @@ export interface JoyAgentProposalStagingDeps {
   readonly contextProjectId: string;
   /** The session value captured in the run closure (checked alongside the live ref). */
   readonly capturedSession: EditorSession;
+  readonly stockAssets?: ReadonlyMap<string, VerifiedStockAsset>;
   /** Live session ref; its `.current` is re-read on every authority check. */
   readonly latestSessionRef: { readonly current: EditorSession };
   /**
@@ -132,36 +134,86 @@ export function createJoyAgentProposalStagingHandler(
           false,
         );
     }
-    const compiled = compileJoyCodeCompoundDraft({
-      planId: hostPlanId,
-      baseRevision,
-      timeline: session.timelineProject,
-      visualProject: session.visualProject,
-      registeredAssetIds: Object.keys(session.visualProject.assets),
-      operations: proposal.operations,
-      ...(lookInstancesWrite === undefined ? {} : { lookInstances: lookInstancesWrite }),
-    });
-    if (!compiled.ok)
-      throw reject(
-        'operations',
-        compiled.error.code.slice(0, 64),
-        compiled.error.code !== 'JOY_CODE_STALE_REVISION',
-      );
-    rpcContext.signal.throwIfAborted();
-    if (
-      !hasCurrentHostLease() ||
-      session.projectRevisionId !== baseRevision ||
-      latestSessionRef.current.projectRevisionId !== baseRevision
-    )
-      throw reject('run', 'JOY_AGENT_HOST_REVOKED', false);
+    const assets = new Map<string, VerifiedStockAsset>();
+    const byLibraryId = new Map<string, VerifiedStockAsset>();
+    let settled = false;
+    const settle = (attached: boolean) => {
+      if (settled) return;
+      settled = true;
+      for (const asset of byLibraryId.values()) {
+        // The placement controller registers any failed rollback for cleanup retry.
+        if (attached) asset.markAttached?.();
+        else void asset.rollbackAttachment?.().catch(() => undefined);
+      }
+    };
     let preparedChangeSetId: string | undefined;
     try {
-      const prepared = preparedChanges.prepare(compiled, currentPreparedAuthority(hostPlanId));
+      const operations = [...proposal.operations];
+      for (const [index, operation] of operations.entries()) {
+        if (operation.kind !== 'timeline.insertExistingAsset') continue;
+        const source = deps.stockAssets?.get(operation.assetId);
+        if (!source) continue;
+        let asset = byLibraryId.get(operation.assetId);
+        if (!asset) {
+          rpcContext.signal.throwIfAborted();
+          if (
+            !hasCurrentHostLease() ||
+            !isRunCurrent() ||
+            latestSessionRef.current.projectRevisionId !== baseRevision
+          )
+            throw reject('run', 'JOY_AGENT_HOST_REVOKED', false);
+          try {
+            asset = source.resolve ? await source.resolve(rpcContext.signal) : source;
+          } catch {
+            rpcContext.signal.throwIfAborted();
+            throw reject('operations', 'JOY_CODE_TIMELINE_ASSET_UNAVAILABLE', false);
+          }
+          byLibraryId.set(operation.assetId, asset);
+          assets.set(asset.record.id, asset);
+        }
+        operations[index] = { ...operation, assetId: asset.record.id };
+      }
+      const compiled = compileJoyCodeCompoundDraft({
+        planId: hostPlanId,
+        baseRevision,
+        timeline: session.timelineProject,
+        visualProject: session.visualProject,
+        stockAssets: assets,
+        operations,
+        ...(lookInstancesWrite === undefined ? {} : { lookInstances: lookInstancesWrite }),
+      });
+      if (!compiled.ok)
+        throw reject(
+          'operations',
+          compiled.error.code.slice(0, 64),
+          compiled.error.code !== 'JOY_CODE_STALE_REVISION',
+        );
+      rpcContext.signal.throwIfAborted();
+      if (
+        !hasCurrentHostLease() ||
+        session.projectRevisionId !== baseRevision ||
+        latestSessionRef.current.projectRevisionId !== baseRevision
+      )
+        throw reject('run', 'JOY_AGENT_HOST_REVOKED', false);
+      const expiry = Math.min(...[...assets.values()].map((item) => item.expiresAt ?? Infinity));
+      const prepared = preparedChanges.prepare(
+        compiled,
+        currentPreparedAuthority(hostPlanId),
+        assets.size ? settle : undefined,
+        [...assets.values()].flatMap((asset) =>
+          asset.publishOnApproval ? [asset.publishOnApproval] : [],
+        ),
+        Number.isFinite(expiry) ? expiry - 5000 : undefined,
+      );
       preparedChangeSetId = prepared.changeSetId;
       const preview = preparedChanges.getPreviewDraft(prepared.changeSetId);
       if (preview === undefined) throw new Error('JOY_CODE_PREPARED_CHANGE_MISSING');
       rpcContext.signal.throwIfAborted();
-      stageJoyAgentPreview(agentPreviewStore, session, preview);
+      const frames = new Map<string, Blob>();
+      for (const [id, asset] of assets) if (asset.previewBlob) frames.set(id, asset.previewBlob);
+      if (frames.size && !agentPreviewStore?.acknowledgeStockFrame)
+        throw new Error('Stock preview unavailable');
+      stageJoyAgentPreview(agentPreviewStore, session, preview, frames);
       rpcContext.signal.throwIfAborted();
       if (
         !hasCurrentHostLease() ||
@@ -189,6 +241,7 @@ export function createJoyAgentProposalStagingHandler(
         operationCount: proposal.operations.length,
       };
     } catch (error) {
+      settle(false);
       if (preparedChangeSetId !== undefined) {
         const prepared = preparedChanges.getView(preparedChangeSetId);
         preparedChanges.revoke(preparedChangeSetId);

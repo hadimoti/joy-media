@@ -27,6 +27,92 @@ function manualRun<T>() {
 
 const WAIT_MS = 3 * 60_000;
 
+it('copies only the active ChatGPT browser attempt and retires it before exchange', async () => {
+  let now = 0;
+  const registry = createSignInAttempts({
+    now: () => now,
+    waitMs: WAIT_MS,
+    openExternal: () => {},
+  });
+  let writes = 0;
+  const copy = () =>
+    registry.copyChatGptLink((value) => {
+      if (value === 'synthetic-marker') writes++;
+    });
+  expect(copy()).toBe(false);
+  const other = manualRun<void>();
+  const otherRun = registry.start('xai', other.run);
+  other.context()?.setAuthorizationUrl('different-marker');
+  expect(copy()).toBe(false);
+  const pending = manualRun<void>();
+  const run = registry.start('chatgpt', pending.run);
+  expect(copy()).toBe(false);
+  pending.context()?.setAuthorizationUrl('synthetic-marker');
+  expect(copy()).toBe(true);
+  expect(
+    registry.copyChatGptLink(() => {
+      throw Error('synthetic failure');
+    }),
+  ).toBe(false);
+  pending.context()?.clearAuthorizationUrl();
+  expect(copy()).toBe(false);
+  pending.finish();
+  other.finish();
+  await Promise.all([run, otherRun]);
+  expect(copy()).toBe(false);
+  const expired = manualRun<void>();
+  const last = registry.start('chatgpt', expired.run);
+  expired.context()?.setAuthorizationUrl('synthetic-marker');
+  now = WAIT_MS;
+  expect(copy()).toBe(false);
+  expired.finish();
+  await last;
+  expect(writes).toBe(1);
+});
+
+it('withdraws the link on replacement, cancellation, commit, and timeout', async () => {
+  vi.useFakeTimers();
+  try {
+    const registry = createSignInAttempts({
+      now: () => 0,
+      waitMs: WAIT_MS,
+      openExternal: () => {},
+    });
+    const copy = () => registry.copyChatGptLink(() => {});
+    const prior = manualRun<void>(),
+      next = manualRun<void>();
+    const old = registry.start('chatgpt', prior.run).catch(() => undefined);
+    prior.context()?.setAuthorizationUrl('synthetic-marker');
+    const current = registry.start('chatgpt', next.run).catch(() => undefined);
+    expect(copy()).toBe(false);
+    prior.finish();
+    await old;
+    next.context()?.setAuthorizationUrl('synthetic-marker');
+    expect(copy()).toBe(true);
+    registry.cancel('chatgpt');
+    expect(copy()).toBe(false);
+    next.finish();
+    await current;
+    const saving = manualRun<void>();
+    const saved = registry.start('chatgpt', saving.run);
+    saving.context()?.setAuthorizationUrl('synthetic-marker');
+    saving.context()?.markCommitted();
+    expect(copy()).toBe(false);
+    saving.finish();
+    await saved;
+    const pending = manualRun<void>();
+    const final = registry.start('chatgpt', pending.run);
+    pending.context()?.setAuthorizationUrl('synthetic-marker');
+    vi.advanceTimersByTime(WAIT_MS);
+    expect(registry.running('chatgpt')?.pageOpen).toBe(false);
+    expect(copy()).toBe(false);
+    pending.finish();
+    await final;
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 function registry(openExternal = vi.fn()) {
   let clock = 1_000;
   const attempts = createSignInAttempts({

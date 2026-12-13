@@ -137,7 +137,9 @@ afterEach(() => {
 });
 
 function button(label: string) {
-  return [...container.querySelectorAll('button')].find((item) => item.textContent === label)!;
+  return [...container.querySelectorAll('button')].find(
+    (item) => (item.getAttribute('aria-label') ?? item.textContent) === label,
+  )!;
 }
 
 function selectSession(id: string) {

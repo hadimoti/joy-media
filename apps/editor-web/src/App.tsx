@@ -1,3 +1,6 @@
+import { useDesktopAgentRoute } from './active-agent-route.js';
+import { ProjectLifecycleRecovery } from './ProjectLifecycleRecovery.js';
+import { EditorStatusPage } from './EditorStatusPage.js';
 import { buildCaptionWordRipple } from './caption-word-ripple.js';
 import { openSavedFolderExportOriginal } from './saved-folder-export-original.js';
 import { seedSceneVariables } from './seed-scene-text.js';
@@ -133,6 +136,7 @@ import {
   exportRequestedFrameRate,
   exportVideoCodec,
 } from './export-job-request.js';
+import { exportProjectFilenameStem } from './export-filename.js';
 import { exportSavedStillPng } from './export-saved-still.js';
 import {
   assertLegacyExportOccurrencesUnambiguous,
@@ -143,7 +147,7 @@ import {
   indexExportOccurrences,
   type ExportTransitionOccurrence,
 } from './export-occurrences.js';
-import { assertSavedProjectExportCurrent } from './export-saved-project-guard.js';
+import { assertSavedProjectExportCurrent, awaitExportSave } from './export-saved-project-guard.js';
 import { applyCanvasDimensions, applyExportPresetSelection } from './export-format-actions.js';
 import { CANVAS_FORMAT_POPOVER_ID, CanvasFormatPopover } from './CanvasFormatMenu.js';
 import { CanvasReframeDialog } from './CanvasReframeDialog.js';
@@ -278,6 +282,11 @@ const MotionStudioShell = lazy(() =>
 );
 const EffectStudioShell = lazy(() =>
   import('./effect-studio/index.js').then((module) => ({ default: module.EffectStudioShell })),
+);
+const AssetLibrarySettingsDialog = lazy(() =>
+  import('./AssetLibrarySettingsDialog.js').then((module) => ({
+    default: module.AssetLibrarySettingsDialog,
+  })),
 );
 const JoyAgentSettingsDialog = lazy(() =>
   import('./JoyAgentSettingsDialog.js').then((module) => ({
@@ -554,6 +563,7 @@ import type { AudioState } from '@joy-media/commands';
 import { renderOfflineAudio } from '@joy-media/audio-core/offline';
 import {
   AgentPanel,
+  type ActiveAgentConnectionRoute,
   type AgentPanelCommand,
   type AgentPanelCommandType,
   type AgentPanelNativeApproval,
@@ -566,10 +576,10 @@ import {
 import { loadJoyCodeLocalSessionProject } from './joy-code-session-project.js';
 import type { JoyCode3DRenderAsset } from './JoyCode3DViewer.js';
 import { Scene3DPanel } from './Scene3DPanel.js';
+import { Scene3DWorkspaceProvider } from './scene3d-workspace.js';
 import type { JoyAgentSettingsTab } from './JoyAgentSettingsDialog.js';
 import { SettingsLoadBoundary } from './SettingsLoadBoundary.js';
 import { ModelDrawer } from './ModelDrawer.js';
-import { AssetLibrarySettingsDialog } from './AssetLibrarySettingsDialog.js';
 import {
   isDesktopHost,
   hasDesktopStockBridge,
@@ -589,6 +599,7 @@ import { PairedTitleProjectAction } from './PairedTitleProjectAction.js';
 import { waitForProjectContentFonts } from './font-readiness.js';
 import type { AdoptedNativeDraftSession } from './native-editor-draft-adoption.js';
 import type { ProjectHeadClient, ProjectHeadWriteRequest } from './project-head-client.js';
+import { isProjectCreationLocationToken } from './project-directory-picker.js';
 import {
   FOLDER_DUPLICATE_CHANNEL,
   prepareLibraryFolderDuplicate,
@@ -597,6 +608,7 @@ import {
   folderDuplicateFailureMessage,
   type PendingFolderDuplicate,
 } from './native-folder-duplicate-client.js';
+import { isTerminalJoyAgentRunState } from './joy-agent/run-events.js';
 import { createJoyAgentEngineClient } from './joy-agent/engine-client.js';
 import type { ByokSessionStatus } from './joy-agent/protocol.js';
 import { createJoyAgentContextSnapshot } from './joy-agent/context-snapshot.js';
@@ -836,11 +848,7 @@ import {
   type TreatmentLayerKind,
 } from './adjustment-layer.js';
 import { buildCaptionLayerInsertion, createCaptionLayerToken } from './caption-layer.js';
-import {
-  addThreeDRenderLayer,
-  claimThreeDRenderMemory,
-  writeThreeDRenderOriginal,
-} from './three-d-render-layer.js';
+import { claimThreeDRenderMemory, writeThreeDRenderOriginal } from './three-d-render-layer.js';
 import { FeatureHub } from './FeatureHub.js';
 import {
   AgentPresenceProvider,
@@ -904,7 +912,7 @@ import {
 } from './export-missing-media.js';
 import { MissingExportDialog } from './MissingExportDialog.js';
 import { createDesktopGenerationHost } from './joy-agent/desktop-generation-host.js';
-import { createDesktopStockHost } from './joy-agent/desktop-stock-host.js';
+import { createDesktopStockHost, type VerifiedStockAsset } from './joy-agent/desktop-stock-host.js';
 
 const originalAssetCachePromise = openOpfsOriginalAssetCache();
 // One missing-media host per editor session, so the panel's list and operations share state.
@@ -1134,6 +1142,7 @@ interface PendingNewFolderCreate {
   readonly version: 1;
   readonly title: string;
   readonly request: ProjectHeadWriteRequest;
+  readonly locationToken?: string;
 }
 
 type PendingFolderCreate = PendingNewFolderCreate | PendingFolderDuplicate;
@@ -1184,12 +1193,22 @@ function readPendingFolderCreate(raw: string): PendingFolderCreate | undefined {
       request.bundle.visual.id !== request.projectId ||
       request.bundle.lookInstances.id !== request.projectId ||
       request.bundle.visual.title !== value.title ||
-      Object.keys(value).sort().join(',') !== 'request,title,version' ||
+      Object.keys(value).sort().join(',') !==
+        (Object.hasOwn(value, 'locationToken')
+          ? 'locationToken,request,title,version'
+          : 'request,title,version') ||
+      (Object.hasOwn(value, 'locationToken') &&
+        !isProjectCreationLocationToken(value.locationToken)) ||
       Object.keys(request).sort().join(',') !==
         'bundle,expectedRevision,operationDigest,policyDigest,projectId,requestKey,version'
     )
       return undefined;
-    return { version: 1, title: value.title, request };
+    return {
+      version: 1,
+      title: value.title,
+      request,
+      ...(value.locationToken === undefined ? {} : { locationToken: value.locationToken }),
+    };
   } catch {
     return undefined;
   }
@@ -1264,14 +1283,7 @@ function NativePackageApprovalDialog({
         event.preventDefault();
         decide(false);
       }}
-      style={{
-        maxWidth: 'min(36rem, 90vw)',
-        padding: '1.5rem',
-        border: '1px solid #777',
-        borderRadius: '8px',
-        color: '#f4f3ef',
-        background: '#202226',
-      }}
+      className="native-package-dialog"
     >
       <h2>{recovery ? 'Recover project package import' : 'Import project package'}</h2>
       <p dir="auto">{summary.title}</p>
@@ -1290,7 +1302,7 @@ function NativePackageApprovalDialog({
           ? 'Continue the exact saved import request. No second project identity will be allocated.'
           : 'Create an independent project folder with the verified originals?'}
       </p>
-      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem' }}>
+      <div className="native-package-dialog-actions">
         <button type="button" autoFocus onClick={() => decide(false)}>
           Cancel
         </button>
@@ -1303,6 +1315,94 @@ function NativePackageApprovalDialog({
 }
 
 export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
+  // The provider connection belongs to the app. Each workspace owns its own runs.
+  const joyAgentEngineClientRef = useRef<ReturnType<typeof createJoyAgentEngineClient> | null>(
+    null,
+  );
+  if (joyAgentEngineClientRef.current === null)
+    joyAgentEngineClientRef.current = createJoyAgentEngineClient();
+  useEffect(() => () => joyAgentEngineClientRef.current?.dispose(), []);
+  const [agentConnectionStatus, setAgentConnectionStatus] = useState<ByokSessionStatus | undefined>(
+    () => joyAgentEngineClientRef.current?.getStatus(),
+  );
+  useEffect(() => {
+    if (!isDesktopHost()) return;
+    if (agentConnectionStatus !== undefined) return;
+    let cancelled = false;
+    void listDesktopProviderProfiles()
+      .then(async (profiles) => {
+        if (cancelled || profiles.length === 0) return;
+        // Only an active profile whose key is confirmed restores. A legacy, unreadable or unbound one never
+        // connects (PLAN-V4 §9a, §6c).
+        const usable = profiles.filter((p) => {
+          const state = (p as { readonly state?: string }).state;
+          return (state === undefined || state === 'active') && p.bound !== false;
+        });
+        // The agent restores its Workhorse slot and nothing else. No provider is preferred by default (D17).
+        const workhorse = await listDesktopAgentSlots()
+          .then((slots) => slots.find((slot) => slot.id === 'workhorse'))
+          .catch(() => undefined);
+        if (
+          workhorse === undefined ||
+          !workhorse.ready ||
+          workhorse.profileId === null ||
+          workhorse.model === null
+        ) {
+          return;
+        }
+        const profile = usable.find((p) => p.id === workhorse.profileId);
+        if (!profile) return;
+        const provider = sessionProviderFor(profile.provider);
+        if (provider === undefined) return;
+        if (
+          !mayRestoreProviderProfile({
+            provider: profile.provider,
+            baseUrl: profile.baseUrl,
+            profileId: profile.id,
+          })
+        ) {
+          console.info(
+            'Custom provider restoration awaits endpoint acknowledgement in this session.',
+          );
+          return;
+        }
+        try {
+          const client = joyAgentEngineClientRef.current;
+          if (cancelled || !client) return;
+          // Consent is re-checked right before the session is configured. The key is never read here:
+          // the main process holds it and the calls go through the broker.
+          assertCustomEndpointConsentHolds(profile.provider, profile.baseUrl, profile.id);
+          const status = await client.configure({
+            provider,
+            baseUrl: profile.baseUrl,
+            modelId: workhorse.model,
+            profileId: profile.id,
+            slot: workhorse.id,
+          });
+          if (!cancelled) {
+            setAgentConnectionStatus(status);
+          }
+        } catch (err) {
+          console.warn('Failed to restore desktop provider session:', err);
+        }
+      })
+      .catch((err) => {
+        console.warn('Failed to list desktop provider profiles:', err);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [agentConnectionStatus]);
+  const getActiveAgentProfileId = useCallback(
+    () => joyAgentEngineClientRef.current?.getConfiguredProfileId?.(),
+    [],
+  );
+  const { route: activeAgentRoute, refresh: refreshAgentRoute } = useDesktopAgentRoute({
+    enabled: isDesktopHost(),
+    status: agentConnectionStatus,
+    getProfileId: getActiveAgentProfileId,
+    listProfiles: listDesktopProviderProfiles,
+  });
   const joyCodeAttachmentChips = useJoyCodeAttachmentChips();
   const joyCodeLastSessionByProject = useRef(new Map<string, string>());
   // The root gate grants this capability before App mounts. Never hand raw
@@ -2169,12 +2269,20 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
           );
           return entry;
         }
-        const { request, title } = pending;
-        const outcome = await createDesktopFolderProject(bridge, title, request);
+        const { request, title, locationToken } = pending;
+        const outcome = await createDesktopFolderProject(bridge, title, request, locationToken);
         if (!current())
           throw new Error(
             'Creation ownership changed. Reconcile the saved request before retrying.',
           );
+        if (outcome.kind === 'location-unavailable') {
+          storage.removeItem(PENDING_FOLDER_CREATE_KEY);
+          if (storage.getItem(PENDING_FOLDER_CREATE_KEY) !== null)
+            throw new Error('The unused project creation request could not be retired.');
+          setPendingFolderCreateRaw(null);
+          storageFlushRef.current?.flushNow();
+          throw new Error('Select the project location again before creating this project.');
+        }
         if (outcome.kind === 'pending')
           throw new Error(
             'Native creation has an uncertain outcome. Retry the same saved request; no second project was created by the editor.',
@@ -2324,7 +2432,7 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
   }, [storage, writer, finishNativeFolderCreate]);
 
   const createProject = useCallback(
-    async (title: string, spec: NewProjectSpec) => {
+    async (title: string, spec: NewProjectSpec, locationToken?: string) => {
       if (protectWorkspaceNavigation()) return;
       writer.assertActive();
       assertPackageAllocationAvailable();
@@ -2366,6 +2474,7 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
         const pending: PendingFolderCreate = {
           version: 1,
           title,
+          ...(locationToken === undefined ? {} : { locationToken }),
           request: {
             version: 1,
             projectId: id,
@@ -2747,18 +2856,7 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
         <section
           aria-label="Project package import status"
           className="project-lifecycle-recovery"
-          style={{
-            position: 'fixed',
-            zIndex: 1000,
-            bottom: '1rem',
-            right: '1rem',
-            maxWidth: 'min(32rem, 90vw)',
-            background: '#202226',
-            color: '#f4f3ef',
-            padding: '1rem',
-            border: '1px solid #777',
-            borderRadius: '8px',
-          }}
+          data-package-status="true"
         >
           <div role={nativePackageBusy ? 'status' : 'alert'}>
             {nativePackageBusy
@@ -2825,12 +2923,17 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
   );
   if (nativePackageState.kind !== 'ready') {
     return nativePackageState.kind === 'checking' ? (
-      <div role="status">Checking project package recovery state…</div>
+      <EditorStatusPage
+        title="Checking project recovery"
+        description="Checking project package recovery state…"
+        tone="pending"
+      />
     ) : (
-      <div role="alert" className="project-lifecycle-recovery">
-        Project package recovery storage or project catalog is unavailable. Preserve the saved
-        request and restart the editor before opening or creating projects.
-      </div>
+      <EditorStatusPage
+        title="Project recovery unavailable"
+        description="Project package recovery storage or project catalog is unavailable. Preserve the saved request and restart the editor before opening or creating projects."
+        tone="error"
+      />
     );
   }
   if (activeProjectId === null) {
@@ -2872,17 +2975,15 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
 
   if (startupLifecycleState !== 'ready') {
     if (startupLifecycleState === 'blocked') {
-      return (
-        <div role="alert" className="project-lifecycle-recovery">
-          The saved project state could not be verified. Its editor remains closed; return to the
-          Library and refresh or recover the saved project.
-          <button type="button" onClick={backToLibrary}>
-            Back to Library
-          </button>
-        </div>
-      );
+      return <ProjectLifecycleRecovery onBackToLibrary={backToLibrary} />;
     }
-    return <div role="status">Checking saved project state…</div>;
+    return (
+      <EditorStatusPage
+        title="Checking project"
+        description="Checking saved project state…"
+        tone="pending"
+      />
+    );
   }
 
   const renderWorkspace = (
@@ -2892,6 +2993,11 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
     <EditorWorkspace
       key={activeProjectId}
       projectId={activeProjectId}
+      joyAgentEngineClient={joyAgentEngineClientRef.current!}
+      agentConnectionStatus={agentConnectionStatus}
+      activeAgentRoute={activeAgentRoute}
+      refreshAgentRoute={refreshAgentRoute}
+      setAgentConnectionStatus={setAgentConnectionStatus}
       joyCodeAttachmentChips={joyCodeAttachmentChips}
       joyCodeLastSessionByProject={joyCodeLastSessionByProject}
       storage={storage}
@@ -2971,6 +3077,11 @@ const pendingFolderPublicationRecords = new Map<
 
 function EditorWorkspace({
   projectId,
+  joyAgentEngineClient,
+  agentConnectionStatus,
+  activeAgentRoute,
+  refreshAgentRoute,
+  setAgentConnectionStatus,
   joyCodeAttachmentChips,
   joyCodeLastSessionByProject,
   storage,
@@ -2986,6 +3097,11 @@ function EditorWorkspace({
   pendingImportCleanupRegistry,
 }: {
   readonly projectId: string;
+  readonly joyAgentEngineClient: ReturnType<typeof createJoyAgentEngineClient>;
+  readonly agentConnectionStatus: ByokSessionStatus | undefined;
+  readonly activeAgentRoute: ActiveAgentConnectionRoute | undefined;
+  readonly refreshAgentRoute: () => void;
+  readonly setAgentConnectionStatus: (status: ByokSessionStatus | undefined) => void;
   readonly joyCodeAttachmentChips: JoyCodeAttachmentChips;
   readonly joyCodeLastSessionByProject: { current: Map<string, string> };
   readonly storage: GuardedBrowserStorage;
@@ -3042,8 +3158,26 @@ function EditorWorkspace({
       }
     };
     persist();
-    return joyAgentRunController.subscribe(persist);
-  }, [joyAgentRunController, joyAgentRunStore, joyCodeSessionId, projectId, storage]);
+    const unsubscribe = joyAgentRunController.subscribe(persist);
+    return () => {
+      const current = joyAgentRunController.getSnapshot().run;
+      if (current !== undefined && !isTerminalJoyAgentRunState(current.state)) {
+        joyAgentRunController.interrupt(
+          new Date().toISOString(),
+          'Joy Code run interrupted because its project session closed.',
+        );
+        void joyAgentEngineClient.cancel(current.scope.runId).catch(() => undefined);
+      }
+      unsubscribe();
+    };
+  }, [
+    joyAgentEngineClient,
+    joyAgentRunController,
+    joyAgentRunStore,
+    joyCodeSessionId,
+    projectId,
+    storage,
+  ]);
   useEffect(() => {
     appAgentPresenceStore.resetForProjectSwitch(projectId);
     return () => {
@@ -3221,11 +3355,6 @@ function EditorWorkspace({
   const [agentPolicy, setAgentPolicy] = useState<AgentPolicyPreferences>(() =>
     loadAgentPolicy(storage),
   );
-  const joyAgentEngineClientRef = useRef<ReturnType<typeof createJoyAgentEngineClient> | null>(
-    null,
-  );
-  if (joyAgentEngineClientRef.current === null)
-    joyAgentEngineClientRef.current = createJoyAgentEngineClient();
   useEffect(() => {
     saveAgentPolicy(storage, agentPolicy);
   }, [agentPolicy, storage]);
@@ -3306,77 +3435,6 @@ function EditorWorkspace({
   const clearFollowAgentTarget = useCallback((runId: string) => {
     setFollowedAgentRunId((current) => (current === runId ? undefined : current));
   }, []);
-  const [agentConnectionStatus, setAgentConnectionStatus] = useState<ByokSessionStatus | undefined>(
-    () => joyAgentEngineClientRef.current?.getStatus(),
-  );
-  useEffect(() => {
-    if (!isDesktopHost()) return;
-    if (agentConnectionStatus !== undefined) return;
-    let cancelled = false;
-    void listDesktopProviderProfiles()
-      .then(async (profiles) => {
-        if (cancelled || profiles.length === 0) return;
-        // Only an active profile whose key is confirmed restores. A legacy, unreadable or unbound one never
-        // connects (PLAN-V4 §9a, §6c).
-        const usable = profiles.filter((p) => {
-          const state = (p as { readonly state?: string }).state;
-          return (state === undefined || state === 'active') && p.bound !== false;
-        });
-        // The agent restores its Workhorse slot and nothing else. No provider is preferred by default (D17).
-        const workhorse = await listDesktopAgentSlots()
-          .then((slots) => slots.find((slot) => slot.id === 'workhorse'))
-          .catch(() => undefined);
-        if (
-          workhorse === undefined ||
-          !workhorse.ready ||
-          workhorse.profileId === null ||
-          workhorse.model === null
-        ) {
-          return;
-        }
-        const profile = usable.find((p) => p.id === workhorse.profileId);
-        if (!profile) return;
-        const provider = sessionProviderFor(profile.provider);
-        if (provider === undefined) return;
-        if (
-          !mayRestoreProviderProfile({
-            provider: profile.provider,
-            baseUrl: profile.baseUrl,
-            profileId: profile.id,
-          })
-        ) {
-          console.info(
-            'Custom provider restoration awaits endpoint acknowledgement in this session.',
-          );
-          return;
-        }
-        try {
-          const client = joyAgentEngineClientRef.current;
-          if (cancelled || !client) return;
-          // Consent is re-checked right before the session is configured. The key is never read here:
-          // the main process holds it and the calls go through the broker.
-          assertCustomEndpointConsentHolds(profile.provider, profile.baseUrl, profile.id);
-          const status = await client.configure({
-            provider,
-            baseUrl: profile.baseUrl,
-            modelId: workhorse.model,
-            profileId: profile.id,
-            slot: workhorse.id,
-          });
-          if (!cancelled) {
-            setAgentConnectionStatus(status);
-          }
-        } catch (err) {
-          console.warn('Failed to restore desktop provider session:', err);
-        }
-      })
-      .catch((err) => {
-        console.warn('Failed to list desktop provider profiles:', err);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [agentConnectionStatus]);
   // Creative Brief is a read-only task on the same page-session Worker. There
   // is no second server consent or cloud-planner opt-in state.
   const creativeBriefOptedIn =
@@ -3503,8 +3561,10 @@ function EditorWorkspace({
   }, [projectPackageNotice, showToast, onProjectPackageNoticeShown]);
   useEffect(() => {
     if (lastExportRef.current !== null) return;
-    const entry = exportHistory.find((candidate) => candidate.status === 'completed');
-    if (entry === undefined) return;
+    const entry = exportHistory.find(
+      (candidate) => candidate.status === 'completed' && candidate.nativeCacheUnavailable !== true,
+    );
+    if (entry?.status !== 'completed') return;
     let cancelled = false;
     void exportCachePromise
       .then((cache) => cache.get(entry.id))
@@ -3525,6 +3585,7 @@ function EditorWorkspace({
                 : candidate,
             );
             saveProjectExportHistory(storage, projectId, next);
+            exportHistoryRef.current = next;
             return next;
           });
           return;
@@ -3540,7 +3601,6 @@ function EditorWorkspace({
       cancelled = true;
     };
   }, [exportHistory, projectId, storage]);
-  useEffect(() => () => joyAgentEngineClientRef.current?.dispose(), []);
   useEffect(() => {
     updateEditorUiPreferences(storage, (current) => ({
       ...current,
@@ -4372,6 +4432,8 @@ function EditorWorkspace({
   };
   const trimOwnerRef = useRef({ projectId, session, revision: nativeSave?.confirmedRevision });
   trimOwnerRef.current = { projectId, session, revision: nativeSave?.confirmedRevision };
+  const exportSaveRef = useRef(nativeSave);
+  exportSaveRef.current = nativeSave;
   const [controlPlaneProjectReady, setControlPlaneProjectReady] = useState(false);
   useEffect(() => {
     let cancelled = false;
@@ -4553,7 +4615,7 @@ function EditorWorkspace({
           new Error('Remote JOY Agent processing is disabled by the Local only privacy policy.'),
         );
       return runCreativeBriefTask({
-        client: joyAgentEngineClientRef.current!,
+        client: joyAgentEngineClient,
         projectId: session.visualProject.id,
         revisionId: session.projectRevisionId,
         request: requestText,
@@ -4568,6 +4630,7 @@ function EditorWorkspace({
     [
       agentPolicy.privacyMode,
       creativeBriefContext,
+      joyAgentEngineClient,
       session.projectRevisionId,
       session.visualProject.id,
     ],
@@ -4703,6 +4766,14 @@ function EditorWorkspace({
    */
   const loadProjectAssetBlob = useCallback(
     async (assetId: string, signal?: AbortSignal): Promise<Blob | undefined> => {
+      const staged = appAgentPreviewStore.getBundle();
+      if (
+        staged?.baseRevision === session.projectRevisionId &&
+        staged.document?.preview.assets[assetId]
+      ) {
+        const bytes = appAgentPreviewStore.stockFrames?.(staged.version)?.get(assetId);
+        if (bytes) return bytes;
+      }
       // A session edit can advance the timeline cache before React publishes its new resolver.
       // Resolve against the current document in that interval, then release the temporary source.
       const project = session.visualProject;
@@ -6331,7 +6402,7 @@ function EditorWorkspace({
       rootId: current.session.timelineProject.rootCompositionId,
       projectRevision: current.session.projectRevisionId,
       historyRevision: current.session.historyCursorSequence,
-      savedRevision: current.revision,
+      savedRevision: exportSaveRef.current?.readConfirmedRevision(),
     };
   }, []);
   useEffect(() => {
@@ -6835,16 +6906,39 @@ function EditorWorkspace({
 
   const addJoyCode3DRender = useCallback(
     async (asset: JoyCode3DRenderAsset) => {
-      // A generated 3D render is a real image asset, not just a transient
-      // canvas frame. Ready control-plane projects use the normal media-import
-      // pipeline so the exact PNG is registered before the document points at
-      // it. Offline projects retain the local integrity-checked cache path.
+      // A bound folder owns its generated PNG. Only browser or verified
+      // unbound projects use the control-plane / OPFS persistence callback.
       const mimeType = asset.blob.type || 'image/png';
       if (stickerImageCache.hasBlob(asset.assetId)) {
         throw new Error('This 3D render media ID already exists. Try adding the render again.');
       }
-      const insertion = await addThreeDRenderLayer({
+      const bridge = window.joyDesktop;
+      const epoch = importOwnerRef.current.epoch;
+      const editorRevision = session.projectRevisionId;
+      const confirmedRevision = nativeSave?.readConfirmedRevision();
+      const { addProjectThreeDRenderLayer } = await import('./three-d-folder-render.js');
+      const insertion = await addProjectThreeDRenderLayer({
         session,
+        ...(window.location.origin === 'joy-media-app://renderer'
+          ? {
+              folder: {
+                projectId,
+                confirmedRevision,
+                blob: asset.blob,
+                current: () =>
+                  window.joyDesktop === bridge &&
+                  importOwnerRef.current.epoch === epoch &&
+                  sessionRef.current === session &&
+                  session.projectRevisionId === editorRevision &&
+                  libraryPlacementHostRef.current.importOwnerIsCurrent() &&
+                  nativeApprovalPanelPropsRef.current.nativeSave?.readConfirmedRevision() ===
+                    confirmedRevision,
+                record: libraryPlacementHostRef.current.persistFolderPublication,
+                uncertain: (error) =>
+                  libraryPlacementHostRef.current.retainImportFailure(error, asset.displayName),
+              },
+            }
+          : {}),
         playheadUs: state.playheadUs,
         token: Date.now().toString(36),
         asset: {
@@ -6906,16 +7000,28 @@ function EditorWorkspace({
           );
           return { sha256: assetSha256 };
         },
-        beforeDispatch: () => claimThreeDRenderMemory(stickerImageCache, asset.assetId, asset.blob),
+        beforeDispatch: (id) => claimThreeDRenderMemory(stickerImageCache, id, asset.blob),
       });
       await syncStickerBitmaps();
       setState((current) => ({ ...current, selectedIds: [insertion.clipId] }));
       setRevision((revision) => revision + 1);
-      showToast('3D render added as an image-backed timeline layer.', 'success');
+      showToast(
+        insertion.cleanupWarning
+          ? '3D render added. Staging cleanup is pending.'
+          : '3D render added as an image-backed timeline layer.',
+        insertion.cleanupWarning ? 'info' : 'success',
+      );
+      if (insertion.receiptPersistenceWarning)
+        showToast(
+          '3D render attached; publication receipt persistence needs reconciliation.',
+          'error',
+        );
     },
     [
       controlPlaneProject,
       controlPlaneProjectReady,
+      nativeSave,
+      projectId,
       session,
       showToast,
       state.playheadUs,
@@ -8073,6 +8179,107 @@ function EditorWorkspace({
     },
     [projectId, storage],
   );
+  const nativeExportSaveBusy = useRef(false);
+  const deliverNativeExport = useCallback(
+    async (entry: ProjectExportProcessEntry, useCachedCopy = false) => {
+      if (
+        entry.status !== 'completed' ||
+        entry.nativeSaveJobId === undefined ||
+        nativeExportSaveBusy.current
+      )
+        return;
+      nativeExportSaveBusy.current = true;
+      setExportStatus('Choose where to save the verified MP4…');
+      let nativeDelivery: 'saved' | 'cancelled' | 'failed';
+      let cacheAssetId: string | undefined;
+      let cacheUnavailable = entry.nativeCacheUnavailable;
+      let pendingCleanup = entry.nativeCacheCleanupId;
+      const cleanCache = (id: string) =>
+        confirmInternalExportCleanup(() =>
+          mediaControlPlaneClient.deleteInternalAsset(
+            controlPlaneProject.controlPlaneProjectId,
+            id,
+          ),
+        );
+      try {
+        if (pendingCleanup !== undefined && (await cleanCache(pendingCleanup)))
+          pendingCleanup = undefined;
+        if (useCachedCopy) {
+          if (pendingCleanup !== undefined) throw new Error(INTERNAL_EXPORT_CLEANUP_WARNING);
+          const cached = await exportCachePromise.then((cache) => cache.get(entry.id));
+          if (
+            !cached ||
+            cached.size !== entry.totalBytes ||
+            (await sha256OfBlob(cached)) !== entry.sha256
+          ) {
+            cacheUnavailable = true;
+            throw new Error(
+              'The cached MP4 is unavailable. Try the native export source or render again.',
+            );
+          }
+          cacheAssetId = 'export-cache-' + crypto.randomUUID();
+          setExportStatus('Preparing the verified cached MP4…');
+          const asset = await mediaControlPlaneClient.registerAsset(
+            controlPlaneProject.controlPlaneProjectId,
+            {
+              id: cacheAssetId,
+              kind: 'video',
+              internal: true,
+              displayName: 'Verified export cache.mp4.stage',
+              sha256: entry.sha256,
+              bytes: entry.totalBytes,
+              descriptor: { mimeType: 'video/mp4' },
+              locations: [{ kind: 'opfs-cache', ref: entry.id }],
+            },
+          );
+          await mediaControlPlaneClient.uploadAssetOriginal(
+            controlPlaneProject.controlPlaneProjectId,
+            asset,
+            cached,
+          );
+          setExportStatus('Choose where to save the verified MP4…');
+        }
+        nativeDelivery = await mediaControlPlaneClient.saveNativeExport(
+          {
+            jobId: entry.nativeSaveJobId,
+            ...(cacheAssetId === undefined ? {} : { cacheAssetId }),
+          },
+          entry.filename,
+          entry.sha256,
+        );
+        setExportStatus(
+          nativeDelivery === 'saved'
+            ? 'MP4 saved and verified.'
+            : 'Save cancelled. The verified MP4 is ready in Recent processes.',
+        );
+      } catch (error) {
+        nativeDelivery = 'failed';
+        setExportStatus(
+          error instanceof Error ? error.message : 'The verified MP4 could not be saved.',
+        );
+      } finally {
+        if (cacheAssetId !== undefined && !(await cleanCache(cacheAssetId))) {
+          pendingCleanup = cacheAssetId;
+          showToast(INTERNAL_EXPORT_CLEANUP_WARNING, 'info');
+        }
+        nativeExportSaveBusy.current = false;
+      }
+      const current = exportHistoryRef.current.find(({ id }) => id === entry.id);
+      if (current?.status !== 'completed') return;
+      try {
+        const { nativeCacheCleanupId: _priorCleanup, ...metadata } = current;
+        recordExportEntry({
+          ...metadata,
+          ...(pendingCleanup === undefined ? {} : { nativeCacheCleanupId: pendingCleanup }),
+          ...(cacheUnavailable ? { nativeCacheUnavailable: true as const } : {}),
+          nativeDelivery: current.nativeDelivery === 'saved' ? 'saved' : nativeDelivery,
+        });
+      } catch {
+        // Save outcome does not depend on writing history to local storage.
+      }
+    },
+    [controlPlaneProject.controlPlaneProjectId, recordExportEntry, showToast],
+  );
   // Clipboard and snapping commands. The keyboard, the Edit/Clip menus and the timeline
   // toolbar all run these, so each command behaves the same wherever it is started.
   const copySelectedClips = useCallback(() => {
@@ -8451,6 +8658,24 @@ function EditorWorkspace({
     [dispatchTimeline, duplicateSelectedClips, session, showToast, timelineTrackFlags],
   );
 
+  const flushSaveForExport = useCallback(
+    async (signal: AbortSignal) => {
+      const owner = currentExportOwner();
+      const save = exportSaveRef.current;
+      const revision = await awaitExportSave(async () => save?.flushSave(), signal);
+      if (save === undefined) return undefined;
+      if (revision === undefined)
+        throw new Error(
+          'The project save could not be confirmed. Save or reopen it and start a new export.',
+        );
+      const current = currentExportOwner();
+      if (!markedExportOwnerMatches({ ...owner, savedRevision: revision }, current))
+        throw new Error('The project changed while preparing export. Start a new export.');
+      return revision;
+    },
+    [currentExportOwner],
+  );
+
   const handleStillExport = useCallback(async () => {
     if (exportInFlightRef.current || selectionBatchRef.current !== undefined) return;
     exportInFlightRef.current = true;
@@ -8459,12 +8684,15 @@ function EditorWorkspace({
     exportAbortRef.current = controller;
     let resolver: ReturnType<typeof mediaResolver.forkForProject> | undefined;
     try {
-      const revision = nativeSave?.confirmedRevision;
+      const timeUs = stateRef.current.playheadUs;
+      window.clearTimeout(exportToastTimerRef.current);
+      setExportStatus('Preparing PNG still…');
+      const revision = await flushSaveForExport(controller.signal);
+      controller.signal.throwIfAborted();
       const visualProject = structuredClone(session.visualProject);
       const timelineProject = structuredClone(session.timelineProject);
       const projectRevision = session.projectRevisionId;
       const historyRevision = session.historyCursorSequence;
-      const timeUs = stateRef.current.playheadUs;
       const activeResolver = mediaResolver.forkForProject(visualProject, undefined, revision);
       resolver = activeResolver;
       const matchesSavedDraft = nativeSave?.matchesSavedDraft;
@@ -8488,7 +8716,6 @@ function EditorWorkspace({
           assertOriginalsCurrent: (currentSignal) =>
             activeResolver.assertExportOriginalsCurrent(currentSignal),
         });
-      setExportStatus('Preparing PNG still…');
       await exportSavedStillPng({
         visualProject,
         timelineProject,
@@ -8496,7 +8723,7 @@ function EditorWorkspace({
         signal: controller.signal,
         assertCurrent,
         cspSafe: true,
-        filename: `joy-still-${crypto.randomUUID()}.png`,
+        filename: `${exportProjectFilenameStem(visualProject.title) ?? `joy-still-${crypto.randomUUID()}`}.png`,
         download: triggerBrowserDownload,
         loadProjectAssetBlob: async (assetId) => {
           const source = await activeResolver.resolveForExport(assetId);
@@ -8510,7 +8737,9 @@ function EditorWorkspace({
       setExportStatus('PNG download started.');
     } catch (error) {
       setExportStatus(
-        `Still export failed: ${error instanceof Error ? error.message : String(error)}`,
+        controller.signal.aborted
+          ? 'PNG export canceled.'
+          : `Still export failed: ${error instanceof Error ? error.message : String(error)}`,
       );
     } finally {
       resolver?.clear();
@@ -8520,7 +8749,7 @@ function EditorWorkspace({
       window.clearTimeout(exportToastTimerRef.current);
       exportToastTimerRef.current = window.setTimeout(() => setExportStatus(undefined), 8_000);
     }
-  }, [mediaResolver, nativeSave, projectId, session]);
+  }, [flushSaveForExport, mediaResolver, nativeSave, projectId, session]);
 
   const handleExport = useCallback(
     async (
@@ -8570,6 +8799,31 @@ function EditorWorkspace({
         options?.batch?.codec ?? exportVideoFormat,
         retryEntry?.manifest,
       );
+      const marks = monitorTransportRef.current.marks;
+      const abortController = new AbortController();
+      let savedExportRevision = currentExportOwner().savedRevision;
+      if (options?.batch === undefined && !options?.allowMissing) {
+        exportInFlightRef.current = true;
+        exportAbortRef.current = abortController;
+        setExporting(true);
+        window.clearTimeout(exportToastTimerRef.current);
+        setExportStatus('Confirming the project save…');
+        try {
+          savedExportRevision = await flushSaveForExport(abortController.signal);
+          abortController.signal.throwIfAborted();
+        } catch (error) {
+          setExportStatus(
+            abortController.signal.aborted
+              ? 'Export canceled.'
+              : `Export failed: ${error instanceof Error ? error.message : String(error)}`,
+          );
+          return;
+        } finally {
+          if (exportAbortRef.current === abortController) exportAbortRef.current = null;
+          exportInFlightRef.current = false;
+          setExporting(false);
+        }
+      }
       const exportTimelineProject = structuredClone(session.timelineProject);
       // A let: the missing-clip check below may replace the transitions on this private copy.
       let exportVisualProject = structuredClone(session.visualProject);
@@ -8597,7 +8851,6 @@ function EditorWorkspace({
         frameRateRational === undefined
           ? exportSettings.frameRate
           : frameRateRational.num / frameRateRational.den;
-      const marks = monitorTransportRef.current.marks;
       let sourceRangeInput: StudioMarkedRange | undefined;
       let sourceRange: StudioMarkedRange | undefined;
       if (retryEntry !== undefined)
@@ -8640,7 +8893,6 @@ function EditorWorkspace({
       }
       // Retain the private resolver's cache snapshot; export resolution still requires a
       // verified original from the saved project folder.
-      const savedExportRevision = nativeSave?.confirmedRevision;
       const retainedExportBlobs = new Map<string, Blob>();
       const exportMattes = readImageMatteMap(exportVisualProject);
       for (const assetId of [
@@ -8729,7 +8981,6 @@ function EditorWorkspace({
       // one. A clip whose file is missing is listed first: the owner relinks, exports with those
       // clips drawn black and silent, or cancels.
       exportInFlightRef.current = true;
-      const abortController = new AbortController();
       const abortBatchItem = () => abortController.abort();
       options?.batch?.signal.addEventListener('abort', abortBatchItem, { once: true });
       if (options?.batch?.signal.aborted) abortController.abort();
@@ -8894,7 +9145,8 @@ function EditorWorkspace({
       const exportFilename =
         retryEntry?.filename ??
         (options?.batch === undefined
-          ? `joy-media-export-${Date.now()}.mp4`
+          ? (exportProjectFilenameStem(exportVisualProject.title)?.concat('.mp4') ??
+            `joy-media-export-${Date.now()}.mp4`)
           : `joy-${options.batch.id}-${String(options.batch.index + 1).padStart(2, '0')}-${sourceRangeInput!.startUs}-${sourceRangeInput!.endUs}us.mp4`);
       let retryManifest: ExportRetryManifest | undefined;
       let exportFingerprint: string | undefined;
@@ -10194,6 +10446,12 @@ function EditorWorkspace({
           if (await cleanupStagedAsset(stagedExportAssetId)) stagedExportAssetId = undefined;
         }
         await assertExportCurrent(abortController.signal);
+        const nativeSaveJobId = isDesktopHost()
+          ? mediaControlPlaneClient.getNativeExportJobId(
+              controlPlaneProject.controlPlaneProjectId,
+              workerJobId,
+            )
+          : undefined;
         pendingExportUrl = URL.createObjectURL(durableBlob);
         if (options?.batch === undefined)
           session.synchronizeVisualProject({
@@ -10201,7 +10459,7 @@ function EditorWorkspace({
             exportPreset: activeExportPreset,
             updatedAt: new Date().toISOString(),
           });
-        recordExportEntry({
+        const completedEntry: ProjectExportProcessEntry = {
           id: entryId,
           projectId,
           filename: exportResult.filename,
@@ -10220,10 +10478,12 @@ function EditorWorkspace({
           producer: 'browser-staged-preview-export',
           workerJobId,
           derivativeId: workerJob.derivative.id,
+          ...(nativeSaveJobId === undefined ? {} : { nativeSaveJobId }),
           verification: finalVerificationReceipt,
           ...(stagedExportAssetId === undefined ? {} : { stagedAssetId: stagedExportAssetId }),
           ...(internalCleanupUnconfirmed ? { internalCleanupUnconfirmed: true as const } : {}),
-        });
+        };
+        recordExportEntry(completedEntry);
         operationLedger.finish(entryId, 'completed', { resultRef: entryId });
         exportCompleted = true;
         const previousExport = lastExportRef.current;
@@ -10237,11 +10497,15 @@ function EditorWorkspace({
             .catch(() => undefined);
         else options.batch.entryIds.push(entryId);
         setExportProgress(1);
-        try {
-          triggerBrowserDownload(durableBlob, exportResult.filename);
-          setExportStatus(undefined);
-        } catch {
-          setExportStatus('Export saved. Download it from Recent processes.');
+        if (nativeSaveJobId !== undefined) {
+          await deliverNativeExport(completedEntry);
+        } else {
+          try {
+            triggerBrowserDownload(durableBlob, exportResult.filename);
+            setExportStatus(undefined);
+          } catch {
+            setExportStatus('Export saved. Download it from Recent processes.');
+          }
         }
         exportToastTimerRef.current = window.setTimeout(() => {
           setExportProgress(undefined);
@@ -10389,11 +10653,13 @@ function EditorWorkspace({
       audioState,
       controlPlaneProject.controlPlaneProjectId,
       currentExportOwner,
+      deliverNativeExport,
       exportPreset,
       normalizeExportLoudness,
       exportVideoFormat,
       exportFrameRateChoice,
       exportMarkedRange,
+      flushSaveForExport,
       mediaResolver,
       nativeSave,
       operationLedger,
@@ -10441,21 +10707,29 @@ function EditorWorkspace({
         void exportCachePromise
           .then((cache) => cache.prune(undefined, [...batch.entryIds]))
           .catch(() => undefined);
+      const pendingSaves = isDesktopHost()
+        ? exportHistoryRef.current.filter(
+            (entry) => batch.entryIds.includes(entry.id) && entry.nativeDelivery !== 'saved',
+          ).length
+        : 0;
       setExportStatus((previous) =>
         outcome === 'completed'
-          ? `Exported ${batch.entryIds.length} selected range${batch.entryIds.length === 1 ? '' : 's'}.`
+          ? pendingSaves > 0
+            ? `Verified ${batch.entryIds.length} selected ranges. Save pending MP4s in Recent processes.`
+            : `Exported ${batch.entryIds.length} selected range${batch.entryIds.length === 1 ? '' : 's'}.`
           : `${previous === undefined ? '' : `${previous} `}Selected-range export stopped after ${batch.entryIds.length} of ${batch.ranges.length} outputs.`,
       );
     },
     [currentExportOwner, handleExport],
   );
 
-  const startRequestedExport = useCallback(() => {
+  const startRequestedExport = useCallback(async () => {
     if (!exportSelectedRanges) {
       void handleExport();
       return;
     }
     if (exportInFlightRef.current || selectionBatchRef.current !== undefined) return;
+    exportInFlightRef.current = true;
     try {
       if (
         activeTimelineLocation.compositionId !== session.timelineProject.rootCompositionId ||
@@ -10468,6 +10742,21 @@ function EditorWorkspace({
         stateRef.current.selectedIds,
       );
       const controller = new AbortController();
+      exportAbortRef.current = controller;
+      setExporting(true);
+      window.clearTimeout(exportToastTimerRef.current);
+      setExportStatus('Confirming the project save…');
+      try {
+        await flushSaveForExport(controller.signal);
+        controller.signal.throwIfAborted();
+      } catch (error) {
+        if (!controller.signal.aborted) throw error;
+        setExportStatus('Export canceled.');
+        return;
+      } finally {
+        if (exportAbortRef.current === controller) exportAbortRef.current = null;
+        setExporting(false);
+      }
       const batch: SelectionExportBatch = {
         owner: currentExportOwner(),
         ranges,
@@ -10483,9 +10772,12 @@ function EditorWorkspace({
         running: false,
       };
       selectionBatchRef.current = batch;
+      exportInFlightRef.current = false;
       void runSelectionExport(batch);
     } catch (error) {
       setExportStatus(`Export failed: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      if (selectionBatchRef.current === undefined) exportInFlightRef.current = false;
     }
   }, [
     activeTimelineLocation,
@@ -10494,6 +10786,7 @@ function EditorWorkspace({
     exportPreset,
     exportSelectedRanges,
     exportVideoFormat,
+    flushSaveForExport,
     handleExport,
     normalizeExportLoudness,
     runSelectionExport,
@@ -11255,9 +11548,11 @@ function EditorWorkspace({
         : undefined;
     const desktopStockHost =
       api.id === 'agent' && isDesktopHost() && hasDesktopStockBridge()
-        ? createDesktopStockHost({
-            onLibraryChanged: notifyAssetLibraryChanged,
-          })
+        ? (assets: Map<string, VerifiedStockAsset>) =>
+            createDesktopStockHost({
+              onLibraryChanged: notifyAssetLibraryChanged,
+              placement: { controller: libraryPlacementController, assets },
+            })
         : undefined;
     const previewVisualProject =
       agentPreviewState.document?.baseRevision === context.session.projectRevisionId
@@ -13582,7 +13877,12 @@ function EditorWorkspace({
           creativeBriefOptedIn={context.creativeBriefOptedIn}
           creativeBriefRunner={context.creativeBriefRunner}
           onCreativeBriefOptIn={context.onCreativeBriefOptIn}
-          joyAgentEngineClient={joyAgentEngineClientRef.current!}
+          joyAgentEngineClient={joyAgentEngineClient}
+          onRefreshConnectionRoute={refreshAgentRoute}
+          {...(activeAgentRoute === undefined ||
+          activeAgentRoute.connectionId !== joyAgentEngineClient.getConfiguredProfileId?.()
+            ? {}
+            : { activeConnectionRoute: activeAgentRoute })}
           joyAgentRunController={context.joyAgentRunController}
           joyAgentRunProjectId={context.joyAgentRunProjectId}
           observationAdapterFactory={observationAdapterFactory}
@@ -13592,7 +13892,7 @@ function EditorWorkspace({
                 generationAdapter: desktopGenerationHost.adapter,
                 generatedMedia: desktopGenerationHost.generatedMedia,
               })}
-          {...(desktopStockHost === undefined ? {} : { stockAdapter: desktopStockHost })}
+          {...(desktopStockHost === undefined ? {} : { createStockAdapter: desktopStockHost })}
           resolveAudioAssetUrl={resolveAudioAssetUrl}
           agentPresenceStore={appAgentPresenceStore}
           agentPreviewStore={appAgentPreviewStore}
@@ -13609,7 +13909,9 @@ function EditorWorkspace({
         <Scene3DPanel
           session={context.session}
           selectedClipIds={state.selectedIds}
+          ownerVisible={agentPreviewSurfaceVisible}
           onAdd3DRender={context.addJoyCode3DRender}
+          onSceneCommit={context.bumpProjectRevision}
         />
       );
     }
@@ -13951,8 +14253,19 @@ function EditorWorkspace({
               </div>
             )}
             {exportStatus !== undefined && (
-              <div className="export-toast" role="status" aria-live="polite" dir="ltr">
-                {exportStatus}
+              <div className="export-toast" dir="ltr">
+                <span role="status" aria-live="polite">
+                  {exportStatus}
+                </span>
+                <button
+                  type="button"
+                  className="toast-close"
+                  aria-label="Dismiss export status"
+                  title="Dismiss export status"
+                  onClick={() => setExportStatus(undefined)}
+                >
+                  <CloseIcon />
+                </button>
               </div>
             )}
             <div className="header-group" role="group" aria-label="Brand">
@@ -14183,14 +14496,15 @@ function EditorWorkspace({
                       ? 'Export MP4'
                       : `Export MP4. Warning: ${exportPresetWarning}`
                 }
-                title={exportPresetWarning}
+                title={
+                  exportPresetWarning === undefined
+                    ? 'Export MP4'
+                    : `Export MP4. Warning: ${exportPresetWarning}`
+                }
                 data-guide={exporting ? 'Exporting…' : 'Export MP4'}
                 aria-busy={exporting}
               >
                 <ExportIcon />
-                <span className="header-export-label" aria-hidden="true">
-                  Export MP4
-                </span>
                 {exportPresetWarning !== undefined && (
                   <span
                     className="header-export-warning-badge"
@@ -14211,9 +14525,6 @@ function EditorWorkspace({
                 title="Export the current frame of the saved project as PNG"
               >
                 <ImageIcon />
-                <span className="header-export-label" aria-hidden="true">
-                  Export PNG
-                </span>
               </button>
               {exporting && (
                 <button
@@ -14298,9 +14609,13 @@ function EditorWorkspace({
                                           {entry.status === 'running'
                                             ? 'Running'
                                             : entry.status === 'completed'
-                                              ? entry.verification?.status === 'verified'
-                                                ? 'Completed — final MP4 verified'
-                                                : 'Completed'
+                                              ? entry.nativeSaveJobId !== undefined
+                                                ? entry.nativeDelivery === 'saved'
+                                                  ? 'Saved — final MP4 verified'
+                                                  : 'Ready to save — final MP4 verified'
+                                                : entry.verification?.status === 'verified'
+                                                  ? 'Completed — final MP4 verified'
+                                                  : 'Completed'
                                               : entry.status === 'interrupted-retryable'
                                                 ? 'Interrupted — retry available'
                                                 : entry.status === 'verification-required'
@@ -14314,21 +14629,50 @@ function EditorWorkspace({
                                             ? (entry.error ?? '')
                                             : 'Ready to download'}
                                         <ExportInternalCleanupNotice entry={entry} />
+                                        {entry.nativeCacheCleanupId !== undefined && (
+                                          <span> · {INTERNAL_EXPORT_CLEANUP_WARNING}</span>
+                                        )}
                                       </span>
-                                      {lastExportRef.current?.entryId === entry.id && (
-                                        <a
+                                      {entry.status === 'completed' &&
+                                      entry.nativeSaveJobId !== undefined ? (
+                                        <button
+                                          type="button"
                                           className="icon-button"
-                                          href={lastExportRef.current.url}
-                                          download={entry.filename}
-                                          aria-label={`Download ${entry.filename} again`}
-                                          title="Download again"
+                                          onClick={() => void deliverNativeExport(entry)}
+                                          aria-label={`Save ${entry.filename}`}
+                                          title="Save MP4"
                                         >
                                           <DownloadIcon />
-                                        </a>
+                                        </button>
+                                      ) : (
+                                        lastExportRef.current?.entryId === entry.id && (
+                                          <a
+                                            className="icon-button"
+                                            href={lastExportRef.current.url}
+                                            download={entry.filename}
+                                            aria-label={`Download ${entry.filename} again`}
+                                            title="Download again"
+                                          >
+                                            <DownloadIcon />
+                                          </a>
+                                        )
                                       )}
+                                      {entry.status === 'completed' &&
+                                        entry.nativeSaveJobId !== undefined &&
+                                        !entry.nativeCacheUnavailable && (
+                                          <button
+                                            type="button"
+                                            className="process-retry"
+                                            onClick={() => void deliverNativeExport(entry, true)}
+                                          >
+                                            Save cached MP4
+                                          </button>
+                                        )}
                                       {(entry.status === 'failed' ||
                                         entry.status === 'interrupted-retryable' ||
-                                        entry.status === 'verification-required') && (
+                                        entry.status === 'verification-required' ||
+                                        (entry.status === 'completed' &&
+                                          entry.nativeDelivery === 'failed')) && (
                                         <button
                                           type="button"
                                           className="process-retry"
@@ -14633,13 +14977,15 @@ function EditorWorkspace({
               readAudioTrackAnalyser,
             }}
           >
-            <DockviewReact
-              className="workspace"
-              components={dockviewComponents}
-              defaultTabComponent={PanelTab}
-              rightHeaderActionsComponent={PanelHeaderActions}
-              onReady={onReady}
-            />
+            <Scene3DWorkspaceProvider>
+              <DockviewReact
+                className="workspace"
+                components={dockviewComponents}
+                defaultTabComponent={PanelTab}
+                rightHeaderActionsComponent={PanelHeaderActions}
+                onReady={onReady}
+              />
+            </Scene3DWorkspaceProvider>
           </EditorPanelContext.Provider>
           {motionStudioSceneId !== undefined && (
             <Suspense fallback={null}>
@@ -14695,7 +15041,7 @@ function EditorWorkspace({
             <SettingsLoadBoundary onClose={() => setAgentSettingsOpen(false)}>
               <Suspense
                 fallback={
-                  <div>
+                  <div className="settings-loading-state">
                     <span role="status">Loading Joy Code settings…</span>
                     <button type="button" onClick={() => setAgentSettingsOpen(false)}>
                       Cancel
@@ -14706,7 +15052,7 @@ function EditorWorkspace({
                 <JoyAgentSettingsDialog
                   policy={agentPolicy}
                   onPolicyChange={setAgentPolicy}
-                  engineClient={joyAgentEngineClientRef.current!}
+                  engineClient={joyAgentEngineClient}
                   {...(agentConnectionStatus === undefined
                     ? {}
                     : { status: agentConnectionStatus })}
@@ -14737,7 +15083,7 @@ function EditorWorkspace({
                 setAgentSettingsOpen(true);
                 setAgentSettingsTab('models');
               }}
-              engineClient={joyAgentEngineClientRef.current ?? undefined}
+              engineClient={joyAgentEngineClient}
               status={agentConnectionStatus}
               onStatusChange={(next) => {
                 setAgentConnectionStatus(next);
@@ -14782,55 +15128,79 @@ function EditorWorkspace({
             />
           )}
           {assetLibrarySettingsOpen && (
-            <AssetLibrarySettingsDialog
-              open={assetLibrarySettingsOpen}
-              focusSection={assetLibrarySettingsFocus}
+            <SettingsLoadBoundary
+              label="Asset Library settings"
               onClose={() => setAssetLibrarySettingsOpen(false)}
-              onDirectoryChanged={notifyAssetLibraryChanged}
-              onStockKeysChanged={() =>
-                window.dispatchEvent(new Event(STOCK_PROVIDERS_CHANGED_EVENT))
-              }
-            />
+            >
+              <Suspense
+                fallback={
+                  <div className="settings-loading-state">
+                    <span role="status">Loading Asset Library settings…</span>
+                    <button type="button" onClick={() => setAssetLibrarySettingsOpen(false)}>
+                      Cancel
+                    </button>
+                  </div>
+                }
+              >
+                <AssetLibrarySettingsDialog
+                  open={assetLibrarySettingsOpen}
+                  focusSection={assetLibrarySettingsFocus}
+                  onClose={() => setAssetLibrarySettingsOpen(false)}
+                  onDirectoryChanged={notifyAssetLibraryChanged}
+                  onStockKeysChanged={() =>
+                    window.dispatchEvent(new Event(STOCK_PROVIDERS_CHANGED_EVENT))
+                  }
+                />
+              </Suspense>
+            </SettingsLoadBoundary>
           )}
-          {previewLimiterStatus !== 'disabled' && previewLimiterStatus !== 'active' && (
-            <div className="toast-container" role="alert">
-              <div className="toast toast-error">
-                <span className="toast-message">
-                  {previewLimiterStatus === 'loading'
-                    ? 'Loading the master limiter. Preview audio is silent until it is ready.'
-                    : 'Master limiter unavailable. Preview audio is silent; reopen the project to retry.'}
-                </span>
-              </div>
-            </div>
-          )}
-          {toasts.length > 0 && (
-            <div className="toast-container" aria-live="polite">
-              {toasts.map((toast) => (
-                <div key={toast.id} className={`toast toast-${toast.kind ?? 'info'}`} role="alert">
-                  <span className="toast-message">{toast.message}</span>
-                  {toast.action !== undefined && (
+          {(toasts.length > 0 ||
+            (previewLimiterStatus !== 'disabled' && previewLimiterStatus !== 'active')) && (
+            <div className="toast-container">
+              {previewLimiterStatus !== 'disabled' && previewLimiterStatus !== 'active' && (
+                <div
+                  className={`toast ${previewLimiterStatus === 'loading' ? 'toast-info' : 'toast-error'}`}
+                  role="alert"
+                >
+                  <span className="toast-message">
+                    {previewLimiterStatus === 'loading'
+                      ? 'Loading the master limiter. Preview audio is silent until it is ready.'
+                      : 'Master limiter unavailable. Preview audio is silent; reopen the project to retry.'}
+                  </span>
+                </div>
+              )}
+              <div className="toast-list" aria-live="polite">
+                {toasts.map((toast) => (
+                  <div
+                    key={toast.id}
+                    className={`toast toast-${toast.kind ?? 'info'}`}
+                    role="alert"
+                  >
+                    <span className="toast-message">{toast.message}</span>
+                    {toast.action !== undefined && (
+                      <button
+                        type="button"
+                        className="toast-action"
+                        onClick={() => {
+                          toast.action?.run();
+                          setToasts((prev) => prev.filter((t) => t.id !== toast.id));
+                        }}
+                      >
+                        {toast.action.label}
+                      </button>
+                    )}
                     <button
                       type="button"
-                      className="toast-action"
-                      onClick={() => {
-                        toast.action?.run();
-                        setToasts((prev) => prev.filter((t) => t.id !== toast.id));
-                      }}
+                      className="toast-close"
+                      aria-label="Dismiss"
+                      title="Dismiss"
+                      onClick={() => setToasts((prev) => prev.filter((t) => t.id !== toast.id))}
                     >
-                      {toast.action.label}
+                      <CloseIcon />
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    className="toast-close"
-                    aria-label="Dismiss"
-                    title="Dismiss"
-                    onClick={() => setToasts((prev) => prev.filter((t) => t.id !== toast.id))}
-                  >
-                    <CloseIcon />
-                  </button>
-                </div>
-              ))}
+                  </div>
+                ))}
+              </div>
             </div>
           )}
           {keyboardShortcutsOpen && (

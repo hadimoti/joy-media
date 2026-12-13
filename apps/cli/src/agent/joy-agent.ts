@@ -1,4 +1,5 @@
 /* global process, setTimeout, clearTimeout */
+import { randomBytes } from 'node:crypto';
 import {
   JoyAgentEngine,
   type JoyAgentSafeEvent,
@@ -8,11 +9,13 @@ import {
   type JoyTimelineOperation,
 } from '@joy-media/joy-agent-engine';
 import { type AgentSlot, USAGE_LIMIT_MESSAGE } from '@joy-media/provider-sdk';
-import type { JoyProjectV1 } from '@joy-media/project-schema';
+import type { JoyProjectV1, SpikeProject } from '@joy-media/project-schema';
+import type { StockDownloadResult } from '@joy-media/project-persistence/stock-providers';
 import { c } from '../utils/logger.js';
 import { CliJoyAgentToolBridge, type StagedOperationsSummary } from './bridge.js';
 import { createAgentOutput, type AgentOutput } from './output.js';
 import { loadAgentSlot } from './agent-slots.js';
+import { createAgentStockTools } from './stock-tools.js';
 import {
   createModelFromConfig,
   resolveAgentConfig,
@@ -22,7 +25,9 @@ import {
 
 export interface RunAgentOptions {
   readonly project: JoyProjectV1;
-  readonly revision: number;
+  readonly revision: number | string;
+  readonly timeline?: SpikeProject | undefined;
+  readonly libraryDirectory?: string | undefined;
   readonly prompt: string;
   readonly taskKind?: JoyAgentTaskKind | undefined;
   readonly apply?: boolean | undefined;
@@ -46,6 +51,7 @@ export interface RunAgentOutput extends ApplyOutcome {
   readonly capability: string;
   readonly steps: number;
   readonly staged: StagedOperationsSummary;
+  readonly stagedStock: ReadonlyMap<string, StockDownloadResult>;
   readonly modelId: string;
   readonly provider: string;
   /**
@@ -237,6 +243,7 @@ export async function runJoyAgent(options: RunAgentOptions): Promise<RunAgentOut
     options.project,
     options.revision,
     options.onStagedChange,
+    options.timeline,
   );
 
   const eventLogger = (event: JoyAgentSafeEvent): void => {
@@ -260,6 +267,23 @@ export async function runJoyAgent(options: RunAgentOptions): Promise<RunAgentOut
     options.providerOptions?.slot === undefined
       ? undefined
       : slotSettingsFor(loadAgentSlot(options.providerOptions.slot));
+  const stagedStock = new Map<string, StockDownloadResult>();
+  if (options.timeline !== undefined) {
+    const stockIds = new Map<string, string>();
+    Object.assign(
+      bridge,
+      createAgentStockTools(options.libraryDirectory, (downloaded) => {
+        const existing = stockIds.get(downloaded.assetId);
+        if (existing !== undefined) return existing;
+        const id = 'folder-import-570caa11' + randomBytes(12).toString('hex');
+        stockIds.set(downloaded.assetId, id);
+        stagedStock.set(id, downloaded);
+        if (!downloaded.alreadyInLibrary)
+          out.info('Stock media saved in the local Asset Library. Project edits require approval.');
+        return id;
+      }),
+    );
+  }
   const engine = new JoyAgentEngine({
     model,
     bridge,
@@ -287,7 +311,8 @@ export async function runJoyAgent(options: RunAgentOptions): Promise<RunAgentOut
       {
         taskKind: options.taskKind ?? 'joy-code-edit',
         runId,
-        baseRevision: `rev-${options.revision}`,
+        baseRevision:
+          typeof options.revision === 'number' ? `rev-${options.revision}` : options.revision,
         request: options.prompt,
         context: {
           projectId: options.project.id,
@@ -339,6 +364,7 @@ export async function runJoyAgent(options: RunAgentOptions): Promise<RunAgentOut
     capability: runResult.capability,
     steps: runResult.steps,
     staged,
+    stagedStock,
     modelId: config.modelId,
     provider: config.provider,
     applyStaged,

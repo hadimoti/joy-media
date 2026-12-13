@@ -1,7 +1,35 @@
+import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
 import { describe, expect, it } from 'vitest';
 import { createAgentPreviewStore, isAgentPreviewBundleReady } from './agent-preview-store.js';
 
 describe('agent preview store', () => {
+  it('keeps a failed document preview unapproved until retry or a new bundle', () => {
+    const store = createAgentPreviewStore();
+    const project = INITIAL_EDITOR_PROJECT;
+    const first = store.publish({
+      runId: 'run',
+      baseRevision: 'rev',
+      document: { canonical: project, preview: project },
+    });
+    store.reportDocumentFailure('other', first.version);
+    expect(store.getBundle()?.failure).toBeUndefined();
+    store.reportDocumentFailure('run', first.version);
+    expect(store.getBundle()?.failure).toBe('scene-render-failed');
+    expect(isAgentPreviewBundleReady(store.getBundle())).toBe(false);
+    store.acknowledgeRender('run', first.version, 'document');
+    expect(store.getBundle()?.failure).toBeUndefined();
+    expect(isAgentPreviewBundleReady(store.getBundle())).toBe(true);
+    store.reportDocumentFailure('run', first.version);
+    const next = store.publish({
+      runId: 'next',
+      baseRevision: 'rev',
+      document: { canonical: project, preview: project },
+    });
+    store.reportDocumentFailure('run', first.version);
+    expect(store.getBundle()?.failure).toBeUndefined();
+    expect(store.getBundle()?.version).toBe(next.version);
+  });
+
   it('publishes a fully prepared dual-surface bundle exactly once', () => {
     const store = createAgentPreviewStore();
     const snapshots: ReturnType<typeof store.getState>[] = [];

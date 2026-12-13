@@ -1,3 +1,4 @@
+import { qualifiedTestRoot } from '../qualified-test-root.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -246,7 +247,7 @@ it('refuses a CLI edit while Desktop holds the folder and recovers the draft aft
 
 it('colors a saved track through the folder lease with exact replay, conflict refusal and Undo', async () => {
   const root = mkdtempSync(
-    join(process.platform === 'win32' ? 'C:\\jgp' : tmpdir(), 'joy-track-color-folder-'),
+    join(qualifiedTestRoot(), 'joy-track-color-folder-'),
   );
   console.info(`Retaining synthetic track color fixture: ${root}`);
   const id = 'track-color-project';

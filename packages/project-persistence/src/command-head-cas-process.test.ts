@@ -1,3 +1,4 @@
+import { qualifiedTestRoot } from '../../../tooling/qa/qualified-test-root.mjs';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -103,7 +104,7 @@ async function waitForReads(paths: readonly string[]): Promise<Observation[]> {
 it.skipIf(process.platform !== 'win32')(
   'accepts one of two distinct process commands that read the same SQLite revision',
   async () => {
-    const directory = mkdtempSync(join('C:\\jgp', 'joy-ops01-cas-'));
+    const directory = mkdtempSync(join(qualifiedTestRoot(), 'joy-ops01-cas-'));
     const filePath = join(directory, 'head.sqlite3');
     const runnerPath = join(directory, 'runner.mjs');
     const releasePath = join(directory, 'release');

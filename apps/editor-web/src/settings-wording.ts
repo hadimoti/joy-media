@@ -358,6 +358,9 @@ export const SETTINGS_AGENT_SLOTS = {
   accountDisconnected: 'ChatGPT is not connected.',
   accountConnected: 'ChatGPT is connected.',
   connectChatGpt: 'Connect ChatGPT',
+  signInWithChrome: 'Sign in with Chrome (Default)',
+  chromeSignInIncomplete:
+    'Chrome sign-in did not finish. Check your existing Chrome Default profile or use the regular sign-in button.',
   logInAgain: 'Sign in again',
   logOut: 'Sign out',
   slotLabel: '{label} slot',

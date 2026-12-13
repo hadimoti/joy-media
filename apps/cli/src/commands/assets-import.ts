@@ -324,6 +324,32 @@ async function copyAndHashSource(
       signal?.throwIfAborted();
       if ((await fileSha256(temporaryPath)) !== sha256)
         throw failure('ASSET_MEDIA_CHANGED', 'The staged MP4 changed during decoder validation.');
+      // Same-size in-place rewrites can share an NTFS timestamp tick. Recheck
+      // the pinned source, never a reopened path, before the final identity fence.
+      const sourceHash = createHash('sha256');
+      const block = Buffer.allocUnsafe(Math.min(bytes, STREAM_CHUNK_BYTES));
+      for (let offset = 0; offset < bytes;) {
+        signal?.throwIfAborted();
+        const { bytesRead } = await source.read(
+          block,
+          0,
+          Math.min(block.length, bytes - offset),
+          offset,
+        );
+        if (!bytesRead)
+          throw failure(
+            'ASSET_MEDIA_CHANGED',
+            'The selected MP4 contents changed during decoder validation.',
+          );
+        sourceHash.update(block.subarray(0, bytesRead));
+        offset += bytesRead;
+      }
+      signal?.throwIfAborted();
+      if (sourceHash.digest('hex') !== sha256)
+        throw failure(
+          'ASSET_MEDIA_CHANGED',
+          'The selected MP4 contents changed during decoder validation.',
+        );
       const [sourceHandleInfo, currentPathInfo, currentRealPath] = await Promise.all([
         source.stat({ bigint: true }).catch(() => undefined),
         stat(sourcePath, { bigint: true }).catch(() => undefined),

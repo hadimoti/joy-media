@@ -1,5 +1,7 @@
+import { filmTools } from './film-render-tools.js';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { isAbsolute, join, resolve } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
+import type { FolderFrame, FolderFrameSet } from './film-render-folder-media.js';
 import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
 import {
   frameIndexAtUs,
@@ -88,6 +90,7 @@ export interface DecodedMediaAsset {
 }
 
 export interface PredecodedAssets {
+  readonly requiresFolderFrames?: boolean;
   readonly images: ReadonlyMap<string, DecodedMediaAsset>;
   readonly audioStereo: ReadonlyMap<string, readonly [Float32Array, Float32Array]>;
   readonly sceneTextures: ReadonlyMap<string, SceneTextureImage>;
@@ -494,7 +497,7 @@ async function decodeImageFileWithFfmpeg(
   signal?: AbortSignal,
 ): Promise<DecodedMediaAsset | undefined> {
   const managed = spawnManagedTreeProcess(
-    'ffmpeg',
+    filmTools().ffmpeg,
     [
       '-v',
       'error',
@@ -537,7 +540,7 @@ async function decodeAudioFileWithFfmpeg(
   signal?: AbortSignal,
 ): Promise<readonly [Float32Array, Float32Array] | undefined> {
   const managed = spawnManagedTreeProcess(
-    'ffmpeg',
+    filmTools().ffmpeg,
     [
       '-v',
       'error',
@@ -586,6 +589,9 @@ export async function predecodeMediaAssetsAndAudio(
 
   for (const asset of Object.values(bundle.visual.assets)) {
     signal?.throwIfAborted();
+    // Folder visuals are materialized and decoded on demand, never from project-supplied paths.
+    if (projectFolderRoot !== undefined && (asset.kind === 'image' || asset.kind === 'video'))
+      continue;
     const record = asset as unknown as {
       readonly id: string;
       readonly kind: string;
@@ -608,16 +614,6 @@ export async function predecodeMediaAssetsAndAudio(
       );
       if (decodedAudio !== undefined) {
         audioStereo.set(record.id, decodedAudio);
-      }
-    } else if (
-      localPath === undefined &&
-      record.kind === 'image' &&
-      projectFolderRoot !== undefined
-    ) {
-      const fallback = join(projectFolderRoot, 'assets', `${record.id}.png`);
-      if (existsSync(fallback)) {
-        const decoded = await decodeImageFileWithFfmpeg(fallback, 320, 180, signal);
-        if (decoded !== undefined) images.set(record.id, decoded);
       }
     }
   }
@@ -651,7 +647,12 @@ export async function predecodeMediaAssetsAndAudio(
     }
   }
 
-  return { images, audioStereo, sceneTextures };
+  return {
+    images,
+    audioStereo,
+    sceneTextures,
+    requiresFolderFrames: projectFolderRoot !== undefined,
+  };
 }
 
 export function mixOfflineAudioRange(
@@ -1224,7 +1225,10 @@ export function composeFilmFrameAtIndex(
   predecoded: PredecodedAssets,
   textEvents: readonly AssTextOverlayEvent[],
   frameIndex: number,
+  folderFrames?: FolderFrameSet,
 ): ComposedFrameOutput {
+  if (predecoded.requiresFolderFrames && !folderFrames)
+    throw new Error('MEDIA_FOLDER_FRAMES_REQUIRED');
   const { visual, timeline } = bundle;
   const targetW = plan.dimensions.width;
   const targetH = plan.dimensions.height;
@@ -1241,14 +1245,107 @@ export function composeFilmFrameAtIndex(
   // 1. Evaluate RenderFrameIR visual objects & active timeline items.
   const rootComp = visual.compositions[visual.rootCompositionId];
   if (rootComp !== undefined) {
+    // Stock video placement uses a null transform controller. Give it a transient image
+    // surface for this sample without changing the saved project or its authored transform.
+    const byObject = new Map<string, FolderFrame>(folderFrames?.objects);
+    const objects = { ...visual.visualObjects };
+    const imageSizesByObjectId: Record<string, { width: number; height: number }> =
+      Object.create(null);
+    const activePlan = buildActiveTimelineRenderPlan(visual, frameTimeUs);
+    const order = new Map<string, number>();
+    const bindings = visual.pluginData['joy.clipObjects'];
+    const byClip =
+      bindings && typeof bindings === 'object' && !Array.isArray(bindings)
+        ? (bindings as Record<string, unknown>)
+        : {};
+    for (const [rank, item] of activePlan.items.entries()) {
+      const media = folderFrames?.clips.get(item.id);
+      const bound = byClip[item.id];
+      let id = media?.objectId ?? item.objectId ?? (typeof bound === 'string' ? bound : undefined);
+      if (id) order.set(id, rank);
+      if (!media) continue;
+      if (!id || !Object.hasOwn(objects, id)) {
+        // A legacy asset-only clip still occupies its own slot in timeline draw order.
+        id = 'film-surface:' + item.id;
+        while (Object.hasOwn(objects, id)) id += '_';
+        const fit = Math.min(
+          plan.sourceDimensions.width / media.sourceWidth,
+          plan.sourceDimensions.height / media.sourceHeight,
+        );
+        objects[id] = {
+          id,
+          kind: 'image',
+          transform: {
+            x: (plan.sourceDimensions.width - media.sourceWidth * fit) / 2,
+            y: (plan.sourceDimensions.height - media.sourceHeight * fit) / 2,
+            scaleX: fit,
+            scaleY: fit,
+            rotationDeg: 0,
+            opacity: 1,
+            crop: { left: 0, top: 0, right: 0, bottom: 0 },
+          },
+        };
+        order.set(id, rank);
+      }
+      const object = objects[id];
+      if (!object) continue;
+      if (object.kind === 'null') objects[id] = { ...object, kind: 'image' };
+      byObject.set(id, media);
+    }
+    for (const [id, media] of byObject) {
+      const object = objects[id]!;
+      // The placement controller was fitted in the provider's coordinate space. A
+      // downloaded rendition can be smaller than the catalog original.
+      const descriptor = object.assetId ? visual.assets[object.assetId]?.descriptor : undefined;
+      if (
+        media.displayAdjusted &&
+        descriptor?.width &&
+        descriptor.height &&
+        id.startsWith('media-controller-')
+      ) {
+        // Keep authored edits relative to the generated fit while replacing the coded
+        // source rectangle with its square-pixel, display-oriented counterpart.
+        const { width: vw, height: vh } = plan.sourceDimensions;
+        const before = Math.min(vw / descriptor.width, vh / descriptor.height);
+        const after = Math.min(vw / media.sourceWidth, vh / media.sourceHeight);
+        const t = object.transform;
+        objects[id] = {
+          ...object,
+          transform: {
+            ...t,
+            x: t.x + (descriptor.width * before - media.sourceWidth * after) / 2,
+            y: t.y + (descriptor.height * before - media.sourceHeight * after) / 2,
+            scaleX: (t.scaleX * after) / before,
+            scaleY: (t.scaleY * after) / before,
+          },
+        };
+      }
+      imageSizesByObjectId[id] =
+        !media.displayAdjusted && descriptor?.width && descriptor.height
+          ? { width: descriptor.width, height: descriptor.height }
+          : { width: media.sourceWidth, height: media.sourceHeight };
+    }
+    // The shared IR builder tests bindings at root time. Folder image placements
+    // already resolved child clocks, so do not retest those bindings at root time.
+    let pluginData = visual.pluginData;
+    if (folderFrames?.objects.size && isPlainRecord(bindings)) {
+      const active = folderFrames.objects;
+      pluginData = {
+        ...pluginData,
+        'joy.clipObjects': Object.fromEntries(
+          Object.entries(bindings).filter(([, id]) => typeof id !== 'string' || !active.has(id)),
+        ),
+      };
+    }
     const frameIr = buildRenderFrameIRFromProject(
-      visual,
+      byObject.size ? { ...visual, visualObjects: objects, pluginData } : visual,
       visual.rootCompositionId,
       frameTimeUs,
       targetW,
       targetH,
       {
         clipTimes: clipTimesFromTracks(rootComp.tracks),
+        imageSizesByObjectId,
         effectsByObjectId: Object.fromEntries(
           Object.values(visual.visualObjects)
             .filter((o) => (o.effects?.length ?? 0) > 0)
@@ -1256,10 +1353,28 @@ export function composeFilmFrameAtIndex(
         ),
       },
     );
-    for (const node of frameIr.nodes) {
+    // Reorder only timeline slots. Direct graphics retain their authored place in the IR.
+    const ranked = frameIr.nodes
+      .filter((node) => order.has(node.id))
+      .sort((a, b) => order.get(a.id)! - order.get(b.id)!);
+    let slot = 0;
+    const nodes = folderFrames
+      ? frameIr.nodes.map((node) => (order.has(node.id) ? ranked[slot++]! : node))
+      : frameIr.nodes;
+    for (const node of nodes) {
       if (node.kind === 'sprite' || node.kind === 'video-frame') {
         const obj = visual.visualObjects[node.id];
-        const decoded = obj?.assetId ? predecoded.images.get(obj.assetId) : undefined;
+        const decoded =
+          byObject.get(node.id) ?? (obj?.assetId ? predecoded.images.get(obj.assetId) : undefined);
+        // Never paint the IR's placeholder for an inactive folder image.
+        if (
+          folderFrames &&
+          obj?.kind === 'image' &&
+          obj.assetId &&
+          visual.assets[obj.assetId]?.kind === 'image' &&
+          !decoded
+        )
+          continue;
         const w = Math.max(2, node.width * scaleX * Math.abs(node.transform.scaleX));
         const h = Math.max(2, node.height * scaleY * Math.abs(node.transform.scaleY));
         const dx = node.transform.translateX * scaleX;
@@ -1304,10 +1419,10 @@ export function composeFilmFrameAtIndex(
       }
     }
 
-    // Fallback for timeline media clips that do not have a paired VisualObjectV1 entry.
-    const activePlan = buildActiveTimelineRenderPlan(visual, frameTimeUs);
+    // Legacy non-folder media only. Folder surfaces were included in the ordered IR above.
     const renderedIds = new Set(frameIr.nodes.map((n) => n.id));
     for (const item of activePlan.items) {
+      if (folderFrames?.clips.has(item.id)) continue;
       if (item.objectId !== undefined && renderedIds.has(item.objectId)) continue;
       if (item.assetId === undefined) continue;
       const decoded = predecoded.images.get(item.assetId);

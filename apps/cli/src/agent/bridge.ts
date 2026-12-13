@@ -3,7 +3,7 @@ import type {
   JoyDocumentOperation,
   JoyTimelineOperation,
 } from '@joy-media/joy-agent-engine';
-import type { JoyProjectV1 } from '@joy-media/project-schema';
+import type { JoyProjectV1, SpikeProject } from '@joy-media/project-schema';
 
 export interface StagedOperationsSummary {
   readonly timelineOps: readonly JoyTimelineOperation[];
@@ -18,8 +18,9 @@ export class CliJoyAgentToolBridge implements JoyAgentToolBridge {
 
   constructor(
     private project: JoyProjectV1,
-    private revision: number,
+    private revision: number | string,
     private onStagedChange?: (summary: StagedOperationsSummary) => void,
+    private readonly timeline?: SpikeProject,
   ) {}
 
   setSelection(clipIds: string[], playheadUs: number = 0): void {
@@ -45,7 +46,9 @@ export class CliJoyAgentToolBridge implements JoyAgentToolBridge {
   }
 
   async readProjectSummary(): Promise<unknown> {
-    const root = this.project.compositions[this.project.rootCompositionId];
+    const root =
+      this.timeline?.compositions[this.timeline.rootCompositionId] ??
+      this.project.compositions[this.project.rootCompositionId];
     let clipCount = 0;
     const tracksSummary = (root?.tracks ?? []).map((t) => {
       const count = t.clips?.length ?? 0;
@@ -85,7 +88,9 @@ export class CliJoyAgentToolBridge implements JoyAgentToolBridge {
     readonly startUs: number;
     readonly endUs: number;
   }): Promise<unknown> {
-    const root = this.project.compositions[this.project.rootCompositionId];
+    const root =
+      this.timeline?.compositions[this.timeline.rootCompositionId] ??
+      this.project.compositions[this.project.rootCompositionId];
     const matchingClips: Array<{
       trackId: string;
       trackName: string;
@@ -197,6 +202,10 @@ export class CliJoyAgentToolBridge implements JoyAgentToolBridge {
     for (const op of this.stagedTimeline) {
       try {
         if (op.kind === 'insert') {
+          if (!Object.hasOwn(current.assets, op.assetId)) {
+            errors.push(`Asset ${op.assetId} is not registered in this project`);
+            continue;
+          }
           const track = tracks.find((t) => t.id === op.trackId);
           if (!track) {
             errors.push(`Track ${op.trackId} not found for insert`);

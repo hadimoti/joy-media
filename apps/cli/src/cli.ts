@@ -494,7 +494,15 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       ['models [provider]', 'List models offered by a provider (network)'],
     ],
     options: [
-      ['--project, -p <id|file.json>', 'Target project (default: newest)'],
+      [
+        '--project, -p <id|file.json|folder.joyproj>',
+        'Target project (default: newest legacy project)',
+      ],
+      ['--project-folder <directory>', 'Select an existing .joyproj folder for run or chat'],
+      [
+        'Stock downloads',
+        'Stock imports save to the local Asset Library before project edit approval, including during a dry run',
+      ],
       ['--apply', 'Commit agent changes to the project'],
       ['--provider <name>', 'Provider override'],
       ['--model, -m <id>', 'Model override'],
@@ -1355,7 +1363,7 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       ['providers', 'Alias for stock auth list'],
       [
         'auth set <provider>',
-        'Store a provider API key (--api-key <KEY>, --key <KEY>, or --key-stdin)',
+        'Store a provider API key. For Unsplash, use the Access Key (Client-ID).',
       ],
       ['auth remove <provider>', 'Remove the stored key for a stock provider'],
       [
@@ -2057,6 +2065,7 @@ async function dispatchParsed(
       (command === 'project' &&
         ([
           'open',
+          'export',
           'show',
           'inspect',
           'duplicate',
@@ -2070,6 +2079,7 @@ async function dispatchParsed(
           (subArgs[0] === 'interchange' && interchangeExportSubs.includes(subArgs[1] ?? '')))) ||
       (command === 'assets' && subArgs[0] === 'inspect') ||
       (command === 'stock' && subArgs[0] === 'pull') ||
+      (command === 'agent' && ['chat', 'run'].includes(subArgs[0] ?? 'chat')) ||
       (command === 'render' &&
         (subArgs[0] === 'headless' ||
           subArgs[0] === 'encode' ||

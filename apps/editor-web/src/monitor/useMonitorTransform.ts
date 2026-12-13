@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import type { NodePoint } from '@joy-media/render-ir';
 import { scopedKeyTable } from '../keyboard-shortcuts.js';
 import { MONITOR_KEY_SCOPE } from './MonitorViewport.js';
@@ -33,6 +33,7 @@ import {
  */
 
 export interface UseMonitorTransformOptions {
+  readonly enabled?: boolean;
   /** The targets of these clips (the selection when omitted) on the frame drawn last. */
   readonly readTargets: (clipIds?: readonly string[]) => readonly MonitorTransformTarget[];
   readonly host: MonitorTransformHost;
@@ -57,6 +58,7 @@ export function useMonitorTransform(
   const latest = useRef(options);
   latest.current = options;
   const activeRef = useRef<MonitorTransformDrag | undefined>(undefined);
+  const enabled = options.enabled ?? true;
 
   const startGesture = useCallback(
     (gesture: MonitorTransformGesture, start: NodePoint, clipIds?: readonly string[]) => {
@@ -110,7 +112,8 @@ export function useMonitorTransform(
   }, []);
 
   // Escape cancels a drag in progress: the picture goes back, nothing is written.
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (!enabled) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || activeRef.current?.active() !== true) return;
       event.preventDefault();
@@ -122,7 +125,7 @@ export function useMonitorTransform(
       window.removeEventListener('keydown', onKeyDown, true);
       if (activeRef.current?.active() === true) activeRef.current.end(false);
     };
-  }, []);
+  }, [enabled]);
 
   // Arrow keys through the focus-based key table (scope `monitor`).
   useEffect(

@@ -34,6 +34,7 @@ import {
   normalizeCliBaseUrl,
   resolveAgentConfig,
   resolveProviderSettings,
+  resolveAgentConfigurationMetadata,
   type ResolveProviderOptions,
   type ResolvedProviderSettings,
 } from '../agent/provider.js';
@@ -77,6 +78,7 @@ import {
   saveProject,
   type ProjectLoadResult,
 } from '../utils/project-loader.js';
+import { commitFolderAgentEdit, selectFolderSnapshot } from '../utils/folder-project-snapshot.js';
 
 export interface AgentCommandFlags {
   project?: string | undefined;
@@ -403,6 +405,9 @@ function reportFailure(error: unknown, out: AgentOutput): number {
     exitCode = EXIT_FAILURE;
     code = error.code;
     httpStatus = error.httpStatus;
+  } else if (error instanceof CommandFailure) {
+    exitCode = error.exitCode;
+    code = error.code;
   } else if (
     error instanceof OAuthRefreshFailedError ||
     error instanceof OAuthProfileLockTimeoutError
@@ -779,16 +784,20 @@ async function handleProvider(args: string[], flags: CliFlags, out: AgentOutput)
       const selectedModel = hasAiProvider(providers, name)
         ? providers[name]!.defaultModel
         : undefined;
+      let effectiveModel = selectedModel;
       updateCliConfig((current) => {
+        effectiveModel =
+          (current.activeProvider === undefined ? current.defaultModel : undefined) ??
+          selectedModel;
         // The model / URL overrides belonged to the previously active provider.
         const { defaultModel: _model, customBaseUrl: _url, ...rest } = current;
         return {
           ...rest,
           activeProvider: name,
-          ...(selectedModel ? { defaultModel: selectedModel } : {}),
+          ...(effectiveModel ? { defaultModel: effectiveModel } : {}),
         };
       });
-      return selectedModel;
+      return effectiveModel;
     });
     out.success(`Active provider set to "${name}".`);
     if (model) out.step('Default Model', model);
@@ -1025,7 +1034,11 @@ function tryResolve(
   }
 }
 
-function effectiveJson(resolved: ReturnType<typeof tryResolve>): unknown {
+type AgentConfigurationDisplay =
+  | { settings: ReturnType<typeof resolveAgentConfigurationMetadata> }
+  | { problem: string };
+
+function effectiveJson(resolved: AgentConfigurationDisplay): unknown {
   if ('problem' in resolved) return null;
   const s = resolved.settings;
   return {
@@ -1110,7 +1123,12 @@ async function handleConfig(flags: CliFlags, out: AgentOutput): Promise<number> 
     out.success('Updated CLI configuration.');
   }
   const cfg = loadCliConfig();
-  const resolved = tryResolve();
+  let resolved: AgentConfigurationDisplay;
+  try {
+    resolved = { settings: resolveAgentConfigurationMetadata() };
+  } catch (error) {
+    resolved = { problem: error instanceof Error ? error.message : String(error) };
+  }
   out.result({
     activeProvider: cfg.activeProvider ?? null,
     defaultModel: cfg.defaultModel ?? null,
@@ -1132,10 +1150,14 @@ async function handleConfig(flags: CliFlags, out: AgentOutput): Promise<number> 
     out.step('Provider', `${s.providerName} (${s.kind})`);
     out.step('Base URL', s.baseUrl);
     out.step('Model', s.modelId);
-    out.step(
-      'API Key',
-      s.apiKey ? 'set (hidden)' : s.local ? 'none (local connection)' : 'MISSING',
-    );
+    if (s.apiKeySource === 'oauth') {
+      out.step('Authentication', 'OAuth configured');
+    } else {
+      out.step(
+        'API Key',
+        s.apiKey ? 'set (hidden)' : s.local ? 'none (local connection)' : 'MISSING',
+      );
+    }
   }
   return 0;
 }
@@ -1231,13 +1253,14 @@ async function handleChat(flags: CliFlags): Promise<number> {
     throw usage('--slot must be "workhorse" or "creative".');
   }
   await resolveAgentConfig(providerOptions);
-  const projectInfo = resolveTargetProject(flags, out);
+  const folder = await selectFolderSnapshot(flags.project, flags.projectFolder, flags.sqlitePath);
   if (flags.model) {
     out.line();
     out.step('Override model', flags.model);
   }
   await startAgentRepl({
-    ...projectInfo,
+    ...(folder ? { folder, sqlitePath: flags.sqlitePath } : resolveTargetProject(flags, out)),
+    libraryDirectory: flags.libraryDir ?? flags.library,
     providerOptions,
   });
   return 0;
@@ -1255,13 +1278,23 @@ function printProposal(out: AgentOutput, result: RunAgentOutput): void {
 
 async function handleRun(args: string[], flags: CliFlags, out: AgentOutput): Promise<number> {
   const prompt = args.slice(1).join(' ').trim();
-  if (!prompt) throw usage('Usage: joy-media agent run "<instruction>" [--project <id>] [--apply]');
+  if (!prompt)
+    throw usage(
+      'Usage: joy-media agent run "<instruction>" [--project <id|folder.joyproj>] [--project-folder <directory>] [--apply]',
+    );
 
   const providerOptions = await providerOptionsFrom(flags);
   // Fail fast and locally on a bad / missing provider configuration.
   await resolveAgentConfig(providerOptions);
 
-  const projectInfo = resolveTargetProject(flags, out);
+  const folder = await selectFolderSnapshot(flags.project, flags.projectFolder, flags.sqlitePath);
+  const projectInfo = folder
+    ? {
+        source: 'folder' as const,
+        project: folder.head.bundle.visual,
+        revision: folder.head.revision,
+      }
+    : resolveTargetProject(flags, out);
   out.banner();
   out.info(`Running Joy Agent on project: ${c(projectInfo.project.title, 'bold')}`);
   out.step('Prompt', prompt);
@@ -1270,7 +1303,9 @@ async function handleRun(args: string[], flags: CliFlags, out: AgentOutput): Pro
     project: projectInfo.project,
     revision: projectInfo.revision,
     prompt,
-    apply: flags.apply,
+    apply: folder ? false : flags.apply,
+    timeline: folder?.head.bundle.timeline,
+    libraryDirectory: flags.libraryDir ?? flags.library,
     providerOptions,
     output: out,
   });
@@ -1292,7 +1327,9 @@ async function handleRun(args: string[], flags: CliFlags, out: AgentOutput): Pro
 
   if (!flags.apply) {
     if (operations.timeline.length + operations.document.length > 0) {
-      out.info('Dry run: nothing was saved. Re-run with --apply to commit these changes.');
+      out.info(
+        'Dry run: no project changes were saved. Re-run with --apply to commit these changes.',
+      );
     }
     out.result({ ok: true, dryRun: true, applied: false, revision: projectInfo.revision, ...base });
     return 0;
@@ -1317,7 +1354,11 @@ async function handleRun(args: string[], flags: CliFlags, out: AgentOutput): Pro
     return EXIT_FAILURE;
   }
 
-  if (result.appliedCount === 0) {
+  if (
+    folder
+      ? operations.timeline.length + operations.document.length === 0
+      : result.appliedCount === 0
+  ) {
     out.info(`No changes to commit; project stays at revision ${projectInfo.revision}.`);
     out.result({
       ok: true,
@@ -1329,15 +1370,14 @@ async function handleRun(args: string[], flags: CliFlags, out: AgentOutput): Pro
     return 0;
   }
 
-  let nextRev: number;
+  let nextRev: string | number;
   try {
-    nextRev = saveProject(result.updatedProject, projectInfo).revision;
+    nextRev = folder
+      ? (await commitFolderAgentEdit(folder, flags.sqlitePath, result.staged, result.stagedStock))
+          .revision
+      : saveProject(result.updatedProject, projectInfo as ProjectLoadResult).revision;
   } catch (err) {
-    if (
-      projectInfo.source === 'file' &&
-      err instanceof CommandFailure &&
-      err.code === 'REVISION_CONFLICT'
-    ) {
+    if (err instanceof CommandFailure) {
       throw failure(`Could not save the project: ${err.message}`, err.code);
     }
     const message = err instanceof Error ? err.message : String(err);

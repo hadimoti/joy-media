@@ -87,11 +87,11 @@ describe('App export recovery contract', () => {
     const verifiedPut = exportCallback.indexOf('cache.putVerified(entryId, exportResult.blob)');
     const preview = exportCallback.indexOf('pendingExportUrl = URL.createObjectURL(durableBlob)');
     const metadata = exportCallback.indexOf('session.synchronizeVisualProject({', preview);
-    const completedHistory = exportCallback.indexOf('recordExportEntry({', metadata);
-    const completed = exportCallback.indexOf("status: 'completed'", completedHistory);
+    const completed = exportCallback.indexOf("status: 'completed'", metadata);
+    const completedHistory = exportCallback.indexOf('recordExportEntry(completedEntry)', completed);
     const ledgerFinish = exportCallback.indexOf(
       "operationLedger.finish(entryId, 'completed'",
-      completed,
+      completedHistory,
     );
     const publish = exportCallback.indexOf('lastExportRef.current = { entryId, url:', ledgerFinish);
     const revokePrevious = exportCallback.indexOf(
@@ -107,9 +107,9 @@ describe('App export recovery contract', () => {
     expect(verifiedPut).toBeGreaterThanOrEqual(0);
     expect(preview).toBeGreaterThan(verifiedPut);
     expect(metadata).toBeGreaterThan(preview);
-    expect(completedHistory).toBeGreaterThan(metadata);
-    expect(completed).toBeGreaterThan(completedHistory);
-    expect(ledgerFinish).toBeGreaterThan(completed);
+    expect(completed).toBeGreaterThan(metadata);
+    expect(completedHistory).toBeGreaterThan(completed);
+    expect(ledgerFinish).toBeGreaterThan(completedHistory);
     expect(publish).toBeGreaterThan(ledgerFinish);
     expect(revokePrevious).toBeGreaterThan(publish);
     expect(prune).toBeGreaterThan(revokePrevious);
@@ -149,7 +149,7 @@ describe('App export recovery contract', () => {
       'session.synchronizeVisualProject({',
       finalRevisionCheck,
     );
-    const completedHistory = exportCallback.indexOf('recordExportEntry({', metadataCommit);
+    const completedHistory = exportCallback.indexOf('recordExportEntry(completedEntry)', metadataCommit);
     const completedLedger = exportCallback.indexOf(
       "operationLedger.finish(entryId, 'completed'",
       completedHistory,

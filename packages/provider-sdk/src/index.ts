@@ -397,3 +397,5 @@ export function captionDocumentFromTranscription(
     provenance: result.provenance,
   };
 }
+
+export * from './joy-provider-capabilities.js';

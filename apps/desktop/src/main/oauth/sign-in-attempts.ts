@@ -16,6 +16,7 @@ export interface SignInAttemptContext {
   setAuthorizationUrl(url: string): void;
   /** Marks the profile save as committed; later cancellation requests cannot report a saved sign-in as cancelled. */
   markCommitted(): void;
+  clearAuthorizationUrl(): void;
 }
 
 /** What the settings screen shows for the running attempt. */
@@ -36,6 +37,7 @@ export interface SignInAttempts {
   cancel(provider: string): boolean;
   /** Opens the sign-in page of the running attempt again. False when there is no page to open. */
   reopen(provider: string): Promise<boolean>;
+  copyChatGptLink(write: (link: string) => void): boolean;
   /** The running attempt for `provider`, if any. */
   running(provider: string): RunningSignIn | undefined;
 }
@@ -76,6 +78,12 @@ export function createSignInAttempts(options: SignInAttemptOptions): SignInAttem
         settled,
         committed: false,
       };
+      let expiry: ReturnType<typeof setTimeout> | undefined;
+      const clearAuthorizationUrl = () => {
+        entry.authUrl = undefined;
+        clearTimeout(expiry);
+      };
+      controller.signal.addEventListener('abort', clearAuthorizationUrl, { once: true });
       // Publish the pending request before waiting, so Cancel and a later start target the newest request.
       entries.set(provider, entry);
       if (previous !== undefined && !previous.committed) {
@@ -89,16 +97,25 @@ export function createSignInAttempts(options: SignInAttemptOptions): SignInAttem
           signal: controller.signal,
           setAuthorizationUrl: (url) => {
             if (entries.get(provider) === entry && !controller.signal.aborted) {
+              if (provider === 'chatgpt') {
+                const remaining = entry.startedAt + options.waitMs - options.now();
+                if (remaining <= 0 || entry.committed) return;
+                clearTimeout(expiry);
+                expiry = setTimeout(clearAuthorizationUrl, remaining);
+              }
               entry.authUrl = url;
             }
           },
+          clearAuthorizationUrl,
           markCommitted: () => {
+            clearAuthorizationUrl();
             entry.committed = true;
           },
         });
         if (!entry.committed) throwIfInactive(entries, provider, entry);
         return result;
       } finally {
+        clearAuthorizationUrl();
         resolveSettled();
         // Only the entry this run created is removed; a newer attempt may already have replaced it.
         if (entries.get(provider) === entry) entries.delete(provider);
@@ -110,6 +127,23 @@ export function createSignInAttempts(options: SignInAttemptOptions): SignInAttem
       if (entry === undefined || entry.committed) return false;
       entry.controller.abort();
       return true;
+    },
+
+    copyChatGptLink(write): boolean {
+      const entry = entries.get('chatgpt');
+      if (
+        !entry?.authUrl ||
+        entry.committed ||
+        entry.controller.signal.aborted ||
+        options.now() >= entry.startedAt + options.waitMs
+      )
+        return false;
+      try {
+        write(entry.authUrl);
+        return true;
+      } catch {
+        return false;
+      }
     },
 
     async reopen(provider: string): Promise<boolean> {
