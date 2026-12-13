@@ -29,7 +29,9 @@ describe('AssetLibraryPanel successful import contract', () => {
   });
 
   it('uses phase-neutral failure copy for the full cache, registration, and upload transaction', () => {
-    expect(panelSource).toContain('setStatus(`Media import failed: ${message(error)}`);');
+    expect(panelSource).toContain(
+      'setStatus({ error: `Media import failed: ${message(error)}` });',
+    );
     expect(panelSource).not.toContain('Failed to register media:');
   });
 
@@ -49,12 +51,12 @@ describe('AssetLibraryPanel successful import contract', () => {
     expect(successPath).toContain('setQuery(reveal.query);');
     expect(successPath).toContain('setAvailability(reveal.availability);');
     expect(successPath).toContain('setSort(reveal.sort);');
-    expect(successPath).toContain('setRenderLimit(reveal.renderLimit);');
+    expect(successPath).toContain('setImportRevealVersion((version) => version + 1);');
     expect(successPath).toContain('await refresh();');
   });
 
   it('renders an add-to-timeline action for every rendered asset', () => {
-    expect(panelSource).toContain('rendered.map((item) =>');
+    expect(panelSource).toContain('renderItem={(item, index) =>');
     expect(panelSource).toContain('`Add ${asset.displayName} to timeline`');
     expect(panelSource).not.toContain('<span>Add to timeline</span>');
   });

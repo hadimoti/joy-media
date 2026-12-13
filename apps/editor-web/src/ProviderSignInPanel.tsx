@@ -1,3 +1,4 @@
+import { CopyChatGptLink } from './CopyChatGptLink.js';
 import { useEffect, useRef, useState } from 'react';
 import {
   findRegistryProvider,
@@ -484,6 +485,7 @@ function ProviderRouteAccordion({
                 <button type="button" className="button-secondary" onClick={onReopenSignIn}>
                   {SETTINGS_PROVIDER_SIGN_IN.openSignInPageAgain}
                 </button>
+                {provider.id === 'chatgpt' && <CopyChatGptLink />}
                 <button type="button" className="button-secondary" onClick={onCancelSignIn}>
                   {SETTINGS_PROVIDER_SIGN_IN.cancelSignIn}
                 </button>

@@ -225,10 +225,10 @@ describe('AgentPanel project sessions', () => {
     await act(async () => Promise.resolve());
     const button = (label: string) =>
       [...container!.querySelectorAll('button')].find((item) => item.textContent === label);
-    expect(button('Restore native sessions from Browser copy')).toBeDefined();
+    expect(button('Restore native sessions from local session copy')).toBeDefined();
     expect(recover).not.toHaveBeenCalled();
-    button('Restore native sessions from Browser copy')!.focus();
-    await act(async () => button('Restore native sessions from Browser copy')!.click());
+    button('Restore native sessions from local session copy')!.focus();
+    await act(async () => button('Restore native sessions from local session copy')!.click());
     expect(button('Confirm restore')).toBeDefined();
     expect(document.activeElement).toBe(button('Cancel restore'));
     await act(async () =>
@@ -244,9 +244,9 @@ describe('AgentPanel project sessions', () => {
     await act(async () =>
       window.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })),
     );
-    expect(document.activeElement).toBe(button('Restore native sessions from Browser copy'));
+    expect(document.activeElement).toBe(button('Restore native sessions from local session copy'));
     expect(recover).not.toHaveBeenCalled();
-    await act(async () => button('Restore native sessions from Browser copy')!.click());
+    await act(async () => button('Restore native sessions from local session copy')!.click());
     await act(async () => {
       button('Confirm restore')!.click();
       await new Promise((resolve) => window.setTimeout(resolve, 0));
@@ -281,10 +281,10 @@ describe('AgentPanel project sessions', () => {
     };
     mount(storage, async () => host);
     await act(async () => Promise.resolve());
-    expect(container?.textContent).not.toContain('Restore native sessions from Browser copy');
+    expect(container?.textContent).not.toContain('Restore native sessions from local session copy');
   });
 
-  it('allows Browser session creation while native sessions are corrupt', async () => {
+  it('allows local session creation while native sessions are corrupt', async () => {
     const storage = memoryStorage();
     const projectId = buildReferenceSpikeProject().id;
     const record = createJoyCodeSessionProject(projectId, 'saved', '2026-11-24T10:00:00.000Z');
@@ -307,7 +307,7 @@ describe('AgentPanel project sessions', () => {
     mount(storage, async () => host);
     await act(async () => Promise.resolve());
     const create = [...container!.querySelectorAll('button')].find(
-      (item) => item.textContent === 'New session',
+      (item) => item.getAttribute('aria-label') === 'New session',
     )!;
     await act(async () => {
       create.click();
@@ -320,7 +320,7 @@ describe('AgentPanel project sessions', () => {
     expect(nativeCommit).not.toHaveBeenCalled();
   });
 
-  it('refuses recovery when the open draft differs from the captured Browser copy', async () => {
+  it('refuses recovery when the open draft differs from the captured local session copy', async () => {
     const storage = memoryStorage();
     const projectId = buildReferenceSpikeProject().id;
     const record = createJoyCodeSessionProject(projectId, 'saved', '2026-11-24T10:00:00.000Z');
@@ -348,7 +348,7 @@ describe('AgentPanel project sessions', () => {
     typeDraft('unsaved draft');
     const button = (label: string) =>
       [...container!.querySelectorAll('button')].find((item) => item.textContent === label)!;
-    await act(async () => button('Restore native sessions from Browser copy').click());
+    await act(async () => button('Restore native sessions from local session copy').click());
     await act(async () => button('Confirm restore').click());
     expect(recover).not.toHaveBeenCalled();
     expect(messageBox().value).toBe('unsaved draft');
@@ -359,7 +359,7 @@ describe('AgentPanel project sessions', () => {
   });
 
   it.each(['source changed', 'incorrect readback'] as const)(
-    'preserves the Browser copy and blocks native saves when %s',
+    'preserves the local session copy and blocks native saves when %s',
     async (failure) => {
       const storage = memoryStorage();
       const projectId = buildReferenceSpikeProject().id;
@@ -413,7 +413,7 @@ describe('AgentPanel project sessions', () => {
       await act(async () => Promise.resolve());
       const button = (label: string) =>
         [...container!.querySelectorAll('button')].find((item) => item.textContent === label)!;
-      await act(async () => button('Restore native sessions from Browser copy').click());
+      await act(async () => button('Restore native sessions from local session copy').click());
       await act(async () => {
         button('Confirm restore').click();
         await new Promise((resolve) => window.setTimeout(resolve, 0));
@@ -467,7 +467,7 @@ describe('AgentPanel project sessions', () => {
     await flushDraft();
 
     const support = [...(container?.querySelectorAll('button') ?? [])].find(
-      (candidate) => candidate.textContent === 'Support info',
+      (candidate) => candidate.getAttribute('aria-label') === 'Support info',
     );
     if (support === undefined) throw new Error('support info button missing');
     await act(async () => support.click());
@@ -481,12 +481,91 @@ describe('AgentPanel project sessions', () => {
     expect(serialized).not.toContain('private');
   });
 
+  it('restores two read-only receipts in their original turns after switching and remounting', async () => {
+    const storage = memoryStorage();
+    const projectId = buildReferenceSpikeProject().id;
+    const at = '2026-11-24T10:00:00.000Z';
+    let conversation = createJoyCodeConversation('legacy-receipts', at);
+    for (const message of [
+      {
+        id: 'legacy',
+        role: 'assistant' as const,
+        body: 'Older message without parts',
+        createdAt: at,
+      },
+      {
+        id: 'first',
+        role: 'assistant' as const,
+        body: 'First completion. The edit was read back successfully; one Undo restores the prior state.',
+        createdAt: at,
+        parts: [
+          { kind: 'edit-receipt' as const, version: 1 as const, changes: ['scene' as const] },
+        ],
+      },
+      { id: 'between', role: 'user' as const, body: 'Later request', createdAt: at },
+      {
+        id: 'second',
+        role: 'assistant' as const,
+        body: 'Second completion',
+        createdAt: at,
+        parts: [{ kind: 'edit-receipt' as const, version: 1 as const, changes: ['text' as const] }],
+      },
+      { id: 'newer', role: 'assistant' as const, body: 'Newer message', createdAt: at },
+    ])
+      conversation = addJoyCodeConversationMessage(conversation, message);
+    saveJoyCodeConversation(storage, projectId, conversation);
+    const assertReceipts = () => {
+      const messages = [...container!.querySelectorAll<HTMLElement>('.joy-code-message')];
+      expect(messages.map((item) => item.textContent)).toEqual([
+        expect.stringContaining('Older message without parts'),
+        expect.stringContaining('First completion'),
+        expect.stringContaining('Later request'),
+        expect.stringContaining('Second completion'),
+        expect.stringContaining('Newer message'),
+      ]);
+      expect(messages[0]!.querySelector('[aria-label="Committed Joy Code edit"]')).toBeNull();
+      expect(
+        messages[1]!.querySelector('[aria-label="Committed Joy Code edit"]')?.textContent,
+      ).toContain('3D scene change');
+      expect(
+        messages[3]!.querySelector('[aria-label="Committed Joy Code edit"]')?.textContent,
+      ).toContain('text change');
+      expect(container!.querySelectorAll('[aria-label="Committed Joy Code edit"]')).toHaveLength(2);
+      expect(messages[1]!.textContent).toContain('Previously applied edit');
+      expect(messages[1]!.textContent).not.toContain('one Undo restores');
+      expect(messages[3]!.textContent).toContain('Previously applied edit');
+      expect(
+        container!.querySelectorAll('[aria-label="Committed Joy Code edit"] button'),
+      ).toHaveLength(0);
+    };
+    mount(storage);
+    assertReceipts();
+    const original = sessionSelect().value;
+    const create = [...container!.querySelectorAll('button')].find(
+      (item) => item.getAttribute('aria-label') === 'New session',
+    )!;
+    await act(async () => create.click());
+    expect(container!.querySelectorAll('[aria-label="Committed Joy Code edit"]')).toHaveLength(0);
+    await act(async () => {
+      sessionSelect().value = original;
+      sessionSelect().dispatchEvent(new window.Event('change', { bubbles: true }));
+    });
+    assertReceipts();
+    act(() => root?.unmount());
+    root = undefined;
+    container?.remove();
+    container = undefined;
+    mount(storage);
+    expect(sessionSelect().value).toBe(original);
+    assertReceipts();
+  });
+
   it('switches, persists drafts, and reopens the active Browser session after restart', async () => {
     const identities: string[] = [];
     mount(sharedStorage, undefined, (sessionId) => identities.push(sessionId));
     const first = sessionSelect().value;
     const create = Array.from(container?.querySelectorAll('button') ?? []).find(
-      (button) => button.textContent === 'New session',
+      (button) => button.getAttribute('aria-label') === 'New session',
     );
     if (create === undefined) throw new Error('new session button missing');
     await act(async () => create.click());
@@ -522,7 +601,7 @@ describe('AgentPanel project sessions', () => {
     mount(storage);
     const first = sessionSelect().value;
     const create = [...container!.querySelectorAll('button')].find(
-      (button) => button.textContent === 'New session',
+      (button) => button.getAttribute('aria-label') === 'New session',
     )!;
     await act(async () => create.click());
     const second = sessionSelect().value;
@@ -629,7 +708,7 @@ describe('AgentPanel project sessions', () => {
     expect(commits).toHaveLength(1);
     const initialSessionId = sessionSelect().value;
     const create = Array.from(container?.querySelectorAll('button') ?? []).find(
-      (button) => button.textContent === 'New session',
+      (button) => button.getAttribute('aria-label') === 'New session',
     );
     if (create === undefined) throw new Error('new session button missing');
     await act(async () => {
@@ -686,7 +765,7 @@ describe('AgentPanel project sessions', () => {
     expect(commits).toBe(1);
     const firstSession = sessionSelect().value;
     const create = Array.from(container?.querySelectorAll('button') ?? []).find(
-      (button) => button.textContent === 'New session',
+      (button) => button.getAttribute('aria-label') === 'New session',
     );
     if (create === undefined) throw new Error('new session button missing');
     await act(async () => {

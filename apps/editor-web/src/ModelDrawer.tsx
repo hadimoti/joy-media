@@ -591,9 +591,7 @@ export function ModelDrawer({
                 />
               </div>
 
-              <div
-                style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}
-              >
+              <div className="model-drawer-discovery">
                 <button
                   type="button"
                   className="model-drawer-btn-secondary"
@@ -609,14 +607,16 @@ export function ModelDrawer({
                   )}
                 </button>
                 {discoveredModels.length > 0 && (
-                  <span style={{ fontSize: '11px', color: '#10b981', fontWeight: 600 }}>
+                  <span className="model-drawer-discovery-success" role="status">
                     ✓ {discoveredModels.length} models loaded
                   </span>
                 )}
               </div>
 
               {discoveryError && (
-                <div style={{ fontSize: '11px', color: '#f87171' }}>{discoveryError}</div>
+                <div className="model-drawer-discovery-error" role="alert">
+                  {discoveryError}
+                </div>
               )}
 
               {/* Discovered Models Chip Palette */}

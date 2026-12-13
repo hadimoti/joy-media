@@ -1,3 +1,4 @@
+import { CopyChatGptLink } from './CopyChatGptLink.js';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { confirmDialog } from './app-dialogs.js';
 import {
@@ -56,6 +57,7 @@ export function AgentSlotsSection({
   const [slots, setSlots] = useState<readonly DesktopAgentSlot[]>([]);
   const [loadError, setLoadError] = useState<string>();
   const [accountStatus, setAccountStatus] = useState<string>();
+  const [signingIn, setSigningIn] = useState(false);
   const [accountBusy, setAccountBusy] = useState(false);
 
   // The slots are read again whenever the saved profiles change: a sign-in can fill Workhorse, and a log out empties it.
@@ -87,14 +89,20 @@ export function AgentSlotsSection({
   const chatGpt = usableProfiles.find((profile) => profile.provider === 'chatgpt');
 
   // Signs in to ChatGPT for the first time, or signs in again to the connection that is already saved.
-  const signInChatGpt = async (id?: string): Promise<void> => {
+  const signInChatGpt = async (id?: string, chrome = false): Promise<void> => {
     setAccountBusy(true);
+    setSigningIn(true);
     setAccountStatus(SETTINGS_AGENT_SLOTS.signInOpening);
     try {
-      await signInDesktopProviderProfile({
-        provider: 'chatgpt',
-        ...(id === undefined ? {} : { id }),
-      });
+      if (chrome) {
+        if (!(await window.joyDesktop?.signInChatGptChrome?.(id)))
+          throw new Error(SETTINGS_AGENT_SLOTS.chromeSignInIncomplete);
+      } else {
+        await signInDesktopProviderProfile({
+          provider: 'chatgpt',
+          ...(id === undefined ? {} : { id }),
+        });
+      }
       await onProfilesChanged?.();
       setAccountStatus(
         id === undefined
@@ -106,6 +114,7 @@ export function AgentSlotsSection({
         SETTINGS_AGENT_SLOTS.signInFailed.replace('{reason}', () => errorMessage(error)),
       );
     } finally {
+      setSigningIn(false);
       setAccountBusy(false);
     }
   };
@@ -172,7 +181,20 @@ export function AgentSlotsSection({
             </button>
           </>
         )}
+        {signingIn && <CopyChatGptLink />}
       </div>
+      {window.joyDesktop?.signInChatGptChrome && !accountBusy && (
+        <div className="agent-slot-actions agent-slot-account-status">
+          <button
+            type="button"
+            className="button-secondary"
+            data-joy-chatgpt-chrome="true"
+            onClick={() => void signInChatGpt(chatGpt?.id, true)}
+          >
+            {SETTINGS_AGENT_SLOTS.signInWithChrome}
+          </button>
+        </div>
+      )}
       {accountStatus !== undefined && (
         <p role="status" className="agent-slot-account-status">
           {accountStatus}

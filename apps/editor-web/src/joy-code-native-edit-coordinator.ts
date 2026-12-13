@@ -116,16 +116,40 @@ export async function commitApprovedJoyCodeNativeEdit(
   // Keep the final authority predicate and dispatch in this synchronous turn.
   if (!isCurrent(options.isCurrent)) return { kind: 'cancelled', phase: 'before-submit' };
 
+  // A project switch may revoke the preview while submit is in flight. Once
+  // dispatched, only a definitive native outcome can release these originals.
+  const view = options.preparedChanges.getApprovedView(options.approval, options.authority);
+  if (options.preparedChanges.requiresPublication(view.changeSetId)) {
+    try {
+      await options.preparedChanges.publishApprovedAttachments(
+        options.approval,
+        options.authority,
+        options.isCurrent,
+      );
+    } catch {
+      return { kind: 'not-committed', result: { kind: 'local-error' } };
+    }
+    if (!isCurrent(options.isCurrent)) {
+      options.preparedChanges.revoke(view.changeSetId);
+      return { kind: 'cancelled', phase: 'before-submit' };
+    }
+  }
+  const settleAttachments = options.preparedChanges.takeAttachments(view.changeSetId);
   let result: ProjectHeadSaveResult;
   try {
     result = await options.submit(request);
   } catch {
     return { kind: 'native-unconfirmed', reason: 'transport' };
   }
-  if (result.kind !== 'saved') return { kind: 'not-committed', result };
+  if (result.kind !== 'saved') {
+    // A pending write may already be durable. Leave its recovery receipts intact.
+    if (result.kind !== 'pending') settleAttachments?.(false);
+    return { kind: 'not-committed', result };
+  }
   if (!receiptMatchesRequest(request, result))
     return { kind: 'native-unconfirmed', reason: 'invalid-receipt', result };
 
+  settleAttachments?.(true);
   const receipt = result.receipt;
   if (!isCurrent(options.isCurrent))
     return { kind: 'projection-pending', receipt, reason: 'context-revoked' };

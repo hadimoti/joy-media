@@ -1,3 +1,5 @@
+import { routeForDesktopProfile } from './active-agent-route.js';
+import { createAgentPreviewStore } from './agent-preview-store.js';
 // @vitest-environment jsdom
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -55,7 +57,7 @@ const UNTESTED: ByokSessionStatus = {
 };
 const TOOL_LOOP: ByokSessionStatus = { ...UNTESTED, capability: 'tool-loop' };
 const PROMPT = 'Trim the first clip by two seconds';
-const NOTICE = 'The model capability is untested. Test a model in Agent Settings.';
+const NOTICE = 'The model capability is untested. Test a model in Joy Code Settings.';
 
 function memoryStorage() {
   const values = new Map<string, string>();
@@ -466,8 +468,18 @@ describe('AgentPanel: local-only privacy', () => {
       readonly activeConnectionRoute?: ActiveAgentConnectionRoute;
       readonly policy?: AgentPolicyPreferences;
       readonly phase?: 'completed' | 'failed';
+      readonly staleLocal?: boolean;
     }) => {
       const storage = memoryStorage();
+      if (options.staleLocal)
+        storage.setItem(
+          'joy-media.connections-hub.v1',
+          JSON.stringify({
+            version: 1,
+            selectedConnectionId: 'local-runtime-default',
+            selections: {},
+          }),
+        );
       const project = buildReferenceSpikeProject();
       const session = new EditorSession(memoryStorage(), project, INITIAL_EDITOR_PROJECT);
       const startRun = vi.fn((request: { runId: string }) => {
@@ -536,6 +548,28 @@ describe('AgentPanel: local-only privacy', () => {
       });
     };
 
+    // A configured model with profile metadata unavailable must not claim a billing route.
+    const unknownRun = renderCustom({
+      status: { ...TOOL_LOOP, modelId: 'local-stale-model' },
+      staleLocal: true,
+    });
+    expect(container?.textContent).toContain(
+      'Billing route unavailable; provider charges may apply.',
+    );
+    typeText(PROMPT);
+    await clickFooterSend();
+    await vi.waitFor(() => expect(readLedger(unknownRun.storage)).toHaveLength(1));
+    expect(readLedger(unknownRun.storage)[0]).toMatchObject({
+      routeKind: 'unknown',
+      billable: null,
+      estimatedCostUsd: null,
+    });
+    expect(
+      container?.querySelector<HTMLElement>('.joy-code-composer')?.dataset.usageUnknownJobs,
+    ).toBe('1');
+    act(() => root?.unmount());
+    container?.remove();
+
     // 1. Remote BYOK openai-compatible (succeeded) -> paid, billableJobs=1, remote bytes > 0
     const remoteOk = renderCustom({
       status: TOOL_LOOP,
@@ -558,6 +592,73 @@ describe('AgentPanel: local-only privacy', () => {
     const comp1 = container?.querySelector<HTMLElement>('.joy-code-composer');
     expect(comp1?.dataset.usageBillableJobs).toBe('1');
     expect(Number(comp1?.dataset.transferRemoteBytes)).toBeGreaterThan(0);
+
+    // Explicit API-key metadata wins over a subscription-looking provider name.
+    act(() => root?.unmount());
+    container?.remove();
+    const kimiKey = renderCustom({
+      status: TOOL_LOOP,
+      activeConnectionRoute: {
+        connectionId: 'kimi-api',
+        category: 'api-key',
+        routeKind: 'api-key',
+        baseUrl: 'https://api.moonshot.ai/v1',
+      },
+    });
+    typeText(PROMPT);
+    await clickFooterSend();
+    await vi.waitFor(() => expect(readLedger(kimiKey.storage)).toHaveLength(1));
+    expect(readLedger(kimiKey.storage)[0]).toMatchObject({ routeKind: 'paid', billable: true });
+
+    // Exercise the same desktop profile projection used by App on the shared xAI endpoint.
+    const desktopProfile = {
+      id: 'xai-profile',
+      provider: 'xai',
+      baseUrl: 'https://api.x.ai/v1',
+      modelId: 'model',
+      createdAt: '',
+      updatedAt: '',
+      bound: true,
+    };
+    for (const [expiresAt, expected] of [
+      [123456789, 'subscription'],
+      [undefined, 'paid'],
+    ] as const) {
+      act(() => root?.unmount());
+      container?.remove();
+      const route = routeForDesktopProfile({
+        ...desktopProfile,
+        ...(expiresAt === undefined ? {} : { xaiAuthorizationExpiresAt: expiresAt }),
+      });
+      expect(route).toBeDefined();
+      const run = renderCustom({ status: TOOL_LOOP, activeConnectionRoute: route! });
+      typeText(PROMPT);
+      await clickFooterSend();
+      await vi.waitFor(() => expect(readLedger(run.storage)).toHaveLength(1));
+      expect(readLedger(run.storage)[0]).toMatchObject({
+        routeKind: expected,
+        billable: expected === 'paid',
+      });
+    }
+    act(() => root?.unmount());
+    container?.remove();
+    const localProfile = routeForDesktopProfile({
+      ...desktopProfile,
+      provider: 'custom',
+      baseUrl: 'http://127.0.0.1:11434/v1',
+    });
+    expect(localProfile).toBeDefined();
+    const projectedLocal = renderCustom({
+      status: TOOL_LOOP,
+      activeConnectionRoute: localProfile!,
+    });
+    typeText(PROMPT);
+    await clickFooterSend();
+    await vi.waitFor(() => expect(readLedger(projectedLocal.storage)).toHaveLength(1));
+    expect(readLedger(projectedLocal.storage)[0]).toMatchObject({
+      routeKind: 'local',
+      billable: false,
+    });
 
     // 2. Failed remote BYOK run -> outcome='failed' (never unconditionally recorded as 'succeeded')
     act(() => root?.unmount());
@@ -807,6 +908,7 @@ describe('AgentPanel: local-only privacy', () => {
     };
 
     const nativeStopHarness = makeNativeHarness();
+    const previewStore = createAgentPreviewStore();
     let capturedRunId = '';
     const nativeStopClient = {
       getStatus: () => TOOL_LOOP,
@@ -838,6 +940,7 @@ describe('AgentPanel: local-only privacy', () => {
             joyAgentEngineClient={nativeStopClient}
             nativeApprovalRequired
             nativeApproval={nativeStopHarness.nativeApproval}
+            agentPreviewStore={previewStore}
             creativeBriefOptedIn
             creativeBriefRunner={() => new Promise(() => undefined)}
           />,
@@ -853,6 +956,31 @@ describe('AgentPanel: local-only privacy', () => {
       nativeSend1?.click();
       await Promise.resolve();
     });
+    const preview = await vi.waitFor(() => {
+      const bundle = previewStore.getBundle();
+      if (!bundle?.document) throw new Error('Waiting for staged document');
+      return bundle;
+    });
+    await act(async () => previewStore.reportDocumentFailure(preview.runId, preview.version));
+    await vi.waitFor(() =>
+      expect(container!.textContent).toContain(
+        '3D scene preview failed. The edit cannot be approved',
+      ),
+    );
+    const blocked = [...container!.querySelectorAll<HTMLButtonElement>('button')].find((button) =>
+      button.textContent?.includes('Approve & apply'),
+    );
+    expect(blocked === undefined || blocked.disabled).toBe(true);
+    await act(async () => {
+      if (preview.timeline)
+        previewStore.acknowledgeRender(preview.runId, preview.version, 'timeline');
+      previewStore.acknowledgeRender(preview.runId, preview.version, 'document');
+    });
+    await vi.waitFor(() =>
+      expect(container!.textContent).not.toContain(
+        '3D scene preview failed. The edit cannot be approved',
+      ),
+    );
     const approveBtn = await vi.waitFor(() => {
       const btn = [...container!.querySelectorAll<HTMLButtonElement>('button')].find(
         (b) => b.textContent?.includes('Approve & apply') && !b.disabled,

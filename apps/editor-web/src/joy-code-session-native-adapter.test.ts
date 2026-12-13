@@ -549,6 +549,42 @@ describe('native Joy Code session migration adapter', () => {
     expect(bridgeCalls).toEqual(['desktop.joy-code.project.read']);
   });
 
+  it('rechecks the mapping and retries a read when autosave advances the native head', async () => {
+    let head = 'head-1';
+    const revisions: unknown[] = [];
+    const host = createDesktopJoyCodeProjectSessionNativeHost({
+      bridge: {
+        async invoke(_channel, payload) {
+          const request = payload as { expectedProjectRevision: string };
+          revisions.push(request.expectedProjectRevision);
+          if (head === 'head-1') {
+            head = 'head-2';
+            return { schemaVersion: 1, status: 'stale-project', currentProjectRevision: head };
+          }
+          return {
+            schemaVersion: 1,
+            status: 'missing',
+            projectId: 'catalog-id',
+            projectRevision: head,
+          };
+        },
+      },
+      browserProjectId: 'browser-id',
+      catalogProjectId: 'catalog-id',
+      resolveNativeHead: async () => ({
+        browserProjectId: 'browser-id',
+        catalogProjectId: 'catalog-id',
+        projectRevision: head,
+        mappingVerified: true,
+      }),
+    });
+    await expect(host.readProject()).resolves.toMatchObject({
+      status: 'missing',
+      projectRevision: 'head-2',
+    });
+    expect(revisions).toEqual(['head-1', 'head-2']);
+  });
+
   it('maps project commit records to the verified catalog id and carries index CAS values', async () => {
     let committed: unknown;
     const host = createDesktopJoyCodeProjectSessionNativeHost({

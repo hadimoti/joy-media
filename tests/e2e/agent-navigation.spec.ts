@@ -180,7 +180,7 @@ test.describe('JOY Agent navigation', () => {
 
     const brief = page.locator('.joy-code-creative-brief');
     await expect(brief.getByRole('heading', { name: 'Connect a model to start' })).toBeVisible();
-    await brief.getByRole('button', { name: 'Open JOY Agent Settings' }).click();
+    await brief.getByRole('button', { name: 'Open Joy Code Settings' }).click();
     await expect(page.getByRole('dialog', { name: 'Joy Code Settings' })).toBeVisible();
   });
 

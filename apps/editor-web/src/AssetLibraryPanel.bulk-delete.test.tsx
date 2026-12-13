@@ -237,6 +237,50 @@ describe('AssetLibraryPanel bulk deletion', () => {
     };
   }
 
+  it('selects and clears all matching assets, including rows outside the mounted list', async () => {
+    const images = Array.from({ length: 30 }, (_, index) => {
+      const sha256 = (index + 1).toString(16).padStart(64, '0');
+      return {
+        ...asset,
+        id: `joylib-${sha256}`,
+        sha256,
+        displayName: `Still ${index + 1}.png`,
+      };
+    });
+    const { rendered, removeEntry } = await mountSyntheticCatalog([video, ...images]);
+    const checkbox = (label: string) =>
+      rendered.querySelector<HTMLInputElement>(`input[type="checkbox"][aria-label="${label}"]`)!;
+    await act(async () => {
+      checkbox('Select scene.mp4').click();
+      rendered.querySelector<HTMLButtonElement>('button[data-panel-tab-id="image"]')!.click();
+      rendered.querySelector<HTMLButtonElement>('button[aria-label="List view"]')!.click();
+    });
+    expect(rendered.querySelectorAll('.asset-card[data-asset-index]').length).toBeLessThan(30);
+    expect(checkbox('Select all matching assets').checked).toBe(false);
+    await act(async () => checkbox('Select all matching assets').click());
+    expect(checkbox('Clear matching selection').checked).toBe(true);
+    expect(rendered.querySelector('[aria-label="30 selected in current results"]')).not.toBeNull();
+    expect(rendered.textContent).toContain('1 outside current results');
+
+    await act(async () => {
+      rendered
+        .querySelector<HTMLButtonElement>('button[aria-label="Delete selected assets"]')!
+        .click();
+    });
+    const dialog = rendered.querySelector('[role="alertdialog"]');
+    expect(dialog?.textContent).toContain('Delete 30 selected media item(s)');
+    expect(removeEntry).not.toHaveBeenCalled();
+    await act(async () => {
+      [...(dialog?.querySelectorAll('button') ?? [])]
+        .find((button) => button.textContent === 'Cancel')!
+        .click();
+    });
+    await act(async () => checkbox('Clear matching selection').click());
+    expect(checkbox('Select all matching assets').checked).toBe(false);
+    expect(rendered.querySelector('[aria-label="0 selected in current results"]')).not.toBeNull();
+    expect(rendered.textContent).toContain('1 outside current results');
+  });
+
   it('cancels a filtered deletion when the library changes during confirmation, even while reload is pending', async () => {
     const fixture = await mountSyntheticCatalog([asset, video]);
     await act(async () => {
@@ -677,12 +721,14 @@ describe('AssetLibraryPanel bulk deletion', () => {
       '1 outside current results',
     );
     await act(async () =>
-      rendered.querySelector<HTMLInputElement>('input[aria-label="Select all visible"]')!.click(),
+      rendered
+        .querySelector<HTMLInputElement>('input[aria-label="Select all matching assets"]')!
+        .click(),
     );
     expect(rendered.querySelector('.asset-bulk-count')?.textContent).toBe('1');
     await act(async () =>
       rendered
-        .querySelector<HTMLInputElement>('input[aria-label="Clear visible selection"]')!
+        .querySelector<HTMLInputElement>('input[aria-label="Clear matching selection"]')!
         .click(),
     );
     expect(rendered.querySelector('.asset-bulk-count')?.textContent).toBe('0');
@@ -690,7 +736,9 @@ describe('AssetLibraryPanel bulk deletion', () => {
       '1 outside current results',
     );
     await act(async () =>
-      rendered.querySelector<HTMLInputElement>('input[aria-label="Select all visible"]')!.click(),
+      rendered
+        .querySelector<HTMLInputElement>('input[aria-label="Select all matching assets"]')!
+        .click(),
     );
     await act(async () =>
       rendered
