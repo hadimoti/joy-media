@@ -8,6 +8,7 @@ import {
   existsSync,
   fsyncSync,
   renameSync,
+  realpathSync,
   mkdirSync,
   lstatSync,
   openSync,
@@ -145,7 +146,7 @@ function stageIdentity(path: string): string {
 }
 
 export function privateFilmStage(runId: string): string {
-  return join(tmpdir(), `.joy-film-stage-${runId}`);
+  return join(realpathSync(tmpdir()), `.joy-film-stage-${runId}`);
 }
 
 // Windows Node mkdir(0700) can inherit writable ACLs. The .NET Framework
@@ -240,7 +241,7 @@ export function removeOwnedStage(path: string, identity: string | undefined): vo
     // Only the private encoder workspace in the OS temp root has disposable
     // named intermediates. Never walk or unlink contents under --out.
     if (
-      dirname(path) === resolve(tmpdir()) &&
+      dirname(path) === realpathSync(tmpdir()) &&
       /^\.joy-film-stage-(film-[a-f0-9]{16}|workprint-[a-f0-9-]{12})$/.test(basename(path))
     ) {
       for (const name of ['audio.f32', 'overlay.ass', 'encoded.mp4']) {
