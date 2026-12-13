@@ -164,6 +164,15 @@ export async function commitFolderAgentEdit(
     const result = await withProjectFolderOperation(handle, handle.projectId, true, (db) => {
       const store = new SqliteProjectHeadStore({ database: db });
       try {
+        const savedHistory = db
+          .prepare('SELECT 1 FROM project_head_command_history WHERE project_id = ? LIMIT 1')
+          .get(head.projectId);
+        if (savedHistory !== undefined) {
+          throw new CommandFailure(
+            'EDIT_HISTORY_CONFLICT',
+            'This edit cannot proceed while saved Undo or Redo history exists.',
+          );
+        }
         if (pending.size !== 0) recoverStockParts(handle, catalogPath);
         const request = {
           projectId: head.projectId,
@@ -174,7 +183,7 @@ export async function commitFolderAgentEdit(
           operationDigest: 'cli-agent-edit-v1',
         };
         try {
-          return commitWithStockOriginals(handle, store, request, false, pending, catalogPath);
+          return commitWithStockOriginals(handle, store, request, true, pending, catalogPath);
         } catch (error) {
           if (pending.size === 0) throw error;
           throw new CommandFailure(

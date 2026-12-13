@@ -538,6 +538,24 @@ it.each([
         });
         for (const [path, bytes] of preserved) expect(readFileSync(path)).toEqual(bytes);
         expect(readFileSync(spec.outputPath, 'utf8')).toBe('prior-export');
+        if (mode === 'reused-prepared') {
+          // The original child exited before publication. Simulate the later
+          // observation that its previously inconclusive PID is now dead.
+          const state = new DatabaseSync(sqlitePath);
+          try {
+            state
+              .prepare('UPDATE local_film_jobs SET worker_pid=? WHERE job_id=?')
+              .run(child.pid, jobId);
+          } finally {
+            state.close();
+          }
+          expect(await deliverOrStatusFilmJob({ sqlitePath, jobId })).toMatchObject({
+            status: 'failed',
+            errorCode: 'RENDER_TIMEOUT',
+          });
+          for (const path of preserved.keys()) expect(existsSync(path), path).toBe(false);
+          expect(readFileSync(spec.outputPath, 'utf8')).toBe('prior-export');
+        }
         return;
       }
       if (mode === 'pre-prepare' || mode === 'partial-substitution') {
@@ -858,6 +876,36 @@ it('retains unrelated files in owned output-side stage and QC directories', asyn
     expect(sentinels.length).toBeGreaterThanOrEqual(2);
     for (const file of sentinels) expect(readFileSync(file, 'utf8')).toBe('owner');
   } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30000);
+
+it('checks the absolute master deadline after entering the publication fence', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'joy-absolute-deadline-'));
+  const spec = job(root);
+  const now = Date.now;
+  const absoluteDeadlineAt = now() + 30_000;
+  let enteredFence = false;
+  try {
+    writeFileSync(spec.outputPath, 'prior-export');
+    await expect(
+      executeFilmRenderPipeline(
+        { ...spec, deadlineMs: 60_000 },
+        {
+          absoluteDeadlineAt,
+          publish: (_result, commit) => {
+            commit(() => {
+              enteredFence = true;
+              Date.now = () => absoluteDeadlineAt;
+            });
+          },
+        },
+      ),
+    ).rejects.toMatchObject({ code: 'RENDER_TIMEOUT' });
+    expect(enteredFence).toBe(true);
+    expect(readFileSync(spec.outputPath, 'utf8')).toBe('prior-export');
+  } finally {
+    Date.now = now;
     rmSync(root, { recursive: true, force: true });
   }
 }, 30000);
