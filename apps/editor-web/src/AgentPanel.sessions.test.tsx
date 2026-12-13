@@ -467,7 +467,7 @@ describe('AgentPanel project sessions', () => {
     await flushDraft();
 
     const support = [...(container?.querySelectorAll('button') ?? [])].find(
-      (candidate) => candidate.getAttribute('aria-label') === 'Support info',
+      (candidate) => candidate.textContent === 'Support info',
     );
     if (support === undefined) throw new Error('support info button missing');
     await act(async () => support.click());
