@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const repositoryRoot = resolve(import.meta.dirname, '../../..');
-const expectedVersion = '1.1.4';
+const expectedVersion = '1.1.5';
 
 function readRepositoryFile(relativePath: string): string {
   return readFileSync(resolve(repositoryRoot, relativePath), 'utf8');
@@ -28,6 +28,10 @@ describe('product version sources', () => {
 
     const cliVersionSource = readRepositoryFile('apps/cli/src/version.ts');
     const cliVersion = captureVersion(cliVersionSource, /export const CLI_VERSION = '([^']+)';/);
+    const mcpVersion = captureVersion(
+      readRepositoryFile('packages/agent-tools/src/mcp-server.ts'),
+      /export const JOY_MCP_HOST_VERSION = '([^']+)'/,
+    );
     const cliSource = readRepositoryFile('apps/cli/src/cli.ts');
     expect(cliSource).toMatch(/console\.log\(`JOY Media CLI v\$\{CLI_VERSION\}`\);/);
     const loggerSource = readRepositoryFile('apps/cli/src/utils/logger.ts');
@@ -84,13 +88,14 @@ describe('product version sources', () => {
       cliPackageVersion,
       sitePackageVersion,
       cliVersion,
+      mcpVersion,
       cliVersion,
       setupDisplayVersion,
       setupWindowVersion,
       installerZipName,
     ];
 
-    expect(versions).toEqual(Array(8).fill(expectedVersion));
+    expect(versions).toEqual(Array(9).fill(expectedVersion));
     expect(`joy-media-windows-x64-v${desktopPackage.version}.zip`).toBe(
       `joy-media-windows-x64-v${installerZipName}.zip`,
     );
