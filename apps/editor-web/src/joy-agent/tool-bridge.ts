@@ -1938,7 +1938,7 @@ function parseStockSearchArgs(value: HostRpcJson): JoyAgentStockSearchRequest {
 }
 
 function parseStockImportArgs(value: HostRpcJson): JoyAgentStockImportRequest {
-  const record = readObservationRecord(value, ['stockId']);
+  const record = readObservationRecord(value, ['stockId'], [], 'stockId');
   const stockIdRaw = record.stockId;
   if (typeof stockIdRaw !== 'string') invalidObservationRequest('stockId');
   const stockId = stockIdRaw.trim();
@@ -1950,7 +1950,12 @@ function parseStockImportArgs(value: HostRpcJson): JoyAgentStockImportRequest {
 
 function parseStockResult(value: HostRpcJson): HostRpcJson {
   if (!isRecord(value) || typeof value.ok !== 'boolean') {
-    throw diagnostic('JOY_AGENT_RPC_INVALID_REQUEST', { field: 'result' });
+    // The adapter already ran and may have saved media. Never retry this as input.
+    throw new HostRpcDiagnosticError({
+      code: 'JOY_AGENT_RPC_INVALID_RESPONSE',
+      field: 'result',
+      retryable: false,
+    });
   }
   return value;
 }

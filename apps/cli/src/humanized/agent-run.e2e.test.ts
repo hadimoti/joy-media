@@ -34,7 +34,6 @@ import {
   runSceneReconstructionJob,
 } from '@joy-media/worker/scene-reconstruction';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { createDefaultProject } from '../utils/project-loader.js';
 import { encodeDeterministicPng } from '../mcp/headless-project-render.js';
 import { folderProfile, openLocatedFolder } from '../utils/project-folder-route.js';
 import {
@@ -45,7 +44,9 @@ import {
   deferred,
   fakeKey,
   httpError,
+  legacyAgentFixtureProject,
   proposeTimeline,
+  probeToolCall,
   readProjects,
   startMockLlm,
   text,
@@ -87,6 +88,28 @@ describe('agent run (real binary, mock LLM)', () => {
     env = createAgentSandbox('agent-run');
     projectId = await createProject(env.sb, 'Run Target');
   });
+
+  it('emits a single JSON document for a successful agent run', async () => {
+    mock.script(text('Done.'));
+    const r = await env.run([
+      'agent',
+      'run',
+      'inspect',
+      '--project',
+      projectId,
+      ...provider(),
+      '--json',
+    ]);
+    expect(r.code, describeRun(r)).toBe(0);
+    expect(JSON.parse(r.out)).toMatchObject({ ok: true, text: 'Done.' });
+  });
+
+  it('emits a single JSON document for a successful probe', async () => {
+    mock.script(toolCalls(probeToolCall));
+    const r = await env.run(['agent', 'probe', ...provider(), '--json']);
+    expect(r.code, describeRun(r)).toBe(0);
+    expect(JSON.parse(r.out)).toMatchObject({ ok: true, modelId: 'mock/editor' });
+  });
   afterEach(() => {
     expect(env.externalCalls(), 'the CLI must never leave loopback in tests').toEqual([]);
     env.cleanup();
@@ -106,7 +129,7 @@ describe('agent run (real binary, mock LLM)', () => {
 
     expect(r.code, describeRun(r)).toBe(0);
     expect(r.out).toMatch(/insert clip agent-intro .*track-v1/);
-    expect(r.out).toMatch(/Dry run: nothing was saved/);
+    expect(r.out).toMatch(/Dry run: no project changes were saved/);
     expect(project().revision).toBe(1);
     expect(clipsOf(project())).toEqual([]);
 
@@ -143,6 +166,50 @@ describe('agent run (real binary, mock LLM)', () => {
     expect(show.out).toMatch(/Revision: 2/);
     expect(show.out).toContain('agent-intro');
   });
+
+  it.each(['SQLite', 'JSON'] as const)(
+    'leaves legacy %s unchanged for an unregistered insert',
+    async (source) => {
+      const file = join(env.sb.cwd, 'legacy-stock.json');
+      let beforeFile: Buffer | undefined;
+      if (source === 'JSON') {
+        const exported = await env.run(['project', 'export', projectId, '--output', file]);
+        expect(exported.code, describeRun(exported)).toBe(0);
+        beforeFile = readFileSync(file);
+      }
+      const before = project();
+      const assetId = 'joylib-' + 'a'.repeat(64);
+      mock.script(
+        toolCalls(
+          proposeTimeline(insertOp('valid-first'), { ...insertOp('unknown-stock'), assetId }),
+        ),
+        text('Proposed two inserts.'),
+      );
+      const result = await env.run([
+        'agent',
+        'run',
+        'Place the assets',
+        '--project',
+        source === 'JSON' ? file : projectId,
+        '--apply',
+        ...provider(),
+        '--json',
+      ]);
+      expect(result.code, describeRun(result)).toBe(1);
+      expect(result.json()).toMatchObject({
+        ok: false,
+        applied: false,
+        errors: [`Asset ${assetId} is not registered in this project`],
+        error: { code: 'INVALID_PROPOSAL' },
+      });
+      const tools = JSON.stringify(mock.chatRequests[0]?.json?.tools);
+      expect(tools).toContain('propose_timeline_operations');
+      expect(tools).not.toContain('stock_import');
+      expect(tools).not.toContain('stock_search');
+      expect(project()).toEqual(before);
+      if (beforeFile !== undefined) expect(readFileSync(file)).toEqual(beforeFile);
+    },
+  );
 
   it('--json: stdout is exactly one JSON document describing the dry run (no ANSI)', async () => {
     mock.script(toolCalls(proposeTimeline(insertOp('agent-intro'))), text('Staged.'));
@@ -473,18 +540,14 @@ describe('agent run: which project, and where it is saved', () => {
     expect(clipsOf(olderRow).map((c) => c.id)).toContain('agent-x');
   });
 
-  it('with no projects, --apply saves a real "Default Project" (no stray file in cwd)', async () => {
+  it('with no projects, --apply refuses an insert without a registered source', async () => {
     mock.script(toolCalls(proposeTimeline(insertOp('agent-first'))), text('ok'));
 
     const r = await env.run(['agent', 'run', 'start my video', '--apply', ...provider()]);
 
-    expect(r.code, describeRun(r)).toBe(0);
+    expect(r.code, describeRun(r)).toBe(1);
     expect(readdirSync(env.sb.cwd)).toEqual([]); // used to create ./in-memory (a SQLite file)
-    const rows = readProjects(env.sb);
-    expect(rows).toHaveLength(1);
-    expect(rows[0]!.payload.title).toBe('Default Project');
-    expect(rows[0]!.revision).toBe(1);
-    expect(clipsOf(rows[0]!).map((c) => c.id)).toEqual(['agent-first']);
+    expect(readProjects(env.sb)).toEqual([]);
   });
 
   it('with no projects, a dry run persists nothing at all', async () => {
@@ -498,7 +561,7 @@ describe('agent run: which project, and where it is saved', () => {
   it('honours --sqlite-path like the other project commands', async () => {
     const db = join(env.sb.cwd, 'elsewhere.sqlite3');
     const seedFile = join(env.sb.home, '.seed-elsewhere.json');
-    writeFileSync(seedFile, JSON.stringify(createDefaultProject('Elsewhere')), 'utf8');
+    writeFileSync(seedFile, JSON.stringify(legacyAgentFixtureProject('Elsewhere')), 'utf8');
     const create = await env.run(['project', 'import', seedFile, '--sqlite-path', db, '--json']);
     unlinkSync(seedFile);
     expect(create.code, describeRun(create)).toBe(0);

@@ -148,7 +148,7 @@ describe('Joy Code picker ownership', () => {
       expect(cache.put).toHaveBeenCalledOnce();
       if (change === 'session') {
         const create = [...container!.querySelectorAll('button')].find(
-          (button) => button.textContent === 'New session',
+          (button) => button.getAttribute('aria-label') === 'New session',
         )!;
         await act(async () => {
           create.click();
@@ -252,7 +252,7 @@ describe('Joy Code picker ownership', () => {
       if (change === 'session' || change === 'roundtrip') {
         await act(async () => {
           [...container!.querySelectorAll('button')]
-            .find((button) => button.textContent === 'New session')!
+            .find((button) => button.getAttribute('aria-label') === 'New session')!
             .click();
         });
         if (change === 'roundtrip') {
@@ -421,7 +421,7 @@ describe('Joy Code picker ownership', () => {
       if (change === 'session' || change === 'roundtrip') {
         await act(async () => {
           [...container!.querySelectorAll('button')]
-            .find((button) => button.textContent === 'New session')!
+            .find((button) => button.getAttribute('aria-label') === 'New session')!
             .click();
         });
         if (change === 'roundtrip') {

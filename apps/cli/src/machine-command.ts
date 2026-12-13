@@ -6,6 +6,7 @@ import { withStructuredCliOutput } from './utils/logger.js';
 import {
   FOLDER_DUPLICATE_CLEANUP_WARNING,
   FOLDER_CREATION_CLEANUP_WARNING,
+  FOLDER_MIGRATION_CLEANUP_WARNING,
 } from './utils/folder-cleanup-warning.js';
 import { migrationDiagnostics, type MigrationDiagnostics } from './utils/migration-diagnostics.js';
 import { CommandFailure } from './utils/project-loader.js';
@@ -1028,12 +1029,14 @@ export async function runMachineCommand(
   const cleanupWarnings = (value: Record<string, unknown> | undefined): string[] =>
     value?.cleanupWarning !== true
       ? []
-      : command === 'project duplicate'
-        ? [FOLDER_DUPLICATE_CLEANUP_WARNING]
-        : command === 'project create' ||
-            (command === 'project package' && positionals[2] === 'unpack')
-          ? [FOLDER_CREATION_CLEANUP_WARNING]
-          : [];
+      : command === 'project migrate'
+        ? [FOLDER_MIGRATION_CLEANUP_WARNING]
+        : command === 'project duplicate'
+          ? [FOLDER_DUPLICATE_CLEANUP_WARNING]
+          : command === 'project create' ||
+              (command === 'project package' && positionals[2] === 'unpack')
+            ? [FOLDER_CREATION_CLEANUP_WARNING]
+            : [];
   const fail = (
     { detail, exitCode }: MachineFailure,
     warnings: readonly string[] = [],

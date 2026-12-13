@@ -27,6 +27,7 @@ import {
 } from '@joy-media/project-persistence/desktop';
 import { runCli } from '../cli.js';
 import { resolveAgentConfig } from '../agent/provider.js';
+import { saveAgentSlot } from '../agent/agent-slots.js';
 import { oauthProfileLockPath } from '../agent/oauth-runtime.js';
 import type { OAuthCredential } from '../utils/credential-store.js';
 import type * as ConfigModule from '../utils/config.js';
@@ -766,6 +767,107 @@ describe('OAuth provider profiles', () => {
     });
     expect('apiKey' in config).toBe(false);
     expect(vi.mocked(globalThis.fetch)).not.toHaveBeenCalled();
+    expect(
+      saveAgentSlot('workhorse', { profileId: 'chatgpt-profile', model: 'slot-model' }).ok,
+    ).toBe(true);
+    expect((await resolveAgentConfig()).modelId).toBe('slot-model');
+    expect(await runCli(['agent', 'config', '--json'])).toBe(0);
+    expect(JSON.parse(terminalWrites.join(''))).toMatchObject({
+      activeProvider: null,
+      effective: { provider: 'chatgpt-profile', model: 'slot-model', apiKeySource: 'oauth' },
+    });
+    terminalWrites.length = 0;
+    updateCliConfig((current) => ({ ...current, activeProvider: 'chatgpt-profile' }));
+    expect(await runCli(['agent', 'config', '--json'])).toBe(0);
+    expect(JSON.parse(terminalWrites.join(''))).toMatchObject({
+      effective: { provider: 'chatgpt-profile', model: 'gpt-test', apiKeySource: 'oauth' },
+    });
+    expect(terminalWrites.join('')).not.toContain(accessToken);
+    expect(await runCli(['agent', 'config'])).toBe(0);
+    expect(printed.join('\n')).toMatch(/Authentication.*OAuth configured/);
+    expect(printed.join('\n')).not.toMatch(/MISSING|synthetic-fixture-token/);
+  });
+
+  it('shows expired OAuth route metadata offline without fetching or changing credentials', async () => {
+    const name = 'expired-chatgpt';
+    const credential: OAuthCredential = {
+      provider: 'chatgpt',
+      tokenRecord: {
+        version: 1,
+        clientId: 'offline-config-fixture',
+        accountId: 'offline-config-fixture',
+        accessToken: 'synthetic-expired-config-access',
+        refreshToken: 'synthetic-expired-config-refresh',
+        accessExpiresAt: Date.now() - 300_000,
+      },
+    };
+    setAiProvider(name, {
+      name,
+      provider: 'chatgpt',
+      authKind: 'oauth',
+      defaultModel: 'profile-model',
+    });
+    openCredentialStore().save(name, credential);
+    expect(saveAgentSlot('workhorse', { profileId: name, model: 'offline-slot-model' }).ok).toBe(
+      true,
+    );
+    vi.mocked(globalThis.fetch).mockRejectedValue(new Error('offline fixture'));
+
+    expect(await runCli(['agent', 'config', '--json'])).toBe(0);
+    expect(JSON.parse(terminalWrites.join(''))).toMatchObject({
+      activeProvider: null,
+      effective: {
+        provider: name,
+        kind: 'chatgpt-responses',
+        baseUrl: 'https://api.openai.com/v1',
+        model: 'offline-slot-model',
+        apiKeySource: 'oauth',
+        apiKeySet: false,
+      },
+    });
+    expect(terminalWrites.join('')).not.toContain('synthetic-expired-config');
+    expect(await runCli(['agent', 'config'])).toBe(0);
+    expect(printed.join('\n')).toMatch(/Authentication.*OAuth configured/);
+    expect(printed.join('\n')).not.toContain('synthetic-expired-config');
+    expect(vi.mocked(globalThis.fetch)).not.toHaveBeenCalled();
+    expect(openCredentialStore().read(name)).toEqual(credential);
+  });
+
+  it('reports an API key as hidden and explains a missing key', async () => {
+    setAiProvider('local-profile', {
+      name: 'local-profile',
+      provider: 'custom',
+      baseUrl: 'http://127.0.0.1:8080/v1',
+      apiKey: 'synthetic-key-for-config-test',
+      defaultModel: 'test-model',
+    });
+    updateCliConfig((current) => ({ ...current, activeProvider: 'local-profile' }));
+    expect(await runCli(['agent', 'config'])).toBe(0);
+    expect(printed.join('\n')).toMatch(/API Key.*set \(hidden\)/);
+    expect(printed.join('\n')).not.toContain('synthetic-key-for-config-test');
+    printed.length = 0;
+    vi.stubEnv('OPENROUTER_API_KEY', '');
+    setAiProvider('missing-key', {
+      name: 'missing-key',
+      provider: 'openrouter',
+      defaultModel: 'test-model',
+    });
+    updateCliConfig(() => ({ activeProvider: 'missing-key' }));
+    expect(await runCli(['agent', 'config'])).toBe(0);
+    expect(printed.join('\n')).toMatch(/No API key configured/);
+    vi.unstubAllEnvs();
+  });
+
+  it('retains a model selected before the first provider is activated', async () => {
+    setAiProvider('chatgpt-profile', {
+      name: 'chatgpt-profile',
+      provider: 'chatgpt',
+      authKind: 'oauth',
+      defaultModel: 'profile-model',
+    });
+    expect(await runCli(['agent', 'model', 'set', 'chosen-model'])).toBe(0);
+    expect(await runCli(['agent', 'provider', 'use', 'chatgpt-profile'])).toBe(0);
+    expect(loadCliConfig().defaultModel).toBe('chosen-model');
   });
 
   it('lists the ChatGPT account models with the OAuth bearer route', async () => {

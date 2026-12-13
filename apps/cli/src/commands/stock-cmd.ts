@@ -224,7 +224,11 @@ async function readStdinText(): Promise<string> {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-async function resolveStockApiKeyInput(flags: CliFlags): Promise<string> {
+async function resolveStockApiKeyInput(
+  flags: CliFlags,
+  provider: StockProviderId,
+): Promise<string> {
+  const credentialLabel = provider === 'unsplash' ? 'Unsplash Access Key (Client-ID)' : 'API key';
   const fromApiKey = flags.apiKey;
   const fromKey = flags.key;
   if (fromApiKey !== undefined && fromKey !== undefined && fromApiKey !== fromKey) {
@@ -246,13 +250,15 @@ async function resolveStockApiKeyInput(flags: CliFlags): Promise<string> {
       .map((part) => part.trim())
       .find((part) => part.length > 0);
     if (!line) {
-      throw usageFailure('Stdin did not contain an API key.');
+      throw usageFailure(`Stdin did not contain the ${credentialLabel}.`);
     }
     return line;
   }
   const trimmed = inlineArg?.trim();
   if (!trimmed) {
-    throw usageFailure('Missing API key. Pass --api-key <KEY>, --key <KEY>, or --key-stdin.');
+    throw usageFailure(
+      `Missing ${credentialLabel}. Pass --api-key <KEY>, --key <KEY>, or --key-stdin.`,
+    );
   }
   return trimmed;
 }
@@ -294,7 +300,7 @@ async function handleAuthSet(args: readonly string[], flags: CliFlags): Promise<
     args[0],
     'Usage: joy-media stock auth set <provider> --key-stdin',
   );
-  const apiKey = await resolveStockApiKeyInput(flags);
+  const apiKey = await resolveStockApiKeyInput(flags, provider);
   const status = await setStockProviderKey(provider, apiKey);
   if (flags.json) {
     emitJson({

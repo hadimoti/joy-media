@@ -970,6 +970,219 @@ describe('mounted Worker bounded semantic tool exchange', () => {
     expect(step).toBe(2);
   });
 
+  it('charges each bad stock batch separately and reserves every call before dispatch', async () => {
+    const slots: number[] = [];
+    const repair = vi.fn();
+    let turn = 0;
+    const host = vi.fn<BrowserAgentHostCall>(async (name) => {
+      if (name === 'read_project_context') return frozenPage;
+      throw new HostRpcError({
+        code: 'JOY_AGENT_RPC_INVALID_REQUEST',
+        field: 'kind',
+        retryable: true,
+      });
+    });
+    const result = await runBoundedToolExchange(
+      [],
+      async () => {
+        if (turn++ === 0)
+          return response({
+            tool_calls: [call('read', 'read_project_context', { domain: 'overview' })],
+          });
+        if (turn > 3) return response({ content: 'Please clarify the search.' });
+        return response({
+          tool_calls: [1, 2, 3].map((i) =>
+            call('bad-' + turn + '-' + i, 'stock_search', { query: 'night', kind: 'photo' }),
+          ),
+        });
+      },
+      host,
+      {
+        allowedToolNames: ['read_project_context', 'stock_search', 'stock_import'],
+        reserveToolSlots: (count) => slots.push(count),
+        onRepairAttempt: repair,
+      },
+    );
+    expect(result.kind).toBe('answer');
+    expect(repair).toHaveBeenCalledTimes(2);
+    expect(host).toHaveBeenCalledTimes(7);
+    expect(slots).toEqual([1, 3, 3]);
+  });
+
+  it('stages three stock assets after four searches and a fifth validation exchange', async () => {
+    const ids = ['pexels:video:1', 'pixabay:video:2', 'unsplash:image:3'];
+    const batches = [
+      [call('context', 'read_project_context', { domain: 'overview' })],
+      ['pexels', 'pixabay'].map((provider) =>
+        call(provider, 'stock_search', { query: 'night street', kind: 'video', provider }),
+      ),
+      ['unsplash', 'pixabay'].map((provider) =>
+        call(provider + '-portrait', 'stock_search', {
+          query: 'portrait',
+          kind: 'image',
+          provider,
+        }),
+      ),
+      ids.map((stockId, index) => call('import-' + index, 'stock_import', { stockId })),
+      [
+        call('stage', 'validate_proposal', {
+          summary: 'Stage three stock clips',
+          operations: ids.map((_, index) => ({
+            kind: 'timeline.insertExistingAsset',
+            id: 'place-' + index,
+            compositionId: 'composition',
+            targetTrackId: 'track',
+            assetId: 'asset-' + (index + 1),
+            startUs: index * 2_000_000,
+            durationUs: 2_000_000,
+            dependsOn: [],
+          })),
+        }),
+      ],
+    ];
+    let imported = 0;
+    const host = vi.fn<BrowserAgentHostCall>(async (method, args) => {
+      if (method === 'read_project_context') return frozenPage;
+      if (method === 'stock_search') return { ok: true, items: ids.map((id) => ({ id })) };
+      if (method === 'stock_import') return { ok: true, assetId: 'asset-' + ++imported };
+      expect(validateBrowserProposal(args).operations).toHaveLength(3);
+      return { ...opaquePrepared, operationCount: 3 };
+    });
+    let step = 0;
+    const outcome = await runBoundedToolExchange(
+      [],
+      async (messages) => {
+        if (step === 4) expect(lastToolResult(messages)).toEqual({ ok: true, assetId: 'asset-3' });
+        return response({ tool_calls: batches[step++] });
+      },
+      host,
+      {
+        allowedToolNames: [
+          'read_project_context',
+          'stock_search',
+          'stock_import',
+          'validate_proposal',
+        ],
+      },
+    );
+    expect(outcome).toMatchObject({ kind: 'prepared', proposal: { operationCount: 3 } });
+    expect(host).toHaveBeenCalledTimes(9);
+    expect(step).toBe(5);
+  });
+
+  it('allows a first search after title inspection and terminal validation on the last stock turn', async () => {
+    const host = vi.fn<BrowserAgentHostCall>(async (name) =>
+      name === 'validate_proposal' ? opaquePrepared : frozenPage,
+    );
+    const reads = ['overview', 'clips', 'titles', 'tracks'];
+    let turn = 0;
+    const result = await runBoundedToolExchange(
+      [],
+      async () => {
+        const index = turn++;
+        if (index < 4)
+          return response({
+            tool_calls: [call('read-' + index, 'read_project_context', { domain: reads[index] })],
+          });
+        if (index < 7)
+          return response({
+            tool_calls: [call('search-' + index, 'stock_search', { query: 'street ' + index })],
+          });
+        if (index < 10)
+          return response({
+            tool_calls: [
+              call('import-' + index, 'stock_import', { stockId: 'pexels:video:' + index }),
+            ],
+          });
+        return response({ tool_calls: [call('prepare', 'validate_proposal', proposal)] });
+      },
+      host,
+      {
+        allowedToolNames: [
+          'read_project_context',
+          'stock_search',
+          'stock_import',
+          'validate_proposal',
+        ],
+      },
+    );
+    expect(result.kind).toBe('prepared');
+    expect(turn).toBe(11);
+  });
+
+  it('rejects a stock batch crossing sixteen total calls before dispatching any of it', async () => {
+    const host = vi.fn<BrowserAgentHostCall>(async () => ({ ok: true }));
+    let turn = 0;
+    await expect(
+      runBoundedToolExchange(
+        [],
+        async () => {
+          turn++;
+          if (turn === 1)
+            return response({
+              tool_calls: [call('context', 'read_project_context', { domain: 'overview' })],
+            });
+          if (turn === 2)
+            return response({ tool_calls: [call('search', 'stock_search', { query: 'city' })] });
+          if (turn === 3)
+            return response({
+              tool_calls: Array.from({ length: 13 }, (_, i) =>
+                call('search-' + i, 'stock_search', { query: 'street ' + i }),
+              ),
+            });
+          return response({
+            tool_calls: [
+              call('one', 'stock_import', { stockId: 'pexels:video:1' }),
+              call('two', 'stock_import', { stockId: 'pexels:video:2' }),
+            ],
+          });
+        },
+        host,
+        {
+          allowedToolNames: [
+            'read_project_context',
+            'stock_search',
+            'stock_import',
+            'validate_proposal',
+          ],
+        },
+      ),
+    ).rejects.toThrow('tool limit');
+    expect(host).toHaveBeenCalledTimes(15);
+    expect(host.mock.calls.some(([name]) => name === 'stock_import')).toBe(false);
+  });
+
+  it('retains the eleven-turn ceiling when the provider keeps searching serially', async () => {
+    const host = vi.fn<BrowserAgentHostCall>(async () => ({ ok: true }));
+    let turn = 0;
+    await expect(
+      runBoundedToolExchange(
+        [],
+        async () => {
+          turn++;
+          return response({
+            tool_calls: [
+              turn === 1
+                ? call('context', 'read_project_context', { domain: 'overview' })
+                : call('search-' + turn, 'stock_search', { query: 'street ' + turn }),
+            ],
+          });
+        },
+        host,
+        {
+          allowedToolNames: [
+            'read_project_context',
+            'stock_search',
+            'stock_import',
+            'validate_proposal',
+          ],
+        },
+      ),
+    ).rejects.toThrow('tool limit');
+    expect(turn).toBe(11);
+    expect(host).toHaveBeenCalledTimes(10);
+  });
+
   it('advertises Look intent tools only when explicitly allowed', () => {
     const proposalParameters = agentTools.createModelVisibleJoyCodeProposalParameters();
     expect(BROWSER_AGENT_TOOLS.map((tool) => tool.function.name)).not.toContain('look_apply');

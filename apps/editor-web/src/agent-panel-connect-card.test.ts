@@ -64,7 +64,7 @@ describe('Joy Code not-connected card wiring', () => {
     // Four incompatible-model messages (chat, Recipes, Looks, send guard) share this copy.
     expect(panelSource).not.toContain('no fallback provider was selected');
     expect(panelSource).toContain(
-      'The configured model is incompatible. Test another model in Agent Settings.',
+      'The configured model is incompatible. Test another model in Joy Code Settings.',
     );
   });
 

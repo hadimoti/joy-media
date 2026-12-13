@@ -1,3 +1,4 @@
+import { qualifiedTestRoot } from '../../../tooling/qa/qualified-test-root.mjs';
 import { spawn } from 'node:child_process';
 import {
   mkdirSync,
@@ -8,7 +9,6 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -17,7 +17,7 @@ import { loadProject } from './utils/project-loader.js';
 
 describe('legacy render plan signals', () => {
   it('cancels an active plan without replacing a manifest or changing the reopened project', async () => {
-    const tempRoot = realpathSync(process.platform === 'win32' ? 'C:\\jgp' : tmpdir());
+    const tempRoot = realpathSync(qualifiedTestRoot());
     const dir = mkdtempSync(join(tempRoot, 'joy-legacy-plan-signal-'));
     try {
       const projectPath = join(dir, 'project.json');

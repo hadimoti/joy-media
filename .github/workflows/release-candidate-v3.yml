@@ -250,6 +250,8 @@ jobs:
           pnpm install --frozen-lockfile
       - name: Verify the runner's FFmpeg installation
         run: ffmpeg -version
+      - name: Compile CLI and referenced packages for subprocess tests
+        run: pnpm exec tsc -b apps/cli
       - name: Run full CLI contract suite on the supported Node version
         run: pnpm exec vitest run --retry=0 apps/cli/src --no-file-parallelism
 

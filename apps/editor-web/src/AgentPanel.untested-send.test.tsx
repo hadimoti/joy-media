@@ -55,7 +55,7 @@ const UNTESTED: ByokSessionStatus = {
 };
 const TOOL_LOOP: ByokSessionStatus = { ...UNTESTED, capability: 'tool-loop' };
 const PROMPT = 'Trim the first clip by two seconds';
-const NOTICE = 'The model capability is untested. Test a model in Agent Settings.';
+const NOTICE = 'The model capability is untested. Test a model in Joy Code Settings.';
 
 function memoryStorage() {
   const values = new Map<string, string>();

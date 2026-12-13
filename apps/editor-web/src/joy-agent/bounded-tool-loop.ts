@@ -7,7 +7,7 @@ import { JOY_CAPTION_TEMPLATES } from '@joy-media/captions-core';
 import { TEXT_TEMPLATES } from '../text-template-catalog.js';
 import { HostRpcError, type HostRpcJson } from './host-rpc.js';
 import { QC_DEFAULT_RUN_FRAME_BUDGET } from './qc-request-intent.js';
-import { MAX_JOY_AGENT_RUN_BUDGET_V1 } from './run-budget.js';
+import { budgetForHostTools, DEFAULT_JOY_AGENT_RUN_BUDGET } from './run-budget.js';
 import { isSafeJoyAgentRunOpaqueId } from './run-events.js';
 import {
   GENERATION_ASPECTS,
@@ -78,7 +78,13 @@ export type BrowserAgentHostCall = (
  * charged to the versioned run budget supplied by the Worker below.
  */
 const MAX_PARSER_MODEL_EXCHANGES = 5;
-const DEFAULT_MAX_TOOL_CALLS = MAX_JOY_AGENT_RUN_BUDGET_V1.maxToolSteps;
+// More parallel reads must not increase the number of paid provider turns.
+const MAX_STOCK_MODEL_EXCHANGES = 11;
+export class ToolLimitError extends Error {
+  constructor() {
+    super('Provider tool limit reached before a valid result');
+  }
+}
 const MAX_TOOL_RESULT_BYTES = 65_536;
 const MAX_MODEL_ANSWER_CHARS = 8_192;
 const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/;
@@ -710,7 +716,7 @@ const STOCK_IMPORT_TOOL: BrowserAgentToolDefinition = {
   function: {
     name: 'stock_import',
     description:
-      'Download a cloud stock asset returned by stock_search into the local Asset Library and return its assetId and attribution metadata. Timeline edits must always be staged through validate_proposal for user approval.',
+      'Pass exactly {stockId: item.id} from stock_search to download a cloud stock asset into the local Asset Library and return its assetId and attribution metadata. Timeline edits must always be staged through validate_proposal for user approval.',
     strict: true,
     parameters: {
       type: 'object',
@@ -979,13 +985,10 @@ export async function runBoundedToolExchange(
     readonly onRepairAttempt?: () => void;
   } = {},
 ): Promise<BrowserToolExchangeOutcome> {
-  const maxToolCalls = options.maxToolCalls ?? DEFAULT_MAX_TOOL_CALLS;
+  const ceiling = budgetForHostTools(options.allowedToolNames).maxToolSteps;
+  const maxToolCalls = options.maxToolCalls ?? ceiling;
   const maxObservationFrames = options.maxObservationFrames ?? DEFAULT_MAX_QC_FRAMES_PER_RUN;
-  if (
-    !Number.isSafeInteger(maxToolCalls) ||
-    maxToolCalls < 0 ||
-    maxToolCalls > MAX_JOY_AGENT_RUN_BUDGET_V1.maxToolSteps
-  )
+  if (!Number.isSafeInteger(maxToolCalls) || maxToolCalls < 0 || maxToolCalls > ceiling)
     throw new Error('JOY_AGENT_INVALID_RUN_BUDGET');
   if (
     !Number.isSafeInteger(maxObservationFrames) ||
@@ -1017,7 +1020,15 @@ export async function runBoundedToolExchange(
   let qcFramesUsed = 0;
   const generationCardsRaised = { image: 0, video: 0 };
   const callIds = new Set<string>();
-  for (let step = 0; step < MAX_PARSER_MODEL_EXCHANGES; step += 1) {
+  // A stock run may need separate provider turns for each search and download.
+  // A grouped first search may itself cross the ordinary limit after several
+  // context reads. Only a host-approved search batch can open that path.
+  let stockRun = false;
+  const exchanges = Math.min(
+    MAX_STOCK_MODEL_EXCHANGES,
+    Math.max(MAX_PARSER_MODEL_EXCHANGES, maxToolCalls + 1),
+  );
+  for (let step = 0; step < exchanges; step += 1) {
     options.signal?.throwIfAborted();
     const raw = await request(messages);
     options.signal?.throwIfAborted();
@@ -1028,11 +1039,25 @@ export async function runBoundedToolExchange(
     if (message === undefined) throw new Error('Provider returned invalid response');
     if (!Array.isArray(message.tool_calls) || message.tool_calls.length === 0)
       return parseNonMutatingAnswer(message.content);
+    const firstSearchBatch =
+      !stockRun &&
+      contextRead &&
+      allowedToolNameSet.has('stock_search') &&
+      allowedToolNameSet.has('stock_import') &&
+      message.tool_calls.every((call) => call?.function?.name === 'stock_search');
+    const terminalValidation =
+      stockRun &&
+      message.tool_calls.length === 1 &&
+      message.tool_calls[0]?.function?.name === 'validate_proposal';
     if (
-      step === MAX_PARSER_MODEL_EXCHANGES - 1 ||
+      (step >= MAX_STOCK_MODEL_EXCHANGES - 1 && !terminalValidation) ||
+      (!stockRun &&
+        !firstSearchBatch &&
+        (step >= MAX_PARSER_MODEL_EXCHANGES - 1 ||
+          toolCount + message.tool_calls.length > DEFAULT_JOY_AGENT_RUN_BUDGET.maxToolSteps)) ||
       toolCount + message.tool_calls.length > maxToolCalls
     )
-      throw new Error('Provider tool limit reached before a valid result');
+      throw new ToolLimitError();
     const calls = message.tool_calls as {
       id?: unknown;
       type?: unknown;
@@ -1056,6 +1081,16 @@ export async function runBoundedToolExchange(
       callIds.add(call.id);
     }
     messages.push({ role: 'assistant', content: null, tool_calls: calls });
+    // The model receives all argument diagnostics together. It can correct
+    // this stock batch only on the next turn. Every call still costs a slot.
+    const stockBatch =
+      contextRead &&
+      allowedToolNameSet.has('stock_search') &&
+      allowedToolNameSet.has('stock_import') &&
+      calls.every(
+        (call) => call.function?.name === 'stock_search' || call.function?.name === 'stock_import',
+      );
+    let chargedStockArguments = false;
     for (const call of calls) {
       const name = call.function!.name as JoyAgentHostToolName;
       toolCount += 1;
@@ -1114,6 +1149,7 @@ export async function runBoundedToolExchange(
           generationCardsRaised[kind] += 1;
         }
         const hostResult = await callHost(name, args);
+        if (name === 'stock_search' || name === 'stock_import') stockRun = true;
         options.signal?.throwIfAborted();
         if (
           name === 'generate_media' &&
@@ -1173,11 +1209,19 @@ export async function runBoundedToolExchange(
         if (options.signal?.aborted === true) throw error;
         const repair = repairResult(error);
         result = repair as unknown as HostRpcJson;
-        if (repair.repairable) options.onRepairAttempt?.();
-        else throw error;
+        if (!repair.repairable) throw error;
+        if (
+          stockBatch &&
+          repair.code === 'JOY_AGENT_RPC_INVALID_REQUEST' &&
+          repair.field !== undefined &&
+          ['arguments', 'stockId', 'kind', 'provider', 'query', 'limit'].includes(repair.field)
+        ) {
+          if (!chargedStockArguments) options.onRepairAttempt?.();
+          chargedStockArguments = true;
+        } else options.onRepairAttempt?.();
       }
       messages.push({ role: 'tool', tool_call_id: call.id, content: boundedJson(result) });
     }
   }
-  throw new Error('Provider tool limit reached');
+  throw new ToolLimitError();
 }

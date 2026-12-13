@@ -6,7 +6,8 @@ import {
 } from '@joy-media/project-persistence/desktop';
 import type { CliFlags } from '../cli.js';
 import { migrationDiagnostics } from '../utils/migration-diagnostics.js';
-import { c, logStep, logSuccess } from '../utils/logger.js';
+import { FOLDER_MIGRATION_CLEANUP_WARNING } from '../utils/folder-cleanup-warning.js';
+import { c, logStep, logSuccess, logWarn } from '../utils/logger.js';
 import {
   CommandFailure,
   emitJson,
@@ -66,13 +67,19 @@ function toMigrationCommandFailure(
     readonly message: string;
     readonly recovery?: unknown;
     readonly backup?: unknown;
+    readonly cleanupWarning?: true;
   },
   operation: 'migration' | 'rollback',
   redact: boolean,
 ): CommandFailure {
   const { code } = result;
-  const safeMessage = redact ? safeMigrationFailureMessage(code, operation) : result.message;
-  const diagnostics = migrationDiagnostics(result, operation);
+  const warning = operation === 'migration' && result.cleanupWarning === true;
+  const message = redact ? safeMigrationFailureMessage(code, operation) : result.message;
+  const safeMessage = warning ? `${message} ${FOLDER_MIGRATION_CLEANUP_WARNING}` : message;
+  const diagnostics = {
+    ...migrationDiagnostics(result, operation),
+    ...(warning ? { cleanupWarning: true } : {}),
+  };
   if (code === 'backup-failed') {
     return new CommandFailure('PROJECT_MIGRATION_BACKUP_FAILED', safeMessage, 1, diagnostics);
   }
@@ -151,12 +158,16 @@ export async function runProjectMigrate(
     backupManifestSha256: result.value.backupManifestSha256,
     snapshotSha256: result.value.snapshotSha256,
     importedAssetIds: result.value.importedAssetIds,
+    ...(result.cleanupWarning
+      ? { cleanupWarning: true, warnings: [FOLDER_MIGRATION_CLEANUP_WARNING] }
+      : {}),
   };
   if (json) emitJson(response);
   else {
     logSuccess(`Migrated legacy project ${c(projectId, 'bold')} into ${result.value.folderRoot}.`);
     logStep('Verified backup', result.value.backupDir);
     logStep('Backup manifest SHA-256', result.value.backupManifestSha256);
+    if (result.cleanupWarning) logWarn(FOLDER_MIGRATION_CLEANUP_WARNING);
   }
   return 0;
 }

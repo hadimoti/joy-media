@@ -42,6 +42,80 @@ afterAll(() => {
 });
 
 describe('migration failure diagnostics', () => {
+  it.each([true, false])(
+    'keeps the migration decision when cleanup is unconfirmed (published=%s)',
+    async (published) => {
+      const identity = { dev: '1', ino: '2', birthtimeNs: '3' };
+      vi.mocked(persistence.migrateLegacyProjectToFolder).mockResolvedValueOnce(
+        published
+          ? {
+              ok: true,
+              cleanupWarning: true,
+              value: {
+                projectId: 'fixture',
+                folderRoot: root,
+                revision: 'r1',
+                sourceFormat: 'project_heads',
+                sourceSha256: manifestSha256,
+                backupDir: root,
+                backupManifestPath: join(root, 'backup.json'),
+                backupManifestSha256: manifestSha256,
+                snapshotSha256: manifestSha256,
+                importedAssetIds: [],
+                binding: {
+                  version: 1,
+                  scheme: 'win32-ntfs-dev-ino',
+                  root: identity,
+                  assets: identity,
+                  database: identity,
+                  anchor: identity,
+                },
+              },
+            }
+          : {
+              ok: false,
+              cleanupWarning: true,
+              code: 'changed',
+              message: 'PRIVATE_CLOSE_CANARY',
+              backup: { backupDir: 'CANARY', manifestPath: 'CANARY', manifestSha256 },
+            },
+      );
+      const output: string[] = [];
+      vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+        output.push(String(chunk));
+        return true;
+      });
+      const exit = await runCli([
+        'project',
+        'migrate',
+        'fixture',
+        '--source-db',
+        flags.sourceDb!,
+        '--backup-dir',
+        flags.backupDir!,
+        '--projects-root',
+        root,
+        '--sqlite-path',
+        flags.sqlitePath!,
+        '--idempotency-key',
+        'fixture',
+        '--apply',
+        '--format=json',
+      ]);
+      expect(exit).toBe(published ? 0 : 1);
+      const body = JSON.parse(output.join(''));
+      expect(body).toMatchObject(
+        published
+          ? { ok: true, result: { kind: 'project-migrated', revision: 'r1' } }
+          : { ok: false, error: { code: 'PROJECT_FOLDER_CHANGED', backup: { manifestSha256 } } },
+      );
+      expect(body.warnings).toEqual([
+        'Migration cleanup was not confirmed. Project folder resources may remain open.',
+      ]);
+      expect(JSON.stringify(body)).not.toContain('CANARY');
+    },
+  );
+
   it('maps verified migration backup and recovery to legacy JSON and human stderr without private fields', async () => {
     vi.mocked(persistence.migrateLegacyProjectToFolder).mockResolvedValueOnce({
       ok: false,

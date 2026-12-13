@@ -1,3 +1,5 @@
+import { createJoyAgentHostRpcMethods } from './tool-bridge.js';
+import { createJoyAgentPagedContext } from './context-snapshot.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_JOY_AGENT_RUN_BUDGET } from './run-budget.js';
 import {
@@ -121,6 +123,7 @@ async function mountedWorker(
   provider: ProviderHandler,
   hostMethods: HostRpcMethods = defaultHostMethods(),
   baseUrl = 'https://provider.example/v1',
+  restoredCapability?: 'tool-loop' | 'plan-only',
 ): Promise<MountedWorker> {
   const output: WorkerToMainMessage[] = [];
   let receive: ((event: MessageEvent<unknown>) => void) | undefined;
@@ -214,6 +217,7 @@ async function mountedWorker(
       modelId: 'fixture-model',
       profileId: 'profile-test',
     },
+    ...(restoredCapability === undefined ? {} : { restoredCapability }),
   });
   await vi.waitFor(() =>
     expect(output).toContainEqual(
@@ -332,6 +336,29 @@ afterEach(() => {
 });
 
 describe('JOY Agent Engine Worker V2', () => {
+  it('starts a new worker with the verified mode without probing the synthetic provider again', async () => {
+    const original = await mountedWorker(structuredProvider(() => providerTextResponse('unused')));
+    await verifyStructuredConnection(original);
+    expect(original.fetcher).toHaveBeenCalledTimes(3);
+    vi.resetModules();
+    const restored = await mountedWorker(
+      () => providerTextResponse('Restored connection is usable.'),
+      defaultHostMethods(),
+      undefined,
+      'tool-loop',
+    );
+    expect(restored.output).toContainEqual(
+      expect.objectContaining({
+        type: 'configured',
+        status: expect.objectContaining({ capability: 'tool-loop' }),
+      }),
+    );
+    expect(restored.fetcher).not.toHaveBeenCalled();
+    run(restored, { runId: 'restored-session', runEpoch: 1, prompt: 'Use the saved connection.' });
+    await waitForRunFinished(restored, 'restored-session', 1);
+    expect(restored.fetcher).toHaveBeenCalledTimes(1);
+  });
+
   it('requires a named, schema-valid probe continuation and a distinct no-tools plan probe', async () => {
     const bodies: Record<string, unknown>[] = [];
     const worker = await mountedWorker(
@@ -1287,6 +1314,255 @@ describe('JOY Agent Engine Worker V2', () => {
       expect(JSON.stringify(runEvents)).not.toContain('Preserve this unsent draft sentinel');
     },
   );
+
+  it.each([
+    [25_000, false],
+    [45_000, false],
+    [25_000, true],
+  ] as const)(
+    'bounds three consecutive stock clips with %i ms downloads after eight reads, repairing batch %s',
+    async (downloadMs, repair) => {
+      const ids = ['pexels:video:101', 'pexels:video:102', 'pexels:image:103'];
+      const operations = ids.map((_, i) => ({
+        kind: 'timeline.insertExistingAsset',
+        id: 'place-' + i,
+        compositionId: 'root',
+        targetTrackId: 'footage',
+        assetId: 'asset-' + i,
+        startUs: i * 3_000_000,
+        durationUs: 3_000_000,
+        dependsOn: [],
+      }));
+      const group = (name: string, inputs: HostRpcJson[], prefix = name) =>
+        providerResponse({
+          role: 'assistant',
+          content: null,
+          tool_calls: inputs.map((input, i) => ({
+            id: prefix + '-' + i,
+            type: 'function',
+            function: { name, arguments: JSON.stringify(input) },
+          })),
+        });
+
+      const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+      const search = vi.fn(async () => {
+        await wait(11_000);
+        return { ok: true, items: ids.map((id) => ({ id })) };
+      });
+      const download = vi.fn(async (args: { stockId: string }) => {
+        await wait(downloadMs);
+        const i = ids.findIndex((stockId) => args.stockId === stockId);
+        return { ok: i >= 0, assetId: 'asset-' + i };
+      });
+      const validate = vi.fn((_args: HostRpcJson) => ({
+        summary: 'Preserve the title and add three clips',
+        baseRevision: 'revision-42',
+        changeSetId: 'stock-preview',
+        operationDigest: DIGEST_A,
+        bindingDigest: DIGEST_B,
+        operationCount: 3,
+      }));
+      const worker = await mountedWorker(
+        structuredProvider(async (body, index) => {
+          await wait(6_000);
+          if (index === 0)
+            return providerToolResponse('overview', 'read_project_context', { domain: 'overview' });
+          if (index === 1)
+            return group(
+              'read_project_context',
+              ['tracks', 'clips', 'titles'].map((domain) => ({ domain })),
+            );
+          if (index === 2)
+            return group(
+              'stock_search',
+              ['night street', 'night traffic', 'night walking', 'portrait'].map((query, i) => ({
+                query,
+                kind: i === 3 ? 'image' : 'video',
+                provider: 'pexels',
+              })),
+            );
+          if (repair && index === 3)
+            return group(
+              'stock_import',
+              ids.map((id) => ({ id })),
+              'bad',
+            );
+          if (index === (repair ? 4 : 3)) {
+            if (repair) {
+              const replies = (body.messages as { content: string }[]).slice(-3);
+              for (const reply of replies)
+                expect(JSON.parse(reply.content)).toMatchObject({
+                  ok: false,
+                  code: 'JOY_AGENT_RPC_INVALID_REQUEST',
+                  field: 'stockId',
+                  repairable: true,
+                });
+            }
+            return group(
+              'stock_import',
+              ids.map((stockId) => ({ stockId })),
+            );
+          }
+          if (index === (repair ? 5 : 4))
+            return providerToolResponse('proposal', 'validate_proposal', {
+              summary: 'Add three clips',
+              operations,
+            });
+          throw new Error('Unexpected extra turn');
+        }),
+        {
+          ...createJoyAgentHostRpcMethods({
+            context: createJoyAgentPagedContext({
+              projectId: 'project-1',
+              revision: 'revision-42',
+            }),
+            stock: { search, importStock: download },
+          }),
+          ...defaultHostMethods({
+            read_project_context: () => ({
+              revision: 'revision-42',
+              records: [{ id: 'title-existing' }, { id: 'footage' }],
+            }),
+            validate_proposal: validate,
+          }),
+        },
+      );
+      await verifyStructuredConnection(worker);
+      vi.useFakeTimers();
+      run(worker, {
+        runId: 'stock-budget',
+        runEpoch: 7,
+        baseRevision: 'revision-42',
+        prompt:
+          'Keep the title and place two night street videos then one portrait, three seconds each.',
+        mode: 'tool-loop',
+        allowedToolNames: [
+          'read_project_context',
+          'stock_search',
+          'stock_import',
+          'validate_proposal',
+        ],
+      });
+      // The complete run takes 149 s or 209 s. The third slow download
+      // must stop at 180 s despite remaining inside its 75 s RPC allowance.
+      const expires = downloadMs === 45_000;
+      await vi.advanceTimersByTimeAsync(expires ? 179_999 : repair ? 155_001 : 149_001);
+      if (expires) {
+        expect(download).toHaveBeenCalledTimes(3);
+        expect(
+          worker.output.some((m) => m.type === 'run-finished' && m.runId === 'stock-budget'),
+        ).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      await waitForRunFinished(worker, 'stock-budget', 7);
+      const phases = worker.output.flatMap((m) =>
+        m.type === 'event' && m.event.runId === 'stock-budget'
+          ? [{ phase: m.event.phase, seq: m.event.seq, code: m.event.errorCode }]
+          : [],
+      );
+      if (expires) {
+        expect(phases.at(-1)).toMatchObject({ phase: 'failed', code: 'JOY_AGENT_TIMEOUT' });
+        expect(validate).not.toHaveBeenCalled();
+        return;
+      }
+      expect(phases.at(-1)).toEqual({
+        phase: 'awaiting-approval',
+        seq: repair ? 19 : 16,
+        code: undefined,
+      });
+      expect(search).toHaveBeenCalledTimes(4);
+      expect(download).toHaveBeenCalledTimes(3);
+      expect(validate).toHaveBeenCalledExactlyOnceWith(
+        { summary: 'Add three clips', operations },
+        expect.anything(),
+      );
+    },
+  );
+
+  it('stops the batch after a malformed stock result without retrying an executed import', async () => {
+    const download = vi.fn(() => ({ assetId: 'already-saved' }));
+    const provider = vi.fn((_body: unknown, index: number) => {
+      if (index === 0)
+        return providerToolResponse('read', 'read_project_context', { domain: 'overview' });
+      if (index === 1)
+        return providerResponse({
+          role: 'assistant',
+          content: null,
+          tool_calls: [1, 2].map((i) => ({
+            id: 'download-' + i,
+            type: 'function',
+            function: {
+              name: 'stock_import',
+              arguments: JSON.stringify({ stockId: 'pexels:video:' + i }),
+            },
+          })),
+        });
+      return providerTextResponse('Unexpected repair');
+    });
+    const worker = await mountedWorker(structuredProvider(provider), {
+      ...createJoyAgentHostRpcMethods({
+        context: createJoyAgentPagedContext({ projectId: 'project-1', revision: 'revision-42' }),
+        stock: { search: () => ({ ok: true }), importStock: download },
+      }),
+      ...defaultHostMethods(),
+    });
+    await verifyStructuredConnection(worker);
+    run(worker, {
+      runId: 'stock-result',
+      runEpoch: 7,
+      mode: 'tool-loop',
+      prompt: 'Add clips',
+      allowedToolNames: [
+        'read_project_context',
+        'stock_search',
+        'stock_import',
+        'validate_proposal',
+      ],
+    });
+    await waitForRunFinished(worker, 'stock-result', 7);
+    expect(download).toHaveBeenCalledTimes(1);
+    expect(provider).toHaveBeenCalledTimes(2);
+    expect(worker.output).toContainEqual(
+      expect.objectContaining({
+        type: 'event',
+        event: expect.objectContaining({
+          runId: 'stock-result',
+          phase: 'failed',
+          errorCode: 'JOY_AGENT_INVALID_PROPOSAL',
+        }),
+      }),
+    );
+  });
+
+  it('reports an oversized tool batch as a tool limit without dispatching', async () => {
+    const worker = await mountedWorker(
+      structuredProvider(() =>
+        providerResponse({
+          role: 'assistant',
+          content: null,
+          tool_calls: Array.from({ length: 9 }, (_, i) => ({
+            id: 'call-' + i,
+            type: 'function',
+            function: { name: 'read_project_context', arguments: '{}' },
+          })),
+        }),
+      ),
+    );
+    await verifyStructuredConnection(worker);
+    run(worker, { runId: 'limit', runEpoch: 7, prompt: 'Summarize', mode: 'tool-loop' });
+    await waitForRunFinished(worker, 'limit', 7);
+    expect(worker.output).toContainEqual(
+      expect.objectContaining({
+        type: 'event',
+        event: expect.objectContaining({
+          runId: 'limit',
+          phase: 'failed',
+          seq: 3,
+          errorCode: 'JOY_AGENT_TOOL_LIMIT',
+        }),
+      }),
+    );
+  });
 
   it.each([
     // An empty reply that says stop keeps its existing code. The tool loop still reports it as a

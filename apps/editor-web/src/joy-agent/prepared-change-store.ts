@@ -21,6 +21,7 @@ export interface PreparedChangeAuthority {
 
 /** Safe display metadata. It deliberately contains no mutable transaction or document. */
 export interface PreparedChangeView {
+  readonly expiresAt?: number;
   readonly changeSetId: string;
   readonly executionId: string;
   readonly hostRunId: string;
@@ -74,12 +75,22 @@ export interface PreparedChangeStoreOptions {
  */
 export class PreparedChangeStore {
   readonly #changes = new Map<string, PreparedChangeRecord>();
+  // Host callbacks never enter a preview, serialized draft or provider response.
+  readonly #attachments = new Map<string, (committed: boolean) => void>();
   readonly #approvals = new Map<string, ApprovalRecord>();
+  readonly #publications = new Map<string, readonly (() => Promise<void>)[]>();
+  readonly #publishing = new Set<string>();
   #nextId = 0;
 
   constructor(private readonly options: PreparedChangeStoreOptions = {}) {}
 
-  prepare(draft: JoyCodeCompoundDraft, authority: PreparedChangeAuthority): PreparedChangeView {
+  prepare(
+    draft: JoyCodeCompoundDraft,
+    authority: PreparedChangeAuthority,
+    settleAttachments?: (committed: boolean) => void,
+    publications: readonly (() => Promise<void>)[] = [],
+    expiresAt?: number,
+  ): PreparedChangeView {
     assertAuthority(authority);
     assertDraftIdentity(draft, authority);
     const draftSerialized = canonicalDraft(draft);
@@ -112,7 +123,10 @@ export class PreparedChangeStore {
         consentScopes: LOCAL_CONSENT_SCOPES,
       }),
     );
+    if (expiresAt !== undefined && (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()))
+      throw new Error('JOY_CODE_PREPARED_CHANGE_EXPIRED');
     const view = freezeView({
+      ...(expiresAt === undefined ? {} : { expiresAt }),
       changeSetId,
       executionId,
       hostRunId: authority.hostRunId,
@@ -138,6 +152,8 @@ export class PreparedChangeStore {
       compiledDigest,
       policyDigest,
     });
+    if (settleAttachments) this.#attachments.set(changeSetId, settleAttachments);
+    if (publications.length) this.#publications.set(changeSetId, [...publications]);
     return cloneView(view);
   }
 
@@ -181,7 +197,8 @@ export class PreparedChangeStore {
     const approvalRecord = this.#approvals.get(approval.approvalId);
     if (approvalRecord === undefined)
       throw new Error('JOY_CODE_APPROVAL_HANDLE_INVALID: approval is not owned by this session');
-    const record = this.#changes.get(approvalRecord.changeSetId);
+    const changeSetId = approvalRecord.changeSetId;
+    const record = this.#changes.get(changeSetId);
     if (record === undefined)
       throw new Error('JOY_CODE_PREPARED_CHANGE_MISSING: prepare the change again before approval');
     if (approvalRecord.bindingDigest !== record.view.bindingDigest)
@@ -190,6 +207,14 @@ export class PreparedChangeStore {
       );
     if (record.view.hostRunId !== authority.hostRunId)
       throw new Error('JOY_CODE_PREPARED_CHANGE_STALE_RUN: change belongs to a different host run');
+    if (
+      record.view.expiresAt !== undefined &&
+      this.#publications.has(changeSetId) &&
+      Date.now() >= record.view.expiresAt
+    ) {
+      this.revoke(changeSetId);
+      throw new Error('JOY_CODE_PREPARED_CHANGE_EXPIRED: request a new preview');
+    }
     if (
       record.view.projectId !== authority.projectId ||
       record.view.sessionEpoch !== authority.sessionEpoch ||
@@ -226,7 +251,50 @@ export class PreparedChangeStore {
     });
   }
 
+  requiresPublication(changeSetId: string): boolean {
+    return this.#publications.has(changeSetId);
+  }
+
+  /** Consume only the main-owned tickets for the exact, still-approved draft. */
+  async publishApprovedAttachments(
+    approval: PreparedChangeApprovalHandle,
+    authority: PreparedChangeAuthority,
+    isCurrent: () => boolean,
+  ): Promise<void> {
+    const { view } = this.resolveApproved(approval, authority);
+    const id = view.changeSetId;
+    const pending = this.#publications.get(id);
+    if (!pending) return;
+    if (this.#publishing.has(id)) throw new Error('JOY_CODE_PUBLICATION_IN_PROGRESS');
+    this.#publishing.add(id);
+    try {
+      for (const publish of pending) {
+        if (!isCurrent() || this.#publications.get(id) !== pending)
+          throw new Error('JOY_CODE_CANCELLED_BEFORE_COMMIT');
+        await publish();
+      }
+      if (!isCurrent() || this.#publications.get(id) !== pending)
+        throw new Error('JOY_CODE_CANCELLED_BEFORE_COMMIT');
+      this.resolveApproved(approval, authority);
+      this.#publications.delete(id);
+    } catch (error) {
+      this.takeAttachments(id)?.(false);
+      throw error;
+    } finally {
+      this.#publishing.delete(id);
+    }
+  }
+
+  /** Claim settlement at the durable-write boundary, before native submit can yield. */
+  takeAttachments(changeSetId: string): ((committed: boolean) => void) | undefined {
+    const settle = this.#attachments.get(changeSetId);
+    this.#attachments.delete(changeSetId);
+    return settle;
+  }
+
   revoke(changeSetId: string): void {
+    this.#publications.delete(changeSetId);
+    this.takeAttachments(changeSetId)?.(false);
     this.#changes.delete(changeSetId);
     for (const [approvalId, approval] of this.#approvals) {
       if (approval.changeSetId === changeSetId) this.#approvals.delete(approvalId);
@@ -241,6 +309,8 @@ export class PreparedChangeStore {
   }
 
   clear(): void {
+    for (const id of this.#attachments.keys()) this.takeAttachments(id)?.(false);
+    this.#publications.clear();
     this.#changes.clear();
     this.#approvals.clear();
   }
@@ -250,6 +320,14 @@ export class PreparedChangeStore {
     const record = this.#changes.get(changeSetId);
     if (record === undefined)
       throw new Error('JOY_CODE_PREPARED_CHANGE_MISSING: prepare the change again before approval');
+    if (
+      record.view.expiresAt !== undefined &&
+      this.#publications.has(changeSetId) &&
+      Date.now() >= record.view.expiresAt
+    ) {
+      this.revoke(changeSetId);
+      throw new Error('JOY_CODE_PREPARED_CHANGE_EXPIRED: request a new preview');
+    }
     if (
       record.view.projectId !== authority.projectId ||
       record.view.hostRunId !== authority.hostRunId ||

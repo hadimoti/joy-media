@@ -1,6 +1,16 @@
+import { filmTools } from './film-render-tools.js';
 import { createHash } from 'node:crypto';
-import { mkdirSync, openSync, writeSync, closeSync, existsSync, linkSync, rmSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import {
+  existsSync,
+  readSync,
+  writeSync,
+  openSync,
+  closeSync,
+  lstatSync,
+  fstatSync,
+  type BigIntStats,
+} from 'node:fs';
+import { join } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { spawnManagedTreeProcess, terminateProcessTree } from '@joy-media/joy-agent-engine/node';
 
@@ -96,6 +106,8 @@ export interface ClosedMp4ProbeMetrics {
 export interface SinglePassDecodeBundle {
   readonly probe: ClosedMp4ProbeMetrics;
   readonly contactSheetPath: string;
+  readonly qcSha256: Readonly<Record<string, string>>;
+  readonly stagedEvidence: ReadonlyMap<string, Buffer>;
   readonly seamFrames: readonly DecodedSeamFrameFile[];
   readonly omittedSeams: readonly WorkprintSeamEntry[];
   readonly textCrops: readonly string[];
@@ -340,26 +352,6 @@ export function encodeRgbaToPng(width: number, height: number, rgba: Uint8Array)
   ]);
 }
 
-function writeAtomicBuffer(targetPath: string, data: Buffer): void {
-  mkdirSync(dirname(targetPath), { recursive: true });
-  const tempPath = join(
-    dirname(targetPath),
-    `.joy-qc-tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.png`,
-  );
-  const fd = openSync(tempPath, 'wx', 0o600);
-  try {
-    writeSync(fd, data);
-  } finally {
-    closeSync(fd);
-  }
-  try {
-    rmSync(targetPath, { force: true });
-    linkSync(tempPath, targetPath);
-  } finally {
-    rmSync(tempPath, { force: true });
-  }
-}
-
 function cropRgbaRect(
   frameRgba: Uint8Array,
   frameWidth: number,
@@ -506,7 +498,31 @@ function computeAudioPeakDbFromPcm(pcmFloat32Bytes: Buffer): number {
   return Math.round(20 * Math.log10(maxAbs) * 100) / 100;
 }
 
+// A few isolated pixels are not evidence of a visible frame. Allow for compression
+// noise by using a stricter threshold on the original than on the decoded MP4.
+export function hasVisibleFilmContent(
+  rgba: Uint8Array,
+  threshold: number,
+  width: number,
+  height: number,
+): boolean {
+  const cols = Math.min(64, width),
+    rows = Math.min(64, height);
+  const required = Math.ceil((cols * rows) / 100);
+  let count = 0;
+  for (let row = 0; row < rows; row++) {
+    const y = Math.floor(((row + 0.5) * height) / rows);
+    for (let col = 0; col < cols; col++) {
+      const i = 4 * (y * width + Math.floor(((col + 0.5) * width) / cols));
+      if (Math.max(rgba[i]!, rgba[i + 1]!, rgba[i + 2]!) > threshold && ++count >= required)
+        return true;
+    }
+  }
+  return false;
+}
+
 export async function probeAndDecodeClosedMp4(input: {
+  readonly expectedVisibleFrames?: ReadonlySet<number>;
   readonly mp4Path: string;
   readonly artifactDir: string;
   readonly prefix: string;
@@ -527,7 +543,7 @@ export async function probeAndDecodeClosedMp4(input: {
   const remaining = (): number => Math.max(500, deadlineAt - Date.now());
 
   const ffprobeRaw = await runToolCollectStdout(
-    'ffprobe',
+    filmTools().ffprobe,
     ['-v', 'error', '-show_format', '-show_streams', '-of', 'json', input.mp4Path],
     remaining(),
     input.abortSignal,
@@ -583,7 +599,7 @@ export async function probeAndDecodeClosedMp4(input: {
   let audioPeakDb = -120;
   if (aStream !== undefined) {
     const pcmOut = await runToolCollectStdout(
-      'ffmpeg',
+      filmTools().ffmpeg,
       [
         '-v',
         'error',
@@ -635,8 +651,15 @@ export async function probeAndDecodeClosedMp4(input: {
     wantedCropsByFrame.set(clampedFrame, list);
   }
 
-  mkdirSync(input.artifactDir, { recursive: true });
+  // Keep the bounded selection of PNGs private to this process until the
+  // entire decode passes. No writes or removals in a user-selected directory.
+  const stagedEvidence = new Map<string, Buffer>();
   const frameByteSize = width * height * 4;
+  const qcSha256: Record<string, string> = {};
+  const writeEvidence = (path: string, png: Buffer) => {
+    qcSha256[path] = sha256HexFileBuffer(png);
+    stagedEvidence.set(path, png);
+  };
   const seamFrames: DecodedSeamFrameFile[] = [];
   const textCropFiles: DecodedTextCropFile[] = [];
   const contactSheetTiles: { readonly labelIndex: number; readonly rgba: Uint8Array }[] = [];
@@ -645,14 +668,20 @@ export async function probeAndDecodeClosedMp4(input: {
   // Single-pass decode: stream raw RGBA frames from closed MP4 sequentially and materialize only
   // selected seam frames, native-resolution text crops, proof frame, and contact sheet tiles.
   let actualDecodedFrames = 0;
+  let unexpectedBlackFrame: number | undefined;
   let leftover = Buffer.alloc(0);
 
   const handleDecodedFrame = (frameIndex: number, frameRgba: Uint8Array): void => {
+    if (
+      input.expectedVisibleFrames?.has(frameIndex) &&
+      !hasVisibleFilmContent(frameRgba, 8, width, height)
+    )
+      unexpectedBlackFrame ??= frameIndex;
     const seamReason = wantedFrameReasons.get(frameIndex);
     if (seamReason !== undefined) {
       const padded = String(frameIndex).padStart(4, '0');
       const seamPath = join(input.artifactDir, `${input.prefix}seam-${padded}-${seamReason}.png`);
-      writeAtomicBuffer(seamPath, encodeRgbaToPng(width, height, frameRgba));
+      writeEvidence(seamPath, encodeRgbaToPng(width, height, frameRgba));
       seamFrames.push({ frameIndex, reason: seamReason, path: seamPath });
       contactSheetTiles.push({ labelIndex: frameIndex, rgba: new Uint8Array(frameRgba) });
       if (frameIndex === seamSelection.proofFrameIndex) {
@@ -663,7 +692,7 @@ export async function probeAndDecodeClosedMp4(input: {
         input.artifactDir,
         `${input.prefix}proof-${String(frameIndex).padStart(4, '0')}.png`,
       );
-      writeAtomicBuffer(proofPath, encodeRgbaToPng(width, height, frameRgba));
+      writeEvidence(proofPath, encodeRgbaToPng(width, height, frameRgba));
       proofFramePath = proofPath;
     }
 
@@ -673,7 +702,7 @@ export async function probeAndDecodeClosedMp4(input: {
         const idx = textCropFiles.length;
         const cropPath = join(input.artifactDir, `${input.prefix}text-crop-${idx}.png`);
         const cropRgba = cropRgbaRect(frameRgba, width, crop);
-        writeAtomicBuffer(cropPath, encodeRgbaToPng(crop.width, crop.height, cropRgba));
+        writeEvidence(cropPath, encodeRgbaToPng(crop.width, crop.height, cropRgba));
         textCropFiles.push({
           id: crop.id,
           frameIndex,
@@ -687,7 +716,7 @@ export async function probeAndDecodeClosedMp4(input: {
 
   await new Promise<void>((resolveDecode, rejectDecode) => {
     const managed = spawnManagedTreeProcess(
-      'ffmpeg',
+      filmTools().ffmpeg,
       [
         '-v',
         'error',
@@ -755,6 +784,8 @@ export async function probeAndDecodeClosedMp4(input: {
     });
   });
 
+  if (unexpectedBlackFrame !== undefined)
+    throw new Error('MEDIA_UNEXPECTED_BLACK_FRAME: ' + unexpectedBlackFrame);
   if (actualDecodedFrames !== input.expectedFrameCount) {
     throw new Error(
       `Decoded frame count mismatch: expected ${input.expectedFrameCount}, got ${actualDecodedFrames}`,
@@ -763,7 +794,7 @@ export async function probeAndDecodeClosedMp4(input: {
 
   const contactSheet = buildContactSheetRgba(contactSheetTiles, width, height);
   const contactSheetPath = join(input.artifactDir, `${input.prefix}contact-sheet.png`);
-  writeAtomicBuffer(
+  writeEvidence(
     contactSheetPath,
     encodeRgbaToPng(contactSheet.width, contactSheet.height, contactSheet.rgba),
   );
@@ -803,12 +834,88 @@ export async function probeAndDecodeClosedMp4(input: {
       audioPeakDb,
     },
     contactSheetPath,
+    qcSha256,
+    stagedEvidence,
     seamFrames,
     omittedSeams: seamSelection.omittedSeams,
     textCrops: textCropFiles.map((c) => c.path),
     textCropFiles,
     proofFrame: { frameIndex: seamSelection.proofFrameIndex, path: proofFramePath },
   };
+}
+
+function witness(stat: BigIntStats) {
+  if (!stat.isFile() || stat.nlink !== 1n || stat.ino === 0n)
+    throw new Error('RENDER_STAGE_CHANGED');
+  // The inode, volume and creation time survive same-volume rename. ctime
+  // can change on rename, so only include it in the transient read fence.
+  const identity = createHash('sha256')
+    .update([stat.dev, stat.ino, stat.birthtimeNs].join(':'))
+    .digest('hex');
+  return {
+    identity,
+    size: Number(stat.size),
+    version: [identity, stat.ctimeNs, stat.mtimeNs, stat.size].join(':'),
+  };
+}
+
+export function filmDescriptorWitness(fd: number) {
+  return witness(fstatSync(fd, { bigint: true }));
+}
+
+export function filmFileWitness(path: string) {
+  return witness(lstatSync(path, { bigint: true }));
+}
+
+export function hashFilmFile(
+  path: string,
+  options: { copyFd?: number; checkBudget?: () => void; expectedVersion?: string } = {},
+) {
+  const before = filmFileWitness(path);
+  if (options.expectedVersion !== undefined && before.version !== options.expectedVersion)
+    throw new Error('RENDER_STAGE_CHANGED');
+  const fd = openSync(path, 'r');
+  try {
+    const start = fstatSync(fd, { bigint: true });
+    if (witness(start).version !== before.version) throw new Error('RENDER_STAGE_CHANGED');
+    const hash = createHash('sha256');
+    const chunk = Buffer.allocUnsafe(Math.min(1024 * 1024, Math.max(1, Number(start.size))));
+    let remaining = start.size;
+    while (remaining > 0n) {
+      options.checkBudget?.();
+      const count = readSync(fd, chunk, 0, Math.min(chunk.length, Number(remaining)), null);
+      if (!count) throw new Error('RENDER_STAGE_CHANGED');
+      remaining -= BigInt(count);
+      hash.update(chunk.subarray(0, count));
+      if (options.copyFd !== undefined) {
+        let offset = 0;
+        while (offset < count) {
+          const written = writeSync(options.copyFd, chunk, offset, count - offset, null);
+          if (!written) throw new Error('RENDER_SHORT_WRITE');
+          offset += written;
+        }
+      }
+    }
+    if (
+      witness(fstatSync(fd, { bigint: true })).version !== before.version ||
+      filmFileWitness(path).version !== before.version
+    )
+      throw new Error('RENDER_STAGE_CHANGED');
+    return { ...before, sha256: hash.digest('hex') };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export function verifyQcEvidence(digests: Readonly<Record<string, string>>): boolean {
+  try {
+    const files = Object.entries(digests);
+    return (
+      files.length > 0 && files.every(([path, digest]) => hashFilmFile(path).sha256 === digest)
+    );
+  } catch {
+    return false;
+  }
 }
 
 export function sha256HexFileBuffer(buffer: Buffer): string {

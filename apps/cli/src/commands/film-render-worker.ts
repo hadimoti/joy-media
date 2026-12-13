@@ -1,17 +1,31 @@
+import { filmTools } from './film-render-tools.js';
+import { randomUUID } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { powershellOptions } from '../utils/windows-powershell.js';
+import { tmpdir } from 'node:os';
 import {
   closeSync,
   existsSync,
   fsyncSync,
-  linkSync,
+  renameSync,
+  realpathSync,
   mkdirSync,
+  lstatSync,
   openSync,
-  readFileSync,
-  rmSync,
+  rmdirSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { isMainThread, parentPort, workerData } from 'node:worker_threads';
 import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
+import { frameStartUs } from '@joy-media/project-schema';
+import { openProjectFolder } from '@joy-media/project-persistence/desktop';
+import {
+  FolderFilmMedia,
+  expectsVisibleSource,
+  assertSupportedNestedVideo,
+} from './film-render-folder-media.js';
 import { spawnManagedTreeProcess, terminateProcessTree } from '@joy-media/joy-agent-engine/node';
 import {
   buildAssSubtitleScript,
@@ -26,13 +40,16 @@ import {
 } from './film-render-compositor.js';
 import {
   probeAndDecodeClosedMp4,
-  sha256HexFileBuffer,
+  hashFilmFile,
+  filmFileWitness,
+  filmDescriptorWitness,
+  verifyQcEvidence,
   type DecodedSeamFrameFile,
   type WorkprintSeamEntry,
   type WorkprintTextCropCandidate,
 } from './film-render-qc.js';
 
-export const FILM_COMPOSITOR_ID = 'joy-software-s3-rational-v1' as const;
+export const FILM_COMPOSITOR_ID = 'joy-software-s3-rational-v2' as const;
 export const FILM_ENCODER_ID = 'ffmpeg-libx264-aac-software' as const;
 export const MAX_FILM_QUEUE_DEPTH = 2;
 
@@ -78,6 +95,7 @@ export interface FilmRenderExecutionResult {
   readonly avSyncWithinOneFrame: boolean;
   readonly samplePts: readonly number[];
   readonly contactSheetPath: string;
+  readonly qcSha256: Readonly<Record<string, string>>;
   readonly seamFrames: readonly DecodedSeamFrameFile[];
   readonly omittedSeams: readonly WorkprintSeamEntry[];
   readonly textCrops: readonly string[];
@@ -90,11 +108,229 @@ export interface FilmRenderExecutionResult {
   readonly programSeamInventory: readonly FilmTimelineSeamInventoryEntry[];
 }
 
+export interface FilmOutputStage {
+  readonly role: 'qc' | 'seal' | 'media';
+  readonly scratchIdentity?: string;
+  readonly dir: string;
+  readonly identity: string;
+  readonly files: Array<
+    { name: string; sha256: string } & (
+      | { incomplete: true; identity: string; expectedSize: number }
+      | { incomplete?: false; version: string }
+    )
+  >;
+}
+
 export interface ExecuteFilmRenderHooks {
+  readonly onOutputStage?: (stage: FilmOutputStage) => void;
+  readonly cleanupDeferred?: () => boolean;
+  readonly absoluteDeadlineAt?: number;
   readonly signal?: AbortSignal;
   readonly onChildPid?: (pid: number, spawnedAtMs: number) => void;
-  readonly onStageDir?: (stageDir: string) => void;
+  readonly onStageDir?: (stageDir: string, identity: string) => void;
   readonly checkFence?: () => boolean;
+  readonly publish?: (
+    result: FilmRenderExecutionResult,
+    commit: (enterFence?: () => void) => void,
+    pendingPath: string,
+    pendingIdentity: string,
+  ) => void;
+}
+
+// Capture the volume and file ID immediately after exclusive mkdir. Include
+// birth time to distinguish reused inodes. Never follow a link when checking.
+function stageIdentity(path: string): string {
+  const stat = lstatSync(path, { bigint: true });
+  if (!stat.isDirectory() || stat.ino === 0n) throw new Error('RENDER_STAGE_IDENTITY_UNAVAILABLE');
+  return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
+}
+
+export function privateFilmStage(runId: string): string {
+  return join(realpathSync(tmpdir()), `.joy-film-stage-${runId}`);
+}
+
+// Windows Node mkdir(0700) can inherit writable ACLs. The .NET Framework
+// overload passes the protected DACL at creation, never edits a named ACL.
+const CREATE_PRIVATE_DIR = `
+$ErrorActionPreference = 'Stop'
+$path = $env:JOY_FILM_NEW_STAGE
+if ([IO.Directory]::Exists($path) -or [IO.File]::Exists($path)) { exit 2 }
+$owner = [Security.Principal.WindowsIdentity]::GetCurrent().User
+$acl = [Security.AccessControl.DirectorySecurity]::new()
+$acl.SetAccessRuleProtection($true, $false)
+$acl.SetOwner($owner)
+$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($owner, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
+# CreateDirectory alone accepts existing names. Create an unpredictable
+# sibling and claim the requested name with Windows' no-replace Directory.Move.
+$candidate = $env:JOY_FILM_CANDIDATE
+$claim = $env:JOY_FILM_CLAIM -eq '1'
+if ($claim) {
+    $dir = [IO.DirectoryInfo]::new($candidate)
+} else {
+    if ([IO.Directory]::Exists($candidate) -or [IO.File]::Exists($candidate)) { exit 2 }
+    $dir = [IO.Directory]::CreateDirectory($candidate, $acl)
+}
+if (($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { exit 3 }
+$actual = $dir.GetAccessControl()
+$sid = [Security.Principal.SecurityIdentifier]
+$rules = $actual.GetAccessRules($true,$true,$sid)
+if (!$actual.AreAccessRulesProtected -or $actual.GetOwner($sid).Value -ne $owner.Value -or
+    $rules.Count -ne 1 -or $rules[0].IdentityReference.Value -ne $owner.Value -or
+    $rules[0].AccessControlType -ne 'Allow' -or $rules[0].FileSystemRights -ne 'FullControl' -or
+    [int]$rules[0].InheritanceFlags -ne 3 -or $dir.GetFileSystemInfos().Length -ne 0) { exit 4 }
+$created = $dir.CreationTimeUtc.Ticks
+if ($claim) {
+[IO.Directory]::Move($candidate, $path)
+$claimed = [IO.DirectoryInfo]::new($path)
+if (($claimed.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+    $claimed.CreationTimeUtc.Ticks -ne $created -or
+    $claimed.GetAccessControl().GetSecurityDescriptorSddlForm('Access,Owner') -ne $actual.GetSecurityDescriptorSddlForm('Access,Owner') -or
+    $claimed.GetFileSystemInfos().Length -ne 0) { exit 5 }
+}
+[Console]::Write('PRIVATE:' + ($created - 621355968000000000L).ToString())
+`;
+
+function createPrivateStage(path: string): string {
+  if (process.platform === 'win32') {
+    const host = powershellOptions();
+    const candidate = join(dirname(resolve(path)), '.joy-private-' + randomUUID());
+    const run = (claim: boolean) => {
+      const created = spawnSync(
+        host.file,
+        ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', CREATE_PRIVATE_DIR],
+        {
+          env: {
+            ...host.env,
+            JOY_FILM_NEW_STAGE: resolve(path),
+            JOY_FILM_CANDIDATE: candidate,
+            JOY_FILM_CLAIM: claim ? '1' : '0',
+          },
+          windowsHide: true,
+          encoding: 'utf8',
+          timeout: 5000,
+        },
+      );
+      if (created.status === 2) throw new Error('RENDER_STAGE_EXISTS');
+      if (
+        created.status !== 0 ||
+        created.stdout !==
+          'PRIVATE:' +
+            (lstatSync(claim ? path : candidate, { bigint: true }).birthtimeNs / 100n).toString()
+      )
+        throw new Error(
+          'RENDER_STAGE_NOT_PRIVATE: A fresh private directory requires Windows PowerShell and a volume supporting protected ACLs.',
+        );
+    };
+    run(false);
+    const identity = stageIdentity(candidate);
+    run(true);
+    if (stageIdentity(path) !== identity) throw new Error('RENDER_STAGE_CHANGED');
+    return identity;
+  } else mkdirSync(path, { mode: 0o700 });
+  const identity = stageIdentity(path);
+  const stat = lstatSync(path);
+  if ((stat.mode & 0o077) !== 0 || stat.uid !== process.getuid?.())
+    throw new Error('RENDER_STAGE_NOT_PRIVATE');
+  return identity;
+}
+
+export function removeOwnedStage(path: string, identity: string | undefined): void {
+  if (!identity) return;
+  try {
+    if (stageIdentity(path) !== identity) return;
+    // Only the private encoder workspace in the OS temp root has disposable
+    // named intermediates. Never walk or unlink contents under --out.
+    if (
+      dirname(path) === realpathSync(tmpdir()) &&
+      /^\.joy-film-stage-(film-[a-f0-9]{16}|workprint-[a-f0-9-]{12})$/.test(basename(path))
+    ) {
+      for (const name of ['audio.f32', 'overlay.ass', 'encoded.mp4']) {
+        try {
+          if (stageIdentity(path) === identity) unlinkSync(join(path, name));
+        } catch {
+          /* Leave locked files. */
+        }
+      }
+    }
+    rmdirSync(path);
+  } catch {
+    // Missing, replaced, locked or unidentifiable directories stay untouched.
+  }
+}
+
+// Reclaim only individually journaled leaves. Do not enumerate, descend into
+// or recursively remove an output-side directory. The caller must control
+// the output ancestors, as with the final pathname-based publication.
+export function reclaimFilmOutputStage(
+  stage: FilmOutputStage,
+  outputPath: string,
+  discardFiles: boolean,
+  scratchDir?: string,
+): void {
+  try {
+    const { dir, identity, role } = stage;
+    if (role === 'media') {
+      if (
+        !scratchDir ||
+        !stage.scratchIdentity ||
+        dirname(resolve(dir)) !== resolve(scratchDir) ||
+        stageIdentity(scratchDir) !== stage.scratchIdentity ||
+        !/^joy-verified-[A-Za-z0-9]{6}$/.test(basename(dir))
+      )
+        return;
+    } else if (
+      dirname(resolve(dir)) !== dirname(resolve(outputPath)) ||
+      !/-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(basename(dir)) ||
+      (role === 'seal' ? !basename(dir).startsWith('.joy-film-publish-') : role !== 'qc')
+    )
+      return;
+    if (stageIdentity(dir) !== identity) return;
+    if (!discardFiles && role === 'qc') return;
+    if (discardFiles || role === 'media')
+      for (const file of stage.files) {
+        try {
+          const { name, sha256 } = file;
+          if (
+            basename(name) !== name ||
+            !(
+              role === 'media'
+                ? /^original\.bin$/
+                : role === 'seal'
+                  ? /^[a-f0-9-]{36}\.mp4$/
+                  : /^[a-zA-Z0-9_.-]+\.png$/
+            ).test(name)
+          )
+            continue;
+          const path = join(dir, name);
+          if (stageIdentity(dir) !== identity) return;
+          const current = filmFileWitness(path);
+          if (file.incomplete) {
+            // An exclusive descriptor claim survives a short write. The
+            // eventual timestamps and length cannot be known at claim time.
+            if (
+              current.identity !== file.identity ||
+              !Number.isSafeInteger(file.expectedSize) ||
+              current.size > file.expectedSize
+            )
+              continue;
+          } else if (current.version !== file.version) continue;
+          const actual = hashFilmFile(path, { expectedVersion: current.version });
+          if (
+            ((!file.incomplete || current.size === file.expectedSize) &&
+              actual.sha256 !== sha256) ||
+            stageIdentity(dir) !== identity ||
+            filmFileWitness(path).version !== current.version
+          )
+            continue;
+          unlinkSync(path);
+        } catch {
+          /* Retain missing, locked or changed entries without touching siblings. */
+        }
+      }
+    if (stageIdentity(dir) === identity) rmdirSync(dir);
+  } catch {
+    /* Keep unverified or nonempty stages. */
+  }
 }
 
 function estimateMotionDelta(prev: Buffer | undefined, curr: Buffer): number {
@@ -117,7 +353,10 @@ export async function executeFilmRenderPipeline(
   hooks: ExecuteFilmRenderHooks = {},
 ): Promise<FilmRenderExecutionResult> {
   const startWallMs = Date.now();
-  const hardDeadlineAt = startWallMs + Math.max(1, spec.deadlineMs);
+  const hardDeadlineAt = Math.min(
+    startWallMs + Math.max(1, spec.deadlineMs),
+    hooks.absoluteDeadlineAt ?? Infinity,
+  );
   const remainingMs = (): number => Math.max(1, hardDeadlineAt - Date.now());
   const outDir = dirname(spec.outputPath);
   mkdirSync(outDir, { recursive: true });
@@ -127,8 +366,8 @@ export async function executeFilmRenderPipeline(
       outDir,
       `.joy-film-stage-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`,
     );
-  mkdirSync(stageDir, { recursive: true });
-  hooks.onStageDir?.(stageDir);
+  // Never claim a pre-existing directory for recursive cleanup.
+  const stageId = createPrivateStage(stageDir);
 
   const localAbort = new AbortController();
   let deadlineExceeded = false;
@@ -148,18 +387,75 @@ export async function executeFilmRenderPipeline(
   } else {
     hooks.signal?.addEventListener('abort', onParentAbort, { once: true });
   }
-  const deadlineTimer = setTimeout(
-    () => {
-      deadlineExceeded = true;
-      localAbort.abort();
-    },
-    Math.max(1, spec.deadlineMs),
-  );
+  const deadlineTimer = setTimeout(() => {
+    deadlineExceeded = true;
+    localAbort.abort();
+  }, remainingMs());
   deadlineTimer.unref?.();
 
   let activeChild: ReturnType<typeof spawnManagedTreeProcess> | undefined;
+  let folderMedia: FolderFilmMedia | undefined;
+  let qcDir: string | undefined;
+  let qcId: string | undefined;
+  let sealDir: string | undefined;
+  let sealId: string | undefined;
+  let published = false;
+  let renderFailed = false;
+  const owned: FilmOutputStage[] = [];
+  const registerStage = (role: FilmOutputStage['role'], dir: string, identity: string) => {
+    const stage: FilmOutputStage = {
+      role,
+      dir,
+      identity,
+      files: [],
+      ...(role === 'media' ? { scratchIdentity: stageId } : {}),
+    };
+    owned.push(stage);
+    hooks.onOutputStage?.(stage);
+    hooks.onStageDir?.(dir, identity);
+    return stage;
+  };
+  const claimFile = (
+    stage: FilmOutputStage,
+    path: string,
+    fd: number,
+    sha256: string,
+    expectedSize: number,
+  ) => {
+    const opened = filmDescriptorWitness(fd);
+    if (
+      opened.size !== 0 ||
+      filmFileWitness(path).identity !== opened.identity ||
+      stageIdentity(stage.dir) !== stage.identity
+    )
+      throw new Error('RENDER_STAGE_CHANGED');
+    const name = basename(path);
+    const slot =
+      stage.files.push({
+        name,
+        sha256,
+        incomplete: true,
+        identity: opened.identity,
+        expectedSize,
+      }) - 1;
+    // Master journals synchronously; workprints post ownership before the first write.
+    hooks.onOutputStage?.(stage);
+    return () => {
+      const current = filmFileWitness(path);
+      if (
+        current.identity !== opened.identity ||
+        current.size !== expectedSize ||
+        stageIdentity(stage.dir) !== stage.identity
+      )
+        throw new Error('RENDER_STAGE_CHANGED');
+      stage.files[slot] = { name, version: current.version, sha256 };
+      hooks.onOutputStage?.(stage);
+    };
+  };
 
   try {
+    hooks.onStageDir?.(stageDir, stageId);
+    if (stageIdentity(stageDir) !== stageId) throw new Error('RENDER_STAGE_CHANGED');
     if (Date.now() >= hardDeadlineAt) {
       deadlineExceeded = true;
       localAbort.abort();
@@ -182,6 +478,35 @@ export async function executeFilmRenderPipeline(
       ...(spec.strictRange === undefined ? {} : { strictRange: spec.strictRange }),
     });
 
+    if (spec.projectFolderRoot !== undefined) {
+      const opened = await openProjectFolder(spec.projectFolderRoot, spec.projectId, 'read-only');
+      if (!opened.ok) throw new Error('MEDIA_FOLDER_UNAVAILABLE: ' + opened.code);
+      folderMedia = new FolderFilmMedia(
+        opened.value,
+        spec.bundle,
+        stageDir,
+        plan,
+        localAbort.signal,
+        {
+          onCopyCreated: (path, fd, asset) => {
+            const dir = dirname(path);
+            if (
+              dirname(resolve(dir)) !== resolve(stageDir) ||
+              stageIdentity(stageDir) !== stageId ||
+              basename(path) !== 'original.bin'
+            )
+              throw new Error('RENDER_STAGE_CHANGED');
+            const media = registerStage('media', dir, stageIdentity(dir));
+            const verified = claimFile(media, path, fd, asset.sha256, asset.bytes);
+            return {
+              verified,
+              dispose: () => reclaimFilmOutputStage(media, spec.outputPath, true, stageDir),
+            };
+          },
+        },
+      );
+    }
+    const expectedVisibleFrames = new Set<number>();
     const predecoded = await predecodeMediaAssetsAndAudio(
       spec.bundle,
       spec.projectFolderRoot,
@@ -252,7 +577,7 @@ export async function executeFilmRenderPipeline(
       stagedMp4Path,
     );
 
-    activeChild = spawnManagedTreeProcess('ffmpeg', ffmpegArgs, {
+    activeChild = spawnManagedTreeProcess(filmTools().ffmpeg, ffmpegArgs, {
       cwd: stageDir,
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
@@ -317,12 +642,29 @@ export async function executeFilmRenderPipeline(
           }
           if (localAbort.signal.aborted) throw createAbortError();
 
+          if (!folderMedia)
+            assertSupportedNestedVideo(
+              spec.bundle,
+              plan.rangeStartUs + frameStartUs(frameIndex, plan.frameRate),
+            );
+          const folderFrames = await folderMedia?.frame(frameIndex);
+          if (
+            folderFrames &&
+            (folderFrames.clips.size || folderFrames.objects.size) &&
+            !textEvents.some((event) => {
+              const t = frameStartUs(frameIndex, plan.frameRate);
+              return t >= event.startUs && t < event.endUs;
+            }) &&
+            expectsVisibleSource(spec.bundle, plan, frameIndex, folderFrames)
+          )
+            expectedVisibleFrames.add(frameIndex);
           const composed = composeFilmFrameAtIndex(
             spec.bundle,
             plan,
             predecoded,
             textEvents,
             frameIndex,
+            folderFrames,
           );
           if (frameIndex > 0) {
             const delta = estimateMotionDelta(prevFrameSample, composed.rgba);
@@ -455,11 +797,24 @@ export async function executeFilmRenderPipeline(
       closeSync(syncFd);
     }
 
+    const checkBudget = () => {
+      if (Date.now() >= hardDeadlineAt) deadlineExceeded = true;
+      if (deadlineExceeded || localAbort.signal.aborted) throw createAbortError();
+    };
+    const {
+      version: encodedId,
+      sha256,
+      size: encodedBytes,
+    } = hashFilmFile(stagedMp4Path, { checkBudget });
+    // A replay can share the same request digest as an earlier verified output.
+    // Give each attempt its own evidence directory; never rewrite prior artifacts.
+    qcDir = spec.artifactsDir + '-' + randomUUID();
     const decoded = await probeAndDecodeClosedMp4({
       mp4Path: stagedMp4Path,
-      artifactDir: spec.artifactsDir,
+      artifactDir: qcDir,
       prefix: spec.artifactPrefix,
       expectedFrameCount: plan.frameCount,
+      expectedVisibleFrames,
       expectedRate: plan.frameRate,
       cutFrameIndices: plan.cutFrameIndices,
       ...(spec.proofFrameIndex === undefined ? {} : { proofFrameIndex: spec.proofFrameIndex }),
@@ -482,12 +837,29 @@ export async function executeFilmRenderPipeline(
     }
 
     // Atomic final publication from staged file -> spec.outputPath (never leaving partial bytes on failure).
-    const mp4Bytes = readFileSync(stagedMp4Path);
-    const sha256 = sha256HexFileBuffer(mp4Bytes);
-    rmSync(spec.outputPath, { force: true });
-    linkSync(stagedMp4Path, spec.outputPath);
-
-    return {
+    if (filmFileWitness(stagedMp4Path).version !== encodedId)
+      throw new Error('RENDER_STAGE_CHANGED');
+    qcId = createPrivateStage(qcDir);
+    const qcStage = registerStage('qc', qcDir, qcId);
+    // A parent directory can still be renamed between checks. Create each
+    // leaf exclusively and only write through that descriptor. A conflicting
+    // file must never be truncated, unlinked or cleaned up by pathname.
+    for (const [path, bytes] of decoded.stagedEvidence) {
+      if (dirname(resolve(path)) !== resolve(qcDir) || stageIdentity(qcDir) !== qcId)
+        throw new Error('RENDER_STAGE_CHANGED');
+      const fd = openSync(path, 'wx', 0o600);
+      let finalize;
+      try {
+        finalize = claimFile(qcStage, path, fd, decoded.qcSha256[path]!, bytes.length);
+        writeFileSync(fd, bytes);
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+      finalize();
+    }
+    if (stageIdentity(qcDir) !== qcId) throw new Error('RENDER_STAGE_CHANGED');
+    const result: FilmRenderExecutionResult = {
       projectId: spec.projectId,
       revision: spec.expectedRevision,
       preset: spec.preset,
@@ -506,6 +878,7 @@ export async function executeFilmRenderPipeline(
       avSyncWithinOneFrame: decoded.probe.avSyncWithinOneFrame,
       samplePts: decoded.probe.samplePts,
       contactSheetPath: decoded.contactSheetPath,
+      qcSha256: decoded.qcSha256,
       seamFrames: decoded.seamFrames,
       omittedSeams: decoded.omittedSeams,
       textCrops: decoded.textCrops,
@@ -517,31 +890,112 @@ export async function executeFilmRenderPipeline(
       coveredRangeUs: plan.coveredRangeUs,
       programSeamInventory: plan.programSeamInventory,
     };
-  } catch (error) {
+    const media = folderMedia;
+    folderMedia = undefined;
+    await media?.close();
+    // Publish a separate inode on the destination volume. Even a writer
+    // holding the encoder file open through commit cannot modify the export.
+    sealDir = join(outDir, '.joy-film-publish-' + randomUUID());
+    sealId = createPrivateStage(sealDir);
+    const sealStage = registerStage('seal', sealDir, sealId);
+    const sealed = join(sealDir, randomUUID() + '.mp4');
+    if (stageIdentity(sealDir) !== sealId) throw new Error('RENDER_STAGE_CHANGED');
+    const sealFd = openSync(sealed, 'wx', 0o600);
+    let finalizeSeal;
     try {
-      rmSync(spec.outputPath, { force: true });
-      rmSync(spec.artifactsDir, { recursive: true, force: true });
-    } catch {
-      // ensure partialFilePresent: false
+      finalizeSeal = claimFile(sealStage, sealed, sealFd, sha256, encodedBytes);
+      const copied = hashFilmFile(stagedMp4Path, {
+        expectedVersion: encodedId,
+        copyFd: sealFd,
+        checkBudget,
+      });
+      if (copied.sha256 !== sha256) throw new Error('RENDER_STAGE_CHANGED');
+      fsyncSync(sealFd);
+    } finally {
+      closeSync(sealFd);
     }
+    finalizeSeal();
+    const sealedId = filmFileWitness(sealed);
+    const commit = (enterFence?: () => void) => {
+      if (stageIdentity(stageDir) !== stageId || !qcDir || stageIdentity(qcDir) !== qcId)
+        throw new Error('RENDER_STAGE_CHANGED');
+      if (!verifyQcEvidence(result.qcSha256)) throw new Error('RENDER_PUBLICATION_UNVERIFIED');
+      if (
+        hashFilmFile(stagedMp4Path, { expectedVersion: encodedId, checkBudget }).sha256 !==
+          sha256 ||
+        hashFilmFile(sealed, { expectedVersion: sealedId.version, checkBudget }).sha256 !== sha256
+      )
+        throw new Error('RENDER_STAGE_CHANGED');
+      // Stop can win throughout all workprint scans. The master additionally
+      // revalidates evidence under its SQLite transaction.
+      if (spec.preset === 'workprint' && !verifyQcEvidence(result.qcSha256))
+        throw new Error('RENDER_STAGE_CHANGED');
+      enterFence?.();
+      if (
+        filmFileWitness(stagedMp4Path).version !== encodedId ||
+        filmFileWitness(sealed).version !== sealedId.version ||
+        stageIdentity(stageDir) !== stageId ||
+        stageIdentity(qcDir) !== qcId ||
+        (spec.preset === 'master' && !verifyQcEvidence(result.qcSha256))
+      )
+        throw new Error('RENDER_STAGE_CHANGED');
+      if (!sealDir || stageIdentity(sealDir) !== sealId) throw new Error('RENDER_STAGE_CHANGED');
+      if (Date.now() >= hardDeadlineAt) {
+        deadlineExceeded = true;
+        localAbort.abort();
+      }
+      if (localAbort.signal.aborted) throw createAbortError();
+      if (published) throw new Error('ALREADY_PUBLISHED');
+      // Both files are on the destination volume. Never unlink the old export.
+      renameSync(sealed, spec.outputPath);
+      published = true;
+    };
+    if (hooks.publish) hooks.publish(result, commit, sealed, sealedId.identity);
+    else {
+      if (hooks.checkFence && !hooks.checkFence()) throw new Error('PUBLICATION_FENCED');
+      commit();
+    }
+    if (!published) throw new Error('PUBLICATION_FENCED');
+    return result;
+  } catch (error) {
+    renderFailed = true;
     throw error;
   } finally {
     clearTimeout(deadlineTimer);
     hooks.signal?.removeEventListener('abort', onParentAbort);
-    if (activeChild !== undefined) {
-      await terminateProcessTree({
-        child: activeChild.child,
-        ...(activeChild.pid === undefined ? {} : { pid: activeChild.pid }),
-        spawnedAtMs: activeChild.spawnedAtMs,
-        exitPromise: activeChild.exitPromise,
-        graceMs: 250,
+    await (async () => {
+      try {
+        await folderMedia?.close();
+      } finally {
+        try {
+          if (activeChild !== undefined) {
+            await terminateProcessTree({
+              child: activeChild.child,
+              ...(activeChild.pid === undefined ? {} : { pid: activeChild.pid }),
+              spawnedAtMs: activeChild.spawnedAtMs,
+              exitPromise: activeChild.exitPromise,
+              graceMs: 250,
+            });
+          }
+        } finally {
+          // A failed media disposer may leave a journaled child underneath
+          // the encoder workspace. Reclaim it before removing its parent.
+          try {
+            for (const stage of owned) {
+              if (stage.role === 'media' || !hooks.cleanupDeferred?.())
+                reclaimFilmOutputStage(stage, spec.outputPath, !published, stageDir);
+            }
+          } finally {
+            removeOwnedStage(stageDir, stageId);
+          }
+        }
+      }
+    })().catch((cleanupError) => {
+      if (!renderFailed) throw cleanupError;
+      process.emitWarning('Render cleanup also failed. The original render error was preserved.', {
+        code: 'JOY_RENDER_CLEANUP_FAILED',
       });
-    }
-    try {
-      rmSync(stageDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 });
-    } catch {
-      // ignore staging cleanup failures
-    }
+    });
   }
 }
 
@@ -552,11 +1006,20 @@ if (!isMainThread && parentPort !== null) {
       controller.abort();
     }
   });
-  const spec = workerData as FilmWorkerJobSpec;
+  const spec = workerData as FilmWorkerJobSpec & { publicationState?: Int32Array };
   void executeFilmRenderPipeline(spec, {
+    publish: (_, commit) => {
+      commit(() => {
+        if (!spec.publicationState) return;
+        const prior = Atomics.compareExchange(spec.publicationState, 0, 0, 1);
+        if (prior === 2) throw new Error('RENDER_CANCELLED');
+        if (prior !== 0) throw new Error('PUBLICATION_FENCED');
+      });
+    },
     signal: controller.signal,
-    onStageDir: (dir) => {
-      parentPort?.postMessage({ type: 'stage-dir', stageDir: dir });
+    onOutputStage: (stage) => parentPort?.postMessage({ type: 'output-stage', stage }),
+    onStageDir: (dir, identity) => {
+      parentPort?.postMessage({ type: 'stage-dir', stageDir: dir, identity });
     },
     onChildPid: (pid, spawnedAtMs) => {
       parentPort?.postMessage({ type: 'child-pid', pid, spawnedAtMs });

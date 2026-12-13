@@ -4,11 +4,13 @@ import { useAgentPresenceSnapshot } from './agent-presence.js';
 export function AgentPreviewBadge({
   surface,
   before = false,
+  stockSourcesOnly = false,
   beforeDisabled = false,
   onBeforeChange,
 }: {
   readonly surface: string;
   readonly before?: boolean;
+  readonly stockSourcesOnly?: boolean;
   /** A new document bundle must paint once before canonical comparison is allowed. */
   readonly beforeDisabled?: boolean;
   readonly onBeforeChange?: (before: boolean) => void;
@@ -29,8 +31,14 @@ export function AgentPreviewBadge({
         ◇
       </span>
       <span className="agent-preview-badge-copy">
-        <strong>AGENT PREVIEW</strong>
-        <span>{before ? 'Before · canonical' : 'Staged · not applied'}</span>
+        <strong>{stockSourcesOnly ? 'STOCK PROPOSAL' : 'AGENT PREVIEW'}</strong>
+        <span>
+          {before
+            ? 'Before · canonical'
+            : stockSourcesOnly
+              ? 'Stock placement not rendered'
+              : 'Staged · not applied'}
+        </span>
       </span>
       {onBeforeChange !== undefined && (
         <label className="agent-preview-toggle">

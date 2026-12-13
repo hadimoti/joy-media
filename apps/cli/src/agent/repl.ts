@@ -1,6 +1,7 @@
 /* global console, process */
 import * as readline from 'node:readline/promises';
-import type { JoyProjectV1 } from '@joy-media/project-schema';
+import type { JoyProjectV1, SpikeProject } from '@joy-media/project-schema';
+import type { StockDownloadResult } from '@joy-media/project-persistence/stock-providers';
 import { compileLook, editorialClean } from '@joy-media/motion-core';
 import type { AgentSlot } from '@joy-media/provider-sdk';
 import {
@@ -13,12 +14,19 @@ import {
   printTable,
 } from '../utils/logger.js';
 import { saveProject, type ProjectLoadResult } from '../utils/project-loader.js';
+import {
+  commitFolderAgentEdit,
+  type FolderProjectSnapshot,
+} from '../utils/folder-project-snapshot.js';
+import type { StagedOperationsSummary } from './bridge.js';
 import { OAuthProfileLockTimeoutError, OAuthRefreshFailedError } from './oauth-runtime.js';
 import { loadAgentSlots } from './agent-slots.js';
 import { describeOperation, runJoyAgent } from './joy-agent.js';
 import type { ResolveProviderOptions } from './provider.js';
 
-export type ReplOptions = ProjectLoadResult & { providerOptions?: ResolveProviderOptions };
+export type ReplOptions = (
+  ProjectLoadResult | { folder: FolderProjectSnapshot; sqlitePath?: string | undefined }
+) & { providerOptions?: ResolveProviderOptions; libraryDirectory?: string | undefined };
 
 export interface DualBrainStatus {
   readonly workhorse: { readonly name: string; readonly provider: string; readonly model: string };
@@ -37,11 +45,17 @@ export function describeDualBrain(): DualBrainStatus {
 }
 
 export async function startAgentRepl(options: ReplOptions): Promise<void> {
+  const nativeOptions = 'folder' in options ? options : undefined;
+  let folder = nativeOptions?.folder;
+  let legacy = 'project' in options ? options : undefined;
+  const project = folder?.head.bundle.visual ?? legacy!.project;
   printBanner();
   console.log(
-    `  ${c('Project:', 'bold')} ${options.project.title} (${c(options.project.id, 'cyan')})  ${c('Rev:', 'bold')} ${options.revision}`,
+    `  ${c('Project:', 'bold')} ${project.title} (${c(project.id, 'cyan')})  ${c('Rev:', 'bold')} ${folder?.head.revision ?? legacy!.revision}`,
   );
-  console.log(`  ${c('Source:', 'bold')}  ${options.path} [${options.source}]`);
+  console.log(
+    `  ${c('Source:', 'bold')}  ${folder?.path ?? legacy!.path} [${folder ? 'folder' : legacy!.source}]`,
+  );
 
   printDualBrainStatus();
 
@@ -95,9 +109,18 @@ export async function startAgentRepl(options: ReplOptions): Promise<void> {
     }
     return line;
   };
-  let current: ProjectLoadResult = options;
-  const commit = (project: JoyProjectV1): void => {
-    current = { ...saveProject(project, current), project };
+  const commit = async (
+    project: JoyProjectV1,
+    staged: StagedOperationsSummary = { timelineOps: [], documentOps: [] },
+    stock?: ReadonlyMap<string, StockDownloadResult>,
+  ): Promise<number | string> => {
+    if (folder) {
+      const head = await commitFolderAgentEdit(folder, nativeOptions?.sqlitePath, staged, stock);
+      folder = { ...folder, head };
+      return head.revision;
+    }
+    legacy = { ...saveProject(project, legacy!), project };
+    return legacy.revision;
   };
 
   try {
@@ -110,7 +133,9 @@ export async function startAgentRepl(options: ReplOptions): Promise<void> {
       const trimmed = input.trim();
 
       if (!trimmed) continue;
-      const { project: currentProject, revision: currentRev } = current;
+      const currentProject = folder?.head.bundle.visual ?? legacy!.project;
+      const currentRev = folder?.head.revision ?? legacy!.revision;
+      const timeline = folder?.head.bundle.timeline;
 
       if (trimmed === '/exit' || trimmed === '/quit' || trimmed === ':q') {
         console.log(c('Goodbye!', 'dim'));
@@ -123,12 +148,12 @@ export async function startAgentRepl(options: ReplOptions): Promise<void> {
       }
 
       if (trimmed === '/project') {
-        printProjectSummary(currentProject, currentRev);
+        printProjectSummary(currentProject, currentRev, timeline);
         continue;
       }
 
       if (trimmed === '/timeline') {
-        printTimeline(currentProject);
+        printTimeline(currentProject, timeline);
         continue;
       }
 
@@ -141,19 +166,38 @@ export async function startAgentRepl(options: ReplOptions): Promise<void> {
           logWarn('Usage: /split <clipId> <atSeconds>');
           continue;
         }
-        const updated = splitClipInProject(currentProject, clipId, atSec);
-        if (updated) {
-          commit(updated);
-          logSuccess(
-            `Split ${c(clipId, 'bold')} at ${atSec}s. Saved revision ${current.revision}.`,
-          );
-        } else {
-          logWarn(`Clip "${clipId}" not found or split point out of range.`);
+        try {
+          const updated = folder
+            ? currentProject
+            : splitClipInProject(currentProject, clipId, atSec);
+          if (!updated) {
+            logWarn(`Clip "${clipId}" not found or split point out of range.`);
+            continue;
+          }
+          const revision = await commit(updated, {
+            timelineOps: [
+              {
+                kind: 'split',
+                id: 'repl-split',
+                clipId,
+                atUs: Math.round(atSec * 1_000_000),
+                dependsOn: [],
+              },
+            ],
+            documentOps: [],
+          });
+          logSuccess(`Split ${c(clipId, 'bold')} at ${atSec}s. Saved revision ${revision}.`);
+        } catch (error) {
+          logError(String(error));
         }
         continue;
       }
 
       if (trimmed.startsWith('/look')) {
+        if (folder) {
+          logWarn('/look is unavailable for saved folder projects.');
+          continue;
+        }
         const parts = trimmed.split(/\s+/);
         const pack = parts[1];
         if (!pack) {
@@ -165,16 +209,19 @@ export async function startAgentRepl(options: ReplOptions): Promise<void> {
           logWarn(result.message ?? `Look "${pack}" failed.`);
           continue;
         }
-        commit(result.project);
+        const revision = await commit(result.project);
         logSuccess(
-          `Compiled/Applied Look "${pack}" (${result.operationCount} ops). Saved revision ${current.revision}.`,
+          `Compiled/Applied Look "${pack}" (${result.operationCount} ops). Saved revision ${revision}.`,
         );
         continue;
       }
 
       if (trimmed === '/save') {
-        commit(currentProject);
-        logSuccess(`Project saved at revision ${current.revision}.`);
+        try {
+          logSuccess(`Project saved at revision ${await commit(currentProject)}.`);
+        } catch (error) {
+          logError(String(error));
+        }
         continue;
       }
 
@@ -188,6 +235,8 @@ export async function startAgentRepl(options: ReplOptions): Promise<void> {
         const result = await runJoyAgent({
           project: currentProject,
           revision: currentRev,
+          timeline,
+          libraryDirectory: options.libraryDirectory,
           prompt: trimmed,
           apply: false,
           providerOptions: options.providerOptions,
@@ -206,16 +255,20 @@ export async function startAgentRepl(options: ReplOptions): Promise<void> {
           if (answer.trim().toLowerCase() === 'y' || answer.trim().toLowerCase() === 'yes') {
             // Apply exactly what the user approved. (Re-running the model here
             // used to apply a fresh, possibly different, proposal.)
-            const applied = result.applyStaged();
-            if (!applied.applied) {
+            const applied = folder ? undefined : result.applyStaged();
+            if (applied && !applied.applied) {
               logWarn(
                 `Nothing was changed: ${applied.errors.length} proposed operation(s) are invalid:`,
               );
               for (const message of applied.errors)
                 console.log(`    ${c('!', 'yellow')} ${message}`);
             } else {
-              commit(applied.updatedProject);
-              logSuccess(`Saved updated project revision ${current.revision}.`);
+              const revision = await commit(
+                applied?.updatedProject ?? currentProject,
+                result.staged,
+                result.stagedStock,
+              );
+              logSuccess(`Saved updated project revision ${revision}.`);
             }
           } else {
             logInfo('Changes discarded.');
@@ -250,8 +303,14 @@ function printReplHelp(): void {
   );
 }
 
-function printProjectSummary(project: JoyProjectV1, revision: number): void {
-  const root = project.compositions[project.rootCompositionId];
+function printProjectSummary(
+  project: JoyProjectV1,
+  revision: number | string,
+  timeline?: SpikeProject,
+): void {
+  const root =
+    timeline?.compositions[timeline.rootCompositionId] ??
+    project.compositions[project.rootCompositionId];
   console.log(`\n  ${c('Title:', 'bold')} ${project.title} | ${c('Rev:', 'bold')} ${revision}`);
   console.log(`  ${c('Tracks:', 'bold')} ${root?.tracks.length ?? 0}`);
   for (const track of root?.tracks ?? []) {
@@ -262,8 +321,10 @@ function printProjectSummary(project: JoyProjectV1, revision: number): void {
   console.log();
 }
 
-function printTimeline(project: JoyProjectV1): void {
-  const root = project.compositions[project.rootCompositionId];
+function printTimeline(project: JoyProjectV1, timeline?: SpikeProject): void {
+  const root =
+    timeline?.compositions[timeline.rootCompositionId] ??
+    project.compositions[project.rootCompositionId];
   if (!root) {
     console.log(`\n  ${c('Timeline:', 'bold')} (empty — no root composition)\n`);
     return;

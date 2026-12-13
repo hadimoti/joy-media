@@ -53,6 +53,8 @@ export interface AgentDocumentPreviewPayload {
 }
 
 export interface AgentPreviewBundleInput {
+  readonly stock?: ReadonlyMap<string, Blob>;
+  readonly monitorComparisonAvailable?: boolean;
   readonly runId: string;
   readonly baseRevision: string;
   readonly timeline?: AgentTimelinePreviewPayload;
@@ -65,6 +67,9 @@ export interface AgentPreviewBundleInput {
  * sequential half-preview.
  */
 export interface AgentPreviewBundle {
+  readonly failure?: 'scene-render-failed';
+  readonly monitorComparisonAvailable?: boolean;
+  readonly stockPending?: boolean;
   readonly version: number;
   readonly runId: string;
   readonly baseRevision: string;
@@ -78,7 +83,7 @@ export interface AgentPreviewBundle {
  * Unmapped surfaces deliberately impose no readiness requirement.
  */
 export function isAgentPreviewBundleReady(bundle: AgentPreviewBundle | undefined): boolean {
-  if (bundle === undefined) return false;
+  if (bundle === undefined || bundle.stockPending || bundle.failure !== undefined) return false;
   return (
     (bundle.timeline === undefined || bundle.readiness.timeline === 'acknowledged') &&
     (bundle.document === undefined || bundle.readiness.document === 'acknowledged')
@@ -91,6 +96,8 @@ export function isAgentPreviewBundleReady(bundle: AgentPreviewBundle | undefined
  * when the shared bundle metadata or readiness is needed.
  */
 export interface AgentPreviewState {
+  readonly monitorComparisonAvailable?: boolean;
+  readonly stockSourcesOnly?: true;
   readonly timeline: AgentTimelinePreviewState | undefined;
   readonly document: AgentDocumentPreviewState | undefined;
 }
@@ -98,6 +105,8 @@ export interface AgentPreviewState {
 export interface AgentPreviewStore {
   getState(): AgentPreviewState;
   getBundle(): AgentPreviewBundle | undefined;
+  stockFrames?(version: number): ReadonlyMap<string, Blob> | undefined;
+  acknowledgeStockFrame?(version: number, id: string): void;
   subscribe(listener: () => void): () => void;
   /** Replace the current preview with one fully prepared immutable bundle. */
   publish(input: AgentPreviewBundleInput): AgentPreviewBundle;
@@ -108,6 +117,7 @@ export interface AgentPreviewStore {
    * old React effect can never certify a subsequently published preview.
    */
   acknowledgeRender(runId: string, bundleVersion: number, surface: AgentPreviewSurface): void;
+  reportDocumentFailure(runId: string, bundleVersion: number): void;
   clear(runId?: string): void;
 }
 
@@ -180,19 +190,35 @@ function cloneAndFreeze<T>(value: T): T {
 
 function stateFromBundle(bundle: AgentPreviewBundle | undefined): AgentPreviewState {
   if (bundle === undefined) return EMPTY_PREVIEW_STATE;
-  return Object.freeze({ timeline: bundle.timeline, document: bundle.document });
+  return Object.freeze({
+    ...(bundle.monitorComparisonAvailable === undefined
+      ? {}
+      : { monitorComparisonAvailable: bundle.monitorComparisonAvailable }),
+    timeline: bundle.timeline,
+    document: bundle.document,
+    ...(bundle.stockPending === undefined ? {} : { stockSourcesOnly: true as const }),
+  });
 }
 
 export function createAgentPreviewStore(): AgentPreviewStore {
   let state = EMPTY_PREVIEW_STATE;
   let bundle: AgentPreviewBundle | undefined;
   let nextBundleVersion = 1;
+  let frames: Map<string, Blob> | undefined;
+  let missing = new Set<string>();
   const listeners = new Set<() => void>();
   const notify = () => listeners.forEach((listener) => listener());
 
   return {
     getState: () => state,
     getBundle: () => bundle,
+    stockFrames: (version) => (bundle?.version === version ? frames : undefined),
+    acknowledgeStockFrame: (version, id) => {
+      if (!bundle || bundle.version !== version || !missing.delete(id) || missing.size) return;
+      bundle = deepFreeze({ ...bundle, stockPending: false });
+      state = stateFromBundle(bundle);
+      notify();
+    },
     subscribe: (listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -204,7 +230,11 @@ export function createAgentPreviewStore(): AgentPreviewStore {
       const version = nextBundleVersion;
       nextBundleVersion += 1;
       const nextBundle = cloneAndFreeze({
+        ...(input.stock?.size ? { stockPending: true } : {}),
         version,
+        ...(input.monitorComparisonAvailable === undefined
+          ? {}
+          : { monitorComparisonAvailable: input.monitorComparisonAvailable }),
         runId: input.runId,
         baseRevision: input.baseRevision,
         ...(input.timeline === undefined
@@ -235,10 +265,30 @@ export function createAgentPreviewStore(): AgentPreviewStore {
         },
       } satisfies AgentPreviewBundle);
 
+      frames = input.stock?.size ? new Map(input.stock) : undefined;
+      missing = new Set(frames?.keys());
       bundle = nextBundle;
       state = stateFromBundle(bundle);
       notify();
       return nextBundle;
+    },
+    reportDocumentFailure: (runId, bundleVersion) => {
+      const current = bundle;
+      if (
+        !current ||
+        current.runId !== runId ||
+        current.version !== bundleVersion ||
+        !current.document ||
+        current.failure === 'scene-render-failed'
+      )
+        return;
+      bundle = deepFreeze({
+        ...current,
+        failure: 'scene-render-failed' as const,
+        readiness: { ...current.readiness, document: 'pending' as const },
+      });
+      state = stateFromBundle(bundle);
+      notify();
     },
     acknowledgeRender: (runId, bundleVersion, surface) => {
       const current = bundle;
@@ -253,8 +303,9 @@ export function createAgentPreviewStore(): AgentPreviewStore {
 
       // Every non-readiness object came from an immutable internal bundle, so
       // retaining those references preserves isolation without a costly clone.
+      const { failure: _failure, ...withoutFailure } = current;
       bundle = deepFreeze({
-        ...current,
+        ...(surface === 'document' ? withoutFailure : current),
         readiness: { ...current.readiness, [surface]: 'acknowledged' },
       });
       state = stateFromBundle(bundle);
@@ -264,6 +315,8 @@ export function createAgentPreviewStore(): AgentPreviewStore {
       if (runId !== undefined && bundle?.runId !== runId) return;
       if (bundle === undefined) return;
       bundle = undefined;
+      frames = undefined;
+      missing.clear();
       state = EMPTY_PREVIEW_STATE;
       notify();
     },

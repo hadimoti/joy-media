@@ -4,6 +4,7 @@ import { USAGE_LIMIT_MESSAGE } from '@joy-media/provider-sdk';
 import {
   createBrowserAgentToolCatalog,
   runBoundedToolExchange,
+  ToolLimitError,
   type BrowserPreparedProposal,
 } from './bounded-tool-loop.js';
 import {
@@ -17,11 +18,9 @@ import {
   type HostRpcWireMessage,
 } from './host-rpc.js';
 import {
-  assessProviderCapabilities,
+  probeJoyProviderConnection,
   assessProviderMediaCapabilities,
   PROVIDER_MEDIA_CAPABILITY_PROBE_ACK,
-  PROVIDER_TOOL_PROBE_CONTINUATION_TOKEN,
-  PROVIDER_TOOL_PROBE_RESULT,
   resolveProviderExecutionMode,
   type ProviderMediaCapabilityAssessment,
   type ProviderMediaCapabilityModality,
@@ -30,7 +29,9 @@ import {
   computeEffectiveStageDeadlineMs,
   consumeJoyAgentRunBudget,
   createJoyAgentRunBudgetState,
-  DEFAULT_JOY_AGENT_RUN_BUDGET,
+  budgetForHostTools,
+  hasStockTools,
+  STOCK_RUN_WALL_MS,
   reserveJoyAgentRunBudgetToolSlots,
   type JoyAgentRunBudgetCancellationReason,
   type JoyAgentRunBudgetStateV1,
@@ -773,7 +774,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-async function configure(config: ByokSessionConfig): Promise<void> {
+async function configure(
+  config: ByokSessionConfig,
+  restoredCapability?: Exclude<ByokSessionStatus['capability'], 'untested'>,
+): Promise<void> {
   if (config.modelId.length === 0 || config.modelId.length > 256)
     throw new Error('Invalid model connection');
   for (const controller of mediaCapabilityProbeControllers) controller.abort();
@@ -785,7 +789,7 @@ async function configure(config: ByokSessionConfig): Promise<void> {
   clearObservationReviewState();
   observationSessionEpoch += 1;
   session = { ...config };
-  providerCapability = 'untested';
+  providerCapability = restoredCapability ?? 'untested';
   cachedMediaCapabilities = undefined;
   post({
     protocolVersion: JOY_AGENT_PROTOCOL_VERSION,
@@ -919,21 +923,6 @@ function assertNotOutOfRoom(text: string): void {
   );
 }
 
-function isEmptyObject(value: unknown): boolean {
-  return isRecord(value) && Object.keys(value).length === 0;
-}
-
-function makeProbeTool() {
-  return {
-    type: 'function' as const,
-    function: {
-      name: 'joy_probe',
-      description: 'JOY structured-tool readiness probe',
-      parameters: { type: 'object', properties: {}, additionalProperties: false },
-    },
-  };
-}
-
 async function testConnection(): Promise<void> {
   if (session === undefined) throw new Error('Configure a model connection first');
   const connection = session;
@@ -954,80 +943,10 @@ async function testConnection(): Promise<void> {
     });
   };
   try {
-    const capability = await (async (): Promise<ByokSessionStatus['capability']> => {
-      const probeTool = makeProbeTool();
-      const initialRequest = {
-        model: connection.modelId,
-        messages: [
-          {
-            role: 'user',
-            content: `Use the joy_probe tool exactly once with {}. After its result, reply with exactly ${PROVIDER_TOOL_PROBE_CONTINUATION_TOKEN} and nothing else.`,
-          },
-        ],
-        tools: [probeTool],
-        // Auto, not a named tool: Claude Sonnet 5.5 accepts only auto or none, so a forced choice fails for it.
-        tool_choice: 'auto',
-        max_tokens: 1024,
-      } as const;
-      const initialResponse = parseProviderEnvelope(
-        (await probeCall(initialRequest, PROBE_MAX_BYTES)).text,
-      );
-      const initialMessage = firstProviderMessage(initialResponse);
-      const calls = initialMessage?.tool_calls;
-      let continuationRequest: Record<string, unknown> | undefined;
-      let continuationResponse: Record<string, unknown> | undefined;
-      if (Array.isArray(calls) && calls.length === 1 && isRecord(calls[0])) {
-        const call = calls[0];
-        continuationRequest = {
-          model: connection.modelId,
-          messages: [
-            initialRequest.messages[0],
-            { role: 'assistant', content: null, tool_calls: [call] },
-            { role: 'tool', tool_call_id: call.id, content: PROVIDER_TOOL_PROBE_RESULT },
-          ],
-          tools: [probeTool],
-          tool_choice: 'none',
-          max_tokens: 1024,
-        };
-        continuationResponse = parseProviderEnvelope(
-          (await probeCall(continuationRequest, PROBE_MAX_BYTES)).text,
-        );
-      }
-      const planOnlyResponse = parseProviderEnvelope(
-        (
-          await probeCall(
-            {
-              model: connection.modelId,
-              messages: [
-                {
-                  role: 'user',
-                  content:
-                    'Reply with one brief confirmation that plan-only text mode is available.',
-                },
-              ],
-              max_tokens: 1024,
-            },
-            PROBE_MAX_BYTES,
-          )
-        ).text,
-      );
-      const assessment = assessProviderCapabilities({
-        structuredTool: {
-          tool: { name: 'joy_probe', validateArguments: isEmptyObject },
-          transcript: {
-            initialResponse,
-            continuationRequest,
-            continuationResponse,
-          },
-        },
-        planOnly: { response: planOnlyResponse },
-      });
-      return assessment.state === 'structured-tools'
-        ? 'tool-loop'
-        : assessment.state === 'plan-only'
-          ? 'plan-only'
-          : 'incompatible';
-    })();
+    const capability = await probeJoyProviderConnection(
+      connection.modelId,
+      async (request) => (await probeCall(request, PROBE_MAX_BYTES)).text,
+    );
     providerCapability = capability;
     post({
       protocolVersion: JOY_AGENT_PROTOCOL_VERSION,
@@ -1346,6 +1265,16 @@ function abortForCancellation(active: ActiveRun, userInitiated: boolean): void {
   hostRpc.cancelRun(active.rpcRun);
 }
 
+function armDeadline(active: ActiveRun): void {
+  active.deadlineTimer = setTimeout(
+    () => {
+      if (runs.get(active.request.runId) !== active) return;
+      abortForDeadline(active);
+    },
+    Math.max(1, active.budget.deadlineAtMs - active.now()),
+  );
+}
+
 /** Latch expiry at the immutable budget deadline, not at a late timer wakeup. */
 function abortForDeadline(active: ActiveRun): void {
   const decision = consumeJoyAgentRunBudget(active.budget, {
@@ -1446,6 +1375,7 @@ function asPreparedProposal(value: BrowserPreparedProposal): JoyAgentPreparedPro
 }
 
 function classifyError(error: unknown): JoyAgentErrorCode {
+  if (error instanceof ToolLimitError) return 'JOY_AGENT_TOOL_LIMIT';
   if (error instanceof JoyAgentWorkerError) return error.code;
   if (error instanceof HostRpcError) {
     if (error.diagnostic.code === 'JOY_AGENT_RPC_TIMEOUT') return 'JOY_AGENT_TIMEOUT';
@@ -1484,6 +1414,8 @@ function failureMessage(
   if (code === 'JOY_AGENT_PROVIDER_UNAVAILABLE') {
     return { code, message: 'The provider returned a server error. Try again later.' };
   }
+  if (code === 'JOY_AGENT_TOOL_LIMIT')
+    return { code, message: 'JOY reached the tool limit. Try a smaller request.' };
   if (code === 'JOY_AGENT_EMPTY_ANSWER')
     return { code, message: 'The model used its output room without sending an answer' };
   if (code === 'JOY_AGENT_RESPONSE_TOO_LARGE')
@@ -1542,7 +1474,7 @@ function systemInstruction(
   const stockInstruction =
     structured &&
     (allowedToolNames.includes('stock_search') || allowedToolNames.includes('stock_import'))
-      ? ' You can use stock_search to search configured stock media providers (Pexels, Pixabay, Unsplash, Coverr) and stock_import to download a chosen stockId into the Asset Library; then use validate_proposal to stage any timeline placement for user approval.'
+      ? ` For stock edits each tool call counts, even within a batch. You have ${budgetForHostTools(allowedToolNames).maxToolSteps} total calls. After overview, group needed context reads. Group independent stock_search queries early, use configured providers only, and choose multiple suitable results from one search when possible. Stop searching once you have enough. Reserve one stock_import per chosen stockId and one validate_proposal for all placements. Group downloads together, then use their returned assetIds directly without searching again. Stage timeline.insertExistingAsset operations for user approval only.`
       : '';
   // The literal operation registry call is kept here for release verification
   // and makes the provider’s visible vocabulary explicit without handing it a
@@ -1634,7 +1566,10 @@ async function run(request: JoyAgentRunRequest): Promise<void> {
   const now = createRunClock();
   const startedAtMs = now();
   const controller = new AbortController();
-  const budget = createJoyAgentRunBudgetState(DEFAULT_JOY_AGENT_RUN_BUDGET, startedAtMs);
+  const budget = createJoyAgentRunBudgetState(
+    budgetForHostTools(request.allowedToolNames),
+    startedAtMs,
+  );
   const observationAuthorization: ObservationRunAuthorization = {
     run: rpcRun,
     signal: controller.signal,
@@ -1663,13 +1598,7 @@ async function run(request: JoyAgentRunRequest): Promise<void> {
     },
     { once: true },
   );
-  active.deadlineTimer = setTimeout(
-    () => {
-      if (runs.get(request.runId) !== active) return;
-      abortForDeadline(active);
-    },
-    Math.max(1, active.budget.deadlineAtMs - active.now()),
-  );
+  armDeadline(active);
   runs.set(request.runId, active);
   emit(active, 'connecting');
   emit(active, 'thinking');
@@ -1749,6 +1678,21 @@ async function run(request: JoyAgentRunRequest): Promise<void> {
         exchange,
         async (method, args: HostRpcJson) => {
           consumeBudget(active, 'check');
+          // Only a live, validated stock call can select the longer profile.
+          // Keep the start, usage counters and private observation expiry intact.
+          if (
+            (method === 'stock_search' || method === 'stock_import') &&
+            hasStockTools(request.allowedToolNames) &&
+            active.budget.budget.maxWallTimeMs < STOCK_RUN_WALL_MS
+          ) {
+            active.budget = {
+              ...active.budget,
+              budget: { ...active.budget.budget, maxWallTimeMs: STOCK_RUN_WALL_MS },
+              deadlineAtMs: active.budget.startedAtMs + STOCK_RUN_WALL_MS,
+            };
+            clearTimeout(active.deadlineTimer);
+            armDeadline(active);
+          }
           const maxMethodDeadlineMs =
             method === 'stock_import'
               ? HOST_RPC_STOCK_IMPORT_DEADLINE_MS
@@ -1757,7 +1701,9 @@ async function run(request: JoyAgentRunRequest): Promise<void> {
                   method === 'media_contact_sheet' ||
                   method === 'qc_repair_run' ||
                   method === 'generate_media' ||
-                  method === 'stock_search'
+                  method === 'stock_search' ||
+                  (method === 'validate_proposal' &&
+                    toolCatalog.allowedToolNames.includes('stock_import'))
                 ? HOST_RPC_MAX_DEADLINE_MS
                 : HOST_RPC_DEFAULT_DEADLINE_MS;
           const boundedDeadlineMs = computeEffectiveStageDeadlineMs(
@@ -1908,7 +1854,7 @@ globalThis.addEventListener('message', (event: MessageEvent<unknown>) => {
     return;
   }
   if (message.type === 'configure') {
-    void configure(message.config).catch(() =>
+    void configure(message.config, message.restoredCapability).catch(() =>
       post({
         protocolVersion: JOY_AGENT_PROTOCOL_VERSION,
         type: 'error',

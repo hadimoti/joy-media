@@ -8,6 +8,7 @@ export function stageJoyAgentPreview(
   store: AgentPreviewStore | undefined,
   session: EditorSession,
   draft: JoyCodeCompoundDraft,
+  stock?: ReadonlyMap<string, Blob>,
 ): void {
   if (draft.baseRevision !== session.projectRevisionId) {
     // A stale stage must not leave an older preview for this run visible.
@@ -42,6 +43,12 @@ export function stageJoyAgentPreview(
 
     store?.publish({
       runId: draft.planId,
+      ...(stock?.size
+        ? {
+            stock,
+            monitorComparisonAvailable: draft.groups.some((group) => group.kind !== 'timeline'),
+          }
+        : {}),
       baseRevision: draft.baseRevision,
       ...(timelinePreview === undefined ? {} : { timeline: timelinePreview }),
       ...(documentPreview === undefined ? {} : { document: documentPreview }),

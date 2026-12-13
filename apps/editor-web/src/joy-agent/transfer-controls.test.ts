@@ -115,6 +115,34 @@ describe('AI-01-T3 TransferControlGuard & AgentRunUsageLedger (OF-034, JOY-09)',
     expect(guard.getSummary().totalRemoteBytesSent).toBe(bytesBeforeRevoke);
   });
 
+  it('preserves unknown billing and cost across ledger reload', () => {
+    const values = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        values.set(key, value);
+      },
+    };
+    const ledger = new AgentRunUsageLedger(storage);
+    ledger.recordJobDispatch({
+      runId: 'run',
+      requestId: 'request',
+      idempotencyKey: 'key',
+      connectionId: 'route',
+      routeKind: 'unknown',
+      capability: 'text',
+      modelId: 'model',
+      estimatedCostUsd: 0,
+      outcome: 'succeeded',
+    });
+    const restored = new AgentRunUsageLedger(storage).getRunSummary('run');
+    expect(restored).toMatchObject({
+      unknownJobs: 1,
+      estimatedCostUsd: null,
+      records: [{ routeKind: 'unknown', billable: null, estimatedCostUsd: null }],
+    });
+  });
+
   it('tracks idempotent per-run cost/usage with 0 billable jobs for disabled/local and 1 for retried paid request (OF-034)', () => {
     const rawStorage = new Map<string, string>();
     const storage = {

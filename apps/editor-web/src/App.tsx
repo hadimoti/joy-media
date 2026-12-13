@@ -904,7 +904,7 @@ import {
 } from './export-missing-media.js';
 import { MissingExportDialog } from './MissingExportDialog.js';
 import { createDesktopGenerationHost } from './joy-agent/desktop-generation-host.js';
-import { createDesktopStockHost } from './joy-agent/desktop-stock-host.js';
+import { createDesktopStockHost, type VerifiedStockAsset } from './joy-agent/desktop-stock-host.js';
 
 const originalAssetCachePromise = openOpfsOriginalAssetCache();
 // One missing-media host per editor session, so the panel's list and operations share state.
@@ -11255,9 +11255,11 @@ function EditorWorkspace({
         : undefined;
     const desktopStockHost =
       api.id === 'agent' && isDesktopHost() && hasDesktopStockBridge()
-        ? createDesktopStockHost({
-            onLibraryChanged: notifyAssetLibraryChanged,
-          })
+        ? (assets: Map<string, VerifiedStockAsset>) =>
+            createDesktopStockHost({
+              onLibraryChanged: notifyAssetLibraryChanged,
+              placement: { controller: libraryPlacementController, assets },
+            })
         : undefined;
     const previewVisualProject =
       agentPreviewState.document?.baseRevision === context.session.projectRevisionId
@@ -13592,7 +13594,7 @@ function EditorWorkspace({
                 generationAdapter: desktopGenerationHost.adapter,
                 generatedMedia: desktopGenerationHost.generatedMedia,
               })}
-          {...(desktopStockHost === undefined ? {} : { stockAdapter: desktopStockHost })}
+          {...(desktopStockHost === undefined ? {} : { createStockAdapter: desktopStockHost })}
           resolveAudioAssetUrl={resolveAudioAssetUrl}
           agentPresenceStore={appAgentPresenceStore}
           agentPreviewStore={appAgentPreviewStore}

@@ -17,9 +17,7 @@ export function folderProfile(sqlitePath?: string): { catalogPath: string } {
   return { catalogPath: resolve(sqlitePath ?? getDefaultSqlitePath({ provision: false })) };
 }
 
-export function listFolderLocations(
-  catalogPath: string,
-): Array<{ projectId: string; root: string }> {
+export function listFolderLocations(catalogPath: string): ProjectFolderCatalogRecord[] {
   if (!existsSync(catalogPath)) return [];
   try {
     const db = new DatabaseSync(catalogPath, { readOnly: true, timeout: 5000 });

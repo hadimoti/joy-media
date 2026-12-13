@@ -32,6 +32,7 @@ import {
   materializeProjectFolderAsset,
   readSavedProjectLifecycle,
   readSavedProjectLifecycleFromDatabase,
+  readBoundProjectFolderWalSnapshot,
   withProjectFolderOperation,
   createFolderProject,
   selectProjectFoldersDirectory,
@@ -71,6 +72,7 @@ import {
   openLocatedFolder,
   openSelectedFolder,
 } from '../utils/project-folder-route.js';
+import { selectFolderSnapshot } from '../utils/folder-project-snapshot.js';
 import {
   c,
   logError,
@@ -236,6 +238,7 @@ export async function handleProjectCommand(args: string[], flags: CliFlags): Pro
     if (
       flags.projectFolder !== undefined &&
       sub !== 'open' &&
+      sub !== 'export' &&
       sub !== 'show' &&
       sub !== 'inspect' &&
       sub !== 'duplicate' &&
@@ -248,7 +251,7 @@ export async function handleProjectCommand(args: string[], flags: CliFlags): Pro
       !(sub === 'interchange' && interchangeExports.has(args[1] ?? ''))
     )
       throw usageFailure(
-        '--project-folder is only valid for project open, show, inspect, duplicate, status, trash, restore, migrate-rollback, archive-pack, package pack or saved interchange export.',
+        '--project-folder is only valid for project open, export, show, inspect, duplicate, status, trash, restore, migrate-rollback, archive-pack, package pack or saved interchange export.',
       );
     // Until these operations use the folder binding, never operate on a legacy
     // project that happens to share a registered folder project ID.
@@ -257,9 +260,7 @@ export async function handleProjectCommand(args: string[], flags: CliFlags): Pro
         ? args[1] === 'pack' || folderImport
           ? undefined
           : flags.project
-        : sub === 'export'
-          ? (args[1] ?? flags.project)
-          : undefined;
+        : undefined;
     if (
       folderTarget &&
       locateFolderProject(folderProfile(flags.sqlitePath).catalogPath, folderTarget)
@@ -282,7 +283,7 @@ export async function handleProjectCommand(args: string[], flags: CliFlags): Pro
           sub === 'inspect' || flags.withCapabilities === true,
         );
       case 'export':
-        return runExport(args, flags, json);
+        return await runExport(args, flags, json);
       case 'package':
         return await runPackage(args, flags, json);
       case 'archive-pack':
@@ -2606,21 +2607,38 @@ async function runList(flags: CliFlags, json: boolean): Promise<number> {
   }> = [...legacy];
   const catalogPath = folderProfile(flags.sqlitePath).catalogPath;
   for (const location of listFolderLocations(catalogPath)) {
+    const index = projects.findIndex((project) => project.id === location.projectId);
+    if (index >= 0) projects.splice(index, 1);
     let folder;
     try {
-      folder = await openLocatedFolder(catalogPath, location.projectId, 'read-only');
-      if (!folder) throw new Error('Folder locator was removed');
-      const result = await withProjectFolderOperation(folder, location.projectId, false, (db) =>
-        readSavedProjectLifecycleFromDatabase(db, location.projectId),
-      );
+      const readLifecycle = (db: DatabaseSync) =>
+        readSavedProjectLifecycleFromDatabase(db, location.projectId);
+      let result;
+      try {
+        folder = await openLocatedFolder(catalogPath, location.projectId, 'read-only');
+        if (!folder) throw new Error('Folder locator was removed');
+        result = await withProjectFolderOperation(folder, location.projectId, false, readLifecycle);
+      } catch (error) {
+        if (
+          !(error instanceof CommandFailure) ||
+          error.code !== 'PROJECT_FOLDER_BUSY' ||
+          location.binding === undefined
+        )
+          throw error;
+        result = readBoundProjectFolderWalSnapshot(
+          location.root,
+          location.projectId,
+          location.binding,
+          readLifecycle,
+        );
+      }
       if (!result.ok || result.value.kind !== 'found')
         throw new Error('Folder project cannot be read');
       const { head, state } = result.value;
       const visual = head.bundle.visual;
-      const root = visual.compositions[visual.rootCompositionId];
+      const timeline = head.bundle.timeline;
+      const root = timeline.compositions[timeline.rootCompositionId];
       const tracks = root?.tracks ?? [];
-      const index = projects.findIndex((project) => project.id === location.projectId);
-      if (index >= 0) projects.splice(index, 1);
       projects.push({
         id: location.projectId,
         title: visual.title,
@@ -2629,8 +2647,8 @@ async function runList(flags: CliFlags, json: boolean): Promise<number> {
         clipCount: tracks.reduce((count, track) => count + track.clips.length, 0),
         durationSeconds: Math.round((root?.durationUs ?? 0) / 1_000_000),
         updatedAt: visual.updatedAt,
-        path: folder.root,
-        status: state,
+        path: folder?.root ?? location.root,
+        status: state === 'active' ? (folder ? 'ready' : 'open') : state,
       });
     } catch {
       projects.push({
@@ -3190,26 +3208,13 @@ async function runShow(
   });
   const tracks = (root?.tracks ?? []).map(summarizeTrack);
   if (canonicalTimeline !== undefined) {
-    type SummaryClip = NonNullable<typeof root>['tracks'][number]['clips'][number];
-    const mirrorKey = (compositionId: string, trackId: string, clip: SummaryClip): string =>
-      JSON.stringify([
-        compositionId,
-        trackId,
-        clip.id,
-        clip.kind,
-        clip.kind === 'video'
-          ? clip.assetId
-          : clip.kind === 'composition'
-            ? clip.compositionId
-            : clip.captionDocumentId,
-      ]);
     const editableMirrors = new Map<string, number>();
     // Consume only matching editable occurrences. Distinct visual-only clips
     // never suppress one another, even when their IDs happen to coincide.
     if (root !== undefined) {
       for (const track of root.tracks) {
         for (const clip of track.clips) {
-          const key = mirrorKey(root.id, track.id, clip);
+          const key = clipMirrorKey(root.id, track.id, clip);
           editableMirrors.set(key, (editableMirrors.get(key) ?? 0) + 1);
         }
       }
@@ -3219,7 +3224,7 @@ async function runShow(
       const summary = summarizeTrack(visualTrack);
       const extraClips = summary.clips.filter((_, index) => {
         const clip = visualTrack.clips[index]!;
-        const key = mirrorKey(visualRoot!.id, visualTrack.id, clip);
+        const key = clipMirrorKey(visualRoot!.id, visualTrack.id, clip);
         const remaining = editableMirrors.get(key) ?? 0;
         if (remaining === 0) return true;
         editableMirrors.set(key, remaining - 1);
@@ -3344,13 +3349,124 @@ async function runShow(
   return 0;
 }
 
-function runExport(args: string[], flags: CliFlags, json: boolean): number {
-  const id = projectArgument(
-    args,
-    flags,
-    'Usage: joy-media project export <projectId> [--output <file.json>]',
-  );
-  const res = loadProject(id, flags.sqlitePath);
+function clipMirrorKey(compositionId: string, trackId: string, clip: TrackV1['clips'][number]) {
+  return JSON.stringify([
+    compositionId,
+    trackId,
+    clip.id,
+    clip.kind,
+    clip.kind === 'video'
+      ? clip.assetId
+      : clip.kind === 'composition'
+        ? clip.compositionId
+        : clip.captionDocumentId,
+  ]);
+}
+
+/** Include native timeline placements in the JSON document consumed by legacy readers. */
+function folderJsonExportSource(bundle: ProjectDocumentBundle): JoyProjectV1 {
+  const { visual, timeline } = bundle;
+  const compositions = { ...visual.compositions };
+  // Legacy clip-object bindings use project-wide IDs.
+  const reservedClipIds = new Set(visual.universalTimeline?.items.map((item) => item.id));
+  for (const document of [visual, timeline]) {
+    for (const composition of Object.values(document.compositions)) {
+      for (const track of composition.tracks) {
+        for (const clip of track.clips) reservedClipIds.add(clip.id);
+      }
+    }
+  }
+  for (const [id, native] of Object.entries(timeline.compositions)) {
+    const composition = compositions[id];
+    if (!composition) continue;
+    const nativeTrackIds = new Set(native.tracks.map((track) => track.id));
+    const visualKeysById = new Map(
+      composition.tracks.flatMap((track) =>
+        track.clips.map((clip) => [clip.id, clipMirrorKey(id, track.id, clip)] as const),
+      ),
+    );
+    const nativeMirrors = new Set<string>();
+    const nativeTracks = native.tracks.map((track) => ({
+      ...track,
+      clips: track.clips.map((clip) => {
+        const visualKey = visualKeysById.get(clip.id);
+        if (visualKey === undefined) return clip;
+        if (clipMirrorKey(id, track.id, clip) === visualKey) {
+          nativeMirrors.add(visualKey);
+          return clip;
+        }
+        // Preserve visual IDs so existing object bindings and timeline references stay valid.
+        const base = clip.id + ':native';
+        let candidate = base;
+        for (let suffix = 2; reservedClipIds.has(candidate); suffix++) {
+          candidate = base + ':' + suffix;
+        }
+        reservedClipIds.add(candidate);
+        return { ...clip, id: candidate };
+      }),
+    }));
+    compositions[id] = {
+      ...composition,
+      durationUs: Math.max(composition.durationUs, native.durationUs),
+      tracks: [
+        ...nativeTracks.map((track): TrackV1 => {
+          const previous = composition.tracks.find((candidate) => candidate.id === track.id);
+          return {
+            ...previous,
+            ...track,
+            kind: previous?.kind ?? (track.family === 'audio' ? 'audio' : 'video'),
+            name: track.name ?? previous?.name ?? track.id,
+            locked: track.locked ?? previous?.locked ?? false,
+            clips: [
+              ...track.clips,
+              ...(previous?.clips.filter(
+                (clip) => !nativeMirrors.has(clipMirrorKey(id, track.id, clip)),
+              ) ?? []),
+            ],
+          };
+        }),
+        ...composition.tracks
+          .filter((track) => !nativeTrackIds.has(track.id))
+          .map((track) => ({
+            ...track,
+            clips: track.clips.filter(
+              (clip) => !nativeMirrors.has(clipMirrorKey(id, track.id, clip)),
+            ),
+          })),
+      ],
+    };
+  }
+  // Older saves can have placements beyond both nominal durations. Use the
+  // merged clips so stale duplicate placements do not extend the export.
+  for (const [id, composition] of Object.entries(compositions)) {
+    let durationUs = composition.durationUs;
+    for (const track of composition.tracks) {
+      for (const clip of track.clips) {
+        durationUs = Math.max(durationUs, clip.startUs + clip.durationUs);
+      }
+    }
+    if (durationUs !== composition.durationUs) compositions[id] = { ...composition, durationUs };
+  }
+  return { ...visual, compositions };
+}
+
+async function runExport(args: string[], flags: CliFlags, json: boolean): Promise<number> {
+  const id =
+    flags.projectFolder !== undefined && args.length === 1 && flags.project === undefined
+      ? undefined
+      : projectArgument(
+          args,
+          flags,
+          'Usage: joy-media project export [projectId|folder.joyproj] [--project-folder <directory>] [--output <file.json>]',
+        );
+  const folder = await selectFolderSnapshot(id, flags.projectFolder, flags.sqlitePath);
+  const res = folder
+    ? {
+        source: 'folder' as const,
+        project: folderJsonExportSource(folder.head.bundle),
+        revision: folder.head.revision,
+      }
+    : loadProject(id!, flags.sqlitePath);
   // `--out` is the render flag; agents mix the two up, so accept it here too.
   const outPath = flags.output ?? flags.out ?? `${res.project.id}.json`;
   const exported = {
@@ -3362,10 +3478,12 @@ function runExport(args: string[], flags: CliFlags, json: boolean): number {
     title: res.project.title,
     revision: res.revision,
     source: res.project,
+    ...(folder ? { timeline: folder.head.bundle.timeline } : {}),
   };
 
   try {
-    withExclusiveLock(outPath, (lockedPath) =>
+    const destination = folder ? await otiozOutsideProject(folder.path, outPath) : outPath;
+    withExclusiveLock(destination, (lockedPath) =>
       writeFileAtomic(lockedPath, JSON.stringify(exported, null, 2), () => {
         if (res.source === 'file' && sameProjectFilePath(res.resolvedPath, lockedPath)) {
           assertProjectFileUnchanged(res, lockedPath);

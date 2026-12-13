@@ -1,3 +1,4 @@
+import { qualifiedTestRoot } from '../../../../tooling/qa/qualified-test-root.mjs';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -193,7 +194,9 @@ it('keeps ordinary plain OTIO preview behavior', async () => {
 });
 
 const qualifiedFixture =
-  'C:/jgp/v114-overnight-20261205/xchg01-otioz-native-final-20261206/saved-native-bundle.otioz';
+  process.env.JOY_MEDIA_TEST_FIXTURE_ROOT === undefined
+    ? 'C:/jgp/v114-overnight-20261205/xchg01-otioz-native-final-20261206/saved-native-bundle.otioz'
+    : join(qualifiedTestRoot(), 'inputs', 'saved-native-bundle.otioz');
 it.skipIf(!existsSync(qualifiedFixture))(
   'reads the previously qualified saved-project bundle and reports CLI preview only',
   async () => {
