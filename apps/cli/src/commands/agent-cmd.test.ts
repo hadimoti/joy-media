@@ -1349,7 +1349,7 @@ describe('KIT-01-T3 real joy-media mcp stdio child process', () => {
         id: 3,
         result: {
           protocolVersion: '2025-03-26',
-          serverInfo: { name: 'joy-media', version: '1.1.4' },
+          serverInfo: { name: 'joy-media', version: '1.1.5' },
         },
       });
       clientA.send({ jsonrpc: '2.0', method: 'notifications/initialized' });
@@ -1368,7 +1368,7 @@ describe('KIT-01-T3 real joy-media mcp stdio child process', () => {
         id: 100,
         result: {
           protocolVersion: '2024-11-05',
-          serverInfo: { name: 'joy-media', version: '1.1.4' },
+          serverInfo: { name: 'joy-media', version: '1.1.5' },
         },
       });
       clientB.send({ jsonrpc: '2.0', method: 'notifications/initialized' });
