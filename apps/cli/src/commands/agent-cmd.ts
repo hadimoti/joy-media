@@ -1035,8 +1035,7 @@ function tryResolve(
 }
 
 type AgentConfigurationDisplay =
-  | { settings: ReturnType<typeof resolveAgentConfigurationMetadata> }
-  | { problem: string };
+  { settings: ReturnType<typeof resolveAgentConfigurationMetadata> } | { problem: string };
 
 function effectiveJson(resolved: AgentConfigurationDisplay): unknown {
   if ('problem' in resolved) return null;

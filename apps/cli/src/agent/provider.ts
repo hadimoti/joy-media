@@ -363,7 +363,12 @@ function resolveProfile(options: ResolveProviderOptions = {}): ResolvedProfile {
 
 function selectAgentRoute(options: ResolveProviderOptions) {
   const cliConfig = loadCliConfig();
-  if (options.slot === undefined && options.provider === undefined && options.baseUrl === undefined && cliConfig.activeProvider === undefined) {
+  if (
+    options.slot === undefined &&
+    options.provider === undefined &&
+    options.baseUrl === undefined &&
+    cliConfig.activeProvider === undefined
+  ) {
     const workhorse = loadAgentSlot('workhorse');
     if (isAgentSlotConfigured(workhorse)) options = { ...options, slot: 'workhorse' };
   }

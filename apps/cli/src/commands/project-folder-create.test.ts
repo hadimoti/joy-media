@@ -65,9 +65,7 @@ it.each([
 ] as const)(
   'retains the recovery key after a committed create loses its %s response',
   async (format, outputFlags) => {
-    const root = mkdtempSync(
-      join(qualifiedTestRoot(), 'joy-cli-create-outcome-'),
-    );
+    const root = mkdtempSync(join(qualifiedTestRoot(), 'joy-cli-create-outcome-'));
     fixtures.push(root);
     // Keep any runtime default paths inside this synthetic fixture as well as
     // passing explicit database and project roots to the create command.

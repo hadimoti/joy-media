@@ -7,9 +7,7 @@ import * as persistence from '@joy-media/project-persistence/desktop';
 import { runCli } from '../cli.js';
 
 function fixture(): string {
-  return mkdtempSync(
-    join(qualifiedTestRoot(), 'joy-create-recovery-'),
-  );
+  return mkdtempSync(join(qualifiedTestRoot(), 'joy-create-recovery-'));
 }
 
 async function invoke(args: string[]) {

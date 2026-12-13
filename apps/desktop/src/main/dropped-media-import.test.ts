@@ -1423,9 +1423,7 @@ describe.skipIf(process.platform !== 'win32')('dropped media import', () => {
 
   it('retains a row reused unchanged by another library writer after the add lock is released', async () => {
     // This creates only synthetic fixture data in a uniquely named local directory.
-    const fixture = await mkdtemp(
-      path.join(qualifiedTestRoot(), 'joy-port04-synthetic-'),
-    );
+    const fixture = await mkdtemp(path.join(qualifiedTestRoot(), 'joy-port04-synthetic-'));
     const directory = path.join(fixture, 'library');
     const original = path.join(fixture, 'original.mp4');
     const bytes = Buffer.from([4, 5, 6]);
