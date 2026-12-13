@@ -25,12 +25,7 @@ const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest(
 const unavailable = { kind: 'unavailable' };
 
 it('authorizes saved originals only and revokes bounded streams on revision change or close', async () => {
-  const root = await mkdtemp(
-    join(
-      await realpath(qualifiedTestRoot()),
-      'joy-saved-original-test-',
-    ),
-  );
+  const root = await mkdtemp(join(await realpath(qualifiedTestRoot()), 'joy-saved-original-test-'));
   const catalogPath = join(root, 'catalog.sqlite3'),
     projectsRoot = join(root, 'projects');
   const scratch = join(root, 'scratch');

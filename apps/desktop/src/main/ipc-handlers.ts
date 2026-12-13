@@ -1287,15 +1287,24 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
       }
       const { searchId, cursor, ...filters } = rec;
       const req = asStockSearchPayload(filters);
-      if (req === undefined || req.page !== undefined || !isStockSearchToken(searchId) ||
-          (cursor !== undefined && !isStockSearchToken(cursor))) {
+      if (
+        req === undefined ||
+        req.page !== undefined ||
+        !isStockSearchToken(searchId) ||
+        (cursor !== undefined && !isStockSearchToken(cursor))
+      ) {
         return { ok: false, error: 'Invalid stock search request.' };
       }
       try {
         const res = await stockSearchPager.search(owner, {
-          ...req, searchId, ...(cursor === undefined ? {} : { cursor }),
+          ...req,
+          searchId,
+          ...(cursor === undefined ? {} : { cursor }),
         });
-        return { ok: true, data: { ...res, items: res.items.map((item) => toPublicStockAssetItem(item)) } };
+        return {
+          ok: true,
+          data: { ...res, items: res.items.map((item) => toPublicStockAssetItem(item)) },
+        };
       } catch (error) {
         return { ok: false, error: toSafeStockErrorMessage(error, 'Stock media search failed.') };
       }
@@ -2078,13 +2087,22 @@ async function workhorseCapability(
       !isBound(profile, (id) => store.secretVersion(id)) ||
       normalizeBaseUrl(profile.baseUrl) !== normalizeBaseUrl(baseUrl) ||
       findRegistryRegion(profile.provider, profile.baseUrl) === undefined
-    ) return undefined;
+    )
+      return undefined;
     // Account replacement allocates a fresh handle; routine token refresh retains it.
-    return createHash('sha256').update(JSON.stringify([
-      JOY_CONNECTION_PROBE_CONTRACT_VERSION,
-      profile.id, profile.provider, profile.secretHandleId, profile.updatedAt,
-      normalizeBaseUrl(profile.baseUrl), modelId,
-    ])).digest('hex');
+    return createHash('sha256')
+      .update(
+        JSON.stringify([
+          JOY_CONNECTION_PROBE_CONTRACT_VERSION,
+          profile.id,
+          profile.provider,
+          profile.secretHandleId,
+          profile.updatedAt,
+          normalizeBaseUrl(profile.baseUrl),
+          modelId,
+        ]),
+      )
+      .digest('hex');
   };
   const currentBinding = boundWorkhorse();
   if (currentBinding === undefined) return { ok: true, data: null };
@@ -2304,8 +2322,7 @@ function asStockTestKeyPayload(
 }
 
 function isStockSearchToken(value: unknown): value is string {
-  return typeof value === 'string' &&
-    /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
+  return typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
 }
 
 function asStockSearchPayload(value: unknown):

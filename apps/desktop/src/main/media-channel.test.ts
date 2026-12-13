@@ -3302,7 +3302,8 @@ describe('desktop.media channels', () => {
     const target = join(dir, 'chosen-name.mp4');
     writeFileSync(source, bytes);
     const sha256 = createHash('sha256').update(bytes).digest('hex');
-    const chooseExportDestination = vi.fn<() => Promise<string | undefined>>()
+    const chooseExportDestination = vi
+      .fn<() => Promise<string | undefined>>()
       .mockResolvedValueOnce(undefined)
       .mockResolvedValue(target);
     const { db, handlers } = setup(undefined, undefined, { chooseExportDestination });
@@ -3320,7 +3321,10 @@ describe('desktop.media channels', () => {
       expect(await save(request)).toEqual({ ok: true, data: { kind: 'saved' } });
       expect(chooseExportDestination).toHaveBeenLastCalledWith('suggested.mp4');
       expect(readFileSync(target)).toEqual(bytes);
-      expect(await save(request)).toMatchObject({ ok: false, error: expect.stringContaining('already exists') });
+      expect(await save(request)).toMatchObject({
+        ok: false,
+        error: expect.stringContaining('already exists'),
+      });
       expect(readFileSync(target)).toEqual(bytes);
       expect(readdirSync(dir).sort()).toEqual(['chosen-name.mp4', 'source.mp4']);
       const damaged = join(dir, 'damaged.mp4');
@@ -3337,7 +3341,9 @@ describe('desktop.media channels', () => {
 
   it('requires the trusted render receipt even when saving a matching cached MP4', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'joy-native-cached-export-'));
-    const bytes = readFileSync(new URL('../../../../packages/test-fixtures/media/video.mp4', import.meta.url));
+    const bytes = readFileSync(
+      new URL('../../../../packages/test-fixtures/media/video.mp4', import.meta.url),
+    );
     const sha256 = createHash('sha256').update(bytes).digest('hex');
     const target = join(dir, 'cached.mp4');
     const cacheAssetId = 'export-cache-11111111-2222-4333-a444-555555555555';
@@ -3347,30 +3353,45 @@ describe('desktop.media channels', () => {
       const save = handlers['desktop.media.render.save-verified'];
       const request = { jobId: 'cached-render', cacheAssetId, filename: 'suggested.mp4', sha256 };
       expect(chooseExportDestination).not.toHaveBeenCalled();
-      expect(await handlers['desktop.media.asset.register']({
-        id: cacheAssetId,
-        kind: 'video',
-        displayName: 'Verified export cache.mp4.stage',
-        internal: true,
-        sha256,
-        bytes: bytes.length,
-        descriptor: { mimeType: 'video/mp4' },
-      })).toMatchObject({ ok: true });
-      expect(await handlers['desktop.media.asset.upload-original']({ assetId: cacheAssetId, bytes }))
-        .toMatchObject({ ok: true });
-      expect(await save(request)).toMatchObject({ ok: false, error: expect.stringContaining('receipt') });
+      expect(
+        await handlers['desktop.media.asset.register']({
+          id: cacheAssetId,
+          kind: 'video',
+          displayName: 'Verified export cache.mp4.stage',
+          internal: true,
+          sha256,
+          bytes: bytes.length,
+          descriptor: { mimeType: 'video/mp4' },
+        }),
+      ).toMatchObject({ ok: true });
+      expect(
+        await handlers['desktop.media.asset.upload-original']({ assetId: cacheAssetId, bytes }),
+      ).toMatchObject({ ok: true });
+      expect(await save(request)).toMatchObject({
+        ok: false,
+        error: expect.stringContaining('receipt'),
+      });
       expect(chooseExportDestination).not.toHaveBeenCalled();
-      const job = finishedDerivativeJob(request.jobId, join(dir, 'missing-derivative.mp4'), bytes.length, sha256);
+      const job = finishedDerivativeJob(
+        request.jobId,
+        join(dir, 'missing-derivative.mp4'),
+        bytes.length,
+        sha256,
+      );
       db.jobDispatch.insert(job);
       db.jobDispatch.save({ ...job, derivative: { ...job.derivative!, sha256: 'a'.repeat(64) } });
-      expect(await save({ ...request, sha256: 'a'.repeat(64) })).toMatchObject({ ok: false, error: expect.stringContaining('does not match') });
+      expect(await save({ ...request, sha256: 'a'.repeat(64) })).toMatchObject({
+        ok: false,
+        error: expect.stringContaining('does not match'),
+      });
       expect(chooseExportDestination).not.toHaveBeenCalled();
       db.jobDispatch.save(job);
       expect(await save(request)).toEqual({ ok: true, data: { kind: 'saved' } });
       const stored = db.localAssets.get(cacheAssetId)?.storedPath;
       expect(stored).toBeDefined();
-      expect(await handlers['desktop.media.asset.remove-internal']({ assetId: cacheAssetId }))
-        .toEqual({ ok: true, data: { removed: true } });
+      expect(
+        await handlers['desktop.media.asset.remove-internal']({ assetId: cacheAssetId }),
+      ).toEqual({ ok: true, data: { removed: true } });
       expect(db.localAssets.get(cacheAssetId)).toBeUndefined();
       expect(existsSync(stored!)).toBe(false);
       expect(readFileSync(target)).toEqual(bytes);

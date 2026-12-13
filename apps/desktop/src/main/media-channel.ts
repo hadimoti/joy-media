@@ -1082,7 +1082,9 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
         if (!deps.originals.rollbackCommittedOriginalUpload)
           throw new Error('Temporary cleanup unavailable');
         await deps.originals.abortOriginalUpload(assetId);
-        await deps.originals.rollbackCommittedOriginalUpload(assetId, { retireAssetRegistration: true });
+        await deps.originals.rollbackCommittedOriginalUpload(assetId, {
+          retireAssetRegistration: true,
+        });
         stagedExportCaches.delete(assetId);
         return { ok: true, data: { removed: true } };
       } catch {
@@ -3313,7 +3315,8 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
       )
         return { ok: false, error: 'Invalid verified export request.' };
       const job = deps.orchestrator.get(jobId);
-      const receipt = job?.jobType === 'render.export' && job.status === 'done' ? job.derivative : undefined;
+      const receipt =
+        job?.jobType === 'render.export' && job.status === 'done' ? job.derivative : undefined;
       if (
         !receipt ||
         receipt.mimeType !== 'video/mp4' ||
@@ -3322,7 +3325,10 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
         receipt.bytes < 1 ||
         receipt.bytes > MAX_LOCAL_ORIGINAL_BYTES
       )
-        return { ok: false, error: 'The verified render receipt is unavailable. Render the MP4 again.' };
+        return {
+          ok: false,
+          error: 'The verified render receipt is unavailable. Render the MP4 again.',
+        };
       if (
         cacheSource !== undefined &&
         (cacheSource.internal !== true ||
