@@ -1,3 +1,4 @@
+import { CopyChatGptLink } from './CopyChatGptLink.js';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { AgentExecutionMode, ToolCapability } from '@joy-media/agent-tools';
 import { ALL_TOOL_CAPABILITIES } from '@joy-media/agent-tools';
@@ -361,6 +362,7 @@ export function JoyAgentSettingsDialog({
   const [connectionName, setConnectionName] = useState('');
   const [customDisclosure, setCustomDisclosure] = useState(false);
   const [working, setWorking] = useState(false);
+  const [signingInId, setSigningInId] = useState<string>();
   const [profileActionId, setProfileActionId] = useState<string | undefined>();
   const [connectionStatus, setConnectionStatus] = useState(status);
   const [connectionNotice, setConnectionNotice] = useState<AgentSettingsNotice | undefined>();
@@ -974,6 +976,7 @@ export function JoyAgentSettingsDialog({
   const reauthorizeChatGptProfile = async (profile: DesktopProviderProfileState) => {
     if (!isDesktopHost() || profile.provider !== 'chatgpt' || profileActionId !== undefined) return;
     setProfileActionId(profile.id);
+    setSigningInId(profile.id);
     setConnectionNotice(undefined);
     try {
       await signInDesktopProviderProfile({ provider: 'chatgpt', id: profile.id });
@@ -986,6 +989,7 @@ export function JoyAgentSettingsDialog({
       setConnectionNotice({ kind: 'error', message });
       onNotice?.(message, 'error');
     } finally {
+      setSigningInId(undefined);
       setProfileActionId(undefined);
     }
   };
@@ -1321,6 +1325,7 @@ export function JoyAgentSettingsDialog({
                                             ? SETTINGS_MODELS.working
                                             : SETTINGS_MODELS.signInAgain}
                                         </button>
+                                        {signingInId === prof.id && <CopyChatGptLink />}
                                         <button
                                           type="button"
                                           className="button-danger button-sm"

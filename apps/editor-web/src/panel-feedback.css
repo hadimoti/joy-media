@@ -1,0 +1,145 @@
+/* Compact operational notices share the panel palette. Passive hints and routine
+   progress keep the shell's quiet presentation. */
+.joy-panel-note,
+.joy-code-session-notice {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.joy-panel-note[data-tone='error'],
+.inspector-error[role='alert'],
+.inspector-speed-error[role='alert'],
+.model-drawer-discovery-error,
+.joy-code-billing-notice,
+.joy-code-session-notice,
+.monitor-font-unavailable {
+  --notice-border: var(--joy-danger);
+  box-sizing: border-box;
+  min-inline-size: 0;
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid color-mix(in srgb, var(--notice-border) 52%, var(--joy-border));
+  border-radius: var(--radius-sm);
+  background: var(--joy-bg-inset);
+  color: var(--joy-text);
+  font-size: var(--joy-type-xs);
+  line-height: 1.45;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.joy-panel-note[data-tone='error'],
+.joy-code-session-notice,
+.model-drawer-discovery-error {
+  max-block-size: 8em;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+
+.joy-code-session-notice {
+  --notice-border: var(--joy-border-strong);
+}
+
+.joy-code-billing-notice,
+.monitor-font-unavailable {
+  --notice-border: var(--joy-warning);
+}
+
+.joy-code-billing-notice {
+  flex-basis: 100%;
+}
+
+.joy-code-billing-notice > button {
+  min-block-size: var(--control-sm);
+  padding-inline: var(--space-2);
+  border: 1px solid var(--joy-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--joy-bg-control);
+  color: var(--joy-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.joy-code-billing-notice > button:hover {
+  background: var(--joy-bg-hover);
+}
+
+.joy-code-session-rename form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--joy-bg-inset);
+  color: var(--joy-text);
+  font-size: var(--joy-type-sm);
+}
+
+.joy-code-session-rename .app-dialog-actions,
+.model-drawer-discovery,
+.is-disabled-legacy .model-drawer-provider-info {
+  flex-wrap: wrap;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.model-drawer-discovery {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.model-drawer-discovery-success {
+  color: var(--joy-ok);
+  font-size: var(--joy-type-xs);
+  font-weight: 600;
+}
+
+.model-drawer-legacy-status {
+  color: var(--joy-warning);
+  font-size: var(--joy-type-xs);
+}
+
+.app-dialog.settings-load-failure {
+  max-block-size: calc(100dvh - 48px);
+  overflow: auto;
+}
+
+/* The font gate replaces the picture. Keep the offline action in the same
+   scrollable layer, including when the monitor is shorter than both notices. */
+.monitor-feedback {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: safe center;
+  gap: var(--space-2);
+  overflow: auto;
+  padding: var(--space-3);
+  background: var(--joy-bg-deep);
+}
+
+.monitor-feedback > * {
+  flex: none;
+}
+
+.monitor-font-unavailable {
+  max-inline-size: min(100%, 42ch);
+}
+
+.monitor-feedback .monitor-media-offline {
+  position: static;
+  flex-wrap: wrap;
+  box-sizing: border-box;
+  max-width: 100%;
+  background: var(--joy-bg-raised);
+}
+
+.monitor-feedback .monitor-media-offline button {
+  max-inline-size: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

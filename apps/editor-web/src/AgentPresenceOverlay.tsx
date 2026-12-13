@@ -44,6 +44,7 @@ interface OverlayRenderState {
   readonly phase: FlightMotionPhase;
   readonly surface: JoyAgentRunTargetSurface | undefined;
   readonly position: Point2D | undefined;
+  readonly trailEnd?: Point2D;
   readonly wiggle: WiggleTransform;
 }
 
@@ -195,6 +196,7 @@ export function AgentPresenceOverlay({
           phase: 'flying',
           surface: cur.surface,
           position: point,
+          trailEnd: interpolatePoint(cur.fromPoint, cur.targetPoint, Math.max(0, progress - 0.18)),
           wiggle: ZERO_WIGGLE_TRANSFORM,
         });
         if (typeof requestAnimationFrame === 'function') {
@@ -251,6 +253,7 @@ export function AgentPresenceOverlay({
           phase: 'returning',
           surface: 'composer',
           position: point,
+          trailEnd: interpolatePoint(cur.fromPoint, cur.targetPoint, Math.max(0, progress - 0.18)),
           wiggle: ZERO_WIGGLE_TRANSFORM,
         });
         if (typeof requestAnimationFrame === 'function') {
@@ -563,6 +566,9 @@ export function AgentPresenceOverlay({
   const x = pos ? pos.x + renderState.wiggle.dx : undefined;
   const y = pos ? pos.y + renderState.wiggle.dy : undefined;
 
+  const tail = renderState.trailEnd;
+  const trail = pos && tail ? { dx: tail.x - pos.x, dy: tail.y - pos.y } : undefined;
+
   const badgeStyle: CSSProperties | undefined =
     x !== undefined && y !== undefined
       ? {
@@ -591,6 +597,18 @@ export function AgentPresenceOverlay({
       data-presence-y={y === undefined ? undefined : String(Math.round(y))}
       style={{ pointerEvents: 'none' }}
     >
+      {pos && trail && !reducedMotion && (
+        <span
+          className="joy-presence-trail"
+          aria-hidden="true"
+          style={{
+            left: pos.x,
+            top: pos.y,
+            width: Math.min(144, Math.hypot(trail.dx, trail.dy)),
+            transform: `translateY(-50%) rotate(${Math.atan2(trail.dy, trail.dx)}rad)`,
+          }}
+        />
+      )}
       {renderState.mode === 'reduced-stationary' ? (
         <div
           className="joy-presence-stationary-badge"

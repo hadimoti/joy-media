@@ -642,10 +642,14 @@ export function AssetLibrarySettingsDialog({
                               }));
                             }}
                             placeholder={
-                              provider.configured ? 'Replace API key…' : 'Enter API key…'
+                              provider.id === 'unsplash'
+                                ? `${provider.configured ? 'Replace' : 'Enter'} Access Key (Client-ID)…`
+                                : provider.configured
+                                  ? 'Replace API key…'
+                                  : 'Enter API key…'
                             }
                             autoComplete="off"
-                            aria-label={`${provider.label} API key`}
+                            aria-label={`${provider.label} ${provider.id === 'unsplash' ? 'Access Key (Client-ID)' : 'API key'}`}
                             disabled={busy || !stockBridgeReady}
                           />
                           <button

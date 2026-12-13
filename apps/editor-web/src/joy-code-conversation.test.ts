@@ -24,6 +24,22 @@ function memoryStorage(initial: Record<string, string> = {}) {
 }
 
 describe('Joy Code project conversation', () => {
+  it('restores a bounded receipt part through browser conversation storage', () => {
+    const storage = memoryStorage();
+    const conversation = addJoyCodeConversationMessage(
+      createJoyCodeConversation('session-a', '2026-09-05T10:00:00.000Z'),
+      {
+        id: 'receipt-message',
+        role: 'assistant',
+        body: 'Approved and applied.',
+        createdAt: '2026-09-05T10:01:00.000Z',
+        parts: [{ kind: 'edit-receipt', version: 1, changes: ['scene', 'timeline'] }],
+      },
+    );
+    saveJoyCodeConversation(storage, 'project-a', conversation);
+    expect(loadJoyCodeConversation(storage, 'project-a')).toEqual(conversation);
+  });
+
   it('creates and persists one conversation for a project', () => {
     const storage = memoryStorage();
     const conversation = addJoyCodeConversationMessage(

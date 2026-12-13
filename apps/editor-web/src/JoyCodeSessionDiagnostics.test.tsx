@@ -68,7 +68,7 @@ function mount(value: JoyCodeSessionSupportReport = report) {
 
 function button(name: string): HTMLButtonElement {
   const found = [...(container?.querySelectorAll('button') ?? [])].find(
-    (candidate) => candidate.textContent === name,
+    (candidate) => (candidate.getAttribute('aria-label') ?? candidate.textContent) === name,
   );
   if (found === undefined) throw new Error(`missing button: ${name}`);
   return found;
@@ -112,6 +112,21 @@ describe('Joy Code session diagnostics UI', () => {
     );
     expect(container?.querySelector('[role="dialog"]')).toBeNull();
     expect(document.activeElement).toBe(button('Support info'));
+  });
+
+  it('uses the trusted desktop copy bridge and never retries denial in the browser', async () => {
+    const copySupportReport = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    const writeText = vi.fn();
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    vi.stubGlobal('joyDesktop', { copySupportReport });
+    mount();
+    act(() => button('Support info').click());
+    await act(async () => button('Copy report').click());
+    expect(copySupportReport).toHaveBeenCalledWith(container?.querySelector('pre')?.textContent);
+    expect(container?.textContent).toContain('Report copied.');
+    await act(async () => button('Copy report').click());
+    expect(container?.textContent).toContain('Copy was denied.');
+    expect(writeText).not.toHaveBeenCalled();
   });
 
   it('copies the exact scoped JSON and reports clipboard denial safely', async () => {

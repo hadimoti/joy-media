@@ -20,6 +20,7 @@ import {
   type ComponentType,
   type ReactNode,
 } from 'react';
+import './panel-feedback.css';
 import { CloseIcon, SearchIcon } from './icons.js';
 import {
   PanelIdentityContext,
@@ -79,7 +80,7 @@ export interface PanelShellProps {
   /** Dims and disables the body; the shell itself stays fully visible. */
   readonly inactive?: boolean | undefined;
   /** One short line under the tabs saying why (§3c.4). Usually paired with `inactive`. */
-  readonly note?: string | undefined;
+  readonly note?: string | { readonly error: string } | undefined;
   /** Dynamic status notes announce; passive hints stay quiet. */
   readonly noteMode?: 'status' | 'hint' | undefined;
   /** When given, the note shows a close icon in front of it that calls this (the user can dismiss it). */
@@ -308,6 +309,7 @@ export function PanelShell({
       {note !== undefined && (
         <p
           className={noteMode === 'hint' ? 'joy-panel-hint' : 'joy-panel-note'}
+          data-tone={typeof note === 'object' && noteMode === 'status' ? 'error' : undefined}
           role={noteMode === 'hint' ? undefined : 'status'}
           aria-live={noteMode === 'hint' ? undefined : 'polite'}
         >
@@ -322,7 +324,7 @@ export function PanelShell({
               <CloseIcon />
             </button>
           )}
-          {note}
+          {typeof note === 'string' ? note : note.error}
         </p>
       )}
 

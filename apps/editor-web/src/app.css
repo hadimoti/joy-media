@@ -9763,6 +9763,14 @@ label {
 .joy-code-message.is-assistant {
   align-self: stretch;
 }
+.joy-code-message.is-assistant:has(> .joy-code-committed-card) {
+  flex-direction: column;
+  max-width: 100%;
+}
+.joy-code-message.is-assistant > .joy-code-committed-card {
+  box-sizing: border-box;
+  width: 100%;
+}
 .joy-code-message > div {
   min-width: 0;
 }

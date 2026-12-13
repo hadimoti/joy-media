@@ -467,7 +467,7 @@ describe('AgentPanel project sessions', () => {
     await flushDraft();
 
     const support = [...(container?.querySelectorAll('button') ?? [])].find(
-      (candidate) => candidate.textContent === 'Support info',
+      (candidate) => candidate.getAttribute('aria-label') === 'Support info',
     );
     if (support === undefined) throw new Error('support info button missing');
     await act(async () => support.click());
@@ -479,6 +479,85 @@ describe('AgentPanel project sessions', () => {
     expect(serialized).toContain('"draftPresent": true');
     expect(serialized).not.toContain(privateDraft);
     expect(serialized).not.toContain('private');
+  });
+
+  it('restores two read-only receipts in their original turns after switching and remounting', async () => {
+    const storage = memoryStorage();
+    const projectId = buildReferenceSpikeProject().id;
+    const at = '2026-11-24T10:00:00.000Z';
+    let conversation = createJoyCodeConversation('legacy-receipts', at);
+    for (const message of [
+      {
+        id: 'legacy',
+        role: 'assistant' as const,
+        body: 'Older message without parts',
+        createdAt: at,
+      },
+      {
+        id: 'first',
+        role: 'assistant' as const,
+        body: 'First completion. The edit was read back successfully; one Undo restores the prior state.',
+        createdAt: at,
+        parts: [
+          { kind: 'edit-receipt' as const, version: 1 as const, changes: ['scene' as const] },
+        ],
+      },
+      { id: 'between', role: 'user' as const, body: 'Later request', createdAt: at },
+      {
+        id: 'second',
+        role: 'assistant' as const,
+        body: 'Second completion',
+        createdAt: at,
+        parts: [{ kind: 'edit-receipt' as const, version: 1 as const, changes: ['text' as const] }],
+      },
+      { id: 'newer', role: 'assistant' as const, body: 'Newer message', createdAt: at },
+    ])
+      conversation = addJoyCodeConversationMessage(conversation, message);
+    saveJoyCodeConversation(storage, projectId, conversation);
+    const assertReceipts = () => {
+      const messages = [...container!.querySelectorAll<HTMLElement>('.joy-code-message')];
+      expect(messages.map((item) => item.textContent)).toEqual([
+        expect.stringContaining('Older message without parts'),
+        expect.stringContaining('First completion'),
+        expect.stringContaining('Later request'),
+        expect.stringContaining('Second completion'),
+        expect.stringContaining('Newer message'),
+      ]);
+      expect(messages[0]!.querySelector('[aria-label="Committed Joy Code edit"]')).toBeNull();
+      expect(
+        messages[1]!.querySelector('[aria-label="Committed Joy Code edit"]')?.textContent,
+      ).toContain('3D scene change');
+      expect(
+        messages[3]!.querySelector('[aria-label="Committed Joy Code edit"]')?.textContent,
+      ).toContain('text change');
+      expect(container!.querySelectorAll('[aria-label="Committed Joy Code edit"]')).toHaveLength(2);
+      expect(messages[1]!.textContent).toContain('Previously applied edit');
+      expect(messages[1]!.textContent).not.toContain('one Undo restores');
+      expect(messages[3]!.textContent).toContain('Previously applied edit');
+      expect(
+        container!.querySelectorAll('[aria-label="Committed Joy Code edit"] button'),
+      ).toHaveLength(0);
+    };
+    mount(storage);
+    assertReceipts();
+    const original = sessionSelect().value;
+    const create = [...container!.querySelectorAll('button')].find(
+      (item) => item.getAttribute('aria-label') === 'New session',
+    )!;
+    await act(async () => create.click());
+    expect(container!.querySelectorAll('[aria-label="Committed Joy Code edit"]')).toHaveLength(0);
+    await act(async () => {
+      sessionSelect().value = original;
+      sessionSelect().dispatchEvent(new window.Event('change', { bubbles: true }));
+    });
+    assertReceipts();
+    act(() => root?.unmount());
+    root = undefined;
+    container?.remove();
+    container = undefined;
+    mount(storage);
+    expect(sessionSelect().value).toBe(original);
+    assertReceipts();
   });
 
   it('switches, persists drafts, and reopens the active Browser session after restart', async () => {

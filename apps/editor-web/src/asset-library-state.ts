@@ -6,7 +6,6 @@ export type AssetCollectionId = 'browse' | `category:${string}`;
 export type AssetAvailability = 'all' | BrowserDerivative['availability'] | 'none';
 export type AssetSort = 'recent' | 'name' | 'size' | 'tags';
 export type AssetViewMode = 'large' | 'medium' | 'list';
-export const ASSET_RENDER_PAGE_SIZE = 120;
 
 export interface AssetLibrarySource {
   readonly root?: string;
@@ -52,7 +51,6 @@ export function importedAssetRevealState(asset: BrowserAsset): {
   readonly query: '';
   readonly availability: 'all';
   readonly sort: 'recent';
-  readonly renderLimit: typeof ASSET_RENDER_PAGE_SIZE;
 } {
   return {
     assetSource: 'user',
@@ -61,7 +59,6 @@ export function importedAssetRevealState(asset: BrowserAsset): {
     query: '',
     availability: 'all',
     sort: 'recent',
-    renderLimit: ASSET_RENDER_PAGE_SIZE,
   };
 }
 
