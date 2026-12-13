@@ -14,6 +14,13 @@ import { EditorSession } from '../../../apps/editor-web/src/editor-session.js';
 import { readCompleteEditorSessionBundle } from '../../../apps/editor-web/src/editor-session-hydration.js';
 import { folderMediaPreview } from '../../../apps/editor-web/src/folder-media-preview.js';
 import { addProjectThreeDRenderLayer } from '../../../apps/editor-web/src/three-d-folder-render.js';
+import {
+  addPrimitiveNodeToScene,
+  createDefaultEditableSceneDocument,
+  updateSceneNodeTransform,
+} from '../../../apps/editor-web/src/scene3d-authoring.js';
+import { resolveThreeDSceneForSelection } from '../../../apps/editor-web/src/three-d-render-layer.js';
+import type { SceneDocumentV1 } from '@joy-media/project-schema';
 import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
 
 // A 2 by 1 PNG, one unfiltered RGBA scanline containing opaque red and green.
@@ -21,13 +28,19 @@ const png = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR4nGP4z8DwHwQBEPgD/U6VwW8AAAAASUVORK5CYII=',
   'base64',
 );
+const editedPng = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAEUlEQVR4nGNgYPj///9/hv8AEvYE/C576RMAAAAASUVORK5CYII=',
+  'base64',
+);
 const sha256 = createHash('sha256').update(png).digest('hex');
+const editedSha256 = createHash('sha256').update(editedPng).digest('hex');
 const projectId = 'three-d-folder';
 const previewChannel = 'desktop.media.project.folder.preview';
 const importChannel = 'desktop.media.project.folder.import-stream';
 
 it.each([
   'reopen',
+  'edit-reopen',
   'mismatch',
   'owner-changed',
   'stale-head',
@@ -55,7 +68,28 @@ it.each([
       height: 180,
       fps: 30,
     });
-    const initial = { ...empty, lookInstances: emptyLookInstancesDocument(projectId) };
+    const authored = addPrimitiveNodeToScene(createDefaultEditableSceneDocument('scene-authored'), {
+      spec: { kind: 'cube', width: 1, height: 1, depth: 1 },
+    });
+    const originalDocument = authored.scene;
+    const originalScene = {
+      version: 1 as const,
+      sceneId: originalDocument.id,
+      sourceRefs: [],
+      camera: { position: [0, 0, 6] as const, target: [0, 0, 0] as const },
+      model: {
+        position: [0, 0, 0] as const,
+        rotation: [0, 0, 0] as const,
+        scale: [1, 1, 1] as const,
+      },
+      light: { intensity: 1, color: '#ffffff' },
+      material: { colors: [] },
+    };
+    const visual =
+      mode === 'edit-reopen'
+        ? { ...empty.visual, sceneDocuments: { [originalDocument.id]: originalDocument } }
+        : empty.visual;
+    const initial = { ...empty, visual, lookInstances: emptyLookInstancesDocument(projectId) };
     const created = await createFolderProject({
       catalogPath,
       projectsRoot,
@@ -123,20 +157,26 @@ it.each([
       },
     });
     try {
-      const storage = new Map<string, string>();
-      const session = new EditorSession(
-        {
-          getItem: (key) => storage.get(key) ?? null,
-          setItem: (key, v) => {
-            storage.set(key, v);
+      const makeSession = (
+        timeline: ProjectDocumentBundle['timeline'],
+        doc: ProjectDocumentBundle['visual'],
+      ) => {
+        const storage = new Map<string, string>();
+        return new EditorSession(
+          {
+            getItem: (key) => storage.get(key) ?? null,
+            setItem: (key, v) => {
+              storage.set(key, v);
+            },
+            removeItem: (key) => {
+              storage.delete(key);
+            },
           },
-          removeItem: (key) => {
-            storage.delete(key);
-          },
-        },
-        empty.timeline,
-        empty.visual,
-      );
+          timeline,
+          doc,
+        );
+      };
+      const session = makeSession(empty.timeline, visual);
       const persist = vi.fn(async () => ({ sha256 })),
         remember = vi.fn(),
         record = vi.fn(
@@ -144,28 +184,46 @@ it.each([
             !(mode === 'ledger-before' && !attached) && !(mode === 'ledger-after' && attached),
         ),
         uncertain = vi.fn();
-      const add = () =>
-        addProjectThreeDRenderLayer({
-          session,
-          playheadUs: 0,
-          token: 'manual',
-          asset: {
-            assetId: 'joycode-3d-test',
-            displayName: 'Manual 3D render',
-            bytes: png.length,
-            mimeType: 'image/png',
-          },
+      const add = (
+        editor = session,
+        confirmed = revision,
+        edit?: { clipId: string; document: SceneDocumentV1 },
+      ) => {
+        const image = edit ? editedPng : png;
+        const asset = {
+          assetId: edit ? 'joycode-3d-edited' : 'joycode-3d-test',
+          displayName: 'Manual 3D render',
+          bytes: image.length,
+          mimeType: 'image/png',
+          ...(mode === 'edit-reopen'
+            ? {
+                scene: edit
+                  ? {
+                      ...originalScene,
+                      camera: { ...originalScene.camera, position: [1, 2, 8] as const },
+                    }
+                  : originalScene,
+              }
+            : {}),
+          ...(edit ? { sourceClipId: edit.clipId, sceneDocument: edit.document } : {}),
+        };
+        return addProjectThreeDRenderLayer({
+          session: editor,
+          playheadUs: edit ? 6_000_000 : 0,
+          token: edit ? 'edited' : 'manual',
+          asset,
           persist,
           beforeDispatch: remember,
           folder: {
             projectId,
-            blob: new Blob([new Uint8Array(png)], { type: 'image/png' }),
-            confirmedRevision: mode === 'stale-head' ? 'stale' : revision,
+            blob: new Blob([new Uint8Array(image)], { type: 'image/png' }),
+            confirmedRevision: mode === 'stale-head' ? 'stale' : confirmed,
             current: () => current,
             record,
             uncertain,
           },
         });
+      };
       if (
         mode === 'mismatch' ||
         mode === 'owner-changed' ||
@@ -220,7 +278,66 @@ it.each([
       });
       await dispatch('shutdown', {});
       runtime = start();
-      const reopened = (await dispatch('head.read', {})).bundle as ProjectDocumentBundle;
+      const opened = await dispatch('head.read', {});
+      const reopened = opened.bundle as ProjectDocumentBundle;
+      if (mode === 'edit-reopen') {
+        const edit = makeSession(reopened.timeline, reopened.visual);
+        const shiftedDocument = updateSceneNodeTransform(originalDocument, authored.nodeId, {
+          translation: [2, 0, 0],
+        });
+        const cameraId = originalDocument.activeCameraNodeId!;
+        const editedDocument = updateSceneNodeTransform(shiftedDocument, cameraId, {
+          translation: [1, 2, 8],
+        });
+        const appended = await add(edit, opened.revision as string, {
+          clipId: result.clipId,
+          document: editedDocument,
+        });
+        const editedScene = resolveThreeDSceneForSelection(edit.visualProject, [appended.clipId]);
+        expect(editedScene?.sceneId).toBeDefined();
+        expect(editedScene?.sceneId).not.toBe(originalDocument.id);
+        expect(edit.visualProject.sceneDocuments?.[originalDocument.id]).toEqual(originalDocument);
+        expect(editedScene?.camera.position).toEqual([1, 2, 8]);
+        expect(edit.visualProject.sceneDocuments?.[editedScene!.sceneId]).toEqual({
+          ...editedDocument,
+          id: editedScene!.sceneId,
+        });
+        expect(resolveThreeDSceneForSelection(edit.visualProject, [result.clipId])).toEqual(
+          originalScene,
+        );
+        const final = readCompleteEditorSessionBundle(edit)!;
+        edit.undo();
+        expect(edit.timelineProject).toEqual(reopened.timeline);
+        expect(edit.visualProject).toEqual(reopened.visual);
+        await dispatch('head.commit', {
+          projectId,
+          requestKey: 'append-edited',
+          expectedRevision: opened.revision,
+          policyDigest: 'policy',
+          operationDigest: 'append-edited',
+          bundle: final,
+        });
+        await dispatch('shutdown', {});
+        runtime = start();
+        const after = (await dispatch('head.read', {})).bundle as ProjectDocumentBundle;
+        expect(after).toEqual(final);
+        for (const value of Object.values(after.visual.assets)) {
+          const expected = value.sha256 === sha256 ? png : editedPng;
+          const expectedHash = value.sha256 === sha256 ? sha256 : editedSha256;
+          const available = await folderMediaPreview(
+            projectId,
+            value,
+            [{ sha256: expectedHash, bytes: expected.length }],
+            'read',
+          );
+          if (available.kind !== 'ready') throw new Error('Missing captured original');
+          expect(Buffer.from(await available.blob.arrayBuffer())).toEqual(expected);
+        }
+        expect(Object.keys(after.visual.assets)).toHaveLength(2);
+        expect(remember).toHaveBeenCalledTimes(2);
+        expect(persist).not.toHaveBeenCalled();
+        return;
+      }
       const asset = Object.values(reopened.visual.assets)[0]!;
       const original = await folderMediaPreview(
         projectId,

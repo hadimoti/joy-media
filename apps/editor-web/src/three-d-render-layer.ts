@@ -3,11 +3,13 @@ import type {
   SpikeProject,
   VisualObjectV1,
   JsonValue,
+  SceneDocumentV1,
 } from '@joy-media/project-schema';
 import type { CommandTransaction } from '@joy-media/commands';
 import {
   decodeColorLutReference,
   rational,
+  validateSceneDocumentV1,
   validateUniversalTimelineDocument,
   type Rational,
   type VideoClip,
@@ -218,15 +220,65 @@ type ThreeDRenderLayerInput = {
     readonly mimeType: string;
     readonly sha256?: string;
     readonly scene?: ThreeDSceneStateV1;
+    readonly sceneDocument?: SceneDocumentV1;
+    readonly sourceClipId?: string;
   };
 };
+
+/** Add remains an insertion. A PNG-backed edit forks the authored scene so the
+ * source clip keeps its original editable state as well as its original PNG. */
+function resolveThreeDRenderSnapshot({
+  timeline,
+  project,
+  token,
+  asset,
+}: Pick<ThreeDRenderLayerInput, 'timeline' | 'project' | 'token' | 'asset'>): {
+  readonly sceneId: string;
+  readonly sceneDocument?: SceneDocumentV1;
+} {
+  const sourceId = asset.scene?.sceneId ?? 'scene-' + token;
+  const document = asset.sceneDocument;
+  if (document !== undefined && (document.id !== sourceId || !validateSceneDocumentV1(document)))
+    throw new Error('The authored 3D scene is invalid.');
+  if (asset.sourceClipId === undefined) {
+    return { sceneId: sourceId, ...(document === undefined ? {} : { sceneDocument: document }) };
+  }
+
+  const clipId = asset.sourceClipId;
+  const saved = resolveThreeDSceneForSelection(project, [clipId]);
+  const authored = project.sceneDocuments?.[sourceId];
+  const objectIds = readClipObjectIdsMap(project)[clipId];
+  const object = objectIds?.length === 1 ? project.visualObjects[objectIds[0]!] : undefined;
+  const clips = Object.values(timeline.compositions).flatMap((composition) =>
+    composition.tracks.flatMap((track) => track.clips.filter((clip) => clip.id === clipId)),
+  );
+  if (
+    document === undefined ||
+    authored?.id !== sourceId ||
+    !validateSceneDocumentV1(authored) ||
+    saved?.sceneId !== sourceId ||
+    project.sceneClips?.[clipId] !== undefined ||
+    object?.kind !== 'image' ||
+    object.assetId === undefined ||
+    project.assets[object.assetId]?.kind !== 'image' ||
+    clips.length !== 1 ||
+    clips[0]?.kind !== 'video' ||
+    clips[0].assetId !== object.assetId
+  ) {
+    throw new Error('The selected 3D render no longer has the same authored image binding.');
+  }
+  const sceneId = 'scene-' + token;
+  if (!isSceneId(sceneId) || Object.hasOwn(project.sceneDocuments ?? {}, sceneId))
+    throw new Error('Could not allocate a new 3D scene ID. Try adding the render again.');
+  return { sceneId, sceneDocument: { ...document, id: sceneId } };
+}
 
 function assertThreeDRenderLayerAvailable({
   timeline,
   project,
   token,
   asset,
-}: ThreeDRenderLayerInput): void {
+}: ThreeDRenderLayerInput): ReturnType<typeof resolveThreeDRenderSnapshot> {
   const composition = timeline.compositions[timeline.rootCompositionId];
   if (composition === undefined || composition.durationUs <= 0) {
     throw new Error('The main timeline is unavailable.');
@@ -240,13 +292,16 @@ function assertThreeDRenderLayerAvailable({
       '3D scene data has an unsupported format. Open another project or restore a compatible copy.',
     );
   }
-  const sceneId = asset.scene?.sceneId ?? `scene-${token}`;
+  const sourceId = asset.scene?.sceneId ?? 'scene-' + token;
   if (
-    !isSceneId(sceneId) ||
-    (asset.scene !== undefined && !isThreeDSceneState(asset.scene as unknown as JsonValue, sceneId))
+    !isSceneId(sourceId) ||
+    (asset.scene !== undefined &&
+      !isThreeDSceneState(asset.scene as unknown as JsonValue, sourceId))
   ) {
     throw new Error('The 3D scene data is invalid. Import the model again.');
   }
+  const snapshot = resolveThreeDRenderSnapshot({ timeline, project, token, asset });
+  const { sceneId } = snapshot;
   const savedSceneEntries = pluginRecord(savedScenes);
   if (
     Object.prototype.hasOwnProperty.call(savedSceneEntries, sceneId) ||
@@ -300,6 +355,7 @@ function assertThreeDRenderLayerAvailable({
   ) {
     throw new Error('This 3D layer ID already exists. Try adding the render again.');
   }
+  return snapshot;
 }
 
 /** Never replace an original, including one belonging to another project. */
@@ -771,7 +827,13 @@ export function buildThreeDRenderLayerInsertion({
   token,
   asset,
 }: ThreeDRenderLayerInput): ThreeDRenderLayerInsertion {
-  assertThreeDRenderLayerAvailable({ timeline, project, playheadUs, token, asset });
+  const { sceneId, sceneDocument } = assertThreeDRenderLayerAvailable({
+    timeline,
+    project,
+    playheadUs,
+    token,
+    asset,
+  });
   const composition = timeline.compositions[timeline.rootCompositionId]!;
 
   const objectId = `scene3d-${token}`;
@@ -797,7 +859,6 @@ export function buildThreeDRenderLayerInsertion({
       crop: { left: 0, top: 0, right: 0, bottom: 0 },
     },
   };
-  const sceneId = asset.scene?.sceneId ?? `scene-${token}`;
   const withAssetAndObject: JoyProjectV1 = {
     ...project,
     updatedAt: new Date().toISOString(),
@@ -813,19 +874,25 @@ export function buildThreeDRenderLayerInsertion({
       },
     },
     visualObjects: { ...project.visualObjects, [objectId]: nextObject },
+    ...(sceneDocument !== undefined && !Object.hasOwn(project.sceneDocuments ?? {}, sceneId)
+      ? { sceneDocuments: { ...project.sceneDocuments, [sceneId]: sceneDocument } }
+      : {}),
     pluginData: {
       ...project.pluginData,
       [THREE_D_PLUGIN_KEY]: {
         ...pluginRecord(project.pluginData[THREE_D_PLUGIN_KEY]),
-        [sceneId]: asset.scene ?? {
-          version: 1,
-          sceneId,
-          sourceRefs: [asset.displayName],
-          camera: { position: [0, 0, 6], target: [0, 0, 0] },
-          model: { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
-          light: { intensity: 1, color: '#ffffff' },
-          material: { colors: [] },
-        },
+        [sceneId]:
+          asset.scene === undefined
+            ? {
+                version: 1,
+                sceneId,
+                sourceRefs: [asset.displayName],
+                camera: { position: [0, 0, 6], target: [0, 0, 0] },
+                model: { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
+                light: { intensity: 1, color: '#ffffff' },
+                material: { colors: [] },
+              }
+            : { ...asset.scene, sceneId },
       } as JsonValue,
       [THREE_D_CLIP_SCENES_PLUGIN_KEY]: {
         ...pluginRecord(project.pluginData[THREE_D_CLIP_SCENES_PLUGIN_KEY]),

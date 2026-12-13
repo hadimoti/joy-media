@@ -1,5 +1,4 @@
 import type { ReactNode } from 'react';
-import { iconUrl } from './icon-assets.js';
 import { UI_ICONS } from './ui-icons.js';
 
 /** Shared inline SVG icon set for common editor buttons (WP-16 UI pass). */

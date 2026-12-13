@@ -1,3 +1,4 @@
+import type * as fsTypes from 'node:fs';
 import { createHash } from 'node:crypto';
 import {
   fstatSync,
@@ -23,7 +24,7 @@ const hook = vi.hoisted(() => ({
   afterRead: undefined as ((fd: number, bytes: number) => void) | undefined,
 }));
 vi.mock('node:fs', async (importOriginal) => {
-  const fs = await importOriginal<typeof import('node:fs')>();
+  const fs = await importOriginal<typeof fsTypes>();
   return {
     ...fs,
     readSync(...args: Parameters<typeof fs.readSync>) {

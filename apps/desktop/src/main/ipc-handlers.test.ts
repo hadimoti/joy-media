@@ -1,3 +1,4 @@
+import type * as stockProviders from '@joy-media/project-persistence/stock-providers';
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -31,7 +32,7 @@ import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
 
 const syntheticStockDownload = vi.hoisted(() => vi.fn());
 vi.mock('@joy-media/project-persistence/stock-providers', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@joy-media/project-persistence/stock-providers')>()),
+  ...(await importOriginal<typeof stockProviders>()),
   downloadStockAssetToLibrary: syntheticStockDownload,
 }));
 

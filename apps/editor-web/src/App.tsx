@@ -6916,6 +6916,16 @@ function EditorWorkspace({
       const epoch = importOwnerRef.current.epoch;
       const editorRevision = session.projectRevisionId;
       const confirmedRevision = nativeSave?.readConfirmedRevision();
+      const isCaptureOwnerCurrent = () =>
+        window.joyDesktop === bridge &&
+        importOwnerRef.current.epoch === epoch &&
+        sessionRef.current === session &&
+        session.projectRevisionId === editorRevision;
+      const assertCaptureOwner = () => {
+        if (!isCaptureOwnerCurrent())
+          throw new Error('The project changed while adding the 3D render.');
+      };
+      assertCaptureOwner();
       const { addProjectThreeDRenderLayer } = await import('./three-d-folder-render.js');
       const insertion = await addProjectThreeDRenderLayer({
         session,
@@ -6926,10 +6936,7 @@ function EditorWorkspace({
                 confirmedRevision,
                 blob: asset.blob,
                 current: () =>
-                  window.joyDesktop === bridge &&
-                  importOwnerRef.current.epoch === epoch &&
-                  sessionRef.current === session &&
-                  session.projectRevisionId === editorRevision &&
+                  isCaptureOwnerCurrent() &&
                   libraryPlacementHostRef.current.importOwnerIsCurrent() &&
                   nativeApprovalPanelPropsRef.current.nativeSave?.readConfirmedRevision() ===
                     confirmedRevision,
@@ -6947,9 +6954,13 @@ function EditorWorkspace({
           bytes: asset.blob.size,
           mimeType,
           scene: asset.scene,
+          ...(asset.sceneDocument === undefined ? {} : { sceneDocument: asset.sceneDocument }),
+          ...(asset.sourceClipId === undefined ? {} : { sourceClipId: asset.sourceClipId }),
         },
         persist: async () => {
+          assertCaptureOwner();
           const originalAssetCache = await originalAssetCachePromise;
+          assertCaptureOwner();
           const safeOriginalCache = {
             put: (...args: Parameters<typeof originalAssetCache.put>) =>
               writeThreeDRenderOriginal(originalAssetCache, ...args),
@@ -7000,7 +7011,10 @@ function EditorWorkspace({
           );
           return { sha256: assetSha256 };
         },
-        beforeDispatch: (id) => claimThreeDRenderMemory(stickerImageCache, id, asset.blob),
+        beforeDispatch: (id) => {
+          assertCaptureOwner();
+          claimThreeDRenderMemory(stickerImageCache, id, asset.blob);
+        },
       });
       await syncStickerBitmaps();
       setState((current) => ({ ...current, selectedIds: [insertion.clipId] }));

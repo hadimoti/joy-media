@@ -51,6 +51,8 @@ export interface JoyCode3DRenderAsset {
   readonly displayName: string;
   readonly blob: Blob;
   readonly scene: ThreeDSceneStateV1;
+  readonly sceneDocument?: SceneDocumentV1;
+  readonly sourceClipId?: string;
 }
 
 export interface JoyCode3DExportArtifact {
@@ -159,6 +161,8 @@ function clampPositive(value: number, fallback: number): number {
 
 export function JoyCode3DViewer({
   onAddToTimeline,
+  sourceClipId,
+  prepareCaptureGuard,
   savedScene,
   editableScene,
   initialDocumentId,
@@ -169,6 +173,8 @@ export function JoyCode3DViewer({
   viewportVisible = true,
 }: {
   readonly onAddToTimeline?: (asset: JoyCode3DRenderAsset) => Promise<void>;
+  readonly sourceClipId?: string;
+  readonly prepareCaptureGuard?: () => () => boolean;
   readonly savedScene?: ThreeDSceneStateV1;
   readonly editableScene?: SceneDocumentV1;
   readonly initialDocumentId?: string;
@@ -810,6 +816,9 @@ export function JoyCode3DViewer({
     addingRef.current = true;
     setAdding(true);
     try {
+      const captureCurrent = prepareCaptureGuard?.();
+      const sceneDocument =
+        currentModelName === undefined ? structuredClone(authoringSceneRef.current) : undefined;
       const sceneSnapshot =
         currentModelName !== undefined
           ? captureSceneState(
@@ -822,7 +831,7 @@ export function JoyCode3DViewer({
               savedScene,
             )
           : captureAuthoredSceneSnapshot(
-              authoringScene,
+              sceneDocument!,
               camera,
               controlsRef.current,
               lightRef.current,
@@ -845,15 +854,19 @@ export function JoyCode3DViewer({
           renderer.render(scene, camera);
         }
       });
+      if (captureCurrent?.() === false)
+        throw new Error('The project changed while capturing the 3D render.');
       const baseName =
         currentModelName !== undefined
           ? currentModelName.replace(/\.(?:glb|gltf)$/i, '')
-          : authoringScene.id;
+          : sceneDocument!.id;
       await onAddToTimeline({
         assetId: renderAssetId(),
         displayName: `${baseName} · 3D Render`,
         blob,
         scene: sceneSnapshot,
+        ...(sceneDocument === undefined ? {} : { sceneDocument }),
+        ...(sceneDocument === undefined || sourceClipId === undefined ? {} : { sourceClipId }),
       });
       setStatus(`Added ${baseName} to the timeline`);
     } catch (reason) {
@@ -863,12 +876,13 @@ export function JoyCode3DViewer({
       setAdding(false);
     }
   }, [
-    authoringScene,
     currentModelName,
     hasAuthoredMeshes,
     onAddToTimeline,
     persistingSources,
+    prepareCaptureGuard,
     savedScene,
+    sourceClipId,
     sourceRefs,
   ]);
 

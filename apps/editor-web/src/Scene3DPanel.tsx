@@ -1,5 +1,5 @@
 import type { JoyProjectV1, SceneDocumentV1 } from '@joy-media/project-schema';
-import { Component, lazy, Suspense, useCallback, useLayoutEffect, useState } from 'react';
+import { Component, lazy, Suspense, useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { unplacedSceneDocuments, useScene3DWorkspace } from './scene3d-workspace.js';
 import type { ErrorInfo, ReactNode } from 'react';
 import type { JoyCode3DExportArtifact, JoyCode3DRenderAsset } from './JoyCode3DViewer.js';
@@ -82,14 +82,19 @@ export function Scene3DPanel({
   const draft = workspace?.draft;
   const editingIds =
     workspace === undefined ? selectedClipIds : draft?.kind === 'clip' ? [draft.clipId] : [];
-  const editableScene =
-    draft === undefined
-      ? resolveEditableSceneForSelection(project, editingIds)
-      : project.sceneDocuments?.[draft.sceneId];
-  const savedScene =
-    editableScene === undefined && editingIds.length === 1
+  const clipId = editingIds.length === 1 ? editingIds[0] : undefined;
+  const legacyScene =
+    clipId !== undefined && project.sceneClips?.[clipId] === undefined
       ? resolveThreeDSceneForSelection(project, editingIds)
       : undefined;
+  const editableScene =
+    draft === undefined
+      ? (resolveEditableSceneForSelection(project, editingIds) ??
+        (legacyScene === undefined ? undefined : project.sceneDocuments?.[legacyScene.sceneId]))
+      : project.sceneDocuments?.[draft.sceneId];
+  const savedScene = editableScene === undefined ? legacyScene : undefined;
+  const sourceClipId =
+    legacyScene !== undefined && editableScene?.id === legacyScene.sceneId ? clipId : undefined;
 
   const commitSceneDocument = useCallback(
     (nextScene: SceneDocumentV1, label: string) => {
@@ -114,6 +119,24 @@ export function Scene3DPanel({
 
   const viewerKey = workspace?.draftKey ?? JSON.stringify([project.id, editingIds]);
   const active = workspace?.active ?? true;
+  const captureOwner = useRef<
+    { readonly session: EditorSession; readonly active: boolean } | undefined
+  >(undefined);
+  useLayoutEffect(() => {
+    captureOwner.current = { session, active };
+    return () => {
+      captureOwner.current = undefined;
+    };
+  }, [session, active, viewerKey]);
+  const prepareCaptureGuard = useCallback(() => {
+    const owner = captureOwner.current;
+    const revision = owner?.session.projectRevisionId;
+    return () =>
+      owner !== undefined &&
+      owner.active &&
+      captureOwner.current === owner &&
+      owner.session.projectRevisionId === revision;
+  }, []);
   const [unplacedSceneId, setUnplacedSceneId] = useState('');
   const unplacedIds = workspace === undefined || active ? [] : unplacedSceneDocuments(project);
   const draftChoice = unplacedIds.includes(unplacedSceneId) ? unplacedSceneId : '';
@@ -200,7 +223,10 @@ export function Scene3DPanel({
                 {...(workspace === undefined
                   ? {}
                   : { viewportPortal: portalRoot, viewportVisible: active && host != null })}
-                onCommitSceneDocument={commitSceneDocument}
+                {...(sourceClipId === undefined
+                  ? { onCommitSceneDocument: commitSceneDocument }
+                  : { sourceClipId })}
+                prepareCaptureGuard={prepareCaptureGuard}
                 {...(onExportScene === undefined ? {} : { onExportScene })}
                 onAddToTimeline={onAdd3DRender}
               />

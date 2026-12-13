@@ -21,7 +21,12 @@ import type { JoyCode3DExportArtifact, JoyCode3DRenderAsset } from './JoyCode3DV
 import { EditorSession } from './editor-session.js';
 import { Scene3DPanel } from './Scene3DPanel.js';
 import { createEditableSceneClipStepper } from './scene-clip-runtime.js';
-import { readThreeMeshWorldPositions, syncSceneDocumentToThree } from './scene3d-authoring.js';
+import {
+  addPrimitiveNodeToScene,
+  createDefaultEditableSceneDocument,
+  readThreeMeshWorldPositions,
+  syncSceneDocumentToThree,
+} from './scene3d-authoring.js';
 import { buildTimelineElementsShowcase } from './timeline-elements-showcase.js';
 import { buildThreeDRenderLayerInsertion } from './three-d-render-layer.js';
 
@@ -134,6 +139,104 @@ afterEach(async () => {
 });
 
 describe('Scene3DPanel', () => {
+  it('captures a reopened PNG-backed authored edit without changing the original scene', async () => {
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const sceneId = 'old-authored-scene';
+    const document = addPrimitiveNodeToScene(createDefaultEditableSceneDocument(sceneId), {
+      spec: { kind: 'cube', width: 1, height: 1, depth: 1 },
+    }).scene;
+    const seed = buildTimelineElementsShowcase();
+    const originalScene = {
+      version: 1 as const,
+      sceneId,
+      sourceRefs: [],
+      camera: { position: [0, 0, 6] as const, target: [0, 0, 0] as const },
+      model: {
+        position: [0, 0, 0] as const,
+        rotation: [0, 0, 0] as const,
+        scale: [1, 1, 1] as const,
+      },
+      light: { intensity: 1, color: '#ffffff' },
+      material: { colors: [] },
+    };
+    const kv = new Map<string, string>();
+    const session = new EditorSession(
+      {
+        getItem: (key) => kv.get(key) ?? null,
+        setItem: (key, value) => {
+          kv.set(key, value);
+        },
+        removeItem: (key) => {
+          kv.delete(key);
+        },
+      },
+      seed.timeline,
+      { ...seed.visual, sceneDocuments: { [sceneId]: document } },
+    );
+    const original = buildThreeDRenderLayerInsertion({
+      timeline: session.timelineProject,
+      project: session.visualProject,
+      playheadUs: 0,
+      token: 'existing',
+      asset: {
+        assetId: 'old-png',
+        displayName: 'Old 3D render',
+        bytes: 3,
+        mimeType: 'image/png',
+        scene: originalScene,
+      },
+    });
+    session.dispatchCompound(original.label, {
+      timeline: original.timeline,
+      document: original.project,
+      expectedVisualProject: session.visualProject,
+    });
+    const before = session.projectRevisionId;
+    const added = vi.fn<(asset: JoyCode3DRenderAsset) => Promise<void>>(async () => {});
+    vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((callback) =>
+      callback(new Blob(['png'], { type: 'image/png' })),
+    );
+    container = globalThis.document.createElement('div');
+    globalThis.document.body.append(container);
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(
+        <Scene3DPanel
+          session={session}
+          selectedClipIds={[original.clipId]}
+          onAdd3DRender={added}
+        />,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await act(async () => {
+      await import('./JoyCode3DViewer.js');
+    });
+    const addCube = container.querySelector<HTMLButtonElement>('[aria-label="Add cube"]')!;
+    await act(async () => addCube.click());
+    expect(session.projectRevisionId).toBe(before);
+    expect(session.visualProject.sceneDocuments?.[sceneId]).toEqual(document);
+    const add = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Add current 3D view to timeline"]',
+    )!;
+    expect(add.disabled).toBe(false);
+    await act(async () => add.click());
+    expect(added).toHaveBeenCalledOnce();
+    const captured = added.mock.calls[0]![0];
+    expect(captured.sourceClipId).toBe(original.clipId);
+    expect(captured.scene.sceneId).toBe(sceneId);
+    expect(Object.keys(captured.sceneDocument!.nodes)).toHaveLength(
+      Object.keys(document.nodes).length + 1,
+    );
+    expect(session.visualProject.sceneDocuments?.[sceneId]).toEqual(document);
+  });
+
   it('keeps the panel mounted and reports a local fallback when the viewer fails', async () => {
     fixture.fail = true;
     await import('./JoyCode3DViewer.js');
