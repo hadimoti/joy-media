@@ -7804,6 +7804,11 @@ export function AgentPanel({
                             : { onCancel: (jobId: string) => void cancelGeneration(jobId) })}
                           parts={message.parts}
                         />
+                        {message.parts.map((part, index) =>
+                          part.kind === 'edit-receipt' ? (
+                            <p key={`edit-receipt-${index}`}>Edit applied</p>
+                          ) : null,
+                        )}
                       </>
                     ) : (
                       <p
@@ -8621,7 +8626,7 @@ function generationHandoffFromResult(
 }
 
 function partJobId(part: JoyCodeMessagePart): string | undefined {
-  return part.kind === 'text' ? undefined : part.jobId;
+  return part.kind === 'text' || part.kind === 'edit-receipt' ? undefined : part.jobId;
 }
 
 function isActiveGenerationState(state: JoyAgentGenerationJobSnapshot['state']): boolean {

@@ -31,6 +31,7 @@ export const IPC_CHANNELS = [
   'desktop.agent.cancel',
   'desktop.agent-slots.list',
   'desktop.agent-slots.save',
+  'desktop.agent-capability',
   'desktop.joy-code.session.read',
   'desktop.joy-code.session.commit',
   'desktop.joy-code.project.read',
@@ -58,6 +59,8 @@ export const IPC_CHANNELS = [
   'desktop.stock.remove-key',
   'desktop.stock.test-key',
   'desktop.stock.search',
+  'desktop.stock.search-page',
+  'desktop.stock.cancel-search',
   'desktop.stock.download',
   'desktop.stock.cancel-download',
   'desktop.stock.open-attribution',
@@ -81,6 +84,7 @@ export const IPC_CHANNELS = [
   'desktop.media.project.original.restore.finish',
   'desktop.media.project.original.restore.abort',
   'desktop.media.project.folder.create',
+  'desktop.media.project.folder.pick',
   'desktop.media.project.folder.duplicate',
   'desktop.media.project.folder.package-import',
   'desktop.media.project.folder.close',
@@ -110,6 +114,7 @@ export const IPC_CHANNELS = [
   'desktop.media.project.lifecycle.get',
   'desktop.media.project.lifecycle.transition',
   'desktop.media.render.enqueue',
+  'desktop.media.render.save-verified',
   'desktop.media.qc.run',
   'desktop.media.mask.run',
   'desktop.media.job.status',
@@ -165,6 +170,8 @@ export function isStockChannel(channel: string): boolean {
     channel === 'desktop.stock.remove-key' ||
     channel === 'desktop.stock.test-key' ||
     channel === 'desktop.stock.search' ||
+    channel === 'desktop.stock.search-page' ||
+    channel === 'desktop.stock.cancel-search' ||
     channel === 'desktop.stock.download' ||
     channel === 'desktop.stock.cancel-download' ||
     channel === 'desktop.stock.open-attribution'

@@ -56,6 +56,7 @@ export interface SignInResult {
  * for this attempt instead of the one in the dependencies, so the attempt can remember the page.
  */
 export interface ProviderSignInCall {
+  readonly onBrowserFinished?: () => void;
   readonly signal?: AbortSignal;
   readonly openExternal?: (url: string) => void | Promise<void>;
 }
@@ -151,6 +152,7 @@ export function createProviderSignIn(
     const record = await signInWithChatGpt({
       issuedClientId: context?.savedChatGptAccount?.clientId ?? configuredOAuthClientId('chatgpt'),
       extAgentHostId: deps.installId(),
+      ...(call?.onBrowserFinished ? { onBrowserFinished: call.onBrowserFinished } : {}),
       openExternal: call?.openExternal ?? deps.openExternal,
       fetch: deps.fetch,
       now: deps.now,

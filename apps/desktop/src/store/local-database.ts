@@ -14,6 +14,7 @@ import { PROFILE_BINDING_TABLE_SQL, secretVersionDigest } from './profile-bindin
 import {
   countLibraryAssets,
   EMPTY_ASSET_LIBRARY_COUNTS,
+  isVisibleLibraryAsset,
   type AssetLibraryCounts,
 } from './asset-library-counts.js';
 import type { AssetLibraryDriveType } from './asset-library-drive.js';
@@ -585,7 +586,7 @@ export class LocalDatabase {
         // The asset list is the catalogue itself; a missing list is empty rather
         // than an invitation to trust a second, potentially stale source.
         if (Array.isArray(parsed.assets)) {
-          counts = countLibraryAssets(parsed.assets);
+          counts = countLibraryAssets(parsed.assets.filter(isVisibleLibraryAsset));
         }
       } catch {
         // ignore read error

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,7 +23,11 @@ import type {
   ProviderProfile,
 } from '../store/local-database.js';
 import type { AssetLibraryDriveType } from '../store/asset-library-drive.js';
-import { EMPTY_ASSET_LIBRARY_COUNTS } from '../store/asset-library-counts.js';
+import {
+  countLibraryAssets,
+  EMPTY_ASSET_LIBRARY_COUNTS,
+  isVisibleLibraryAsset,
+} from '../store/asset-library-counts.js';
 import {
   ASSET_LIBRARY_IDENTITY_UNAVAILABLE,
   ASSET_LIBRARY_IDENTITY_UNSUPPORTED,
@@ -52,6 +57,7 @@ import type {
 import type { SignInAttemptContext, SignInAttempts } from './oauth/sign-in-attempts.js';
 import type { GenerationJobs } from './generation-jobs.js';
 import type { GenerationJobRecord } from '../store/generation-job-store.js';
+import { validateJoyCodeProjectSessionRecord } from '@joy-media/project-persistence';
 import { MEDIA_CHANNELS, type MediaChannel, type MediaResult } from './media-channel.js';
 import {
   isAgentSlotConfigured,
@@ -64,14 +70,22 @@ import {
 } from '@joy-media/provider-sdk';
 import {
   evaluateEndpoint,
+  findRegistryRegion,
+  JOY_CONNECTION_PROBE_CALL_TIMEOUT_MS,
+  JOY_CONNECTION_PROBE_CONTRACT_VERSION,
   normalizeBaseUrl,
+  probeJoyProviderConnection,
   redactDiagnosticText,
   type SecretStore,
 } from '@joy-media/provider-sdk';
 import {
-  isJoyCodeProjectSessionContract,
-  validateJoyCodeProjectSessionRecord,
-} from '@joy-media/project-persistence';
+  isSessionId,
+  isSessionRevision,
+  joyCodeProjectSessionHandlers,
+  joyCodeProjectSessionUnavailable,
+  type JoyCodeProjectSessionAction,
+} from '../store/joy-code-session-ipc.js';
+import type { ProjectFolderWorkerClient } from '../store/project-folder-service.js';
 import {
   STOCK_CREDENTIAL_STORAGE_ERROR,
   STOCK_LIBRARY_STORAGE_ERROR,
@@ -82,6 +96,7 @@ import {
   listStockProvidersStatus,
   removeStockProviderKey,
   sanitizePublicAttributionUrl,
+  createStockSearchPager,
   searchStockAssets,
   setStockProviderKey,
   testStockProviderKey,
@@ -137,6 +152,7 @@ export interface IpcHandlerDeps {
     directory: string,
   ) => Promise<AssetLibraryDriveType> | AssetLibraryDriveType;
   readonly localDatabase: LocalDatabase;
+  readonly folderWorker?: Pick<ProjectFolderWorkerClient, 'request'>;
   readonly assetLibraryWitnesses?: AssetLibraryCatalogWitnesses;
   readonly probeMedia: ProbeMedia;
   readonly secretStore: SecretStore;
@@ -178,6 +194,8 @@ export interface IpcResult {
 }
 
 interface IpcHandlerContext {
+  readonly openChatGptInChrome?: (link: string) => Promise<void>;
+  readonly stockSearchOwner?: string;
   readonly signal?: AbortSignal;
   readonly onProfileSaved?: () => void;
 }
@@ -197,9 +215,36 @@ function stripGenerationFilePath(job: GenerationJobRecord): Omit<GenerationJobRe
 }
 
 export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcHandler> {
+  const stockSearchPager = createStockSearchPager();
+  const projectSession = async (
+    action: JoyCodeProjectSessionAction,
+    payload: unknown,
+  ): Promise<IpcResult> => {
+    const legacy = () =>
+      joyCodeProjectSessionHandlers[action](deps.localDatabase.joyCodeSessions, payload);
+    if (deps.folderWorker === undefined) return legacy();
+    const id = (payload as { projectId?: unknown } | null)?.projectId;
+    if (!isSessionId(id)) return legacy();
+    try {
+      const response = await deps.folderWorker.request(id, 'joy-code.project-session', {
+        action,
+        request: payload,
+      });
+      if (!response.ok || typeof response.value !== 'object' || response.value === null)
+        return joyCodeProjectSessionUnavailable();
+      const scope = response.value as { kind?: unknown; value?: IpcResult };
+      if (scope.kind === 'unbound') return legacy();
+      if (scope.kind === 'bound' && scope.value !== undefined) return scope.value;
+    } catch {
+      return joyCodeProjectSessionUnavailable();
+    }
+    return joyCodeProjectSessionUnavailable();
+  };
+
   const now = deps.now ?? (() => new Date().toISOString());
   const newId = deps.newId ?? (() => crypto.randomUUID());
   const agentRequests = deps.agentRequests ?? new AgentRequestRegistry();
+  const workhorseProbe: { current?: AbortController | undefined } = {};
   const providerSpeechRequests = new Map<string, AbortController>();
   const activeStockDownloads = new Map<string, AbortController>();
 
@@ -249,7 +294,7 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
       deps.flushStorageData();
       return { ok: true, data: undefined };
     },
-    'desktop.provider-profile.sign-in': async (payload): Promise<IpcResult> => {
+    'desktop.provider-profile.sign-in': async (payload, host): Promise<IpcResult> => {
       const request = asSignInRequest(payload);
       if (request === undefined) return { ok: false, error: 'Invalid sign-in request' };
       const providerSignIn = deps.providerSignIn;
@@ -303,9 +348,12 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
               ? undefined
               : {
                   signal: attempt.signal,
+                  onBrowserFinished: attempt.clearAuthorizationUrl,
                   openExternal: (url) => {
                     ensureActive();
                     attempt.setAuthorizationUrl(url);
+                    if (request.provider === 'chatgpt' && host?.openChatGptInChrome)
+                      return host.openChatGptInChrome(url);
                     if (deps.openExternal === undefined) {
                       throw new OAuthFlowError(
                         'EXCHANGE_FAILED',
@@ -924,22 +972,29 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
           return { ok: false, error: 'A retired profile cannot be used by an agent slot' };
         }
       }
+      const previous = readAgentSlot(deps.localDatabase, save.slot);
       const result = writeAgentSlot(deps.localDatabase, save.slot, save.draft);
       if (!result.ok) return { ok: false, error: slotIssueMessage(result) };
+      if (
+        save.slot === 'workhorse' &&
+        (previous.profileId !== result.slot.profileId || previous.model !== result.slot.model)
+      ) {
+        workhorseProbe.current?.abort();
+        deps.localDatabase.deleteSetting(WORKHORSE_CAPABILITY_SETTING);
+      }
       return { ok: true, data: describeSlot(deps.localDatabase, result.slot) };
     },
+    'desktop.agent-capability': (payload) =>
+      workhorseCapability(deps, agentRequests, workhorseProbe, payload),
     'desktop.joy-code.session.read': (payload): IpcResult =>
       joyCodeSessionRead(deps.localDatabase, payload),
     'desktop.joy-code.session.commit': (payload): IpcResult =>
       joyCodeSessionCommit(deps.localDatabase, payload),
-    'desktop.joy-code.project.read': (payload): IpcResult =>
-      joyCodeProjectSessionRead(deps.localDatabase, payload),
-    'desktop.joy-code.project.commit': (payload): IpcResult =>
-      joyCodeProjectSessionCommit(deps.localDatabase, payload),
-    'desktop.joy-code.project.inspect-corruption': (payload): IpcResult =>
-      joyCodeProjectSessionInspectCorruption(deps.localDatabase, payload),
-    'desktop.joy-code.project.recover': (payload): IpcResult =>
-      joyCodeProjectSessionRecover(deps.localDatabase, payload),
+    'desktop.joy-code.project.read': (payload) => projectSession('read', payload),
+    'desktop.joy-code.project.commit': (payload) => projectSession('commit', payload),
+    'desktop.joy-code.project.inspect-corruption': (payload) =>
+      projectSession('inspect-corruption', payload),
+    'desktop.joy-code.project.recover': (payload) => projectSession('recover', payload),
     'desktop.agent.cancel': (payload): IpcResult => {
       const requestId = asAgentRequestId(
         typeof payload === 'object' && payload !== null
@@ -1130,35 +1185,15 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
           Array.isArray((catalog as Record<string, unknown>)['assets'])
         ) {
           const record = catalog as Record<string, unknown> & { assets: unknown[] };
-          const assets = record.assets.filter(
-            (entry) =>
-              !(
-                typeof entry === 'object' &&
-                entry !== null &&
-                !Array.isArray(entry) &&
-                (entry as Record<string, unknown>)['internal'] === true
-              ),
-          );
+          const assets = record.assets.filter(isVisibleLibraryAsset);
           if (assets.length !== record.assets.length) {
-            const kindCount = (kind: string): number =>
-              assets.filter(
-                (entry) =>
-                  typeof entry === 'object' &&
-                  entry !== null &&
-                  !Array.isArray(entry) &&
-                  (entry as Record<string, unknown>)['kind'] === kind,
-              ).length;
+            const { total, audio, image, video } = countLibraryAssets(assets);
             return {
               ok: true,
               data: await withIdentity({
                 ...record,
                 assets,
-                counts: {
-                  total: assets.length,
-                  audio: kindCount('audio'),
-                  image: kindCount('image'),
-                  video: kindCount('video'),
-                },
+                counts: { total, audio, image, video },
               }),
             };
           }
@@ -1244,6 +1279,43 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
         };
       }
     },
+    'desktop.stock.search-page': async (payload, context): Promise<IpcResult> => {
+      const owner = context?.stockSearchOwner;
+      const rec = asPlainObject(payload);
+      if (owner === undefined || rec === undefined) {
+        return { ok: false, error: 'Invalid stock search request.' };
+      }
+      const { searchId, cursor, ...filters } = rec;
+      const req = asStockSearchPayload(filters);
+      if (
+        req === undefined ||
+        req.page !== undefined ||
+        !isStockSearchToken(searchId) ||
+        (cursor !== undefined && !isStockSearchToken(cursor))
+      ) {
+        return { ok: false, error: 'Invalid stock search request.' };
+      }
+      try {
+        const res = await stockSearchPager.search(owner, {
+          ...req,
+          searchId,
+          ...(cursor === undefined ? {} : { cursor }),
+        });
+        return {
+          ok: true,
+          data: { ...res, items: res.items.map((item) => toPublicStockAssetItem(item)) },
+        };
+      } catch (error) {
+        return { ok: false, error: toSafeStockErrorMessage(error, 'Stock media search failed.') };
+      }
+    },
+    'desktop.stock.cancel-search': (payload, context): IpcResult => {
+      const owner = context?.stockSearchOwner;
+      if (owner === undefined || !isStockSearchToken(payload)) {
+        return { ok: false, error: 'Invalid stock search cancel request.' };
+      }
+      return { ok: true, data: stockSearchPager.cancel(owner, payload) };
+    },
     'desktop.stock.download': async (payload): Promise<IpcResult> => {
       const req = asStockDownloadPayload(payload);
       if (req === undefined) return { ok: false, error: 'Invalid stock download request.' };
@@ -1264,7 +1336,9 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
         if (controller.signal.aborted) {
           return { ok: false, error: 'Stock request was canceled.' };
         }
-        deps.assetLibraryWitnesses?.invalidate();
+        // Appending stock does not change library roots. Earlier clips in the same
+        // proposal still need their root witnesses. Resolution rechecks the physical
+        // root, current catalog entry and file before issuing each folder ticket.
         const { absolutePath: _omitPath, ...safeDownload } = downloaded;
         return { ok: true, data: safeDownload };
       } catch (err: unknown) {
@@ -1343,6 +1417,7 @@ function safeIsAllowedIpcRequest(
         request.channel === 'desktop.media.project.folder.package-import' ||
         request.channel === 'desktop.media.project.folder.duplicate' ||
         request.channel === 'desktop.media.project.folder.create' ||
+        request.channel === 'desktop.media.project.folder.pick' ||
         request.channel === 'desktop.media.project.folder.close' ||
         request.channel === 'desktop.media.project.folder.preview' ||
         request.channel === 'desktop.media.project.folder.preview.release' ||
@@ -1367,12 +1442,13 @@ function safeIsAllowedIpcRequest(
 export async function dispatchIpcRequest(
   handlers: Record<IpcChannel, IpcHandler>,
   request: IpcRequest,
+  context?: IpcHandlerContext,
 ): Promise<IpcResult> {
   if (!safeIsAllowedIpcRequest(request)) {
     return { ok: false, error: `Blocked IPC request: ${request.channel}` };
   }
   try {
-    return await handlers[request.channel](request.payload);
+    return await handlers[request.channel](request.payload, context);
   } catch (error) {
     // A thrown message can carry a file path, so the renderer gets a fixed message. The detail
     // stays in the main process log.
@@ -1617,313 +1693,6 @@ function joyCodeSessionCommit(database: LocalDatabase, payload: unknown): IpcRes
   }
 }
 
-function joyCodeProjectSessionRead(database: LocalDatabase, payload: unknown): IpcResult {
-  if (
-    !isScopedProjectSessionRequest(payload, [
-      'schemaVersion',
-      'projectId',
-      'expectedProjectRevision',
-    ])
-  )
-    return { ok: true, data: { schemaVersion: 1, status: 'invalid-request' } };
-  const request = payload as {
-    readonly projectId: string;
-    readonly expectedProjectRevision: string;
-  };
-  try {
-    const result = database.joyCodeSessions.readProjectInProjectScope(
-      request.projectId,
-      request.expectedProjectRevision,
-    );
-    if (result.status === 'project-missing')
-      return { ok: true, data: { schemaVersion: 1, status: 'project-missing' } };
-    if (result.status === 'stale-project')
-      return {
-        ok: true,
-        data: {
-          schemaVersion: 1,
-          status: 'stale-project',
-          currentProjectRevision: result.currentProjectRevision,
-        },
-      };
-    if (result.status === 'missing')
-      return {
-        ok: true,
-        data: {
-          schemaVersion: 1,
-          status: 'missing',
-          projectId: request.projectId,
-          projectRevision: request.expectedProjectRevision,
-        },
-      };
-    if (result.status === 'corrupt')
-      return {
-        ok: true,
-        data: { schemaVersion: 1, status: 'corrupt', code: 'INVALID_STORED_RECORD' },
-      };
-    let value: unknown;
-    try {
-      value = JSON.parse(result.record.payload);
-    } catch {
-      return {
-        ok: true,
-        data: { schemaVersion: 1, status: 'corrupt', code: 'INVALID_STORED_RECORD' },
-      };
-    }
-    if (!isJoyCodeProjectSessionContract(value, request.projectId))
-      return {
-        ok: true,
-        data: { schemaVersion: 1, status: 'corrupt', code: 'INVALID_STORED_RECORD' },
-      };
-    return {
-      ok: true,
-      data: {
-        schemaVersion: 1,
-        status: 'ready',
-        projectId: request.projectId,
-        projectRevision: result.projectRevision,
-        indexRevision: result.record.revision,
-        record: value,
-      },
-    };
-  } catch {
-    return {
-      ok: true,
-      data: { schemaVersion: 1, status: 'unavailable', code: 'STORAGE_UNAVAILABLE' },
-    };
-  }
-}
-
-function joyCodeProjectSessionCommit(database: LocalDatabase, payload: unknown): IpcResult {
-  const keys = [
-    'schemaVersion',
-    'projectId',
-    'expectedProjectRevision',
-    'expectedIndexRevision',
-    'indexRevision',
-    'operationId',
-    'record',
-  ];
-  if (!isScopedProjectSessionRequest(payload, keys))
-    return { ok: true, data: { schemaVersion: 1, status: 'invalid-request' } };
-  const request = payload as {
-    readonly projectId: string;
-    readonly expectedProjectRevision: string;
-    readonly expectedIndexRevision: string | null;
-    readonly indexRevision: string;
-    readonly operationId: string;
-    readonly record: unknown;
-  };
-  if (
-    typeof request.record !== 'object' ||
-    request.record === null ||
-    Array.isArray(request.record) ||
-    typeof (request.record as { activeSessionId?: unknown }).activeSessionId !== 'string'
-  )
-    return {
-      ok: true,
-      data: { schemaVersion: 1, status: 'invalid-record', code: 'INVALID_RECORD' },
-    };
-  const activeSessionId = (request.record as { activeSessionId: string }).activeSessionId;
-  const valid = validateJoyCodeProjectSessionRecord(
-    request.record,
-    request.projectId,
-    activeSessionId,
-  );
-  if (!valid.valid)
-    return {
-      ok: true,
-      data: {
-        schemaVersion: 1,
-        status: 'invalid-record',
-        code: valid.code === 'project-mismatch' ? 'PROJECT_MISMATCH' : 'INVALID_RECORD',
-      },
-    };
-  try {
-    const result = database.joyCodeSessions.commitProject({
-      projectId: request.projectId,
-      expectedProjectRevision: request.expectedProjectRevision,
-      operationId: request.operationId,
-      expectedRevision: request.expectedIndexRevision,
-      revision: request.indexRevision,
-      payload: JSON.stringify(valid.record),
-    });
-    if (result.status === 'corrupt')
-      return {
-        ok: true,
-        data: { schemaVersion: 1, status: 'corrupt', code: 'INVALID_STORED_RECORD' },
-      };
-    if (result.status === 'project-missing')
-      return { ok: true, data: { schemaVersion: 1, status: 'project-missing' } };
-    if (result.status === 'stale-project')
-      return {
-        ok: true,
-        data: {
-          schemaVersion: 1,
-          status: 'stale-project',
-          currentProjectRevision: result.currentProjectRevision,
-        },
-      };
-    if (result.status === 'stale')
-      return {
-        ok: true,
-        data: {
-          schemaVersion: 1,
-          status: 'stale',
-          currentIndexRevision: result.actualRevision,
-        },
-      };
-    if (result.status === 'conflict')
-      return { ok: true, data: { schemaVersion: 1, status: 'conflict' } };
-    return {
-      ok: true,
-      data: {
-        schemaVersion: 1,
-        status: result.status,
-        projectRevision: request.expectedProjectRevision,
-        indexRevision: result.revision,
-      },
-    };
-  } catch {
-    return {
-      ok: true,
-      data: { schemaVersion: 1, status: 'unavailable', code: 'STORAGE_UNAVAILABLE' },
-    };
-  }
-}
-
-function joyCodeProjectSessionInspectCorruption(
-  database: LocalDatabase,
-  payload: unknown,
-): IpcResult {
-  if (
-    !isScopedProjectSessionRequest(payload, [
-      'schemaVersion',
-      'projectId',
-      'expectedProjectRevision',
-    ])
-  )
-    return { ok: true, data: { schemaVersion: 1, status: 'invalid-request' } };
-  const request = payload as {
-    readonly projectId: string;
-    readonly expectedProjectRevision: string;
-  };
-  try {
-    return {
-      ok: true,
-      data: {
-        schemaVersion: 1,
-        ...database.joyCodeSessions.inspectProjectCorruption(
-          request.projectId,
-          request.expectedProjectRevision,
-        ),
-      },
-    };
-  } catch {
-    return {
-      ok: true,
-      data: { schemaVersion: 1, status: 'unavailable', code: 'STORAGE_UNAVAILABLE' },
-    };
-  }
-}
-
-function joyCodeProjectSessionRecover(database: LocalDatabase, payload: unknown): IpcResult {
-  if (
-    !isScopedProjectSessionRequest(payload, [
-      'schemaVersion',
-      'projectId',
-      'expectedProjectRevision',
-      'fingerprint',
-      'operationId',
-      'indexRevision',
-      'record',
-    ])
-  )
-    return { ok: true, data: { schemaVersion: 1, status: 'invalid-request' } };
-  const request = payload as {
-    readonly projectId: string;
-    readonly expectedProjectRevision: string;
-    readonly fingerprint: unknown;
-    readonly operationId: string;
-    readonly indexRevision: string;
-    readonly record: unknown;
-  };
-  if (
-    typeof request.fingerprint !== 'string' ||
-    !/^[a-f0-9]{64}$/.test(request.fingerprint) ||
-    typeof request.record !== 'object' ||
-    request.record === null ||
-    Array.isArray(request.record) ||
-    typeof (request.record as { activeSessionId?: unknown }).activeSessionId !== 'string'
-  )
-    return { ok: true, data: { schemaVersion: 1, status: 'invalid-request' } };
-  const valid = validateJoyCodeProjectSessionRecord(
-    request.record,
-    request.projectId,
-    (request.record as { activeSessionId: string }).activeSessionId,
-  );
-  if (!valid.valid)
-    return {
-      ok: true,
-      data: {
-        schemaVersion: 1,
-        status: 'invalid-record',
-        code: valid.code === 'project-mismatch' ? 'PROJECT_MISMATCH' : 'INVALID_RECORD',
-      },
-    };
-  try {
-    const result = database.joyCodeSessions.recoverProject({
-      projectId: request.projectId,
-      expectedProjectRevision: request.expectedProjectRevision,
-      fingerprint: request.fingerprint,
-      operationId: request.operationId,
-      revision: request.indexRevision,
-      payload: JSON.stringify(valid.record),
-    });
-    if (result.status === 'recovered' || result.status === 'replayed')
-      return {
-        ok: true,
-        data: {
-          schemaVersion: 1,
-          status: result.status,
-          indexRevision: result.revision,
-          projectRevision: request.expectedProjectRevision,
-        },
-      };
-    return { ok: true, data: { schemaVersion: 1, ...result } };
-  } catch {
-    return {
-      ok: true,
-      data: { schemaVersion: 1, status: 'unavailable', code: 'STORAGE_UNAVAILABLE' },
-    };
-  }
-}
-
-function isScopedProjectSessionRequest(
-  value: unknown,
-  keys: readonly string[],
-): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
-  const candidate = value as Record<string, unknown>;
-  if (
-    Object.keys(candidate).length !== keys.length ||
-    !keys.every((key) => Object.hasOwn(candidate, key)) ||
-    candidate.schemaVersion !== 1 ||
-    !isSessionId(candidate.projectId) ||
-    !isSessionRevision(candidate.expectedProjectRevision)
-  )
-    return false;
-  if (
-    'expectedIndexRevision' in candidate &&
-    candidate.expectedIndexRevision !== null &&
-    !isSessionRevision(candidate.expectedIndexRevision)
-  )
-    return false;
-  if ('indexRevision' in candidate && !isSessionRevision(candidate.indexRevision)) return false;
-  if ('operationId' in candidate && !isSessionId(candidate.operationId)) return false;
-  return true;
-}
-
 function isScopedSessionRequest(
   value: unknown,
   keys: readonly string[],
@@ -1951,22 +1720,6 @@ function isScopedSessionRequest(
   if ('sessionRevision' in candidate && !isSessionRevision(candidate.sessionRevision)) return false;
   if ('operationId' in candidate && !isSessionId(candidate.operationId)) return false;
   return true;
-}
-
-function isSessionId(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value) &&
-    !/(?:api[_-]?key|secret|token|password|credential|private[_-]?key|bearer|sk-|AIza)/i.test(value)
-  );
-}
-
-function isSessionRevision(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/.test(value) &&
-    !/(?:api[_-]?key|secret|token|password|credential|private[_-]?key|bearer|sk-|AIza)/i.test(value)
-  );
 }
 
 function asOpaqueFileRef(value: unknown): OpaqueFileRef | undefined {
@@ -2287,6 +2040,144 @@ function describeSlot(store: LocalDatabase, slot: AgentSlot) {
   };
 }
 
+const WORKHORSE_CAPABILITY_SETTING = 'agent_slot.workhorse.capability';
+function isVerifiedCapability(value: unknown): value is 'tool-loop' | 'plan-only' {
+  return value === 'tool-loop' || value === 'plan-only';
+}
+
+async function workhorseCapability(
+  deps: IpcHandlerDeps,
+  agentRequests: AgentRequestRegistry,
+  activeProbe: { current?: AbortController | undefined },
+  payload: unknown,
+): Promise<IpcResult> {
+  const store = deps.localDatabase;
+  if (typeof payload !== 'object' || payload === null || Array.isArray(payload))
+    return { ok: false, error: 'Invalid capability request' };
+  const request = payload as Record<string, unknown>;
+  const { profileId, baseUrl, modelId, binding } = request;
+  const requestId = asAgentRequestId(request.requestId);
+  if (
+    typeof profileId !== 'string' ||
+    profileId.length > 128 ||
+    typeof baseUrl !== 'string' ||
+    baseUrl.length > 2048 ||
+    typeof modelId !== 'string' ||
+    modelId.length > 256 ||
+    (binding === undefined
+      ? Object.keys(request).length !== 3
+      : Object.keys(request).length !== 5 ||
+        typeof binding !== 'string' ||
+        !/^[a-f0-9]{64}$/.test(binding) ||
+        requestId === undefined)
+  )
+    return { ok: false, error: 'Invalid capability request' };
+
+  const boundWorkhorse = () => {
+    const slot = readAgentSlot(store, 'workhorse');
+    const profile =
+      slot.profileId === profileId && slot.model === modelId
+        ? store.getProviderProfile(profileId)
+        : undefined;
+    if (
+      profile === undefined ||
+      !isAgentSlotConfigured(slot) ||
+      (store.listProfileStates().find((state) => state.profileId === profile.id)?.state ??
+        'active') !== 'active' ||
+      !isBound(profile, (id) => store.secretVersion(id)) ||
+      normalizeBaseUrl(profile.baseUrl) !== normalizeBaseUrl(baseUrl) ||
+      findRegistryRegion(profile.provider, profile.baseUrl) === undefined
+    )
+      return undefined;
+    // Account replacement allocates a fresh handle; routine token refresh retains it.
+    return createHash('sha256')
+      .update(
+        JSON.stringify([
+          JOY_CONNECTION_PROBE_CONTRACT_VERSION,
+          profile.id,
+          profile.provider,
+          profile.secretHandleId,
+          profile.updatedAt,
+          normalizeBaseUrl(profile.baseUrl),
+          modelId,
+        ]),
+      )
+      .digest('hex');
+  };
+  const currentBinding = boundWorkhorse();
+  if (currentBinding === undefined) return { ok: true, data: null };
+  if (binding !== undefined) {
+    if (binding !== currentBinding || requestId === undefined)
+      return { ok: false, error: 'The Workhorse configuration changed.' };
+    const controller = agentRequests.begin(requestId);
+    if (controller === undefined) return { ok: false, error: 'That request is already in use.' };
+    activeProbe.current?.abort();
+    activeProbe.current = controller;
+    let capability: 'tool-loop' | 'plan-only' | 'incompatible' = 'incompatible';
+    let failure: string | undefined;
+    try {
+      capability = await probeJoyProviderConnection(modelId, async (body) => {
+        controller.signal.throwIfAborted();
+        if (boundWorkhorse() !== binding) throw new Error('BINDING_MISMATCH');
+        const result = await deps.providerBroker.complete({
+          profileId,
+          modelId,
+          baseUrl,
+          body,
+          signal: AbortSignal.any([
+            controller.signal,
+            AbortSignal.timeout(JOY_CONNECTION_PROBE_CALL_TIMEOUT_MS),
+          ]),
+        });
+        if (!result.ok) throw new Error(result.code);
+        return result.data.text;
+      });
+    } catch (error) {
+      failure = error instanceof Error ? error.message : undefined;
+    } finally {
+      agentRequests.finish(requestId, controller);
+      if (activeProbe.current === controller) activeProbe.current = undefined;
+    }
+    if (controller.signal.aborted || boundWorkhorse() !== binding)
+      return { ok: false, error: 'The Workhorse configuration changed or test was cancelled.' };
+    if (isVerifiedCapability(capability))
+      store.setSetting(WORKHORSE_CAPABILITY_SETTING, JSON.stringify({ binding, capability }));
+    else store.deleteSetting(WORKHORSE_CAPABILITY_SETTING);
+    return {
+      ok: true,
+      data: {
+        binding,
+        capability,
+        ...(failure === 'RATE_LIMITED' ? { reason: 'rate-limited' } : {}),
+        ...(failure === 'AUTH_FAILED' || failure === 'CREDENTIAL_UNAVAILABLE'
+          ? { message: 'Provider authentication failed' }
+          : failure === 'BILLING_REQUIRED'
+            ? { message: 'The provider account needs credit to complete this request.' }
+            : failure === 'TIMEOUT'
+              ? { message: 'Connection timed out' }
+              : failure === 'RESPONSE_TOO_LARGE'
+                ? { message: 'Provider response too large' }
+                : {}),
+      },
+    };
+  }
+  const raw = store.getSetting(WORKHORSE_CAPABILITY_SETTING);
+  if (raw !== undefined && raw.length <= 160) {
+    try {
+      const receipt = JSON.parse(raw) as Record<string, unknown> | null;
+      if (
+        receipt?.binding === currentBinding &&
+        Object.keys(receipt).length === 2 &&
+        isVerifiedCapability(receipt.capability)
+      )
+        return { ok: true, data: { binding: currentBinding, capability: receipt.capability } };
+    } catch {
+      // Corrupt local metadata never grants a verified connection.
+    }
+  }
+  return { ok: true, data: { binding: currentBinding } };
+}
+
 function asAgentSlotSave(value: unknown): { slot: AgentSlotId; draft: unknown } | undefined {
   if (typeof value !== 'object' || value === null) return undefined;
   const candidate = value as Record<string, unknown>;
@@ -2428,6 +2319,10 @@ function asStockTestKeyPayload(
     return undefined;
   }
   return { provider: rawProvider, apiKey: rawKey.trim() };
+}
+
+function isStockSearchToken(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
 }
 
 function asStockSearchPayload(value: unknown):

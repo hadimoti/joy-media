@@ -1,4 +1,4 @@
-import { isAbsolute, normalize } from 'node:path';
+import { dirname, isAbsolute, normalize } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { hasLegacyProjectIdentity } from './project-folder-admission.js';
 import { sameProjectFolderBinding, type ProjectFolderBinding } from './project-folder-store.js';
@@ -19,6 +19,7 @@ export interface ProjectFolderCreateIntent {
   readonly token: string;
   readonly root: string;
   readonly revision?: string;
+  readonly parentIdentity?: string;
   readonly binding?: ProjectFolderBinding;
 }
 
@@ -121,6 +122,11 @@ export class SqliteProjectFolderCatalog {
           if (!columns.some((column) => column['name'] === 'binding_json'))
             this.db.exec('ALTER TABLE ' + table + ' ADD COLUMN binding_json TEXT');
         }
+        const createColumns = this.db
+          .prepare('PRAGMA table_info(project_folder_create_intents)')
+          .all();
+        if (!createColumns.some((column) => column['name'] === 'parent_identity'))
+          this.db.exec('ALTER TABLE project_folder_create_intents ADD COLUMN parent_identity TEXT');
         const trashColumns = this.db.prepare('PRAGMA table_info(project_folder_trash)').all();
         if (!trashColumns.some((column) => column['name'] === 'migration_intent_json')) {
           this.db.exec('ALTER TABLE project_folder_trash ADD COLUMN migration_intent_json TEXT');
@@ -369,6 +375,7 @@ export class SqliteProjectFolderCatalog {
         const matches =
           prior.requestKeyDigest === intent.requestKeyDigest &&
           prior.operationDigest === intent.operationDigest &&
+          prior.parentIdentity === intent.parentIdentity &&
           prior.root === intent.root;
         this.db.exec('COMMIT');
         return matches ? 'existing' : 'conflict';
@@ -386,7 +393,7 @@ export class SqliteProjectFolderCatalog {
       }
       this.db
         .prepare(
-          'INSERT INTO project_folder_create_intents (project_id, request_digest, operation_digest, token, folder_root) VALUES (?, ?, ?, ?, ?)',
+          'INSERT INTO project_folder_create_intents (project_id, request_digest, operation_digest, token, folder_root, parent_identity) VALUES (?, ?, ?, ?, ?, ?)',
         )
         .run(
           intent.projectId,
@@ -394,6 +401,7 @@ export class SqliteProjectFolderCatalog {
           intent.operationDigest,
           intent.token,
           intent.root,
+          intent.parentIdentity ?? null,
         );
       this.db.exec('COMMIT');
       return 'reserved';
@@ -408,9 +416,7 @@ export class SqliteProjectFolderCatalog {
   }
   readCreateIntent(projectId: string): ProjectFolderCreateIntent | undefined {
     const row = this.db
-      .prepare(
-        'SELECT project_id, request_digest, operation_digest, token, folder_root, revision, binding_json FROM project_folder_create_intents WHERE project_id = ?',
-      )
+      .prepare('SELECT * FROM project_folder_create_intents WHERE project_id = ?')
       .get(projectId) as
       | {
           project_id: string;
@@ -419,6 +425,7 @@ export class SqliteProjectFolderCatalog {
           token: string;
           folder_root: string;
           revision: string | null;
+          parent_identity?: string | null;
           binding_json: string | null;
         }
       | undefined;
@@ -430,6 +437,9 @@ export class SqliteProjectFolderCatalog {
           operationDigest: row.operation_digest,
           token: row.token,
           root: row.folder_root,
+          ...(typeof row.parent_identity === 'string'
+            ? { parentIdentity: row.parent_identity }
+            : {}),
           ...(row.revision === null ? {} : { revision: row.revision }),
           ...(parseBinding(row.binding_json) === undefined
             ? {}
@@ -1596,13 +1606,30 @@ export class SqliteProjectFolderCatalog {
       };
     });
   }
-  replaceLibraryIndex(entries: readonly ProjectLibraryIndexRecord[]): void {
+  replaceLibraryIndex(
+    entries: readonly ProjectLibraryIndexRecord[],
+    scannedRoot: string,
+  ): ProjectLibraryIndexRecord[] {
+    const installed: ProjectLibraryIndexRecord[] = [];
     if (this.readOnly) throw new Error('Folder catalog is read-only');
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      this.db.exec('DELETE FROM project_folder_catalog');
-      this.db.exec('DELETE FROM project_library_index');
+      // Rebuild only the scanned root. Projects explicitly opened or created at
+      // other locations remain registered, even if temporarily disconnected.
+      const externalIds = new Set<string>();
+      const removeLocator = this.db.prepare(
+        'DELETE FROM project_folder_catalog WHERE project_id = ?',
+      );
+      for (const record of this.list()) {
+        if (dirname(record.root) === scannedRoot) removeLocator.run(record.projectId);
+        else externalIds.add(record.projectId);
+      }
+      const removeIndex = this.db.prepare('DELETE FROM project_library_index WHERE project_id = ?');
+      for (const record of this.listLibraryIndex()) {
+        if (dirname(record.folderRoot) === scannedRoot) removeIndex.run(record.projectId);
+      }
       for (const entry of entries) {
+        if (externalIds.has(entry.projectId)) continue;
         if (
           entry.binding === undefined ||
           parseBinding(JSON.stringify(entry.binding)) === undefined
@@ -1631,8 +1658,10 @@ export class SqliteProjectFolderCatalog {
             entry.lifecycleState,
             bindingJson,
           );
+        installed.push(entry);
       }
       this.db.exec('COMMIT');
+      return installed;
     } catch (error) {
       try {
         this.db.exec('ROLLBACK');

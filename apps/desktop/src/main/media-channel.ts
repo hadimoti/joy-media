@@ -1,7 +1,12 @@
 import { lstat, readFile, realpath, stat as statFile } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { createHash, randomBytes, type Hash } from 'node:crypto';
+import {
+  NativeExportDestinationUnverified,
+  NativeExportDestinationUnsupported,
+  publishVerifiedMp4,
+} from './native-verified-export.js';
 import { createNativeExactRestore } from './native-exact-restore.js';
 import {
   parseFolderDuplicateRequest,
@@ -132,6 +137,7 @@ export const MEDIA_CHANNELS = [
   'desktop.media.project.original.restore.finish',
   'desktop.media.project.original.restore.abort',
   'desktop.media.project.folder.create',
+  'desktop.media.project.folder.pick',
   'desktop.media.project.folder.duplicate',
   'desktop.media.project.folder.package-import',
   'desktop.media.project.folder.close',
@@ -160,6 +166,7 @@ export const MEDIA_CHANNELS = [
   'desktop.media.project.lifecycle.get',
   'desktop.media.project.lifecycle.transition',
   'desktop.media.render.enqueue',
+  'desktop.media.render.save-verified',
   'desktop.media.qc.run',
   'desktop.media.mask.run',
   'desktop.media.job.status',
@@ -253,8 +260,14 @@ export interface MediaChannelDeps {
   readonly asyncProjectDocuments?: AsyncProjectDocumentPort;
   readonly asyncProjectHeads?: AsyncProjectHeadPort;
   readonly folderPackageImport?: { invoke(payload: unknown): Promise<unknown> };
+  readonly pickProjectDirectory?: (kind: 'open' | 'location') => Promise<unknown>;
   readonly folderProjects?: {
-    create(title: string, request: ProjectHeadCommitRequest): Promise<unknown>;
+    discardStock?(projectId: string, assetId: string): Promise<boolean>;
+    create(
+      title: string,
+      request: ProjectHeadCommitRequest,
+      locationToken?: string,
+    ): Promise<unknown>;
     duplicate?(request: FolderDuplicateRequest): Promise<unknown>;
     close(projectId: string): Promise<unknown>;
     readFont?(projectId: string, fontId: string): Promise<unknown>;
@@ -306,6 +319,7 @@ export interface MediaChannelDeps {
   };
   readonly voiceConsent?: VoiceConsentManager;
   /** Test seam for reading a derivative file. Defaults to the real filesystem. */
+  readonly chooseExportDestination?: (filename: string) => Promise<string | undefined>;
   readonly readDerivative?: (path: string) => Promise<Uint8Array>;
   /** Test seams for bounded derivative transfer reads. */
   readonly statDerivative?: (path: string) => Promise<{ readonly size: number }>;
@@ -317,6 +331,7 @@ export interface MediaChannelDeps {
   ) => Promise<Uint8Array>;
 }
 
+const NATIVE_EXPORT_CACHE_ID = /^export-cache-[0-9a-f-]{36}$/u;
 const ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
 const MAX_PAYLOAD_JSON_BYTES = 1024 * 1024;
 const MAX_DOCUMENT_JSON_BYTES = 32 * 1024 * 1024;
@@ -868,6 +883,7 @@ function asAssetRequest(payload: unknown): { assetId: string } | undefined {
 export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannelHandlers {
   // These bindings are issued by the catalog write itself and stay in the main process.
   // A process restart or an incomplete upload therefore fails closed on later cleanup.
+  const stagedExportCaches = new Set<string>();
   const internalAssetRoots = new Map<string, { readonly binding: AssetLibraryRootBinding }>();
   const internalUploadAttempts = new Map<string, symbol>();
   const beginInternalUpload = (assetId: string): symbol | undefined => {
@@ -904,6 +920,7 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     committed: boolean;
   }
   const derivativeTransfers = new Map<string, DerivativeTransfer>();
+  let nativeExportSaving = false;
   const projectImportAssets = new Map<string, Map<string, ProjectImportAssetState>>();
   const nativeRestore =
     deps.nativeRestoreDatabasePath && deps.projectHeads
@@ -1056,7 +1073,25 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     }
     const assetId = asId((payload as Record<string, unknown>)['assetId']);
     if (assetId === undefined) return { ok: false, error: 'Invalid internal asset id' };
-    if (deps.assets.get(assetId)?.internal !== true) {
+    const asset = deps.assets.get(assetId);
+    if (NATIVE_EXPORT_CACHE_ID.test(assetId)) {
+      if (asset === undefined) return { ok: true, data: { removed: true } };
+      if (asset.internal !== true || (asset.storedPath && !stagedExportCaches.has(assetId)))
+        return { ok: false, error: 'Temporary export cleanup could not be verified' };
+      try {
+        if (!deps.originals.rollbackCommittedOriginalUpload)
+          throw new Error('Temporary cleanup unavailable');
+        await deps.originals.abortOriginalUpload(assetId);
+        await deps.originals.rollbackCommittedOriginalUpload(assetId, {
+          retireAssetRegistration: true,
+        });
+        stagedExportCaches.delete(assetId);
+        return { ok: true, data: { removed: true } };
+      } catch {
+        return { ok: false, error: 'Temporary export cleanup could not be verified' };
+      }
+    }
+    if (asset?.internal !== true) {
       return { ok: true, data: { removed: false } };
     }
     if (deps.library === undefined) {
@@ -1939,6 +1974,11 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
       abandonInternalUpload(upload.assetId, attempt);
       return { ok: false, error: result.error };
     }
+    if (attempt !== undefined && NATIVE_EXPORT_CACHE_ID.test(upload.assetId)) {
+      stagedExportCaches.add(upload.assetId);
+      abandonInternalUpload(upload.assetId, attempt);
+      return { ok: true, data: { assetId: upload.assetId } };
+    }
     if (deps.library !== undefined) {
       const libraryResult = await addUploadedAssetToLibrary(upload.assetId, attempt);
       if (!libraryResult.ok) abandonInternalUpload(upload.assetId, attempt);
@@ -1970,6 +2010,11 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
       return { ok: false, error: result.error };
     }
     try {
+      if (attempt !== undefined && NATIVE_EXPORT_CACHE_ID.test(request.assetId)) {
+        stagedExportCaches.add(request.assetId);
+        abandonInternalUpload(request.assetId, attempt);
+        return { ok: true, data: { assetId: request.assetId } };
+      }
       if (deps.library !== undefined) {
         const libraryResult = await addUploadedAssetToLibrary(request.assetId, attempt);
         if (!libraryResult.ok) abandonInternalUpload(request.assetId, attempt);
@@ -2003,7 +2048,29 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
   const importFolderDroppedMedia = async (payload: unknown): Promise<MediaResult> => {
     if (deps.droppedMediaImports === undefined || deps.folderProjects?.restoreStream === undefined)
       return notAvailable();
-    if (isPlainObject(payload) && payload.action === 'prepare-library') {
+    if (isPlainObject(payload) && payload.action === 'discard-stock') {
+      const projectId = asProjectHeadProjectId(payload.projectId);
+      if (
+        !projectId ||
+        payload.version !== 1 ||
+        !hasExactKeys(payload, ['version', 'action', 'assetId', 'projectId']) ||
+        typeof payload.assetId !== 'string' ||
+        !/^folder-import-570caa11[a-f0-9]{24}$/u.test(payload.assetId) ||
+        !deps.folderProjects.discardStock
+      )
+        return { ok: false, error: 'Invalid stock reservation' };
+      const clean = await deps.folderProjects
+        .discardStock(projectId, payload.assetId)
+        .catch(() => false);
+      return {
+        ok: true,
+        data: clean ? { kind: 'discarded' } : { kind: 'unavailable', cleanupWarning: true },
+      };
+    }
+    if (
+      isPlainObject(payload) &&
+      (payload.action === 'prepare-library' || payload.action === 'prepare-stock')
+    ) {
       if (
         !hasExactKeys(payload, ['version', 'action', 'witness', 'assetId', 'projectId']) ||
         payload.version !== 1 ||
@@ -2024,6 +2091,7 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
             binding,
             payload.assetId,
             projectId,
+            ...(payload.action === 'prepare-stock' ? ([true] as const) : []),
           ),
         };
       } catch {
@@ -2111,11 +2179,30 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     };
   };
 
+  const pickProjectDirectory = async (payload: unknown): Promise<MediaResult> => {
+    if (deps.pickProjectDirectory === undefined) return notAvailable();
+    if (
+      !isPlainObject(payload) ||
+      !hasExactKeys(payload, ['kind']) ||
+      (payload.kind !== 'open' && payload.kind !== 'location')
+    )
+      return { ok: false, error: 'Invalid project directory picker request' };
+    return { ok: true, data: await deps.pickProjectDirectory(payload.kind) };
+  };
+
   const createFolderProject = async (payload: unknown): Promise<MediaResult> => {
     if (deps.folderProjects === undefined) return notAvailable();
     if (
       !isPlainObject(payload) ||
-      !hasExactKeys(payload, ['version', 'title', 'request']) ||
+      !hasExactKeys(payload, [
+        'version',
+        'title',
+        'request',
+        ...(Object.hasOwn(payload, 'locationToken') ? ['locationToken'] : []),
+      ]) ||
+      (Object.hasOwn(payload, 'locationToken') &&
+        (typeof payload.locationToken !== 'string' ||
+          !/^[a-f0-9-]{36}$/u.test(payload.locationToken))) ||
       payload['version'] !== 1 ||
       typeof payload['title'] !== 'string' ||
       payload['title'].trim() !== payload['title'] ||
@@ -2149,8 +2236,13 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
       return { ok: false, error: 'Invalid project folder request' };
     const { version: _version, ...commit } = request;
     try {
-      const value = await deps.folderProjects.create(payload['title'], commit);
+      const value =
+        typeof payload.locationToken === 'string'
+          ? await deps.folderProjects.create(payload['title'], commit, payload.locationToken)
+          : await deps.folderProjects.create(payload['title'], commit);
       if (!isPlainObject(value)) throw new Error('Invalid response');
+      if (value.kind === 'location-unavailable')
+        return { ok: true, data: { version: 1, kind: 'location-unavailable' } };
       if (
         value['kind'] === 'created' &&
         value['projectId'] === request.projectId &&
@@ -2638,6 +2730,11 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
       return { ok: true, data: { kind: 'unavailable' } };
     }
     const request = parseFolderRecoveryRequest(payload.request);
+    if (
+      request?.action === 'begin-import' &&
+      /^folder-import-570caa11[a-f0-9]{24}$/u.test(request.assetId)
+    )
+      return { ok: false, error: 'Reserved stock identity' };
     if (
       projectId === undefined ||
       request === undefined ||
@@ -3159,6 +3256,7 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     'desktop.media.project.original.restore.abort': (payload) =>
       nativeRestore?.abort(payload) ?? notAvailable(),
     'desktop.media.project.folder.create': createFolderProject,
+    'desktop.media.project.folder.pick': pickProjectDirectory,
     'desktop.media.project.folder.duplicate': duplicateFolderProject,
     'desktop.media.project.folder.package-import': async (payload) =>
       deps.folderPackageImport === undefined
@@ -3193,6 +3291,78 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     'desktop.media.project.lifecycle.transition': transitionProjectLifecycle,
     'desktop.media.preview.frame': notAvailable,
     'desktop.media.render.enqueue': (payload) => submitJob('render.export', payload),
+    'desktop.media.render.save-verified': async (payload) => {
+      if (!deps.chooseExportDestination || !isPlainObject(payload))
+        return { ok: false, error: 'Native export save is unavailable.' };
+      const { filename, sha256, cacheAssetId } = payload;
+      const jobId = asJobId(payload);
+      const cacheSource =
+        typeof cacheAssetId === 'string' && NATIVE_EXPORT_CACHE_ID.test(cacheAssetId)
+          ? deps.assets.get(cacheAssetId)
+          : undefined;
+      if (
+        Object.keys(payload).length !== (cacheAssetId === undefined ? 3 : 4) ||
+        jobId === undefined ||
+        (cacheAssetId !== undefined && cacheSource === undefined) ||
+        typeof filename !== 'string' ||
+        filename.length > 255 ||
+        filename !== basename(filename) ||
+        /[<>:"/\\|?*]/u.test(filename) ||
+        [...filename].some((char) => char.charCodeAt(0) < 32) ||
+        !filename.toLowerCase().endsWith('.mp4') ||
+        typeof sha256 !== 'string' ||
+        !SHA256_PATTERN.test(sha256)
+      )
+        return { ok: false, error: 'Invalid verified export request.' };
+      const job = deps.orchestrator.get(jobId);
+      const receipt =
+        job?.jobType === 'render.export' && job.status === 'done' ? job.derivative : undefined;
+      if (
+        !receipt ||
+        receipt.mimeType !== 'video/mp4' ||
+        receipt.sha256 !== sha256 ||
+        !Number.isSafeInteger(receipt.bytes) ||
+        receipt.bytes < 1 ||
+        receipt.bytes > MAX_LOCAL_ORIGINAL_BYTES
+      )
+        return {
+          ok: false,
+          error: 'The verified render receipt is unavailable. Render the MP4 again.',
+        };
+      if (
+        cacheSource !== undefined &&
+        (cacheSource.internal !== true ||
+          cacheSource.kind !== 'video' ||
+          cacheSource.descriptor?.mimeType !== receipt.mimeType ||
+          cacheSource.sha256 !== receipt.sha256 ||
+          cacheSource.bytes !== receipt.bytes ||
+          !cacheSource.storedPath)
+      )
+        return { ok: false, error: 'The cached MP4 does not match the verified render receipt.' };
+      const source = { ...receipt, path: cacheSource?.storedPath ?? receipt.path };
+      if (nativeExportSaving) return { ok: false, error: 'An export save is already open.' };
+      nativeExportSaving = true;
+      try {
+        const path = await deps.chooseExportDestination(filename);
+        if (path === undefined) return { ok: true, data: { kind: 'cancelled' } };
+        await publishVerifiedMp4(source, path);
+        return { ok: true, data: { kind: 'saved' } };
+      } catch (error) {
+        return {
+          ok: false,
+          error:
+            error instanceof NativeExportDestinationUnverified
+              ? 'The chosen location may contain an unverified MP4. Inspect the file before removing it, or use a different filename when retrying.'
+              : error instanceof NativeExportDestinationUnsupported
+                ? 'This location does not support safe MP4 saving. Save to a local drive and copy the verified file to this location.'
+                : (error as NodeJS.ErrnoException).code === 'EEXIST'
+                  ? 'The destination already exists. Choose a new filename.'
+                  : 'The export could not be saved and verified at the chosen destination.',
+        };
+      } finally {
+        nativeExportSaving = false;
+      }
+    },
     // The technical quality check of one file (ADR-0045 layer 1). The report comes back in job status.
     'desktop.media.qc.run': (payload) => submitJob('media.qc', payload),
     // A picture or video mask (subject, person, prompt, points or box; tracked for video). The mask comes back as a

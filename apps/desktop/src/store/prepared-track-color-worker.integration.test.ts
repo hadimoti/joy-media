@@ -1,3 +1,4 @@
+import { qualifiedTestRoot } from '../../../../tooling/qa/qualified-test-root.mjs';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { mkdtempSync, realpathSync } from 'node:fs';
@@ -58,7 +59,7 @@ async function fixture(
     holdNextApplyReply: () => { reached: Promise<void>; release: () => void };
   }) => Promise<void>,
 ) {
-  const basePath = realpathSync('C:\\jgp');
+  const basePath = realpathSync(qualifiedTestRoot());
   const root = mkdtempSync(join(basePath, 'joy-prepared-color-worker-'));
   const catalogPath = join(root, 'catalog.sqlite');
   const runtime = createProjectFolderWorkerRuntime({

@@ -12,6 +12,7 @@
 import {
   app,
   BrowserWindow,
+  clipboard,
   dialog,
   ipcMain,
   Menu,
@@ -70,6 +71,7 @@ import {
   SAVED_FOLDER_ORIGINAL_CHANNEL,
 } from '../ipc.js';
 import { isAllowedEditorOrigin, originOfPageUrl } from '../origin-policy.js';
+import { writeSupportReport } from './support-report.js';
 import { createVoiceoverPermission, installVoiceoverPermission } from './voiceover-permission.js';
 import {
   DEV_LOADING_BAR_MS,
@@ -90,6 +92,8 @@ import { resolveDesktopPaths } from '../store/paths.js';
 import { LocalDatabase } from '../store/local-database.js';
 import { SqliteProjectFolderCatalog } from '@joy-media/project-persistence/desktop';
 import { fetchStockPreviewByToken } from '@joy-media/project-persistence/stock-providers';
+import { stockPreviewCorsHeaders, stockPreviewErrorResponse } from './stock-preview-origin.js';
+import { createProjectDirectoryPicker } from './project-directory-picker.js';
 import { desktopProjectFoldersDirectory } from '../store/project-folder-location.js';
 import {
   startProjectFolderWorker,
@@ -113,6 +117,7 @@ import { createElectronSecretStore } from './secrets/electron-secret-store.js';
 import { createProviderBroker } from './providers/provider-broker.js';
 import { pinnedFetch } from './providers/pinned-transport.js';
 import { createProviderSignIn, loadOrCreateInstallId } from './oauth/sign-in.js';
+import { openChatGptInChrome } from './oauth/chrome-sign-in.js';
 import { createSignInAttempts } from './oauth/sign-in-attempts.js';
 import { CALLBACK_TIMEOUT_MS } from '@joy-media/provider-oauth';
 import { revokeChatGptRefreshToken } from './oauth/chatgpt.js';
@@ -272,6 +277,7 @@ protocol.registerSchemesAsPrivileged([
       standard: true,
       secure: true,
       supportFetchAPI: true,
+      corsEnabled: true,
       stream: true,
     },
   },
@@ -579,6 +585,19 @@ if (invalidManagedProfile) {
     localDatabase.projectDocuments,
   );
   const folderControl = createProjectFolderControl(folderWorker);
+  const projectDirectoryPicker = createProjectDirectoryPicker({
+    choose: async (kind) => {
+      const win = mainWindow;
+      if (win === undefined || win.isDestroyed()) return undefined;
+      const result = await dialog.showOpenDialog(win, {
+        title: kind === 'open' ? 'Open JOY project folder' : 'Choose new project location',
+        defaultPath: projectsRoot,
+        properties: kind === 'open' ? ['openDirectory'] : ['openDirectory', 'createDirectory'],
+      });
+      return !result.canceled && result.filePaths.length === 1 ? result.filePaths[0] : undefined;
+    },
+    register: (folder) => folderControl.registerSelected(folder),
+  });
   const folderPackageWorker = startProjectFolderPackageWorker({
     catalogPath: paths.databaseFile,
     projectsRoot,
@@ -605,7 +624,28 @@ if (invalidManagedProfile) {
     projectHeads: localDatabase.projectHeads,
     asyncProjectDocuments: folderPorts.documents,
     asyncProjectHeads: folderPorts.heads,
-    folderProjects: folderControl,
+    folderProjects: {
+      ...folderControl,
+      create: (title, commit, locationToken) =>
+        folderControl.create(
+          title,
+          commit,
+          locationToken === undefined
+            ? undefined
+            : (projectDirectoryPicker.locationFor(locationToken, commit) ?? {}),
+        ),
+    },
+    pickProjectDirectory: projectDirectoryPicker.pick,
+    chooseExportDestination: async (filename) => {
+      if (testDownloadDirectory !== undefined) return join(testDownloadDirectory, filename);
+      if (mainWindow === undefined || mainWindow.isDestroyed()) return undefined;
+      const result = await dialog.showSaveDialog(mainWindow, {
+        title: 'Export MP4',
+        defaultPath: join(app.getPath('downloads'), filename),
+        filters: [{ name: 'MP4', extensions: ['mp4'] }],
+      });
+      return result.canceled ? undefined : result.filePath;
+    },
     folderPackageImport,
     assets: localDatabase.localAssets,
     originals,
@@ -628,6 +668,7 @@ if (invalidManagedProfile) {
   });
   const ipcHandlers = createIpcHandlers({
     agentRequests,
+    folderWorker,
     fileRegistry,
     workerSupervisor,
     localDatabase,
@@ -690,6 +731,41 @@ if (invalidManagedProfile) {
       }
     },
   });
+
+  ipcMain.handle('joy-desktop-chatgpt-chrome', async (event, id: unknown, ...extra: unknown[]) => {
+    if (
+      shuttingDown ||
+      process.platform !== 'win32' ||
+      extra.length > 0 ||
+      !isProfileSettingsMainFrame(event, mainWindow) ||
+      (id !== undefined && (typeof id !== 'string' || id.length === 0 || id.length > 256))
+    )
+      return false;
+    try {
+      const result = await ipcHandlers['desktop.provider-profile.sign-in'](
+        { provider: 'chatgpt', ...(typeof id === 'string' ? { id } : {}) },
+        { openChatGptInChrome },
+      );
+      return result.ok;
+    } catch {
+      return false;
+    }
+  });
+
+  ipcMain.handle('joy-desktop-copy-chatgpt-link', (event, ...args: unknown[]) => ({
+    ok:
+      args.length === 0 &&
+      !shuttingDown &&
+      isProfileSettingsMainFrame(event, mainWindow) &&
+      signInAttempts.copyChatGptLink((link) => clipboard.writeText(link)),
+  }));
+
+  ipcMain.handle('joy-desktop-copy-support-report', (event, report: unknown) => ({
+    ok:
+      !shuttingDown &&
+      isProfileSettingsMainFrame(event, mainWindow) &&
+      writeSupportReport(report, clipboard),
+  }));
 
   // The preload consumes a trusted recorder click before sending begin. Main binds
   // the resulting one-shot grant to the actual packaged editor frame and window.
@@ -796,6 +872,15 @@ if (invalidManagedProfile) {
       Object.hasOwn(request.payload, 'folderSource');
     if (folderSpeech && (shuttingDown || !isProfileSettingsMainFrame(event, mainWindow)))
       return { ok: false, error: 'Blocked IPC request' };
+    const pickerChannel = request?.channel === 'desktop.media.project.folder.pick';
+    const nativeExportSave = request?.channel === 'desktop.media.render.save-verified';
+    const agentCapability = request?.channel === 'desktop.agent-capability';
+    if (agentCapability && (shuttingDown || !isProfileSettingsMainFrame(event, mainWindow)))
+      return { ok: false, error: 'Blocked IPC request' };
+    if (nativeExportSave && (shuttingDown || !isProfileSettingsMainFrame(event, mainWindow)))
+      return { ok: false, error: 'Blocked IPC request' };
+    if (pickerChannel && (shuttingDown || !isProfileSettingsMainFrame(event, mainWindow)))
+      return { ok: false, error: 'Blocked IPC request' };
     const savedOriginalChannel = request?.channel === SAVED_FOLDER_ORIGINAL_CHANNEL;
     if (savedOriginalChannel && (shuttingDown || !isProfileSettingsMainFrame(event, mainWindow)))
       return { ok: false, error: 'Blocked IPC request' };
@@ -828,6 +913,9 @@ if (invalidManagedProfile) {
     const senderOrigin = originOfPageUrl(event.senderFrame?.url ?? '');
     const packagedScopedChannel =
       packageImportChannel ||
+      pickerChannel ||
+      (!isDev && nativeExportSave) ||
+      (!isDev && agentCapability) ||
       savedOriginalChannel ||
       folderSpeech ||
       request?.channel === 'desktop.media.project.folder.prores-preview' ||
@@ -864,7 +952,16 @@ if (invalidManagedProfile) {
         pairedTitle.noteClosed(event.sender.id, payload.projectId);
       }
     }
-    return dispatchIpcRequest(ipcHandlers, request);
+    const stockFrame = isStockChannel(request.channel) ? event.senderFrame : undefined;
+    return dispatchIpcRequest(
+      ipcHandlers,
+      request,
+      stockFrame == null
+        ? undefined
+        : {
+            stockSearchOwner: `${event.sender.id}:${stockFrame.processId}:${stockFrame.routingId}`,
+          },
+    );
   });
 
   app.on('second-instance', (_event, argv) => {
@@ -1096,11 +1193,16 @@ if (invalidManagedProfile) {
 
     protocol.handle('joy-stock-preview', async (request) => {
       const previewCsp = "default-src 'none'; sandbox";
+      const corsHeaders = stockPreviewCorsHeaders(
+        request.headers.get('origin'),
+        isDev,
+        DEV_RENDERER_URL,
+      );
       if (request.method === 'OPTIONS') {
         return new Response(null, {
           status: 204,
           headers: {
-            'access-control-allow-origin': '*',
+            ...corsHeaders,
             'access-control-allow-methods': 'GET, HEAD, OPTIONS',
             'access-control-allow-headers': 'Range',
             'content-security-policy': previewCsp,
@@ -1108,10 +1210,7 @@ if (invalidManagedProfile) {
         });
       }
       if (request.method !== 'GET' && request.method !== 'HEAD') {
-        return new Response('Method Not Allowed', {
-          status: 405,
-          headers: { 'content-security-policy': previewCsp },
-        });
+        return stockPreviewErrorResponse(405, corsHeaders);
       }
       let tokenMatch: RegExpExecArray | null = null;
       try {
@@ -1121,20 +1220,17 @@ if (invalidManagedProfile) {
         tokenMatch = null;
       }
       if (tokenMatch === null) {
-        return new Response('Forbidden', {
-          status: 403,
-          headers: { 'content-security-policy': previewCsp },
-        });
+        return stockPreviewErrorResponse(403, corsHeaders);
       }
       try {
-        const preview = await fetchStockPreviewByToken(tokenMatch[1]!);
+        const preview = await fetchStockPreviewByToken(tokenMatch[1]!, { signal: request.signal });
         const total = preview.body.byteLength;
         const headers = new Headers();
         headers.set('content-type', preview.contentType);
         headers.set('accept-ranges', 'bytes');
         headers.set('cache-control', 'private, max-age=600');
         headers.set('content-security-policy', previewCsp);
-        headers.set('access-control-allow-origin', '*');
+        for (const [name, value] of Object.entries(corsHeaders)) headers.set(name, value);
 
         const rangeHeader = request.headers.get('range');
         const rangeMatch =
@@ -1168,10 +1264,7 @@ if (invalidManagedProfile) {
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : '';
         const status = /unknown or expired/i.test(msg) ? 403 : 502;
-        return new Response(status === 403 ? 'Forbidden' : 'Upstream Preview Failed', {
-          status,
-          headers: { 'content-security-policy': previewCsp },
-        });
+        return stockPreviewErrorResponse(status, corsHeaders);
       }
     });
 
@@ -1179,13 +1272,24 @@ if (invalidManagedProfile) {
     // a voiceover grant. Other permissions retain the existing fullscreen policy.
     installVoiceoverPermission(session.defaultSession, voiceoverPermission);
 
-    // Test mode only: a Save dialog writes straight into the disposable download folder.
-    // Without test mode this listener is not registered and Electron's normal Save path applies.
-    if (testDownloadDirectory !== undefined) {
-      session.defaultSession.on('will-download', (_event, item) => {
-        item.setSavePath(join(testDownloadDirectory, path.basename(item.getFilename())));
+    session.defaultSession.on('will-download', (_event, item, contents) => {
+      const filename = path.basename(item.getFilename());
+      if (testDownloadDirectory !== undefined) {
+        item.setSavePath(join(testDownloadDirectory, filename));
+        return;
+      }
+      if (contents !== mainWindow?.webContents || !item.getURL().startsWith('blob:')) return;
+      const origin = originOfPageUrl(item.getURL().slice('blob:'.length));
+      if (origin === undefined || !isAllowedEditorOrigin(origin, !isDev)) return;
+      const extension = path.extname(filename).toLowerCase();
+      if (extension !== '.mp4' && extension !== '.png') return;
+      const format = extension.slice(1).toUpperCase();
+      item.setSaveDialogOptions({
+        title: `Export ${format}`,
+        defaultPath: join(app.getPath('downloads'), filename),
+        filters: [{ name: format, extensions: [extension.slice(1)] }],
       });
-    }
+    });
 
     const win = new BrowserWindow({
       // Main windows start hidden so presentMainWindow maximizes them to the display work area (leaving the OS taskbar visible) before first show.

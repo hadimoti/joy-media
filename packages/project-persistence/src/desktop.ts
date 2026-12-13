@@ -126,12 +126,20 @@ export {
   openProjectFolder,
   openProjectFolderDiscover,
   inspectProjectFolder,
+  readBoundProjectFolderWalSnapshot,
   projectFolderName,
   withProjectFolderOperation,
   captureProjectFolderBinding,
+  projectDirectoryIdentity,
   sameProjectFolderBinding,
 } from './project-folder-store.js';
 export type { ProjectFolderCreation, ProjectFolderBinding } from './project-folder-store.js';
+export {
+  commitWithStockOriginals,
+  recoverStockParts,
+  STOCK_FOLDER_ID,
+  type PendingStockOriginal,
+} from './stock-original-transaction.js';
 export {
   importProjectFolderAsset,
   materializeProjectFolderAsset,

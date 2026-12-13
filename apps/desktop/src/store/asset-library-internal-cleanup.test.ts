@@ -1,3 +1,4 @@
+import { qualifiedTestRoot } from '../../../../tooling/qa/qualified-test-root.mjs';
 import { mkdir, mkdtemp, readFile, readdir, stat, utimes, writeFile } from 'node:fs/promises';
 import { mkdirSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -56,7 +57,7 @@ function moveFixture(root: string, source: string, destination: string): void {
     );
   };
   if (
-    !within(realpathSync('C:\\jgp'), actualRoot) ||
+    !within(realpathSync(qualifiedTestRoot()), actualRoot) ||
     !within(actualRoot, realpathSync(source)) ||
     realpathSync(path.dirname(destination)) !== actualRoot ||
     !within(actualRoot, path.resolve(destination))
@@ -76,7 +77,7 @@ const catalog = JSON.stringify({
 
 // These tests deliberately retain their synthetic fixtures under C:\jgp.
 async function fixture() {
-  const root = await mkdtemp(path.join('C:\\jgp', 'joy-port04-internal-cleanup-'));
+  const root = await mkdtemp(path.join(qualifiedTestRoot(), 'joy-port04-internal-cleanup-'));
   const first = path.join(root, 'first');
   const second = path.join(root, 'second');
   await mkdir(first);

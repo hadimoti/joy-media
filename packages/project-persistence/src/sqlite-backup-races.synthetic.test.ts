@@ -1,6 +1,6 @@
+import { qualifiedTestRoot } from '../../../tooling/qa/qualified-test-root.mjs';
 import { mkdtempSync, readFileSync, renameSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import { rollbackLegacyProjectMigration } from './project-folder-migration.js';
@@ -8,9 +8,7 @@ import { createPreMigrationSqliteBackup, verifyPreMigrationSqliteBackup } from '
 
 // Intentionally retained for inspection. Never point these fixtures at user projects.
 function fixture() {
-  const root = mkdtempSync(
-    join(process.platform === 'win32' ? 'C:\\jgp' : tmpdir(), 'joy-port02-review-'),
-  );
+  const root = mkdtempSync(join(qualifiedTestRoot(), 'joy-port02-review-'));
   const sourceDbPath = join(root, 'synthetic.sqlite');
   const db = new DatabaseSync(sourceDbPath);
   try {

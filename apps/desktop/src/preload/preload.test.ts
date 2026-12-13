@@ -37,7 +37,7 @@ function loadPreloadForTest(argv: string[] = [], isMainFrame = true) {
   const module = { exports: {} as Record<string, unknown> };
   const localStorage = { getItem: vi.fn((): string | null => null) };
   const sandbox = {
-    process: { argv, isMainFrame },
+    process: { argv, isMainFrame, platform: 'win32' },
     setTimeout: (callback: () => void) => {
       timers.push(callback);
     },
@@ -60,6 +60,9 @@ function loadPreloadForTest(argv: string[] = [], isMainFrame = true) {
       profileSettings(request: unknown): unknown;
       claimFreshAgentPolicy(): boolean;
       invoke(channel: string, payload?: unknown): Promise<unknown>;
+      signInChatGptChrome(id?: string): Promise<boolean>;
+      copyChatGptSignInLink(): Promise<boolean>;
+      copySupportReport(text: string): Promise<boolean>;
       beginVoiceoverMicrophoneAccess(): string;
       endVoiceoverMicrophoneAccess(id: string): void;
     },
@@ -102,6 +105,68 @@ describe('preload channel allow-list', () => {
     expect(subframe.api.claimFreshAgentPolicy()).toBe(false);
     expect(subframe.ipcRenderer.sendSync).not.toHaveBeenCalled();
   });
+  it('consumes only a fresh trusted main-frame ChatGPT copy click and sends no payload', async () => {
+    const { api, clickListener, ipcRenderer, expireClicks } = loadPreloadForTest();
+    const target = {
+      closest: (selector: string) => (selector.includes('chatgpt-copy') ? {} : null),
+    };
+    const frame = loadPreloadForTest([], false);
+    frame.clickListener?.({ isTrusted: true, target });
+    expect(await frame.api.copyChatGptSignInLink()).toBe(false);
+    clickListener?.({ isTrusted: false, target });
+    expect(await api.copyChatGptSignInLink()).toBe(false);
+    clickListener?.({ isTrusted: true, target: { closest: () => ({ disabled: true }) } });
+    expect(await api.copyChatGptSignInLink()).toBe(false);
+    clickListener?.({ isTrusted: true, target });
+    expireClicks();
+    expect(await api.copyChatGptSignInLink()).toBe(false);
+    clickListener?.({ isTrusted: true, target });
+    expect(await api.copySupportReport('{}')).toBe(false);
+    expect(await api.copyChatGptSignInLink()).toBe(true);
+    expect(await api.copyChatGptSignInLink()).toBe(false);
+    expect(ipcRenderer.invoke).toHaveBeenCalledExactlyOnceWith('joy-desktop-copy-chatgpt-link');
+  });
+  it('binds Chrome activation to its own single-use desktop click', async () => {
+    const target = {
+      closest: (selector: string) => (selector.includes('chatgpt-chrome') ? {} : null),
+    };
+    const { api, clickListener, ipcRenderer, expireClicks } = loadPreloadForTest();
+    const frame = loadPreloadForTest([], false);
+    frame.clickListener?.({ isTrusted: true, target });
+    expect(await frame.api.signInChatGptChrome()).toBe(false);
+    clickListener?.({ isTrusted: false, target });
+    expect(await api.signInChatGptChrome()).toBe(false);
+    clickListener?.({ isTrusted: true, target });
+    expireClicks();
+    expect(await api.signInChatGptChrome()).toBe(false);
+    clickListener?.({ isTrusted: true, target });
+    expect(await api.copyChatGptSignInLink()).toBe(false);
+    await api.signInChatGptChrome('synthetic-profile');
+    expect(await api.signInChatGptChrome()).toBe(false);
+    expect(ipcRenderer.invoke).toHaveBeenCalledExactlyOnceWith(
+      'joy-desktop-chatgpt-chrome',
+      'synthetic-profile',
+    );
+  });
+  it('sends one support report per trusted main-frame copy click', async () => {
+    const { api, clickListener, ipcRenderer, expireClicks } = loadPreloadForTest();
+    const target = {
+      closest: (selector: string) => (selector.includes('support-copy') ? {} : null),
+    };
+    clickListener?.({ isTrusted: false, target });
+    expect(await api.copySupportReport('{}')).toBe(false);
+    clickListener?.({ isTrusted: true, target });
+    expireClicks();
+    expect(await api.copySupportReport('{}')).toBe(false);
+    clickListener?.({ isTrusted: true, target });
+    expect(await api.copySupportReport('{}')).toBe(true);
+    expect(await api.copySupportReport('{}')).toBe(false);
+    expect(ipcRenderer.invoke).toHaveBeenCalledExactlyOnceWith(
+      'joy-desktop-copy-support-report',
+      '{}',
+    );
+  });
+
   it('authorizes voiceover only during a trusted recorder click, once per click', () => {
     const { api, ipcRenderer, clickListener, expireClicks } = loadPreloadForTest();
     const button = { disabled: false };

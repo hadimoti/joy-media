@@ -1,3 +1,9 @@
+import { isDeepStrictEqual } from 'node:util';
+import {
+  ensureSessionMigrationTables,
+  readMigrationSessions,
+  SESSION_MIGRATION_TABLES,
+} from './joy-code-session-store.js';
 /**
  * Reversible legacy/v1.1.2 single-file SQLite project migration into a v1.1.4
  * self-contained `.joyproj` project folder (PORT-02-T2).
@@ -193,7 +199,7 @@ export interface MigratedFolderProject {
   readonly fencedAt?: string;
 }
 
-export type MigrateLegacyProjectResult =
+export type MigrateLegacyProjectResult = (
   | { readonly ok: true; readonly value: MigratedFolderProject }
   | {
       readonly ok: false;
@@ -206,7 +212,8 @@ export type MigrateLegacyProjectResult =
         readonly manifestPath: string;
         readonly manifestSha256: string;
       };
-    };
+    }
+) & { readonly cleanupWarning?: true };
 
 interface LegacyLocalAssetRow {
   readonly asset_id: string;
@@ -370,6 +377,18 @@ export async function migrateLegacyProjectToFolder(
     options.mediaSourcePaths,
   );
   if (!extracted.ok) return withBackupDiagnostics(extracted);
+
+  let sessionBaseline: SessionBaseline;
+  try {
+    sessionBaseline = readSessionBaseline(resolvedBackupMeta.snapshotDbPath, projectId);
+  } catch {
+    return withBackupDiagnostics({
+      ok: false,
+      code: 'damaged',
+      message:
+        'Joy Code sessions could not be verified. Preserve the legacy source and backup for recovery.',
+    });
+  }
 
   const idParity = verifyCanonicalProjectIdPositions(extracted.value.bundle, projectId);
   if (!idParity.ok) return withBackupDiagnostics(idParity);
@@ -676,6 +695,7 @@ export async function migrateLegacyProjectToFolder(
     const committed = await withProjectFolderOperation(handle, projectId, true, (database) => {
       const headStore = new SqliteProjectHeadStore({ database });
       try {
+        stageMigrationSessions(database, projectId, sessionBaseline, intentPhase === 'bound');
         const receipt = headStore.commit(commitRequest);
         if (extracted.value.legacyProjectDocument !== undefined) {
           database.exec(`CREATE TABLE IF NOT EXISTS project_documents (
@@ -758,6 +778,7 @@ export async function migrateLegacyProjectToFolder(
   }
 
   const verifiedDestination = await verifyClosedAndReopenableDestination({
+    sessionBaseline,
     folderRoot,
     projectId,
     commitRequest,
@@ -818,100 +839,143 @@ export async function migrateLegacyProjectToFolder(
     }
   }
 
-  // Part 3 mandatory detect-refuse-preserve check right before final catalog pointer cutover.
-  const fenceCheck = verifyLegacyProjectFenceIntegrity(sourceDbPath, {
-    projectId,
-    expectedManifestSha256: resolvedBackupMeta.manifestSha256,
-    ownerToken,
-    expectedPostFenceDigest: fenceMeta.postFenceDigest,
-    expectedAssetIds: fencedAssetIds,
-  });
-  if (!fenceCheck.ok) {
-    return withBackupDiagnostics({
-      ok: false,
-      code: 'changed',
-      message: `Catalog cutover refused (${fenceCheck.reason}); both the migrated folder and divergent legacy database have been preserved.`,
-      preservedGenerations: {
-        reason: fenceCheck.reason,
-        legacyDbPath: sourceDbPath,
-        legacyBackupDir: resolvedBackupMeta.backupDir,
-        folderRoot,
-        postFenceDigest: fenceMeta.postFenceDigest,
-      },
-      recovery: recovery(
-        'Non-cooperating legacy mutation detected before catalog cutover; preserve both the verified folder and divergent legacy source without deleting either.',
-      ),
-    });
-  }
-
-  const postAlternateDrift = checkAlternateLegacySources(
-    options.alternateSourceDbPaths,
-    sourceDbPath,
-    projectId,
-    resolvedBackupMeta.manifestSha256,
-  );
-  if (!postAlternateDrift.ok) {
-    return withBackupDiagnostics({
-      ok: false,
-      code: postAlternateDrift.code,
-      message: `Catalog cutover refused (${postAlternateDrift.message}); both the migrated folder and divergent alternate legacy database have been preserved.`,
-      preservedGenerations: {
-        reason: postAlternateDrift.message,
-        legacyDbPath: sourceDbPath,
-        legacyBackupDir: resolvedBackupMeta.backupDir,
-        folderRoot,
-        postFenceDigest: fenceMeta.postFenceDigest,
-      },
-      recovery: recovery(
-        'Divergent alternate legacy profile detected before catalog cutover; preserve both generations without destructive overwrite.',
-      ),
-    });
-  }
-
-  const catalogResult = cutOverCatalogPointer(
-    catalogPath,
-    projectId,
+  // The cutover hook may yield to another writer. Pin the verified folder
+  // again and hold its read guard until the catalog decision is durable.
+  const guarded = await openProjectFolder(
     folderRoot,
-    verifiedBinding,
-    intent,
-  );
-  if (!catalogResult.ok) {
-    return withBackupDiagnostics({
-      ok: false,
-      code: catalogResult.code,
-      message: catalogResult.message,
-      recovery: recovery(
-        'Destination folder is verified on disk, but catalog cutover was refused; existing catalog pointer was left unchanged.',
-      ),
-    });
-  }
-
-  markLegacyFenceMigratedBestEffort({
-    sourceDbPath,
     projectId,
-    ownerToken,
-    postFenceDigest: fenceMeta.postFenceDigest,
-  });
+    'read-only',
+    undefined,
+    verifiedBinding,
+  );
+  if (!guarded.ok) return withBackupDiagnostics(guarded);
+  let cutoverCatalog: SqliteProjectFolderCatalog | undefined;
+  const decideCutover = async (): Promise<MigrateLegacyProjectResult> => {
+    const checked = await withProjectFolderOperation(guarded.value, projectId, false, (db) =>
+      verifyFolderSessions(db, projectId, sessionBaseline),
+    );
+    if (!checked.ok || !checked.value)
+      return withBackupDiagnostics({
+        ok: false,
+        code: 'changed',
+        message:
+          'Destination sessions changed before catalog cutover. Both generations were retained.',
+      });
+    // Part 3 mandatory detect-refuse-preserve check right before final catalog pointer cutover.
+    const fenceCheck = verifyLegacyProjectFenceIntegrity(sourceDbPath, {
+      projectId,
+      expectedManifestSha256: resolvedBackupMeta.manifestSha256,
+      ownerToken,
+      expectedPostFenceDigest: fenceMeta.postFenceDigest,
+      expectedAssetIds: fencedAssetIds,
+    });
+    if (!fenceCheck.ok) {
+      return withBackupDiagnostics({
+        ok: false,
+        code: 'changed',
+        message: `Catalog cutover refused (${fenceCheck.reason}); both the migrated folder and divergent legacy database have been preserved.`,
+        preservedGenerations: {
+          reason: fenceCheck.reason,
+          legacyDbPath: sourceDbPath,
+          legacyBackupDir: resolvedBackupMeta.backupDir,
+          folderRoot,
+          postFenceDigest: fenceMeta.postFenceDigest,
+        },
+        recovery: recovery(
+          'Non-cooperating legacy mutation detected before catalog cutover; preserve both the verified folder and divergent legacy source without deleting either.',
+        ),
+      });
+    }
 
-  return {
-    ok: true,
-    value: {
+    const postAlternateDrift = checkAlternateLegacySources(
+      options.alternateSourceDbPaths,
+      sourceDbPath,
+      projectId,
+      resolvedBackupMeta.manifestSha256,
+    );
+    if (!postAlternateDrift.ok) {
+      return withBackupDiagnostics({
+        ok: false,
+        code: postAlternateDrift.code,
+        message: `Catalog cutover refused (${postAlternateDrift.message}); both the migrated folder and divergent alternate legacy database have been preserved.`,
+        preservedGenerations: {
+          reason: postAlternateDrift.message,
+          legacyDbPath: sourceDbPath,
+          legacyBackupDir: resolvedBackupMeta.backupDir,
+          folderRoot,
+          postFenceDigest: fenceMeta.postFenceDigest,
+        },
+        recovery: recovery(
+          'Divergent alternate legacy profile detected before catalog cutover; preserve both generations without destructive overwrite.',
+        ),
+      });
+    }
+
+    cutoverCatalog = new SqliteProjectFolderCatalog(catalogPath);
+    const catalogResult = cutOverCatalogPointer(
+      cutoverCatalog,
       projectId,
       folderRoot,
-      revision,
-      sourceFormat: extracted.value.sourceFormat,
-      sourceSha256: preFenceSourceSha256,
-      backupDir: resolvedBackupMeta.backupDir,
-      backupManifestPath: resolvedBackupMeta.manifestPath,
-      backupManifestSha256: resolvedBackupMeta.manifestSha256,
-      snapshotSha256: resolvedBackupMeta.snapshotSha256,
-      importedAssetIds,
-      binding: verifiedBinding,
-      ...(resumed || folderWasResumed ? { resumed: true } : {}),
-      postFenceDigest: fenceMeta.postFenceDigest,
-      fencedAt: fenceMeta.fencedAt,
-    },
+      verifiedBinding,
+      intent,
+    );
+    if (!catalogResult.ok) {
+      return withBackupDiagnostics({
+        ok: false,
+        code: catalogResult.code,
+        message: catalogResult.message,
+        recovery: recovery(
+          'Destination folder is verified on disk, but catalog cutover was refused; existing catalog pointer was left unchanged.',
+        ),
+      });
+    }
+    return {
+      ok: true,
+      value: {
+        projectId,
+        folderRoot,
+        revision,
+        sourceFormat: extracted.value.sourceFormat,
+        sourceSha256: preFenceSourceSha256,
+        backupDir: resolvedBackupMeta.backupDir,
+        backupManifestPath: resolvedBackupMeta.manifestPath,
+        backupManifestSha256: resolvedBackupMeta.manifestSha256,
+        snapshotSha256: resolvedBackupMeta.snapshotSha256,
+        importedAssetIds,
+        binding: verifiedBinding,
+        ...(resumed || folderWasResumed ? { resumed: true } : {}),
+        postFenceDigest: fenceMeta.postFenceDigest,
+        fencedAt: fenceMeta.fencedAt,
+      },
+    };
   };
+
+  // A release failure cannot reverse a durable publication or replace a
+  // refusal and its recovery evidence. Keep raw filesystem errors private.
+  let outcome: MigrateLegacyProjectResult;
+  let cleanupFailed = false;
+  try {
+    outcome = await decideCutover();
+  } finally {
+    try {
+      cutoverCatalog?.close();
+    } catch {
+      cleanupFailed = true;
+    }
+    try {
+      await guarded.value.close();
+    } catch {
+      cleanupFailed = true;
+    }
+  }
+  if (outcome.ok)
+    markLegacyFenceMigratedBestEffort({
+      sourceDbPath,
+      projectId,
+      ownerToken,
+      postFenceDigest: fenceMeta.postFenceDigest,
+    });
+  return cleanupFailed ? { ...outcome, cleanupWarning: true } : outcome;
 }
 
 export interface RollbackLegacyProjectOptions {
@@ -1181,12 +1245,22 @@ export async function rollbackLegacyProjectMigration(
     }
   }
 
+  let sessionBaseline: SessionBaseline;
+  try {
+    sessionBaseline = readSessionBaseline(verifiedBackup.snapshotDbPath, projectId);
+  } catch {
+    return folderError(
+      'damaged',
+      'Rollback refused because backup sessions could not be verified.',
+    );
+  }
   if (effectiveSourceDbPath !== undefined) {
     const fencedAssetIds = [...snapshotPayload.value.localAssets.keys()].sort();
     const fenceCheck = verifyLegacyProjectFenceIntegrity(effectiveSourceDbPath, {
       projectId,
       expectedManifestSha256: verifiedBackup.manifestSha256,
       expectedAssetIds: fencedAssetIds,
+      rollbackSessions: sessionBaseline,
     });
     if (!fenceCheck.ok) {
       return {
@@ -1205,6 +1279,8 @@ export async function rollbackLegacyProjectMigration(
         ),
       };
     }
+    if (fenceCheck.historical)
+      sessionBaseline = sessionBaseline.map((table) => ({ ...table, rows: [] }));
   }
 
   let heldFolder: { readonly handle: ProjectFolderHandle; readonly revision: string } | undefined;
@@ -1217,6 +1293,7 @@ export async function rollbackLegacyProjectMigration(
         : { expectedBinding: catalogInspection.value.binding }),
       expectedBackupManifestSha256: verifiedBackup.manifestSha256,
       expectedSnapshotSha256: snapshotSha256,
+      sessionBaseline,
       expectedSourceFormat: snapshotPayload.value.sourceFormat,
       expectedBundle: snapshotPayload.value.bundle,
       ...(snapshotPayload.value.legacyProjectDocument === undefined
@@ -2244,6 +2321,68 @@ function markLegacyFenceMigratedBestEffort(input: {
   }
 }
 
+type SessionBaseline = ReturnType<typeof readMigrationSessions>;
+
+function readSessionBaseline(snapshotDbPath: string, projectId: string): SessionBaseline {
+  const snapshot = new DatabaseSync(`${pathToFileURL(snapshotDbPath).href}?immutable=1`, {
+    readOnly: true,
+  });
+  try {
+    return readMigrationSessions(snapshot, projectId);
+  } finally {
+    snapshot.close();
+  }
+}
+
+function verifyFolderSessions(
+  db: DatabaseSync,
+  projectId: string,
+  baseline: SessionBaseline,
+): boolean {
+  try {
+    return isDeepStrictEqual(readMigrationSessions(db, projectId, true), baseline);
+  } catch {
+    return false;
+  }
+}
+
+function stageMigrationSessions(
+  db: DatabaseSync,
+  projectId: string,
+  baseline: SessionBaseline,
+  bound: boolean,
+): void {
+  db.exec('SAVEPOINT joy_session_migration');
+  try {
+    const current = readMigrationSessions(db, projectId, true);
+    if (!isDeepStrictEqual(current, baseline)) {
+      // Only the private, unpopulated generation may receive the snapshot.
+      // Replays must match exactly, even when a later edit cleared all rows.
+      if (
+        bound ||
+        current.some(({ rows }) => rows.length > 0) ||
+        db.prepare("SELECT 1 FROM sqlite_schema WHERE name='joy_folder_migration'").get()
+      )
+        throw new Error('Migration session baseline changed.');
+      ensureSessionMigrationTables(db);
+      for (const { table, columns, rows } of baseline) {
+        const insert = db.prepare(
+          `INSERT INTO ${table} (${columns.join(',')}) VALUES (${columns.map(() => '?').join(',')})`,
+        );
+        for (const row of rows) insert.run(...columns.map((column) => row[column]!));
+      }
+      if (!verifyFolderSessions(db, projectId, baseline))
+        throw new Error('Migration session verification failed.');
+    }
+    db.exec('RELEASE joy_session_migration');
+  } catch {
+    db.exec('ROLLBACK TO joy_session_migration; RELEASE joy_session_migration');
+    throw new Error(
+      'Joy Code migration cannot verify the session baseline. Preserve both generations.',
+    );
+  }
+}
+
 interface SnapshotBundleAndLocalAssets {
   readonly sourceFormat: LegacyProjectSourceFormat;
   readonly bundle: ProjectDocumentBundle;
@@ -3263,6 +3402,7 @@ function preflightMediaImportSources(
 }
 
 async function verifyClosedAndReopenableDestination(input: {
+  readonly sessionBaseline: SessionBaseline;
   readonly folderRoot: string;
   readonly projectId: string;
   readonly commitRequest: ProjectHeadCommitRequest;
@@ -3290,6 +3430,8 @@ async function verifyClosedAndReopenableDestination(input: {
       input.projectId,
       false,
       (db) => {
+        if (!verifyFolderSessions(db, input.projectId, input.sessionBaseline))
+          return folderError('changed', 'Migrated session records changed before publication.');
         const head = readSavedProjectHeadFromDatabase(db, input.projectId);
         if (head === undefined || head.revision !== input.expectedRevision) {
           return folderError(
@@ -3380,7 +3522,7 @@ async function verifyClosedAndReopenableDestination(input: {
 }
 
 function cutOverCatalogPointer(
-  catalogPath: string,
+  catalog: SqliteProjectFolderCatalog,
   projectId: string,
   folderRoot: string,
   binding: ProjectFolderBinding,
@@ -3388,7 +3530,6 @@ function cutOverCatalogPointer(
 ):
   | { readonly ok: true }
   | { readonly ok: false; readonly code: ProjectMigrationErrorCode; readonly message: string } {
-  const catalog = new SqliteProjectFolderCatalog(catalogPath);
   try {
     if (intent !== undefined) {
       const completed = catalog.completeMigration(intent, binding);
@@ -3430,8 +3571,6 @@ function cutOverCatalogPointer(
       code: 'io',
       message: `Catalog cutover failed: ${errorMessage(error)}`,
     };
-  } finally {
-    catalog.close();
   }
 }
 
@@ -4051,6 +4190,7 @@ async function verifyMigratedFolderForRollback(input: {
   readonly expectedBinding?: ProjectFolderBinding;
   readonly expectedBackupManifestSha256: string;
   readonly expectedSnapshotSha256: string;
+  readonly sessionBaseline: SessionBaseline;
   readonly expectedSourceFormat: LegacyProjectSourceFormat;
   readonly expectedBundle: ProjectDocumentBundle;
   readonly expectedLegacyProjectDocument?: ExtractedLegacyProject['legacyProjectDocument'];
@@ -4270,13 +4410,23 @@ async function verifyMigratedFolderForRollback(input: {
           }
         }
 
+        if (!verifyFolderSessions(db, input.projectId, input.sessionBaseline)) {
+          return folderError(
+            'changed',
+            'Folder sessions differ from the verified backup. Rollback refused.',
+            editRecovery('Session changes detected.'),
+          );
+        }
         const sessionTables = db
           .prepare(
             "SELECT name FROM sqlite_schema WHERE type = 'table' AND name LIKE 'joy_code_session_%'",
           )
           .all() as Array<{ readonly name: string }>;
         for (const sessionTable of sessionTables) {
-          if (tableCount(sessionTable.name) > 0) {
+          if (
+            !SESSION_MIGRATION_TABLES.some((table) => table === sessionTable.name) &&
+            tableCount(sessionTable.name) > 0
+          ) {
             return folderError(
               'changed',
               `Folder "${input.folderRoot}" has post-migration session edits (${sessionTable.name}); rollback refused without unregistering or discarding edits.`,

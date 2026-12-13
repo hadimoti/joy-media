@@ -1309,6 +1309,7 @@ export function rewriteStagedProjectDatabaseIdentity(
   try {
     db.exec('PRAGMA busy_timeout = 5000');
     db.exec('PRAGMA foreign_keys = ON');
+    db.exec('PRAGMA secure_delete = ON');
     const now = new Date().toISOString();
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -1498,7 +1499,14 @@ export function rewriteStagedProjectDatabaseIdentity(
       if (db.isTransaction) db.exec('ROLLBACK');
       throw error;
     }
-    db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    // DELETE alone leaves earlier conversations in free pages and unused cell space.
+    // Rebuild only this private staging database, before either caller publishes it.
+    // A failed rebuild or incomplete checkpoint must abort the staged import.
+    db.exec('VACUUM');
+    const checkpoint = db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get();
+    if (checkpoint?.busy !== 0 || checkpoint.log !== checkpoint.checkpointed) {
+      throw new Error('Staged project database checkpoint failed');
+    }
     const check = db.prepare('PRAGMA quick_check').get() as
       { readonly quick_check?: string } | undefined;
     if (check?.quick_check !== 'ok') {

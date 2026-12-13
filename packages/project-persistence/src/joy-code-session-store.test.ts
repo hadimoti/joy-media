@@ -22,6 +22,63 @@ import type { SpikeProject } from '@joy-media/project-schema';
 const payload = JSON.stringify({ schemaVersion: 3, sessions: [{ id: 'session-1' }] });
 
 describe('SqliteJoyCodeSessionStore', () => {
+  it('round-trips bounded edit receipt parts through native storage', () => {
+    const db = new DatabaseSync(':memory:');
+    const store = new SqliteJoyCodeSessionStore(db);
+    try {
+      db.exec('CREATE TABLE project_heads (project_id TEXT PRIMARY KEY, revision TEXT NOT NULL)');
+      db.prepare('INSERT INTO project_heads VALUES (?, ?)').run('project-a', 'head-r1');
+      const at = '2026-01-01T00:00:00Z';
+      const receipt = { kind: 'edit-receipt', version: 1, changes: ['scene', 'timeline'] };
+      const payload = JSON.stringify({
+        schemaVersion: 3,
+        projectId: 'project-a',
+        revision: 1,
+        activeSessionId: 'session-a',
+        sessions: [
+          {
+            id: 'session-a',
+            createdAt: at,
+            updatedAt: at,
+            conversation: {
+              version: 1,
+              id: 'session-a',
+              status: 'draft',
+              messages: [
+                {
+                  id: 'message-a',
+                  role: 'assistant',
+                  body: 'Approved and applied.',
+                  createdAt: at,
+                  parts: [receipt],
+                },
+              ],
+              updatedAt: at,
+            },
+          },
+        ],
+        events: [],
+      });
+      expect(
+        store.commitProject({
+          projectId: 'project-a',
+          operationId: 'write-1',
+          expectedRevision: null,
+          expectedProjectRevision: 'head-r1',
+          revision: 'session-r1',
+          payload,
+        }),
+      ).toEqual({ status: 'committed', revision: 'session-r1' });
+      expect(store.readProjectInProjectScope('project-a', 'head-r1')).toMatchObject({
+        status: 'ready',
+        record: { payload },
+      });
+    } finally {
+      store.close();
+      db.close();
+    }
+  });
+
   it('rolls back a project session and receipt when persisted bytes change during insertion', () => {
     const db = new DatabaseSync(':memory:');
     const store = new SqliteJoyCodeSessionStore(db);

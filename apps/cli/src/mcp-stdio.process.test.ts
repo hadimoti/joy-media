@@ -179,7 +179,7 @@ async function handshakeAndListTools(
     result: {
       protocolVersion,
       capabilities: { tools: {} },
-      serverInfo: { name: 'joy-media', version: '1.1.4' },
+      serverInfo: { name: 'joy-media', version: '1.1.5' },
     },
   });
 

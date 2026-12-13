@@ -78,6 +78,7 @@ export interface ChatGptSignInOptions {
   /** The host ID this install sends: a `urn:uuid:` URN, created once per install (PLAN-v4 §6d). */
   readonly extAgentHostId: string;
   /** Opens the system browser on the sign-in page. Injected, so the flow never opens one by itself. */
+  readonly onBrowserFinished?: () => void;
   readonly openExternal: (url: string) => void | Promise<void>;
   readonly fetch: FetchLike;
   readonly now: () => number;
@@ -400,6 +401,12 @@ export async function signInWithChatGpt(
     ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
     ...(options.signal === undefined ? {} : { signal: options.signal }),
   });
+  // Retire the copy/reopen target as soon as the browser finishes, including
+  // a timeout while the host is still waiting for the browser to open.
+  if (options.onBrowserFinished) {
+    const finished = () => options.onBrowserFinished?.();
+    void callback.code.then(finished, finished);
+  }
   try {
     throwIfCancelled(options.signal);
     try {

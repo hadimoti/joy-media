@@ -70,6 +70,8 @@ function setup(
       | 'folderPackageImport'
       | 'droppedMediaImports'
       | 'assetLibraryWitnesses'
+      | 'pickProjectDirectory'
+      | 'chooseExportDestination'
     >
   > = {},
   filePath = ':memory:',
@@ -188,10 +190,12 @@ describe('desktop.media channels', () => {
       mimeType: 'video/mp4',
       sourceIndex: 0,
     };
+    const discardStock = vi.fn(async () => true);
     const prepareLibraryFolderSource = vi.fn(async () => ticket);
     const { handlers, db } = setup(undefined, undefined, {
       assetLibraryWitnesses: witnesses,
       folderProjects: {
+        discardStock,
         create: async () => ({ kind: 'pending' }),
         close: async () => ({ kind: 'closed' }),
         restoreStream: async () => ({}),
@@ -218,6 +222,32 @@ describe('desktop.media channels', () => {
       expect(prepareLibraryFolderSource).not.toHaveBeenCalled();
       expect(await invoke(payload)).toEqual({ ok: true, data: ticket });
       expect(prepareLibraryFolderSource).toHaveBeenCalledWith(binding, payload.assetId, 'native');
+      expect(await invoke({ ...payload, action: 'prepare-stock' })).toEqual({
+        ok: true,
+        data: ticket,
+      });
+      expect(prepareLibraryFolderSource).toHaveBeenCalledWith(
+        binding,
+        payload.assetId,
+        'native',
+        true,
+      );
+      const discard = {
+        version: 1,
+        projectId: 'native',
+        action: 'discard-stock',
+        assetId: 'folder-import-570caa11' + 'a'.repeat(24),
+      };
+      expect(await invoke({ ...discard, assetId: payload.assetId })).toMatchObject({ ok: false });
+      expect(discardStock).not.toHaveBeenCalled();
+      expect(await invoke(discard)).toMatchObject({ ok: true });
+      expect(discardStock).toHaveBeenCalledWith('native', discard.assetId);
+      discardStock.mockResolvedValueOnce(false);
+      expect(await invoke(discard)).toEqual({
+        ok: true,
+        data: { kind: 'unavailable', cleanupWarning: true },
+      });
+      expect(await invoke(discard)).toEqual({ ok: true, data: { kind: 'discarded' } });
     } finally {
       db.close();
     }
@@ -359,7 +389,7 @@ describe('desktop.media channels', () => {
 
   it('declares every media channel once', () => {
     expect(new Set(MEDIA_CHANNELS).size).toBe(MEDIA_CHANNELS.length);
-    expect(MEDIA_CHANNELS).toHaveLength(64);
+    expect(MEDIA_CHANNELS).toHaveLength(66);
     expect(MEDIA_CHANNELS).toContain('desktop.media.project.folder.prores-preview');
     expect(MEDIA_CHANNELS).toContain('desktop.media.project.folder.duplicate');
     expect(MEDIA_CHANNELS).toContain('desktop.media.project.folder.package-import');
@@ -3265,6 +3295,112 @@ describe('desktop.media channels', () => {
     }
   });
 
+  it('saves only the verified completed MP4 to the native picker destination', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'joy-native-export-'));
+    const bytes = Buffer.from('exact verified MP4 bytes');
+    const source = join(dir, 'source.mp4');
+    const target = join(dir, 'chosen-name.mp4');
+    writeFileSync(source, bytes);
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    const chooseExportDestination = vi
+      .fn<() => Promise<string | undefined>>()
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValue(target);
+    const { db, handlers } = setup(undefined, undefined, { chooseExportDestination });
+    try {
+      const job = finishedDerivativeJob('job-save', source, bytes.length, sha256);
+      db.jobDispatch.insert(job);
+      db.jobDispatch.save(job);
+      const save = handlers['desktop.media.render.save-verified'];
+      const request = { jobId: 'job-save', filename: 'suggested.mp4', sha256 };
+      expect(await save({ ...request, path: target })).toMatchObject({ ok: false });
+      expect(await save({ ...request, sha256: '0'.repeat(64) })).toMatchObject({ ok: false });
+      expect(chooseExportDestination).not.toHaveBeenCalled();
+      expect(await save(request)).toEqual({ ok: true, data: { kind: 'cancelled' } });
+      expect(existsSync(target)).toBe(false);
+      expect(await save(request)).toEqual({ ok: true, data: { kind: 'saved' } });
+      expect(chooseExportDestination).toHaveBeenLastCalledWith('suggested.mp4');
+      expect(readFileSync(target)).toEqual(bytes);
+      expect(await save(request)).toMatchObject({
+        ok: false,
+        error: expect.stringContaining('already exists'),
+      });
+      expect(readFileSync(target)).toEqual(bytes);
+      expect(readdirSync(dir).sort()).toEqual(['chosen-name.mp4', 'source.mp4']);
+      const damaged = join(dir, 'damaged.mp4');
+      chooseExportDestination.mockResolvedValueOnce(damaged);
+      writeFileSync(source, Buffer.alloc(bytes.length));
+      expect(await save(request)).toMatchObject({ ok: false });
+      expect(existsSync(damaged)).toBe(false);
+      expect(readdirSync(dir).sort()).toEqual(['chosen-name.mp4', 'source.mp4']);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('requires the trusted render receipt even when saving a matching cached MP4', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'joy-native-cached-export-'));
+    const bytes = readFileSync(
+      new URL('../../../../packages/test-fixtures/media/video.mp4', import.meta.url),
+    );
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    const target = join(dir, 'cached.mp4');
+    const cacheAssetId = 'export-cache-11111111-2222-4333-a444-555555555555';
+    const chooseExportDestination = vi.fn(async () => target);
+    const { db, handlers } = setup(undefined, undefined, { chooseExportDestination });
+    try {
+      const save = handlers['desktop.media.render.save-verified'];
+      const request = { jobId: 'cached-render', cacheAssetId, filename: 'suggested.mp4', sha256 };
+      expect(chooseExportDestination).not.toHaveBeenCalled();
+      expect(
+        await handlers['desktop.media.asset.register']({
+          id: cacheAssetId,
+          kind: 'video',
+          displayName: 'Verified export cache.mp4.stage',
+          internal: true,
+          sha256,
+          bytes: bytes.length,
+          descriptor: { mimeType: 'video/mp4' },
+        }),
+      ).toMatchObject({ ok: true });
+      expect(
+        await handlers['desktop.media.asset.upload-original']({ assetId: cacheAssetId, bytes }),
+      ).toMatchObject({ ok: true });
+      expect(await save(request)).toMatchObject({
+        ok: false,
+        error: expect.stringContaining('receipt'),
+      });
+      expect(chooseExportDestination).not.toHaveBeenCalled();
+      const job = finishedDerivativeJob(
+        request.jobId,
+        join(dir, 'missing-derivative.mp4'),
+        bytes.length,
+        sha256,
+      );
+      db.jobDispatch.insert(job);
+      db.jobDispatch.save({ ...job, derivative: { ...job.derivative!, sha256: 'a'.repeat(64) } });
+      expect(await save({ ...request, sha256: 'a'.repeat(64) })).toMatchObject({
+        ok: false,
+        error: expect.stringContaining('does not match'),
+      });
+      expect(chooseExportDestination).not.toHaveBeenCalled();
+      db.jobDispatch.save(job);
+      expect(await save(request)).toEqual({ ok: true, data: { kind: 'saved' } });
+      const stored = db.localAssets.get(cacheAssetId)?.storedPath;
+      expect(stored).toBeDefined();
+      expect(
+        await handlers['desktop.media.asset.remove-internal']({ assetId: cacheAssetId }),
+      ).toEqual({ ok: true, data: { removed: true } });
+      expect(db.localAssets.get(cacheAssetId)).toBeUndefined();
+      expect(existsSync(stored!)).toBe(false);
+      expect(readFileSync(target)).toEqual(bytes);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('streams a derivative in bounded chunks and verifies its hash before finish', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'joy-media-derivative-transfer-'));
     try {
@@ -3431,6 +3567,21 @@ describe('desktop.media channels', () => {
         ok: true,
         data: { version: 1, kind: 'pending', ...identity, code: 'DUPLICATE_UNCONFIRMED' },
       });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('passes only a pathless picker action to the native project chooser', async () => {
+    const pickProjectDirectory = vi.fn(async () => ({ kind: 'cancelled' }));
+    const { handlers, db } = setup(undefined, undefined, { pickProjectDirectory });
+    try {
+      const pick = handlers['desktop.media.project.folder.pick'];
+      expect(await pick({ kind: 'open', path: 'C:/unapproved/project.joyproj' })).toMatchObject({
+        ok: false,
+      });
+      expect(await pick({ kind: 'open' })).toEqual({ ok: true, data: { kind: 'cancelled' } });
+      expect(pickProjectDirectory).toHaveBeenCalledExactlyOnceWith('open');
     } finally {
       db.close();
     }
@@ -4817,13 +4968,26 @@ describe('desktop.media channels', () => {
   });
 
   it('keeps internal registrations private and removes them by registration id', async () => {
-    const libraryDirectory = mkdtempSync(join(tmpdir(), 'joy-media-export-library-'));
-    tempDirs.push(libraryDirectory);
+    // Cleanup checks the parent directory's timestamps while the catalog lock
+    // is held. Give it a private parent so other workers can keep using TEMP.
+    const fixture = mkdtempSync(join(tmpdir(), 'joy-media-export-library-'));
+    tempDirs.push(fixture);
+    const libraryDirectory = join(fixture, 'library');
+    mkdirSync(libraryDirectory);
+    let simulateParallelTempUse = false;
+    let siblingCreated = false;
     const { db, handlers } = setup((database) =>
       createAssetLibrary({
         directory: () => libraryDirectory,
         registrations: database.localAssets,
         catalogWitnesses: createAssetLibraryCatalogWitnesses(() => libraryDirectory),
+        async writeOwnerToken(handle, token) {
+          await handle.writeFile(token);
+          if (simulateParallelTempUse && !siblingCreated) {
+            tempDirs.push(mkdtempSync(join(tmpdir(), 'joy-media-concurrent-worker-')));
+            siblingCreated = true;
+          }
+        },
       }),
     );
     const removeInternalAsset = handlers['desktop.media.asset.remove-internal'];
@@ -4877,10 +5041,12 @@ describe('desktop.media channels', () => {
       ok: true,
       data: { removed: false },
     });
+    simulateParallelTempUse = true;
     await expect(removeInternalAsset({ assetId: sharedStage.id })).resolves.toEqual({
       ok: true,
       data: { removed: false },
     });
+    expect(siblingCreated).toBe(true);
     await expect(removeInternalAsset({ assetId: privateStage.id })).resolves.toEqual({
       ok: true,
       data: { removed: true },

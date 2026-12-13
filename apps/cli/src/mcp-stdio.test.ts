@@ -105,7 +105,7 @@ describe('local MCP stdio handshake', () => {
       result: {
         protocolVersion: MCP_PROTOCOL_VERSION,
         capabilities: { tools: {} },
-        serverInfo: { name: 'joy-media', version: '1.1.4' },
+        serverInfo: { name: 'joy-media', version: '1.1.5' },
       },
     });
     expect(responses[1]).toEqual({ jsonrpc: '2.0', id: 'ping', result: {} });

@@ -882,7 +882,7 @@ describe('KIT-04-T2 external-agent plugin + MCP + Desktop UI 6-step creator jour
       });
       expect(initRes.result).toMatchObject({
         protocolVersion: '2025-03-26',
-        serverInfo: { name: 'joy-media', version: '1.1.4' },
+        serverInfo: { name: 'joy-media', version: '1.1.5' },
       });
       child.stdin.write(
         `${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`,

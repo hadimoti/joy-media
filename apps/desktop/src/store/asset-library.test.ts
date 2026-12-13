@@ -1,3 +1,4 @@
+import { qualifiedTestRoot } from '../../../../tooling/qa/qualified-test-root.mjs';
 import { createHash } from 'node:crypto';
 import { mkdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import {
@@ -14,7 +15,6 @@ import {
   utimes,
   writeFile,
 } from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -30,9 +30,7 @@ import type { LocalAsset } from './local-assets.js';
 const directories: string[] = [];
 
 async function temporaryDirectory(): Promise<string> {
-  const directory = await mkdtemp(
-    path.join(process.platform === 'win32' ? 'C:\\jgp' : os.tmpdir(), 'joy-asset-library-'),
-  );
+  const directory = await mkdtemp(path.join(qualifiedTestRoot(), 'joy-asset-library-'));
   directories.push(directory);
   return directory;
 }

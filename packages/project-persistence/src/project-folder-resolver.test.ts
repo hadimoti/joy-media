@@ -1,7 +1,15 @@
 import { createHash } from 'node:crypto';
-import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+  existsSync,
+  readFileSync,
+  renameSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createProjectFolder, openProjectFolder } from './project-folder-store.js';
 import {
@@ -20,6 +28,53 @@ afterEach(() => {
 });
 
 describe('project folder media', () => {
+  it.each(['empty', 'unrelated', 'substitution'])(
+    'cleans failed copy registration without deleting unowned contents (%s)',
+    async (mode) => {
+      const root = fixture();
+      const path = join(root, 'asset.bin');
+      writeFileSync(path, 'bytes');
+      const project = await createProjectFolder(root, 'Test', 'p');
+      if (!project.ok) throw Error(project.message);
+      try {
+        const imported = await importProjectFolderAsset(project.value, {
+          id: 'a',
+          kind: 'video',
+          displayName: 'x',
+          path,
+        });
+        if (!imported.ok) throw Error(imported.message);
+        let copy = '';
+        const result = await materializeProjectFolderAsset(
+          project.value,
+          { id: 'a' },
+          root,
+          undefined,
+          {
+            onCopyCreated(target) {
+              copy = target;
+              if (mode === 'unrelated')
+                writeFileSync(join(dirname(target), 'sentinel'), 'unrelated');
+              if (mode === 'substitution') {
+                renameSync(target, join(root, 'moved-empty-file'));
+                writeFileSync(target, '');
+              }
+              throw Error('simulated registration failure');
+            },
+          },
+        );
+        expect(result).toMatchObject({ ok: false, code: 'io' });
+        expect(copy).not.toBe('');
+        expect(existsSync(copy)).toBe(mode === 'substitution');
+        if (mode === 'empty') expect(existsSync(dirname(copy))).toBe(false);
+        if (mode === 'unrelated')
+          expect(readFileSync(join(dirname(copy), 'sentinel'), 'utf8')).toBe('unrelated');
+        if (mode === 'substitution') expect(existsSync(join(root, 'moved-empty-file'))).toBe(true);
+      } finally {
+        await project.value.close();
+      }
+    },
+  );
   it('resolves from folder alone and detects equal-sized changed bytes', async () => {
     const parent = fixture();
     const source = join(parent, 'منبع.bin');

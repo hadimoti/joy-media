@@ -18,6 +18,7 @@ import {
   openProjectFolder,
   resumeProjectFolder,
   projectFolderName,
+  projectDirectoryIdentity,
   withProjectFolderOperation,
   captureProjectFolderBinding,
   sameProjectFolderBinding,
@@ -33,6 +34,7 @@ import {
 export interface CreateFolderProjectOptions {
   readonly catalogPath: string;
   readonly projectsRoot: string;
+  readonly parentIdentity?: string;
   readonly title: string;
   readonly commit: ProjectHeadCommitRequest;
   /** Optional already-verified package originals, matched to saved asset metadata. */
@@ -83,7 +85,7 @@ export async function finishFolderCreation(
 export async function createFolderProject(
   options: CreateFolderProjectOptions,
 ): Promise<CreateFolderProjectResult> {
-  const { catalogPath, projectsRoot, title } = options;
+  const { catalogPath, projectsRoot, parentIdentity, title } = options;
   let commit = options.commit;
   if (
     !isAbsolute(projectsRoot) ||
@@ -98,6 +100,8 @@ export async function createFolderProject(
     commit.expectedRevision !== null
   )
     return folderError('invalid-input', 'Invalid project creation request');
+  if (parentIdentity !== undefined && projectDirectoryIdentity(projectsRoot) !== parentIdentity)
+    return folderError('changed', 'The selected project location has changed');
   let serialized: string;
   let originals: PreparedOriginal[] | undefined;
   try {
@@ -119,6 +123,7 @@ export async function createFolderProject(
       projectsRoot,
       title,
       commit,
+      ...(parentIdentity === undefined ? {} : { parentIdentity }),
       // Keep the digest of identical bytes independent of the transfer mechanism.
       ...(originals === undefined
         ? {}
@@ -149,6 +154,7 @@ export async function createFolderProject(
         token: randomUUID(),
         requestKeyDigest,
         operationDigest,
+        ...(parentIdentity === undefined ? {} : { parentIdentity }),
       };
       const reservation = catalog.reserveCreate(proposed);
       if (reservation === 'conflict')
@@ -229,6 +235,7 @@ export async function createFolderProject(
             if (!catalog.bindCreateIntent(intent, binding))
               throw new Error('Creation binding conflict');
           },
+          parentIdentity,
         );
       } else {
         // An unbound prior reservation may have left an unknown partial folder or
