@@ -1252,45 +1252,59 @@ export function composeFilmFrameAtIndex(
     const imageSizesByObjectId: Record<string, { width: number; height: number }> =
       Object.create(null);
     const activePlan = buildActiveTimelineRenderPlan(visual, frameTimeUs);
-    const order = new Map<string, number>();
+    const order = new Map<string, readonly number[]>();
     const bindings = visual.pluginData['joy.clipObjects'];
     const byClip =
       bindings && typeof bindings === 'object' && !Array.isArray(bindings)
         ? (bindings as Record<string, unknown>)
         : {};
+    const fittedSurface = (candidate: string, media: FolderFrame) => {
+      let id = candidate;
+      while (Object.hasOwn(objects, id)) id += '_';
+      const fit = Math.min(
+        plan.sourceDimensions.width / media.sourceWidth,
+        plan.sourceDimensions.height / media.sourceHeight,
+      );
+      objects[id] = {
+        id,
+        kind: 'image',
+        transform: {
+          x: (plan.sourceDimensions.width - media.sourceWidth * fit) / 2,
+          y: (plan.sourceDimensions.height - media.sourceHeight * fit) / 2,
+          scaleX: fit,
+          scaleY: fit,
+          rotationDeg: 0,
+          opacity: 1,
+          crop: { left: 0, top: 0, right: 0, bottom: 0 },
+        },
+      };
+      return id;
+    };
     for (const [rank, item] of activePlan.items.entries()) {
       const media = folderFrames?.clips.get(item.id);
       const bound = byClip[item.id];
       let id = media?.objectId ?? item.objectId ?? (typeof bound === 'string' ? bound : undefined);
-      if (id) order.set(id, rank);
+      if (id) order.set(id, [rank]);
       if (!media) continue;
       if (!id || !Object.hasOwn(objects, id)) {
         // A legacy asset-only clip still occupies its own slot in timeline draw order.
-        id = 'film-surface:' + item.id;
-        while (Object.hasOwn(objects, id)) id += '_';
-        const fit = Math.min(
-          plan.sourceDimensions.width / media.sourceWidth,
-          plan.sourceDimensions.height / media.sourceHeight,
-        );
-        objects[id] = {
-          id,
-          kind: 'image',
-          transform: {
-            x: (plan.sourceDimensions.width - media.sourceWidth * fit) / 2,
-            y: (plan.sourceDimensions.height - media.sourceHeight * fit) / 2,
-            scaleX: fit,
-            scaleY: fit,
-            rotationDeg: 0,
-            opacity: 1,
-            crop: { left: 0, top: 0, right: 0, bottom: 0 },
-          },
-        };
-        order.set(id, rank);
+        id = fittedSurface('film-surface:' + item.id, media);
+        order.set(id, [rank]);
       }
       const object = objects[id];
       if (!object) continue;
       if (object.kind === 'null') objects[id] = { ...object, kind: 'image' };
       byObject.set(id, media);
+    }
+    for (const [index, child] of (folderFrames?.childImages ?? []).entries()) {
+      const id = child.frame.objectId ?? fittedSurface('film-child-surface:' + index, child.frame);
+      const rank = activePlan.items.findIndex((item) => item.id === child.rootClipId);
+      const nextTrack = activePlan.items.findIndex((item) => item.trackOrder > child.path[0]!);
+      // A classic-only parent may not appear in the persisted universal timeline.
+      const rootRank =
+        rank >= 0 ? rank : (nextTrack >= 0 ? nextTrack : activePlan.items.length) - 0.5;
+      order.set(id, [rootRank, ...child.path]);
+      byObject.set(id, child.frame);
     }
     for (const [id, media] of byObject) {
       const object = objects[id]!;
@@ -1356,7 +1370,15 @@ export function composeFilmFrameAtIndex(
     // Reorder only timeline slots. Direct graphics retain their authored place in the IR.
     const ranked = frameIr.nodes
       .filter((node) => order.has(node.id))
-      .sort((a, b) => order.get(a.id)! - order.get(b.id)!);
+      .sort((a, b) => {
+        const left = order.get(a.id)!;
+        const right = order.get(b.id)!;
+        for (let index = 0; index < Math.min(left.length, right.length); index++) {
+          const difference = left[index]! - right[index]!;
+          if (difference) return difference;
+        }
+        return left.length - right.length;
+      });
     let slot = 0;
     const nodes = folderFrames
       ? frameIr.nodes.map((node) => (order.has(node.id) ? ranked[slot++]! : node))

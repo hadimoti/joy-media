@@ -3208,26 +3208,13 @@ async function runShow(
   });
   const tracks = (root?.tracks ?? []).map(summarizeTrack);
   if (canonicalTimeline !== undefined) {
-    type SummaryClip = NonNullable<typeof root>['tracks'][number]['clips'][number];
-    const mirrorKey = (compositionId: string, trackId: string, clip: SummaryClip): string =>
-      JSON.stringify([
-        compositionId,
-        trackId,
-        clip.id,
-        clip.kind,
-        clip.kind === 'video'
-          ? clip.assetId
-          : clip.kind === 'composition'
-            ? clip.compositionId
-            : clip.captionDocumentId,
-      ]);
     const editableMirrors = new Map<string, number>();
     // Consume only matching editable occurrences. Distinct visual-only clips
     // never suppress one another, even when their IDs happen to coincide.
     if (root !== undefined) {
       for (const track of root.tracks) {
         for (const clip of track.clips) {
-          const key = mirrorKey(root.id, track.id, clip);
+          const key = clipMirrorKey(root.id, track.id, clip);
           editableMirrors.set(key, (editableMirrors.get(key) ?? 0) + 1);
         }
       }
@@ -3237,7 +3224,7 @@ async function runShow(
       const summary = summarizeTrack(visualTrack);
       const extraClips = summary.clips.filter((_, index) => {
         const clip = visualTrack.clips[index]!;
-        const key = mirrorKey(visualRoot!.id, visualTrack.id, clip);
+        const key = clipMirrorKey(visualRoot!.id, visualTrack.id, clip);
         const remaining = editableMirrors.get(key) ?? 0;
         if (remaining === 0) return true;
         editableMirrors.set(key, remaining - 1);
@@ -3362,22 +3349,67 @@ async function runShow(
   return 0;
 }
 
+function clipMirrorKey(compositionId: string, trackId: string, clip: TrackV1['clips'][number]) {
+  return JSON.stringify([
+    compositionId,
+    trackId,
+    clip.id,
+    clip.kind,
+    clip.kind === 'video'
+      ? clip.assetId
+      : clip.kind === 'composition'
+        ? clip.compositionId
+        : clip.captionDocumentId,
+  ]);
+}
+
 /** Include native timeline placements in the JSON document consumed by legacy readers. */
 function folderJsonExportSource(bundle: ProjectDocumentBundle): JoyProjectV1 {
   const { visual, timeline } = bundle;
   const compositions = { ...visual.compositions };
+  // Legacy clip-object bindings use project-wide IDs.
+  const reservedClipIds = new Set(visual.universalTimeline?.items.map((item) => item.id));
+  for (const document of [visual, timeline]) {
+    for (const composition of Object.values(document.compositions)) {
+      for (const track of composition.tracks) {
+        for (const clip of track.clips) reservedClipIds.add(clip.id);
+      }
+    }
+  }
   for (const [id, native] of Object.entries(timeline.compositions)) {
     const composition = compositions[id];
     if (!composition) continue;
     const nativeTrackIds = new Set(native.tracks.map((track) => track.id));
-    const nativeClipIds = new Set(
-      native.tracks.flatMap((track) => track.clips.map((clip) => clip.id)),
+    const visualKeysById = new Map(
+      composition.tracks.flatMap((track) =>
+        track.clips.map((clip) => [clip.id, clipMirrorKey(id, track.id, clip)] as const),
+      ),
     );
+    const nativeMirrors = new Set<string>();
+    const nativeTracks = native.tracks.map((track) => ({
+      ...track,
+      clips: track.clips.map((clip) => {
+        const visualKey = visualKeysById.get(clip.id);
+        if (visualKey === undefined) return clip;
+        if (clipMirrorKey(id, track.id, clip) === visualKey) {
+          nativeMirrors.add(visualKey);
+          return clip;
+        }
+        // Preserve visual IDs so existing object bindings and timeline references stay valid.
+        const base = clip.id + ':native';
+        let candidate = base;
+        for (let suffix = 2; reservedClipIds.has(candidate); suffix++) {
+          candidate = base + ':' + suffix;
+        }
+        reservedClipIds.add(candidate);
+        return { ...clip, id: candidate };
+      }),
+    }));
     compositions[id] = {
       ...composition,
       durationUs: Math.max(composition.durationUs, native.durationUs),
       tracks: [
-        ...native.tracks.map((track): TrackV1 => {
+        ...nativeTracks.map((track): TrackV1 => {
           const previous = composition.tracks.find((candidate) => candidate.id === track.id);
           return {
             ...previous,
@@ -3387,7 +3419,9 @@ function folderJsonExportSource(bundle: ProjectDocumentBundle): JoyProjectV1 {
             locked: track.locked ?? previous?.locked ?? false,
             clips: [
               ...track.clips,
-              ...(previous?.clips.filter((clip) => !nativeClipIds.has(clip.id)) ?? []),
+              ...(previous?.clips.filter(
+                (clip) => !nativeMirrors.has(clipMirrorKey(id, track.id, clip)),
+              ) ?? []),
             ],
           };
         }),
@@ -3395,7 +3429,9 @@ function folderJsonExportSource(bundle: ProjectDocumentBundle): JoyProjectV1 {
           .filter((track) => !nativeTrackIds.has(track.id))
           .map((track) => ({
             ...track,
-            clips: track.clips.filter((clip) => !nativeClipIds.has(clip.id)),
+            clips: track.clips.filter(
+              (clip) => !nativeMirrors.has(clipMirrorKey(id, track.id, clip)),
+            ),
           })),
       ],
     };
