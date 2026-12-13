@@ -340,7 +340,9 @@ export function AssetLibraryPanel({
   const [cloudSavedIds, setCloudSavedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [cloudBusyIds, setCloudBusyIds] = useState<ReadonlySet<string>>(() => new Set());
   const [cloudHasMore, setCloudHasMore] = useState(false);
-  const cloudSearchRef = useRef<{ id: string; cursor: string | undefined; busy: boolean } | undefined>(undefined);
+  const cloudSearchRef = useRef<
+    { id: string; cursor: string | undefined; busy: boolean } | undefined
+  >(undefined);
   const cloudSearchTimerRef = useRef<number | undefined>(undefined);
   const cancelCloudSearch = useCallback(() => {
     window.clearTimeout(cloudSearchTimerRef.current);
@@ -681,7 +683,7 @@ export function AssetLibraryPanel({
         if (!mountedRef.current || search !== cloudSearchRef.current) return;
         search.cursor = res.nextCursor;
         setCloudHasMore(res.nextCursor !== undefined);
-        setCloudItems((current) => append ? [...current, ...res.items] : res.items);
+        setCloudItems((current) => (append ? [...current, ...res.items] : res.items));
         setCloudErrors(res.providerErrors);
       } catch (error) {
         if (!mountedRef.current || search !== cloudSearchRef.current) return;
@@ -2216,42 +2218,47 @@ export function AssetLibraryPanel({
       }
     >
       <AgentPreviewBadge surface="Assets" />
-      <div className={`asset-library-content${cloudOpen ? ' asset-library-content--cloud' : ''}`} ref={assetLibraryContentRef}>
-        {!cloudOpen && <aside className="asset-library-sidebar" aria-label={`${category} collections`}>
-          <span className="asset-library-sidebar-title">Collections</span>
-          <div
-            className="asset-library-collections"
-            role="tablist"
-            aria-label={`${category} collections`}
-          >
-            {collections.map((entry) => {
-              const collectionIcon = assetCollectionIconUrl(entry.id);
-              return (
-                <button
-                  key={entry.id}
-                  type="button"
-                  role="tab"
-                  className="asset-library-collection-tab"
-                  aria-label={`${entry.label} (${entry.count})`}
-                  title={`${entry.label} (${entry.count})`}
-                  aria-selected={collection === entry.id}
-                  onClick={() => setCollection(entry.id)}
-                >
-                  {collectionIcon !== undefined && (
-                    <span
-                      className="asset-library-collection-tab-icon"
-                      style={{
-                        maskImage: `url(${collectionIcon})`,
-                        WebkitMaskImage: `url(${collectionIcon})`,
-                      }}
-                      aria-hidden="true"
-                    />
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </aside>}
+      <div
+        className={`asset-library-content${cloudOpen ? ' asset-library-content--cloud' : ''}`}
+        ref={assetLibraryContentRef}
+      >
+        {!cloudOpen && (
+          <aside className="asset-library-sidebar" aria-label={`${category} collections`}>
+            <span className="asset-library-sidebar-title">Collections</span>
+            <div
+              className="asset-library-collections"
+              role="tablist"
+              aria-label={`${category} collections`}
+            >
+              {collections.map((entry) => {
+                const collectionIcon = assetCollectionIconUrl(entry.id);
+                return (
+                  <button
+                    key={entry.id}
+                    type="button"
+                    role="tab"
+                    className="asset-library-collection-tab"
+                    aria-label={`${entry.label} (${entry.count})`}
+                    title={`${entry.label} (${entry.count})`}
+                    aria-selected={collection === entry.id}
+                    onClick={() => setCollection(entry.id)}
+                  >
+                    {collectionIcon !== undefined && (
+                      <span
+                        className="asset-library-collection-tab-icon"
+                        style={{
+                          maskImage: `url(${collectionIcon})`,
+                          WebkitMaskImage: `url(${collectionIcon})`,
+                        }}
+                        aria-hidden="true"
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </aside>
+        )}
         <div
           className={`asset-library-main${dropActive ? ' is-file-drop-target' : ''}`}
           onDragOver={handleDropOver}
@@ -2356,7 +2363,9 @@ export function AssetLibraryPanel({
                 </p>
               )}
               {cloudSearchError && (
-                <p className="asset-cloud-stock-hint" role="alert">{cloudSearchError}</p>
+                <p className="asset-cloud-stock-hint" role="alert">
+                  {cloudSearchError}
+                </p>
               )}
               {cloudErrors.length > 0 && (
                 <p className="asset-cloud-stock-hint">
@@ -2622,9 +2631,9 @@ export function AssetLibraryPanel({
                       ? 'Unsplash provides images only. Switch to Images or choose another provider.'
                       : cloudProvider === 'coverr' && cloudKind === 'image'
                         ? 'Coverr provides videos only. Switch to Video or choose another provider.'
-                    : cloudQuery.trim().length > 0
-                      ? 'No matching cloud stock assets found.'
-                      : 'Enter keywords above to search Pexels, Pixabay, Unsplash, or Coverr.'}
+                        : cloudQuery.trim().length > 0
+                          ? 'No matching cloud stock assets found.'
+                          : 'Enter keywords above to search Pexels, Pixabay, Unsplash, or Coverr.'}
                 </p>
               </div>
             ) : (
@@ -2666,12 +2675,25 @@ export function AssetLibraryPanel({
                       <span className="asset-card-tick sr-only" aria-hidden="true" />
                       <div className="asset-card-media-wrap">
                         <div className="asset-card-media">
-                          {item.provider === 'coverr' ? <StockThumbnail key={`${item.thumbnailToken}:${item.thumbnailFallbackToken ?? ''}`} src={buildStockPreviewUrl(item.thumbnailToken)} fallbackSrc={item.thumbnailFallbackToken ? buildStockPreviewUrl(item.thumbnailFallbackToken) : undefined} title={item.title} /> : <img
-                            src={buildStockPreviewUrl(item.thumbnailToken)}
-                            alt={item.title}
-                            loading="lazy"
-                            draggable={false}
-                          />}
+                          {item.provider === 'coverr' ? (
+                            <StockThumbnail
+                              key={`${item.thumbnailToken}:${item.thumbnailFallbackToken ?? ''}`}
+                              src={buildStockPreviewUrl(item.thumbnailToken)}
+                              fallbackSrc={
+                                item.thumbnailFallbackToken
+                                  ? buildStockPreviewUrl(item.thumbnailFallbackToken)
+                                  : undefined
+                              }
+                              title={item.title}
+                            />
+                          ) : (
+                            <img
+                              src={buildStockPreviewUrl(item.thumbnailToken)}
+                              alt={item.title}
+                              loading="lazy"
+                              draggable={false}
+                            />
+                          )}
                         </div>
                         <span className="asset-stock-provider-pill">{providerLabel}</span>
                         <span className="asset-stock-badge">{badgeText}</span>
@@ -2716,7 +2738,11 @@ export function AssetLibraryPanel({
                         )}
                       </span>
                       <span className="asset-card-meta">{badgeText}</span>
-                      {cloudSavedIds.has(item.id) && <span className="asset-stock-saved" role="status">Saved ✓</span>}
+                      {cloudSavedIds.has(item.id) && (
+                        <span className="asset-stock-saved" role="status">
+                          Saved ✓
+                        </span>
+                      )}
                       <div className="asset-card-actions">
                         <button
                           type="button"

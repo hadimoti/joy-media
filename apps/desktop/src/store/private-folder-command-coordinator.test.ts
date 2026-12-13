@@ -45,9 +45,7 @@ vi.mock('node:worker_threads', async (importOriginal) => {
 });
 
 function fixture() {
-  const directory = mkdtempSync(
-    join(qualifiedTestRoot(), 'joy-coordinator-'),
-  );
+  const directory = mkdtempSync(join(qualifiedTestRoot(), 'joy-coordinator-'));
   const config = {
     catalogPath: join(directory, 'catalog.sqlite'),
     projectsRoot: join(directory, 'projects'),
