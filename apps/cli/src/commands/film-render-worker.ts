@@ -123,6 +123,7 @@ export interface FilmOutputStage {
 export interface ExecuteFilmRenderHooks {
   readonly onOutputStage?: (stage: FilmOutputStage) => void;
   readonly cleanupDeferred?: () => boolean;
+  readonly absoluteDeadlineAt?: number;
   readonly signal?: AbortSignal;
   readonly onChildPid?: (pid: number, spawnedAtMs: number) => void;
   readonly onStageDir?: (stageDir: string, identity: string) => void;
@@ -351,7 +352,10 @@ export async function executeFilmRenderPipeline(
   hooks: ExecuteFilmRenderHooks = {},
 ): Promise<FilmRenderExecutionResult> {
   const startWallMs = Date.now();
-  const hardDeadlineAt = startWallMs + Math.max(1, spec.deadlineMs);
+  const hardDeadlineAt = Math.min(
+    startWallMs + Math.max(1, spec.deadlineMs),
+    hooks.absoluteDeadlineAt ?? Infinity,
+  );
   const remainingMs = (): number => Math.max(1, hardDeadlineAt - Date.now());
   const outDir = dirname(spec.outputPath);
   mkdirSync(outDir, { recursive: true });
@@ -382,13 +386,10 @@ export async function executeFilmRenderPipeline(
   } else {
     hooks.signal?.addEventListener('abort', onParentAbort, { once: true });
   }
-  const deadlineTimer = setTimeout(
-    () => {
-      deadlineExceeded = true;
-      localAbort.abort();
-    },
-    Math.max(1, spec.deadlineMs),
-  );
+  const deadlineTimer = setTimeout(() => {
+    deadlineExceeded = true;
+    localAbort.abort();
+  }, remainingMs());
   deadlineTimer.unref?.();
 
   let activeChild: ReturnType<typeof spawnManagedTreeProcess> | undefined;
