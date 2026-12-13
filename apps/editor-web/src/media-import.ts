@@ -610,11 +610,16 @@ async function importFolderDroppedBatch(
 }
 
 /** Stream a witnessed catalog original directly into the active project folder. */
-export async function importLibraryFolderMedia(
-  options: DroppedMediaImportOptions,
+export type FolderLibraryTicket = DesktopDroppedFileTicket & {
+  readonly folderAssetId?: string;
+  readonly expiresAt?: number;
+};
+
+export async function reserveLibraryFolderMedia(
   target: FolderMediaImportTarget,
   source: { readonly witness: string; readonly asset: BrowserAsset },
-): Promise<DroppedMediaImportBatchResult> {
+  forProposal = false,
+): Promise<FolderLibraryTicket> {
   const bridge = window.joyDesktop;
   if (
     !/^joylib-[a-f0-9]{64}$/u.test(source.asset.id) ||
@@ -629,7 +634,7 @@ export async function importLibraryFolderMedia(
     throw new Error('Native folder library import unavailable; no shared library fallback');
   const value: unknown = await bridge.invoke(FOLDER_DROPPED_CHANNEL, {
     version: 1,
-    action: 'prepare-library',
+    action: forProposal ? 'prepare-stock' : 'prepare-library',
     witness: source.witness,
     assetId: source.asset.id,
     projectId: target.projectId,
@@ -646,7 +651,26 @@ export async function importLibraryFolderMedia(
       value.sourceIndex !== 0
     )
       throw new Error('The library original is unavailable or changed.');
-    const ticket = value as unknown as DesktopDroppedFileTicket;
+    if (!folderImportWanted(target)) throw new Error('Folder reservation cancelled');
+    return value as unknown as FolderLibraryTicket;
+  } catch (error) {
+    await revokeDesktopDroppedFileTickets([ticketId]).catch(() => undefined);
+    throw error;
+  }
+}
+
+export async function importLibraryFolderMedia(
+  options: DroppedMediaImportOptions,
+  target: FolderMediaImportTarget,
+  source: {
+    readonly witness: string;
+    readonly asset: BrowserAsset;
+    readonly ticket?: FolderLibraryTicket;
+  },
+): Promise<DroppedMediaImportBatchResult> {
+  const ticket = source.ticket ?? (await reserveLibraryFolderMedia(target, source));
+  const ticketId = ticket.id;
+  try {
     if (!folderImportWanted(target))
       throw new Error('Folder media import cancelled or project changed');
     return await importFolderDroppedBatch(

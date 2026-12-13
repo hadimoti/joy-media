@@ -1,8 +1,12 @@
 export const JOY_AGENT_RUN_BUDGET_VERSION = 1 as const;
 
-/** V1 hard caps mirror the currently deployed browser Worker boundaries. */
+// The stock profile allows three downloads plus model and search time.
+// This is an absolute cap from start, even for multiple stock batches.
+export const STOCK_RUN_WALL_MS = 180_000;
+
+/** Base V1 caps before the first authorized stock request. */
 export const MAX_JOY_AGENT_RUN_BUDGET_V1 = Object.freeze({
-  maxToolSteps: 8,
+  maxToolSteps: 16,
   maxOutputBytes: 2 * 1024 * 1024,
   maxWallTimeMs: 60_000,
   maxRepairAttempts: 2,
@@ -19,7 +23,20 @@ export interface JoyAgentRunBudgetV1 {
 export const DEFAULT_JOY_AGENT_RUN_BUDGET: JoyAgentRunBudgetV1 = Object.freeze({
   version: JOY_AGENT_RUN_BUDGET_VERSION,
   ...MAX_JOY_AGENT_RUN_BUDGET_V1,
+  maxToolSteps: 8,
 });
+
+export function hasStockTools(tools: readonly string[] = []): boolean {
+  return tools.includes('stock_search') && tools.includes('stock_import');
+}
+
+// Stock edits can require overview, tracks, clips and titles, six search calls,
+// three imports, validation and two repairs. Each call in a batch costs a slot.
+export function budgetForHostTools(tools: readonly string[] = []): JoyAgentRunBudgetV1 {
+  return hasStockTools(tools)
+    ? { ...DEFAULT_JOY_AGENT_RUN_BUDGET, maxToolSteps: MAX_JOY_AGENT_RUN_BUDGET_V1.maxToolSteps }
+    : DEFAULT_JOY_AGENT_RUN_BUDGET;
+}
 
 export interface JoyAgentRunBudgetStateV1 {
   readonly version: typeof JOY_AGENT_RUN_BUDGET_VERSION;
@@ -78,7 +95,11 @@ export function parseJoyAgentRunBudget(value: unknown): JoyAgentRunBudgetV1 {
     !isSafePositiveInteger(value.maxOutputBytes) ||
     value.maxOutputBytes > MAX_JOY_AGENT_RUN_BUDGET_V1.maxOutputBytes ||
     !isSafePositiveInteger(value.maxWallTimeMs) ||
-    value.maxWallTimeMs > MAX_JOY_AGENT_RUN_BUDGET_V1.maxWallTimeMs ||
+    (value.maxWallTimeMs > MAX_JOY_AGENT_RUN_BUDGET_V1.maxWallTimeMs &&
+      !(
+        value.maxToolSteps === MAX_JOY_AGENT_RUN_BUDGET_V1.maxToolSteps &&
+        value.maxWallTimeMs === STOCK_RUN_WALL_MS
+      )) ||
     !isSafeNonNegativeInteger(value.maxRepairAttempts) ||
     value.maxRepairAttempts > MAX_JOY_AGENT_RUN_BUDGET_V1.maxRepairAttempts
   ) {

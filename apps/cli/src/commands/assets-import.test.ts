@@ -335,9 +335,9 @@ describe('assets import', () => {
     120_000,
   );
 
-  it.skipIf(!canProbeVideoOffscreen)(
-    'rejects a source that changes while the bundled decoder is validating its staged copy',
-    async () => {
+  it.skipIf(!canProbeVideoOffscreen).each(['metadata', 'same-size contents'] as const)(
+    'rejects a source that changes while the bundled decoder is validating its staged copy (%s)',
+    async (change) => {
       const fixture = createProfile();
       const sourcePath = join(fixture.profile, 'Video that changes.mp4');
       const bytes = readFileSync(resolve('packages/test-fixtures/media/video.mp4'));
@@ -346,9 +346,12 @@ describe('assets import', () => {
       const stdout = captureOutput();
       vi.stubEnv('JOY_MEDIA_TEST_RENDER_APP', desktopRoot);
       vi.stubEnv('JOY_MEDIA_TEST_RENDER_ELECTRON', electronExecutable);
-      const mutation = waitForProbeRequest(fixture.profile).then(() =>
-        writeFileSync(sourcePath, bytes),
-      );
+      const mutation = waitForProbeRequest(fixture.profile).then(async () => {
+        if (change === 'same-size contents') bytes[bytes.length - 1] = bytes[bytes.length - 1]! ^ 1;
+        writeFileSync(sourcePath, bytes);
+        // Same-tick rewrites can retain both timestamps on NTFS.
+        if (change === 'metadata') await utimes(sourcePath, 1, 1);
+      });
 
       const exit = await runCli([
         'assets',
@@ -363,7 +366,13 @@ describe('assets import', () => {
       await mutation;
 
       expect(exit).toBe(1);
-      expect(parseLastJson(stdout)).toMatchObject({ code: 'ASSET_MEDIA_CHANGED' });
+      expect(parseLastJson(stdout)).toMatchObject({
+        code: 'ASSET_MEDIA_CHANGED',
+        message:
+          change === 'metadata'
+            ? 'The selected media file changed during import.'
+            : 'The selected MP4 contents changed during decoder validation.',
+      });
       expect(readFileSync(fixture.databasePath)).toEqual(before);
       expect(existsSync(fixture.libraryPath)).toBe(false);
       expect(existsSync(join(fixture.profile, 'media'))).toBe(false);

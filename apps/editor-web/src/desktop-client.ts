@@ -28,6 +28,9 @@ import type {
 export interface DesktopJoyBridge {
   claimFreshAgentPolicy?(): boolean;
   profileSettings?(request: ProfileSettingsBridgeRequest): ProfileSettingsSnapshot;
+  signInChatGptChrome?(id?: string): Promise<boolean>;
+  copyChatGptSignInLink?(): Promise<boolean>;
+  copySupportReport?(report: string): Promise<boolean>;
   beginVoiceoverMicrophoneAccess?(): string;
   endVoiceoverMicrophoneAccess?(id: string): void;
   readonly channels: readonly string[];
@@ -103,6 +106,15 @@ export interface DesktopFileSelection {
  * server-side rendering, where `window` itself may not exist. */
 export function isDesktopHost(): boolean {
   return typeof window !== 'undefined' && window.joyDesktop !== undefined;
+}
+
+export async function copySupportReport(report: string): Promise<void> {
+  if (isDesktopHost()) {
+    if ((await requireBridge().copySupportReport?.(report)) !== true)
+      throw new Error('Desktop copy unavailable');
+    return;
+  }
+  await navigator.clipboard.writeText(report);
 }
 
 /** Gets filesystem-backed import tickets from the preload without exposing their paths. */
@@ -216,6 +228,58 @@ export async function saveDesktopProviderProfile(
 export async function listDesktopProviderProfiles(): Promise<readonly DesktopProviderProfile[]> {
   const data = await requireBridge().invoke('desktop.provider-profile.list');
   return (data as readonly DesktopProviderProfile[]) ?? [];
+}
+
+export type DesktopVerifiedAgentCapability = 'tool-loop' | 'plan-only';
+type DesktopWorkhorseIdentity = { readonly profileId: string; readonly modelId: string; readonly baseUrl: string };
+
+export async function desktopWorkhorseCapability(request: DesktopWorkhorseIdentity): Promise<
+  | {
+      readonly binding: string;
+      readonly capability?: DesktopVerifiedAgentCapability;
+    }
+  | undefined
+> {
+  const raw = await requireBridge().invoke('desktop.agent-capability', request);
+  if (typeof raw !== 'object' || raw === null) return undefined;
+  const { binding, capability } = raw as Record<string, unknown>;
+  if (typeof binding !== 'string' || !/^[a-f0-9]{64}$/.test(binding)) return undefined;
+  return capability === 'tool-loop' || capability === 'plan-only'
+    ? { binding, capability }
+    : { binding };
+}
+
+export async function testDesktopWorkhorseCapability(
+  request: DesktopWorkhorseIdentity & { readonly binding: string },
+  signal: AbortSignal,
+): Promise<{
+  capability: DesktopVerifiedAgentCapability | 'incompatible';
+  message?: string;
+  reason?: 'rate-limited';
+}> {
+  const bridge = requireBridge();
+  const requestId = `workhorse-probe-${crypto.randomUUID()}`;
+  const cancel = () => {
+    void bridge.invoke('desktop.agent.cancel', { requestId }).catch(() => undefined);
+  };
+  signal.throwIfAborted();
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    const raw = await bridge.invoke('desktop.agent-capability', { ...request, requestId });
+    signal.throwIfAborted();
+    if (typeof raw !== 'object' || raw === null) throw new Error('The Workhorse configuration changed.');
+    const { binding, capability, message, reason } = raw as Record<string, unknown>;
+    if (binding !== request.binding ||
+      (capability !== 'tool-loop' && capability !== 'plan-only' && capability !== 'incompatible'))
+      throw new Error('The Workhorse configuration changed.');
+    return {
+      capability,
+      ...(typeof message === 'string' ? { message } : {}),
+      ...(reason === 'rate-limited' ? { reason } : {}),
+    };
+  } finally {
+    signal.removeEventListener('abort', cancel);
+  }
 }
 
 /**
@@ -629,6 +693,7 @@ export interface DesktopStockAssetItem {
   readonly authorUrl?: string | undefined;
   readonly sourceUrl?: string | undefined;
   readonly thumbnailToken: string;
+  readonly thumbnailFallbackToken?: string | undefined;
   readonly previewToken: string;
   readonly width: number;
   readonly height: number;
@@ -754,6 +819,22 @@ export async function searchDesktopStockAssets(params: {
     ...(params.limit === undefined ? {} : { limit: params.limit }),
     ...(params.page === undefined ? {} : { page: params.page }),
   })) as DesktopStockSearchResult;
+}
+
+export async function searchDesktopStockPage(params: {
+  readonly query: string;
+  readonly kind: StockSearchKind;
+  readonly provider: 'all' | StockProviderId;
+  readonly limit: number;
+  readonly searchId: string;
+  readonly cursor?: string;
+}): Promise<DesktopStockSearchResult & { readonly nextCursor?: string }> {
+  return (await requireBridge().invoke('desktop.stock.search-page', params)) as
+    DesktopStockSearchResult & { readonly nextCursor?: string };
+}
+
+export async function cancelDesktopStockSearch(searchId: string): Promise<void> {
+  await requireBridge().invoke('desktop.stock.cancel-search', searchId);
 }
 
 export async function downloadDesktopStockAsset(

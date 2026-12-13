@@ -97,6 +97,7 @@ import {
   compileTextTemplateEdit,
   type JoyMcpOperation,
 } from '@joy-media/agent-tools';
+import type { JoyTimelineOperation } from '@joy-media/joy-agent-engine';
 import { listBuiltinEffects } from '@joy-media/visual-effects';
 import { isEditableSavedScene } from './scene-cmd.js';
 import { compileExpression } from '@joy-media/expression-core';
@@ -1445,6 +1446,79 @@ function compileEdit(
     compileEditOperation(head, operation, planId, policyDigest),
     operation,
   );
+}
+
+/** Apply an approved CLI agent timeline operation using the native project compiler. */
+export function compileAgentTimelineEdit(
+  head: ProjectHead,
+  op: JoyTimelineOperation,
+  requestKey: string,
+): ProjectDocumentBundle {
+  const compositionId = head.bundle.timeline.rootCompositionId;
+  if (op.kind === 'insert') {
+    return compileEdit(
+      head,
+      {
+        kind: 'timeline.insertExistingAsset',
+        compositionId,
+        targetTrackId: op.trackId,
+        assetId: op.assetId,
+        startUs: op.startUs,
+        durationUs: op.durationUs,
+        clipId: op.id,
+        controllerIntentVersion: 1,
+      },
+      requestKey,
+    );
+  }
+  const tracks = head.bundle.timeline.compositions[compositionId]?.tracks ?? [];
+  const targets = tracks.filter((track) => track.clips.some((clip) => clip.id === op.clipId));
+  const target = targets.length === 1 ? targets[0] : undefined;
+  if (!target)
+    throw new CommandFailure(
+      'EDIT_TARGET_MISSING',
+      `Clip "${op.clipId}" was not found on the root timeline.`,
+    );
+  const clip = { compositionId, trackId: target.id, clipId: op.clipId };
+  switch (op.kind) {
+    case 'remove':
+      return compileEdit(head, { ...clip, kind: 'timeline.removeClip', ripple: false }, requestKey);
+    case 'move':
+      return compileEdit(
+        head,
+        {
+          kind: 'timeline.moveClip',
+          compositionId,
+          sourceTrackId: target.id,
+          targetTrackId: op.trackId,
+          clipId: op.clipId,
+          newStartUs: op.startUs,
+        },
+        requestKey,
+      );
+    case 'trim':
+      return compileEdit(
+        head,
+        {
+          ...clip,
+          kind: 'timeline.trimClip',
+          newStartUs: op.startUs,
+          newEndUs: op.endUs,
+        },
+        requestKey,
+      );
+    case 'split':
+      return compileEdit(
+        head,
+        {
+          ...clip,
+          kind: 'timeline.splitClip',
+          atUs: op.atUs,
+          newClipId: `${requestKey}-split`,
+        },
+        requestKey,
+      );
+  }
 }
 
 /**

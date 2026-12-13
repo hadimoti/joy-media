@@ -683,8 +683,11 @@ export function ConnectionsHubView({
             Run {usageSummary.runId}: {usageSummary.billableJobs} billable job
             {usageSummary.billableJobs === 1 ? '' : 's'} · {usageSummary.disabledOrLocalJobs} local
             or disabled · {usageSummary.retryAttempts} retr
-            {usageSummary.retryAttempts === 1 ? 'y' : 'ies'} · Estimated cost: $
-            {usageSummary.estimatedCostUsd.toFixed(2)}
+            {usageSummary.retryAttempts === 1 ? 'y' : 'ies'} · {usageSummary.unknownJobs} unknown
+            billing · Estimated cost:{' '}
+            {usageSummary.estimatedCostUsd === null
+              ? 'unknown'
+              : `$${usageSummary.estimatedCostUsd.toFixed(2)}`}
           </p>
         </section>
       )}

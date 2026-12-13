@@ -17,6 +17,11 @@ beforeEach(() => {
 });
 afterEach(() => sandbox.cleanup());
 
+// Exercise the normal bin on the first export, import and approved undo. Run
+// follow-up checks in fresh CLI processes using the shipped single-file bundle
+// so repeated module loading does not dominate the two long scenarios.
+const runBundled = (args: readonly string[]) => sandbox.run(args, { entry: 'bundle' });
+
 it('exports saved clip-relative Persian captions without replacing a file or mutating the project', async () => {
   const projectId = 'caption-project';
   const database = sandbox.path('captions and titles.sqlite3');
@@ -99,13 +104,13 @@ it('exports saved clip-relative Persian captions without replacing a file or mut
         sha256: createHash('sha256').update(srt).digest('hex'),
       },
     });
-    const unchanged = await sandbox.run(['caption', 'export', '--output', srtFile, ...scope]);
+    const unchanged = await runBundled(['caption', 'export', '--output', srtFile, ...scope]);
     expect(unchanged.code).toBe(1);
     expect(unchanged.json()).toMatchObject({ error: { code: 'OUTPUT_EXISTS' } });
     expect(readFileSync(srtFile, 'utf8')).toBe(srt);
 
     const vttFile = sandbox.path('Saved Persian captions.vtt');
-    const stale = await sandbox.run([
+    const stale = await runBundled([
       'caption',
       'export',
       '--output',
@@ -119,13 +124,13 @@ it('exports saved clip-relative Persian captions without replacing a file or mut
       error: { code: 'STALE_REVISION', currentRevision: before.resultingRevision },
     });
     expect(existsSync(vttFile)).toBe(false);
-    const vtt = await sandbox.run(['caption', 'export', '--output', vttFile, ...scope]);
+    const vtt = await runBundled(['caption', 'export', '--output', vttFile, ...scope]);
     expect(vtt.code, vtt.all).toBe(0);
     const file = readFileSync(vttFile, 'utf8');
     expect(file).toMatch(/^WEBVTT\n\n/u);
     expect(file).toContain('00:00:00.400 --> 00:00:01.240\nحالا می‌رویم');
     const assFile = sandbox.path('Saved Persian captions.ass');
-    const ass = await sandbox.run([
+    const ass = await runBundled([
       'caption',
       'export',
       '--output',
@@ -145,7 +150,7 @@ it('exports saved clip-relative Persian captions without replacing a file or mut
       },
     });
     const timelineSrtPath = sandbox.path('timeline captions.srt');
-    const timelineSrt = await sandbox.run([
+    const timelineSrt = await runBundled([
       'caption',
       'export',
       '--output',
@@ -159,7 +164,7 @@ it('exports saved clip-relative Persian captions without replacing a file or mut
       '1\n00:00:02,400 --> 00:00:03,240\nحالا می‌رویم\n',
     );
     const timelineVttPath = sandbox.path('timeline captions.vtt');
-    const timelineVtt = await sandbox.run([
+    const timelineVtt = await runBundled([
       'caption',
       'export',
       '--output',
@@ -207,7 +212,7 @@ it('exports saved clip-relative Persian captions without replacing a file or mut
       },
     });
     const divergentFile = sandbox.path('divergent-timeline.srt');
-    const divergentExport = await sandbox.run([
+    const divergentExport = await runBundled([
       'caption',
       'export',
       '--output',
@@ -239,7 +244,7 @@ it('exports saved clip-relative Persian captions without replacing a file or mut
       },
     });
     const invalidFile = sandbox.path('out-of-clip.srt');
-    const invalidExport = await sandbox.run([
+    const invalidExport = await runBundled([
       'caption',
       'export',
       '--output',
@@ -253,7 +258,7 @@ it('exports saved clip-relative Persian captions without replacing a file or mut
     });
     expect(existsSync(invalidFile)).toBe(false);
     expect(store.readHead(projectId)?.revision).toBe(invalid.resultingRevision);
-    const invalidUse = await sandbox.run([
+    const invalidUse = await runBundled([
       'caption',
       'cues',
       '--project',
@@ -294,7 +299,7 @@ it('exports saved clip-relative Persian captions without replacing a file or mut
       },
     });
     const nestedFile = sandbox.path('nested-caption.srt');
-    const nestedExport = await sandbox.run([
+    const nestedExport = await runBundled([
       'caption',
       'export',
       '--output',
@@ -327,7 +332,7 @@ it('exports saved clip-relative Persian captions without replacing a file or mut
       },
     });
     const unsafeFile = sandbox.path('unsupported-ass-text.ass');
-    const unsafeExport = await sandbox.run([
+    const unsafeExport = await runBundled([
       'caption',
       'export',
       '--output',
@@ -363,7 +368,7 @@ it('exports saved clip-relative Persian captions without replacing a file or mut
       },
     });
     const collapsedFile = sandbox.path('collapsed-ass-timing.ass');
-    const collapsedExport = await sandbox.run([
+    const collapsedExport = await runBundled([
       'caption',
       'export',
       '--output',
@@ -763,7 +768,7 @@ it('imports a bounded UTF-8 SRT file through saved-head CAS and preserves unrela
     expect(timelineRoot.tracks.filter((track) => track.id !== legacyCaptionTrack?.id)).toEqual(
       timeline.compositions[timeline.rootCompositionId]!.tracks,
     );
-    const query = await sandbox.run([
+    const query = await runBundled([
       'timeline',
       'query',
       '--project',
@@ -802,7 +807,7 @@ it('imports a bounded UTF-8 SRT file through saved-head CAS and preserves unrela
       bundle: { ...saved.bundle, visual: { ...saved.bundle.visual, title: 'Later title' } },
     });
 
-    const replay = await sandbox.run([
+    const replay = await runBundled([
       'caption',
       'import',
       source,
@@ -831,7 +836,7 @@ it('imports a bounded UTF-8 SRT file through saved-head CAS and preserves unrela
     });
     expect(store.readHead(projectId)?.revision).toBe(laterEdit.resultingRevision);
 
-    const staleUndo = await sandbox.run([
+    const staleUndo = await runBundled([
       'caption',
       'undo',
       '--project',
@@ -849,7 +854,7 @@ it('imports a bounded UTF-8 SRT file through saved-head CAS and preserves unrela
     expect(staleUndo.json()).toMatchObject({ error: { code: 'STALE_REVISION' } });
     expect(store.readHead(projectId)?.revision).toBe(laterEdit.resultingRevision);
 
-    const stale = await sandbox.run([
+    const stale = await runBundled([
       'caption',
       'import',
       source,
@@ -876,7 +881,7 @@ it('imports a bounded UTF-8 SRT file through saved-head CAS and preserves unrela
       '1\n00:00:00,100 --> 00:00:01,250\nSRT under VTT extension\n',
       'utf8',
     );
-    const wrongFormat = await sandbox.run([
+    const wrongFormat = await runBundled([
       'caption',
       'import',
       wrongFormatSource,
@@ -897,7 +902,7 @@ it('imports a bounded UTF-8 SRT file through saved-head CAS and preserves unrela
     expect(wrongFormat.json()).toMatchObject({ error: { code: 'CAPTION_IMPORT_INVALID' } });
     expect(store.readHead(projectId)?.revision).toBe(laterEdit.resultingRevision);
 
-    const denied = await sandbox.run([
+    const denied = await runBundled([
       'caption',
       'import',
       sandbox.path('does-not-exist.srt'),
@@ -918,7 +923,7 @@ it('imports a bounded UTF-8 SRT file through saved-head CAS and preserves unrela
 
     const changedSource = sandbox.path('changed.srt');
     writeFileSync(changedSource, '1\n00:00:00,100 --> 00:00:01,250\nمتن دیگر\n', 'utf8');
-    const conflict = await sandbox.run([
+    const conflict = await runBundled([
       'caption',
       'import',
       changedSource,
@@ -941,7 +946,7 @@ it('imports a bounded UTF-8 SRT file through saved-head CAS and preserves unrela
 
     const overlappingSource = sandbox.path('overlap.srt');
     writeFileSync(overlappingSource, '1\n00:00:00,100 --> 00:00:01,250\nOverlapping\n', 'utf8');
-    const overlap = await sandbox.run([
+    const overlap = await runBundled([
       'caption',
       'import',
       overlappingSource,
@@ -964,7 +969,7 @@ it('imports a bounded UTF-8 SRT file through saved-head CAS and preserves unrela
 
     const malformedSource = sandbox.path('malformed.srt');
     writeFileSync(malformedSource, 'not a cue\n', 'utf8');
-    const malformed = await sandbox.run([
+    const malformed = await runBundled([
       'caption',
       'import',
       malformedSource,
@@ -991,7 +996,7 @@ it('imports a bounded UTF-8 SRT file through saved-head CAS and preserves unrela
       'utf8',
     );
     const beforeInvalidTiming = store.readHead(projectId)!;
-    const invalidTiming = await sandbox.run([
+    const invalidTiming = await runBundled([
       'caption',
       'import',
       invalidTimingSource,
@@ -1014,7 +1019,7 @@ it('imports a bounded UTF-8 SRT file through saved-head CAS and preserves unrela
 
     const longSource = sandbox.path('too-long.srt');
     writeFileSync(longSource, '1\n00:00:00,000 --> 03:00:00,001\nToo long\n', 'utf8');
-    const tooLong = await sandbox.run([
+    const tooLong = await runBundled([
       'caption',
       'import',
       longSource,
@@ -1036,7 +1041,7 @@ it('imports a bounded UTF-8 SRT file through saved-head CAS and preserves unrela
 
     const oversizedSource = sandbox.path('oversized.srt');
     writeFileSync(oversizedSource, Buffer.alloc(8 * 1024 * 1024 + 1, 0x61));
-    const oversized = await sandbox.run([
+    const oversized = await runBundled([
       'caption',
       'import',
       oversizedSource,
@@ -1077,7 +1082,7 @@ it('imports a bounded UTF-8 SRT file through saved-head CAS and preserves unrela
         },
       },
     });
-    const vttImport = await sandbox.run([
+    const vttImport = await runBundled([
       'caption',
       'import',
       vttSource,
@@ -1111,9 +1116,9 @@ it('imports a bounded UTF-8 SRT file through saved-head CAS and preserves unrela
       database,
       '--format=json',
     ];
-    const deniedUndo = await sandbox.run([...undoArgs, '--idempotency-key', 'import-vtt']);
+    const deniedUndo = await runBundled([...undoArgs, '--idempotency-key', 'import-vtt']);
     expect(deniedUndo.json()).toMatchObject({ error: { code: 'APPROVAL_REQUIRED' } });
-    const differentPolicy = await sandbox.run([
+    const differentPolicy = await runBundled([
       ...undoArgs,
       '--idempotency-key',
       'disable-caption-burn-in',
@@ -1149,7 +1154,7 @@ it('imports a bounded UTF-8 SRT file through saved-head CAS and preserves unrela
         },
       },
     });
-    const exactReplay = await sandbox.run(approvedUndo);
+    const exactReplay = await runBundled(approvedUndo);
     expect(exactReplay.code).toBe(0);
     expect(exactReplay.json()).toEqual(undone.json());
   } finally {

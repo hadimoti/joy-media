@@ -1,6 +1,14 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -521,13 +529,14 @@ describe('S4 film workprint, master & anti-stall qualification', () => {
 
     const masterOut = join(sandbox, 'outputs', 'master.mp4');
     const tSubmit = Date.now();
-    const submitted = await submitMasterRenderJob({
+    const request = {
       sqlitePath,
       projectId: 'master-frac-1',
       outputPath: masterOut,
       expectedRevision: commit.resultingRevision,
       idempotencyKey: 'master-req-1',
-    });
+    };
+    const submitted = await submitMasterRenderJob(request);
     expect(Date.now() - tSubmit).toBeLessThanOrEqual(2_500);
     expect(submitted.status).toBe('running');
 
@@ -550,6 +559,64 @@ describe('S4 film workprint, master & anti-stall qualification', () => {
     expect(delivered.maxQueueDepth).toBeLessThanOrEqual(2);
     expect(existsSync(delivered.outputPath)).toBe(true);
     expect(createHash('sha256').update(readFileSync(delivered.outputPath)).digest('hex')).toBe(
+      delivered.outputSha256,
+    );
+    const lateCancel = await deliverOrStatusFilmJob({
+      sqlitePath,
+      jobId: submitted.jobId,
+      cancel: true,
+    });
+    expect(lateCancel.status).toBe('completed');
+    expect(createHash('sha256').update(readFileSync(delivered.outputPath)).digest('hex')).toBe(
+      delivered.outputSha256,
+    );
+    const checkReplay = async () => {
+      const stale = { code: 'RENDER_PUBLICATION_UNVERIFIED' };
+      await expect(submitMasterRenderJob(request)).rejects.toMatchObject(stale);
+      for (const deliver of [false, true])
+        await expect(
+          deliverOrStatusFilmJob({ sqlitePath, jobId: submitted.jobId, deliver }),
+        ).rejects.toMatchObject(stale);
+    };
+    for (const file of new Set([
+      delivered.contactSheetPath,
+      ...delivered.checkedFrames,
+      ...delivered.textCrops,
+      masterOut,
+    ])) {
+      const original = readFileSync(file);
+      writeFileSync(file, 'new content');
+      await checkReplay();
+      expect(readFileSync(file, 'utf8')).toBe('new content');
+      rmSync(file);
+      await checkReplay();
+      writeFileSync(file, original);
+    }
+    expect(await submitMasterRenderJob(request)).toMatchObject({
+      status: 'completed',
+      replayed: true,
+    });
+    const legacy = new DatabaseSync(sqlitePath);
+    try {
+      legacy
+        .prepare("UPDATE local_film_jobs SET request_digest='v1', receipt_json=? WHERE job_id=?")
+        .run(
+          JSON.stringify({ ...delivered, qcSha256: undefined, requestDigest: 'v1' }),
+          submitted.jobId,
+        );
+    } finally {
+      legacy.close();
+    }
+    for (const attempt of [
+      () => submitMasterRenderJob(request),
+      () => deliverOrStatusFilmJob({ sqlitePath, jobId: submitted.jobId, deliver: true }),
+    ]) {
+      await expect(attempt()).rejects.toMatchObject({
+        code: 'RENDER_LEGACY_RECEIPT_UNVERIFIED',
+        message: expect.stringMatching(/new idempotency key/),
+      });
+    }
+    expect(createHash('sha256').update(readFileSync(masterOut)).digest('hex')).toBe(
       delivered.outputSha256,
     );
   }, 60_000);
@@ -775,6 +842,7 @@ describe('S4 film workprint, master & anti-stall qualification', () => {
       'joy-media.mjs',
     );
     const timeoutOut = join(outRoot, 'wp-timeout.mp4');
+    writeFileSync(timeoutOut, 'prior-timeout-export');
     mkdirSync(join(sandbox, 'temp'), { recursive: true });
     let stdout = '';
     let exitCode = 0;
@@ -828,13 +896,15 @@ describe('S4 film workprint, master & anti-stall qualification', () => {
     expect(payload.code).toBe('RENDER_TIMEOUT');
     expect(payload.errorCode).toBe('RENDER_TIMEOUT');
     expect(payload.partialFilePresent).toBe(false);
-    expect(existsSync(timeoutOut)).toBe(false);
+    expect(readFileSync(timeoutOut, 'utf8')).toBe('prior-timeout-export');
     const leakedStages = readdirSync(outRoot).filter((name) => name.startsWith('.joy-film-stage-'));
     expect(leakedStages).toEqual([]);
 
     // Replaying failed or cancelled master idempotencyKey must surface terminal status cleanly, never 'running'.
     const mOut1 = join(outRoot, 'm-fail.mp4');
     const mOut2 = join(outRoot, 'm-cancel.mp4');
+    writeFileSync(mOut1, 'prior-master-1');
+    writeFileSync(mOut2, 'prior-master-2');
     const subFail = await submitMasterRenderJob({
       sqlitePath,
       projectId: 'timeout-worker-1',
@@ -850,12 +920,11 @@ describe('S4 film workprint, master & anti-stall qualification', () => {
       idempotencyKey: 'replay-cancelled-key',
     });
     // Wait briefly or cancel cleanly, then force terminal states in SQLite to test exact replay mapping.
-    await deliverOrStatusFilmJob({ sqlitePath, jobId: subFail.jobId, cancel: true }).catch(
-      () => {},
-    );
-    await deliverOrStatusFilmJob({ sqlitePath, jobId: subCancel.jobId, cancel: true }).catch(
-      () => {},
-    );
+    for (const job of [subFail, subCancel]) {
+      expect(
+        await deliverOrStatusFilmJob({ sqlitePath, jobId: job.jobId, cancel: true }),
+      ).toMatchObject({ status: 'cancelled', partialFilePresent: false });
+    }
     const rawDb = new DatabaseSync(sqlitePath);
     try {
       rawDb
@@ -894,6 +963,9 @@ describe('S4 film workprint, master & anti-stall qualification', () => {
     expect(replayCancel.replayed).toBe(true);
     expect(replayCancel.ok).toBe(false);
     expect(replayCancel.status).toBe('cancelled');
+    expect(readFileSync(mOut1, 'utf8')).toBe('prior-master-1');
+    expect(readFileSync(mOut2, 'utf8')).toBe('prior-master-2');
+    expect(replayCancel.partialFilePresent).toBe(false);
   }, 45_000);
 
   it('renders deformed rigged humanoids with isolated SceneClipV1.take curves cleanly through film workprint compositor', () => {

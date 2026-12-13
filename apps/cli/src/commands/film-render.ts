@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -34,9 +34,14 @@ import {
   planFilmProgramAndRange,
   type WorkprintQuality,
 } from './film-render-compositor.js';
-import { sha256HexFileBuffer } from './film-render-qc.js';
+import { filmFileWitness, hashFilmFile, verifyQcEvidence } from './film-render-qc.js';
 import {
   executeFilmRenderPipeline,
+  privateFilmStage,
+  removeOwnedStage,
+  reclaimFilmOutputStage,
+  type FilmOutputStage,
+  FILM_COMPOSITOR_ID,
   type FilmRenderExecutionResult,
   type FilmWorkerJobSpec,
 } from './film-render-worker.js';
@@ -71,6 +76,7 @@ export interface WorkprintReceipt {
   readonly outputPath: string;
   readonly workprintPath: string;
   readonly workprintSha256: string;
+  readonly qcSha256: Readonly<Record<string, string>>;
   readonly sha256: string;
   readonly contactSheetPath: string;
   readonly seamFrames: FilmRenderExecutionResult['seamFrames'];
@@ -125,6 +131,7 @@ export interface MasterDeliveryReceipt {
   readonly preset: 'master';
   readonly outputPath: string;
   readonly outputSha256: string;
+  readonly outputFileIdentity: string;
   readonly sha256: string;
   readonly dimensions: { readonly width: number; readonly height: number };
   readonly frameCount: number;
@@ -145,6 +152,7 @@ export interface MasterDeliveryReceipt {
     readonly excerptOnly: boolean;
   };
   readonly checkedFrames: readonly string[];
+  readonly qcSha256: Readonly<Record<string, string>>;
   readonly contactSheetPath: string;
   readonly seamFrames: FilmRenderExecutionResult['seamFrames'];
   readonly textCrops: readonly string[];
@@ -184,6 +192,21 @@ function openFilmSqlite(sqlitePath: string): DatabaseSync {
       receipt_json TEXT NOT NULL,
       created_at INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS film_publication_witnesses (
+      job_id TEXT PRIMARY KEY,
+      pending_path TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS film_output_stages (
+      job_id TEXT NOT NULL,
+      role TEXT NOT NULL,
+      stage_json TEXT NOT NULL,
+      PRIMARY KEY(job_id,role)
+    );
+    CREATE TABLE IF NOT EXISTS film_stage_owners (
+      job_id TEXT PRIMARY KEY,
+      stage_path TEXT NOT NULL,
+      identity TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS local_film_jobs (
       job_id TEXT PRIMARY KEY,
       project_id TEXT NOT NULL,
@@ -207,22 +230,254 @@ function openFilmSqlite(sqlitePath: string): DatabaseSync {
   return db;
 }
 
-function isReceiptOutputIntact(receipt: WorkprintReceipt | MasterDeliveryReceipt): boolean {
+function isReceiptOutputIntact(
+  receipt: WorkprintReceipt | MasterDeliveryReceipt,
+  expectedIdentity?: string,
+): boolean {
   const mp4 = 'workprintPath' in receipt ? receipt.workprintPath : receipt.outputPath;
   const expectedSha = 'workprintSha256' in receipt ? receipt.workprintSha256 : receipt.outputSha256;
-  if (!existsSync(mp4) || !existsSync(receipt.contactSheetPath)) return false;
-  for (const s of receipt.seamFrames) {
-    if (!existsSync(s.path)) return false;
-  }
-  for (const c of receipt.textCrops) {
-    if (!existsSync(c)) return false;
-  }
   try {
-    const actualSha = sha256HexFileBuffer(readFileSync(mp4));
-    return actualSha === expectedSha;
+    const required = [
+      receipt.contactSheetPath,
+      ...receipt.seamFrames.map((s) => s.path),
+      ...receipt.textCrops,
+      ...('proofFrame' in receipt ? [receipt.proofFrame.path] : receipt.checkedFrames),
+    ];
+    if (
+      expectedSha !== receipt.sha256 ||
+      !verifyQcEvidence(receipt.qcSha256) ||
+      required.some((path) => !Object.hasOwn(receipt.qcSha256, path))
+    )
+      return false;
+    const actual = hashFilmFile(mp4);
+    return (
+      actual.sha256 === expectedSha &&
+      (expectedIdentity === undefined || actual.identity === expectedIdentity)
+    );
   } catch {
     return false;
   }
+}
+
+function readMasterReceipt(json: string | null): MasterDeliveryReceipt | null {
+  const receipt = json === null ? null : (JSON.parse(json) as MasterDeliveryReceipt);
+  if (receipt && !receipt.qcSha256) {
+    throw new FilmRenderCommandError(
+      'RENDER_LEGACY_RECEIPT_UNVERIFIED',
+      'This older master receipt has no QC hashes. Its historical record is unchanged. Render again with a new idempotency key and a new output path to obtain a verified receipt.',
+    );
+  }
+  return receipt;
+}
+
+function verifiedMaster(row: {
+  receipt_json: string | null;
+  job_id: string;
+  output_path: string;
+  request_digest: string;
+}): MasterDeliveryReceipt {
+  const receipt = readMasterReceipt(row.receipt_json);
+  if (
+    !receipt ||
+    receipt.preset !== 'master' ||
+    receipt.jobId !== row.job_id ||
+    receipt.outputPath !== row.output_path ||
+    receipt.requestDigest !== row.request_digest ||
+    !isReceiptOutputIntact(receipt)
+  ) {
+    throw new FilmRenderCommandError(
+      'RENDER_PUBLICATION_UNVERIFIED',
+      'Master output or QC evidence is missing, changed, or lacks a verified digest.',
+    );
+  }
+  return receipt;
+}
+
+// A running job with a receipt is prepared, not yet delivered. The receipt is
+// durable before rename. Both normal completion and recovery hold BEGIN IMMEDIATE.
+function completeMaster(db: DatabaseSync, receipt: MasterDeliveryReceipt): void {
+  const json = JSON.stringify(receipt);
+  const result = db
+    .prepare(
+      "UPDATE local_film_jobs SET status = 'succeeded', updated_at = ? WHERE job_id = ? AND status = 'running' AND receipt_json = ? AND revision = ? AND request_digest = ? AND output_path = ? AND project_id = ?",
+    )
+    .run(
+      Date.now(),
+      receipt.jobId,
+      json,
+      receipt.revision,
+      receipt.requestDigest,
+      receipt.outputPath,
+      receipt.projectId,
+    );
+  if (!result.changes) throw new Error('PUBLICATION_FENCED');
+  db.prepare(
+    `INSERT OR REPLACE INTO film_render_receipts
+     (request_digest, project_id, revision, preset, receipt_json, created_at)
+     VALUES (?, ?, ?, 'master', ?, ?)`,
+  ).run(receipt.requestDigest, receipt.projectId, receipt.revision, json, Date.now());
+}
+
+function masterStageCleanup(
+  db: DatabaseSync,
+  jobId: string,
+  mode: 'discard' | 'preserve-qc' | 'empty-seal-only' = 'discard',
+): () => void {
+  const stage = privateFilmStage(jobId);
+  const claim = db
+    .prepare('SELECT identity FROM film_stage_owners WHERE job_id=? AND stage_path=?')
+    .get(jobId, stage);
+  const identity = claim?.identity;
+  const outputs = db
+    .prepare(
+      `SELECT stage_json,output_path FROM film_output_stages JOIN local_film_jobs USING(job_id) WHERE job_id=?`,
+    )
+    .all(jobId);
+  return () => {
+    for (const entry of outputs) {
+      try {
+        const output = JSON.parse(String(entry.stage_json)) as FilmOutputStage;
+        if (mode === 'empty-seal-only' && output.role !== 'seal') continue;
+        reclaimFilmOutputStage(output, String(entry.output_path), mode === 'discard', stage);
+      } catch {
+        /* Corrupt ownership information is not authority to delete. */
+      }
+    }
+    if (mode === 'empty-seal-only') return;
+    if (/^film-[a-f0-9]{16}$/.test(jobId) && typeof identity === 'string')
+      removeOwnedStage(stage, identity);
+  };
+}
+
+function beginMasterRecovery(db: DatabaseSync, jobId?: string): () => void {
+  db.exec('BEGIN IMMEDIATE');
+  const abandonedStages: (() => void)[] = [];
+  // A PID may be missing or already reused. The deadline fences an
+  // unprepared row without granting authority to kill or reclaim files.
+  const now = Date.now();
+  const pending = db
+    .prepare(
+      "SELECT job_id,status, receipt_json, output_path, worker_pid,job_deadline_at FROM local_film_jobs WHERE status IN ('queued','running') AND (? IS NULL OR job_id = ?)",
+    )
+    .all(jobId ?? null, jobId ?? null);
+  for (const row of pending) {
+    const ownerDead = typeof row.worker_pid === 'number' && !isLocalProcessAlive(row.worker_pid);
+    const expired = Number(row.job_deadline_at) <= now;
+    if (row.receipt_json === null) {
+      // Re-read under BEGIN IMMEDIATE and fence the same dead process. An
+      // inconclusive liveness check must never authorize cleanup.
+      if (!ownerDead) {
+        if (expired)
+          db.prepare(
+            `UPDATE local_film_jobs SET status='failed',error_code='RENDER_TIMEOUT',
+          error_message='Master worker exceeded its deadline before preparing delivery.',updated_at=?
+          WHERE job_id=? AND status=? AND receipt_json IS NULL AND job_deadline_at<=?`,
+          ).run(now, row.job_id!, row.status!, now);
+        continue;
+      }
+      const failed = db
+        .prepare(
+          `UPDATE local_film_jobs SET status='failed',error_code='WORKER_EXITED',
+        error_message='Worker exited before preparing the master receipt.',updated_at=?
+        WHERE job_id=? AND worker_pid=? AND status=? AND receipt_json IS NULL`,
+        )
+        .run(Date.now(), row.job_id!, row.worker_pid!, row.status!);
+      if (failed.changes) abandonedStages.push(masterStageCleanup(db, String(row.job_id)));
+      continue;
+    }
+    if (row.status !== 'running') continue;
+    // During the gap between prepare and publication the staged file still
+    // exists. Never infer success from a matching previous export in that gap.
+    const witness = db
+      .prepare('SELECT pending_path FROM film_publication_witnesses WHERE job_id=?')
+      .get(row.job_id!);
+    const staged =
+      typeof witness?.pending_path === 'string'
+        ? witness.pending_path
+        : join(dirname(String(row.output_path)), `.joy-film-stage-${row.job_id}`, 'encoded.mp4');
+    // A live PID does not prove that the original worker is still running.
+    // After the deadline, fence the row without touching any of its files.
+    // If the pending copy is gone, reconcile the destination below instead.
+    const pendingExists = existsSync(staged);
+    if (pendingExists && expired && !ownerDead) {
+      db.prepare(
+        `UPDATE local_film_jobs SET status='failed',error_code='RENDER_TIMEOUT',
+        error_message='Worker exceeded the prepared master deadline. Pending files were retained.',updated_at=?
+        WHERE job_id=? AND status='running'
+          AND receipt_json IS NOT NULL AND job_deadline_at<=?`,
+      ).run(now, row.job_id!, now);
+      continue;
+    }
+    const receipt = JSON.parse(String(row.receipt_json)) as MasterDeliveryReceipt;
+    let present = false;
+    if (pendingExists) {
+      if (!ownerDead) continue;
+      try {
+        present = filmFileWitness(staged).identity === receipt.outputFileIdentity;
+      } catch {
+        /* Uncertain outcome. */
+      }
+    }
+    if (present) {
+      db.prepare(
+        `UPDATE local_film_jobs SET status='failed',error_code='WORKER_EXITED',
+        error_message='Worker exited before publishing the prepared master.',updated_at=? WHERE job_id=? AND status='running'`,
+      ).run(Date.now(), row.job_id!);
+      abandonedStages.push(masterStageCleanup(db, String(row.job_id)));
+      continue;
+    }
+    // A missing pending copy does not prove the worker stopped. Even cleanup
+    // that preserves QC removes owned private intermediates and media stages.
+    abandonedStages.push(
+      masterStageCleanup(db, String(row.job_id), ownerDead ? 'preserve-qc' : 'empty-seal-only'),
+    );
+    if (
+      receipt.jobId === row.job_id &&
+      receipt.outputPath === row.output_path &&
+      receipt.preset === 'master' &&
+      receipt.outputSha256 === receipt.sha256 &&
+      typeof receipt.outputFileIdentity === 'string' &&
+      isReceiptOutputIntact(receipt, receipt.outputFileIdentity)
+    ) {
+      completeMaster(db, receipt);
+    } else {
+      db.prepare(
+        `UPDATE local_film_jobs SET status='failed', error_code='RENDER_PUBLICATION_UNVERIFIED',
+        error_message=?, updated_at=? WHERE job_id=?`,
+      ).run(
+        ownerDead
+          ? 'Prepared master no longer matches the output or QC evidence.'
+          : 'Prepared master could not be verified. Staging files retained because the worker may still be running.',
+        Date.now(),
+        row.job_id!,
+      );
+    }
+  }
+  return () => {
+    // Keep the pending copy as evidence of a pre-rename crash until failure is
+    // durable. A failed COMMIT must leave this evidence for the next recovery.
+    db.exec('COMMIT');
+    for (const cleanup of abandonedStages) cleanup();
+  };
+}
+
+function recoverMasterPublications(db: DatabaseSync, jobId?: string): void {
+  if (
+    !db
+      .prepare(
+        "SELECT status,worker_pid,job_deadline_at, receipt_json IS NOT NULL AS prepared FROM local_film_jobs WHERE status IN ('queued','running') AND (? IS NULL OR job_id=?)",
+      )
+      .all(jobId ?? null, jobId ?? null)
+      .some(
+        (row) =>
+          row.prepared === 1 ||
+          Number(row.job_deadline_at) <= Date.now() ||
+          (typeof row.worker_pid === 'number' && !isLocalProcessAlive(row.worker_pid)),
+      )
+  )
+    return;
+  const commitRecovery = beginMasterRecovery(db, jobId);
+  commitRecovery();
 }
 
 async function loadSavedBundle(options: {
@@ -396,37 +651,29 @@ async function runSpecInTerminableWorker(
       settleWorker = resolveSettle;
     });
 
-    const worker = new Worker(workerUrl, { workerData: spec });
+    // Whichever side transitions out of 0 first wins: publication (1) or cancellation (2).
+    const publicationState = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+    const worker = new Worker(workerUrl, { workerData: { ...spec, publicationState } });
     const trackedChildren: { readonly pid: number; readonly spawnedAtMs: number }[] = [];
-    const trackedStageDirs = new Set<string>();
-    if (spec.stageDir !== undefined) {
-      trackedStageDirs.add(spec.stageDir);
-    }
+    const trackedStageDirs = new Map<string, string>();
+    const outputs = new Map<string, FilmOutputStage>();
     let settled = false;
     let cleaningUp = false;
 
     const removeTempArtifacts = (): void => {
-      try {
-        rmSync(spec.outputPath, { force: true, maxRetries: 5, retryDelay: 40 });
-      } catch {
-        // ignore
-      }
-      try {
-        rmSync(spec.artifactsDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 });
-      } catch {
-        // ignore
-      }
-      for (const dir of trackedStageDirs) {
-        try {
-          rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 });
-        } catch {
-          // ignore
-        }
-      }
+      for (const stage of outputs.values())
+        reclaimFilmOutputStage(
+          stage,
+          spec.outputPath,
+          Atomics.load(publicationState, 0) !== 1,
+          spec.stageDir,
+        );
+      for (const [dir, identity] of trackedStageDirs) removeOwnedStage(dir, identity);
     };
 
     const killAll = async (reasonError: Error): Promise<void> => {
       if (cleaningUp || settled) return;
+      if (Atomics.compareExchange(publicationState, 0, 0, 2) !== 0) return;
       cleaningUp = true;
       clearTimeout(timer);
       abortSignal?.removeEventListener('abort', onAbort);
@@ -477,8 +724,14 @@ async function runSpecInTerminableWorker(
     worker.on('message', (msg: unknown) => {
       if (msg === null || typeof msg !== 'object') return;
       const rec = msg as Record<string, unknown>;
+      if (rec.type === 'output-stage') {
+        const stage = rec.stage as FilmOutputStage;
+        outputs.set(stage.dir, stage);
+        return;
+      }
       if (rec.type === 'stage-dir' && typeof rec.stageDir === 'string') {
-        trackedStageDirs.add(rec.stageDir);
+        if (rec.stageDir === spec.stageDir && typeof rec.identity === 'string')
+          trackedStageDirs.set(rec.stageDir, rec.identity);
         return;
       }
       if (rec.type === 'child-pid' && typeof rec.pid === 'number') {
@@ -612,6 +865,7 @@ export async function runWorkprintRender(input: {
         projectId: loaded.projectId,
         revision: loaded.revision,
         preset: 'workprint',
+        compositor: FILM_COMPOSITOR_ID,
         rangeStartUs: plan.rangeStartUs,
         rangeEndUs: plan.rangeEndUs,
         width: plan.dimensions.width,
@@ -663,7 +917,7 @@ export async function runWorkprintRender(input: {
     preset: 'workprint',
     quality,
     outputPath: outPath,
-    stageDir: join(dirname(outPath), `.joy-film-stage-${runId}`),
+    stageDir: privateFilmStage(runId),
     artifactsDir,
     artifactPrefix,
     ...(loaded.projectFolderRoot === undefined
@@ -712,6 +966,7 @@ export async function runWorkprintRender(input: {
     outputPath: execResult.outputPath,
     workprintPath: execResult.outputPath,
     workprintSha256: execResult.sha256,
+    qcSha256: execResult.qcSha256,
     sha256: execResult.sha256,
     contactSheetPath: execResult.contactSheetPath,
     seamFrames: execResult.seamFrames,
@@ -812,6 +1067,7 @@ export async function submitMasterRenderJob(input: {
         projectId: loaded.projectId,
         revision: loaded.revision,
         preset: 'master',
+        compositor: FILM_COMPOSITOR_ID,
         rangeStartUs: plan.rangeStartUs,
         rangeEndUs: plan.rangeEndUs,
         width: plan.dimensions.width,
@@ -832,10 +1088,11 @@ export async function submitMasterRenderJob(input: {
 
   const db = openFilmSqlite(sqlitePath);
   try {
+    recoverMasterPublications(db);
     if (input.idempotencyKey !== undefined) {
       const existingByKey = db
         .prepare(
-          'SELECT job_id, status, request_digest, output_path, error_code, error_message FROM local_film_jobs WHERE project_id = ? AND idempotency_key = ?',
+          'SELECT job_id, status, request_digest, output_path, error_code, error_message, receipt_json FROM local_film_jobs WHERE project_id = ? AND idempotency_key = ?',
         )
         .get(loaded.projectId, input.idempotencyKey) as
         | {
@@ -843,18 +1100,21 @@ export async function submitMasterRenderJob(input: {
             readonly status: string;
             readonly request_digest: string;
             readonly output_path: string;
+            readonly receipt_json: string | null;
             readonly error_code: string | null;
             readonly error_message: string | null;
           }
         | undefined;
       if (existingByKey !== undefined) {
         if (existingByKey.request_digest !== requestDigest) {
+          if (existingByKey.status === 'succeeded') readMasterReceipt(existingByKey.receipt_json);
           throw new FilmRenderCommandError(
             'IDEMPOTENCY_CONFLICT',
             `idempotencyKey "${input.idempotencyKey}" already exists with different arguments.`,
             1,
           );
         }
+        if (existingByKey.status === 'succeeded') verifiedMaster(existingByKey);
         const mappedStatus: MasterSubmitReceipt['status'] =
           existingByKey.status === 'succeeded'
             ? 'completed'
@@ -874,7 +1134,7 @@ export async function submitMasterRenderJob(input: {
           outputPath: existingByKey.output_path,
           requestDigest,
           deadlineMs,
-          partialFilePresent: existsSync(existingByKey.output_path),
+          partialFilePresent: false,
           ...(existingByKey.error_code === null ? {} : { errorCode: existingByKey.error_code }),
           ...(existingByKey.error_message === null
             ? {}
@@ -888,7 +1148,12 @@ export async function submitMasterRenderJob(input: {
       .get(requestDigest) as { readonly receipt_json: string } | undefined;
     if (cached !== undefined) {
       const parsed = JSON.parse(cached.receipt_json) as MasterDeliveryReceipt;
-      if (isReceiptOutputIntact(parsed)) {
+      if (
+        parsed.preset === 'master' &&
+        parsed.requestDigest === requestDigest &&
+        parsed.outputPath === outPath &&
+        isReceiptOutputIntact(parsed)
+      ) {
         return {
           ok: true,
           replayed: true,
@@ -919,7 +1184,7 @@ export async function submitMasterRenderJob(input: {
       preset: 'master',
       quality: 'high',
       outputPath: outPath,
-      stageDir: join(dirname(outPath), `.joy-film-stage-${jobId}`),
+      stageDir: privateFilmStage(jobId),
       artifactsDir,
       artifactPrefix,
       ...(loaded.projectFolderRoot === undefined
@@ -972,7 +1237,7 @@ export async function submitMasterRenderJob(input: {
 
     if (managed.pid !== undefined) {
       db.prepare(
-        'UPDATE local_film_jobs SET worker_pid = ?, worker_spawned_at_ms = ? WHERE job_id = ?',
+        "UPDATE local_film_jobs SET worker_pid = ?, worker_spawned_at_ms = ? WHERE job_id = ? AND status='queued' AND worker_pid IS NULL",
       ).run(managed.pid, managed.spawnedAtMs, jobId);
     }
 
@@ -1019,6 +1284,7 @@ export async function deliverOrStatusFilmJob(input: {
   const readRow = () => {
     const db = openFilmSqlite(sqlitePath);
     try {
+      recoverMasterPublications(db, input.jobId);
       return db.prepare('SELECT * FROM local_film_jobs WHERE job_id = ?').get(input.jobId) as
         | {
             readonly job_id: string;
@@ -1062,27 +1328,34 @@ export async function deliverOrStatusFilmJob(input: {
 
   if (input.cancel === true) {
     const db = openFilmSqlite(sqlitePath);
+    let cancelled = false;
+    let cleanup: () => void;
     try {
-      db.prepare(
-        "UPDATE local_film_jobs SET status = 'cancelled', updated_at = ? WHERE job_id = ? AND status IN ('queued','running','cancelling')",
-      ).run(Date.now(), row.job_id);
+      const commitRecovery = beginMasterRecovery(db, row.job_id);
+      cleanup = masterStageCleanup(db, row.job_id);
+      cancelled =
+        db
+          .prepare(
+            "UPDATE local_film_jobs SET status = 'cancelled', updated_at = ? WHERE job_id = ? AND status IN ('queued','running','cancelling')",
+          )
+          .run(Date.now(), row.job_id).changes === 1;
+      commitRecovery();
     } finally {
       db.close();
     }
-    if (typeof row.worker_pid === 'number') {
+    if (!cancelled) return deliverOrStatusFilmJob({ ...input, cancel: false, deliver: false });
+    if (
+      typeof row.worker_pid === 'number' &&
+      row.worker_pid !== process.pid &&
+      row.worker_spawned_at_ms != null
+    ) {
       await terminateProcessTree({
         pid: row.worker_pid,
         ...(row.worker_spawned_at_ms == null ? {} : { spawnedAtMs: row.worker_spawned_at_ms }),
         graceMs: 500,
       });
     }
-    rmSync(row.output_path, { force: true, maxRetries: 5, retryDelay: 40 });
-    rmSync(join(dirname(row.output_path), `.joy-film-stage-${row.job_id}`), {
-      recursive: true,
-      force: true,
-      maxRetries: 5,
-      retryDelay: 40,
-    });
+    cleanup();
     return {
       ok: true,
       jobId: row.job_id,
@@ -1090,18 +1363,16 @@ export async function deliverOrStatusFilmJob(input: {
       projectId: row.project_id,
       revision: row.revision,
       outputPath: row.output_path,
-      partialFilePresent: existsSync(row.output_path),
+      partialFilePresent: false,
     };
   }
 
   if (input.deliver !== true) {
-    if (row.status === 'succeeded' && row.receipt_json !== null) {
-      return JSON.parse(row.receipt_json) as MasterDeliveryReceipt;
-    }
+    if (row.status === 'succeeded') return verifiedMaster(row);
     return {
       ok: true,
       jobId: row.job_id,
-      status: row.status === 'succeeded' ? 'completed' : row.status,
+      status: row.status,
       projectId: row.project_id,
       revision: row.revision,
       outputPath: row.output_path,
@@ -1124,9 +1395,7 @@ export async function deliverOrStatusFilmJob(input: {
         1,
       );
     }
-    if (row.status === 'succeeded' && row.receipt_json !== null) {
-      return JSON.parse(row.receipt_json) as MasterDeliveryReceipt;
-    }
+    if (row.status === 'succeeded') return verifiedMaster(row);
     if (row.status === 'failed') {
       throw new FilmRenderCommandError(
         row.error_code ?? 'RENDER_FAILED',
@@ -1138,28 +1407,34 @@ export async function deliverOrStatusFilmJob(input: {
       throw new FilmRenderCommandError('JOB_CANCELED', 'Master render job was cancelled.', 1);
     }
     if (Date.now() >= row.job_deadline_at) {
-      if (typeof row.worker_pid === 'number') {
+      // Fence the worker before terminating it; a committed success always wins.
+      const db = openFilmSqlite(sqlitePath);
+      let cleanup: () => void;
+      try {
+        const commitRecovery = beginMasterRecovery(db, row.job_id);
+        cleanup = masterStageCleanup(db, row.job_id);
+        const fenced = db
+          .prepare(
+            "UPDATE local_film_jobs SET status = 'failed', error_code = 'RENDER_TIMEOUT', error_message = ?, updated_at = ? WHERE job_id = ? AND status IN ('queued','running','cancelling')",
+          )
+          .run('Master job exceeded 10-minute deadline.', Date.now(), row.job_id);
+        commitRecovery();
+        if (!fenced.changes) continue;
+      } finally {
+        db.close();
+      }
+      if (
+        typeof row.worker_pid === 'number' &&
+        row.worker_pid !== process.pid &&
+        row.worker_spawned_at_ms != null
+      ) {
         await terminateProcessTree({
           pid: row.worker_pid,
           ...(row.worker_spawned_at_ms == null ? {} : { spawnedAtMs: row.worker_spawned_at_ms }),
           graceMs: 500,
         });
       }
-      rmSync(row.output_path, { force: true, maxRetries: 5, retryDelay: 40 });
-      rmSync(join(dirname(row.output_path), `.joy-film-stage-${row.job_id}`), {
-        recursive: true,
-        force: true,
-        maxRetries: 5,
-        retryDelay: 40,
-      });
-      const db = openFilmSqlite(sqlitePath);
-      try {
-        db.prepare(
-          "UPDATE local_film_jobs SET status = 'failed', error_code = 'RENDER_TIMEOUT', error_message = ?, updated_at = ? WHERE job_id = ?",
-        ).run('Master job exceeded 10-minute deadline.', Date.now(), row.job_id);
-      } finally {
-        db.close();
-      }
+      cleanup();
       throw new FilmRenderCommandError('RENDER_TIMEOUT', 'Master job exceeded deadline.', 1);
     }
     if (Date.now() >= stopAtMs) {
@@ -1169,29 +1444,7 @@ export async function deliverOrStatusFilmJob(input: {
         1,
       );
     }
-    if (
-      (row.status === 'queued' || row.status === 'running') &&
-      typeof row.worker_pid === 'number' &&
-      !isLocalProcessAlive(row.worker_pid)
-    ) {
-      // Wait one brief tick in case DB commit landed concurrently with process exit.
-      await new Promise((r) => setTimeout(r, 40));
-      const recheck = readRow();
-      if (
-        recheck &&
-        (recheck.status === 'succeeded' ||
-          recheck.status === 'failed' ||
-          recheck.status === 'cancelled')
-      ) {
-        continue;
-      }
-      rmSync(row.output_path, { force: true });
-      throw new FilmRenderCommandError(
-        'RENDER_FAILED',
-        `Master worker process exited before publishing receipt for job "${row.job_id}".`,
-        1,
-      );
-    }
+    // The next read reconciles dead workers and late commits under the same lock.
     await new Promise((r) => setTimeout(r, 35));
   }
 }
@@ -1213,6 +1466,8 @@ export async function runFilmWorkerSubcommand(args: string[], flags: CliFlags): 
   };
   const dbPath = resolve(spec.sqlitePath ?? sqlitePath);
   const t0 = Date.now();
+  let renamed = false;
+  let prepared = false;
 
   // Enforce max 1 active master encoder atomically via SQLite BEGIN IMMEDIATE lock.
   while (true) {
@@ -1220,7 +1475,7 @@ export async function runFilmWorkerSubcommand(args: string[], flags: CliFlags): 
     try {
       let txCommitted = false;
       try {
-        db.exec('BEGIN IMMEDIATE;');
+        const commitRecovery = beginMasterRecovery(db);
         const self = db
           .prepare(
             'SELECT status, job_deadline_at, request_digest FROM local_film_jobs WHERE job_id = ?',
@@ -1232,8 +1487,8 @@ export async function runFilmWorkerSubcommand(args: string[], flags: CliFlags): 
               readonly request_digest: string;
             }
           | undefined;
-        if (self === undefined || self.status === 'cancelled' || self.status === 'cancelling') {
-          db.exec('COMMIT;');
+        if (self === undefined || self.status !== 'queued') {
+          commitRecovery();
           txCommitted = true;
           return 0;
         }
@@ -1241,42 +1496,38 @@ export async function runFilmWorkerSubcommand(args: string[], flags: CliFlags): 
           db.prepare(
             "UPDATE local_film_jobs SET status = 'failed', error_code = 'RENDER_TIMEOUT', error_message = 'Master job deadline expired while queued.', updated_at = ? WHERE job_id = ?",
           ).run(Date.now(), spec.jobId);
-          db.exec('COMMIT;');
+          commitRecovery();
           txCommitted = true;
           return 1;
         }
 
+        // beginMasterRecovery owns all stale-worker transitions and cleanup.
+        // If a worker exits after that check, the next poll reconciles it.
         const activeOther = db
-          .prepare(
-            "SELECT job_id, worker_pid FROM local_film_jobs WHERE status = 'running' AND job_id != ?",
-          )
-          .all(spec.jobId) as unknown as ReadonlyArray<{
-          readonly job_id: string;
-          readonly worker_pid: number | null;
-        }>;
-        const liveOther = activeOther.find(
-          (other) => typeof other.worker_pid === 'number' && isLocalProcessAlive(other.worker_pid),
-        );
-        if (liveOther === undefined) {
-          // Reclaim any dead stale running rows so queue never permanently deadlocks.
-          for (const stale of activeOther) {
-            db.prepare(
-              "UPDATE local_film_jobs SET status = 'failed', error_code = 'WORKER_EXITED', updated_at = ? WHERE job_id = ? AND status = 'running'",
-            ).run(Date.now(), stale.job_id);
-          }
+          .prepare("SELECT 1 FROM local_film_jobs WHERE status = 'running' AND job_id != ? LIMIT 1")
+          .get(spec.jobId);
+        if (activeOther === undefined) {
+          // A fast child can win this lock before the spawning parent writes
+          // its PID. Record both owner and process start in the claim itself.
           const claimed = db
             .prepare(
-              "UPDATE local_film_jobs SET status = 'running', updated_at = ? WHERE job_id = ? AND status = 'queued'",
+              "UPDATE local_film_jobs SET status = 'running',worker_pid=?,worker_spawned_at_ms=?, updated_at = ? WHERE job_id = ? AND status = 'queued' AND (worker_pid IS NULL OR worker_pid=?)",
             )
-            .run(Date.now(), spec.jobId);
-          db.exec('COMMIT;');
+            .run(
+              process.pid,
+              Math.floor(performance.timeOrigin),
+              Date.now(),
+              spec.jobId,
+              process.pid,
+            );
+          commitRecovery();
           txCommitted = true;
           if (Number(claimed.changes ?? 0) === 0) {
             return 0;
           }
           break;
         }
-        db.exec('COMMIT;');
+        commitRecovery();
         txCommitted = true;
       } catch (txErr) {
         if (!txCommitted) {
@@ -1329,8 +1580,43 @@ export async function runFilmWorkerSubcommand(args: string[], flags: CliFlags): 
   heartbeat.unref?.();
 
   try {
-    const res = await executeFilmRenderPipeline(spec, {
+    await executeFilmRenderPipeline(spec, {
       signal: controller.signal,
+      cleanupDeferred: () => prepared,
+      onOutputStage: (stage) => {
+        const db = openFilmSqlite(dbPath);
+        try {
+          const claim = db
+            .prepare(
+              `INSERT OR REPLACE INTO film_output_stages(job_id,role,stage_json)
+            SELECT job_id,?,? FROM local_film_jobs WHERE job_id=? AND status='running' AND output_path=?`,
+            )
+            .run(
+              stage.role === 'media' ? 'media:' + stage.dir : stage.role,
+              JSON.stringify(stage),
+              spec.jobId,
+              spec.outputPath,
+            );
+          if (!claim.changes) throw new Error('PUBLICATION_FENCED');
+        } finally {
+          db.close();
+        }
+      },
+      onStageDir: (dir, identity) => {
+        if (dir !== spec.stageDir) return;
+        const db = openFilmSqlite(dbPath);
+        try {
+          const claim = db
+            .prepare(
+              `INSERT INTO film_stage_owners (job_id, stage_path, identity)
+            SELECT job_id, ?, ? FROM local_film_jobs WHERE job_id=? AND status='running' AND output_path=?`,
+            )
+            .run(dir, identity, spec.jobId, spec.outputPath);
+          if (!claim.changes) throw new Error('PUBLICATION_FENCED');
+        } finally {
+          db.close();
+        }
+      },
       checkFence: () => {
         const db = openFilmSqlite(dbPath);
         try {
@@ -1355,81 +1641,101 @@ export async function runFilmWorkerSubcommand(args: string[], flags: CliFlags): 
           db.close();
         }
       },
+      publish: (res, commit, pendingPath, pendingIdentity) => {
+        // Serialize the final cancellation/deadline check, receipt writes and rename
+        // against the parent's conditional cancellation and timeout updates.
+        const db = openFilmSqlite(dbPath);
+        try {
+          db.exec('BEGIN IMMEDIATE');
+          const row = db
+            .prepare(
+              'SELECT request_digest, status,revision,job_deadline_at FROM local_film_jobs WHERE job_id = ?',
+            )
+            .get(spec.jobId) as
+            | {
+                readonly request_digest: string;
+                readonly status: string;
+                readonly revision: string;
+                readonly job_deadline_at: number;
+              }
+            | undefined;
+          if (
+            row === undefined ||
+            row.status !== 'running' ||
+            row.revision !== spec.expectedRevision
+          ) {
+            throw new Error('PUBLICATION_FENCED');
+          }
+          const requestDigest = row.request_digest;
+
+          const deliveryReceipt: MasterDeliveryReceipt = {
+            ok: true,
+            replayed: false,
+            jobId: spec.jobId,
+            status: 'completed',
+            projectId: res.projectId,
+            revision: res.revision,
+            preset: 'master',
+            outputPath: res.outputPath,
+            outputSha256: res.sha256,
+            outputFileIdentity: pendingIdentity,
+            sha256: res.sha256,
+            dimensions: res.dimensions,
+            frameCount: res.frameCount,
+            rate: res.rate,
+            durationUs: res.durationUs,
+            videoEndPtsUs: res.videoEndPtsUs,
+            audioChannels: res.audioChannels,
+            audioSampleRate: res.audioSampleRate,
+            audioPeakDb: res.audioPeakDb,
+            avSyncOffsetUs: res.avSyncOffsetUs,
+            primingCompensationUs: res.primingCompensationUs,
+            avSyncWithinOneFrame: res.avSyncWithinOneFrame,
+            samplePts: res.samplePts,
+            coverage: {
+              coveredRangeUs: res.coveredRangeUs,
+              totalFrames: res.frameCount,
+              checkedFrameCount: res.seamFrames.length,
+              excerptOnly: res.excerptOnly,
+            },
+            checkedFrames: res.seamFrames.map((s) => s.path),
+            qcSha256: res.qcSha256,
+            contactSheetPath: res.contactSheetPath,
+            seamFrames: res.seamFrames,
+            textCrops: res.textCrops,
+            compositor: res.compositor,
+            encoder: res.encoder,
+            maxQueueDepth: res.maxQueueDepth,
+            requestDigest,
+            elapsedMs: Math.max(1, Date.now() - t0),
+          };
+
+          db.prepare(
+            'INSERT INTO film_publication_witnesses(job_id,pending_path) VALUES (?,?)',
+          ).run(spec.jobId, pendingPath);
+          db.prepare(
+            "UPDATE local_film_jobs SET receipt_json = ?, updated_at = ? WHERE job_id = ? AND status = 'running'",
+          ).run(JSON.stringify(deliveryReceipt), Date.now(), spec.jobId);
+          db.exec('COMMIT');
+          prepared = true;
+
+          // A cancellation that acquired the lock after prepare fences this
+          // conditional update. Only a verified, still-running job may rename.
+          commit(() => {
+            db.exec('BEGIN IMMEDIATE');
+            completeMaster(db, deliveryReceipt);
+            if (Date.now() >= row.job_deadline_at) throw new Error('RENDER_TIMEOUT');
+          });
+          renamed = true;
+          db.exec('COMMIT');
+          prepared = false;
+        } finally {
+          db.close();
+        }
+      },
     });
-
-    const db = openFilmSqlite(dbPath);
-    let requestDigest = '';
-    try {
-      const row = db
-        .prepare('SELECT request_digest, status FROM local_film_jobs WHERE job_id = ?')
-        .get(spec.jobId) as
-        { readonly request_digest: string; readonly status: string } | undefined;
-      if (row === undefined || row.status !== 'running') {
-        rmSync(res.outputPath, { force: true });
-        return 1;
-      }
-      requestDigest = row.request_digest;
-
-      const deliveryReceipt: MasterDeliveryReceipt = {
-        ok: true,
-        replayed: false,
-        jobId: spec.jobId,
-        status: 'completed',
-        projectId: res.projectId,
-        revision: res.revision,
-        preset: 'master',
-        outputPath: res.outputPath,
-        outputSha256: res.sha256,
-        sha256: res.sha256,
-        dimensions: res.dimensions,
-        frameCount: res.frameCount,
-        rate: res.rate,
-        durationUs: res.durationUs,
-        videoEndPtsUs: res.videoEndPtsUs,
-        audioChannels: res.audioChannels,
-        audioSampleRate: res.audioSampleRate,
-        audioPeakDb: res.audioPeakDb,
-        avSyncOffsetUs: res.avSyncOffsetUs,
-        primingCompensationUs: res.primingCompensationUs,
-        avSyncWithinOneFrame: res.avSyncWithinOneFrame,
-        samplePts: res.samplePts,
-        coverage: {
-          coveredRangeUs: res.coveredRangeUs,
-          totalFrames: res.frameCount,
-          checkedFrameCount: res.seamFrames.length,
-          excerptOnly: res.excerptOnly,
-        },
-        checkedFrames: res.seamFrames.map((s) => s.path),
-        contactSheetPath: res.contactSheetPath,
-        seamFrames: res.seamFrames,
-        textCrops: res.textCrops,
-        compositor: res.compositor,
-        encoder: res.encoder,
-        maxQueueDepth: res.maxQueueDepth,
-        requestDigest,
-        elapsedMs: Math.max(1, Date.now() - t0),
-      };
-
-      db.prepare(
-        "UPDATE local_film_jobs SET status = 'succeeded', receipt_json = ?, updated_at = ? WHERE job_id = ? AND status = 'running'",
-      ).run(JSON.stringify(deliveryReceipt), Date.now(), spec.jobId);
-      db.prepare(
-        `INSERT OR REPLACE INTO film_render_receipts
-         (request_digest, project_id, revision, preset, receipt_json, created_at)
-         VALUES (?, ?, ?, 'master', ?, ?)`,
-      ).run(
-        requestDigest,
-        res.projectId,
-        res.revision,
-        JSON.stringify(deliveryReceipt),
-        Date.now(),
-      );
-      return 0;
-    } finally {
-      db.close();
-    }
+    return 0;
   } catch (error) {
-    rmSync(spec.outputPath, { force: true });
     const msg = error instanceof Error ? error.message : String(error);
     const code = controller.signal.aborted
       ? 'JOB_CANCELED'
@@ -1438,14 +1744,24 @@ export async function runFilmWorkerSubcommand(args: string[], flags: CliFlags): 
         : 'RENDER_FAILED';
     const db = openFilmSqlite(dbPath);
     try {
-      db.prepare(
-        `UPDATE local_film_jobs
+      if (renamed) {
+        // A failed COMMIT may be ambiguous. Leave the prepared record intact
+        // if SQLite remains unavailable so the next status call can recover.
+        recoverMasterPublications(db, spec.jobId);
+        const row = db.prepare('SELECT status FROM local_film_jobs WHERE job_id=?').get(spec.jobId);
+        return row?.status === 'succeeded' ? 0 : 1;
+      }
+      const failed = db
+        .prepare(
+          `UPDATE local_film_jobs
          SET status = CASE WHEN status IN ('cancelled','cancelling') THEN 'cancelled' ELSE 'failed' END,
              error_code = ?,
              error_message = ?,
              updated_at = ?
-         WHERE job_id = ?`,
-      ).run(code, msg, Date.now(), spec.jobId);
+         WHERE job_id = ? AND status IN ('queued','running','cancelling')`,
+        )
+        .run(code, msg, Date.now(), spec.jobId);
+      if (failed.changes) masterStageCleanup(db, spec.jobId)();
     } finally {
       db.close();
     }
@@ -1453,7 +1769,10 @@ export async function runFilmWorkerSubcommand(args: string[], flags: CliFlags): 
   } finally {
     clearInterval(heartbeat);
     try {
-      rmSync(dirname(specPath), { recursive: true, force: true });
+      if (resolve(specPath) === join(dirname(dbPath), '.joy-film-jobs', spec.jobId, 'spec.json')) {
+        rmSync(specPath, { force: true });
+        rmdirSync(dirname(specPath));
+      }
     } catch {
       // ignore
     }
@@ -1540,7 +1859,7 @@ export async function handleRenderWorkprintCommand(
         code,
         errorCode: code,
         diagnostic: msg,
-        partialFilePresent: existsSync(resolve(outRaw)),
+        partialFilePresent: false,
         ...(err?.details ?? {}),
         networkRequestsAttempted: 0,
       });

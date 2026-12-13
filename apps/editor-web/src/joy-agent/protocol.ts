@@ -64,6 +64,7 @@ export type JoyAgentErrorCode =
   | 'JOY_AGENT_PROVIDER_INCOMPATIBLE'
   | 'JOY_AGENT_PROVIDER_UNAVAILABLE'
   | 'JOY_AGENT_RATE_LIMITED'
+  | 'JOY_AGENT_TOOL_LIMIT'
   | 'JOY_AGENT_EMPTY_ANSWER';
 
 export type JoyAgentProvider =
@@ -202,6 +203,7 @@ export type MainToWorkerMessage =
       readonly protocolVersion: typeof JOY_AGENT_PROTOCOL_VERSION;
       readonly type: 'configure';
       readonly config: ByokSessionConfig;
+      readonly restoredCapability?: Exclude<ByokSessionStatus['capability'], 'untested'>;
     }
   | { readonly protocolVersion: typeof JOY_AGENT_PROTOCOL_VERSION; readonly type: 'test' }
   | {
@@ -320,6 +322,7 @@ const ERROR_CODES: ReadonlySet<string> = new Set([
   'JOY_AGENT_PROVIDER_INCOMPATIBLE',
   'JOY_AGENT_PROVIDER_UNAVAILABLE',
   'JOY_AGENT_RATE_LIMITED',
+  'JOY_AGENT_TOOL_LIMIT',
   'JOY_AGENT_EMPTY_ANSWER',
 ]);
 const TASK_KINDS: ReadonlySet<string> = new Set([
@@ -585,7 +588,14 @@ function isHostRpcEnvelope(
 export function isMainToWorkerMessage(value: unknown): value is MainToWorkerMessage {
   if (!isRecord(value) || value.protocolVersion !== JOY_AGENT_PROTOCOL_VERSION) return false;
   if (value.type === 'configure')
-    return exactKeys(value, ['protocolVersion', 'type', 'config']) && isSafeConfig(value.config);
+    return (
+      isSafeConfig(value.config) &&
+      (exactKeys(value, ['protocolVersion', 'type', 'config']) ||
+        (exactKeys(value, ['protocolVersion', 'type', 'config', 'restoredCapability']) &&
+          (value.restoredCapability === 'tool-loop' ||
+            value.restoredCapability === 'plan-only' ||
+            value.restoredCapability === 'incompatible')))
+    );
   if (value.type === 'provider-response')
     return (
       exactKeys(value, ['protocolVersion', 'type', 'requestId', 'result']) &&

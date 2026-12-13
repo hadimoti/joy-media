@@ -179,6 +179,12 @@ export const JOY_CODE_MESSAGES: Readonly<Record<JoyCodeMessageKey, JoyCodeMessag
     sentence: `${USAGE_LIMIT_REACHED} ${NOTHING_APPLIED}`,
     action: TRY_AGAIN,
   },
+  JOY_AGENT_TOOL_LIMIT: {
+    title: 'The edit needed more steps',
+    sentence:
+      'JOY reached the tool limit. Try a smaller request. Imported assets may already be in the library.',
+    action: TRY_AGAIN,
+  },
   JOY_AGENT_EMPTY_ANSWER: {
     title: 'The model ran out of room',
     sentence: `The model used all its room thinking and sent no answer. ${NOTHING_APPLIED}`,

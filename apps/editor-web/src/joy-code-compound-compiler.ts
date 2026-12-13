@@ -11,6 +11,7 @@ import {
 import {
   canonicalBindingKey,
   type GlbImportResult,
+  type AssetRecordV1,
   type JoyProjectV1,
   type LookInstancesDocument,
   type PropertyBindingV2,
@@ -30,6 +31,8 @@ import { compileJoyCodeTransitionOperation } from './joy-code-transition-operati
 import { resolveJoyCodeOperationReferences } from './joy-code-operation-references.js';
 import { joyCodeAssetDescriptorsFromProject } from './joy-code-asset-descriptors.js';
 import { audioStateFromProject } from './timeline-presentation.js';
+import { buildMediaPlacementDocument } from './place-timeline-element.js';
+import { readClipObjectMap, writeClipMediaKind } from './sticker-bindings.js';
 import { prepareTimelinePresentation } from './timeline-presentation.js';
 
 export interface JoyCodeCompoundCompilerInput {
@@ -43,6 +46,8 @@ export interface JoyCodeCompoundCompilerInput {
    * descriptors from visualProject.assets for every compile.
    */
   readonly registeredAssetIds?: readonly string[];
+  /** Host-only originals verified for the current run. Never sourced from model arguments. */
+  readonly stockAssets?: ReadonlyMap<string, { readonly record: AssetRecordV1 }>;
   readonly operations: readonly JoyCodePlanOperationV1[];
   /**
    * The full next Look Instances document to persist atomically with these
@@ -60,6 +65,7 @@ export interface JoyCodeCompoundGroup {
   readonly operationId: string;
   readonly summary: string;
   readonly affectedIds: readonly string[];
+  readonly insertedStockAssetId?: string;
 }
 
 export interface JoyCodeCompoundDraft {
@@ -151,7 +157,22 @@ export function compileJoyCodeCompoundDraft(
   // approves and undoes through the same compound journal — `lookInstances` is
   // folded into `operationDigest` below exactly as for a keyframe-bearing Look
   // change, so the write is bound to one approval.
-  const registeredAssets = joyCodeAssetDescriptorsFromProject(input.visualProject);
+  const additions: Record<string, AssetRecordV1> = {};
+  for (const operation of input.operations) {
+    if (operation.kind !== 'timeline.insertExistingAsset') continue;
+    const asset = input.stockAssets?.get(operation.assetId)?.record;
+    if (
+      asset &&
+      asset.id === operation.assetId &&
+      !Object.hasOwn(input.visualProject.assets, asset.id)
+    )
+      additions[asset.id] = asset;
+  }
+  const addStock = Object.keys(additions).length > 0;
+  let document = addStock
+    ? { ...input.visualProject, assets: { ...input.visualProject.assets, ...additions } }
+    : input.visualProject;
+  const registeredAssets = joyCodeAssetDescriptorsFromProject(document);
   const resolvedReferences = resolveJoyCodeOperationReferences(input.planId, input.operations);
   if (!resolvedReferences.ok) return { ok: false, error: resolvedReferences.error };
   const operations = resolvedReferences.operations;
@@ -190,7 +211,6 @@ export function compileJoyCodeCompoundDraft(
   }
 
   let timeline = input.timeline;
-  let document = input.visualProject;
   let audio = audioStateFromProject(document);
   const commands: SpikeCommand[] = [];
   const groups: JoyCodeCompoundGroup[] = [];
@@ -212,6 +232,35 @@ export function compileJoyCodeCompoundDraft(
         };
         const beforeTimeline = timeline;
         timeline = applyTransaction(timeline, transaction).project;
+        if (operation.kind === 'timeline.insertExistingAsset') {
+          const asset = document.assets[operation.assetId];
+          if (asset?.kind === 'image') {
+            const insert = result.commands[0];
+            if (
+              insert?.type !== 'timeline.insertClip' ||
+              insert.payload.clip.kind !== 'video' ||
+              insert.payload.clip.assetId !== asset.id
+            )
+              throw new Error('Missing image clip.');
+            const clipId = insert.payload.clip.id;
+            if (
+              Object.hasOwn(readClipObjectMap(document), clipId) ||
+              document.universalTimeline?.items.some((item) => item.id === clipId)
+            )
+              throw new Error('Image clip binding already exists.');
+            // Spike stores stills as video-shaped clips. Bind the image before
+            // general timeline preparation can infer a video source from it.
+            const placed = buildMediaPlacementDocument({
+              baseProject: document,
+              asset: { ...asset, kind: 'image' },
+              clipId,
+              planned: insert.payload,
+            });
+            if (placed === document) throw new Error('Image controller already exists.');
+            // Keep the exact trusted asset, including all provenance and descriptor fields.
+            document = writeClipMediaKind({ ...placed, assets: document.assets }, clipId, 'image');
+          }
+        }
         const prepared = prepareTimelinePresentation(document, audio, beforeTimeline, transaction);
         document = prepared.project;
         audio = prepared.audio;
@@ -231,6 +280,10 @@ export function compileJoyCodeCompoundDraft(
         operationId: operation.id,
         summary: result.diffs[0]?.summary ?? operation.kind,
         affectedIds: result.affectedIds,
+        ...(operation.kind === 'timeline.insertExistingAsset' &&
+        input.stockAssets?.has(operation.assetId)
+          ? { insertedStockAssetId: operation.assetId }
+          : {}),
       });
       continue;
     }
@@ -484,6 +537,7 @@ export function compileJoyCodeCompoundDraft(
       version: 1,
       baseRevision: input.baseRevision,
       operations: input.operations,
+      ...(addStock ? { stockAssets: additions } : {}),
       // Absent for every non-Look change -> the digest is byte-identical to before.
       ...(input.lookInstances === undefined ? {} : { lookInstances: input.lookInstances }),
     }),

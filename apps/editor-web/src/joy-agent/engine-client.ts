@@ -1,4 +1,10 @@
-import { requestAgentCompletion } from '../desktop-client.js';
+import { DEFAULT_JOY_AGENT_RUN_BUDGET, hasStockTools, STOCK_RUN_WALL_MS } from './run-budget.js';
+import {
+  desktopWorkhorseCapability,
+  isDesktopHost,
+  requestAgentCompletion,
+  testDesktopWorkhorseCapability,
+} from '../desktop-client.js';
 import { normalizeBaseUrl, parseAgentSlotId } from '@joy-media/provider-sdk';
 import { ProviderCallError, type ProviderCall } from './provider-call.js';
 import {
@@ -131,6 +137,8 @@ export interface JoyAgentEngineClient {
   clear(): void;
   dispose(): void;
   getStatus(): ByokSessionStatus | undefined;
+  /** Profile identity only; credentials remain in the desktop broker. */
+  getConfiguredProfileId?(): string | undefined;
   /** Undefined until this exact configured session is explicitly probed. */
   getMediaCapabilities(): JoyAgentMediaCapabilityReport | undefined;
   /**
@@ -329,12 +337,21 @@ function matchesSession(
   );
 }
 
+type SingleWorkerEngineClient = JoyAgentEngineClient & {
+  configure(
+    config: ByokSessionConfig,
+    restoredCapability?: Exclude<ByokSessionStatus['capability'], 'untested'>,
+  ): Promise<ByokSessionStatus>;
+};
+
 export function createSingleWorkerEngineClient(
   workerFactory?: () => Worker,
   providerCall: ProviderCall = requestAgentCompletion,
   clientOptions: { readonly maxRunWallTimeMs?: number; readonly abortGraceMs?: number } = {},
-): JoyAgentEngineClient {
-  const maxRunWallTimeMs = clientOptions.maxRunWallTimeMs ?? 60_500;
+): SingleWorkerEngineClient {
+  const watchdogGraceMs = 500;
+  const maxRunWallTimeMs =
+    clientOptions.maxRunWallTimeMs ?? DEFAULT_JOY_AGENT_RUN_BUDGET.maxWallTimeMs + watchdogGraceMs;
   const abortGraceMs = clientOptions.abortGraceMs ?? 500;
   let worker: Worker | undefined;
   let generation = 0;
@@ -353,7 +370,7 @@ export function createSingleWorkerEngineClient(
     string,
     {
       readonly wallTimer: ReturnType<typeof setTimeout>;
-      graceTimer?: ReturnType<typeof setTimeout>;
+      stockTimer?: ReturnType<typeof setTimeout>;
     }
   >();
   const pendingWorkerGraceTimers = new Set<ReturnType<typeof setTimeout>>();
@@ -361,7 +378,7 @@ export function createSingleWorkerEngineClient(
     const entry = runWatchdogs.get(queueKey);
     if (entry === undefined) return;
     clearTimeout(entry.wallTimer);
-    if (entry.graceTimer !== undefined) clearTimeout(entry.graceTimer);
+    if (entry.stockTimer !== undefined) clearTimeout(entry.stockTimer);
     runWatchdogs.delete(queueKey);
   };
   let configured = false;
@@ -737,7 +754,13 @@ export function createSingleWorkerEngineClient(
         )
           return;
         if (nested.type === 'host-rpc-cancel') queue.host.cancelRun(queue.run);
-        else queue.host.receive(nested);
+        else {
+          if (nested.method === 'stock_search' || nested.method === 'stock_import') {
+            const watchdog = runWatchdogs.get(runQueueKey(queue.run));
+            if (watchdog?.stockTimer !== undefined) clearTimeout(watchdog.wallTimer);
+          }
+          queue.host.receive(nested);
+        }
         return;
       }
       if (message.type === 'event') {
@@ -1029,13 +1052,19 @@ export function createSingleWorkerEngineClient(
   };
 
   return {
-    async configure(next) {
+    async configure(
+      next,
+      restoredCapability?: Exclude<ByokSessionStatus['capability'], 'untested'>,
+    ) {
       if (!isSupportedProvider(next.provider))
         throw new Error('Provider is not supported by the editor');
       const safe = normalizeSessionConfig(next);
       clear();
       latestStatus = { provider: safe.provider, modelId: safe.modelId, capability: 'untested' };
-      const result = await requestStatus('configure', { config: safe });
+      const result = await requestStatus('configure', {
+        config: safe,
+        ...(restoredCapability === undefined ? {} : { restoredCapability }),
+      });
       // The Worker receives only the four session fields; the slot is kept here, for the provider calls.
       const slot = parseAgentSlotId(next.slot);
       activeSession = slot === undefined ? safe : Object.freeze({ ...safe, slot });
@@ -1106,7 +1135,7 @@ export function createSingleWorkerEngineClient(
       runQueues.set(queueKey, queue);
       activeQueueKeysByRunId.set(run.runId, queueKey);
       const runDeadlineMs = Math.max(1, maxRunWallTimeMs);
-      const wallTimer = setTimeout(() => {
+      const expireRun = () => {
         const current = queueFor(run.runId, run.epoch);
         if (current !== queue || current.done) return;
         const ownerAtTimeout = worker;
@@ -1136,9 +1165,19 @@ export function createSingleWorkerEngineClient(
         );
         graceTimer.unref?.();
         pendingWorkerGraceTimers.add(graceTimer);
-      }, runDeadlineMs);
+      };
+      // Arm both from run start. Only stock activity releases the shorter
+      // watchdog. Explicit caller deadlines always take precedence.
+      const wallTimer = setTimeout(expireRun, runDeadlineMs);
       wallTimer.unref?.();
-      runWatchdogs.set(queueKey, { wallTimer });
+      if (
+        clientOptions.maxRunWallTimeMs === undefined &&
+        hasStockTools(workerRequest.allowedToolNames)
+      ) {
+        const stockTimer = setTimeout(expireRun, STOCK_RUN_WALL_MS + watchdogGraceMs);
+        stockTimer.unref?.();
+        runWatchdogs.set(queueKey, { wallTimer, stockTimer });
+      } else runWatchdogs.set(queueKey, { wallTimer });
       ensureWorker().postMessage({
         protocolVersion: JOY_AGENT_PROTOCOL_VERSION,
         type: 'run',
@@ -1186,10 +1225,13 @@ export function createJoyAgentEngineClient(
   providerCall?: ProviderCall,
   clientOptions?: { readonly maxRunWallTimeMs?: number; readonly abortGraceMs?: number },
 ): JoyAgentEngineClient {
-  let singleClient: JoyAgentEngineClient | undefined;
+  let singleClient: SingleWorkerEngineClient | undefined;
   let currentStatus: ByokSessionStatus | undefined;
+  let configuredProfileId: string | undefined;
+  let configuredCapability: { config: ByokSessionConfig; binding: string } | undefined;
+  let probeController: AbortController | undefined;
 
-  const ensureSingleClient = (): JoyAgentEngineClient => {
+  const ensureSingleClient = (): SingleWorkerEngineClient => {
     if (!singleClient) {
       singleClient = createSingleWorkerEngineClient(workerFactory, providerCall, clientOptions);
     }
@@ -1197,10 +1239,14 @@ export function createJoyAgentEngineClient(
   };
 
   const clearClients = () => {
+    probeController?.abort();
+    probeController = undefined;
     singleClient?.clear();
     singleClient?.dispose();
     singleClient = undefined;
     currentStatus = undefined;
+    configuredProfileId = undefined;
+    configuredCapability = undefined;
   };
 
   return {
@@ -1211,14 +1257,47 @@ export function createJoyAgentEngineClient(
       }
       clearClients();
       const client = ensureSingleClient();
-      currentStatus = await client.configure(config);
+      const { profileId, baseUrl, modelId } = config;
+      const request = { profileId, baseUrl, modelId };
+      const receipt =
+        isDesktopHost() && (config.slot === undefined || config.slot === 'workhorse')
+          ? await desktopWorkhorseCapability(request).catch(() => undefined)
+          : undefined;
+      if (client !== singleClient) throw new Error('JOY Agent connection request was superseded');
+      const result = await client.configure(config, receipt?.capability);
+      if (client !== singleClient) throw new Error('JOY Agent connection request was superseded');
+      currentStatus = result;
+      configuredProfileId = config.profileId;
+      configuredCapability =
+        receipt === undefined ? undefined : { config, binding: receipt.binding };
       return currentStatus;
     },
 
     async testConnection(): Promise<ByokSessionStatus> {
-      if (!singleClient) throw new Error('Configure a model connection first');
-      currentStatus = await singleClient.testConnection();
-      return currentStatus;
+      const client = singleClient;
+      if (!client) throw new Error('Configure a model connection first');
+      if (configuredCapability === undefined) {
+        const result = await client.testConnection();
+        if (client !== singleClient) throw new Error('JOY Agent connection request was superseded');
+        return (currentStatus = result);
+      }
+      const { config, binding } = configuredCapability;
+      const { profileId, baseUrl, modelId } = config;
+      probeController?.abort();
+      const controller = new AbortController();
+      probeController = controller;
+      try {
+        const tested = await testDesktopWorkhorseCapability(
+          { profileId, baseUrl, modelId, binding },
+          controller.signal,
+        );
+        controller.signal.throwIfAborted();
+        const result = await client.configure(config, tested.capability);
+        controller.signal.throwIfAborted();
+        return (currentStatus = { ...result, ...tested });
+      } finally {
+        if (probeController === controller) probeController = undefined;
+      }
     },
 
     async probeMediaCapabilities(): Promise<JoyAgentMediaCapabilityReport> {
@@ -1246,6 +1325,7 @@ export function createJoyAgentEngineClient(
     getStatus(): ByokSessionStatus | undefined {
       return currentStatus ?? singleClient?.getStatus();
     },
+    getConfiguredProfileId: () => configuredProfileId,
 
     getMediaCapabilities(): JoyAgentMediaCapabilityReport | undefined {
       return singleClient?.getMediaCapabilities();
