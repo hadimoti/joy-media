@@ -231,7 +231,11 @@ export async function listDesktopProviderProfiles(): Promise<readonly DesktopPro
 }
 
 export type DesktopVerifiedAgentCapability = 'tool-loop' | 'plan-only';
-type DesktopWorkhorseIdentity = { readonly profileId: string; readonly modelId: string; readonly baseUrl: string };
+type DesktopWorkhorseIdentity = {
+  readonly profileId: string;
+  readonly modelId: string;
+  readonly baseUrl: string;
+};
 
 export async function desktopWorkhorseCapability(request: DesktopWorkhorseIdentity): Promise<
   | {
@@ -267,10 +271,13 @@ export async function testDesktopWorkhorseCapability(
   try {
     const raw = await bridge.invoke('desktop.agent-capability', { ...request, requestId });
     signal.throwIfAborted();
-    if (typeof raw !== 'object' || raw === null) throw new Error('The Workhorse configuration changed.');
+    if (typeof raw !== 'object' || raw === null)
+      throw new Error('The Workhorse configuration changed.');
     const { binding, capability, message, reason } = raw as Record<string, unknown>;
-    if (binding !== request.binding ||
-      (capability !== 'tool-loop' && capability !== 'plan-only' && capability !== 'incompatible'))
+    if (
+      binding !== request.binding ||
+      (capability !== 'tool-loop' && capability !== 'plan-only' && capability !== 'incompatible')
+    )
       throw new Error('The Workhorse configuration changed.');
     return {
       capability,
@@ -829,8 +836,10 @@ export async function searchDesktopStockPage(params: {
   readonly searchId: string;
   readonly cursor?: string;
 }): Promise<DesktopStockSearchResult & { readonly nextCursor?: string }> {
-  return (await requireBridge().invoke('desktop.stock.search-page', params)) as
-    DesktopStockSearchResult & { readonly nextCursor?: string };
+  return (await requireBridge().invoke(
+    'desktop.stock.search-page',
+    params,
+  )) as DesktopStockSearchResult & { readonly nextCursor?: string };
 }
 
 export async function cancelDesktopStockSearch(searchId: string): Promise<void> {
