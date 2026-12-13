@@ -349,6 +349,14 @@ function masterStageCleanup(
   };
 }
 
+const PREPARED_MASTER_TIMEOUT_MESSAGE =
+  'Worker exceeded the prepared master deadline. Pending files were retained.';
+const MASTER_RECOVERY_ROWS = `FROM local_film_jobs
+  WHERE (status IN ('queued','running')
+    OR (status='failed' AND error_code='RENDER_TIMEOUT' AND error_message=?
+        AND receipt_json IS NOT NULL AND worker_pid IS NOT NULL))
+  AND (? IS NULL OR job_id=?)`;
+
 function beginMasterRecovery(db: DatabaseSync, jobId?: string): () => void {
   db.exec('BEGIN IMMEDIATE');
   const abandonedStages: (() => void)[] = [];
@@ -357,11 +365,17 @@ function beginMasterRecovery(db: DatabaseSync, jobId?: string): () => void {
   const now = Date.now();
   const pending = db
     .prepare(
-      "SELECT job_id,status, receipt_json, output_path, worker_pid,job_deadline_at FROM local_film_jobs WHERE status IN ('queued','running') AND (? IS NULL OR job_id = ?)",
+      `SELECT job_id,status,receipt_json,output_path,worker_pid,job_deadline_at ${MASTER_RECOVERY_ROWS}`,
     )
-    .all(jobId ?? null, jobId ?? null);
+    .all(PREPARED_MASTER_TIMEOUT_MESSAGE, jobId ?? null, jobId ?? null);
   for (const row of pending) {
     const ownerDead = typeof row.worker_pid === 'number' && !isLocalProcessAlive(row.worker_pid);
+    if (row.status === 'failed') {
+      // The previous deadline fence prevents publication. Only a confirmed
+      // dead owner permits cleanup of its witnessed private stages.
+      if (ownerDead) abandonedStages.push(masterStageCleanup(db, String(row.job_id)));
+      continue;
+    }
     const expired = Number(row.job_deadline_at) <= now;
     if (row.receipt_json === null) {
       // Re-read under BEGIN IMMEDIATE and fence the same dead process. An
@@ -402,10 +416,10 @@ function beginMasterRecovery(db: DatabaseSync, jobId?: string): () => void {
     if (pendingExists && expired && !ownerDead) {
       db.prepare(
         `UPDATE local_film_jobs SET status='failed',error_code='RENDER_TIMEOUT',
-        error_message='Worker exceeded the prepared master deadline. Pending files were retained.',updated_at=?
+        error_message=?,updated_at=?
         WHERE job_id=? AND status='running'
           AND receipt_json IS NOT NULL AND job_deadline_at<=?`,
-      ).run(now, row.job_id!, now);
+      ).run(PREPARED_MASTER_TIMEOUT_MESSAGE, now, row.job_id!, now);
       continue;
     }
     const receipt = JSON.parse(String(row.receipt_json)) as MasterDeliveryReceipt;
@@ -465,14 +479,14 @@ function recoverMasterPublications(db: DatabaseSync, jobId?: string): void {
   if (
     !db
       .prepare(
-        "SELECT status,worker_pid,job_deadline_at, receipt_json IS NOT NULL AS prepared FROM local_film_jobs WHERE status IN ('queued','running') AND (? IS NULL OR job_id=?)",
+        `SELECT status,worker_pid,job_deadline_at,receipt_json IS NOT NULL AS prepared ${MASTER_RECOVERY_ROWS}`,
       )
-      .all(jobId ?? null, jobId ?? null)
+      .all(PREPARED_MASTER_TIMEOUT_MESSAGE, jobId ?? null, jobId ?? null)
       .some(
         (row) =>
-          row.prepared === 1 ||
-          Number(row.job_deadline_at) <= Date.now() ||
-          (typeof row.worker_pid === 'number' && !isLocalProcessAlive(row.worker_pid)),
+          (typeof row.worker_pid === 'number' && !isLocalProcessAlive(row.worker_pid)) ||
+          (row.status !== 'failed' &&
+            (row.prepared === 1 || Number(row.job_deadline_at) <= Date.now())),
       )
   )
     return;
@@ -1468,6 +1482,7 @@ export async function runFilmWorkerSubcommand(args: string[], flags: CliFlags): 
   const t0 = Date.now();
   let renamed = false;
   let prepared = false;
+  let absoluteDeadlineAt: number;
 
   // Enforce max 1 active master encoder atomically via SQLite BEGIN IMMEDIATE lock.
   while (true) {
@@ -1525,6 +1540,7 @@ export async function runFilmWorkerSubcommand(args: string[], flags: CliFlags): 
           if (Number(claimed.changes ?? 0) === 0) {
             return 0;
           }
+          absoluteDeadlineAt = self.job_deadline_at;
           break;
         }
         commitRecovery();
@@ -1557,12 +1573,7 @@ export async function runFilmWorkerSubcommand(args: string[], flags: CliFlags): 
           .prepare('SELECT status, job_deadline_at FROM local_film_jobs WHERE job_id = ?')
           .get(spec.jobId) as
           { readonly status: string; readonly job_deadline_at: number } | undefined;
-        if (
-          row === undefined ||
-          row.status === 'cancelled' ||
-          row.status === 'cancelling' ||
-          Date.now() >= row.job_deadline_at
-        ) {
+        if (row === undefined || row.status === 'cancelled' || row.status === 'cancelling') {
           controller.abort();
         } else {
           db.prepare('UPDATE local_film_jobs SET updated_at = ? WHERE job_id = ?').run(
@@ -1582,6 +1593,7 @@ export async function runFilmWorkerSubcommand(args: string[], flags: CliFlags): 
   try {
     await executeFilmRenderPipeline(spec, {
       signal: controller.signal,
+      absoluteDeadlineAt,
       cleanupDeferred: () => prepared,
       onOutputStage: (stage) => {
         const db = openFilmSqlite(dbPath);
@@ -1739,7 +1751,7 @@ export async function runFilmWorkerSubcommand(args: string[], flags: CliFlags): 
     const msg = error instanceof Error ? error.message : String(error);
     const code = controller.signal.aborted
       ? 'JOB_CANCELED'
-      : msg.includes('TIMEOUT')
+      : (error as { code?: string } | null)?.code === 'RENDER_TIMEOUT' || msg.includes('TIMEOUT')
         ? 'RENDER_TIMEOUT'
         : 'RENDER_FAILED';
     const db = openFilmSqlite(dbPath);
