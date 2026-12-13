@@ -20,16 +20,18 @@ test.describe('built-in JOY Agent live presence', () => {
   test('keeps the session picker aligned with its action buttons', async ({ page }) => {
     const controls = page.getByRole('group', { name: 'Joy Code sessions' });
     const picker = controls.getByRole('combobox', { name: 'Project session' });
-    const actions = controls.getByRole('button');
+    const actions = ['New session', 'Rename', 'Archive', 'Delete', 'Support info'].map((name) =>
+      controls.getByRole('button', { name, exact: true }),
+    );
     await expect(picker).toBeVisible();
-    await expect(actions).toHaveCount(5);
+    for (const action of actions) await expect(action).toBeVisible();
 
     await controls.evaluate((group) => {
       group.style.inlineSize = '660px';
     });
     const pickerBox = (await picker.boundingBox())!;
     const rowCenter = pickerBox.y + pickerBox.height / 2;
-    for (const action of await actions.all()) {
+    for (const action of actions) {
       const box = (await action.boundingBox())!;
       expect(Math.abs(box.y + box.height / 2 - rowCenter)).toBeLessThan(1);
     }
