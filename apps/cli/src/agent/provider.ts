@@ -361,7 +361,9 @@ function resolveProfile(options: ResolveProviderOptions = {}): ResolvedProfile {
   };
 }
 
-function selectAgentRoute(options: ResolveProviderOptions) {
+export function resolveAgentRouteOptions(
+  options: ResolveProviderOptions = {},
+): ResolveProviderOptions {
   const cliConfig = loadCliConfig();
   if (
     options.slot === undefined &&
@@ -370,8 +372,14 @@ function selectAgentRoute(options: ResolveProviderOptions) {
     cliConfig.activeProvider === undefined
   ) {
     const workhorse = loadAgentSlot('workhorse');
-    if (isAgentSlotConfigured(workhorse)) options = { ...options, slot: 'workhorse' };
+    if (isAgentSlotConfigured(workhorse)) return { ...options, slot: 'workhorse' };
   }
+  return options;
+}
+
+function selectAgentRoute(options: ResolveProviderOptions) {
+  options = resolveAgentRouteOptions(options);
+  const cliConfig = loadCliConfig();
   const aiProviders = loadAiProviders();
   const slot = options.slot === undefined ? undefined : loadAgentSlot(options.slot);
   if (slot !== undefined && options.provider !== undefined) {
