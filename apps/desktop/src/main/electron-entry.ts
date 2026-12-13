@@ -953,9 +953,15 @@ if (invalidManagedProfile) {
       }
     }
     const stockFrame = isStockChannel(request.channel) ? event.senderFrame : undefined;
-    return dispatchIpcRequest(ipcHandlers, request, stockFrame == null ? undefined : {
-      stockSearchOwner: `${event.sender.id}:${stockFrame.processId}:${stockFrame.routingId}`,
-    });
+    return dispatchIpcRequest(
+      ipcHandlers,
+      request,
+      stockFrame == null
+        ? undefined
+        : {
+            stockSearchOwner: `${event.sender.id}:${stockFrame.processId}:${stockFrame.routingId}`,
+          },
+    );
   });
 
   app.on('second-instance', (_event, argv) => {
@@ -1187,7 +1193,11 @@ if (invalidManagedProfile) {
 
     protocol.handle('joy-stock-preview', async (request) => {
       const previewCsp = "default-src 'none'; sandbox";
-      const corsHeaders = stockPreviewCorsHeaders(request.headers.get('origin'), isDev, DEV_RENDERER_URL);
+      const corsHeaders = stockPreviewCorsHeaders(
+        request.headers.get('origin'),
+        isDev,
+        DEV_RENDERER_URL,
+      );
       if (request.method === 'OPTIONS') {
         return new Response(null, {
           status: 204,
