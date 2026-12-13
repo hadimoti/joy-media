@@ -1061,24 +1061,6 @@ main {
   width: 1rem;
   height: 1rem;
 }
-.header-export-label {
-  display: none;
-}
-
-@media (min-width: 1320px) {
-  .header-export-btn {
-    width: auto;
-    gap: 0.4rem;
-    padding-inline: 0.65rem;
-  }
-
-  .header-export-label {
-    display: inline;
-    font-size: var(--joy-type-sm);
-    font-weight: 600;
-    white-space: nowrap;
-  }
-}
 .header-export-warning-badge {
   position: absolute;
   top: -0.2rem;
@@ -1183,13 +1165,15 @@ main {
 .export-toast {
   position: absolute;
   z-index: 4;
-  top: 3px;
+  top: 100%;
   left: 50%;
   transform: translateX(-50%);
-  max-width: min(80%, 34rem);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  width: max-content;
+  max-width: min(90vw, 34rem);
+  overflow-wrap: anywhere;
   padding: 0.28rem 0.8rem;
   border: 1px solid var(--joy-border);
   border-top: none;
@@ -1198,7 +1182,12 @@ main {
   color: var(--joy-text-secondary);
   font-size: 0.75rem;
   box-shadow: 0 0.4rem 1.2rem #0008;
-  pointer-events: none;
+  -webkit-app-region: no-drag;
+  user-select: text;
+}
+.export-toast .toast-close svg {
+  width: 0.875rem;
+  height: 0.875rem;
 }
 
 @media (max-width: 75rem) {
@@ -9897,6 +9886,18 @@ label {
   padding: 0.15rem 0.1rem 0.45rem;
   flex-shrink: 0;
 }
+.joy-code-session-controls > .joy-code-session-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
+  flex: none;
+}
+.joy-code-session-controls > .joy-code-session-icon svg {
+  width: 1rem;
+  height: 1rem;
+}
 .joy-code-session-controls > select {
   min-inline-size: 0;
   max-inline-size: min(100%, 14rem);
@@ -11960,6 +11961,181 @@ body:has(.joy-code-composer[data-agent-processing='true'])
 }
 
 /* —— Project library gate —— */
+.native-package-dialog {
+  box-sizing: border-box;
+  width: min(36rem, calc(100vw - 2rem));
+  max-height: calc(100vh - 2rem);
+  overflow: auto;
+  padding: clamp(1.25rem, 3vw, 2rem);
+  border: 1px solid var(--joy-border);
+  border-radius: 0.875rem;
+  background: var(--joy-bg-panel);
+  color: var(--joy-text);
+}
+.native-package-dialog::backdrop {
+  background: rgb(0 0 0 / 65%);
+}
+.native-package-dialog h2 {
+  margin-top: 0;
+}
+.native-package-dialog p {
+  color: var(--joy-text-secondary);
+  line-height: 1.5;
+}
+.native-package-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.75rem;
+}
+.native-package-dialog-actions button,
+.project-lifecycle-recovery[data-package-status] button,
+.settings-loading-state button {
+  min-height: 2.25rem;
+  padding: 0.45rem 0.8rem;
+  border: 1px solid var(--joy-border-strong);
+  border-radius: 0.5rem;
+  background: var(--joy-bg-control);
+  color: var(--joy-text);
+  cursor: pointer;
+}
+.native-package-dialog-actions button:last-child {
+  border-color: var(--joy-accent);
+  background: var(--joy-accent);
+  color: var(--joy-on-accent);
+  font-weight: 650;
+}
+.project-lifecycle-recovery[data-package-status] {
+  position: fixed;
+  z-index: 1000;
+  bottom: 1rem;
+  left: 1rem;
+  box-sizing: border-box;
+  width: min(32rem, calc(100vw - 2rem));
+  max-height: calc(100vh - 2rem);
+  overflow: auto;
+  padding: 1rem;
+  border: 1px solid var(--joy-border);
+  border-radius: 0.75rem;
+  background: var(--joy-bg-panel);
+  color: var(--joy-text);
+  box-shadow: 0 0.5rem 1.5rem rgb(0 0 0 / 40%);
+}
+.project-lifecycle-recovery[data-package-status] button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+@media (max-width: 54rem) {
+  .project-lifecycle-recovery[data-package-status] {
+    top: 1rem;
+    bottom: auto;
+  }
+}
+.settings-loading-state {
+  box-sizing: border-box;
+  position: fixed;
+  z-index: 1000;
+  top: 1rem;
+  right: 1rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1rem;
+  max-width: calc(100vw - 2rem);
+  padding: 1rem;
+  border: 1px solid var(--joy-border);
+  border-radius: 0.75rem;
+  background: var(--joy-bg-panel);
+  color: var(--joy-text);
+  box-shadow: 0 0.5rem 1.5rem rgb(0 0 0 / 40%);
+}
+@media (max-width: 54rem) {
+  body:has(.project-lifecycle-recovery[data-package-status]):has(.settings-loading-state)
+    .project-lifecycle-recovery[data-package-status] {
+    max-height: calc((100vh - 4rem) / 3);
+  }
+  body:has(.project-lifecycle-recovery[data-package-status]):has(.settings-loading-state)
+    .settings-loading-state {
+    top: 50%;
+    transform: translateY(-50%);
+    max-height: calc((100vh - 4rem) / 3);
+    overflow-y: auto;
+  }
+  body:has(.project-lifecycle-recovery[data-package-status]):has(.settings-loading-state)
+    .toast-container {
+    max-height: calc((100vh - 4rem) / 3);
+    overflow-y: auto;
+    pointer-events: auto;
+  }
+}
+.project-recovery-page {
+  box-sizing: border-box;
+  height: 100vh;
+  display: grid;
+  justify-items: center;
+  align-content: safe center;
+  overflow-y: auto;
+  padding: clamp(1.25rem, 5vw, 3rem);
+  background: var(--joy-bg-app);
+  color: #f4f3ef;
+}
+.project-recovery-card {
+  box-sizing: border-box;
+  width: min(100%, 35rem);
+  padding: clamp(1.5rem, 4vw, 2.5rem);
+  border: 1px solid var(--joy-border);
+  border-radius: 0.875rem;
+  background: var(--joy-bg-panel);
+  box-shadow: 0 1.25rem 3rem rgb(0 0 0 / 30%);
+}
+.project-recovery-mark {
+  display: grid;
+  place-items: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  margin-bottom: 1.5rem;
+  border: 1px solid var(--joy-border-strong);
+  border-radius: 0.75rem;
+  background: var(--joy-bg-elevated);
+  color: var(--joy-warning);
+  font-size: 1.25rem;
+  font-weight: 700;
+}
+.project-recovery-eyebrow {
+  margin: 0 0 0.5rem;
+  color: var(--joy-text-secondary);
+  font-size: var(--joy-type-xs);
+  font-weight: 700;
+  letter-spacing: 0.09em;
+}
+.project-recovery-card h1 {
+  margin: 0;
+  font-size: clamp(1.4rem, 3vw, 1.8rem);
+  line-height: 1.2;
+}
+.project-recovery-description {
+  margin: 0.875rem 0 1.5rem;
+  color: var(--joy-text-secondary);
+  line-height: 1.55;
+}
+.project-recovery-action {
+  min-height: 2.75rem;
+  padding: 0.625rem 1rem;
+  border: 1px solid var(--joy-accent);
+  border-radius: 0.5rem;
+  background: var(--joy-accent);
+  color: var(--joy-on-accent);
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+}
+.project-recovery-action:hover {
+  background: var(--joy-accent-hover);
+}
+.project-recovery-action:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 3px;
+}
 .project-library {
   /* The page is its own scroll container: the app shell does not scroll, so a form that opens
      above the project grid (the New project format picker) used to push its buttons off screen. */
@@ -17185,6 +17361,11 @@ body:has(.joy-code-composer[data-agent-processing='true'])
   gap: 8px;
   pointer-events: none;
 }
+.toast-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
 .toast {
   display: flex;
   align-items: center;
@@ -21385,9 +21566,18 @@ body:not([data-editor-pointer-dragging])
   outline: none;
 }
 
-/* The invisible marker that draws the next page of cards when scrolling reaches it. */
-.asset-list-end {
-  height: 1px;
+.asset-grid-viewport {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overflow-anchor: none;
+  scrollbar-gutter: stable;
+}
+.asset-grid-viewport .asset-grid--virtual {
+  overflow: visible;
+}
+.asset-grid-spacer {
+  grid-column: 1 / -1;
 }
 
 /* The chat can be selected and copied: every message, the plan and the notes are plain selectable text. */
@@ -21478,6 +21668,16 @@ html[dir='rtl']
   direction: ltr;
 }
 
+.joy-presence-trail {
+  position: fixed;
+  height: 42px;
+  transform-origin: left center;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 92% 18% at left center, #fff6cd, #ffad3b 36%, transparent),
+    radial-gradient(ellipse 100% 50% at left center, #ff8100 18%, #ff5c00ab 50%, transparent);
+}
+
 .joy-presence-logo {
   position: fixed;
   width: 28px;
@@ -21486,18 +21686,24 @@ html[dir='rtl']
   align-items: center;
   justify-content: center;
   border-radius: 999px;
-  background: rgba(35, 35, 36, 0.92);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.48);
+  background: #191817;
+  border: 2px solid #ffcd80;
+  box-shadow:
+    0 0 0 2px #ec6200,
+    0 0 12px 4px #ff7a00e0,
+    0 0 28px 7px #ff5c0066,
+    0 4px 10px #0009;
   pointer-events: none;
   will-change: left, top, transform;
 }
 
 .joy-presence-logo.is-arrived-wiggle {
-  border-color: var(--joy-accent);
+  border-color: #fff3ce;
   box-shadow:
-    0 0 0 2px rgba(232, 179, 57, 0.25),
-    0 8px 20px rgba(0, 0, 0, 0.52);
+    0 0 0 2px #ff8c18,
+    0 0 16px 6px #ff7a00eb,
+    0 0 34px 10px #ff5c0070,
+    0 4px 10px #0009;
 }
 
 .joy-moving-logo-img {
@@ -21537,9 +21743,83 @@ html[dir='rtl']
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .joy-presence-trail {
+    display: none;
+  }
+
   .joy-presence-logo,
   .joy-presence-stationary-badge {
     transition: none;
     animation: none;
   }
+}
+
+.monitor-program-slot:not([hidden]),
+.monitor-program-surface {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.monitor-scene-edit-toolbar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 0.4rem 0.6rem;
+  color: var(--joy-text);
+  border-bottom: 1px solid var(--joy-border);
+}
+.monitor-scene-edit-toolbar > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.monitor-scene-edit-toolbar > button {
+  flex: none;
+}
+.monitor-scene-edit-slot,
+.monitor-scene-edit-frame {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.scene3d-controls {
+  flex: 1 1 0;
+  min-height: 0;
+}
+.joy-code-3d-workspace-monitor .joy-code-3d-sidebar {
+  flex: 1 1 auto;
+  min-width: 0;
+  border-left: 0;
+}
+
+.joy-code-3d-draft-picker {
+  display: flex;
+  min-width: 0;
+  gap: var(--space-1);
+}
+.joy-code-3d-draft-picker > select {
+  min-width: 0;
+}
+
+.joy-code-model-pill {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--joy-border);
+  border-radius: 999px;
+  padding: 0.2rem 0.5rem;
+  font-size: var(--joy-type-xs);
+}
+.joy-code-committed-card,
+.joy-code-edit-diff {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.joy-code-edit-diff-revisions {
+  flex-wrap: wrap;
 }

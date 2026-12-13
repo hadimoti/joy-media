@@ -121,7 +121,7 @@ export function TextPanel({
       className="text-panel"
       search={{ value: query, onChange: setQuery, placeholder: 'Search text templates…' }}
       tabs={[
-        { id: 'templates', label: 'Templates' },
+        { id: 'templates', label: 'Templates', ariaLabel: 'Text Templates' },
         {
           id: 'edit',
           label: 'Edit',

@@ -48,8 +48,10 @@ export function JobsPanel({
   // Track the initialized *project ID*, rather than a boolean. A panel can stay mounted while the
   // editor switches projects, and the next project must register its own binding first.
   const [initializedProjectId, setInitializedProjectId] = useState<string>();
-  const [connectionStatus, setConnectionStatus] = useState('Checking local services…');
-  const [status, setStatus] = useState<string>();
+  const [connectionStatus, setConnectionStatus] = useState<string | { error: string }>(
+    'Checking local services…',
+  );
+  const [status, setStatus] = useState<{ error: string }>();
   const [tab, setTab] = useState('workers');
   const refreshSeqRef = useRef(0);
   const lastLoggedWorkerErrorRef = useRef<string | undefined>(undefined);
@@ -80,7 +82,7 @@ export function JobsPanel({
       setConnectionStatus(projectJobStatus(false, nextWorkers));
     } catch (error) {
       if (requestId !== refreshSeqRef.current) return;
-      setConnectionStatus(`Local service status is unavailable: ${message(error)}`);
+      setConnectionStatus({ error: `Local service status is unavailable: ${message(error)}` });
       throw error;
     }
   }, [client, projectId, projectInitialized, projectTitle]);
@@ -117,7 +119,7 @@ export function JobsPanel({
       setWorkerProcess(await retryDesktopWorker());
       setStatus(undefined);
     } catch (error) {
-      setStatus(`Local service retry failed: ${message(error)}`);
+      setStatus({ error: `Local service retry failed: ${message(error)}` });
     }
   }, []);
 
@@ -260,7 +262,7 @@ export function JobsPanel({
   );
 
   function report(error: unknown): void {
-    setStatus(`Job action failed: ${message(error)}`);
+    setStatus({ error: `Job action failed: ${message(error)}` });
   }
 }
 

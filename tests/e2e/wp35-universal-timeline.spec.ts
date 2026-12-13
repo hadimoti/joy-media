@@ -20,6 +20,28 @@ test.describe('WP-35 universal timeline closeout', () => {
     test.slow();
     await openReferenceWorkspace(page);
     await openPanel(page, '3D Scene');
+    const program = page.locator('.monitor-canvas-wrap');
+    const programCanvas = program.locator('canvas');
+    const initialZoom = await program.getAttribute('data-monitor-zoom');
+    const programBox = (await program.boundingBox())!;
+    await page.mouse.move(
+      programBox.x + programBox.width * 0.8,
+      programBox.y + programBox.height * 0.7,
+    );
+    await page.mouse.wheel(0, -900);
+    await expect.poll(() => program.getAttribute('data-monitor-zoom')).not.toBe(initialZoom);
+    const originalView = {
+      zoom: await program.getAttribute('data-monitor-zoom'),
+      panX: await program.getAttribute('data-monitor-pan-x'),
+      panY: await program.getAttribute('data-monitor-pan-y'),
+    };
+    expect(Number(originalView.panX)).not.toBe(0);
+    await programCanvas.evaluate((element) => {
+      element.dataset.testPreservedCanvas = 'true';
+    });
+
+    await page.getByRole('button', { name: 'New Scene', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Return to Program' })).toBeFocused();
     const triangle = JSON.stringify({
       asset: { version: '2.0', generator: 'JOY Media e2e' },
       scene: 0,
@@ -53,6 +75,46 @@ test.describe('WP-35 universal timeline closeout', () => {
     await expect(viewer.or(unavailable)).toBeVisible({ timeout: 15_000 });
     if (await unavailable.isVisible()) {
       test.skip(true, 'This browser has no WebGL context for the 3D render check.');
+    }
+    const viewport = page.getByRole('region', { name: 'Interactive 3D viewport' });
+    const canvas = viewport.locator('canvas');
+    await expect(canvas).toBeVisible();
+    await expect(viewer.locator('canvas')).toHaveCount(0);
+    await expect(page.locator('.monitor-panel canvas')).toHaveCount(1);
+    await expect(page.locator('.monitor-canvas-wrap')).toHaveCount(0);
+    const original = page.viewportSize()!;
+    const originalWidth = (await canvas.boundingBox())!.width;
+    await page.setViewportSize({ width: original.width + 340, height: original.height + 80 });
+    await expect
+      .poll(async () => (await canvas.boundingBox())!.width)
+      .toBeGreaterThan(originalWidth);
+    await page.setViewportSize(original);
+    await expect
+      .poll(async () => (await canvas.boundingBox())!.width)
+      .toBeCloseTo(originalWidth, 0);
+    await page.getByRole('button', { name: 'Return to Program' }).click();
+    await expect(viewport).toHaveCount(0);
+    await expect(program).toBeVisible();
+    await expect(program).toBeFocused();
+    await expect(program).toHaveAttribute('data-monitor-zoom', originalView.zoom!);
+    await expect(program).toHaveAttribute('data-monitor-pan-x', originalView.panX!);
+    await expect(program).toHaveAttribute('data-monitor-pan-y', originalView.panY!);
+    await expect(programCanvas).toHaveAttribute('data-test-preserved-canvas', 'true');
+    await page.getByRole('button', { name: 'Resume Draft' }).click();
+    await expect(canvas).toBeVisible();
+    const canLoseContext = await canvas.evaluate((element: HTMLCanvasElement) => {
+      const ext = element.getContext('webgl2')?.getExtension('WEBGL_lose_context');
+      if (ext == null) return false;
+      element.addEventListener('test:restore-webgl', () => ext.restoreContext(), { once: true });
+      ext.loseContext();
+      return true;
+    });
+    if (canLoseContext) {
+      await expect(viewer.getByRole('status')).toContainText('WebGL context lost');
+      await canvas.evaluate((element: HTMLCanvasElement) => {
+        element.dispatchEvent(new Event('test:restore-webgl'));
+      });
+      await expect(viewer.getByRole('status')).toContainText('WebGL context restored');
     }
     await viewer.locator('input[type="file"]').setInputFiles({
       name: 'e2e-triangle.gltf',

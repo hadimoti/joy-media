@@ -12,6 +12,8 @@ import {
 import {
   evaluateNestedSceneClipAtRationalFrame,
   resolveSceneClipTimingAtRationalNumerator,
+  type RenderFrameIR,
+  type VideoFrameNode,
   type Rgba,
   type SceneClipAncestorWindowIR,
   type SceneClipTimingEvaluation,
@@ -57,6 +59,75 @@ export type SceneEvaluationSample =
 export type ProjectAssetBlobLoader = (assetId: string) => Promise<Blob | undefined>;
 
 const TRANSPARENT_LAYER_BG: Rgba = { r: 0, g: 0, b: 0, a: 0 };
+
+type SceneOccurrenceLayer = Pick<RenderedSceneOccurrenceSurface, 'occurrence' | 'bitmapKey'>;
+
+export function keySceneOccurrences(
+  occurrences: readonly ActiveSceneClipOccurrence[],
+): readonly SceneOccurrenceLayer[] {
+  const used = new Set<string>();
+  return occurrences.map((occurrence) => {
+    const bitmapKey =
+      occurrence.objectId !== undefined && !used.has(occurrence.objectId)
+        ? occurrence.objectId
+        : `scene3d-occurrence:${occurrence.occurrenceKey}`;
+    used.add(bitmapKey);
+    return { occurrence, bitmapKey };
+  });
+}
+
+/** Held surfaces come from the same immutable project. Check every ancestor's
+ * own time window and offset, even when several instances share a child clip. */
+export function isSceneOccurrenceActiveAt(
+  occurrence: ActiveSceneClipOccurrence,
+  timeUs: number,
+): boolean {
+  if (!Number.isSafeInteger(timeUs) || timeUs < 0) return false;
+  return resolveSceneClipTimingAtRationalNumerator(
+    occurrence.sceneClip,
+    BigInt(timeUs),
+    1n,
+    occurrence.ancestors,
+    defaultLoopDurationForClip(occurrence.scene, occurrence.sceneClip),
+  ).active;
+}
+
+/** Preserve the authored image transform, grade and effects on every nested occurrence. */
+export function withSceneOccurrenceNodes(
+  frame: RenderFrameIR,
+  layers: readonly SceneOccurrenceLayer[],
+  width: number,
+  height: number,
+  fullTargetSizedNodeIds?: Set<string>,
+): RenderFrameIR {
+  if (layers.length === 0) return frame;
+  const nodes = [...frame.nodes];
+  for (const { occurrence, bitmapKey: id } of layers) {
+    fullTargetSizedNodeIds?.add(id);
+    const original = frame.nodes.find(
+      (node): node is VideoFrameNode =>
+        node.kind === 'video-frame' && node.id === occurrence.objectId,
+    );
+    const node: VideoFrameNode = {
+      kind: 'video-frame',
+      opacity: 1,
+      transform: { translateX: 0, translateY: 0, scaleX: 1, scaleY: 1 },
+      width,
+      height,
+      color: { r: 0, g: 0, b: 0, a: 0 },
+      ...original,
+      id,
+      zIndex: occurrence.zIndex,
+      sourceTimeUs: occurrence.timing.sourceTimeUs,
+    };
+    // A held secondary layer may be the only remaining instance. Replace the
+    // authored node once without changing the bitmap's already assigned key.
+    const index = original === undefined ? -1 : nodes.indexOf(original);
+    if (index >= 0) nodes[index] = node;
+    else nodes.push(node);
+  }
+  return { ...frame, nodes };
+}
 
 function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -290,17 +361,19 @@ export function resolveActiveSceneClipOccurrencesAt(
       const trackEntry = tracks.find(
         (candidate) => (candidate.classic?.id ?? candidate.creative?.id) === sceneClip.trackId,
       );
+      const deckRow = visualProject.timelineTrackDeck?.rows.find(
+        (row) => row.compositionId === composition.id && row.trackId === sceneClip.trackId,
+      );
       if (trackEntry !== undefined) {
         if (!trackEntry.enabled) continue;
         if (trackEntry.family === 'visual' && soloFamilies.has('visual') && !trackEntry.solo)
           continue;
-      } else {
-        const deckRow = visualProject.timelineTrackDeck?.rows.find(
-          (row) => row.compositionId === composition.id && row.trackId === sceneClip.trackId,
-        );
-        if (deckRow !== undefined && !deckRow.enabled) continue;
+      } else if (deckRow !== undefined && !deckRow.enabled) {
+        continue;
       }
-      const orderNum = trackEntry?.classic?.order ?? 0;
+      // A staged scene can introduce a Creative track before its Classic mirror exists.
+      const orderNum =
+        trackEntry?.classic?.order ?? trackEntry?.creative?.order ?? deckRow?.order ?? 0;
       const zIndex =
         rootBaseZIndex !== undefined
           ? rootBaseZIndex + (orderNum + 1) / Math.pow(1000, compDepth)
@@ -552,7 +625,9 @@ function decodeBase64Bytes(b64: string): Uint8Array {
 }
 
 export class Scene3dFrameSurfaceRenderer {
-  readonly #textureCache = new Map<string, SceneTextureImage>();
+  // A texture belongs to the project, not to one frame. A superseded sample can
+  // stop waiting without restarting the same disk read and decode each tick.
+  readonly #textureCache = new Map<string, Promise<SceneTextureImage | undefined>>();
   readonly #explicitTextures: ReadonlyMap<string, SceneTextureImage> | undefined;
 
   constructor(explicitTextures?: ReadonlyMap<string, SceneTextureImage>) {
@@ -576,41 +651,47 @@ export class Scene3dFrameSurfaceRenderer {
         if (resolved.has(ref)) continue;
         if (embedded !== undefined && isPlainRecord(embedded[ref])) continue;
 
-        const cached = this.#textureCache.get(ref);
-        if (cached !== undefined) {
-          resolved.set(ref, cached);
-          continue;
-        }
-
-        if (ref.startsWith('data:image/png;base64,')) {
-          const decoded = await decodePngBytesToRgba(
-            decodeBase64Bytes(ref.slice('data:image/png;base64,'.length)),
-          );
-          this.#textureCache.set(ref, decoded);
-          resolved.set(ref, decoded);
-          continue;
-        }
-
-        if (loadProjectAssetBlob === undefined) continue;
         signal?.throwIfAborted();
-        const shaMatch = /glb-([0-9a-f]{64})/i.exec(ref)?.[1]?.toLowerCase();
-        const asset =
-          project.assets[ref] ??
-          Object.values(project.assets).find(
-            (candidate) =>
-              candidate.displayName === ref ||
-              (shaMatch !== undefined && candidate.sha256?.toLowerCase() === shaMatch),
-          );
-        if (asset === undefined) continue;
-        const blob = await loadProjectAssetBlob(asset.id);
+        let pending = this.#textureCache.get(ref);
+        if (!pending) {
+          pending = this.#loadTexture(project, ref, loadProjectAssetBlob);
+          this.#textureCache.set(ref, pending);
+          // Never evict a newer project/relink's request after clear().
+          const forget = () => {
+            if (this.#textureCache.get(ref) === pending) this.#textureCache.delete(ref);
+          };
+          void pending.then((image) => {
+            if (!image) forget();
+          }, forget);
+        }
+        const decoded = await pending;
         signal?.throwIfAborted();
-        if (blob === undefined) continue;
-        const decoded = await decodeTextureBlobOffline(blob);
-        this.#textureCache.set(ref, decoded);
-        resolved.set(ref, decoded);
+        if (decoded) resolved.set(ref, decoded);
       }
     }
     return resolved;
+  }
+
+  async #loadTexture(
+    project: JoyProjectV1,
+    ref: string,
+    loadProjectAssetBlob?: ProjectAssetBlobLoader,
+  ): Promise<SceneTextureImage | undefined> {
+    if (ref.startsWith('data:image/png;base64,')) {
+      return decodePngBytesToRgba(decodeBase64Bytes(ref.slice('data:image/png;base64,'.length)));
+    }
+    if (!loadProjectAssetBlob) return;
+    const shaMatch = /glb-([0-9a-f]{64})/i.exec(ref)?.[1]?.toLowerCase();
+    const asset =
+      project.assets[ref] ??
+      Object.values(project.assets).find(
+        (candidate) =>
+          candidate.displayName === ref ||
+          (shaMatch !== undefined && candidate.sha256?.toLowerCase() === shaMatch),
+      );
+    if (!asset) return;
+    const blob = await loadProjectAssetBlob(asset.id);
+    return blob && decodeTextureBlobOffline(blob);
   }
 
   /**
@@ -627,6 +708,7 @@ export class Scene3dFrameSurfaceRenderer {
     readonly loadProjectAssetBlob?: ProjectAssetBlobLoader;
     readonly backgroundOverride?: Rgba;
     readonly signal?: AbortSignal;
+    readonly onRasterDuration?: (durationMs: number) => void;
   }): Promise<readonly RenderedSceneOccurrenceSurface[]> {
     const occurrences = resolveActiveSceneClipOccurrencesAt(
       input.visualProject,
@@ -640,10 +722,9 @@ export class Scene3dFrameSurfaceRenderer {
     input.signal?.throwIfAborted();
 
     const { frameIndex, frameRate } = rationalNumeratorAndFps(input.sample);
-    const usedObjectKeys = new Set<string>();
     const results: RenderedSceneOccurrenceSurface[] = [];
 
-    for (const occurrence of occurrences) {
+    for (const { occurrence, bitmapKey } of keySceneOccurrences(occurrences)) {
       input.signal?.throwIfAborted();
       const textures = await this.#resolveSceneTextures(
         input.visualProject,
@@ -651,11 +732,13 @@ export class Scene3dFrameSurfaceRenderer {
         input.loadProjectAssetBlob,
         input.signal,
       );
+      input.signal?.throwIfAborted();
       const sceneBg =
         input.backgroundOverride ??
         explicitSceneBackground(input.visualProject, occurrence.scene) ??
         TRANSPARENT_LAYER_BG;
 
+      const started = input.onRasterDuration ? performance.now() : 0;
       const renderResult = renderHeadlessScene3D({
         scene: occurrence.scene,
         width: input.width,
@@ -692,15 +775,9 @@ export class Scene3dFrameSurfaceRenderer {
         textures,
       });
 
-      const primaryObjectKey =
-        occurrence.objectId !== undefined && !usedObjectKeys.has(occurrence.objectId)
-          ? occurrence.objectId
-          : `scene3d-occurrence:${occurrence.occurrenceKey}`;
-      usedObjectKeys.add(primaryObjectKey);
-
       results.push({
         occurrence,
-        bitmapKey: primaryObjectKey,
+        bitmapKey,
         bitmap: {
           width: renderResult.width,
           height: renderResult.height,
@@ -708,6 +785,7 @@ export class Scene3dFrameSurfaceRenderer {
         },
         renderResult,
       });
+      input.onRasterDuration?.(performance.now() - started);
     }
 
     return results;

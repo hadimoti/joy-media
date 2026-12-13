@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, request as forwardHttpRequest, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, normalize, resolve } from 'node:path';
 import {
   _electron as electron,
   expect,
@@ -11,7 +11,9 @@ import {
   type ElectronApplication,
   type Page,
 } from '@playwright/test';
+import { joyCodeLocalSessionIndexKey } from '../../apps/editor-web/src/joy-code-session-project.js';
 import { CAPTION_BURN_IN_KEY } from '../../apps/editor-web/src/caption-burn-in.js';
+import { openPanel } from '../e2e/wp29-r5-harness.js';
 
 import { packagedUserHome, verifyPackagedLibraryRoot } from './support/packaged-profile.js';
 
@@ -50,25 +52,19 @@ async function startLocalStub(
     readonly content?: string;
     readonly toolCalls?: readonly unknown[];
   },
+  planOperations: readonly Record<string, unknown>[] = [
+    { id: 'approved-burn-in', dependsOn: [], kind: 'caption.setBurnIn', enabled: true },
+  ],
 ): Promise<LocalStub> {
   const scriptPath = join(profile, 'stub-script.json');
   const logPath = join(profile, 'stub-requests.jsonl');
   const modulePath = '../../tooling/qa/stub-model/settings-flow-script.mjs';
   const settings = (await import(modulePath)) as {
-    buildSettingsFlowScript(options: {
-      planOperations: readonly {
-        readonly id: string;
-        readonly dependsOn: readonly string[];
-        readonly kind: 'caption.setBurnIn';
-        readonly enabled: boolean;
-      }[];
-    }): { responses: unknown[] };
+    buildSettingsFlowScript(options: { planOperations: readonly Record<string, unknown>[] }): {
+      responses: unknown[];
+    };
   };
-  const script = settings.buildSettingsFlowScript({
-    planOperations: [
-      { id: 'approved-burn-in', dependsOn: [], kind: 'caption.setBurnIn', enabled: true },
-    ],
-  });
+  const script = settings.buildSettingsFlowScript({ planOperations });
   if (response !== undefined) {
     script.responses.unshift(
       response.status === undefined
@@ -163,6 +159,43 @@ async function launchPackagedEditor(profile: string): Promise<ElectronApplicatio
   return verifyPackagedLibraryRoot(application, profile);
 }
 
+async function launchIsolatedFolderProjectEditor(profile: string): Promise<ElectronApplication> {
+  const { DatabaseSync } = await import('node:sqlite');
+  const database = join(profile, 'joy-media.sqlite3');
+  const projectsRoot = join(profile, 'projects');
+  mkdirSync(projectsRoot, { recursive: true });
+  const fixture = new DatabaseSync(database);
+  try {
+    fixture.exec(
+      'CREATE TABLE IF NOT EXISTS project_folder_settings (setting_key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)',
+    );
+    fixture
+      .prepare("INSERT OR IGNORE INTO project_folder_settings VALUES ('projects_root', ?)")
+      .run(projectsRoot);
+  } finally {
+    fixture.close();
+  }
+  const application = await launchPackagedEditor(profile);
+  try {
+    const userData = await application.evaluate(({ app }) => app.getPath('userData'));
+    expect(normalize(userData)).toBe(normalize(profile));
+    const catalog = new DatabaseSync(database, { readOnly: true });
+    try {
+      expect(
+        catalog
+          .prepare("SELECT value FROM project_folder_settings WHERE setting_key = 'projects_root'")
+          .get()?.value,
+      ).toBe(projectsRoot);
+    } finally {
+      catalog.close();
+    }
+    return application;
+  } catch (error) {
+    await application.close().catch(() => undefined);
+    throw error;
+  }
+}
+
 async function openEditorPage(app: ElectronApplication, resumesProject = false): Promise<Page> {
   const page = await app.firstWindow();
   await page.waitForLoadState('domcontentloaded');
@@ -215,6 +248,188 @@ async function configureLocalModel(page: Page, baseUrl: string): Promise<void> {
 }
 
 test.describe('packaged Desktop JOY Code native approval', () => {
+  test('restores a verified Workhorse after a Desktop process restart without probing again', async () => {
+    test.setTimeout(150_000);
+    const profile = mkdtempSync(join(tmpdir(), 'joy-workhorse-restart-'));
+    const baseUrl = 'https://openrouter.ai/api/v1';
+    const modelId = 'joy-stub-model';
+    const marker = 'STUB-HELLO workhorse restart';
+    let app: ElectronApplication | undefined;
+    let stub: LocalStub | undefined;
+    try {
+      stub = await startLocalStub(profile, { marker, content: 'Workhorse survived restart.' });
+      const stubUrl = stub.baseUrl;
+      const interceptRegistryRoute = (application: ElectronApplication) =>
+        application.evaluate(
+          (_electron, { route, loopback }) => {
+            const original = globalThis.fetch;
+            globalThis.fetch = (input, init) => {
+              if (String(input) !== route) {
+                if (String(input).startsWith('https://openrouter.ai/'))
+                  return Promise.resolve(new Response(null, { status: 500 }));
+                return original(input, init);
+              }
+              return original(loopback, {
+                method: init?.method,
+                headers: { 'content-type': 'application/json' },
+                body: init?.body,
+                signal: init?.signal,
+              });
+            };
+          },
+          { route: baseUrl + '/chat/completions', loopback: stubUrl + '/chat/completions' },
+        );
+      const requestCount = () =>
+        readFileSync(join(profile, 'stub-requests.jsonl'), 'utf8').trim().split('\n').length;
+      app = await launchIsolatedFolderProjectEditor(profile);
+      await interceptRegistryRoute(app);
+      let page = await openEditorPage(app);
+      await createProject(page, 'Verified Workhorse restart');
+      await page.evaluate(
+        async ({ baseUrl, modelId }) => {
+          const desktop = window.joyDesktop!;
+          const saved = (await desktop.invoke('desktop.provider-profile.save', {
+            provider: 'openrouter',
+            baseUrl,
+            modelId,
+            apiKey: 'synthetic-workhorse-fixture-key',
+          })) as { id: string };
+          await desktop.invoke('desktop.agent-slots.save', {
+            id: 'workhorse',
+            draft: { profileId: saved.id, model: modelId },
+          });
+        },
+        { baseUrl, modelId },
+      );
+      await page.locator('.app-menu-trigger').filter({ hasText: 'Joy Code' }).click();
+      await page.getByRole('menuitem', { name: 'Joy Code Settings…', exact: true }).click();
+      const dialog = page.getByRole('dialog', { name: 'Joy Code Settings' });
+      await dialog.getByRole('button', { name: 'AI models', exact: true }).click();
+      const workhorse = dialog.getByRole('article', { name: 'Workhorse slot' });
+      await workhorse.getByRole('button', { name: 'Use for agent', exact: true }).click();
+      await expect(workhorse.getByRole('status')).toHaveText(
+        'Workhorse is the connection the agent uses now.',
+      );
+      await expect.poll(requestCount).toBe(3);
+      await dialog.getByRole('button', { name: 'Done' }).click();
+      // Gate the next renderer startup until the synthetic transport is installed.
+      await page.evaluate(() => localStorage.removeItem('joy-media-session-token'));
+      await app.close();
+
+      app = await launchPackagedEditor(profile);
+      await interceptRegistryRoute(app);
+      page = await openEditorPage(app, true);
+      await openJoyCode(page);
+      const composer = page.getByLabel('Message Joy Code');
+      await composer.fill(marker);
+      const send = page.getByRole('button', { name: 'Send message', exact: true });
+      await expect(send).toBeEnabled();
+      expect(requestCount()).toBe(3);
+      await send.click();
+      await expect(page.getByText('Workhorse survived restart.', { exact: true })).toBeVisible();
+      expect(requestCount()).toBe(4);
+    } finally {
+      await app?.close().catch(() => undefined);
+      await stub?.stop().catch(() => undefined);
+      rmSync(profile, { recursive: true, force: true });
+    }
+  });
+
+  test('keeps the verified model across folder creation and restores the original native session on reopen', async () => {
+    test.setTimeout(150_000);
+    const profile = mkdtempSync(join(tmpdir(), 'joy-folder-session-lifecycle-'));
+    const first = 'Session lifecycle original';
+    const second = 'Session lifecycle second';
+    const marker = 'Lifecycle check after creating a project.';
+    let stub: LocalStub | undefined;
+    let app: ElectronApplication | undefined;
+    try {
+      stub = await startLocalStub(profile, { marker, content: 'Verified model still connected.' });
+      app = await launchIsolatedFolderProjectEditor(profile);
+      const page = await openEditorPage(app);
+      const composer = page.getByLabel('Message Joy Code');
+      const picker = page.getByLabel('Project session');
+      const backToProjects = async () => {
+        await page
+          .getByRole('navigation', { name: 'Application menu' })
+          .getByRole('button', { name: 'File', exact: true })
+          .click();
+        await page.getByRole('menuitem', { name: /Projects Library/ }).click();
+      };
+      const readNativeDraft = () =>
+        page.evaluate(async () => {
+          const active = JSON.parse(
+            localStorage.getItem('joy-media.active-project.v1') ?? 'null',
+          ) as { projectId?: string } | null;
+          if (active?.projectId === undefined) return undefined;
+          const head = (await window.joyDesktop!.invoke('desktop.media.project.head.inspect', {
+            version: 1,
+            projectId: active.projectId,
+          })) as { revision?: string };
+          if (head.revision === undefined) return undefined;
+          const native = (await window.joyDesktop!.invoke('desktop.joy-code.project.read', {
+            schemaVersion: 1,
+            projectId: active.projectId,
+            expectedProjectRevision: head.revision,
+          })) as {
+            status: string;
+            record?: { activeSessionId: string; sessions: { id: string; draft?: string }[] };
+          };
+          return {
+            status: native.status,
+            projectId: active.projectId,
+            draft: native.record?.sessions.find(
+              (session) => session.id === native.record?.activeSessionId,
+            )?.draft,
+          };
+        });
+
+      await createProject(page, first);
+      await openJoyCode(page);
+      await configureLocalModel(page, stub.baseUrl);
+      await expect.poll(readNativeDraft).toMatchObject({ status: 'ready' });
+      const initialSession = await picker.inputValue();
+      await page.getByRole('button', { name: 'New session', exact: true }).click();
+      await expect(picker).not.toHaveValue(initialSession);
+      const nativeSession = await picker.inputValue();
+      const draft = 'A draft owned by the original folder.';
+      await composer.fill(draft);
+      await expect.poll(readNativeDraft).toMatchObject({ status: 'ready', draft });
+      const firstProjectId = (await readNativeDraft())!.projectId;
+
+      await backToProjects();
+      await createProject(page, second);
+      await openJoyCode(page);
+      await expect(composer).toHaveValue('');
+      await expect(picker).not.toHaveValue(nativeSession);
+      await expect.poll(readNativeDraft).toMatchObject({ status: 'ready' });
+      await composer.fill(marker);
+      await page.getByRole('button', { name: 'Send message', exact: true }).click();
+      await expect(
+        page.getByText('Verified model still connected.', { exact: true }),
+      ).toBeVisible();
+
+      await backToProjects();
+      // Removing this disposable profile's renderer copy forces hydration from the folder.
+      await page.evaluate(
+        (key) => localStorage.removeItem(key),
+        joyCodeLocalSessionIndexKey(firstProjectId),
+      );
+      await page.getByRole('button', { name: /^Session lifecycle original(?:,|$)/u }).click();
+      await expect(page.getByRole('button', { name: 'File', exact: true })).toBeVisible();
+      await openJoyCode(page);
+      await expect(picker).toHaveValue(nativeSession);
+      await expect(composer).toHaveValue(draft);
+      await expect(
+        page.getByText(/model capability is untested|native sessions are unavailable/iu),
+      ).toHaveCount(0);
+    } finally {
+      await app?.close().catch(() => undefined);
+      await stub?.stop();
+      rmSync(profile, { recursive: true, force: true });
+    }
+  });
+
   test('persists named project sessions and separate drafts in the native store after restart', async () => {
     test.setTimeout(160_000);
     const profile = mkdtempSync(join(tmpdir(), 'joy-native-sessions-'));
@@ -707,6 +922,23 @@ test.describe('packaged Desktop JOY Code native approval', () => {
           projectId,
         )) as NativeHead,
       ).toMatchObject({ kind: 'found' });
+      const selector = page.getByLabel('Project session');
+      const originalSession = await selector.inputValue();
+      await page.getByRole('button', { name: 'New session', exact: true }).click();
+      await expect(selector).not.toHaveValue(originalSession);
+      await selector.selectOption(originalSession);
+      const historicalReceipt = page.getByRole('region', { name: 'Committed Joy Code edit' });
+      await expect(historicalReceipt).toContainText('Previously applied edit');
+      await expect(historicalReceipt.getByRole('button')).toHaveCount(0);
+      await page.reload();
+      await openJoyCode(page);
+      await expect(page.getByRole('region', { name: 'Committed Joy Code edit' })).toContainText(
+        'Previously applied edit',
+        { timeout: 30_000 },
+      );
+      await expect(
+        page.getByRole('region', { name: 'Committed Joy Code edit' }).getByRole('button'),
+      ).toHaveCount(0);
     } finally {
       await app?.close().catch(() => undefined);
       await stub?.stop().catch(() => undefined);
@@ -996,24 +1228,43 @@ test.describe('packaged Desktop JOY Code native approval', () => {
     let app: ElectronApplication | undefined;
     try {
       const marker = 'STUB-CANCEL-PENDING';
-      stub = await startLocalStub(profile, {
-        marker,
-        delayMs: 5_000,
-        toolCalls: [
-          {
-            id: 'call-delayed-context',
-            type: 'function',
-            function: {
-              name: 'read_project_context',
-              arguments: JSON.stringify({ domain: 'overview', pageSize: 1 }),
+      stub = await startLocalStub(
+        profile,
+        {
+          marker,
+          delayMs: 5_000,
+          toolCalls: [
+            {
+              id: 'call-delayed-context',
+              type: 'function',
+              function: {
+                name: 'read_project_context',
+                arguments: JSON.stringify({ domain: 'overview', pageSize: 1 }),
+              },
             },
+          ],
+        },
+        [
+          {
+            id: 'approved-3d-scene',
+            dependsOn: [],
+            kind: 'scene.placePreset',
+            presetId: 'stylized-character',
+            targetTrack: 'new-visual-track',
+            startUs: 5_000_000,
+            durationUs: 4_000_000,
+            camera: 'full-body-three-quarter',
           },
         ],
-      });
-      app = await launchPackagedEditor(profile);
+      );
+      app = await launchIsolatedFolderProjectEditor(profile);
       let page = await openEditorPage(app);
       const projectTitle = `JoyCancelRestart${Date.now()}`;
       await createProject(page, projectTitle);
+      await openPanel(page, 'Text');
+      await page.getByRole('button', { name: 'Add Clean Title', exact: true }).click();
+      const titleContent = 'JOY Media · می‌سازیم';
+      await page.getByRole('textbox', { name: 'Text content' }).fill(titleContent);
       await openJoyCode(page);
       await configureLocalModel(page, stub.baseUrl);
 
@@ -1024,6 +1275,20 @@ test.describe('packaged Desktop JOY Code native approval', () => {
         return typeof active?.projectId === 'string' ? active.projectId : undefined;
       });
       expect(projectId).toBeTruthy();
+      const { DatabaseSync } = await import('node:sqlite');
+      const catalog = new DatabaseSync(join(profile, 'joy-media.sqlite3'), { readOnly: true });
+      try {
+        const row = catalog
+          .prepare('SELECT folder_root FROM project_folder_catalog WHERE project_id = ?')
+          .get(projectId ?? '');
+        expect(typeof row?.folder_root).toBe('string');
+        const folder = normalize(String(row?.folder_root));
+        expect(dirname(folder)).toBe(join(profile, 'projects'));
+        expect(folder.endsWith('.joyproj')).toBe(true);
+        expect(existsSync(join(folder, 'project.sqlite'))).toBe(true);
+      } finally {
+        catalog.close();
+      }
       const readHead = () =>
         page.evaluate(
           async (id) =>
@@ -1034,6 +1299,30 @@ test.describe('packaged Desktop JOY Code native approval', () => {
           projectId,
         );
       await expect.poll(async () => (await readHead()).kind).toBe('found');
+      await expect
+        .poll(async () => JSON.stringify((await readHead()).bundle))
+        .toContain(titleContent);
+      const titleClipId = await page
+        .locator('.timeline-clip[data-element-kind="text"]')
+        .getAttribute('data-clip-id');
+      expect(titleClipId).toBeTruthy();
+      const titleClip = () => page.locator(`.timeline-clip[data-clip-id="${titleClipId}"]`);
+      await expect(titleClip()).toBeVisible();
+      const composer = page.getByLabel('Message Joy Code');
+      await composer.fill('STUB-PLAN Add a four-second stylized character scene at 5 seconds.');
+      await composer.press('Enter');
+      await page.getByRole('button', { name: /Approve & apply/ }).click();
+      await expect
+        .poll(async () => JSON.stringify((await readHead()).bundle))
+        .toContain('preset-stylized-character');
+      await expect(titleClip()).toBeVisible();
+      await titleClip().click();
+      await expect(titleClip()).toHaveAttribute('aria-pressed', 'true');
+      const timecode = page.getByRole('textbox', { name: 'Timecode' });
+      await timecode.fill('00:00:06:00');
+      await timecode.press('Enter');
+      await expect(timecode).toHaveValue('00:00:06:00');
+      await expect(titleClip()).toHaveAttribute('aria-pressed', 'true');
       const before = await readHead();
       const requestLog = join(profile, 'stub-requests.jsonl');
       const countPosts = () =>
@@ -1041,14 +1330,16 @@ test.describe('packaged Desktop JOY Code native approval', () => {
           .split(/\r?\n/u)
           .filter((line) => line.includes('"method":"POST"')).length;
       const priorRequests = countPosts();
-      const composer = page.getByLabel('Message Joy Code');
-      await composer.fill(`STUB-PLAN ${marker} Do not return before I cancel.`);
+      await composer.fill(
+        `${marker} Search stock videos for ocean waves and import one to the timeline.`,
+      );
       await composer.press('Enter');
       await expect.poll(() => countPosts()).toBe(priorRequests + 1);
-      const stop = page.locator('[data-agent-action="stop"]');
+      const stop = page.getByRole('button', { name: 'Stop Joy Code inspecting' });
       await expect(stop).toBeVisible();
       await stop.click();
       await expect(page.getByText('JOY run cancelled.', { exact: true })).toBeVisible();
+      await expect(titleClip()).toBeVisible();
       await expect(page.getByRole('button', { name: /Approve & apply/ })).toHaveCount(0);
       expect(await readHead()).toEqual(before);
 
@@ -1059,9 +1350,10 @@ test.describe('packaged Desktop JOY Code native approval', () => {
       expect(await readHead()).toEqual(before);
 
       await app.close();
-      app = await launchPackagedEditor(profile);
+      app = await launchIsolatedFolderProjectEditor(profile);
       page = await openEditorPage(app, true);
       await openJoyCode(page);
+      await expect(titleClip()).toBeVisible();
       await expect(page.getByLabel('Message Joy Code')).toBeVisible();
       await page.waitForTimeout(6_000);
       await expect(page.getByRole('button', { name: /Approve & apply/ })).toHaveCount(0);

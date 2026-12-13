@@ -1,5 +1,6 @@
 import type { JoyProjectV1, SceneDocumentV1 } from '@joy-media/project-schema';
-import { Component, lazy, Suspense, useCallback } from 'react';
+import { Component, lazy, Suspense, useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { unplacedSceneDocuments, useScene3DWorkspace } from './scene3d-workspace.js';
 import type { ErrorInfo, ReactNode } from 'react';
 import type { JoyCode3DExportArtifact, JoyCode3DRenderAsset } from './JoyCode3DViewer.js';
 import type { EditorSession } from './editor-session.js';
@@ -37,15 +38,9 @@ function resolveEditableSceneForSelection(
   project: Pick<JoyProjectV1, 'sceneDocuments' | 'sceneClips'>,
   selectedClipIds: readonly string[],
 ): SceneDocumentV1 | undefined {
-  const docs = project.sceneDocuments;
-  if (docs === undefined) return undefined;
-  if (selectedClipIds.length === 1) {
-    const clip = project.sceneClips?.[selectedClipIds[0]!];
-    return clip !== undefined ? docs[clip.sceneId] : undefined;
-  }
-  if (selectedClipIds.length !== 0) return undefined;
-  const ids = Object.keys(docs).sort();
-  return ids.length > 0 ? docs[ids[0]!] : undefined;
+  const clipId = selectedClipIds.length === 1 ? selectedClipIds[0] : undefined;
+  const clip = clipId === undefined ? undefined : project.sceneClips?.[clipId];
+  return clip === undefined ? undefined : project.sceneDocuments?.[clip.sceneId];
 }
 
 /** A first-class editor workspace for local 3D scene authoring, preview, and glTF/GLB export. */
@@ -53,18 +48,53 @@ export function Scene3DPanel({
   session,
   onAdd3DRender,
   onExportScene,
+  onSceneCommit,
   selectedClipIds = [],
+  ownerVisible = true,
 }: {
   readonly session: EditorSession;
   readonly onAdd3DRender: (asset: JoyCode3DRenderAsset) => Promise<void>;
   readonly onExportScene?: (artifact: JoyCode3DExportArtifact) => void;
+  readonly onSceneCommit?: () => void;
   readonly selectedClipIds?: readonly string[];
+  readonly ownerVisible?: boolean;
 }) {
-  const savedScene = resolveThreeDSceneForSelection(session.visualProject, selectedClipIds);
-  const editableScene =
-    savedScene === undefined
-      ? resolveEditableSceneForSelection(session.visualProject, selectedClipIds)
+  const workspace = useScene3DWorkspace();
+  const registerInspector = workspace?.registerInspector;
+  useLayoutEffect(() => {
+    registerInspector?.(ownerVisible);
+    return () => registerInspector?.(false);
+  }, [ownerVisible, registerInspector]);
+
+  const [portalRoot] = useState(() => {
+    const element = document.createElement('div');
+    element.className = 'monitor-scene-edit-frame';
+    return element;
+  });
+  const host = workspace?.viewportHost;
+  useLayoutEffect(() => {
+    if (host === null || host === undefined) return;
+    host.appendChild(portalRoot);
+    return () => portalRoot.remove();
+  }, [host, portalRoot]);
+
+  const project = session.visualProject;
+  const draft = workspace?.draft;
+  const editingIds =
+    workspace === undefined ? selectedClipIds : draft?.kind === 'clip' ? [draft.clipId] : [];
+  const clipId = editingIds.length === 1 ? editingIds[0] : undefined;
+  const legacyScene =
+    clipId !== undefined && project.sceneClips?.[clipId] === undefined
+      ? resolveThreeDSceneForSelection(project, editingIds)
       : undefined;
+  const editableScene =
+    draft === undefined
+      ? (resolveEditableSceneForSelection(project, editingIds) ??
+        (legacyScene === undefined ? undefined : project.sceneDocuments?.[legacyScene.sceneId]))
+      : project.sceneDocuments?.[draft.sceneId];
+  const savedScene = editableScene === undefined ? legacyScene : undefined;
+  const sourceClipId =
+    legacyScene !== undefined && editableScene?.id === legacyScene.sceneId ? clipId : undefined;
 
   const commitSceneDocument = useCallback(
     (nextScene: SceneDocumentV1, label: string) => {
@@ -82,30 +112,128 @@ export function Scene3DPanel({
         expectedVisualProject,
         document: nextProject,
       });
+      onSceneCommit?.();
     },
-    [session],
+    [onSceneCommit, session],
   );
 
-  const viewerKey = JSON.stringify([
-    session.visualProject.id,
-    savedScene?.sceneId ?? null,
-    savedScene === undefined ? selectedClipIds : null,
-  ]);
+  const viewerKey = workspace?.draftKey ?? JSON.stringify([project.id, editingIds]);
+  const active = workspace?.active ?? true;
+  const captureOwner = useRef<
+    { readonly session: EditorSession; readonly active: boolean } | undefined
+  >(undefined);
+  useLayoutEffect(() => {
+    captureOwner.current = { session, active };
+    return () => {
+      captureOwner.current = undefined;
+    };
+  }, [session, active, viewerKey]);
+  const prepareCaptureGuard = useCallback(() => {
+    const owner = captureOwner.current;
+    const revision = owner?.session.projectRevisionId;
+    return () =>
+      owner !== undefined &&
+      owner.active &&
+      captureOwner.current === owner &&
+      owner.session.projectRevisionId === revision;
+  }, []);
+  const [unplacedSceneId, setUnplacedSceneId] = useState('');
+  const unplacedIds = workspace === undefined || active ? [] : unplacedSceneDocuments(project);
+  const draftChoice = unplacedIds.includes(unplacedSceneId) ? unplacedSceneId : '';
+  const resumeTarget = draft?.kind === 'new' && editableScene === undefined ? draft : undefined;
+
   return (
-    // Match the accessible-shell contract every other panel follows: a named
-    // `article` root that exists even while the lazy viewer chunk is loading.
     <article className="joy-panel-root scene3d-panel" dir="ltr" aria-label="3D Scene">
-      <Suspense fallback={null}>
-        <Scene3DViewerBoundary key={viewerKey}>
-          <JoyCode3DViewer
-            {...(savedScene === undefined ? {} : { savedScene })}
-            {...(editableScene === undefined ? {} : { editableScene })}
-            onCommitSceneDocument={commitSceneDocument}
-            {...(onExportScene === undefined ? {} : { onExportScene })}
-            onAddToTimeline={onAdd3DRender}
-          />
-        </Scene3DViewerBoundary>
-      </Suspense>
+      {workspace !== undefined && !active && (
+        <div className="joy-code-3d-toolbar">
+          {workspace.selected !== undefined && (
+            <button
+              type="button"
+              className="joy-code-3d-btn"
+              disabled={!workspace.canEdit}
+              onClick={() => workspace.selected !== undefined && workspace.edit(workspace.selected)}
+            >
+              Edit 3D
+            </button>
+          )}
+          <button
+            type="button"
+            className="joy-code-3d-btn"
+            disabled={!workspace.canEdit}
+            onClick={workspace.newScene}
+          >
+            New Scene
+          </button>
+          {resumeTarget !== undefined && (
+            <button
+              type="button"
+              className="joy-code-3d-btn"
+              disabled={!workspace.canEdit}
+              onClick={() => workspace.edit(resumeTarget)}
+            >
+              Resume Draft
+            </button>
+          )}
+          {unplacedIds.length > 0 && (
+            <div className="joy-code-3d-draft-picker">
+              <select
+                aria-label="Saved 3D drafts"
+                value={draftChoice}
+                onChange={(event) => setUnplacedSceneId(event.currentTarget.value)}
+              >
+                <option value="">Saved drafts</option>
+                {unplacedIds.map((sceneId) => (
+                  <option key={sceneId} value={sceneId}>
+                    {sceneId}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="joy-code-3d-btn"
+                disabled={!workspace.canEdit || draftChoice === ''}
+                onClick={() =>
+                  workspace.edit({
+                    kind: 'draft',
+                    projectId: project.id,
+                    sceneId: draftChoice,
+                    label: `3D Draft: ${draftChoice}`,
+                  })
+                }
+              >
+                Open Draft
+              </button>
+            </div>
+          )}
+          {!workspace.canEdit && (
+            <span className="joy-code-3d-status">
+              3D editing requires an available Program Monitor.
+            </span>
+          )}
+        </div>
+      )}
+      {(workspace === undefined || draft !== undefined) && (
+        <div className="scene3d-controls" hidden={!active}>
+          <Suspense fallback={active ? <p role="status">Loading 3D scene…</p> : null}>
+            <Scene3DViewerBoundary key={viewerKey}>
+              <JoyCode3DViewer
+                {...(savedScene === undefined ? {} : { savedScene })}
+                {...(editableScene === undefined ? {} : { editableScene })}
+                {...(draft === undefined ? {} : { initialDocumentId: draft.sceneId })}
+                {...(workspace === undefined
+                  ? {}
+                  : { viewportPortal: portalRoot, viewportVisible: active && host != null })}
+                {...(sourceClipId === undefined
+                  ? { onCommitSceneDocument: commitSceneDocument }
+                  : { sourceClipId })}
+                prepareCaptureGuard={prepareCaptureGuard}
+                {...(onExportScene === undefined ? {} : { onExportScene })}
+                onAddToTimeline={onAdd3DRender}
+              />
+            </Scene3DViewerBoundary>
+          </Suspense>
+        </div>
+      )}
     </article>
   );
 }

@@ -85,6 +85,8 @@ import {
 import {
   resolveActiveSceneClipOccurrencesAt,
   Scene3dFrameSurfaceRenderer,
+  keySceneOccurrences,
+  withSceneOccurrenceNodes,
 } from '../scene-frame-surface.js';
 import { readVideoMaskSourceMap } from '../masking.js';
 import {
@@ -389,71 +391,13 @@ export function createIsolatedCompositionCapture(
       }
     }
 
-    const claimedSceneObjectIds = new Set<string>();
-    const occurrenceByPrimaryObjectId = new Map<string, (typeof activeScene3d)[number]>();
-    const extraSceneNodes: VideoFrameNode[] = [];
-    for (const occ of activeScene3d) {
-      if (
-        occ.objectId !== undefined &&
-        !claimedSceneObjectIds.has(occ.objectId) &&
-        rawFrame.nodes.some((node) => node.kind === 'video-frame' && node.id === occ.objectId)
-      ) {
-        claimedSceneObjectIds.add(occ.objectId);
-        occurrenceByPrimaryObjectId.set(occ.objectId, occ);
-        fullTargetSizedNodeIds.add(occ.objectId);
-        continue;
-      }
-      const extraId = `scene3d-occurrence:${occ.occurrenceKey}`;
-      const existingObjNode =
-        occ.objectId === undefined
-          ? undefined
-          : rawFrame.nodes.find(
-              (node): node is VideoFrameNode =>
-                node.kind === 'video-frame' && node.id === occ.objectId,
-            );
-      fullTargetSizedNodeIds.add(extraId);
-      extraSceneNodes.push({
-        kind: 'video-frame',
-        id: extraId,
-        zIndex: occ.zIndex,
-        opacity: existingObjNode?.opacity ?? 1,
-        transform: existingObjNode?.transform ?? {
-          translateX: 0,
-          translateY: 0,
-          scaleX: 1,
-          scaleY: 1,
-        },
-        width: targetWidth,
-        height: targetHeight,
-        sourceTimeUs: occ.timing.sourceTimeUs,
-        color: { r: 0, g: 0, b: 0, a: 0 },
-        ...(existingObjNode?.colorGrade === undefined
-          ? {}
-          : { colorGrade: existingObjNode.colorGrade }),
-        ...(existingObjNode?.effects === undefined ? {} : { effects: existingObjNode.effects }),
-      });
-    }
-
-    const patchedNodes: readonly RenderNode[] = [
-      ...rawFrame.nodes.map((node) => {
-        if (node.kind !== 'video-frame') return node;
-        const primaryOcc = occurrenceByPrimaryObjectId.get(node.id);
-        if (primaryOcc !== undefined) {
-          return {
-            ...node,
-            zIndex: primaryOcc.zIndex,
-            sourceTimeUs: primaryOcc.timing.sourceTimeUs,
-          };
-        }
-        return node;
-      }),
-      ...extraSceneNodes,
-    ];
-
-    const withPatchedSceneNodes: RenderFrameIR = {
-      ...rawFrame,
-      nodes: patchedNodes,
-    };
+    const withPatchedSceneNodes = withSceneOccurrenceNodes(
+      rawFrame,
+      keySceneOccurrences(activeScene3d),
+      targetWidth,
+      targetHeight,
+      fullTargetSizedNodeIds,
+    );
     const scaled = scaleRenderFrameToTarget(
       withPatchedSceneNodes,
       rootWidth,

@@ -1,5 +1,4 @@
 import type { ReactNode } from 'react';
-import { iconUrl } from './icon-assets.js';
 import { UI_ICONS } from './ui-icons.js';
 
 /** Shared inline SVG icon set for common editor buttons (WP-16 UI pass). */
@@ -1518,5 +1517,20 @@ export function WarningIcon() {
 
 /** A cloud with a magnifying glass — cloud stock media search. */
 export function CloudSearchIcon({ size = 14 }: { readonly size?: number }) {
-  return <PngMaskIcon src={iconUrl('ui/cloud-search.svg')} size={size} />;
+  return (
+    <svg
+      aria-hidden="true"
+      focusable="false"
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M13.5 14.5l1 1M14 12.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0ZM8.4 19C5.42 19 3 16.6 3 13.65 3 11.2 4.8 8.94 7.5 8.5 8.35 6.49 10.35 5 12.69 5c2.99 0 5.44 2.32 5.61 5.25 1.59.69 2.7 2.4 2.7 4.25A4.5 4.5 0 0 1 16.5 19Z" />
+    </svg>
+  );
 }

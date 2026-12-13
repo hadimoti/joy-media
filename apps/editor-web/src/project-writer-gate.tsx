@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { EditorStatusPage } from './EditorStatusPage.js';
+import './EditorStatusPage.css';
 import {
   acquireProjectWriter,
   type OriginWriterLockManager,
@@ -135,14 +137,11 @@ export function ProjectWriterGate({
 
 function WriterAccessPending(): ReactNode {
   return (
-    <section
-      className="project-writer-gate"
-      aria-busy="true"
-      aria-labelledby="project-writer-gate-title"
-    >
-      <h2 id="project-writer-gate-title">Opening editor</h2>
-      <p>Checking exclusive edit access for this browser.</p>
-    </section>
+    <EditorStatusPage
+      title="Opening editor"
+      description="Checking exclusive edit access for this browser."
+      tone="pending"
+    />
   );
 }
 
@@ -153,21 +152,13 @@ function WriterAccessUnavailable({
   readonly result: UnavailableWriterResult;
   readonly onRetry: () => void;
 }): ReactNode {
-  const message = unavailableWriterMessage(result);
   return (
-    <section
-      className="project-writer-gate project-writer-gate-unavailable"
-      role="status"
-      aria-live="polite"
-      aria-atomic="true"
-      aria-labelledby="project-writer-gate-title"
-    >
-      <h2 id="project-writer-gate-title">Editor access is unavailable</h2>
-      <p>{message}</p>
-      <button type="button" onClick={onRetry} aria-label="Retry editor access">
-        Retry
-      </button>
-    </section>
+    <EditorStatusPage
+      title="Editor access is unavailable"
+      description={unavailableWriterMessage(result)}
+      tone="notice"
+      action={{ label: 'Retry', ariaLabel: 'Retry editor access', onClick: onRetry }}
+    />
   );
 }
 

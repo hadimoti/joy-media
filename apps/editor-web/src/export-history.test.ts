@@ -256,6 +256,22 @@ describe('export history', () => {
     ]);
   });
 
+  it.each([undefined, 'saved'] as const)(
+    'retains native export verification and delivery when browser cache is unavailable (%s)',
+    (nativeDelivery) => {
+      const storage = memoryStorage();
+      const entry = {
+        ...verifiedProjectEntry('project-a', 'native-cache-eviction'),
+        nativeSaveJobId: 'native-job',
+        ...(nativeDelivery === undefined ? {} : { nativeDelivery }),
+      };
+      const recovered = markCompletedExportCacheUnavailable(entry);
+      expect(recovered).toEqual({ ...entry, nativeCacheUnavailable: true });
+      saveProjectExportHistory(storage, 'project-a', [recovered]);
+      expect(loadProjectExportHistory(storage, 'project-a')).toEqual([recovered]);
+    },
+  );
+
   it('keeps a retryable history row when verified cache bytes disappear, without retaining a stale success receipt', () => {
     const storage = memoryStorage();
     const lostCache = markCompletedExportCacheUnavailable(
