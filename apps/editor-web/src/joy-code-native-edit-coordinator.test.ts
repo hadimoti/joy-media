@@ -20,7 +20,7 @@ function storage() {
   };
 }
 
-function setup() {
+function setup(settle?: (attached: boolean) => void) {
   const durable = storage();
   const session = new EditorSession(durable, buildReferenceSpikeProject(), INITIAL_EDITOR_PROJECT);
   const authority: PreparedChangeAuthority = {
@@ -52,7 +52,7 @@ function setup() {
   });
   if (!draft.ok) throw new Error('fixture did not compile');
   const preparedChanges = new PreparedChangeStore();
-  const view = preparedChanges.prepare(draft, authority);
+  const view = preparedChanges.prepare(draft, authority, settle);
   const approval = preparedChanges.approve(view.changeSetId, authority);
   return {
     durable,
@@ -102,6 +102,29 @@ function options(
 }
 
 describe('commitApprovedJoyCodeNativeEdit', () => {
+  it.each(['saved', 'cancelled', 'pending'] as const)(
+    'settles stock by native %s outcome even after view teardown',
+    async (kind) => {
+      const settle = vi.fn();
+      const state = setup(settle);
+      let current = true;
+      await commitApprovedJoyCodeNativeEdit(
+        options(state, {
+          isCurrent: () => current,
+          submit: async (request) => {
+            current = false;
+            state.preparedChanges.clear();
+            expect(settle).not.toHaveBeenCalled();
+            if (kind === 'saved') return savedResult(request);
+            if (kind === 'pending') return { kind, reason: 'transport' };
+            return { kind };
+          },
+        }),
+      );
+      if (kind === 'pending') expect(settle).not.toHaveBeenCalled();
+      else expect(settle).toHaveBeenCalledExactlyOnceWith(kind === 'saved');
+    },
+  );
   it('submits the frozen staged request, then applies and verifies the exact Browser projection', async () => {
     const state = setup();
     const submit = vi.fn(async (request: ProjectHeadWriteRequest) => savedResult(request));
