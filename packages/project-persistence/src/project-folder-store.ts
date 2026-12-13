@@ -157,10 +157,11 @@ function qualified(root: string): boolean {
   }
 }
 
-function identity(path: string): Identity {
+function readIdentity(path: string, directory: boolean): Identity {
   const info = lstatSync(path, { bigint: true });
   if (
     info.isSymbolicLink() ||
+    (directory && !info.isDirectory()) ||
     info.ino === 0n ||
     info.dev === 0n ||
     info.birthtimeNs <= 0n ||
@@ -169,6 +170,22 @@ function identity(path: string): Identity {
     throw new Error('Unsafe path');
   return { dev: info.dev, ino: info.ino, birthtimeNs: info.birthtimeNs };
 }
+function identity(path: string): Identity {
+  return readIdentity(path, false);
+}
+
+function directoryIdentityKey(value: Identity): string {
+  return `${value.dev}:${value.ino}:${value.birthtimeNs}`;
+}
+
+export function projectDirectoryIdentity(path: string): string | undefined {
+  try {
+    return directoryIdentityKey(readIdentity(path, true));
+  } catch {
+    return undefined;
+  }
+}
+
 function equal(a: Identity, b: Identity): boolean {
   return a.dev === b.dev && a.ino === b.ino && a.birthtimeNs === b.birthtimeNs;
 }
@@ -417,6 +434,7 @@ export async function createProjectFolder(
   projectId: string,
   creation?: ProjectFolderCreation,
   onReserved?: (binding: ProjectFolderBinding) => Promise<void> | void,
+  expectedParentIdentity?: string,
 ): Promise<FolderResult<ProjectFolderHandle>> {
   if (!ID.test(projectId) || typeof title !== 'string' || !parent || !validCreation(creation))
     return folderError('invalid-input', 'Invalid folder input');
@@ -432,7 +450,12 @@ export async function createProjectFolder(
   try {
     if (realpathSync(base) !== base)
       return folderError('unsafe-path', 'Project parent is an alias');
-    const parentIdentity = identity(base);
+    const parentIdentity = readIdentity(base, true);
+    if (
+      expectedParentIdentity !== undefined &&
+      directoryIdentityKey(parentIdentity) !== expectedParentIdentity
+    )
+      return folderError('changed', 'The selected project location has changed');
     let privateParent = base;
     if (process.platform === 'linux') {
       parentFd = openSync(base, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
@@ -963,6 +986,62 @@ export async function inspectProjectFolder(
     return { ok: true, value: { projectId: opened.value.projectId } };
   } finally {
     await opened.value.close();
+  }
+}
+
+/** Read one committed WAL snapshot under a catalog-verified binding. This is
+ * deliberately separate from a folder handle and never acquires the writer lease. */
+export function readBoundProjectFolderWalSnapshot<T>(
+  root: string,
+  projectId: string,
+  expectedBinding: ProjectFolderBinding,
+  read: (db: DatabaseSync) => T,
+): FolderResult<T> {
+  const absolute = resolve(root);
+  if (!ID.test(projectId) || !basename(absolute).toLowerCase().endsWith('.joyproj'))
+    return folderError('invalid-input', 'Expected a catalog ID and .joyproj folder');
+  if (!qualified(absolute))
+    return folderError('unsupported', 'This drive is not qualified for project access');
+  const database = join(absolute, 'project.sqlite');
+  const paths = [
+    absolute,
+    join(absolute, 'assets'),
+    database,
+    join(absolute, 'assets', '.anchor.sqlite'),
+  ];
+  const sidecars = [database + '-wal', database + '-shm'];
+  let db: DatabaseSync | undefined;
+  try {
+    const bindingMatches = () =>
+      sameProjectFolderBinding(bindingFromIdentities(paths.map(identity)), expectedBinding);
+    if (!bindingMatches()) return folderError('changed', 'The catalog folder binding changed');
+    const journalIsAbsent = () => !existsNoFollow(database + '-journal');
+    if (!journalIsAbsent())
+      return folderError('recovery', 'The project has an unexpected rollback journal');
+    // Require existing regular sidecars so inspection does not provision journals.
+    const sides = sidecars.map((path) => {
+      if (!lstatSync(path).isFile()) throw new Error('Invalid SQLite sidecar');
+      return identity(path);
+    });
+    if (inspectWalHeader(database, identity(database)) !== 'wal')
+      return folderError('unsupported', 'The project database does not use WAL');
+    db = new DatabaseSync(database, { readOnly: true, timeout: 500 });
+    db.exec('PRAGMA query_only=ON; BEGIN');
+    const rows = db.prepare('SELECT version, project_id FROM joy_folder_metadata').all();
+    if (rows.length !== 1 || rows[0]?.version !== 1 || rows[0].project_id !== projectId)
+      return folderError('wrong-project', 'The project ID does not match the catalog');
+    const value = read(db);
+    if (
+      !bindingMatches() ||
+      !journalIsAbsent() ||
+      !sidecars.every((path, index) => equal(identity(path), sides[index]!))
+    )
+      return folderError('changed', 'The folder binding changed during inspection');
+    return { ok: true, value };
+  } catch {
+    return folderError('busy', 'A stable read-only WAL snapshot was unavailable');
+  } finally {
+    db?.close();
   }
 }
 

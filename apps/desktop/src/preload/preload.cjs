@@ -26,15 +26,21 @@ const enabledChannels = Object.freeze(
 );
 let authorizedDrop;
 let voiceoverClick = false;
-let voiceoverClickSerial = 0;
+let supportCopyClick = false;
+let signInCopyClick = false;
+let chromeClick = false;
+let clickSerial = 0;
 
-// Only a real activation of the recorder button can arm the synchronous bridge.
+// Only a real activation of the matching button can arm its own bridge.
 // Clear the marker at the end of the event turn, even if the renderer never uses it.
 window.addEventListener(
   'click',
   (event) => {
     voiceoverClick = false;
-    const serial = ++voiceoverClickSerial;
+    supportCopyClick = false;
+    signInCopyClick = false;
+    chromeClick = false;
+    const serial = ++clickSerial;
     if (
       process.isMainFrame !== true ||
       event.isTrusted !== true ||
@@ -43,10 +49,21 @@ window.addEventListener(
     )
       return;
     const button = event.target.closest('button[data-joy-voiceover-record="true"]');
-    if (!button || button.disabled) return;
-    voiceoverClick = true;
+    const copy = event.target.closest('button[data-joy-support-copy="true"]');
+    voiceoverClick = Boolean(button && !button.disabled);
+    supportCopyClick = Boolean(copy && !copy.disabled);
+    const signIn = event.target.closest('button[data-joy-chatgpt-copy="true"]');
+    signInCopyClick = Boolean(signIn && !signIn.disabled);
+    const chrome = event.target.closest('button[data-joy-chatgpt-chrome="true"]');
+    chromeClick = Boolean(chrome && !chrome.disabled);
+    if (!voiceoverClick && !supportCopyClick && !signInCopyClick && !chromeClick) return;
     setTimeout(() => {
-      if (voiceoverClickSerial === serial) voiceoverClick = false;
+      if (clickSerial === serial) {
+        voiceoverClick = false;
+        supportCopyClick = false;
+        signInCopyClick = false;
+        chromeClick = false;
+      }
     }, 0);
   },
   true,
@@ -148,6 +165,29 @@ async function invoke(channel, payload) {
 contextBridge.exposeInMainWorld('joyDesktop', {
   channels: enabledChannels,
   invoke,
+  ...(process.platform === 'win32'
+    ? {
+        async signInChatGptChrome(id) {
+          if (process.isMainFrame !== true || !chromeClick) return false;
+          chromeClick = false;
+          if (id !== undefined && (typeof id !== 'string' || !id || id.length > 256)) return false;
+          return (await ipcRenderer.invoke('joy-desktop-chatgpt-chrome', id)) === true;
+        },
+      }
+    : {}),
+  async copyChatGptSignInLink() {
+    if (process.isMainFrame !== true || !signInCopyClick) return false;
+    signInCopyClick = false;
+    const result = await ipcRenderer.invoke('joy-desktop-copy-chatgpt-link');
+    return result?.ok === true;
+  },
+  async copySupportReport(report) {
+    if (process.isMainFrame !== true || !supportCopyClick) return false;
+    supportCopyClick = false;
+    if (typeof report !== 'string' || report.length > 65536) return false;
+    const result = await ipcRenderer.invoke('joy-desktop-copy-support-report', report);
+    return result?.ok === true;
+  },
   beginVoiceoverMicrophoneAccess() {
     if (process.isMainFrame !== true || !voiceoverClick)
       throw new Error('Microphone access requires a trusted recorder action');

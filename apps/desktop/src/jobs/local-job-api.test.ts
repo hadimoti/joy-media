@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { get as httpGet, request as httpRequest } from 'node:http';
-import { connect } from 'node:net';
+import { connect, Server } from 'node:net';
 import { once } from 'node:events';
 import {
   existsSync,
@@ -14,7 +14,7 @@ import {
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { Readable } from 'node:stream';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LocalDatabase } from '../store/local-database.js';
 import type { DispatchJob } from './job-dispatch.js';
 import { createJobOrchestrator, type JobOrchestrator } from './job-orchestrator.js';
@@ -161,6 +161,66 @@ describe('local job API', () => {
       },
     });
   }
+
+  it('closes a Fetch-blocked loopback port and advertises a reachable replacement', async () => {
+    const address = Server.prototype.address;
+    const reported = vi.spyOn(Server.prototype, 'address').mockImplementationOnce(function (
+      this: Server,
+    ) {
+      const actual = address.call(this);
+      if (!actual || typeof actual === 'string') throw new Error('test server did not bind');
+      return { ...actual, port: 10080 };
+    });
+    const closed = vi.spyOn(Server.prototype, 'close');
+    let replacement: LocalJobApi | undefined;
+    try {
+      replacement = await startLocalJobApi({
+        orchestrator,
+        derivativeDirectory,
+        sourceSize: async () => SOURCE.length,
+        openSource: () => Readable.from([SOURCE]),
+        token: TOKEN,
+      });
+      expect(closed).toHaveBeenCalled();
+      expect(replacement.workerEnv.JOY_MEDIA_API_URL).toBe(replacement.url);
+      const response = await fetch(`${replacement.url}/v1/workers/${WORKER}/leases`, {
+        method: 'POST',
+      });
+      expect(response.status).toBe(401);
+    } finally {
+      reported.mockRestore();
+      closed.mockRestore();
+      await replacement?.close({ force: true });
+    }
+  });
+
+  it('cleans up every rejected listener if the OS keeps assigning blocked ports', async () => {
+    const listeners = new Set<Server>();
+    const reported = vi.spyOn(Server.prototype, 'address').mockImplementation(function (
+      this: Server,
+    ) {
+      listeners.add(this);
+      return { address: '127.0.0.1', family: 'IPv4', port: 10080 };
+    });
+    try {
+      await expect(
+        startLocalJobApi({
+          orchestrator,
+          derivativeDirectory,
+          sourceSize: async () => SOURCE.length,
+          openSource: () => Readable.from([SOURCE]),
+          token: TOKEN,
+        }),
+      ).rejects.toThrow('could not bind to a port allowed by Fetch');
+      expect(reported).toHaveBeenCalledTimes(8);
+      expect([...listeners].every((server) => !server.listening)).toBe(true);
+    } finally {
+      reported.mockRestore();
+      for (const server of listeners) {
+        if (server.listening) server.close();
+      }
+    }
+  });
 
   function postJson(path: string, body: unknown): Promise<Response> {
     return call(path, {

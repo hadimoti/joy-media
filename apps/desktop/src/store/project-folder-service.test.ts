@@ -6,6 +6,8 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
+  rmdirSync,
   rmSync,
   symlinkSync,
   unlinkSync,
@@ -24,6 +26,7 @@ import {
   openProjectFolder,
   ProjectFolderLegacyAdmissionError,
   projectFolderName,
+  projectDirectoryIdentity,
   createPreparedEditPlan,
   PREPARED_EDIT_POLICY,
   readSavedProjectHeadFromDatabase,
@@ -65,6 +68,30 @@ class FakeWorker extends EventEmitter {
 }
 
 describe('project folder worker client', () => {
+  it('only confirms stock discard after the worker reports clean scratch removal', async () => {
+    const worker = new FakeWorker();
+    const control = createProjectFolderControl(new ProjectFolderWorkerClient(worker.asWorker()));
+    const id = 'folder-import-570caa11' + 'a'.repeat(24);
+    const replies = [
+      { kind: 'unavailable', cleanupWarning: true },
+      { kind: 'discarded', cleanupWarning: true },
+      { kind: 'discarded' },
+    ];
+    worker.postMessage.mockImplementation((message) => {
+      const request = message as ProjectFolderWorkerRequest;
+      expect(request.operation).toBe('media.recovery');
+      expect(request.payload).toEqual({ action: 'discard-stock', assetId: id });
+      worker.emit('message', {
+        version: 1,
+        requestId: request.requestId,
+        ok: true,
+        value: replies.shift(),
+      });
+    });
+    expect(await control.discardStock('p', id)).toBe(false);
+    expect(await control.discardStock('p', id)).toBe(false);
+    expect(await control.discardStock('p', id)).toBe(true);
+  });
   it.each([
     ['this-attempt', true],
     ['unattributed', true],
@@ -1519,6 +1546,159 @@ describe('PORT-03-T2 folder lifecycle, trash/restore, library rebuild, fingerpri
       ).toBe(true);
     }
   }, 30_000);
+
+  it('registers an external project, safely creates in a chosen parent, and retains both across rebuild', async () => {
+    const { root, projectsRoot, catalogPath } = makeWorkspace();
+    const external = join(root, 'External');
+    const customParent = join(root, 'Custom');
+    const scratch = join(root, 'scratch');
+    for (const dir of [external, customParent, scratch]) mkdirSync(dir);
+    const seeded = await seedProject({
+      projectsRoot: external,
+      catalogPath: join(root, 'other-profile.sqlite'),
+      projectId: 'picked-existing',
+      title: 'Picked Existing',
+    });
+    const copied = await seedProject({
+      projectsRoot: customParent,
+      catalogPath: join(root, 'third-profile.sqlite'),
+      projectId: seeded.projectId,
+      title: 'Same identity elsewhere',
+    });
+    const projectId = 'picked-new';
+    const title = 'Picked New';
+    const empty = createEmptyEditorProject({
+      projectId,
+      title,
+      now: '2026-12-09T11:00:00.000Z',
+      width: 1920,
+      height: 1080,
+      fps: 30,
+    });
+    const commit = {
+      projectId,
+      requestKey: 'picked-location-create',
+      expectedRevision: null,
+      policyDigest: 'test',
+      operationDigest: 'test',
+      bundle: { ...empty, lookInstances: emptyLookInstancesDocument(projectId) },
+    };
+    const customFolder = join(customParent, projectFolderName(title, projectId));
+    const displacedParent = join(root, 'MovedCustom');
+    const location = {
+      root: customParent,
+      parentIdentity: projectDirectoryIdentity(customParent)!,
+    };
+    expect(location.parentIdentity).toBeDefined();
+    let runtime = createProjectFolderWorkerRuntime({
+      catalogPath,
+      projectsRoot,
+      previewScratchRoot: scratch,
+    });
+    let seq = 0;
+    const call = (operation: string, payload: unknown, scope = 'worker-control') =>
+      runtime.dispatch({
+        version: 1,
+        requestId: `picker-${++seq}`,
+        projectId: scope,
+        operation,
+        payload,
+      });
+    try {
+      expect(await call('folder.register-selected', { folder: external })).toMatchObject({
+        ok: true,
+        value: { kind: 'error', code: 'invalid-input' },
+      });
+      const alias = join(root, 'Alias.joyproj');
+      symlinkSync(seeded.folder, alias, 'junction');
+      expect(await call('folder.register-selected', { folder: alias })).toMatchObject({
+        ok: true,
+        value: { kind: 'error', code: 'unsafe-path' },
+      });
+      for (let attempt = 0; attempt < 2; attempt++)
+        expect(await call('folder.register-selected', { folder: seeded.folder })).toMatchObject({
+          ok: true,
+          value: { kind: 'opened', projectId: seeded.projectId },
+        });
+      expect(await call('folder.register-selected', { folder: copied.folder })).toMatchObject({
+        ok: true,
+        value: { kind: 'error', code: 'conflict' },
+      });
+      expect(await call('head.read', {}, seeded.projectId)).toMatchObject({
+        ok: true,
+        value: { kind: 'bound', value: { revision: seeded.revision } },
+      });
+
+      expect(await call('create', { title, commit, location: {} }, projectId)).toMatchObject({
+        ok: true,
+        value: { kind: 'location-unavailable' },
+      });
+      renameSync(customParent, displacedParent);
+      mkdirSync(customParent);
+      expect(await call('create', { title, commit, location }, projectId)).toMatchObject({
+        ok: true,
+        value: { kind: 'location-unavailable' },
+      });
+      expect(readdirSync(customParent)).toEqual([]);
+      rmdirSync(customParent);
+      symlinkSync(displacedParent, customParent, 'junction');
+      expect(await call('create', { title, commit, location }, projectId)).toMatchObject({
+        ok: true,
+        value: { kind: 'location-unavailable' },
+      });
+      expect(existsSync(customFolder)).toBe(false);
+      unlinkSync(customParent);
+      renameSync(displacedParent, customParent);
+      expect(await call('create', { title, commit, location }, projectId)).toMatchObject({
+        ok: true,
+        value: { kind: 'created', projectId },
+      });
+      expect(existsSync(customFolder)).toBe(true);
+      expect(existsSync(join(projectsRoot, projectFolderName(title, projectId)))).toBe(false);
+
+      await call('shutdown', {});
+      runtime = createProjectFolderWorkerRuntime({
+        catalogPath,
+        projectsRoot,
+        previewScratchRoot: scratch,
+      });
+      renameSync(customParent, displacedParent);
+      mkdirSync(customParent);
+      expect(await call('create', { title, commit, location: {} }, projectId)).toMatchObject({
+        ok: false,
+        code: 'changed',
+      });
+      expect(readdirSync(customParent)).toEqual([]);
+      rmdirSync(customParent);
+      renameSync(displacedParent, customParent);
+      expect(await call('create', { title, commit, location: {} }, projectId)).toMatchObject({
+        ok: true,
+        value: { kind: 'created', projectId, replayed: true },
+      });
+      expect(await call('library.rebuild-index', {})).toMatchObject({
+        ok: true,
+        value: { rebuiltCount: 0 },
+      });
+      expect(await call('head.read', {}, seeded.projectId)).toMatchObject({
+        ok: true,
+        value: { kind: 'bound', value: { revision: seeded.revision } },
+      });
+      const trash = (await call('folder.trash', {}, projectId)) as {
+        value?: { value: { trashId: string } };
+      };
+      expect(trash).toMatchObject({ ok: true, value: { kind: 'bound' } });
+      expect(existsSync(customFolder)).toBe(false);
+      expect(
+        await call('folder.restore', { trashId: trash.value!.value.trashId }, projectId),
+      ).toMatchObject({
+        ok: true,
+        value: { kind: 'bound', value: { projectId } },
+      });
+      expect(existsSync(customFolder)).toBe(true);
+    } finally {
+      await call('shutdown', {});
+    }
+  });
 
   it('wires saved versions, trash/restore, and library rebuild through the real folder worker dispatcher', async () => {
     const { root, projectsRoot, catalogPath } = makeWorkspace();

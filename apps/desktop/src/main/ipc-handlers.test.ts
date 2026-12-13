@@ -1,3 +1,4 @@
+import type * as stockProviders from '@joy-media/project-persistence/stock-providers';
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -13,6 +14,7 @@ import {
   ASSET_LIBRARY_IDENTITY_UNSUPPORTED,
   ASSET_LIBRARY_ROOT_CHANGED,
   createAssetLibraryCatalogWitnesses,
+  resolveLibraryFolderSource,
   type AssetLibraryCatalogWitnesses,
 } from '../store/asset-library.js';
 import { createMemorySecretStore, findRegistryProvider } from '@joy-media/provider-sdk';
@@ -22,8 +24,17 @@ import { encodeTokenRecord, type ChatGptTokenRecord } from './oauth/chatgpt.js';
 import { encodeXaiTokenRecord } from './oauth/xai.js';
 import type { GenerationJobs } from './generation-jobs.js';
 import { MEDIA_CHANNELS } from './media-channel.js';
+import { createEmptyEditorProject, emptyLookInstancesDocument } from '@joy-media/project-schema';
+import { createFolderProject } from '@joy-media/project-persistence/desktop';
+import { createProjectFolderWorkerRuntime } from '../store/project-folder-worker.js';
 import { createLegacyAnimationFixture, emptySpikeProject } from '@joy-media/test-fixtures';
 import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
+
+const syntheticStockDownload = vi.hoisted(() => vi.fn());
+vi.mock('@joy-media/project-persistence/stock-providers', async (importOriginal) => ({
+  ...(await importOriginal<typeof stockProviders>()),
+  downloadStockAssetToLibrary: syntheticStockDownload,
+}));
 
 const selectedMediaPath = path.join(tmpdir(), 'joy-media-ipc-test', 'Media', 'clip.mp4');
 
@@ -110,6 +121,175 @@ async function storeChatGptProfile(
 }
 
 describe('IPC dispatch', () => {
+  it('rejects invalid stock cursor requests before consulting providers', async () => {
+    const d = deps();
+    const handlers = createIpcHandlers(d);
+    const origin = 'joy-media-app://renderer';
+    const channel = 'desktop.stock.search-page';
+    const context = { stockSearchOwner: 'test-frame' };
+    const searchId = 'c2fee01a-ee5c-466f-a7cc-5de0de6b8453';
+    const cursor = '37781354-382e-4e56-96c8-65bcdcfbe0b8';
+    const payload = { query: 'ocean', kind: 'video', searchId, cursor };
+    try {
+      await expect(dispatchIpcRequest(handlers, { origin, channel, payload })).resolves.toEqual({
+        ok: false, error: 'Invalid stock search request.',
+      });
+      for (const extra of [{ cursor: 'bad-value' }, { page: 2 }, { limit: 31 }]) {
+        await expect(dispatchIpcRequest(handlers, {
+          origin, channel, payload: { ...payload, ...extra },
+        }, context)).resolves.toEqual({ ok: false, error: 'Invalid stock search request.' });
+      }
+      await expect(dispatchIpcRequest(handlers, { origin, channel, payload }, context)).resolves.toEqual({
+        ok: false, error: 'Stock search expired. Search again to see more results.',
+      });
+    } finally {
+      d.localDatabase.close();
+    }
+  });
+
+  it('scopes Joy Code session commits to the created folder and reads them after reopening', async () => {
+    const directory = fs.mkdtempSync(path.join(tmpdir(), 'joy-folder-session-ipc-'));
+    const catalogPath = path.join(directory, 'profile.sqlite3');
+    const projectsRoot = path.join(directory, 'projects');
+    const d = deps(catalogPath);
+    fs.mkdirSync(projectsRoot);
+    let runtime = createProjectFolderWorkerRuntime({ catalogPath, projectsRoot });
+    let count = 0;
+    const handlers = createIpcHandlers({
+      ...d,
+      folderWorker: {
+        async request(projectId, operation, payload) {
+          const result = await runtime.dispatch({
+            version: 1,
+            requestId: 'session-ipc-test-' + ++count,
+            projectId,
+            operation,
+            payload,
+          });
+          if (result === undefined) throw new Error('Missing folder response');
+          return result;
+        },
+      },
+    });
+    const projectId = 'folder-project-a';
+    const sessionId = 'session-a';
+    const now = '2026-12-13T10:00:00.000Z';
+    const closeRuntime = () =>
+      runtime.dispatch({
+        version: 1,
+        requestId: 'session-ipc-test-' + ++count,
+        projectId,
+        operation: 'shutdown',
+        payload: {},
+      });
+    try {
+      const empty = createEmptyEditorProject({
+        projectId,
+        title: 'Folder sessions',
+        now,
+        width: 320,
+        height: 180,
+        fps: 30,
+      });
+      const created = await createFolderProject({
+        catalogPath,
+        projectsRoot,
+        title: 'Folder sessions',
+        originals: [],
+        commit: {
+          projectId,
+          requestKey: 'head-initial',
+          expectedRevision: null,
+          bundle: {
+            timeline: empty.timeline,
+            visual: empty.visual,
+            lookInstances: emptyLookInstancesDocument(projectId),
+          },
+          policyDigest: 'policy-v1',
+          operationDigest: 'operation-v1',
+        },
+      });
+      if (!created.ok) throw new Error(created.message);
+      const scope = {
+        schemaVersion: 1,
+        projectId,
+        expectedProjectRevision: created.value.revision,
+      };
+      const read = (payload: unknown = scope) =>
+        dispatchIpcRequest(handlers, {
+          origin: 'joy-media-app://renderer',
+          channel: 'desktop.joy-code.project.read',
+          payload,
+        });
+      expect(d.localDatabase.projectHeads.readHead(projectId)).toBeUndefined();
+      await expect(read()).resolves.toMatchObject({ ok: true, data: { status: 'missing' } });
+      await expect(
+        read({ ...scope, expectedProjectRevision: 'stale-head' }),
+      ).resolves.toMatchObject({
+        ok: true,
+        data: { status: 'stale-project', currentProjectRevision: created.value.revision },
+      });
+      const record = {
+        schemaVersion: 3,
+        projectId,
+        revision: 0,
+        activeSessionId: sessionId,
+        sessions: [
+          {
+            id: sessionId,
+            createdAt: now,
+            updatedAt: now,
+            draft: 'A project-local draft.',
+            conversation: {
+              version: 1,
+              id: sessionId,
+              status: 'draft',
+              messages: [],
+              updatedAt: now,
+            },
+          },
+        ],
+        events: [],
+      };
+      const commit = (expectedProjectRevision: string) =>
+        dispatchIpcRequest(handlers, {
+          origin: 'joy-media-app://renderer',
+          channel: 'desktop.joy-code.project.commit',
+          payload: {
+            ...scope,
+            expectedProjectRevision,
+            expectedIndexRevision: null,
+            indexRevision: 'folder-session-index-1',
+            operationId: 'folder-session-commit-1',
+            record,
+          },
+        });
+      await expect(commit('stale-head')).resolves.toMatchObject({
+        ok: true,
+        data: { status: 'stale-project' },
+      });
+      await expect(commit(scope.expectedProjectRevision)).resolves.toMatchObject({
+        ok: true,
+        data: { status: 'committed', indexRevision: 'folder-session-index-1' },
+      });
+
+      await closeRuntime();
+      runtime = createProjectFolderWorkerRuntime({ catalogPath, projectsRoot });
+      await expect(read()).resolves.toMatchObject({
+        ok: true,
+        data: { status: 'ready', indexRevision: 'folder-session-index-1', record },
+      });
+      await expect(commit(scope.expectedProjectRevision)).resolves.toMatchObject({
+        ok: true,
+        data: { status: 'replayed', indexRevision: 'folder-session-index-1' },
+      });
+    } finally {
+      await closeRuntime();
+      d.localDatabase.close();
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it('reads and commits a session only under the current catalog project head revision', async () => {
     const directory = fs.mkdtempSync(path.join(tmpdir(), 'joy-session-ipc-'));
     const d = deps(path.join(directory, 'profile.sqlite3'));
@@ -1954,6 +2134,74 @@ describe('asset library catalog', () => {
     }
   });
 
+  it('keeps early stock imports resolvable through later appends, but rejects deleted files and changed roots', async () => {
+    const fixture = fs.mkdtempSync(path.join(tmpdir(), 'joy-stock-witness-'));
+    const root = path.join(fixture, 'library');
+    const d = deps();
+    const cache = createAssetLibraryCatalogWitnesses(() => d.localDatabase.getAssetLibraryDirectories());
+    const handlers = createIpcHandlers({ ...d, assetLibraryWitnesses: cache });
+    const rows = ['video', 'video', 'image'].map((kind, i) => {
+      const bytes = Buffer.from('synthetic media ' + i);
+      const sha256 = createHash('sha256').update(bytes).digest('hex');
+      return {
+        bytes,
+        entry: {
+          id: 'joylib-' + sha256,
+          sha256,
+          bytes: bytes.length,
+          kind,
+          descriptor: { mimeType: kind === 'image' ? 'image/jpeg' : 'video/mp4' },
+        },
+      };
+    });
+    try {
+      fs.mkdirSync(path.join(root, 'video'), { recursive: true });
+      fs.mkdirSync(path.join(root, 'images'));
+      d.localDatabase.setAssetLibraryDirectory(root);
+      const deferred: { token: string; id: string }[] = [];
+      for (const [index, { bytes, entry }] of rows.entries()) {
+        // Only the remote operation is synthetic. Exercise the real download handler,
+        // catalog reads, root authority and folder source resolver in proposal order.
+        syntheticStockDownload.mockImplementationOnce(async () => {
+          fs.writeFileSync(path.join(root, entry.kind === 'image' ? 'images' : 'video', entry.id), bytes);
+          fs.writeFileSync(path.join(root, 'catalog.json'), JSON.stringify({
+            version: 1,
+            assets: rows.slice(0, index + 1).map(row => row.entry),
+          }));
+          return { assetId: entry.id };
+        });
+        expect(await handlers['desktop.stock.download']({
+          stockId: 'pixabay:' + entry.kind + ':' + index,
+        })).toMatchObject({ ok: true, data: { assetId: entry.id } });
+        const catalog = await handlers['desktop.asset-library.get-catalog'](undefined);
+        expect(catalog).toMatchObject({ ok: true, data: { libraryWitness: expect.any(String) } });
+        deferred.push({ token: (catalog.data as { libraryWitness: string }).libraryWitness, id: entry.id });
+      }
+      for (const { token, id } of deferred) {
+        const binding = cache.resolve(token);
+        expect(binding).toBeDefined();
+        const source = await resolveLibraryFolderSource(binding!, id);
+        expect(await source.valid()).toBe(true);
+      }
+      const first = deferred[0]!;
+      const binding = cache.resolve(first.token)!;
+      const original = path.join(root, 'video', first.id);
+      fs.unlinkSync(original);
+      await expect(resolveLibraryFolderSource(binding, first.id)).rejects.toThrow();
+      fs.writeFileSync(original, rows[0]!.bytes);
+      fs.renameSync(root, path.join(fixture, 'old'));
+      fs.cpSync(path.join(fixture, 'old'), root, { recursive: true });
+      await expect(resolveLibraryFolderSource(binding, first.id)).rejects.toThrow(ASSET_LIBRARY_ROOT_CHANGED);
+      await handlers['desktop.asset-library.set-directory']({ directory: path.join(fixture, 'old') });
+      await handlers['desktop.asset-library.set-directory']({ directory: root });
+      expect(cache.resolve(first.token)).toBeUndefined();
+    } finally {
+      syntheticStockDownload.mockReset();
+      d.localDatabase.close();
+      fs.rmSync(fixture, { recursive: true, force: true });
+    }
+  });
+
   it('invalidates catalog witnesses on every accepted directory change, including A-B-A', async () => {
     const d = deps();
     const witnesses = {
@@ -2131,7 +2379,7 @@ describe('asset library catalog', () => {
     }
   });
 
-  it('does not return internal export rows in the Media catalog', async () => {
+  it('excludes internal and temporary rows from Media and Settings without modifying the catalog', async () => {
     const fixture = fs.mkdtempSync(path.join(tmpdir(), 'joy-library-catalog-'));
     const library = path.join(fixture, 'library');
     fs.mkdirSync(library);
@@ -2146,16 +2394,31 @@ describe('asset library catalog', () => {
     const internalRow = {
       id: `joylib-${'b'.repeat(64)}`,
       kind: 'video',
-      displayName: 'render.mp4.stage',
+      displayName: 'hidden-export.mp4',
       sha256: 'b'.repeat(64),
       bytes: 34,
       internal: true,
       internalAssetIds: ['stage-attempt-3'],
     };
+    const additionalUserRows = ['render.stage.mp4', 'stage.tmp.notes.png', 'mix.uploaded.wav'].map(
+      (displayName, index) => ({
+        ...userRow,
+        id: `joylib-${String(index + 1).repeat(64)}`,
+        displayName,
+      }),
+    );
+    const temporaryRows = ['render.mp4.stage', 'thumbnail.TMP', 'recording.wav.UpLoAd', '.stage'].map(
+      (displayName, index) => ({
+        ...userRow,
+        id: `joylib-${String(index + 4).repeat(64)}`,
+        kind: 'video',
+        displayName,
+      }),
+    );
     const catalog = {
       version: 1,
-      counts: { total: 2, audio: 0, image: 1, video: 1 },
-      assets: [userRow, internalRow],
+      counts: { total: 9, audio: 0, image: 4, video: 5 },
+      assets: [userRow, internalRow, ...additionalUserRows, ...temporaryRows],
       libraryRoot: 'forged-in-catalog',
     };
     fs.writeFileSync(path.join(library, 'catalog.json'), JSON.stringify(catalog));
@@ -2167,11 +2430,19 @@ describe('asset library catalog', () => {
         ok: true,
         data: {
           version: 1,
-          counts: { total: 1, audio: 0, image: 1, video: 0 },
-          assets: [userRow],
+          counts: { total: 4, audio: 0, image: 4, video: 0 },
+          assets: [userRow, ...additionalUserRows],
           libraryRoot: library,
         },
       });
+      expect(d.localDatabase.getAssetLibraryInfo().counts).toEqual({
+        total: 4,
+        audio: 0,
+        image: 4,
+        video: 0,
+        other: 0,
+      });
+      expect(JSON.parse(fs.readFileSync(path.join(library, 'catalog.json'), 'utf8'))).toEqual(catalog);
     } finally {
       vi.restoreAllMocks();
       d.localDatabase.close();
@@ -2947,6 +3218,88 @@ describe('agent slots over IPC (D17)', () => {
     void d;
     return (saved.data as { id: string }).id;
   }
+
+  it('restores a Workhorse probe after reopening the database and rejects mismatched or corrupt receipts', async () => {
+    const root = fs.mkdtempSync(path.join(tmpdir(), 'joy-workhorse-receipt-'));
+    const file = path.join(root, 'profile.sqlite');
+    let d = deps(file);
+    let handlers = createIpcHandlers(d);
+    try {
+      const profileId = await savedProfile(d, handlers);
+      const config = {
+        profileId,
+        baseUrl: 'https://openrouter.ai/api/v1',
+        modelId: 'openai/gpt-4o-mini',
+      };
+      const capability = (payload: unknown = config) =>
+        dispatchIpcRequest(handlers, { origin, channel: 'desktop.agent-capability', payload });
+      const selectModel = (model: string) =>
+        dispatchIpcRequest(handlers, {
+          origin,
+          channel: 'desktop.agent-slots.save',
+          payload: { id: 'workhorse', draft: { profileId, model } },
+        });
+      await expect(capability()).resolves.toEqual({ ok: true, data: null });
+      await expect(selectModel(config.modelId)).resolves.toMatchObject({ ok: true });
+      const untested = await capability();
+      expect(untested).toEqual({ ok: true, data: { binding: expect.stringMatching(/^[a-f0-9]{64}$/) } });
+      const { binding } = untested.data as { binding: string };
+      await expect(capability({ ...config, binding, capability: 'tool-loop' })).resolves.toMatchObject({
+        ok: false,
+      });
+      expect(d.providerFetch).not.toHaveBeenCalled();
+      const completion = (message: object) =>
+        new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', ...message } }] }));
+      d.providerFetch
+        .mockResolvedValueOnce(completion({
+          content: null,
+          tool_calls: [{ id: 'probe-1', type: 'function', function: { name: 'joy_probe', arguments: '{}' } }],
+        }))
+        .mockResolvedValueOnce(completion({ content: 'JOY_PROVIDER_PROBE_CONTINUED_V1' }))
+        .mockResolvedValueOnce(completion({ content: 'Plan-only text works' }));
+      await expect(capability({ ...config, binding, requestId: 'workhorse-test-1' })).resolves.toEqual({
+        ok: true,
+        data: { binding, capability: 'tool-loop' },
+      });
+      expect(d.providerFetch).toHaveBeenCalledTimes(3);
+
+      d.localDatabase.close();
+      d = deps(file);
+      handlers = createIpcHandlers(d);
+      await expect(capability({ ...config, baseUrl: config.baseUrl + '/' })).resolves.toEqual({
+        ok: true,
+        data: { binding, capability: 'tool-loop' },
+      });
+      expect(d.providerFetch).not.toHaveBeenCalled();
+      for (const mismatch of [
+        { profileId: 'different-account' },
+        { baseUrl: 'https://openrouter.ai/other' },
+        { modelId: 'different-model' },
+      ]) {
+        await expect(capability({ ...config, ...mismatch })).resolves.toEqual({ ok: true, data: null });
+      }
+
+      const profile = d.localDatabase.getProviderProfile(profileId)!;
+      d.localDatabase.saveProviderProfile({ ...profile, secretHandleId: 'replacement-credential' });
+      const rebound = await capability();
+      expect(rebound).toEqual({ ok: true, data: { binding: expect.not.stringMatching(binding) } });
+      const reboundBinding = (rebound.data as { binding: string }).binding;
+      await expect(capability({ ...config, binding, requestId: 'workhorse-stale-test' })).resolves.toMatchObject({ ok: false });
+      await expect(capability()).resolves.toEqual({ ok: true, data: { binding: reboundBinding } });
+      d.localDatabase.setSetting('agent_slot.workhorse.capability', '{broken');
+      await expect(capability()).resolves.toEqual({ ok: true, data: { binding: reboundBinding } });
+      d.localDatabase.setSetting(
+        'agent_slot.workhorse.capability',
+        JSON.stringify({ binding: reboundBinding, capability: 'plan-only' }),
+      );
+      await expect(selectModel('another-model')).resolves.toMatchObject({ ok: true });
+      await expect(selectModel(config.modelId)).resolves.toMatchObject({ ok: true });
+      await expect(capability()).resolves.toEqual({ ok: true, data: { binding: reboundBinding } });
+    } finally {
+      d.localDatabase.close();
+      fs.rmSync(root, { force: true, recursive: true });
+    }
+  });
 
   it('saves a slot with a saved profile and lists both slots, the second one empty', async () => {
     const d = deps();

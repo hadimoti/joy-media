@@ -1,5 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { constants, createReadStream, lstatSync, realpathSync } from 'node:fs';
+import {
+  constants,
+  createReadStream,
+  fstatSync,
+  lstatSync,
+  realpathSync,
+  rmdirSync,
+  unlinkSync,
+  type BigIntStats,
+} from 'node:fs';
 import { link, unlink, open, mkdtemp, rm } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import {
@@ -401,17 +410,60 @@ export async function importProjectFolderAsset(
   );
   return operation.ok ? operation.value : operation;
 }
+// Between exclusive creation and registration, the private scratch root
+// may contain an empty copy. Never remove other contents on this path.
+function removeUnregisteredCopy(directory: string, parent: BigIntStats, leaf?: BigIntStats): void {
+  const same = (a: BigIntStats, b: BigIntStats) =>
+    a.ino !== 0n && a.dev === b.dev && a.ino === b.ino && a.birthtimeNs === b.birthtimeNs;
+  const ownsDirectory = () => {
+    const named = lstatSync(directory, { bigint: true });
+    return parent.isDirectory() && named.isDirectory() && same(parent, named);
+  };
+  if (!ownsDirectory()) return;
+  try {
+    if (leaf?.isFile() && leaf.size === 0n && leaf.nlink === 1n) {
+      const target = join(directory, 'original.bin');
+      const named = lstatSync(target, { bigint: true });
+      if (
+        named.isFile() &&
+        named.size === 0n &&
+        named.nlink === 1n &&
+        same(leaf, named) &&
+        ownsDirectory()
+      )
+        unlinkSync(target);
+    }
+  } finally {
+    if (ownsDirectory()) rmdirSync(directory);
+  }
+}
+
 export async function materializeProjectFolderAsset(
   handle: ProjectFolderHandle,
   query: FolderAssetQuery,
   scratchRoot: string,
   signal?: AbortSignal,
-  options?: { readonly detachVerifiedCopy: true },
+  options?: {
+    readonly detachVerifiedCopy?: true;
+    /** A terminable worker can journal its exclusive scratch file before
+     * writing the first byte and take responsibility for verified disposal. */
+    readonly onCopyCreated?: (
+      path: string,
+      fd: number,
+      asset: FolderAsset,
+    ) => {
+      verified(): void;
+      dispose(): void;
+    };
+  },
 ): Promise<FolderResult<MaterializedFolderAsset>> {
   const operation = beginFolderOperation(handle);
   if (!operation.ok) return operation;
   let release = true;
   let directory = '';
+  let createdDirectory: BigIntStats | undefined;
+  let createdLeaf: BigIntStats | undefined;
+  let scratch: { verified(): void; dispose(): void } | undefined;
   try {
     if (!scratchRoot || realpathSync(scratchRoot) !== resolve(scratchRoot))
       return folderError('unsafe-path', 'Private scratch root is unsafe');
@@ -436,9 +488,14 @@ export async function materializeProjectFolderAsset(
       )
         return folderError('changed', 'Original changed before reading');
       directory = await mkdtemp(join(resolve(scratchRoot), 'joy-verified-'));
+      if (options?.onCopyCreated) createdDirectory = lstatSync(directory, { bigint: true });
       const target = join(directory, 'original.bin');
       const output = await open(target, 'wx', 0o600);
       try {
+        if (options?.onCopyCreated) {
+          createdLeaf = fstatSync(output.fd, { bigint: true });
+          scratch = options.onCopyCreated(target, output.fd, asset);
+        }
         const hash = createHash('sha256');
         let bytes = 0;
         const buffer = Buffer.allocUnsafe(1024 * 1024);
@@ -506,6 +563,7 @@ export async function materializeProjectFolderAsset(
       signal?.throwIfAborted();
       if (check.bytes !== asset.bytes || check.sha256 !== asset.sha256)
         return folderError('changed', 'Verified copy did not match original identity');
+      scratch?.verified();
       await input.close();
       const current = beginFolderOperation(handle);
       if (!current.ok) return current;
@@ -527,11 +585,13 @@ export async function materializeProjectFolderAsset(
             if (disposed) return;
             disposed = true;
             try {
-              await rm(ownedDirectory, {
-                recursive: true,
-                force: true,
-                ...(detached ? { maxRetries: 3, retryDelay: 100 } : {}),
-              });
+              if (scratch) scratch.dispose();
+              else
+                await rm(ownedDirectory, {
+                  recursive: true,
+                  force: true,
+                  ...(detached ? { maxRetries: 3, retryDelay: 100 } : {}),
+                });
             } finally {
               if (!detached) operation.value();
             }
@@ -546,7 +606,10 @@ export async function materializeProjectFolderAsset(
   } finally {
     if (directory) {
       try {
-        await rm(directory, { recursive: true, force: true });
+        if (scratch) scratch.dispose();
+        else if (options?.onCopyCreated) {
+          if (createdDirectory) removeUnregisteredCopy(directory, createdDirectory, createdLeaf);
+        } else await rm(directory, { recursive: true, force: true });
       } catch {
         /* ignore cleanup failure */
       }

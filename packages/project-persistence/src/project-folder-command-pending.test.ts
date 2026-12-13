@@ -1,6 +1,6 @@
+import { qualifiedTestRoot } from '../../../tooling/qa/qualified-test-root.mjs';
 import { createHash } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
@@ -9,7 +9,7 @@ import { SqlitePendingFolderCommands } from './project-folder-command-pending.js
 
 function fixture() {
   const root = mkdtempSync(
-    join(process.platform === 'win32' ? 'C:\\jgp' : tmpdir(), 'joy-pending-command-'),
+    join(qualifiedTestRoot(), 'joy-pending-command-'),
   );
   return join(root, 'catalog.sqlite');
 }

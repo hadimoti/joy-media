@@ -1,3 +1,4 @@
+import { qualifiedTestRoot } from '../../../tooling/qa/qualified-test-root.mjs';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -81,7 +82,7 @@ it.skipIf(process.platform !== 'win32')(
       })),
     ).toThrow(/not a local fixed NTFS/u);
 
-    const fixtureRoot = 'C:\\jgp';
+    const fixtureRoot = qualifiedTestRoot();
     expect(resolve(realpathSync(fixtureRoot)).toLowerCase()).toBe(
       resolve(fixtureRoot).toLowerCase(),
     );

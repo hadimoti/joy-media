@@ -1433,18 +1433,23 @@ export async function rebuildProjectLibraryIndex(options: {
     a.projectId < b.projectId ? -1 : a.projectId > b.projectId ? 1 : 0,
   );
   const catalog = new SqliteProjectFolderCatalog(canonicalCatalogPath);
+  let installed: ProjectLibraryIndexRecord[];
   try {
     catalog.setProjectsRoot(canonicalProjectsRoot);
-    catalog.replaceLibraryIndex(rebuiltEntries);
+    installed = catalog.replaceLibraryIndex(rebuiltEntries, canonicalProjectsRoot);
   } finally {
     catalog.close();
   }
 
+  const installedIds = new Set(installed.map((entry) => entry.projectId));
+  for (const entry of rebuiltEntries) {
+    if (!installedIds.has(entry.projectId)) skippedFolders.push(basename(entry.folderRoot));
+  }
   return {
     ok: true,
     value: {
-      rebuiltCount: rebuiltEntries.length,
-      entries: rebuiltEntries,
+      rebuiltCount: installed.length,
+      entries: installed,
       ...(quarantinedBackupPath === undefined ? {} : { quarantinedBackupPath }),
       skippedFolders,
     },

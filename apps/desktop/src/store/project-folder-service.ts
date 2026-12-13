@@ -1194,13 +1194,21 @@ export function createProjectFolderControl(client: ProjectFolderWorkerClient) {
       const response = await client.request(request.sourceProjectId, 'duplicate', request);
       return response.ok ? response.value : undefined;
     },
+    async registerSelected(folder: string): Promise<unknown> {
+      const response = await client.request('worker-control', 'folder.register-selected', {
+        folder,
+      });
+      return response.ok ? response.value : { kind: 'error', code: response.code };
+    },
     async create(
       title: string,
       request: Parameters<ProjectHeadPort['commit']>[0],
+      location?: { readonly root: string; readonly parentIdentity: string } | Record<string, never>,
     ): Promise<unknown> {
       const response = await client.request(request.projectId, 'create', {
         title,
         commit: request,
+        ...(location === undefined ? {} : { location }),
       });
       if (!response.ok) return { kind: 'error', code: response.code };
       return response.value;
@@ -1383,6 +1391,18 @@ export function createProjectFolderControl(client: ProjectFolderWorkerClient) {
       return recoveryPublications.size > 0;
     },
     waitForRecoveryPublications,
+    async discardStock(projectId: string, assetId: string): Promise<boolean> {
+      const result = await client.request(projectId, 'media.recovery', {
+        action: 'discard-stock',
+        assetId,
+      });
+      return (
+        result.ok &&
+        object(result.value) &&
+        result.value.kind === 'discarded' &&
+        result.value.cleanupWarning !== true
+      );
+    },
     async inspectImport(projectId: string): Promise<unknown> {
       if (stopped || recoveryClosing || closingProjects.has(projectId))
         return { kind: 'unavailable' };

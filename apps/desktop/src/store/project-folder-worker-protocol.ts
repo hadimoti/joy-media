@@ -5,6 +5,7 @@
  */
 export const PROJECT_FOLDER_OPERATIONS = [
   'create',
+  'folder.register-selected',
   'duplicate',
   'package.prepare',
   'package.verify',
@@ -29,6 +30,7 @@ export const PROJECT_FOLDER_OPERATIONS = [
   'media.import.inspect',
   'media.import-replacement',
   'head.inspect',
+  'joy-code.project-session',
   'head.commit',
   'head.commit-with-undo',
   'command.binding',

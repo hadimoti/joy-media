@@ -102,7 +102,13 @@ beforeAll(() => {
   }
   const runtime = join(releaseDir, 'fence-runtime');
   mkdirSync(runtime);
-  for (const name of ['legacy-migration-fence', 'sqlite-backup']) {
+  for (const name of [
+    'legacy-migration-fence',
+    'sqlite-backup',
+    'joy-code-session-store',
+    'joy-code-session-validation',
+    'external-agent-slot-store',
+  ]) {
     const source = readFileSync(fileURLToPath(new URL(`./${name}.ts`, import.meta.url)), 'utf8');
     writeFileSync(
       join(runtime, `${name}.js`),

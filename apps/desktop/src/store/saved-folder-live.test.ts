@@ -1,6 +1,6 @@
+import { qualifiedTestRoot } from '../../../../tooling/qa/qualified-test-root.mjs';
 import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, realpath, stat, utimes, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import {
@@ -13,7 +13,7 @@ import { createSavedFolderOriginalControl } from './saved-folder-original-servic
 
 it('revokes live preview on a same-size original change while export keeps its verified snapshot', async () => {
   const root = await mkdtemp(
-    join(await realpath(process.platform === 'win32' ? 'C:\\jgp' : tmpdir()), 'joy-live-original-'),
+    join(await realpath(qualifiedTestRoot()), 'joy-live-original-'),
   );
   const projectsRoot = join(root, 'projects'),
     scratch = join(root, 'scratch'),

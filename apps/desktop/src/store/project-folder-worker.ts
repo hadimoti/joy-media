@@ -2,7 +2,7 @@ import { isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { lstat, mkdir, realpath } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import {
   ensureProjectDocumentSchema,
   SqliteProjectDocumentStore,
@@ -11,8 +11,12 @@ import {
 import {
   createFolderProject,
   openProjectFolder,
+  openProjectFolderDiscover,
+  projectDirectoryIdentity,
+  assertCanonicalSubtreeSafe,
   SqliteProjectFolderCatalog,
   SqliteProjectHeadStore,
+  SqliteJoyCodeSessionStore,
   executeSqliteProjectCommand,
   readExactSqliteProjectCommandReceipt,
   validatePreparedTrackColorPlan,
@@ -72,11 +76,21 @@ import {
   SavedFolderOriginals,
   SAVED_ORIGINAL_TOKEN,
 } from './saved-folder-original.js';
+import {
+  recoverStockParts,
+  commitWithStockOriginals,
+  STOCK_FOLDER_ID,
+} from './stock-original-transaction.js';
 import { FolderRecoveryUploads, parseFolderRecoveryRequest } from './project-folder-recovery.js';
 import {
   prepareSelectedFolderPackage,
   createFolderPackagePublication,
 } from './project-folder-package.js';
+import {
+  joyCodeProjectSessionHandlers,
+  joyCodeProjectSessionUnavailable,
+  type JoyCodeProjectSessionAction,
+} from './joy-code-session-ipc.js';
 import { parseFolderDuplicateRequest } from '@joy-media/project-persistence';
 import { duplicateSavedFolder } from './project-folder-duplicate.js';
 import { FolderProxyCache } from './project-folder-proxy.js';
@@ -731,6 +745,7 @@ export function createProjectFolderWorkerRuntime(
         projectId,
         true,
         (database) => {
+          recoverStockParts(opened.value, config.catalogPath);
           ensureProjectDocumentSchema(database);
           return new SqliteProjectHeadStore({ database });
         },
@@ -809,6 +824,23 @@ export function createProjectFolderWorkerRuntime(
       return captured.value;
   };
 
+  const commitHead = async (
+    session: FolderSession,
+    commit: ProjectHeadCommitRequest,
+    undo: boolean,
+  ) => {
+    const result = commitWithStockOriginals(
+      session.handle,
+      session.heads!,
+      commit,
+      undo,
+      recovery.stock,
+      config.catalogPath,
+    );
+    for (const id of Object.keys(commit.bundle.visual.assets))
+      if (STOCK_FOLDER_ID.test(id)) await recovery.discardStock(commit.projectId, id);
+    return result;
+  };
   const commitRequest = (request: ProjectFolderWorkerRequest): ProjectHeadCommitRequest => {
     const value = request.payload;
     if (
@@ -1524,6 +1556,18 @@ export function createProjectFolderWorkerRuntime(
         });
       },
       'media.recovery': (request) => {
+        const input = request.payload as { action?: unknown; assetId?: unknown } | null;
+        if (
+          input?.action === 'discard-stock' &&
+          typeof input.assetId === 'string' &&
+          STOCK_FOLDER_ID.test(input.assetId)
+        ) {
+          return recovery
+            .discardStock(request.projectId, input.assetId)
+            .then((clean) =>
+              clean ? { kind: 'discarded' } : { kind: 'unavailable', cleanupWarning: true },
+            );
+        }
         const payload = parseFolderRecoveryRequest(request.payload);
         if (payload === undefined)
           throw new InvalidProjectHeadInputError('Invalid folder recovery request');
@@ -1557,6 +1601,27 @@ export function createProjectFolderWorkerRuntime(
           importFolderReplacement(session.handle, database, replacement),
         );
       },
+      'joy-code.project-session': (request) => {
+        const input = request.payload as {
+          action?: unknown;
+          request?: { projectId?: unknown };
+        } | null;
+        if (
+          typeof input?.action !== 'string' ||
+          !Object.hasOwn(joyCodeProjectSessionHandlers, input.action) ||
+          input.request?.projectId !== request.projectId
+        )
+          throw new ProjectFolderServiceError('invalid-input');
+        const action = input.action as JoyCodeProjectSessionAction;
+        return inSession(request, true, (_session, database) => {
+          const state = readSavedProjectLifecycleFromDatabase(database, request.projectId);
+          if (state.kind !== 'found') return joyCodeProjectSessionUnavailable();
+          return joyCodeProjectSessionHandlers[action](
+            new SqliteJoyCodeSessionStore(database),
+            input.request,
+          );
+        });
+      },
       'head.inspect': (request) =>
         inSession(request, false, (_session, database) => {
           const state = readSavedProjectLifecycleFromDatabase(database, request.projectId);
@@ -1566,11 +1631,11 @@ export function createProjectFolderWorkerRuntime(
         }),
       'head.commit': (request) => {
         const commit = commitRequest(request);
-        return inSession(request, true, (session) => session.heads!.commit(commit));
+        return inSession(request, true, (session) => commitHead(session, commit, false));
       },
       'head.commit-with-undo': (request) => {
         const commit = commitRequest(request);
-        return inSession(request, true, (session) => session.heads!.commitWithUndo(commit));
+        return inSession(request, true, (session) => commitHead(session, commit, true));
       },
       // Only the trusted parent can use this private bridge. A caller must retain
       // this fence alongside the request; replacing it is not an exact retry.
@@ -1757,13 +1822,90 @@ export function createProjectFolderWorkerRuntime(
           duplicate,
         );
       },
+      'folder.register-selected': async (request) => {
+        const payload = request.payload as { folder?: unknown } | null;
+        if (
+          request.projectId !== 'worker-control' ||
+          typeof payload?.folder !== 'string' ||
+          !isAbsolute(payload.folder) ||
+          Object.keys(payload).length !== 1
+        )
+          throw new InvalidProjectHeadInputError('Invalid selected project folder');
+        const selectedRoot = resolve(payload.folder);
+        const ownedSession = [...sessions.values()].find(
+          ({ handle }) => handle.mode === 'write' && handle.root === selectedRoot,
+        );
+        if (ownedSession !== undefined) {
+          const { handle } = ownedSession;
+          const { projectId } = handle;
+          const validateOwnedSelection = async () => {
+            if (shuttingDown || sessions.get(projectId) !== ownedSession)
+              return { kind: 'error', code: 'busy' };
+            const tree = assertCanonicalSubtreeSafe(selectedRoot);
+            if (!tree.ok) return { kind: 'error', code: tree.code };
+            const checked = await withProjectFolderOperation(handle, projectId, false, (db) => {
+              const known = catalog.projectDisposition(projectId);
+              if (
+                known.kind !== 'bound' ||
+                known.record.root !== selectedRoot ||
+                known.record.binding === undefined
+              )
+                return { kind: 'error', code: 'changed' };
+              const captured = captureProjectFolderBinding(handle);
+              if (!captured.ok) return { kind: 'error', code: captured.code };
+              if (!sameProjectFolderBinding(known.record.binding, captured.value))
+                return { kind: 'error', code: 'changed' };
+              const lifecycle = readSavedProjectLifecycleFromDatabase(db, projectId);
+              return lifecycle.kind === 'found' && lifecycle.state === 'active'
+                ? { kind: 'opened', projectId }
+                : { kind: 'error', code: 'unavailable' };
+            });
+            return checked.ok ? checked.value : { kind: 'error', code: checked.code };
+          };
+          // The picker normally arrives on the worker-control queue. Reuse an
+          // open writer only in its project queue, alongside saves and closes.
+          return projectId === request.projectId
+            ? validateOwnedSelection()
+            : enqueue(projectId, validateOwnedSelection);
+        }
+        const opened = await openProjectFolderDiscover(payload.folder, 'read-only');
+        if (!opened.ok) return { kind: 'error', code: opened.code };
+        try {
+          const handle = opened.value;
+          const { projectId, root } = handle;
+          const tree = assertCanonicalSubtreeSafe(root);
+          if (!tree.ok) return { kind: 'error', code: tree.code };
+          const lifecycle = await withProjectFolderOperation(handle, projectId, false, (db) =>
+            readSavedProjectLifecycleFromDatabase(db, projectId),
+          );
+          if (!lifecycle.ok) return { kind: 'error', code: lifecycle.code };
+          if (lifecycle.value.kind !== 'found' || lifecycle.value.state !== 'active')
+            return { kind: 'error', code: 'unavailable' };
+          const binding = captureProjectFolderBinding(handle);
+          if (!binding.ok) return { kind: 'error', code: binding.code };
+          const known = catalog.projectDisposition(projectId);
+          if (
+            known.kind === 'bound' &&
+            known.record.root === root &&
+            known.record.binding !== undefined &&
+            sameProjectFolderBinding(known.record.binding, binding.value)
+          )
+            return { kind: 'opened', projectId };
+          const registration = catalog.register({ projectId, root, binding: binding.value });
+          return registration.kind === 'conflict'
+            ? { kind: 'error', code: 'conflict' }
+            : { kind: 'opened', projectId };
+        } finally {
+          await opened.value.close();
+        }
+      },
       create: async (request) => {
         const payload = request.payload;
         if (typeof payload !== 'object' || payload === null || Array.isArray(payload))
           throw new Error('Invalid create request');
         const value = payload as Record<string, unknown>;
         if (
-          Object.keys(value).length !== 2 ||
+          Object.keys(value).length !== (Object.hasOwn(value, 'location') ? 3 : 2) ||
           !Object.hasOwn(value, 'title') ||
           !Object.hasOwn(value, 'commit') ||
           typeof value.title !== 'string' ||
@@ -1786,20 +1928,53 @@ export function createProjectFolderWorkerRuntime(
           commit.bundle.lookInstances.id !== request.projectId
         )
           throw new InvalidProjectHeadInputError('Invalid project binding');
-        const root = resolve(config.projectsRoot);
+        let projectsRoot = config.projectsRoot;
+        let parentIdentity: string | undefined;
+        if (Object.hasOwn(value, 'location')) {
+          const location = value.location as { root?: unknown; parentIdentity?: unknown } | null;
+          if (typeof location !== 'object' || location === null || Array.isArray(location))
+            throw new InvalidProjectHeadInputError('Invalid selected project location');
+          const intent = catalog.readCreateIntent(request.projectId);
+          if (Object.keys(location).length === 0) {
+            if (intent === undefined) return { kind: 'location-unavailable' };
+            // Only a durable intent for a location-authorized request can recover a pin.
+            if (intent.parentIdentity === undefined) throw new ProjectFolderServiceError('changed');
+            projectsRoot = dirname(intent.root);
+            parentIdentity = intent.parentIdentity;
+          } else {
+            if (
+              Object.keys(location).length !== 2 ||
+              typeof location.root !== 'string' ||
+              !isAbsolute(location.root) ||
+              typeof location.parentIdentity !== 'string' ||
+              !/^\d+:\d+:\d+$/u.test(location.parentIdentity)
+            )
+              throw new InvalidProjectHeadInputError('Invalid selected project location');
+            projectsRoot = resolve(location.root);
+            parentIdentity = location.parentIdentity;
+          }
+          if (projectDirectoryIdentity(projectsRoot) !== parentIdentity) {
+            if (intent === undefined) return { kind: 'location-unavailable' };
+            throw new ProjectFolderServiceError('changed');
+          }
+        }
+        const root = resolve(projectsRoot);
         if ((await realpath(dirname(root))) !== dirname(root))
           throw new ProjectFolderServiceError('unsafe-path');
-        try {
-          await mkdir(root);
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        if (!Object.hasOwn(value, 'location')) {
+          try {
+            await mkdir(root);
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+          }
         }
         const rootInfo = await lstat(root);
         if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink() || (await realpath(root)) !== root)
           throw new ProjectFolderServiceError('unsafe-path');
         const result = await createFolderProject({
           catalogPath: config.catalogPath,
-          projectsRoot: config.projectsRoot,
+          projectsRoot,
+          ...(parentIdentity === undefined ? {} : { parentIdentity }),
           title: value.title,
           commit,
         });
@@ -1834,7 +2009,7 @@ export function createProjectFolderWorkerRuntime(
           sessions.delete(request.projectId);
         }
         const res = await softTrashProjectFolder({
-          projectsRoot: config.projectsRoot,
+          projectsRoot: dirname(disposition.record.root),
           projectFolder: disposition.record.root,
           catalogPath: config.catalogPath,
           ...(typeof payload.reason === 'string' ? { reason: payload.reason } : {}),
@@ -1855,8 +2030,9 @@ export function createProjectFolderWorkerRuntime(
         ) {
           throw new InvalidProjectHeadInputError('Invalid trash restore request');
         }
+        const trash = catalog.getTrash(payload.trashId);
         const res = await restoreTrashedProjectFolder({
-          projectsRoot: config.projectsRoot,
+          projectsRoot: trash === undefined ? config.projectsRoot : dirname(trash.originalRoot),
           trashId: payload.trashId,
           catalogPath: config.catalogPath,
           ...(request.projectId !== 'worker-control'
@@ -1881,9 +2057,12 @@ export function createProjectFolderWorkerRuntime(
         ) {
           throw new InvalidProjectHeadInputError('Invalid permanent delete request');
         }
+        const trash = catalog.getTrash(payload.trashId);
+        const projectsRoot =
+          trash === undefined ? config.projectsRoot : dirname(trash.originalRoot);
         const res = permanentlyDeleteTrashedProjectFolder({
-          projectsRoot: config.projectsRoot,
-          targetPath: join(resolve(config.projectsRoot), '.joy-trash', payload.trashId),
+          projectsRoot,
+          targetPath: join(resolve(projectsRoot), '.joy-trash', payload.trashId),
           trashId: payload.trashId,
           catalogPath: config.catalogPath,
           ...(typeof payload.expectedProjectId === 'string'

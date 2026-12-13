@@ -59,6 +59,13 @@ export type JoyCodeSessionJobState =
   | 'timed-out';
 
 export type JoyCodeSessionConversationPart =
+  | {
+      readonly kind: 'edit-receipt';
+      readonly version: 1;
+      readonly changes: readonly (
+        'timeline' | 'text' | 'caption' | 'transition' | 'motion' | 'scene'
+      )[];
+    }
   | { readonly kind: 'text'; readonly text: string }
   | { readonly kind: 'image' | 'video'; readonly jobId: string; readonly label?: string }
   | {
@@ -455,6 +462,17 @@ function isJoyCodeSessionMessage(value: unknown): value is JoyCodeSessionMessage
 function isJoyCodeSessionConversationPart(value: unknown): value is JoyCodeSessionConversationPart {
   if (!isRecord(value)) return false;
   switch (value.kind) {
+    case 'edit-receipt':
+      return (
+        hasExactKeys(value, ['kind', 'version', 'changes']) &&
+        value.version === 1 &&
+        Array.isArray(value.changes) &&
+        value.changes.length > 0 &&
+        value.changes.length <= 16 &&
+        value.changes.every((kind) =>
+          ['timeline', 'text', 'caption', 'transition', 'motion', 'scene'].includes(kind),
+        )
+      );
     case 'text':
       return (
         hasExactKeys(value, ['kind', 'text']) &&

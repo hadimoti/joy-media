@@ -15,7 +15,7 @@ import type { JsonSchema } from './types.js';
 export const JOY_MCP_SUPPORTED_PROTOCOL_VERSIONS = ['2024-11-05', '2025-03-26'] as const;
 export type JoyMcpProtocolVersion = (typeof JOY_MCP_SUPPORTED_PROTOCOL_VERSIONS)[number];
 export const JOY_MCP_DEFAULT_PROTOCOL_VERSION: JoyMcpProtocolVersion = '2025-03-26';
-export const JOY_MCP_HOST_VERSION = '1.1.4' as const;
+export const JOY_MCP_HOST_VERSION = '1.1.5' as const;
 export const JOY_MCP_MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
 
 export const JOY_MCP_ERROR_CODES = {

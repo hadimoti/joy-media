@@ -1,6 +1,24 @@
+import { qualifiedTestRoot } from '../../../../tooling/qa/qualified-test-root.mjs';
 import { createHash } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createEmptyEditorProject, emptyLookInstancesDocument } from '@joy-media/project-schema';
+import {
+  createFolderProject,
+  SqliteProjectFolderCatalog,
+} from '@joy-media/project-persistence/desktop';
+import { createProjectFolderWorkerRuntime } from '../store/project-folder-worker.js';
 import type { BigIntStats } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile, type FileHandle } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  unlink,
+  rm,
+  writeFile,
+  type FileHandle,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -323,6 +341,311 @@ describe.skipIf(process.platform !== 'win32')('dropped media import', () => {
     return { projectId: 'native', expectedRevision: revision, request };
   }
 
+  it('reserves and discards without touching saved folder bytes, then publishes only an approved ticket', async () => {
+    const base = await mkdtemp(path.join(tmpdir(), 'stock-folder-'));
+    const root = path.join(base, 'library');
+    const projectsRoot = path.join(base, 'projects');
+    const catalogPath = path.join(base, 'profile.sqlite3');
+    const projectId = 'stock-approval';
+    const bytes = Buffer.from('stock-approval-test-media');
+    const otherBytes = Buffer.alloc(bytes.length, 0x71);
+    const otherHash = createHash('sha256').update(otherBytes).digest('hex');
+    const otherId = 'joylib-' + otherHash;
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    const id = 'joylib-' + sha256;
+    const source = path.join(root, 'video', id);
+    try {
+      await mkdir(path.dirname(source), { recursive: true });
+      await mkdir(projectsRoot);
+      await writeFile(path.join(root, 'video', otherId), otherBytes);
+      await writeFile(source, bytes);
+      await writeFile(
+        path.join(root, 'catalog.json'),
+        JSON.stringify({
+          assets: [
+            {
+              id,
+              kind: 'video',
+              sha256,
+              bytes: bytes.length,
+              displayName: 'stock.mp4',
+              descriptor: { mimeType: 'video/mp4' },
+            },
+            {
+              id: otherId,
+              kind: 'video',
+              sha256: otherHash,
+              bytes: otherBytes.length,
+              displayName: 'stock.mp4',
+              descriptor: { mimeType: 'video/mp4' },
+            },
+          ],
+        }),
+      );
+      const empty = createEmptyEditorProject({
+        projectId,
+        title: 'Stock',
+        now: '2026-12-01T00:00:00Z',
+        width: 320,
+        height: 180,
+        fps: 30,
+      });
+      const created = await createFolderProject({
+        catalogPath,
+        projectsRoot,
+        title: 'Stock',
+        commit: {
+          projectId,
+          requestKey: 'create',
+          expectedRevision: null,
+          policyDigest: 'policy',
+          operationDigest: 'operation',
+          bundle: {
+            timeline: empty.timeline,
+            visual: empty.visual,
+            lookInstances: emptyLookInstancesDocument(projectId),
+          },
+        },
+      });
+      if (!created.ok) throw new Error(created.message);
+      const catalog = new SqliteProjectFolderCatalog(catalogPath, { readOnly: true });
+      const folder = catalog.list()[0]!.root;
+      catalog.close();
+      const original = path.join(folder, 'assets', sha256 + '.bin');
+      const witnesses = createAssetLibraryCatalogWitnesses(() => [root]);
+      const binding = witnesses.resolve(
+        await witnesses.finishRead(await witnesses.beginRead(root)),
+      )!;
+      const service = createDroppedMediaImportService({
+        fileRegistry: createFileRegistry(),
+        originals: makeHarness().originals,
+        assets: {
+          get: () => undefined,
+          register: () => {
+            throw new Error('Unexpected shared registration');
+          },
+          remove: () => {
+            throw new Error('Unexpected delete');
+          },
+        },
+      });
+      const scratch = path.join(base, 'scratch');
+      await mkdir(scratch);
+      const runtime = createProjectFolderWorkerRuntime({
+        catalogPath,
+        projectsRoot,
+        previewScratchRoot: scratch,
+      });
+      let sequence = 0;
+      const request = async (payload: FolderRecoveryRequest) => {
+        const reply = await runtime.dispatch({
+          version: 1,
+          projectId,
+          operation: 'media.recovery',
+          requestId: 'stock-' + ++sequence,
+          payload,
+        });
+        if (!reply?.ok) throw new Error('Native request failed');
+        const result = reply.value as { kind: string; value?: unknown };
+        return result.value ?? result;
+      };
+      const target = { projectId, request, expectedRevision: created.value.revision };
+      try {
+        const discard = async () => {
+          const ticket = await service.prepareLibraryFolderSource(binding, id, projectId);
+          service.revokeTickets([ticket.id]);
+          expect(await service.importTicket(ticket.id, {}, target)).toMatchObject({ ok: false });
+          expect(await readFile(source)).toEqual(bytes);
+        };
+        await discard();
+        const hashes = new Map<string, string>();
+        const reserve = async (libraryId = id) => {
+          const stock = await service.prepareLibraryFolderSource(
+            binding,
+            libraryId,
+            projectId,
+            true,
+          );
+          hashes.set(stock.folderAssetId!, libraryId.slice(7));
+          expect(stock.expiresAt).toBeGreaterThan(Date.now());
+          expect(await service.importTicket(stock.id, {}, target)).toMatchObject({ ok: true });
+          return stock.folderAssetId!;
+        };
+        const assetId = await reserve();
+        const save = async (ids: string[], expectedRevision = created.value.revision) =>
+          runtime.dispatch({
+            version: 1,
+            projectId,
+            operation: 'head.commit',
+            requestId: 'save-' + ++sequence,
+            payload: {
+              projectId,
+              requestKey: 'save-' + sequence,
+              expectedRevision,
+              policyDigest: 'policy',
+              operationDigest: 'stock',
+              bundle: {
+                timeline: empty.timeline,
+                lookInstances: emptyLookInstancesDocument(projectId),
+                visual: {
+                  ...empty.visual,
+                  assets: Object.fromEntries(
+                    ids.map((key) => [
+                      key,
+                      {
+                        id: key,
+                        projectId,
+                        sha256: hashes.get(key)!,
+                        bytes: bytes.length,
+                        kind: 'video',
+                        displayName: 'stock.mp4',
+                        descriptor: { mimeType: 'video/mp4' },
+                        createdAt: 0,
+                        cloudBacked: false,
+                      },
+                    ]),
+                  ),
+                },
+              },
+            },
+          });
+        await expect(readFile(original)).rejects.toMatchObject({ code: 'ENOENT' });
+        await save([assetId], 'stale');
+        await expect(readFile(original)).rejects.toMatchObject({ code: 'ENOENT' });
+        const second = await reserve();
+        const cancel = async (key: string) =>
+          runtime.dispatch({
+            version: 1,
+            projectId,
+            operation: 'media.recovery',
+            requestId: 'cancel-' + ++sequence,
+            payload: { action: 'discard-stock', assetId: key },
+          });
+        await cancel(second);
+        expect(await save([assetId, second])).toMatchObject({ ok: false });
+        await expect(readFile(original)).rejects.toMatchObject({ code: 'ENOENT' });
+        await cancel(assetId);
+        await expect(readFile(original)).rejects.toMatchObject({ code: 'ENOENT' });
+        const close = () =>
+          runtime.dispatch({
+            version: 1,
+            projectId,
+            operation: 'close',
+            requestId: 'close-' + ++sequence,
+            payload: {},
+          });
+        const held = await reserve();
+        const dirs = await readdir(scratch);
+        expect(dirs).toHaveLength(1);
+        const dir = path.join(scratch, dirs[0]!);
+        const staged = path.join(dir, 'original.bin');
+        const foreign = path.join(dir, 'unrelated.bin');
+        await writeFile(foreign, 'unowned');
+        const withScratchLock = async (staged: string, whileLocked: () => Promise<void>) => {
+          const lock = spawn(
+            'powershell.exe',
+            [
+              '-NoProfile',
+              '-NonInteractive',
+              '-Command',
+              `
+            $ErrorActionPreference='Stop'
+            $file=[IO.File]::Open($env:JOY_QA_STOCK_LOCK,'Open','Read','Read')
+            try{[Console]::WriteLine('held');[Console]::ReadLine()|Out-Null}finally{$file.Dispose()}
+          `,
+            ],
+            { env: { ...process.env, JOY_QA_STOCK_LOCK: staged }, windowsHide: true },
+          );
+          const exited = once(lock, 'exit');
+          try {
+            const ready = await Promise.race([
+              once(lock.stdout, 'data').then(([data]) => String(data).trim()),
+              exited.then(() => 'exited'),
+            ]);
+            expect(ready).toBe('held');
+            await whileLocked();
+          } finally {
+            lock.stdin.end('\n');
+            await exited;
+          }
+        };
+        if (process.platform === 'win32') {
+          await withScratchLock(staged, async () => {
+            expect(await cancel(held)).toMatchObject({
+              ok: true,
+              value: { kind: 'unavailable', cleanupWarning: true },
+            });
+            expect(await save([held])).toMatchObject({ ok: false });
+            expect(await close()).toMatchObject({ ok: false });
+            expect(await readFile(staged)).toEqual(bytes);
+          });
+        }
+        // Removing the owned file still leaves an unrelated directory entry.
+        // Do not delete it or lose the retry handle for the now-empty upload.
+        expect(await cancel(held)).toMatchObject({
+          ok: true,
+          value: { kind: 'unavailable', cleanupWarning: true },
+        });
+        expect(await readFile(foreign, 'utf8')).toBe('unowned');
+        await expect(readFile(staged)).rejects.toMatchObject({ code: 'ENOENT' });
+        await unlink(foreign);
+        expect(await close()).toMatchObject({ ok: true });
+        expect(await readdir(scratch)).toEqual([]);
+        expect(await cancel(held)).toMatchObject({ ok: true, value: { kind: 'discarded' } });
+        await expect(readFile(original)).rejects.toMatchObject({ code: 'ENOENT' });
+        expect(await readFile(source)).toEqual(bytes);
+        const first = await reserve();
+        const conflict = await reserve(otherId);
+        const existing = path.join(folder, 'assets', otherHash + '.bin');
+        await writeFile(existing, bytes);
+        expect(await save([first, conflict])).toMatchObject({ ok: false });
+        await expect(readFile(original)).rejects.toMatchObject({ code: 'ENOENT' });
+        expect(await readFile(existing)).toEqual(bytes);
+        await cancel(conflict);
+        const beforeLast = await readdir(scratch);
+        const last = await reserve();
+        const lastDir = (await readdir(scratch)).find((entry) => !beforeLast.includes(entry))!;
+        const lastFile = path.join(scratch, lastDir, 'original.bin');
+        const commit = async () => {
+          const saved = await save([first, last]);
+          expect(saved).toMatchObject({
+            ok: true,
+            value: { kind: 'bound', value: { projectId, resultingRevision: expect.any(String) } },
+          });
+          expect(await readFile(original)).toEqual(bytes);
+        };
+        if (process.platform === 'win32') {
+          await withScratchLock(lastFile, async () => {
+            await commit();
+            expect(await cancel(last)).toMatchObject({
+              ok: true,
+              value: { kind: 'unavailable', cleanupWarning: true },
+            });
+            expect(await readFile(lastFile)).toEqual(bytes);
+            expect(await readFile(original)).toEqual(bytes);
+          });
+        } else await commit();
+        expect(await cancel(last)).toMatchObject({ ok: true, value: { kind: 'discarded' } });
+        expect(await readdir(scratch)).toEqual([]);
+        await cancel(first);
+        expect(await readFile(original)).toEqual(bytes);
+        expect(await readFile(source)).toEqual(bytes);
+        await discard();
+        expect(await readFile(original)).toEqual(bytes);
+      } finally {
+        await runtime.dispatch({
+          version: 1,
+          projectId: 'worker-control',
+          operation: 'shutdown',
+          requestId: 'shutdown',
+          payload: {},
+        });
+      }
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  }, 20000);
+
   it('streams a witnessed large catalog original only into its bound project folder', async () => {
     const base = await mkdtemp(path.join(tmpdir(), 'joy-library-stream-'));
     const root = path.join(base, 'library');
@@ -357,6 +680,7 @@ describe.skipIf(process.platform !== 'win32')('dropped media import', () => {
       const ticket = await harness.service.prepareLibraryFolderSource(binding, id, 'native');
 
       expect(JSON.stringify(ticket)).not.toContain(root);
+      expect(ticket.folderAssetId).toMatch(/^folder-import-[a-f0-9]{32}$/u);
       expect(() => harness.ticketRegistry.resolvePath(ticket)).toThrow();
       expect(await harness.service.importTicket(ticket.id)).toMatchObject({ ok: false });
       expect(
@@ -372,7 +696,13 @@ describe.skipIf(process.platform !== 'win32')('dropped media import', () => {
         await harness.service.importTicket(ticket.id, { durationUs: 1_000 }, target),
       ).toMatchObject({
         ok: true,
-        data: { kind: 'video', sha256, bytes: bytes.length, folderRevision: 'r1' },
+        data: {
+          id: ticket.folderAssetId,
+          kind: 'video',
+          sha256,
+          bytes: bytes.length,
+          folderRevision: 'r1',
+        },
       });
       expect(target.request.mock.calls.at(-1)?.[0].action).toBe('finish');
       expect(harness.originals.beginOriginalUpload).not.toHaveBeenCalled();
@@ -1094,7 +1424,7 @@ describe.skipIf(process.platform !== 'win32')('dropped media import', () => {
   it('retains a row reused unchanged by another library writer after the add lock is released', async () => {
     // This creates only synthetic fixture data in a uniquely named local directory.
     const fixture = await mkdtemp(
-      path.join(process.platform === 'win32' ? 'C:\\jgp' : tmpdir(), 'joy-port04-synthetic-'),
+      path.join(qualifiedTestRoot(), 'joy-port04-synthetic-'),
     );
     const directory = path.join(fixture, 'library');
     const original = path.join(fixture, 'original.mp4');
