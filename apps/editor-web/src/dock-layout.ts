@@ -80,7 +80,7 @@ export const DOCK_PANEL_MINIMUM_HEIGHT = 72;
 // Include the Timeline's side padding, scrollbar and a visible portion of the lanes.
 export const DOCK_TIMELINE_MINIMUM_WIDTH = TIMELINE_TRACK_GUTTER_MIN_PX + 40;
 
-export function dockPanelMinimumWidth(id: PanelId): number {
+export function dockPanelMinimumWidth(id: string): number {
   return id === 'timeline' ? DOCK_TIMELINE_MINIMUM_WIDTH : DOCK_PANEL_MINIMUM_WIDTH;
 }
 
@@ -209,7 +209,7 @@ export function normalizeDockLayoutConstraints(layout: unknown): unknown {
 
     panels[id] = {
       ...panel,
-      minimumWidth: dockPanelMinimumWidth(id as PanelId),
+      minimumWidth: dockPanelMinimumWidth(id),
       minimumHeight: DOCK_PANEL_MINIMUM_HEIGHT,
     };
     changed = true;

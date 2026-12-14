@@ -177,7 +177,7 @@ describe('dock layout constraints', () => {
       maximumWidth: 500,
     });
     expect(migrated.panels.futurePanel).toBe(savedLayout.panels.futurePanel);
-    expect(migrated.panels.timeline.minimumWidth).toBe(DOCK_TIMELINE_MINIMUM_WIDTH);
+    expect(migrated.panels.timeline?.minimumWidth).toBe(DOCK_TIMELINE_MINIMUM_WIDTH);
     expect(savedLayout.panels.timeline.minimumWidth).toBe(64);
     expect(savedLayout.panels.media.minimumWidth).toBe(100);
     expect(savedLayout.panels.media.minimumHeight).toBe(100);
