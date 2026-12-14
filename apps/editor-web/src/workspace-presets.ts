@@ -329,7 +329,7 @@ export function matchesSerializedLegacyFactory(
   preset: WorkspacePresetId,
   mode: EditorViewMode,
 ): boolean {
-  const expected = dockLayoutForReuse(migrateDockLayout(seed));
+  const expected = dockLayoutForReuse(migrateDockLayout(seed, true));
   if (
     !jsonObject(saved) ||
     !jsonObject(expected) ||
@@ -482,7 +482,7 @@ export function planWorkspaceLayout(
     const backupKey = `${key}.pre-ui01`;
     const previousBackup = storage.getItem(backupKey);
     if (previousBackup !== null && previousBackup !== saved)
-      return { key, layout: migrateDockLayout(parsed), restored: true };
+      return { key, layout: migrateDockLayout(parsed, true), restored: true };
     if (previousBackup === null) storage.setItem(backupKey, saved);
     const replacement = firstRunWorkspaceLayout(preset, mode);
     return {
@@ -491,5 +491,7 @@ export function planWorkspaceLayout(
       restored: true,
     };
   }
-  return { key, layout: migrateDockLayout(parsed), restored: true };
+  // Keep the saved geometry for classification and recovery. The editor
+  // applies current constraints only when it loads the layout into Dockview.
+  return { key, layout: migrateDockLayout(parsed, true), restored: true };
 }

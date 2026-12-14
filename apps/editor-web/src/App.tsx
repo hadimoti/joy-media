@@ -726,6 +726,7 @@ import {
   type EditorViewMode,
   migrateLegacyDockLayout,
   nextVisibleDockPanel,
+  normalizeDockLayoutConstraints,
   saveViewMode,
 } from './dock-layout.js';
 import {
@@ -8019,7 +8020,7 @@ function EditorWorkspace({
       try {
         let restoredSavedLayout = plan.restored;
         try {
-          const destination = dockLayoutForReuse(plan.layout);
+          const destination = dockLayoutForReuse(normalizeDockLayoutConstraints(plan.layout));
           if (destination === undefined) throw new Error('Invalid saved dock layout');
           api.fromJSON(destination as never, { reuseExistingPanels: true });
         } catch (error) {

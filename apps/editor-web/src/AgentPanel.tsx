@@ -7163,10 +7163,9 @@ export function AgentPanel({
     if (messages !== null) messages.scrollTop = messages.scrollHeight;
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (conversation.messages.length === 0 && lastRun === undefined && !hasDecisionCards) return;
-    const scroll = window.requestAnimationFrame(scrollMessagesToEnd);
-    return () => window.cancelAnimationFrame(scroll);
+    scrollMessagesToEnd();
   }, [scrollMessagesToEnd, conversation.messages, composerCapability, lastRun, hasDecisionCards]);
 
   const recoverNativeSessions = async () => {
