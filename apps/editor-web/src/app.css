@@ -17409,6 +17409,24 @@ body:has(.joy-code-composer[data-agent-processing='true'])
 .toast-close:hover {
   color: var(--joy-text);
 }
+
+@media (max-width: 80rem) {
+  main[data-shell-direction] > .toast-container {
+    /* Reserve space below the dock so notifications cannot cover its controls. */
+    position: static;
+    flex: 0 0 auto;
+    box-sizing: border-box;
+    max-height: min(8rem, 24vh);
+    overflow-y: auto;
+    padding: var(--space-1) var(--space-2);
+    pointer-events: auto;
+  }
+
+  main[data-shell-direction] > .toast-container .toast {
+    max-width: none;
+  }
+}
+
 @keyframes toast-in {
   from {
     opacity: 0;

@@ -171,6 +171,34 @@ test.describe('JOY Living Looks', () => {
     expect(metrics.viewportClientHeight).toBeGreaterThan(0);
     expect(metrics.viewportScrollHeight).toBeGreaterThanOrEqual(metrics.viewportClientHeight);
     expect(metrics.messagesDisplay).not.toBe('none');
+
+    if (await page.evaluate(() => matchMedia('(max-width: 80rem)').matches)) {
+      await test.step('keep dismissible notices below the compact workspace', async () => {
+        await page.locator('.timeline-clip[data-clip-id]').first().click();
+        await page
+          .locator('.app-header')
+          .getByRole('button', { name: 'Edit', exact: true })
+          .click();
+        await page.getByRole('menuitem', { name: /^Copy\b/u }).click();
+
+        const notice = page.locator('.toast').filter({ hasText: 'Copied 1 clip.' });
+        await expect(notice).toBeVisible();
+        const workspace = page.locator('main > div:has(> .workspace)');
+        const [noticeBox, workspaceBox] = await Promise.all([
+          notice.boundingBox(),
+          workspace.boundingBox(),
+        ]);
+        if (!noticeBox || !workspaceBox)
+          throw new Error('Expected the editor and its Copy notification to be visible.');
+        expect(noticeBox.y).toBeGreaterThanOrEqual(workspaceBox.y + workspaceBox.height);
+
+        const dismiss = notice.getByRole('button', { name: 'Dismiss' });
+        await dismiss.focus();
+        await expect(dismiss).toBeFocused();
+        await dismiss.press('Enter');
+        await expect(notice).toHaveCount(0);
+      });
+    }
   });
 
   test('matches the Edit composer while keeping Looks controls reachable without overflow', async ({
