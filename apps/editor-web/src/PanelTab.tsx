@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { IDockviewPanelHeaderProps } from 'dockview';
 import { panelLabel, panelTabIconUrl, panelTabSvgIcon } from './panel-tab-icons.js';
 import { useAgentPanelPresence } from './agent-presence.js';
@@ -13,6 +13,32 @@ export const LABELLED_TAB_STRIP_WIDTH = 480;
 export const TAB_LABEL_HYSTERESIS_PX = 24;
 const TAB_HEADER_ACTION_SLOTS =
   '.dv-pre-actions-container, .dv-left-actions-container, .dv-right-actions-container';
+
+function moveTabFocus(event: KeyboardEvent<HTMLButtonElement>): void {
+  const key = event.key;
+  if (key !== 'ArrowLeft' && key !== 'ArrowRight' && key !== 'Home' && key !== 'End') return;
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const list = event.currentTarget.closest('.dv-tabs-container');
+  if (!list) return;
+  const tabs = Array.from(list.querySelectorAll<HTMLButtonElement>('.panel-tab-activate')).filter(
+    (tab) => tab.getClientRects().length > 0,
+  );
+  const current = tabs.indexOf(event.currentTarget);
+  if (current < 0) return;
+  const rtl = getComputedStyle(list).direction === 'rtl';
+  const step = (key === 'ArrowRight' ? 1 : -1) * (rtl ? -1 : 1);
+  const next =
+    key === 'Home'
+      ? tabs[0]
+      : key === 'End'
+        ? tabs.at(-1)
+        : tabs[(current + step + tabs.length) % tabs.length];
+  if (!next) return;
+  event.preventDefault();
+  event.stopPropagation();
+  next.focus();
+  next.click();
+}
 
 /** Does a tab strip of this width have room for a name on every tab? */
 export function stripHasRoomForLabels(widthPx: number, alreadyLabelled = false): boolean {
@@ -57,6 +83,30 @@ export function PanelTab({ api }: IDockviewPanelHeaderProps) {
   const presence = useAgentPanelPresence(api.id as PanelId);
   const tabRef = useRef<HTMLDivElement>(null);
   const [namesItsTab, setNamesItsTab] = useState(false);
+  const [selected, setSelected] = useState(() => api.group?.activePanel?.id === api.id);
+
+  useEffect(() => {
+    let disposeActive: (() => void) | undefined;
+    const attach = (): boolean => {
+      const tab = tabRef.current?.closest<HTMLElement>('.dv-tab');
+      const list = tab?.closest('.dv-tabs-container');
+      if (!tab || !list) return false;
+      tab.tabIndex = -1;
+      list.setAttribute('role', 'tablist');
+      const readSelected = (): void => setSelected(api.group.activePanel?.id === api.id);
+      disposeActive?.();
+      const active = api.group.api.onDidActivePanelChange(readSelected);
+      disposeActive = () => active.dispose();
+      readSelected();
+      return true;
+    };
+    if (!attach()) return;
+    const group = api.onDidGroupChange(attach);
+    return () => {
+      disposeActive?.();
+      group.dispose();
+    };
+  }, [api]);
 
   useEffect(() => {
     const header = tabRef.current?.closest<HTMLElement>('.dv-tabs-and-actions-container');
@@ -86,29 +136,42 @@ export function PanelTab({ api }: IDockviewPanelHeaderProps) {
       data-agent-active={presence.active ? 'true' : undefined}
       data-agent-phase={presence.active ? presence.phase : undefined}
     >
-      {api.id === 'agent' && (
-        <span className="joy-code-processing-slot" aria-hidden="true">
-          <JoyCodeProcessingIcon />
-        </span>
-      )}
-      {api.id !== 'agent' &&
-        (SvgIcon !== undefined ? (
-          <span className="panel-tab-svg" aria-hidden>
-            <SvgIcon />
+      <button
+        type="button"
+        role="tab"
+        className="panel-tab-activate"
+        aria-label={label}
+        aria-selected={selected}
+        tabIndex={selected ? 0 : -1}
+        onKeyDown={moveTabFocus}
+        onClick={() => {
+          if (api.group.activePanel?.id !== api.id || !api.isGroupActive) api.setActive();
+        }}
+      >
+        {api.id === 'agent' && (
+          <span className="joy-code-processing-slot" aria-hidden="true">
+            <JoyCodeProcessingIcon />
           </span>
-        ) : iconUrl !== undefined ? (
-          <span
-            className="panel-tab-icon"
-            style={{
-              WebkitMaskImage: `url(${iconUrl})`,
-              maskImage: `url(${iconUrl})`,
-            }}
-            aria-hidden
-          />
-        ) : (
-          <span className="panel-tab-fallback">{label}</span>
-        ))}
-      <span className="panel-tab-label">{label}</span>
+        )}
+        {api.id !== 'agent' &&
+          (SvgIcon !== undefined ? (
+            <span className="panel-tab-svg" aria-hidden>
+              <SvgIcon />
+            </span>
+          ) : iconUrl !== undefined ? (
+            <span
+              className="panel-tab-icon"
+              style={{
+                WebkitMaskImage: `url(${iconUrl})`,
+                maskImage: `url(${iconUrl})`,
+              }}
+              aria-hidden
+            />
+          ) : (
+            <span className="panel-tab-fallback">{label}</span>
+          ))}
+        <span className="panel-tab-label">{label}</span>
+      </button>
       {/* The close button is the only way to close a tab (it is not in the group menu, and a click or a middle-click on the tab never closes it). */}
       {
         <button

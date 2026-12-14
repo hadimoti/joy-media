@@ -47,10 +47,23 @@ const cases = [
   {
     id: 'shell-format-duplicate',
     expected: 'One canvas-format entry point',
-    observe: async (page) => {
-      const header = await page.locator('button[aria-label^="Format:"]').count();
-      const monitor = await page.locator('button[aria-label^="Canvas format:"]').count();
-      return { reproduced: header > 0 && monitor > 0, header, monitor };
+    observe: async (page, dir) => {
+      const triggers = {
+        header: page.locator('button[aria-label^="Format:"]'),
+        monitor: page.locator('button[aria-label^="Canvas format:"]'),
+      };
+      const opened = {};
+      for (const [location, trigger] of Object.entries(triggers)) {
+        if (!(await trigger.isVisible())) continue;
+        const dialog = page.getByRole('dialog', { name: 'Format', exact: true });
+        await trigger.click();
+        await dialog.waitFor({ timeout: 2_500 });
+        opened[location] = (await trigger.getAttribute('aria-expanded')) === 'true';
+        await page.screenshot({ path: join(dir, `${location}-open.png`) });
+        await page.keyboard.press('Escape');
+        await dialog.waitFor({ state: 'hidden', timeout: 2_500 });
+      }
+      return { reproduced: opened.header === true && opened.monitor === true, opened };
     },
   },
   {
@@ -59,7 +72,7 @@ const cases = [
     observe: async (page) => {
       const tabs = await page.locator('.panel-tab').evaluateAll((nodes) =>
         nodes.map((node) => {
-          const tab = node.closest('[role=tab]');
+          const tab = node.querySelector('[role=tab]');
           return {
             name: node.getAttribute('aria-label'),
             hasTab: tab !== null,
@@ -67,7 +80,52 @@ const cases = [
           };
         }),
       );
-      return { reproduced: tabs.length > 0 && tabs.some(({ hasTab }) => !hasTab), tabs };
+      if (tabs.length === 0) throw Error('No dock tabs were mounted');
+      const groups = await page.locator('.dv-tabs-container[role=tablist]').evaluateAll((lists) =>
+        lists
+          .map((list) => ({
+            tabs: list.querySelectorAll('button[role=tab]').length,
+            selected: list.querySelectorAll('button[role=tab][aria-selected=true][tabindex="0"]')
+              .length,
+          }))
+          .filter(({ tabs }) => tabs > 0),
+      );
+      const create = page.locator('.panel-tab[data-panel-id=media] button[role=tab]');
+      const enhance = page.locator('.panel-tab[data-panel-id=effects] button[role=tab]');
+      let keyboardActivation = false;
+      if ((await create.isVisible()) && (await enhance.isVisible())) {
+        await create.focus();
+        await page.keyboard.press('ArrowRight');
+        await page
+          .waitForFunction(
+            () =>
+              document
+                .querySelector('.panel-tab[data-panel-id=effects] [role=tab]')
+                ?.getAttribute('aria-selected') === 'true',
+            undefined,
+            { timeout: 1_000 },
+          )
+          .catch(() => undefined);
+        const arrow = (await enhance.getAttribute('aria-selected')) === 'true';
+        await page.keyboard.press('ArrowLeft');
+        await enhance.focus();
+        await page.keyboard.press('Enter');
+        const enter = (await enhance.getAttribute('aria-selected')) === 'true';
+        await create.focus();
+        await page.keyboard.press('Space');
+        const space = (await create.getAttribute('aria-selected')) === 'true';
+        keyboardActivation = arrow && enter && space;
+      }
+      return {
+        reproduced:
+          !keyboardActivation ||
+          tabs.some(({ hasTab }) => !hasTab) ||
+          groups.length === 0 ||
+          groups.some(({ selected }) => selected !== 1),
+        tabs,
+        groups,
+        keyboardActivation,
+      };
     },
   },
   {
@@ -114,8 +172,14 @@ const cases = [
     id: 'timeline-unconditional-dsp',
     expected: 'Track controls identify processing only when enabled',
     observe: async (page) => {
+      const selector = '.timeline-track[data-track-family=audio]';
+      const trackCount = await page.locator(selector).count();
       await page.getByRole('button', { name: 'Add audio track', exact: true }).first().click();
-      await page.locator('.audio-dsp-pill.is-ready').first().waitFor({ timeout: 2500 });
+      await page.waitForFunction(
+        ([selector, count]) => document.querySelectorAll(selector).length > count,
+        [selector, trackCount],
+        { timeout: 2500 },
+      );
       const pills = await page
         .locator('.timeline-audio-dsp-pills .audio-dsp-pill')
         .evaluateAll((nodes) =>
@@ -132,7 +196,11 @@ const cases = [
         ...observation,
         recover: async () => {
           await page.getByRole('button', { name: 'Undo', exact: true }).first().click();
-          await page.locator('.audio-dsp-pill.is-ready').first().waitFor({ state: 'detached' });
+          await page.waitForFunction(
+            ([selector, count]) => document.querySelectorAll(selector).length === count,
+            [selector, trackCount],
+            { timeout: 2500 },
+          );
         },
       };
     },
@@ -152,7 +220,8 @@ const cases = [
           const c = controls.getBoundingClientRect();
           const style = getComputedStyle(controls);
           return {
-            overlap: Math.max(0, Math.min(n.right, c.right) - Math.max(n.left, c.left)),
+            overlapX: Math.max(0, Math.min(n.right, c.right) - Math.max(n.left, c.left)),
+            overlapY: Math.max(0, Math.min(n.bottom, c.bottom) - Math.max(n.top, c.top)),
             nameWidth: n.width,
             visibility: style.visibility,
             opacity: style.opacity,
@@ -164,13 +233,38 @@ const cases = [
       const untilHover = await measure();
       await header.hover();
       const afterHover = await measure();
+      const handle = page.getByRole('separator', { name: 'Resize track titles' });
+      await handle.focus();
+      await page.keyboard.press('Shift+ArrowLeft');
+      await page.keyboard.press('Shift+ArrowLeft');
+      const narrow = await measure();
+      await header.scrollIntoViewIfNeeded();
+      const hitTargets = await header
+        .locator('.timeline-track-controls button')
+        .evaluateAll((buttons) =>
+          buttons.map((button) => {
+            const box = button.getBoundingClientRect();
+            return button.contains(
+              document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2),
+            );
+          }),
+        );
       return {
         reproduced:
-          afterHover.overlap > 0 ||
+          (afterHover.overlapX > 0 && afterHover.overlapY > 0) ||
+          (narrow.overlapX > 0 && narrow.overlapY > 0) ||
           untilHover.hitTest === 'none' ||
-          untilHover.visibility === 'hidden',
+          untilHover.visibility === 'hidden' ||
+          hitTargets.length !== 5 ||
+          hitTargets.some((hit) => !hit),
         untilHover,
         afterHover,
+        narrow,
+        hitTargets,
+        recover: async () => {
+          await handle.focus();
+          await page.keyboard.press('Home');
+        },
       };
     },
   },
@@ -185,7 +279,7 @@ export async function reproduce(page, out) {
     const artifact = join(dir, 'terminal.png');
     try {
       await page.screenshot({ path: join(dir, 'before.png') });
-      const { reproduced, recover, ...observed } = await observe(page);
+      const { reproduced, recover, ...observed } = await observe(page, dir);
       await page.screenshot({ path: artifact });
       if (recover) {
         await recover();

@@ -177,15 +177,11 @@ export function useMonitorView(
     const element = viewportRef.current;
     if (!active || element === null) return;
     const onWheel = (event: WheelEvent) => {
-      if (event.deltaY === 0) return;
+      const delta = event.deltaY || (event.shiftKey && !event.ctrlKey ? event.deltaX : 0);
+      if (delta === 0) return;
       event.preventDefault();
       const rect = element.getBoundingClientRect();
-      const factor = wheelZoomFactor(
-        event.deltaY,
-        event.deltaMode,
-        event.ctrlKey,
-        element.clientHeight,
-      );
+      const factor = wheelZoomFactor(delta, event.deltaMode, event.ctrlKey, element.clientHeight);
       setZoom(latest.current.view.zoom * factor, {
         x: event.clientX - rect.left,
         y: event.clientY - rect.top,

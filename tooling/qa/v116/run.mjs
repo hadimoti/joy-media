@@ -23,6 +23,8 @@ import {
 } from './performance.mjs';
 
 const root = resolve(import.meta.dirname, '../../..');
+const verifyRepairs = process.argv[2] === '--verify-repairs';
+const manual = process.argv[2] === '--manual';
 const base = join(root, 'test-output/v116/0A');
 mkdirSync(base, { recursive: true });
 const out = join(base, `native-${randomUUID().slice(0, 8)}`);
@@ -170,82 +172,91 @@ try {
   await page.locator('[data-monitor-stage]').first().waitFor();
   await page.screenshot({ path: join(out, 'showcase.png') });
   write('showcase-dom', await domInventory(page));
-  cdp = await beginPerformance(page);
-  const baseline = await samplePerformance(app, cdp);
-  const results = await reproduce(page, out);
-  write('reproductions', results);
-  try {
-    Object.assign(timings, await measureInputs(page));
-  } catch (error) {
-    unmeasured.wheelResponseMs = String(error.message);
-    unmeasured.scrubResponseMs = String(error.message);
-  }
+  if (manual) {
+    write('manual-ready', { pid: app.process().pid, project: 'Timeline Elements Showcase' });
+    await app.waitForEvent('close', { timeout: 0 });
+  } else {
+    cdp = await beginPerformance(page);
+    const baseline = await samplePerformance(app, cdp);
+    const results = await reproduce(page, out);
+    write('reproductions', results);
+    try {
+      Object.assign(timings, await measureInputs(page));
+    } catch (error) {
+      unmeasured.wheelResponseMs = String(error.message);
+      unmeasured.scrubResponseMs = String(error.message);
+    }
 
-  const lifecycle = [baseline];
-  for (let cycle = 0; cycle < 3; cycle += 1) {
-    await openMenu(page, 'File');
-    await page.getByRole('menuitem', { name: /Projects Library/u }).click();
-    await showcase.waitFor();
-    await showcase.click();
-    await page.locator('[data-monitor-stage]').first().waitFor();
-    lifecycle.push(await samplePerformance(app, cdp));
-  }
-  write('reopen-metrics', lifecycle);
-  const last = lifecycle.at(-1);
-  if (last.rssMiB !== null && baseline.rssMiB !== null)
-    timings.rssGrowthMiB = last.rssMiB - baseline.rssMiB;
-  if (last.listeners !== null && baseline.listeners !== null)
-    timings.listenerGrowth = last.listeners - baseline.listeners;
+    const lifecycle = [baseline];
+    for (let cycle = 0; cycle < 3; cycle += 1) {
+      await openMenu(page, 'File');
+      await page.getByRole('menuitem', { name: /Projects Library/u }).click();
+      await showcase.waitFor();
+      await showcase.click();
+      await page.locator('[data-monitor-stage]').first().waitFor();
+      lifecycle.push(await samplePerformance(app, cdp));
+    }
+    write('reopen-metrics', lifecycle);
+    const last = lifecycle.at(-1);
+    if (last.rssMiB !== null && baseline.rssMiB !== null)
+      timings.rssGrowthMiB = last.rssMiB - baseline.rssMiB;
+    if (last.listeners !== null && baseline.listeners !== null)
+      timings.listenerGrowth = last.listeners - baseline.listeners;
 
-  await newProject(page, '0A Isolated Media');
-  const before = await page.locator('.timeline-clip[data-clip-id]').count();
-  assert.equal(before, 0, 'Fresh fixture project starts empty');
-  write('empty-project-dom', await domInventory(page));
-  const sources = ['numbered-cfr.mp4', 'numbered-vfr.mp4', 'stereo-impulses.wav', 'picture.png'];
-  for (const source of sources) {
-    const path = join(fixture, source);
-    await importThroughLeftPanel(page, path);
-    await addToTimelineThroughLeftPanel(page, path);
-  }
-  const clips = page.locator('.timeline-clip[data-clip-id]');
-  await clips.nth(sources.length - 1).waitFor();
-  assert.equal(await clips.count(), sources.length);
-  await page.screenshot({ path: join(out, 'mixed-media.png') });
-  write('mixed-media-dom', await domInventory(page));
-  const frames = await measurePlayback(page).catch((error) => {
-    unmeasured.firstDecodedFrameMs = String(error.message);
-    return [];
-  });
-  write('video-frame-callbacks', frames);
-  if (frames.length > 0) {
-    timings.firstDecodedFrameMs = frames[0].elapsedMs;
-    const lastFrame = frames.findLast(({ id }) => id === frames[0].id);
-    const total = lastFrame.totalVideoFrames - frames[0].totalVideoFrames;
-    if (total > 0) {
-      timings.droppedFramePercent =
-        ((lastFrame.droppedVideoFrames - frames[0].droppedVideoFrames) / total) * 100;
+    await newProject(page, '0A Isolated Media');
+    const before = await page.locator('.timeline-clip[data-clip-id]').count();
+    assert.equal(before, 0, 'Fresh fixture project starts empty');
+    write('empty-project-dom', await domInventory(page));
+    const sources = ['numbered-cfr.mp4', 'numbered-vfr.mp4', 'stereo-impulses.wav', 'picture.png'];
+    for (const source of sources) {
+      const path = join(fixture, source);
+      await importThroughLeftPanel(page, path);
+      await addToTimelineThroughLeftPanel(page, path);
+    }
+    const clips = page.locator('.timeline-clip[data-clip-id]');
+    await clips.nth(sources.length - 1).waitFor();
+    assert.equal(await clips.count(), sources.length);
+    await page.screenshot({ path: join(out, 'mixed-media.png') });
+    write('mixed-media-dom', await domInventory(page));
+    const frames = await measurePlayback(page).catch((error) => {
+      unmeasured.firstDecodedFrameMs = String(error.message);
+      return [];
+    });
+    write('video-frame-callbacks', frames);
+    if (frames.length > 0) {
+      timings.firstDecodedFrameMs = frames[0].elapsedMs;
+      const lastFrame = frames.findLast(({ id }) => id === frames[0].id);
+      const total = lastFrame.totalVideoFrames - frames[0].totalVideoFrames;
+      if (total > 0) {
+        timings.droppedFramePercent =
+          ((lastFrame.droppedVideoFrames - frames[0].droppedVideoFrames) / total) * 100;
+      }
+    }
+    const rawTasks = await page.evaluate(() => {
+      const { observer, samples } = window.__joyV116Perf;
+      for (const entry of observer.takeRecords()) samples.push(entry.duration);
+      observer.disconnect();
+      return samples;
+    });
+    write('long-tasks', rawTasks);
+    timings.longestRendererTaskMs = Math.max(0, ...rawTasks);
+    const worker = await page.evaluate(() => window.joyDesktop.invoke('desktop.worker-status', {}));
+    write('worker', { connection: worker.connection, capabilities: worker.capabilities });
+
+    assert(
+      manifest.every(({ name, sha256 }) => fileHash(join(fixture, name)) === sha256),
+      'Fixture originals changed',
+    );
+    write('run-summary', {
+      fixtureClips: sources,
+      reproductionResults: results.map(({ id, status }) => ({ id, status })),
+    });
+    for (const { id, status } of results) {
+      const expected =
+        verifyRepairs && id !== 'shell-format-duplicate' ? 'not-reproduced' : 'reproduced';
+      if (status !== expected) process.exitCode = 1;
     }
   }
-  const rawTasks = await page.evaluate(() => {
-    const { observer, samples } = window.__joyV116Perf;
-    for (const entry of observer.takeRecords()) samples.push(entry.duration);
-    observer.disconnect();
-    return samples;
-  });
-  write('long-tasks', rawTasks);
-  timings.longestRendererTaskMs = Math.max(0, ...rawTasks);
-  const worker = await page.evaluate(() => window.joyDesktop.invoke('desktop.worker-status', {}));
-  write('worker', { connection: worker.connection, capabilities: worker.capabilities });
-
-  assert(
-    manifest.every(({ name, sha256 }) => fileHash(join(fixture, name)) === sha256),
-    'Fixture originals changed',
-  );
-  write('run-summary', {
-    fixtureClips: sources,
-    reproductionResults: results.map(({ id, status }) => ({ id, status })),
-  });
-  if (results.some(({ status }) => status !== 'reproduced')) process.exitCode = 1;
 } catch (error) {
   write('run-error', { message: error.message, stack: error.stack });
   if (page && !page.isClosed())
@@ -262,5 +273,5 @@ try {
   );
   write('renderer-events', logs);
   if (cdp) await cdp.detach().catch(() => undefined);
-  if (app) await app.close();
+  if (app && app.process().exitCode === null) await app.close();
 }

@@ -13,6 +13,8 @@ node tooling/qa/v116/inventory.mjs test-output/v116/0A/static-inventory.json
 node tooling/qa/v116/run.mjs
 ```
 
+Run `node tooling/qa/v116/run.mjs --verify-repairs` on the repaired build. The check expects the four repaired observations to disappear and both existing Format routes to remain reachable. Run `node tooling/qa/v116/run.mjs --manual` to leave the isolated Showcase open until the test window closes.
+
 The runner uses Electron 44.3.0 with the staged production renderer and compiled main, preload and worker. It applies scratch home, profile, AppData, project, download and temporary paths before importing Electron main. It rejects a library root outside its synthetic home. Each run gets a new directory under `test-output/v116/0A`. Keep that directory for evidence. The test bootstrap blocks remote HTTP(S) requests in the renderer. The fixture supplies no credentials and performs no provider calls.
 
 ## Baseline observations
@@ -30,6 +32,14 @@ The observed results below are under `test-output/v116/0A/native-5b5eaba6`. The 
 The media manifest records SHA-256 for ten disposable files. The native run starts an empty project and imports and places a numbered CFR video, a numbered VFR video, a synthetic stereo-impulse WAV and a still image. It also opens the app's built-in Timeline Elements Showcase. Long media, distinct same-name media, bilingual caption files and a Joy Code attachment are copied and hashed for further scenarios. Their presence does not establish that the app exercised them.
 
 Budgets are in `tooling/qa/v116/performance.mjs`. Each metric has a measured value or an explicit unmeasured status. The baseline recorded input, video presentation, process memory, renderer listeners and renderer long tasks. The concurrent broad test suites add load, so these numbers need a quiet-machine repeat before they set a regression reference.
+
+## Bounded repairs
+
+- The dock exposes named tabs and a separate Close button. Each group maintains one selected tab. Arrow keys, Enter and Space activate the intended panel.
+- The monitor uses horizontal Shift-wheel on Windows when there is no vertical delta. It leaves plain horizontal scrolling unconsumed.
+- Track labels and controls use separate rows. All five controls passed hit tests at the 120 CSS px minimum. An empty track no longer reports active processing. The test Undo removes the seeded empty track.
+
+The repaired native run is in `test-output/v116/0A/native-0ee3a3f5`. It recorded 52 ms first sampled video frame, 33 ms wheel, 30 ms drag and no sampled dropped frames. Its 418 ms longest task, 575 MiB process-memory growth and 10,577 additional listeners after three reopen cycles exceeded the provisional limits. Decoder concurrency remains unmeasured. Native memory/listener growth is an observation over the current test sequence and does not establish a leak.
 
 ## Coverage still open
 

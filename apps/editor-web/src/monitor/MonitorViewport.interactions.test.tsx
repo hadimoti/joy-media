@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
-import { createRef } from 'react';
-import { act } from 'react';
+import { act, createRef, useRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   MonitorViewport,
+  useMonitorView,
   type MonitorViewController,
   type MonitorViewportProps,
 } from './MonitorViewport.js';
@@ -61,6 +61,43 @@ function mount(overrides: Partial<MonitorViewportProps>) {
 }
 
 describe('MonitorViewport interactions', () => {
+  it('uses the Windows Shift-wheel horizontal delta without consuming unmodified horizontal scrolling', () => {
+    function WheelViewport() {
+      const scope = useRef<HTMLDivElement>(null);
+      const controller = useMonitorView({ width: 100, height: 100 }, scope);
+      return (
+        <div ref={scope}>
+          <div
+            ref={(node) => {
+              controller.viewportRef.current = node;
+              if (node !== null) {
+                Object.defineProperties(node, {
+                  clientWidth: { configurable: true, value: 300 },
+                  clientHeight: { configurable: true, value: 200 },
+                });
+              }
+            }}
+            data-zoom={controller.view.zoom}
+          />
+        </div>
+      );
+    }
+
+    container = document.createElement('div');
+    root = createRoot(container);
+    act(() => root?.render(<WheelViewport />));
+    const surface = container.querySelector<HTMLElement>('[data-zoom]')!;
+    const before = Number(surface.dataset.zoom);
+    const plain = new WheelEvent('wheel', { deltaX: -180, cancelable: true });
+    const shift = new WheelEvent('wheel', { deltaX: -180, shiftKey: true, cancelable: true });
+    act(() => surface.dispatchEvent(plain));
+    expect(plain.defaultPrevented).toBe(false);
+    expect(Number(surface.dataset.zoom)).toBe(before);
+    act(() => surface.dispatchEvent(shift));
+    expect(shift.defaultPrevented).toBe(true);
+    expect(Number(surface.dataset.zoom)).toBeGreaterThan(before);
+  });
+
   it('reports right-clicks as canvas points', () => {
     const onContextMenu = vi.fn();
     const { stage } = mount({ onContextMenu });

@@ -291,38 +291,20 @@ describe('Timeline track rows and the bottom of the panel', () => {
     for (const row of audioRows) {
       if (row.classList.contains('timeline-runway')) continue;
       expect(row.style.height).toBe(`${TIMELINE_AUDIO_TRACK_MIN_HEIGHT_PX}px`);
-      expect(row.querySelector('.timeline-audio-dsp-pills')).not.toBeNull();
+      expect(row.querySelector('.timeline-audio-dsp-pills')).toBeNull();
+      expect(row.querySelectorAll('.timeline-track-controls button')).toHaveLength(5);
     }
     for (const row of visualRows) expect(row.style.height).toBe('44px');
     await act(async () => root.unmount());
     container.remove();
   });
 
-  it('keeps the audio row height above its header content measured from the CSS', () => {
-    const rem = 16;
-    const typeXs = parseFloat(/--joy-type-xs:\s*([\d.]+)rem/.exec(appCss)![1]!) * rem;
-    const labelLineHeight = parseFloat(
-      /line-height:\s*([\d.]+)/.exec(ruleBody('.timeline-track-label'))![1]!,
-    );
-    const pills = ruleBody('.timeline-audio-dsp-pills');
-    const pill = ruleBody('.audio-dsp-pill');
-    const pillLineHeight = parseFloat(/line-height:\s*([\d.]+)/.exec(pill)![1]!);
-    const pillsHeightRule = /height:\s*calc\(var\(--joy-type-xs\) \* ([\d.]+) \+ (\d+)px\)/.exec(
-      pills,
-    )!;
-    const pillsHeight = typeXs * parseFloat(pillsHeightRule[1]!) + parseFloat(pillsHeightRule[2]!);
-    const pillOuter = typeXs * pillLineHeight + 2; // 1 px border top and bottom, no vertical padding
-    const pillsMarginTop = parseFloat(/margin-top:\s*(\d+)px/.exec(pills)![1]!);
-    // One chip line exactly: a wrapped second line is hidden in full, never cut.
-    expect(pillsHeight).toBeCloseTo(pillOuter);
-    expect(pills).toMatch(/flex-wrap:\s*wrap;/);
-    expect(pills).toMatch(/overflow:\s*hidden;/);
-    expect(pill).not.toMatch(/text-overflow:\s*ellipsis/);
-    expect(pill).toMatch(/flex:\s*none;/);
-    const content = typeXs * labelLineHeight * 2 + pillsMarginTop + pillsHeight;
-    const rowBorder = 1;
-    // 13.8 + 13.8 + 2 + 17 = 46.6 px; at least 3 px of air above and below.
-    expect(content + rowBorder + 6).toBeLessThanOrEqual(TIMELINE_AUDIO_TRACK_MIN_HEIGHT_PX);
+  it('lets all five track controls fit within the minimum gutter width on their own row', () => {
+    const controls = ruleBody('.timeline-track-controls');
+    expect(controls).toMatch(/grid-column:\s*1 \/ -1;/);
+    expect(controls).toMatch(/grid-template-columns:\s*repeat\(5, minmax\(0, 1fr\)\);/);
+    expect(controls).toMatch(/width:\s*min\(100%, 7.5rem\);/);
+    expect(controls).not.toMatch(/position:\s*absolute;|pointer-events:\s*none;/);
   });
 
   it('lets the lane area and the titles column run to the rounded bottom of the panel', () => {

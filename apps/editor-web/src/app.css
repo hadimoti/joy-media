@@ -4565,20 +4565,6 @@ label {
   color: var(--joy-text-secondary);
   direction: ltr;
 }
-/* One line of whole chips, left aligned under the track name. A chip that
-   does not fit wraps to a second line, which the fixed height hides: a chip is
-   shown in full or not at all, never cut. Wider titles show more chips. */
-.timeline-audio-dsp-pills {
-  display: flex;
-  flex-wrap: wrap;
-  align-content: flex-start;
-  gap: 2px 3px;
-  height: calc(var(--joy-type-xs) * 1.25 + 2px);
-  margin-top: 2px;
-  overflow: hidden;
-  max-width: 100%;
-  min-width: 0;
-}
 .audio-dsp-pill {
   flex: none;
   box-sizing: border-box;
@@ -4593,16 +4579,6 @@ label {
   line-height: 1.25;
   white-space: nowrap;
 }
-/* The label column measures itself, so a chip wider than the whole line hides
-   instead of being clipped (Noise reduction is about 107 px wide). */
-.timeline-panel .timeline-track-label {
-  container: timeline-track-label / inline-size;
-}
-@container timeline-track-label (max-width: 7.25rem) {
-  .audio-dsp-pill.dsp-dfn {
-    display: none;
-  }
-}
 .audio-dsp-pill.is-active {
   background: rgba(247, 245, 134, 0.15);
   color: var(--joy-text);
@@ -4613,9 +4589,6 @@ label {
   color: var(--joy-text-secondary);
   border-color: rgba(16, 185, 129, 0.3);
 }
-/* Keep the track identity readable at rest. Controls are an interaction
-   layer: they reveal over the left-side badge area on hover or keyboard focus
-   instead of permanently consuming the label's narrow gutter. */
 .timeline-track-header {
   gap: 0;
   overflow: visible;
@@ -4643,9 +4616,23 @@ label {
   z-index: 1;
   background: transparent;
 }
-/* Clear of the 8 px titles resize handle on the right edge. */
-.timeline-panel .timeline-track-controls {
-  inset-inline-end: calc(0.2rem + 8px);
+/* Keep the title and all five actions in separate rows, clear of the resize handle. */
+.timeline-panel .timeline-track-header:has(> .timeline-track-controls) {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+  padding-inline-end: calc(var(--space-1) + 8px);
+}
+.timeline-panel .timeline-track-header:has(> .timeline-track-controls) .timeline-track-label {
+  flex-direction: row;
+  align-items: baseline;
+  gap: 0.3rem;
+}
+.timeline-panel .timeline-track-label .track-code {
+  flex: none;
+}
+.timeline-panel .timeline-track-label .track-name {
+  min-width: 0;
 }
 .timeline-track-identity-icon {
   position: relative;
@@ -4663,52 +4650,23 @@ label {
   height: 1rem;
 }
 .timeline-track-controls {
-  position: absolute;
-  inset-inline-end: 0.2rem;
-  top: 50%;
-  z-index: 3;
-  display: inline-flex;
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   align-items: center;
-  gap: 0.08rem;
-  padding: 0.08rem;
-  border: 1px solid color-mix(in srgb, var(--joy-border-strong) 72%, transparent);
-  border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--joy-bg-panel) 94%, transparent);
-  box-shadow: 0 0.25rem 0.7rem rgb(0 0 0 / 30%);
-  opacity: 0;
-  transform: translateY(-50%) scale(0.97);
-  transform-origin: right center;
-  pointer-events: none;
-  transition:
-    opacity var(--joy-motion-hover) var(--joy-ease),
-    transform var(--joy-motion-hover) var(--joy-ease);
-}
-.timeline-track-header:hover .timeline-track-controls,
-.timeline-track-header:focus-within .timeline-track-controls,
-.timeline-track-header.is-controls-visible .timeline-track-controls {
-  opacity: 1;
-  transform: translateY(-50%) scale(1);
-  pointer-events: auto;
+  width: min(100%, 7.5rem);
 }
 .timeline-track-controls .timeline-track-kind-icon,
 .timeline-track-controls .icon-button {
-  width: 1.45rem;
-  min-width: 1.45rem;
-  height: 1.45rem;
-  min-height: 1.45rem;
+  width: 100%;
+  min-width: 0;
+  height: 22px;
+  min-height: 0;
 }
 .timeline-track-controls .timeline-track-kind-icon svg,
 .timeline-track-controls .icon-button svg {
   width: 0.9rem;
   height: 0.9rem;
-}
-.timeline-track-controls .timeline-track-kind-button {
-  height: 1.45rem;
-}
-@media (prefers-reduced-motion: reduce) {
-  .timeline-track-controls {
-    transition: none;
-  }
 }
 .timeline-lane {
   position: relative;
@@ -11427,6 +11385,25 @@ body:has(.joy-code-composer[data-agent-processing='true'])
   opacity: 1;
   box-sizing: border-box;
   color: var(--joy-text-secondary);
+}
+
+.panel-tab-activate {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: inherit;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.panel-tab-activate:focus-visible {
+  outline: 1px solid var(--joy-accent);
+  outline-offset: -2px;
 }
 
 /* JOY Agent presence: a restrained gold cue that never replaces Dockview's

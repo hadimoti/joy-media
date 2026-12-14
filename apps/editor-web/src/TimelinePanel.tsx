@@ -4958,7 +4958,7 @@ export function TimelinePanel({
                   style={{ height: timelineTrackRowHeightPx(track) }}
                 >
                   <div
-                    className={`timeline-track-header${colorMenuTrackId === track.id ? ' is-controls-visible' : ''}`}
+                    className="timeline-track-header"
                     data-track-id={track.id}
                     draggable={colorMenuTrackId !== track.id}
                     aria-roledescription="draggable timeline track"
@@ -5042,27 +5042,6 @@ export function TimelinePanel({
                       <span className="track-name" dir="ltr" title={trackCode}>
                         {trackName}
                       </span>
-                      {track.family === 'audio' && (
-                        <div
-                          className="timeline-audio-dsp-pills"
-                          title="Real-time Audio DSP: DeepFilterNet & Normalization"
-                        >
-                          <span
-                            className={`audio-dsp-pill dsp-dfn ${source.clips.length > 0 ? 'is-active' : 'is-ready'}`}
-                            title="Noise reduction (DeepFilterNet) active"
-                            aria-label="Noise reduction (DeepFilterNet) active"
-                          >
-                            Noise reduction
-                          </span>
-                          <span
-                            className={`audio-dsp-pill dsp-norm ${source.clips.length > 0 ? 'is-active' : 'is-ready'}`}
-                            title="Loudness normalization (EBU R128) active"
-                            aria-label="Loudness normalization (EBU R128) active"
-                          >
-                            Loudness
-                          </span>
-                        </div>
-                      )}
                     </div>
                     <div
                       className="timeline-track-controls"
