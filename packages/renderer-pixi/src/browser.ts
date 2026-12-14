@@ -435,6 +435,11 @@ export async function createBrowserPixiRenderer(
   let pixelScale: number | undefined;
   let monitorView: BrowserPixiMonitorView | undefined;
   let surface: BrowserPixiSurfaceSize | undefined;
+  let requestedSize: { width: number; height: number; pixelScale: number | undefined } | undefined;
+  const invalidateSize = (): void => {
+    requestedSize = undefined;
+  };
+  app.canvas.addEventListener?.('webglcontextrestored', invalidateSize);
 
   const assertAlive = (): void => {
     if (disposed) throw new Error(`${BROWSER_PACKAGE_ENTRY}: renderer has been destroyed`);
@@ -472,17 +477,23 @@ export async function createBrowserPixiRenderer(
   const layout = (): void => {
     const logicalWidth = viewActive() ? surface!.width : frameWidth;
     const logicalHeight = viewActive() ? surface!.height : frameHeight;
-    if (pixelScale === undefined) {
-      frameResolution = Math.max(0.1, Math.min(2, options.resolution ?? 1));
+    if (
+      requestedSize?.width !== logicalWidth ||
+      requestedSize.height !== logicalHeight ||
+      requestedSize.pixelScale !== pixelScale
+    ) {
+      frameResolution = pixelScale ?? Math.max(0.1, Math.min(2, options.resolution ?? 1));
       app.renderer.resize(logicalWidth, logicalHeight, frameResolution);
-    } else {
-      frameResolution = pixelScale;
-      app.renderer.resize(logicalWidth, logicalHeight, frameResolution);
-      const shrink = drawingBufferShrink();
-      if (shrink < 1) {
-        frameResolution = Math.max(BROWSER_PIXI_MIN_PIXEL_SCALE, frameResolution * shrink);
-        app.renderer.resize(logicalWidth, logicalHeight, frameResolution);
+      if (pixelScale !== undefined) {
+        const shrink = drawingBufferShrink();
+        if (shrink < 1) {
+          frameResolution = Math.max(BROWSER_PIXI_MIN_PIXEL_SCALE, frameResolution * shrink);
+          app.renderer.resize(logicalWidth, logicalHeight, frameResolution);
+        }
       }
+      // Remember the requested size. The effective size can be smaller on a
+      // constrained device, and reallocating both buffers on each paint stalls it.
+      requestedSize = { width: logicalWidth, height: logicalHeight, pixelScale };
     }
     if (viewActive()) {
       app.canvas.style.width = `${logicalWidth}px`;
@@ -1430,6 +1441,7 @@ export async function createBrowserPixiRenderer(
     destroy(): void {
       if (disposed) return;
       disposed = true;
+      app.canvas.removeEventListener?.('webglcontextrestored', invalidateSize);
       canvasFonts?.removeEventListener('loadingdone', refreshTextForLoadedFonts);
       disposePixiColorGradeFilter(masterGradeFilter);
       for (const layer of spriteMap.values()) disposePixiColorGradeFilter(layer.colorGradeFilter);

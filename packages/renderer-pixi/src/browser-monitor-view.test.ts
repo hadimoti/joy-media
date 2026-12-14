@@ -14,6 +14,7 @@ import { pixiTextDirectionOf } from './pixi-text-direction.js';
 const harness = vi.hoisted(() => ({
   /** Largest drawing buffer the fake browser hands out (per side). */
   maxDrawingBuffer: Number.POSITIVE_INFINITY,
+  resizeCalls: 0,
   renders: 0,
   persianFontReady: false,
   renderedText: [] as Array<{
@@ -29,7 +30,11 @@ const harness = vi.hoisted(() => ({
 vi.mock('pixi.js', async (importOriginal) => {
   const actual = await importOriginal<typeof Pixi>();
   class FakeApplication {
-    readonly canvas = { width: 0, height: 0, style: { width: '', height: '' } };
+    readonly canvas = Object.assign(new EventTarget(), {
+      width: 0,
+      height: 0,
+      style: { width: '', height: '' },
+    });
     readonly stage = new actual.Container();
     readonly renderer = {
       resolution: 1,
@@ -42,6 +47,7 @@ vi.mock('pixi.js', async (importOriginal) => {
         },
       },
       resize: (width: number, height: number, resolution = 1): void => {
+        harness.resizeCalls += 1;
         this.canvas.width = Math.round(width * resolution);
         this.canvas.height = Math.round(height * resolution);
         this.renderer.resolution = resolution;
@@ -135,6 +141,7 @@ beforeEach(() => {
     createElement: () => ({ getContext: () => null }),
   });
   harness.maxDrawingBuffer = Number.POSITIVE_INFINITY;
+  harness.resizeCalls = 0;
   harness.renders = 0;
   harness.persianFontReady = false;
   harness.renderedText = [];
@@ -359,6 +366,42 @@ describe('setPixelScale', () => {
     renderer.setPixelScale(4);
     expect(renderer.canvas.width).toBeLessThanOrEqual(4096);
     expect(renderer.resolution).toBeCloseTo(4096 / 1920, 6);
+    renderer.destroy();
+  });
+
+  it('reuses a clamped drawing buffer across paints and retries after context recovery', async () => {
+    harness.maxDrawingBuffer = 4096;
+    const renderer = await createBrowserPixiRenderer();
+    const visualFrame = frame(1920, 1080);
+    renderer.render(visualFrame);
+    renderer.setPixelScale(4);
+    const effectiveResolution = renderer.resolution;
+    const settledResizeCount = harness.resizeCalls;
+    const previouslyPainted = harness.renders;
+
+    for (let index = 0; index < 3; index += 1) renderer.render(visualFrame);
+
+    expect(harness.resizeCalls).toBe(settledResizeCount);
+    expect(harness.renders).toBe(previouslyPainted + 3);
+    expect(renderer.resolution).toBe(effectiveResolution);
+    expect(renderer.canvas.width).toBeLessThanOrEqual(4096);
+
+    harness.maxDrawingBuffer = 8192;
+    (renderer.canvas as unknown as EventTarget).dispatchEvent(new Event('webglcontextrestored'));
+    renderer.render(visualFrame);
+    expect(renderer.resolution).toBe(4);
+    expect(renderer.canvas.width).toBe(7680);
+    renderer.destroy();
+  });
+
+  it('checks the drawing buffer when explicit pixel scale equals the authored resolution', async () => {
+    harness.maxDrawingBuffer = 1024;
+    const renderer = await createBrowserPixiRenderer({ resolution: 1 });
+    renderer.render(frame(1920, 1080));
+    expect(renderer.canvas.width).toBe(1920);
+    renderer.setPixelScale(1);
+    expect(renderer.resolution).toBeCloseTo(1024 / 1920, 6);
+    expect(renderer.canvas.width).toBe(1024);
     renderer.destroy();
   });
 
