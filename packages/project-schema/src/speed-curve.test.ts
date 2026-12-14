@@ -2,6 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { frameStartUs } from './time.js';
 import { sampleTimeRemap, validateTimeRemap } from './model.js';
 import {
+  MAX_SPEED_CURVE_POINTS,
+  MIN_SPEED_CURVE_POINT_SPACING,
+  editSpeedCurvePoints,
+  validateSpeedCurvePlacement,
   createSpeedCurvePlacement,
   createSpeedCurveSampler,
   integrateSpeedCurveV1,
@@ -11,6 +15,7 @@ import {
   stretchSpeedCurve,
   trimSpeedCurve,
   validateSpeedCurveV1,
+  type SpeedCurvePlacement,
   type SpeedCurveSource,
   type SpeedCurveV1,
 } from './speed-curve.js';
@@ -179,6 +184,227 @@ describe('SpeedCurveV1 timing', () => {
     const reverse = resolveSpeedCurveGrid({ ...base, fixedEdge: 'end', fixedUs: end });
     expect(reverse.endUs).toBe(end);
     expect(reverse.startUs).toBe(frameStartUs(166, ntsc));
+  });
+});
+
+describe('speed-curve input contracts (4C.1-01)', () => {
+  const shape = (): SpeedCurveV1 => ({ ...curve('smooth'), presetId: 'hero' });
+  const placement = () =>
+    trimSpeedCurve(
+      createSpeedCurvePlacement(shape(), source(8_192_000, 'reverse', 100), 4_096_000),
+      1_024_000,
+      3_072_000,
+    );
+
+  it.each(
+    [undefined, null, false, 'curve', [], Object.assign([], curve('linear'))].map(
+      (value) => [value] as const,
+    ),
+  )('reports a malformed curve record without coercing it: %s', (value) => {
+    expect(validateSpeedCurveV1(value)).not.toEqual([]);
+  });
+
+  it.each([
+    ['unknown version', { ...curve('linear'), version: 2 }],
+    ['missing pitch policy', { ...curve('linear'), preservePitch: undefined }],
+    ['coerced pitch policy', { ...curve('linear'), preservePitch: 'true' }],
+    ['unknown preset', { ...curve('linear'), presetId: 'unknown' }],
+    ['missing points', { ...curve('linear'), points: undefined }],
+    ['sparse points', { ...curve('linear'), points: Array(2) }],
+    ['array point records', { ...curve('linear'), points: [[], []] }],
+  ])('rejects %s', (_label, value) => {
+    expect(validateSpeedCurveV1(value)).not.toEqual([]);
+  });
+
+  it.each([0, -1, 0.099, 8.001, NaN, Infinity, -Infinity, '1', null, 1n])(
+    'rejects an invalid positive speed magnitude: %s',
+    (speed) => {
+      const points = curve('linear').points.map((point) => ({ ...point, speed }));
+      expect(validateSpeedCurveV1({ ...curve('linear'), points })).not.toEqual([]);
+    },
+  );
+
+  it.each(['0', null, undefined, NaN, Infinity, -0.1, 1.1, 0n, Symbol('offset')])(
+    'rejects unknown/nonfinite normalized coordinates without throwing: %s',
+    (at) => {
+      const points = [
+        { at, speed: 1, easing: 'linear' },
+        { at: 1, speed: 2, easing: 'hold' },
+      ];
+      expect(validateSpeedCurveV1({ ...curve('linear'), points })).not.toEqual([]);
+    },
+  );
+
+  it('enforces exact endpoint, ordering, easing and minimum-spacing obligations', () => {
+    const points = (offsets: readonly number[]) =>
+      offsets.map((at) => ({ at, speed: 1, easing: 'linear' as const }));
+    for (const offsets of [
+      [0.1, 1],
+      [0, 0.9],
+      [0, 0.5, 0.5, 1],
+      [0, 0.7, 0.4, 1],
+    ]) {
+      expect(validateSpeedCurveV1({ ...shape(), points: points(offsets) })).not.toEqual([]);
+    }
+    expect(
+      validateSpeedCurveV1({
+        ...shape(),
+        points: points([0, MIN_SPEED_CURVE_POINT_SPACING, 1]),
+      }),
+    ).toEqual([]);
+    expect(
+      validateSpeedCurveV1({
+        ...shape(),
+        points: points([0, MIN_SPEED_CURVE_POINT_SPACING / 2, 1]),
+      }),
+    ).not.toEqual([]);
+    expect(
+      validateSpeedCurveV1({
+        ...shape(),
+        points: [
+          { at: 0, speed: 1, easing: 'bezier' },
+          { at: 1, speed: 1, easing: 'hold' },
+        ],
+      }),
+    ).not.toEqual([]);
+  });
+
+  it('accepts the shared point budget exactly and rejects one additional point', () => {
+    const points = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        at: index / (count - 1),
+        speed: 1,
+        easing: 'smooth' as const,
+      }));
+    expect(validateSpeedCurveV1({ ...shape(), points: points(MAX_SPEED_CURVE_POINTS) })).toEqual(
+      [],
+    );
+    expect(
+      validateSpeedCurveV1({ ...shape(), points: points(MAX_SPEED_CURVE_POINTS + 1) }),
+    ).not.toEqual([]);
+  });
+
+  it('round-trips explicit pitch, direction, locked source and retained domain unchanged', () => {
+    for (const direction of ['forward', 'reverse'] as const) {
+      for (const preservePitch of [true, false]) {
+        const original = trimSpeedCurve(
+          createSpeedCurvePlacement(
+            { ...shape(), preservePitch },
+            source(8_192_000, direction, 100),
+            4_096_000,
+          ),
+          1_024_000,
+          3_072_000,
+        );
+        const serialized = JSON.stringify(original);
+        const restored: unknown = JSON.parse(serialized);
+        expect(validateSpeedCurvePlacement(restored)).toEqual([]);
+        expect(JSON.stringify(restored)).toBe(serialized);
+        expect(restored).toEqual(original);
+        expect(original.domain).toEqual({ start: 0.25, end: 0.75 });
+        expect(original.source).toEqual(source(8_192_000, direction, 100));
+        const reloaded = createSpeedCurveSampler(restored as SpeedCurvePlacement);
+        const before = createSpeedCurveSampler(original);
+        for (const timeUs of [0, 1, 512_000, 2_047_999]) {
+          expect(reloaded.sampleAtUs(timeUs)).toBe(before.sampleAtUs(timeUs));
+        }
+      }
+    }
+  });
+
+  it.each(
+    [undefined, null, [], {}, { source: null }, { domain: null }].map((value) => [value] as const),
+  )('reports malformed placement records instead of dereferencing them: %s', (value) => {
+    expect(validateSpeedCurvePlacement(value)).not.toEqual([]);
+  });
+
+  it('rejects incomplete or invalid placement metadata through the common validator', () => {
+    const good = placement();
+    const bad = [
+      { ...good, curve: { ...good.curve, version: 2 } },
+      { ...good, source: null },
+      { ...good, source: [] },
+      { ...good, source: { ...good.source, direction: undefined } },
+      { ...good, source: { ...good.source, direction: -1 } },
+      { ...good, source: { ...good.source, startUs: -1 } },
+      { ...good, source: { ...good.source, startUs: 0.5 } },
+      { ...good, source: { ...good.source, endUs: good.source.startUs } },
+      { ...good, source: { ...good.source, endUs: good.source.mediaDurationUs + 1 } },
+      { ...good, source: { ...good.source, mediaDurationUs: Infinity } },
+      { ...good, domain: null },
+      { ...good, domain: { start: 0.75, end: 0.25 } },
+      { ...good, domain: { start: 0.5, end: 0.5 } },
+      { ...good, domain: { start: -0.1, end: 1 } },
+      { ...good, domain: { start: 0, end: 1.1 } },
+      { ...good, domain: { start: NaN, end: 1 } },
+      { ...good, domain: { start: 0, end: '1' } },
+      ...[0, -1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1].map((durationUs) => ({
+        ...good,
+        durationUs,
+      })),
+    ];
+    for (const value of bad) expect(validateSpeedCurvePlacement(value)).not.toEqual([]);
+    expect(validateSpeedCurvePlacement(good)).toEqual([]);
+  });
+
+  it('does not let trim carry an invalid authoring curve into a new placement', () => {
+    const good = placement();
+    const broken = {
+      ...good,
+      curve: {
+        ...good.curve,
+        points: [{ at: 0, speed: 0, easing: 'linear' }, good.curve.points[1]],
+      },
+    } as SpeedCurvePlacement;
+    expect(() => trimSpeedCurve(broken, 0, 1_000_000)).toThrow(/speed must be/u);
+    expect(() =>
+      trimSpeedCurve({ ...good, source: null } as unknown as SpeedCurvePlacement, 0, 1_000_000),
+    ).toThrow(RangeError);
+  });
+
+  it('owns literal point edits, marks a preset custom and preserves the existing placement', () => {
+    const original = placement();
+    const before = JSON.stringify(original);
+    const proposed = [
+      { at: 0, speed: 1.25, easing: 'hold' as const },
+      { at: 0.4, speed: 2.5, easing: 'smooth' as const },
+      { at: 1, speed: 1.75, easing: 'linear' as const },
+    ];
+    const edited = editSpeedCurvePoints(original.curve, proposed);
+    expect(edited).toEqual({ ...original.curve, presetId: 'custom', points: proposed });
+    expect(edited.preservePitch).toBe(original.curve.preservePitch);
+    expect(edited.points).not.toBe(proposed);
+    expect(edited.points[0]).not.toBe(proposed[0]);
+    expect(Object.isFrozen(edited)).toBe(true);
+    expect(Object.isFrozen(edited.points)).toBe(true);
+    expect(edited.points.every(Object.isFrozen)).toBe(true);
+    proposed[0]!.speed = 4;
+    expect(edited.points[0]!.speed).toBe(1.25);
+    expect(JSON.stringify(original)).toBe(before);
+    const next = { ...original, curve: edited };
+    expect(validateSpeedCurvePlacement(next)).toEqual([]);
+    expect(next.source).toBe(original.source);
+    expect(next.domain).toBe(original.domain);
+    expect(next.durationUs).toBe(original.durationUs);
+  });
+
+  it('rejects invalid edits atomically instead of clamping or applying a preset shape', () => {
+    const original = placement();
+    const before = JSON.stringify(original);
+    expect(() =>
+      editSpeedCurvePoints(original.curve, [
+        { at: 0, speed: 1, easing: 'smooth' },
+        { at: 1, speed: 9, easing: 'linear' },
+      ]),
+    ).toThrow(/speed must be/u);
+    expect(() =>
+      editSpeedCurvePoints(original.curve, [
+        { at: 0, speed: 1, easing: 'smooth' },
+        { at: MIN_SPEED_CURVE_POINT_SPACING / 2, speed: 1, easing: 'linear' },
+        { at: 1, speed: 1, easing: 'hold' },
+      ]),
+    ).toThrow(/span at least/u);
+    expect(JSON.stringify(original)).toBe(before);
   });
 });
 

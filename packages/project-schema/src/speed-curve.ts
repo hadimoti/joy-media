@@ -13,11 +13,13 @@ const presets = [
   'ease-out',
   'ease-in-out',
 ] as const;
-const MAX_POINTS = 64;
-const MIN_POINT_SPACING = 1e-6;
+export const MAX_SPEED_CURVE_POINTS = 64;
+export const MIN_SPEED_CURVE_POINT_SPACING = 1e-6;
 
 export interface SpeedCurvePointV1 {
+  /** Original normalized output-time coordinate; the full shape spans 0 through 1. */
   readonly at: number;
+  /** Positive velocity magnitude. Source direction is stored separately. */
   readonly speed: number;
   /** Interpolates velocity in multiplier space until the next point. */
   readonly easing: 'smooth' | 'linear' | 'hold';
@@ -59,43 +61,87 @@ export interface SpeedCurveLimits {
 
 const defaultLimits: SpeedCurveLimits = { min: MIN_PLAYBACK_RATE, max: MAX_PLAYBACK_RATE };
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Validate an untrusted authoring shape without sorting, clamping or fitting it. */
 export function validateSpeedCurveV1(value: unknown): readonly string[] {
-  if (typeof value !== 'object' || value === null) return ['curve must be an object'];
-  const curve = value as Partial<SpeedCurveV1>;
+  if (!isRecord(value)) return ['curve must be an object'];
+  const curve = value;
   const errors: string[] = [];
   if (curve.version !== 1) errors.push('curve version must be 1');
   if (typeof curve.preservePitch !== 'boolean') errors.push('preservePitch must be specified');
-  if (curve.presetId !== undefined && !presets.includes(curve.presetId)) {
+  if (curve.presetId !== undefined && !presets.some((preset) => preset === curve.presetId)) {
     errors.push('unrecognized curve preset');
   }
-  if (!Array.isArray(curve.points) || curve.points.length < 2 || curve.points.length > MAX_POINTS) {
-    return [...errors, `curve must have between 2 and ${MAX_POINTS} points`];
+  if (
+    !Array.isArray(curve.points) ||
+    curve.points.length < 2 ||
+    curve.points.length > MAX_SPEED_CURVE_POINTS
+  ) {
+    return [...errors, `curve must have between 2 and ${MAX_SPEED_CURVE_POINTS} points`];
   }
 
-  let previous = -Infinity;
-  for (const [index, point] of curve.points.entries()) {
-    if (typeof point !== 'object' || point === null) {
+  const points: readonly unknown[] = curve.points;
+  let previous: number | undefined;
+  for (const [index, point] of points.entries()) {
+    if (!isRecord(point)) {
       errors.push(`invalid point ${index}`);
       continue;
     }
     const { at, speed, easing } = point;
-    if (!Number.isFinite(at) || at < 0 || at > 1 || at - previous < MIN_POINT_SPACING) {
+    if (
+      typeof at !== 'number' ||
+      !Number.isFinite(at) ||
+      at < 0 ||
+      at > 1 ||
+      (previous !== undefined && at - previous < MIN_SPEED_CURVE_POINT_SPACING)
+    ) {
       errors.push(
-        `point ${index} must be in [0, 1] and span at least ${MIN_POINT_SPACING} from its predecessor`,
+        `point ${index} must be in [0, 1] and span at least ${MIN_SPEED_CURVE_POINT_SPACING} from its predecessor`,
       );
     }
-    if (!Number.isFinite(speed) || speed < MIN_PLAYBACK_RATE || speed > MAX_PLAYBACK_RATE) {
+    // Invalid unknown offsets must not enter the next spacing calculation.
+    if (typeof at === 'number' && Number.isFinite(at)) previous = at;
+    if (
+      typeof speed !== 'number' ||
+      !Number.isFinite(speed) ||
+      speed < MIN_PLAYBACK_RATE ||
+      speed > MAX_PLAYBACK_RATE
+    ) {
       errors.push(`point ${index} speed must be in [${MIN_PLAYBACK_RATE}, ${MAX_PLAYBACK_RATE}]`);
     }
     if (easing !== 'smooth' && easing !== 'linear' && easing !== 'hold') {
       errors.push(`invalid easing at point ${index}`);
     }
-    previous = at;
   }
-  if (curve.points[0]?.at !== 0 || curve.points.at(-1)?.at !== 1) {
+  const first = points[0];
+  const last = points.at(-1);
+  if (!isRecord(first) || first.at !== 0 || !isRecord(last) || last.at !== 1) {
     errors.push('curve points must span 0 through 1');
   }
   return errors;
+}
+
+function ownSpeedCurve(curve: SpeedCurveV1): SpeedCurveV1 {
+  return Object.freeze({
+    ...curve,
+    points: Object.freeze(curve.points.map((point) => Object.freeze({ ...point }))),
+  });
+}
+
+/** A deliberate point edit becomes custom; pitch and the literal shape are retained. */
+export function editSpeedCurvePoints(
+  curve: SpeedCurveV1,
+  points: readonly SpeedCurvePointV1[],
+): SpeedCurveV1 {
+  const [originalError] = validateSpeedCurveV1(curve);
+  if (originalError !== undefined) throw new RangeError(originalError);
+  const edited: SpeedCurveV1 = { ...curve, presetId: 'custom', points };
+  const [error] = validateSpeedCurveV1(edited);
+  if (error !== undefined) throw new RangeError(error);
+  return ownSpeedCurve(edited);
 }
 
 interface SpeedCurveSegment {
@@ -178,21 +224,51 @@ function integerUs(value: number, label: string, minimum = 0): void {
   }
 }
 
+/** Validate deserialized placement metadata without replacing its retained domain. */
+export function validateSpeedCurvePlacement(value: unknown): readonly string[] {
+  if (!isRecord(value)) return ['speed curve placement must be an object'];
+  const errors = [...validateSpeedCurveV1(value.curve)];
+  const checkUs = (candidate: unknown, label: string, minimum = 0): candidate is number => {
+    if (typeof candidate !== 'number' || !Number.isSafeInteger(candidate) || candidate < minimum) {
+      errors.push(`${label} must be a safe integer of at least ${minimum} microseconds`);
+      return false;
+    }
+    return true;
+  };
+  checkUs(value.durationUs, 'output duration', 1);
+  const source = value.source;
+  if (!isRecord(source)) errors.push('source must be an object');
+  else {
+    const { startUs, endUs, mediaDurationUs } = source;
+    const startValid = checkUs(startUs, 'source start');
+    const endValid = checkUs(endUs, 'source end', 1);
+    const mediaValid = checkUs(mediaDurationUs, 'media duration', 1);
+    if (startValid && endValid && mediaValid && (startUs >= endUs || endUs > mediaDurationUs)) {
+      errors.push('source window must be nonempty and inside the verified media');
+    }
+    if (source.direction !== 'forward' && source.direction !== 'reverse') {
+      errors.push('invalid source direction');
+    }
+  }
+  const domain = value.domain;
+  if (!isRecord(domain)) errors.push('retained domain must be an object');
+  else if (
+    typeof domain.start !== 'number' ||
+    typeof domain.end !== 'number' ||
+    !Number.isFinite(domain.start) ||
+    !Number.isFinite(domain.end) ||
+    domain.start < 0 ||
+    domain.end > 1 ||
+    domain.start >= domain.end
+  ) {
+    errors.push('retained domain must be nonempty and inside [0, 1]');
+  }
+  return errors;
+}
+
 function validatePlacement(placement: SpeedCurvePlacement): void {
-  integerUs(placement.durationUs, 'output duration', 1);
-  const { startUs, endUs, mediaDurationUs, direction } = placement.source;
-  integerUs(startUs, 'source start');
-  integerUs(endUs, 'source end', 1);
-  integerUs(mediaDurationUs, 'media duration', 1);
-  if (startUs >= endUs || endUs > mediaDurationUs) {
-    throw new RangeError('source window must be nonempty and inside the verified media');
-  }
-  if (direction !== 'forward' && direction !== 'reverse')
-    throw new RangeError('invalid source direction');
-  const { start, end } = placement.domain;
-  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end > 1 || start >= end) {
-    throw new RangeError('retained domain must be nonempty and inside [0, 1]');
-  }
+  const [error] = validateSpeedCurvePlacement(placement);
+  if (error !== undefined) throw new RangeError(error);
 }
 
 export function createSpeedCurvePlacement(
@@ -202,10 +278,7 @@ export function createSpeedCurvePlacement(
 ): SpeedCurvePlacement {
   const [error] = validateSpeedCurveV1(curve);
   if (error !== undefined) throw new RangeError(error);
-  const owned = Object.freeze({
-    ...curve,
-    points: Object.freeze(curve.points.map((point) => Object.freeze({ ...point }))),
-  });
+  const owned = ownSpeedCurve(curve);
   const placement = Object.freeze({
     curve: owned,
     source: Object.freeze({ ...source }),

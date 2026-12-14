@@ -64,7 +64,11 @@ export type {
   SpeedCurveGridRequest,
 } from './speed-curve.js';
 export {
+  MAX_SPEED_CURVE_POINTS,
+  MIN_SPEED_CURVE_POINT_SPACING,
   validateSpeedCurveV1,
+  validateSpeedCurvePlacement,
+  editSpeedCurvePoints,
   integrateSpeedCurveV1,
   createSpeedCurvePlacement,
   createSpeedCurveSampler,
