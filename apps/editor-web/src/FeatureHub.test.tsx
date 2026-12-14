@@ -29,7 +29,11 @@ describe('FeatureHub narrow tabs', () => {
   });
 
   it('switches to icon tabs in a narrow nav and keeps the selected tab present', async () => {
+    let updateLayout: (() => void) | undefined;
     class ResizeObserverStub {
+      constructor(notify: () => void) {
+        updateLayout = notify;
+      }
       observe() {}
       disconnect() {}
     }
@@ -61,6 +65,8 @@ describe('FeatureHub narrow tabs', () => {
     });
 
     const nav = container.querySelector<HTMLElement>('.feature-hub-nav');
+    expect(nav?.classList.contains('is-compact')).toBe(false);
+    await act(async () => updateLayout?.());
     expect(nav?.classList.contains('is-compact')).toBe(true);
     const selected = nav?.querySelector<HTMLElement>(
       '[role="tab"][data-feature-tool="adjust"][aria-selected="true"]',

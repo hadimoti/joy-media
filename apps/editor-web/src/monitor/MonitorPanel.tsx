@@ -461,12 +461,10 @@ function MonitorPanelContent({
     return () => programSurface.remove();
   }, [programActive, programSlotRef, programSurface]);
 
-  const initialPreviewPreference = useRef(
-    loadEditorUiPreferences(storage).monitorPreview ??
-      DEFAULT_EDITOR_UI_PREFERENCES.monitorPreview!,
-  );
   const [previewQuality, setPreviewQuality] = useState<PreviewQuality>(
-    initialPreviewPreference.current.quality,
+    () =>
+      loadEditorUiPreferences(storage).monitorPreview?.quality ??
+      DEFAULT_EDITOR_UI_PREFERENCES.monitorPreview!.quality,
   );
   const [autoPreviewQuality, setAutoPreviewQuality] = useState<FixedPreviewQuality>('full');
   const autoPreviewQualityStateRef = useRef(INITIAL_AUTO_PREVIEW_QUALITY_STATE);
@@ -1027,8 +1025,11 @@ function MonitorPanelContent({
   // rebuilding the frame, and they never enter the IR or the export.
   applyViewRef.current = (renderer: BrowserPixiRenderer): void => {
     if (!programActive) return;
-    renderer.setPixelScale(monitorPixelScale(activePreviewQuality, devicePixelRatio));
-    renderer.setView(monitorView.view, monitorView.viewportSize);
+    renderer.setView(
+      monitorView.view,
+      monitorView.viewportSize,
+      monitorPixelScale(activePreviewQuality, devicePixelRatio),
+    );
   };
 
   paintRef.current = (): void => {

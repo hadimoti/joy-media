@@ -102,7 +102,8 @@ export function FeatureHub({
       if (availableWidth > 0) setCompactTabs(availableWidth < expandedWidth);
     };
 
-    updateTabLayout();
+    // The initial observation arrives after layout. Measuring here also forces
+    // a synchronous layout while the full editor workspace is mounting.
     const observer = new ResizeObserver(updateTabLayout);
     observer.observe(nav);
     return () => observer.disconnect();

@@ -153,6 +153,20 @@ afterEach(() => {
 });
 
 describe('export safety (ADR-0046 B7)', () => {
+  it('updates Monitor view and scale with one backing store resize', async () => {
+    const renderer = await createBrowserPixiRenderer({ width: 1080, height: 1920 });
+    const view = { zoom: 2, panX: -300, panY: -100 };
+    const panel = { width: 800, height: 450 };
+    const before = harness.resizeCalls;
+    renderer.setView(view, panel, 1.75);
+    expect(harness.resizeCalls - before).toBe(1);
+    expect(renderer.canvas.width).toBe(1400);
+    expect(renderer.canvas.height).toBe(788);
+    renderer.setView(view, panel, 1.75);
+    expect(harness.resizeCalls - before).toBe(1);
+    renderer.destroy();
+  });
+
   it('updates retained scene sprite bounds when its bitmap changes resolution', async () => {
     class Canvas {
       width = 300;

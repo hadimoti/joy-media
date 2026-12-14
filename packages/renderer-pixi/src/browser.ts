@@ -328,9 +328,13 @@ export interface BrowserPixiRenderer {
    * Monitor-only: draw the frame through a zoom and pan inside a canvas the
    * size of `surface` (the panel, CSS px). `undefined` returns to drawing the
    * frame at its authored size, which is what the export path always uses.
-   * The IR is not touched.
+   * A provided pixel scale is applied in the same canvas resize.
    */
-  setView(view: BrowserPixiMonitorView | undefined, surface?: BrowserPixiSurfaceSize): void;
+  setView(
+    view: BrowserPixiMonitorView | undefined,
+    surface?: BrowserPixiSurfaceSize,
+    pixelScale?: number,
+  ): void;
   /**
    * The drawn rectangle of a node of the last rendered frame, in authored
    * frame pixels (the Monitor view is not included): the rotated box when the
@@ -506,6 +510,11 @@ export async function createBrowserPixiRenderer(
     layout();
     if (options.autoStart !== true) app.renderer.render(app.stage);
   };
+
+  const normalizePixelScale = (scale: number | undefined): number | undefined =>
+    scale === undefined || !Number.isFinite(scale)
+      ? undefined
+      : Math.max(BROWSER_PIXI_MIN_PIXEL_SCALE, scale);
 
   const refreshTextForLoadedFonts = (): void => {
     fontTextureGeneration += 1;
@@ -1305,10 +1314,7 @@ export async function createBrowserPixiRenderer(
     },
     setPixelScale(nextPixelScale: number | undefined): void {
       assertAlive();
-      const next =
-        nextPixelScale === undefined || !Number.isFinite(nextPixelScale)
-          ? undefined
-          : Math.max(BROWSER_PIXI_MIN_PIXEL_SCALE, nextPixelScale);
+      const next = normalizePixelScale(nextPixelScale);
       if (next === pixelScale) return;
       pixelScale = next;
       redraw();
@@ -1316,8 +1322,11 @@ export async function createBrowserPixiRenderer(
     setView(
       nextView: BrowserPixiMonitorView | undefined,
       nextSurface?: BrowserPixiSurfaceSize,
+      nextPixelScale?: number,
     ): void {
       assertAlive();
+      const scale =
+        nextPixelScale === undefined ? pixelScale : normalizePixelScale(nextPixelScale);
       const view =
         nextView === undefined || nextSurface === undefined
           ? undefined
@@ -1334,12 +1343,14 @@ export async function createBrowserPixiRenderer(
         view?.panX === monitorView?.panX &&
         view?.panY === monitorView?.panY &&
         size?.width === surface?.width &&
-        size?.height === surface?.height
+        size?.height === surface?.height &&
+        scale === pixelScale
       )
         return;
       const wasActive = viewActive();
       monitorView = view;
       surface = size;
+      pixelScale = scale;
       if (wasActive && !viewActive()) {
         app.canvas.style.width = '';
         app.canvas.style.height = '';
