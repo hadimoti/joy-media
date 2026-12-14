@@ -52,6 +52,10 @@ export async function decodeTimelineFilmstripFrames(
       const finish = (frames: ReadonlyMap<number, string> | undefined) => {
         signal?.removeEventListener('abort', abort);
         requests.delete(id);
+        if (worker === active && requests.size === 0) {
+          worker = undefined;
+          active.terminate();
+        }
         resolve(frames);
       };
       const abort = () => {
