@@ -148,6 +148,8 @@ import {
   type ExportTransitionOccurrence,
 } from './export-occurrences.js';
 import { assertSavedProjectExportCurrent, awaitExportSave } from './export-saved-project-guard.js';
+import { CompositionFrameRate } from './CompositionFrameRate.js';
+import { applyCompositionFrameRate } from './composition-frame-rate.js';
 import { applyCanvasDimensions, applyExportPresetSelection } from './export-format-actions.js';
 import { CANVAS_FORMAT_POPOVER_ID, CanvasFormatPopover } from './CanvasFormatMenu.js';
 import { CanvasReframeDialog } from './CanvasReframeDialog.js';
@@ -737,9 +739,9 @@ import { panelLabel, panelTabIconUrl } from './panel-tab-icons.js';
 import { PanelShell } from './PanelShell.js';
 import {
   canUseEditorSpaceTarget,
+  editorPointerSpaceButton,
   isEditableTarget,
   actionYieldsToSelectedText,
-  editorPointerSpaceButton,
   interactiveTargetOwnsAction,
   isInteractiveTarget,
   pageTextIsSelected,
@@ -8415,9 +8417,9 @@ function EditorWorkspace({
     showToast(`Snapping ${next ? 'enabled' : 'disabled'}.`, 'info');
   }, [setSnappingPersisted, showToast]);
 
+  const pointerSpaceButtonRef = useRef<HTMLButtonElement | undefined>(undefined);
   useEffect(() => {
     // Space (ADR-0046 section 3): a tap under 250 ms with no pointer down plays
-  const pointerSpaceButtonRef = useRef<HTMLButtonElement | undefined>(undefined);
     // or pauses on key-up; a hold lends the Monitor the Hand and does not play;
     // in a text field Space types a space.
     const space = createSpaceKeyHandlers(monitorSpaceGesture, togglePlayback);
@@ -8616,10 +8618,10 @@ function EditorWorkspace({
     window.addEventListener('pointerdown', onPointerDown, true);
     window.addEventListener('blur', onBlur);
     return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('keydown', onNavigationKeyDown, true);
       window.removeEventListener('click', onPointerClick, true);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('pointerdown', onPointerDown, true);
       window.removeEventListener('blur', onBlur);
     };
@@ -12250,6 +12252,19 @@ function EditorWorkspace({
         objectId === undefined ? undefined : readEffectLayerTargetMap(visualProject)[objectId];
       return (
         <InspectorPanel
+          compositionTiming={
+            <CompositionFrameRate
+              rate={activeTimelineView.composition.frameRate}
+              onChange={(rate) => {
+                try {
+                  if (applyCompositionFrameRate(context.session, activeTimelineView.composition.id, rate))
+                    context.bumpProjectRevision();
+                } catch (reason) {
+                  context.showToast(reason instanceof Error ? reason.message : 'Could not change frame rate', 'error');
+                }
+              }}
+            />
+          }
           object={object}
           onMakeSampleTitleEditable={
             state.selectedIds.length === 1 &&

@@ -1,10 +1,13 @@
 import { useCallback, useRef } from 'react';
 import {
   formatRulerLabel,
+  formatFrameLabel,
   pixelToTime,
   type RulerTick,
   type TimelineViewport,
 } from '@joy-media/timeline-engine';
+
+import { frameIndexAtUs, frameStartUs, type Rational } from '@joy-media/project-schema';
 
 const SEEK_SNAP_US = 100_000;
 
@@ -13,6 +16,7 @@ export interface TimelineRulerProps {
   readonly playheadUs: number;
   readonly viewport: TimelineViewport;
   readonly widthPx: number;
+  readonly frameRate?: Rational;
   readonly ticks: readonly RulerTick[];
   readonly onSeek: (timeUs: number) => void;
   readonly onContextMenu?: (timeUs: number, clientX: number, clientY: number) => void;
@@ -30,6 +34,7 @@ export function TimelineRuler({
   viewport,
   widthPx,
   ticks,
+  frameRate,
   onSeek,
   onContextMenu,
 }: TimelineRulerProps) {
@@ -43,9 +48,13 @@ export function TimelineRuler({
       const rect = el.getBoundingClientRect();
       const localX = clientX - rect.left;
       const timeUs = pixelToTime(localX, viewport);
-      onSeek(snapSeek(timeUs, durationUs));
+      if (!frameRate) return onSeek(snapSeek(timeUs, durationUs));
+      const frame = frameIndexAtUs(timeUs, frameRate);
+      const before = frameStartUs(frame, frameRate);
+      const after = frameStartUs(frame + 1, frameRate);
+      onSeek(Math.min(durationUs, timeUs - before < after - timeUs ? before : after));
     },
-    [durationUs, onSeek, viewport],
+    [durationUs, onSeek, viewport, frameRate],
   );
 
   return (
@@ -61,7 +70,9 @@ export function TimelineRuler({
       aria-valuemin={0}
       aria-valuemax={durationUs}
       aria-valuenow={playheadUs}
-      aria-valuetext={formatRulerLabel(playheadUs)}
+      aria-valuetext={
+        frameRate ? formatFrameLabel(playheadUs, frameRate) : formatRulerLabel(playheadUs)
+      }
       aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Shift+ArrowLeft Shift+ArrowRight Home End"
       onPointerDown={(event) => {
         event.currentTarget.setPointerCapture(event.pointerId);
@@ -79,6 +90,18 @@ export function TimelineRuler({
         dragging.current = false;
       }}
       onKeyDown={(event) => {
+        if (frameRate && ['ArrowLeft', 'ArrowDown', 'ArrowRight', 'ArrowUp'].includes(event.key)) {
+          event.preventDefault();
+          event.stopPropagation();
+          const forward = event.key === 'ArrowRight' || event.key === 'ArrowUp';
+          const index = frameIndexAtUs(playheadUs, frameRate);
+          const correction = !forward && frameStartUs(index, frameRate) < playheadUs ? 1 : 0;
+          const delta = (forward ? 1 : -1) * (event.shiftKey ? 10 : 1);
+          onSeek(
+            Math.min(durationUs, frameStartUs(Math.max(0, index + correction + delta), frameRate)),
+          );
+          return;
+        }
         const step = SEEK_SNAP_US * (event.shiftKey ? 10 : 1);
         if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') {
           event.preventDefault();
@@ -117,7 +140,17 @@ export function TimelineRuler({
           style={{ left: `${tick.xPx}px` }}
           aria-hidden="true"
         >
-          {tick.major ? formatRulerLabel(tick.timeUs) : null}
+          {tick.major
+            ? frameRate && viewport.pixelsPerSecond >= 192
+              ? formatFrameLabel(tick.timeUs, frameRate)
+              : formatRulerLabel(tick.timeUs) +
+                (tick.timeUs % 1_000_000 === 0
+                  ? ''
+                  : '.' +
+                    String(tick.timeUs % 1_000_000)
+                      .padStart(6, '0')
+                      .replace(/0+$/, ''))
+            : null}
         </span>
       ))}
     </div>

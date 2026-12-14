@@ -485,6 +485,7 @@ describe('applyCommand', () => {
       'timeline.setClipAsset',
       'timeline.setClipRate',
       'timeline.setCompositionDimensions',
+      'timeline.setCompositionFrameRate',
       'timeline.setTimeRemap',
       'timeline.setTrackFamily',
       'timeline.setTrackLabelColor',

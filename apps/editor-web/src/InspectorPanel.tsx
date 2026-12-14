@@ -213,6 +213,7 @@ const IDLE_OBJECT: VisualObjectV1 = {
 interface InspectorPanelProps {
   readonly object: VisualObjectV1 | undefined;
   readonly selectedClipId?: string;
+  readonly compositionTiming?: React.ReactNode;
   readonly onMakeSampleTitleEditable?: (() => void) | undefined;
   /** Human-readable selection metadata supplied by the timeline controller. */
   readonly selectedKind?: string | undefined;
@@ -651,6 +652,7 @@ function CropPropertyControl({
 export function InspectorPanel({
   object,
   selectedClipId,
+  compositionTiming,
   onMakeSampleTitleEditable,
   selectedKind,
   selectedName,
@@ -1206,6 +1208,7 @@ export function InspectorPanel({
       title="Inspector"
       iconUrl={panelTabIconUrl('inspector')}
       className="inspector-panel"
+      aboveBody={compositionTiming}
       tabs={visibleTabs}
       activeTab={tab}
       onTabChange={setTab}

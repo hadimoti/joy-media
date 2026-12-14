@@ -87,6 +87,7 @@ export interface PanelShellProps {
   readonly onDismissNote?: (() => void) | undefined;
   /** Skip the centered title row (dock tab already names the panel). */
   readonly hideHeader?: boolean | undefined;
+  readonly aboveBody?: ReactNode;
   readonly children: ReactNode;
 }
 
@@ -194,6 +195,7 @@ export function PanelShell({
   tabsInHeader = false,
   inactive = false,
   note,
+  aboveBody,
   noteMode = 'status',
   onDismissNote,
   hideHeader = false,
@@ -306,6 +308,7 @@ export function PanelShell({
         </div>
       )}
 
+      {aboveBody}
       {note !== undefined && (
         <p
           className={noteMode === 'hint' ? 'joy-panel-hint' : 'joy-panel-note'}

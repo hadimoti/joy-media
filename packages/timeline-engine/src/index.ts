@@ -1,4 +1,4 @@
-import type { Clip, SpikeProject, TimeUs } from '@joy-media/project-schema';
+import type { Clip, Rational, SpikeProject, TimeUs } from '@joy-media/project-schema';
 import { frameIndexAtUs, frameStartUs, rational } from '@joy-media/project-schema';
 import type { CommandTransaction, SpikeCommand, TransactionResult } from '@joy-media/commands';
 import { applyTransaction } from '@joy-media/commands';
@@ -72,6 +72,27 @@ export type {
 
 export const MIN_PIXELS_PER_SECOND = 5;
 export const MAX_PIXELS_PER_SECOND = 200;
+
+/** About one timecode per frame. Leave room below Chromium's layout width limit. */
+export function frameZoomLimit(rate: Rational, durationUs: number): number {
+  const scale = Math.ceil((112 * rate.num) / rate.den);
+  return Math.max(
+    MAX_PIXELS_PER_SECOND,
+    Math.min(scale, Math.floor((16_000_000 * 1_000_000) / Math.max(1, durationUs))),
+  );
+}
+
+/** Non-drop timecode. Fractional rates count actual frames, including across minutes. */
+export function formatFrameLabel(timeUs: number, rate: Rational): string {
+  const index = frameIndexAtUs(Math.max(0, Math.floor(timeUs)), rate);
+  const base = Math.max(1, Math.round(rate.num / rate.den));
+  const seconds = Math.floor(index / base);
+  return (
+    formatRulerLabel(seconds * 1_000_000) +
+    ':' +
+    String(index % base).padStart(Math.max(2, String(base - 1).length), '0')
+  );
+}
 export const DEFAULT_FREEZE_HOLD_US = 1_000_000;
 
 export interface TimelineViewport {
@@ -138,6 +159,9 @@ export interface BuildRulerTicksInput {
   readonly originUs?: TimeUs;
   /** Minimum pixel gap between major ticks (default 80). */
   readonly minMajorPx?: number;
+  readonly frameRate?: Rational;
+  /** Pixel window relative to the lane origin, including horizontal scroll. */
+  readonly visiblePx?: { readonly left: number; readonly width: number };
 }
 
 function pickMajorUs(pixelsPerSecond: number, minMajorPx: number): number {
@@ -161,13 +185,33 @@ export function buildRulerTicks(input: BuildRulerTicksInput): readonly RulerTick
   const durationUs = Math.max(0, input.durationUs);
   const originUs = input.originUs ?? 0;
   const minMajorPx = input.minMajorPx ?? 80;
-  const pps = Math.min(MAX_PIXELS_PER_SECOND, Math.max(1e-9, input.pixelsPerSecond));
+  const pps = Math.max(1e-9, input.pixelsPerSecond);
+  const rate = input.frameRate;
+  const left = Math.max(0, (input.visiblePx?.left ?? 0) - 160);
+  const right =
+    input.visiblePx === undefined ? Infinity : input.visiblePx.left + input.visiblePx.width + 160;
+  const from = originUs + Math.floor((left / pps) * 1_000_000);
+  const until = originUs + Math.min(durationUs, Math.ceil((right / pps) * 1_000_000));
   const viewport: TimelineViewport = { originUs, pixelsPerSecond: pps };
+  if (rate && pps >= minMajorPx * 2) {
+    const framePx = (pps * rate.den) / rate.num;
+    const stride = Math.max(1, Math.ceil(5 / framePx));
+    const labelEvery = stride * Math.max(1, Math.ceil(minMajorPx / (stride * framePx)));
+    const first = Math.ceil(frameIndexAtUs(from, rate) / stride) * stride;
+    const last = frameIndexAtUs(until, rate);
+    const ticks: RulerTick[] = [];
+    for (let frame = first; frame <= last; frame += stride) {
+      const t = frameStartUs(frame, rate);
+      if (t >= originUs)
+        ticks.push({ timeUs: t, xPx: timeToPixel(t, viewport), major: frame % labelEvery === 0 });
+    }
+    return ticks;
+  }
   const majorUs = pickMajorUs(pps, minMajorPx);
   const minorUs = Math.max(1, Math.round(majorUs / minorDivisor(majorUs)));
 
-  const endUs = originUs + durationUs;
-  const firstIndex = Math.ceil(originUs / minorUs);
+  const endUs = until;
+  const firstIndex = Math.ceil(from / minorUs);
   const lastIndex = Math.floor(endUs / minorUs);
   const ticks: RulerTick[] = [];
 
@@ -182,7 +226,7 @@ export function buildRulerTicks(input: BuildRulerTicksInput): readonly RulerTick
   }
 
   // Ensure origin is present when missing (e.g. not on the minor grid).
-  if (ticks.length === 0 || ticks[0]!.timeUs !== originUs) {
+  if (left === 0 && (ticks.length === 0 || ticks[0]!.timeUs !== originUs)) {
     ticks.unshift({
       timeUs: originUs as TimeUs,
       xPx: timeToPixel(originUs as TimeUs, viewport),

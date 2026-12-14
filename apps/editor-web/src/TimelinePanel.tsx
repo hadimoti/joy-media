@@ -18,7 +18,8 @@ import {
   duplicateClipCommand,
   fitPixelsPerSecond,
   freezeFrameCommand,
-  MAX_PIXELS_PER_SECOND,
+  frameZoomLimit,
+  formatFrameLabel,
   MIN_PIXELS_PER_SECOND,
   pixelToTime,
   timeToPixel,
@@ -43,8 +44,8 @@ import {
   DuplicateIcon,
   FitWidthIcon,
   LockIcon,
-  MuteIcon,
   UnlockIcon,
+  MuteIcon,
   PauseIcon,
   PlayIcon,
   ScissorsIcon,
@@ -113,8 +114,8 @@ import { type TimelineTrackKind } from './timeline-track-kind.js';
 import {
   canPlaceTimelineElement,
   buildTimelineTrackReorderTransaction,
-  nextProfessionalTrackId,
   effectiveTrackEnabled,
+  nextProfessionalTrackId,
   professionalTrackCode,
   professionalTrackName,
   sortTracksForTimelineDisplay,
@@ -3210,14 +3211,20 @@ export function TimelinePanel({
   // rather than drawn across the titles.
   const playheadUnderTitles = playheadLanePx < tracksScrollLeft;
 
+  const maxZoom = frameZoomLimit(composition.frameRate, timelineDurationUs);
+  useEffect(() => {
+    if (viewport.pixelsPerSecond > maxZoom) onViewportChange({ ...viewport, pixelsPerSecond: maxZoom });
+  }, [maxZoom, viewport, onViewportChange]);
   const rulerTicks = useMemo(
     () =>
       buildRulerTicks({
         durationUs: timelineDurationUs,
         pixelsPerSecond: viewport.pixelsPerSecond,
-        originUs: 0,
+        frameRate: composition.frameRate,
+        minMajorPx: 96,
+        visiblePx: { left: tracksScrollLeft, width: tracksViewportWidthPx || 1920 },
       }),
-    [timelineDurationUs, viewport.pixelsPerSecond],
+    [timelineDurationUs, viewport.pixelsPerSecond, composition.frameRate, tracksScrollLeft, tracksViewportWidthPx],
   );
 
   const seekFromLane = (event: React.PointerEvent<HTMLElement>) => {
@@ -3246,17 +3253,15 @@ export function TimelinePanel({
       fitWidth > 0
         ? fitPixelsPerSecond(timelineDurationUs, fitWidth)
         : Math.min(MIN_PIXELS_PER_SECOND, viewport.pixelsPerSecond);
-    const clamped = Math.min(MAX_PIXELS_PER_SECOND, Math.max(fitFloor, nextPps));
-    const lane = laneMeasureRef.current;
-    if (lane !== null && anchorClientX !== undefined) {
-      const rect = lane.getBoundingClientRect();
-      const localX = anchorClientX - rect.left + (scrollRef.current?.scrollLeft ?? 0);
-      const timeUnder = pixelToTime(localX, {
-        originUs: 0,
-        pixelsPerSecond: viewport.pixelsPerSecond,
-      });
-      const newLocalX = timeToPixel(timeUnder, { originUs: 0, pixelsPerSecond: clamped });
-      const scrollLeft = Math.max(0, newLocalX - (anchorClientX - rect.left));
+    const clamped = Math.min(maxZoom, Math.max(fitFloor, nextPps));
+    const scroller = scrollRef.current;
+    if (scroller !== null && scroller.clientWidth > trackGutterWidthPx) {
+      const laneWidth = scroller.clientWidth - trackGutterWidthPx;
+      const playheadX = playheadLanePx - scroller.scrollLeft;
+      const anchor = anchorClientX === undefined
+        ? (playheadX >= 0 && playheadX <= laneWidth ? playheadX : laneWidth / 2)
+        : Math.max(0, Math.min(laneWidth, anchorClientX - scroller.getBoundingClientRect().left - trackGutterWidthPx));
+      const scrollLeft = Math.max(0, (scroller.scrollLeft + anchor) * clamped / viewport.pixelsPerSecond - anchor);
       requestAnimationFrame(() => {
         if (scrollRef.current) scrollRef.current.scrollLeft = scrollLeft;
       });
@@ -4762,7 +4767,7 @@ export function TimelinePanel({
             className="timeline-zoom-slider"
             type="range"
             min={Math.min(MIN_PIXELS_PER_SECOND, viewport.pixelsPerSecond)}
-            max={MAX_PIXELS_PER_SECOND}
+            max={maxZoom}
             step={viewport.pixelsPerSecond < MIN_PIXELS_PER_SECOND ? 0.01 : 1}
             value={viewport.pixelsPerSecond}
             onChange={(event) => applyZoom(event.currentTarget.valueAsNumber)}
@@ -4868,10 +4873,11 @@ export function TimelinePanel({
           >
             <div className="timeline-scrub-gutter">
               <output className="timeline-timecode" aria-live="polite">
-                {formatTime(playheadUs)}
+                {viewport.pixelsPerSecond >= 192 ? formatFrameLabel(playheadUs, composition.frameRate) : formatTime(playheadUs)}
               </output>
             </div>
             <TimelineRuler
+              frameRate={composition.frameRate}
               durationUs={timelineDurationUs}
               playheadUs={playheadUs}
               viewport={{ ...viewport, originUs: 0 }}

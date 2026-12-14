@@ -238,6 +238,13 @@ export type SpikeCommand =
   | { readonly type: 'timeline.restoreCompound'; readonly payload: RestoreCompoundPayload }
   | { readonly type: 'timeline.restoreTrackClips'; readonly payload: RestoreTrackClipsPayload }
   | {
+      readonly type: 'timeline.setCompositionFrameRate';
+      readonly payload: {
+        readonly compositionId: CompositionId;
+        readonly frameRate: Composition['frameRate'];
+      };
+    }
+  | {
       readonly type: 'timeline.setCompositionDimensions';
       readonly payload: SetCompositionDimensionsPayload;
     }
@@ -305,6 +312,10 @@ export const COMMAND_REGISTRY: Readonly<
   },
   'timeline.restoreTrackClips': {
     description: 'Replace a track clip list (undo for compound edits).',
+  },
+  'timeline.setCompositionFrameRate': {
+    description: 'Set the composition frame grid without retiming media.',
+    internalOnly: true,
   },
   'timeline.setCompositionDimensions': {
     description: 'Set a composition canvas width and height.',
@@ -468,6 +479,8 @@ function isCommandPayload(command: SpikeCommand): boolean {
       );
     case 'timeline.restoreTrackClips':
       return hasTrack && isArrayOf(payload.clips, isClipPayload);
+    case 'timeline.setCompositionFrameRate':
+      return validFrameRate(payload.frameRate);
     case 'timeline.setCompositionDimensions':
       return (
         typeof payload.width === 'number' &&
@@ -697,9 +710,10 @@ export function applyCommand(
     if (clip.kind === 'video') {
       const asset = trimMediaAssets[clip.assetId];
       const edge = command.type === 'timeline.trimClipStart' ? 'start' : 'end';
-      const boundary = command.type === 'timeline.trimClipStart'
-        ? command.payload.newStartUs
-        : command.payload.newEndUs;
+      const boundary =
+        command.type === 'timeline.trimClipStart'
+          ? command.payload.newStartUs
+          : command.payload.newEndUs;
       const current = edge === 'start' ? clip.startUs : clip.startUs + clip.durationUs;
       if (boundary === current) return { project, inverse: command };
       if (clampMediaTrimBoundary(clip, asset, edge, boundary) !== boundary) {
@@ -788,6 +802,36 @@ function applyCommandUnchecked(project: SpikeProject, command: SpikeCommand): Ap
       return applyRestoreCompound(project, command.payload);
     case 'timeline.restoreTrackClips':
       return applyRestoreTrackClips(project, command.payload);
+    case 'timeline.setCompositionFrameRate': {
+      const { compositionId, frameRate } = command.payload;
+      const composition = project.compositions[compositionId];
+      if (!composition)
+        throw new CommandError('COMMAND_VALIDATION_UNKNOWN_TARGET', 'Missing composition');
+      if (!validFrameRate(frameRate))
+        throw new CommandError('COMMAND_VALIDATION_RANGE', 'Invalid frame rate');
+      const inverse = {
+        type: command.type,
+        payload: { compositionId, frameRate: composition.frameRate },
+      };
+      if (
+        frameRate.num === composition.frameRate.num &&
+        frameRate.den === composition.frameRate.den
+      )
+        return { project, inverse };
+      return {
+        project: {
+          ...project,
+          compositions: {
+            ...project.compositions,
+            [compositionId]: {
+              ...composition,
+              frameRate: { num: frameRate.num, den: frameRate.den },
+            },
+          },
+        },
+        inverse,
+      };
+    }
     case 'timeline.setCompositionDimensions':
       return applySetCompositionDimensions(project, command.payload);
     case 'timeline.addTrack':
@@ -2178,6 +2222,17 @@ function applySetTrackEnabled(project: SpikeProject, payload: SetTrackEnabledPay
       payload: { ...payload, enabled: track.enabled },
     },
   };
+}
+
+function validFrameRate(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    isNonNegativeSafeInteger(value.num) &&
+    value.num > 0 &&
+    isNonNegativeSafeInteger(value.den) &&
+    value.den > 0 &&
+    value.num / value.den < 1_000_000
+  );
 }
 
 function isCanvasDimension(value: number): boolean {
