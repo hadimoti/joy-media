@@ -22084,3 +22084,10 @@ input[type='number']::-webkit-outer-spin-button {
 :root .timeline-clip[aria-pressed='true']:focus-visible:not([data-joy-pointer-focus]) {
   outline-style: dashed;
 }
+
+/* Project Library uses the same opaque application header surface. */
+@media (forced-colors: none) {
+  :root .project-library-header {
+    background: var(--joy-bg-header);
+  }
+}

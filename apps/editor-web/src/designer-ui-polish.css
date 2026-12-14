@@ -349,23 +349,24 @@
 /* Internal navigation is centered within its content surface. Main window
    titles, Dockview tabs and Timeline/Flow chrome retain their existing layout.
    Safe alignment keeps the first item reachable when a row must scroll. */
-.joy-panel-tabs,
-.asset-library > .joy-panel-tabs,
-.feature-hub-nav,
-.joy-code-composer > .joy-code-capabilities,
-.library-panel-tabs,
-.living-looks-tabs,
-.text-category-row,
-.ccv-tabs,
-.plugins-section-tabs {
+/* These rules must beat later base/lazy styles without changing dock headers. */
+:root .joy-panel-tabs:not(.joy-panel-tabs-in-header),
+:root .asset-library > .joy-panel-tabs,
+:root .feature-hub-nav,
+:root .joy-code-composer > .joy-code-capabilities,
+:root .library-panel-tabs,
+:root .living-looks-tabs,
+:root .text-category-row,
+:root .ccv-tabs,
+:root .plugins-section-tabs {
   justify-content: flex-start;
   justify-content: safe center;
   min-inline-size: 0;
 }
 
-.feature-hub-nav,
-.library-panel-tabs,
-.plugins-section-tabs {
+:root .feature-hub-nav,
+:root .library-panel-tabs,
+:root .plugins-section-tabs {
   overflow-x: auto;
   overflow-y: hidden;
   overscroll-behavior-inline: contain;
