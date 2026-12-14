@@ -51,27 +51,54 @@ test.describe('WP-29 R5 batch B — shell and timeline gestures', () => {
     await trackViewport.evaluate((viewport) => {
       viewport.scrollTop = 0;
     });
+    // At compact heights a notice can reduce the dock height and clip the source.
+    // Scroll just enough to expose its center and keep the first lane in reach.
+    await clip.evaluate((source) => {
+      const scroller = source.closest<HTMLElement>('.timeline-tracks')!;
+      const clipBounds = source.getBoundingClientRect();
+      const scrollerBounds = scroller.getBoundingClientRect();
+      const center = clipBounds.top + clipBounds.height / 2;
+      scroller.scrollTop += Math.max(0, Math.ceil(center - scrollerBounds.bottom + 5));
+    });
     const sourceBox = await clip.boundingBox();
-    const targetBox = await targetLane.boundingBox();
     const viewportBox = await trackViewport.boundingBox();
     expect(sourceBox).not.toBeNull();
-    expect(targetBox).not.toBeNull();
     expect(viewportBox).not.toBeNull();
-    const dropPoint = { x: targetBox!.x + 40, y: targetBox!.y + targetBox!.height / 2 };
-    const reachesTarget = () =>
-      targetLane.evaluate(
-        (lane, point) => lane.contains(document.elementFromPoint(point.x, point.y)),
-        dropPoint,
-      );
-    await expect.poll(reachesTarget).toBe(true);
-    const startX = sourceBox!.x + sourceBox!.width / 2;
-    await page.mouse.move(startX, sourceBox!.y + sourceBox!.height / 2);
+    const startPoint = {
+      x: sourceBox!.x + sourceBox!.width / 2,
+      y: sourceBox!.y + sourceBox!.height / 2,
+    };
+    await page.mouse.move(startPoint.x, startPoint.y);
+    await expect
+      .poll(() =>
+        clip.evaluate(
+          (source, point) => source.contains(document.elementFromPoint(point.x, point.y)),
+          startPoint,
+        ),
+      )
+      .toBe(true);
     await page.mouse.down();
     try {
       // Move out of the auto-scroll zone before interpolating the drag to the target.
-      await page.mouse.move(startX, viewportBox!.y + viewportBox!.height / 2);
-      await page.mouse.move(dropPoint.x, dropPoint.y, { steps: 8 });
-      await expect.poll(reachesTarget).toBe(true);
+      await page.mouse.move(startPoint.x, viewportBox!.y + viewportBox!.height / 2);
+      await expect(async () => {
+        const dropPoint = await targetLane.evaluate((lane) => {
+          const viewport = lane.closest('.timeline-tracks')!.getBoundingClientRect();
+          const bounds = lane.getBoundingClientRect();
+          // Keep the release point clear of the timeline's 40px auto-scroll zone.
+          const top = Math.max(bounds.top + 1, viewport.top + 41);
+          const bottom = Math.min(bounds.bottom - 1, viewport.bottom - 41);
+          return top <= bottom ? { x: bounds.left + 40, y: (top + bottom) / 2 } : null;
+        });
+        if (dropPoint === null) throw new Error('The target lane has no visible release point.');
+        await page.mouse.move(dropPoint.x, dropPoint.y, { steps: 8 });
+        expect(
+          await targetLane.evaluate(
+            (lane, point) => lane.contains(document.elementFromPoint(point.x, point.y)),
+            dropPoint,
+          ),
+        ).toBe(true);
+      }).toPass({ timeout: 3000 });
     } finally {
       await page.mouse.up();
     }
