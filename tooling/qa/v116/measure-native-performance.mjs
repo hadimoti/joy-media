@@ -1,0 +1,518 @@
+/* global document, window, PerformanceObserver, HTMLCanvasElement, Worker, URL, Blob, Element */
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { _electron as electron } from '@playwright/test';
+import { fileHash, seedMedia } from './fixtures.mjs';
+import {
+  measureInputs,
+  measurePlayback,
+  recordPerformance,
+  summarizePlayback,
+} from './performance.mjs';
+import {
+  addToTimelineThroughLeftPanel,
+  importThroughLeftPanel,
+  newProject,
+  openMenu,
+} from '../live/steps.mjs';
+
+const root = resolve(import.meta.dirname, '../../..');
+const [stagePath, outputPath, ...flags] = process.argv.slice(2);
+if (!stagePath || !outputPath)
+  throw Error(
+    'Usage: measure-native-performance.mjs <disposable stage> <new output directory> [--profile] [--short]',
+  );
+const stage = resolve(stagePath);
+const output = resolve(outputPath);
+const profile = flags.includes('--profile');
+const short = flags.includes('--short');
+const diagnosticWorkerPrime = flags.includes('--diagnostic-worker-prime');
+const diagnosticMainPrime = flags.includes('--diagnostic-main-prime');
+const diagnosticLivePrime = flags.includes('--diagnostic-live-prime');
+const diagnosticWebGL2Prime = flags.includes('--diagnostic-webgl2-prime');
+const diagnosticListeners = flags.includes('--diagnostic-listeners');
+const parkReopens = flags.includes('--park-reopens');
+const mixedPlayback = flags.includes('--mixed-playback');
+mkdirSync(output);
+const write = (name, value) =>
+  writeFileSync(join(output, `${name}.json`), JSON.stringify(value, null, 2) + '\n');
+const isolated = join(output, 'isolated');
+const allowed =
+  /^(PATH|SYSTEMROOT|WINDIR|COMSPEC|PATHEXT|SYSTEMDRIVE|PROCESSOR_ARCHITECTURE|NUMBER_OF_PROCESSORS|PROGRAMDATA|PROGRAMFILES(?:\(x86\))?)$/iu;
+const env = {
+  ...Object.fromEntries(Object.entries(process.env).filter(([key]) => allowed.test(key))),
+  NODE_ENV: 'production',
+  JOY_V116_PROFILE: isolated,
+  JOY_V116_OUTPUT: output,
+  JOY_V116_MAIN: join(stage, 'dist/main/electron-entry.js'),
+};
+for (const [name, leaf] of Object.entries({
+  HOME: 'user',
+  USERPROFILE: 'user',
+  APPDATA: 'roaming',
+  LOCALAPPDATA: 'local',
+  TEMP: 'temp',
+  TMP: 'temp',
+  JOY_MEDIA_HOME: 'worker-home',
+  JOY_PROJECTS_DIR: 'projects',
+})) {
+  env[name] = join(isolated, leaf);
+  mkdirSync(env[name], { recursive: true });
+}
+const original = readFileSync(join(import.meta.dirname, 'electron-bootstrap.cjs'), 'utf8');
+const init = "app.on('browser-window-created', (_event, window) => {";
+assert(original.includes(init));
+const bootstrap = join(output, 'bootstrap.cjs');
+writeFileSync(
+  bootstrap,
+  original.replace(
+    init,
+    init +
+      `
+  window.setOpacity(0);
+  window.setFocusable(false);
+  window.setSkipTaskbar(true);
+  window.setIgnoreMouseEvents(true);
+  window.webContents.setAudioMuted(true);
+  window.webContents.setBackgroundThrottling(false);
+  window.focus = () => {};
+  window.maximize = () => {};
+  window.show = () => window.showInactive();
+  const { width, height } = require('electron').screen.getPrimaryDisplay().workAreaSize;
+  window.setContentSize(width, height);
+`,
+  ),
+);
+const executablePath = join(root, 'apps/desktop/node_modules/electron/dist/electron.exe');
+const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
+write('source', {
+  git: git('rev-parse', 'HEAD'),
+  productDiff: git('status', '--porcelain', '--untracked-files=all', '--', 'apps', 'packages'),
+  productDiffSha256: createHash('sha256')
+    .update(git('diff', '--binary', 'HEAD', '--', 'apps', 'packages'))
+    .digest('hex'),
+  stage,
+  main: fileHash(env.JOY_V116_MAIN),
+  renderer: fileHash(join(stage, 'renderer/index.html')),
+  electron: fileHash(executablePath),
+  flags,
+  window: 'transparent, non-focusable, input scoped through CDP',
+});
+const started = performance.now();
+const app = await electron.launch({
+  cwd: output,
+  executablePath,
+  env,
+  args: [bootstrap, '--force-renderer-accessibility'],
+});
+const timings = {};
+const samples = [];
+const mediaEvents = [];
+
+// Count CDP-observed platform video pipelines with a decode-capable lifetime,
+// ignoring audio-only and preload players that never start a pipeline.
+function nativeDecoderEvidence(records) {
+  const platformPlayers = new Set(
+    records.flatMap(({ data }) =>
+      data.properties?.some(
+        ({ name, value }) => name === 'kIsPlatformVideoDecoder' && value === 'true',
+      )
+        ? [data.playerId]
+        : [],
+    ),
+  );
+  const events = records
+    .filter(({ data }) => platformPlayers.has(data.playerId) && Array.isArray(data.events))
+    .flatMap(({ data }) => data.events.map((event) => ({ id: data.playerId, ...event })))
+    .sort((a, b) => a.timestamp - b.timestamp);
+  const active = new Set();
+  const played = new Set();
+  let peak = 0;
+  for (const { id, event, pipeline_state } of events) {
+    if (event === 'kWebMediaPlayerDestroyed' || pipeline_state === 'kStopping') active.delete(id);
+    if (pipeline_state === 'kStarting' || pipeline_state === 'kPlaying') active.add(id);
+    if (pipeline_state === 'kPlaying') played.add(id);
+    peak = Math.max(peak, active.size);
+  }
+  return { peak, platformPlayers: platformPlayers.size, played: played.size };
+}
+try {
+  const page = await app.firstWindow();
+  await page.waitForURL(/joy-media-app:\/\/renderer\//u);
+  await page.getByRole('button', { name: 'New project', exact: true }).waitFor();
+  timings.shellReadyMs = performance.now() - started;
+  timings.rendererReadyMs = JSON.parse(
+    readFileSync(join(output, 'renderer-load.json'), 'utf8'),
+  ).elapsedMs;
+  const windowState = await app.evaluate(({ app, BrowserWindow, screen }) => {
+    const window = BrowserWindow.getAllWindows().find((win) =>
+      win.webContents.getURL().startsWith('joy-media-app:'),
+    );
+    return {
+      userData: app.getPath('userData'),
+      focused: window?.isFocused(),
+      opacity: window?.getOpacity(),
+      contentSize: window?.getContentSize(),
+      display: screen.getPrimaryDisplay(),
+      gpu: app.getGPUFeatureStatus(),
+    };
+  });
+  assert.equal(resolve(windowState.userData), join(isolated, 'profile'));
+  assert.equal(windowState.focused, false);
+  assert.equal(windowState.opacity, 0);
+  write('window', windowState);
+  await page.evaluate((diagnostic) => {
+    const tasks = [];
+    const observer = new PerformanceObserver((entries) => {
+      for (const { startTime, duration } of entries.getEntries())
+        tasks.push({ startTime, duration });
+    });
+    observer.observe({ type: 'longtask', buffered: true });
+    const resourceEvents = [];
+    let resource = window.__JOY_MEDIA_RESOURCE_AUDIT__;
+    Object.defineProperty(window, '__JOY_MEDIA_RESOURCE_AUDIT__', {
+      configurable: true,
+      get: () => resource,
+      set: (value) => {
+        resource = value;
+        resourceEvents.push({ at: performance.now(), ...value.active });
+      },
+    });
+    const contexts = [];
+    if (diagnostic) {
+      const prototype = HTMLCanvasElement.prototype;
+      const original = prototype.getContext;
+      prototype.getContext = function (...args) {
+        const start = performance.now();
+        const context = original.apply(this, args);
+        const duration = performance.now() - start;
+        if (args[0] !== '2d' || duration >= 15) {
+          contexts.push({
+            type: args[0],
+            start,
+            duration,
+            ok: context !== null,
+            width: this.width,
+            height: this.height,
+            caller: new Error().stack?.split('\n').slice(2, 6),
+          });
+        }
+        return context;
+      };
+    }
+    window.__joyPerformance = { tasks, observer, resourceEvents, contexts };
+  }, profile);
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Performance.enable');
+  if (diagnosticListeners) {
+    await page.evaluate(() => {
+      const prototype = EventTarget.prototype;
+      const originalAdd = prototype.addEventListener;
+      const additions = new Map();
+      prototype.addEventListener = function (...args) {
+        const [type, callback] = args;
+        if (callback != null) {
+          const target = this instanceof Element ? this.tagName : this.constructor.name;
+          const caller = new Error().stack?.split('\n').slice(2, 6).join('\n');
+          const key = JSON.stringify({ target, type, caller });
+          additions.set(key, (additions.get(key) ?? 0) + 1);
+        }
+        return originalAdd.apply(this, args);
+      };
+      window.__joyListenerAdditions = additions;
+    });
+  }
+  for (const event of ['playersCreated', 'playerPropertiesChanged', 'playerEventsAdded']) {
+    cdp.on(`Media.${event}`, (data) => {
+      if (event === 'playerPropertiesChanged') {
+        data.properties = data.properties.filter(({ name }) =>
+          /Decoder|Resolution|VideoTracks/i.test(name),
+        );
+      }
+      if (event === 'playerEventsAdded') {
+        data.events = data.events.flatMap(({ timestamp, value }) => {
+          try {
+            const { event, pipeline_state } = JSON.parse(value);
+            return event ? [{ timestamp, event, pipeline_state }] : [];
+          } catch {
+            return [];
+          }
+        });
+      }
+      mediaEvents.push({ event, data });
+    });
+  }
+  await cdp.send('Media.enable');
+  if (diagnosticWebGL2Prime) {
+    const result = await page.evaluate(() => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 320;
+      canvas.height = 180;
+      const start = performance.now();
+      const context = canvas.getContext('webgl2', {
+        alpha: true,
+        antialias: false,
+        premultipliedAlpha: true,
+        stencil: true,
+        preserveDrawingBuffer: true,
+        powerPreference: 'default',
+      });
+      window.__joyDiagnosticGL = context;
+      return { duration: performance.now() - start, ok: context !== null };
+    });
+    write('diagnostic-webgl2-prime', result);
+  }
+  if (diagnosticMainPrime || diagnosticLivePrime) {
+    const result = await page.evaluate((keep) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = keep ? 0 : 1;
+      const start = performance.now();
+      const context = canvas.getContext('webgl', { stencil: true });
+      if (keep) window.__joyDiagnosticGL = context;
+      else context?.getExtension('WEBGL_lose_context')?.loseContext();
+      return { duration: performance.now() - start, ok: context !== null };
+    }, diagnosticLivePrime);
+    write('diagnostic-main-prime', result);
+  }
+  if (diagnosticWorkerPrime) {
+    const workerResult = await page.evaluate(async () => {
+      const source = `
+        const start = performance.now();
+        const canvas = new OffscreenCanvas(1, 1);
+        const gl = canvas.getContext('webgl', { stencil: true });
+        gl?.getExtension('WEBGL_lose_context')?.loseContext();
+        self.postMessage({ duration: performance.now() - start, ok: gl !== null });
+      `;
+      const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+      const start = performance.now();
+      const worker = new Worker(url);
+      try {
+        return await new Promise((resolve) => {
+          const timeout = setTimeout(() => resolve({ ok: false, error: 'Worker timeout' }), 3000);
+          worker.onmessage = ({ data }) => {
+            clearTimeout(timeout);
+            resolve({ ...data, wall: performance.now() - start });
+          };
+          worker.onerror = () => {
+            clearTimeout(timeout);
+            resolve({ ok: false, error: 'Worker initialization failed' });
+          };
+        });
+      } finally {
+        worker.terminate();
+        URL.revokeObjectURL(url);
+      }
+    });
+    write('diagnostic-worker-prime', workerResult);
+  }
+  const snapshot = async (label) => {
+    const dom = await cdp.send('Memory.getDOMCounters');
+    const { processes, frames } = await app.evaluate(({ app, BrowserWindow }) => {
+      const owner = BrowserWindow.getAllWindows().find((win) =>
+        win.webContents.getURL().startsWith('joy-media-app:'),
+      );
+      return {
+        processes: app.getAppMetrics(),
+        frames:
+          owner?.webContents.mainFrame.framesInSubtree.map((frame) => ({
+            pid: frame.osProcessId,
+            origin: frame.origin,
+            main: frame.parent === null,
+          })) ?? [],
+      };
+    });
+    const web = await page.evaluate(() => ({
+      at: performance.now(),
+      resources: window.__JOY_MEDIA_RESOURCE_AUDIT__ ?? null,
+      videoElements: document.querySelectorAll('video').length,
+      sceneFrames: document.querySelectorAll('iframe[title^="joy-scene:"]').length,
+      playhead: document
+        .querySelector('[aria-label="Playhead"][role="slider"]')
+        ?.getAttribute('aria-valuenow'),
+      marks: performance
+        .getEntriesByType('mark')
+        .map(({ name, startTime }) => ({ name, startTime })),
+      ...(window.__joyListenerAdditions
+        ? {
+            listenerAdditions: [...window.__joyListenerAdditions]
+              .sort(([, a], [, b]) => b - a)
+              .slice(0, 60)
+              .map(([key, count]) => ({ ...JSON.parse(key), count })),
+          }
+        : {}),
+    }));
+    const result = {
+      label,
+      dom,
+      web,
+      processes,
+      frames,
+      rssMiB: processes.reduce((total, { memory }) => total + memory.workingSetSize, 0) / 1024,
+    };
+    samples.push(result);
+    write('samples', samples);
+    return result;
+  };
+  const showcase = page.getByRole('button', { name: /^Timeline Elements Showcase,/u });
+  const monitor = page.locator('[data-monitor-stage]').first();
+  const open = async (label, reopen) => {
+    if (reopen) {
+      await openMenu(page, 'File');
+      await page.getByRole('menuitem', { name: /Projects Library/u }).click();
+    }
+    await page.evaluate((name) => performance.mark(name), label);
+    await showcase.click();
+    await monitor.waitFor();
+    if (parkReopens)
+      await page.waitForFunction(() => document.fonts.status === 'loaded', undefined, {
+        timeout: 5000,
+      });
+    await page.evaluate(
+      (park) =>
+        new Promise((resolve) => {
+          const paint = () =>
+            window.requestAnimationFrame(() => window.requestAnimationFrame(resolve));
+          if (park) window.requestIdleCallback(paint, { timeout: 1000 });
+          else paint();
+        }),
+      parkReopens,
+    );
+  };
+  if (profile) {
+    const { metrics } = await cdp.send('Performance.getMetrics');
+    write(
+      'profile-clock',
+      Object.fromEntries(
+        metrics
+          .filter(({ name }) => ['Timestamp', 'NavigationStart'].includes(name))
+          .map(({ name, value }) => [name, value]),
+      ),
+    );
+    await cdp.send('Profiler.enable');
+    await cdp.send('Profiler.setSamplingInterval', { interval: 2000 });
+    await cdp.send('Profiler.start');
+  }
+  await snapshot('library');
+  await open('cold-open', false);
+  await snapshot('first-open');
+  Object.assign(timings, await measureInputs(page));
+  await open('warmup-1', true);
+  await snapshot('warmup-1');
+  await open('warmup-2', true);
+  const baseline = await snapshot('warm-baseline');
+  const rapid = [];
+  for (let cycle = 1; cycle <= 3; cycle++) {
+    await open(`reopen-${cycle}`, true);
+    rapid.push(await snapshot(`reopen-${cycle}`));
+  }
+  const last = samples.at(-1);
+  timings.rssGrowthMiB = last.rssMiB - baseline.rssMiB;
+  timings.listenerGrowth = last.dom.jsEventListeners - baseline.dom.jsEventListeners;
+  if (profile) {
+    const { profile: cpu } = await cdp.send('Profiler.stop');
+    write('cpu-profile', cpu);
+  }
+  for (const delay of short ? [1000, 4000] : [1000, 4000, 15000, 40000]) {
+    await sleep(delay);
+    await snapshot(`idle-${delay}`);
+  }
+  await cdp.send('HeapProfiler.collectGarbage');
+  await snapshot('diagnostic-forced-gc');
+  const playback = await measurePlayback(page, { targetFrames: 210, timeoutMs: 12000 });
+  write('playback', playback);
+  const showcaseQuality = summarizePlayback(playback);
+  write('playback-quality', showcaseQuality);
+  if (playback.length > 0) {
+    timings.firstDecodedFrameMs = playback[0].elapsedMs;
+    if (showcaseQuality.total >= 60)
+      timings.droppedFramePercent = showcaseQuality.droppedFramePercent;
+  }
+  const playhead = page.getByRole('slider', { name: 'Playhead', exact: true });
+  const htmlScene = page.locator('iframe[title="joy-scene:showcase-scene3d-object"]');
+  await playhead.press('Home');
+  await playhead.press('Shift+ArrowRight');
+  await playhead.press('Shift+ArrowRight');
+  await playhead.press('Shift+ArrowRight');
+  await htmlScene.waitFor({ state: 'attached' });
+  assert.equal(await playhead.getAttribute('aria-valuenow'), '3000000');
+  assert.equal(await htmlScene.getAttribute('sandbox'), 'allow-scripts');
+  await snapshot('scene-visible');
+  await playhead.press('Home');
+  // The baseline kept its sandbox mounted outside the scene. Record that
+  // difference without treating a baseline diagnostic as a test failure.
+  await page.evaluate(() => new Promise((resolve) => window.requestAnimationFrame(resolve)));
+  await snapshot('scene-outside');
+
+  if (mixedPlayback) {
+    const fixture = join(output, 'media');
+    const manifest = seedMedia(fixture);
+    await newProject(page, '0A Isolated Media');
+    const clips = page.locator('.timeline-clip[data-clip-id]');
+    assert.equal(await clips.count(), 0);
+    for (const file of [
+      'numbered-cfr.mp4',
+      'numbered-vfr.mp4',
+      'stereo-impulses.wav',
+      'picture.png',
+    ]) {
+      await importThroughLeftPanel(page, join(fixture, file));
+      await addToTimelineThroughLeftPanel(page, join(fixture, file));
+    }
+    await clips.nth(3).waitFor();
+    assert.equal(await clips.count(), 4);
+    const frames = await measurePlayback(page);
+    write('mixed-media-playback', frames);
+    const quality = summarizePlayback(frames);
+    write('mixed-media-playback-quality', quality);
+    assert(manifest.every(({ name, sha256 }) => fileHash(join(fixture, name)) === sha256));
+    delete timings.firstDecodedFrameMs;
+    delete timings.droppedFramePercent;
+    if (frames.length > 0) {
+      timings.firstDecodedFrameMs = frames[0].elapsedMs;
+      timings.droppedFramePercent = quality.droppedFramePercent;
+    }
+  }
+  const observations = await page.evaluate(() => {
+    const { tasks, observer, resourceEvents, contexts } = window.__joyPerformance;
+    for (const { startTime, duration } of observer.takeRecords())
+      tasks.push({ startTime, duration });
+    observer.disconnect();
+    return { timeOrigin: performance.timeOrigin, tasks, contexts, resourceEvents };
+  });
+  write('renderer', observations);
+  if (observations.tasks.length)
+    timings.longestRendererTaskMs = Math.max(...observations.tasks.map(({ duration }) => duration));
+  write('media-events', mediaEvents);
+  const nativeDecoders = nativeDecoderEvidence(mediaEvents);
+  if (nativeDecoders.played > 0) timings.peakConcurrentDecoders = nativeDecoders.peak;
+  write('summary', {
+    rapid: {
+      listeners: timings.listenerGrowth,
+      peakListenerGrowth:
+        Math.max(...rapid.map(({ dom }) => dom.jsEventListeners)) - baseline.dom.jsEventListeners,
+      rssGrowthMiB: timings.rssGrowthMiB,
+      peakRssGrowthMiB: Math.max(...rapid.map(({ rssMiB }) => rssMiB)) - baseline.rssMiB,
+    },
+    appDecoderPeak: Math.max(
+      0,
+      ...observations.resourceEvents.map((e) => e['primary-decoder'] + e['partner-decoder']),
+    ),
+    nativeDecoders,
+  });
+  recordPerformance(
+    output,
+    timings,
+    nativeDecoders.played > 0
+      ? {}
+      : {
+          peakConcurrentDecoders:
+            'Chromium Media telemetry provided no platform video pipeline witness.',
+        },
+  );
+} finally {
+  await app.close();
+}

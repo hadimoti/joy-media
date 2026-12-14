@@ -20,6 +20,7 @@ import {
   measurePlayback,
   recordPerformance,
   samplePerformance,
+  summarizePlayback,
 } from './performance.mjs';
 
 const root = resolve(import.meta.dirname, '../../..');
@@ -276,12 +277,7 @@ try {
     write('video-frame-callbacks', frames);
     if (frames.length > 0) {
       timings.firstDecodedFrameMs = frames[0].elapsedMs;
-      const lastFrame = frames.findLast(({ id }) => id === frames[0].id);
-      const total = lastFrame.totalVideoFrames - frames[0].totalVideoFrames;
-      if (total > 0) {
-        timings.droppedFramePercent =
-          ((lastFrame.droppedVideoFrames - frames[0].droppedVideoFrames) / total) * 100;
-      }
+      timings.droppedFramePercent = summarizePlayback(frames).droppedFramePercent;
     }
     const rawTasks = await page.evaluate(() => {
       const { observer, samples } = window.__joyV116Perf;

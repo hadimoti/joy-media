@@ -81,7 +81,7 @@ export async function measureInputs(page) {
   }
 }
 
-export async function measurePlayback(page) {
+export async function measurePlayback(page, { targetFrames = 6, timeoutMs = 5500 } = {}) {
   const monitor = page.locator('.monitor-panel');
   const play = monitor.getByRole('button', { name: 'Play', exact: true });
   await play.waitFor({ timeout: 5000 });
@@ -125,9 +125,9 @@ export async function measurePlayback(page) {
     await play.click();
     await page
       .waitForFunction(
-        () => window.__joyV116Playback.callbacks.some((sample) => sample.presented >= 6),
-        undefined,
-        { timeout: 5500 },
+        (target) => window.__joyV116Playback.callbacks.some((sample) => sample.presented >= target),
+        targetFrames,
+        { timeout: timeoutMs },
       )
       .catch(() => undefined);
   } finally {
@@ -136,6 +136,31 @@ export async function measurePlayback(page) {
     if (await pause.isVisible()) await pause.click();
   }
   return page.evaluate(() => window.__joyV116Playback.callbacks);
+}
+
+export function summarizePlayback(samples) {
+  const previous = new Map();
+  let total = 0;
+  let dropped = 0;
+  let counterResets = 0;
+  for (const sample of samples) {
+    const prior = previous.get(sample.id);
+    previous.set(sample.id, sample);
+    if (prior === undefined) continue;
+    const frames = sample.totalVideoFrames - prior.totalVideoFrames;
+    const lost = sample.droppedVideoFrames - prior.droppedVideoFrames;
+    // The same HTML video element can switch sources and restart its counters.
+    if (sample.presented < prior.presented || lost < 0 || frames < lost) {
+      counterResets += 1;
+      continue;
+    }
+    total += frames;
+    dropped += lost;
+  }
+  return {
+    total, dropped, counterResets,
+    droppedFramePercent: total > 0 ? (100 * dropped) / total : undefined,
+  };
 }
 
 export function recordPerformance(outDir, values, unavailable = {}) {
