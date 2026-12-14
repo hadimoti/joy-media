@@ -879,7 +879,15 @@ const LazyAgentPresenceOverlay = lazy(() =>
   })),
 );
 import { AgentPreviewProvider, useAgentPreviewSnapshot } from './agent-preview-store.js';
-import { featureActivationRoute, type FeatureToolId } from './feature-architecture.js';
+import type { FeatureToolId } from './feature-architecture.js';
+import {
+  captureDestinationRequest,
+  destinationEntryForTarget,
+  destinationInputOwnsFocus,
+  resolveDestination,
+  type DestinationContext,
+  type DestinationRequest,
+} from './destination-routing.js';
 import { AdjustmentLayersPanel } from './AdjustmentLayersPanel.js';
 import {
   isAdjustmentTargetKind,
@@ -3431,9 +3439,9 @@ function EditorWorkspace({
   const [followedAgentRunId, setFollowedAgentRunId] = useState<string>();
   const followedAgentRunIdRef = useRef(followedAgentRunId);
   followedAgentRunIdRef.current = followedAgentRunId;
-  const pendingWorkbenchFollow = useRef<{ target: JoyAgentTarget; runId: string } | undefined>(
-    undefined,
-  );
+  const pendingWorkbenchFollow = useRef<
+    { target: JoyAgentTarget; runId: string; request: DestinationRequest } | undefined
+  >(undefined);
   const [followRetryVersion, setFollowRetryVersion] = useState(0);
   const workbenchFocusRequest = useRef(0);
   const workbenchHandoffUntil = useRef(0);
@@ -7752,16 +7760,38 @@ function EditorWorkspace({
     },
     [readProjectAudio, reconcileSelection, reconcileWorkerResultOperations, session],
   );
+  const [destinationGeneration] = useState(() => globalThis.crypto.randomUUID());
+  const readDestinationContext = useCallback(
+    (): DestinationContext => ({
+      active: importOwnerRef.current.active,
+      projectId,
+      generationId: destinationGeneration,
+      revisionId: session.projectRevisionId,
+      compositionId: activeImportDestinationRef.current.compositionId,
+      occurrencePath: activeImportDestinationRef.current.instancePath,
+      selectedIds: stateRef.current.selectedIds,
+    }),
+    [destinationGeneration, projectId, session],
+  );
+  const resolvePanelDestination = useCallback(
+    (input: string | DestinationRequest) => {
+      const current = readDestinationContext();
+      const request =
+        typeof input === 'string' ? captureDestinationRequest(input, current) : input;
+      return resolveDestination(request, current);
+    },
+    [readDestinationContext],
+  );
   const activatePanel = useCallback(
-    (panelId: string) => {
-      // An activation after an owner workbench switch invalidates its deferred focus.
-      workbenchFocusRequest.current += 1;
-      const route = featureActivationRoute(panelId);
-      if (route?.hub === 'create') setCreateTool(route.toolId);
-      if (route?.hub === 'enhance') setEnhanceTool(route.toolId);
-      const dockPanelId = route?.dockPanelId ?? panelId;
+    (input: string | DestinationRequest) => {
+      const resolved = resolvePanelDestination(input);
+      if (resolved.status !== 'ready') return;
+      const route = resolved.destination;
+      const { dockPanelId } = route;
       const api = dockviewApiRef.current;
       if (api === null) return;
+      // Only a known, current destination can invalidate a pending focus handoff.
+      workbenchFocusRequest.current += 1;
       let panel = api.getPanel(dockPanelId);
       if (panel === undefined) {
         if (
@@ -7799,9 +7829,13 @@ function EditorWorkspace({
         });
         panel = api.getPanel(dockPanelId);
       }
-      panel?.api.setActive();
+      if (panel === undefined) return;
+      if (route.hub === 'create' && route.toolId !== undefined) setCreateTool(route.toolId);
+      if (route.hub === 'enhance' && route.toolId !== undefined) setEnhanceTool(route.toolId);
+      panel.api.setActive();
+      return route;
     },
-    [storage],
+    [resolvePanelDestination, storage],
   );
 
   const dualLensProjection = useMemo(
@@ -11001,13 +11035,25 @@ function EditorWorkspace({
   }, []);
   /** Moves keyboard focus into a dock panel once its tab is showing (Window > Focus <panel>). */
   const focusPanelContent = useCallback(
-    (panelId: string, restoreLast = false, guard?: () => boolean) => {
-      const dockPanelId = featureActivationRoute(panelId)?.dockPanelId ?? panelId;
+    (panelId: string | DestinationRequest, restoreLast = false, guard?: () => boolean) => {
+      const routeRequest =
+        typeof panelId === 'string'
+          ? captureDestinationRequest(panelId, readDestinationContext(), {
+              focus: restoreLast ? 'restore-last' : 'first-control',
+            })
+          : panelId;
+      const resolved = resolvePanelDestination(routeRequest);
+      if (resolved.status !== 'ready' || resolved.destination.focus === 'preserve') return;
+      const { dockPanelId, focus } = resolved.destination;
+      const shouldRestoreLast = focus === 'restore-last';
+      const routeIsCurrent = () =>
+        resolvePanelDestination(routeRequest).status === 'ready' &&
+        (guard === undefined || guard());
       const label = panelLabel(dockPanelId);
       // A moment later, so a closing palette or menu has given focus back before this takes it.
       window.setTimeout(() => {
-        if (guard !== undefined && !guard()) return;
-        const preferred = restoreLast
+        if (!routeIsCurrent()) return;
+        const preferred = shouldRestoreLast
           ? WORKBENCH_CONTENT_ROOTS[dockPanelId]
           : WINDOW_MENU_PANEL_CONTENT[dockPanelId];
         const direct =
@@ -11030,10 +11076,10 @@ function EditorWorkspace({
                 null,
           );
         if (root === undefined) return;
-        const saved = restoreLast ? workbenchFocus.current.get(dockPanelId) : undefined;
+        const saved = shouldRestoreLast ? workbenchFocus.current.get(dockPanelId) : undefined;
         if (saved !== undefined) {
           const restore = () => {
-            if (guard !== undefined && !guard()) return false;
+            if (!routeIsCurrent()) return false;
             const previous =
               saved.element.isConnected && root.contains(saved.element)
                 ? saved.element
@@ -11080,7 +11126,7 @@ function EditorWorkspace({
               // may remount on the next render; never override a newer owner action.
               tab.click();
               window.requestAnimationFrame(() => {
-                if (guard !== undefined && !guard()) return;
+                if (!routeIsCurrent()) return;
                 if (!restore() && tab.isConnected) tab.focus({ preventScroll: true });
               });
               return;
@@ -11105,19 +11151,23 @@ function EditorWorkspace({
         root.focus({ preventScroll: true });
       }, 80);
     },
-    [],
+    [readDestinationContext, resolvePanelDestination],
   );
   const openWorkbench = useCallback(
     (id: EditorWorkbench) => {
       const route = EDITOR_WORKBENCHES.find((entry) => entry.id === id);
       if (route === undefined) return;
       const invokingFocus = document.activeElement;
+      const routeRequest = captureDestinationRequest(route.panel, readDestinationContext(), {
+        focus: 'restore-last',
+      });
+      const destination = activatePanel(routeRequest);
+      if (destination === undefined) return;
       workbenchHandoffUntil.current = performance.now() + 110;
-      activatePanel(route.panel);
       const request = ++workbenchFocusRequest.current;
-      const target = featureActivationRoute(route.panel)?.dockPanelId ?? route.panel;
+      const target = destination.dockPanelId;
       focusPanelContent(
-        route.panel,
+        routeRequest,
         true,
         () =>
           workbenchFocusRequest.current === request &&
@@ -11126,7 +11176,7 @@ function EditorWorkspace({
           (document.activeElement === invokingFocus || document.activeElement === document.body),
       );
     },
-    [activatePanel, focusPanelContent],
+    [activatePanel, focusPanelContent, readDestinationContext],
   );
   const dockFocusInputOwned = useCallback(
     () =>
@@ -11211,11 +11261,29 @@ function EditorWorkspace({
 
   const showAgentTarget = useCallback(
     (target: JoyAgentTarget, automatic = false) => {
-      const routed =
-        target.sectionId === undefined ? undefined : featureActivationRoute(target.sectionId);
-      const requested = routed?.toolId ?? target.panelId;
-      const route = featureActivationRoute(requested);
-      const dockId = route?.dockPanelId ?? requested;
+      const previous = pendingWorkbenchFollow.current;
+      const reusingPending =
+        automatic &&
+        previous?.runId === followedAgentRunIdRef.current &&
+        agentTargetIdentity(previous?.target) === agentTargetIdentity(target);
+      const request =
+        reusingPending && previous !== undefined
+          ? previous.request
+          : captureDestinationRequest(
+              destinationEntryForTarget(target),
+              readDestinationContext(),
+              {
+                ...(target.sectionId === undefined ? {} : { sectionId: target.sectionId }),
+                ...(target.entity === undefined ? {} : { target: target.entity }),
+              },
+            );
+      const resolved = resolvePanelDestination(request);
+      if (resolved.status !== 'ready') {
+        if (reusingPending) pendingWorkbenchFollow.current = undefined;
+        return false;
+      }
+      const route = resolved.destination;
+      const dockId = route.dockPanelId;
       const api = dockviewApiRef.current;
       const active = document.activeElement;
       const focused = workbenchOwnerPanel(active);
@@ -11233,7 +11301,7 @@ function EditorWorkspace({
           dockId,
           focusedPanel.group,
           destinationGroup,
-          route?.toolId,
+          route.toolId,
         );
       const monitorDraft = document.querySelector('[data-monitor-draft-active]');
       const draftPanel = monitorDraft === null ? undefined : api?.getPanel('monitor');
@@ -11244,9 +11312,10 @@ function EditorWorkspace({
           dockId,
           draftPanel.group,
           destinationGroup,
-          route?.toolId,
+          route.toolId,
         );
       const protectedInteraction =
+        destinationInputOwnsFocus(active) ||
         workbenchPopupRef.current !== null ||
         performance.now() < workbenchHandoffUntil.current ||
         (active instanceof HTMLElement &&
@@ -11263,43 +11332,47 @@ function EditorWorkspace({
             prior?.runId !== runId ||
             agentTargetIdentity(prior.target) !== agentTargetIdentity(target)
           ) {
-            pendingWorkbenchFollow.current = { target, runId };
+            pendingWorkbenchFollow.current = { target, runId, request };
             // Schedule an initial retry even if no focus/popup event follows
             // this first deferral. Repeated deferrals of the same target do not spin.
             setFollowRetryVersion((version) => version + 1);
           }
         }
-        return;
+        return false;
       }
       if (
         automatic ||
         agentTargetIdentity(pendingWorkbenchFollow.current?.target) === agentTargetIdentity(target)
       )
         pendingWorkbenchFollow.current = undefined;
-      activatePanel(requested);
+      if (activatePanel(request) === undefined) return false;
+      if (route.dockPanelId === 'inspector' && route.sectionId !== undefined) {
+        const tab = route.sectionId;
+        setInspectorTabRequest((current) => ({ tab, serial: (current?.serial ?? 0) + 1 }));
+      }
       if (target.panelId === 'agent' && target.capability !== undefined) {
         issueAgentPanelCommand('select-capability', target.capability);
       }
+      return true;
     },
-    [activatePanel, issueAgentPanelCommand],
+    [activatePanel, issueAgentPanelCommand, readDestinationContext, resolvePanelDestination],
   );
   const revealAgentPresenceSurface = useCallback(
     (surface: JoyAgentRunTargetSurface, target?: JoyAgentTarget) => {
       if (surface === 'composer') return;
       const spec = semanticSurfaceSpec(surface);
-      const sectionRoute =
-        target?.sectionId === undefined ? undefined : featureActivationRoute(target.sectionId);
-      const requested = sectionRoute?.toolId ?? spec.featureTool ?? spec.panelId;
-      activatePanel(requested);
-      if (surface === 'inspector' && target?.sectionId) {
-        const inspectorTab = target.sectionId;
-        setInspectorTabRequest((current) => ({
-          tab: inspectorTab,
-          serial: (current?.serial ?? 0) + 1,
-        }));
-      }
+      // Presence is automatic navigation. It shares Follow's draft, pinned
+      // workbench and focus protection instead of bypassing those guards.
+      showAgentTarget(
+        {
+          panelId: spec.panelId,
+          sectionId: target?.sectionId ?? spec.featureTool ?? spec.sectionId,
+          ...(target?.entity === undefined ? {} : { entity: target.entity }),
+        },
+        true,
+      );
     },
-    [activatePanel],
+    [showAgentTarget],
   );
   useEffect(() => {
     let timer: number | undefined;

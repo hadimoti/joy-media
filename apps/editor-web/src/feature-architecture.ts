@@ -143,7 +143,9 @@ const FEATURE_ACTIVATION_ROUTES: Readonly<Record<string, FeatureActivationRoute>
 };
 
 export function featureActivationRoute(panelId: string): FeatureActivationRoute | undefined {
-  return FEATURE_ACTIVATION_ROUTES[panelId];
+  return Object.hasOwn(FEATURE_ACTIVATION_ROUTES, panelId)
+    ? FEATURE_ACTIVATION_ROUTES[panelId]
+    : undefined;
 }
 
 export function featureTool(hub: FeatureHubId, id: string): FeatureToolDefinition | undefined {
