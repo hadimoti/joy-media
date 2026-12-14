@@ -163,6 +163,17 @@ export function summarizePlayback(samples) {
   };
 }
 
+/** Require sustained evidence for every requested playback scenario. */
+export function worstPlaybackDropRate(qualities, minimumFrames = 60) {
+  if (
+    qualities.length === 0 ||
+    qualities.some(({ total, droppedFramePercent }) =>
+      total < minimumFrames || !Number.isFinite(droppedFramePercent),
+    )
+  ) return undefined;
+  return Math.max(...qualities.map(({ droppedFramePercent }) => droppedFramePercent));
+}
+
 export function recordPerformance(outDir, values, unavailable = {}) {
   const results = Object.entries(budgets).map(([metric, budget]) => {
     const observed = values[metric];

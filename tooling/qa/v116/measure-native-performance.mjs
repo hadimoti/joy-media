@@ -12,6 +12,7 @@ import {
   measurePlayback,
   recordPerformance,
   summarizePlayback,
+  worstPlaybackDropRate,
 } from './performance.mjs';
 import {
   addToTimelineThroughLeftPanel,
@@ -299,6 +300,7 @@ try {
       window.__joyListenerAdditions = additions;
       window.__joyListenerNodes = observedNodes;
       window.__joyListenerNodeIndex = eventNodes;
+      window.__joyRetiredWorkspaceNodes = [];
     });
   }
   for (const event of ['playersCreated', 'playerPropertiesChanged', 'playerEventsAdded']) {
@@ -422,6 +424,7 @@ try {
   }
   const snapshot = async (label) => {
     const dom = await cdp.send('Memory.getDOMCounters');
+    const heap = diagnosticListeners ? await cdp.send('Runtime.getHeapUsage') : undefined;
     let activeDomListeners;
     if (diagnosticListeners) {
       const objectGroup = 'diagnostic-dom-listeners';
@@ -490,6 +493,16 @@ try {
               (total, count) => total + count,
               0,
             ),
+            retiredWorkspaceNodes: window.__joyRetiredWorkspaceNodes.map(
+              ({ stage, name, reference }) => {
+                const node = reference.deref();
+                return {
+                  stage,
+                  name,
+                  state: node === undefined ? 'released' : node.isConnected ? 'reattached' : 'detached',
+                };
+              },
+            ),
             connectedPortalRegistrations: [
               ...document.querySelectorAll('.workspace .dv-react-part,.monitor-program-surface'),
             ].map((node) => ({
@@ -521,6 +534,7 @@ try {
     const result = {
       label,
       dom,
+      ...(heap === undefined ? {} : { heap }),
       ...(activeDomListeners === undefined ? {} : { activeDomListeners }),
       web,
       processes,
@@ -535,6 +549,20 @@ try {
   const monitor = page.locator('[data-monitor-stage]').first();
   const open = async (label, reopen) => {
     if (reopen) {
+      if (diagnosticListeners) {
+        await page.evaluate((stage) => {
+          for (const [name, selector] of [
+            ['workspace', '.workspace'],
+            ['timeline', '.timeline-panel'],
+            ['monitor portal', '.monitor-program-surface'],
+            ['monitor canvas', '[data-monitor-renderer] canvas'],
+          ]) {
+            const node = document.querySelector(selector);
+            if (node !== null)
+              window.__joyRetiredWorkspaceNodes.push({ stage, name, reference: new WeakRef(node) });
+          }
+        }, label);
+      }
       await openMenu(page, 'File');
       await page.getByRole('menuitem', { name: /Projects Library/u }).click();
     }
@@ -594,8 +622,9 @@ try {
       samples.every(({ web }) => web.documentFocused),
       'The isolated QA window lost focus',
     );
-  timings.rssGrowthMiB = last.rssMiB - baseline.rssMiB;
-  timings.listenerGrowth = last.dom.jsEventListeners - baseline.dom.jsEventListeners;
+  timings.rssGrowthMiB = Math.max(...rapid.map(({ rssMiB }) => rssMiB)) - baseline.rssMiB;
+  timings.listenerGrowth =
+    Math.max(...rapid.map(({ dom }) => dom.jsEventListeners)) - baseline.dom.jsEventListeners;
   if (profile) {
     const { profile: cpu } = await cdp.send('Profiler.stop');
     write('cpu-profile', cpu);
@@ -607,12 +636,9 @@ try {
   const playback = await measurePlayback(page, { targetFrames: 210, timeoutMs: 12000 });
   write('playback', playback);
   const showcaseQuality = summarizePlayback(playback);
+  const playbackQualities = [showcaseQuality];
+  const firstDecodedFrames = [playback[0]?.elapsedMs];
   write('playback-quality', showcaseQuality);
-  if (playback.length > 0) {
-    timings.firstDecodedFrameMs = playback[0].elapsedMs;
-    if (showcaseQuality.total >= 60)
-      timings.droppedFramePercent = showcaseQuality.droppedFramePercent;
-  }
   const playhead = page.getByRole('slider', { name: 'Playhead', exact: true });
   const htmlScene = page.locator('iframe[title="joy-scene:showcase-scene3d-object"]');
   await playhead.press('Home');
@@ -636,6 +662,7 @@ try {
     const clips = page.locator('.timeline-clip[data-clip-id]');
     assert.equal(await clips.count(), 0);
     for (const file of [
+      'long-sequence.mp4',
       'numbered-cfr.mp4',
       'numbered-vfr.mp4',
       'stereo-impulses.wav',
@@ -644,20 +671,21 @@ try {
       await importThroughLeftPanel(page, join(fixture, file));
       await addToTimelineThroughLeftPanel(page, join(fixture, file));
     }
-    await clips.nth(3).waitFor();
-    assert.equal(await clips.count(), 4);
-    const frames = await measurePlayback(page);
+    await clips.nth(4).waitFor();
+    assert.equal(await clips.count(), 5);
+    await playhead.press('Home');
+    assert.equal(await playhead.getAttribute('aria-valuenow'), '0');
+    const frames = await measurePlayback(page, { targetFrames: 210, timeoutMs: 18000 });
     write('mixed-media-playback', frames);
     const quality = summarizePlayback(frames);
     write('mixed-media-playback-quality', quality);
     assert(manifest.every(({ name, sha256 }) => fileHash(join(fixture, name)) === sha256));
-    delete timings.firstDecodedFrameMs;
-    delete timings.droppedFramePercent;
-    if (frames.length > 0) {
-      timings.firstDecodedFrameMs = frames[0].elapsedMs;
-      timings.droppedFramePercent = quality.droppedFramePercent;
-    }
+    playbackQualities.push(quality);
+    firstDecodedFrames.push(frames[0]?.elapsedMs);
   }
+  if (firstDecodedFrames.every(Number.isFinite))
+    timings.firstDecodedFrameMs = Math.max(...firstDecodedFrames);
+  timings.droppedFramePercent = worstPlaybackDropRate(playbackQualities);
   const observations = await page.evaluate(() => {
     const { tasks, observer, resourceEvents, contexts } = window.__joyPerformance;
     for (const { startTime, duration } of observer.takeRecords())
@@ -673,11 +701,10 @@ try {
   if (nativeDecoders.played > 0) timings.peakConcurrentDecoders = nativeDecoders.peak;
   write('summary', {
     rapid: {
-      listeners: timings.listenerGrowth,
-      peakListenerGrowth:
-        Math.max(...rapid.map(({ dom }) => dom.jsEventListeners)) - baseline.dom.jsEventListeners,
-      rssGrowthMiB: timings.rssGrowthMiB,
-      peakRssGrowthMiB: Math.max(...rapid.map(({ rssMiB }) => rssMiB)) - baseline.rssMiB,
+      listeners: last.dom.jsEventListeners - baseline.dom.jsEventListeners,
+      peakListenerGrowth: timings.listenerGrowth,
+      rssGrowthMiB: last.rssMiB - baseline.rssMiB,
+      peakRssGrowthMiB: timings.rssGrowthMiB,
     },
     appDecoderPeak: Math.max(
       0,
