@@ -1702,6 +1702,9 @@ export function AgentPanel({
   /** The request each failure card's "Try again" re-runs, saved when the failure happens. */
   const [retryTargets] = useState(createJoyCodeRetryTargets);
   const activeComposerHostLeaseRef = useRef<JoyAgentComposerHostLease | undefined>(undefined);
+  const nativeApprovalStopRef = useRef<{ runId: string; controller: AbortController } | undefined>(
+    undefined,
+  );
   const projectedApprovalRef = useRef<
     | {
         readonly changeSetId: string;
@@ -2708,6 +2711,7 @@ export function AgentPanel({
     mountedForNativeApproval.current = true;
     return () => {
       mountedForNativeApproval.current = false;
+      nativeApprovalStopRef.current?.controller.abort();
     };
   }, []);
   useEffect(() => {
@@ -3046,7 +3050,18 @@ export function AgentPanel({
       if (lease !== undefined) {
         interruptJoyAgentComposerHostLease(lease, new Date().toISOString(), reason);
       }
-      cancelRunLifecycle(run.scope.runId, reason);
+      const nativeStop = nativeApprovalStopRef.current;
+      if (nativeStop?.runId === run.scope.runId) {
+        runController.interrupt(
+          new Date().toISOString(),
+          'Session changed while awaiting the saved approval.',
+        );
+        if (activeModelRunIdRef.current === run.scope.runId)
+          activeModelRunIdRef.current = undefined;
+        nativeStop.controller.abort();
+      } else {
+        cancelRunLifecycle(run.scope.runId, reason);
+      }
       void joyAgentEngineClient?.cancel(run.scope.runId).catch(() => undefined);
     }
     if (recipeRunScopeRef.current !== undefined)
@@ -5484,7 +5499,7 @@ export function AgentPanel({
 
   function dispatchTerminalPresence(
     targetRunId: string,
-    status: 'cancelled' | 'failed',
+    status: 'cancelled' | 'failed' | 'completed',
     stepLabel: string,
   ) {
     if (presenceBridgeRef.current?.runId === targetRunId) {
@@ -5505,7 +5520,12 @@ export function AgentPanel({
         phase: status,
         targets: [],
         stepLabel,
-        operationKind: status === 'cancelled' ? 'run.cancel' : 'run.fail',
+        operationKind:
+          status === 'completed'
+            ? 'run.complete'
+            : status === 'cancelled'
+              ? 'run.cancel'
+              : 'run.fail',
         targetSurface: 'composer',
         autoOpenTarget: false,
         canStop: false,
@@ -5537,14 +5557,24 @@ export function AgentPanel({
       setRunTransferSummary(activeTransferGuardRef.current.getSummary());
     }
     const current = runController.getSnapshot().run;
+    const nativeStop = nativeApprovalStopRef.current;
     if (
-      nativeApprovalRequired &&
+      nativeStop?.runId === expectedRunId &&
       current?.scope.runId === expectedRunId &&
-      current.state === 'committing'
+      (current.state === 'committing' || current.state === 'cancel-requested')
     ) {
-      appendMessage(activeThread.id, 'assistant', 'Waiting for the saved result of this approval.');
+      if (nativeStop.controller.signal.aborted) return;
+      runController.requestCancel(
+        new Date().toISOString(),
+        'Checking the saved result of this approval.',
+      );
+      revokeActiveComposerHostLease(expectedRunId);
+      if (activeModelRunIdRef.current === expectedRunId) activeModelRunIdRef.current = undefined;
+      nativeStop.controller.abort();
+      void joyAgentEngineClient?.cancel(expectedRunId).catch(() => undefined);
       return;
     }
+    if (current?.scope.runId === expectedRunId && isTerminalJoyAgentRunState(current.state)) return;
     if (pending !== undefined) {
       pending.qcRepair?.resolve(false);
       auditRef.current.record({
@@ -6430,6 +6460,60 @@ export function AgentPanel({
       releaseApprovedWrite?.();
       return;
     }
+    const nativeStop = nativeApprovalRequired ? new AbortController() : undefined;
+    if (nativeStop !== undefined)
+      nativeApprovalStopRef.current = { runId: sourceRunId, controller: nativeStop };
+    const finishApprovedWrite = () => {
+      if (nativeStop !== undefined && nativeApprovalStopRef.current?.controller === nativeStop)
+        nativeApprovalStopRef.current = undefined;
+      releaseApprovedWrite?.();
+    };
+    const recordNativeOutcome = (
+      state: 'cancelled' | 'completed' | 'failed' | 'interrupted',
+      display: string,
+    ) => {
+      const current = runController.getSnapshot().run;
+      if (
+        !mountedForNativeApproval.current ||
+        latestProjectIdRef.current !== project.id ||
+        preparedScopeRef.current.session !== session ||
+        preparedScopeRef.current.epoch !== prepared.sessionEpoch ||
+        current?.scope.runId !== lifecycleRun.runId ||
+        current.scope.epoch !== lifecycleRun.epoch
+      )
+        return;
+      const version = Math.max(1, current.changeSetVersion);
+      const accepted = acceptRunLifecycle(lifecycleRun, state, {
+        display,
+        ...(state === 'completed'
+          ? {
+              changeSetVersion: version,
+              artifacts: [{ kind: 'execution-receipt', id: prepared.executionId, version }],
+            }
+          : {}),
+      });
+      if (accepted?.accepted !== true) return;
+      discardPreparedModelChange(sourceRunId);
+      if (activeModelRunIdRef.current === sourceRunId) activeModelRunIdRef.current = undefined;
+      if (!nativeStop?.signal.aborted) void joyAgentEngineClient?.cancel(sourceRunId);
+      finishRecipeInvocation(sourceRunId);
+      const phase = state === 'interrupted' ? 'failed' : state;
+      setAgentPhase(phase);
+      appendMessage(activeThread.id, 'assistant', display);
+      dispatchTerminalPresence(sourceRunId, phase, display);
+    };
+    const recordStoppedBeforeSave = () =>
+      recordNativeOutcome('cancelled', 'JOY run cancelled before the edit was saved.');
+    const recordSavedWithoutProjection = () =>
+      recordNativeOutcome(
+        'completed',
+        'The approved edit was saved. Reopen the project to recover the updated draft.',
+      );
+    const recordUnconfirmedSave = () =>
+      recordNativeOutcome(
+        'interrupted',
+        'The approved save could not be confirmed. Reopen the project to check the saved receipt.',
+      );
     setAgentPhase('applying');
     const approvedTargets = (proposalTargetsRef.current.get(prepared.planId) ?? []).filter(
       (target) => target.panelId !== 'agent',
@@ -6445,6 +6529,7 @@ export function AgentPanel({
           handoffTimersRef.current.delete(timerId);
           resolve(
             latestProjectIdRef.current === project.id &&
+              !nativeStop?.signal.aborted &&
               activeGuard?.isRevoked(['timeline.write']) !== true,
           );
         }, ms);
@@ -6453,9 +6538,14 @@ export function AgentPanel({
     for (let index = 0; index < approvedTargets.length; index += 1) {
       if (
         latestProjectIdRef.current !== project.id ||
+        nativeStop?.signal.aborted ||
         activeGuard?.isRevoked(['timeline.write']) === true
       ) {
-        releaseApprovedWrite?.();
+        finishApprovedWrite();
+        if (nativeStop?.signal.aborted) {
+          recordStoppedBeforeSave();
+          return;
+        }
         cancelRunLifecycle(sourceRunId, 'JOY run was revoked before applying edits.');
         setAgentPhase('cancelled');
         dispatchTerminalPresence(sourceRunId, 'cancelled', 'Run revoked — returning to Joy Code');
@@ -6495,7 +6585,11 @@ export function AgentPanel({
       }
       const stillActive = await waitCancelableStep(stepDelayMs);
       if (!stillActive) {
-        releaseApprovedWrite?.();
+        finishApprovedWrite();
+        if (nativeStop?.signal.aborted) {
+          recordStoppedBeforeSave();
+          return;
+        }
         cancelRunLifecycle(sourceRunId, 'JOY run was cancelled while stepping targets.');
         setAgentPhase('cancelled');
         dispatchTerminalPresence(sourceRunId, 'cancelled', 'Run cancelled — returning to Joy Code');
@@ -6522,20 +6616,11 @@ export function AgentPanel({
           );
         };
         const canDispatch = () =>
+          !nativeStop?.signal.aborted &&
           isRunCurrent() &&
           session.projectRevisionId === authority.revision &&
           canonicalJson(latestSettingsRef.current) === policy &&
           !(activeGuard?.isRevoked(['timeline.write']) === true);
-        const recordNativeOutcome = (display: string) => {
-          if (!isRunCurrent()) return;
-          acceptRunLifecycle(lifecycleRun, 'failed', { display });
-          discardPreparedModelChange(sourceRunId);
-          if (activeModelRunIdRef.current === sourceRunId) activeModelRunIdRef.current = undefined;
-          void joyAgentEngineClient?.cancel(sourceRunId);
-          finishRecipeInvocation(sourceRunId);
-          setAgentPhase('failed');
-          appendMessage(activeThread.id, 'assistant', display);
-        };
         const executeNativeStep = async (
           commitIfActive?: <R>(
             fn: () => R,
@@ -6544,10 +6629,15 @@ export function AgentPanel({
           const { commitApprovedJoyCodeNativeEdit } =
             await import('./joy-code-native-edit-coordinator.js');
           if (!canDispatch()) {
+            if (nativeStop?.signal.aborted) {
+              recordStoppedBeforeSave();
+              throw new NativeOutcomeHandledError();
+            }
             if (activeGuard?.isRevoked(['timeline.write']) === true) {
               throw new Error('JOY_CODE_CANCELLED_BEFORE_COMMIT');
             }
             recordNativeOutcome(
+              'failed',
               'The active review changed. Review a fresh preview before applying.',
             );
             throw new NativeOutcomeHandledError();
@@ -6565,8 +6655,11 @@ export function AgentPanel({
             assertNativeBinding: (source, native, bundle) =>
               host.assertNativeBinding(source, native, bundle),
             submit: (request) => {
-              if (commitIfActive === undefined) return host.submit(request, canDispatch);
-              const gate = commitIfActive(() => host.submit(request, canDispatch));
+              if (commitIfActive === undefined)
+                return host.submit(request, canDispatch, nativeStop?.signal);
+              const gate = commitIfActive(() =>
+                host.submit(request, canDispatch, nativeStop?.signal),
+              );
               if (!gate.committed) {
                 return Promise.resolve({ kind: 'cancelled' as const });
               }
@@ -6583,11 +6676,27 @@ export function AgentPanel({
             const accepted = await nativeApproval.acceptProjectedHead(
               committed.request.bundle,
               committed.receipt.resultingRevision,
-              () => isRunCurrent() && session.projectRevisionId === committed.browser.revisionId,
+              () => {
+                const live = runController.getSnapshot().run;
+                return (
+                  mountedForNativeApproval.current &&
+                  preparedScopeRef.current.session === session &&
+                  preparedScopeRef.current.epoch === authority.sessionEpoch &&
+                  live?.scope.runId === lifecycleRun.runId &&
+                  live.scope.epoch === lifecycleRun.epoch &&
+                  (live.state === 'committing' || live.state === 'cancel-requested') &&
+                  session.projectRevisionId === committed.browser.revisionId
+                );
+              },
             );
             if (!accepted || session.projectRevisionId !== committed.browser.revisionId) {
+              recordSavedWithoutProjection();
+              throw new NativeOutcomeHandledError();
+            }
+            if (nativeStop?.signal.aborted) {
               recordNativeOutcome(
-                `The approved edit was saved as revision ${committed.receipt.resultingRevision}. Reopen the project to recover the updated draft.`,
+                'completed',
+                'The approved edit was saved and verified before Stop took effect.',
               );
               throw new NativeOutcomeHandledError();
             }
@@ -6597,6 +6706,13 @@ export function AgentPanel({
             return { result: committed.browser, recoveredFromReceipt: false };
           }
           if (committed.kind === 'replayed') {
+            if (nativeStop?.signal.aborted) {
+              recordNativeOutcome(
+                'completed',
+                'This approved edit was already committed and verified.',
+              );
+              throw new NativeOutcomeHandledError();
+            }
             if (!isRunCurrent()) {
               throw new NativeOutcomeHandledError();
             }
@@ -6609,27 +6725,26 @@ export function AgentPanel({
             };
           }
           if (committed.kind === 'projection-pending') {
-            recordNativeOutcome(
-              `The approved edit was saved as revision ${committed.receipt.resultingRevision}. Reopen the project to recover the updated draft.`,
-            );
+            recordSavedWithoutProjection();
           } else if (committed.kind === 'not-committed' && committed.result.kind === 'stale') {
             recordNativeOutcome(
+              'failed',
               'The saved revision changed. Reopen the project to review a fresh preview.',
             );
           } else if (
             committed.kind === 'cancelled' ||
             (committed.kind === 'not-committed' && committed.result.kind === 'cancelled')
           ) {
-            if (activeGuard?.isRevoked(['timeline.write']) === true) {
+            if (nativeStop?.signal.aborted) recordStoppedBeforeSave();
+            else if (activeGuard?.isRevoked(['timeline.write']) === true)
               throw new Error('JOY_CODE_CANCELLED_BEFORE_COMMIT');
-            }
-            recordNativeOutcome(
-              'The active review changed. Review a fresh preview before applying.',
-            );
+            else
+              recordNativeOutcome(
+                'failed',
+                'The active review changed. Review a fresh preview before applying.',
+              );
           } else {
-            recordNativeOutcome(
-              'The approved save could not be confirmed. Reopen the project to check the saved receipt.',
-            );
+            recordUnconfirmedSave();
           }
           throw new NativeOutcomeHandledError();
         };
@@ -6650,7 +6765,8 @@ export function AgentPanel({
               execute: ({ commitIfActive }) => executeNativeStep(commitIfActive),
             });
             if (!guarded.applied) {
-              if (guarded.status === 'aborted-revoked') {
+              if (nativeStop?.signal.aborted) recordStoppedBeforeSave();
+              else if (guarded.status === 'aborted-revoked') {
                 cancelRunLifecycle(sourceRunId, 'JOY run was revoked before applying edits.');
                 setAgentPhase('cancelled');
                 dispatchTerminalPresence(
@@ -6733,6 +6849,10 @@ export function AgentPanel({
         }
       }
     } catch (error) {
+      if (nativeStop?.signal.aborted) {
+        recordUnconfirmedSave();
+        return;
+      }
       if (
         nativeApprovalRequired &&
         (!mountedForNativeApproval.current || modelChangeSetIdRef.current !== changeSetId)
@@ -6753,7 +6873,7 @@ export function AgentPanel({
     } finally {
       if (projectedApprovalRef.current?.changeSetId === changeSetId)
         projectedApprovalRef.current = undefined;
-      releaseApprovedWrite?.();
+      finishApprovedWrite();
     }
     const applied = outcome.result;
     // Derive the next-turn targets from the host's verified receipt and the

@@ -1,3 +1,7 @@
+import {
+  createApprovedHeadAdmission,
+  stopApprovedHeadAdmission,
+} from './approved-head-admission.js';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
 import {
@@ -1699,6 +1703,106 @@ describe('PORT-03-T2 folder lifecycle, trash/restore, library rebuild, fingerpri
       await call('shutdown', {});
     }
   });
+
+  it.each(['stop-before-admission', 'stop-after-save'] as const)(
+    'arbitrates %s at the real folder worker transaction',
+    async (order) => {
+      const { root, projectsRoot, catalogPath } = makeWorkspace();
+      const scratch = join(root, 'scratch');
+      mkdirSync(scratch);
+      const seeded = await seedProject({
+        projectsRoot,
+        catalogPath,
+        projectId: 'approved-stop-worker',
+        title: 'Before approved change',
+      });
+      const path = join(seeded.folder, 'project.sqlite');
+      const reader = new DatabaseSync(path, { readOnly: true });
+      const original = readSavedProjectHeadFromDatabase(reader, seeded.projectId)!;
+      reader.close();
+      const approval = {
+        projectId: seeded.projectId,
+        expectedRevision: original.revision,
+        requestKey: 'approved-stop',
+        operationDigest: 'edit-title',
+        policyDigest: 'local-only',
+        bundle: { ...original.bundle, visual: { ...original.bundle.visual, title: 'Approved' } },
+      };
+      const runtime = createProjectFolderWorkerRuntime({
+        catalogPath,
+        projectsRoot,
+        previewScratchRoot: scratch,
+      });
+      let sequence = 0;
+      const call = (operation: string, payload: unknown) =>
+        runtime.dispatch(
+          structuredClone({
+            version: 1,
+            requestId: 'stop-' + ++sequence,
+            operation,
+            projectId: seeded.projectId,
+            payload,
+          }),
+        );
+
+      const shouldCommit = order === 'stop-after-save';
+      try {
+        const admission = createApprovedHeadAdmission();
+        const commit = call('head.commit-with-undo', { ...approval, approvalAdmission: admission });
+        if (!shouldCommit) stopApprovedHeadAdmission(admission);
+        const first = await commit;
+        if (shouldCommit) {
+          expect(first).toMatchObject({
+            ok: true,
+            value: {
+              kind: 'bound',
+              value: { projectId: seeded.projectId, baseRevision: original.revision },
+            },
+          });
+          stopApprovedHeadAdmission(admission);
+        } else {
+          // The retirement IPC has deliberately not been sent yet. The shared
+          // admission itself must protect the transaction already in the worker.
+          expect(first).toMatchObject({ ok: false, code: 'request-retired' });
+          expect(await call('head.receipt', approval)).toMatchObject({
+            ok: true,
+            value: { kind: 'bound', value: { kind: 'missing' } },
+          });
+        }
+        expect(await call('head.retire', approval)).toMatchObject({
+          ok: true,
+          value: { kind: 'bound', value: { kind: shouldCommit ? 'saved' : 'retired' } },
+        });
+        const replay = await call('head.commit-with-undo', approval);
+        if (shouldCommit) {
+          if (!first?.ok || !replay?.ok) throw new Error('Expected the original durable receipt');
+          expect(replay.value).toEqual(first.value);
+        } else {
+          expect(replay).toMatchObject({ ok: false, code: 'request-retired' });
+        }
+      } finally {
+        await call('shutdown', {});
+      }
+
+      const reopened = new DatabaseSync(path, { readOnly: true });
+      try {
+        const saved = readSavedProjectHeadFromDatabase(reopened, seeded.projectId);
+        expect(saved?.bundle.visual.title).toBe(
+          shouldCommit ? 'Approved' : 'Before approved change',
+        );
+        if (shouldCommit) expect(saved?.revision).not.toBe(original.revision);
+        else expect(saved).toEqual(original);
+        expect(
+          reopened.prepare('SELECT count(*) AS count FROM project_head_receipts').get()?.count,
+        ).toBe(shouldCommit ? 2 : 1);
+        expect(
+          reopened.prepare('SELECT count(*) AS count FROM project_head_undo').get()?.count,
+        ).toBe(shouldCommit ? 1 : 0);
+      } finally {
+        reopened.close();
+      }
+    },
+  );
 
   it('wires saved versions, trash/restore, and library rebuild through the real folder worker dispatcher', async () => {
     const { root, projectsRoot, catalogPath } = makeWorkspace();

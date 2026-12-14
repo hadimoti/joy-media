@@ -1,3 +1,4 @@
+import { claimApprovedHeadAdmission } from '../store/approved-head-admission.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createHash } from 'node:crypto';
@@ -4581,6 +4582,101 @@ describe('desktop.media channels', () => {
     );
     expect(reopened.db.projectHeads.readHead(projectId)?.bundle).toEqual(laterBundle);
     reopened.db.close();
+  });
+
+  it('fences the exact in-flight approved request before retirement reaches SQLite', async () => {
+    let entered!: () => void;
+    let proceed!: () => void;
+    let retire!: () => void;
+    const commitEntered = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const commitReleased = new Promise<void>((resolve) => {
+      proceed = resolve;
+    });
+    const retirementReleased = new Promise<void>((resolve) => {
+      retire = resolve;
+    });
+    const fixture = setup(undefined, undefined, {
+      asyncProjectHeads: {
+        readHead: async (id) => fixture.db.projectHeads.readHead(id),
+        inspectHead: async (id) => fixture.db.projectHeads.inspectHead(id),
+        purgeHead: async (id, revision) => fixture.db.projectHeads.purgeHead(id, revision),
+        commit: async (request) => fixture.db.projectHeads.commit(request),
+        commitWithUndo: async (request, admission) => {
+          expect(admission?.buffer).toBeInstanceOf(SharedArrayBuffer);
+          // Simulate the worker awaiting its folder session with a cloned view.
+          const workerAdmission = structuredClone(admission!);
+          entered();
+          await commitReleased;
+          return fixture.db.projectHeads.commitWithUndo(request, undefined, undefined, () =>
+            claimApprovedHeadAdmission(workerAdmission),
+          );
+        },
+        retireApproved: async (request) => {
+          await retirementReleased;
+          return fixture.db.projectHeads.retireApproved(request);
+        },
+      },
+    });
+    try {
+      const projectId = 'approved-stop-exact';
+      const bundle = {
+        timeline: { ...emptySpikeProject(), id: 'timeline-stop-exact' },
+        visual: { ...createLegacyAnimationFixture(), id: 'visual-stop-exact' },
+        lookInstances: { id: 'looks-stop-exact', schemaVersion: 1, instances: {} },
+      } satisfies ProjectDocumentBundle;
+      const initial = fixture.db.projectHeads.commit({
+        projectId,
+        bundle,
+        requestKey: 'seed',
+        expectedRevision: null,
+        policyDigest: 'local',
+        operationDigest: 'seed',
+      });
+      const approved = {
+        version: 1,
+        projectId,
+        requestKey: 'reviewed',
+        expectedRevision: initial.resultingRevision,
+        policyDigest: 'local',
+        operationDigest: 'title',
+        bundle: { ...bundle, visual: { ...bundle.visual, title: 'Reviewed change' } },
+      };
+      const handlers = fixture.handlers;
+      const pendingCommit = handlers['desktop.media.project.head.commit-approved'](approved);
+      await commitEntered;
+      const changed = {
+        ...approved,
+        bundle: { ...bundle, visual: { ...bundle.visual, title: 'Foreign change' } },
+      };
+      expect(await handlers['desktop.media.project.head.retire-approved'](changed)).toMatchObject({
+        ok: true,
+        data: { kind: 'request-conflict' },
+      });
+      expect(await handlers['desktop.media.project.head.commit-approved'](changed)).toMatchObject({
+        ok: true,
+        data: { kind: 'request-conflict' },
+      });
+      const pendingStop = handlers['desktop.media.project.head.retire-approved'](approved);
+      proceed();
+      expect(await pendingCommit).toMatchObject({ ok: true, data: { kind: 'request-conflict' } });
+      expect(fixture.db.projectHeads.readReceiptForRequest(approved)).toEqual({ kind: 'missing' });
+      // The first commit has returned, but SQLite has not yet written the
+      // tombstone. A duplicate cannot enter that gap.
+      expect(await handlers['desktop.media.project.head.commit-approved'](approved)).toMatchObject({
+        ok: true,
+        data: { kind: 'request-conflict' },
+      });
+      expect(fixture.db.projectHeads.readHead(projectId)?.revision).toBe(initial.resultingRevision);
+      retire();
+      expect(await pendingStop).toMatchObject({ ok: true, data: { kind: 'retired' } });
+      expect(fixture.db.projectHeads.readReceiptForRequest(approved)).toEqual({ kind: 'retired' });
+    } finally {
+      proceed();
+      retire();
+      fixture.db.close();
+    }
   });
 
   it('retires an unresolved approved request and reports a prior commit instead of retiring it', async () => {

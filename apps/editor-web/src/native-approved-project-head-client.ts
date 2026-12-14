@@ -10,6 +10,7 @@ import {
 } from './project-head-client.js';
 
 export const APPROVED_PROJECT_HEAD_PENDING_DATABASE = 'joy-media-approved-project-head-pending-v1';
+const STOP_RECEIPT_WAIT_MS = 5_000;
 
 interface NativeApprovedProjectHeadTransport {
   commit(request: ProjectHeadWriteRequest): Promise<unknown>;
@@ -50,6 +51,7 @@ export class NativeApprovedProjectHeadClient {
   async submit(
     input: ProjectHeadWriteRequest,
     isCurrent: () => boolean,
+    stop?: AbortSignal,
   ): Promise<ProjectHeadSaveResult> {
     let request: ProjectHeadWriteRequest | undefined;
     let bytes: string;
@@ -78,11 +80,19 @@ export class NativeApprovedProjectHeadClient {
     }
     if (request === undefined || request.expectedRevision === null) return { kind: 'local-error' };
     const projectId = request.projectId;
-    if (!canContinue(isCurrent)) return { kind: 'cancelled' };
+    if (stop?.aborted || !canContinue(isCurrent)) return { kind: 'cancelled' };
     if (this.#submitting.has(projectId)) return { kind: 'pending', reason: 'unresolved-request' };
     this.#submitting.add(projectId);
     try {
-      const previous = await this.#readPending(projectId, isCurrent);
+      const previous = await this.#readPending(
+        projectId,
+        () => stop?.aborted === true || canContinue(isCurrent),
+      );
+      if (stop?.aborted) {
+        if (previous.bytes !== bytes) return { kind: 'cancelled' };
+        if (previous.kind === 'committed') return { kind: 'saved', receipt: previous.receipt };
+        return await this.#retire(request);
+      }
       if (!canContinue(isCurrent)) return { kind: 'cancelled' };
       if (previous.kind === 'unresolved') return { kind: 'pending', reason: 'unresolved-request' };
       if (
@@ -94,9 +104,10 @@ export class NativeApprovedProjectHeadClient {
       if (previous.kind === 'committed' && previous.bytes === bytes) {
         return { kind: 'saved', receipt: previous.receipt };
       }
+      if (previous.kind === 'retired' && previous.bytes === bytes) return { kind: 'cancelled' };
       if (previous.kind === 'needs-approval') {
         // An absent receipt cannot rule out an earlier commit still in flight.
-        if (previous.bytes === bytes) return await this.#dispatch(request, isCurrent);
+        if (previous.bytes === bytes) return await this.#dispatch(request, isCurrent, stop);
         if (previous.request === undefined || this.transport.retire === undefined) {
           return { kind: 'pending', reason: 'unresolved-request' };
         }
@@ -123,7 +134,7 @@ export class NativeApprovedProjectHeadClient {
       if (!(await this.store.stage(projectId, bytes))) {
         return { kind: 'pending', reason: 'unresolved-request' };
       }
-      return await this.#dispatch(request, isCurrent);
+      return await this.#dispatch(request, isCurrent, stop);
     } catch {
       return { kind: 'pending', reason: 'local-error' };
     } finally {
@@ -134,14 +145,62 @@ export class NativeApprovedProjectHeadClient {
   async #dispatch(
     request: ProjectHeadWriteRequest,
     isCurrent: () => boolean,
+    stop?: AbortSignal,
   ): Promise<ProjectHeadSaveResult> {
-    // Keep the final authority check and send on the same synchronous path.
+    if (stop?.aborted) return this.#retire(request);
     if (!canContinue(isCurrent)) return { kind: 'cancelled' };
+    if (stop === undefined) return this.#commit(request);
+
+    let retirement: Promise<ProjectHeadSaveResult> | undefined;
+    let resolveStop!: (result: ProjectHeadSaveResult) => void;
+    const stopped = new Promise<ProjectHeadSaveResult>((resolve) => {
+      resolveStop = resolve;
+    });
+    const onStop = () => {
+      retirement ??= this.#retire(request);
+      void retirement.then(resolveStop);
+    };
+    stop.addEventListener('abort', onStop, { once: true });
+    try {
+      // The exact same immutable intent reaches the commit and retirement ports.
+      // SQLite determines which wins. A transport conflict alone cannot prove Stop won.
+      const commit = this.#commit(request);
+      const first = await Promise.race([commit, stopped]);
+      if (retirement === undefined || first.kind === 'saved') return first;
+      // A transport failure leaves the frozen intent for receipt recovery.
+      // Waiting for a separate, possibly lost commit acknowledgement cannot
+      // prove cancellation and would keep the local Stop outcome open.
+      return await retirement;
+    } finally {
+      stop.removeEventListener('abort', onStop);
+    }
+  }
+
+  async #commit(request: ProjectHeadWriteRequest): Promise<ProjectHeadSaveResult> {
     try {
       const response = await this.transport.commit(request);
       return validateProjectHeadWriteResponse(response, request);
     } catch {
       return { kind: 'pending', reason: 'transport' };
+    }
+  }
+
+  async #retire(request: ProjectHeadWriteRequest): Promise<ProjectHeadSaveResult> {
+    if (this.transport.retire === undefined)
+      return { kind: 'pending', reason: 'unresolved-request' };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const deadline = new Promise<undefined>((resolve) => {
+        timer = setTimeout(resolve, STOP_RECEIPT_WAIT_MS);
+      });
+      const response = await Promise.race([this.transport.retire(request), deadline]);
+      if (isRetired(response)) return { kind: 'cancelled' };
+      const saved = validateProjectHeadWriteResponse(response, request);
+      return saved.kind === 'saved' ? saved : { kind: 'pending', reason: 'unresolved-request' };
+    } catch {
+      return { kind: 'pending', reason: 'transport' };
+    } finally {
+      clearTimeout(timer);
     }
   }
 

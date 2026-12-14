@@ -127,6 +127,7 @@ export async function commitApprovedJoyCodeNativeEdit(
         options.isCurrent,
       );
     } catch {
+      if (!isCurrent(options.isCurrent)) return { kind: 'cancelled', phase: 'before-submit' };
       return { kind: 'not-committed', result: { kind: 'local-error' } };
     }
     if (!isCurrent(options.isCurrent)) {

@@ -1,3 +1,4 @@
+import { claimApprovedHeadAdmission } from './approved-head-admission.js';
 import { isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
@@ -828,6 +829,7 @@ export function createProjectFolderWorkerRuntime(
     session: FolderSession,
     commit: ProjectHeadCommitRequest,
     undo: boolean,
+    admission?: Int32Array,
   ) => {
     const result = commitWithStockOriginals(
       session.handle,
@@ -836,6 +838,7 @@ export function createProjectFolderWorkerRuntime(
       undo,
       recovery.stock,
       config.catalogPath,
+      admission === undefined ? undefined : () => claimApprovedHeadAdmission(admission),
     );
     for (const id of Object.keys(commit.bundle.visual.assets))
       if (STOCK_FOLDER_ID.test(id)) await recovery.discardStock(commit.projectId, id);
@@ -1635,7 +1638,17 @@ export function createProjectFolderWorkerRuntime(
       },
       'head.commit-with-undo': (request) => {
         const commit = commitRequest(request);
-        return inSession(request, true, (session) => commitHead(session, commit, true));
+        const admission = (commit as ProjectHeadCommitRequest & { approvalAdmission?: unknown })
+          .approvalAdmission;
+        if (
+          admission !== undefined &&
+          (!(admission instanceof Int32Array) ||
+            !(admission.buffer instanceof SharedArrayBuffer) ||
+            admission.length !== 1)
+        ) {
+          throw new InvalidProjectHeadInputError('Invalid approved commit admission');
+        }
+        return inSession(request, true, (session) => commitHead(session, commit, true, admission));
       },
       // Only the trusted parent can use this private bridge. A caller must retain
       // this fence alongside the request; replacing it is not an exact retry.

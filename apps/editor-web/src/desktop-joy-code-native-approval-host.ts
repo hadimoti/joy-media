@@ -22,6 +22,7 @@ export interface NativeApprovedProjectHeadPort {
   submit(
     request: ProjectHeadWriteRequest,
     canDispatch: () => boolean,
+    stop?: AbortSignal,
   ): Promise<ProjectHeadSaveResult>;
   reconcile(
     catalogProjectId: string,
@@ -219,6 +220,7 @@ export function createDesktopJoyCodeNativeApprovalHost({
   const submit = async (
     request: ProjectHeadWriteRequest,
     canDispatch: () => boolean = () => true,
+    stop?: AbortSignal,
   ): Promise<ProjectHeadSaveResult> => {
     const selected = activeCapture();
     if (selected === undefined) return { kind: 'local-error' };
@@ -243,20 +245,15 @@ export function createDesktopJoyCodeNativeApprovalHost({
       isCaptureCurrent(capture, isCurrent) &&
       request.expectedRevision === capture.nativeRevision &&
       request.projectId === capture.catalogProjectId;
-    if (!dispatchGuard()) return { kind: 'cancelled' };
+    if (stop?.aborted || !dispatchGuard()) return { kind: 'cancelled' };
     let result: ProjectHeadSaveResult;
     try {
-      result = await native.submit(request, dispatchGuard);
+      result = await native.submit(request, dispatchGuard, stop);
     } catch {
-      const contextCurrent = isCaptureCurrent(capture, isCurrent);
-      if (!contextCurrent) return { kind: 'cancelled' };
       return { kind: 'pending', reason: 'transport' };
     }
-    const contextCurrent = isCaptureCurrent(capture, isCurrent);
+    // A renderer context change cannot decide the outcome of an already-dispatched write.
     if (!isNativeSaveResult(result)) return { kind: 'pending', reason: 'invalid-response' };
-    // A saved result is returned intact so the coordinator can report its exact
-    // receipt if this post-await fence has gone stale.
-    if (!contextCurrent && result.kind !== 'saved') return { kind: 'cancelled' };
     return result;
   };
 

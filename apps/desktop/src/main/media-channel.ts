@@ -45,6 +45,10 @@ import {
 } from '../store/asset-library.js';
 import type { WorkerStatus } from '../worker-status.js';
 import {
+  createApprovedHeadAdmission,
+  stopApprovedHeadAdmission,
+} from '../store/approved-head-admission.js';
+import {
   InvalidProjectHeadInputError,
   MAX_PROJECT_HEAD_RESPONSE_BYTES,
   ProjectHeadPublicationInProgressError,
@@ -229,11 +233,16 @@ export interface ProjectHeadPort {
 
 /** Optional asynchronous ports run filesystem-bound folder work off the main thread. */
 export type AsyncProjectHeadPort = {
-  [K in keyof ProjectHeadPort]: NonNullable<ProjectHeadPort[K]> extends (
-    ...args: infer A
-  ) => infer R
+  [K in keyof ProjectHeadPort as K extends 'commitWithUndo' ? never : K]: NonNullable<
+    ProjectHeadPort[K]
+  > extends (...args: infer A) => infer R
     ? (...args: A) => Promise<R>
     : never;
+} & {
+  commitWithUndo?(
+    request: ProjectHeadCommitRequest,
+    admission?: Int32Array,
+  ): Promise<ProjectHeadReceipt>;
 };
 
 export interface AsyncProjectDocumentPort {
@@ -2980,6 +2989,9 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
       : (new Proxy(deps.projectHeads, {
           get(target, key) {
             const value: unknown = Reflect.get(target, key);
+            if (key === 'commitWithUndo' && typeof value === 'function')
+              return (request: ProjectHeadCommitRequest) =>
+                Promise.resolve(value.call(target, request));
             return typeof value === 'function'
               ? (...args: unknown[]) => Promise.resolve(value.apply(target, args))
               : value;
@@ -3076,12 +3088,40 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     }
   };
 
+  const inFlightApprovals = new Map<
+    string,
+    { fingerprint: string; admissions: Set<Int32Array>; retirements: number }
+  >();
+  const approvedRequestKey = (request: ProjectHeadCommitRequest) =>
+    JSON.stringify([request.projectId, request.requestKey]);
+  const approvedRequestFingerprint = (request: ProjectHeadCommitRequest) =>
+    createHash('sha256').update(JSON.stringify(request)).digest('hex');
+
+  const inFlightApproval = (key: string, fingerprint: string) => {
+    const active = inFlightApprovals.get(key);
+    if (active !== undefined) return active;
+    const created = { fingerprint, admissions: new Set<Int32Array>(), retirements: 0 };
+    inFlightApprovals.set(key, created);
+    return created;
+  };
+  const cleanApproval = (key: string) => {
+    const active = inFlightApprovals.get(key);
+    if (active?.admissions.size === 0 && active.retirements === 0) inFlightApprovals.delete(key);
+  };
+
   const retireApprovedProjectHead = async (payload: unknown): Promise<MediaResult> => {
     const request = asProjectHeadApprovedWrite(payload);
     if (request === undefined) return { ok: false, error: 'Invalid approved project head request' };
     if (asyncProjectHeads?.retireApproved === undefined) return notAvailable();
     const { version: _version, ...commitRequest } = request;
+    const key = approvedRequestKey(commitRequest);
+    const fingerprint = approvedRequestFingerprint(commitRequest);
+    const inFlight = inFlightApproval(key, fingerprint);
+    if (inFlight.fingerprint !== fingerprint)
+      return { ok: true, data: { version: 1, kind: 'request-conflict' } };
+    inFlight.retirements += 1;
     try {
+      for (const admission of inFlight.admissions) stopApprovedHeadAdmission(admission);
       const result = await asyncProjectHeads.retireApproved(commitRequest);
       return result.kind === 'retired'
         ? { ok: true, data: { version: 1, kind: 'retired' } }
@@ -3092,6 +3132,9 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
       if (error instanceof InvalidProjectHeadInputError)
         return { ok: false, error: 'Invalid approved project head request' };
       return { ok: false, error: 'Approved project head could not be retired' };
+    } finally {
+      inFlight.retirements -= 1;
+      cleanApproval(key);
     }
   };
 
@@ -3100,8 +3143,15 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     if (request === undefined) return { ok: false, error: 'Invalid approved project head request' };
     if (asyncProjectHeads?.commitWithUndo === undefined) return notAvailable();
     const { version: _version, ...commitRequest } = request;
+    const key = approvedRequestKey(commitRequest);
+    const fingerprint = approvedRequestFingerprint(commitRequest);
+    const inFlight = inFlightApproval(key, fingerprint);
+    if (inFlight.fingerprint !== fingerprint || inFlight.retirements > 0)
+      return { ok: true, data: { version: 1, kind: 'request-conflict' } };
+    const admission = createApprovedHeadAdmission();
+    inFlight.admissions.add(admission);
     try {
-      const receipt = await asyncProjectHeads.commitWithUndo(commitRequest);
+      const receipt = await asyncProjectHeads.commitWithUndo(commitRequest, admission);
       return { ok: true, data: { version: 1, kind: 'saved', receipt } };
     } catch (error) {
       if (error instanceof StaleProjectHeadError) {
@@ -3122,6 +3172,9 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
         return { ok: false, error: 'Invalid approved project head request' };
       }
       return { ok: false, error: 'Approved project head could not be committed' };
+    } finally {
+      inFlight.admissions.delete(admission);
+      cleanApproval(key);
     }
   };
 

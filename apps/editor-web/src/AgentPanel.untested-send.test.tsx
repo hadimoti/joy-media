@@ -1,3 +1,7 @@
+import {
+  createJoyAgentRunController,
+  type JoyAgentRunController,
+} from './joy-agent/run-controller.js';
 import { routeForDesktopProfile } from './active-agent-route.js';
 import { createAgentPreviewStore } from './agent-preview-store.js';
 // @vitest-environment jsdom
@@ -796,7 +800,10 @@ describe('AgentPanel: local-only privacy', () => {
   it('auto-applies eligible reversible proposals under full-auto-limited in Browser and Desktop nativeApprovalRequired modes, and aborts Stop during async Desktop coordinator yield (AI-01 R3 Fix 2)', async () => {
     const stageProposalRun = (
       titleContent: string,
-      requestHolder?: { readonly onRun?: (runId: string) => void },
+      requestHolder?: {
+        readonly onRun?: (runId: string) => void;
+        readonly releaseLateEvent?: Promise<void>;
+      },
     ) =>
       vi.fn((request: { runId: string }, host?: JoyAgentRunHost) => {
         requestHolder?.onRun?.(request.runId);
@@ -844,6 +851,17 @@ describe('AgentPanel: local-only privacy', () => {
             at: '2026-12-10T00:00:01.000Z',
             phase: 'awaiting-approval',
           } as never;
+          if (requestHolder?.releaseLateEvent !== undefined) {
+            await requestHolder.releaseLateEvent;
+            yield {
+              protocolVersion: 1,
+              runId: request.runId,
+              runEpoch: 1,
+              seq: 3,
+              at: '2026-12-10T00:00:02.000Z',
+              phase: 'cancelled',
+            } as never;
+          }
         })();
         return Object.assign(iterator, { run: { runId: request.runId, epoch: 1 } });
       });
@@ -933,6 +951,7 @@ describe('AgentPanel: local-only privacy', () => {
         async (
           req: Parameters<NativeApprovedProjectHeadPort['submit']>[0],
           canDispatch: () => boolean,
+          _stop?: AbortSignal,
         ) => {
           if (!canDispatch()) return { kind: 'cancelled' } as const;
           head = {
@@ -985,23 +1004,30 @@ describe('AgentPanel: local-only privacy', () => {
     container = document.createElement('div');
     document.body.append(container);
     root = createRoot(container);
-    const renderNativeStop = (command?: AgentPanelCommand) =>
+    const renderNativeStop = (
+      command?: AgentPanelCommand,
+      harness = nativeStopHarness,
+      client = nativeStopClient,
+      previews = previewStore,
+      controller?: JoyAgentRunController,
+    ) =>
       act(() => {
         root?.render(
           <AgentPanel
-            project={nativeStopHarness.timeline}
+            project={harness.timeline}
             selectedClipIds={[]}
             playheadUs={0}
-            agentContext={buildEditorContext(nativeStopHarness.timeline)}
+            agentContext={buildEditorContext(harness.timeline)}
             onUndo={() => undefined}
-            session={nativeStopHarness.session}
+            session={harness.session}
             settings={DEFAULT_AGENT_POLICY}
             {...(command === undefined ? {} : { command })}
-            storage={nativeStopHarness.storage as never}
-            joyAgentEngineClient={nativeStopClient}
+            storage={harness.storage as never}
+            joyAgentEngineClient={client}
             nativeApprovalRequired
-            nativeApproval={nativeStopHarness.nativeApproval}
-            agentPreviewStore={previewStore}
+            nativeApproval={harness.nativeApproval}
+            agentPreviewStore={previews}
+            {...(controller === undefined ? {} : { joyAgentRunController: controller })}
             creativeBriefOptedIn
             creativeBriefRunner={() => new Promise(() => undefined)}
           />,
@@ -1058,6 +1084,119 @@ describe('AgentPanel: local-only privacy', () => {
     });
     expect(nativeStopHarness.submitSpy).not.toHaveBeenCalled();
     expect(nativeStopHarness.acceptProjectedHead).not.toHaveBeenCalled();
+
+    for (const savedBeforeStop of [false, true]) {
+      act(() => root?.unmount());
+      container.remove();
+      container = document.createElement('div');
+      document.body.append(container);
+      root = createRoot(container);
+      const harness = makeNativeHarness();
+      const before = harness.session.projectRevisionId;
+      const previews = createAgentPreviewStore();
+      let runId = '';
+      let stopSignal: AbortSignal | undefined;
+      let canDispatch: (() => boolean) | undefined;
+      let sendLateEvent!: () => void;
+      const releaseLateEvent = new Promise<void>((resolve) => {
+        sendLateEvent = resolve;
+      });
+      let deliver!: () => void;
+      const delivered = new Promise<void>((resolve) => {
+        deliver = resolve;
+      });
+      const realSubmit = harness.submitSpy.getMockImplementation()!;
+      harness.submitSpy.mockImplementation(async (request, allowed, stop) => {
+        stopSignal = stop;
+        canDispatch = allowed;
+        const saved = savedBeforeStop ? await realSubmit(request, allowed) : undefined;
+        await delivered;
+        return saved ?? { kind: 'cancelled' };
+      });
+      const cancel = vi.fn(async () => undefined);
+      const client = {
+        getStatus: () => TOOL_LOOP,
+        getMediaCapabilities: () => undefined,
+        startRun: stageProposalRun('Title racing Stop', {
+          releaseLateEvent,
+          onRun: (id) => {
+            runId = id;
+          },
+        }),
+        cancel,
+      } as unknown as JoyAgentEngineClient;
+      const controller = createJoyAgentRunController({
+        projectId: harness.timeline.id,
+        conversationId: 'native-stop-test',
+      });
+      const terminals: string[] = [];
+      const unsubscribe = controller.subscribe(() => {
+        const { state } = controller.getSnapshot();
+        if (
+          state === 'cancelled' ||
+          state === 'completed' ||
+          state === 'failed' ||
+          state === 'interrupted'
+        ) {
+          terminals.push(state);
+        }
+      });
+      renderNativeStop(undefined, harness, client, previews, controller);
+      typeText('Approve a title then race Stop');
+      await act(async () => {
+        container
+          ?.querySelector<HTMLButtonElement>('.joy-code-footer button.joy-code-send')
+          ?.click();
+      });
+      const draft = await vi.waitFor(() => {
+        const bundle = previews.getBundle();
+        if (!bundle?.document) throw new Error('Waiting for native Stop draft');
+        return bundle;
+      });
+      await act(async () => {
+        if (draft.timeline) previews.acknowledgeRender(draft.runId, draft.version, 'timeline');
+        previews.acknowledgeRender(draft.runId, draft.version, 'document');
+      });
+      const approve = await vi.waitFor(() => {
+        const button = [...container!.querySelectorAll<HTMLButtonElement>('button')].find(
+          (entry) => entry.textContent?.includes('Approve & apply') && !entry.disabled,
+        );
+        if (button === undefined) throw new Error('Waiting for approval button');
+        return button;
+      });
+      await act(async () => approve.click());
+      await vi.waitFor(() => expect(stopSignal).toBeDefined());
+      expect(canDispatch?.()).toBe(true);
+      renderNativeStop({ serial: 1, type: 'stop', runId }, harness, client, previews, controller);
+      renderNativeStop({ serial: 2, type: 'stop', runId }, harness, client, previews, controller);
+      expect(stopSignal?.aborted).toBe(true);
+      expect(canDispatch?.()).toBe(false);
+      expect(controller.getSnapshot().state).toBe('cancel-requested');
+      expect(cancel).toHaveBeenCalledExactlyOnceWith(runId);
+      const cancelledText = 'JOY run cancelled before the edit was saved.';
+      expect(container.textContent).not.toContain(cancelledText);
+      await act(async () => sendLateEvent());
+      expect(container.textContent).not.toContain('JOY run cancelled. No edits were applied.');
+      await act(async () => deliver());
+      const expected = savedBeforeStop
+        ? 'The approved edit was saved. Reopen the project'
+        : cancelledText;
+      const terminalMessages = [...container.querySelectorAll('.joy-code-message')];
+      const matching = terminalMessages.filter((message) =>
+        message.textContent?.includes(expected),
+      );
+      expect(matching).toHaveLength(1);
+      expect(container.textContent?.includes(cancelledText)).toBe(!savedBeforeStop);
+      expect(harness.submitSpy).toHaveBeenCalledTimes(1);
+      expect(harness.acceptProjectedHead).not.toHaveBeenCalled();
+      expect(harness.session.projectRevisionId).toBe(before);
+      const artifacts = controller.getSnapshot().run?.artifacts ?? [];
+      expect(artifacts.filter(({ kind }) => kind === 'execution-receipt')).toHaveLength(
+        savedBeforeStop ? 1 : 0,
+      );
+      expect(terminals).toEqual([savedBeforeStop ? 'completed' : 'cancelled']);
+      unsubscribe();
+    }
 
     // 3. Desktop nativeApprovalRequired clean auto-apply under full-auto-limited
     act(() => root?.unmount());

@@ -1,3 +1,4 @@
+import { claimApprovedHeadAdmission } from './approved-head-admission.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { FolderDuplicateRequest } from '@joy-media/project-persistence';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
@@ -822,9 +823,15 @@ export function createProjectFolderPorts(
     ...(legacyHeads.commitWithUndo === undefined
       ? {}
       : {
-          commitWithUndo: (request) =>
-            run(request.projectId, 'head.commit-with-undo', request, () =>
-              legacyHeads.commitWithUndo!(request),
+          commitWithUndo: (request, approvalAdmission) =>
+            run(
+              request.projectId,
+              'head.commit-with-undo',
+              approvalAdmission === undefined ? request : { ...request, approvalAdmission },
+              () => {
+                if (approvalAdmission !== undefined) claimApprovedHeadAdmission(approvalAdmission);
+                return legacyHeads.commitWithUndo!(request);
+              },
             ),
         }),
     ...(legacyHeads.retireApproved === undefined

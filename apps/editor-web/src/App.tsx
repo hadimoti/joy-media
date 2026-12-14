@@ -4057,7 +4057,7 @@ function EditorWorkspace({
             writer,
             native: {
               get: (id) => heads.get(id),
-              submit: (request, canDispatch) => approved.submit(request, canDispatch),
+              submit: (request, canDispatch, stop) => approved.submit(request, canDispatch, stop),
               reconcile: (id, canRead) => approved.reconcile(id, canRead),
             },
           }),

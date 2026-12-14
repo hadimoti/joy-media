@@ -268,6 +268,7 @@ export function commitWithStockOriginals(
   withUndo: boolean,
   pending: ReadonlyMap<string, PendingStockOriginal>,
   catalogPath: string,
+  admitCommit?: () => void,
 ) {
   const created = new Map<string, { dev: bigint; ino: bigint }>();
   let owner: { db: DatabaseSync; dev: bigint; ino: bigint } | undefined;
@@ -356,7 +357,10 @@ export function commitWithStockOriginals(
   };
   try {
     return withUndo
-      ? heads.commitWithUndo(request, undefined, undefined, admit)
+      ? heads.commitWithUndo(request, undefined, undefined, (db) => {
+          admit(db);
+          admitCommit?.();
+        })
       : heads.commit(request, admit);
   } catch (error) {
     for (const [target, owned] of created) {
