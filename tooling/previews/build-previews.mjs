@@ -399,8 +399,10 @@ async function main() {
     root: REPO_ROOT,
     configFile: false,
     logLevel: 'silent',
-    server: { host: '127.0.0.1', port: 0, strictPort: false },
-    optimizeDeps: { include: ['pixi.js'] },
+    // This one-shot harness serves an explicit entry. Avoid scanning or
+    // watching unrelated staged renderer trees in the worktree.
+    server: { host: '127.0.0.1', port: 0, strictPort: false, watch: null },
+    optimizeDeps: { include: ['pixi.js'], noDiscovery: true },
     resolve: {
       alias: {
         '@joy-media/renderer-pixi/browser': resolve(
