@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CANVAS_FORMAT_POPOVER_ID, CanvasFormatPopover } from './CanvasFormatMenu.js';
 import { MonitorTransport, type MonitorTransportProps } from './monitor/MonitorTransport.js';
 import { PopupProvider, usePopup, type PopupControl } from './popup-manager.js';
@@ -24,8 +24,19 @@ const idlePopup: PopupControl = {
  * Mirrors App.tsx: the Format popover is mounted in the header (under the header menu's root),
  * while the monitor read-out in the monitor transport is the trigger that opens it.
  */
-function FormatHarness({ showStats = false }: { readonly showStats?: boolean }) {
+interface FormatHarnessProps {
+  readonly showStats?: boolean;
+  readonly onProxyPlaybackChange?: (enabled: boolean) => void;
+  readonly onApplyCanvas?: () => void;
+}
+
+function FormatHarness({
+  showStats = false,
+  onProxyPlaybackChange,
+  onApplyCanvas = () => undefined,
+}: FormatHarnessProps) {
   const formatMenu = usePopup(POPUP_IDS.canvasFormat);
+  const [proxyPlayback, setProxyPlayback] = useState(false);
   const props: MonitorTransportProps = {
     zoomDrawer: idlePopup,
     zoomFit: true,
@@ -61,8 +72,15 @@ function FormatHarness({ showStats = false }: { readonly showStats?: boolean }) 
             width={1920}
             height={1080}
             presetId="youtube-1080"
-            onApplyCanvas={() => undefined}
+            onApplyCanvas={onApplyCanvas}
             onApplyPreset={() => undefined}
+            previewOptions={{
+              proxyPlayback,
+              onProxyPlaybackChange: (enabled) => {
+                setProxyPlayback(enabled);
+                onProxyPlaybackChange?.(enabled);
+              },
+            }}
           />
         )}
       </div>
@@ -74,14 +92,14 @@ function FormatHarness({ showStats = false }: { readonly showStats?: boolean }) 
 let root: Root | undefined;
 let host: HTMLDivElement | undefined;
 
-function mount(showStats = false) {
+function mount(showStats = false, callbacks: Omit<FormatHarnessProps, 'showStats'> = {}) {
   host = document.createElement('div');
   document.body.appendChild(host);
   root = createRoot(host);
   act(() => {
     root?.render(
       <PopupProvider>
-        <FormatHarness showStats={showStats} />
+        <FormatHarness showStats={showStats} {...callbacks} />
       </PopupProvider>,
     );
   });
@@ -110,6 +128,12 @@ describe('Format popover opened from the monitor read-out', () => {
     const host = mount();
     const quality = host.querySelector<HTMLSelectElement>('select[aria-label="Preview quality"]');
     expect(quality).not.toBeNull();
+    const label = quality?.closest('label');
+    expect(label?.getAttribute('title')).toBe('Preview quality');
+    expect(label?.textContent).not.toContain('Preview quality');
+    const icon = label?.querySelector('svg');
+    expect(icon?.getAttribute('aria-hidden')).toBe('true');
+    expect(icon?.getAttribute('focusable')).toBe('false');
     expect(Array.from(quality?.options ?? []).map((option) => option.textContent)).toEqual([
       'Auto',
       'Full',
@@ -175,9 +199,39 @@ describe('Format popover opened from the monitor read-out', () => {
   });
 });
 
-it('shows optional proxy playback as an unchecked named control', () => {
-  const mounted = mount();
-  const proxy = mounted.querySelector<HTMLInputElement>('input[aria-label="Use proxy playback"]');
-  expect(proxy).not.toBeNull();
-  expect(proxy?.checked).toBe(false);
+it('keeps Proxy in the Canvas card and preserves canvas drafts and state when toggled', () => {
+  const onProxyPlaybackChange = vi.fn();
+  const onApplyCanvas = vi.fn();
+  const mounted = mount(false, { onProxyPlaybackChange, onApplyCanvas });
+  const proxySelector = 'input[aria-label="Use proxy playback"]';
+  expect(mounted.querySelector(proxySelector)).toBeNull();
+  const trigger = monitorReadout(mounted);
+  act(() => trigger.click());
+  const dialog = popover(mounted);
+  const proxy = dialog?.querySelector<HTMLInputElement>(proxySelector);
+  const width = dialog?.querySelector<HTMLInputElement>('.canvas-format-size input');
+  if (proxy == null || width == null) throw new Error('Canvas controls missing');
+  expect(mounted.querySelectorAll(proxySelector)).toHaveLength(1);
+  expect(proxy.closest('form')).toBeNull();
+  expect(proxy.checked).toBe(false);
+
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(width, '1280');
+    width.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  act(() => proxy.click());
+
+  expect(onProxyPlaybackChange).toHaveBeenCalledExactlyOnceWith(true);
+  expect(onApplyCanvas).not.toHaveBeenCalled();
+  expect(popover(mounted)).toBe(dialog);
+  expect(width.value).toBe('1280');
+  expect(proxy.checked).toBe(true);
+  act(() => {
+    proxy.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  });
+  expect(popover(mounted)).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+  act(() => trigger.click());
+  expect(popover(mounted)?.querySelector<HTMLInputElement>(proxySelector)?.checked).toBe(true);
+  expect(onProxyPlaybackChange).toHaveBeenCalledTimes(1);
 });

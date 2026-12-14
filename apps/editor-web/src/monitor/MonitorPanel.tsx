@@ -1939,8 +1939,6 @@ function MonitorPanelContent({
         <TimelineContextMenu menu={contextMenu} onClose={() => setContextMenu(undefined)} />
       )}
       <MonitorTransport
-        proxyPlayback={context.proxyPlayback}
-        onProxyPlaybackChange={context.onProxyPlaybackChange}
         zoomDrawer={zoomDrawer}
         zoomFit={monitorView.fit}
         zoom={monitorView.view.zoom}

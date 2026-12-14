@@ -6364,6 +6364,20 @@ function EditorWorkspace({
       recordPreviewResourceReleased('primary-decoder', decoderResourceToken);
     };
   }, [abortPausedPreviewFrameWait, handleMediaReady, mediaResolver, session, syncMediaToPlayhead]);
+  const handleProxyPlaybackChange = useCallback(
+    (enabled: boolean) => {
+      const epoch = playbackOperationRef.current.begin(false);
+      releaseMonitorProxy();
+      videoRef.current?.pause();
+      replacementAudioRef.current?.pause();
+      stateRef.current = { ...stateRef.current, playing: false };
+      setState((active) => ({ ...active, playing: false }));
+      proxyPlaybackRef.current = enabled;
+      setProxyPlayback(enabled);
+      void syncMediaToPlayhead(stateRef.current.playheadUs, false, epoch).catch(() => undefined);
+    },
+    [releaseMonitorProxy, syncMediaToPlayhead],
+  );
   const togglePlayback = useCallback(() => {
     abortPausedPreviewFrameWait();
     const current = stateRef.current;
@@ -14634,6 +14648,10 @@ function EditorWorkspace({
                     presetId={exportPreset}
                     onApplyCanvas={requestFormatCanvas}
                     onApplyPreset={requestFormatPreset}
+                    previewOptions={{
+                      proxyPlayback,
+                      onProxyPlaybackChange: handleProxyPlaybackChange,
+                    }}
                     exportOptions={{
                       exporting,
                       normalizeAudio: normalizeExportLoudness,
@@ -15060,19 +15078,7 @@ function EditorWorkspace({
               dispatchArtifacts,
               togglePlayback,
               proxyPlayback,
-              onProxyPlaybackChange: (enabled) => {
-                const epoch = playbackOperationRef.current.begin(false);
-                releaseMonitorProxy();
-                videoRef.current?.pause();
-                replacementAudioRef.current?.pause();
-                stateRef.current = { ...stateRef.current, playing: false };
-                setState((active) => ({ ...active, playing: false }));
-                proxyPlaybackRef.current = enabled;
-                setProxyPlayback(enabled);
-                void syncMediaToPlayhead(stateRef.current.playheadUs, false, epoch).catch(
-                  () => undefined,
-                );
-              },
+              onProxyPlaybackChange: handleProxyPlaybackChange,
               seek,
               toggleSelection: (id) =>
                 setState((current) => ({

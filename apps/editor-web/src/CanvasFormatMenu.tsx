@@ -27,6 +27,10 @@ export interface CanvasFormatPopoverProps {
   readonly presetId: ExportPresetId;
   readonly onApplyCanvas: (width: number, height: number, label: string) => void;
   readonly onApplyPreset: (presetId: ExportPresetId) => void;
+  readonly previewOptions?: {
+    readonly proxyPlayback: boolean;
+    readonly onProxyPlaybackChange: (enabled: boolean) => void;
+  };
   readonly exportOptions?: {
     readonly exporting: boolean;
     readonly normalizeAudio: boolean;
@@ -55,6 +59,7 @@ export function CanvasFormatPopover({
   presetId,
   onApplyCanvas,
   onApplyPreset,
+  previewOptions,
   exportOptions,
 }: CanvasFormatPopoverProps) {
   const readout = canvasFormatReadout({ width, height }, presetId);
@@ -229,6 +234,22 @@ export function CanvasFormatPopover({
 
       <section className="canvas-format-section" aria-labelledby={CANVAS_HEADING_ID}>
         <h3 id={CANVAS_HEADING_ID}>Canvas</h3>
+        {previewOptions !== undefined && (
+          <label
+            className="canvas-preview-proxy"
+            title="Use a lower-resolution copy for smoother playback when available."
+          >
+            <input
+              type="checkbox"
+              aria-label="Use proxy playback"
+              checked={previewOptions.proxyPlayback}
+              onChange={(event) =>
+                previewOptions.onProxyPlaybackChange(event.currentTarget.checked)
+              }
+            />
+            <span>Proxy playback</span>
+          </label>
+        )}
         <div className="canvas-format-shapes" role="group" aria-label="Canvas shape">
           {CANVAS_SHAPES.map((shape) => {
             const landscape = shape.width >= shape.height;

@@ -2475,19 +2475,6 @@ h2 {
   align-items: center;
 }
 /* Items with a divider keep the full bar height; their content centres itself. */
-.monitor-proxy-toggle {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  min-height: 1.5rem;
-  gap: 0.22rem;
-  margin-inline: 0.18rem;
-  font-size: var(--joy-type-xs);
-  white-space: nowrap;
-}
-.monitor-proxy-toggle input {
-  margin: 0;
-}
 .monitor-transport-end > .monitor-preview-control,
 .monitor-transport-end > .monitor-performance-readout,
 .monitor-transport-end > .monitor-view-root {
@@ -2606,6 +2593,9 @@ h2 {
   border-left: 1px solid var(--joy-border);
   color: var(--joy-text-secondary);
   font-size: var(--joy-type-xs);
+}
+.monitor-preview-control > svg {
+  flex: none;
 }
 .monitor-preview-control select {
   width: auto;
@@ -2776,7 +2766,8 @@ h2 {
   width: 100%;
   min-width: 0;
 }
-.canvas-export-normalize {
+.canvas-export-normalize,
+.canvas-preview-proxy {
   display: flex;
   align-items: center;
   gap: 0.4rem;
@@ -2922,11 +2913,6 @@ h2 {
     min-width: 0;
     gap: 0;
     padding-inline: 0.12rem;
-  }
-
-  .monitor-preview-control > span {
-    /* The associated selects retain their explicit accessible names. */
-    display: none;
   }
 
   .monitor-preview-control select {
