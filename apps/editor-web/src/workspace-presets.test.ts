@@ -127,6 +127,7 @@ describe('workspace presets', () => {
   it('keeps a solid-black app canvas and the existing panel tokens, and keeps panel headers readable across presets', async () => {
     const stylesheet = await readFile(new URL('./app.css', import.meta.url), 'utf8');
     const appSource = await readFile(new URL('./App.tsx', import.meta.url), 'utf8');
+    const workspaceDock = await readFile(new URL('./WorkspaceDock.tsx', import.meta.url), 'utf8');
     const tokens = cssRuleBody(stylesheet, ':root');
 
     expect(tokens).toMatch(/--joy-bg-app:\s*#000000;/);
@@ -143,7 +144,8 @@ describe('workspace presets', () => {
     expect(tokens).toMatch(/--joy-type-md:\s*0\.875rem;/);
     expect(tokens).toMatch(/--joy-font-ui:[\s\S]*?Vazirmatn Variable[\s\S]*?Noto Sans Arabic/);
 
-    expect(appSource).toMatch(/className="workspace"/);
+    expect(appSource).toMatch(/<WorkspaceDock\b/);
+    expect(workspaceDock).toMatch(/className:\s*['"]workspace['"]/);
     const workspace = cssRuleBody(stylesheet, '.workspace');
     const presetTrigger = cssRuleBody(stylesheet, '.workspace-switcher-trigger');
     const presetMenu = cssRuleBody(stylesheet, '.workspace-switcher-menu');

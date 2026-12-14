@@ -52,6 +52,7 @@ it('reuses empty hosts while project state and deferred panel lifetimes remain i
     });
   try {
     await render('First');
+    expect(element.querySelector('.workspace')).not.toBeNull();
     expect(element.textContent).toContain('First editor 0');
     expect(element.textContent).not.toContain('First flow');
     await act(async () => dock?.getPanel('flow')?.api.setActive());
