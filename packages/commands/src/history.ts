@@ -9,6 +9,7 @@
 
 import type { SpikeProject } from '@joy-media/project-schema';
 import type { SpikeCommand } from './commands.js';
+import type { TrimMediaAssets } from './media-trim.js';
 import { applyCommand, CommandError } from './commands.js';
 
 export interface CommandTransaction {
@@ -40,6 +41,7 @@ export interface HistoryMutation {
 export function applyTransaction(
   project: SpikeProject,
   transaction: CommandTransaction,
+  trimMediaAssets?: TrimMediaAssets,
 ): TransactionResult {
   if (transaction.commands.length === 0) {
     throw new CommandError('COMMAND_VALIDATION_EMPTY_TRANSACTION', 'a transaction needs commands');
@@ -47,7 +49,7 @@ export function applyTransaction(
   let current = project;
   const inverses: SpikeCommand[] = [];
   for (const command of transaction.commands) {
-    const result = applyCommand(current, command);
+    const result = applyCommand(current, command, trimMediaAssets);
     current = result.project;
     inverses.unshift(result.inverse);
   }

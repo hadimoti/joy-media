@@ -34,6 +34,8 @@ import {
   validateTimeRemap,
 } from '@joy-media/project-schema';
 
+import { clampMediaTrimBoundary, type TrimMediaAssets } from './media-trim.js';
+
 export class CommandError extends Error {
   readonly code: string;
   constructor(code: string, message: string) {
@@ -667,7 +669,11 @@ export function applyCommandEnvelope(
 }
 
 /** Applies one command, returning the next project and its inverse. Throws CommandError; never mutates. */
-export function applyCommand(project: SpikeProject, command: SpikeCommand): ApplyResult {
+export function applyCommand(
+  project: SpikeProject,
+  command: SpikeCommand,
+  trimMediaAssets?: TrimMediaAssets,
+): ApplyResult {
   assertLinkAuthorityAvailable(command);
   if (
     command.type === 'timeline.removeClip' &&
@@ -682,6 +688,27 @@ export function applyCommand(project: SpikeProject, command: SpikeCommand): Appl
       'COMMAND_CONFLICT_LINK_AUTHORITY_UNAVAILABLE',
       'removing a linked member requires trusted identity provenance for undo',
     );
+  }
+  if (
+    trimMediaAssets !== undefined &&
+    (command.type === 'timeline.trimClipStart' || command.type === 'timeline.trimClipEnd')
+  ) {
+    const clip = getClip(getTrack(project, command.payload), command.payload.clipId);
+    if (clip.kind === 'video') {
+      const asset = trimMediaAssets[clip.assetId];
+      const edge = command.type === 'timeline.trimClipStart' ? 'start' : 'end';
+      const boundary = command.type === 'timeline.trimClipStart'
+        ? command.payload.newStartUs
+        : command.payload.newEndUs;
+      const current = edge === 'start' ? clip.startUs : clip.startUs + clip.durationUs;
+      if (boundary === current) return { project, inverse: command };
+      if (clampMediaTrimBoundary(clip, asset, edge, boundary) !== boundary) {
+        throw new CommandError(
+          'COMMAND_VALIDATION_SOURCE_BOUNDARY',
+          `trim would extend clip "${clip.id}" beyond its available source`,
+        );
+      }
+    }
   }
   const result = applyCommandUnchecked(project, command);
   // An old unresolved reference must never start referring to a newly created

@@ -591,7 +591,7 @@ export class EditorSession {
     const before = this.#timeline.project;
     // Validate and persist before advancing the live history cursor. A failed
     // localStorage write must leave both the document and Undo stack intact.
-    applyTransaction(before, transaction);
+    if (applyTransaction(before, transaction, this.#visualObjects.present.assets).project === before) return before;
     this.#timelinePersistence.saveTransaction(before, transaction, false);
     const project = this.#timeline.dispatch(transaction);
     this.#timelineRevision += 1;
@@ -874,23 +874,25 @@ export class EditorSession {
         ? undefined
         : applyArtifactTransaction(this.#artifactDocument.store, parts.artifacts);
     if (parts.timeline !== undefined) {
-      // Pure: throws on an invalid command without touching the live project.
-      applyTransaction(this.#timeline.project, parts.timeline);
       const before = this.#timeline.project;
       const transaction = parts.timeline;
-      persistencePlans.push({
-        storageKey: TIMELINE_PROJECT_LOG_KEY,
-        projectId: before.id,
-        persist: () => {
-          this.#timelinePersistence.saveTransaction(before, transaction, false);
-        },
-        commit: () => {
-          this.#timeline.dispatch(transaction);
-          this.#timelineRevision += 1;
-        },
-      });
-      operations.push('timeline');
-      commandCount += parts.timeline.commands.length;
+      const assets = this.#visualObjects.present.assets;
+      // Pure: throws on an invalid command without touching the live project.
+      if (applyTransaction(before, transaction, assets).project !== before) {
+        persistencePlans.push({
+          storageKey: TIMELINE_PROJECT_LOG_KEY,
+          projectId: before.id,
+          persist: () => {
+            this.#timelinePersistence.saveTransaction(before, transaction, false);
+          },
+          commit: () => {
+            this.#timeline.dispatch(transaction);
+            this.#timelineRevision += 1;
+          },
+        });
+        operations.push('timeline');
+        commandCount += transaction.commands.length;
+      }
     }
 
     if (parts.document !== undefined) {

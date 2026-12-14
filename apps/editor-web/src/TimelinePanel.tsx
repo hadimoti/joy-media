@@ -27,8 +27,9 @@ import {
   trimCommand,
   type TimelineViewport,
 } from '@joy-media/timeline-engine';
-import type { CommandTransaction } from '@joy-media/commands';
+import { clampMediaTrimBoundary, type CommandTransaction } from '@joy-media/commands';
 import type {
+  AssetRecordV1,
   Clip,
   JoyProjectV1,
   SpikeProject,
@@ -384,6 +385,7 @@ function TimelineGapIndicator({
 function TimelineClip({
   clip,
   elementKind,
+  mediaTrimAsset,
   effectFlags,
   loadAssetBlob,
   cacheScope,
@@ -418,6 +420,7 @@ function TimelineClip({
 }: {
   readonly clip: Clip;
   readonly elementKind: TimelineElementKind;
+  readonly mediaTrimAsset?: AssetRecordV1 | undefined;
   /** Set when the clip has an effect, a filter or a transition: shows a small icon for each. */
   readonly effectFlags?: ClipEffectFlags | undefined;
   readonly loadAssetBlob?: (assetId: string) => Promise<Blob | undefined>;
@@ -558,10 +561,15 @@ function TimelineClip({
     autoScrollFrameRef.current = requestAnimationFrame(tick);
   };
 
-  const trimTimeUs = (edge: 'start' | 'end', clientX: number, originX: number): number => {
+  const trimTimeUs = (
+    edge: 'start' | 'end', clientX: number, originX: number, applySourceLimit: boolean,
+  ): number => {
     const deltaUs = (clientX - originX) / pxPerUs;
     const toleranceUs = DEFAULT_SNAP_THRESHOLD_PX / pxPerUs;
-    const frameStep = frameUs > 0 ? frameUs : 33_333;
+    const frameStep = Math.min(clip.durationUs, frameUs > 0 ? frameUs : 33_333);
+    const limit = (timeUs: number) => applySourceLimit
+      ? clampMediaTrimBoundary(clip, mediaTrimAsset, edge, timeUs)
+      : timeUs;
     if (edge === 'start') {
       const raw = clip.startUs + deltaUs;
       const snapped = snapTimelineTimeUs({
@@ -573,7 +581,7 @@ function TimelineClip({
         ...(frameRate === undefined ? {} : { frameRate }),
       });
       const maxStart = clip.startUs + clip.durationUs - frameStep;
-      return Math.min(maxStart, Math.max(0, snapped));
+      return limit(Math.min(maxStart, Math.max(0, snapped)));
     }
     const raw = clip.startUs + clip.durationUs + deltaUs;
     const snapped = snapTimelineTimeUs({
@@ -585,7 +593,7 @@ function TimelineClip({
       ...(frameRate === undefined ? {} : { frameRate }),
     });
     const minEnd = clip.startUs + frameStep;
-    return Math.max(minEnd, snapped);
+    return limit(Math.max(minEnd, snapped));
   };
 
   const openComposition = () => {
@@ -796,7 +804,7 @@ function TimelineClip({
         if (trim !== null) {
           setTrimPreview({
             edge: trim.edge,
-            timeUs: trimTimeUs(trim.edge, event.clientX, trim.originX),
+            timeUs: trimTimeUs(trim.edge, event.clientX, trim.originX, trim.mode === 'trim'),
           });
           return;
         }
@@ -834,7 +842,7 @@ function TimelineClip({
         }
         const trim = trimRef.current;
         if (trim !== null) {
-          const timeUs = trimTimeUs(trim.edge, event.clientX, trim.originX);
+          const timeUs = trimTimeUs(trim.edge, event.clientX, trim.originX, trim.mode === 'trim');
           trimRef.current = null;
           setTrimPreview(undefined);
           if (trim.mode !== 'trim' && onEditGesture !== undefined) {
@@ -2394,10 +2402,16 @@ export function TimelinePanel({
     (trackId: string) =>
     (clipId: string, edge: 'start' | 'end', timeUs: number): boolean => {
       try {
-        if (composition.tracks.find((track) => track.id === trackId)?.locked === true) return false;
+        const track = composition.tracks.find((item) => item.id === trackId);
+        const clip = track?.clips.find((item) => item.id === clipId);
+        if (!clip || track?.locked) return false;
+        const asset = clip.kind === 'video' ? visualProject?.assets[clip.assetId] : undefined;
+        const boundaryUs = clampMediaTrimBoundary(clip, asset, edge, timeUs);
+        const currentUs = edge === 'start' ? clip.startUs : clip.startUs + clip.durationUs;
+        if (boundaryUs === currentUs) return false;
         onDispatch({
           label: `Trim ${edge} ${clipHistoryName(composition.tracks, clipId, assetDisplayNames)}`,
-          commands: [trimCommand(composition.id, trackId, clipId, edge, timeUs)],
+          commands: [trimCommand(composition.id, trackId, clipId, edge, boundaryUs)],
         });
         return true;
       } catch {
@@ -5446,6 +5460,7 @@ export function TimelinePanel({
                         cacheScope={mediaCacheScope}
                         clip={clip}
                         elementKind={timelineElementKindForClip(clip, elementKinds)}
+                        mediaTrimAsset={clip.kind === 'video' ? visualProject?.assets[clip.assetId] : undefined}
                         {...(clipEffectFlags[clip.id] === undefined
                           ? {}
                           : { effectFlags: clipEffectFlags[clip.id] })}

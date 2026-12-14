@@ -135,6 +135,12 @@ describe('timeline clip interaction', () => {
     });
   });
 
+  it('does not lengthen a sub-step clip when nudging an edge inward', () => {
+    const short = { ...CLIP, durationUs: 33_333 };
+    expect(keyboardTrimTimeUs({ clip: short, edge: 'start', key: 'ArrowRight', timelineDurationUs: 10_000_000 })).toBe(short.startUs);
+    expect(keyboardTrimTimeUs({ clip: short, edge: 'end', key: 'ArrowLeft', timelineDurationUs: 10_000_000 })).toBe(short.startUs + short.durationUs);
+  });
+
   it('nudges either trim edge and clamps it to a valid range', () => {
     expect(
       keyboardTrimTimeUs({

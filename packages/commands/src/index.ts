@@ -56,6 +56,7 @@ export type {
   TransactionResult,
 } from './history.js';
 export { applyRecordedTransaction, applyTransaction, ProjectHistory } from './history.js';
+export { clampMediaTrimBoundary } from './media-trim.js';
 
 export type { AudioState, AudioCommand, AudioApplyResult } from './audio-commands.js';
 export { applyAudioCommand, AudioCommandError } from './audio-commands.js';
