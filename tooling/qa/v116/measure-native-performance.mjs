@@ -34,6 +34,7 @@ const diagnosticWorkerPrime = flags.includes('--diagnostic-worker-prime');
 const diagnosticMainPrime = flags.includes('--diagnostic-main-prime');
 const diagnosticLivePrime = flags.includes('--diagnostic-live-prime');
 const diagnosticWebGL2Prime = flags.includes('--diagnostic-webgl2-prime');
+const diagnosticPixiWorker = flags.includes('--diagnostic-pixi-worker');
 const diagnosticListeners = flags.includes('--diagnostic-listeners');
 const parkReopens = flags.includes('--park-reopens');
 const mixedPlayback = flags.includes('--mixed-playback');
@@ -204,7 +205,14 @@ try {
         return context;
       };
     }
-    window.__joyPerformance = { tasks, observer, resourceEvents, contexts };
+    window.__joyPerformance = {
+      tasks,
+      observer,
+      resourceEvents,
+      contexts,
+      portalHosts: new WeakMap(),
+      lastPortalHost: 0,
+    };
   }, profile);
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Performance.enable');
@@ -247,6 +255,42 @@ try {
     });
   }
   await cdp.send('Media.enable');
+  if (diagnosticPixiWorker) {
+    const result = await page.evaluate(async () => {
+      const start = performance.now();
+      const worker = new Worker('/assets/qa-pixi-worker.js', { type: 'module' });
+      const progress = [];
+      let largestTimerGapMs = 0;
+      let previous = start;
+      const pulse = setInterval(() => {
+        const now = performance.now();
+        largestTimerGapMs = Math.max(largestTimerGapMs, now - previous);
+        previous = now;
+      }, 10);
+      try {
+        const attempts = await new Promise((resolve) => {
+          const timeout = setTimeout(() => resolve({ error: 'Worker probe timed out' }), 8000);
+          worker.onmessage = ({ data }) => {
+            if (typeof data.progress === 'string') {
+              progress.push({ name: data.progress, elapsedMs: performance.now() - start });
+              return;
+            }
+            clearTimeout(timeout);
+            resolve(data);
+          };
+          worker.onerror = ({ message }) => {
+            clearTimeout(timeout);
+            resolve({ error: message || 'Worker failed to load' });
+          };
+        });
+        return { attempts, progress, elapsedMs: performance.now() - start, largestTimerGapMs };
+      } finally {
+        clearInterval(pulse);
+        worker.terminate();
+      }
+    });
+    write('diagnostic-pixi-worker', result);
+  }
   if (diagnosticWebGL2Prime) {
     const result = await page.evaluate(() => {
       const canvas = document.createElement('canvas');
@@ -329,6 +373,12 @@ try {
       at: performance.now(),
       resources: window.__JOY_MEDIA_RESOURCE_AUDIT__ ?? null,
       videoElements: document.querySelectorAll('video').length,
+      portalHosts: [...document.querySelectorAll('.workspace .dv-react-part')].map((host) => {
+        const observed = window.__joyPerformance;
+        if (!observed.portalHosts.has(host))
+          observed.portalHosts.set(host, ++observed.lastPortalHost);
+        return observed.portalHosts.get(host);
+      }),
       sceneFrames: document.querySelectorAll('iframe[title^="joy-scene:"]').length,
       playhead: document
         .querySelector('[aria-label="Playhead"][role="slider"]')
@@ -420,8 +470,6 @@ try {
     await sleep(delay);
     await snapshot(`idle-${delay}`);
   }
-  await cdp.send('HeapProfiler.collectGarbage');
-  await snapshot('diagnostic-forced-gc');
   const playback = await measurePlayback(page, { targetFrames: 210, timeoutMs: 12000 });
   write('playback', playback);
   const showcaseQuality = summarizePlayback(playback);
