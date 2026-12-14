@@ -91,6 +91,19 @@ export function TimelineRuler({
       }}
       onKeyDown={(event) => {
         if (frameRate && ['ArrowLeft', 'ArrowDown', 'ArrowRight', 'ArrowUp'].includes(event.key)) {
+          // Keep the editor's second / tenth-second transport at overview scale.
+          // Frame stepping belongs to the detail scale, where frame labels are visible.
+          if (
+            viewport.pixelsPerSecond < 192 &&
+            (event.key === 'ArrowLeft' || event.key === 'ArrowRight')
+          ) {
+            event.preventDefault();
+            event.stopPropagation();
+            const step = event.shiftKey ? 100_000 : 1_000_000;
+            const delta = event.key === 'ArrowRight' ? step : -step;
+            onSeek(Math.max(0, Math.min(durationUs, playheadUs + delta)));
+            return;
+          }
           event.preventDefault();
           event.stopPropagation();
           const forward = event.key === 'ArrowRight' || event.key === 'ArrowUp';

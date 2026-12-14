@@ -351,6 +351,11 @@ export function TimelineCanvas({
     ...(onRemoveMarker === undefined ? {} : { onRemoveMarker }),
   });
   const safeDurationUs = Math.max(1, durationUs);
+  const [visiblePx, setVisiblePx] = useState({ left: 0, width: 1920 });
+  const activeRate =
+    panelContext?.timelineProject?.compositions[
+      panelContext.activeTimelineCompositionId ?? panelContext.timelineProject.rootCompositionId
+    ]?.frameRate;
 
   const laneWidthPx = Math.max(
     64,
@@ -360,18 +365,23 @@ export function TimelineCanvas({
     () =>
       buildRulerTicks({
         durationUs: safeDurationUs,
+        visiblePx,
+        minMajorPx: 96,
+        ...(activeRate ? { frameRate: activeRate } : {}),
         pixelsPerSecond: viewport.pixelsPerSecond,
         originUs: 0,
       }),
-    [safeDurationUs, viewport.pixelsPerSecond],
+    [safeDurationUs, viewport.pixelsPerSecond, visiblePx, activeRate],
   );
 
   useEffect(() => {
     const root = scrollRef.current;
-    if (root === null || !autoFit) return;
+    if (root === null || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver((entries) => {
       const entry = entries[0];
       if (entry === undefined) return;
+      setVisiblePx({ left: root.scrollLeft, width: entry.contentRect.width });
+      if (!autoFit) return;
       const lane = laneMeasureRef.current;
       const width = timelineContentWidthPx(entry.contentRect.width) || (lane?.clientWidth ?? 0);
       if (width > 0) {
@@ -393,6 +403,12 @@ export function TimelineCanvas({
     <div
       className={['timeline-tracks', className].filter(Boolean).join(' ')}
       ref={scrollRef}
+      onScroll={(event) =>
+        setVisiblePx({
+          left: event.currentTarget.scrollLeft,
+          width: event.currentTarget.clientWidth,
+        })
+      }
       {...(onFilesDrop === undefined
         ? {}
         : {
@@ -454,6 +470,7 @@ export function TimelineCanvas({
           </output>
         </div>
         <TimelineRuler
+          {...(activeRate ? { frameRate: activeRate } : {})}
           durationUs={safeDurationUs}
           playheadUs={playheadUs}
           viewport={{ ...viewport, originUs: 0 }}
