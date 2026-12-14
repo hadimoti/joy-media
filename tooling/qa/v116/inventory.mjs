@@ -28,6 +28,48 @@ function excerpt(node, file) {
   return node.getText(file).replace(/\s+/gu, ' ').slice(0, 180);
 }
 
+function nameEvidence(node, file) {
+  if (!node) return [];
+  if (ts.isJsxExpression(node) || ts.isParenthesizedExpression(node)) {
+    return nameEvidence(node.expression, file);
+  }
+  if (ts.isStringLiteralLike(node)) return [{ kind: 'exact', text: node.text }];
+  if (ts.isConditionalExpression(node)) {
+    return [node.whenTrue, node.whenFalse].flatMap((branch) => nameEvidence(branch, file));
+  }
+  if (ts.isTemplateExpression(node)) {
+    return [
+      {
+        kind: 'template',
+        parts: [node.head.text, ...node.templateSpans.map(({ literal }) => literal.text)],
+        substitutions: node.templateSpans.map(({ expression }) => excerpt(expression, file)),
+      },
+    ];
+  }
+  if (ts.isIdentifier(node) && node.text === 'undefined') return [];
+  return [{ kind: 'expression', source: excerpt(node, file) }];
+}
+
+function actionContext(node, file) {
+  const iterators = [];
+  let scope;
+  for (let ancestor = node.parent; ancestor; ancestor = ancestor.parent) {
+    if (ts.isCallExpression(ancestor) && ts.isPropertyAccessExpression(ancestor.expression)) {
+      const { name, expression } = ancestor.expression;
+      if (['map', 'flatMap', 'filter', 'forEach'].includes(name.text)) {
+        iterators.push(`${excerpt(expression, file)}.${name.text}`);
+      }
+    }
+    if (scope === undefined) {
+      if (ts.isFunctionDeclaration(ancestor) && ancestor.name) scope = ancestor.name.text;
+      if (ts.isVariableDeclaration(ancestor) && ts.isIdentifier(ancestor.name)) {
+        scope = ancestor.name.text;
+      }
+    }
+  }
+  return { scope, iterators };
+}
+
 export function inspectSource(path, source) {
   const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
   const rows = [];
@@ -39,24 +81,51 @@ export function inspectSource(path, source) {
     if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
       const tag = node.tagName.getText(file);
       const props = {};
+      const names = {};
+      const spreads = [];
       for (const attr of node.attributes.properties) {
-        if (!ts.isJsxAttribute(attr)) continue;
+        if (ts.isJsxSpreadAttribute(attr)) {
+          spreads.push(excerpt(attr.expression, file));
+          continue;
+        }
         const name = attr.name.getText(file);
         if (
           event.test(name) ||
-          /^(?:role|type|title|disabled|readOnly|tabIndex|id|aria-.*|data-.*|label|name|href|value|open|selected)$/u.test(
+          /^(?:role|type|title|className|disabled|readOnly|tabIndex|id|aria-.*|data-.*|label|name|href|value|open|selected)$/u.test(
             name,
           )
         ) {
           props[name] = attr.initializer ? excerpt(attr.initializer, file) : 'true';
         }
+        if (['aria-label', 'title', 'label', 'data-action-id', 'data-menu-action'].includes(name)) {
+          names[name] = nameEvidence(attr.initializer, file);
+        }
       }
       const handlers = Object.keys(props).filter((key) => event.test(key));
       if (inputs.has(tag) || components.test(tag) || 'role' in props || handlers.length) {
-        const firstChild = ts.isJsxElement(node.parent) ? node.parent.children[0] : undefined;
+        const children = ts.isJsxElement(node.parent) ? node.parent.children : [];
+        const firstChild = children[0];
         const text =
           firstChild && ts.isJsxText(firstChild) ? firstChild.getText(file).trim() : undefined;
-        row(node, 'jsx', { tag, text: text || undefined, props, handlers });
+        const content = children
+          .flatMap((child) =>
+            ts.isJsxText(child)
+              ? [{ kind: 'exact', text: child.getText(file).trim() }]
+              : ts.isJsxExpression(child)
+                ? nameEvidence(child, file)
+                : [],
+          )
+          .filter((name) => name.kind !== 'exact' || name.text !== '');
+        if (content.length > 0) names.content = content;
+        row(node, 'jsx', {
+          tag,
+          text: text || undefined,
+          props,
+          handlers,
+          names,
+          spreads,
+          ...actionContext(node, file),
+        });
       }
     }
     if (

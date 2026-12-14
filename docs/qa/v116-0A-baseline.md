@@ -14,6 +14,7 @@ node tooling/qa/v116/run.mjs
 ```
 
 Run `node tooling/qa/v116/run.mjs --verify-repairs` on the repaired build. It expects both Format entry points to open the existing dialog and every repair case to show its intended state. Run `node tooling/qa/v116/run.mjs --manual` to leave the isolated Showcase open until the test window closes.
+Pass `--stage=<unpacked path>` when testing a candidate staged separately from an app already running.
 
 The runner uses Electron 44.3.0 with the staged production renderer and compiled main, preload and worker. It applies scratch home, profile, AppData, project, download and temporary paths before importing Electron main. It rejects a library root outside its synthetic home. Each run gets a new directory under `test-output/v116/0A`. Keep that directory for evidence. The test bootstrap blocks remote HTTP(S) requests in the renderer. The fixture supplies no credentials and performs no provider calls.
 
@@ -55,3 +56,19 @@ The static file is an independent source-reference inventory. It records source 
 The full browser run at `dff28f7e` observed 938 distinct case IDs with no missing or extra results. It recorded 913 expected outcomes (including seven expected failures), 18 unexpected and seven skipped. The archived original renderer reproduced the five-versus-six session picker assertion and the compact MP4 preview intercepting Add. Unit runs reported 16,286 passes and 57 skips with a Vitest reporting RPC timeout in one shard. See `candidate-test-reconciliation.json`, `candidate-e2e.log`, and `baseline-browser-focused-v2.log` under `test-output/v116/0A`.
 
 Native spot checks cover missing media, Reverse and Undo/Redo, linked/detached audio, bilingual captions, workspace persistence, 3D return focus and two physical displays. The synthetic proxy run exercises VFR and nonzero PTS. A complete legacy/upgrade and media-state matrix, physical 100% and 150% scaling, OS IME, peak decoder concurrency, GPU/worker faults, provider-backed acceptance and visual review remain open.
+
+## Control verification matrix
+
+Start the existing Playwright fixture API and editor web servers on loopback. Use the same checkout for the AST inventory, live catalog and browser run. Supply the unpacked candidate for the native IPC and shared-package registrations.
+
+```powershell
+node --test tooling/qa/v116/fixtures.test.mjs tooling/qa/v116/control-matrix.test.mjs
+node tooling/qa/v116/inventory.mjs test-output/v116/0A/static-inventory.json
+node tooling/qa/v116/control-catalog.mjs http://127.0.0.1:4173 apps/desktop/dist/joy-media-unpacked test-output/v116/0A/control-catalog.json
+node tooling/qa/v116/control-matrix-run.mjs http://127.0.0.1:4173 test-output/v116/0A/control-catalog.json test-output/v116/0A/control-matrix-browser
+node tooling/qa/v116/control-matrix.mjs test-output/v116/0A/static-inventory.json test-output/v116/0A/control-catalog.json test-output/v116/0A/control-matrix-browser/run.json test-output/v116/0A/control-matrix-report.json
+```
+
+Give each browser run a fresh output directory. The disposable context allows only its Vite origin. The report records explicit cases by registration, fixture state, input method and postcondition. It includes a list of registrations and source references without cases. An AST or live label match produces a candidate until a case links and exercises that source. Shortcut change-and-reset cases verify the configuration path. The default transport cases separately verify global keyboard behavior.
+
+The clamped-buffer reproduction runs Chromium with SwiftShader and a simulated reported 2048-pixel GPU cap. Start the same local editor server and use `node tooling/qa/v116/measure-clamped-surface.mjs http://127.0.0.1:4173 test-output/v116/0A/clamped-surface.json`. The repaired Pixi renderer retained the 2048 × 1152 buffer and RGBA sample while removing 32 backing-buffer writes per eight frames. The native longest task, working-set growth, listener growth and peak decoder concurrency still require their own measurements.

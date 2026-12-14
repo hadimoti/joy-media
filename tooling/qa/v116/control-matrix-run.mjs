@@ -1,0 +1,998 @@
+/* global document, window */
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { chromium, expect } from '@playwright/test';
+import { newProject } from '../live/steps.mjs';
+import { domInventory } from './reproductions.mjs';
+import { inventory } from './inventory.mjs';
+
+const [origin, catalogPath, outputPath] = process.argv.slice(2);
+if (!origin || !catalogPath || !outputPath) {
+  throw Error(
+    'Usage: node control-matrix-run.mjs <loopback Vite origin> <catalog.json> <output directory>',
+  );
+}
+const url = new URL(origin);
+assert.equal(url.hostname, '127.0.0.1');
+assert.equal(url.origin, origin);
+assert.equal(url.protocol, 'http:');
+const catalog = JSON.parse(readFileSync(catalogPath, 'utf8'));
+const { rows } = catalog;
+const byCategory = (category) => rows.filter((entry) => entry.category === category);
+const map = new Map(rows.map((entry) => [entry.id, entry]));
+const sourceInventory = inventory();
+assert.equal(catalog.editorSource, sourceInventory.sha, 'Catalog must match the browser source');
+const staticRows = sourceInventory.rows.filter(({ kind }) => kind === 'jsx');
+const output = resolve(outputPath);
+mkdirSync(output, { recursive: false });
+const run = {
+  source: sourceInventory.sha,
+  finished: false,
+  states: [],
+  expected: [],
+  observations: [],
+};
+const denied = [];
+const write = (filename, value) =>
+  writeFileSync(join(output, `${filename}.json`), `${JSON.stringify(value, null, 2)}\n`);
+const browser = await chromium.launch();
+try {
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    serviceWorkers: 'block',
+  });
+  await context.route('**/*', (route) => {
+    const target = new URL(route.request().url());
+    if (target.origin === origin) return route.continue();
+    denied.push(target.origin);
+    return route.abort();
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(4_000);
+  await page.addInitScript(() => {
+    window.localStorage.setItem('joy-media-session-token', 'joy-media-e2e-token');
+  });
+  await page.goto(`${origin}/`, { waitUntil: 'load' });
+  const menu = page.locator('.app-menu-dropdown:visible');
+  const menubar = page.locator('.app-menubar');
+  const menuButton = (label) => menubar.getByRole('button', { name: label, exact: true });
+  const exactText = (text) => new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}$`, 'u');
+  const menuItem = (label) =>
+    menu.locator('.app-menu-item').filter({
+      has: page.locator('.app-menu-item-label').filter({ hasText: exactText(label) }),
+    });
+  const settings = () => page.getByRole('dialog', { name: 'Joy Code Settings', exact: true });
+  const shortcuts = () => page.getByRole('dialog', { name: 'Keyboard shortcuts', exact: true });
+  const menuGroupLabel = (group) =>
+    group === 'agent' ? 'Joy Code' : map.get(`menu-group/${group}`).label;
+  const toolTab = (hub, id) =>
+    page.locator(`.feature-hub--${hub} [data-feature-tool=${JSON.stringify(id)}]`);
+  const clips = () => page.locator('.timeline-clip[data-clip-id]');
+
+  const active = (locator) => locator.evaluate((node) => document.activeElement === node);
+  const remember = async (id) => {
+    const dom = await domInventory(page);
+    write(`state-${id}`, dom);
+    run.states.push({ id, dom, evidence: `state-${id}.json` });
+  };
+  const reset = async () => {
+    if (await menu.isVisible()) await page.keyboard.press('Escape');
+    if (await settings().isVisible())
+      await settings().getByRole('button', { name: 'Close settings', exact: true }).click();
+    if (await shortcuts().isVisible())
+      await shortcuts().getByRole('button', { name: 'Close shortcuts', exact: true }).click();
+  };
+  const verify = async ({ action, state, input, variant = 'default', expected }, perform) => {
+    assert(map.has(action), `Missing registered action ${action}`);
+    const id = `${action}@${state}/${input}/${variant}`;
+    const started = performance.now();
+    const category = map.get(action).category;
+    const sourceRefs = staticRows
+      .filter((row) => {
+        if (category === 'project-control') return row.id === map.get(action).sourceRef;
+        if (category === 'shortcut' && variant === 'change-and-reset-binding') {
+          return (
+            row.path.endsWith('/ShortcutEditor.tsx') &&
+            /(?:Change|Reset) \$\{label\} shortcut/u.test(row.props['aria-label'] ?? '')
+          );
+        }
+        if (category === 'menu-group')
+          return (
+            row.path.endsWith('/AppMenuBar.tsx') &&
+            row.props.className?.includes('app-menu-trigger')
+          );
+        if (category === 'menu')
+          return row.path.endsWith('/AppMenuBar.tsx') && row.props.role?.includes('menuitem');
+        if (category === 'feature')
+          return row.path.endsWith('/FeatureHub.tsx') && row.props['data-feature-tool'];
+        if (category === 'setting-page')
+          return row.path.endsWith('/JoyAgentSettingsDialog.tsx') && row.props['aria-current'];
+        if (category === 'text-template')
+          return (
+            row.path.endsWith('/TextPanel.tsx') &&
+            row.props['aria-label']?.includes('template.label')
+          );
+        if (category === 'transition' && variant === 'favorite-round-trip') {
+          return (
+            row.path.endsWith('/LibraryCard.tsx') && row.props['data-release-observer-favorite']
+          );
+        }
+        if (category === 'transition' && variant === 'apply-undo') {
+          return (
+            row.path.endsWith('/LibraryCard.tsx') &&
+            row.props['aria-label']?.includes('addAriaLabel')
+          );
+        }
+        if (category === 'transition-category')
+          return row.path.endsWith('/LibraryRail.tsx') && row.props['aria-selected'];
+        return false;
+      })
+      .map(({ id: sourceId }) => sourceId);
+    run.expected.push({ id, action, state, input, variant, expected, sourceRefs });
+    let observed;
+    try {
+      observed = await perform();
+      assert.deepEqual(observed, expected);
+      run.observations.push({
+        id,
+        status: 'passed',
+        observed,
+        elapsedMs: performance.now() - started,
+      });
+    } catch (error) {
+      run.observations.push({
+        id,
+        status: 'failed',
+        observed: observed ?? { error: error.message },
+        elapsedMs: performance.now() - started,
+      });
+      console.error(id, error.message.split('\n')[0]);
+      // Re-read the workspace before continuing. Escape may restore an open menu's focus.
+      await reset();
+    }
+  };
+  const openMenu = async (id) => {
+    await reset();
+    await menuButton(menuGroupLabel(id)).click();
+    await expect(menu).toBeVisible();
+  };
+  const openMenuAction = async (action) => {
+    await openMenu(action.menu);
+    await menuItem(action.label).click();
+    await expect(menu).toBeHidden();
+  };
+  const openHub = async (hub) => {
+    await openMenuAction(map.get(`menu/view/view.panel.${hub === 'create' ? 'media' : 'effects'}`));
+    await expect(page.locator(`.feature-hub--${hub}`)).toBeVisible();
+  };
+
+  await page.getByRole('heading', { name: 'Projects', exact: true }).waitFor({ timeout: 20_000 });
+  await remember('projects');
+  const title = `0A Control Matrix ${randomUUID().slice(0, 8)}`;
+  await newProject(page, title);
+  await remember('empty-editor');
+
+  for (const { id, target } of byCategory('menu-group')) {
+    for (const input of ['pointer', 'keyboard']) {
+      await reset();
+      await verify(
+        {
+          action: id,
+          state: 'empty-editor',
+          input,
+          expected: { opened: true, dismissed: true, focusRestored: true },
+        },
+        async () => {
+          const trigger = menuButton(menuGroupLabel(target));
+          if (input === 'pointer') await trigger.click();
+          else await trigger.press('Enter');
+          await expect(menu).toBeVisible();
+          const opened = (await trigger.getAttribute('aria-expanded')) === 'true';
+          await remember(`menu-${target}-${input}`);
+          await page.keyboard.press('Escape');
+          await expect(menu).toBeHidden();
+          return {
+            opened,
+            dismissed: !(await menu.isVisible()),
+            focusRestored: await active(trigger),
+          };
+        },
+      );
+    }
+  }
+
+  for (const action of byCategory('menu').filter(({ action }) =>
+    action.startsWith('view.panel.'),
+  )) {
+    await verify(
+      {
+        action: action.id,
+        state: 'empty-editor',
+        input: 'pointer',
+        expected: { selected: true, clipCount: 0 },
+      },
+      async () => {
+        await openMenuAction(action);
+        const panel = action.action.slice('view.panel.'.length);
+        const tab = page.locator(`.panel-tab[data-panel-id=${JSON.stringify(panel)}] [role=tab]`);
+        await expect(tab).toHaveAttribute('aria-selected', 'true');
+        await remember(`panel-${panel}`);
+        return {
+          selected: (await tab.getAttribute('aria-selected')) === 'true',
+          clipCount: await clips().count(),
+        };
+      },
+    );
+  }
+
+  for (const [action, name, heading, dismissal] of [
+    ['menu/edit/edit.commandPalette', 'Command palette', null, 'Escape'],
+    [
+      'menu/edit/edit.assetLibrarySettings',
+      'Asset Library Storage',
+      'Asset Library Storage',
+      'Close dialog',
+    ],
+    [
+      'menu/agent/agent.executionMode',
+      'Joy Code Settings',
+      map.get('setting-page/execution').title,
+      'Close settings',
+    ],
+    [
+      'menu/agent/agent.settings',
+      'Joy Code Settings',
+      map.get('setting-page/models').title,
+      'Close settings',
+    ],
+  ]) {
+    await verify(
+      {
+        action,
+        state: 'empty-editor',
+        input: 'pointer',
+        expected: { opened: true, dismissed: true },
+      },
+      async () => {
+        await openMenuAction(map.get(action));
+        const dialog = page.getByRole('dialog', { name, exact: true });
+        await expect(dialog).toBeVisible();
+        if (heading)
+          await expect(
+            dialog.getByRole('heading', { name: heading, exact: true }).last(),
+          ).toBeVisible();
+        else
+          await expect(dialog.getByPlaceholder('Search commands', { exact: true })).toBeFocused();
+        const opened = await dialog.isVisible();
+        if (dismissal === 'Escape') await page.keyboard.press(dismissal);
+        else await dialog.getByRole('button', { name: dismissal, exact: true }).click();
+        await expect(dialog).toBeHidden();
+        return { opened, dismissed: !(await dialog.isVisible()) };
+      },
+    );
+  }
+  await verify(
+    {
+      action: 'menu/agent/agent.open',
+      state: 'empty-editor',
+      input: 'pointer',
+      expected: { selected: true },
+    },
+    async () => {
+      await openMenuAction(map.get('menu/agent/agent.open'));
+      const tab = page.locator('.panel-tab[data-panel-id="agent"] [role=tab]');
+      await expect(tab).toHaveAttribute('aria-selected', 'true');
+      return { selected: (await tab.getAttribute('aria-selected')) === 'true' };
+    },
+  );
+  await verify(
+    {
+      action: 'menu/edit/snapping.toggle',
+      state: 'empty-editor',
+      input: 'pointer',
+      variant: 'toggle-and-restore',
+      expected: { flipped: true, restored: true },
+    },
+    async () => {
+      await openMenuAction(map.get('menu/view/view.panel.timeline'));
+      const button = page.getByRole('button', { name: /^Snapping (enabled|disabled)$/u });
+      const before = await button.getAttribute('aria-pressed');
+      assert(before === 'true' || before === 'false');
+      const after = String(before === 'false');
+      await openMenuAction(map.get('menu/edit/snapping.toggle'));
+      await expect(button).toHaveAttribute('aria-pressed', after);
+      const flipped = (await button.getAttribute('aria-pressed')) === after;
+      await openMenuAction(map.get('menu/edit/snapping.toggle'));
+      await expect(button).toHaveAttribute('aria-pressed', before);
+      return { flipped, restored: (await button.getAttribute('aria-pressed')) === before };
+    },
+  );
+  for (const [action, feedback] of [
+    ['menu/file/file.applyCliEditPlan', 'Edit plan import is unavailable.'],
+    [
+      'menu/file/file.savedProjectTitle',
+      'The title action is unavailable for this project. It requires an open, writable Desktop folder.',
+    ],
+  ]) {
+    await verify(
+      {
+        action,
+        state: 'empty-editor',
+        input: 'pointer',
+        variant: 'no-desktop-folder',
+        expected: { message: feedback, clipCount: 0 },
+      },
+      async () => {
+        await openMenuAction(map.get(action));
+        const message = page.getByRole('status').filter({ hasText: exactText(feedback) });
+        await expect(message).toBeVisible();
+        return { message: await message.textContent(), clipCount: await clips().count() };
+      },
+    );
+  }
+  await verify(
+    {
+      action: 'menu/file/file.projectExport',
+      state: 'empty-editor',
+      input: 'pointer',
+      expected: { packageFile: true, matchingTitle: true, documentCountPositive: true, media: [] },
+    },
+    async () => {
+      const [download] = await Promise.all([
+        page.waitForEvent('download', { timeout: 5000 }),
+        openMenuAction(map.get('menu/file/file.projectExport')),
+      ]);
+      const saved = join(output, 'editable-project.joyproject.json');
+      await download.saveAs(saved);
+      const pkg = JSON.parse(readFileSync(saved, 'utf8'));
+      return {
+        packageFile: download.suggestedFilename().endsWith('.joyproject.json'),
+        matchingTitle: pkg.source.title === title,
+        documentCountPositive: Object.keys(pkg.documents).length > 0,
+        media: pkg.media,
+      };
+    },
+  );
+  await verify(
+    {
+      action: 'menu/file/file.projectImport',
+      state: 'empty-editor',
+      input: 'pointer',
+      variant: 'chooser-only',
+      expected: { packageTypesAccepted: true, clipCount: 0 },
+    },
+    async () => {
+      const [chooser] = await Promise.all([
+        page.waitForEvent('filechooser', { timeout: 5000 }),
+        openMenuAction(map.get('menu/file/file.projectImport')),
+      ]);
+      const accept = await chooser.element().getAttribute('accept');
+      return {
+        packageTypesAccepted: accept?.includes('.json') === true,
+        clipCount: await clips().count(),
+      };
+    },
+  );
+  await verify(
+    {
+      action: 'menu/view/view.fullscreen',
+      state: 'empty-editor',
+      input: 'pointer',
+      variant: 'enter-and-exit',
+      expected: { entered: true, exited: true },
+    },
+    async () => {
+      const fullscreen = () =>
+        page.evaluate(() => document.fullscreenElement === document.documentElement);
+      await openMenuAction(map.get('menu/view/view.fullscreen'));
+      await expect.poll(fullscreen).toBe(true);
+      const entered = await fullscreen();
+      await openMenuAction(map.get('menu/view/view.fullscreen'));
+      await expect.poll(fullscreen).toBe(false);
+      return { entered, exited: !(await fullscreen()) };
+    },
+  );
+
+  const focusTargets = {
+    media: '.feature-hub--create',
+    monitor: '.monitor-panel',
+    timeline: '.timeline-panel',
+    inspector: '.inspector-panel',
+  };
+  for (const action of byCategory('menu').filter(({ action }) =>
+    action.startsWith('window.panel.'),
+  )) {
+    const target = focusTargets[action.action.slice('window.panel.'.length)];
+    await verify(
+      {
+        action: action.id,
+        state: 'empty-editor',
+        input: 'pointer',
+        expected: { focusInPanel: true, clipCount: 0 },
+      },
+      async () => {
+        await openMenuAction(action);
+        const content = page.locator(`${target}:focus, ${target} :focus`);
+        await expect(content).toHaveCount(1);
+        return { focusInPanel: (await content.count()) === 1, clipCount: await clips().count() };
+      },
+    );
+  }
+
+  for (const action of byCategory('menu').filter(
+    ({ action }) =>
+      action !== 'clip.paste' &&
+      /^clip\.|^edit\.(undo|redo)$|^agent\.(active|showTarget|follow|stop)$/u.test(action),
+  )) {
+    await verify(
+      {
+        action: action.id,
+        state: 'empty-editor',
+        input: 'pointer',
+        variant: action.menu === 'agent' ? 'inactive-agent' : 'unavailable-when-empty',
+        expected: {
+          disabled: true,
+          menuStayedOpen: true,
+          clipCount: 0,
+        },
+      },
+      async () => {
+        await openMenu(action.menu);
+        const control = menuItem(
+          action.action === 'agent.active' ? 'Idle · JOY workspace' : action.label,
+        );
+        await expect(control).toBeDisabled();
+        const point = await control.boundingBox();
+        assert(point, 'Disabled action has no hit rectangle');
+        await page.mouse.click(point.x + point.width / 2, point.y + point.height / 2);
+        const result = {
+          disabled: await control.isDisabled(),
+          menuStayedOpen: await menu.isVisible(),
+          clipCount: await clips().count(),
+        };
+        await reset();
+        return result;
+      },
+    );
+  }
+  await verify(
+    {
+      action: 'menu/edit/clip.paste',
+      state: 'empty-editor',
+      input: 'pointer',
+      variant: 'empty-clipboard',
+      expected: {
+        message: 'Nothing on the clipboard to paste.',
+        clipCount: 0,
+      },
+    },
+    async () => {
+      const message = page
+        .locator('.toast-message')
+        .filter({ hasText: exactText('Nothing on the clipboard to paste.') });
+      await expect(message).toBeHidden();
+      await openMenuAction(map.get('menu/edit/clip.paste'));
+      await expect(message).toBeVisible();
+      return { message: await message.textContent(), clipCount: await clips().count() };
+    },
+  );
+
+  for (const feature of byCategory('feature')) {
+    await verify(
+      {
+        action: feature.id,
+        state: 'empty-editor',
+        input: 'pointer',
+        expected: { selected: true, panelVisible: true },
+      },
+      async () => {
+        await openHub(feature.hub);
+        const tab = toolTab(feature.hub, feature.target.split('/').at(-1));
+        await tab.click();
+        const contentId = await tab.getAttribute('aria-controls');
+        const region = page.locator(`[id=${JSON.stringify(contentId)}][role=tabpanel]`);
+        await expect(tab).toHaveAttribute('aria-selected', 'true');
+        await expect(region).toBeVisible();
+        await remember(`feature-${feature.target.replace('/', '-')}`);
+        return {
+          selected: (await tab.getAttribute('aria-selected')) === 'true',
+          panelVisible: await region.isVisible(),
+        };
+      },
+    );
+  }
+
+  for (const setting of byCategory('setting-page')) {
+    await verify(
+      {
+        action: setting.id,
+        state: 'empty-editor',
+        input: 'pointer',
+        expected: { page: setting.title, current: 'page' },
+      },
+      async () => {
+        await openMenuAction(map.get('menu/agent/agent.settings'));
+        const button = settings().getByRole('button', { name: setting.label, exact: true });
+        await button.click();
+        const heading = settings()
+          .getByRole('heading', { name: setting.title, exact: true })
+          .last();
+        await expect(heading).toBeVisible();
+        const result = {
+          page: await heading.textContent(),
+          current: await button.getAttribute('aria-current'),
+        };
+        await remember(`setting-${setting.target}`);
+        await reset();
+        return result;
+      },
+    );
+  }
+
+  await openHub('create');
+  await toolTab('create', 'text').click();
+  await remember('text-templates');
+  for (const template of byCategory('text-template')) {
+    await verify(
+      {
+        action: template.id,
+        state: 'text-templates',
+        input: 'pointer-and-undo',
+        expected: {
+          added: 1,
+          removedOnUndo: true,
+        },
+      },
+      async () => {
+        const text = page.locator('.text-panel');
+        await text.getByRole('tab', { name: 'Text Templates', exact: true }).click();
+        const before = await clips().count();
+        await text.getByRole('button', { name: `Add ${template.label}`, exact: true }).click();
+        await expect(clips()).toHaveCount(before + 1);
+        const added = (await clips().count()) - before;
+        await page.keyboard.press('Control+z');
+        await expect(clips()).toHaveCount(before);
+        return { added, removedOnUndo: (await clips().count()) === before };
+      },
+    );
+  }
+
+  await openHub('enhance');
+  await toolTab('enhance', 'transitions').click();
+  const transitions = page.locator('.transitions-panel');
+  await remember('transitions-empty');
+  for (const category of byCategory('transition-category')) {
+    await verify(
+      {
+        action: category.id,
+        state: 'transitions-empty',
+        input: 'pointer',
+        expected: {
+          selected: true,
+          groups: [category.target],
+        },
+      },
+      async () => {
+        const tab = transitions.getByRole('tab', {
+          name: new RegExp(`^${category.label}\\b`, 'u'),
+        });
+        await tab.click();
+        const groups = await transitions
+          .locator('[data-transition-category]')
+          .evaluateAll((elements) =>
+            elements.map((node) => node.getAttribute('data-transition-category')),
+          );
+        return { selected: (await tab.getAttribute('aria-selected')) === 'true', groups };
+      },
+    );
+  }
+  await transitions.getByRole('tab', { name: /^All\b/u }).click();
+  for (const entry of byCategory('transition')) {
+    await verify(
+      {
+        action: entry.id,
+        state: 'transitions-empty',
+        input: 'pointer',
+        variant: 'favorite-round-trip',
+        expected: {
+          initiallyOff: true,
+          added: true,
+          removed: true,
+          clipCount: 0,
+        },
+      },
+      async () => {
+        const card = transitions.locator(`[data-library-id=${JSON.stringify(entry.target)}]`);
+        const favorite = card.locator('[data-release-observer-favorite=true]');
+        await card.hover();
+        const initiallyOff = (await favorite.getAttribute('aria-pressed')) === 'false';
+        await favorite.click();
+        const added = (await favorite.getAttribute('aria-pressed')) === 'true';
+        await favorite.click();
+        return {
+          initiallyOff,
+          added,
+          removed: (await favorite.getAttribute('aria-pressed')) === 'false',
+          clipCount: await clips().count(),
+        };
+      },
+    );
+  }
+
+  const left = page.locator('.timeline-clip[data-clip-id="intro"]');
+  const right = page.locator('.timeline-clip[data-clip-id="product"]');
+  await verify(
+    {
+      action: 'menu/file/file.projects',
+      state: 'empty-editor',
+      input: 'pointer',
+      expected: {
+        libraryVisible: true,
+        draftVisible: true,
+      },
+    },
+    async () => {
+      await openMenuAction(map.get('menu/file/file.projects'));
+      const heading = page.getByRole('heading', { name: 'Projects', exact: true });
+      const draft = page.getByRole('button', { name: new RegExp(`^${title},`, 'u') });
+      await expect(heading).toBeVisible();
+      await expect(draft).toBeVisible();
+      return { libraryVisible: await heading.isVisible(), draftVisible: await draft.isVisible() };
+    },
+  );
+  await remember('projects-with-draft');
+  const cardNamed = (name) => page.getByRole('button', { name: new RegExp(`^${name},`, 'u') });
+  const projectActions = (name) =>
+    page.getByRole('button', { name: `Project actions for ${name}`, exact: true });
+  const projectMenu = (name) =>
+    page.getByRole('menu', { name: `Actions for ${name}`, exact: true });
+  const openProjectAction = async (id, name) => {
+    const action = map.get(`project-control/${id}`);
+    await projectActions(name).click();
+    await projectMenu(name).getByRole('menuitem', { name: action.label, exact: true }).click();
+  };
+  for (const input of ['pointer', 'keyboard']) {
+    await verify(
+      {
+        action: 'project-control/actions',
+        state: 'projects-with-draft',
+        input,
+        expected: { actions: ['Rename', 'Duplicate', 'Move to Trash'], focusRestored: true },
+      },
+      async () => {
+        const trigger = projectActions(title);
+        if (input === 'pointer') await trigger.click();
+        else await trigger.press('Enter');
+        await expect(projectMenu(title)).toBeVisible();
+        const firstItem = projectMenu(title).getByRole('menuitem', { name: 'Rename', exact: true });
+        await expect(firstItem).toBeFocused();
+        if (input === 'keyboard') {
+          await page.keyboard.press('ArrowDown');
+          await expect(
+            projectMenu(title).getByRole('menuitem', { name: 'Duplicate', exact: true }),
+          ).toBeFocused();
+          await page.keyboard.press('ArrowUp');
+          await expect(firstItem).toBeFocused();
+        }
+        const actions = (await projectMenu(title).getByRole('menuitem').allTextContents()).map(
+          (line) => line.trim(),
+        );
+        await page.keyboard.press('Escape');
+        await expect(projectMenu(title)).toBeHidden();
+        await expect(trigger).toBeFocused();
+        return { actions, focusRestored: await active(trigger) };
+      },
+    );
+  }
+  const renamed = `${title} Renamed`;
+  for (const [action, oldName, newName, originalRemains] of [
+    ['rename', title, renamed, false],
+    ['duplicate', renamed, `${title} Copy`, true],
+  ]) {
+    await verify(
+      {
+        action: `project-control/${action}`,
+        state: 'projects-with-draft',
+        input: 'pointer-and-text',
+        expected: { originalRemains, destinationVisible: true, dialogClosed: true },
+      },
+      async () => {
+        const label = map.get(`project-control/${action}`).label;
+        await openProjectAction(action, oldName);
+        const dialog = page.getByRole('dialog', { name: `${label} project`, exact: true });
+        await dialog.getByRole('textbox', { name: 'Project name', exact: true }).fill(newName);
+        await dialog.getByRole('button', { name: label, exact: true }).click();
+        await expect(dialog).toBeHidden();
+        await expect(cardNamed(newName)).toBeVisible();
+        if (!originalRemains) await expect(cardNamed(oldName)).toBeHidden();
+        return {
+          originalRemains: await cardNamed(oldName).isVisible(),
+          destinationVisible: await cardNamed(newName).isVisible(),
+          dialogClosed: !(await dialog.isVisible()),
+        };
+      },
+    );
+  }
+  await verify(
+    {
+      action: 'project-control/move-to-trash',
+      state: 'projects-with-draft',
+      input: 'pointer',
+      expected: { removedFromProjects: true, listedInTrash: true },
+    },
+    async () => {
+      await openProjectAction('move-to-trash', renamed);
+      await page
+        .getByRole('dialog')
+        .getByRole('button', { name: 'Move to Trash', exact: true })
+        .click();
+      await expect(cardNamed(renamed)).toBeHidden();
+      const removedFromProjects = !(await cardNamed(renamed).isVisible());
+      await page.getByRole('button', { name: /^Trash \(/u }).click();
+      await expect(cardNamed(renamed)).toBeVisible();
+      return { removedFromProjects, listedInTrash: await cardNamed(renamed).isVisible() };
+    },
+  );
+  await remember('trash-with-draft');
+  await verify(
+    {
+      action: 'project-control/delete-permanently',
+      state: 'trash-with-draft',
+      input: 'pointer-and-text',
+      variant: 'guard-and-cancel',
+      expected: {
+        disabledForWrongName: true,
+        enabledForExactName: true,
+        retainedAfterCancel: true,
+      },
+    },
+    async () => {
+      await openProjectAction('delete-permanently', renamed);
+      const dialog = page.getByRole('dialog', { name: /^Delete .+ permanently\?$/u });
+      const confirm = dialog.getByRole('button', { name: 'Delete permanently', exact: true });
+      await dialog.getByRole('textbox').fill(`${renamed} typo`);
+      await expect(confirm).toBeDisabled();
+      const disabledForWrongName = await confirm.isDisabled();
+      await dialog.getByRole('textbox').fill(renamed);
+      await expect(confirm).toBeEnabled();
+      const enabledForExactName = await confirm.isEnabled();
+      await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await expect(cardNamed(renamed)).toBeVisible();
+      return {
+        disabledForWrongName,
+        enabledForExactName,
+        retainedAfterCancel: await cardNamed(renamed).isVisible(),
+      };
+    },
+  );
+  await verify(
+    {
+      action: 'project-control/restore',
+      state: 'trash-with-draft',
+      input: 'pointer',
+      expected: { removedFromTrash: true, visibleInProjects: true },
+    },
+    async () => {
+      await openProjectAction('restore', renamed);
+      await expect(cardNamed(renamed)).toBeHidden();
+      const removedFromTrash = !(await cardNamed(renamed).isVisible());
+      await page.getByRole('button', { name: /^Projects \(/u }).click();
+      await expect(cardNamed(renamed)).toBeVisible();
+      return { removedFromTrash, visibleInProjects: await cardNamed(renamed).isVisible() };
+    },
+  );
+  await page.getByRole('button', { name: /^Local editor project,/u }).click();
+  // Both pointer and focus affect shortcut scope. The static brand is outside
+  // the timeline and monitor, which each own some of these keys.
+  await page.getByRole('group', { name: 'Brand', exact: true }).locator('.app-brand').click();
+  assert.equal(await page.evaluate(() => document.activeElement === document.body), true);
+  await remember('reference-shortcuts');
+  const playhead = page.getByRole('slider', { name: 'Playhead', exact: true });
+  const endUs = Number(await playhead.getAttribute('aria-valuemax'));
+  assert(endUs > 1_100_000, 'Fixture must allow both playhead distances');
+  const positionCases = [
+    ['end', 'End', endUs],
+    ['start', 'Home', 0],
+    ['back', 'ArrowLeft', 0, 'start-boundary'],
+    ['forward', 'ArrowRight', 1_000_000],
+    ['forwardFine', 'Shift+ArrowRight', 1_100_000],
+    ['backFine', 'Shift+ArrowLeft', 1_000_000],
+    ['back', 'ArrowLeft', 0],
+    ['end', 'End', endUs, 'return-to-end'],
+    ['forward', 'ArrowRight', endUs, 'end-boundary'],
+    ['start', 'Home', 0, 'restore-before-cut'],
+  ];
+  for (const [command, key, timeUs, variant] of positionCases) {
+    await verify(
+      {
+        action: `shortcut/playhead.${command}`,
+        state: 'reference-shortcuts',
+        input: 'keyboard',
+        variant,
+        expected: { timeUs },
+      },
+      async () => {
+        await page.keyboard.press(key);
+        await expect(playhead).toHaveAttribute('aria-valuenow', String(timeUs));
+        return { timeUs: Number(await playhead.getAttribute('aria-valuenow')) };
+      },
+    );
+  }
+  for (const [command, key, control] of [
+    ['snapping.toggle', 'n', page.getByRole('button', { name: /^Snapping (enabled|disabled)$/u })],
+    ['playback.loop', '\\', page.getByRole('button', { name: /^Loop on or off/u })],
+  ]) {
+    await verify(
+      {
+        action: `shortcut/${command}`,
+        state: 'reference-shortcuts',
+        input: 'keyboard',
+        variant: 'toggle-and-restore',
+        expected: {
+          flipped: true,
+          restored: true,
+        },
+      },
+      async () => {
+        const before = await control.getAttribute('aria-pressed');
+        assert(before === 'true' || before === 'false');
+        const after = String(before === 'false');
+        await page.keyboard.press(key);
+        await expect(control).toHaveAttribute('aria-pressed', after);
+        const flipped = (await control.getAttribute('aria-pressed')) === after;
+        await page.keyboard.press(key);
+        await expect(control).toHaveAttribute('aria-pressed', before);
+        return { flipped, restored: (await control.getAttribute('aria-pressed')) === before };
+      },
+    );
+  }
+  await verify(
+    {
+      action: 'shortcut/shortcuts.toggle',
+      state: 'reference-shortcuts',
+      input: 'keyboard',
+      variant: 'open-dialog',
+      expected: { opened: true, configurationVisible: true },
+    },
+    async () => {
+      await page.keyboard.press('?');
+      await expect(shortcuts()).toBeVisible();
+      const heading = shortcuts().getByRole('heading', {
+        name: 'Customize global shortcuts',
+        exact: true,
+      });
+      await expect(heading).toBeVisible();
+      return {
+        opened: await shortcuts().isVisible(),
+        configurationVisible: await heading.isVisible(),
+      };
+    },
+  );
+  if (!(await shortcuts().isVisible())) {
+    await page.getByRole('button', { name: 'Keyboard shortcuts', exact: true }).click();
+  }
+  await remember('shortcuts-configuration');
+  for (const command of byCategory('shortcut')) {
+    const replacement = 'Ctrl+Shift+G';
+    await verify(
+      {
+        action: command.id,
+        state: 'shortcuts-configuration',
+        input: 'pointer-and-keyboard',
+        variant: 'change-and-reset-binding',
+        expected: {
+          saved: replacement,
+          visibleReplacement: replacement,
+          restored: command.keys,
+          removedOverride: true,
+        },
+      },
+      async () => {
+        if (!(await shortcuts().isVisible()))
+          await page.getByRole('button', { name: 'Keyboard shortcuts', exact: true }).click();
+        const change = shortcuts().getByRole('button', {
+          name: `Change ${command.label} shortcut`,
+          exact: true,
+        });
+        const restore = shortcuts().getByRole('button', {
+          name: `Reset ${command.label} shortcut`,
+          exact: true,
+        });
+        const overrides = () =>
+          page.evaluate(() =>
+            JSON.parse(window.localStorage.getItem('joy-editor-shortcut-overrides-v1') ?? '{}'),
+          );
+        await expect(change).toHaveText(command.keys);
+        await expect(restore).toBeDisabled();
+        await change.click();
+        await expect(change).toHaveText('Press keys…');
+        await change.press('Control+Shift+g');
+        await expect(change).toHaveText(replacement);
+        await expect(restore).toBeEnabled();
+        const saved = (await overrides())[command.target];
+        const visibleReplacement = await change.textContent();
+        await restore.click();
+        await expect(change).toHaveText(command.keys);
+        await expect(restore).toBeDisabled();
+        return {
+          saved,
+          visibleReplacement,
+          restored: await change.textContent(),
+          removedOverride: !Object.hasOwn(await overrides(), command.target),
+        };
+      },
+    );
+  }
+  await reset();
+  await left.click();
+  await right.click({ modifiers: ['Control'] });
+  await expect(left).toHaveAttribute('aria-pressed', 'true');
+  await expect(right).toHaveAttribute('aria-pressed', 'true');
+  await openHub('enhance');
+  await toolTab('enhance', 'transitions').click();
+  await transitions.getByRole('tab', { name: /^All\b/u }).click();
+  const junction = page.locator(
+    '.timeline-transition-junction[data-left-clip-id="intro"][data-right-clip-id="product"]',
+  );
+  const originalType = await junction.getAttribute('data-transition-type');
+  await remember('transition-junction');
+  for (const entry of byCategory('transition')) {
+    await verify(
+      {
+        action: entry.id,
+        state: 'transition-junction',
+        input: 'pointer-and-undo',
+        variant: 'apply-undo',
+        expected: {
+          appliedType: entry.target,
+          restoredType: originalType,
+          otherCutsUnchanged: true,
+        },
+      },
+      async () => {
+        const otherCuts = () =>
+          page
+            .locator(
+              '.timeline-transition-junction:not([data-left-clip-id="intro"][data-right-clip-id="product"])',
+            )
+            .evaluateAll((nodes) =>
+              nodes.map((node) => [
+                node.getAttribute('data-left-clip-id'),
+                node.getAttribute('data-right-clip-id'),
+                node.getAttribute('data-transition-type'),
+              ]),
+            );
+        const before = await otherCuts();
+        const card = transitions.locator(`[data-library-id=${JSON.stringify(entry.target)}]`);
+        await card.hover();
+        await card.locator('.library-card-add').click();
+        await expect(junction).toHaveAttribute('data-transition-type', entry.target);
+        const appliedType = await junction.getAttribute('data-transition-type');
+        const whileApplied = await otherCuts();
+        await openMenuAction(map.get('menu/edit/edit.undo'));
+        if (originalType === null)
+          await expect(junction).not.toHaveAttribute('data-transition-type');
+        else await expect(junction).toHaveAttribute('data-transition-type', originalType);
+        assert.deepEqual(whileApplied, before);
+        assert.deepEqual(await otherCuts(), before);
+        return {
+          appliedType,
+          restoredType: await junction.getAttribute('data-transition-type'),
+          otherCutsUnchanged: true,
+        };
+      },
+    );
+  }
+  run.finished = true;
+  console.log({
+    executed: run.observations.length,
+    failed: run.observations.filter(({ status }) => status === 'failed').length,
+  });
+  if (run.observations.some(({ status }) => status === 'failed')) process.exitCode = 1;
+} finally {
+  write('run', run);
+  write('denied-origins', [...new Set(denied)].sort());
+  await browser.close();
+}

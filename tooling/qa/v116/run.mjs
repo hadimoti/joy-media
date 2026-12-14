@@ -23,14 +23,19 @@ import {
 } from './performance.mjs';
 
 const root = resolve(import.meta.dirname, '../../..');
-const verifyRepairs = process.argv[2] === '--verify-repairs';
-const manual = process.argv[2] === '--manual';
+const args = process.argv.slice(2);
+const verifyRepairs = args.includes('--verify-repairs');
+const manual = args.includes('--manual');
+const stageArgument = args.find((arg) => arg.startsWith('--stage='));
+if (stageArgument === '--stage=') throw new Error('--stage requires the unpacked candidate path');
 const base = join(root, 'test-output/v116/0A');
 mkdirSync(base, { recursive: true });
 const out = join(base, `native-${randomUUID().slice(0, 8)}`);
 mkdirSync(out);
 const isolated = join(out, 'isolated');
-const stage = join(root, 'apps/desktop/dist/joy-media-unpacked');
+const stage = stageArgument
+  ? resolve(stageArgument.slice('--stage='.length))
+  : join(root, 'apps/desktop/dist/joy-media-unpacked');
 const executablePath = join(root, 'apps/desktop/node_modules/electron/dist/electron.exe');
 const fixture = join(out, 'media');
 const manifest = seedMedia(fixture);
@@ -73,6 +78,7 @@ const fileTreeHash = (directory) => {
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
 write('provenance', {
   at: new Date().toISOString(),
+  stage,
   sha: git('rev-parse', 'HEAD'),
   productDiff: git('status', '--porcelain', '--untracked-files=all', '--', 'apps', 'packages'),
   sourceDiffSha256: createHash('sha256')
