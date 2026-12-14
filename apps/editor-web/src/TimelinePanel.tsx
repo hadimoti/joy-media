@@ -19,7 +19,6 @@ import {
   fitPixelsPerSecond,
   freezeFrameCommand,
   frameZoomLimit,
-  formatFrameLabel,
   MIN_PIXELS_PER_SECOND,
   pixelToTime,
   timeToPixel,
@@ -139,7 +138,8 @@ import {
   readStoredTimelineTrackGutterWidthPx,
   writeStoredTimelineTrackGutterWidthPx,
 } from './TimelineTrackGutterHandle.js';
-import { formatTime } from './format-time.js';
+import { TimecodeField } from './TimecodeField.js';
+import { monitorFps } from './monitor/monitor-timecode.js';
 import { useTimelineMarkerSelection } from './useTimelineMarkerSelection.js';
 import type { ArtifactStore, ArtifactTransaction } from '@joy-media/commands';
 import type { DataLane } from './data-lanes.js';
@@ -568,7 +568,10 @@ function TimelineClip({
   };
 
   const trimTimeUs = (
-    edge: 'start' | 'end', clientX: number, originX: number, applySourceLimit: boolean,
+    edge: 'start' | 'end',
+    clientX: number,
+    originX: number,
+    applySourceLimit: boolean,
   ): number => {
     const deltaUs = (clientX - originX) / pxPerUs;
     const toleranceUs = DEFAULT_SNAP_THRESHOLD_PX / pxPerUs;
@@ -580,9 +583,10 @@ function TimelineClip({
       const frame = frameIndexAtUs(bounded, frameRate);
       const at = frameStartUs(frame, frameRate);
       const current = edge === 'start' ? clip.startUs : clip.startUs + clip.durationUs;
-      const inward = edge === 'end'
-        ? Math.max(at, current)
-        : Math.min(at === bounded ? at : frameStartUs(frame + 1, frameRate), current);
+      const inward =
+        edge === 'end'
+          ? Math.max(at, current)
+          : Math.min(at === bounded ? at : frameStartUs(frame + 1, frameRate), current);
       return clampMediaTrimBoundary(clip, mediaTrimAsset, edge, inward);
     };
     if (edge === 'start') {
@@ -1492,6 +1496,15 @@ export function TimelinePanel({
   if (composition === undefined) throw new Error('timeline root composition is unavailable');
   const isCompoundView = activeCompositionId !== project.rootCompositionId;
   const canPlayTimeline = composition.tracks.some((track) => track.clips.length > 0);
+  // Keep the moved Monitor field on its shared root-composition transport,
+  // including when the Timeline is showing a nested composition.
+  const rootComposition = project.compositions[project.rootCompositionId] ?? composition;
+  const timecodeControls = panelContext?.monitorTransport ?? {
+    playheadUs,
+    fps: monitorFps(rootComposition.frameRate),
+    seekTo: (timeUs: number) =>
+      onSeek(Math.min(Math.max(0, rootComposition.durationUs), Math.max(0, timeUs))),
+  };
 
   useEffect(() => {
     if (activeCompositionIdProp !== undefined) return;
@@ -1616,7 +1629,11 @@ export function TimelinePanel({
         solo: effectiveTrackSolo({ deck: deckTrack, creative: creativeTrack, classic: track }),
         // The schema command is the output source of truth; visibility in this
         // presentation model must follow it after undo/redo or another surface.
-        visible: effectiveTrackEnabled({ classic: track, creative: creativeTrack, deck: deckTrack }),
+        visible: effectiveTrackEnabled({
+          classic: track,
+          creative: creativeTrack,
+          deck: deckTrack,
+        }),
         family,
         familyIndex: familyIndexes[family],
       };
@@ -3216,7 +3233,8 @@ export function TimelinePanel({
 
   const maxZoom = frameZoomLimit(composition.frameRate, timelineDurationUs);
   useEffect(() => {
-    if (viewport.pixelsPerSecond > maxZoom) onViewportChange({ ...viewport, pixelsPerSecond: maxZoom });
+    if (viewport.pixelsPerSecond > maxZoom)
+      onViewportChange({ ...viewport, pixelsPerSecond: maxZoom });
   }, [maxZoom, viewport, onViewportChange]);
   const rulerTicks = useMemo(
     () =>
@@ -3227,7 +3245,13 @@ export function TimelinePanel({
         minMajorPx: 96,
         visiblePx: { left: tracksScrollLeft, width: tracksViewportWidthPx || 1920 },
       }),
-    [timelineDurationUs, viewport.pixelsPerSecond, composition.frameRate, tracksScrollLeft, tracksViewportWidthPx],
+    [
+      timelineDurationUs,
+      viewport.pixelsPerSecond,
+      composition.frameRate,
+      tracksScrollLeft,
+      tracksViewportWidthPx,
+    ],
   );
 
   const seekFromLane = (event: React.PointerEvent<HTMLElement>) => {
@@ -3261,10 +3285,22 @@ export function TimelinePanel({
     if (scroller !== null && scroller.clientWidth > trackGutterWidthPx) {
       const laneWidth = scroller.clientWidth - trackGutterWidthPx;
       const playheadX = playheadLanePx - scroller.scrollLeft;
-      const anchor = anchorClientX === undefined
-        ? (playheadX >= 0 && playheadX <= laneWidth ? playheadX : laneWidth / 2)
-        : Math.max(0, Math.min(laneWidth, anchorClientX - scroller.getBoundingClientRect().left - trackGutterWidthPx));
-      const scrollLeft = Math.max(0, (scroller.scrollLeft + anchor) * clamped / viewport.pixelsPerSecond - anchor);
+      const anchor =
+        anchorClientX === undefined
+          ? playheadX >= 0 && playheadX <= laneWidth
+            ? playheadX
+            : laneWidth / 2
+          : Math.max(
+              0,
+              Math.min(
+                laneWidth,
+                anchorClientX - scroller.getBoundingClientRect().left - trackGutterWidthPx,
+              ),
+            );
+      const scrollLeft = Math.max(
+        0,
+        ((scroller.scrollLeft + anchor) * clamped) / viewport.pixelsPerSecond - anchor,
+      );
       requestAnimationFrame(() => {
         if (scrollRef.current) scrollRef.current.scrollLeft = scrollLeft;
       });
@@ -4875,9 +4911,7 @@ export function TimelinePanel({
             style={{ minWidth: timelineMinWidthStyle(laneWidthPx) }}
           >
             <div className="timeline-scrub-gutter">
-              <output className="timeline-timecode" aria-live="polite">
-                {viewport.pixelsPerSecond >= 192 ? formatFrameLabel(playheadUs, composition.frameRate) : formatTime(playheadUs)}
-              </output>
+              <TimecodeField controls={timecodeControls} />
             </div>
             <TimelineRuler
               frameRate={composition.frameRate}
@@ -5485,7 +5519,9 @@ export function TimelinePanel({
                         cacheScope={mediaCacheScope}
                         clip={clip}
                         elementKind={timelineElementKindForClip(clip, elementKinds)}
-                        mediaTrimAsset={clip.kind === 'video' ? visualProject?.assets[clip.assetId] : undefined}
+                        mediaTrimAsset={
+                          clip.kind === 'video' ? visualProject?.assets[clip.assetId] : undefined
+                        }
                         {...(clipEffectFlags[clip.id] === undefined
                           ? {}
                           : { effectFlags: clipEffectFlags[clip.id] })}

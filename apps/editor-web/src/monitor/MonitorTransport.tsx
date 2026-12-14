@@ -1,25 +1,7 @@
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
-import type { ExportPresetId } from '@joy-media/project-schema';
 import type { PopupControl } from '../popup-manager.js';
-import { POPUP_IDS } from '../popup-ids.js';
-import { canvasFormatReadout, canvasShapeLabel } from '../canvas-format.js';
-import { CANVAS_FORMAT_POPOVER_ID } from '../CanvasFormatMenu.js';
-import {
-  previewQualityLabel,
-  type FixedPreviewQuality,
-  type PreviewQuality,
-} from '../preview-quality.js';
-import {
-  AspectRatioIcon,
-  CloseIcon,
-  FullscreenIcon,
-  MonitorIcon,
-  PauseIcon,
-  PlayIcon,
-  SkipBackIcon,
-  SkipForwardIcon,
-  ZoomInIcon,
-} from '../icons.js';
+import { previewQualityLabel, type PreviewQuality } from '../preview-quality.js';
+import { CropIcon, CloseIcon, FullscreenIcon, MonitorIcon, ZoomInIcon } from '../icons.js';
 import type { MonitorPerformanceStats } from './monitor-performance.js';
 import { MonitorViewMenu } from './MonitorViewMenu.js';
 import { MonitorTimeControls } from './MonitorTimeControls.js';
@@ -39,22 +21,9 @@ export interface MonitorTransportProps {
   readonly zoomLabel: string;
   readonly fullscreen: boolean;
   readonly toggleFullscreen: () => void;
-  readonly playing: boolean;
-  readonly playheadUs: number;
-  readonly durationUs: number;
-  readonly hasTimelineContent: boolean;
-  readonly seek: (timeUs: number) => void;
-  readonly togglePlayback: () => void;
   readonly previewQuality: PreviewQuality;
-  readonly activePreviewQuality: FixedPreviewQuality;
   readonly setPreviewQuality: Dispatch<SetStateAction<PreviewQuality>>;
   readonly performanceStats: MonitorPerformanceStats;
-  /** The Format popup, owned by the App header, which also renders the popover. */
-  readonly formatMenu: PopupControl;
-  readonly width: number;
-  readonly height: number;
-  /** Export preset in effect for this canvas, for the read-out. */
-  readonly canvasPresetId: ExportPresetId;
   /** The Monitor View options (safe areas, guides, background, preview overlay). */
   readonly viewOptions: MonitorViewOptions;
   readonly onViewOptionsChange: (next: MonitorViewOptions) => void;
@@ -63,7 +32,7 @@ export interface MonitorTransportProps {
   readonly onCropToggle?: () => void;
 }
 
-/** The bar under the monitor: zoom drawer, play controls, preview quality and format. */
+/** Monitor-only tools; shared playback and editable timecode live in Timeline. */
 export function MonitorTransport({
   zoomDrawer,
   zoomFit,
@@ -73,27 +42,15 @@ export function MonitorTransport({
   zoomLabel,
   fullscreen,
   toggleFullscreen,
-  playing,
-  playheadUs,
-  durationUs,
-  hasTimelineContent,
-  seek,
-  togglePlayback,
   previewQuality,
   setPreviewQuality,
   performanceStats,
-  formatMenu,
-  width,
-  height,
-  canvasPresetId,
   viewOptions,
   onViewOptionsChange,
   cropMode = false,
   cropAvailable = false,
   onCropToggle = () => undefined,
 }: MonitorTransportProps) {
-  const formatReadout = canvasFormatReadout({ width, height }, canvasPresetId);
-  const formatShape = canvasShapeLabel(width, height);
   const zoomText = formatZoomPercent(zoom);
   const [typedZoom, setTypedZoom] = useState(zoomText);
   useEffect(() => setTypedZoom(zoomText), [zoomText]);
@@ -201,37 +158,7 @@ export function MonitorTransport({
           </div>
         </div>
       )}
-      <div className="monitor-transport-controls">
-        <button
-          type="button"
-          className="monitor-transport-btn"
-          aria-label="Seek back 1s"
-          title="Seek back 1s (←)"
-          onClick={() => seek(Math.max(0, playheadUs - 1_000_000))}
-        >
-          <SkipBackIcon />
-        </button>
-        <button
-          type="button"
-          className="monitor-transport-btn"
-          aria-label={playing ? 'Pause' : 'Play'}
-          title={playing ? 'Pause (Space)' : 'Play (Space)'}
-          onClick={togglePlayback}
-          disabled={!hasTimelineContent}
-        >
-          {playing ? <PauseIcon /> : <PlayIcon />}
-        </button>
-        <button
-          type="button"
-          className="monitor-transport-btn"
-          aria-label="Seek forward 1s"
-          title="Seek forward 1s (→)"
-          onClick={() => seek(Math.min(durationUs, playheadUs + 1_000_000))}
-        >
-          <SkipForwardIcon />
-        </button>
-        <MonitorTimeControls />
-      </div>
+      <MonitorTimeControls />
       <div className="monitor-transport-end">
         <label className="monitor-preview-control" title="Preview quality">
           <MonitorIcon />
@@ -260,12 +187,13 @@ export function MonitorTransport({
         <button
           type="button"
           className="monitor-transport-btn monitor-crop-toggle"
+          aria-label="Crop"
           aria-pressed={cropMode}
           disabled={!cropAvailable && !cropMode}
           title={cropMode ? 'Leave crop mode (Esc)' : 'Crop the selected picture'}
           onClick={onCropToggle}
         >
-          Crop
+          <CropIcon />
         </button>
         <MonitorViewMenu options={viewOptions} onChange={onViewOptionsChange} />
         {viewOptions.showPerformanceStats && (
@@ -289,24 +217,6 @@ export function MonitorTransport({
           onClick={(event) => zoomDrawer.toggle(event.currentTarget)}
         >
           <ZoomInIcon />
-        </button>
-        <button
-          type="button"
-          className="monitor-transport-btn monitor-format-readout"
-          aria-label={`Canvas format: ${formatReadout}`}
-          title={`Canvas format: ${formatReadout}. Click to change.`}
-          aria-haspopup="dialog"
-          aria-expanded={formatMenu.open}
-          aria-controls={CANVAS_FORMAT_POPOVER_ID}
-          aria-pressed={formatMenu.open}
-          data-guide="Format"
-          data-popup-trigger={POPUP_IDS.canvasFormat}
-          onClick={(event) => formatMenu.toggle(event.currentTarget)}
-        >
-          <AspectRatioIcon />
-          <span className="monitor-format-readout-shape" aria-hidden="true">
-            {formatShape}
-          </span>
         </button>
       </div>
     </div>

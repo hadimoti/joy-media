@@ -60,7 +60,6 @@ import {
   type PendingImportCleanupRegistry,
 } from './owned-library-import.js';
 import type { RelinkCache } from './media-relink.js';
-import type { PopupControl } from './popup-manager.js';
 import { ProjectOperationLedger } from './project-operation-ledger.js';
 import {
   applyTimelineMediaPlacement,
@@ -917,14 +916,6 @@ function makeMinimalMonitorContext(
     clearSelection: noop,
   } as unknown as EditorPanelContextValue;
 }
-
-const dummyFormatMenu: PopupControl = {
-  open: false,
-  show: () => undefined,
-  close: () => undefined,
-  toggle: () => undefined,
-  rootRef: () => undefined,
-};
 
 async function flushAsync(turns = 8, macroCycles = 3): Promise<void> {
   for (let cycle = 0; cycle < macroCycles; cycle++) {
@@ -2347,7 +2338,6 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
               />
               {showMonitor && (
                 <MonitorPanel
-                  formatMenu={dummyFormatMenu}
                   onAssetDrop={async (_asset, librarySource, surfaceGuard) => {
                     const fence = setup.controller.captureFence(undefined, surfaceGuard);
                     if (librarySource === undefined) return;
@@ -2558,7 +2548,6 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
               }
             />
             <MonitorPanel
-              formatMenu={dummyFormatMenu}
               onAssetDrop={async (asset, librarySource, surfaceGuard) => {
                 const fence = setup.controller.captureFence(undefined, surfaceGuard);
                 if (librarySource !== undefined) {

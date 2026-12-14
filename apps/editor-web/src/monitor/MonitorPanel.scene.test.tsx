@@ -155,7 +155,6 @@ async function mountScene(withEditor = false, opaqueV2 = false) {
   document.body.append(container);
   const root = createRoot(container);
   const noop = () => undefined;
-  const formatMenu = { open: false, show: noop, close: noop, toggle: noop, rootRef: noop };
   async function seek(
     playheadUs: number,
     visualProject = applied.visual,
@@ -192,7 +191,7 @@ async function mountScene(withEditor = false, opaqueV2 = false) {
           {withEditor ? (
             <AgentPreviewProvider store={appAgentPreviewStore}>
               <Scene3DWorkspaceProvider>
-                <MonitorPanel formatMenu={formatMenu} agentPreviewSurfaceVisible={visible} />
+                <MonitorPanel agentPreviewSurfaceVisible={visible} />
                 <Scene3DPanel
                   session={session as unknown as EditorSession}
                   onAdd3DRender={async () => undefined}
@@ -200,7 +199,7 @@ async function mountScene(withEditor = false, opaqueV2 = false) {
               </Scene3DWorkspaceProvider>
             </AgentPreviewProvider>
           ) : (
-            <MonitorPanel formatMenu={formatMenu} />
+            <MonitorPanel />
           )}
         </EditorPanelContext.Provider>,
       );

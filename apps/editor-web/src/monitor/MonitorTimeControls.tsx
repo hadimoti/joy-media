@@ -2,7 +2,7 @@ import { useContext, useEffect, useState } from 'react';
 import { computeMeter } from '@joy-media/audio-core';
 import { EditorPanelContext } from '../editor-panel-context.js';
 import type { MonitorTransportControls } from './useMonitorTransportControls.js';
-import { formatMonitorTimecode, parseMonitorTimecode } from './monitor-timecode.js';
+import { formatMonitorTimecode } from './monitor-timecode.js';
 import { clipHoldUntil, isClipHeld, jklSpeed, meterFill } from './monitor-transport-model.js';
 
 /** How often the level meter reads the preview audio tap. */
@@ -12,59 +12,6 @@ function speedText(controls: MonitorTransportControls): string {
   if (controls.jkl.direction === 0) return '';
   const sign = controls.jkl.direction < 0 ? '-' : '';
   return `${sign}${jklSpeed(controls.jkl)}x`;
-}
-
-/** The typed timecode: `hh:mm:ss:ff`, `mm:ss:ff` or a frame number. Enter or leaving the field jumps there. */
-function TimecodeField({ controls }: { readonly controls: MonitorTransportControls }) {
-  const current = formatMonitorTimecode(controls.playheadUs, controls.fps);
-  const [draft, setDraft] = useState<string | undefined>(undefined);
-  const [invalid, setInvalid] = useState(false);
-  const shown = draft ?? current;
-  const commit = () => {
-    if (draft === undefined) return;
-    const parsed = parseMonitorTimecode(draft, controls.fps);
-    if (parsed === undefined) {
-      setInvalid(true);
-      return;
-    }
-    setInvalid(false);
-    setDraft(undefined);
-    controls.seekTo(parsed);
-  };
-  return (
-    <input
-      className={`monitor-timecode${invalid ? ' is-invalid' : ''}`}
-      type="text"
-      inputMode="numeric"
-      aria-label="Timecode"
-      aria-invalid={invalid}
-      title="Type hh:mm:ss:ff, mm:ss:ff or a frame number, then Enter to jump there"
-      value={shown}
-      onChange={(event) => {
-        setDraft(event.target.value);
-        setInvalid(false);
-      }}
-      onBlur={() => {
-        if (invalid) {
-          setDraft(undefined);
-          setInvalid(false);
-          return;
-        }
-        commit();
-      }}
-      onKeyDown={(event) => {
-        if (event.key === 'Enter') {
-          event.preventDefault();
-          commit();
-        } else if (event.key === 'Escape') {
-          event.preventDefault();
-          setDraft(undefined);
-          setInvalid(false);
-          event.currentTarget.blur();
-        }
-      }}
-    />
-  );
 }
 
 /** A small peak meter with a clip mark that stays lit for two seconds. */
@@ -112,7 +59,7 @@ function LevelMeter({ read }: { readonly read: () => AnalyserNode | null }) {
 }
 
 /**
- * The Monitor's frame, J K L, in and out, loop, timecode and level controls
+ * The Monitor's frame, J K L, in and out, loop and level controls
  * (T-M10). Each control is driven by the shared transport controls; the key
  * table uses the same functions, so a button and its key never disagree.
  */
@@ -132,7 +79,6 @@ export function MonitorTimeControls() {
       : formatMonitorTimecode(controls.marks.outUs, controls.fps);
   return (
     <div className="monitor-time-controls">
-      <TimecodeField controls={controls} />
       <div className="monitor-time-group" role="group" aria-label="Frame and speed">
         <button
           type="button"

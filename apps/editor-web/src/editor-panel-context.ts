@@ -40,7 +40,6 @@ import type { SpeechGenerationRequest, SpeechModelStatus } from './SpeechGenerat
 import type { SpeechSynthesisTiming } from './local-media-client.js';
 import type { TimelineMediaPlacement } from './timeline-media-placement.js';
 import type { MonitorTransportControls } from './monitor/useMonitorTransportControls.js';
-import type { PopupControl } from './popup-manager.js';
 import type { MonitorTextDraftController } from './monitor/MonitorTextInlineEditor.js';
 
 export interface EditorRuntimeState {
@@ -234,7 +233,6 @@ export interface EditorPanelContextValue {
   ) => void;
   /** The Monitor's frame, J K L, in and out, loop and timecode controls (T-M10). */
   readonly monitorTransport?: MonitorTransportControls;
-  readonly monitorFormatMenu?: PopupControl;
   /** Reads the preview audio tap for the Monitor level meter; null until audio starts. */
   readonly readPreviewMeterAnalyser?: () => AnalyserNode | null;
   /** Null is silent; undefined means a currently active lane cannot be measured. */

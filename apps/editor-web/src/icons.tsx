@@ -752,7 +752,11 @@ export function BlendIcon() {
 }
 
 export function CropIcon() {
-  return <PngMaskIcon src={UI_ICONS.crop} />;
+  return (
+    <Svg>
+      <path d="M4 1.5v9a1.5 1.5 0 0 0 1.5 1.5h9M1.5 4h9A1.5 1.5 0 0 1 12 5.5v9" />
+    </Svg>
+  );
 }
 
 export function FullscreenIcon() {

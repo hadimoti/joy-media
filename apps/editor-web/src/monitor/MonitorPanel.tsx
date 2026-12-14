@@ -37,7 +37,6 @@ import { createMonitorBackend, type MonitorBackend } from './monitor-pixi-backen
 import type { PreviewFrame } from './monitor-pixi-protocol.js';
 import { HtmlSceneSurfaceCache } from '../html-scene-surfaces.js';
 import { withCaptionBurnInNodes } from '../caption-burn-in.js';
-import { canvasFormatPresetId } from '../canvas-format.js';
 import { setMonitorPixelReader, setMonitorUngradedPixelReader } from '../monitor-readback.js';
 import {
   readImageMatteMap,
@@ -91,7 +90,7 @@ import {
 } from '../color-grade-bypass.js';
 import { MonitorEyedropper } from './MonitorEyedropper.js';
 import { appAgentPreviewStore, stickerImageCache } from '../editor-runtime-singletons.js';
-import { usePopup, type PopupControl } from '../popup-manager.js';
+import { usePopup } from '../popup-manager.js';
 import { POPUP_IDS } from '../popup-ids.js';
 import { MonitorTransport } from './MonitorTransport.js';
 import { TimelineContextMenu, type TimelineContextMenuState } from '../TimelineContextMenu.js';
@@ -190,7 +189,6 @@ export function MonitorPanel({
   onAssetDrop,
   droppedImportProgress,
   onCancelDroppedImport,
-  formatMenu,
   missingAssetIds,
   onRelinkMissing,
 }: {
@@ -203,8 +201,6 @@ export function MonitorPanel({
   ) => void | Promise<void>;
   readonly droppedImportProgress?: DroppedImportProgressState;
   readonly onCancelDroppedImport?: () => void;
-  /** The App-owned Format popup; the monitor bar's read-out opens the same popover. */
-  readonly formatMenu: PopupControl;
   readonly missingAssetIds?: ReadonlySet<string>;
   readonly onRelinkMissing?: () => void;
 }) {
@@ -246,7 +242,6 @@ export function MonitorPanel({
         onAssetDrop={onAssetDrop}
         droppedImportProgress={droppedImportProgress}
         onCancelDroppedImport={onCancelDroppedImport}
-        formatMenu={context.monitorFormatMenu ?? formatMenu}
         missingAssetIds={currentMissingAssetIds(context.missingAssetIds, missingAssetIds)}
         onRelinkMissing={onRelinkMissing}
       />
@@ -281,7 +276,6 @@ function MonitorPanelContent({
   onAssetDrop,
   droppedImportProgress,
   onCancelDroppedImport,
-  formatMenu,
   missingAssetIds,
   onRelinkMissing,
 }: {
@@ -303,7 +297,6 @@ function MonitorPanelContent({
   readonly missingAssetIds?: ReadonlySet<string> | undefined;
   readonly onRelinkMissing?: (() => void) | undefined;
   readonly onCancelDroppedImport?: (() => void) | undefined;
-  readonly formatMenu: PopupControl;
 }) {
   const {
     state,
@@ -314,8 +307,6 @@ function MonitorPanelContent({
     timelineProject,
     loadProjectAssetBlob,
     stickerTick,
-    togglePlayback,
-    seek,
     dispatchProject,
     session,
     storage,
@@ -1500,15 +1491,6 @@ function MonitorPanelContent({
     offlineClipIds,
   ]);
 
-  // The read-out follows the persisted canvas, so Undo, Redo and reload keep it true.
-  const canvasPresetId = canvasFormatPresetId(visualProject.exportPreset, { width, height });
-  const timelineComposition = timelineProject.compositions[timelineProject.rootCompositionId];
-  const durationUs =
-    timelineComposition === undefined
-      ? (composition?.durationUs ?? 30_000_000)
-      : timelineEffectiveDurationUs(timelineComposition);
-  const hasTimelineContent =
-    timelineComposition?.tracks.some((track) => track.clips.length > 0) ?? false;
   const zoomLabel = monitorZoomLabel(monitorView.fit, monitorView.view.zoom);
   const spaceHeld = useSpaceHold();
   const transformOverlays = useMemo(
@@ -1947,20 +1929,9 @@ function MonitorPanelContent({
         zoomLabel={zoomLabel}
         fullscreen={fullscreen}
         toggleFullscreen={toggleFullscreen}
-        playing={state.playing}
-        playheadUs={state.playheadUs}
-        durationUs={durationUs}
-        hasTimelineContent={hasTimelineContent}
-        seek={seek}
-        togglePlayback={togglePlayback}
         previewQuality={previewQuality}
-        activePreviewQuality={activePreviewQuality}
         setPreviewQuality={setPreviewQuality}
         performanceStats={performanceStats}
-        formatMenu={formatMenu}
-        width={width}
-        height={height}
-        canvasPresetId={canvasPresetId}
         viewOptions={viewOptions}
         onViewOptionsChange={setViewOptions}
         cropMode={cropMode}

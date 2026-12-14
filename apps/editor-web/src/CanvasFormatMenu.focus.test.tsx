@@ -21,8 +21,7 @@ const idlePopup: PopupControl = {
 };
 
 /**
- * Mirrors App.tsx: the Format popover is mounted in the header (under the header menu's root),
- * while the monitor read-out in the monitor transport is the trigger that opens it.
+ * Mirrors App.tsx: the header Format button owns and opens the Format popover.
  */
 interface FormatHarnessProps {
   readonly showStats?: boolean;
@@ -46,26 +45,27 @@ function FormatHarness({
     zoomLabel: 'Fit',
     fullscreen: false,
     toggleFullscreen: () => undefined,
-    playing: false,
-    playheadUs: 0,
-    durationUs: 0,
-    hasTimelineContent: false,
-    seek: () => undefined,
-    togglePlayback: () => undefined,
     previewQuality: 'auto',
-    activePreviewQuality: 'full',
     setPreviewQuality: () => undefined,
     performanceStats: { fps: 24, droppedFrames: 2 },
-    formatMenu,
-    width: 1920,
-    height: 1080,
-    canvasPresetId: 'youtube-1080',
     viewOptions: { ...DEFAULT_MONITOR_VIEW_OPTIONS, showPerformanceStats: showStats },
     onViewOptionsChange: () => undefined,
   };
   return (
     <>
       <div ref={formatMenu.rootRef} className="header-menu">
+        <button
+          type="button"
+          className="header-format-btn"
+          aria-label="Format: 16:9 1920?1080"
+          aria-haspopup="dialog"
+          aria-expanded={formatMenu.open}
+          aria-controls={CANVAS_FORMAT_POPOVER_ID}
+          data-popup-trigger={POPUP_IDS.canvasFormat}
+          onClick={(event) => formatMenu.toggle(event.currentTarget)}
+        >
+          Format
+        </button>
         {formatMenu.open && (
           <CanvasFormatPopover
             popup={formatMenu}
@@ -106,9 +106,9 @@ function mount(showStats = false, callbacks: Omit<FormatHarnessProps, 'showStats
   return host;
 }
 
-function monitorReadout(container: HTMLElement): HTMLButtonElement {
-  const button = container.querySelector<HTMLButtonElement>('.monitor-format-readout');
-  if (button === null) throw new Error('monitor read-out not rendered');
+function headerFormatButton(container: HTMLElement): HTMLButtonElement {
+  const button = container.querySelector<HTMLButtonElement>('.header-format-btn');
+  if (button === null) throw new Error('header Format button not rendered');
   return button;
 }
 
@@ -123,7 +123,7 @@ afterEach(() => {
   host = undefined;
 });
 
-describe('Format popover opened from the monitor read-out', () => {
+describe('Format popover opened from the header Format button', () => {
   it('shows compact text-only Preview quality choices and removes renderer and GPU status controls', () => {
     const host = mount();
     const quality = host.querySelector<HTMLSelectElement>('select[aria-label="Preview quality"]');
@@ -158,7 +158,7 @@ describe('Format popover opened from the monitor read-out', () => {
 
   it('moves focus into the popover, onto its first control, when it opens', () => {
     const container = mount();
-    const trigger = monitorReadout(container);
+    const trigger = headerFormatButton(container);
 
     act(() => trigger.click());
 
@@ -170,9 +170,9 @@ describe('Format popover opened from the monitor read-out', () => {
     expect(dialog?.contains(document.activeElement)).toBe(true);
   });
 
-  it('returns focus to the monitor read-out when Escape closes it', () => {
+  it('returns focus to the header Format button when Escape closes it', () => {
     const container = mount();
-    const trigger = monitorReadout(container);
+    const trigger = headerFormatButton(container);
     act(() => trigger.click());
     const focused = document.activeElement;
     if (!(focused instanceof HTMLElement)) throw new Error('nothing focused in the popover');
@@ -185,9 +185,9 @@ describe('Format popover opened from the monitor read-out', () => {
     expect(document.activeElement).toBe(trigger);
   });
 
-  it('returns focus to the monitor read-out after a canvas shape is chosen', () => {
+  it('returns focus to the header Format button after a canvas shape is chosen', () => {
     const container = mount();
-    const trigger = monitorReadout(container);
+    const trigger = headerFormatButton(container);
     act(() => trigger.click());
     const shape = popover(container)?.querySelector<HTMLButtonElement>('.canvas-format-shape');
     if (shape === null || shape === undefined) throw new Error('no canvas shape button');
@@ -205,7 +205,7 @@ it('keeps Proxy in the Canvas card and preserves canvas drafts and state when to
   const mounted = mount(false, { onProxyPlaybackChange, onApplyCanvas });
   const proxySelector = 'input[aria-label="Use proxy playback"]';
   expect(mounted.querySelector(proxySelector)).toBeNull();
-  const trigger = monitorReadout(mounted);
+  const trigger = headerFormatButton(mounted);
   act(() => trigger.click());
   const dialog = popover(mounted);
   const proxy = dialog?.querySelector<HTMLInputElement>(proxySelector);

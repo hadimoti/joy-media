@@ -3506,9 +3506,7 @@ function EditorWorkspace({
     };
   }, [shellDirection]);
   // The timeline snapping switch is a per-profile view preference (see ui-preferences.ts).
-  const [snapping, setSnapping] = useState(
-    initialUiPreferences.timelineSnapping !== false,
-  );
+  const [snapping, setSnapping] = useState(initialUiPreferences.timelineSnapping !== false);
   const snappingRef = useRef(snapping);
   snappingRef.current = snapping;
   // A dialog that opens closes every header popup and the palette (OB-18).
@@ -6209,7 +6207,10 @@ function EditorWorkspace({
             owner.mode === 'silent'
               ? (performance.now() - owner.startMs) * 1_000
               : (owner.context.currentTime - owner.contextStart) * 1_000_000;
-          const nextUs = Math.min(owner.endUs, owner.playheadUs + Math.floor(Math.max(0, elapsedUs)));
+          const nextUs = Math.min(
+            owner.endUs,
+            owner.playheadUs + Math.floor(Math.max(0, elapsedUs)),
+          );
           stateRef.current = { ...stateRef.current, playheadUs: nextUs };
           setState((active) => ({ ...active, playheadUs: nextUs }));
           if (nextUs >= owner.endUs) {
@@ -7793,8 +7794,7 @@ function EditorWorkspace({
   const resolvePanelDestination = useCallback(
     (input: string | DestinationRequest) => {
       const current = readDestinationContext();
-      const request =
-        typeof input === 'string' ? captureDestinationRequest(input, current) : input;
+      const request = typeof input === 'string' ? captureDestinationRequest(input, current) : input;
       return resolveDestination(request, current);
     },
     [readDestinationContext],
@@ -8529,7 +8529,11 @@ function EditorWorkspace({
         target,
         editorPointerSpaceButton(pointerClickedFocusTarget(document) ?? null),
       );
-    const space = createSpaceKeyHandlers(monitorSpaceGesture, togglePlayback, permitsTransportSpace);
+    const space = createSpaceKeyHandlers(
+      monitorSpaceGesture,
+      togglePlayback,
+      permitsTransportSpace,
+    );
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || keyboardShortcutsOpen) return;
       // A part of the editor that has the pointer or focus (the Monitor) wins;
@@ -11286,14 +11290,10 @@ function EditorWorkspace({
       const request =
         reusingPending && previous !== undefined
           ? previous.request
-          : captureDestinationRequest(
-              destinationEntryForTarget(target),
-              readDestinationContext(),
-              {
-                ...(target.sectionId === undefined ? {} : { sectionId: target.sectionId }),
-                ...(target.entity === undefined ? {} : { target: target.entity }),
-              },
-            );
+          : captureDestinationRequest(destinationEntryForTarget(target), readDestinationContext(), {
+              ...(target.sectionId === undefined ? {} : { sectionId: target.sectionId }),
+              ...(target.entity === undefined ? {} : { target: target.entity }),
+            });
       const resolved = resolvePanelDestination(request);
       if (resolved.status !== 'ready') {
         if (reusingPending) pendingWorkbenchFollow.current = undefined;
@@ -12390,10 +12390,19 @@ function EditorWorkspace({
               rate={activeTimelineView.composition.frameRate}
               onChange={(rate) => {
                 try {
-                  if (applyCompositionFrameRate(context.session, activeTimelineView.composition.id, rate))
+                  if (
+                    applyCompositionFrameRate(
+                      context.session,
+                      activeTimelineView.composition.id,
+                      rate,
+                    )
+                  )
                     context.bumpProjectRevision();
                 } catch (reason) {
-                  context.showToast(reason instanceof Error ? reason.message : 'Could not change frame rate', 'error');
+                  context.showToast(
+                    reason instanceof Error ? reason.message : 'Could not change frame rate',
+                    'error',
+                  );
                 }
               }}
             />
@@ -14296,7 +14305,6 @@ function EditorWorkspace({
             ? {}
             : { droppedImportProgress: context.droppedImportProgress })}
           onCancelDroppedImport={cancelDroppedImport}
-          formatMenu={formatMenu}
           missingAssetIds={missingAssetIds}
           onRelinkMissing={() => {
             setMissingReviewTargetAssetId(undefined);
@@ -15164,7 +15172,6 @@ function EditorWorkspace({
               activeTimelineInstancePath,
               onActiveTimelineCompositionChange: setActiveTimelineCompositionId,
               monitorTransport,
-              monitorFormatMenu: formatMenu,
               readPreviewMeterAnalyser,
               readAudioLaneAnalyser,
               readAudioTrackAnalyser,
