@@ -172,10 +172,10 @@
   border-color: var(--accent, #7c81ff);
 }
 
-.speech-generation-panel button:focus-visible,
-.speech-generation-panel select:focus-visible,
-.speech-generation-panel textarea:focus-visible,
-.speech-generation-panel input:focus-visible {
+.speech-generation-panel button:focus-visible:not([data-joy-pointer-focus]),
+.speech-generation-panel select:focus-visible:not([data-joy-pointer-focus]),
+.speech-generation-panel textarea:focus-visible:not([data-joy-pointer-focus]),
+.speech-generation-panel input:focus-visible:not([data-joy-pointer-focus]) {
   outline: 2px solid var(--accent, #7c81ff);
   outline-offset: 2px;
 }

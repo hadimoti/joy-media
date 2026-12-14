@@ -58,7 +58,7 @@
   cursor: grabbing;
 }
 
-.cw-face:focus-visible {
+.cw-face:focus-visible:not([data-joy-pointer-focus]) {
   outline: 2px solid var(--joy-accent);
   outline-offset: 2px;
 }
@@ -178,7 +178,7 @@
   stroke-width: 1.7;
 }
 
-.cw-face:focus-visible .cw-puck {
+.cw-face:focus-visible:not([data-joy-pointer-focus]) .cw-puck {
   stroke: var(--joy-accent);
 }
 

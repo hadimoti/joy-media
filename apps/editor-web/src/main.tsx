@@ -7,6 +7,10 @@ import { EditorErrorBoundary } from './error-boundary.js';
 import { PopupProvider } from './popup-manager.js';
 import { ProjectWriterGate } from './project-writer-gate.js';
 import { bootstrapCleanProfileAgentPolicy } from './agent-policy-settings.js';
+import { installPointerFocusModality } from './focus-modality.js';
+
+const disposePointerFocus = installPointerFocusModality(document);
+import.meta.hot?.dispose(disposePointerFocus);
 
 // Seed autonomous reversible local-edit authority once on truly clean fresh profiles:
 // managed Desktop profiles use the host's one-shot claim; clean fresh user profiles with

@@ -127,7 +127,7 @@
 }
 
 .joy-code-qc-card__finding:hover:not(:disabled),
-.joy-code-qc-card__finding:focus-visible {
+.joy-code-qc-card__finding:focus-visible:not([data-joy-pointer-focus]) {
   border-color: var(--joy-accent);
   outline: none;
 }
@@ -165,7 +165,7 @@
 }
 
 .joy-code-qc-card__save:hover,
-.joy-code-qc-card__save:focus-visible {
+.joy-code-qc-card__save:focus-visible:not([data-joy-pointer-focus]) {
   border-color: var(--joy-accent);
   outline: none;
 }

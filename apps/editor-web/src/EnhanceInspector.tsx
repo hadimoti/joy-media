@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { CompactField, CompactFieldGroup } from './components/CompactField.js';
 import type { BrowserJob, BrowserWorker } from './control-plane-client.js';
 import { BrowserControlPlaneClient } from './control-plane-client.js';
 import { BoundedPollingLoop } from './bounded-polling.js';
@@ -87,6 +88,7 @@ export function EnhanceInspector({
   onApplyResult,
   client: suppliedClient,
 }: EnhanceInspectorProps) {
+  const controlsId = useId();
   const client = useMemo(() => suppliedClient ?? new BrowserControlPlaneClient(), [suppliedClient]);
   const [workers, setWorkers] = useState<readonly BrowserWorker[]>([]);
   const [running, setRunning] = useState(false);
@@ -252,10 +254,10 @@ export function EnhanceInspector({
         </div>
       </section>
       <section className="inspector-section enhance-controls-section">
-        <div className="enhance-control-grid">
-          <label>
-            Preset
+        <CompactFieldGroup label="Enhance settings" className="enhance-control-grid">
+          <CompactField label="Preset" controlId={`${controlsId}-preset`}>
             <select
+              id={`${controlsId}-preset`}
               value={settings.preset}
               onChange={(event) =>
                 patch({ preset: event.currentTarget.value as UpscaleSettings['preset'] })
@@ -264,10 +266,10 @@ export function EnhanceInspector({
               <option value="fast">Fast</option>
               <option value="quality">Quality</option>
             </select>
-          </label>
-          <label>
-            Scale
+          </CompactField>
+          <CompactField label="Scale" controlId={`${controlsId}-scale`}>
             <select
+              id={`${controlsId}-scale`}
               value={settings.scale}
               onChange={(event) =>
                 patch({ scale: Number(event.currentTarget.value) as UpscaleSettings['scale'] })
@@ -276,11 +278,11 @@ export function EnhanceInspector({
               <option value="2">2×</option>
               <option value="4">4×</option>
             </select>
-          </label>
+          </CompactField>
           {target.kind === 'image' && (
-            <label>
-              Format
+            <CompactField label="Format" controlId={`${controlsId}-format`}>
               <select
+                id={`${controlsId}-format`}
                 value={settings.imageFormat}
                 onChange={(event) =>
                   patch({
@@ -291,11 +293,11 @@ export function EnhanceInspector({
                 <option value="png">PNG</option>
                 <option value="jpeg">JPEG</option>
               </select>
-            </label>
+            </CompactField>
           )}
-          <label>
-            Memory
+          <CompactField label="Memory" controlId={`${controlsId}-memory`}>
             <select
+              id={`${controlsId}-memory`}
               value={settings.memoryMode}
               onChange={(event) =>
                 patch({ memoryMode: event.currentTarget.value as UpscaleSettings['memoryMode'] })
@@ -305,8 +307,8 @@ export function EnhanceInspector({
               <option value="low-vram">Low VRAM</option>
               <option value="maximum-quality">Max quality</option>
             </select>
-          </label>
-        </div>
+          </CompactField>
+        </CompactFieldGroup>
         {target.kind === 'video' && (
           <label className="enhance-checkbox">
             <input

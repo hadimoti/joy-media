@@ -751,6 +751,7 @@ import {
   pageTextIsSelected,
   scopedKeyTable,
 } from './keyboard-shortcuts.js';
+import { pointerClickedFocusTarget } from './focus-modality.js';
 import {
   createSpaceKeyHandlers,
   hasKeyModifier,
@@ -8468,13 +8469,15 @@ function EditorWorkspace({
     showToast(`Snapping ${next ? 'enabled' : 'disabled'}.`, 'info');
   }, [setSnappingPersisted, showToast]);
 
-  const pointerSpaceButtonRef = useRef<HTMLButtonElement | undefined>(undefined);
   useEffect(() => {
     // Space (ADR-0046 section 3): a tap under 250 ms with no pointer down plays
     // or pauses on key-up; a hold lends the Monitor the Hand and does not play;
     // in a text field Space types a space.
     const permitsTransportSpace = (target: EventTarget | null) =>
-      canUseEditorSpaceTarget(target, pointerSpaceButtonRef.current);
+      canUseEditorSpaceTarget(
+        target,
+        editorPointerSpaceButton(pointerClickedFocusTarget(document) ?? null),
+      );
     const space = createSpaceKeyHandlers(monitorSpaceGesture, togglePlayback, permitsTransportSpace);
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || keyboardShortcutsOpen) return;
@@ -8652,27 +8655,14 @@ function EditorWorkspace({
     };
     // Any pointer going down while Space is held makes it a hold, not a tap.
     const onPointerDown = () => monitorSpaceGesture.pointerDown();
-    const onPointerClick = (event: MouseEvent) => {
-      if (!event.isTrusted || event.detail === 0) return;
-      const button = editorPointerSpaceButton(event.target);
-      if (button !== undefined) pointerSpaceButtonRef.current = button;
-    };
-    const onNavigationKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Tab') pointerSpaceButtonRef.current = undefined;
-    };
     const onBlur = () => {
-      pointerSpaceButtonRef.current = undefined;
       monitorSpaceGesture.cancel();
     };
-    window.addEventListener('keydown', onNavigationKeyDown, true);
-    window.addEventListener('click', onPointerClick, true);
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('pointerdown', onPointerDown, true);
     window.addEventListener('blur', onBlur);
     return () => {
-      window.removeEventListener('keydown', onNavigationKeyDown, true);
-      window.removeEventListener('click', onPointerClick, true);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('pointerdown', onPointerDown, true);

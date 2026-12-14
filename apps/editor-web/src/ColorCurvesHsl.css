@@ -63,7 +63,7 @@
   outline: none;
 }
 
-.ccv-graph svg:focus-visible {
+.ccv-graph svg:focus-visible:not([data-joy-pointer-focus]) {
   outline: 1px solid #e4b42e;
   outline-offset: 2px;
 }
@@ -182,7 +182,7 @@
   outline: none;
 }
 
-.chsl-band summary:focus-visible {
+.chsl-band summary:focus-visible:not([data-joy-pointer-focus]) {
   outline: 1px solid #e4b42e;
   outline-offset: -1px;
 }

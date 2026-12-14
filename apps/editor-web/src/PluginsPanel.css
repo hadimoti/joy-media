@@ -51,11 +51,11 @@
   color: var(--joy-text, #e4e4e6);
 }
 
-.plugins-section-tab:focus-visible,
-.plugins-btn:focus-visible,
-.plugins-category-chip:focus-visible,
-.plugins-input:focus-visible,
-.plugins-textarea:focus-visible {
+.plugins-section-tab:focus-visible:not([data-joy-pointer-focus]),
+.plugins-btn:focus-visible:not([data-joy-pointer-focus]),
+.plugins-category-chip:focus-visible:not([data-joy-pointer-focus]),
+.plugins-input:focus-visible:not([data-joy-pointer-focus]),
+.plugins-textarea:focus-visible:not([data-joy-pointer-focus]) {
   outline: 2px solid var(--joy-accent, #e9b949);
   outline-offset: 1px;
 }

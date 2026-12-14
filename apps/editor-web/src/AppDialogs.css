@@ -75,7 +75,7 @@ label.app-dialog-message {
   font-size: var(--joy-type-sm);
 }
 
-.app-dialog-input:focus-visible {
+.app-dialog-input:focus-visible:not([data-joy-pointer-focus]) {
   outline: 2px solid var(--joy-accent);
   outline-offset: 1px;
 }
@@ -105,7 +105,7 @@ label.app-dialog-message {
   border-color: var(--joy-border-hover);
 }
 
-.app-dialog-button:focus-visible {
+.app-dialog-button:focus-visible:not([data-joy-pointer-focus]) {
   outline: 2px solid var(--joy-accent);
   outline-offset: 1px;
 }

@@ -110,8 +110,8 @@
   background: var(--joy-accent-hover);
 }
 
-.editor-status-action:focus-visible,
-.editor-status-details summary:focus-visible {
+.editor-status-action:focus-visible:not([data-joy-pointer-focus]),
+.editor-status-details summary:focus-visible:not([data-joy-pointer-focus]) {
   outline: 2px solid var(--joy-text);
   outline-offset: 3px;
 }

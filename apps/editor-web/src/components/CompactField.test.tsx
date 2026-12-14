@@ -1,0 +1,291 @@
+// @vitest-environment jsdom
+import { act, useEffect, useState } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CompactField, CompactFieldGroup } from './CompactField.js';
+import { InspectorSliderRow } from './InspectorSliderRow.js';
+import { compactFieldRows, compactGroupMinimum } from './compact-field-layout.js';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+describe('compact field row partition', () => {
+  it.each([
+    [0, []],
+    [1, [1]],
+    [2, [2]],
+    [3, [3]],
+    [4, [2, 2]],
+    [5, [3, 2]],
+    [6, [3, 3]],
+    [7, [3, 2, 2]],
+    [8, [3, 3, 2]],
+    [10, [3, 3, 2, 2]],
+  ] as const)('keeps %i controls in balanced whole rows', (count, expected) => {
+    expect(compactFieldRows(count)).toEqual(expected);
+  });
+
+  it('uses the complete measured row, including gaps and the longest row', () => {
+    expect(compactGroupMinimum([64, 82, 115], [3], 6)).toBe(273);
+    expect(compactGroupMinimum([64, 82, 115, 77, 80], [3, 2], 6)).toBe(273);
+    expect(compactGroupMinimum([64, 82, 115, 177], [2, 2], 6)).toBe(298);
+  });
+});
+
+// These tests cover state/focus ownership; real top-layer rendering and scaling
+// are deliberately reserved for candidate-bound native verification.
+describe('compact field whole-group sheet state', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  let availableWidth = 500;
+  let resize: () => void;
+  let disconnect: ReturnType<typeof vi.fn>;
+  let showModal: ReturnType<typeof vi.fn>;
+  let style: HTMLStyleElement;
+
+  beforeEach(() => {
+    availableWidth = 500;
+    disconnect = vi.fn();
+    resize = () => {};
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: () => void) {
+          resize = callback;
+        }
+        observe() {}
+        disconnect = disconnect;
+      },
+    );
+    vi.spyOn(HTMLDivElement.prototype, 'clientWidth', 'get').mockImplementation(function (
+      this: HTMLDivElement,
+    ) {
+      return this.classList.contains('compact-field-group') ? availableWidth : 0;
+    });
+    const context = {
+      font: '',
+      measureText: (text: string) => ({ width: Array.from(text).length * 7 }),
+    } as unknown as CanvasRenderingContext2D;
+    const canvasPrototype: {
+      getContext: (contextId: '2d') => CanvasRenderingContext2D | null;
+    } = HTMLCanvasElement.prototype;
+    vi.spyOn(canvasPrototype, 'getContext').mockReturnValue(context);
+    showModal = vi.fn(function (this: HTMLDialogElement) {
+      this.open = true;
+      (
+        this.querySelector<HTMLElement>('[autofocus]') ??
+        this.querySelector<HTMLElement>('button, input, select')
+      )?.focus();
+    });
+    Object.defineProperty(HTMLDialogElement.prototype, 'showModal', {
+      configurable: true,
+      value: showModal,
+    });
+    Object.defineProperty(HTMLDialogElement.prototype, 'close', {
+      configurable: true,
+      value: function (this: HTMLDialogElement) {
+        this.open = false;
+      },
+    });
+    style = document.createElement('style');
+    style.textContent = `
+      .compact-field-group-row { column-gap: 6px; }
+      .compact-field-label, input, select { font: 12px Arial; }
+      input, select { padding: 2px 6px; border: 1px solid; }
+      .compact-field-control { column-gap: 4px; }
+      [hidden], dialog:not([open]) { display: none; }
+    `;
+    document.head.append(style);
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    style.remove();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  function renderGroup(control?: React.ReactNode, count = 3) {
+    act(() =>
+      root.render(
+        <CompactFieldGroup label="Geometry">
+          {Array.from({ length: count }, (_, index) => (
+            <CompactField key={index} label={`Axis ${index}`} controlId={`axis-${index}`}>
+              {index === 0 && control !== undefined ? (
+                control
+              ) : (
+                <select id={`axis-${index}`} defaultValue="long">
+                  <option value="short">Auto</option>
+                  <option value="long">Long value</option>
+                </select>
+              )}
+            </CompactField>
+          ))}
+        </CompactFieldGroup>,
+      ),
+    );
+  }
+
+  it('keeps a triplet as one full row, using all option labels for its minimum', () => {
+    renderGroup();
+    const group = container.querySelector<HTMLElement>('.compact-field-group')!;
+    expect(group.dataset.compactLayout).toBe('3');
+    expect(group.dataset.compactFallback).toBe('false');
+    expect(Number(group.dataset.compactMinWidth)).toBeGreaterThan(270);
+    expect(container.querySelectorAll('.compact-field-group-row')).toHaveLength(1);
+    expect(container.querySelector('dialog')!.open).toBe(true);
+    expect(document.activeElement).toBe(document.body);
+    expect(showModal).not.toHaveBeenCalled();
+  });
+
+  it('opens the complete narrow group without duplicate controls and returns to the opener', () => {
+    availableWidth = 140;
+    renderGroup();
+    const dialog = container.querySelector('dialog')!;
+    const originalControls = Array.from(container.querySelectorAll('select'));
+    const expand = container.querySelector<HTMLButtonElement>('[aria-label="Expand Geometry"]')!;
+    expect(dialog.open).toBe(false);
+    expect(expand.closest<HTMLElement>('.compact-field-group-fallback')!.hidden).toBe(false);
+    expand.focus();
+    act(() => expand.click());
+    expect(dialog.getAttribute('aria-modal')).toBe('true');
+    expect(dialog.open).toBe(true);
+    expect(Array.from(container.querySelectorAll('select'))).toEqual(originalControls);
+    const close = container.querySelector<HTMLButtonElement>('[aria-label="Close Geometry"]')!;
+    act(() => close.click());
+    expect(dialog.open).toBe(false);
+    expect(document.activeElement).toBe(expand);
+    expect(Array.from(container.querySelectorAll('select'))).toEqual(originalControls);
+  });
+
+  it('retains the input node, component draft, caret and focus when resize requires a sheet', () => {
+    const mounted = vi.fn();
+    const unmounted = vi.fn();
+    const blur = vi.fn();
+    function Draft() {
+      const [draft, setDraft] = useState('12.5');
+      useEffect(() => {
+        mounted();
+        return unmounted;
+      }, []);
+      return (
+        <input
+          id="axis-0"
+          value={draft}
+          onInput={(event) => setDraft(event.currentTarget.value)}
+          onChange={() => {}}
+          onBlur={blur}
+        />
+      );
+    }
+    renderGroup(<Draft />);
+    const input = container.querySelector('input')!;
+    input.focus();
+    input.value = 'draft-12.';
+    act(() => input.dispatchEvent(new Event('input', { bubbles: true })));
+    input.setSelectionRange(3, 5);
+    availableWidth = 140;
+    act(() => resize());
+    expect(showModal).toHaveBeenCalledOnce();
+    expect(container.querySelector('input')).toBe(input);
+    expect(input.value).toBe('draft-12.');
+    expect(document.activeElement).toBe(input);
+    expect([input.selectionStart, input.selectionEnd]).toEqual([3, 5]);
+    expect(mounted).toHaveBeenCalledOnce();
+    expect(unmounted).not.toHaveBeenCalled();
+    expect(blur).not.toHaveBeenCalled();
+  });
+
+  it('leaves the first Escape with a child edit and keeps IME composition in the sheet', () => {
+    availableWidth = 140;
+    const cancelDraft = vi.fn();
+    renderGroup(
+      <input
+        id="axis-0"
+        defaultValue="12."
+        onKeyDown={(event) => {
+          if (event.key === 'Escape') {
+            event.preventDefault();
+            cancelDraft();
+          }
+        }}
+      />,
+    );
+    act(() =>
+      container.querySelector<HTMLButtonElement>('[aria-label="Expand Geometry"]')!.click(),
+    );
+    const dialog = container.querySelector('dialog')!;
+    const input = container.querySelector('input')!;
+    input.focus();
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    act(() => input.dispatchEvent(escape));
+    expect(escape.defaultPrevented).toBe(true);
+    expect(cancelDraft).toHaveBeenCalledOnce();
+    expect(dialog.getAttribute('aria-modal')).toBe('true');
+    act(() => input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })));
+    act(() => dialog.dispatchEvent(new Event('cancel', { cancelable: true })));
+    expect(dialog.getAttribute('aria-modal')).toBe('true');
+    act(() => input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true })));
+    act(() => dialog.dispatchEvent(new Event('cancel', { cancelable: true })));
+    expect(dialog.getAttribute('aria-modal')).toBeNull();
+  });
+
+  it('keeps the numeric value, unit, action and slider in the same measured sheet', () => {
+    availableWidth = 80;
+    const adapter = { begin: vi.fn(), preview: vi.fn(), commit: vi.fn(), cancel: vi.fn() };
+    act(() =>
+      root.render(
+        <InspectorSliderRow
+          label="Opacity"
+          value={17.25}
+          min={0}
+          max={100}
+          step={0.25}
+          unit="%"
+          adapter={adapter}
+          actions={
+            <button type="button" aria-label="Reset Opacity">
+              Reset
+            </button>
+          }
+        />,
+      ),
+    );
+    const dialog = container.querySelector('dialog')!;
+    const numeric = dialog.querySelector('input[type="number"]')!;
+    const slider = dialog.querySelector('input[type="range"]')!;
+    expect(dialog.open).toBe(false);
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label="Expand Opacity"]')!.click());
+    expect(dialog.open).toBe(true);
+    expect(dialog.querySelector('input[type="number"]')).toBe(numeric);
+    expect(dialog.querySelector('input[type="range"]')).toBe(slider);
+    expect(dialog.querySelector('.compact-field-unit')!.textContent).toBe('%');
+    expect(dialog.querySelector('[aria-label="Reset Opacity"]')).not.toBeNull();
+    expect(document.activeElement).toBe(numeric);
+    expect(adapter.commit).not.toHaveBeenCalled();
+  });
+
+  it('retains the open sheet after widening until the user closes it', () => {
+    availableWidth = 140;
+    renderGroup(undefined, 4);
+    act(() =>
+      container.querySelector<HTMLButtonElement>('[aria-label="Expand Geometry"]')!.click(),
+    );
+    const dialog = container.querySelector('dialog')!;
+    const controls = Array.from(container.querySelectorAll('select'));
+    availableWidth = 700;
+    act(() => resize());
+    expect(dialog.getAttribute('aria-modal')).toBe('true');
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label="Close Geometry"]')!.click());
+    expect(dialog.open).toBe(true);
+    expect(dialog.getAttribute('role')).toBe('group');
+    expect(
+      container.querySelector<HTMLElement>('.compact-field-group')!.dataset.compactLayout,
+    ).toBe('2+2');
+    expect(Array.from(container.querySelectorAll('select'))).toEqual(controls);
+    expect(disconnect).not.toHaveBeenCalled();
+  });
+});

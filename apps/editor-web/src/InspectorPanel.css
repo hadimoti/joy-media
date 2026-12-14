@@ -288,9 +288,9 @@
   pointer-events: none;
 }
 
-.inspector-grid-row input:focus-visible,
-.inspector-grid-row-plain input:focus-visible,
-.inspector-grid-row-plain select:focus-visible {
+.inspector-grid-row input:focus-visible:not([data-joy-pointer-focus]),
+.inspector-grid-row-plain input:focus-visible:not([data-joy-pointer-focus]),
+.inspector-grid-row-plain select:focus-visible:not([data-joy-pointer-focus]) {
   outline: 2px solid color-mix(in srgb, var(--joy-accent) 70%, transparent);
   outline-offset: 1px;
 }
@@ -378,8 +378,8 @@
   color: var(--joy-accent-hover);
 }
 
-.inspector-grid-row .property-row-action:focus-visible,
-.inspector-grid-row .fx:focus-visible {
+.inspector-grid-row .property-row-action:focus-visible:not([data-joy-pointer-focus]),
+.inspector-grid-row .fx:focus-visible:not([data-joy-pointer-focus]) {
   outline: none;
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--joy-accent) 60%, transparent);
 }
@@ -397,7 +397,7 @@
 
 .inspector-grid-row:hover .property-row-reset,
 .inspector-grid-row:focus-within .property-row-reset,
-.inspector-grid-row .property-row-reset:focus-visible {
+.inspector-grid-row .property-row-reset:focus-visible:not([data-joy-pointer-focus]) {
   opacity: 1;
   pointer-events: auto;
 }
