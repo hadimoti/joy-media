@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { execFile, type ExecFileOptions } from 'node:child_process';
 import { Worker } from 'node:worker_threads';
 import { DatabaseSync } from 'node:sqlite';
 import { SqliteProjectHeadStore } from '@joy-media/project-persistence/desktop';
@@ -24,6 +24,26 @@ import { pathToFileURL } from 'node:url';
 import { it, expect } from 'vitest';
 import { createEmptyEditorProject, emptyLookInstancesDocument } from '@joy-media/project-schema';
 import { executeFilmRenderPipeline, type FilmWorkerJobSpec } from './film-render-worker.js';
+
+function runNode(
+  args: readonly string[],
+  options: Omit<ExecFileOptions, 'encoding'>,
+): Promise<{ pid: number; status: number; stdout: string; stderr: string }> {
+  // Keep the worker's event loop available to acknowledge Vitest task updates.
+  return new Promise((resolve, reject) => {
+    const child = execFile(
+      process.execPath,
+      args,
+      { ...options, encoding: 'utf8' },
+      (error, stdout, stderr) => {
+        const status = error === null ? 0 : error.code;
+        if (typeof status === 'number' && child.pid !== undefined)
+          resolve({ pid: child.pid, status, stdout, stderr });
+        else reject(error ?? new Error('Node subprocess did not report a PID'));
+      },
+    );
+  });
+}
 
 it('allows Stop during the compiled workprint worker’s final MP4 scan', async () => {
   const root = mkdtempSync(join(tmpdir(), 'joy-stop-scan-'));
@@ -93,7 +113,7 @@ it('allows Stop during the compiled workprint worker’s final MP4 scan', async 
 
 it.each(['scan', 'copy', 'qc-write'])(
   'reclaims verified MP4 and QC bytes after workprint interruption during %s',
-  (phase) => {
+  async (phase) => {
     const root = mkdtempSync(join(tmpdir(), 'joy-stop-forced-'));
     const spec = job(root);
     const sqlitePath = join(root, 'project.sqlite');
@@ -173,11 +193,10 @@ it.each(['scan', 'copy', 'qc-write'])(
       finally{channel.close();}
     `,
       );
-      const child = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, entry], {
+      const child = await runNode(['--import', pathToFileURL(preload).href, entry], {
         cwd: root,
         windowsHide: true,
         timeout: 25000,
-        encoding: 'utf8',
         env: {
           ...process.env,
           HOME: root,
@@ -207,11 +226,10 @@ it.each(['scan', 'copy', 'qc-write'])(
   30000,
 );
 
-it('hashes and copies a 96 MiB export with bounded file buffers', () => {
+it('hashes and copies a 96 MiB export with bounded file buffers', async () => {
   const root = mkdtempSync(join(tmpdir(), 'joy-large-file-'));
   try {
-    const child = spawnSync(
-      process.execPath,
+    const child = await runNode(
       [
         '--input-type=module',
         '-e',
@@ -239,7 +257,7 @@ it('hashes and copies a 96 MiB export with bounded file buffers', () => {
       console.log(peak);
     `,
       ],
-      { cwd: root, windowsHide: true, timeout: 25000, encoding: 'utf8' },
+      { cwd: root, windowsHide: true, timeout: 25000 },
     );
     expect(child.status, child.stderr).toBe(0);
     expect(Number(child.stdout)).toBeGreaterThan(0);
@@ -357,8 +375,7 @@ it.each([
         mode.startsWith('missing-seal') ||
         mode === 'replaced-seal';
       // Interrupt the real worker immediately after prepare or after rename.
-      const child = spawnSync(
-        process.execPath,
+      const child = await runNode(
         [
           '--input-type=module',
           '-e',
@@ -417,7 +434,6 @@ it.each([
         {
           windowsHide: true,
           timeout: 20000,
-          encoding: 'utf8',
           env: {
             ...process.env,
             HOME: root,
@@ -498,8 +514,7 @@ it.each([
         } finally {
           state.close();
         }
-        const next = spawnSync(
-          process.execPath,
+        const next = await runNode(
           [
             '--input-type=module',
             '-e',
@@ -512,7 +527,6 @@ it.each([
             cwd: root,
             windowsHide: true,
             timeout: 18000,
-            encoding: 'utf8',
             env: {
               ...process.env,
               HOME: root,
