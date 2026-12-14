@@ -51,8 +51,11 @@ describe('Monitor controls have a name and a tooltip (T-M12)', () => {
     expect(trigger).not.toBeNull();
     act(() => trigger?.click());
 
-    const controls = host.querySelectorAll('button, [role="button"]');
+    const dialog = document.querySelector<HTMLElement>('[aria-label="Monitor view"]');
+    expect(dialog).not.toBeNull();
+    const controls = dialog!.querySelectorAll('button, [role="button"]');
     expect(controls.length).toBeGreaterThan(5);
     expect(controlProblems(host)).toEqual([]);
+    expect(controlProblems(dialog!)).toEqual([]);
   });
 });

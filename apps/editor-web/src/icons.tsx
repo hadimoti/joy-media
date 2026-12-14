@@ -1115,6 +1115,16 @@ export function SlidersIcon() {
   return <PngMaskIcon src={UI_ICONS.inspect} size={16} />;
 }
 
+/** Program Monitor view options; a true SVG, independent of the dock-tab mask. */
+export function MonitorViewIcon() {
+  return (
+    <Svg>
+      <path d="M2 4h3m3 0h6M2 8h7m3 0h2M2 12h2m3 0h7" />
+      <path d="M5 2.5h3v3H5zM9 6.5h3v3H9zM4 10.5h3v3H4z" />
+    </Svg>
+  );
+}
+
 export function CanvasIcon() {
   return (
     <Svg size={14}>

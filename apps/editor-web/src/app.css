@@ -2021,31 +2021,33 @@ h2 {
   align-items: stretch;
 }
 .monitor-view-trigger {
-  width: auto;
-  padding: 0 0.4rem;
-  font-size: var(--joy-type-xs);
+  flex: none;
+  padding: 0;
 }
 .monitor-view-menu {
-  position: absolute;
-  z-index: 4;
-  bottom: calc(100% + 0.25rem);
-  inset-inline-end: 0;
+  position: fixed;
+  z-index: 1050;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  gap: 0.4rem;
-  min-width: 13.5rem;
-  max-height: 70vh;
+  gap: 0.5rem;
+  width: 248px;
+  max-width: calc(100vw - 16px);
+  max-height: min(20rem, calc(100vh - 16px));
   overflow-y: auto;
-  padding: 0.4rem 0.5rem;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding: 0.5rem;
   border: 1px solid var(--joy-border);
   border-radius: var(--radius-sm);
-  background: var(--joy-bg-panel);
+  background: #000000;
   box-shadow: 0 0.25rem 1rem #000a;
   color: var(--joy-text);
   font-size: var(--joy-type-xs);
 }
 .monitor-view-group {
   display: flex;
+  flex: none;
   flex-direction: column;
   gap: 0.1rem;
 }
@@ -2053,6 +2055,34 @@ h2 {
   color: var(--joy-text-secondary);
   font-size: var(--joy-type-xs);
   margin-bottom: 0.1rem;
+  text-align: center;
+}
+.monitor-view-backgrounds,
+.monitor-view-aspects {
+  display: grid;
+  gap: 0.15rem;
+}
+.monitor-view-backgrounds {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.monitor-view-aspects {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+.monitor-view-backgrounds .monitor-view-group-label,
+.monitor-view-aspects .monitor-view-group-label {
+  grid-column: 1 / -1;
+}
+.monitor-view-menu .monitor-view-choice {
+  justify-content: center;
+  min-width: 0;
+  padding-inline: 0.1rem;
+  white-space: nowrap;
+}
+.monitor-view-switch > :first-child {
+  min-width: 0;
+}
+.monitor-view-state {
+  flex: none;
 }
 .monitor-view-switch,
 .monitor-view-choice,
