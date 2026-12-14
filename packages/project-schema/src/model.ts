@@ -165,19 +165,58 @@ export function validateTimeRemap(remap: TimeRemapV2, clipDurationUs: TimeUs): r
   return errors;
 }
 
-function sampleTimeRemap(remap: TimeRemapV2, clipLocalUs: TimeUs): TimeUs {
+function rightTimeRemapKey(remap: TimeRemapV2, clipLocalUs: TimeUs): number {
+  let left = 1;
+  let right = remap.keyframes.length;
+  while (left < right) {
+    const mid = left + Math.floor((right - left) / 2);
+    // The first key at or after this time ends the current interval. In
+    // particular, a legacy hold still wins at the right knot itself.
+    if (clipLocalUs > remap.keyframes[mid]!.timeUs) left = mid + 1;
+    else right = mid;
+  }
+  return left;
+}
+
+function sampleTimeRemapInterval(
+  remap: TimeRemapV2,
+  clipLocalUs: TimeUs,
+  rightIndex: number,
+): TimeUs {
   const first = remap.keyframes[0];
   if (first === undefined) return 0;
   if (clipLocalUs <= first.timeUs) return first.sourceTimeUs;
-  for (let index = 1; index < remap.keyframes.length; index += 1) {
-    const right = remap.keyframes[index]!;
-    const left = remap.keyframes[index - 1]!;
-    if (clipLocalUs > right.timeUs) continue;
-    if (left.interpolation === 'hold') return left.sourceTimeUs;
-    const progress = (clipLocalUs - left.timeUs) / (right.timeUs - left.timeUs);
-    return Math.round(left.sourceTimeUs + (right.sourceTimeUs - left.sourceTimeUs) * progress);
-  }
-  return remap.keyframes[remap.keyframes.length - 1]!.sourceTimeUs;
+  const right = remap.keyframes[rightIndex];
+  if (right === undefined) return remap.keyframes[remap.keyframes.length - 1]!.sourceTimeUs;
+  const left = remap.keyframes[rightIndex - 1]!;
+  if (left.interpolation === 'hold') return left.sourceTimeUs;
+  const progress = (clipLocalUs - left.timeUs) / (right.timeUs - left.timeUs);
+  return Math.round(left.sourceTimeUs + (right.sourceTimeUs - left.sourceTimeUs) * progress);
+}
+
+export function sampleTimeRemap(remap: TimeRemapV2, clipLocalUs: TimeUs): TimeUs {
+  return sampleTimeRemapInterval(remap, clipLocalUs, rightTimeRemapKey(remap, clipLocalUs));
+}
+
+/** Sequential sampling for PCM. Backward seeks rebase with the same lower-bound rule. */
+export function createTimeRemapCursor(remap: TimeRemapV2): (clipLocalUs: TimeUs) => TimeUs {
+  let right = 1;
+  let previous: TimeUs | undefined;
+  return (clipLocalUs) => {
+    if (
+      previous === undefined ||
+      !Number.isFinite(previous) ||
+      !Number.isFinite(clipLocalUs) ||
+      clipLocalUs < previous
+    ) {
+      right = rightTimeRemapKey(remap, clipLocalUs);
+    } else {
+      while (right < remap.keyframes.length && clipLocalUs > remap.keyframes[right]!.timeUs)
+        right += 1;
+    }
+    previous = clipLocalUs;
+    return sampleTimeRemapInterval(remap, clipLocalUs, right);
+  };
 }
 
 export interface VideoClip extends ClipBase {

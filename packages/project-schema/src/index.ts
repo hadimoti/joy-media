@@ -45,12 +45,37 @@ export {
   normalizePlaybackRate,
   isValidPlaybackRate,
   sourceTimeAtVideoClipTime,
+  sampleTimeRemap,
+  createTimeRemapCursor,
   validateTimeRemap,
   MIN_PLAYBACK_RATE,
   MAX_PLAYBACK_RATE,
   TIMELINE_TRACK_LABEL_COLORS,
   isTimelineTrackLabelColor,
 } from './model.js';
+
+export type {
+  SpeedCurveV1,
+  SpeedCurvePointV1,
+  SpeedCurveSource,
+  SpeedCurveDomain,
+  SpeedCurvePlacement,
+  SpeedCurveLimits,
+  SpeedCurveGridRequest,
+} from './speed-curve.js';
+export {
+  validateSpeedCurveV1,
+  integrateSpeedCurveV1,
+  createSpeedCurvePlacement,
+  createSpeedCurveSampler,
+  trimSpeedCurve,
+  splitSpeedCurve,
+  stretchSpeedCurve,
+  speedCurveDurationBounds,
+  resolveSpeedCurveGrid,
+} from './speed-curve.js';
+export type { SpeedCurveCompileOptions, CompiledSpeedCurve } from './speed-curve-remap.js';
+export { compileSpeedCurveRemap, MAX_SPEED_CURVE_REMAP_KEYS } from './speed-curve-remap.js';
 
 export type { TimelineTrackDeckRow, TimelineTrackDeckDocument } from './timeline-track-deck.js';
 export { validateTimelineTrackDeckDocument } from './timeline-track-deck.js';

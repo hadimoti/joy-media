@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { SpikeProject } from './model.js';
-import { sourceTimeAtVideoClipTime, validateSpikeProject, validateTimeRemap } from './model.js';
+import {
+  createTimeRemapCursor,
+  sampleTimeRemap,
+  sourceTimeAtVideoClipTime,
+  validateSpikeProject,
+  validateTimeRemap,
+  type TimeRemapV2,
+} from './model.js';
 import { rational } from './time.js';
 import { validateSceneDocumentV1 } from './v1.js';
 import {
@@ -496,4 +503,50 @@ describe('biped scene rig validation', () => {
       }),
     ).toThrowError(Offline3dBudgetError);
   });
+});
+
+describe('TimeRemapV2 legacy holds and monotonic cursor', () => {
+  it.each(['forward', 'reverse'] as const)(
+    'matches original %s sampling before, at and after knots',
+    (direction) => {
+      const convert = (source: number) => (direction === 'forward' ? source : 2000 - source);
+      const remap: TimeRemapV2 = {
+        version: 2,
+        direction,
+        keyframes: [
+          { timeUs: 0, sourceTimeUs: convert(20), interpolation: 'hold' },
+          { timeUs: 16, sourceTimeUs: convert(72), interpolation: 'linear' },
+          { timeUs: 29, sourceTimeUs: convert(112), interpolation: 'hold' },
+          { timeUs: 37, sourceTimeUs: convert(280), interpolation: 'hold' },
+          { timeUs: 50, sourceTimeUs: convert(290), interpolation: 'linear' },
+        ],
+      };
+      function legacy(timeUs: number): number {
+        const first = remap.keyframes[0]!;
+        if (timeUs <= first.timeUs) return first.sourceTimeUs;
+        for (let index = 1; index < remap.keyframes.length; index += 1) {
+          const right = remap.keyframes[index]!;
+          const left = remap.keyframes[index - 1]!;
+          if (timeUs > right.timeUs) continue;
+          if (left.interpolation === 'hold') return left.sourceTimeUs;
+          return Math.round(
+            left.sourceTimeUs +
+              (right.sourceTimeUs - left.sourceTimeUs) *
+                ((timeUs - left.timeUs) / (right.timeUs - left.timeUs)),
+          );
+        }
+        return remap.keyframes.at(-1)!.sourceTimeUs;
+      }
+      const cursor = createTimeRemapCursor(remap);
+      const sorted = Array.from({ length: 225 }, (_, index) => (index - 20) / 2);
+      for (const time of [...sorted, ...sorted.reverse(), 37, 37, 50, 51, 0]) {
+        expect(sampleTimeRemap(remap, time)).toBe(legacy(time));
+        expect(cursor(time)).toBe(legacy(time));
+      }
+      expect(sampleTimeRemap(remap, 16)).toBe(convert(20));
+      expect(sampleTimeRemap(remap, 17)).not.toBe(convert(20));
+      expect(sampleTimeRemap(remap, 50)).toBe(convert(280));
+      expect(sampleTimeRemap(remap, 51)).toBe(convert(290));
+    },
+  );
 });
