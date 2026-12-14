@@ -1434,12 +1434,10 @@ function MonitorPanelContent({
     const renderer = rendererRef.current;
     if (renderer !== null) applyViewRef.current(renderer);
     // The worker acknowledges setView asynchronously; its last resolution may
-    // still describe a reduced frame. Capture against the requested Full view
-    // during playback as well as pause, with the cache retaining its own caps.
+    // still describe another quality. Capture against the requested active view
+    // during play and pause; Auto resolves to its current adaptive quality here.
     const pixelScale =
-      activePreviewQuality === 'full'
-        ? monitorPixelScale(activePreviewQuality, devicePixelRatio) * monitorView.view.zoom
-        : undefined;
+      monitorPixelScale(activePreviewQuality, devicePixelRatio) * monitorView.view.zoom;
     void sceneCache
       .sync(Object.fromEntries(visibleScenes.map((scene) => [scene.id, scene])), state.playheadUs, {
         pixelScale,

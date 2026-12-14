@@ -130,8 +130,8 @@ export class HtmlSceneSurfaceCache {
         };
         host.update(timeUs, variables);
         const viewport = viewportForScene(packageId);
-        // A Full-quality Monitor requests its displayed device-pixel density in play and pause.
-        // Reduced quality and callers without a density request retain quarter-size capture.
+        // The Monitor requests its active quality at the displayed physical density.
+        // Callers without a valid density request retain quarter-size capture.
         const requested = options?.pixelScale;
         const transform = object.transform;
         const objectScale = Math.max(
@@ -146,7 +146,7 @@ export class HtmlSceneSurfaceCache {
           (64 * 1024 * 1024) / (4 * htmlScenes.length * viewport.width * viewport.height),
         );
         const scale = Math.min(
-          Math.max(0.25, density),
+          density,
           1.5,
           3072 / Math.max(viewport.width, viewport.height),
           memoryScale,

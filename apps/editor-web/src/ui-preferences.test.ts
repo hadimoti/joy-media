@@ -5,6 +5,7 @@ import {
   loadEditorUiPreferences,
   resetEditorUiPreferences,
   saveEditorUiPreferences,
+  updateEditorUiPreferences,
 } from './ui-preferences.js';
 
 function storage(seed: Record<string, string> = {}) {
@@ -59,6 +60,20 @@ describe('editor UI preferences', () => {
     expect(loadEditorUiPreferences(store)).toEqual(next);
     expect(resetEditorUiPreferences(store)).toEqual(DEFAULT_EDITOR_UI_PREFERENCES);
   });
+
+  it.each(['auto', 'full', 'half', 'quarter'] as const)(
+    'retains an explicit %s preview choice across reload and an unrelated preference edit',
+    (quality) => {
+      const store = storage();
+      saveEditorUiPreferences(store, {
+        ...DEFAULT_EDITOR_UI_PREFERENCES,
+        monitorPreview: { quality },
+      });
+      expect(loadEditorUiPreferences(store).monitorPreview?.quality).toBe(quality);
+      updateEditorUiPreferences(store, (current) => ({ ...current, timelineSnapping: false }));
+      expect(loadEditorUiPreferences(store).monitorPreview?.quality).toBe(quality);
+    },
+  );
 
   it('migrates the old default Quarter preview and drops the removed renderer setting', () => {
     const store = storage({

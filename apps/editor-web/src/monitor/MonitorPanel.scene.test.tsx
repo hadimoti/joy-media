@@ -237,34 +237,41 @@ it('hosts a sandboxed HTML scene only during its visible timeline occurrence', a
   }
 });
 
-it('requests full HTML scene density during playback without using a stale worker resolution', async () => {
-  const saved = localStorage.getItem(EDITOR_UI_PREFERENCES_KEY);
-  updateEditorUiPreferences(localStorage, (current) => ({
-    ...current,
-    monitorPreview: { quality: 'full' },
-  }));
-  vi.stubGlobal('devicePixelRatio', 1.75);
-  rendererState.resolution = 0.25;
-  const sync = vi.spyOn(HtmlSceneSurfaceCache.prototype, 'sync').mockResolvedValue(new Map());
-  const { seek, close } = await mountScene();
-  const { timeline, visual } = buildTimelineElementsShowcase();
-  try {
-    await seek(2_000_000, visual, true, timeline);
-    const requestedView = rendererState.setView.mock.calls.at(-1)!;
-    expect(requestedView[2]).toBe(1.75);
-    const density = requestedView[2]! * requestedView[0]!.zoom;
-    expect(sync.mock.calls.at(-1)?.[0]).toHaveProperty('showcase-scene3d-object');
-    expect(sync.mock.calls.at(-1)?.[2]?.pixelScale).toBe(density);
+it.each([
+  ['full', 1.75],
+  ['half', 0.875],
+  ['quarter', 0.4375],
+] as const)(
+  'requests %s HTML scene density in play and pause without a stale worker resolution',
+  async (mode, expectedPixelScale) => {
+    const saved = localStorage.getItem(EDITOR_UI_PREFERENCES_KEY);
+    updateEditorUiPreferences(localStorage, (current) => ({
+      ...current,
+      monitorPreview: { quality: mode },
+    }));
+    vi.stubGlobal('devicePixelRatio', 1.75);
+    rendererState.resolution = 0.25;
+    const sync = vi.spyOn(HtmlSceneSurfaceCache.prototype, 'sync').mockResolvedValue(new Map());
+    const { seek, close } = await mountScene();
+    const { timeline, visual } = buildTimelineElementsShowcase();
+    try {
+      await seek(2_000_000, visual, true, timeline);
+      const requestedView = rendererState.setView.mock.calls.at(-1)!;
+      expect(requestedView[2]).toBe(expectedPixelScale);
+      const density = requestedView[2]! * requestedView[0]!.zoom;
+      expect(sync.mock.calls.at(-1)?.[0]).toHaveProperty('showcase-scene3d-object');
+      expect(sync.mock.calls.at(-1)?.[2]?.pixelScale).toBe(density);
 
-    await seek(2_000_000, visual, false, timeline);
-    expect(sync.mock.calls.at(-1)?.[2]?.pixelScale).toBe(density);
-    expect(rendererState.resolution).toBe(0.25);
-  } finally {
-    await close();
-    if (saved === null) localStorage.removeItem(EDITOR_UI_PREFERENCES_KEY);
-    else localStorage.setItem(EDITOR_UI_PREFERENCES_KEY, saved);
-  }
-});
+      await seek(2_000_000, visual, false, timeline);
+      expect(sync.mock.calls.at(-1)?.[2]?.pixelScale).toBe(density);
+      expect(rendererState.resolution).toBe(0.25);
+    } finally {
+      await close();
+      if (saved === null) localStorage.removeItem(EDITOR_UI_PREFERENCES_KEY);
+      else localStorage.setItem(EDITOR_UI_PREFERENCES_KEY, saved);
+    }
+  },
+);
 
 it('keeps Auto adaptive while playing and requests current full density on pause', async () => {
   const saved = localStorage.getItem(EDITOR_UI_PREFERENCES_KEY);
@@ -283,8 +290,9 @@ it('keeps Auto adaptive while playing and requests current full density on pause
   try {
     await seek(2_000_000, visual, true, timeline);
     expect(choose).toHaveBeenCalled();
-    expect(rendererState.setView.mock.calls.at(-1)?.[2]).toBe(0.4375);
-    expect(sync.mock.calls.at(-1)?.[2]?.pixelScale).toBeUndefined();
+    const reducedView = rendererState.setView.mock.calls.at(-1)!;
+    expect(reducedView[2]).toBe(0.4375);
+    expect(sync.mock.calls.at(-1)?.[2]?.pixelScale).toBe(reducedView[2]! * reducedView[0]!.zoom);
 
     await seek(2_000_000, visual, false, timeline);
     const requestedView = rendererState.setView.mock.calls.at(-1)!;
@@ -294,8 +302,17 @@ it('keeps Auto adaptive while playing and requests current full density on pause
     );
     expect(rendererState.resolution).toBe(0.4375);
 
+    choose.mockImplementation((_measured, _duration, _rate, state) => ({ quality: 'half', state }));
     await seek(2_000_000, visual, true, timeline);
-    expect(sync.mock.calls.at(-1)?.[2]?.pixelScale).toBeUndefined();
+    const halfView = rendererState.setView.mock.calls.at(-1)!;
+    expect(halfView[2]).toBe(0.875);
+    expect(sync.mock.calls.at(-1)?.[2]?.pixelScale).toBe(halfView[2]! * halfView[0]!.zoom);
+
+    choose.mockImplementation((_measured, _duration, _rate, state) => ({ quality: 'full', state }));
+    await seek(2_033_334, visual, true, timeline);
+    const fullView = rendererState.setView.mock.calls.at(-1)!;
+    expect(fullView[2]).toBe(1.75);
+    expect(sync.mock.calls.at(-1)?.[2]?.pixelScale).toBe(fullView[2]! * fullView[0]!.zoom);
   } finally {
     await close();
     if (saved === null) localStorage.removeItem(EDITOR_UI_PREFERENCES_KEY);
