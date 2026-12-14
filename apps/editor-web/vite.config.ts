@@ -57,11 +57,16 @@ function editorChunk(id: string): string | undefined {
     return 'joy-media-resolver';
   // Font readiness and icon-assets are pure static leaves; keep them out of panel chunks to prevent circular chunk TDZ.
   if (moduleId.endsWith('/apps/editor-web/src/font-readiness.ts')) return 'joy-font-readiness';
-  // These shell leaves import no panels or shell code. The focus owner only
-  // installs document listeners when main.tsx calls it, not at module evaluation.
+  // These shell helpers import no panels or shell code. Destination routing
+  // depends only on static feature/workspace data; its DOM checks are deferred.
+  // Keep that data in the same chunk even when Timeline imports workspace first.
+  // The focus owner installs listeners only when main.tsx calls it.
   if (
     moduleId.endsWith('/apps/editor-web/src/icon-assets.ts') ||
-    moduleId.endsWith('/apps/editor-web/src/focus-modality.ts')
+    moduleId.endsWith('/apps/editor-web/src/focus-modality.ts') ||
+    moduleId.endsWith('/apps/editor-web/src/destination-routing.ts') ||
+    moduleId.endsWith('/apps/editor-web/src/feature-architecture.ts') ||
+    moduleId.endsWith('/apps/editor-web/src/workspace.ts')
   ) return 'joy-platform';
 
   // The observation bridge and its static dependencies are used by the shell

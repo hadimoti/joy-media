@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import ts from 'typescript';
 import { afterEach, expect, it, vi } from 'vitest';
 import {
   openMonitorOriginal,
@@ -21,6 +23,39 @@ afterEach(() => {
   request.mockReset();
   openOriginal.mockReset();
 });
+
+/** Execute the actual App decision with all non-authority prerequisites satisfied. */
+const appProxyEligible = (() => {
+  const source = ts.createSourceFile(
+    'App.tsx',
+    readFileSync(new URL('./App.tsx', import.meta.url), 'utf8'),
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TSX,
+  );
+  const conditions: string[] = [];
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === 'prepareMonitorProxy'
+    ) {
+      let owner: ts.Node | undefined = node.parent;
+      while (owner !== undefined && !ts.isIfStatement(owner)) owner = owner.parent;
+      if (owner !== undefined) conditions.push(owner.expression.getText(source));
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  if (conditions.length !== 1) throw new Error('Expected one App proxy preparation boundary');
+  return new Function(
+    'activeOriginal',
+    `const play = true, proxyPlaybackRef = { current: true };
+     const clip = { reversed: false, playbackRate: 1 }, transition = undefined;
+     const revision = 'r', matchesSavedDraft = () => true, sha256 = 'a'.repeat(64);
+     return Boolean(${conditions[0]});`,
+  ) as (original: Awaited<ReturnType<typeof openMonitorOriginal>>) => boolean;
+})();
 
 function setup() {
   const fork = { resolveForExport: vi.fn(async () => ({ url: 'original' })), clear: vi.fn() };
@@ -135,6 +170,7 @@ it('retains a verified direct-original lease and fails closed on unavailable liv
   const asset = { id: 'a', kind: 'video' } as AssetRecordV1;
   openOriginal.mockResolvedValueOnce(original);
   const lease = await openMonitorOriginal('p', 'r', 'a', asset);
+  expect(appProxyEligible(lease)).toBe(true);
   await lease?.check();
   expect(original.assertLive).toHaveBeenCalledTimes(2);
   lease?.dispose();
@@ -181,6 +217,28 @@ it('allows preview resolution for an unbound sample named by the packaged manife
   await expect(openMonitorOriginal('p', 'r', sample.id, sample)).rejects.toBeInstanceOf(
     SavedOriginalTransientError,
   );
+});
+
+it('keeps an unbound sharp sample outside the folder-proxy preparation boundary', async () => {
+  const { bytes, sha256, mimeType } = SHIPPED_SAMPLES.get('asset-product-sharp')!;
+  const sample: AssetRecordV1 = {
+    id: 'asset-product-sharp',
+    kind: 'video',
+    displayName: 'Product',
+    bytes,
+    sha256,
+    descriptor: { mimeType },
+  };
+  openOriginal.mockResolvedValueOnce(undefined);
+  const original = await openMonitorOriginal(
+    'timeline-elements-showcase-v3',
+    'r',
+    sample.id,
+    sample,
+  );
+  expect(original).toBeUndefined();
+  expect(appProxyEligible(original)).toBe(false);
+  expect(request).not.toHaveBeenCalled();
 });
 
 it('times out a hung native open and releases a late successful handle', async () => {

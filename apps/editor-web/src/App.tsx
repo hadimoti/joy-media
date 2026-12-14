@@ -5465,9 +5465,12 @@ function EditorWorkspace({
       let verifyProxy: (() => Promise<void>) | undefined;
       let invalidateProxy: (() => void) | undefined;
       let proxySignal: AbortSignal | undefined;
+      // Folder proxies require a verified saved original. Unbound packaged
+      // samples keep their existing reference preview when Proxy is enabled.
       if (
         play &&
         proxyPlaybackRef.current &&
+        activeOriginal !== undefined &&
         clip.reversed !== true &&
         clip.playbackRate !== 0 &&
         transition === undefined &&
