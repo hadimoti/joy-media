@@ -58,8 +58,10 @@ test('requires a linked source, a registered action and a matching postcondition
   const input = fixture();
   input.expected[0].sourceRefs = [input.inventory.rows[0].id];
   input.catalog.rows.pop();
+  input.catalog.rows[0].sourceRef = input.inventory.rows[0].id;
   const witness = {
     source: input.inventory.rows[0].id,
+    domSource: input.inventory.rows[0].id,
     match: 'semantic-action',
     handler: 'onClick',
     trusted: true,
@@ -67,6 +69,7 @@ test('requires a linked source, a registered action and a matching postcondition
   const result = {
     id: 'open-a',
     status: 'passed',
+    witnessVersion: 2,
     observed: { opened: 'Clip A' },
     witnesses: [witness],
   };
@@ -89,4 +92,123 @@ test('requires a linked source, a registered action and a matching postcondition
   assert.throws(() => reconcileMatrix(input), /Observed unexpected case/u);
   input.source = 'wrong-revision';
   assert.throws(() => reconcileMatrix(input), /same editor source/u);
+});
+
+test('keeps duplicate controls and ambiguous source names visible without crediting a pass', () => {
+  const input = fixture();
+  const [first] = input.inventory.rows;
+  const second = { ...first, id: 'other.tsx:2:1', path: 'other.tsx' };
+  input.inventory.rows.push(second);
+  const control = input.states[0].dom[0];
+  input.states[0].dom.push(
+    { ...control },
+    { ...control, source: second.id, instance: 'clip-b', name: 'custom translated label' },
+    { ...control, source: 'old.tsx:99:2' },
+  );
+  const report = reconcileMatrix(input);
+  assert.deepEqual(
+    report.runtimeControls.map(({ index, status }) => [index, status]),
+    [
+      [0, 'ambiguous'],
+      [1, 'ambiguous'],
+      [2, 'source-witnessed'],
+      [3, 'stale-marker'],
+    ],
+  );
+  assert(report.runtimeControls.slice(0, 2).every(({ duplicate }) => duplicate));
+  assert.deepEqual(
+    report.sourceCandidates[1].candidates.map(({ index, match }) => [index, match]),
+    [
+      [0, 'template'],
+      [1, 'template'],
+      [2, 'marker'],
+    ],
+  );
+  assert.deepEqual(report.sourceWithoutCase, [first.id, second.id]);
+  assert.deepEqual(report.verifiedSourceActions, []);
+});
+
+test('accepts a source marker on an unnamed dynamic control as rendered evidence only', () => {
+  const input = fixture();
+  const [row] = input.inventory.rows;
+  row.names = { 'aria-label': [{ kind: 'expression', source: 'resolveTitle(clip)' }] };
+  input.states[0].dom[0].source = row.id;
+  const observed = reconcileMatrix(input);
+  assert.equal(observed.sourceCandidates[0].status, 'rendered');
+  assert.deepEqual(observed.verifiedSourceActions, []);
+  delete input.states[0].dom[0].source;
+  assert.equal(reconcileMatrix(input).sourceCandidates[0].status, 'unresolved-dynamic');
+});
+
+test('blocks a duplicate menu label from crediting a different group or a stale event marker', () => {
+  const input = fixture();
+  const [row] = input.inventory.rows;
+  input.catalog.rows[0] = {
+    ...input.catalog.rows[0],
+    category: 'menu',
+    label: 'Delete',
+    menu: 'clip',
+  };
+  input.expected[0].sourceRefs = [row.id];
+  const witness = {
+    source: row.id,
+    domSource: row.id,
+    handler: 'onClick',
+    trusted: true,
+    match: 'semantic-action',
+    name: 'Delete',
+    menuRole: 'item',
+    menu: 'Edit',
+  };
+  const result = {
+    id: 'open-a',
+    status: 'passed',
+    witnessVersion: 2,
+    observed: { opened: 'Clip A' },
+    witnesses: [witness],
+  };
+  input.observations.push(result);
+  assert.throws(() => reconcileMatrix(input), /Unverified source identity/u);
+  witness.menu = 'Clip';
+  witness.domSource = 'another-file.tsx:10:1';
+  assert.throws(() => reconcileMatrix(input), /Unverified source identity/u);
+  witness.domSource = row.id;
+  assert.deepEqual(reconcileMatrix(input).verifiedSourceActions, [row.id]);
+  delete result.witnessVersion;
+  const historical = reconcileMatrix(input);
+  assert.deepEqual(historical.verifiedSourceActions, []);
+  assert.deepEqual(historical.historicalSourceClaims, [row.id]);
+});
+
+test('requires a dynamic feature instance to match both the runtime hub and the list item', () => {
+  const input = fixture();
+  const [row] = input.inventory.rows;
+  input.catalog.rows[0] = {
+    ...input.catalog.rows[0],
+    category: 'feature',
+    target: 'create/media',
+    label: 'Media',
+  };
+  input.expected[0].sourceRefs = [row.id];
+  const witness = {
+    source: row.id,
+    domSource: row.id,
+    handler: 'onClick',
+    trusted: true,
+    match: 'semantic-action',
+    name: 'Media',
+    role: 'tab',
+    hub: 'enhance',
+    feature: 'media',
+  };
+  input.observations.push({
+    id: 'open-a',
+    status: 'passed',
+    witnessVersion: 2,
+    observed: { opened: 'Clip A' },
+    witnesses: [witness],
+  });
+  assert.throws(() => reconcileMatrix(input), /Unverified source identity/u);
+  witness.hub = 'create';
+  assert.deepEqual(reconcileMatrix(input).verifiedSourceActions, [row.id]);
 });

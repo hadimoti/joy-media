@@ -1,0 +1,188 @@
+const nameFields = ['aria-label', 'label', 'content', 'title'];
+const normalize = (label) => label.trim().replace(/\s+/gu, ' ').toLowerCase();
+const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+
+function compatibleRole(tag, control) {
+  if (tag === control.tag) return true;
+  if (/button|toggle|trigger/iu.test(tag)) return control.role === 'button';
+  if (/tab/iu.test(tag)) return control.role === 'tab';
+  if (/checkbox|switch/iu.test(tag)) return ['checkbox', 'switch'].includes(control.role);
+  if (/select|combobox/iu.test(tag)) return ['select', 'combobox'].includes(control.role);
+  return /^[A-Z]/u.test(tag);
+}
+
+function namePattern(evidence) {
+  if (evidence.kind === 'exact' && evidence.text.trim()) {
+    return new RegExp(`^${escape(normalize(evidence.text))}$`, 'u');
+  }
+  if (evidence.kind === 'template' && evidence.parts.join('').replace(/\s/gu, '').length >= 3) {
+    const source = evidence.parts
+      .map((part) => escape(part.replace(/\s+/gu, ' ').toLowerCase()))
+      .join('.+?');
+    return new RegExp(`^${source.trim()}$`, 'u');
+  }
+  return undefined;
+}
+
+export function reconcileSourceControls(rows, states) {
+  const sources = new Map(
+    rows
+      .filter(({ kind }) => kind === 'jsx')
+      .map((row) => {
+        const hints = nameFields.flatMap((field) => row.names?.[field] ?? []);
+        const patterns = hints.flatMap((hint) => {
+          const pattern = namePattern(hint);
+          return pattern ? [{ type: hint.kind, pattern }] : [];
+        });
+        return [row.id, { row, patterns, hints, candidates: [] }];
+      }),
+  );
+  const controls = [];
+  for (const { id: state, dom } of states) {
+    const occurrences = new Map();
+    for (const [index, control] of dom.entries()) {
+      if (!control.visible) continue;
+      const runtime = {
+        state,
+        index,
+        panel: control.panel,
+        action: control.action,
+        name: control.name,
+        role: control.role,
+        tag: control.tag,
+        marker: control.source,
+        instance: control.htmlId || control.instance || null,
+        candidates: [],
+      };
+      if (control.source) {
+        runtime.status = sources.has(control.source) ? 'source-witnessed' : 'stale-marker';
+        if (runtime.status === 'source-witnessed') {
+          runtime.candidates.push({ source: control.source, match: 'marker' });
+        }
+      } else {
+        const name = normalize(control.name ?? '');
+        if (name) {
+          for (const { row, patterns } of sources.values()) {
+            if (!compatibleRole(row.tag, control)) continue;
+            const matched = patterns.find(({ pattern }) => pattern.test(name));
+            if (matched) runtime.candidates.push({ source: row.id, match: matched.type });
+          }
+        }
+        runtime.status =
+          runtime.candidates.length > 1
+            ? 'ambiguous'
+            : runtime.candidates.length === 1
+              ? 'candidate'
+              : 'unmatched';
+      }
+      for (const { source, match } of runtime.candidates) {
+        sources.get(source).candidates.push({
+          state,
+          index,
+          panel: runtime.panel,
+          action: runtime.action,
+          name: runtime.name,
+          role: runtime.role,
+          match,
+          status: runtime.status,
+        });
+      }
+      const identity = JSON.stringify([
+        runtime.panel,
+        runtime.action,
+        runtime.name,
+        runtime.role,
+        runtime.marker,
+        runtime.instance,
+      ]);
+      const sameControl = occurrences.get(identity) ?? [];
+      sameControl.push(runtime);
+      occurrences.set(identity, sameControl);
+      controls.push(runtime);
+    }
+    for (const occurrencesOfControl of occurrences.values()) {
+      if (occurrencesOfControl.length < 2) continue;
+      for (const control of occurrencesOfControl) control.duplicate = true;
+    }
+  }
+  const sourceCandidates = [...sources.values()].map(({ row, hints, patterns, candidates }) => {
+    const iterators = row.iterators ?? [];
+    const dynamic =
+      hints.some(({ kind }) => kind !== 'exact') ||
+      iterators.length > 0 ||
+      (row.spreads?.length ?? 0) > 0;
+    const represented = candidates.some(({ match }) => match === 'marker');
+    const ambiguous = candidates.some(({ status }) => status === 'ambiguous');
+    const status = represented
+      ? 'rendered'
+      : ambiguous
+        ? 'ambiguous'
+        : candidates.length
+          ? 'candidate'
+          : dynamic
+            ? 'unresolved-dynamic'
+            : patterns.length
+              ? 'unobserved-name'
+              : 'unnamed';
+    return { source: row.id, scope: row.scope, tag: row.tag, status, hints, iterators, candidates };
+  });
+  return { sourceCandidates, runtimeControls: controls };
+}
+
+export function isSourceAction(registration, row, trace, variant) {
+  if (
+    row?.kind !== 'jsx' ||
+    !trace.trusted ||
+    trace.source !== row.id ||
+    trace.domSource !== row.id ||
+    !row.handlers.includes(trace.handler)
+  )
+    return false;
+  if (registration.sourceRef) {
+    return (
+      registration.sourceRef === row.id &&
+      (registration.handler === undefined || registration.handler === trace.handler)
+    );
+  }
+
+  const menuName =
+    registration.menu === 'agent'
+      ? 'Joy Code'
+      : registration.menu?.replace(/^./u, (initial) => initial.toUpperCase());
+  switch (registration.category) {
+    case 'menu-group':
+      return trace.menu === registration.label && trace.menuRole === 'trigger';
+    case 'menu':
+      return (
+        trace.menu === menuName && trace.menuRole === 'item' && trace.name === registration.label
+      );
+    case 'feature':
+      return `${trace.hub}/${trace.feature}` === registration.target && trace.role === 'tab';
+    case 'panel':
+      return (
+        ['View', 'Window'].includes(trace.menu) &&
+        trace.menuRole === 'item' &&
+        (trace.name === registration.label || trace.name === `Focus ${registration.label}`)
+      );
+    case 'transition':
+      return (
+        trace.libraryId === registration.target &&
+        (variant === 'favorite-round-trip'
+          ? new Set([`Favorite ${registration.label}`, `Unfavorite ${registration.label}`]).has(
+              trace.name,
+            )
+          : trace.name === `Apply ${registration.label}`)
+      );
+    case 'text-template':
+      return trace.name === `Add ${registration.label}`;
+    case 'shortcut':
+      return (
+        variant === 'change-and-reset-binding' &&
+        [`Change ${registration.label} shortcut`, `Reset ${registration.label} shortcut`].includes(
+          trace.name,
+        )
+      );
+    default:
+      return false;
+  }
+}

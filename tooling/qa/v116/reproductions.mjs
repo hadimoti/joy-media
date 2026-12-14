@@ -31,6 +31,11 @@ export async function domInventory(page) {
           .trim()
           .slice(0, 140),
         htmlId: node.id || null,
+        source: node.getAttribute('data-joy-qa-source'),
+        instance:
+          node.closest('[data-clip-id]')?.getAttribute('data-clip-id') ??
+          node.closest('[data-library-id]')?.getAttribute('data-library-id') ??
+          null,
         panel: node.closest('[data-panel-id]')?.getAttribute('data-panel-id') ?? null,
         action: node.getAttribute('data-action-id') ?? node.getAttribute('data-menu-action'),
         selected: node.getAttribute('aria-selected'),

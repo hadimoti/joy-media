@@ -2,10 +2,9 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-const nameFields = ['aria-label', 'label', 'content', 'title'];
+import { isSourceAction, reconcileSourceControls } from './control-source-evidence.mjs';
+
 const acceptedStatuses = new Set(['passed', 'failed', 'blocked']);
-const normalize = (label) => label.trim().replace(/\s+/gu, ' ').toLowerCase();
-const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 
 function unique(items, key, kind) {
   const entries = new Map();
@@ -15,74 +14,6 @@ function unique(items, key, kind) {
     entries.set(id, item);
   }
   return entries;
-}
-
-function compatibleRole(tag, control) {
-  if (tag === control.tag) return true;
-  if (/button|toggle|trigger/iu.test(tag))
-    return control.role === 'button' || control.tag === 'button';
-  if (/tab/iu.test(tag)) return control.role === 'tab';
-  if (/checkbox|switch/iu.test(tag)) return ['checkbox', 'switch'].includes(control.role ?? '');
-  if (/select|combobox/iu.test(tag))
-    return ['select', 'combobox'].includes(control.role ?? control.tag);
-  return /^[A-Z]/u.test(tag);
-}
-
-function namePattern(evidence) {
-  if (evidence.kind === 'exact' && evidence.text.trim() !== '') {
-    return new RegExp(`^${escape(normalize(evidence.text))}$`, 'u');
-  }
-  if (evidence.kind === 'template' && evidence.parts.join('').replace(/\s/gu, '').length >= 3) {
-    const source = evidence.parts
-      .map((part) => escape(part.replace(/\s+/gu, ' ').toLowerCase()))
-      .join('.+?');
-    return new RegExp(`^${source.trim()}$`, 'u');
-  }
-  return undefined;
-}
-
-function sourceCandidates(row, controls) {
-  const hints = nameFields.flatMap((field) => row.names?.[field] ?? []);
-  const matchers = hints.flatMap((name) => {
-    const pattern = namePattern(name);
-    return pattern ? [{ type: name.kind, pattern }] : [];
-  });
-  const candidates = [];
-  for (const control of controls) {
-    if (!control.visible || !control.name || !compatibleRole(row.tag, control)) continue;
-    const evidence = matchers.find(({ pattern }) => pattern.test(normalize(control.name)));
-    if (evidence)
-      candidates.push({
-        state: control.state,
-        panel: control.panel,
-        action: control.action,
-        name: control.name,
-        role: control.role,
-        match: evidence.type,
-      });
-  }
-  const hasDynamic =
-    hints.some(({ kind }) => kind !== 'exact') ||
-    row.iterators?.length > 0 ||
-    row.spreads?.length > 0;
-  return {
-    source: row.id,
-    scope: row.scope,
-    tag: row.tag,
-    status:
-      candidates.length > 0
-        ? 'candidate'
-        : hasDynamic
-          ? 'unresolved-dynamic'
-          : matchers.length > 0
-            ? 'unobserved-name'
-            : 'unnamed',
-    hints,
-    iterators: row.iterators ?? [],
-    candidates: [
-      ...new Map(candidates.map((candidate) => [JSON.stringify(candidate), candidate])).values(),
-    ],
-  };
 }
 
 export function reconcileMatrix({
@@ -110,6 +41,7 @@ export function reconcileMatrix({
   const cases = unique(expected, ({ id }) => id, 'expected case');
   const results = unique(observations, ({ id }) => id, 'observed case');
   const boundSource = new Set();
+  const historicalSourceClaims = new Set();
   const supportingSource = new Set();
   const coveredActions = new Set();
   const verifiedActions = new Set();
@@ -145,6 +77,12 @@ export function reconcileMatrix({
           `Unverified source event for ${item.id}: ${witness.source}`,
         );
         supportingSource.add(witness.source);
+        if (witness.match === 'semantic-action' && result.witnessVersion === 2) {
+          assert(
+            isSourceAction(registrations.get(item.action), row, witness, item.variant),
+            `Unverified source identity for ${item.id}: ${witness.source}`,
+          );
+        }
       }
       for (const source of item.sourceRefs ?? []) {
         assert(
@@ -153,16 +91,12 @@ export function reconcileMatrix({
           ),
           `No semantic witness for ${item.id}: ${source}`,
         );
-        boundSource.add(source);
+        if (result.witnessVersion === 2) boundSource.add(source);
+        else historicalSourceClaims.add(source);
       }
     }
   }
-  const controls = states.flatMap(({ id, dom }) =>
-    dom.map((control) => ({ state: id, ...control })),
-  );
-  const candidates = inventory.rows
-    .filter(({ kind }) => kind === 'jsx')
-    .map((row) => sourceCandidates(row, controls));
+  const { sourceCandidates, runtimeControls } = reconcileSourceControls(inventory.rows, states);
   const registrationsWithoutCase = catalog.rows.filter(({ id }) => !coveredActions.has(id));
   const registrationsWithoutPass = catalog.rows.filter(({ id }) => !verifiedActions.has(id));
   const sourceWithoutCase = inventory.rows
@@ -192,7 +126,10 @@ export function reconcileMatrix({
     registrationsWithoutCase,
     registrationsWithoutPass,
     missingRegistrationCounts,
-    sourceCandidates: candidates,
+    sourceCandidates,
+    runtimeControls,
+    verifiedSourceActions: [...boundSource].sort(),
+    historicalSourceClaims: [...historicalSourceClaims].sort(),
     sourceWithoutCase,
     witnessedSupportingSources: [...supportingSource].sort(),
     otherSourceReferences: inventory.rows.filter(({ kind }) => kind !== 'jsx'),
@@ -213,7 +150,7 @@ if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
       'Usage: node control-matrix.mjs <inventory.json> <catalog.json> <run.json> <output.json> [more-run.json ...]',
     );
   }
-  const read = (file) => JSON.parse(readFileSync(file, 'utf8'));
+  const read = (file) => JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/u, ''));
   const [main, ...supplemental] = [runPath, ...supplementalPaths].map(read);
   for (const run of supplemental)
     assert.equal(run.source, main.source, 'Supplemental runs must use the same source');

@@ -7,6 +7,7 @@ import { chromium, expect } from '@playwright/test';
 import { newProject } from '../live/steps.mjs';
 import { domInventory } from './reproductions.mjs';
 import { inventory } from './inventory.mjs';
+import { isSourceAction } from './control-source-evidence.mjs';
 
 const [origin, catalogPath, outputPath] = process.argv.slice(2);
 if (!origin || !catalogPath || !outputPath) {
@@ -65,11 +66,19 @@ try {
           node?.getAttribute &&
           window.__joyControlTrace.length < 500
         ) {
+          const menu = node.closest('.app-menubar .app-menu');
+          const menuTrigger = menu?.querySelector('.app-menu-trigger');
+          const hubClass = [...(node.closest('.feature-hub')?.classList ?? [])]
+            .find((name) => name.startsWith('feature-hub--'));
           window.__joyControlTrace.push({
             source,
+            domSource: node.getAttribute('data-joy-qa-source'),
             handler,
             trusted: true,
             role: node.getAttribute('role'),
+            menu: menuTrigger?.textContent?.trim(),
+            menuRole: menuTrigger === node ? 'trigger' : node.matches('.app-menu-item') ? 'item' : null,
+            hub: hubClass?.slice('feature-hub--'.length),
             name: (
               node.getAttribute('aria-label') ??
               node.querySelector('.app-menu-item-label')?.textContent ??
@@ -135,32 +144,10 @@ try {
       const witnesses = eventTrace.flatMap((entry) => {
         const row = staticRows.get(entry.source);
         if (!row?.handlers.includes(entry.handler)) return [];
-        if (registration.category === 'monitor-control') {
-          const match =
-            row.id === registration.sourceRef && entry.handler === registration.handler
-              ? 'semantic-action'
-              : 'supporting-event';
-          return [{ ...entry, match }];
-        }
-        const isSemanticMatch =
-          entry.name === registration.label ||
-          (registration.category === 'feature' &&
-            entry.feature === registration.target.split('/').at(-1)) ||
-          (registration.category === 'panel' &&
-            (entry.panelId === registration.target || entry.feature === registration.target)) ||
-          (registration.category === 'transition' &&
-            entry.libraryId === registration.target &&
-            entry.handler === 'onClick') ||
-          (registration.category === 'text-template' &&
-            entry.name === `Add ${registration.label}`) ||
-          (registration.category === 'shortcut' &&
-            variant === 'change-and-reset-binding' &&
-            [
-              `Change ${registration.label} shortcut`,
-              `Reset ${registration.label} shortcut`,
-            ].includes(entry.name)) ||
-          (registration.category === 'project-control' && row.id === registration.sourceRef);
-        return [{ ...entry, match: isSemanticMatch ? 'semantic-action' : 'supporting-event' }];
+        const match = isSourceAction(registration, row, entry, variant)
+          ? 'semantic-action'
+          : 'supporting-event';
+        return [{ ...entry, match }];
       });
       planned.sourceRefs = [
         ...new Set(
@@ -173,6 +160,7 @@ try {
         id,
         status: 'passed',
         observed,
+        witnessVersion: 2,
         witnesses,
         elapsedMs: performance.now() - started,
       });
