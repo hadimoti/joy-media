@@ -7478,25 +7478,25 @@ export function AgentPanel({
           data-transfer-remote-bytes={runTransferSummary?.totalRemoteBytesSent ?? 0}
           data-agent-processing={isProcessing ? 'true' : undefined}
         >
+          {resolveActiveUsageRouteInfo({
+            status: joyAgentEngineClient?.getStatus(),
+            storage,
+            activeConnectionRoute,
+          }).routeKind === 'unknown' && (
+            <div className="joy-code-billing-notice" role="status">
+              Billing route unavailable; provider charges may apply.{' '}
+              {onRefreshConnectionRoute && (
+                <button type="button" onClick={onRefreshConnectionRoute}>
+                  Retry billing route
+                </button>
+              )}
+            </div>
+          )}
           <div
             className="joy-code-capabilities joy-code-session-controls"
             role="group"
             aria-label="Joy Code sessions"
           >
-            {resolveActiveUsageRouteInfo({
-              status: joyAgentEngineClient?.getStatus(),
-              storage,
-              activeConnectionRoute,
-            }).routeKind === 'unknown' && (
-              <span className="joy-code-billing-notice" role="status">
-                Billing route unavailable; provider charges may apply.{' '}
-                {onRefreshConnectionRoute && (
-                  <button type="button" onClick={onRefreshConnectionRoute}>
-                    Retry billing route
-                  </button>
-                )}
-              </span>
-            )}
             {joyAgentEngineClient?.getStatus()?.modelId && (
               <span
                 className="joy-code-model-pill"

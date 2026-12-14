@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
 import {
   authenticate,
+  installMediaImportBridge,
   MEDIA_FIXTURE_DIR,
   openDisposableWorkspace,
   openPanel,
@@ -29,6 +30,7 @@ test('an upgraded install can reselect its previous library and restore its cata
   const audio = await readFile(join(MEDIA_FIXTURE_DIR, 'audio.wav'));
   const imageSha = createHash('sha256').update(image).digest('hex');
   const audioSha = createHash('sha256').update(audio).digest('hex');
+  await installMediaImportBridge(page);
   await authenticate(page);
   await openDisposableWorkspace(page, `Storage upgrade ${Date.now()}`);
 
@@ -86,13 +88,17 @@ test('an upgraded install can reselect its previous library and restore its cata
         fileNames: ['audio/ambience.wav', 'images/cover.png'],
         catalogReads: [],
       };
+      const mediaBridge = desktopWindow.joyDesktop;
+      if (!mediaBridge) throw new Error('Media fixture bridge was not installed');
       desktopWindow.joyDesktop = {
+        ...mediaBridge,
         channels: [
+          ...mediaBridge.channels,
           'desktop.asset-library.get-settings',
           'desktop.asset-library.select-directory',
           'desktop.asset-library.get-catalog',
         ],
-        async invoke(channel) {
+        async invoke(channel, args) {
           if (channel === 'desktop.asset-library.get-settings') return currentSettings;
           if (channel === 'desktop.asset-library.select-directory') {
             currentSettings = previousLibrary;
@@ -138,7 +144,7 @@ test('an upgraded install can reselect its previous library and restore its cata
               ],
             };
           }
-          return null;
+          return mediaBridge.invoke(channel, args);
         },
       };
     },
@@ -187,6 +193,7 @@ test('an upgraded install can reselect its previous library and restore its cata
   await expect(cards).toHaveCount(2);
   await expect(cards.locator('.asset-card-name')).toHaveText(['ambience.wav', 'cover.png']);
   const media = cards.filter({ hasText: 'cover.png' }).locator('.asset-card-media');
+  await media.scrollIntoViewIfNeeded();
   await expect(media).toHaveAttribute('data-source', 'opfs');
   await expect
     .poll(() =>

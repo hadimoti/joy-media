@@ -44,19 +44,31 @@ test.describe('WP-29 R5 batch B — shell and timeline gestures', () => {
     await expect(tracks).toHaveCount(3);
     const clip = page.locator('.timeline-clip[data-clip-id]').first();
     const clipId = await clip.getAttribute('data-clip-id');
-    // Visual rows are displayed top-to-bottom by compositing order; the newly
-    // added V3 row is therefore the first visible row, not the last.
+    // The highest visual track is first. At compact heights the sticky ruler can
+    // cover its center even when the browser considers the lane in view.
     const targetLane = tracks.nth(0).locator('.timeline-lane[data-track-id]');
+    await targetLane.evaluate((lane) => {
+      const scroller = lane.closest('.timeline-tracks');
+      if (!scroller) throw new Error('Timeline track scroller is missing');
+      scroller.scrollTop = 0;
+    });
     const sourceBox = await clip.boundingBox();
     const targetBox = await targetLane.boundingBox();
     expect(sourceBox).not.toBeNull();
     expect(targetBox).not.toBeNull();
+    const dropPoint = { x: targetBox!.x + 40, y: targetBox!.y + targetBox!.height / 2 };
+    const reachesTarget = () =>
+      targetLane.evaluate(
+        (lane, point) => lane.contains(document.elementFromPoint(point.x, point.y)),
+        dropPoint,
+      );
+    await expect.poll(reachesTarget).toBe(true);
     await page.mouse.move(
       sourceBox!.x + sourceBox!.width / 2,
       sourceBox!.y + sourceBox!.height / 2,
     );
     await page.mouse.down();
-    await page.mouse.move(targetBox!.x + 40, targetBox!.y + targetBox!.height / 2, { steps: 8 });
+    await page.mouse.move(dropPoint.x, dropPoint.y, { steps: 8 });
     await page.mouse.up();
     await expect(tracks.nth(0).locator(`.timeline-clip[data-clip-id="${clipId}"]`)).toHaveCount(1);
     await recordEvidence(testInfo, {
