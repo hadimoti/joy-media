@@ -29,11 +29,9 @@ import type {
   VisualObjectV1,
 } from '@joy-media/project-schema';
 import { declaredProjectFontFamilies } from '@joy-media/project-schema';
-import {
-  createBrowserPixiRenderer,
-  waitForFrameTextFonts,
-  type BrowserPixiRenderer,
-  type BrowserVideoFrameBitmap,
+import type {
+  BrowserPixiRenderer,
+  BrowserVideoFrameBitmap,
 } from '@joy-media/renderer-pixi/browser';
 import type { ImageDataLike } from '@joy-media/playback-engine';
 import { captionCuesAt, layoutTemplatedCaptionNodes } from '@joy-media/captions-core';
@@ -293,6 +291,10 @@ export function createIsolatedCompositionCapture(
   async function paintEvaluatedFrame(frame: RenderFrameIR, timeUs: number, signal: AbortSignal) {
     if (closed) throw new Error('Capture session is closed');
     signal.throwIfAborted();
+    const { createBrowserPixiRenderer, waitForFrameTextFonts } = await import(
+      '@joy-media/renderer-pixi/browser'
+    );
+    assertOpen(signal);
     const { width, height } = frame.viewport;
     const renderer = await (rendererPromise ??= createBrowserPixiRenderer({
       width,

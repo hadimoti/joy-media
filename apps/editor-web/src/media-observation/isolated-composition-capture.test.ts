@@ -2014,6 +2014,7 @@ describe('isolated composition capture', () => {
     vi.useFakeTimers();
     try {
       const operation = createCompositionObserver().capture(requestFor(capture));
+      await vi.dynamicImportSettled();
       for (
         let attempt = 0;
         attempt < 20 && !mocks.openExportFrameSource.mock.calls.length;

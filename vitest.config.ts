@@ -80,6 +80,9 @@ export default defineConfig({
       '@joy-media/visual-effects/blur-contract': pkg(
         './packages/visual-effects/src/blur-contract.ts',
       ),
+      '@joy-media/visual-effects/pixi': pkg(
+        './packages/visual-effects/src/factories/pixi/BrightnessContrastFilter.ts',
+      ),
       '@joy-media/visual-effects': pkg('./packages/visual-effects/src/index.ts'),
       '@joy-media/workflow-engine': pkg('./packages/workflow-engine/src/index.ts'),
       '@joy-media/worker/media-qc': pkg('./apps/worker/src/media-qc.ts'),

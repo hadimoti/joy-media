@@ -1,10 +1,9 @@
 import { flattenRenderNodes, type ColorGradeIR, type RenderFrameIR } from '@joy-media/render-ir';
 import type { ParsedCubeLut } from '@joy-media/renderer-pixi';
-import {
-  createBrowserPixiRenderer,
-  type BrowserPixiRenderer,
-  type BrowserPixiRenderStats,
-  type BrowserVideoFrameBitmap,
+import type {
+  BrowserPixiRenderer,
+  BrowserPixiRenderStats,
+  BrowserVideoFrameBitmap,
 } from '@joy-media/renderer-pixi/browser';
 import { projectFontSource } from '../project-font-registration.js';
 import {
@@ -137,9 +136,16 @@ export async function createMonitorBackend(options: MonitorOptions): Promise<Mon
       console.warn('Monitor worker unavailable, using window rendering', reason);
     }
   }
-  const renderer = await createBrowserPixiRenderer(options);
+  const renderer = await createWindowRenderer(options);
   options.parent.dataset.monitorRenderer = 'window';
   return renderer;
+}
+
+async function createWindowRenderer(options: MonitorOptions): Promise<BrowserPixiRenderer> {
+  // The desktop worker imports Pixi in its own realm. Load it in the Window
+  // only when the Window renderer is actually selected.
+  const { createBrowserPixiRenderer } = await import('@joy-media/renderer-pixi/browser');
+  return createBrowserPixiRenderer(options);
 }
 
 function sameView(a: PreviewView | undefined, b: PreviewView): boolean {
@@ -353,7 +359,7 @@ class WorkerMonitor implements MonitorBackend {
     this.worker.terminate();
     this.previousBitmaps = new Map();
     this.previousFontFamilies.clear();
-    this.fallback = createBrowserPixiRenderer(this.options).then((renderer) => {
+    this.fallback = createWindowRenderer(this.options).then((renderer) => {
       if (this.disposed) {
         renderer.destroy();
         return undefined;

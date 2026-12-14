@@ -344,10 +344,7 @@ function loadFinalEncodedExportVerifier(): Promise<LoadedFinalEncodedExportVerif
   return loading;
 }
 
-import {
-  createBrowserPixiRenderer,
-  type BrowserPixiRenderer,
-} from '@joy-media/renderer-pixi/browser';
+import type { BrowserPixiRenderer } from '@joy-media/renderer-pixi/browser';
 import {
   BROWSER_DOWNLOAD_URL_RETENTION_MS,
   downloadBrowserMp4,
@@ -9946,6 +9943,8 @@ function EditorWorkspace({
           recorderAudio = { source: mixedAudioSource, track: exportAudioTrack };
         }
         await exportColorLutResolver.prepareProjectColorLuts();
+        const { createBrowserPixiRenderer } = await import('@joy-media/renderer-pixi/browser');
+        abortController.signal.throwIfAborted();
         const renderer = await createBrowserPixiRenderer({
           width,
           height,

@@ -110,6 +110,15 @@ function editorChunk(id: string): string | undefined {
   const packageMatch = moduleId.match(/\/packages\/([^/]+)\//);
   const packageName = packageMatch?.[1];
   if (packageName === undefined) return undefined;
+  // The software effects and metadata are used before a project opens.
+  // Keep the browser renderer and its filters out of that shared chunk.
+  if (
+    (packageName === 'renderer-pixi' &&
+      /\/(browser|creative-effects|effects-pixi|gl-transition-filter|pixi-text-direction)\.[jt]s$/.test(
+        moduleId,
+      )) ||
+    (packageName === 'visual-effects' && moduleId.includes('/factories/pixi/'))
+  ) return 'joy-pixi-runtime';
   // This shared leaf calls timeline commands. Keep it with editing so the
   // platform/schema chunk does not acquire a cycle back into command code.
   if (
@@ -162,6 +171,22 @@ function bundlePolicy(): Plugin {
       // after renderChunk minification. Check the finished code after it.
       order: 'post',
       handler(_options, bundle) {
+        const editor = Object.values(bundle).find(
+          (output) => output.type === 'chunk' && output.isEntry && output.name === 'editor',
+        );
+        if (editor?.type === 'chunk') {
+          const seen = new Set<string>();
+          const pending = [editor.fileName];
+          for (const file of pending) {
+            if (seen.has(file)) continue;
+            seen.add(file);
+            const chunk = bundle[file];
+            if (chunk?.type !== 'chunk') continue;
+            if (chunk.moduleIds.some((id) => id.replaceAll('\\', '/').includes('/node_modules/pixi.js/')))
+              this.error(`Editor startup eagerly imports Pixi through ${file}`);
+            pending.push(...chunk.imports);
+          }
+        }
         const oversized: string[] = [];
         for (const output of Object.values(bundle)) {
           if (output.type !== 'chunk') continue;
