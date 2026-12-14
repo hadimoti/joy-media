@@ -5188,11 +5188,11 @@ function EditorWorkspace({
       const clock = clockRef.current;
       const decoder = decoderRef.current;
       const operation = playbackOperationRef.current;
-      if (operation.isCurrent(epoch)) releaseMonitorProxy();
+      if (!operation.isCurrent(epoch)) return false;
+      releaseMonitorProxy();
       abortPausedPreviewFrameWait();
       audioOnlyPrepareRef.current?.abort();
       audioOnlyPrepareRef.current = null;
-      if (!operation.isCurrent(epoch)) return false;
       if (play) {
         video?.pause();
         replacementAudio?.pause();
@@ -5511,6 +5511,7 @@ function EditorWorkspace({
         if (originalOwnerCurrent()) stopChangedMonitorOriginal(activeAssetId);
         return false;
       }
+      if (!operation.isCurrent(epoch) || videoRef.current !== video) return false;
       let replacementSource =
         configuredReplacement ?? (proxyUrl === undefined ? undefined : { url: originalUrl! });
       proxyAudioActiveRef.current = proxyUrl !== undefined && configuredReplacement === undefined;
@@ -5735,6 +5736,13 @@ function EditorWorkspace({
           if (originalOwnerCurrent()) stopChangedMonitorOriginal(activeAssetId);
           return false;
         }
+        if (
+          !operation.isCurrent(epoch) ||
+          videoRef.current !== video ||
+          decoderRef.current !== decoder ||
+          video.src !== sourceUrl
+        )
+          return false;
         if (decoder !== null) {
           const token = scheduler.current.requestToken();
           const frame = decoder.captureCurrentFrame(token);
@@ -8422,7 +8430,9 @@ function EditorWorkspace({
     // Space (ADR-0046 section 3): a tap under 250 ms with no pointer down plays
     // or pauses on key-up; a hold lends the Monitor the Hand and does not play;
     // in a text field Space types a space.
-    const space = createSpaceKeyHandlers(monitorSpaceGesture, togglePlayback);
+    const permitsTransportSpace = (target: EventTarget | null) =>
+      canUseEditorSpaceTarget(target, pointerSpaceButtonRef.current);
+    const space = createSpaceKeyHandlers(monitorSpaceGesture, togglePlayback, permitsTransportSpace);
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || keyboardShortcutsOpen) return;
       // A part of the editor that has the pointer or focus (the Monitor) wins;
@@ -8439,7 +8449,7 @@ function EditorWorkspace({
         action !== 'palette.close' &&
         (isEditableTarget(event.target) ||
           (action === 'playback.toggle'
-            ? !canUseEditorSpaceTarget(event.target, pointerSpaceButtonRef.current)
+            ? !permitsTransportSpace(event.target)
             : isInteractiveTarget(event.target) && interactiveTargetOwnsAction(action)))
       )
         return;
