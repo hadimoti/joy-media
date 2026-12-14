@@ -9,7 +9,11 @@ import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
 import { AudioLaneMonitor, type AudioLaneMonitorInput } from './audio-lane-monitor.js';
 import { connectPreviewMixSource, createPreviewMixBus } from './preview-mix-bus.js';
 import { flattenRootTimelineVideoClips } from './timeline-nested-playback.js';
-import { audioOnlyPlacements, audioOnlySegment } from './audio-only-playback.js';
+import {
+  audioOnlyPlacements,
+  audioOnlySegment,
+  silentTrackPlaybackEnd,
+} from './audio-only-playback.js';
 
 function setup() {
   const timeline = buildReferenceSpikeProject();
@@ -155,6 +159,34 @@ describe('AudioLaneMonitor', () => {
       endUs: 6_000_000,
     });
     expect(audioOnlyPlacements(input.timeline, INITIAL_EDITOR_PROJECT)).toBeUndefined();
+    expect(silentTrackPlaybackEnd(timeline, placements)).toBeUndefined();
+  });
+  it('finds the authored stop for muted or hidden tracks without requiring an audible source', () => {
+    const { input, clip } = setup();
+    const root = input.timeline.compositions.root!;
+    const audioTrack = root.tracks.find((track) => track.family === 'audio')!;
+    const second = { ...clip, id: 'later', startUs: 5_000_000, durationUs: 1_000_000 };
+    const timeline = {
+      ...input.timeline,
+      compositions: {
+        root: { ...root, tracks: [{ ...audioTrack, muted: true, clips: [clip, second] }] },
+      },
+    };
+    const muted = audioOnlyPlacements(timeline, INITIAL_EDITOR_PROJECT);
+    expect(muted?.every(({ isTrackMuted }) => isTrackMuted)).toBe(true);
+    expect(silentTrackPlaybackEnd(timeline, muted)).toBe(6_000_000);
+
+    const hidden = {
+      ...timeline,
+      compositions: {
+        root: { ...root, tracks: [{ ...audioTrack, enabled: false, clips: [second] }] },
+      },
+    };
+    const hiddenPlacements = audioOnlyPlacements(hidden, INITIAL_EDITOR_PROJECT);
+    expect(hiddenPlacements).toEqual([]);
+    expect(silentTrackPlaybackEnd(hidden, hiddenPlacements)).toBe(6_000_000);
+    const empty = { ...hidden, compositions: { root: { ...root, tracks: [] } } };
+    expect(silentTrackPlaybackEnd(empty, [])).toBeUndefined();
   });
   it('prepares the active voice before the clock starts and reports unavailable audio', async () => {
     const { input, nodes, decode } = setup();

@@ -51,6 +51,7 @@ function editorChunk(id: string): string | undefined {
   // that consume Monitor utilities (Color, Audio and Inspector).
   if (/\/apps\/editor-web\/src\/monitor\/(monitor-pixi-[^/]+|monitor-transform-maths|monitor-view-state)\.ts$/.test(moduleId))
     return 'joy-monitor';
+  if (moduleId.endsWith('/apps/editor-web/src/playback-operation.ts')) return 'joy-monitor';
   // Original and preview media resolution is shared by the shell and monitor.
   if (moduleId.endsWith('/apps/editor-web/src/project-media-resolver.ts'))
     return 'joy-media-resolver';

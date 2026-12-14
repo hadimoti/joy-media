@@ -555,7 +555,11 @@ import {
   AudioLaneMonitor,
   type AudioLaneMonitorInput,
 } from './audio-lane-monitor.js';
-import { audioOnlyPlacements, audioOnlySegment } from './audio-only-playback.js';
+import {
+  audioOnlyPlacements,
+  audioOnlySegment,
+  silentTrackPlaybackEnd,
+} from './audio-only-playback.js';
 import {
   connectPreviewMixSource,
   createPreviewMeteredOutput,
@@ -3219,6 +3223,12 @@ function EditorWorkspace({
           readonly playheadUs: number;
           readonly endUs: number;
         }
+      | {
+          readonly mode: 'silent';
+          readonly startMs: number;
+          readonly playheadUs: number;
+          readonly endUs: number;
+        }
     >(),
   );
   /** Shared by Timeline + Dual Lens Time View so clip widths stay one layout. */
@@ -4379,7 +4389,7 @@ function EditorWorkspace({
     // media, even while its play promise is pending.
     try {
       const owner = state.playing ? playbackOperationRef.current.mediaOwner : undefined;
-      const ownerClip = owner?.mode === 'audio-only' ? undefined : owner?.clip;
+      const ownerClip = owner !== undefined && 'clip' in owner ? owner.clip : undefined;
       const activeClip =
         ownerClip ??
         activeVideoClipAt(
@@ -5241,6 +5251,26 @@ function EditorWorkspace({
             );
           return false;
         }
+        const silentEndUs = silentTrackPlaybackEnd(session.timelineProject, placements);
+        if (play && silentEndUs !== undefined) {
+          if (playheadUs >= silentEndUs) return false;
+          if (
+            !operation.prepareMedia(epoch, {
+              mode: 'silent',
+              startMs: performance.now(),
+              playheadUs,
+              endUs: silentEndUs,
+            }) ||
+            !operation.markMediaReady(epoch)
+          )
+            return false;
+          stateRef.current = { ...stateRef.current, playing: true, playheadUs };
+          setState((current) => ({ ...current, playing: true, playheadUs }));
+          window.requestAnimationFrame(() => {
+            if (operation.liveMediaEpoch === epoch) playbackTickRef.current?.();
+          });
+          return true;
+        }
         const segment = audioOnlySegment(placements, playheadUs);
         if (play && segment !== undefined) {
           stateRef.current = { ...stateRef.current, playing: false, playheadUs: segment.startUs };
@@ -5905,7 +5935,7 @@ function EditorWorkspace({
       const live = playbackOperationRef.current.liveMedia;
       if (
         live === undefined ||
-        live.owner.mode === 'audio-only' ||
+        !('clip' in live.owner) ||
         (epoch !== undefined && live.epoch !== epoch) ||
         live.owner.video !== video ||
         video.src !== live.owner.sourceUrl
@@ -6141,11 +6171,11 @@ function EditorWorkspace({
       else window.cancelAnimationFrame(old.id);
     };
     const requestFrame = (): void => {
-      const audioLive = playbackOperationRef.current.liveMedia;
-      if (audioLive?.owner.mode === 'audio-only') {
-        if (cancelled || pendingFrame?.epoch === audioLive.epoch) return;
+      const nonVideoLive = playbackOperationRef.current.liveMedia;
+      if (nonVideoLive !== undefined && !('clip' in nonVideoLive.owner)) {
+        if (cancelled || pendingFrame?.epoch === nonVideoLive.epoch) return;
         cancelPendingFrame();
-        const { epoch, owner } = audioLive;
+        const { epoch, owner } = nonVideoLive;
         const id = window.requestAnimationFrame(() => {
           if (pendingFrame?.epoch !== epoch) return;
           pendingFrame = undefined;
@@ -6155,19 +6185,23 @@ function EditorWorkspace({
             !playbackOperationRef.current.intendsToPlay
           )
             return;
-          if (owner.context.state !== 'running') {
+          if (owner.mode === 'audio-only' && owner.context.state !== 'running') {
             stopPlaybackForEpoch(epoch);
             showToast('Audio playback stopped because the audio device is unavailable.', 'error');
             return;
           }
-          const nextUs = Math.min(
-            owner.endUs,
-            owner.playheadUs +
-              Math.floor(Math.max(0, owner.context.currentTime - owner.contextStart) * 1_000_000),
-          );
+          const elapsedUs =
+            owner.mode === 'silent'
+              ? (performance.now() - owner.startMs) * 1_000
+              : (owner.context.currentTime - owner.contextStart) * 1_000_000;
+          const nextUs = Math.min(owner.endUs, owner.playheadUs + Math.floor(Math.max(0, elapsedUs)));
           stateRef.current = { ...stateRef.current, playheadUs: nextUs };
           setState((active) => ({ ...active, playheadUs: nextUs }));
           if (nextUs >= owner.endUs) {
+            if (owner.mode === 'silent') {
+              stopPlaybackForEpoch(epoch);
+              return;
+            }
             const nextEpoch = playbackOperationRef.current.begin(true);
             void syncMediaToPlayhead(nextUs, true, nextEpoch)
               .then((ready) => {
@@ -6279,7 +6313,9 @@ function EditorWorkspace({
     // placed library asset can stay selected on the timeline while the monitor
     // keeps the prior frame indefinitely.
     const current = stateRef.current;
-    const shouldPlay = current.playing;
+    // Audio preparation may transiently clear the UI's playing flag. Replacing
+    // the decoder invalidates its epoch without turning that wait into Pause.
+    const shouldPlay = playbackOperation.intendsToPlay;
     const epoch = playbackOperation.begin(shouldPlay);
     setPreviewVideoFrame(undefined);
     void syncMediaToPlayhead(current.playheadUs, shouldPlay, epoch)
@@ -6298,7 +6334,7 @@ function EditorWorkspace({
     return () => {
       abortPausedPreviewFrameWait();
       audioOnlyPrepareRef.current?.abort();
-      playbackOperation.begin(false);
+      playbackOperation.begin(playbackOperation.intendsToPlay);
       video.pause();
       replacementAudio?.pause();
       decoderRef.current = null;
@@ -6333,10 +6369,14 @@ function EditorWorkspace({
     }
     let audioStart: number | undefined;
     try {
-      audioStart = audioOnlySegment(
-        audioOnlyPlacements(session.timelineProject, session.visualProject),
-        current.playheadUs,
-      )?.startUs;
+      const placements = audioOnlyPlacements(session.timelineProject, session.visualProject);
+      const silentEndUs = silentTrackPlaybackEnd(session.timelineProject, placements);
+      audioStart =
+        silentEndUs === undefined
+          ? audioOnlySegment(placements, current.playheadUs)?.startUs
+          : current.playheadUs >= silentEndUs
+            ? 0
+            : current.playheadUs;
     } catch (error) {
       showToast(
         `Audio playback failed: ${error instanceof Error ? error.message : String(error)}`,
