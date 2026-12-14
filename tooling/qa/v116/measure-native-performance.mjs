@@ -1,4 +1,4 @@
-/* global document, window, PerformanceObserver, HTMLCanvasElement, Worker, URL, Blob, Element */
+/* global document, window, PerformanceObserver, HTMLCanvasElement, Worker, URL, Blob, Element, EventTarget */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -24,7 +24,7 @@ const root = resolve(import.meta.dirname, '../../..');
 const [stagePath, outputPath, ...flags] = process.argv.slice(2);
 if (!stagePath || !outputPath)
   throw Error(
-    'Usage: measure-native-performance.mjs <disposable stage> <new output directory> [--profile] [--short]',
+    'Usage: measure-native-performance.mjs <disposable stage> <new output directory> [--park-reopens] [--mixed-playback] [--profile] [--short]',
   );
 const stage = resolve(stagePath);
 const output = resolve(outputPath);

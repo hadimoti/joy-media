@@ -135,6 +135,13 @@ try {
       const witnesses = eventTrace.flatMap((entry) => {
         const row = staticRows.get(entry.source);
         if (!row?.handlers.includes(entry.handler)) return [];
+        if (registration.category === 'monitor-control') {
+          const match =
+            row.id === registration.sourceRef && entry.handler === registration.handler
+              ? 'semantic-action'
+              : 'supporting-event';
+          return [{ ...entry, match }];
+        }
         const isSemanticMatch =
           entry.name === registration.label ||
           (registration.category === 'feature' &&
@@ -160,6 +167,8 @@ try {
           witnesses.filter(({ match }) => match === 'semantic-action').map(({ source }) => source),
         ),
       ];
+      if (registration.category === 'monitor-control')
+        assert(planned.sourceRefs.includes(registration.sourceRef), 'Missing trusted Monitor handler witness');
       run.observations.push({
         id,
         status: 'passed',
@@ -199,6 +208,83 @@ try {
   const title = `0A Control Matrix ${randomUUID().slice(0, 8)}`;
   await newProject(page, title);
   await remember('empty-editor');
+
+  const monitor = page.locator('.monitor-panel');
+  const stage = monitor.locator('[data-monitor-stage]');
+  const scale = monitor.getByRole('button', { name: /^Preview scale \(/u });
+  const drawer = monitor.locator('#monitor-zoom-drawer');
+  const openScale = async () => {
+    if (!(await drawer.isVisible())) await scale.click();
+  };
+  const monitorCheck = (target, input, expected, perform) =>
+    verify({ action: `monitor-control/${target}`, state: 'empty-editor', input, expected }, perform);
+  await monitorCheck('scale', 'pointer', { opened: true }, async () => {
+    await scale.click();
+    await remember('monitor-scale-drawer');
+    return { opened: await drawer.isVisible() };
+  });
+  await monitorCheck('close-scale', 'pointer', { closed: true }, async () => {
+    await openScale();
+    await drawer.getByRole('button', { name: 'Close scale options', exact: true }).click();
+    return { closed: !(await drawer.isVisible()) };
+  });
+  await monitorCheck('zoom-preset', 'pointer', { zoom: '1', closed: true }, async () => {
+    await openScale();
+    await drawer.getByRole('button', { name: 'Zoom 100%', exact: true }).click();
+    await expect(stage).toHaveAttribute('data-monitor-zoom', '1');
+    return { zoom: await stage.getAttribute('data-monitor-zoom'), closed: !(await drawer.isVisible()) };
+  });
+  await monitorCheck('zoom-percent', 'keyboard', { zoom: '1.75' }, async () => {
+    await openScale();
+    const input = drawer.getByRole('textbox', { name: 'Zoom percent', exact: true });
+    await input.fill('175');
+    await input.press('Enter');
+    await expect(stage).toHaveAttribute('data-monitor-zoom', '1.75');
+    return { zoom: await stage.getAttribute('data-monitor-zoom') };
+  });
+  await monitorCheck('zoom-fit', 'pointer', { fitSelected: 'true' }, async () => {
+    await openScale();
+    const fit = drawer.getByRole('button', { name: 'Zoom Fit', exact: true });
+    await fit.click();
+    await openScale();
+    return { fitSelected: await fit.getAttribute('aria-pressed') };
+  });
+  await monitorCheck('fullscreen', 'pointer', { entered: true, exited: true }, async () => {
+    await openScale();
+    const fullscreen = () => monitor.evaluate((node) => document.fullscreenElement === node);
+    await drawer.getByRole('button', { name: 'Fullscreen preview', exact: true }).click();
+    await expect.poll(fullscreen).toBe(true);
+    const entered = await fullscreen();
+    await openScale();
+    await drawer.getByRole('button', { name: 'Fullscreen preview', exact: true }).click();
+    await expect.poll(fullscreen).toBe(false);
+    return { entered, exited: !(await fullscreen()) };
+  });
+  await monitorCheck('proxy', 'pointer', { enabled: true, restored: true }, async () => {
+    const proxy = monitor.getByRole('checkbox', { name: 'Use proxy playback', exact: true });
+    await expect(proxy).not.toBeChecked();
+    await proxy.click();
+    const enabled = await proxy.isChecked();
+    await proxy.click();
+    return { enabled, restored: !(await proxy.isChecked()) };
+  });
+  await monitorCheck('quality', 'keyboard', { selected: 'quarter', restored: 'auto' }, async () => {
+    const quality = monitor.getByRole('combobox', { name: 'Preview quality', exact: true });
+    await quality.press('End');
+    await expect(quality).toHaveValue('quarter');
+    const selected = await quality.inputValue();
+    await quality.press('Home');
+    return { selected, restored: await quality.inputValue() };
+  });
+  await monitorCheck('format', 'pointer', { opened: true, closed: true }, async () => {
+    await monitor.getByRole('button', { name: /^Canvas format:/u }).click();
+    const format = page.locator('#canvas-format-popover');
+    await expect(format).toBeVisible();
+    await remember('monitor-format-popover');
+    const opened = await format.isVisible();
+    await format.getByRole('button', { name: 'Close format options', exact: true }).click();
+    return { opened, closed: !(await format.isVisible()) };
+  });
 
   for (const { id, target } of byCategory('menu-group')) {
     for (const input of ['pointer', 'keyboard']) {

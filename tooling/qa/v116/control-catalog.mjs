@@ -32,6 +32,33 @@ function projectControls() {
   });
 }
 
+function monitorControls() {
+  const file = 'apps/editor-web/src/monitor/MonitorTransport.tsx';
+  const sources = inspectSource(file, readFileSync(join(root, file), 'utf8'));
+  return [
+    ['scale', 'Preview scale ({value})', 'onClick'],
+    ['close-scale', 'Close scale options', 'onClick'],
+    ['zoom-fit', 'Zoom Fit', 'onClick'],
+    ['zoom-preset', 'Zoom {value}', 'onClick'],
+    ['zoom-percent', 'Zoom percent', 'onKeyDown'],
+    ['fullscreen', 'Fullscreen preview', 'onClick'],
+    ['proxy', 'Use proxy playback', 'onChange'],
+    ['quality', 'Preview quality', 'onChange'],
+    ['format', 'Canvas format: {value}', 'onClick'],
+  ].map(([target, label, handler]) => {
+    const matches = sources.filter(
+      (row) =>
+        row.kind === 'jsx' &&
+        row.handlers.includes(handler) &&
+        row.names['aria-label']?.some(
+          (name) => (name.kind === 'exact' ? name.text : name.parts?.join('{value}')) === label,
+        ),
+    );
+    assert.equal(matches.length, 1, `Monitor action source: ${label}`);
+    return item('monitor-control', target, label, { sourceRef: matches[0].id, handler });
+  });
+}
+
 function item(category, target, label, details = {}) {
   return { id: `${category}/${target}`, category, target, label, ...details };
 }
@@ -98,6 +125,7 @@ export async function collectCatalog({ origin, stage }) {
   assert(editor.features.every((feature) => feature.route));
   const rows = [
     ...projectControls(),
+    ...monitorControls(),
     ...editor.menu.flatMap(({ id, label, items }) => [
       item('menu-group', id, label),
       ...items.map((entry) =>
