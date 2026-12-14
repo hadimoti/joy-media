@@ -3692,6 +3692,7 @@ function EditorWorkspace({
   const partnerDecoderRef = useRef<HtmlMediaDecoder | null>(null);
   const partnerCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
+  const [previewAudioGraphReady, setPreviewAudioGraphReady] = useState(false);
   const previewMixBusRef = useRef<GainNode | null>(null);
   const previewOutputRef = useRef<GainNode | null>(null);
   const previewMasterLimiterRef = useRef<PreviewMasterLimiter | null>(null);
@@ -3727,11 +3728,13 @@ function EditorWorkspace({
     const video = videoRef.current;
     const replacementAudio = replacementAudioRef.current;
     if (!video || !replacementAudio) return;
-    if (audioContextRef.current === null) {
-      audioContextRef.current = new AudioContext();
+    let audioContext = audioContextRef.current;
+    const initialize = audioContext === null;
+    if (audioContext === null) {
+      audioContext = new AudioContext();
+      audioContextRef.current = audioContext;
       recordPreviewResourceCreated('audio-context', `${previewResourcePrefixRef.current}:audio`);
     }
-    const audioContext = audioContextRef.current;
     if (previewOutputRef.current === null) {
       const meter = audioContext.createAnalyser();
       meter.fftSize = 2048;
@@ -3770,6 +3773,7 @@ function EditorWorkspace({
         .connect(replacementPanNodeRef.current);
       connectPreviewMixSource(replacementPanNodeRef.current, mixBus);
     }
+    if (initialize) setPreviewAudioGraphReady(true);
   }, []);
   const disposePreviewAudioGraph = useCallback(() => {
     audioLaneMonitorRef.current?.dispose();
@@ -3817,6 +3821,13 @@ function EditorWorkspace({
     };
   }, [disposePreviewAudioGraph]);
 
+  useEffect(() => {
+    // Native audio-device setup can block. Start it in its own task after the
+    // workspace commit; playback can still initialize the same graph on demand.
+    const warmup = window.setTimeout(ensurePreviewAudioGraph, 0);
+    return () => window.clearTimeout(warmup);
+  }, [ensurePreviewAudioGraph]);
+
   const masterLimiter = (audioState.buses.find((bus) => bus.id === 'master') ?? audioState.buses[0])
     ?.masterLimiter;
   const limiterEnabled = masterLimiter?.enabled === true;
@@ -3827,19 +3838,14 @@ function EditorWorkspace({
       ? { enabled: true, ceiling: limiterCeiling ?? NaN, releaseUs: limiterReleaseUs ?? NaN }
       : undefined;
     previewLimiterSettingRef.current = setting;
-    ensurePreviewAudioGraph();
     const limiter = previewMasterLimiterRef.current;
-    if (limiter === null) {
-      if (limiterEnabled) setPreviewLimiterStatus('error');
-      return;
-    }
+    if (limiter === null) return;
     limiter.set(setting);
     return () => limiter.cancel();
-  }, [projectId, limiterEnabled, limiterCeiling, limiterReleaseUs, ensurePreviewAudioGraph]);
+  }, [projectId, limiterEnabled, limiterCeiling, limiterReleaseUs]);
 
   // Sync live preview mixer to audioState (mute/solo/gain/pan) — P14.1
   useEffect(() => {
-    ensurePreviewAudioGraph();
     const gainNode = previewGainNodeRef.current;
     const panNode = previewPanNodeRef.current;
     const replacementGainNode = replacementGainNodeRef.current;
@@ -3854,7 +3860,7 @@ function EditorWorkspace({
       replacementGainNode.gain.value = masterBus.mute ? 0 : masterBus.gain;
       replacementPanNode.pan.value = masterBus.pan;
     }
-  }, [audioState, ensurePreviewAudioGraph]);
+  }, [audioState, previewAudioGraphReady]);
 
   if (sessionRef.current === null) {
     const entry = getCatalogProject(storage, projectId);
@@ -4317,7 +4323,6 @@ function EditorWorkspace({
       activeVideoClip: RootTimelineVideoClip | undefined,
       mix: Pick<AudioState, 'clips' | 'buses'>,
     ) => {
-      ensurePreviewAudioGraph();
       const videoGain = previewGainNodeRef.current;
       const videoPan = previewPanNodeRef.current;
       const replacementGain = replacementGainNodeRef.current;
@@ -4348,7 +4353,7 @@ function EditorWorkspace({
       videoPan.pan.value = pan;
       replacementPan.pan.value = pan;
     },
-    [ensurePreviewAudioGraph, session],
+    [session],
   );
   // Sync's async continuation reads the latest mixer and samples automation at
   // its exact requested time before native playback starts.
@@ -4398,6 +4403,7 @@ function EditorWorkspace({
     }
   }, [
     applyPreviewAudioMix,
+    previewAudioGraphReady,
     previewAudioState,
     session,
     state.playheadUs,
@@ -4840,7 +4846,6 @@ function EditorWorkspace({
     [loadProjectAssetBlob],
   );
   useEffect(() => {
-    ensurePreviewAudioGraph();
     const context = audioContextRef.current;
     const output = previewMixBusRef.current;
     const monitor = audioLaneMonitorRef.current;
@@ -4858,7 +4863,7 @@ function EditorWorkspace({
       decode: decodeAudioLane,
     });
   }, [
-    ensurePreviewAudioGraph,
+    previewAudioGraphReady,
     decodeAudioLane,
     mediaReadyRevision,
     previewAudioState,

@@ -138,11 +138,13 @@ export function useMonitorView(
       const next = { width: element.clientWidth, height: element.clientHeight };
       setViewportSize((current) => (sameSize(current, next) ? current : next));
     };
-    measure();
     if (typeof ResizeObserver === 'undefined') {
+      measure();
       window.addEventListener('resize', measure);
       return () => window.removeEventListener('resize', measure);
     }
+    // Let the browser finish the Dockview commit before reading its size.
+    // ResizeObserver delivers the initial box as well as future changes.
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
