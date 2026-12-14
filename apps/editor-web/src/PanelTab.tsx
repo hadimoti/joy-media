@@ -128,8 +128,11 @@ export function PanelTab({ api }: IDockviewPanelHeaderProps) {
       const availableWidth = availableHeaderTabWidth(header);
       setNamesItsTab((alreadyLabelled) => stripHasRoomForLabels(availableWidth, alreadyLabelled));
     };
-    measure();
-    if (typeof ResizeObserver === 'undefined') return;
+    if (typeof ResizeObserver === 'undefined') {
+      measure();
+      return;
+    }
+    // Let the first observation measure all tabs after the header is laid out.
     const observer = new ResizeObserver(measure);
     observer.observe(header);
     header

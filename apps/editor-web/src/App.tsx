@@ -17,10 +17,10 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { DockviewReact } from 'dockview';
 import type { DockviewApi, DockviewReadyEvent, IDockviewPanelProps } from 'dockview';
 import { PanelTab } from './PanelTab.js';
 import { PanelHeaderActions } from './PanelHeaderMenu.js';
+import { WorkspaceDock } from './WorkspaceDock.js';
 import {
   EditorPanelContext,
   currentMissingMediaReviewRequested,
@@ -3352,8 +3352,9 @@ function EditorWorkspace({
   audioStateRef.current = audioState;
   const [audioHydrated, setAudioHydrated] = useState(false);
   const processesMenu = usePopup(POPUP_IDS.recentProcesses);
+  const [initialUiPreferences] = useState(() => loadEditorUiPreferences(storage));
   const [processFilter, setProcessFilter] = useState<EditorUiPreferencesV2['processFilter']>(
-    () => loadEditorUiPreferences(storage).processFilter,
+    initialUiPreferences.processFilter,
   );
   const projectPackageInputRef = useRef<HTMLInputElement | null>(null);
   const formatMenu = usePopup(POPUP_IDS.canvasFormat);
@@ -3485,7 +3486,7 @@ function EditorWorkspace({
   }, [shellDirection]);
   // The timeline snapping switch is a per-profile view preference (see ui-preferences.ts).
   const [snapping, setSnapping] = useState(
-    () => loadEditorUiPreferences(storage).timelineSnapping !== false,
+    initialUiPreferences.timelineSnapping !== false,
   );
   const snappingRef = useRef(snapping);
   snappingRef.current = snapping;
@@ -3498,13 +3499,11 @@ function EditorWorkspace({
     if (dockFocusDialogOpen) workbenchFocusRequest.current += 1;
   }, [dockFocusDialogOpen]);
   usePopupsClosedWhile(dockFocusDialogOpen);
-  const [viewMode, setViewMode] = useState<EditorViewMode>(
-    () => loadEditorUiPreferences(storage).viewMode,
-  );
+  const [viewMode, setViewMode] = useState<EditorViewMode>(initialUiPreferences.viewMode);
   const viewModeRef = useRef(viewMode);
   viewModeRef.current = viewMode;
   const [workspacePreset, setWorkspacePreset] = useState<WorkspacePresetId>(
-    () => loadEditorUiPreferences(storage).workspacePreset,
+    initialUiPreferences.workspacePreset,
   );
   const workspacePresetRef = useRef(workspacePreset);
   workspacePresetRef.current = workspacePreset;
@@ -15008,11 +15007,10 @@ function EditorWorkspace({
             }}
           >
             <Scene3DWorkspaceProvider>
-              <DockviewReact
-                className="workspace"
-                components={dockviewComponents}
-                defaultTabComponent={PanelTab}
-                rightHeaderActionsComponent={PanelHeaderActions}
+              <WorkspaceDock
+                panel={dockviewComponents['editor-panel']}
+                tab={PanelTab}
+                actions={PanelHeaderActions}
                 onReady={onReady}
               />
             </Scene3DWorkspaceProvider>

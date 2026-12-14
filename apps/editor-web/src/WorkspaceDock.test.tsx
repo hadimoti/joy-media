@@ -1,0 +1,81 @@
+// @vitest-environment jsdom
+import { act, createContext, useContext, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import type { DockviewApi, DockviewReadyEvent, IDockviewPanelProps } from 'dockview';
+import { expect, it, vi } from 'vitest';
+import { WorkspaceDock } from './WorkspaceDock.js';
+
+const project = createContext('');
+function Panel({ api }: IDockviewPanelProps) {
+  const title = useContext(project);
+  const [clicks, setClicks] = useState(0);
+  return (
+    <button onClick={() => setClicks((count) => count + 1)}>
+      {title} {api.id} {clicks}
+    </button>
+  );
+}
+const Tab = () => <span>Tab</span>;
+const Actions = () => <span>Actions</span>;
+
+it('reuses empty hosts while project state and deferred panel lifetimes remain isolated', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const element = document.createElement('main');
+  document.body.append(element);
+  const root = createRoot(element);
+  let dock: DockviewApi | undefined;
+  const onReady = ({ api }: DockviewReadyEvent) => {
+    dock = api;
+    api.addPanel({ id: 'editor', component: 'editor-panel' });
+    api.addPanel({
+      id: 'flow',
+      component: 'editor-panel',
+      inactive: true,
+      position: { referencePanel: 'editor', direction: 'within' },
+    });
+  };
+  const render = (title: string) =>
+    act(async () => {
+      root.render(
+        <project.Provider value={title}>
+          <WorkspaceDock panel={Panel} tab={Tab} actions={Actions} onReady={onReady} />
+        </project.Provider>,
+      );
+    });
+  try {
+    await render('First');
+    expect(element.textContent).toContain('First editor 0');
+    expect(element.textContent).not.toContain('First flow');
+    await act(async () => dock?.getPanel('flow')?.api.setActive());
+    const firstButton = element.querySelector('button')!;
+    expect(firstButton.textContent).toBe('First flow 0');
+    await act(async () => firstButton.click());
+    expect(firstButton.textContent).toBe('First flow 1');
+    const previous = [...element.querySelectorAll('.dv-react-part')];
+    await act(async () => root.render(null));
+    expect(previous.every((host) => !host.hasChildNodes() && !host.isConnected)).toBe(true);
+
+    await render('Second');
+    expect(element.textContent).toContain('Second editor 0');
+    const current = [...element.querySelectorAll('.dv-react-part')];
+    expect(current.some((host) => previous.includes(host))).toBe(true);
+    await act(async () => dock?.getPanel('flow')?.api.setActive());
+    const secondButton = element.querySelector('button')!;
+    expect(secondButton.textContent).toBe('Second flow 0');
+    await act(async () => secondButton.click());
+    expect(secondButton.textContent).toBe('Second flow 1');
+    expect(element.textContent).not.toContain('First');
+  } finally {
+    await act(async () => root.unmount());
+    element.remove();
+    vi.unstubAllGlobals();
+  }
+});

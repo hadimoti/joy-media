@@ -223,7 +223,7 @@ describe('the name on a dock tab (T-D09 review)', () => {
   };
 
   /** Mirror Dockview 4.13.1: the content-sized scrollable is inside a fixed-width header. */
-  async function renderTab(headerWidthPx: number): Promise<HTMLDivElement> {
+  async function renderTab(headerWidthPx: number, deliverInitial = true): Promise<HTMLDivElement> {
     header = document.createElement('div');
     header.className = 'dv-tabs-and-actions-container';
     setClientWidth(header, headerWidthPx);
@@ -257,6 +257,7 @@ describe('the name on a dock tab (T-D09 review)', () => {
     await act(async () => {
       root?.render(<PanelTab {...props} />);
     });
+    if (deliverInitial) await act(async () => StubResizeObserver.notify());
     return host;
   }
 
@@ -299,10 +300,12 @@ describe('the name on a dock tab (T-D09 review)', () => {
   });
 
   it('measures available header space, not the content-sized scrollable child', async () => {
-    const host = await renderTab(LABELLED_TAB_STRIP_WIDTH + 80);
+    const host = await renderTab(LABELLED_TAB_STRIP_WIDTH + 80, false);
     const tab = tabOf(host);
 
     expect(tab, 'the tab must be rendered').toBeTruthy();
+    expect(tab?.hasAttribute('data-labelled')).toBe(false);
+    await act(async () => StubResizeObserver.notify());
     expect(tab?.getAttribute('data-labelled'), 'the wide tab is labelled').toBe('true');
     expect(StubResizeObserver.observed).toContain(header);
     expect(StubResizeObserver.observed).not.toContain(header?.querySelector('.dv-tabs-container'));

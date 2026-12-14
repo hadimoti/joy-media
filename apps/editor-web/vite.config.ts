@@ -31,7 +31,10 @@ function editorChunk(id: string): string | undefined {
   if (moduleId.includes('/node_modules/react') || moduleId.includes('/node_modules/scheduler/')) {
     return 'react';
   }
-  if (moduleId.includes('/node_modules/dockview/')) return 'dockview';
+  if (
+    moduleId.includes('/node_modules/dockview/') ||
+    moduleId.endsWith('/apps/editor-web/src/WorkspaceDock.tsx')
+  ) return 'dockview';
   if (
     moduleId.includes('/node_modules/pixi.js/') ||
     moduleId.includes('/node_modules/earcut/') ||
