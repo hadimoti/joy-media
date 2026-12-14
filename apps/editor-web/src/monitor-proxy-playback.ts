@@ -3,6 +3,7 @@ import { requestFolderProxy } from './folder-proxy-client.js';
 import type { ProjectMediaResolver } from './project-media-resolver.js';
 import type { AssetRecordV1 } from '@joy-media/project-schema';
 import { openSavedFolderExportOriginal } from './saved-folder-export-original.js';
+import { namesShippedSample } from './shipped-samples.js';
 
 type Fork = ProjectMediaResolver;
 type Lease = { dispose(): void };
@@ -34,7 +35,19 @@ export async function openMonitorOriginal(
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
-  if (!original) throw new Error('The saved original is unavailable.');
+  if (!original) {
+    // The host can explicitly report no folder binding. Only a record matching
+    // the packaged sample manifest can use ordinary preview resolution here.
+    const sample = namesShippedSample(asset);
+    if (
+      sample !== undefined &&
+      asset.id === assetId &&
+      asset.bytes === sample.bytes &&
+      asset.originalIdentity === undefined
+    )
+      return undefined;
+    throw new Error('The saved original is unavailable.');
+  }
   try {
     await original.assertLive();
     return { check: () => original.assertLive(), dispose: () => original.release() };

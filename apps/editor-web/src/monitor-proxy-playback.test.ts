@@ -7,6 +7,7 @@ import {
 import type { ProjectMediaResolver } from './project-media-resolver.js';
 import type { AssetRecordV1 } from '@joy-media/project-schema';
 import { SavedOriginalTransientError } from './saved-folder-export-original.js';
+import { SHIPPED_SAMPLES } from './shipped-samples.js';
 
 const request = vi.hoisted(() => vi.fn());
 const openOriginal = vi.hoisted(() => vi.fn());
@@ -152,6 +153,34 @@ it('retains a verified direct-original lease and fails closed on unavailable liv
   );
   openOriginal.mockResolvedValueOnce(undefined);
   await expect(openMonitorOriginal('p', 'r', 'a', asset)).rejects.toThrow(/unavailable/i);
+});
+
+it('allows preview resolution for an unbound sample named by the packaged manifest', async () => {
+  const { bytes, sha256 } = SHIPPED_SAMPLES.get('asset-intro')!;
+  const sample: AssetRecordV1 = {
+    id: 'asset-intro',
+    kind: 'video',
+    displayName: 'Intro',
+    bytes,
+    sha256,
+  };
+  openOriginal.mockResolvedValue(undefined);
+  await expect(openMonitorOriginal('p', 'r', sample.id, sample)).resolves.toBeUndefined();
+  const nonReferenceRecords: AssetRecordV1[] = [
+    { ...sample, id: 'folder-import-d4f20d79bf39c6d44cf004a7e7061765' },
+    { ...sample, sha256: 'a'.repeat(64) },
+    { ...sample, bytes: bytes - 1 },
+    { ...sample, originalIdentity: { state: 'unresolved-import' } },
+  ];
+  for (const asset of nonReferenceRecords)
+    await expect(openMonitorOriginal('p', 'r', asset.id, asset)).rejects.toThrow(/unavailable/i);
+  await expect(openMonitorOriginal('p', 'r', 'another-asset', sample)).rejects.toThrow(
+    /unavailable/i,
+  );
+  openOriginal.mockRejectedValueOnce(new SavedOriginalTransientError());
+  await expect(openMonitorOriginal('p', 'r', sample.id, sample)).rejects.toBeInstanceOf(
+    SavedOriginalTransientError,
+  );
 });
 
 it('times out a hung native open and releases a late successful handle', async () => {
