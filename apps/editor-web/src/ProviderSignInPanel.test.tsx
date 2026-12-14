@@ -18,7 +18,8 @@ const RISK_NOTICE =
 
 describe('ProviderSignInPanel', () => {
   const global = globalThis as { window?: unknown };
-  const originalWindow = global.window;
+  const originalWindow = window;
+  const originalDesktopBridge = originalWindow.joyDesktop;
   let root: Root | undefined;
   let container: HTMLDivElement;
 
@@ -31,11 +32,13 @@ describe('ProviderSignInPanel', () => {
     if (root !== undefined) act(() => root?.unmount());
     root = undefined;
     container.remove();
+    if (originalDesktopBridge === undefined) delete originalWindow.joyDesktop;
+    else originalWindow.joyDesktop = originalDesktopBridge;
     global.window = originalWindow;
     vi.restoreAllMocks();
   });
 
-  function installDesktopBridge() {
+  function installDesktopBridge(host?: Window) {
     const invoke = vi
       .fn()
       .mockImplementation(async (channel: string, request?: { provider?: string }) => {
@@ -57,12 +60,11 @@ describe('ProviderSignInPanel', () => {
         }
         return undefined;
       });
-    global.window = {
-      joyDesktop: {
-        channels: ['desktop.provider-profile.sign-in', 'desktop.provider-profile.save'],
-        invoke,
-      },
+    const joyDesktop = {
+      channels: ['desktop.provider-profile.sign-in', 'desktop.provider-profile.save'],
+      invoke,
     };
+    global.window = host === undefined ? { joyDesktop } : Object.assign(host, { joyDesktop });
     return invoke;
   }
 
@@ -801,8 +803,7 @@ describe('ProviderSignInPanel', () => {
     } as unknown as JoyAgentEngineClient;
 
     // 1. Desktop host inside JoyAgentSettingsDialog
-    global.window = originalWindow;
-    installDesktopBridge();
+    installDesktopBridge(originalWindow);
     root = createRoot(container);
     await act(async () => {
       root?.render(
