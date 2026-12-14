@@ -36,6 +36,115 @@ function controlledWriter(fence = 1): {
 }
 
 describe('EditorSession', () => {
+  it('replays a mixed no-op trim and real edit at the same durable revision', () => {
+    const storage = memoryStorage();
+    const initial = buildReferenceSpikeProject();
+    const track = initial.compositions.root!.tracks[0]!;
+    const clip = track.clips.find(({ id }) => id === 'product')!;
+    if (clip.kind !== 'video') throw new Error('Expected the product video fixture');
+    const visual = {
+      ...INITIAL_EDITOR_PROJECT,
+      assets: {
+        ...INITIAL_EDITOR_PROJECT.assets,
+        [clip.assetId]: {
+          id: clip.assetId,
+          kind: 'video' as const,
+          displayName: 'Product',
+          descriptor: { mimeType: 'video/mp4', durationUs: clip.durationUs },
+        },
+      },
+    };
+    const session = new EditorSession(storage, initial, visual);
+    const before = session.projectRevisionId;
+    const beforeLog = storage.getItem(TIMELINE_PROJECT_LOG_KEY);
+    const noop = {
+      type: 'timeline.trimClipEnd' as const,
+      payload: {
+        compositionId: 'root',
+        trackId: track.id,
+        clipId: clip.id,
+        newEndUs: clip.startUs + clip.durationUs,
+      },
+    };
+    session.dispatchTimeline({ label: 'No trim change', commands: [noop] });
+    expect(session.projectRevisionId).toBe(before);
+    expect(storage.getItem(TIMELINE_PROJECT_LOG_KEY)).toBe(beforeLog);
+    session.dispatchTimeline({
+      label: 'Trim and lock',
+      commands: [
+        noop,
+        {
+          type: 'timeline.setTrackLocked',
+          payload: { compositionId: 'root', trackId: 'track-1', locked: true },
+        },
+      ],
+    });
+    const after = session.timelineProject;
+    const revision = session.projectRevisionId;
+    expect(revision).not.toBe(before);
+    const reopened = new EditorSession(storage, initial, visual);
+    expect(reopened.projectRevisionId).toBe(revision);
+    expect(reopened.timelineProject).toStrictEqual(after);
+    session.undo();
+    expect(session.timelineProject).toStrictEqual(initial);
+    session.redo();
+    expect(session.timelineProject).toStrictEqual(after);
+    expect(new EditorSession(storage, initial, visual).projectRevisionId).toBe(
+      session.projectRevisionId,
+    );
+  });
+
+  it('does not use a proposed companion document to enlarge a known source at trim time', () => {
+    const storage = memoryStorage();
+    const initial = buildReferenceSpikeProject();
+    const track = initial.compositions.root!.tracks[1]!;
+    const clip = track.clips.at(-1)!;
+    if (clip.kind !== 'video') throw new Error('Expected a video fixture');
+    const asset = {
+      id: clip.assetId,
+      kind: 'video' as const,
+      displayName: 'B-roll',
+      descriptor: { mimeType: 'video/mp4', durationUs: clip.durationUs },
+    };
+    const visual = {
+      ...INITIAL_EDITOR_PROJECT,
+      assets: { ...INITIAL_EDITOR_PROJECT.assets, [asset.id]: asset },
+    };
+    const session = new EditorSession(storage, initial, visual);
+    const revision = session.projectRevisionId;
+    expect(() =>
+      session.dispatchCompound('Trim and replace', {
+        document: {
+          ...visual,
+          assets: {
+            ...visual.assets,
+            [asset.id]: {
+              ...asset,
+              descriptor: { ...asset.descriptor, durationUs: clip.durationUs + 1_000_000 },
+            },
+          },
+        },
+        timeline: {
+          label: 'Extend source',
+          commands: [
+            {
+              type: 'timeline.trimClipEnd',
+              payload: {
+                compositionId: 'root',
+                trackId: track.id,
+                clipId: clip.id,
+                newEndUs: clip.startUs + clip.durationUs + 1_000_000,
+              },
+            },
+          ],
+        },
+      }),
+    ).toThrow(expect.objectContaining({ code: 'COMMAND_VALIDATION_SOURCE_BOUNDARY' }));
+    expect(session.projectRevisionId).toBe(revision);
+    expect(session.timelineProject).toStrictEqual(initial);
+    expect(session.visualProject.assets[asset.id]).toStrictEqual(asset);
+  });
+
   it('rejects a stale compound visual precondition before any participant writes', () => {
     const values = new Map<string, string>();
     const setItem = vi.fn((key: string, value: string) => {
