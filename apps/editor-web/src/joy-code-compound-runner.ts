@@ -1,5 +1,5 @@
 import type { EditorSession } from './editor-session.js';
-import { applyTransaction } from '@joy-media/commands';
+import { applyTransaction, CommandError, findSavedMediaOverrun } from '@joy-media/commands';
 import { canonicalJson } from '@joy-media/workflow-engine';
 import { assertModelApplyPolicy } from './agent-policy-settings.js';
 import { ExecutionReceiptConflictError } from './agent-idempotency-store.js';
@@ -267,7 +267,18 @@ export class JoyCodeCompoundRunner {
     const expectedTimeline =
       draft.timeline === undefined
         ? undefined
-        : applyTransaction(timelineBefore, draft.timeline).project;
+        : applyTransaction(timelineBefore, draft.timeline, documentBefore.assets).project;
+    if (
+      document !== undefined &&
+      findSavedMediaOverrun(
+        { timeline: timelineBefore, assets: documentBefore.assets },
+        { timeline: expectedTimeline ?? timelineBefore, assets: document.assets },
+      ) !== undefined
+    )
+      throw new CommandError(
+        'COMMAND_VALIDATION_SOURCE_BOUNDARY',
+        'The approved media edit would exceed its known source duration.',
+      );
     const bundle = deepFreeze(
       JSON.parse(
         canonicalJson({

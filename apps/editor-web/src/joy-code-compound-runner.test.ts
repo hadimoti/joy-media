@@ -96,6 +96,61 @@ function attemptMutation(callback: () => void): void {
 }
 
 describe('Joy Code compound runner', () => {
+  it('refuses to stage an approved native trim beyond a known source and leaves local state untouched', () => {
+    const durable = storage();
+    const initial = buildReferenceSpikeProject();
+    const clip = initial.compositions.root!.tracks[1]!.clips.at(-1)!;
+    if (clip.kind !== 'video') throw new Error('Expected the synthetic video clip');
+    const session = new EditorSession(durable, initial, {
+      ...INITIAL_EDITOR_PROJECT,
+      assets: {
+        ...INITIAL_EDITOR_PROJECT.assets,
+        [clip.assetId]: {
+          id: clip.assetId,
+          kind: 'video',
+          displayName: 'Known synthetic B-roll',
+          descriptor: { mimeType: 'video/mp4', durationUs: clip.durationUs },
+        },
+      },
+    });
+    const baseRevision = session.projectRevisionId;
+    const draft = compileJoyCodeCompoundDraft({
+      planId: 'native-trim-overrun',
+      baseRevision,
+      timeline: session.timelineProject,
+      visualProject: session.visualProject,
+      registeredAssetIds: [],
+      operations: [
+        {
+          id: 'trim',
+          kind: 'timeline.trimClip',
+          dependsOn: [],
+          compositionId: 'root',
+          trackId: 'track-1',
+          clipId: clip.id,
+          newStartUs: clip.startUs,
+          newEndUs: clip.startUs + clip.durationUs + 1_000_000,
+        },
+      ],
+    });
+    if (!draft.ok) throw new Error(draft.error.code);
+    const authority = authorityFor(session);
+    const prepared = prepareApproved(draft, authority);
+    const before = new Map(durable.values);
+    expect(() =>
+      new JoyCodeCompoundRunner().stage(
+        session,
+        prepared.store,
+        prepared.approval,
+        authority,
+        'native-opaque-r1',
+      ),
+    ).toThrow(expect.objectContaining({ code: 'COMMAND_VALIDATION_SOURCE_BOUNDARY' }));
+    expect(durable.values).toEqual(before);
+    expect(session.projectRevisionId).toBe(baseRevision);
+    expect(session.timelineProject).toEqual(initial);
+  });
+
   it('stages the exact approved full bundle without Browser writes and keeps Browser/native bases distinct', () => {
     const durable = storage({ [DUAL_LENS_FLAG_KEY]: 'on' });
     const session = new EditorSession(

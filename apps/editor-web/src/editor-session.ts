@@ -1,5 +1,7 @@
 import {
   applyTransaction,
+  CommandError,
+  findSavedMediaOverrun,
   applyGraphTransaction,
   revertGraphTransaction,
   applyArtifactTransaction,
@@ -873,12 +875,27 @@ export class EditorSession {
       parts.artifacts === undefined
         ? undefined
         : applyArtifactTransaction(this.#artifactDocument.store, parts.artifacts);
+    const timelineBefore = this.#timeline.project;
+    const assetsBefore = this.#visualObjects.present.assets;
+    // Pure: throws on an invalid command without touching the live project.
+    const timelineAfter = parts.timeline === undefined
+      ? timelineBefore
+      : applyTransaction(timelineBefore, parts.timeline, assetsBefore).project;
+    if (
+      parts.document !== undefined &&
+      findSavedMediaOverrun(
+        { timeline: timelineBefore, assets: assetsBefore },
+        { timeline: timelineAfter, assets: parts.document.assets },
+      ) !== undefined
+    )
+      throw new CommandError(
+        'COMMAND_VALIDATION_SOURCE_BOUNDARY',
+        'The media edit would exceed its known source duration.',
+      );
     if (parts.timeline !== undefined) {
-      const before = this.#timeline.project;
+      const before = timelineBefore;
       const transaction = parts.timeline;
-      const assets = this.#visualObjects.present.assets;
-      // Pure: throws on an invalid command without touching the live project.
-      if (applyTransaction(before, transaction, assets).project !== before) {
+      if (timelineAfter !== before) {
         persistencePlans.push({
           storageKey: TIMELINE_PROJECT_LOG_KEY,
           projectId: before.id,

@@ -145,6 +145,59 @@ describe('EditorSession', () => {
     expect(session.visualProject.assets[asset.id]).toStrictEqual(asset);
   });
 
+  it('refuses a mixed trim and companion source shrink before writing either participant', () => {
+    const durable = memoryStorage();
+    const initial = buildReferenceSpikeProject();
+    const track = initial.compositions.root!.tracks[1]!;
+    const clip = track.clips.at(-1)!;
+    if (clip.kind !== 'video') throw new Error('Expected the synthetic video fixture');
+    const asset = {
+      id: clip.assetId,
+      kind: 'video' as const,
+      displayName: 'B-roll',
+      descriptor: { mimeType: 'video/mp4', durationUs: clip.durationUs },
+    };
+    const visual = {
+      ...INITIAL_EDITOR_PROJECT,
+      assets: { ...INITIAL_EDITOR_PROJECT.assets, [asset.id]: asset },
+    };
+    const session = new EditorSession(durable, initial, visual);
+    const revision = session.projectRevisionId;
+    const beforeTimeline = durable.getItem(TIMELINE_PROJECT_LOG_KEY);
+    const beforeVisual = durable.getItem(VISUAL_OBJECT_PROJECT_LOG_KEY);
+    expect(() =>
+      session.dispatchCompound('Trim and shrink', {
+        document: {
+          ...visual,
+          assets: {
+            ...visual.assets,
+            [asset.id]: {
+              ...asset,
+              descriptor: { ...asset.descriptor, durationUs: clip.durationUs - 2_000_000 },
+            },
+          },
+        },
+        timeline: {
+          label: 'Shorten the clip',
+          commands: [
+            {
+              type: 'timeline.trimClipEnd',
+              payload: {
+                compositionId: 'root',
+                trackId: track.id,
+                clipId: clip.id,
+                newEndUs: clip.startUs + clip.durationUs - 1_000_000,
+              },
+            },
+          ],
+        },
+      }),
+    ).toThrow(expect.objectContaining({ code: 'COMMAND_VALIDATION_SOURCE_BOUNDARY' }));
+    expect(session.projectRevisionId).toBe(revision);
+    expect(durable.getItem(TIMELINE_PROJECT_LOG_KEY)).toBe(beforeTimeline);
+    expect(durable.getItem(VISUAL_OBJECT_PROJECT_LOG_KEY)).toBe(beforeVisual);
+  });
+
   it('rejects a stale compound visual precondition before any participant writes', () => {
     const values = new Map<string, string>();
     const setItem = vi.fn((key: string, value: string) => {

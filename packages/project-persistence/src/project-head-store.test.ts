@@ -9,8 +9,9 @@ import type {
   LookInstancesDocument,
   WorkflowGraphV2,
 } from '@joy-media/project-schema';
-import { createLegacyAnimationFixture, emptySpikeProject } from '@joy-media/test-fixtures';
+import { createLegacyAnimationFixture, emptySpikeProject, makeVideoClip, withClips } from '@joy-media/test-fixtures';
 import type { ProjectDocumentBundle } from './project-package.js';
+import { executeSqliteProjectCommand, undoSqliteProjectCommand, redoSqliteProjectCommand } from './command-head-writer.js';
 import { SqliteJoyCodeSessionStore } from './joy-code-session-store.js';
 import { verifyCanonicalProjectIdPositions } from './project-bundle-identity.js';
 import { migrateLegacyProjectToFolder } from './project-folder-migration.js';
@@ -119,6 +120,111 @@ function request(
 }
 
 describe('SqliteProjectHeadStore', () => {
+
+  it('refuses a known-duration trim or mixed asset shrink without advancing the head, receipts or history', () => {
+    const database = new DatabaseSync(':memory:');
+    try {
+      const store = new SqliteProjectHeadStore({ database });
+      const projectId = 'known-media-boundary';
+      const asset = {
+        id: 'media', kind: 'video' as const, displayName: 'Synthetic media',
+        descriptor: { mimeType: 'video/mp4', durationUs: 12_000_000 },
+      };
+      const clip = { ...makeVideoClip('clip', 0, 12_000_000), assetId: asset.id };
+      const initial = bundle();
+      const original = {
+        ...initial,
+        timeline: withClips(initial.timeline, 'track-0', [clip]),
+        visual: { ...initial.visual, assets: { ...initial.visual.assets, [asset.id]: asset } },
+      };
+      const seeded = store.commit(request(projectId, original, 'seed', null));
+      const revision = seeded.resultingRevision;
+      const before = store.readHead(projectId);
+      const retime = (durationUs: number) => withClips(original.timeline, 'track-0', [{ ...clip, durationUs }]);
+      const overrun = { ...original, timeline: retime(13_000_000) };
+      const smaller = {
+        ...original, timeline: retime(11_000_000),
+        visual: {
+          ...original.visual, assets: {
+            ...original.visual.assets, [asset.id]: {
+              ...asset, descriptor: { ...asset.descriptor, durationUs: 10_000_000 },
+            },
+          },
+        },
+      };
+      for (const [key, rejected] of [['overrun', overrun], ['mixed-shrink', smaller]] as const) {
+        expect(() => store.commitWithUndo(request(projectId, rejected, key, revision))).toThrow(
+          expect.objectContaining({ code: 'PROJECT_HEAD_INVALID_INPUT' }),
+        );
+        expect(store.readHead(projectId)).toEqual(before);
+        expect(store.readReceipt(projectId, key)).toBeUndefined();
+      }
+      expect(database.prepare('SELECT COUNT(*) AS count FROM project_head_undo').get()).toEqual({ count: 0 });
+      expect(database.prepare('SELECT COUNT(*) AS count FROM project_head_receipts').get()).toEqual({ count: 1 });
+    } finally { database.close(); }
+  });
+
+
+  it('only lets exact recorded Undo restore an existing legacy media overrun', () => {
+    const database = new DatabaseSync(':memory:');
+    try {
+      const store = new SqliteProjectHeadStore({ database });
+      const projectId = 'legacy-trim-undo';
+      const source = {
+        id: 'media', kind: 'audio' as const, displayName: 'Synthetic audio',
+        descriptor: { mimeType: 'audio/wav', durationUs: 12_000_000 },
+      };
+      const clip = { ...makeVideoClip('clip', 0, 13_000_000), assetId: source.id };
+      const initial = bundle();
+      const legacy = {
+        ...initial,
+        timeline: withClips(initial.timeline, 'track-0', [clip]),
+        visual: { ...initial.visual, assets: { ...initial.visual.assets, [source.id]: source } },
+      };
+      const meta = { projectId, actor: { type: 'human' as const, id: 'qa' } };
+      const seed = store.commit(request(projectId, legacy, 'seed', null));
+      const shortened = executeSqliteProjectCommand(store, {
+        ...meta, requestId: 'legal-repair', expectedRevision: seed.resultingRevision,
+        command: { type: 'timeline.trimClipEnd', payload: {
+          compositionId: 'root', trackId: 'track-0', clipId: clip.id, newEndUs: 11_000_000,
+        } },
+      });
+      const fixed = store.readHead(projectId)!;
+      const forged = {
+        ...legacy, timeline: withClips(legacy.timeline, 'track-0', [{ ...clip, durationUs: 14_000_000 }]),
+      };
+      expect(() => store.commitWithUndo(
+        request(projectId, forged, 'forged', shortened.resultingRevision),
+        { kind: 'undo', position: 1 },
+      )).toThrow(expect.objectContaining({ code: 'PROJECT_HEAD_INVALID_INPUT' }));
+      expect(store.readHead(projectId)).toEqual(fixed);
+      expect(store.readReceipt(projectId, 'forged')).toBeUndefined();
+
+      const undone = undoSqliteProjectCommand(store, {
+        ...meta, requestId: 'exact-undo', expectedRevision: shortened.resultingRevision,
+      });
+      expect(store.readHead(projectId)?.bundle).toEqual(legacy);
+      const redone = redoSqliteProjectCommand(store, {
+        ...meta, requestId: 'exact-redo', expectedRevision: undone.resultingRevision,
+      });
+      expect(store.readHead(projectId)?.bundle).toEqual(fixed.bundle);
+
+      expect(() => store.commitWithUndo(
+        request(projectId, legacy, 'unproved-restore', redone.resultingRevision),
+      )).toThrow(expect.objectContaining({ code: 'PROJECT_HEAD_INVALID_INPUT' }));
+
+      const carry = store.commit(request(projectId, legacy, 'snapshot-history-exact', redone.resultingRevision));
+      expect(store.readHead(projectId)).toMatchObject({ revision: carry.resultingRevision, bundle: legacy });
+      // An approved legal change stores the legacy state as its exact snapshot inverse.
+      const saved = store.commitWithUndo(request(projectId, fixed.bundle, 'approved-repair', carry.resultingRevision));
+      expect(() => store.commit(request(projectId, forged, 'snapshot-forged', saved.resultingRevision))).toThrow(
+        expect.objectContaining({ code: 'PROJECT_HEAD_INVALID_INPUT' }),
+      );
+      const snapshotUndo = store.commit(request(projectId, legacy, 'snapshot-exact', saved.resultingRevision));
+      expect(store.readHead(projectId)).toMatchObject({ revision: snapshotUndo.resultingRevision, bundle: legacy });
+    } finally { database.close(); }
+  });
+
   it('trashes and restores atomically, blocks old SQL writers, and preserves exact replay', () => {
     const filePath = join(mkdtempSync(join(tmpdir(), 'joy-project-lifecycle-')), 'head.sqlite3');
     const first = new SqliteProjectHeadStore(filePath);

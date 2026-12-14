@@ -95,7 +95,7 @@ export function executeSqliteProjectCommand(
     }
     throw new StaleProjectHeadError(head?.revision ?? null);
   }
-  const applied = applyCommand(head.bundle.timeline, command);
+  const applied = applyCommand(head.bundle.timeline, command, head.bundle.visual.assets);
   const inverse = JSON.parse(canonicalJson(applied.inverse)) as SpikeCommand;
   const record = { commands: [command], inverses: [inverse] };
   const resultBundle = projectTrackColor(head.bundle, applied.project, command);

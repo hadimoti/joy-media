@@ -1,4 +1,4 @@
-import type { AssetRecordV1, Clip } from '@joy-media/project-schema';
+import type { AssetRecordV1, Clip, SpikeProject, VideoClip } from '@joy-media/project-schema';
 import { normalizePlaybackRate, sourceTimeAtVideoClipTime } from '@joy-media/project-schema';
 
 export type TrimMediaAssets = Readonly<Record<string, AssetRecordV1>>;
@@ -21,14 +21,11 @@ export function clampMediaTrimBoundary(
   edge: 'start' | 'end',
   requestedUs: number,
 ): number {
-  const mediaUs = asset?.descriptor?.durationUs;
+  const mediaUs = mediaDuration(asset);
   if (
     clip.kind !== 'video' ||
     clip.timeRemap !== undefined ||
-    (asset?.kind !== 'video' && asset?.kind !== 'audio') ||
     mediaUs === undefined ||
-    !Number.isSafeInteger(mediaUs) ||
-    mediaUs <= 0 ||
     !Number.isSafeInteger(requestedUs) ||
     requestedUs < 0
   )
@@ -78,4 +75,76 @@ export function clampMediaTrimBoundary(
     if (fits(near)) return near;
   }
   return start;
+}
+
+function mediaDuration(asset: AssetRecordV1 | undefined): number | undefined {
+  const duration = asset?.descriptor?.durationUs;
+  return (asset?.kind === 'video' || asset?.kind === 'audio') &&
+    duration !== undefined &&
+    Number.isSafeInteger(duration) &&
+    duration > 0
+    ? duration
+    : undefined;
+}
+
+export interface SavedMediaTrimView {
+  readonly timeline: SpikeProject;
+  readonly assets: TrimMediaAssets;
+}
+
+/** Find edits which worsen a known source overrun in a paired saved document. */
+export function findSavedMediaOverrun(
+  before: SavedMediaTrimView,
+  after: SavedMediaTrimView,
+): { readonly compositionId: string; readonly clipId: string } | undefined {
+  const ranges = (clip: VideoClip, duration: number): readonly [number, number] => {
+    const first = sourceTimeAtVideoClipTime(clip, clip.startUs);
+    const last = sourceTimeAtVideoClipTime(clip, clip.startUs + clip.durationUs - 1);
+    return [Math.max(0, -Math.min(first, last)), Math.max(0, Math.max(first, last) - duration + 1)];
+  };
+  for (const [compositionId, composition] of Object.entries(after.timeline.compositions)) {
+    const priorClips = new Map(
+      before.timeline.compositions[compositionId]?.tracks.flatMap((track) =>
+        track.clips.map((clip) => [clip.id, clip] as const),
+      ) ?? [],
+    );
+    for (const track of composition.tracks) {
+      for (const clip of track.clips) {
+        if (clip.kind !== 'video' || clip.timeRemap !== undefined) continue;
+        const oldDuration = mediaDuration(before.assets[clip.assetId]);
+        const proposedDuration = mediaDuration(after.assets[clip.assetId]);
+        const prior = priorClips.get(clip.id);
+        const sameSource = prior?.kind === 'video' && prior.assetId === clip.assetId;
+        const shrink =
+          oldDuration !== undefined &&
+          proposedDuration !== undefined &&
+          proposedDuration < oldDuration;
+        const ordinaryTrim =
+          sameSource &&
+          prior.timeRemap === undefined &&
+          normalizePlaybackRate(prior.playbackRate) === normalizePlaybackRate(clip.playbackRate) &&
+          (prior.reversed === true) === (clip.reversed === true) &&
+          (prior.durationUs !== clip.durationUs || prior.sourceInUs !== clip.sourceInUs);
+        if (!shrink && !ordinaryTrim) continue;
+
+        // A simultaneous metadata increase cannot authorize additional source
+        // samples in the same edit. A decrease has to fit every surviving use.
+        const duration =
+          oldDuration === undefined
+            ? proposedDuration
+            : proposedDuration === undefined
+              ? oldDuration
+              : Math.min(oldDuration, proposedDuration);
+        if (duration === undefined) continue;
+        const [low, high] = ranges(clip, duration);
+        if (low === 0 && high === 0) continue;
+        const [oldLow, oldHigh] =
+          sameSource && prior.timeRemap === undefined && oldDuration !== undefined
+            ? ranges(prior, oldDuration)
+            : [0, 0];
+        if (low > oldLow || high > oldHigh) return { compositionId, clipId: clip.id };
+      }
+    }
+  }
+  return undefined;
 }

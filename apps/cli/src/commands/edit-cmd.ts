@@ -4799,7 +4799,7 @@ function resolveAppearanceChannel(
 
 function applyEditTransaction(head: ProjectHead, label: string, commands: readonly SpikeCommand[]) {
   try {
-    return applyTransaction(head.bundle.timeline, { label, commands }).project;
+    return applyTransaction(head.bundle.timeline, { label, commands }, head.bundle.visual.assets).project;
   } catch (error) {
     throw new CommandFailure(
       'EDIT_OPERATION_REJECTED',
