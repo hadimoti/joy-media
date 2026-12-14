@@ -188,10 +188,11 @@ export class NativeApprovedProjectHeadClient {
   async #retire(request: ProjectHeadWriteRequest): Promise<ProjectHeadSaveResult> {
     if (this.transport.retire === undefined)
       return { kind: 'pending', reason: 'unresolved-request' };
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let clearDeadline: (() => void) | undefined;
     try {
       const deadline = new Promise<undefined>((resolve) => {
-        timer = setTimeout(resolve, STOP_RECEIPT_WAIT_MS);
+        const timer = setTimeout(resolve, STOP_RECEIPT_WAIT_MS);
+        clearDeadline = () => clearTimeout(timer);
       });
       const response = await Promise.race([this.transport.retire(request), deadline]);
       if (isRetired(response)) return { kind: 'cancelled' };
@@ -200,7 +201,7 @@ export class NativeApprovedProjectHeadClient {
     } catch {
       return { kind: 'pending', reason: 'transport' };
     } finally {
-      clearTimeout(timer);
+      clearDeadline?.();
     }
   }
 
