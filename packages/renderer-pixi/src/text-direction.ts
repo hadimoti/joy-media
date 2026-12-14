@@ -35,22 +35,29 @@ const CANVAS_TEXT_FONT_SAMPLES = [
   { family: 'Noto Naskh Arabic', text: 'مرحبا' },
 ] as const;
 
+export function canvasTextFonts(): FontFaceSet | undefined {
+  return typeof document === 'undefined'
+    ? (globalThis as typeof globalThis & { readonly fonts?: FontFaceSet }).fonts
+    : document.fonts;
+}
+
 export async function waitForCanvasTextFonts(): Promise<void> {
-  if (typeof document === 'undefined' || document.fonts === undefined) return;
+  const fonts = canvasTextFonts();
+  if (fonts === undefined) return;
   await Promise.all(
     CANVAS_TEXT_FONT_SAMPLES.map(({ family, text }) =>
-      document.fonts.load(`16px ${JSON.stringify(family)}`, text),
+      fonts.load(`16px ${JSON.stringify(family)}`, text),
     ),
   );
 }
 
 export async function waitForCanvasTextFontsForText(request: CanvasTextFontRequest): Promise<void> {
-  if (typeof document === 'undefined' || document.fonts === undefined || request.text.length === 0)
-    return;
+  const fonts = canvasTextFonts();
+  if (fonts === undefined || request.text.length === 0) return;
   const style = `${request.italic ? 'italic ' : ''}${request.fontWeight} ${request.fontSizePx}px`;
   await Promise.all(
     [...new Set(request.families)].map((family) =>
-      document.fonts.load(`${style} ${JSON.stringify(family)}`, request.text),
+      fonts.load(`${style} ${JSON.stringify(family)}`, request.text),
     ),
   );
 }

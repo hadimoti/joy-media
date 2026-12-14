@@ -28,13 +28,20 @@
  */
 
 import {
+  AccessibilitySystem,
   Application,
   Container,
+  DOMAdapter,
+  DOMPipe,
+  EventSystem,
+  extensions,
   FillGradient,
   Graphics,
+  RendererType,
   Sprite,
   Text,
   Texture,
+  WebWorkerAdapter,
   type TextStyleOptions,
 } from 'pixi.js';
 import type {
@@ -73,6 +80,7 @@ export { pixiTextDirectionOf } from './pixi-text-direction.js';
 import { layoutTextSpanOffsets, layoutWrappedTextSpans } from './text-span-layout.js';
 import {
   canvasFontFamilyStack,
+  canvasTextFonts,
   countTextGraphemes,
   resolveCanvasTextAlign,
   resolveCanvasTextTracking,
@@ -156,7 +164,23 @@ export async function waitForFrameTextFonts(
   }
 }
 
-const textMeasurementContexts = new WeakMap<Document, CanvasRenderingContext2D | null>();
+type PixiCanvas = HTMLCanvasElement | OffscreenCanvas;
+type PixiCanvas2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+
+const textMeasurementContexts = new WeakMap<object, PixiCanvas2D | null>();
+
+function createAuxiliaryCanvas(): PixiCanvas {
+  return typeof document === 'undefined'
+    ? new OffscreenCanvas(0, 0)
+    : document.createElement('canvas');
+}
+
+export function configurePixiWorkerEnvironment(): void {
+  DOMAdapter.set(WebWorkerAdapter);
+  // This registry belongs to the dedicated worker. DOM overlays, input and
+  // accessibility stay in the Window's Monitor viewport.
+  extensions.remove(DOMPipe, EventSystem, AccessibilitySystem);
+}
 
 function isSpanTextContainer(value: unknown): value is SpanTextContainer {
   return value instanceof Container && Array.isArray((value as SpanTextContainer).spanTexts);
@@ -182,15 +206,12 @@ function createTextMeasurement(
   rtlWeight = false,
 ): (candidate: string, direction: 'ltr' | 'rtl') => number {
   const ownerDocument = typeof document === 'undefined' ? undefined : document;
-  let context: CanvasRenderingContext2D | null = null;
-  if (ownerDocument !== undefined) {
-    if (!textMeasurementContexts.has(ownerDocument)) {
-      textMeasurementContexts.set(
-        ownerDocument,
-        ownerDocument.createElement('canvas').getContext('2d'),
-      );
-    }
-    context = textMeasurementContexts.get(ownerDocument) ?? null;
+  let context: PixiCanvas2D | null = null;
+  if (ownerDocument !== undefined || typeof OffscreenCanvas !== 'undefined') {
+    const owner = ownerDocument ?? globalThis;
+    if (!textMeasurementContexts.has(owner))
+      textMeasurementContexts.set(owner, createAuxiliaryCanvas().getContext('2d'));
+    context = textMeasurementContexts.get(owner) ?? null;
   }
   const fontSize = node.fontSizePx ?? 16;
   const tracking = node.tracking ?? 0;
@@ -213,6 +234,10 @@ function createTextMeasurement(
 export interface BrowserPixiRendererOptions {
   /** Element to append the Pixi canvas to. If omitted, the canvas is detached. */
   readonly parent?: HTMLElement;
+  /** Transferred canvas owned by a worker. The original HTML canvas stays in the viewport. */
+  readonly canvas?: OffscreenCanvas;
+  /** Require the GPU features used by the desktop Monitor (including GL transitions). */
+  readonly requireWebGl?: boolean;
   /** Use Pixi's interpreter for a renderer with a strict script policy. */
   readonly cspSafe?: boolean;
   /** Initial canvas width in CSS pixels. The frame's viewport may resize it. */
@@ -287,7 +312,7 @@ interface LayerContainer extends Container {
   /** Grade filter is tracked separately so its curve texture can be released. */
   colorGradeFilter?: ReturnType<typeof buildPixiColorGradeFilter>;
   /** Persistent CPU canvas and GPU texture for a decoded video node. */
-  videoCanvas?: HTMLCanvasElement | undefined;
+  videoCanvas?: PixiCanvas | undefined;
   videoTexture?: Texture | undefined;
   /** Optional plate rendered behind a text visual. */
   textBackground?: Graphics | undefined;
@@ -307,9 +332,9 @@ interface LayerContainer extends Container {
  * Browser-side Pixi preview renderer. Construct via
  * {@link createBrowserPixiRenderer} because `Application.init` is async.
  */
-export interface BrowserPixiRenderer {
-  /** The HTML canvas element backing the Pixi Application. */
-  readonly canvas: HTMLCanvasElement;
+export interface BrowserPixiRenderer<Canvas extends PixiCanvas = HTMLCanvasElement> {
+  /** The canvas backing the Pixi Application. */
+  readonly canvas: Canvas;
   /** Authored width of the last rendered frame. */
   readonly width: number;
   /** Authored height of the last rendered frame. */
@@ -381,15 +406,25 @@ export interface BrowserPixiRenderer {
   destroy(): void;
 }
 
+export function createBrowserPixiRenderer(
+  options: BrowserPixiRendererOptions & {
+    readonly canvas: OffscreenCanvas;
+    readonly parent?: never;
+  },
+): Promise<BrowserPixiRenderer<OffscreenCanvas>>;
+export function createBrowserPixiRenderer(
+  options?: BrowserPixiRendererOptions & { readonly canvas?: never },
+): Promise<BrowserPixiRenderer>;
 export async function createBrowserPixiRenderer(
   options: BrowserPixiRendererOptions = {},
-): Promise<BrowserPixiRenderer> {
+): Promise<BrowserPixiRenderer<PixiCanvas>> {
   if (options.cspSafe === true) await import('pixi.js/unsafe-eval');
   await waitForCanvasTextFonts();
   const app = new Application();
   await app.init({
     width: options.width ?? 320,
     height: options.height ?? 180,
+    ...(options.canvas === undefined ? {} : { canvas: options.canvas }),
     resolution: options.resolution ?? 1,
     autoStart: options.autoStart ?? false,
     backgroundAlpha: options.backgroundAlpha ?? 0,
@@ -399,7 +434,12 @@ export async function createBrowserPixiRenderer(
     // getImageData, a future thumbnail/screenshot feature — sees blank).
     preserveDrawingBuffer: true,
   });
+  if (options.requireWebGl === true && app.renderer.type !== RendererType.WEBGL) {
+    app.destroy({ removeView: true }, { children: true, texture: true });
+    throw new Error('The Monitor worker requires WebGL');
+  }
   if (options.parent !== undefined) options.parent.appendChild(app.canvas);
+  const canvasStyle = app.canvas.style;
 
   const background = new Graphics();
   background.label = 'renderer-pixi:background';
@@ -422,7 +462,7 @@ export async function createBrowserPixiRenderer(
   layers.sortableChildren = true;
 
   const spriteMap = new Map<string, LayerContainer>();
-  const canvasFonts = typeof document === 'undefined' ? undefined : document.fonts;
+  const canvasFonts = canvasTextFonts();
   const textFontLoads = new Map<string, Promise<void>>();
   const loadedTextFontKeys = new Set<string>();
   let fontTextureGeneration = 0;
@@ -499,9 +539,9 @@ export async function createBrowserPixiRenderer(
       // constrained device, and reallocating both buffers on each paint stalls it.
       requestedSize = { width: logicalWidth, height: logicalHeight, pixelScale };
     }
-    if (viewActive()) {
-      app.canvas.style.width = `${logicalWidth}px`;
-      app.canvas.style.height = `${logicalHeight}px`;
+    if (viewActive() && canvasStyle !== undefined) {
+      canvasStyle.width = `${logicalWidth}px`;
+      canvasStyle.height = `${logicalHeight}px`;
     }
     applyStageTransform();
   };
@@ -552,7 +592,7 @@ export async function createBrowserPixiRenderer(
     node: VideoFrameNode,
     bitmap: BrowserVideoFrameBitmap,
   ): Pick<LayerContainer, 'visual' | 'videoCanvas' | 'videoTexture'> => {
-    const canvas = document.createElement('canvas');
+    const canvas = createAuxiliaryCanvas();
     const texture = Texture.from(canvas, true);
     // Canvas dimensions can change between frames; tell Pixi to invalidate
     // retained sprite geometry when the texture's frame is resized.
@@ -1325,8 +1365,7 @@ export async function createBrowserPixiRenderer(
       nextPixelScale?: number,
     ): void {
       assertAlive();
-      const scale =
-        nextPixelScale === undefined ? pixelScale : normalizePixelScale(nextPixelScale);
+      const scale = nextPixelScale === undefined ? pixelScale : normalizePixelScale(nextPixelScale);
       const view =
         nextView === undefined || nextSurface === undefined
           ? undefined
@@ -1351,9 +1390,9 @@ export async function createBrowserPixiRenderer(
       monitorView = view;
       surface = size;
       pixelScale = scale;
-      if (wasActive && !viewActive()) {
-        app.canvas.style.width = '';
-        app.canvas.style.height = '';
+      if (wasActive && !viewActive() && canvasStyle !== undefined) {
+        canvasStyle.width = '';
+        canvasStyle.height = '';
       }
       redraw();
     },
@@ -1389,7 +1428,13 @@ export async function createBrowserPixiRenderer(
           Math.min(height, Math.ceil((region.y + region.height) * cellsY)) - top,
         );
       }
-      const copy = document.createElement('canvas');
+      // Use the same software readback surface in the Window and in a Worker.
+      // The DOM and offscreen 2D implementations round fractional resampling
+      // differently even when the underlying WebGL pixels are identical.
+      const copy =
+        typeof OffscreenCanvas === 'function'
+          ? new OffscreenCanvas(copyWidth, copyHeight)
+          : createAuxiliaryCanvas();
       copy.width = copyWidth;
       copy.height = copyHeight;
       const context = copy.getContext('2d', { willReadFrequently: true });
@@ -1472,9 +1517,9 @@ function colorLutStateKey(grade: ColorGradeIR | undefined, lut: ParsedCubeLut | 
 }
 
 interface TransitionLayerContainer extends Container {
-  fromCanvas?: HTMLCanvasElement | undefined;
+  fromCanvas?: PixiCanvas | undefined;
   fromTexture?: Texture | undefined;
-  toCanvas?: HTMLCanvasElement | undefined;
+  toCanvas?: PixiCanvas | undefined;
   toTexture?: Texture | undefined;
   sprite?: Sprite | undefined;
   overlay?: Graphics | undefined;
@@ -1502,12 +1547,12 @@ function destroyTransitionLayer(container: TransitionLayerContainer): void {
 }
 
 function ensureBitmapTexture(
-  canvas: HTMLCanvasElement | undefined,
+  canvas: PixiCanvas | undefined,
   texture: Texture | undefined,
   bitmap: BrowserVideoFrameBitmap,
   writePixels: ReturnType<typeof createImageDataWriter>,
-): { canvas: HTMLCanvasElement; texture: Texture } {
-  const nextCanvas = canvas ?? document.createElement('canvas');
+): { canvas: PixiCanvas; texture: Texture } {
+  const nextCanvas = canvas ?? createAuxiliaryCanvas();
   if (nextCanvas.width !== bitmap.width || nextCanvas.height !== bitmap.height) {
     nextCanvas.width = bitmap.width;
     nextCanvas.height = bitmap.height;

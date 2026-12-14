@@ -26,7 +26,10 @@ import { ColorCurves } from './ColorCurves.js';
 import { ColorHsl } from './ColorHsl.js';
 import { ColorCompareButton } from './ColorCompareButton.js';
 import { panelTabIconUrl } from './panel-tab-icons.js';
-import { readMonitorPixels as readLiveMonitorPixels } from './monitor-readback.js';
+import {
+  readMonitorPixels as readLiveMonitorPixels,
+  type MonitorPixelReader,
+} from './monitor-readback.js';
 import type { VisualObjectTransaction } from '@joy-media/property-system';
 import { CloseIcon, LayersIcon, RefreshIcon } from './icons.js';
 import { EditorPanelContext } from './editor-panel-context.js';
@@ -94,7 +97,7 @@ interface ColorPanelProps {
   readonly selectedClipStartUs?: number;
   readonly selectedClipDurationUs?: number;
   readonly playheadUs?: number;
-  readonly readMonitorPixels?: () => ScopePixels | undefined;
+  readonly readMonitorPixels?: MonitorPixelReader;
   readonly onCreateFilterLayer?: () => void;
 }
 
@@ -990,11 +993,7 @@ export function LooksSection({
   );
 }
 
-function ScopeSection({
-  readMonitorPixels,
-}: {
-  readMonitorPixels?: () => ScopePixels | undefined;
-}) {
+function ScopeSection({ readMonitorPixels }: { readMonitorPixels?: MonitorPixelReader }) {
   const [scope, setScope] = useState<ScopeKind>('waveform');
   return (
     <section className="color-section">
@@ -1285,7 +1284,7 @@ export function ScopeCanvas({
   scope = 'waveform',
   className,
 }: {
-  readMonitorPixels?: () => ScopePixels | undefined;
+  readMonitorPixels?: MonitorPixelReader;
   scope?: ScopeKind;
   className?: string;
 }) {
@@ -1293,7 +1292,10 @@ export function ScopeCanvas({
   useEffect(() => {
     const canvas = ref.current;
     if (!canvas) return;
+    let active = true;
+    let reading = false;
     const draw = () => {
+      if (reading) return;
       const rect = canvas.getBoundingClientRect();
       const width = Math.round(rect.width);
       const height = Math.round(rect.height);
@@ -1306,11 +1308,27 @@ export function ScopeCanvas({
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
       ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-      drawScope(ctx, width, height, scope, readMonitorPixels?.());
+      const pixels = readMonitorPixels?.();
+      if (pixels instanceof Promise) {
+        reading = true;
+        void pixels
+          .then((result) => {
+            if (active) drawScope(ctx, width, height, scope, result);
+          })
+          .catch(() => undefined)
+          .finally(() => {
+            reading = false;
+          });
+      } else {
+        drawScope(ctx, width, height, scope, pixels);
+      }
     };
     draw();
     const timer = window.setInterval(draw, 84);
-    return () => window.clearInterval(timer);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
   }, [readMonitorPixels, scope]);
   const axis = scopeAxisLabels(scope);
   return (
@@ -1344,7 +1362,7 @@ function FloatingScopesWindow({
   onGeometryChange,
   onClose,
 }: {
-  readonly readMonitorPixels?: () => ScopePixels | undefined;
+  readonly readMonitorPixels?: MonitorPixelReader;
   readonly geometry: ColorScopesWindowGeometry;
   readonly onGeometryChange: (next: ColorScopesWindowGeometry) => void;
   readonly onClose: () => void;

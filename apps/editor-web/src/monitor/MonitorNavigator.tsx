@@ -9,13 +9,13 @@ import {
   type ScrollThumb,
 } from './monitor-hand.js';
 import type { MonitorViewState } from './monitor-view-state.js';
+import type { PreviewPixels } from './monitor-pixi-protocol.js';
 
 /** A small Fit picture of the frame (RGBA), or undefined when none is ready. */
 export type MonitorThumbnailReader = (
   maxWidth: number,
   maxHeight: number,
-) =>
-  { readonly width: number; readonly height: number; readonly data: Uint8ClampedArray } | undefined;
+) => PreviewPixels | Promise<PreviewPixels>;
 
 /** How often the navigator picture is refreshed while it shows. */
 const THUMBNAIL_REFRESH_MS = 500;
@@ -122,28 +122,44 @@ function MonitorNavigator({ controller, readThumbnail }: MonitorNavigationProps)
 
   useEffect(() => {
     if (readThumbnail === undefined) return;
-    const draw = () => {
+    let active = true;
+    let reading = false;
+    const draw = async () => {
       const canvas = canvasRef.current;
-      if (canvas === null) return;
-      const pixels = readThumbnail(canvas.width, canvas.height);
-      const context = canvas.getContext('2d');
-      if (pixels === undefined || context === null || typeof ImageData === 'undefined') return;
-      const image = new ImageData(new Uint8ClampedArray(pixels.data), pixels.width, pixels.height);
-      context.clearRect(0, 0, canvas.width, canvas.height);
-      if (pixels.width === canvas.width && pixels.height === canvas.height) {
-        context.putImageData(image, 0, 0);
-        return;
-      }
-      void createImageBitmap(image)
-        .then((bitmap) => {
+      if (canvas === null || reading) return;
+      reading = true;
+      try {
+        const pixels = await readThumbnail(canvas.width, canvas.height);
+        if (!active || pixels === undefined || typeof ImageData === 'undefined') return;
+        const context = canvas.getContext('2d');
+        if (context === null) return;
+        const image = new ImageData(
+          new Uint8ClampedArray(pixels.data),
+          pixels.width,
+          pixels.height,
+        );
+        if (pixels.width === canvas.width && pixels.height === canvas.height) {
+          context.putImageData(image, 0, 0);
+          return;
+        }
+        const bitmap = await createImageBitmap(image);
+        if (active) {
+          context.clearRect(0, 0, canvas.width, canvas.height);
           context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-          bitmap.close();
-        })
-        .catch(() => undefined);
+        }
+        bitmap.close();
+      } catch {
+        // A thumbnail read failure must not block navigator controls.
+      } finally {
+        reading = false;
+      }
     };
-    draw();
+    void draw();
     const timer = window.setInterval(draw, THUMBNAIL_REFRESH_MS);
-    return () => window.clearInterval(timer);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
   }, [readThumbnail, width, height]);
 
   const pointInNavigator = (event: ReactPointerEvent<HTMLDivElement>) => {

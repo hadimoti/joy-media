@@ -33,10 +33,8 @@ import {
   type ResolvedObject,
 } from '@joy-media/visual-object-renderer';
 import { effectRegistry } from '@joy-media/visual-effects';
-import {
-  createBrowserPixiRenderer,
-  type BrowserPixiRenderer,
-} from '@joy-media/renderer-pixi/browser';
+import { createMonitorBackend, type MonitorBackend } from './monitor-pixi-backend.js';
+import type { PreviewFrame } from './monitor-pixi-protocol.js';
 import { HtmlSceneSurfaceCache } from '../html-scene-surfaces.js';
 import { withCaptionBurnInNodes } from '../caption-burn-in.js';
 import { canvasFormatPresetId } from '../canvas-format.js';
@@ -358,15 +356,16 @@ function MonitorPanelContent({
   const editingTextId = textDraft?.draft?.object.id;
   const [cropMode, setCropMode] = useState(false);
   const [cropObjectId, setCropObjectId] = useState<string | undefined>();
-  const rendererRef = useRef<BrowserPixiRenderer | null>(null);
+  const rendererRef = useRef<MonitorBackend | null>(null);
   const [rendererReadyVersion, setRendererReadyVersion] = useState(0);
-  const rendererPromiseRef = useRef<Promise<BrowserPixiRenderer> | null>(null);
+  const rendererPromiseRef = useRef<Promise<MonitorBackend> | null>(null);
   const rendererDisposeTimerRef = useRef<number | undefined>(undefined);
   const paintRef = useRef<() => void>(() => {});
+  const composeRef = useRef<(ungraded?: boolean) => PreviewFrame | undefined>(() => undefined);
   const colorLutResolverRef = useRef<ReturnType<typeof createProjectColorLutResolver> | undefined>(
     undefined,
   );
-  const applyViewRef = useRef<(renderer: BrowserPixiRenderer) => void>(() => {});
+  const applyViewRef = useRef<(renderer: MonitorBackend) => void>(() => {});
   const currentFrameRef = useRef<RenderFrameIR | undefined>(undefined);
   const sceneCacheRef = useRef(new HtmlSceneSurfaceCache());
   const [sceneTick, setSceneTick] = useState(0);
@@ -518,20 +517,35 @@ function MonitorPanelContent({
   // playhead for a card capture. Save a first-frame cover only when the monitor is already at 0.
   // A missing frame keeps the old cover or the placeholder (see saveProjectCard).
   const cardSnapshotRef = useRef<() => void>(() => undefined);
+  const cardCaptureRef = useRef(0);
   cardSnapshotRef.current = () => {
     const rootId = timelineProject.rootCompositionId;
     const timelineComposition = timelineProject.compositions[rootId];
     const visualComposition = visualProject.compositions[visualProject.rootCompositionId];
     if (timelineComposition === undefined || visualComposition === undefined) return;
-    saveProjectCard(storage, {
+    const snapshot = {
       projectId: visualProject.id,
       canvas: { width: visualComposition.width, height: visualComposition.height },
       durationUs: timelineEffectiveDurationUs(timelineComposition),
-      readFrame: () =>
-        programActive && state.playheadUs === 0
+    };
+    const capture = ++cardCaptureRef.current;
+    try {
+      const pixels =
+        programActive && state.playheadUs === 0 && currentFrameRef.current?.timeUs === 0
           ? rendererRef.current?.readPixels(COVER_MAX_SIDE, COVER_MAX_SIDE)
-          : undefined,
-    });
+          : undefined;
+      if (pixels instanceof Promise) {
+        saveProjectCard(storage, snapshot);
+        void pixels.then((result) => {
+          if (capture === cardCaptureRef.current && result !== undefined)
+            saveProjectCard(storage, { ...snapshot, readFrame: () => result });
+        });
+      } else {
+        saveProjectCard(storage, { ...snapshot, readFrame: () => pixels });
+      }
+    } catch {
+      saveProjectCard(storage, snapshot);
+    }
   };
   useEffect(() => {
     const timer = window.setTimeout(() => cardSnapshotRef.current(), PROJECT_CARD_SAVE_DELAY_MS);
@@ -612,7 +626,6 @@ function MonitorPanelContent({
   // Hold to compare (T-K04) draws the picture without any colour grade; the
   // eyedropper's read-back draws one such frame, copies it and draws again.
   const gradeBypassed = useColorGradeBypass();
-  const ungradedPaintRef = useRef(false);
   const transformHost = useMemo<MonitorTransformHost>(
     () => ({
       preview: (patches) => monitorTransformPreview.set(patches),
@@ -1023,7 +1036,7 @@ function MonitorPanelContent({
   // Zoom, pan, panel size, screen pixel ratio and quality go to the renderer
   // as a Monitor-only view and pixel scale. They re-draw the pixels without
   // rebuilding the frame, and they never enter the IR or the export.
-  applyViewRef.current = (renderer: BrowserPixiRenderer): void => {
+  applyViewRef.current = (renderer: MonitorBackend): void => {
     if (!programActive) return;
     renderer.setView(
       monitorView.view,
@@ -1032,10 +1045,8 @@ function MonitorPanelContent({
     );
   };
 
-  paintRef.current = (): void => {
-    const renderStartedAtMs = performance.now();
-    const renderer = rendererRef.current;
-    if (!programActive || renderer === null || missingFonts.length > 0) return;
+  composeRef.current = (ungraded = false): PreviewFrame | undefined => {
+    if (!programActive || missingFonts.length > 0) return;
     const composition = previewVisualProject.compositions[previewVisualProject.rootCompositionId];
     if (composition === undefined) return;
     const cameraId = composition.activeCameraId;
@@ -1043,7 +1054,7 @@ function MonitorPanelContent({
     const patches = monitorTransformPreview.get();
     const drawnProject = withTransformPatches(previewVisualProject, patches, state.playheadUs);
     // A colour gesture in progress draws with its live grade (never written yet).
-    const withoutGrade = gradeBypassed || ungradedPaintRef.current;
+    const withoutGrade = gradeBypassed || ungraded;
     const drawnGrade = withoutGrade ? undefined : liveGrade;
     const gradedProject = withoutGrade
       ? withoutColorGrades(previewVisualProject)
@@ -1169,7 +1180,6 @@ function MonitorPanelContent({
               state.playheadUs,
             ),
           );
-    currentFrameRef.current = frame;
     const videoBitmaps = new Map(clipFrameCache);
     for (const id of offlineClipIds) videoBitmaps.delete(id);
     if (decodedFrame !== undefined) {
@@ -1190,8 +1200,11 @@ function MonitorPanelContent({
       videoBitmaps,
       (grade) => colorLutResolverRef.current?.resolveColorLut(grade),
     );
-    applyViewRef.current(renderer);
-    renderer.render(frame, videoBitmaps);
+    return { frame, bitmaps: videoBitmaps };
+  };
+
+  const finishMonitorPaint = (frame: RenderFrameIR, renderStartedAtMs: number): void => {
+    currentFrameRef.current = frame;
     const renderedAtMs = performance.now();
     if (state.playing) {
       const sample = recordMonitorFrame(
@@ -1251,6 +1264,25 @@ function MonitorPanelContent({
     }
   };
 
+  paintRef.current = (): void => {
+    const renderStartedAtMs = performance.now();
+    const renderer = rendererRef.current;
+    if (renderer === null) return;
+    const image = composeRef.current();
+    if (image === undefined) return;
+    applyViewRef.current(renderer);
+    const result = renderer.render(image.frame, image.bitmaps);
+    if (result instanceof Promise) {
+      const { signal } = monitorSurfaceAbortRef.current;
+      void result.then((drawn) => {
+        if (drawn && !signal.aborted && rendererRef.current === renderer)
+          finishMonitorPaint(image.frame, renderStartedAtMs);
+      });
+    } else {
+      finishMonitorPaint(image.frame, renderStartedAtMs);
+    }
+  };
+
   useEffect(() => {
     const container = containerRef.current;
     if (container === null) return;
@@ -1262,10 +1294,11 @@ function MonitorPanelContent({
     let disposed = false;
     const initialization =
       rendererPromiseRef.current ??
-      createBrowserPixiRenderer({
+      createMonitorBackend({
         parent: container,
         resolution: previewQualityResolution(activePreviewQualityRef.current),
         resolveColorLut: (grade) => colorLutResolverRef.current?.resolveColorLut(grade),
+        onError: (reason) => setError(reason instanceof Error ? reason.message : String(reason)),
       });
     rendererPromiseRef.current = initialization;
     initialization
@@ -1310,13 +1343,17 @@ function MonitorPanelContent({
     if (!programActive || renderer === null) return;
     setMonitorPixelReader(() => renderer.readPixels());
     setMonitorUngradedPixelReader((maxWidth, maxHeight, region) => {
-      ungradedPaintRef.current = true;
+      const alternate = composeRef.current(true);
+      if (alternate === undefined) return undefined;
+      if (renderer.readAlternate !== undefined)
+        return renderer.readAlternate(alternate, [maxWidth, maxHeight, region]);
+      const displayed = composeRef.current();
+      if (displayed === undefined) return undefined;
       try {
-        paintRef.current();
+        renderer.render(alternate.frame, alternate.bitmaps);
         return renderer.readPixels(maxWidth, maxHeight, region);
       } finally {
-        ungradedPaintRef.current = false;
-        paintRef.current();
+        renderer.render(displayed.frame, displayed.bitmaps);
       }
     });
     return () => {
@@ -1371,13 +1408,14 @@ function MonitorPanelContent({
     const density =
       renderer?.resolution ?? monitorPixelScale(activePreviewQuality, devicePixelRatio);
     const pixelScale =
-      !state.playing && activePreviewQuality === 'full' ? density * monitorView.view.zoom : undefined;
+      !state.playing && activePreviewQuality === 'full'
+        ? density * monitorView.view.zoom
+        : undefined;
     void sceneCache
-      .sync(
-        Object.fromEntries(visibleScenes.map((scene) => [scene.id, scene])),
-        state.playheadUs,
-        { pixelScale, variables: seedSceneVariables(previewVisualProject) },
-      )
+      .sync(Object.fromEntries(visibleScenes.map((scene) => [scene.id, scene])), state.playheadUs, {
+        pixelScale,
+        variables: seedSceneVariables(previewVisualProject),
+      })
       .then(() => {
         if (cancelled) return;
         setSceneTick((value) => value + 1);

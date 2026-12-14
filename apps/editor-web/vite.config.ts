@@ -47,6 +47,10 @@ function editorChunk(id: string): string | undefined {
   // and editing-command surface. Keeping it independently cacheable avoids
   // making every editor-shell release invalidate the main entry chunk.
   if (moduleId.includes('/apps/editor-web/src/TimelinePanel')) return 'joy-timeline';
+  // Keep the worker bridge and shared geometry independent of panel modules
+  // that consume Monitor utilities (Color, Audio and Inspector).
+  if (/\/apps\/editor-web\/src\/monitor\/(monitor-pixi-[^/]+|monitor-transform-maths|monitor-view-state)\.ts$/.test(moduleId))
+    return 'joy-monitor';
   // Original and preview media resolution is shared by the shell and monitor.
   if (moduleId.endsWith('/apps/editor-web/src/project-media-resolver.ts'))
     return 'joy-media-resolver';
@@ -211,6 +215,11 @@ function preserveEditorOutput(): Plugin {
 
 export default defineConfig({
   plugins: [react(), bundlePolicy(), preserveEditorOutput()],
+  worker: {
+    format: 'es',
+    plugins: () => [bundlePolicy()],
+    rollupOptions: { output: { manualChunks: editorChunk } },
+  },
   server: { proxy: apiProxy },
   // `vite preview` serves the production `dist/` for the prod-build smoke lane;
   // it needs the same `/api` proxy the dev server has so the shipped bundle can

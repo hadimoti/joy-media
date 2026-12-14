@@ -7,6 +7,12 @@ export interface ProjectFontPlatform {
 }
 
 const MAX_FONT_BYTES = 20 * 1024 * 1024;
+const registeredFontSources = new Map<string, Map<FontFace, ArrayBuffer>>();
+
+/** Reuse the verified bytes when the desktop Monitor renders the same face off-thread. */
+export function projectFontSource(family: string): ArrayBuffer | undefined {
+  return registeredFontSources.get(family)?.values().next().value;
+}
 
 /** Register one verified face under a content-derived, CSS-safe private family name. */
 export async function registerProjectFont(
@@ -47,15 +53,28 @@ export async function registerProjectFont(
 }
 
 function browserPlatform(): ProjectFontPlatform {
+  const sources = new WeakMap<object, { family: string; bytes: ArrayBuffer }>();
   return {
     digest: (bytes) => crypto.subtle.digest('SHA-256', bytes),
-    create: (family, bytes) => new FontFace(family, bytes),
+    create: (family, bytes) => {
+      const face = new FontFace(family, bytes);
+      sources.set(face, { family, bytes });
+      return face;
+    },
     add: (face) => {
       document.fonts.add(face as FontFace);
+      const source = sources.get(face)!;
+      const registered = registeredFontSources.get(source.family) ?? new Map();
+      registered.set(face as FontFace, source.bytes);
+      registeredFontSources.set(source.family, registered);
       window.dispatchEvent(new Event('joy-project-fonts-changed'));
     },
     delete: (face) => {
       document.fonts.delete(face as FontFace);
+      const family = sources.get(face)!.family;
+      const registered = registeredFontSources.get(family);
+      registered?.delete(face as FontFace);
+      if (registered?.size === 0) registeredFontSources.delete(family);
       window.dispatchEvent(new Event('joy-project-fonts-changed'));
     },
   };
