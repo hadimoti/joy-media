@@ -1446,6 +1446,7 @@ export function TimelinePanel({
   >(undefined);
   const [colorMenuTrackId, setColorMenuTrackId] = useState<string | undefined>();
   const [colorMenuAnchor, setColorMenuAnchor] = useState({ left: 0, bottom: 0 });
+  const colorMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [marqueeRect, setMarqueeRect] = useState<TimelineRect | undefined>(undefined);
   const marqueeRef = useRef<{
     origin: TimelinePoint;
@@ -5052,6 +5053,7 @@ export function TimelinePanel({
                         aria-expanded={colorMenuTrackId === track.id}
                         onClick={(event) => {
                           event.stopPropagation();
+                          colorMenuTriggerRef.current = event.currentTarget;
                           const rect = event.currentTarget.getBoundingClientRect();
                           setColorMenuAnchor({ left: rect.left, bottom: rect.bottom });
                           setColorMenuTrackId((current) =>
@@ -5100,6 +5102,7 @@ export function TimelinePanel({
                         <TimelineTrackColorMenu
                           current={trackLabelColor}
                           anchor={colorMenuAnchor}
+                          trigger={colorMenuTriggerRef.current}
                           onSelect={(labelColor?: TimelineTrackLabelColor) => {
                             onDispatch({
                               label: `Color ${trackName}`,

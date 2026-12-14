@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import type { TimelineTrackLabelColor } from '@joy-media/project-schema';
 
@@ -33,15 +33,51 @@ const COLOR_LABELS: Record<TimelineTrackLabelColor, string> = {
 export function TimelineTrackColorMenu({
   current,
   anchor,
+  trigger,
   onSelect,
   onClose,
 }: {
   readonly current: TimelineTrackLabelColor | undefined;
   readonly anchor: { readonly left: number; readonly bottom: number };
+  readonly trigger: HTMLButtonElement | null;
   readonly onSelect: (color?: TimelineTrackLabelColor) => void;
   readonly onClose: () => void;
 }) {
   const menuRef = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    menuRef.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus({
+      preventScroll: true,
+    });
+  }, []);
+
+  const closeWithFocus = () => {
+    onClose();
+    trigger?.focus({ preventScroll: true });
+  };
+
+  const onMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      closeWithFocus();
+      return;
+    }
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button'));
+    const index = buttons.findIndex((button) => button === document.activeElement);
+    const direction = getComputedStyle(event.currentTarget).direction === 'rtl' ? -1 : 1;
+    const delta = event.key === 'ArrowRight' ? direction : -direction;
+    const next =
+      event.key === 'Home'
+        ? 0
+        : event.key === 'End'
+          ? buttons.length - 1
+          : (index + buttons.length + delta) % buttons.length;
+    event.preventDefault();
+    event.stopPropagation();
+    buttons[next]?.focus({ preventScroll: true });
+  };
+
   useEffect(() => {
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target;
@@ -51,14 +87,9 @@ export function TimelineTrackColorMenu({
         return;
       onClose();
     };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
-    };
     document.addEventListener('pointerdown', onPointerDown, true);
-    document.addEventListener('keydown', onKeyDown, true);
     return () => {
       document.removeEventListener('pointerdown', onPointerDown, true);
-      document.removeEventListener('keydown', onKeyDown, true);
     };
   }, [onClose]);
 
@@ -69,6 +100,10 @@ export function TimelineTrackColorMenu({
       role="menu"
       aria-label="Track color"
       style={{ left: anchor.left, top: anchor.bottom + 4 }}
+      onKeyDown={onMenuKeyDown}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) onClose();
+      }}
     >
       {TRACK_LABEL_COLORS.map((color) => {
         const name = color === undefined ? 'Default' : COLOR_LABELS[color];
@@ -92,7 +127,7 @@ export function TimelineTrackColorMenu({
             onClick={(event) => {
               event.preventDefault();
               event.stopPropagation();
-              onClose();
+              closeWithFocus();
               onSelect(color);
             }}
           >

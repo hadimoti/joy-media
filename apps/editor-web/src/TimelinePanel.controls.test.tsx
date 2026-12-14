@@ -651,6 +651,34 @@ describe('TimelinePanel toolbar and track controls', () => {
     });
   });
 
+  it('moves focus into track colors, supports keyboard navigation and returns focus on close', async () => {
+    mounted = await mount();
+    const trigger = mounted.container.querySelector<HTMLButtonElement>(
+      'button[aria-label^="Change label color for "]',
+    )!;
+    await click(trigger);
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Default');
+    await act(async () => {
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+      );
+    });
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Violet');
+    await act(async () => {
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'End', bubbles: true }),
+      );
+    });
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Mango');
+    await act(async () => {
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(trigger);
+  });
+
   it('executes track context hide/show and empty-track removal', async () => {
     mounted = await mount();
     await act(async () =>
