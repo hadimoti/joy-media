@@ -235,7 +235,8 @@ export const TimelineElementMedia = memo(function TimelineElementMedia({
               mediaCacheScope,
               assetId,
               frameTimesUs,
-              (missingTimes, signal) => decodeTimelineFilmstripFrames(blob, missingTimes, signal),
+              (missingTimes, signal) =>
+                decodeTimelineFilmstripFrames(blob, missingTimes, signal, cacheScope?.lifetime),
               controller.signal,
             ),
       )
@@ -247,7 +248,7 @@ export const TimelineElementMedia = memo(function TimelineElementMedia({
       current = false;
       controller.abort();
     };
-  }, [assetId, assetKey, frameTimesUs, isInView, kind, loadAssetBlob, mediaCacheScope]);
+  }, [assetId, assetKey, cacheScope, frameTimesUs, isInView, kind, loadAssetBlob, mediaCacheScope]);
 
   useEffect(() => {
     if (!isInView || assetId === undefined || loadAssetBlob === undefined || kind !== 'audio')

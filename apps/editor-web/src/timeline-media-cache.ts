@@ -39,6 +39,7 @@ export function getWaveformSourceDurationUs(peaks: readonly WaveformBucket[]): n
 }
 
 const pendingWaveforms = new Map<string, DecodeTask<readonly WaveformBucket[]>>();
+const workspaceOwners = new WeakMap<TimelineMediaCacheScope, { count: number }>();
 let cacheEpoch = 0;
 
 export type FilmstripFrameLoader = (
@@ -294,6 +295,29 @@ export async function decodeTimelineWaveform(
     signal?.removeEventListener('abort', abort);
     input.dispose();
   }
+}
+
+/** Bind one mounted workspace to this cache until its last owner unmounts. */
+export function mountTimelineMediaCache(scope: TimelineMediaCacheScope): () => void {
+  const owners = workspaceOwners.get(scope) ?? { count: 0 };
+  workspaceOwners.set(scope, owners);
+  owners.count += 1;
+  return () => {
+    owners.count -= 1;
+    if (owners.count !== 0) return;
+    // StrictMode's matching setup happens within this commit. Keep its cache
+    // and worker, but retire a genuinely closed workspace before the next task.
+    queueMicrotask(() => {
+      if (owners.count !== 0 || workspaceOwners.get(scope) !== owners) return;
+      workspaceOwners.delete(scope);
+      const prefix = scope.releaseCache();
+      for (const store of [assetBlobs, filmstripFrames, waveforms]) {
+        for (const key of store.keys()) {
+          if (key.startsWith(prefix)) store.delete(key);
+        }
+      }
+    });
+  };
 }
 
 /** Clear all bounded stores; used by deterministic cache tests. */

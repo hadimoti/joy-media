@@ -7,6 +7,7 @@ import {
   getCachedFilmstripFrames,
   getCachedWaveformPeaks,
   loadTimelineAssetBlob,
+  mountTimelineMediaCache,
 } from './timeline-media-cache.js';
 
 const original: AssetRecordV1 = {
@@ -51,6 +52,75 @@ function deferred<T>() {
 afterEach(() => clearTimelineMediaCaches());
 
 describe('timeline media identity changes', () => {
+  it('retires closing workspace media without disrupting the same asset ID in a sibling', async () => {
+    const closed = makeSession('closed-workspace').timelineMediaCacheScope;
+    const sibling = makeSession('sibling-workspace').timelineMediaCacheScope;
+    const unmount = mountTimelineMediaCache(closed);
+    const unmountSibling = mountTimelineMediaCache(sibling);
+    const oldLifetime = closed.lifetime;
+    const oldKey = closed.assetKey(original.id);
+    const oldBlob = new Blob(['old']);
+    const visibleSibling = new Blob(['sibling']);
+    const oldPeaks = [{ min: -0.75, max: 0.75 }];
+    const siblingPeaks = [{ min: -0.25, max: 0.25 }];
+    await loadTimelineAssetBlob(closed, original.id, async () => oldBlob);
+    await loadTimelineAssetBlob(sibling, original.id, async () => visibleSibling);
+    await getCachedWaveformPeaks(closed, original.id, async () => oldPeaks);
+    await getCachedWaveformPeaks(sibling, original.id, async () => siblingPeaks);
+    await getCachedFilmstripFrames(closed, original.id, [0], async () => new Map([[0, 'old']]));
+    await getCachedFilmstripFrames(sibling, original.id, [0], async () => new Map([[0, 'sibling']]));
+    const delayed = deferred<ReadonlyMap<number, string>>();
+    const decode = vi.fn((_times: readonly number[], signal: AbortSignal) => {
+      expect(signal.aborted).toBe(false);
+      return delayed.promise;
+    });
+    const first = getCachedFilmstripFrames(closed, original.id, [1], decode);
+    const second = getCachedFilmstripFrames(closed, original.id, [1, 2], decode);
+    await Promise.resolve();
+    expect(decode.mock.calls.map(([times]) => times)).toEqual([[1], [2]]);
+
+    unmount();
+    await Promise.resolve();
+    expect(oldLifetime.aborted).toBe(true);
+    expect(closed.assetKey(original.id)).not.toBe(oldKey);
+    expect(decode.mock.calls.every(([, signal]) => signal.aborted)).toBe(true);
+
+    const reopened = mountTimelineMediaCache(closed);
+    expect(closed.lifetime.aborted).toBe(false);
+    expect(await loadTimelineAssetBlob(closed, original.id, async () => undefined)).toBeUndefined();
+    expect(await getCachedWaveformPeaks(closed, original.id, async () => undefined)).toBeUndefined();
+    const fresh = new Map([[0, 'fresh'], [1, 'fresh']]);
+    expect(await getCachedFilmstripFrames(closed, original.id, [0, 1], async () => fresh)).toEqual(fresh);
+    delayed.resolve(new Map([[1, 'late'], [2, 'late']]));
+    expect(await first).toEqual(new Map());
+    expect(await second).toEqual(new Map());
+    expect(await getCachedFilmstripFrames(closed, original.id, [0, 1, 2], async () => new Map())).toEqual(fresh);
+    expect(await loadTimelineAssetBlob(sibling, original.id, async () => undefined)).toBe(visibleSibling);
+    expect(await getCachedWaveformPeaks(sibling, original.id, async () => undefined)).toBe(siblingPeaks);
+    expect(await getCachedFilmstripFrames(sibling, original.id, [0], async () => new Map())).toEqual(
+      new Map([[0, 'sibling']]),
+    );
+    reopened();
+    unmountSibling();
+  });
+
+  it('keeps the active media cache through a StrictMode cleanup and setup pair', async () => {
+    const scope = makeSession('strict-workspace').timelineMediaCacheScope;
+    const strictCleanup = mountTimelineMediaCache(scope);
+    const lifetime = scope.lifetime;
+    const cached = new Blob(['current']);
+    await loadTimelineAssetBlob(scope, original.id, async () => cached);
+    strictCleanup();
+    const finalCleanup = mountTimelineMediaCache(scope);
+    await Promise.resolve();
+    expect(scope.lifetime).toBe(lifetime);
+    expect(lifetime.aborted).toBe(false);
+    expect(await loadTimelineAssetBlob(scope, original.id, async () => undefined)).toBe(cached);
+    finalCleanup();
+    await Promise.resolve();
+    expect(lifetime.aborted).toBe(true);
+  });
+
   it('refreshes an existing asset on document replacement, compound edits, undo and redo', async () => {
     const session = makeSession('identity-a');
     const other = makeSession('identity-b');

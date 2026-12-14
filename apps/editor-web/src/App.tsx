@@ -357,6 +357,7 @@ import type { OfflineMp4Capability } from './offline-mp4-export.js';
 import { HtmlSceneSurfaceCache } from './html-scene-surfaces.js';
 import { EMPTY_EDITOR_STATE, searchActions, selectedClipSupportsSpeed } from './editor-state.js';
 import { EditorSession } from './editor-session.js';
+import { mountTimelineMediaCache } from './timeline-media-cache.js';
 import { createMissingMediaHost, type MissingMediaHost } from './missing-media-host.js';
 import { usePublishedValue } from './published-resolver.js';
 import { missingAssetIdSet, type MissingMediaEntry } from './missing-media.js';
@@ -3880,6 +3881,7 @@ function EditorWorkspace({
     );
   }
   const session = sessionRef.current;
+  useLayoutEffect(() => mountTimelineMediaCache(session.timelineMediaCacheScope), [session]);
   const [initialJoyCodeAttachmentOwner] = useState<JoyCodeAttachmentOwner>(() => {
     const loaded = loadJoyCodeLocalSessionProject(storage, session.timelineProject.id);
     const record =
