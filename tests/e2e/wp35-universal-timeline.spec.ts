@@ -255,16 +255,38 @@ test.describe('WP-35 universal timeline closeout', () => {
     test.slow();
     await openTimelineShowcaseWorkspace(page);
     expect(page.viewportSize()).toEqual(testInfo.project.use.viewport);
-    const trackNames = page.locator('.timeline-track-header .track-name');
     const visualTracks = page.locator('.timeline-track[data-track-family="visual"]');
     const audioTracks = page.locator('.timeline-track[data-track-family="audio"]');
     await expect(page.getByRole('button', { name: /Remove track/ })).toHaveCount(0);
     await expect(visualTracks).toHaveCount(10);
     await expect(audioTracks).toHaveCount(1);
-    await expect(page.locator('.timeline-track-header .track-code').first()).toHaveText('V1');
-    await expect(trackNames.first()).toHaveText('V1');
-    await expect(audioTracks.locator('.track-code')).toHaveText('A1');
-    await expect(audioTracks.locator('.track-name')).toHaveText('A1');
+    await expect(visualTracks.first().locator('.timeline-track-label')).toHaveText('V1');
+    await expect(visualTracks.first()).toHaveAttribute('aria-label', 'V1 track');
+    await expect(audioTracks.locator('.timeline-track-label')).toHaveText('A1');
+    await expect(audioTracks).toHaveAttribute('aria-label', 'A1 track');
+    await expect(page.locator('.timeline-track-header .track-name')).toHaveCount(0);
+    const inlineHeaders = await page
+      .locator('.timeline-track-header:has(> .timeline-track-controls)')
+      .evaluateAll((headers) =>
+        headers.map((header) => {
+          const label = header.querySelector('.timeline-track-label')!.getBoundingClientRect();
+          const actions = [...header.querySelectorAll('.timeline-track-controls > button')].map(
+            (action) => action.getBoundingClientRect(),
+          );
+          const bounds = header.getBoundingClientRect();
+          return (
+            actions.length === 5 &&
+            actions.every(
+              (action) =>
+                action.width > 0 &&
+                action.left >= label.right - 0.5 &&
+                action.right <= bounds.right &&
+                Math.abs(action.top + action.height / 2 - label.top - label.height / 2) <= 1,
+            )
+          );
+        }),
+      );
+    expect(inlineHeaders).toEqual(Array(11).fill(true));
     const lastVisualBox = await visualTracks.last().boundingBox();
     const firstAudioBox = await audioTracks.first().boundingBox();
     expect(lastVisualBox).not.toBeNull();
@@ -322,9 +344,9 @@ test.describe('WP-35 universal timeline closeout', () => {
       functional: 'PASS',
       uiA11y: 'PASS',
       expected:
-        'Visual rows use V numbering above an A-numbered audio stack while titles match backend track.name, mixed clips render, and the narrow Monitor footer contains Quarter/Auto without clipping.',
+        'Visual rows use V numbering above an A-numbered audio stack, default names appear once, the five track actions stay inline, mixed clips render, and the Monitor footer contains Quarter/Auto without clipping.',
       actual:
-        'V rows displayed the backend Adjust title above the A1 Audio row, mixed clips were visible, and the two-row Monitor footer contained Quarter/Auto and every trailing control inside its dock.',
+        'V rows appeared above A1, each of the 11 headers fit all actions on its title row, mixed clips were visible, and the Monitor footer contained Quarter/Auto and every trailing control inside its dock.',
     });
   });
 
