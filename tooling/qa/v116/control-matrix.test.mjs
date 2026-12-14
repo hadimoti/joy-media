@@ -112,7 +112,7 @@ test('keeps duplicate controls and ambiguous source names visible without credit
       [0, 'ambiguous'],
       [1, 'ambiguous'],
       [2, 'source-witnessed'],
-      [3, 'stale-marker'],
+      [3, 'unindexed-marker'],
     ],
   );
   assert(report.runtimeControls.slice(0, 2).every(({ duplicate }) => duplicate));

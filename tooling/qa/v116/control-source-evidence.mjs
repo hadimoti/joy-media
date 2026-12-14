@@ -55,7 +55,12 @@ export function reconcileSourceControls(rows, states) {
         candidates: [],
       };
       if (control.source) {
-        runtime.status = sources.has(control.source) ? 'source-witnessed' : 'stale-marker';
+        const marked = sources.get(control.source);
+        runtime.status = !marked
+          ? 'unindexed-marker'
+          : marked.row.tag === control.tag
+            ? 'source-witnessed'
+            : 'marker-tag-mismatch';
         if (runtime.status === 'source-witnessed') {
           runtime.candidates.push({ source: control.source, match: 'marker' });
         }
