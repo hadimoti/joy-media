@@ -86,23 +86,36 @@ export function PanelTab({ api }: IDockviewPanelHeaderProps) {
   const [selected, setSelected] = useState(() => api.group?.activePanel?.id === api.id);
 
   useEffect(() => {
+    if (!api.group?.element) return;
     let disposeActive: (() => void) | undefined;
+    let observer: MutationObserver | undefined;
     const attach = (): boolean => {
+      const { group } = api;
       const tab = tabRef.current?.closest<HTMLElement>('.dv-tab');
       const list = tab?.closest('.dv-tabs-container');
-      if (!tab || !list) return false;
+      if (!tab || !list || !group.element.contains(list)) return false;
+      observer?.disconnect();
       tab.tabIndex = -1;
       list.setAttribute('role', 'tablist');
-      const readSelected = (): void => setSelected(api.group.activePanel?.id === api.id);
-      disposeActive?.();
-      const active = api.group.api.onDidActivePanelChange(readSelected);
+      const readSelected = (): void => setSelected(group.activePanel?.id === api.id);
+      const active = group.api.onDidActivePanelChange(readSelected);
       disposeActive = () => active.dispose();
       readSelected();
       return true;
     };
-    if (!attach()) return;
-    const group = api.onDidGroupChange(attach);
+    const bindGroup = (): void => {
+      disposeActive?.();
+      disposeActive = undefined;
+      observer?.disconnect();
+      if (attach()) return;
+      // Preset switches can render the custom tab before Dockview attaches its wrapper.
+      observer ??= new MutationObserver(attach);
+      observer.observe(api.group.element, { childList: true, subtree: true });
+    };
+    bindGroup();
+    const group = api.onDidGroupChange(bindGroup);
     return () => {
+      observer?.disconnect();
       disposeActive?.();
       group.dispose();
     };

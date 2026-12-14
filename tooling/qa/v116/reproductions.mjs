@@ -194,6 +194,121 @@ const cases = [
     },
   },
   {
+    id: 'workspace-preset-tab-remount',
+    expected: 'Each workspace preset keeps one selected keyboard tab stop per dock group',
+    observe: async (page, dir) => {
+      const results = [];
+      for (const [label, file] of [
+        ['Enhance', 'enhance'],
+        ['Audio & Captions', 'audio-captions'],
+        ['Automate', 'automate'],
+        ['Custom', 'custom'],
+        ['Edit', 'edit'],
+      ]) {
+        await page.getByRole('button', { name: /^Workspace: /u }).click();
+        const menu = page.getByRole('menu', { name: 'Workspace presets' });
+        await menu
+          .getByRole('menuitemradio', { name: new RegExp(`^${label}(?:\\s|$)`, 'u') })
+          .click();
+        await page.getByRole('button', { name: `Workspace: ${label}`, exact: true }).waitFor();
+        await menu.waitFor({ state: 'hidden' });
+        await page.locator('.dv-tabs-container .panel-tab').first().waitFor();
+        await page
+          .waitForFunction(
+            () => {
+              const lists = Array.from(document.querySelectorAll('.dv-tabs-container')).filter(
+                (list) => list.querySelector('.panel-tab'),
+              );
+              return (
+                lists.length > 0 &&
+                lists.every(
+                  (list) =>
+                    list.getAttribute('role') === 'tablist' &&
+                    list.querySelectorAll('button[role=tab][aria-selected=true][tabindex="0"]')
+                      .length === 1 &&
+                    list.querySelector('.dv-active-tab button[role=tab][aria-selected=true]') &&
+                    !list.querySelector('.dv-tab[tabindex="0"]'),
+                )
+              );
+            },
+            undefined,
+            { timeout: 2500 },
+          )
+          .catch(() => undefined);
+        const groups = await page.locator('.dv-tabs-container').evaluateAll((lists) =>
+          lists
+            .filter((list) => list.querySelector('.panel-tab'))
+            .map((list) => ({
+              role: list.getAttribute('role'),
+              selected: list.querySelectorAll('button[role=tab][aria-selected=true][tabindex="0"]')
+                .length,
+              selectedMatchesDockview: Boolean(
+                list.querySelector('.dv-active-tab button[role=tab][aria-selected=true]'),
+              ),
+              extraTabStops: list.querySelectorAll('.dv-tab[tabindex="0"]').length,
+            })),
+        );
+        results.push({
+          label,
+          groups,
+          valid:
+            groups.length > 0 &&
+            groups.every(
+              ({ role, selected, selectedMatchesDockview, extraTabStops }) =>
+                role === 'tablist' &&
+                selected === 1 &&
+                selectedMatchesDockview &&
+                extraTabStops === 0,
+            ),
+        });
+        await page.screenshot({ path: join(dir, `${file}.png`) });
+      }
+      return { reproduced: results.some(({ valid }) => !valid), results };
+    },
+  },
+  {
+    id: 'animate-idle-navigation',
+    expected: 'Animate subtabs remain reachable while target-dependent actions are disabled',
+    observe: async (page, dir) => {
+      await page.locator('.panel-tab[data-panel-id=effects]').click();
+      await page.locator('[role=tab][data-feature-tool=motion]').click();
+      const presets = page.getByRole('tab', { name: 'Presets', exact: true });
+      const spatial = page.getByRole('tab', { name: 'Spatial', exact: true });
+      await presets.click();
+      const presetDisabled = await page
+        .getByRole('button', { name: 'Apply motion preset' })
+        .isDisabled();
+      await page.screenshot({ path: join(dir, 'presets.png') });
+      const spatialReached = await spatial.click({ timeout: 2500 }).then(
+        async () => (await spatial.getAttribute('aria-selected')) === 'true',
+        () => false,
+      );
+      const spatialDisabled =
+        spatialReached &&
+        (await page.getByRole('button', { name: 'Save spatial path' }).isDisabled());
+      const libraryReached =
+        spatialReached &&
+        (await page
+          .getByRole('tab', { name: 'Library', exact: true })
+          .click({ timeout: 2500 })
+          .then(
+            async () =>
+              (await page
+                .getByRole('tab', { name: 'Library', exact: true })
+                .getAttribute('aria-selected')) === 'true',
+            () => false,
+          ));
+      return {
+        reproduced: !presetDisabled || !spatialReached || !spatialDisabled || !libraryReached,
+        presetDisabled,
+        spatialReached,
+        spatialDisabled,
+        libraryReached,
+        recover: async () => page.locator('.panel-tab[data-panel-id=media]').click(),
+      };
+    },
+  },
+  {
     id: 'timeline-unconditional-dsp',
     expected: 'Track controls identify processing only when enabled',
     observe: async (page) => {

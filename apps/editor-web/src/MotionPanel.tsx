@@ -1299,7 +1299,6 @@ export function MotionPanel({
       title="Animate"
       icon={<MotionPathIcon />}
       className="motion-panel"
-      inactive={inactive}
       search={{ value: query, onChange: setQuery, placeholder: 'Search motions…' }}
       actions={
         <>

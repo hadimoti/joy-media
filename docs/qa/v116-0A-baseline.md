@@ -13,7 +13,7 @@ node tooling/qa/v116/inventory.mjs test-output/v116/0A/static-inventory.json
 node tooling/qa/v116/run.mjs
 ```
 
-Run `node tooling/qa/v116/run.mjs --verify-repairs` on the repaired build. It expects both Format entry points to open the existing dialog and the five repaired defects to be absent. Run `node tooling/qa/v116/run.mjs --manual` to leave the isolated Showcase open until the test window closes.
+Run `node tooling/qa/v116/run.mjs --verify-repairs` on the repaired build. It expects both Format entry points to open the existing dialog and every repair case to show its intended state. Run `node tooling/qa/v116/run.mjs --manual` to leave the isolated Showcase open until the test window closes.
 
 The runner uses Electron 44.3.0 with the staged production renderer and compiled main, preload and worker. It applies scratch home, profile, AppData, project, download and temporary paths before importing Electron main. It rejects a library root outside its synthetic home. Each run gets a new directory under `test-output/v116/0A`. Keep that directory for evidence. The test bootstrap blocks remote HTTP(S) requests in the renderer. The fixture supplies no credentials and performs no provider calls.
 
@@ -39,11 +39,17 @@ Budgets are in `tooling/qa/v116/performance.mjs`. Each metric has a measured val
 - The monitor uses horizontal Shift-wheel on Windows when there is no vertical delta. It leaves plain horizontal scrolling unconsumed.
 - Track labels and controls use separate rows. All five controls passed hit tests at the 120 CSS px minimum. An empty track no longer reports active processing. The test Undo removes the seeded empty track.
 - The Monitor Format trigger reads the current popup from the editor context. `native-20a2f64d` first showed the dialog open while the Monitor trigger still reported collapsed. The separate physical/UIA run recorded that mismatch in `native-5e725dbb/candidate-showcase-monitor-format-uia.json`.
+- `native-46ec6e52/extra-fixtures/results.json` shows Animate's Spatial tab blocked after selecting Presets with no clip. The repair leaves the tab strip active while the target-dependent form controls stay disabled.
+- `native-46ec6e52/workspace-tab-groups-debug.json` shows tablist roles and tab stops reverting after changing workspace presets. The repair attaches accessibility state when Dockview inserts the new wrapper into its group.
 
 The repaired native run is in `test-output/v116/0A/native-0ee3a3f5`. It recorded 52 ms first sampled video frame, 33 ms wheel, 30 ms drag and no sampled dropped frames. Its 418 ms longest task, 575 MiB process-memory growth and 10,577 additional listeners after three reopen cycles exceeded the provisional limits. Decoder concurrency remains unmeasured. Native memory/listener growth is an observation over the current test sequence and does not establish a leak.
+
+The follow-up at `dff28f7e` includes process samples before warmup, after quick reopen cycles and after 68.9 s idle on the same Showcase view. The renderer count rose from two to five during the cycles and returned to two at idle. Renderer working set was 303 MiB before the cycles and 324 MiB at idle. GPU private memory was 534 MiB before the cycles and 540 MiB at idle. Separate forced-GC samples reduced the renderer listener count from 24,593 to 8,429 and held it near 8,433 over three more cycles. The raw results are `native-46ec6e52/process-memory-cycles.json`, `native-46ec6e52/process-memory-idle.json` and `native-80c97b62/reopen-metrics.json` under `test-output/v116/0A`.
 
 ## Coverage still open
 
 The static file is an independent source-reference inventory. It records source positions, candidate labels, handlers, keyboard registrations and catalogs. It includes conditional controls that a renderer snapshot can miss. It needs case-by-case reconciliation with the rendered DOM, UI Automation and witnessed native actions. A source location is not a permanent action identity.
 
-The runner does not yet cover all legacy/upgrade and missing/proxy/linked/reversed fixture states, all locales and DPI modes, peak decoder concurrency, GPU/worker faults or provider-backed acceptance. The broad browser and unit test results, exhaustive input matrix and visual review must accompany any slice acceptance. No 7A or release acceptance follows from this baseline.
+The full browser run at `dff28f7e` observed 938 distinct case IDs with no missing or extra results. It recorded 913 expected outcomes (including seven expected failures), 18 unexpected and seven skipped. The archived original renderer reproduced the five-versus-six session picker assertion and the compact MP4 preview intercepting Add. Unit runs reported 16,286 passes and 57 skips with a Vitest reporting RPC timeout in one shard. See `candidate-test-reconciliation.json`, `candidate-e2e.log`, and `baseline-browser-focused-v2.log` under `test-output/v116/0A`.
+
+Native spot checks cover missing media, Reverse and Undo/Redo, linked/detached audio, bilingual captions, workspace persistence, 3D return focus and two physical displays. The synthetic proxy run exercises VFR and nonzero PTS. A complete legacy/upgrade and media-state matrix, physical 100% and 150% scaling, OS IME, peak decoder concurrency, GPU/worker faults, provider-backed acceptance and visual review remain open.

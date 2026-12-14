@@ -263,6 +263,41 @@ describe('the name on a dock tab (T-D09 review)', () => {
   const tabOf = (host: HTMLElement): HTMLElement | null =>
     host.querySelector<HTMLElement>('.panel-tab');
 
+  it('can attach the tab semantics after Dockview mounts the group wrapper', async () => {
+    header = document.createElement('div');
+    document.body.append(header);
+    const list = document.createElement('div');
+    list.className = 'dv-tabs-container';
+    const wrapper = document.createElement('div');
+    wrapper.className = 'dv-tab';
+    wrapper.tabIndex = 0;
+    host = document.createElement('div');
+    root = createRoot(host);
+    const subscribe = () => ({ dispose: () => undefined });
+    const props = {
+      api: {
+        id: 'media',
+        group: {
+          activePanel: { id: 'media' },
+          element: header,
+          api: { onDidActivePanelChange: subscribe },
+        },
+        onDidGroupChange: subscribe,
+      },
+    } as unknown as IDockviewPanelHeaderProps;
+    await act(async () => root?.render(<PanelTab {...props} />));
+    await act(async () => {
+      wrapper.append(host!);
+      list.append(wrapper);
+      header!.append(list);
+    });
+    const tab = list.querySelector('[role=tab]');
+    expect(list.getAttribute('role')).toBe('tablist');
+    expect(wrapper.tabIndex).toBe(-1);
+    expect(tab?.getAttribute('aria-selected')).toBe('true');
+    expect(tab?.getAttribute('tabindex')).toBe('0');
+  });
+
   it('measures available header space, not the content-sized scrollable child', async () => {
     const host = await renderTab(LABELLED_TAB_STRIP_WIDTH + 80);
     const tab = tabOf(host);
