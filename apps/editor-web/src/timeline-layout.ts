@@ -3,8 +3,9 @@
  * many px; the Timeline panel lets the user resize it and passes its own width
  * to the helpers below, every other surface keeps this default.
  */
-export const TIMELINE_TRACK_GUTTER_WIDTH_PX = 168;
-export const TIMELINE_TRACK_GUTTER_MIN_PX = 120;
+export const TIMELINE_TRACK_GUTTER_WIDTH_PX = 192;
+/** Five 22px actions, the track code, custom name, and the splitter's 8px hit area. */
+export const TIMELINE_TRACK_GUTTER_MIN_PX = 176;
 export const TIMELINE_TRACK_GUTTER_MAX_PX = 420;
 /** The track titles never take more than this share of the panel width. */
 export const TIMELINE_TRACK_GUTTER_MAX_PANEL_FRACTION = 0.4;
@@ -16,7 +17,7 @@ export const TIMELINE_END_PADDING_PX = 24;
  */
 export const TIMELINE_AUDIO_TRACK_MIN_HEIGHT_PX = 56;
 
-/** The scoped CSS variable defaults to 168px on `.timeline-panel`/`.dual-time`. */
+/** The scoped CSS variable defaults to 192px on `.timeline-panel`/`.dual-time`. */
 export const TIMELINE_TRACK_GUTTER_CSS = 'var(--timeline-track-gutter-width)';
 
 /** The widest track titles column a panel of this width allows. */
@@ -33,7 +34,7 @@ export function timelineTrackGutterMaxPx(panelWidthPx?: number): number {
   );
 }
 
-/** A track titles width inside the 120 px floor and the 420 px / 40 % ceiling. */
+/** A track titles width that preserves the action row and the 420 px / 40 % ceiling. */
 export function clampTimelineTrackGutterWidthPx(widthPx: number, panelWidthPx?: number): number {
   if (!Number.isFinite(widthPx)) return TIMELINE_TRACK_GUTTER_WIDTH_PX;
   return Math.round(

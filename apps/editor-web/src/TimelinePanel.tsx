@@ -4939,6 +4939,7 @@ export function TimelinePanel({
               const trackCode = professionalTrackCode(track.family, track.familyIndex);
               // An unnamed track shows its track code (V1, A1), never its id.
               const trackName = source.name?.trim() ? source.name.trim() : trackCode;
+              const trackLabel = trackName === trackCode ? trackCode : `${trackCode} ${trackName}`;
               const startsAudioStack =
                 track.family === 'audio' && (index === 0 || visible[index - 1]?.family !== 'audio');
               return (
@@ -4954,7 +4955,7 @@ export function TimelinePanel({
                   data-track-label-color={trackLabelColor ?? 'default'}
                   role="group"
                   aria-roledescription="timeline track"
-                  aria-label={`${trackCode} ${trackName} track`}
+                  aria-label={`${trackLabel} track`}
                   style={{ height: timelineTrackRowHeightPx(track) }}
                 >
                   <div
@@ -5028,20 +5029,15 @@ export function TimelinePanel({
                       setMenu({ x: event.clientX, y: event.clientY, items });
                     }}
                   >
-                    <span
-                      className="timeline-track-kind-icon timeline-track-identity-icon"
-                      title={`${trackName} track`}
-                      aria-hidden="true"
-                    >
-                      <TimelineTrackKindIcon kind={kind} />
-                    </span>
                     <div className="timeline-track-label">
                       <span className="track-code" dir="ltr">
-                        {professionalTrackCode(track.family, track.familyIndex)}
+                        {trackCode}
                       </span>
-                      <span className="track-name" dir="ltr" title={trackCode}>
-                        {trackName}
-                      </span>
+                      {trackName !== trackCode && (
+                        <span className="track-name" dir="auto" title={trackName}>
+                          {trackName}
+                        </span>
+                      )}
                     </div>
                     <div
                       className="timeline-track-controls"

@@ -98,12 +98,12 @@ textarea:focus:not(:focus-visible) {
 }
 
 /* Timeline geometry is scoped so shared TimelineCanvas surfaces inherit one
-   exact 168px gutter without changing unrelated panel grids. Keep this aligned
+   exact 192px gutter without changing unrelated panel grids. Keep this aligned
    with TIMELINE_TRACK_GUTTER_WIDTH_PX in timeline-layout.ts. The Timeline panel
    overrides the variable inline with the width the user dragged its titles to. */
 .timeline-panel,
 .dual-time {
-  --timeline-track-gutter-width: 168px;
+  --timeline-track-gutter-width: 192px;
   /* The track titles column: one step lighter than the lanes. */
   --timeline-gutter-bg: color-mix(in srgb, var(--joy-bg-panel) 45%, var(--joy-bg-inset));
   --timeline-lane-bg: color-mix(in srgb, var(--joy-bg-inset) 92%, var(--joy-bg-deep));
@@ -4538,7 +4538,9 @@ label {
 }
 .timeline-track-label {
   display: flex;
-  flex-direction: column;
+  flex-flow: row nowrap;
+  align-items: baseline;
+  gap: 0.3rem;
   flex: 1 1 auto;
   min-width: 0;
   line-height: 1.15;
@@ -4552,18 +4554,19 @@ label {
   color: var(--joy-text-secondary);
 }
 .timeline-track-label .track-code {
+  flex: none;
   font-size: var(--joy-type-xs);
   font-weight: 700;
   color: var(--joy-accent);
   direction: ltr;
 }
 .timeline-track-label .track-name {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: var(--joy-type-xs);
   color: var(--joy-text-secondary);
-  direction: ltr;
 }
 .audio-dsp-pill {
   flex: none;
@@ -4616,23 +4619,10 @@ label {
   z-index: 1;
   background: transparent;
 }
-/* Keep the title and all five actions in separate rows, clear of the resize handle. */
+/* Keep the title and all five actions inline, clear of the gutter resize handle. */
 .timeline-panel .timeline-track-header:has(> .timeline-track-controls) {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  grid-template-rows: minmax(0, 1fr) auto;
+  flex-flow: row nowrap;
   padding-inline-end: calc(var(--space-1) + 8px);
-}
-.timeline-panel .timeline-track-header:has(> .timeline-track-controls) .timeline-track-label {
-  flex-direction: row;
-  align-items: baseline;
-  gap: 0.3rem;
-}
-.timeline-panel .timeline-track-label .track-code {
-  flex: none;
-}
-.timeline-panel .timeline-track-label .track-name {
-  min-width: 0;
 }
 .timeline-track-identity-icon {
   position: relative;
@@ -4650,16 +4640,16 @@ label {
   height: 1rem;
 }
 .timeline-track-controls {
-  grid-column: 1 / -1;
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  display: flex;
+  flex: none;
+  flex-wrap: nowrap;
   align-items: center;
-  width: min(100%, 7.5rem);
 }
 .timeline-track-controls .timeline-track-kind-icon,
 .timeline-track-controls .icon-button {
-  width: 100%;
-  min-width: 0;
+  flex: none;
+  width: 22px;
+  min-width: 22px;
   height: 22px;
   min-height: 0;
 }

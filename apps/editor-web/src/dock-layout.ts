@@ -6,6 +6,7 @@
 
 import { PANEL_IDS, type PanelId } from './workspace.js';
 import { panelLabel } from './panel-tab-icons.js';
+import { TIMELINE_TRACK_GUTTER_MIN_PX } from './timeline-layout.js';
 
 /** F6 cycles editor groups; modal dialogs and modified or IME keys own their input. */
 export function dockFocusCycleDirection(
@@ -76,6 +77,12 @@ export const SUPERSEDED_DOCK_LAYOUT_KEYS: readonly string[] = [
  */
 export const DOCK_PANEL_MINIMUM_WIDTH = 64;
 export const DOCK_PANEL_MINIMUM_HEIGHT = 72;
+// Include the Timeline's side padding, scrollbar and a visible portion of the lanes.
+export const DOCK_TIMELINE_MINIMUM_WIDTH = TIMELINE_TRACK_GUTTER_MIN_PX + 40;
+
+export function dockPanelMinimumWidth(id: PanelId): number {
+  return id === 'timeline' ? DOCK_TIMELINE_MINIMUM_WIDTH : DOCK_PANEL_MINIMUM_WIDTH;
+}
 
 const BROWSER_GROUP = ['media', 'effects'] as const;
 
@@ -178,7 +185,7 @@ function panelEntries(): Record<string, unknown> {
       contentComponent: 'editor-panel',
       tabComponent: 'props.defaultTabComponent',
       title: panelLabel(id),
-      minimumWidth: DOCK_PANEL_MINIMUM_WIDTH,
+      minimumWidth: dockPanelMinimumWidth(id),
       minimumHeight: DOCK_PANEL_MINIMUM_HEIGHT,
     };
   }
@@ -202,7 +209,7 @@ export function normalizeDockLayoutConstraints(layout: unknown): unknown {
 
     panels[id] = {
       ...panel,
-      minimumWidth: DOCK_PANEL_MINIMUM_WIDTH,
+      minimumWidth: dockPanelMinimumWidth(id as PanelId),
       minimumHeight: DOCK_PANEL_MINIMUM_HEIGHT,
     };
     changed = true;

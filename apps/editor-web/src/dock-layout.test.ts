@@ -6,6 +6,7 @@ import {
   DOCK_LAYOUT_KEY,
   DOCK_PANEL_MINIMUM_HEIGHT,
   DOCK_PANEL_MINIMUM_WIDTH,
+  DOCK_TIMELINE_MINIMUM_WIDTH,
   collapseJoyCodeGroup,
   defaultDockLayout,
   dockLayoutKey,
@@ -142,8 +143,10 @@ describe('dock layout constraints', () => {
     const layout = defaultDockLayout() as LayoutWithPanels;
 
     expect(Object.keys(layout.panels)).toEqual(PANEL_IDS);
-    for (const panel of Object.values(layout.panels)) {
-      expect(panel.minimumWidth).toBe(DOCK_PANEL_MINIMUM_WIDTH);
+    for (const [id, panel] of Object.entries(layout.panels)) {
+      expect(panel.minimumWidth).toBe(
+        id === 'timeline' ? DOCK_TIMELINE_MINIMUM_WIDTH : DOCK_PANEL_MINIMUM_WIDTH,
+      );
       expect(panel.minimumHeight).toBe(DOCK_PANEL_MINIMUM_HEIGHT);
     }
   });
@@ -158,6 +161,7 @@ describe('dock layout constraints', () => {
           minimumHeight: 100,
           maximumWidth: 500,
         },
+        timeline: { id: 'timeline', minimumWidth: 64 },
         futurePanel: { id: 'futurePanel', minimumWidth: 999 },
       },
     };
@@ -173,6 +177,8 @@ describe('dock layout constraints', () => {
       maximumWidth: 500,
     });
     expect(migrated.panels.futurePanel).toBe(savedLayout.panels.futurePanel);
+    expect(migrated.panels.timeline.minimumWidth).toBe(DOCK_TIMELINE_MINIMUM_WIDTH);
+    expect(savedLayout.panels.timeline.minimumWidth).toBe(64);
     expect(savedLayout.panels.media.minimumWidth).toBe(100);
     expect(savedLayout.panels.media.minimumHeight).toBe(100);
   });
@@ -529,8 +535,10 @@ describe('view modes', () => {
     const wide = widescreenDockLayout() as LayoutWithPanels;
 
     expect(Object.keys(wide.panels)).toEqual(PANEL_IDS);
-    for (const panel of Object.values(wide.panels)) {
-      expect(panel.minimumWidth).toBe(DOCK_PANEL_MINIMUM_WIDTH);
+    for (const [id, panel] of Object.entries(wide.panels)) {
+      expect(panel.minimumWidth).toBe(
+        id === 'timeline' ? DOCK_TIMELINE_MINIMUM_WIDTH : DOCK_PANEL_MINIMUM_WIDTH,
+      );
       expect(panel.minimumHeight).toBe(DOCK_PANEL_MINIMUM_HEIGHT);
     }
 

@@ -719,9 +719,9 @@ import {
 import {
   dockFocusCycleDirection,
   dockLayoutForReuse,
+  dockPanelMinimumWidth,
   DOCK_LAYOUT_KEY,
   DOCK_PANEL_MINIMUM_HEIGHT,
-  DOCK_PANEL_MINIMUM_WIDTH,
   SUPERSEDED_DOCK_LAYOUT_KEYS,
   type EditorViewMode,
   migrateLegacyDockLayout,
@@ -7715,7 +7715,7 @@ function EditorWorkspace({
           id: dockPanelId,
           component: 'editor-panel',
           title: panelLabel(dockPanelId),
-          minimumWidth: DOCK_PANEL_MINIMUM_WIDTH,
+          minimumWidth: dockPanelMinimumWidth(dockPanelId),
           minimumHeight: DOCK_PANEL_MINIMUM_HEIGHT,
           ...(dockPanelId === 'agent'
             ? {
@@ -7967,7 +7967,7 @@ function EditorWorkspace({
         component: 'editor-panel',
         title: panelLabel(id),
         inactive: options.inactive ?? true,
-        minimumWidth: DOCK_PANEL_MINIMUM_WIDTH,
+        minimumWidth: dockPanelMinimumWidth(id),
         minimumHeight: DOCK_PANEL_MINIMUM_HEIGHT,
         ...(options.position !== undefined ? { position: options.position } : {}),
       });

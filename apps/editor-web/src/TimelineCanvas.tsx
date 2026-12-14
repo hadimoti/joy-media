@@ -187,9 +187,11 @@ function TrackHeaderChrome({
         <span className="track-code" dir="ltr">
           {header.code}
         </span>
-        <span className="track-name" dir="ltr" title={header.name}>
-          {header.name}
-        </span>
+        {header.name !== header.code && (
+          <span className="track-name" dir="auto" title={header.name}>
+            {header.name}
+          </span>
+        )}
       </>
     );
 

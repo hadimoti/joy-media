@@ -10,7 +10,11 @@ import { TimelinePanel } from './TimelinePanel.js';
 import { TIMELINE_TRACK_GUTTER_STORAGE_KEY } from './TimelineTrackGutterHandle.js';
 import { readTimelineElementKindMap } from './timeline-element-kind.js';
 import { buildTimelineElementsShowcase } from './timeline-elements-showcase.js';
-import { TIMELINE_AUDIO_TRACK_MIN_HEIGHT_PX } from './timeline-layout.js';
+import {
+  TIMELINE_AUDIO_TRACK_MIN_HEIGHT_PX,
+  TIMELINE_TRACK_GUTTER_MIN_PX,
+  TIMELINE_TRACK_GUTTER_WIDTH_PX,
+} from './timeline-layout.js';
 
 (
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -38,16 +42,33 @@ interface Mounted {
   readonly onViewportChange: ReturnType<typeof vi.fn>;
 }
 
-async function mount(options: { autoFit?: boolean } = {}): Promise<Mounted> {
+async function mount(
+  options: { autoFit?: boolean; names?: readonly string[] } = {},
+): Promise<Mounted> {
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root = createRoot(container);
   const onViewportChange = vi.fn();
   const noop = vi.fn();
+  const project = emptySpikeProject({ trackCount: 2, durationUs: DURATION_US });
+  const rootComposition = project.compositions[project.rootCompositionId]!;
+  const named = {
+    ...project,
+    compositions: {
+      ...project.compositions,
+      [rootComposition.id]: {
+        ...rootComposition,
+        tracks: rootComposition.tracks.map((track, index) => {
+          const name = options.names?.[index];
+          return name === undefined ? track : { ...track, name };
+        }),
+      },
+    },
+  };
   await act(async () => {
     root.render(
       <TimelinePanel
-        project={emptySpikeProject({ trackCount: 2, durationUs: DURATION_US })}
+        project={named}
         playheadUs={0}
         playing={false}
         selectedIds={[]}
@@ -120,12 +141,12 @@ describe('Timeline track titles resize', () => {
 
   it('writes the gutter width to the panel as the CSS variable and exposes the separator', async () => {
     const mounted = await mount();
-    expect(gutterOf(mounted.container)).toBe('168px');
+    expect(gutterOf(mounted.container)).toBe('192px');
     const handle = handleOf(mounted.container);
     expect(handle).not.toBeNull();
     expect(handle.getAttribute('aria-orientation')).toBe('vertical');
-    expect(handle.getAttribute('aria-valuenow')).toBe('168');
-    expect(handle.getAttribute('aria-valuemin')).toBe('120');
+    expect(handle.getAttribute('aria-valuenow')).toBe('192');
+    expect(handle.getAttribute('aria-valuemin')).toBe('176');
     expect(handle.getAttribute('aria-valuemax')).toBe('420');
     expect(handle.tabIndex).toBe(0);
     // Outside the scroll container, so it never scrolls away with the tracks.
@@ -140,20 +161,20 @@ describe('Timeline track titles resize', () => {
     const mounted = await mount();
     const handle = handleOf(mounted.container);
     await press(handle, 'ArrowRight');
-    expect(gutterOf(mounted.container)).toBe('176px');
-    await press(handle, 'ArrowRight', true);
-    expect(gutterOf(mounted.container)).toBe('208px');
-    await press(handle, 'ArrowLeft');
     expect(gutterOf(mounted.container)).toBe('200px');
+    await press(handle, 'ArrowRight', true);
+    expect(gutterOf(mounted.container)).toBe('232px');
+    await press(handle, 'ArrowLeft');
+    expect(gutterOf(mounted.container)).toBe('224px');
     await press(handle, 'ArrowLeft', true);
-    expect(gutterOf(mounted.container)).toBe('168px');
+    expect(gutterOf(mounted.container)).toBe('192px');
     for (let index = 0; index < 20; index += 1) await press(handle, 'ArrowLeft', true);
-    expect(gutterOf(mounted.container)).toBe('120px');
+    expect(gutterOf(mounted.container)).toBe('176px');
     for (let index = 0; index < 20; index += 1) await press(handle, 'ArrowRight', true);
     expect(gutterOf(mounted.container)).toBe('420px');
     expect(handle.getAttribute('aria-valuenow')).toBe('420');
     await press(handle, 'Home');
-    expect(gutterOf(mounted.container)).toBe('168px');
+    expect(gutterOf(mounted.container)).toBe('192px');
     await unmount(mounted);
   });
 
@@ -177,7 +198,7 @@ describe('Timeline track titles resize', () => {
     await act(async () => {
       handle.dispatchEvent(pointer('pointermove', 160));
     });
-    expect(gutterOf(mounted.container)).toBe('228px');
+    expect(gutterOf(mounted.container)).toBe('252px');
     expect(window.localStorage.getItem(TIMELINE_TRACK_GUTTER_STORAGE_KEY)).toBeNull();
     await act(async () => {
       handle.dispatchEvent(pointer('pointermove', 900));
@@ -188,14 +209,14 @@ describe('Timeline track titles resize', () => {
       handle.dispatchEvent(pointer('pointerup', 150));
     });
     expect(handle.classList.contains('is-dragging')).toBe(false);
-    expect(gutterOf(mounted.container)).toBe('218px');
-    expect(window.localStorage.getItem(TIMELINE_TRACK_GUTTER_STORAGE_KEY)).toBe('218');
+    expect(gutterOf(mounted.container)).toBe('242px');
+    expect(window.localStorage.getItem(TIMELINE_TRACK_GUTTER_STORAGE_KEY)).toBe('242');
 
     await act(async () => {
       handle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
     });
-    expect(gutterOf(mounted.container)).toBe('168px');
-    expect(window.localStorage.getItem(TIMELINE_TRACK_GUTTER_STORAGE_KEY)).toBe('168');
+    expect(gutterOf(mounted.container)).toBe('192px');
+    expect(window.localStorage.getItem(TIMELINE_TRACK_GUTTER_STORAGE_KEY)).toBe('192');
     await unmount(mounted);
   });
 
@@ -205,9 +226,14 @@ describe('Timeline track titles resize', () => {
     expect(gutterOf(restored.container)).toBe('260px');
     await unmount(restored);
 
+    window.localStorage.setItem(TIMELINE_TRACK_GUTTER_STORAGE_KEY, '120');
+    const legacy = await mount();
+    expect(gutterOf(legacy.container)).toBe(`${TIMELINE_TRACK_GUTTER_MIN_PX}px`);
+    await unmount(legacy);
+
     window.localStorage.setItem(TIMELINE_TRACK_GUTTER_STORAGE_KEY, 'wide');
     const garbage = await mount();
-    expect(gutterOf(garbage.container)).toBe('168px');
+    expect(gutterOf(garbage.container)).toBe('192px');
     await unmount(garbage);
 
     vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
@@ -217,9 +243,9 @@ describe('Timeline track titles resize', () => {
       throw new Error('blocked');
     });
     const blocked = await mount();
-    expect(gutterOf(blocked.container)).toBe('168px');
+    expect(gutterOf(blocked.container)).toBe('192px');
     await press(handleOf(blocked.container), 'ArrowRight');
-    expect(gutterOf(blocked.container)).toBe('176px');
+    expect(gutterOf(blocked.container)).toBe('200px');
     await unmount(blocked);
   });
 
@@ -229,9 +255,13 @@ describe('Timeline track titles resize', () => {
     const lastPps = () =>
       (mounted.onViewportChange.mock.calls.at(-1)?.[0] as { pixelsPerSecond: number })
         .pixelsPerSecond;
-    expect(lastPps()).toBeCloseTo(fitPixelsPerSecond(DURATION_US, 1_000 - 168));
+    expect(lastPps()).toBeCloseTo(
+      fitPixelsPerSecond(DURATION_US, 1_000 - TIMELINE_TRACK_GUTTER_WIDTH_PX),
+    );
     await press(handleOf(mounted.container), 'ArrowRight', true);
-    expect(lastPps()).toBeCloseTo(fitPixelsPerSecond(DURATION_US, 1_000 - 200));
+    expect(lastPps()).toBeCloseTo(
+      fitPixelsPerSecond(DURATION_US, 1_000 - TIMELINE_TRACK_GUTTER_WIDTH_PX - 32),
+    );
     await unmount(mounted);
   });
 });
@@ -299,12 +329,30 @@ describe('Timeline track rows and the bottom of the panel', () => {
     container.remove();
   });
 
-  it('lets all five track controls fit within the minimum gutter width on their own row', () => {
+  it('keeps the name and all five track controls in one unwrapped row', () => {
+    const header = ruleBody(
+      '.timeline-panel .timeline-track-header:has(> .timeline-track-controls)',
+    );
+    expect(header).toMatch(/flex-flow:\s*row nowrap;/);
+    expect(header).not.toMatch(/grid/);
     const controls = ruleBody('.timeline-track-controls');
-    expect(controls).toMatch(/grid-column:\s*1 \/ -1;/);
-    expect(controls).toMatch(/grid-template-columns:\s*repeat\(5, minmax\(0, 1fr\)\);/);
-    expect(controls).toMatch(/width:\s*min\(100%, 7.5rem\);/);
+    expect(controls).toMatch(/flex:\s*none;/);
+    expect(controls).toMatch(/flex-wrap:\s*nowrap;/);
     expect(controls).not.toMatch(/position:\s*absolute;|pointer-events:\s*none;/);
+  });
+
+  it('shows the default code once and preserves the full custom bidi name', async () => {
+    const custom = 'تدوین — A very long custom track name';
+    const mounted = await mount({ names: [custom, 'V1'] });
+    const automatic = mounted.container.querySelector('[aria-label="V1 track"]')!;
+    expect(automatic.querySelector('.timeline-track-label')?.textContent).toBe('V1');
+    expect(automatic.querySelector('.timeline-track-identity-icon')).toBeNull();
+    expect(automatic.querySelectorAll('.timeline-track-controls button')).toHaveLength(5);
+    const named = mounted.container.querySelector(`[aria-label="V2 ${custom} track"]`)!;
+    expect(named.querySelector('.track-name')?.textContent).toBe(custom);
+    expect(named.querySelector('.track-name')?.getAttribute('title')).toBe(custom);
+    expect(named.querySelector('.track-name')?.getAttribute('dir')).toBe('auto');
+    await unmount(mounted);
   });
 
   it('lets the lane area and the titles column run to the rounded bottom of the panel', () => {
