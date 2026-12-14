@@ -47,15 +47,16 @@ test.describe('WP-29 R5 batch B — shell and timeline gestures', () => {
     // The highest visual track is first. At compact heights the sticky ruler can
     // cover its center even when the browser considers the lane in view.
     const targetLane = tracks.nth(0).locator('.timeline-lane[data-track-id]');
-    await targetLane.evaluate((lane) => {
-      const scroller = lane.closest('.timeline-tracks');
-      if (!scroller) throw new Error('Timeline track scroller is missing');
-      scroller.scrollTop = 0;
+    const trackViewport = page.locator('.timeline-tracks');
+    await trackViewport.evaluate((viewport) => {
+      viewport.scrollTop = 0;
     });
     const sourceBox = await clip.boundingBox();
     const targetBox = await targetLane.boundingBox();
+    const viewportBox = await trackViewport.boundingBox();
     expect(sourceBox).not.toBeNull();
     expect(targetBox).not.toBeNull();
+    expect(viewportBox).not.toBeNull();
     const dropPoint = { x: targetBox!.x + 40, y: targetBox!.y + targetBox!.height / 2 };
     const reachesTarget = () =>
       targetLane.evaluate(
@@ -63,13 +64,17 @@ test.describe('WP-29 R5 batch B — shell and timeline gestures', () => {
         dropPoint,
       );
     await expect.poll(reachesTarget).toBe(true);
-    await page.mouse.move(
-      sourceBox!.x + sourceBox!.width / 2,
-      sourceBox!.y + sourceBox!.height / 2,
-    );
+    const startX = sourceBox!.x + sourceBox!.width / 2;
+    await page.mouse.move(startX, sourceBox!.y + sourceBox!.height / 2);
     await page.mouse.down();
-    await page.mouse.move(dropPoint.x, dropPoint.y, { steps: 8 });
-    await page.mouse.up();
+    try {
+      // Move out of the auto-scroll zone before interpolating the drag to the target.
+      await page.mouse.move(startX, viewportBox!.y + viewportBox!.height / 2);
+      await page.mouse.move(dropPoint.x, dropPoint.y, { steps: 8 });
+      await expect.poll(reachesTarget).toBe(true);
+    } finally {
+      await page.mouse.up();
+    }
     await expect(tracks.nth(0).locator(`.timeline-clip[data-clip-id="${clipId}"]`)).toHaveCount(1);
     await recordEvidence(testInfo, {
       caseId: 32,
