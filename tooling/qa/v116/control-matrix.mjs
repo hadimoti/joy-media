@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 
 import { isSourceAction, reconcileSourceControls } from './control-source-evidence.mjs';
+import { reconcileSourceDispositions } from './control-dispositions.mjs';
 
 const acceptedStatuses = new Set(['passed', 'failed', 'blocked']);
 
@@ -24,6 +26,12 @@ export function reconcileMatrix({
   states,
   expected,
   observations,
+  qualification,
+  requiredCaseManifest,
+  sourceDispositions = [],
+  evidenceRecords = [],
+  evidencePayloads = {},
+  failedWitnesses = [],
 }) {
   assert.equal(
     inventory.sha,
@@ -38,6 +46,7 @@ export function reconcileMatrix({
   const stateIds = unique(states, ({ id }) => id, 'state');
   const registrations = unique(catalog.rows, ({ id }) => id, 'catalog registration');
   const sourceIds = unique(inventory.rows, ({ id }) => id, 'static source');
+  assert(sourceIds.size > 0, 'Empty static source inventory');
   const cases = unique(expected, ({ id }) => id, 'expected case');
   const results = unique(observations, ({ id }) => id, 'observed case');
   const boundSource = new Set();
@@ -73,7 +82,7 @@ export function reconcileMatrix({
         if (witness.match !== 'supporting-event' && witness.match !== 'semantic-action') continue;
         const row = sourceIds.get(witness.source);
         assert(
-          witness.trusted && row?.handlers.includes(witness.handler),
+          witness.trusted && row?.handlers?.includes(witness.handler),
           `Unverified source event for ${item.id}: ${witness.source}`,
         );
         supportingSource.add(witness.source);
@@ -99,9 +108,21 @@ export function reconcileMatrix({
   const { sourceCandidates, runtimeControls } = reconcileSourceControls(inventory.rows, states);
   const registrationsWithoutCase = catalog.rows.filter(({ id }) => !coveredActions.has(id));
   const registrationsWithoutPass = catalog.rows.filter(({ id }) => !verifiedActions.has(id));
-  const sourceWithoutCase = inventory.rows
-    .filter(({ id }) => !boundSource.has(id))
-    .map(({ id }) => id);
+  const sourceReconciliation = reconcileSourceDispositions({
+    inventory,
+    catalog,
+    expected,
+    observations,
+    states,
+    runtimeControls,
+    qualification,
+    requiredCaseManifest,
+    sourceDispositions,
+    evidenceRecords,
+    evidencePayloads,
+    failedWitnesses,
+  });
+  const sourceWithoutCase = sourceReconciliation.unresolved;
   const missingRegistrationCounts = {};
   for (const { category } of registrationsWithoutCase) {
     missingRegistrationCounts[category] = (missingRegistrationCounts[category] ?? 0) + 1;
@@ -128,6 +149,21 @@ export function reconcileMatrix({
     missingRegistrationCounts,
     sourceCandidates,
     runtimeControls,
+    qualification: qualification ?? null,
+    sourceReconciliation,
+    evidenceRecords,
+    failedWitnesses,
+    coverageCounts: {
+      registeredActions: registrations.size,
+      actionsWithCases: coveredActions.size,
+      actionsWithPasses: verifiedActions.size,
+      renderedInstances: runtimeControls.length,
+      unresolvedRenderedInstances: sourceReconciliation.runtimeUnresolved.length,
+      staticSourceReferences: sourceIds.size,
+      resolvedSourceReferences: sourceIds.size - sourceWithoutCase.length,
+      attempts: results.size,
+      casesWithoutInspectedOutcome: sourceReconciliation.outcomeUnresolved.length,
+    },
     verifiedSourceActions: [...boundSource].sort(),
     historicalSourceClaims: [...historicalSourceClaims].sort(),
     sourceWithoutCase,
@@ -138,23 +174,65 @@ export function reconcileMatrix({
       counts.failed + counts.blocked + counts.unrun === 0 &&
       expected.length > 0 &&
       registrationsWithoutCase.length === 0 &&
-      sourceWithoutCase.length === 0,
+      registrationsWithoutPass.length === 0 &&
+      sourceReconciliation.qualified &&
+      sourceWithoutCase.length === 0 &&
+      sourceReconciliation.runtimeUnresolved.length === 0 &&
+      sourceReconciliation.outcomeUnresolved.length === 0 &&
+      failedWitnesses.length === 0,
   };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
-  const [inventoryPath, catalogPath, runPath, outputPath, ...supplementalPaths] =
-    process.argv.slice(2);
+  const [inventoryPath, catalogPath, runPath, outputPath, ...extra] = process.argv.slice(2);
   if (!inventoryPath || !catalogPath || !runPath || !outputPath) {
     throw Error(
-      'Usage: node control-matrix.mjs <inventory.json> <catalog.json> <run.json> <output.json> [more-run.json ...]',
+      'Usage: node control-matrix.mjs <inventory.json> <catalog.json> <run.json> <output.json> [more-run.json ...] [--dispositions reconciliation.json --requirements requirements.json]',
     );
   }
   const read = (file) => JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/u, ''));
+  const supplementalPaths = [];
+  let dispositionPath;
+  let requirementsPath;
+  for (let index = 0; index < extra.length; index += 1) {
+    if (extra[index] === '--dispositions') {
+      assert(!dispositionPath && extra[index + 1], 'One --dispositions file is required');
+      dispositionPath = extra[++index];
+    } else if (extra[index] === '--requirements') {
+      assert(!requirementsPath && extra[index + 1], 'One --requirements file is required');
+      requirementsPath = extra[++index];
+    } else {
+      assert(!extra[index].startsWith('--'), `Unknown matrix option: ${extra[index]}`);
+      supplementalPaths.push(extra[index]);
+    }
+  }
   const [main, ...supplemental] = [runPath, ...supplementalPaths].map(read);
   for (const run of supplemental)
     assert.equal(run.source, main.source, 'Supplemental runs must use the same source');
   const runs = [main, ...supplemental];
+  const dispositionRun = dispositionPath ? read(dispositionPath) : {};
+  const qualification = dispositionRun.qualification ?? main.qualification;
+  if (qualification) assert(requirementsPath, 'Qualified reconciliation requires --requirements');
+  const requiredCaseManifest = requirementsPath ? read(requirementsPath) : undefined;
+  const evidenceRecords = [
+    ...runs.map((run, index) => ({ run, path: [runPath, ...supplementalPaths][index] })),
+    ...(dispositionPath ? [{ run: dispositionRun, path: dispositionPath }] : []),
+  ].flatMap(({ run, path }) =>
+    (run.evidenceRecords ?? []).map((artifact) => ({
+      ...artifact,
+      path: resolve(dirname(path), artifact.path),
+    })),
+  );
+  const evidencePayloads = {};
+  if (qualification) {
+    // Artifact links are checked against the bytes read at reconciliation time.
+    // A filename, uninspected screenshot or caller-supplied digest is not a pass.
+    for (const artifact of evidenceRecords) {
+      const digest = createHash('sha256').update(readFileSync(artifact.path)).digest('hex');
+      assert.equal(digest, artifact.sha256, `Changed evidence artifact: ${artifact.id}`);
+      if (artifact.kind !== 'review') evidencePayloads[artifact.id] = read(artifact.path);
+    }
+  }
   const report = reconcileMatrix({
     inventory: read(inventoryPath),
     catalog: read(catalogPath),
@@ -163,6 +241,14 @@ if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
     states: runs.flatMap(({ states }) => states),
     expected: runs.flatMap(({ expected }) => expected),
     observations: runs.flatMap(({ observations }) => observations),
+    qualification,
+    requiredCaseManifest,
+    sourceDispositions: [...runs, dispositionRun].flatMap(
+      ({ sourceDispositions = [] }) => sourceDispositions,
+    ),
+    evidenceRecords,
+    evidencePayloads,
+    failedWitnesses: runs.flatMap(({ failedWitnesses = [] }) => failedWitnesses),
   });
   report.runEvidence = [runPath, ...supplementalPaths];
   writeFileSync(outputPath, `${JSON.stringify(report, null, 2)}\n`);
@@ -171,6 +257,9 @@ if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
     namedActionsWithoutCase: report.registrationsWithoutCase.length,
     namedActionsWithoutPass: report.registrationsWithoutPass.length,
     staticReferencesWithoutCase: report.sourceWithoutCase.length,
+    unresolvedRenderedInstances: report.sourceReconciliation.runtimeUnresolved.length,
+    sourceClasses: report.sourceReconciliation.classCounts,
     complete: report.complete,
   });
+  if (!report.complete) process.exitCode = 1;
 }

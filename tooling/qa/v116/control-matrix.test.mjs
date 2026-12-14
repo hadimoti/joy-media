@@ -2,6 +2,70 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { reconcileMatrix } from './control-matrix.mjs';
 import { inspectSource } from './inventory.mjs';
+import {
+  evidenceDigest,
+  matrixQualification,
+  observedCaseContent,
+  sourceInventoryDigest,
+} from './control-dispositions.mjs';
+
+function qualifyControl(input) {
+  const [row] = input.inventory.rows;
+  const artifact = {
+    id: 'unit-format-fixture',
+    path: 'unit-format-fixture.json',
+    sha256: evidenceDigest({ unitFixture: true }),
+    kind: 'browser',
+    candidate_sha: input.source,
+    build_identity: evidenceDigest({ unitBuild: true }),
+    inspected: true,
+  };
+  input.inventory.sourceFiles = [{ path: row.path, sha256: row.sourceSha256 }];
+  input.catalog.sourceInventorySha256 = sourceInventoryDigest(input.inventory);
+  input.states[0].dom[0].source = row.id;
+  input.observations[0].evidenceIds = [artifact.id];
+  Object.assign(input.observations[0].witnesses[0], { state: 'tray', index: 0, unique: true });
+  input.evidenceRecords = [artifact];
+  input.sourceDispositions = [
+    {
+      source: row.id,
+      class: 'interactive',
+      sourceSha256: row.sourceSha256,
+      referenceSha256: row.referenceSha256,
+      caseIds: ['open-a'],
+      evidenceIds: [artifact.id],
+      instances: [{ state: 'tray', index: 0, caseIds: ['open-a'] }],
+    },
+  ];
+  input.requiredCaseManifest = {
+    origin: 'independent-preflight',
+    candidate_sha: input.source,
+    build_identity: artifact.build_identity,
+    source_inventory_sha256: sourceInventoryDigest(input.inventory),
+    catalog_sha256: evidenceDigest(input.catalog),
+    review: {
+      by: 'unit-contract-reviewer',
+      at: '2026-12-14T20:00:00Z',
+      reason: 'One-case unit format contract only',
+    },
+    cases: input.expected,
+  };
+  input.qualification = matrixQualification({
+    ...input,
+    buildIdentity: artifact.build_identity,
+  });
+  input.evidencePayloads = {
+    [artifact.id]: {
+      candidate_sha: input.source,
+      build_identity: artifact.build_identity,
+      source_inventory_sha256: input.qualification.source_inventory_sha256,
+      finished: true,
+      states: input.states,
+      expected: input.expected,
+      observations: input.observations.map(observedCaseContent),
+    },
+  };
+}
 
 function fixture() {
   const rows = inspectSource(
@@ -74,6 +138,8 @@ test('requires a linked source, a registered action and a matching postcondition
     witnesses: [witness],
   };
   input.observations.push(result);
+  assert.equal(reconcileMatrix(input).complete, false, 'Legacy witnesses remain diagnostic');
+  qualifyControl(input);
   assert.equal(reconcileMatrix(input).complete, true);
   input.finished = false;
   assert.equal(reconcileMatrix(input).complete, false);
@@ -84,6 +150,8 @@ test('requires a linked source, a registered action and a matching postcondition
   result.observed = { opened: 'Clip B' };
   assert.throws(() => reconcileMatrix(input), /does not prove its postcondition/u);
   result.status = 'blocked';
+  input.evidencePayloads['unit-format-fixture'].observations =
+    input.observations.map(observedCaseContent);
   assert.equal(reconcileMatrix(input).counts.blocked, 1);
   assert.equal(reconcileMatrix(input).complete, false);
   input.observations.push({ ...result });

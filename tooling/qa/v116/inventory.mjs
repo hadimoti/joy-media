@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
@@ -23,6 +24,7 @@ const catalogs =
   /(?:^APP_MENU_GROUPS$|^IPC_CHANNELS$|ROUTES|REGISTR|FEATURE|COMMANDS|SHORTCUT|KEYBIND|PANEL_IDS|PANEL_COMPONENTS|^TOOLS$)/u;
 const dispatch =
   /(?:\.addPanel|\.register|\.registerHandler|\.bindKey|\.registerShortcut|\.handle|\.navigate|\.route)$/u;
+const hash = (value) => createHash('sha256').update(value).digest('hex');
 
 function excerpt(node, file) {
   return node.getText(file).replace(/\s+/gu, ' ').slice(0, 180);
@@ -72,10 +74,18 @@ function actionContext(node, file) {
 
 export function inspectSource(path, source) {
   const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
+  const sourceSha256 = hash(source);
   const rows = [];
   function row(node, kind, attributes) {
     const { line, character } = file.getLineAndCharacterOfPosition(node.getStart(file));
-    rows.push({ id: `${path}:${line + 1}:${character + 1}`, path, kind, ...attributes });
+    rows.push({
+      id: `${path}:${line + 1}:${character + 1}`,
+      path,
+      kind,
+      sourceSha256,
+      referenceSha256: hash(node.getText(file)),
+      ...attributes,
+    });
   }
   function visit(node) {
     if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
@@ -91,7 +101,7 @@ export function inspectSource(path, source) {
         const name = attr.name.getText(file);
         if (
           event.test(name) ||
-          /^(?:role|type|title|className|disabled|readOnly|tabIndex|id|aria-.*|data-.*|label|name|href|value|open|selected)$/u.test(
+          /^(?:role|type|title|className|disabled|readOnly|tabIndex|contentEditable|id|aria-.*|data-.*|label|name|href|value|open|selected)$/u.test(
             name,
           )
         ) {
@@ -102,7 +112,14 @@ export function inspectSource(path, source) {
         }
       }
       const handlers = Object.keys(props).filter((key) => event.test(key));
-      if (inputs.has(tag) || components.test(tag) || 'role' in props || handlers.length) {
+      if (
+        inputs.has(tag) ||
+        components.test(tag) ||
+        ['role', 'tabIndex', 'contentEditable', 'data-panel-id', 'data-clip-id'].some(
+          (name) => name in props,
+        ) ||
+        handlers.length
+      ) {
         const children = ts.isJsxElement(node.parent) ? node.parent.children : [];
         const firstChild = children[0];
         const text =
@@ -140,7 +157,20 @@ export function inspectSource(path, source) {
         ts.forEachChild(child, readValues);
       }
       readValues(node.initializer);
-      row(node, 'catalog', { target: node.name.text, values: [...new Set(values)] });
+      let initializer = node.initializer;
+      while (
+        ts.isAsExpression(initializer) ||
+        ts.isSatisfiesExpression(initializer) ||
+        ts.isParenthesizedExpression(initializer)
+      )
+        initializer = initializer.expression;
+      const memberKeys = ts.isObjectLiteralExpression(initializer)
+        ? initializer.properties.flatMap((property) => {
+            const name = property.name;
+            return name && (ts.isIdentifier(name) || ts.isStringLiteral(name)) ? [name.text] : [];
+          })
+        : undefined;
+      row(node, 'catalog', { target: node.name.text, values: [...new Set(values)], memberKeys });
     }
     if (ts.isCallExpression(node)) {
       const target = node.expression.getText(file);
@@ -158,20 +188,28 @@ export function inspectSource(path, source) {
   return rows;
 }
 
-export function inventory() {
-  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
-  const files = git('ls-files', '-z', '--', ...roots)
-    .split('\0')
-    .filter(
-      (name) => /\.(?:ts|tsx)$/u.test(name) && !/\.(?:test|integration|synthetic)\./u.test(name),
-    );
-  const rows = files.flatMap((name) =>
-    inspectSource(name, readFileSync(resolve(root, name), 'utf8')),
-  );
+export function inventory({ sourceRoot = root } = {}) {
+  const git = (...args) => execFileSync('git', args, { cwd: sourceRoot, encoding: 'utf8' }).trim();
+  const files = [
+    ...new Set(
+      git('ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ...roots)
+        .split('\0')
+        .filter(
+          (name) =>
+            /\.(?:ts|tsx)$/u.test(name) && !/\.(?:test|integration|synthetic)\./u.test(name),
+        ),
+    ),
+  ].sort();
+  const sourceFiles = [];
+  const rows = files.flatMap((name) => {
+    const source = readFileSync(resolve(sourceRoot, name), 'utf8');
+    sourceFiles.push({ path: name, sha256: hash(source) });
+    return inspectSource(name, source);
+  });
   if (!rows.length || new Set(rows.map(({ id }) => id)).size !== rows.length) {
     throw new Error('Empty or duplicate static inventory');
   }
-  return { sha: git('rev-parse', 'HEAD'), files: files.length, rows };
+  return { sha: git('rev-parse', 'HEAD'), files: files.length, sourceFiles, rows };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
