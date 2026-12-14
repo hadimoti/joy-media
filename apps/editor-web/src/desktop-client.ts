@@ -180,6 +180,8 @@ export interface DesktopProviderProfile {
   readonly updatedAt: string;
   /** Current main-process eligibility state; omitted only for older profile responses. */
   readonly state?: 'active' | 'disabled-legacy' | 'credential-unavailable';
+  /** Current, bound ChatGPT credential verified in desktop main. */
+  readonly authentication?: 'chatgpt-oauth';
   /** False until the saved key is confirmed for this endpoint. Such a profile asks for its key again. */
   /** Main-process metadata for a bound xAI sign-in. API-key profiles have no expiration here. */
   readonly xaiAuthorizationExpiresAt?: number | undefined;
@@ -237,16 +239,19 @@ export async function desktopWorkhorseCapability(request: DesktopWorkhorseIdenti
   | {
       readonly binding: string;
       readonly capability?: DesktopVerifiedAgentCapability;
+      readonly authentication?: 'chatgpt-oauth';
     }
   | undefined
 > {
   const raw = await requireBridge().invoke('desktop.agent-capability', request);
   if (typeof raw !== 'object' || raw === null) return undefined;
-  const { binding, capability } = raw as Record<string, unknown>;
+  const { binding, capability, authentication } = raw as Record<string, unknown>;
   if (typeof binding !== 'string' || !/^[a-f0-9]{64}$/.test(binding)) return undefined;
-  return capability === 'tool-loop' || capability === 'plan-only'
-    ? { binding, capability }
-    : { binding };
+  return {
+    binding,
+    ...(capability === 'tool-loop' || capability === 'plan-only' ? { capability } : {}),
+    ...(authentication === 'chatgpt-oauth' ? { authentication } : {}),
+  };
 }
 
 export async function testDesktopWorkhorseCapability(
@@ -256,6 +261,7 @@ export async function testDesktopWorkhorseCapability(
   capability: DesktopVerifiedAgentCapability | 'incompatible';
   message?: string;
   reason?: 'rate-limited';
+  authentication?: 'chatgpt-oauth';
 }> {
   const bridge = requireBridge();
   const requestId = `workhorse-probe-${crypto.randomUUID()}`;
@@ -268,7 +274,7 @@ export async function testDesktopWorkhorseCapability(
     const raw = await bridge.invoke('desktop.agent-capability', { ...request, requestId });
     signal.throwIfAborted();
     if (typeof raw !== 'object' || raw === null) throw new Error('The Workhorse configuration changed.');
-    const { binding, capability, message, reason } = raw as Record<string, unknown>;
+    const { binding, capability, message, reason, authentication } = raw as Record<string, unknown>;
     if (binding !== request.binding ||
       (capability !== 'tool-loop' && capability !== 'plan-only' && capability !== 'incompatible'))
       throw new Error('The Workhorse configuration changed.');
@@ -276,6 +282,7 @@ export async function testDesktopWorkhorseCapability(
       capability,
       ...(typeof message === 'string' ? { message } : {}),
       ...(reason === 'rate-limited' ? { reason } : {}),
+      ...(authentication === 'chatgpt-oauth' ? { authentication } : {}),
     };
   } finally {
     signal.removeEventListener('abort', cancel);

@@ -701,6 +701,8 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
           // xAI's API key and OAuth use the same URL. Inspect the bound credential in main,
           // then expose only the access expiration to the renderer.
           let xaiAuthorizationExpiresAt: number | undefined;
+          const chatGptOAuth =
+            bound && (state?.state ?? 'active') === 'active' && await hasBoundChatGptOAuth(deps, profile);
           if (profile.provider === 'xai' && bound && (state?.state ?? 'active') === 'active') {
             try {
               const stored = await deps.secretStore.get(profile.secretHandleId);
@@ -721,6 +723,7 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
             state: state?.state ?? 'active',
             ...(state?.decision === undefined ? {} : { decision: state.decision }),
             ...(xaiAuthorizationExpiresAt === undefined ? {} : { xaiAuthorizationExpiresAt }),
+            ...(chatGptOAuth ? { authentication: 'chatgpt-oauth' } : {}),
           };
         }),
       );
@@ -1857,6 +1860,30 @@ function isBound(profile: ProviderProfile, versionOf: (handleId: string) => stri
   );
 }
 
+/** Only main can distinguish a bound ChatGPT credential from renderer model and URL hints. */
+async function hasBoundChatGptOAuth(deps: IpcHandlerDeps, profile: ProviderProfile): Promise<boolean> {
+  if (profile.provider !== 'chatgpt' || !findRegistryRegion(profile.provider, profile.baseUrl)) return false;
+  const store = deps.localDatabase;
+  const versionOf = (id: string) => store.secretVersion(id);
+  if (!isBound(profile, versionOf)) return false;
+  try {
+    const stored = await deps.secretStore.get(profile.secretHandleId);
+    const latest = store.getProviderProfile(profile.id);
+    return (
+      stored !== null &&
+      decodeTokenRecord(stored) !== undefined &&
+      latest?.provider === 'chatgpt' &&
+      latest.secretHandleId === profile.secretHandleId &&
+      latest.bindingSecretDigest === profile.bindingSecretDigest &&
+      normalizeBaseUrl(latest.baseUrl) === normalizeBaseUrl(profile.baseUrl) &&
+      isBound(latest, versionOf) &&
+      (store.listProfileStates().find((state) => state.profileId === profile.id)?.state ?? 'active') === 'active'
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** The profile as the renderer sees it: the binding digests stay in the main process. */
 function listedProfile(
   profile: ProviderProfile,
@@ -2088,6 +2115,12 @@ async function workhorseCapability(
   };
   const currentBinding = boundWorkhorse();
   if (currentBinding === undefined) return { ok: true, data: null };
+  const readAuthentication = async () => {
+    const profile = store.getProviderProfile(profileId);
+    return profile !== undefined && await hasBoundChatGptOAuth(deps, profile)
+      ? { authentication: 'chatgpt-oauth' as const }
+      : {};
+  };
   if (binding !== undefined) {
     if (binding !== currentBinding || requestId === undefined)
       return { ok: false, error: 'The Workhorse configuration changed.' };
@@ -2122,6 +2155,9 @@ async function workhorseCapability(
     }
     if (controller.signal.aborted || boundWorkhorse() !== binding)
       return { ok: false, error: 'The Workhorse configuration changed or test was cancelled.' };
+    const authentication = await readAuthentication();
+    if (controller.signal.aborted || boundWorkhorse() !== binding)
+      return { ok: false, error: 'The Workhorse configuration changed or test was cancelled.' };
     if (isVerifiedCapability(capability))
       store.setSetting(WORKHORSE_CAPABILITY_SETTING, JSON.stringify({ binding, capability }));
     else store.deleteSetting(WORKHORSE_CAPABILITY_SETTING);
@@ -2130,6 +2166,7 @@ async function workhorseCapability(
       data: {
         binding,
         capability,
+        ...authentication,
         ...(failure === 'RATE_LIMITED' ? { reason: 'rate-limited' } : {}),
         ...(failure === 'AUTH_FAILED' || failure === 'CREDENTIAL_UNAVAILABLE'
           ? { message: 'Provider authentication failed' }
@@ -2143,6 +2180,8 @@ async function workhorseCapability(
       },
     };
   }
+  const authentication = await readAuthentication();
+  if (boundWorkhorse() !== currentBinding) return { ok: true, data: null };
   const raw = store.getSetting(WORKHORSE_CAPABILITY_SETTING);
   if (raw !== undefined && raw.length <= 160) {
     try {
@@ -2152,12 +2191,12 @@ async function workhorseCapability(
         Object.keys(receipt).length === 2 &&
         isVerifiedCapability(receipt.capability)
       )
-        return { ok: true, data: { binding: currentBinding, capability: receipt.capability } };
+        return { ok: true, data: { binding: currentBinding, capability: receipt.capability, ...authentication } };
     } catch {
       // Corrupt local metadata never grants a verified connection.
     }
   }
-  return { ok: true, data: { binding: currentBinding } };
+  return { ok: true, data: { binding: currentBinding, ...authentication } };
 }
 
 function asAgentSlotSave(value: unknown): { slot: AgentSlotId; draft: unknown } | undefined {

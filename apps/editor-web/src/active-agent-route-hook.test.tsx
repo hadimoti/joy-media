@@ -22,6 +22,7 @@ it('leaves route unknown for deferred or failed IPC and recovers only for the cu
   const profile: DesktopProviderProfile = {
     id: profileId,
     provider: 'chatgpt',
+    authentication: 'chatgpt-oauth',
     baseUrl: 'https://api.openai.com/v1',
     modelId: 'model',
     createdAt: '',
@@ -82,6 +83,7 @@ it('stops after three backoff attempts and recovers on an explicit retry', async
   const profile: DesktopProviderProfile = {
     id: 'profile',
     provider: 'chatgpt',
+    authentication: 'chatgpt-oauth',
     baseUrl: 'https://api.openai.com/v1',
     modelId: 'model',
     createdAt: '',

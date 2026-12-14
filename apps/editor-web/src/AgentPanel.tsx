@@ -879,6 +879,7 @@ function resolveActiveUsageRouteInfo(input: {
       })
     | undefined;
   const snapshot = readConnectionsHubSnapshotSafe(input.storage);
+  const oauthProfile = input.status?.desktopAuthentication;
   const rawBaseUrl =
     input.activeConnectionRoute?.baseUrl ??
     (typeof statusRecord?.baseUrl === 'string' && statusRecord.baseUrl.trim().length > 0
@@ -916,6 +917,7 @@ function resolveActiveUsageRouteInfo(input: {
 
   const connectionId =
     input.activeConnectionRoute?.connectionId ??
+    oauthProfile?.profileId ??
     (typeof statusRecord?.connectionId === 'string' && statusRecord.connectionId.length > 0
       ? statusRecord.connectionId
       : undefined) ??
@@ -937,12 +939,31 @@ function resolveActiveUsageRouteInfo(input: {
       (oauthProvider) => findRegistryRegion(oauthProvider, rawBaseUrl)?.route === 'oauth',
     );
   // Explicit API-key metadata is authoritative, even for providers that also offer OAuth.
-  if (rawCategory === 'api-key' || rawRouteKind === 'api-key') {
+  if (
+    rawCategory === 'api-key' ||
+    rawRouteKind === 'api-key' ||
+    statusRecord?.category === 'api-key' ||
+    statusRecord?.routeKind === 'api-key'
+  ) {
     return {
       connectionId,
       host,
       isLocalEndpoint: rawBaseUrl !== undefined && isLoopbackOrLocalHost(host),
       routeKind: 'paid',
+    };
+  }
+  if (oauthProfile?.kind === 'chatgpt-oauth') {
+    const route = input.activeConnectionRoute;
+    const agrees =
+      route === undefined ||
+      (route.connectionId === oauthProfile.profileId &&
+        route.category === 'subscription-oauth' &&
+        route.routeKind === 'oauth');
+    return {
+      connectionId,
+      host: rawBaseUrl === undefined ? 'api.openai.com' : host,
+      isLocalEndpoint: false,
+      routeKind: agrees ? 'subscription' : 'unknown',
     };
   }
   const isSubscriptionRoute =
@@ -2540,6 +2561,7 @@ export function AgentPanel({
     undefined,
   );
   const [runUsageSummary, setRunUsageSummary] = useState<RunUsageSummary | undefined>(undefined);
+  const modelRunUsage = useRef<{ runId: string; routeKind: UsageRouteKind } | undefined>(undefined);
   const autoAppliedChangeSetRef = useRef<string | undefined>(undefined);
   useEffect(() => {
     const guard = activeRevocationGuardRef.current;
@@ -4552,6 +4574,7 @@ export function AgentPanel({
           storage,
           activeConnectionRoute,
         });
+        modelRunUsage.current = { runId, routeKind: routeInfo.routeKind };
         try {
           const baseRevision = session.projectRevisionId;
           const contextInput: JoyAgentContextSnapshotInput = buildJoyAgentContextInput({
@@ -7391,6 +7414,16 @@ export function AgentPanel({
     });
   }, [onAttachAsset]);
 
+  const activeUsageRoute = resolveActiveUsageRouteInfo({
+    status: joyAgentEngineClient?.getStatus(),
+    storage,
+    activeConnectionRoute,
+  }).routeKind;
+  const modelUsage = modelRunUsage.current;
+  const preparedUsageRoute =
+    modelView !== undefined && modelUsage?.runId === sourceRunIdForPreparedPlan(modelView.planId)
+      ? modelUsage.routeKind
+      : activeUsageRoute;
   return (
     <PanelShell title="Joy Code" className="joy-code-panel">
       <div
@@ -7478,11 +7511,7 @@ export function AgentPanel({
           data-transfer-remote-bytes={runTransferSummary?.totalRemoteBytesSent ?? 0}
           data-agent-processing={isProcessing ? 'true' : undefined}
         >
-          {resolveActiveUsageRouteInfo({
-            status: joyAgentEngineClient?.getStatus(),
-            storage,
-            activeConnectionRoute,
-          }).routeKind === 'unknown' && (
+          {activeUsageRoute === 'unknown' && (
             <div className="joy-code-billing-notice" role="status">
               Billing route unavailable; provider charges may apply.{' '}
               {onRefreshConnectionRoute && (
@@ -8314,17 +8343,9 @@ export function AgentPanel({
                     />
                     <p>
                       Applying this local edit adds no provider cost.{' '}
-                      {resolveActiveUsageRouteInfo({
-                        status: joyAgentEngineClient?.getStatus(),
-                        storage,
-                        activeConnectionRoute,
-                      }).routeKind === 'paid' &&
+                      {preparedUsageRoute === 'paid' &&
                         'BYOK model spend is unknown; the dollar limit cannot cap provider billing. '}
-                      {resolveActiveUsageRouteInfo({
-                        status: joyAgentEngineClient?.getStatus(),
-                        storage,
-                        activeConnectionRoute,
-                      }).routeKind === 'unknown' &&
+                      {preparedUsageRoute === 'unknown' &&
                         'Billing route is unavailable; provider charges may apply and limits cannot cap provider billing. '}
                       Requests are limited to four steps of 2,048 output tokens.
                     </p>

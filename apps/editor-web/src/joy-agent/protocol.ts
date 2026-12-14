@@ -108,6 +108,8 @@ export interface ByokSessionStatus {
   readonly message?: string;
   /** Why the connection stopped, when the provider named it: its usage limit was reached. */
   readonly reason?: 'rate-limited';
+  /** Set only on the main-thread client after the desktop brokers this exact profile. */
+  readonly desktopAuthentication?: { readonly kind: 'chatgpt-oauth'; readonly profileId: string };
 }
 
 /**

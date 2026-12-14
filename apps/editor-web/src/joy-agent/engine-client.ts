@@ -1220,6 +1220,17 @@ export function createSingleWorkerEngineClient(
 /**
  * Main-thread agent dispatcher. It keeps one provider session, served by one Worker-backed client.
  */
+function withDesktopAuthentication(
+  status: ByokSessionStatus,
+  oauthProfileId?: string,
+): ByokSessionStatus {
+  const session = { ...status };
+  delete session.desktopAuthentication;
+  return oauthProfileId === undefined
+    ? session
+    : { ...session, desktopAuthentication: { kind: 'chatgpt-oauth', profileId: oauthProfileId } };
+}
+
 export function createJoyAgentEngineClient(
   workerFactory?: () => Worker,
   providerCall?: ProviderCall,
@@ -1266,7 +1277,10 @@ export function createJoyAgentEngineClient(
       if (client !== singleClient) throw new Error('JOY Agent connection request was superseded');
       const result = await client.configure(config, receipt?.capability);
       if (client !== singleClient) throw new Error('JOY Agent connection request was superseded');
-      currentStatus = result;
+      currentStatus = withDesktopAuthentication(
+        result,
+        receipt?.authentication === 'chatgpt-oauth' ? profileId : undefined,
+      );
       configuredProfileId = config.profileId;
       configuredCapability =
         receipt === undefined ? undefined : { config, binding: receipt.binding };
@@ -1279,7 +1293,7 @@ export function createJoyAgentEngineClient(
       if (configuredCapability === undefined) {
         const result = await client.testConnection();
         if (client !== singleClient) throw new Error('JOY Agent connection request was superseded');
-        return (currentStatus = result);
+        return (currentStatus = withDesktopAuthentication(result));
       }
       const { config, binding } = configuredCapability;
       const { profileId, baseUrl, modelId } = config;
@@ -1294,7 +1308,11 @@ export function createJoyAgentEngineClient(
         controller.signal.throwIfAborted();
         const result = await client.configure(config, tested.capability);
         controller.signal.throwIfAborted();
-        return (currentStatus = { ...result, ...tested });
+        const { authentication, ...testedStatus } = tested;
+        return (currentStatus = withDesktopAuthentication(
+          { ...result, ...testedStatus },
+          authentication === 'chatgpt-oauth' ? profileId : undefined,
+        ));
       } finally {
         if (probeController === controller) probeController = undefined;
       }
@@ -1323,7 +1341,9 @@ export function createJoyAgentEngineClient(
     },
 
     getStatus(): ByokSessionStatus | undefined {
-      return currentStatus ?? singleClient?.getStatus();
+      if (currentStatus !== undefined) return currentStatus;
+      const workerStatus = singleClient?.getStatus();
+      return workerStatus === undefined ? undefined : withDesktopAuthentication(workerStatus);
     },
     getConfiguredProfileId: () => configuredProfileId,
 

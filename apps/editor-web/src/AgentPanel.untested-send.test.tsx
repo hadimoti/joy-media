@@ -462,6 +462,67 @@ describe('AgentPanel: local-only privacy', () => {
     }
   });
 
+  it('uses the broker-authenticated ChatGPT route during startup, without hiding unknown or mixed routes', () => {
+    const project = buildReferenceSpikeProject();
+    const storage = memoryStorage();
+    const session = new EditorSession(memoryStorage(), project, INITIAL_EDITOR_PROJECT);
+    const refresh = vi.fn();
+    const status = { current: TOOL_LOOP };
+    const { client } = controllableClient(status);
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    const render = (next: ByokSessionStatus, route?: ActiveAgentConnectionRoute) => {
+      status.current = next;
+      act(() =>
+        root?.render(
+          <AgentPanel
+            project={project}
+            selectedClipIds={[]}
+            playheadUs={0}
+            agentContext={buildEditorContext(project)}
+            onUndo={() => undefined}
+            session={session}
+            settings={DEFAULT_AGENT_POLICY}
+            storage={storage as never}
+            joyAgentEngineClient={client}
+            onRefreshConnectionRoute={refresh}
+            {...(route === undefined ? {} : { activeConnectionRoute: route })}
+          />,
+        ),
+      );
+    };
+    const notice = () => container?.querySelector('.joy-code-billing-notice');
+    const oauth: ByokSessionStatus = {
+      ...TOOL_LOOP,
+      desktopAuthentication: { kind: 'chatgpt-oauth', profileId: 'oauth-profile' },
+    };
+
+    render(oauth);
+    expect(notice()).toBeNull();
+    expect(container.textContent).not.toMatch(/free usage|included usage/iu);
+    render({ ...oauth, capability: 'incompatible', reason: 'rate-limited' });
+    expect(notice()).toBeNull();
+
+    render(oauth, {
+      connectionId: 'old-local',
+      category: 'local-endpoint',
+      routeKind: 'local-loopback',
+    });
+    expect(notice()?.textContent).toContain('provider charges may apply');
+    render(TOOL_LOOP);
+    expect(notice()?.querySelector('button')?.textContent?.trim()).toBe('Retry billing route');
+    act(() => notice()?.querySelector('button')?.click());
+    expect(refresh).toHaveBeenCalledOnce();
+    render(oauth, {
+      connectionId: 'oauth-profile',
+      baseUrl: 'https://api.openai.com/v1',
+      category: 'subscription-oauth',
+      routeKind: 'oauth',
+    });
+    expect(notice()).toBeNull();
+  });
+
   it('classifies local loopback, OAuth subscription, and remote BYOK usage routes accurately with post-execution outcome reconciliation (AI-01 R3 Fix 3)', async () => {
     const renderCustom = (options: {
       readonly status: ByokSessionStatus;

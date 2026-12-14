@@ -122,6 +122,53 @@ async function configuredClient(): Promise<{
 }
 
 describe('JOY Agent Engine client V2 lifecycle', () => {
+  it('restores only the current desktop authentication receipt and ignores stale ChatGPT replies', async () => {
+    const config = {
+      provider: 'openai-compatible',
+      baseUrl: 'https://api.openai.com/v1',
+      modelId: 'fixture-model',
+      profileId: 'oauth-profile',
+      slot: 'workhorse',
+    } as const;
+    const binding = 'b'.repeat(64);
+    const receipt = { binding, capability: 'tool-loop', authentication: 'chatgpt-oauth' };
+    const invoke = vi.fn(async (_channel, request: Record<string, unknown>) =>
+      request.profileId === config.profileId ? receipt : { binding, capability: 'tool-loop' },
+    );
+    vi.stubGlobal('window', { joyDesktop: { invoke } });
+    const engine = createJoyAgentEngineClient(() => new FakeWorker() as unknown as Worker);
+    try {
+      await expect(engine.configure(config)).resolves.toMatchObject({
+        capability: 'tool-loop',
+        desktopAuthentication: { kind: 'chatgpt-oauth', profileId: config.profileId },
+      });
+      invoke.mockResolvedValueOnce({ binding, capability: 'incompatible' });
+      await expect(engine.testConnection()).resolves.not.toHaveProperty('desktopAuthentication');
+      invoke.mockRejectedValueOnce(new Error('metadata unavailable'));
+      await expect(engine.configure(config)).resolves.not.toHaveProperty('desktopAuthentication');
+
+      let release!: () => void;
+      invoke.mockImplementationOnce(async () => {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return receipt;
+      });
+      const stale = engine.configure(config);
+      const rejected = expect(stale).rejects.toThrow('superseded');
+      await engine.configure({ ...config, profileId: 'api-key-profile' });
+      release();
+      await rejected;
+      expect(engine.getConfiguredProfileId?.()).toBe('api-key-profile');
+      expect(engine.getStatus()).not.toHaveProperty('desktopAuthentication');
+      engine.clear();
+      expect(engine.getStatus()).toBeUndefined();
+    } finally {
+      engine.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('saves an explicit desktop probe and configures a fresh client from its exact receipt', async () => {
     const config = {
       provider: 'openrouter',
