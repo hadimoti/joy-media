@@ -24,7 +24,7 @@ const root = resolve(import.meta.dirname, '../../..');
 const [stagePath, outputPath, ...flags] = process.argv.slice(2);
 if (!stagePath || !outputPath)
   throw Error(
-    'Usage: measure-native-performance.mjs <disposable stage> <new output directory> [--visible-focused] [--mcp-after] [--park-reopens] [--mixed-playback] [--profile] [--short]',
+    'Usage: measure-native-performance.mjs <disposable stage> <new output directory> [--visible-focused] [--mcp-after] [--park-reopens] [--mixed-playback] [--profile] [--short] [--require-worker]',
   );
 const stage = resolve(stagePath);
 const output = resolve(outputPath);
@@ -36,6 +36,7 @@ const diagnosticLivePrime = flags.includes('--diagnostic-live-prime');
 const diagnosticWebGL2Prime = flags.includes('--diagnostic-webgl2-prime');
 const diagnosticPixiWorker = flags.includes('--diagnostic-pixi-worker');
 const diagnosticListeners = flags.includes('--diagnostic-listeners');
+const requireWorker = flags.includes('--require-worker');
 const parkReopens = flags.includes('--park-reopens');
 const mixedPlayback = flags.includes('--mixed-playback');
 const visibleFocused = flags.includes('--visible-focused');
@@ -127,6 +128,7 @@ const app = await electron.launch({
 const timings = {};
 const samples = [];
 const mediaEvents = [];
+const rendererErrors = [];
 
 // Count CDP-observed platform video pipelines with a decode-capable lifetime,
 // ignoring audio-only and preload players that never start a pipeline.
@@ -157,6 +159,15 @@ function nativeDecoderEvidence(records) {
 }
 try {
   const page = await app.firstWindow();
+  page.on('pageerror', (error) => {
+    rendererErrors.push(error.message);
+    write('renderer-errors', rendererErrors);
+  });
+  page.on('console', (message) => {
+    if (!message.text().startsWith('Monitor worker')) return;
+    rendererErrors.push(message.text());
+    write('renderer-errors', rendererErrors);
+  });
   await page.waitForURL(/joy-media-app:\/\/renderer\//u);
   await page.getByRole('button', { name: 'New project', exact: true }).waitFor();
   if (visibleFocused) {
@@ -178,7 +189,8 @@ try {
     );
     const handle = window?.getNativeWindowHandle();
     return {
-      id: handle && `w-${handle.byteLength === 8 ? handle.readBigUInt64LE() : handle.readUInt32LE()}`,
+      id:
+        handle && `w-${handle.byteLength === 8 ? handle.readBigUInt64LE() : handle.readUInt32LE()}`,
       pid: process.pid,
       title: window?.getTitle(),
       visible: window?.isVisible(),
@@ -258,17 +270,30 @@ try {
       const prototype = EventTarget.prototype;
       const originalAdd = prototype.addEventListener;
       const additions = new Map();
+      const eventNodes = new WeakMap();
+      const observedNodes = [];
       prototype.addEventListener = function (...args) {
         const [type, callback] = args;
         if (callback != null) {
           const target = this instanceof Element ? this.tagName : this.constructor.name;
           const caller = new Error().stack?.split('\n').slice(2, 6).join('\n');
-          const key = JSON.stringify({ target, type, caller });
+          const classes = this instanceof Element ? this.getAttribute('class') : null;
+          const key = JSON.stringify({ target, type, caller, classes });
           additions.set(key, (additions.get(key) ?? 0) + 1);
+          if (this instanceof Element) {
+            let node = eventNodes.get(this);
+            if (node === undefined) {
+              node = { ref: new WeakRef(this), target, classes, count: 0 };
+              eventNodes.set(this, node);
+              observedNodes.push(node);
+            }
+            node.count++;
+          }
         }
         return originalAdd.apply(this, args);
       };
       window.__joyListenerAdditions = additions;
+      window.__joyListenerNodes = observedNodes;
     });
   }
   for (const event of ['playersCreated', 'playerPropertiesChanged', 'playerEventsAdded']) {
@@ -417,6 +442,9 @@ try {
           observed.portalHosts.set(host, ++observed.lastPortalHost);
         return observed.portalHosts.get(host);
       }),
+      monitorBackend:
+        document.querySelector('[data-monitor-renderer]')?.getAttribute('data-monitor-renderer') ??
+        null,
       sceneFrames: document.querySelectorAll('iframe[title^="joy-scene:"]').length,
       playhead: document
         .querySelector('[aria-label="Playhead"][role="slider"]')
@@ -430,6 +458,20 @@ try {
               .sort(([, a], [, b]) => b - a)
               .slice(0, 60)
               .map(([key, count]) => ({ ...JSON.parse(key), count })),
+            detachedListenerNodes: Object.values(
+              Object.groupBy(
+                window.__joyListenerNodes.filter(({ ref }) => ref.deref()?.isConnected === false),
+                ({ target, classes }) => classes ?? target,
+              ),
+            )
+              .map((nodes) => ({
+                classes: nodes[0].classes,
+                target: nodes[0].target,
+                count: nodes.length,
+                adds: nodes.reduce((sum, node) => sum + node.count, 0),
+              }))
+              .sort((a, b) => b.adds - a.adds)
+              .slice(0, 30),
           }
         : {}),
     }));
@@ -455,6 +497,11 @@ try {
     await page.evaluate((name) => performance.mark(name), label);
     await showcase.click();
     await monitor.waitFor();
+    if (requireWorker)
+      await page
+        .locator('[data-monitor-renderer="worker"] canvas')
+        .first()
+        .waitFor({ timeout: 5000 });
     if (parkReopens)
       await page.waitForFunction(() => document.fonts.status === 'loaded', undefined, {
         timeout: 5000,
@@ -499,7 +546,10 @@ try {
   }
   const last = samples.at(-1);
   if (visibleFocused)
-    assert(samples.every(({ web }) => web.documentFocused), 'The isolated QA window lost focus');
+    assert(
+      samples.every(({ web }) => web.documentFocused),
+      'The isolated QA window lost focus',
+    );
   timings.rssGrowthMiB = last.rssMiB - baseline.rssMiB;
   timings.listenerGrowth = last.dom.jsEventListeners - baseline.dom.jsEventListeners;
   if (profile) {
