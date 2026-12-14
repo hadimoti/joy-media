@@ -69,6 +69,23 @@ node tooling/qa/v116/control-matrix-run.mjs http://127.0.0.1:4173 test-output/v1
 node tooling/qa/v116/control-matrix.mjs test-output/v116/0A/static-inventory.json test-output/v116/0A/control-catalog.json test-output/v116/0A/control-matrix-browser/run.json test-output/v116/0A/control-matrix-report.json
 ```
 
-Give each browser run a fresh output directory. The disposable context allows only its Vite origin. The report records explicit cases by registration, fixture state, input method and postcondition. It includes a list of registrations and source references without cases. An AST or live label match produces a candidate until a case links and exercises that source. Shortcut change-and-reset cases verify the configuration path. The default transport cases separately verify global keyboard behavior.
+Give each browser run a fresh output directory. The disposable context allows only its Vite origin. The report records explicit cases by registration, fixture state, input method and postcondition. It includes a list of registrations and source references without cases. Shortcut change-and-reset cases verify the configuration path. Shortcut reference cases verify the displayed group, key and description. The default transport cases separately verify global keyboard behavior.
+
+To collect exact JSX event locations, start the editor server with the QA-only Vite config. The instrumented serve path records trusted handler calls and checks that a semantic match belongs to the case's catalog action before linking the AST row. Supporting handler calls and label-only candidates are reported separately.
+
+```powershell
+pnpm --filter @joy-media/editor-web exec vite --config ../../tooling/qa/v116/vite.witness.config.mjs --host 127.0.0.1 --port 4173
+```
+
+The contract config observes actual IPC handler, document command and Look compiler results inside Vitest. The reporter joins each observation to a passing test in the same source revision and preserves accepted and refused outcomes. Stock outcomes with substitute I/O and paired-title's editor-frame refusal are local contract evidence.
+
+```powershell
+$env:JOY_V116_CONTRACT_OUTPUT = Join-Path (Get-Location) 'test-output/v116/0A/control-contract'
+New-Item -ItemType Directory -Path $env:JOY_V116_CONTRACT_OUTPUT -ErrorAction Stop
+pnpm exec vitest run --config tooling/qa/v116/vitest.contract.config.mjs packages/commands/src packages/motion-core/src/looks/packs apps/desktop/src/main/ipc-handlers.test.ts apps/desktop/src/main/ipc-sign-in.test.ts apps/desktop/src/main/ipc-sign-in-attempts.test.ts apps/desktop/src/main/media-channel.test.ts --reporter=default --reporter=json --outputFile.json=test-output/v116/0A/control-contract/vitest.json
+node tooling/qa/v116/control-contract-report.mjs test-output/v116/0A/control-contract test-output/v116/0A/control-catalog.json test-output/v116/0A/contract-run.json
+```
+
+The native menu runner accepts a separate unpacked stage and a distinct QA Electron executable. It uses a transparent, non-focusable window and an isolated profile. Its File > Export case probes the saved synthetic MP4 with FFprobe. Its Window cases check actual window state and closure. Append the contract and native `run.json` paths after the matrix report destination to reconcile evidence from all three runs.
 
 The clamped-buffer reproduction runs Chromium with SwiftShader and a simulated reported 2048-pixel GPU cap. Start the same local editor server and use `node tooling/qa/v116/measure-clamped-surface.mjs http://127.0.0.1:4173 test-output/v116/0A/clamped-surface.json`. The repaired Pixi renderer retained the 2048 × 1152 buffer and RGBA sample while removing 32 backing-buffer writes per eight frames. The native longest task, working-set growth, listener growth and peak decoder concurrency still require their own measurements.

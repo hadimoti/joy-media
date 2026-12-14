@@ -58,12 +58,26 @@ test('requires a linked source, a registered action and a matching postcondition
   const input = fixture();
   input.expected[0].sourceRefs = [input.inventory.rows[0].id];
   input.catalog.rows.pop();
-  const result = { id: 'open-a', status: 'passed', observed: { opened: 'Clip A' } };
+  const witness = {
+    source: input.inventory.rows[0].id,
+    match: 'semantic-action',
+    handler: 'onClick',
+    trusted: true,
+  };
+  const result = {
+    id: 'open-a',
+    status: 'passed',
+    observed: { opened: 'Clip A' },
+    witnesses: [witness],
+  };
   input.observations.push(result);
   assert.equal(reconcileMatrix(input).complete, true);
   input.finished = false;
   assert.equal(reconcileMatrix(input).complete, false);
   input.finished = true;
+  witness.trusted = false;
+  assert.throws(() => reconcileMatrix(input), /Unverified source event/u);
+  witness.trusted = true;
   result.observed = { opened: 'Clip B' };
   assert.throws(() => reconcileMatrix(input), /does not prove its postcondition/u);
   result.status = 'blocked';

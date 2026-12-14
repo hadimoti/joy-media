@@ -3738,6 +3738,7 @@ describe('desktop.media channels', () => {
         create: async () => ({ kind: 'pending' }),
         close: async () => ({ kind: 'closed' }),
         preview,
+        releasePreview: vi.fn(async () => ({ kind: 'released' })),
       },
     });
     const payload = { version: 1, projectId: 'p1', assetId: 'a1', mode: 'probe' };
@@ -3750,6 +3751,13 @@ describe('desktop.media channels', () => {
         await handlers['desktop.media.project.folder.preview']({ ...payload, mode: 'read' }),
       ).toEqual({ ok: true, data: { kind: 'ready', ...identity, data } });
       expect(preview).toHaveBeenCalledWith('p1', { assetId: 'a1', mode: 'read' });
+      expect(
+        await handlers['desktop.media.project.folder.preview.release']({
+          version: 1,
+          projectId: 'p1',
+          token: 'a'.repeat(48),
+        }),
+      ).toEqual({ ok: true, data: { kind: 'released' } });
     } finally {
       db.close();
     }
@@ -4332,6 +4340,18 @@ describe('desktop.media channels', () => {
       expect(await begin!({ ...request, expectedRevision: 'revision-stale' })).toMatchObject({
         ok: false,
       });
+      expect(await begin!(request)).toMatchObject({ ok: true });
+      expect(
+        await operations['desktop.media.project.original.restore.abort']!(request),
+      ).toMatchObject({ ok: true });
+      expect(
+        await operations['desktop.media.project.original.restore.chunk']!({
+          ...request,
+          offset: 0,
+          chunk: bytes,
+        }),
+      ).toMatchObject({ ok: false });
+      expect(existsSync(target)).toBe(false);
       expect(await begin!(request)).toMatchObject({ ok: true });
       await handlers.discardProjectImports();
       expect(

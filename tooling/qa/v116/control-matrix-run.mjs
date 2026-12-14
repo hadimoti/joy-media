@@ -24,7 +24,9 @@ const byCategory = (category) => rows.filter((entry) => entry.category === categ
 const map = new Map(rows.map((entry) => [entry.id, entry]));
 const sourceInventory = inventory();
 assert.equal(catalog.editorSource, sourceInventory.sha, 'Catalog must match the browser source');
-const staticRows = sourceInventory.rows.filter(({ kind }) => kind === 'jsx');
+const staticRows = new Map(
+  sourceInventory.rows.filter(({ kind }) => kind === 'jsx').map((row) => [row.id, row]),
+);
 const output = resolve(outputPath);
 mkdirSync(output, { recursive: false });
 const run = {
@@ -53,6 +55,37 @@ try {
   page.setDefaultTimeout(4_000);
   await page.addInitScript(() => {
     window.localStorage.setItem('joy-media-session-token', 'joy-media-e2e-token');
+    window.__joyControlTrace = [];
+    window.__joyWrapControl = (source, handler, callback) => {
+      if (typeof callback !== 'function') return callback;
+      return function (event, ...args) {
+        const node = event?.currentTarget;
+        if (
+          event?.nativeEvent?.isTrusted &&
+          node?.getAttribute &&
+          window.__joyControlTrace.length < 500
+        ) {
+          window.__joyControlTrace.push({
+            source,
+            handler,
+            trusted: true,
+            role: node.getAttribute('role'),
+            name: (
+              node.getAttribute('aria-label') ??
+              node.querySelector('.app-menu-item-label')?.textContent ??
+              node.textContent ??
+              ''
+            )
+              .trim()
+              .slice(0, 100),
+            feature: node.getAttribute('data-feature-tool'),
+            libraryId: node.closest('[data-library-id]')?.getAttribute('data-library-id'),
+            panelId: node.closest('[data-panel-id]')?.getAttribute('data-panel-id'),
+          });
+        }
+        return callback.call(this, event, ...args);
+      };
+    };
   });
   await page.goto(`${origin}/`, { waitUntil: 'load' });
   const menu = page.locator('.app-menu-dropdown:visible');
@@ -88,57 +121,50 @@ try {
     assert(map.has(action), `Missing registered action ${action}`);
     const id = `${action}@${state}/${input}/${variant}`;
     const started = performance.now();
-    const category = map.get(action).category;
-    const sourceRefs = staticRows
-      .filter((row) => {
-        if (category === 'project-control') return row.id === map.get(action).sourceRef;
-        if (category === 'shortcut' && variant === 'change-and-reset-binding') {
-          return (
-            row.path.endsWith('/ShortcutEditor.tsx') &&
-            /(?:Change|Reset) \$\{label\} shortcut/u.test(row.props['aria-label'] ?? '')
-          );
-        }
-        if (category === 'menu-group')
-          return (
-            row.path.endsWith('/AppMenuBar.tsx') &&
-            row.props.className?.includes('app-menu-trigger')
-          );
-        if (category === 'menu')
-          return row.path.endsWith('/AppMenuBar.tsx') && row.props.role?.includes('menuitem');
-        if (category === 'feature')
-          return row.path.endsWith('/FeatureHub.tsx') && row.props['data-feature-tool'];
-        if (category === 'setting-page')
-          return row.path.endsWith('/JoyAgentSettingsDialog.tsx') && row.props['aria-current'];
-        if (category === 'text-template')
-          return (
-            row.path.endsWith('/TextPanel.tsx') &&
-            row.props['aria-label']?.includes('template.label')
-          );
-        if (category === 'transition' && variant === 'favorite-round-trip') {
-          return (
-            row.path.endsWith('/LibraryCard.tsx') && row.props['data-release-observer-favorite']
-          );
-        }
-        if (category === 'transition' && variant === 'apply-undo') {
-          return (
-            row.path.endsWith('/LibraryCard.tsx') &&
-            row.props['aria-label']?.includes('addAriaLabel')
-          );
-        }
-        if (category === 'transition-category')
-          return row.path.endsWith('/LibraryRail.tsx') && row.props['aria-selected'];
-        return false;
-      })
-      .map(({ id: sourceId }) => sourceId);
-    run.expected.push({ id, action, state, input, variant, expected, sourceRefs });
+    const registration = map.get(action);
+    const planned = { id, action, state, input, variant, expected, sourceRefs: [] };
+    run.expected.push(planned);
+    await page.evaluate(() => {
+      window.__joyControlTrace.length = 0;
+    });
     let observed;
     try {
       observed = await perform();
       assert.deepEqual(observed, expected);
+      const eventTrace = await page.evaluate(() => window.__joyControlTrace);
+      const witnesses = eventTrace.flatMap((entry) => {
+        const row = staticRows.get(entry.source);
+        if (!row?.handlers.includes(entry.handler)) return [];
+        const isSemanticMatch =
+          entry.name === registration.label ||
+          (registration.category === 'feature' &&
+            entry.feature === registration.target.split('/').at(-1)) ||
+          (registration.category === 'panel' &&
+            (entry.panelId === registration.target || entry.feature === registration.target)) ||
+          (registration.category === 'transition' &&
+            entry.libraryId === registration.target &&
+            entry.handler === 'onClick') ||
+          (registration.category === 'text-template' &&
+            entry.name === `Add ${registration.label}`) ||
+          (registration.category === 'shortcut' &&
+            variant === 'change-and-reset-binding' &&
+            [
+              `Change ${registration.label} shortcut`,
+              `Reset ${registration.label} shortcut`,
+            ].includes(entry.name)) ||
+          (registration.category === 'project-control' && row.id === registration.sourceRef);
+        return [{ ...entry, match: isSemanticMatch ? 'semantic-action' : 'supporting-event' }];
+      });
+      planned.sourceRefs = [
+        ...new Set(
+          witnesses.filter(({ match }) => match === 'semantic-action').map(({ source }) => source),
+        ),
+      ];
       run.observations.push({
         id,
         status: 'passed',
         observed,
+        witnesses,
         elapsedMs: performance.now() - started,
       });
     } catch (error) {
@@ -504,6 +530,58 @@ try {
     );
   }
 
+  for (const panel of byCategory('panel')) {
+    const feature = panel.nested
+      ? byCategory('feature').find(({ target }) => target.endsWith(`/${panel.target}`))
+      : undefined;
+    await verify(
+      {
+        action: panel.id,
+        state: 'empty-editor',
+        input: feature ? 'nested-tab' : 'palette',
+        expected: { selected: true, visible: true },
+      },
+      async () => {
+        if (feature) {
+          await openHub(feature.hub);
+          const tab = toolTab(feature.hub, panel.target);
+          // Select a different tool first so an already-selected tab cannot satisfy the case.
+          const peer = byCategory('feature').find(
+            (other) => other.hub === feature.hub && other.id !== feature.id,
+          );
+          assert(peer);
+          await toolTab(feature.hub, peer.target.split('/').at(-1)).click();
+          await expect(tab).toHaveAttribute('aria-selected', 'false');
+          await tab.click();
+          const contentId = await tab.getAttribute('aria-controls');
+          const content = page.locator(`[id=${JSON.stringify(contentId)}][role=tabpanel]`);
+          await expect(tab).toHaveAttribute('aria-selected', 'true');
+          await expect(content).toBeVisible();
+          return {
+            selected: (await tab.getAttribute('aria-selected')) === 'true',
+            visible: await content.isVisible(),
+          };
+        }
+        const menuAction = map.get(`menu/view/view.panel.${panel.target}`);
+        assert(menuAction);
+        await openMenuAction(map.get('menu/edit/edit.commandPalette'));
+        const palette = page.getByRole('dialog', { name: 'Command palette', exact: true });
+        await palette.getByPlaceholder('Search commands').fill(menuAction.label);
+        await palette.getByRole('button', { name: menuAction.label, exact: true }).click();
+        await expect(palette).toBeHidden();
+        const tab = page.locator(
+          `.panel-tab[data-panel-id=${JSON.stringify(panel.target)}] [role=tab]`,
+        );
+        await expect(tab).toHaveAttribute('aria-selected', 'true');
+        await expect(tab).toBeVisible();
+        return {
+          selected: (await tab.getAttribute('aria-selected')) === 'true',
+          visible: await tab.isVisible(),
+        };
+      },
+    );
+  }
+
   for (const setting of byCategory('setting-page')) {
     await verify(
       {
@@ -531,6 +609,7 @@ try {
     );
   }
 
+  await openMenuAction(map.get('menu/view/view.panel.timeline'));
   await openHub('create');
   await toolTab('create', 'text').click();
   await remember('text-templates');
@@ -784,6 +863,8 @@ try {
     },
   );
   await page.getByRole('button', { name: /^Local editor project,/u }).click();
+  await openMenuAction(map.get('menu/view/view.panel.monitor'));
+  await openMenuAction(map.get('menu/view/view.panel.timeline'));
   // Both pointer and focus affect shortcut scope. The static brand is outside
   // the timeline and monitor, which each own some of these keys.
   await page.getByRole('group', { name: 'Brand', exact: true }).locator('.app-brand').click();
@@ -874,6 +955,29 @@ try {
     await page.getByRole('button', { name: 'Keyboard shortcuts', exact: true }).click();
   }
   await remember('shortcuts-configuration');
+  for (const reference of byCategory('shortcut-reference')) {
+    const group = reference.target.split('/')[0];
+    await verify(
+      {
+        action: reference.id,
+        state: 'shortcuts-configuration',
+        input: 'read-reference',
+        expected: { group, keys: reference.keys, action: reference.label },
+      },
+      async () => {
+        const section = shortcuts().locator(`section[aria-label=${JSON.stringify(group)}]`);
+        const keys = section.locator('kbd').filter({ hasText: exactText(reference.keys) });
+        await keys.scrollIntoViewIfNeeded();
+        await expect(keys).toBeVisible();
+        const row = keys.locator('..');
+        return {
+          group: await section.getAttribute('aria-label'),
+          keys: await keys.textContent(),
+          action: await row.locator('.shortcut-action').textContent(),
+        };
+      },
+    );
+  }
   for (const command of byCategory('shortcut')) {
     const replacement = 'Ctrl+Shift+G';
     await verify(

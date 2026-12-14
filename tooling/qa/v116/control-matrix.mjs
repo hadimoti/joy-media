@@ -110,7 +110,9 @@ export function reconcileMatrix({
   const cases = unique(expected, ({ id }) => id, 'expected case');
   const results = unique(observations, ({ id }) => id, 'observed case');
   const boundSource = new Set();
+  const supportingSource = new Set();
   const coveredActions = new Set();
+  const verifiedActions = new Set();
   for (const item of cases.values()) {
     assert(stateIds.has(item.state), `Unknown state for ${item.id}: ${item.state}`);
     assert(
@@ -121,7 +123,6 @@ export function reconcileMatrix({
     coveredActions.add(item.action);
     for (const source of item.sourceRefs ?? []) {
       assert(sourceIds.has(source), `Unknown static source for ${item.id}: ${source}`);
-      boundSource.add(source);
     }
   }
   for (const result of results.values()) {
@@ -129,11 +130,31 @@ export function reconcileMatrix({
     assert(acceptedStatuses.has(result.status), `Invalid status for ${result.id}`);
     assert(Object.hasOwn(result, 'observed'), `Missing observed outcome for ${result.id}`);
     if (result.status === 'passed') {
+      const item = cases.get(result.id);
       assert.deepEqual(
         result.observed,
-        cases.get(result.id).expected,
+        item.expected,
         `Passed case ${result.id} does not prove its postcondition`,
       );
+      verifiedActions.add(item.action);
+      for (const witness of result.witnesses ?? []) {
+        if (witness.match !== 'supporting-event' && witness.match !== 'semantic-action') continue;
+        const row = sourceIds.get(witness.source);
+        assert(
+          witness.trusted && row?.handlers.includes(witness.handler),
+          `Unverified source event for ${item.id}: ${witness.source}`,
+        );
+        supportingSource.add(witness.source);
+      }
+      for (const source of item.sourceRefs ?? []) {
+        assert(
+          result.witnesses?.some(
+            (witness) => witness.match === 'semantic-action' && witness.source === source,
+          ),
+          `No semantic witness for ${item.id}: ${source}`,
+        );
+        boundSource.add(source);
+      }
     }
   }
   const controls = states.flatMap(({ id, dom }) =>
@@ -143,6 +164,7 @@ export function reconcileMatrix({
     .filter(({ kind }) => kind === 'jsx')
     .map((row) => sourceCandidates(row, controls));
   const registrationsWithoutCase = catalog.rows.filter(({ id }) => !coveredActions.has(id));
+  const registrationsWithoutPass = catalog.rows.filter(({ id }) => !verifiedActions.has(id));
   const sourceWithoutCase = inventory.rows
     .filter(({ id }) => !boundSource.has(id))
     .map(({ id }) => id);
@@ -168,9 +190,11 @@ export function reconcileMatrix({
     states: states.map(({ id, dom, evidence }) => ({ id, domCount: dom.length, evidence })),
     cases: matrix,
     registrationsWithoutCase,
+    registrationsWithoutPass,
     missingRegistrationCounts,
     sourceCandidates: candidates,
     sourceWithoutCase,
+    witnessedSupportingSources: [...supportingSource].sort(),
     otherSourceReferences: inventory.rows.filter(({ kind }) => kind !== 'jsx'),
     complete:
       finished === true &&
@@ -182,22 +206,33 @@ export function reconcileMatrix({
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
-  const [inventoryPath, catalogPath, runPath, outputPath] = process.argv.slice(2);
+  const [inventoryPath, catalogPath, runPath, outputPath, ...supplementalPaths] =
+    process.argv.slice(2);
   if (!inventoryPath || !catalogPath || !runPath || !outputPath) {
     throw Error(
-      'Usage: node control-matrix.mjs <inventory.json> <catalog.json> <run.json> <output.json>',
+      'Usage: node control-matrix.mjs <inventory.json> <catalog.json> <run.json> <output.json> [more-run.json ...]',
     );
   }
   const read = (file) => JSON.parse(readFileSync(file, 'utf8'));
+  const [main, ...supplemental] = [runPath, ...supplementalPaths].map(read);
+  for (const run of supplemental)
+    assert.equal(run.source, main.source, 'Supplemental runs must use the same source');
+  const runs = [main, ...supplemental];
   const report = reconcileMatrix({
     inventory: read(inventoryPath),
     catalog: read(catalogPath),
-    ...read(runPath),
+    source: main.source,
+    finished: runs.every(({ finished }) => finished),
+    states: runs.flatMap(({ states }) => states),
+    expected: runs.flatMap(({ expected }) => expected),
+    observations: runs.flatMap(({ observations }) => observations),
   });
+  report.runEvidence = [runPath, ...supplementalPaths];
   writeFileSync(outputPath, `${JSON.stringify(report, null, 2)}\n`);
   console.log({
     ...report.counts,
     namedActionsWithoutCase: report.registrationsWithoutCase.length,
+    namedActionsWithoutPass: report.registrationsWithoutPass.length,
     staticReferencesWithoutCase: report.sourceWithoutCase.length,
     complete: report.complete,
   });

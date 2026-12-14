@@ -416,6 +416,30 @@ describe('command envelope', () => {
   });
 });
 
+it('reorders every track atomically and restores the original orders through the inverse', () => {
+  const project = baseProject();
+  const tracks = project.compositions.root!.tracks;
+  expect(tracks.length).toBeGreaterThan(1);
+  const orders = tracks.map(({ id }, index) => ({
+    trackId: id,
+    newOrder: tracks.length - 1 - index,
+  }));
+  const result = applyCommand(project, {
+    type: 'timeline.reorderTracks',
+    payload: { compositionId: 'root', orders },
+  });
+  expect(
+    result.project.compositions.root!.tracks.map(({ id, order }) => ({
+      trackId: id,
+      newOrder: order,
+    })),
+  ).toEqual(orders);
+  expect(result.project.compositions.root!.tracks.map(({ clips }) => clips)).toEqual(
+    tracks.map(({ clips }) => clips),
+  );
+  expect(applyCommand(result.project, result.inverse).project).toEqual(project);
+});
+
 describe('applyCommand', () => {
   it('rejects duplicate clip ids across tracks at the command boundary', () => {
     const clip = makeVideoClip('same', 0, 1_000_000);

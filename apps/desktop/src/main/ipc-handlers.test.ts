@@ -31,9 +31,17 @@ import { createLegacyAnimationFixture, emptySpikeProject } from '@joy-media/test
 import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
 
 const syntheticStockDownload = vi.hoisted(() => vi.fn());
+const syntheticStockApi = vi.hoisted(() => ({
+  listStockProvidersStatus: vi.fn(),
+  setStockProviderKey: vi.fn(),
+  removeStockProviderKey: vi.fn(),
+  testStockProviderKey: vi.fn(),
+  searchStockAssets: vi.fn(),
+}));
 vi.mock('@joy-media/project-persistence/stock-providers', async (importOriginal) => ({
   ...(await importOriginal<typeof stockProviders>()),
   downloadStockAssetToLibrary: syntheticStockDownload,
+  ...syntheticStockApi,
 }));
 
 const selectedMediaPath = path.join(tmpdir(), 'joy-media-ipc-test', 'Media', 'clip.mp4');
@@ -121,6 +129,101 @@ async function storeChatGptProfile(
 }
 
 describe('IPC dispatch', () => {
+  it('routes stock settings and search through local test doubles without returning credentials', async () => {
+    const d = deps();
+    const openExternal = vi.fn(async () => undefined);
+    const ipc = createIpcHandlers({ ...d, openExternal });
+    const provider = 'unsplash';
+    const entry = { provider, configured: true };
+    const fixtureKey = 'synthetic-stock-fixture';
+    const context = { stockSearchOwner: 'test-frame' };
+    syntheticStockApi.listStockProvidersStatus.mockReturnValueOnce([entry]);
+    syntheticStockApi.setStockProviderKey.mockResolvedValueOnce(entry);
+    syntheticStockApi.testStockProviderKey.mockResolvedValueOnce({ ok: true });
+    syntheticStockApi.removeStockProviderKey.mockResolvedValueOnce({ ...entry, configured: false });
+    syntheticStockApi.searchStockAssets.mockResolvedValueOnce({ items: [], total: 0 });
+    try {
+      expect(ipc['desktop.stock.list-providers'](undefined)).toEqual({ ok: true, data: [entry] });
+      expect(await ipc['desktop.stock.set-key']({ provider, apiKey: fixtureKey })).toEqual({
+        ok: true,
+        data: entry,
+      });
+      expect(syntheticStockApi.setStockProviderKey).toHaveBeenCalledWith(provider, fixtureKey);
+      expect(await ipc['desktop.stock.test-key']({ provider })).toEqual({
+        ok: true,
+        data: { ok: true },
+      });
+      expect(await ipc['desktop.stock.remove-key']({ provider })).toEqual({
+        ok: true,
+        data: { ...entry, configured: false },
+      });
+      expect(
+        await ipc['desktop.stock.search']({ query: 'synthetic shoreline', kind: 'image' }),
+      ).toEqual({ ok: true, data: { items: [], total: 0 } });
+      expect(
+        ipc['desktop.stock.cancel-search']('48cdf173-70ae-42dd-8b78-43c841956a2e', context),
+      ).toEqual({ ok: true, data: false });
+      const attribution = 'https://unsplash.com/photos/fixture';
+      expect(await ipc['desktop.stock.open-attribution']({ provider, url: attribution })).toEqual({
+        ok: true,
+        data: { opened: true },
+      });
+      expect(openExternal).toHaveBeenCalledWith(attribution);
+    } finally {
+      for (const mock of Object.values(syntheticStockApi)) mock.mockReset();
+      d.localDatabase.close();
+    }
+  });
+
+  it('cancels the matching synthetic stock download and keeps another request unaffected', async () => {
+    const d = deps();
+    const ipc = createIpcHandlers(d);
+    const stage = new Promise<AbortSignal>((resolve) => {
+      syntheticStockDownload.mockImplementationOnce((_request, { signal }) => {
+        resolve(signal);
+        return new Promise((_, reject) => {
+          signal.addEventListener('abort', () => reject(new Error('Fixture cancelled')), {
+            once: true,
+          });
+        });
+      });
+    });
+    const requestId = 'local-stock-download';
+    try {
+      const running = ipc['desktop.stock.download']({ stockId: 'pexels:video:7', requestId });
+      const signal = await stage;
+      expect(ipc['desktop.stock.cancel-download']({ requestId: 'other' })).toEqual({
+        ok: true,
+        data: { cancelled: false },
+      });
+      expect(signal.aborted).toBe(false);
+      expect(ipc['desktop.stock.cancel-download']({ requestId })).toEqual({
+        ok: true,
+        data: { cancelled: true },
+      });
+      expect(signal.aborted).toBe(true);
+      expect(await running).toMatchObject({ ok: false });
+    } finally {
+      syntheticStockDownload.mockReset();
+      d.localDatabase.close();
+    }
+  });
+
+  it('requires the real desktop editor frame for the paired-title route', async () => {
+    const d = deps();
+    try {
+      await expect(
+        dispatchIpcRequest(createIpcHandlers(d), {
+          origin: 'joy-media-app://renderer',
+          channel: 'desktop.media.project.folder.paired-title',
+          payload: {},
+        }),
+      ).resolves.toEqual({ ok: false, error: 'Title action requires the Desktop editor frame' });
+    } finally {
+      d.localDatabase.close();
+    }
+  });
+
   it('rejects invalid stock cursor requests before consulting providers', async () => {
     const d = deps();
     const handlers = createIpcHandlers(d);
@@ -2675,6 +2778,36 @@ describe('legacy provider profiles (v1.1.0)', () => {
       voice: 'alloy',
       response_format: 'wav',
     });
+    const started = new Promise<AbortSignal>((resolve) => {
+      d.providerFetch.mockImplementationOnce(async (_url, init) => {
+        const signal = init.signal!;
+        resolve(signal);
+        return new Promise((_, reject) => {
+          signal.addEventListener('abort', () => reject(new Error('Fixture cancelled')), {
+            once: true,
+          });
+        });
+      });
+    });
+    const requestId = 'speech-test-cancel';
+    const cancelled = handlers['desktop.provider.speech.synthesize']({
+      requestId,
+      profileId,
+      text: 'Disposable speech fixture.',
+      voice: 'alloy',
+    });
+    const signal = await started;
+    expect(handlers['desktop.provider.speech.cancel']({ requestId: 'unrelated' })).toEqual({
+      ok: true,
+      data: { cancelled: false },
+    });
+    expect(signal.aborted).toBe(false);
+    expect(handlers['desktop.provider.speech.cancel']({ requestId })).toEqual({
+      ok: true,
+      data: { cancelled: true },
+    });
+    expect(signal.aborted).toBe(true);
+    expect(await cancelled).toMatchObject({ ok: false });
   });
 
   it('keeps the stored key when only the model changes, and refuses an endpoint change without a key', async () => {
