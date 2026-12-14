@@ -141,6 +141,7 @@ export function MonitorViewMenu({
       <button
         type="button"
         className="monitor-transport-btn monitor-view-trigger"
+        aria-label="View options for Program Monitor"
         aria-haspopup="dialog"
         aria-expanded={menu.open}
         aria-controls={MONITOR_VIEW_POPOVER_ID}

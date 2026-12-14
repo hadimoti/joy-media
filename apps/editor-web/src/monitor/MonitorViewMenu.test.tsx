@@ -60,6 +60,9 @@ function button(label: string): HTMLButtonElement {
 describe('Monitor View menu', () => {
   it('opens as a named dialog with the switches, background and preview overlay', () => {
     mount(<MonitorViewMenu options={DEFAULT_MONITOR_VIEW_OPTIONS} onChange={() => undefined} />);
+    const trigger = container?.querySelector('[data-guide="View"]');
+    expect(trigger?.getAttribute('aria-label')).toBe('View options for Program Monitor');
+    expect(trigger?.textContent?.trim()).toBe('View');
     expect(container?.querySelector('[role="dialog"]')).toBeNull();
     const dialog = openMenu();
     expect(dialog).not.toBeNull();
