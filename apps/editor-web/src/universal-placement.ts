@@ -488,6 +488,35 @@ export function updateUniversalTimelineForTransaction(
         changed = true;
         break;
       }
+      case 'property.setTrackEnabled': {
+        const { compositionId, trackId, enabled } = command.payload;
+        const composition = project.compositions[compositionId];
+        const creativeTrack = composition?.tracks.find((track) => track.id === trackId);
+        const deckTrack = project.timelineTrackDeck?.rows.find(
+          (row) => row.compositionId === compositionId && row.trackId === trackId,
+        );
+        if (
+          composition !== undefined &&
+          creativeTrack !== undefined &&
+          creativeTrack.enabled !== enabled
+        ) {
+          project = {
+            ...project,
+            compositions: {
+              ...project.compositions,
+              [compositionId]: {
+                ...composition,
+                tracks: composition.tracks.map((track) =>
+                  track === creativeTrack ? { ...track, enabled } : track,
+                ),
+              },
+            },
+          };
+          changed = true;
+        }
+        if (deckTrack !== undefined && deckTrack.enabled !== enabled) changed = true;
+        break;
+      }
       case 'timeline.setTrackFamily':
       case 'timeline.setTrackLocked':
       case 'timeline.setTrackSolo': {
@@ -701,7 +730,11 @@ function syncTrackDeckMetadata(
           rows[index] = rest;
         }
       }
-    } else if (command.type === 'timeline.setTrackLocked')
+    } else if (command.type === 'property.setTrackEnabled')
+      upsert(command.payload.compositionId, command.payload.trackId, {
+        enabled: command.payload.enabled,
+      });
+    else if (command.type === 'timeline.setTrackLocked')
       upsert(command.payload.compositionId, command.payload.trackId, {
         locked: command.payload.locked ?? false,
       });

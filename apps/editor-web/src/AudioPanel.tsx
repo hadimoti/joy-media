@@ -1513,8 +1513,8 @@ export function AudioPanel({
                   type="button"
                   className="icon-button"
                   aria-pressed={clip.solo}
-                  aria-label={`Solo ${clipName}`}
-                  title={`Solo ${clipName}`}
+                  aria-label={`${clip.solo ? 'Unsolo' : 'Solo'} ${clipName}`}
+                  title={`${clip.solo ? 'Unsolo' : 'Solo'} ${clipName}`}
                   data-guide="Solo"
                   disabled={noClips}
                   onClick={() =>
@@ -1524,7 +1524,7 @@ export function AudioPanel({
                     )
                   }
                 >
-                  <SoloIcon />
+                  <SoloIcon active={clip.solo} />
                 </button>
               </div>
               <PropertyRow

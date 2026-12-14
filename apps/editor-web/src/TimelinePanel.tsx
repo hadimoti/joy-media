@@ -44,6 +44,7 @@ import {
   FitWidthIcon,
   LockIcon,
   MuteIcon,
+  UnlockIcon,
   PauseIcon,
   PlayIcon,
   ScissorsIcon,
@@ -113,6 +114,7 @@ import {
   canPlaceTimelineElement,
   buildTimelineTrackReorderTransaction,
   nextProfessionalTrackId,
+  effectiveTrackEnabled,
   professionalTrackCode,
   professionalTrackName,
   sortTracksForTimelineDisplay,
@@ -1610,7 +1612,7 @@ export function TimelinePanel({
         solo: effectiveTrackSolo({ deck: deckTrack, creative: creativeTrack, classic: track }),
         // The schema command is the output source of truth; visibility in this
         // presentation model must follow it after undo/redo or another surface.
-        visible: track.enabled ?? true,
+        visible: effectiveTrackEnabled({ classic: track, creative: creativeTrack, deck: deckTrack }),
         family,
         familyIndex: familyIndexes[family],
       };
@@ -4784,9 +4786,11 @@ export function TimelinePanel({
           >
             <FitWidthIcon />
           </button>
-          <span className="timeline-zoom-state" aria-label={autoFit ? 'Fit mode' : 'Follow mode'}>
-            {autoFit ? 'Fit' : 'Follow'}
-          </span>
+          {!autoFit && (
+            <span className="timeline-zoom-state" aria-label="Follow mode">
+              Follow
+            </span>
+          )}
         </div>
 
         {dataLanes !== undefined && (
@@ -5080,11 +5084,11 @@ export function TimelinePanel({
                         type="button"
                         className="icon-button"
                         aria-pressed={track.locked}
-                        aria-label={`Lock ${trackCode}`}
+                        aria-label={`${track.locked ? 'Unlock' : 'Lock'} ${trackCode}`}
                         title={track.locked ? 'Unlock track' : 'Lock track'}
                         onClick={() => toggle(track.id, 'locked')}
                       >
-                        <LockIcon />
+                        {track.locked ? <LockIcon /> : <UnlockIcon />}
                       </button>
                       <TimelineTrackVisibilityButton
                         trackLabel={trackCode}
@@ -5099,17 +5103,17 @@ export function TimelinePanel({
                         title={track.muted ? 'Unmute track' : 'Mute track'}
                         onClick={() => toggle(track.id, 'muted')}
                       >
-                        <MuteIcon />
+                        {track.muted ? <MuteIcon /> : <SpeakerOnIcon />}
                       </button>
                       <button
                         type="button"
                         className="icon-button"
                         aria-pressed={track.solo}
-                        aria-label={`Solo ${trackCode}`}
+                        aria-label={`${track.solo ? 'Unsolo' : 'Solo'} ${trackCode}`}
                         title={track.solo ? 'Unsolo track' : 'Solo track'}
                         onClick={() => toggle(track.id, 'solo')}
                       >
-                        <SoloIcon />
+                        <SoloIcon active={track.solo} />
                       </button>
                       {colorMenuTrackId === track.id && (
                         <TimelineTrackColorMenu

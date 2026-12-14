@@ -154,6 +154,8 @@ async function mount(options: MountOptions = {}): Promise<Mounted> {
           next = { ...next, locked: command.payload.locked ?? false };
         if (command.type === 'timeline.setTrackMuted' && command.payload.trackId === track.id)
           next = { ...next, muted: command.payload.muted };
+        if (command.type === 'timeline.setTrackSolo' && command.payload.trackId === track.id)
+          next = { ...next, solo: command.payload.solo };
       }
       return next;
     });
@@ -459,12 +461,18 @@ describe('TimelinePanel toolbar and track controls', () => {
     const button = (label: string) =>
       document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
 
+    const openLock = button('Lock V1').querySelector('svg')?.innerHTML;
+    const visibleEye = button('Hide V1').querySelector('svg')?.innerHTML;
+    const audibleSpeaker = button('Mute V1').querySelector('svg')?.innerHTML;
+    const inactiveSolo = button('Solo V1').querySelector('svg');
+    expect(inactiveSolo?.querySelector('rect')).toBeNull();
     await click(button('Lock V1'));
     expect(mounted.dispatch.mock.calls.at(-1)?.[0].commands[0]).toMatchObject({
       type: 'timeline.setTrackLocked',
       payload: { locked: true },
     });
-    await click(button('Lock V1'));
+    expect(button('Unlock V1').querySelector('svg')?.innerHTML).not.toBe(openLock);
+    await click(button('Unlock V1'));
     expect(mounted.dispatch.mock.calls.at(-1)?.[0].commands[0]).toMatchObject({
       type: 'timeline.setTrackLocked',
       payload: { locked: false },
@@ -474,6 +482,7 @@ describe('TimelinePanel toolbar and track controls', () => {
       type: 'property.setTrackEnabled',
       payload: { enabled: false },
     });
+    expect(button('Show V1').querySelector('svg')?.innerHTML).not.toBe(visibleEye);
     await click(button('Show V1'));
     expect(mounted.dispatch.mock.calls.at(-1)?.[0].commands[0]).toMatchObject({
       type: 'property.setTrackEnabled',
@@ -487,6 +496,7 @@ describe('TimelinePanel toolbar and track controls', () => {
 
     await unmount(mounted);
     mounted = await mount({ muted: true });
+    expect(button('Unmute V1').querySelector('svg')?.innerHTML).not.toBe(audibleSpeaker);
     await click(
       mounted.container.querySelector<HTMLButtonElement>('button[aria-label="Unmute V1"]')!,
     );
@@ -500,6 +510,9 @@ describe('TimelinePanel toolbar and track controls', () => {
       type: 'timeline.setTrackSolo',
       payload: { solo: true },
     });
+    expect(button('Unsolo V1').querySelector('svg rect')?.getAttribute('fill')).toBe(
+      'currentColor',
+    );
     await click(
       mounted.container.querySelector<HTMLButtonElement>(
         'button[aria-label^="Change label color for "]',

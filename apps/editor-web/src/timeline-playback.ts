@@ -16,6 +16,7 @@ export interface PlaybackClip {
 
 export interface PlaybackTrack {
   readonly id: string;
+  readonly enabled?: boolean;
   readonly clips: readonly PlaybackClip[];
 }
 
@@ -38,6 +39,7 @@ export function activeVideoClipAt(
   const composition = project.compositions[project.rootCompositionId];
   if (composition === undefined) return undefined;
   for (const track of composition.tracks) {
+    if (track.enabled === false) continue;
     for (const clip of track.clips) {
       if (
         clip.kind === 'video' &&
@@ -64,6 +66,7 @@ export function nextVideoClipAtOrAfter(
   if (composition === undefined) return undefined;
   let best: PlaybackClip | undefined;
   for (const track of composition.tracks) {
+    if (track.enabled === false) continue;
     for (const clip of track.clips) {
       if (clip.kind !== 'video') continue;
       if (clip.startUs < afterUs) continue;

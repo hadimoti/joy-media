@@ -34,6 +34,19 @@ export function timelineTrackFamily(
     : 'visual';
 }
 
+/** A saved Classic Hide used to leave its Deck row visible. Honor disabled
+ * Classic tracks while preserving Deck authority over the Creative fallback. */
+export function effectiveTrackEnabled(sources: {
+  readonly classic?: Pick<Track, 'enabled'> | undefined;
+  readonly creative?: Pick<TrackV1, 'enabled'> | undefined;
+  readonly deck?: { readonly enabled: boolean } | undefined;
+}): boolean {
+  return (
+    sources.classic?.enabled !== false &&
+    (sources.deck?.enabled ?? sources.creative?.enabled ?? true)
+  );
+}
+
 /** Resolve playback state across the Deck, Creative and Classic track projections. */
 export function timelinePlaybackTracks(
   compositionId: string,
@@ -63,7 +76,7 @@ export function timelinePlaybackTracks(
       classic,
       creative,
       family,
-      enabled: deck?.enabled ?? classic?.enabled ?? creative?.enabled ?? true,
+      enabled: effectiveTrackEnabled({ classic, creative, deck }),
       solo: deck?.solo ?? creative?.solo ?? classic?.solo ?? false,
     };
   });

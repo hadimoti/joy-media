@@ -21,6 +21,7 @@ import {
   CommandIcon,
   ImageIcon,
   LockIcon,
+  UnlockIcon,
   SearchIcon,
   SoloIcon,
   TimelineMarkerIcon,
@@ -221,11 +222,11 @@ function TrackHeaderChrome({
               type="button"
               className="icon-button"
               aria-pressed={controls.locked}
-              aria-label={`Lock ${trackId}`}
+              aria-label={`${controls.locked ? 'Unlock' : 'Lock'} ${trackId}`}
               title={controls.locked ? 'Unlock track' : 'Lock track'}
               onClick={() => controls.onToggle('locked')}
             >
-              <LockIcon />
+              {controls.locked ? <LockIcon /> : <UnlockIcon />}
             </button>
             <TimelineTrackVisibilityButton
               trackLabel={trackId}
@@ -236,11 +237,11 @@ function TrackHeaderChrome({
               type="button"
               className="icon-button"
               aria-pressed={controls.solo}
-              aria-label={`Solo ${trackId}`}
+              aria-label={`${controls.solo ? 'Unsolo' : 'Solo'} ${trackId}`}
               title={controls.solo ? 'Unsolo track' : 'Solo track'}
               onClick={() => controls.onToggle('solo')}
             >
-              <SoloIcon />
+              <SoloIcon active={controls.solo} />
             </button>
           </>
         </div>

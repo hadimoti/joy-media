@@ -87,12 +87,42 @@ export function timelineClipSpaceBehavior(
   return selected ? 'bubble' : 'select';
 }
 
+/** Native action buttons may hand Space back to playback after a pointer click. */
+export function editorPointerSpaceButton(
+  target: EventTarget | null,
+): HTMLButtonElement | undefined {
+  if (!(target instanceof Element)) return;
+  const button = target.closest('button');
+  if (button === null || button.disabled) return;
+  if (button.hasAttribute('role') && button.getAttribute('role') !== 'button') return;
+  if (
+    button.matches(
+      '[data-trim-edge], [aria-keyshortcuts~="Space" i]',
+    ) ||
+    button.closest(
+      'dialog, [role="dialog"], [role="alertdialog"], [role="menu"], [role="menubar"], [role="listbox"], [role="combobox"], .window-controls',
+    ) !== null
+  )
+    return;
+  return button;
+}
+
 /**
  * True when Space may reach the editor transport from an ordinary editor
  * surface or the selected timeline clip body. Nested controls and dialog
  * contents keep their native or component-owned keys.
  */
-export function canUseEditorSpaceTarget(target: EventTarget | null): boolean {
+export function canUseEditorSpaceTarget(
+  target: EventTarget | null,
+  pointerButton?: HTMLButtonElement,
+): boolean {
+  if (
+    pointerButton !== undefined &&
+    target === pointerButton &&
+    editorPointerSpaceButton(target) === pointerButton &&
+    !pointerButton.matches('[aria-haspopup][aria-expanded="true"]')
+  )
+    return true;
   if (target === null || typeof target !== 'object' || isEditableTarget(target)) return false;
   type ElementLike = Partial<HTMLElement> & { readonly tagName?: string };
   let element: ElementLike | null = target as ElementLike;
@@ -113,7 +143,15 @@ export function canUseEditorSpaceTarget(target: EventTarget | null): boolean {
   ]);
   while (element !== null) {
     const role = element.getAttribute?.('role')?.toLowerCase();
-    if (role === 'dialog' || role === 'alertdialog') return false;
+    if (
+      role === 'dialog' ||
+      role === 'alertdialog' ||
+      role === 'menu' ||
+      role === 'menubar' ||
+      role === 'listbox' ||
+      element.tagName?.toUpperCase() === 'DIALOG'
+    )
+      return false;
     // The playhead ruler is a slider, but Space is not a slider key: it is the editor's play/pause there. It does
     // not count as an interactive ancestor, yet the walk goes on so a dialog around it still refuses the key.
     if (element.hasAttribute?.('data-editor-space-surface') === true) {

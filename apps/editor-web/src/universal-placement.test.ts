@@ -5,9 +5,39 @@ import {
   updateUniversalTimelineForTransaction,
   upsertUniversalTimelineBinding,
 } from './universal-placement.js';
+import { buildActiveTimelineRenderPlan } from '@joy-media/evaluator';
 import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
 
 describe('universal placement binding', () => {
+  it('removes a hidden track from the canonical picture plan and restores it on Show', () => {
+    const timeline = buildReferenceSpikeProject();
+    const track = INITIAL_EDITOR_PROJECT.compositions.root!.tracks[0]!;
+    const target = { compositionId: 'root', trackId: track.id };
+    const seeded = updateUniversalTimelineForTransaction(INITIAL_EDITOR_PROJECT, {
+      label: 'Seed a persisted editor deck',
+      commands: [{ type: 'timeline.setTrackLocked', payload: { ...target, locked: false } }],
+    });
+    const setVisibility = (enabled: boolean): CommandTransaction => ({
+      label: enabled ? 'Show track' : 'Hide track',
+      commands: [{ type: 'property.setTrackEnabled', payload: { ...target, enabled } }],
+    });
+    const initial = buildActiveTimelineRenderPlan(seeded, 2_000_000).items;
+    expect(initial.some((item) => item.trackId === track.id)).toBe(true);
+    const hidden = updateUniversalTimelineForTransaction(seeded, setVisibility(false), timeline);
+    expect(hidden.compositions.root!.tracks[0]!.enabled).toBe(false);
+    expect(hidden.timelineTrackDeck?.rows.find((row) => row.trackId === track.id)?.enabled).toBe(
+      false,
+    );
+    expect(buildActiveTimelineRenderPlan(hidden, 2_000_000).items).toEqual(
+      initial.filter((item) => item.trackId !== track.id),
+    );
+    const visible = updateUniversalTimelineForTransaction(hidden, setVisibility(true), timeline);
+    expect(visible.timelineTrackDeck?.rows.find((row) => row.trackId === track.id)?.enabled).toBe(
+      true,
+    );
+    expect(buildActiveTimelineRenderPlan(visible, 2_000_000).items).toEqual(initial);
+  });
+
   it('projects a serialized absent-lock inverse as unlocked on required boolean tracks', () => {
     const track = INITIAL_EDITOR_PROJECT.compositions.root!.tracks[0]!;
     const lock: CommandTransaction = {

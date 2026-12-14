@@ -205,12 +205,16 @@ export function TextTabIcon() {
   );
 }
 
-export function SoloIcon() {
+export function SoloIcon({ active = false }: { readonly active?: boolean } = {}) {
   return (
     <Svg>
-      <path d="M3 9.5V8a5 5 0 0 1 10 0v1.5" />
-      <rect x="2" y="9.5" width="3" height="4" rx="1" />
-      <rect x="11" y="9.5" width="3" height="4" rx="1" />
+      {active && (
+        <rect x="1" y="1" width="14" height="14" rx="3" fill="currentColor" stroke="none" />
+      )}
+      <path
+        d="M10.8 4.7C10.2 4.2 9.2 4 8.2 4c-1.6 0-2.7.7-2.7 1.9C5.5 9 11 6.7 11 10c0 1.3-1.3 2-3 2-1.2 0-2.3-.4-3-1"
+        stroke={active ? 'var(--joy-bg, #161619)' : 'currentColor'}
+      />
     </Svg>
   );
 }
