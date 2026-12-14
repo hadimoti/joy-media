@@ -4,6 +4,57 @@ import { authenticate, openDisposableWorkspace, openPanel } from './wp29-r5-harn
 test.describe('WP-32 responsive workflow checkpoints', () => {
   test.beforeEach(async ({ page }) => authenticate(page));
 
+  test('moves Window menu focus into each destination panel', async ({ page }, testInfo) => {
+    await openDisposableWorkspace(page, `WP32 focus ${testInfo.project.name}-${Date.now()}`);
+
+    for (const [label, content] of [
+      ['Create', '.feature-hub--create'],
+      ['Program Monitor', '.monitor-panel'],
+      ['Timeline', '.timeline-panel'],
+      ['Inspector', '.inspector-panel'],
+    ]) {
+      await page.getByRole('button', { name: 'Window', exact: true }).click();
+      await page.getByRole('menuitem', { name: `Focus ${label}`, exact: true }).click();
+      await expect(page.locator(`${content}:focus, ${content} :focus`), label).toHaveCount(1);
+    }
+  });
+
+  test('keeps focus in settings dialogs and returns it to the menu on Escape', async ({
+    page,
+  }, testInfo) => {
+    await openDisposableWorkspace(page, `WP32 modals ${testInfo.project.name}-${Date.now()}`);
+
+    const menubar = page.locator('.app-menubar');
+    for (const [opener, item, name, closeName] of [
+      [
+        menubar.getByRole('button', { name: 'Edit', exact: true }),
+        'Asset Library Folder…',
+        'Asset Library Storage',
+        'Close dialog',
+      ],
+      [
+        menubar.locator('.app-menu-trigger').filter({ hasText: 'Joy Code' }),
+        'Joy Code Settings…',
+        'Joy Code Settings',
+        'Close settings',
+      ],
+    ] as const) {
+      await opener.click();
+      await page.getByRole('menuitem', { name: item, exact: true }).click();
+      const dialog = page.getByRole('dialog', { name, exact: true });
+      const close = dialog.getByRole('button', { name: closeName, exact: true });
+      await expect(close).toBeFocused();
+      await page.keyboard.press('Shift+Tab');
+      await expect(dialog.locator(':focus')).toHaveCount(1);
+      await expect(close).not.toBeFocused();
+      await page.keyboard.press('Tab');
+      await expect(close).toBeFocused();
+      await page.keyboard.press('Escape');
+      await expect(dialog).toBeHidden();
+      await expect(opener).toBeFocused();
+    }
+  });
+
   test('keeps project controls, workspace navigation, and keyboard menus reachable', async ({
     page,
   }, testInfo) => {

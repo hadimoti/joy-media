@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 // Shared dialog chrome must be available before Joy Code settings is loaded.
 import './JoyAgentSettingsDialog.css';
+import { useModalKeys } from './AppDialogs.js';
 import { CheckIcon, CloseIcon, InfoIcon, RefreshIcon, WarningIcon } from './icons.js';
 import {
   isDesktopHost,
@@ -60,6 +61,9 @@ export function AssetLibrarySettingsDialog({
   focusSection = 'folders',
   onStockKeysChanged,
 }: AssetLibrarySettingsDialogProps) {
+  const dialogRef = useRef<HTMLElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  useModalKeys({ active: open, dialogRef, initialFocusRef: closeRef, onCancel: onClose });
   const [settings, setSettings] = useState<DesktopAssetLibrarySettings | undefined>(undefined);
   const [customPath, setCustomPath] = useState('');
   const [loading, setLoading] = useState(false);
@@ -353,6 +357,7 @@ export function AssetLibrarySettingsDialog({
   return (
     <div className="agent-settings-backdrop" role="presentation" onMouseDown={onClose}>
       <section
+        ref={dialogRef}
         className="agent-settings-dialog joy-agent-settings-dialog asset-library-storage-dialog"
         role="dialog"
         aria-modal="true"
@@ -365,6 +370,7 @@ export function AssetLibrarySettingsDialog({
             <h2 id="asset-library-settings-title">Asset Library Storage</h2>
           </div>
           <button
+            ref={closeRef}
             type="button"
             className="agent-settings-close"
             onClick={onClose}

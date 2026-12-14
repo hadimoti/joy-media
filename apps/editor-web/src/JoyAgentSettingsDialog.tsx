@@ -1,4 +1,5 @@
 import { CopyChatGptLink } from './CopyChatGptLink.js';
+import { useModalKeys } from './AppDialogs.js';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { AgentExecutionMode, ToolCapability } from '@joy-media/agent-tools';
 import { ALL_TOOL_CAPABILITIES } from '@joy-media/agent-tools';
@@ -527,6 +528,9 @@ export function JoyAgentSettingsDialog({
     invalidateMediaProbe();
     onClose();
   };
+  const dialogRef = useRef<HTMLElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  useModalKeys({ dialogRef, initialFocusRef: closeRef, onCancel: close });
 
   const [region, setRegion] = useState<ProviderRegionId>('international');
   const handleProviderChange = (next: DialogProvider) => {
@@ -1138,6 +1142,7 @@ export function JoyAgentSettingsDialog({
   return (
     <div className="agent-settings-backdrop" role="presentation" onMouseDown={close}>
       <section
+        ref={dialogRef}
         className="agent-settings-dialog joy-agent-settings-dialog"
         role="dialog"
         aria-modal="true"
@@ -1156,6 +1161,7 @@ export function JoyAgentSettingsDialog({
             </div>
           </div>
           <button
+            ref={closeRef}
             className="joy-agent-settings-close-btn icon-button"
             type="button"
             aria-label={SETTINGS_DIALOG.closeLabel}

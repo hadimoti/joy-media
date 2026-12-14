@@ -234,6 +234,12 @@ const SEEDED_TAB_NEIGHBOURS: Readonly<Record<string, readonly string[]>> = {
   monitor: ['shot-board'],
 };
 const SEEDED_FIRST_TABS: ReadonlySet<string> = new Set(['media', 'inspector', 'timeline']);
+const WINDOW_MENU_PANEL_CONTENT: Partial<Record<string, string>> = {
+  media: '.feature-hub--create',
+  monitor: '.monitor-panel',
+  timeline: '.timeline-panel',
+  inspector: '.inspector-panel',
+};
 
 function seededTabPosition(
   api: DockviewApi,
@@ -10933,7 +10939,9 @@ function EditorWorkspace({
       // A moment later, so a closing palette or menu has given focus back before this takes it.
       window.setTimeout(() => {
         if (guard !== undefined && !guard()) return;
-        const preferred = restoreLast ? WORKBENCH_CONTENT_ROOTS[dockPanelId] : undefined;
+        const preferred = restoreLast
+          ? WORKBENCH_CONTENT_ROOTS[dockPanelId]
+          : WINDOW_MENU_PANEL_CONTENT[dockPanelId];
         const direct =
           preferred === undefined
             ? undefined
@@ -10943,7 +10951,7 @@ function EditorWorkspace({
                   element.closest('[hidden],[inert]') === null &&
                   element.closest('.workspace') !== null,
               );
-        if (restoreLast && preferred !== undefined && direct === undefined) return;
+        if (preferred !== undefined && direct === undefined) return;
         const root =
           direct ??
           Array.from(document.querySelectorAll<HTMLElement>('[aria-label]')).find(
