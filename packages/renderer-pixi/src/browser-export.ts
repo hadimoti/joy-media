@@ -82,6 +82,10 @@ export type BrowserExportVideoFrameConstructor = new (
   init: VideoFrameInit,
 ) => VideoFrame;
 
+export type BrowserExportYuvFrameConstructor = BrowserExportVideoFrameConstructor & {
+  new (source: AllowSharedBufferSource, init: VideoFrameBufferInit): VideoFrame;
+};
+
 /** Creates a canvas frame with explicit sRGB color metadata. */
 export function createCanvasExportVideoFrame(
   source: CanvasImageSource,
@@ -99,12 +103,13 @@ function requireEvenI420Dimensions(width: number, height: number): void {
     throw new RangeError('BT.709 I420 export frames need an even width and height.');
 }
 
-/** Materializes canvas pixels as limited-range BT.709 YUV before MediaRecorder sees them. */
+/** Materializes canvas pixels as limited-range BT.709 YUV before video encoding. */
 export async function createBt709YuvExportVideoFrame(
   source: CanvasImageSource,
   init: Omit<VideoFrameInit, 'colorSpace'>,
+  VideoFrameConstructor: BrowserExportYuvFrameConstructor = VideoFrame,
 ): Promise<VideoFrame> {
-  const sourceFrame = createCanvasExportVideoFrame(source, init);
+  const sourceFrame = createCanvasExportVideoFrame(source, init, VideoFrameConstructor);
   try {
     const copyableFrame = sourceFrame as VideoFrame & {
       allocationSize?: (options?: { readonly format?: VideoPixelFormat }) => number;
@@ -128,18 +133,14 @@ export async function createBt709YuvExportVideoFrame(
       rgbaLayout.offset,
       rgbaLayout.stride,
     );
-    const RawVideoFrameConstructor = VideoFrame as unknown as new (
-      source: AllowSharedBufferSource,
-      init: VideoFrameInit,
-    ) => VideoFrame;
-    return new RawVideoFrameConstructor(data, {
+    return new VideoFrameConstructor(data, {
       format: 'I420',
       codedWidth: sourceFrame.codedWidth,
       codedHeight: sourceFrame.codedHeight,
-      timestamp: init.timestamp,
-      duration: init.duration,
+      timestamp: init.timestamp ?? sourceFrame.timestamp,
+      ...(init.duration === undefined ? {} : { duration: init.duration }),
       colorSpace: { ...EXPORT_BT709_COLOR_SPACE },
-    } as VideoFrameInit);
+    });
   } finally {
     sourceFrame.close();
   }
@@ -152,44 +153,33 @@ function convertSrgbRgbaToBt709I420(
   offset: number,
   stride: number,
 ): Uint8Array {
-  const chromaWidth = Math.ceil(width / 2);
-  const chromaHeight = Math.ceil(height / 2);
+  const chromaWidth = width / 2;
   const lumaSize = width * height;
-  const chromaSize = chromaWidth * chromaHeight;
+  const chromaSize = lumaSize / 4;
   const output = new Uint8Array(lumaSize + chromaSize * 2);
   const clampByte = (value: number): number => Math.min(255, Math.max(0, Math.round(value)));
-
-  for (let pixel = 0; pixel < lumaSize; pixel += 1) {
-    const row = Math.floor(pixel / width);
-    const column = pixel % width;
-    const sourceOffset = offset + row * stride + column * 4;
-    const r = rgba[sourceOffset]! / 255;
-    const g = rgba[sourceOffset + 1]! / 255;
-    const b = rgba[sourceOffset + 2]! / 255;
-    const yPrime = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    output[pixel] = clampByte(16 + 219 * yPrime);
-  }
 
   for (let y = 0; y < height; y += 2) {
     for (let x = 0; x < width; x += 2) {
       let cbTotal = 0;
       let crTotal = 0;
-      let sampleCount = 0;
-      for (let dy = 0; dy < 2 && y + dy < height; dy += 1) {
-        for (let dx = 0; dx < 2 && x + dx < width; dx += 1) {
-          const sourceOffset = offset + (y + dy) * stride + (x + dx) * 4;
+      for (let row = y; row < y + 2; row += 1) {
+        let sourceOffset = offset + row * stride + x * 4;
+        const rowStart = row * width;
+        for (let column = x; column < x + 2; column += 1) {
           const r = rgba[sourceOffset]! / 255;
           const g = rgba[sourceOffset + 1]! / 255;
           const b = rgba[sourceOffset + 2]! / 255;
           const yPrime = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+          output[rowStart + column] = clampByte(16 + 219 * yPrime);
           cbTotal += 128 + (224 * (b - yPrime)) / (2 * (1 - 0.0722));
           crTotal += 128 + (224 * (r - yPrime)) / (2 * (1 - 0.2126));
-          sampleCount += 1;
+          sourceOffset += 4;
         }
       }
       const chromaPixel = (y / 2) * chromaWidth + x / 2;
-      output[lumaSize + chromaPixel] = clampByte(cbTotal / sampleCount);
-      output[lumaSize + chromaSize + chromaPixel] = clampByte(crTotal / sampleCount);
+      output[lumaSize + chromaPixel] = clampByte(cbTotal / 4);
+      output[lumaSize + chromaSize + chromaPixel] = clampByte(crTotal / 4);
     }
   }
 

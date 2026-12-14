@@ -21,16 +21,18 @@ import type { VideoEncodingConfig } from 'mediabunny';
 import { exportFrameRate } from '@joy-media/job-protocol';
 import {
   isAbandonedExportStage,
+  createBt709YuvExportVideoFrame,
   createCanvasExportVideoFrame,
   EXPORT_BT709_COLOR_SPACE,
   setBt709EncoderColorSpace,
-  type BrowserExportVideoFrameConstructor,
+  type BrowserExportYuvFrameConstructor,
   type BrowserExportManifest,
   type BrowserExportResult,
 } from '@joy-media/renderer-pixi/browser-export';
 import { validateH264ExportDimensions } from '@joy-media/job-protocol';
 import { avcCodecString, selectAvcLevels, type AvcProfile } from './avc-level.js';
 import { OFFLINE_AAC_CODEC } from './offline-aac-track.js';
+import { measureOfflineColorError } from './offline-mp4-color-check.js';
 
 export { EXPORT_BT709_COLOR_SPACE };
 
@@ -60,6 +62,8 @@ export interface OfflineMp4VideoCapability {
   readonly hardwareAcceleration?: 'prefer-hardware' | 'prefer-software';
   /** The target bitrate in bits per second. */
   readonly bitrate: number;
+  readonly explicitBt709Frames?: true;
+  readonly softwareFallbackReason?: 'browser-color';
 }
 
 /** Why the browser cannot produce an offline MP4 export. */
@@ -87,12 +91,15 @@ export interface OfflineMp4CapabilityInput {
   readonly audioBitrate?: number;
   /** Retry supported H.264 candidates with software after all hardware-preferred candidates decline. */
   readonly allowSoftwareFallback?: boolean;
+  /** Opt the interactive browser route into an encode/decode color comparison. */
+  readonly browserColorParity?: { readonly signal?: AbortSignal };
 }
 
 /** The WebCodecs pieces the capability probe talks to. */
 export interface OfflineMp4CapabilityDeps {
   readonly videoEncoder?: Pick<typeof VideoEncoder, 'isConfigSupported'>;
   readonly audioEncoder?: Pick<typeof AudioEncoder, 'isConfigSupported'>;
+  readonly measureColorError?: typeof measureOfflineColorError;
 }
 
 /** The mediabunny pieces the export drives; the defaults are the real ones. */
@@ -108,7 +115,7 @@ export interface OfflineMp4ExportDeps {
   /** Defaults to mediabunny's `VideoSample`. */
   readonly VideoSample?: typeof VideoSample;
   /** Defaults to the browser's `VideoFrame`. */
-  readonly VideoFrame?: BrowserExportVideoFrameConstructor;
+  readonly VideoFrame?: BrowserExportYuvFrameConstructor;
   /**
    * How long a cancelled export waits for a frame or audio chunk that is still being encoded
    * before it cancels the output. Defaults to `CANCEL_GRACE_MS`.
@@ -230,7 +237,36 @@ export async function detectOfflineMp4Capability(
           deps,
         );
         if (audioFailure !== undefined) return { ok: false, reason: audioFailure };
-        return { ok: true, codec, hardwareAcceleration, bitrate };
+        if (input.browserColorParity !== undefined && hardwareAcceleration === 'prefer-hardware') {
+          const signal = input.browserColorParity.signal;
+          const measure = deps.measureColorError ?? measureOfflineColorError;
+          const hardwareError = await measure(videoConfig, signal);
+          if (signal?.aborted) return { ok: false, reason: 'Export cancelled' };
+          if (hardwareError !== undefined && hardwareError > 0) {
+            const softwareError = await measure(
+              { ...videoConfig, hardwareAcceleration: 'prefer-software' },
+              signal,
+            );
+            if (signal?.aborted) return { ok: false, reason: 'Export cancelled' };
+            if (softwareError !== undefined && softwareError < hardwareError) {
+              return {
+                ok: true,
+                codec,
+                hardwareAcceleration: 'prefer-software',
+                bitrate,
+                explicitBt709Frames: true,
+                softwareFallbackReason: 'browser-color',
+              };
+            }
+          }
+        }
+        return {
+          ok: true,
+          codec,
+          hardwareAcceleration,
+          bitrate,
+          ...(input.browserColorParity === undefined ? {} : { explicitBt709Frames: true }),
+        };
       }
     }
   }
@@ -569,13 +605,12 @@ export async function exportOfflineMp4(
   const sink = await createOpfsBlobSink();
   const target = new AppendOnlyStreamTargetCtor(sink.writable);
   let output: Output | undefined;
-  let videoSource: VideoSampleSource | undefined;
   try {
     output = new OutputCtor({
       format: new Mp4OutputFormatCtor({ fastStart: 'fragmented' }),
       target,
     });
-    videoSource = new VideoSampleSourceCtor({
+    const videoSource = new VideoSampleSourceCtor({
       codec: 'avc',
       bitrate: source.capability.bitrate,
       fullCodecString: source.capability.codec,
@@ -609,19 +644,24 @@ export async function exportOfflineMp4(
       throwIfAborted(signal);
       const time =
         exactRate === undefined ? index / frameRate : (index * exactRate.den) / exactRate.num;
-      const frame = createCanvasExportVideoFrame(
-        source.canvas,
-        {
-          timestamp: Math.round(time * 1_000_000),
-          duration: Math.round(frameDuration * 1_000_000),
-        },
-        VideoFrameCtor,
-      );
-      const sample = new VideoSampleCtor(frame, {
-        timestamp: time,
-        duration: frameDuration,
-      });
-      const addAndClose = videoSource.add(sample).finally(() => sample.close());
+      const frameTiming = {
+        timestamp: Math.round(time * 1_000_000),
+        duration: Math.round(frameDuration * 1_000_000),
+      };
+      const addAndClose = (async () => {
+        const frame = source.capability.explicitBt709Frames
+          ? await createBt709YuvExportVideoFrame(source.canvas, frameTiming, VideoFrameCtor)
+          : createCanvasExportVideoFrame(source.canvas, frameTiming, VideoFrameCtor);
+        let sample: VideoSample | undefined;
+        try {
+          throwIfAborted(signal);
+          sample = new VideoSampleCtor(frame, { timestamp: time, duration: frameDuration });
+          await videoSource.add(sample);
+        } finally {
+          if (sample === undefined) frame.close();
+          else sample.close();
+        }
+      })();
       await raceAbort(addAndClose, abortPromise, inFlight);
       throwIfAborted(signal);
       source.onProgress?.(index + 1, frameCount);

@@ -9859,9 +9859,8 @@ function EditorWorkspace({
             },
           },
         );
-        // Hardware H.264 and AAC through WebCodecs, encoded as fast as the encoder runs, when this
-        // browser can do it for this frame size and sample rate. Otherwise the real-time recorder
-        // below runs, exactly as before. The choice is made once, here.
+        // Prefer hardware WebCodecs encoding. The browser route can select software after a
+        // color check. Use the real-time recorder when offline encoding is unavailable.
         let offlineCapability: OfflineMp4Capability;
         const forceRecorderFallback =
           typeof window !== 'undefined' &&
@@ -9886,6 +9885,7 @@ function EditorWorkspace({
               audioChannels: audio.channels,
               audioBitrate: audio.bitrate,
               bitrate: videoBitrate,
+              browserColorParity: { signal: abortController.signal },
             });
           } catch (error) {
             offlineCapability = {
@@ -9894,6 +9894,11 @@ function EditorWorkspace({
             };
           }
         }
+        abortController.signal.throwIfAborted();
+        const colorFallbackStatus =
+          offlineCapability.ok && offlineCapability.softwareFallbackReason === 'browser-color'
+            ? ' (software encoding for color parity)'
+            : '';
         if ((frameRateRational !== undefined || markedPlan !== undefined) && !offlineCapability.ok)
           throw new Error(
             `Exact frame-rate export requires offline encoding: ${offlineCapability.reason}`,
@@ -9950,7 +9955,9 @@ function EditorWorkspace({
         // frame and is released before the next frame is painted.
         exportSceneCache = hasHtmlScenes ? new HtmlSceneSurfaceCache() : undefined;
         await audioContext.resume();
-        setExportStatus(`Encoding ${totalFrames} preview-equivalent H.264/AAC frames…`);
+        setExportStatus(
+          `Encoding ${totalFrames} preview-equivalent H.264/AAC frames${colorFallbackStatus}…`,
+        );
         const requiredFontFamilies = [
           ...new Set(
             Object.values(exportVisualProject.visualObjects)
@@ -10218,7 +10225,7 @@ function EditorWorkspace({
               setExportProgress(0.05 + 0.93 * (completed / total));
             if (completed === total || completed % Math.max(1, Math.round(frameRate)) === 0)
               setExportStatus(
-                `Encoding preview-equivalent H.264/AAC… ${completed}/${total} frames`,
+                `Encoding preview-equivalent H.264/AAC${colorFallbackStatus}… ${completed}/${total} frames`,
               );
           },
           filename: exportFilename,

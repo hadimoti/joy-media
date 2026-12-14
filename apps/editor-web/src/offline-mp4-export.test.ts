@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Output, VideoEncodingConfig } from 'mediabunny';
-import { EXPORT_CANVAS_COLOR_SPACE } from '@joy-media/renderer-pixi/browser-export';
+import {
+  EXPORT_BT709_COLOR_SPACE,
+  EXPORT_CANVAS_COLOR_SPACE,
+} from '@joy-media/renderer-pixi/browser-export';
 import { validateVideoChunkMetadata } from '../node_modules/mediabunny/dist/modules/src/codec.js';
 import {
   createBlobSink,
@@ -15,7 +18,8 @@ import {
   type OfflineMp4ExportSource,
 } from './offline-mp4-export.js';
 
-type ExplicitVideoFrameInit = VideoFrameInit & { readonly colorSpace?: VideoColorSpaceInit };
+type ExplicitVideoFrameInit = VideoFrameInit &
+  Partial<Pick<VideoFrameBufferInit, 'codedWidth' | 'codedHeight' | 'colorSpace' | 'format'>>;
 
 /** Everything the fakes recorded, reset before every test. */
 const state = {
@@ -57,6 +61,10 @@ const state = {
   fragments: undefined as Uint8Array[] | undefined,
   /** VideoFrame init dictionaries passed by the exporter. */
   videoFrames: [] as ExplicitVideoFrameInit[],
+  yuvBytes: [] as number[][],
+  closedFrames: [] as (VideoPixelFormat | undefined)[],
+  pendingReadback: undefined as Promise<void> | undefined,
+  onReadback: undefined as (() => void) | undefined,
   /** Color metadata written into each fake encoded packet. */
   packetColors: [] as (VideoColorSpaceInit | undefined)[],
   /** Encoder configurations after their explicit output color fields are applied. */
@@ -67,14 +75,42 @@ const state = {
 };
 
 class FakeVideoFrame {
+  readonly codedWidth: number;
+  readonly codedHeight: number;
+
   constructor(
-    readonly source: unknown,
+    source: HTMLCanvasElement | Uint8Array,
     readonly init: ExplicitVideoFrameInit,
   ) {
     state.videoFrames.push(init);
+    if (source instanceof Uint8Array) {
+      if (init.codedWidth === undefined || init.codedHeight === undefined)
+        throw new Error('The YUV frame has no coded dimensions');
+      this.codedWidth = init.codedWidth;
+      this.codedHeight = init.codedHeight;
+      state.yuvBytes.push([...source]);
+    } else {
+      this.codedWidth = source.width;
+      this.codedHeight = source.height;
+    }
   }
 
-  close(): void {}
+  allocationSize(): number {
+    return this.codedWidth * this.codedHeight * 4;
+  }
+
+  async copyTo(rgba: Uint8Array): Promise<PlaneLayout[]> {
+    state.onReadback?.();
+    await state.pendingReadback;
+    for (let offset = 0; offset < rgba.length; offset += 4) {
+      rgba.set([200, 50, 50, 255], offset);
+    }
+    return [{ offset: 0, stride: this.codedWidth * 4 }];
+  }
+
+  close(): void {
+    state.closedFrames.push(this.init.format);
+  }
 }
 
 class FakeVideoSample {
@@ -239,11 +275,19 @@ function readBlob(blob: Blob): Promise<ArrayBuffer> {
   });
 }
 
-function baseSource(): OfflineMp4ExportSource {
+function baseSource(explicitBt709Frames?: true): OfflineMp4ExportSource {
+  const sourceCanvas = explicitBt709Frames
+    ? ({ width: 2, height: 2 } as unknown as HTMLCanvasElement)
+    : canvas;
   return {
-    manifest: { width: 1920, height: 1080, frameRate: 30, durationUs: 133_333 },
+    manifest: {
+      width: sourceCanvas.width,
+      height: sourceCanvas.height,
+      frameRate: 30,
+      durationUs: 133_333,
+    },
     frameCount: 4,
-    canvas,
+    canvas: sourceCanvas,
     paintFrame: (index: number) => {
       state.painted.push(index);
       state.log.push(`paint:${index}`);
@@ -253,6 +297,7 @@ function baseSource(): OfflineMp4ExportSource {
       codec: 'avc1.640028',
       hardwareAcceleration: 'prefer-hardware',
       bitrate: 8_000_000,
+      ...(explicitBt709Frames ? { explicitBt709Frames } : {}),
     },
   };
 }
@@ -300,6 +345,10 @@ beforeEach(() => {
   state.targetBytes = 16;
   state.fragments = undefined;
   state.videoFrames = [];
+  state.yuvBytes = [];
+  state.closedFrames = [];
+  state.pendingReadback = undefined;
+  state.onReadback = undefined;
   state.packetColors = [];
   state.encoderConfigs = [];
 });
@@ -309,16 +358,37 @@ describe('exportOfflineMp4', () => {
     await exportOfflineMp4(baseSource(), deps);
     await exportOfflineMp4(baseSource(), deps);
 
+    expect(state.videoFrames.map((frame) => frame.colorSpace)).toEqual(
+      Array.from({ length: 8 }, () => EXPORT_CANVAS_COLOR_SPACE),
+    );
+    expect(state.yuvBytes).toEqual([]);
+    expect(state.encoderConfigs.map(({ colorSpace, avc }) => ({ colorSpace, avc }))).toEqual(
+      Array.from({ length: 2 }, () => ({
+        colorSpace: EXPORT_BT709_COLOR_SPACE,
+        avc: { format: 'avc' },
+      })),
+    );
+    expect(state.packetColors).toEqual(Array.from({ length: 8 }, () => EXPORT_BT709_COLOR_SPACE));
+  });
+
+  it('converts canvas pixels to limited-range BT.709 on both exports and tags the encoder and MP4', async () => {
+    await exportOfflineMp4(baseSource(true), deps);
+    await exportOfflineMp4(baseSource(true), deps);
+
     const expectedColorSpace = {
       primaries: 'bt709',
       transfer: 'bt709',
       matrix: 'bt709',
       fullRange: false,
     };
-    expect(state.videoFrames).toHaveLength(8);
-    expect(state.videoFrames.map((frame) => frame.colorSpace)).toEqual(
-      Array.from({ length: 8 }, () => EXPORT_CANVAS_COLOR_SPACE),
-    );
+    expect(state.videoFrames).toHaveLength(16);
+    expect(
+      state.videoFrames.filter((frame) => !frame.format).map((frame) => frame.colorSpace),
+    ).toEqual(Array.from({ length: 8 }, () => EXPORT_CANVAS_COLOR_SPACE));
+    expect(
+      state.videoFrames.filter((frame) => frame.format === 'I420').map((frame) => frame.colorSpace),
+    ).toEqual(Array.from({ length: 8 }, () => expectedColorSpace));
+    expect(state.yuvBytes).toEqual(Array.from({ length: 8 }, () => [86, 86, 86, 86, 113, 194]));
     expect(state.encoderConfigs).toHaveLength(2);
     expect(state.encoderConfigs.map(({ colorSpace, avc }) => ({ colorSpace, avc }))).toEqual(
       Array.from({ length: 2 }, () => ({ colorSpace: expectedColorSpace, avc: { format: 'avc' } })),
@@ -603,6 +673,31 @@ describe('exportOfflineMp4', () => {
     expect(state.outputCancelled).toBe(1);
     expect(state.outputFinalized).toBe(0);
     expect(state.audioAborted).toBe(1);
+  });
+
+  it('closes late converted frames and never sends them to the encoder after cancellation', async () => {
+    const controller = new AbortController();
+    let finishReadback!: () => void;
+    state.pendingReadback = new Promise((resolve) => (finishReadback = resolve));
+    const readbackStarted = new Promise<void>((resolve) => {
+      state.onReadback = resolve;
+    });
+    const errorPromise = captureError(
+      exportOfflineMp4(
+        { ...baseSource(true), signal: controller.signal },
+        { ...deps, cancelGraceMs: 0 },
+      ),
+    );
+    await readbackStarted;
+    controller.abort();
+
+    const error = await errorPromise;
+    expect(error).toMatchObject({ name: 'AbortError' });
+    expect(state.outputCancelled).toBe(1);
+    expect(state.outputFinalized).toBe(0);
+    finishReadback();
+    await vi.waitFor(() => expect(state.closedFrames).toEqual([undefined, 'I420']));
+    expect(state.adds).toEqual([]);
   });
 
   it('lets a frame that is still being encoded settle before it cancels the output', async () => {
@@ -1077,6 +1172,74 @@ describe('detectOfflineMp4Capability', () => {
       hardwareAcceleration: 'prefer-hardware',
       latencyMode: 'quality',
     });
+  });
+
+  it('uses the browser color check only when the caller opts in', async () => {
+    const measureColorError = vi.fn(async () => 0);
+    const options = {
+      videoEncoder: { isConfigSupported: async () => ({ supported: true }) },
+      measureColorError,
+    };
+    const defaultCapability = await detectOfflineMp4Capability(input, options);
+    expect(defaultCapability).toMatchObject({
+      hardwareAcceleration: 'prefer-hardware',
+    });
+    expect(defaultCapability).not.toHaveProperty('explicitBt709Frames');
+    expect(measureColorError).not.toHaveBeenCalled();
+    await expect(
+      detectOfflineMp4Capability({ ...input, browserColorParity: {} }, options),
+    ).resolves.toMatchObject({
+      hardwareAcceleration: 'prefer-hardware',
+      explicitBt709Frames: true,
+    });
+    expect(measureColorError).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ hardwareAcceleration: 'prefer-hardware' }),
+      undefined,
+    );
+  });
+
+  it.each([
+    { softwareError: 0, acceleration: 'prefer-software', reason: 'browser-color' },
+    { softwareError: 2, acceleration: 'prefer-hardware', reason: undefined },
+    { softwareError: undefined, acceleration: 'prefer-hardware', reason: undefined },
+  ])(
+    'reports software fallback only if measured color improves ($softwareError)',
+    async ({ softwareError, acceleration, reason }) => {
+      const measureColorError = vi.fn(async (config: VideoEncoderConfig) =>
+        config.hardwareAcceleration === 'prefer-hardware' ? 2 : softwareError,
+      );
+      const result = await detectOfflineMp4Capability(
+        { ...input, browserColorParity: {} },
+        {
+          videoEncoder: { isConfigSupported: async () => ({ supported: true }) },
+          measureColorError,
+        },
+      );
+      expect(result).toMatchObject({ ok: true, hardwareAcceleration: acceleration });
+      expect(result.ok && result.softwareFallbackReason).toBe(reason);
+      expect(measureColorError.mock.calls.map(([config]) => config.hardwareAcceleration)).toEqual([
+        'prefer-hardware',
+        'prefer-software',
+      ]);
+    },
+  );
+
+  it('cancels the browser color check before starting a software fallback', async () => {
+    const controller = new AbortController();
+    const measureColorError = vi.fn(async () => {
+      controller.abort();
+      return 2;
+    });
+    await expect(
+      detectOfflineMp4Capability(
+        { ...input, browserColorParity: { signal: controller.signal } },
+        {
+          videoEncoder: { isConfigSupported: async () => ({ supported: true }) },
+          measureColorError,
+        },
+      ),
+    ).resolves.toEqual({ ok: false, reason: 'Export cancelled' });
+    expect(measureColorError).toHaveBeenCalledTimes(1);
   });
 
   it('falls back to supported software H.264 only when explicitly enabled', async () => {
