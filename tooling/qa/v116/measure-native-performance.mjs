@@ -170,6 +170,7 @@ try {
   });
   await page.waitForURL(/joy-media-app:\/\/renderer\//u);
   await page.getByRole('button', { name: 'New project', exact: true }).waitFor();
+  timings.shellReadyMs = performance.now() - started;
   if (visibleFocused) {
     const native = await app.browserWindow(page);
     await native.evaluate((window, title) => {
@@ -179,7 +180,10 @@ try {
     }, qaTitle);
     await page.waitForFunction(() => document.hasFocus(), undefined, { timeout: 5000 });
   }
-  timings.shellReadyMs = performance.now() - started;
+  write('shell-ready', {
+    shellReadyMs: timings.shellReadyMs,
+    elapsedAfterFocusMs: performance.now() - started,
+  });
   timings.rendererReadyMs = JSON.parse(
     readFileSync(join(output, 'renderer-load.json'), 'utf8'),
   ).elapsedMs;
@@ -294,6 +298,7 @@ try {
       };
       window.__joyListenerAdditions = additions;
       window.__joyListenerNodes = observedNodes;
+      window.__joyListenerNodeIndex = eventNodes;
     });
   }
   for (const event of ['playersCreated', 'playerPropertiesChanged', 'playerEventsAdded']) {
@@ -417,6 +422,33 @@ try {
   }
   const snapshot = async (label) => {
     const dom = await cdp.send('Memory.getDOMCounters');
+    let activeDomListeners;
+    if (diagnosticListeners) {
+      const objectGroup = 'diagnostic-dom-listeners';
+      try {
+        const document = await cdp.send('Runtime.evaluate', { expression: 'document', objectGroup });
+        const { listeners: attached } = await cdp.send('DOMDebugger.getEventListeners', {
+          objectId: document.result.objectId,
+          depth: -1,
+          pierce: true,
+        });
+        const window = await cdp.send('Runtime.evaluate', { expression: 'window', objectGroup });
+        const { listeners: windowListeners } = await cdp.send('DOMDebugger.getEventListeners', {
+          objectId: window.result.objectId,
+        });
+        const listeners = [...attached, ...windowListeners];
+        const totals = new Map();
+        for (const listener of listeners)
+          totals.set(listener.type, (totals.get(listener.type) ?? 0) + 1);
+        activeDomListeners = {
+          attached: attached.length,
+          window: windowListeners.length,
+          byType: Object.fromEntries([...totals].sort((a, b) => b[1] - a[1])),
+        };
+      } finally {
+        await cdp.send('Runtime.releaseObjectGroup', { objectGroup });
+      }
+    }
     const { processes, frames } = await app.evaluate(({ app, BrowserWindow }) => {
       const owner = BrowserWindow.getAllWindows().find((win) =>
         win.webContents.getURL().startsWith('joy-media-app:'),
@@ -454,6 +486,17 @@ try {
         .map(({ name, startTime }) => ({ name, startTime })),
       ...(window.__joyListenerAdditions
         ? {
+            observedListenerAdds: [...window.__joyListenerAdditions.values()].reduce(
+              (total, count) => total + count,
+              0,
+            ),
+            connectedPortalRegistrations: [
+              ...document.querySelectorAll('.workspace .dv-react-part,.monitor-program-surface'),
+            ].map((node) => ({
+              id: window.__joyPerformance.portalHosts.get(node),
+              classes: node.getAttribute('class'),
+              count: window.__joyListenerNodeIndex.get(node)?.count ?? 0,
+            })),
             listenerAdditions: [...window.__joyListenerAdditions]
               .sort(([, a], [, b]) => b - a)
               .slice(0, 60)
@@ -478,6 +521,7 @@ try {
     const result = {
       label,
       dom,
+      ...(activeDomListeners === undefined ? {} : { activeDomListeners }),
       web,
       processes,
       frames,

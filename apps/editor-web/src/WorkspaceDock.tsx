@@ -54,21 +54,33 @@ function panelPart<P extends IDockviewPanelProps>(
   let disposed = false;
   let deferredProps: P | undefined;
   let visibility: DockviewIDisposable | undefined;
+  let visibilityQueued = false;
+  const mountVisible = () => {
+    if (visibilityQueued) return;
+    visibilityQueued = true;
+    queueMicrotask(() => {
+      visibilityQueued = false;
+      if (deferredProps === undefined || !deferredProps.api.isVisible) return;
+      visibility?.dispose();
+      visibility = undefined;
+      part = new ReactPart(element, store, component, deferredProps);
+      deferredProps = undefined;
+    });
+  };
   return {
     element,
     init(props: P) {
-      if (!deferUntilVisible || props.api.isVisible) {
+      if (!deferUntilVisible) {
         part = new ReactPart(element, store, component, props);
         return;
       }
       deferredProps = props;
       visibility = props.api.onDidVisibilityChange(({ isVisible }) => {
-        if (!isVisible || deferredProps === undefined) return;
-        visibility?.dispose();
-        visibility = undefined;
-        part = new ReactPart(element, store, component, deferredProps);
-        deferredProps = undefined;
+        if (isVisible) mountVisible();
       });
+      // Initial deserialization temporarily activates tabs while restoring
+      // each group's saved selection. Use visibility after that layout call.
+      mountVisible();
     },
     update(event: { readonly params: P['params'] }) {
       if (deferredProps !== undefined) deferredProps = { ...deferredProps, params: event.params };
@@ -107,14 +119,19 @@ function headerActions(
         activePanel: group.model.activePanel,
         isGroupActive: api.isActive,
       });
-      part = new ReactPart(element, store, component, readGroup());
-      const sync = () => part?.update(readGroup());
-      events = new DockviewCompositeDisposable(
-        group.model.onDidAddPanel(sync),
-        group.model.onDidRemovePanel(sync),
-        group.model.onDidActivePanelChange(sync),
-        api.onDidActiveChange(sync),
-      );
+      // Dockview can create and discard a group in one layout call. Mount its
+      // React header only after that synchronous layout has finished.
+      queueMicrotask(() => {
+        if (disposed) return;
+        part = new ReactPart(element, store, component, readGroup());
+        const sync = () => part?.update(readGroup());
+        events = new DockviewCompositeDisposable(
+          group.model.onDidAddPanel(sync),
+          group.model.onDidRemovePanel(sync),
+          group.model.onDidActivePanelChange(sync),
+          api.onDidActiveChange(sync),
+        );
+      });
     },
     dispose() {
       if (disposed) return;

@@ -8021,7 +8021,7 @@ function EditorWorkspace({
         try {
           const destination = dockLayoutForReuse(normalizeDockLayoutConstraints(plan.layout));
           if (destination === undefined) throw new Error('Invalid saved dock layout');
-          api.fromJSON(destination as never, { reuseExistingPanels: true });
+          api.fromJSON(destination as never, { reuseExistingPanels: api.panels.length > 0 });
         } catch (error) {
           if (plan.restored) {
             // Preserve the original bytes before using a fresh layout.
