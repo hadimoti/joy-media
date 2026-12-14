@@ -5365,9 +5365,12 @@ function EditorWorkspace({
         typeof asset.bytes === 'number' &&
         window.joyDesktop?.channels.includes('desktop.media.project.folder.export-original')
       ) {
+        // A track edit can precede its autosave acknowledgement. Never reuse
+        // a lease from the previous draft and skip the saved-draft check.
         const key = JSON.stringify([
           projectId,
           savedRevision,
+          ownerRevision,
           activeAssetId,
           asset.sha256,
           asset.bytes,
