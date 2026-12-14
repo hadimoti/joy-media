@@ -31,6 +31,7 @@ import type { EditorSession } from '../editor-session.js';
 import { bindClipToObject } from '../sticker-bindings.js';
 import { compileJoyCodeCompoundDraft } from '../joy-code-compound-compiler.js';
 import { stageJoyAgentPreview } from '../joy-agent/stage-preview.js';
+import { buildTimelineElementsShowcase } from '../timeline-elements-showcase.js';
 
 vi.mock('../JoyCode3DViewer.js', async () => {
   const { createPortal } = await import('react-dom');
@@ -203,6 +204,25 @@ async function mountScene(withEditor = false, opaqueV2 = false) {
   }
   return { seek, close, placement, session, visual, timeline, applied, cache, get, container };
 }
+
+it('hosts a sandboxed HTML scene only during its visible timeline occurrence', async () => {
+  const { seek, close } = await mountScene();
+  const { timeline, visual } = buildTimelineElementsShowcase();
+  const frame = () => document.querySelector('iframe[title="joy-scene:showcase-scene3d-object"]');
+  try {
+    await seek(0, visual, false, timeline);
+    expect(frame()).toBeNull();
+    await seek(2_000_000, visual, false, timeline);
+    const activeFrame = frame();
+    expect(activeFrame?.getAttribute('sandbox')).toBe('allow-scripts');
+    await seek(2_500_000, visual, false, timeline);
+    expect(frame()).toBe(activeFrame);
+    await seek(12_000_000, visual, false, timeline);
+    expect(frame()).toBeNull();
+  } finally {
+    await close();
+  }
+});
 
 it('applies a character preset without a file, paints the idle take on seek and reports broken scenes separately from missing PNGs', async () => {
   const { seek, close, placement, session, applied, cache, get, container } = await mountScene();

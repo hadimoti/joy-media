@@ -1333,21 +1333,50 @@ function MonitorPanelContent({
   }, [previewQuality, storage]);
 
   useEffect(() => {
-    if (!programActive) return;
+    const sceneCache = sceneCacheRef.current;
+    const scenes = Object.values(previewVisualProject.visualObjects).filter(
+      (object) => object.kind === 'html-scene',
+    );
+    if (!programActive || scenes.length === 0) {
+      sceneCache.destroy();
+      return;
+    }
+    // Match Program paint so an offscreen sandbox only exists while its scene can be drawn.
+    const occurrences = timelineClipOccurrencesAt(
+      timelineProject,
+      state.playheadUs,
+      previewVisualProject,
+    );
+    const hidden = hiddenClipIds(timelineProject, previewVisualProject);
+    const seedBindings = seedVisibilityBindings(previewVisualProject, timelineProject);
+    const visibleScenes = scenes.filter((object) =>
+      isBoundObjectActive(
+        previewVisualProject,
+        object.id,
+        state.playheadUs,
+        hidden,
+        timelineProject,
+        occurrences,
+        seedBindings,
+      ),
+    );
+    if (visibleScenes.length === 0) {
+      sceneCache.destroy();
+      return;
+    }
     let cancelled = false;
     const renderer = rendererRef.current;
     if (renderer !== null) applyViewRef.current(renderer);
     const density =
       renderer?.resolution ?? monitorPixelScale(activePreviewQuality, devicePixelRatio);
-    const captureOptions =
-      !state.playing && activePreviewQuality === 'full'
-        ? {
-            pixelScale: density * monitorView.view.zoom,
-            variables: seedSceneVariables(previewVisualProject),
-          }
-        : { variables: seedSceneVariables(previewVisualProject) };
-    void sceneCacheRef.current
-      .sync(previewVisualProject.visualObjects, state.playheadUs, captureOptions)
+    const pixelScale =
+      !state.playing && activePreviewQuality === 'full' ? density * monitorView.view.zoom : undefined;
+    void sceneCache
+      .sync(
+        Object.fromEntries(visibleScenes.map((scene) => [scene.id, scene])),
+        state.playheadUs,
+        { pixelScale, variables: seedSceneVariables(previewVisualProject) },
+      )
       .then(() => {
         if (cancelled) return;
         setSceneTick((value) => value + 1);
@@ -1359,6 +1388,7 @@ function MonitorPanelContent({
     programActive,
     state.playheadUs,
     state.playing,
+    timelineProject,
     previewVisualProject,
     activePreviewQuality,
     devicePixelRatio,

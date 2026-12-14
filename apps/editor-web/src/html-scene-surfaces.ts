@@ -93,7 +93,7 @@ export class HtmlSceneSurfaceCache {
   async sync(
     objects: Readonly<Record<string, VisualObjectV1>>,
     timeUs: number,
-    options?: { readonly pixelScale?: number; readonly variables?: SceneVariables },
+    options?: { readonly pixelScale?: number | undefined; readonly variables?: SceneVariables },
   ): Promise<HtmlSceneBitmapMap> {
     const generation = ++this.#generation;
     const htmlScenes = Object.values(objects).filter((object) => object.kind === 'html-scene');
