@@ -106,15 +106,15 @@ afterEach(() => {
 });
 
 describe('Format popover opened from the monitor read-out', () => {
-  it('shows pixel sizes for Preview quality and removes renderer and GPU status controls', () => {
+  it('shows compact text-only Preview quality choices and removes renderer and GPU status controls', () => {
     const host = mount();
     const quality = host.querySelector<HTMLSelectElement>('select[aria-label="Preview quality"]');
     expect(quality).not.toBeNull();
     expect(Array.from(quality?.options ?? []).map((option) => option.textContent)).toEqual([
-      'Auto (1920 × 1080)',
-      'Full (1920 × 1080)',
-      'Half (960 × 540)',
-      'Quarter (480 × 270)',
+      'Auto',
+      'Full',
+      'Half',
+      'Quarter',
     ]);
     expect(quality?.querySelector('option[value="quarter"]')?.getAttribute('title')).toContain(
       'looks softer',

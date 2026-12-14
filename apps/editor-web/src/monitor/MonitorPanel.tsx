@@ -1433,11 +1433,12 @@ function MonitorPanelContent({
     let cancelled = false;
     const renderer = rendererRef.current;
     if (renderer !== null) applyViewRef.current(renderer);
-    const density =
-      renderer?.resolution ?? monitorPixelScale(activePreviewQuality, devicePixelRatio);
+    // The worker acknowledges setView asynchronously; its last resolution may
+    // still describe a reduced frame. Capture against the requested Full view
+    // during playback as well as pause, with the cache retaining its own caps.
     const pixelScale =
-      !state.playing && activePreviewQuality === 'full'
-        ? density * monitorView.view.zoom
+      activePreviewQuality === 'full'
+        ? monitorPixelScale(activePreviewQuality, devicePixelRatio) * monitorView.view.zoom
         : undefined;
     void sceneCache
       .sync(Object.fromEntries(visibleScenes.map((scene) => [scene.id, scene])), state.playheadUs, {

@@ -11,7 +11,12 @@ import {
 } from '@joy-media/commands';
 import { createEmptyEditorProject, emptyLookInstancesDocument } from '@joy-media/project-schema';
 import type { RenderFrameIR } from '@joy-media/render-ir';
-import type { BrowserVideoFrameBitmap } from '@joy-media/renderer-pixi/browser';
+import type {
+  BrowserPixiRenderer,
+  BrowserVideoFrameBitmap,
+} from '@joy-media/renderer-pixi/browser';
+import { HtmlSceneSurfaceCache } from '../html-scene-surfaces.js';
+import { EDITOR_UI_PREFERENCES_KEY, updateEditorUiPreferences } from '../ui-preferences.js';
 import { Scene3dFrameSurfaceRenderer } from '../scene-frame-surface.js';
 import {
   emptySpikeProject,
@@ -46,14 +51,20 @@ vi.hoisted(() => vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnV
 const paint = vi.hoisted(() =>
   vi.fn<(frame: RenderFrameIR, bitmaps: Map<string, BrowserVideoFrameBitmap>) => void>(),
 );
+const rendererState = vi.hoisted(() => ({
+  resolution: 1,
+  setView: vi.fn<BrowserPixiRenderer['setView']>(),
+}));
 vi.mock('@joy-media/renderer-pixi/browser', () => ({
   createBrowserPixiRenderer: async () => ({
     nodeBounds: vi.fn(),
     render: paint,
-    setView: vi.fn(),
+    setView: rendererState.setView,
     setPixelScale: vi.fn(),
     destroy: vi.fn(),
-    resolution: 1,
+    get resolution() {
+      return rendererState.resolution;
+    },
   }),
 }));
 
@@ -61,6 +72,8 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   paint.mockClear();
+  rendererState.setView.mockClear();
+  rendererState.resolution = 1;
   appAgentPreviewStore.clear();
 });
 
@@ -221,6 +234,72 @@ it('hosts a sandboxed HTML scene only during its visible timeline occurrence', a
     expect(frame()).toBeNull();
   } finally {
     await close();
+  }
+});
+
+it('requests full HTML scene density during playback without using a stale worker resolution', async () => {
+  const saved = localStorage.getItem(EDITOR_UI_PREFERENCES_KEY);
+  updateEditorUiPreferences(localStorage, (current) => ({
+    ...current,
+    monitorPreview: { quality: 'full' },
+  }));
+  vi.stubGlobal('devicePixelRatio', 1.75);
+  rendererState.resolution = 0.25;
+  const sync = vi.spyOn(HtmlSceneSurfaceCache.prototype, 'sync').mockResolvedValue(new Map());
+  const { seek, close } = await mountScene();
+  const { timeline, visual } = buildTimelineElementsShowcase();
+  try {
+    await seek(2_000_000, visual, true, timeline);
+    const requestedView = rendererState.setView.mock.calls.at(-1)!;
+    expect(requestedView[2]).toBe(1.75);
+    const density = requestedView[2]! * requestedView[0]!.zoom;
+    expect(sync.mock.calls.at(-1)?.[0]).toHaveProperty('showcase-scene3d-object');
+    expect(sync.mock.calls.at(-1)?.[2]?.pixelScale).toBe(density);
+
+    await seek(2_000_000, visual, false, timeline);
+    expect(sync.mock.calls.at(-1)?.[2]?.pixelScale).toBe(density);
+    expect(rendererState.resolution).toBe(0.25);
+  } finally {
+    await close();
+    if (saved === null) localStorage.removeItem(EDITOR_UI_PREFERENCES_KEY);
+    else localStorage.setItem(EDITOR_UI_PREFERENCES_KEY, saved);
+  }
+});
+
+it('keeps Auto adaptive while playing and requests current full density on pause', async () => {
+  const saved = localStorage.getItem(EDITOR_UI_PREFERENCES_KEY);
+  updateEditorUiPreferences(localStorage, (current) => ({
+    ...current,
+    monitorPreview: { quality: 'auto' },
+  }));
+  vi.stubGlobal('devicePixelRatio', 1.75);
+  rendererState.resolution = 0.4375;
+  const choose = vi
+    .spyOn(quality, 'chooseAutoPreviewQuality')
+    .mockImplementation((_measured, _duration, _rate, state) => ({ quality: 'quarter', state }));
+  const sync = vi.spyOn(HtmlSceneSurfaceCache.prototype, 'sync').mockResolvedValue(new Map());
+  const { seek, close } = await mountScene();
+  const { timeline, visual } = buildTimelineElementsShowcase();
+  try {
+    await seek(2_000_000, visual, true, timeline);
+    expect(choose).toHaveBeenCalled();
+    expect(rendererState.setView.mock.calls.at(-1)?.[2]).toBe(0.4375);
+    expect(sync.mock.calls.at(-1)?.[2]?.pixelScale).toBeUndefined();
+
+    await seek(2_000_000, visual, false, timeline);
+    const requestedView = rendererState.setView.mock.calls.at(-1)!;
+    expect(requestedView[2]).toBe(1.75);
+    expect(sync.mock.calls.at(-1)?.[2]?.pixelScale).toBe(
+      requestedView[2]! * requestedView[0]!.zoom,
+    );
+    expect(rendererState.resolution).toBe(0.4375);
+
+    await seek(2_000_000, visual, true, timeline);
+    expect(sync.mock.calls.at(-1)?.[2]?.pixelScale).toBeUndefined();
+  } finally {
+    await close();
+    if (saved === null) localStorage.removeItem(EDITOR_UI_PREFERENCES_KEY);
+    else localStorage.setItem(EDITOR_UI_PREFERENCES_KEY, saved);
   }
 });
 

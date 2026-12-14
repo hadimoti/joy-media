@@ -130,8 +130,8 @@ export class HtmlSceneSurfaceCache {
         };
         host.update(timeUs, variables);
         const viewport = viewportForScene(packageId);
-        // Preserve the existing quarter-resolution path for playback and explicit reduced quality.
-        // A paused full-quality Monitor may request the displayed device-pixel density instead.
+        // A Full-quality Monitor requests its displayed device-pixel density in play and pause.
+        // Reduced quality and callers without a density request retain quarter-size capture.
         const requested = options?.pixelScale;
         const transform = object.transform;
         const objectScale = Math.max(

@@ -2608,7 +2608,7 @@ h2 {
   font-size: var(--joy-type-xs);
 }
 .monitor-preview-control select {
-  max-width: 12rem;
+  width: auto;
   border: 0;
   background: transparent;
   color: var(--joy-text);
@@ -2932,10 +2932,6 @@ h2 {
   .monitor-preview-control select {
     min-width: 0;
     padding-inline: 0.1rem;
-  }
-
-  .monitor-preview-control:first-child select {
-    width: 10rem;
   }
 
   .monitor-format-readout-shape {

@@ -5,7 +5,6 @@ import { POPUP_IDS } from '../popup-ids.js';
 import { canvasFormatReadout, canvasShapeLabel } from '../canvas-format.js';
 import { CANVAS_FORMAT_POPOVER_ID } from '../CanvasFormatMenu.js';
 import {
-  previewDimensions,
   previewQualityLabel,
   type FixedPreviewQuality,
   type PreviewQuality,
@@ -84,7 +83,6 @@ export function MonitorTransport({
   proxyPlayback = false,
   onProxyPlaybackChange = () => undefined,
   previewQuality,
-  activePreviewQuality,
   setPreviewQuality,
   performanceStats,
   formatMenu,
@@ -255,8 +253,6 @@ export function MonitorTransport({
             onChange={(event) => setPreviewQuality(event.target.value as PreviewQuality)}
           >
             {(['auto', 'full', 'half', 'quarter'] as const).map((quality) => {
-              const resolvedQuality = quality === 'auto' ? activePreviewQuality : quality;
-              const dimensions = previewDimensions(width, height, resolvedQuality);
               return (
                 <option
                   key={quality}
@@ -267,7 +263,7 @@ export function MonitorTransport({
                       : undefined
                   }
                 >
-                  {previewQualityLabel(quality)} ({dimensions.width} × {dimensions.height})
+                  {previewQualityLabel(quality)}
                 </option>
               );
             })}
