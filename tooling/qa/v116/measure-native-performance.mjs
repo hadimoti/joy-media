@@ -2,8 +2,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { basename, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { _electron as electron } from '@playwright/test';
 import { fileHash, seedMedia } from './fixtures.mjs';
@@ -24,7 +24,7 @@ const root = resolve(import.meta.dirname, '../../..');
 const [stagePath, outputPath, ...flags] = process.argv.slice(2);
 if (!stagePath || !outputPath)
   throw Error(
-    'Usage: measure-native-performance.mjs <disposable stage> <new output directory> [--park-reopens] [--mixed-playback] [--profile] [--short]',
+    'Usage: measure-native-performance.mjs <disposable stage> <new output directory> [--visible-focused] [--mcp-after] [--park-reopens] [--mixed-playback] [--profile] [--short]',
   );
 const stage = resolve(stagePath);
 const output = resolve(outputPath);
@@ -38,6 +38,10 @@ const diagnosticPixiWorker = flags.includes('--diagnostic-pixi-worker');
 const diagnosticListeners = flags.includes('--diagnostic-listeners');
 const parkReopens = flags.includes('--park-reopens');
 const mixedPlayback = flags.includes('--mixed-playback');
+const visibleFocused = flags.includes('--visible-focused');
+const mcpAfter = flags.includes('--mcp-after');
+assert(!mcpAfter || visibleFocused, 'An attended MCP pass requires a visible QA window');
+const qaTitle = `JOY Media QA — ${basename(output)}`;
 mkdirSync(output);
 const write = (name, value) =>
   writeFileSync(join(output, `${name}.json`), JSON.stringify(value, null, 2) + '\n');
@@ -73,7 +77,15 @@ writeFileSync(
   original.replace(
     init,
     init +
-      `
+      (visibleFocused
+        ? `
+  const { x, y, width, height } = require('electron').screen.getPrimaryDisplay().workArea;
+  window.setBounds({ x, y, width, height });
+  window.setTitle(${JSON.stringify(qaTitle)});
+  window.on('page-title-updated', (event) => event.preventDefault());
+  window.webContents.setAudioMuted(true);
+`
+        : `
   window.setOpacity(0);
   window.setFocusable(false);
   window.setSkipTaskbar(true);
@@ -85,7 +97,7 @@ writeFileSync(
   window.show = () => window.showInactive();
   const { width, height } = require('electron').screen.getPrimaryDisplay().workAreaSize;
   window.setContentSize(width, height);
-`,
+`),
   ),
 );
 const executablePath = join(root, 'apps/desktop/node_modules/electron/dist/electron.exe');
@@ -101,7 +113,9 @@ write('source', {
   renderer: fileHash(join(stage, 'renderer/index.html')),
   electron: fileHash(executablePath),
   flags,
-  window: 'transparent, non-focusable, input scoped through CDP',
+  window: visibleFocused
+    ? 'visible and focused on primary display, timed input scoped through CDP'
+    : 'transparent, non-focusable, input scoped through CDP',
 });
 const started = performance.now();
 const app = await electron.launch({
@@ -145,6 +159,15 @@ try {
   const page = await app.firstWindow();
   await page.waitForURL(/joy-media-app:\/\/renderer\//u);
   await page.getByRole('button', { name: 'New project', exact: true }).waitFor();
+  if (visibleFocused) {
+    const native = await app.browserWindow(page);
+    await native.evaluate((window, title) => {
+      window.setTitle(title);
+      window.show();
+      window.focus();
+    }, qaTitle);
+    await page.waitForFunction(() => document.hasFocus(), undefined, { timeout: 5000 });
+  }
   timings.shellReadyMs = performance.now() - started;
   timings.rendererReadyMs = JSON.parse(
     readFileSync(join(output, 'renderer-load.json'), 'utf8'),
@@ -153,18 +176,32 @@ try {
     const window = BrowserWindow.getAllWindows().find((win) =>
       win.webContents.getURL().startsWith('joy-media-app:'),
     );
+    const handle = window?.getNativeWindowHandle();
     return {
+      id: handle && `w-${handle.byteLength === 8 ? handle.readBigUInt64LE() : handle.readUInt32LE()}`,
+      pid: process.pid,
+      title: window?.getTitle(),
+      visible: window?.isVisible(),
       userData: app.getPath('userData'),
       focused: window?.isFocused(),
       opacity: window?.getOpacity(),
       contentSize: window?.getContentSize(),
-      display: screen.getPrimaryDisplay(),
+      display: window ? screen.getDisplayMatching(window.getBounds()) : null,
+      primaryDisplayId: screen.getPrimaryDisplay().id,
       gpu: app.getGPUFeatureStatus(),
     };
   });
   assert.equal(resolve(windowState.userData), join(isolated, 'profile'));
-  assert.equal(windowState.focused, false);
-  assert.equal(windowState.opacity, 0);
+  assert.equal(windowState.focused, visibleFocused);
+  assert.equal(windowState.opacity, visibleFocused ? 1 : 0);
+  if (visibleFocused) {
+    assert.equal(windowState.visible, true);
+    assert.equal(windowState.title, qaTitle);
+    assert.equal(windowState.display?.id, windowState.primaryDisplayId);
+    assert.equal(windowState.display.scaleFactor, 1.75);
+    assert(Math.abs(windowState.display.size.width * 1.75 - 3840) <= 2);
+    assert(Math.abs(windowState.display.size.height * 1.75 - 2160) <= 2);
+  }
   write('window', windowState);
   await page.evaluate((diagnostic) => {
     const tasks = [];
@@ -371,6 +408,7 @@ try {
     });
     const web = await page.evaluate(() => ({
       at: performance.now(),
+      documentFocused: document.hasFocus(),
       resources: window.__JOY_MEDIA_RESOURCE_AUDIT__ ?? null,
       videoElements: document.querySelectorAll('video').length,
       portalHosts: [...document.querySelectorAll('.workspace .dv-react-part')].map((host) => {
@@ -460,6 +498,8 @@ try {
     rapid.push(await snapshot(`reopen-${cycle}`));
   }
   const last = samples.at(-1);
+  if (visibleFocused)
+    assert(samples.every(({ web }) => web.documentFocused), 'The isolated QA window lost focus');
   timings.rssGrowthMiB = last.rssMiB - baseline.rssMiB;
   timings.listenerGrowth = last.dom.jsEventListeners - baseline.dom.jsEventListeners;
   if (profile) {
@@ -561,6 +601,13 @@ try {
             'Chromium Media telemetry provided no platform video pipeline witness.',
         },
   );
+  if (mcpAfter) {
+    write('mcp-ready', windowState);
+    const signal = join(output, 'mcp-done');
+    const timeoutAt = performance.now() + 180_000;
+    while (!existsSync(signal) && performance.now() < timeoutAt && !page.isClosed())
+      await sleep(250);
+  }
 } finally {
   await app.close();
 }
