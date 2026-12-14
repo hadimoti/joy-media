@@ -247,7 +247,7 @@ export function MonitorPanel({
         onAssetDrop={onAssetDrop}
         droppedImportProgress={droppedImportProgress}
         onCancelDroppedImport={onCancelDroppedImport}
-        formatMenu={formatMenu}
+        formatMenu={context.monitorFormatMenu ?? formatMenu}
         missingAssetIds={currentMissingAssetIds(context.missingAssetIds, missingAssetIds)}
         onRelinkMissing={onRelinkMissing}
       />

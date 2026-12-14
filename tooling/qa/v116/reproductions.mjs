@@ -52,18 +52,43 @@ const cases = [
         header: page.locator('button[aria-label^="Format:"]'),
         monitor: page.locator('button[aria-label^="Canvas format:"]'),
       };
-      const opened = {};
+      const routes = {};
       for (const [location, trigger] of Object.entries(triggers)) {
         if (!(await trigger.isVisible())) continue;
         const dialog = page.getByRole('dialog', { name: 'Format', exact: true });
         await trigger.click();
         await dialog.waitFor({ timeout: 2_500 });
-        opened[location] = (await trigger.getAttribute('aria-expanded')) === 'true';
+        const expanded = (await trigger.getAttribute('aria-expanded')) === 'true';
         await page.screenshot({ path: join(dir, `${location}-open.png`) });
         await page.keyboard.press('Escape');
         await dialog.waitFor({ state: 'hidden', timeout: 2_500 });
+        const collapsed = (await trigger.getAttribute('aria-expanded')) === 'false';
+        const restoredFocus = await trigger.evaluate((node) => document.activeElement === node);
+        routes[location] = { expanded, collapsed, restoredFocus };
       }
-      return { reproduced: opened.header === true && opened.monitor === true, opened };
+      return { reproduced: routes.header !== undefined && routes.monitor !== undefined, routes };
+    },
+  },
+  {
+    id: 'monitor-format-expanded-state',
+    expected: 'The Monitor route reports expanded while its dialog is shown then restores focus',
+    observe: async (page, dir) => {
+      const trigger = page.locator('button[aria-label^="Canvas format:"]');
+      const dialog = page.getByRole('dialog', { name: 'Format', exact: true });
+      await trigger.click();
+      await dialog.waitFor({ timeout: 2_500 });
+      const expanded = (await trigger.getAttribute('aria-expanded')) === 'true';
+      await page.screenshot({ path: join(dir, 'monitor-open.png') });
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'hidden', timeout: 2_500 });
+      const collapsed = (await trigger.getAttribute('aria-expanded')) === 'false';
+      const restoredFocus = await trigger.evaluate((node) => document.activeElement === node);
+      return {
+        reproduced: !expanded || !collapsed || !restoredFocus,
+        expanded,
+        collapsed,
+        restoredFocus,
+      };
     },
   },
   {

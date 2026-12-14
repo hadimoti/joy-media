@@ -1,4 +1,4 @@
-/* global window, navigator, screen */
+/* global document, window, navigator, screen */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -173,11 +173,13 @@ try {
   await page.screenshot({ path: join(out, 'showcase.png') });
   write('showcase-dom', await domInventory(page));
   if (manual) {
-    write('manual-ready', { pid: app.process().pid, project: 'Timeline Elements Showcase' });
+    write('manual-ready', {
+      pid: await app.evaluate(() => process.pid),
+      project: 'Timeline Elements Showcase',
+    });
     await app.waitForEvent('close', { timeout: 0 });
   } else {
     cdp = await beginPerformance(page);
-    const baseline = await samplePerformance(app, cdp);
     const results = await reproduce(page, out);
     write('reproductions', results);
     try {
@@ -187,16 +189,59 @@ try {
       unmeasured.scrubResponseMs = String(error.message);
     }
 
-    const lifecycle = [baseline];
-    for (let cycle = 0; cycle < 3; cycle += 1) {
+    const parkOnShowcase = async () => {
+      await page.waitForFunction(() => document.fonts.status === 'loaded', undefined, {
+        timeout: 5000,
+      });
+      await page.evaluate(
+        () =>
+          new Promise((resolve) => {
+            window.requestIdleCallback(
+              () => window.requestAnimationFrame(() => window.requestAnimationFrame(resolve)),
+              { timeout: 1000 },
+            );
+          }),
+      );
+    };
+    const reopenShowcase = async () => {
       await openMenu(page, 'File');
       await page.getByRole('menuitem', { name: /Projects Library/u }).click();
       await showcase.waitFor();
       await showcase.click();
       await page.locator('[data-monitor-stage]').first().waitFor();
+      await parkOnShowcase();
+    };
+    await parkOnShowcase();
+    const beforeWarmup = await samplePerformance(app, cdp);
+    await reopenShowcase();
+    const firstWarmup = await samplePerformance(app, cdp);
+    await reopenShowcase();
+    const baseline = await samplePerformance(app, cdp);
+    const lifecycle = [baseline];
+    for (let cycle = 0; cycle < 3; cycle += 1) {
+      await reopenShowcase();
       lifecycle.push(await samplePerformance(app, cdp));
     }
-    write('reopen-metrics', lifecycle);
+    const forcedGc = [];
+    let forcedGcError;
+    try {
+      await cdp.send('HeapProfiler.collectGarbage');
+      forcedGc.push(await samplePerformance(app, cdp));
+      for (let cycle = 0; cycle < 3; cycle += 1) {
+        await reopenShowcase();
+        await cdp.send('HeapProfiler.collectGarbage');
+        forcedGc.push(await samplePerformance(app, cdp));
+      }
+    } catch (error) {
+      forcedGcError = String(error.message);
+    }
+    write('reopen-metrics', {
+      beforeWarmup,
+      warmup: [firstWarmup, baseline],
+      natural: lifecycle,
+      forcedGc,
+      forcedGcError,
+    });
     const last = lifecycle.at(-1);
     if (last.rssMiB !== null && baseline.rssMiB !== null)
       timings.rssGrowthMiB = last.rssMiB - baseline.rssMiB;

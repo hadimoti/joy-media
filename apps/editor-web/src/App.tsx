@@ -14986,6 +14986,7 @@ function EditorWorkspace({
               activeTimelineInstancePath,
               onActiveTimelineCompositionChange: setActiveTimelineCompositionId,
               monitorTransport,
+              monitorFormatMenu: formatMenu,
               readPreviewMeterAnalyser,
               readAudioLaneAnalyser,
               readAudioTrackAnalyser,
