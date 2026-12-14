@@ -567,9 +567,18 @@ function TimelineClip({
     const deltaUs = (clientX - originX) / pxPerUs;
     const toleranceUs = DEFAULT_SNAP_THRESHOLD_PX / pxPerUs;
     const frameStep = Math.min(clip.durationUs, frameUs > 0 ? frameUs : 33_333);
-    const limit = (timeUs: number) => applySourceLimit
-      ? clampMediaTrimBoundary(clip, mediaTrimAsset, edge, timeUs)
-      : timeUs;
+    const limit = (timeUs: number) => {
+      if (!applySourceLimit) return timeUs;
+      const bounded = clampMediaTrimBoundary(clip, mediaTrimAsset, edge, timeUs);
+      if (bounded === timeUs || !snapping || frameRate === undefined) return bounded;
+      const frame = frameIndexAtUs(bounded, frameRate);
+      const at = frameStartUs(frame, frameRate);
+      const current = edge === 'start' ? clip.startUs : clip.startUs + clip.durationUs;
+      const inward = edge === 'end'
+        ? Math.max(at, current)
+        : Math.min(at === bounded ? at : frameStartUs(frame + 1, frameRate), current);
+      return clampMediaTrimBoundary(clip, mediaTrimAsset, edge, inward);
+    };
     if (edge === 'start') {
       const raw = clip.startUs + deltaUs;
       const snapped = snapTimelineTimeUs({
