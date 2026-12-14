@@ -338,9 +338,12 @@ function snapSplitUs(
   clipStartUs: number,
   clipDurationUs: number,
   frameUs: number,
+  frameRate?: TimelineFrameRate,
 ): number | undefined {
   const clipEndUs = clipStartUs + clipDurationUs;
-  const snapped = Math.round(rawUs / frameUs) * frameUs;
+  const snapped = frameRate
+    ? frameStartUs(nearestFrameIndex(rawUs, frameRate), frameRate)
+    : Math.round(rawUs / frameUs) * frameUs;
   const minUs = clipStartUs + frameUs;
   const maxUs = clipEndUs - frameUs;
   if (maxUs < minUs) return undefined;
@@ -519,7 +522,7 @@ function TimelineClip({
     const rect = target.getBoundingClientRect();
     const localX = clientX - rect.left;
     const rawUs = clip.startUs + localX / pxPerUs;
-    return snapSplitUs(rawUs, clip.startUs, clip.durationUs, frameUs);
+    return snapSplitUs(rawUs, clip.startUs, clip.durationUs, frameUs, frameRate);
   };
 
   const trackIdAtPoint = (clientX: number, clientY: number): string | undefined => {
@@ -5200,7 +5203,10 @@ export function TimelinePanel({
                         originUs: 0,
                         pixelsPerSecond: viewport.pixelsPerSecond,
                       });
-                      const snapped = Math.round(rawUs / frameUs) * frameUs;
+                      const snapped = frameStartUs(
+                        nearestFrameIndex(rawUs, composition.frameRate),
+                        composition.frameRate,
+                      );
                       const source = composition.tracks.find((t) => t.id === track.id);
                       if (source === undefined) return;
                       const clip = source.clips.find((c) => {

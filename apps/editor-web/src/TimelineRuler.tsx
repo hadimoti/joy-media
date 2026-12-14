@@ -52,7 +52,7 @@ export function TimelineRuler({
       const frame = frameIndexAtUs(timeUs, frameRate);
       const before = frameStartUs(frame, frameRate);
       const after = frameStartUs(frame + 1, frameRate);
-      onSeek(Math.min(durationUs, timeUs - before < after - timeUs ? before : after));
+      onSeek(Math.min(durationUs, timeUs - before <= after - timeUs ? before : after));
     },
     [durationUs, onSeek, viewport, frameRate],
   );
