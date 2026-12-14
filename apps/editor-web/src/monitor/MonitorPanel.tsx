@@ -180,6 +180,7 @@ import type { LibraryPlacementSurfaceGuard } from '../owned-library-import.js';
 
 /** How long the project stays unchanged before its library card is refreshed. */
 const PROJECT_CARD_SAVE_DELAY_MS = 3000;
+let idleProgramSurface: HTMLDivElement | undefined;
 /** The Monitor draws nothing behind the clips, so an empty frame shows the transparency grid. */
 export const MONITOR_EMPTY_FRAME_BACKGROUND = Object.freeze({ r: 0, g: 0, b: 0, a: 0 });
 
@@ -448,12 +449,29 @@ function MonitorPanelContent({
   // portal keeps its renderer, view, and controls mounted with no attached 2D
   // canvas or focus targets during editing.
   const [programSurface] = useState(() => {
+    if (idleProgramSurface !== undefined) {
+      const element = idleProgramSurface;
+      idleProgramSurface = undefined;
+      return element;
+    }
     const element = document.createElement('div');
     element.className = 'monitor-program-surface';
     element.setAttribute('data-editor-pointer-dnd-root', '');
     return element;
   });
   const programSurfaceRef = useRef(programSurface);
+  useEffect(
+    () => () => {
+      queueMicrotask(() => {
+        // Reuse only the empty React portal container. Project content and DnD
+        // registrations have already been removed by their normal cleanup.
+        if (!programSurface.isConnected && !programSurface.hasChildNodes()) {
+          idleProgramSurface = programSurface;
+        }
+      });
+    },
+    [programSurface],
+  );
   useLayoutEffect(() => {
     if (!programActive) return;
     programSlotRef.current?.appendChild(programSurface);
@@ -518,6 +536,12 @@ function MonitorPanelContent({
   // A missing frame keeps the old cover or the placeholder (see saveProjectCard).
   const cardSnapshotRef = useRef<() => void>(() => undefined);
   const cardCaptureRef = useRef(0);
+  const cardProjects = useMemo(
+    () => ({ visualProject, timelineProject }),
+    [visualProject, timelineProject],
+  );
+  const latestCardProjects = useRef(cardProjects);
+  latestCardProjects.current = cardProjects;
   cardSnapshotRef.current = () => {
     const rootId = timelineProject.rootCompositionId;
     const timelineComposition = timelineProject.compositions[rootId];
@@ -537,7 +561,11 @@ function MonitorPanelContent({
       if (pixels instanceof Promise) {
         saveProjectCard(storage, snapshot);
         void pixels.then((result) => {
-          if (capture === cardCaptureRef.current && result !== undefined)
+          if (
+            capture === cardCaptureRef.current &&
+            latestCardProjects.current === cardProjects &&
+            result !== undefined
+          )
             saveProjectCard(storage, { ...snapshot, readFrame: () => result });
         });
       } else {

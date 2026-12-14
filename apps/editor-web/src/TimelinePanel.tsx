@@ -1412,8 +1412,6 @@ export function TimelinePanel({
     panelWidthPx > 0 ? panelWidthPx : undefined,
   );
   const trackGutterMaxPx = timelineTrackGutterMaxPx(panelWidthPx > 0 ? panelWidthPx : undefined);
-  const trackGutterWidthRef = useRef(trackGutterWidthPx);
-  trackGutterWidthRef.current = trackGutterWidthPx;
   const panelWidthRef = useRef(panelWidthPx);
   panelWidthRef.current = panelWidthPx;
   const resizeTrackGutter = useCallback((widthPx: number, commit: boolean) => {
@@ -1678,55 +1676,47 @@ export function TimelinePanel({
   // authored layers remain discoverable, selectable, and keyboard accessible.
   const visible = tracks;
 
-  // Virtual (not-yet-created) empty lanes that fill the track viewport below the
-  // real tracks, so the grid reaches the bottom of the panel and media can be
-  // dropped to create new tracks. Computed from the observed container height
-  // minus the space the real tracks occupy.
+  // Measure after browser layout, including the first size. Reading during the
+  // dock's commit synchronously lays out the whole workspace.
   useEffect(() => {
     const root = scrollRef.current;
     if (root === null) return;
-    const observer = new ResizeObserver((entries) => {
-      const entry = entries[0];
-      if (entry === undefined) return;
-      setTracksViewportWidthPx(entry.contentRect.width);
-      const scrollW = scrollRef.current?.clientWidth ?? entry.contentRect.width;
-      const width = timelineContentWidthPx(scrollW, trackGutterWidthRef.current);
-      if (autoFit && width > 0) {
-        onViewportChange({
-          ...viewport,
-          pixelsPerSecond: fitPixelsPerSecond(timelineDurationUs, width),
-        });
-      }
-    });
+    const measure = () => setTracksViewportWidthPx(root.clientWidth);
+    if (typeof ResizeObserver === 'undefined') {
+      measure();
+      window.addEventListener('resize', measure);
+      return () => window.removeEventListener('resize', measure);
+    }
+    const observer = new ResizeObserver(measure);
     observer.observe(root);
     return () => observer.disconnect();
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- fit writer; viewport is output
-  }, [autoFit, timelineDurationUs, onViewportChange]);
+  }, []);
 
   useEffect(() => {
     if (!autoFit) return;
-    const scrollW = scrollRef.current?.clientWidth ?? 0;
-    const width =
-      timelineContentWidthPx(scrollW, trackGutterWidthPx) ||
-      (laneMeasureRef.current?.clientWidth ?? 0);
+    const width = timelineContentWidthPx(tracksViewportWidthPx, trackGutterWidthPx);
     if (width <= 0) return;
     onViewportChange({
       ...viewport,
       pixelsPerSecond: fitPixelsPerSecond(timelineDurationUs, width),
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- fit writer
-  }, [autoFit, timelineDurationUs, onViewportChange, trackGutterWidthPx]);
+  }, [autoFit, timelineDurationUs, onViewportChange, tracksViewportWidthPx, trackGutterWidthPx]);
 
   // The 40 % ceiling of the track titles follows the panel width.
   useEffect(() => {
     const panel = pointerDndRootRef.current;
     if (panel === null) return;
-    if (panel.clientWidth > 0) setPanelWidthPx(panel.clientWidth);
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver((entries) => {
-      const width = entries[0]?.contentRect.width ?? panel.clientWidth;
+    const measure = () => {
+      const width = panel.clientWidth;
       if (width > 0) setPanelWidthPx(width);
-    });
+    };
+    if (typeof ResizeObserver === 'undefined') {
+      measure();
+      window.addEventListener('resize', measure);
+      return () => window.removeEventListener('resize', measure);
+    }
+    const observer = new ResizeObserver(measure);
     observer.observe(panel);
     return () => observer.disconnect();
   }, []);

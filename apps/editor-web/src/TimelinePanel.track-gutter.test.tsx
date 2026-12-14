@@ -116,7 +116,10 @@ describe('Timeline track titles resize', () => {
 
   beforeEach(() => {
     class ResizeObserverStub {
-      observe() {}
+      constructor(private readonly callback: () => void) {}
+      observe() {
+        this.callback();
+      }
       disconnect() {}
     }
     vi.stubGlobal('ResizeObserver', ResizeObserverStub);

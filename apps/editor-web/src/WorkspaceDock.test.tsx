@@ -23,7 +23,16 @@ it('reuses empty hosts while project state and deferred panel lifetimes remain i
   vi.stubGlobal(
     'ResizeObserver',
     class {
-      observe() {}
+      constructor(
+        private readonly callback: (
+          entries: { contentRect: { width: number; height: number } }[],
+        ) => void,
+      ) {}
+      observe(element: HTMLElement) {
+        if (element.parentElement?.tagName === 'MAIN') {
+          this.callback([{ contentRect: { width: 1200, height: 900 } }]);
+        }
+      }
       unobserve() {}
       disconnect() {}
     },
@@ -37,6 +46,12 @@ it('reuses empty hosts while project state and deferred panel lifetimes remain i
     api.addPanel({ id: 'editor', component: 'editor-panel' });
     api.addPanel({
       id: 'flow',
+      component: 'editor-panel',
+      inactive: true,
+      position: { referencePanel: 'editor', direction: 'within' },
+    });
+    api.addPanel({
+      id: 'inspector',
       component: 'editor-panel',
       inactive: true,
       position: { referencePanel: 'editor', direction: 'within' },
@@ -55,6 +70,7 @@ it('reuses empty hosts while project state and deferred panel lifetimes remain i
     expect(element.querySelector('.workspace')).not.toBeNull();
     expect(element.textContent).toContain('First editor 0');
     expect(element.textContent).not.toContain('First flow');
+    expect(element.textContent).not.toContain('First inspector');
     await act(async () => dock?.getPanel('flow')?.api.setActive());
     const firstButton = element.querySelector('button')!;
     expect(firstButton.textContent).toBe('First flow 0');
@@ -73,6 +89,8 @@ it('reuses empty hosts while project state and deferred panel lifetimes remain i
     expect(secondButton.textContent).toBe('Second flow 0');
     await act(async () => secondButton.click());
     expect(secondButton.textContent).toBe('Second flow 1');
+    await act(async () => dock?.getPanel('inspector')?.api.setActive());
+    expect(element.querySelector('button')?.textContent).toBe('Second inspector 0');
     expect(element.textContent).not.toContain('First');
   } finally {
     await act(async () => root.unmount());

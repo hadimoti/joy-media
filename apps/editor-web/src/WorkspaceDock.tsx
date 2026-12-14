@@ -14,12 +14,15 @@ import {
   type ReactPortalStore,
 } from 'dockview';
 
-const idleHosts: HTMLDivElement[] = [];
+const idleHosts = new Map<string, HTMLDivElement>();
 let expireHosts: ReturnType<typeof setTimeout> | undefined;
 
-function takeHost(): HTMLDivElement {
-  const cached = idleHosts.pop();
-  if (cached !== undefined) return cached;
+function takeHost(key: string): HTMLDivElement {
+  const cached = idleHosts.get(key);
+  if (cached !== undefined) {
+    idleHosts.delete(key);
+    return cached;
+  }
   const host = document.createElement('div');
   host.className = 'dv-react-part';
   host.style.width = '100%';
@@ -27,25 +30,26 @@ function takeHost(): HTMLDivElement {
   return host;
 }
 
-function returnHost(host: HTMLDivElement): void {
+function returnHost(key: string, host: HTMLDivElement): void {
   // React first removes the old portal and disposes its project-owned subtree.
   queueMicrotask(() => {
     if (host.isConnected || host.hasChildNodes() || host.ownerDocument !== document) return;
-    if (idleHosts.length < 48) idleHosts.push(host);
+    if (idleHosts.size < 64 || idleHosts.has(key)) idleHosts.set(key, host);
     if (expireHosts !== undefined) return;
     expireHosts = setTimeout(() => {
-      idleHosts.length = 0;
+      idleHosts.clear();
       expireHosts = undefined;
     }, 2_000);
   });
 }
 
 function panelPart<P extends IDockviewPanelProps>(
+  key: string,
   component: FunctionComponent<P>,
   store: ReactPortalStore,
   deferUntilVisible = false,
 ) {
-  const element = takeHost();
+  const element = takeHost(key);
   let part: ReactPart<P> | undefined;
   let disposed = false;
   let deferredProps: P | undefined;
@@ -77,7 +81,7 @@ function panelPart<P extends IDockviewPanelProps>(
       deferredProps = undefined;
       part?.dispose();
       part = undefined;
-      returnHost(element);
+      returnHost(key, element);
     },
   };
 }
@@ -87,7 +91,8 @@ function headerActions(
   store: ReactPortalStore,
   group: DockviewGroupPanel,
 ) {
-  const element = takeHost();
+  const key = `header:${group.id}`;
+  const element = takeHost(key);
   let part: ReactPart<IDockviewHeaderActionsProps> | undefined;
   let events: DockviewCompositeDisposable | undefined;
   let disposed = false;
@@ -118,7 +123,7 @@ function headerActions(
       events = undefined;
       part?.dispose();
       part = undefined;
-      returnHost(element);
+      returnHost(key, element);
     },
   };
 }
@@ -142,25 +147,37 @@ export function WorkspaceDock({
     const container = containerRef.current;
     if (container === null) return;
     const store = { addPortal };
-    const api = createDockview(container, {
-      className: 'workspace',
-      defaultTabComponent: 'props.defaultTabComponent',
-      createComponent: ({ id, name }) => {
-        if (name !== 'editor-panel') throw new Error(`Unknown workspace panel component: ${name}`);
-        // These views edit through the workspace and only own presentation.
-        // Once opened, they keep their established state when changing tabs.
-        return panelPart(panel, store, id === 'flow' || id === 'scene3d');
-      },
-      createTabComponent: ({ name }) => {
-        if (name !== 'props.defaultTabComponent')
-          throw new Error(`Unknown workspace tab component: ${name}`);
-        return panelPart(tab, store);
-      },
-      createRightHeaderActionComponent: (group) => headerActions(actions, store, group),
+    let api: ReturnType<typeof createDockview> | undefined;
+    const firstLayout = new ResizeObserver(([entry]) => {
+      if (entry === undefined || api !== undefined) return;
+      const { width, height } = entry.contentRect;
+      if (width <= 0 || height <= 0) return;
+      firstLayout.disconnect();
+      api = createDockview(container, {
+        className: 'workspace',
+        defaultTabComponent: 'props.defaultTabComponent',
+        createComponent: ({ id, name }) => {
+          if (name !== 'editor-panel')
+            throw new Error(`Unknown workspace panel component: ${name}`);
+          // Mount the contents on first visibility. From then on normal tab
+          // switches retain the open view and its state for this project.
+          return panelPart(`panel:${id}`, panel, store, true);
+        },
+        createTabComponent: ({ id, name }) => {
+          if (name !== 'props.defaultTabComponent')
+            throw new Error(`Unknown workspace tab component: ${name}`);
+          return panelPart(`tab:${id}`, tab, store);
+        },
+        createRightHeaderActionComponent: (group) => headerActions(actions, store, group),
+      });
+      api.layout(width, height);
+      onReady({ api });
     });
-    api.layout(container.clientWidth, container.clientHeight);
-    onReady({ api });
-    return () => api.dispose();
+    firstLayout.observe(container);
+    return () => {
+      firstLayout.disconnect();
+      api?.dispose();
+    };
   }, [actions, addPortal, onReady, panel, tab]);
   return (
     <div ref={containerRef} style={{ height: '100%', width: '100%' }}>
