@@ -13,6 +13,8 @@ import {
 import './designer-ui-polish.css';
 import type { TimelineSurfaceAnchors } from './timeline-surface-anchors.js';
 import { trimGestureKey } from './timeline-trim-gesture.js';
+import { trimSourceAuthority } from './timeline-trim-authority.js';
+import { readVideoMaskSourceMap } from './masking.js';
 import { canTrimStill, staticTrimCommands } from './timeline-static-trim.js';
 import {
   buildRulerTicks,
@@ -1430,6 +1432,10 @@ export function TimelinePanel({
       : undefined) ?? standaloneMediaCacheScope;
   const liveConfirmedMissingAssetIds =
     panelContext?.confirmedMissingAssetIds ?? confirmedMissingAssetIds;
+  const trimAuthority = useMemo(
+    () => visualProject && trimSourceAuthority(visualProject, liveConfirmedMissingAssetIds),
+    [visualProject, liveConfirmedMissingAssetIds],
+  );
   const [localTrackFlags, setLocalTrackFlags] = useState<readonly TimelineTrackView[]>([]);
   const [localActiveCompositionId, setLocalActiveCompositionId] = useState(
     project.rootCompositionId,
@@ -2495,6 +2501,8 @@ export function TimelinePanel({
         instancePath,
         revision: live ?? projectRevisionId,
         assets: visualProject?.assets,
+        masks: visualProject && readVideoMaskSourceMap(visualProject),
+        offline: liveConfirmedMissingAssetIds,
         scope: mediaCacheScope,
       },
       clipId,
@@ -2520,6 +2528,11 @@ export function TimelinePanel({
       const child =
         clip.kind === 'composition' ? project.compositions[clip.compositionId] : undefined;
       return resolveOrdinaryTrim({
+        source:
+          clip.kind === 'video' && trimAuthority
+            ? (trimAuthority({ compositionId: composition.id, trackId, clipId: clip.id }, clip) ??
+              'paired')
+            : undefined,
         clip,
         edge,
         requestedUs,

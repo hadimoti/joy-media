@@ -8,7 +8,7 @@
  */
 
 import type { SpikeProject } from '@joy-media/project-schema';
-import type { SpikeCommand } from './commands.js';
+import type { SpikeCommand, TrimSourceAuthority } from './commands.js';
 import {
   findSavedMediaOverrun,
   fitsUnknownRateWindow,
@@ -98,6 +98,7 @@ export function applyTransaction(
   project: SpikeProject,
   transaction: CommandTransaction,
   trimMediaAssets?: TrimMediaAssets,
+  authority?: TrimSourceAuthority,
 ): TransactionResult {
   if (transaction.commands.length === 0) {
     throw new CommandError('COMMAND_VALIDATION_EMPTY_TRANSACTION', 'a transaction needs commands');
@@ -109,7 +110,18 @@ export function applyTransaction(
     // Per-edge validation would compare this tail with the intermediate rate
     // edit. The proof compares it with the original placement instead.
     const assets = command === provenRateTail ? undefined : trimMediaAssets;
-    const result = applyCommand(current, command, assets);
+    if (authority && command.type === 'timeline.setClipRate') {
+      const { compositionId, trackId, clipId } = command.payload;
+      const clip = current.compositions[compositionId]?.tracks
+        .find((t) => t.id === trackId)
+        ?.clips.find((c) => c.id === clipId);
+      if (clip?.kind === 'video' && authority(command.payload, clip) === 'unverified')
+        throw new CommandError(
+          'COMMAND_VALIDATION_SOURCE_BOUNDARY',
+          'Cannot retime an unverified media source',
+        );
+    }
+    const result = applyCommand(current, command, assets, authority);
     current = result.project;
     inverses.unshift(result.inverse);
   }

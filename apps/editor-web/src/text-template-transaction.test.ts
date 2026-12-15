@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { buildReferenceSpikeProject } from '@joy-media/test-fixtures';
 import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
 import { EditorSession } from './editor-session.js';
+import { trimSourceAuthority } from './timeline-trim-authority.js';
 import { TEXT_TEMPLATES } from './text-template-catalog.js';
 import { insertTextTemplate, prepareTextTemplateInsertion } from './text-template-transaction.js';
 
@@ -14,6 +15,38 @@ function memoryStorage() {
 }
 
 describe('text template insertion', () => {
+  it('requires the saved object and exact occurrence to extend an authored title', () => {
+    const session = new EditorSession(
+      memoryStorage(),
+      buildReferenceSpikeProject(),
+      INITIAL_EDITOR_PROJECT,
+    );
+    const { clipId } = insertTextTemplate(session, TEXT_TEMPLATES[10]!, 2_000_000)!;
+    const track = session.timelineProject.compositions.root!.tracks.find((t) =>
+      t.clips.some((c) => c.id === clipId),
+    )!;
+    const clip = track.clips.find((c) => c.id === clipId);
+    if (clip?.kind !== 'video') throw new Error('Expected inserted title');
+    const visual = session.visualProject;
+    const target = { compositionId: 'root', trackId: track.id, clipId };
+    expect(trimSourceAuthority(visual)(target, clip)).toBe('authored');
+    expect(trimSourceAuthority(visual)({ ...target, trackId: 'wrong' }, clip)).toBeUndefined();
+    expect(trimSourceAuthority({ ...visual, visualObjects: {} })(target, clip)).toBeUndefined();
+    expect(trimSourceAuthority({ ...visual, pluginData: {} })(target, clip)).toBeUndefined();
+    const before = session.timelineProject;
+    session.dispatchTimeline({
+      label: 'Extend title',
+      commands: [{ type: 'timeline.trimClipEnd', payload: { ...target, newEndUs: 8_000_000 } }],
+    });
+    expect(
+      session.timelineProject.compositions
+        .root!.tracks.find((t) => t.id === track.id)!
+        .clips.find((c) => c.id === clipId)?.durationUs,
+    ).toBe(6_000_000);
+    session.undo();
+    expect(session.timelineProject).toEqual(before);
+  });
+
   it('inserts a canvas-scaled preset without modifying the catalog', () => {
     const session = new EditorSession(
       memoryStorage(),

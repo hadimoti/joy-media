@@ -14,6 +14,7 @@ export type {
   CommandEnvelope,
   ApplyResult,
   TrackTarget,
+  TrimSourceAuthority,
   InsertClipPayload,
   RemoveClipPayload,
   MoveClipPayload,
@@ -58,6 +59,7 @@ export type {
 export { applyRecordedTransaction, applyTransaction, ProjectHistory } from './history.js';
 export {
   clampMediaTrimBoundary,
+  clampPairedMediaTrimBoundary,
   findSavedMediaOverrun,
   fitsUnknownRateWindow,
   hasUnknownTimedMediaDuration,

@@ -138,6 +138,21 @@ describe('trim gesture identity', () => {
     view.scope.invalidateAsset('asset');
     expect(trimGestureKey(view, 'clip')).not.toBe(key);
   });
+  it('invalidates an in-flight trim when availability or the effective mask changes', () => {
+    const view = fixture();
+    const plain = trimGestureKey(view, 'clip');
+    expect(trimGestureKey({ ...view, offline: new Set(['asset']) }, 'clip')).not.toBe(plain);
+    const masked = { ...view, masks: { clip: 'replacement' } };
+    const before = trimGestureKey(masked, 'clip');
+    expect(before).not.toBe(plain);
+    expect(trimGestureKey({ ...masked, offline: new Set(['replacement']) }, 'clip')).not.toBe(
+      before,
+    );
+    view.scope.invalidateAsset('replacement');
+    expect(trimGestureKey(masked, 'clip')).not.toBe(before);
+    expect(trimGestureKey(view, 'clip')).toBe(plain);
+  });
+
   it('rejects a mismatched asset record identity', () => {
     const view = fixture();
     expect(

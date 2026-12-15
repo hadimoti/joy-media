@@ -1,5 +1,6 @@
 import type { AssetRecordV1, Clip, SpikeProject, VideoClip } from '@joy-media/project-schema';
 import {
+  isUnresolvedImportAssetId,
   isValidPlaybackRate,
   normalizePlaybackRate,
   sourceTimeAtVideoClipTime,
@@ -25,13 +26,45 @@ export function clampMediaTrimBoundary(
   edge: 'start' | 'end',
   requestedUs: number,
 ): number {
+  if (clip.kind !== 'video') return requestedUs;
   const mediaUs = mediaDuration(asset);
-  if (clip.kind !== 'video' || !Number.isSafeInteger(requestedUs) || requestedUs < 0)
+  if (mediaUs === undefined && (asset?.id !== clip.assetId || !isTimedMedia(asset)))
     return requestedUs;
+  return clampTimedTrimBoundary(clip, edge, requestedUs, mediaUs);
+}
 
+/** An unverified persisted source may keep only the samples it already played. */
+export function clampPairedMediaTrimBoundary(
+  clip: Clip,
+  asset: AssetRecordV1 | undefined,
+  edge: 'start' | 'end',
+  requestedUs: number,
+  authoredSource = false,
+  offline = false,
+): number {
+  if (clip.kind !== 'video') return requestedUs;
+  if (
+    offline ||
+    isUnresolvedImportAssetId(clip.assetId) ||
+    asset?.originalIdentity !== undefined ||
+    (asset !== undefined && asset.id !== clip.assetId)
+  )
+    return clampTimedTrimBoundary(clip, edge, requestedUs, undefined);
+  if (asset === undefined)
+    return authoredSource
+      ? requestedUs
+      : clampTimedTrimBoundary(clip, edge, requestedUs, undefined);
+  return clampMediaTrimBoundary(clip, asset, edge, requestedUs);
+}
+
+function clampTimedTrimBoundary(
+  clip: VideoClip,
+  edge: 'start' | 'end',
+  requestedUs: number,
+  mediaUs: number | undefined,
+): number {
+  if (!Number.isSafeInteger(requestedUs) || requestedUs < 0) return requestedUs;
   const durationUnknown = mediaUs === undefined;
-  if (durationUnknown && (asset?.id !== clip.assetId || !isTimedMedia(asset))) return requestedUs;
-
   const start = clip.startUs;
   const end = start + clip.durationUs;
   const current = edge === 'start' ? start : end;
@@ -45,8 +78,10 @@ export function clampMediaTrimBoundary(
   const last = sourceTimeAtVideoClipTime(clip, end - 1);
   // With a known duration, a pre-existing overrun may be reduced without an
   // implicit rewrite. Otherwise the old interval is our only source evidence.
-  const sourceMin = durationUnknown ? Math.min(first, last) : Math.min(0, first, last);
-  const sourceMax = durationUnknown ? Math.max(first, last) : Math.max(mediaUs - 1, first, last);
+  const sourceMin = durationUnknown ? Math.max(0, Math.min(first, last)) : Math.min(0, first, last);
+  const sourceMax = durationUnknown
+    ? Math.min(Number.MAX_SAFE_INTEGER, Math.max(first, last))
+    : Math.max(mediaUs - 1, first, last);
   const contains = (sample: number) => sample >= sourceMin && sample <= sourceMax;
 
   if (edge === 'end') {
@@ -102,7 +137,13 @@ function mediaDuration(asset: AssetRecordV1 | undefined): number | undefined {
 }
 
 export function hasUnknownTimedMediaDuration(asset: AssetRecordV1 | undefined): boolean {
-  return isTimedMedia(asset) && mediaDuration(asset) === undefined;
+  return (
+    asset !== undefined &&
+    asset.originalIdentity === undefined &&
+    !isUnresolvedImportAssetId(asset.id) &&
+    isTimedMedia(asset) &&
+    mediaDuration(asset) === undefined
+  );
 }
 
 /** Prove a constant-rate edit plays within its original half-open source window. */

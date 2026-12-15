@@ -1,8 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { CommandTransaction } from '@joy-media/commands';
-import { buildReferenceSpikeProject } from '@joy-media/test-fixtures';
+import {
+  buildReferenceSpikeProject,
+  emptySpikeProject,
+  makeVideoClip,
+  withClips,
+} from '@joy-media/test-fixtures';
 import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
 import { EditorSession } from './editor-session.js';
+import { writeVideoMaskSource } from './masking.js';
 
 describe('EditorSession replacement source boundaries', () => {
   it.each(['timeline', 'timeline-only compound', 'companion document'] as const)(
@@ -105,4 +111,133 @@ describe('EditorSession replacement source boundaries', () => {
       expect([...values]).toStrictEqual(before.values);
     },
   );
+});
+
+function trimFixture(masked: boolean) {
+  const assetId = 'shared-original';
+  const maskId = 'short-mask';
+  const values = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: vi.fn((key: string, value: string) => values.set(key, value)),
+    removeItem: vi.fn((key: string) => values.delete(key)),
+  };
+  const initialTimeline = withClips(
+    emptySpikeProject({ trackCount: 1, durationUs: 15_000_000 }),
+    'track-0',
+    [
+      makeVideoClip('subject', 1_000_000, 3_000_000, { assetId, sourceInUs: 1_000_000 }),
+      makeVideoClip('plain-sibling', 8_000_000, 3_000_000, { assetId, sourceInUs: 1_000_000 }),
+    ],
+  );
+  const document = {
+    ...INITIAL_EDITOR_PROJECT,
+    assets: {
+      ...INITIAL_EDITOR_PROJECT.assets,
+      [assetId]: {
+        id: assetId,
+        kind: 'video' as const,
+        displayName: 'Shared original',
+        descriptor: { mimeType: 'video/mp4', durationUs: 12_000_000 },
+      },
+      [maskId]: {
+        id: maskId,
+        kind: 'video' as const,
+        displayName: 'Short mask',
+        descriptor: { mimeType: 'video/webm', durationUs: 4_000_000 },
+      },
+    },
+  };
+  const initialDocument = masked ? writeVideoMaskSource(document, 'subject', maskId) : document;
+  const open = () => new EditorSession(storage, initialTimeline, initialDocument);
+  const compositionId = initialTimeline.rootCompositionId;
+  const trim = (clipId: string, newEndUs: number): CommandTransaction => ({
+    label: `Trim ${clipId}`,
+    commands: [
+      {
+        type: 'timeline.trimClipEnd',
+        payload: { compositionId, trackId: 'track-0', clipId, newEndUs },
+      },
+    ],
+  });
+  const snapshot = (session: EditorSession) => ({
+    revision: session.projectRevisionId,
+    timeline: session.timelineProject,
+    document: session.visualProject,
+    history: session.historyEntries,
+    cursor: session.historyCursorSequence,
+    canRedo: session.canRedo,
+    storage: [...values],
+  });
+  const durations = (session: EditorSession) =>
+    session.timelineProject.compositions[compositionId]!.tracks[0]!.clips.map(
+      (clip) => clip.durationUs,
+    );
+  return { assetId, storage, open, trim, snapshot, durations };
+}
+
+describe('EditorSession ordinary trim source boundaries', () => {
+  it.each(['timeline', 'timeline-only compound', 'companion document'] as const)(
+    'refuses a masked outward trim through %s and replays the plain sibling edit',
+    (route) => {
+      const { storage, open, trim, snapshot, durations } = trimFixture(true);
+      const session = open();
+      session.dispatchTimeline(trim('plain-sibling', 12_000_000));
+      expect(durations(session)).toEqual([3_000_000, 4_000_000]);
+      session.undo();
+      expect(session.canRedo).toBe(true);
+
+      const before = snapshot(session);
+      storage.setItem.mockClear();
+      storage.removeItem.mockClear();
+      const transaction = trim('subject', 5_000_000);
+      const extend = () =>
+        route === 'timeline'
+          ? session.dispatchTimeline(transaction)
+          : session.dispatchCompound(transaction.label, {
+              timeline: transaction,
+              ...(route === 'companion document'
+                ? { document: { ...session.visualProject, title: 'Uncommitted title' } }
+                : {}),
+            });
+      expect(extend).toThrow(
+        expect.objectContaining({ code: 'COMMAND_VALIDATION_SOURCE_BOUNDARY' }),
+      );
+      expect(snapshot(session)).toStrictEqual(before);
+      expect(storage.setItem).not.toHaveBeenCalled();
+      expect(storage.removeItem).not.toHaveBeenCalled();
+
+      session.redo();
+      expect(durations(session)).toEqual([3_000_000, 4_000_000]);
+      const reopened = open();
+      expect(reopened.projectRevisionId).toBe(session.projectRevisionId);
+      expect(reopened.timelineProject).toStrictEqual(session.timelineProject);
+      expect(reopened.visualProject).toStrictEqual(before.document);
+    },
+  );
+
+  it('refuses an offline extension and persists and replays an inward trim', () => {
+    const { assetId, storage, open, trim, snapshot, durations } = trimFixture(false);
+    const session = open();
+    session.setTrimMissingAssets(new Set([assetId]));
+    const before = snapshot(session);
+    storage.setItem.mockClear();
+    storage.removeItem.mockClear();
+    expect(() => session.dispatchTimeline(trim('subject', 5_000_000))).toThrow(
+      expect.objectContaining({ code: 'COMMAND_VALIDATION_SOURCE_BOUNDARY' }),
+    );
+    expect(snapshot(session)).toStrictEqual(before);
+    expect(storage.setItem).not.toHaveBeenCalled();
+    expect(storage.removeItem).not.toHaveBeenCalled();
+
+    session.dispatchTimeline(trim('subject', 3_000_000));
+    expect(durations(session)).toEqual([2_000_000, 3_000_000]);
+    session.undo();
+    expect(session.timelineProject).toStrictEqual(before.timeline);
+    session.redo();
+    const reopened = open();
+    expect(durations(reopened)).toEqual([2_000_000, 3_000_000]);
+    expect(reopened.timelineProject).toStrictEqual(session.timelineProject);
+    expect(reopened.projectRevisionId).toBe(session.projectRevisionId);
+  });
 });

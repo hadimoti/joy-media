@@ -55,6 +55,7 @@ import {
 } from './agent-idempotency-store.js';
 import { createExecutionReceipt, type ExecutionReceipt } from './execution-receipt.js';
 import { TimelineMediaCacheScope } from './timeline-media-cache-scope.js';
+import { trimSourceAuthority } from './timeline-trim-authority.js';
 
 export interface HistoryEntry {
   readonly id: string;
@@ -265,6 +266,11 @@ export {
 export class EditorSession {
   /** Timeline previews are shared within this session and isolated from other projects or opens. */
   readonly timelineMediaCacheScope = new TimelineMediaCacheScope();
+  #trimMissingAssets: ReadonlySet<string> | undefined;
+
+  setTrimMissingAssets(ids: ReadonlySet<string>): void {
+    this.#trimMissingAssets = ids;
+  }
   readonly #storage: BrowserKeyValueStore;
   readonly #writer: EditorSessionWriter | undefined;
   readonly #compoundJournalKey: string;
@@ -593,7 +599,16 @@ export class EditorSession {
     const before = this.#timeline.project;
     // Validate and persist before advancing the live history cursor. A failed
     // localStorage write must leave both the document and Undo stack intact.
-    if (applyTransaction(before, transaction, this.#visualObjects.present.assets).project === before) return before;
+    const visual = this.#visualObjects.present;
+    if (
+      applyTransaction(
+        before,
+        transaction,
+        visual.assets,
+        trimSourceAuthority(visual, this.#trimMissingAssets),
+      ).project === before
+    )
+      return before;
     this.#timelinePersistence.saveTransaction(before, transaction, false);
     const project = this.#timeline.dispatch(transaction);
     this.#timelineRevision += 1;
@@ -878,9 +893,15 @@ export class EditorSession {
     const timelineBefore = this.#timeline.project;
     const assetsBefore = this.#visualObjects.present.assets;
     // Pure: throws on an invalid command without touching the live project.
-    const timelineAfter = parts.timeline === undefined
-      ? timelineBefore
-      : applyTransaction(timelineBefore, parts.timeline, assetsBefore).project;
+    const timelineAfter =
+      parts.timeline === undefined
+        ? timelineBefore
+        : applyTransaction(
+            timelineBefore,
+            parts.timeline,
+            assetsBefore,
+            trimSourceAuthority(this.#visualObjects.present, this.#trimMissingAssets),
+          ).project;
     if (
       parts.document !== undefined &&
       findSavedMediaOverrun(

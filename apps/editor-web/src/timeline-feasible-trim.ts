@@ -1,4 +1,4 @@
-import { clampMediaTrimBoundary } from '@joy-media/commands';
+import { clampMediaTrimBoundary, clampPairedMediaTrimBoundary } from '@joy-media/commands';
 import {
   frameIndexAtUs,
   frameStartUs,
@@ -8,6 +8,7 @@ import {
 } from '@joy-media/project-schema';
 
 interface OrdinaryTrimRequest {
+  readonly source?: 'authored' | 'unverified' | 'paired' | undefined;
   readonly clip: Clip;
   readonly asset?: AssetRecordV1 | undefined;
   readonly edge: 'start' | 'end';
@@ -36,6 +37,7 @@ function gridTowardsCurrent(timeUs: number, direction: number, frameRate: Ration
 
 /** Resolve an ordinary edge request after the caller has checked edit authority. */
 export function resolveOrdinaryTrim({
+  source,
   clip,
   asset,
   edge,
@@ -74,7 +76,17 @@ export function resolveOrdinaryTrim({
   const advances = (timeUs: number) =>
     timeUs >= minimum && timeUs <= maximum && (timeUs - current) * direction > 0;
   const media = clip.kind === 'video' && asset?.id === clip.assetId ? asset : undefined;
-  const limit = (timeUs: number) => clampMediaTrimBoundary(clip, media, edge, timeUs);
+  const limit = (timeUs: number) =>
+    source === undefined
+      ? clampMediaTrimBoundary(clip, media, edge, timeUs)
+      : clampPairedMediaTrimBoundary(
+          clip,
+          asset,
+          edge,
+          timeUs,
+          source === 'authored',
+          source === 'unverified',
+        );
   let candidate = limit(Math.min(maximum, Math.max(minimum, requestedUs)));
   if (!advances(candidate)) return current;
   // Pointer requests have already picked a grid point. A legal keyboard

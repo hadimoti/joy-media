@@ -7,7 +7,12 @@ import { emptySpikeProject, withClips } from '@joy-media/test-fixtures';
 import { describe, expect, it } from 'vitest';
 import { applyCommand, type SpikeCommand } from './commands.js';
 import { applyRecordedTransaction, applyTransaction } from './history.js';
-import { clampMediaTrimBoundary, findSavedMediaOverrun } from './media-trim.js';
+import {
+  clampMediaTrimBoundary,
+  clampPairedMediaTrimBoundary,
+  findSavedMediaOverrun,
+  hasUnknownTimedMediaDuration,
+} from './media-trim.js';
 
 const asset: AssetRecordV1 = {
   id: 'media',
@@ -118,6 +123,105 @@ describe('media trim boundaries', () => {
     expect(clampMediaTrimBoundary({ ...clip, playbackRate: 0 }, asset, 'end', 15_000_000)).toBe(
       15_000_000,
     );
+  });
+
+  it('bounds paired trims whose asset record is missing and replays their exact inverses', () => {
+    const project = withClips(emptySpikeProject(), 'track-0', [clip]);
+    const boundaryError = expect.objectContaining({ code: 'COMMAND_VALIDATION_SOURCE_BOUNDARY' });
+    expect(() => applyCommand(project, trimStart(2_500_000), {})).toThrow(boundaryError);
+    expect(() => applyCommand(project, trimEnd(6_500_000), {})).toThrow(boundaryError);
+    expect(applyCommand(project, trimEnd(6_000_000), {}).project).toBe(project);
+    const transaction = {
+      label: 'Trim inward',
+      commands: [trimStart(3_500_000), trimEnd(5_500_000)],
+    };
+    const edit = applyTransaction(project, transaction, {});
+    expect(edit.project.compositions.root!.tracks[0]!.clips[0]).toEqual({
+      ...clip,
+      startUs: 3_500_000,
+      durationUs: 2_000_000,
+      sourceInUs: 2_500_000,
+    });
+    expect(applyRecordedTransaction(edit.project, edit.record, 'undo')).toEqual(project);
+    expect(applyRecordedTransaction(project, edit.record, 'redo')).toEqual(edit.project);
+    expect(applyCommand(project, trimEnd(6_500_000)).project).not.toEqual(project);
+  });
+
+  it('uses the old playable samples after a paired asset goes missing, including fractional heads', () => {
+    const fractional = { ...clip, startUs: 0, durationUs: 23, playbackRate: 0.5 };
+    const project = withClips(emptySpikeProject(), 'track-0', [fractional]);
+    expect(clampPairedMediaTrimBoundary(fractional, undefined, 'start', 3)).toBe(2);
+    expect(() => applyCommand(project, trimStart(3), {})).toThrow(
+      expect.objectContaining({ code: 'COMMAND_VALIDATION_SOURCE_BOUNDARY' }),
+    );
+    const result = applyCommand(project, trimStart(2), {}).project;
+    const trimmed = result.compositions.root!.tracks[0]!.clips[0] as VideoClip;
+    expect(lastSample(trimmed, 23)).toBe(lastSample(fractional, 23));
+  });
+
+  it('cannot trust a duration or static classification from an unresolved or mismatched asset', () => {
+    const id = 'unresolved-import-001';
+    const unresolvedClip = { ...clip, assetId: id };
+    const unresolved: AssetRecordV1 = {
+      ...asset,
+      id,
+      originalIdentity: { state: 'unresolved-import' },
+    };
+    const boundaryError = expect.objectContaining({ code: 'COMMAND_VALIDATION_SOURCE_BOUNDARY' });
+    const project = withClips(emptySpikeProject(), 'track-0', [unresolvedClip]);
+    for (const media of [
+      unresolved,
+      { ...unresolved, kind: 'image' as const },
+      { ...asset, id },
+      undefined,
+    ]) {
+      expect(clampPairedMediaTrimBoundary(unresolvedClip, media, 'end', 6_500_000, true)).toBe(
+        6_000_000,
+      );
+      expect(clampPairedMediaTrimBoundary(unresolvedClip, media, 'end', 5_500_000, true)).toBe(
+        5_500_000,
+      );
+      const records = media === undefined ? {} : { [id]: media };
+      expect(() => applyCommand(project, trimEnd(6_500_000), records, () => 'authored')).toThrow(
+        boundaryError,
+      );
+    }
+    const mismatchedImage: AssetRecordV1 = { ...asset, id: 'different', kind: 'image' };
+    expect(clampPairedMediaTrimBoundary(clip, mismatchedImage, 'end', 6_500_000, true)).toBe(
+      6_000_000,
+    );
+    const { descriptor: _, ...unresolvedWithoutDuration } = unresolved;
+    expect(hasUnknownTimedMediaDuration(unresolvedWithoutDuration)).toBe(false);
+  });
+
+  it('permits a verified authored trim or still and honors live offline authority', () => {
+    const text = { ...clip, assetId: 'joy.text:sample' };
+    const project = withClips(emptySpikeProject(), 'track-0', [text]);
+    const authoredAuthority = (target: typeof identity, current: VideoClip) =>
+      target.compositionId === identity.compositionId &&
+      target.trackId === identity.trackId &&
+      target.clipId === text.id &&
+      current === text
+        ? ('authored' as const)
+        : undefined;
+    const authored = applyCommand(project, trimEnd(6_500_000), {}, authoredAuthority);
+    expect(authored.project.compositions.root!.tracks[0]!.clips[0]).toEqual({
+      ...text,
+      durationUs: 3_500_000,
+    });
+    const still: AssetRecordV1 = { ...asset, kind: 'image' };
+    expect(clampPairedMediaTrimBoundary(clip, still, 'end', 6_500_000)).toBe(6_500_000);
+    expect(clampPairedMediaTrimBoundary(clip, still, 'end', 6_500_000, false, true)).toBe(
+      6_000_000,
+    );
+    const mediaProject = withClips(emptySpikeProject(), 'track-0', [clip]);
+    expect(() =>
+      applyCommand(mediaProject, trimEnd(6_500_000), { [asset.id]: asset }, () => 'unverified'),
+    ).toThrow(expect.objectContaining({ code: 'COMMAND_VALIDATION_SOURCE_BOUNDARY' }));
+    expect(
+      applyCommand(mediaProject, trimEnd(5_500_000), { [asset.id]: asset }, () => 'unverified')
+        .project,
+    ).not.toBe(mediaProject);
   });
 
   it.each(['video', 'audio'] as const)(

@@ -3,6 +3,8 @@ import { timelineCompositionView } from './timeline-composition-view.js';
 import type { TimelineMediaCacheScope } from './timeline-media-cache-scope.js';
 
 interface SourceView {
+  readonly offline?: ReadonlySet<string> | undefined;
+  readonly masks?: Readonly<Record<string, string>> | undefined;
   readonly project: SpikeProject;
   readonly assets: Readonly<Record<string, AssetRecordV1>> | undefined;
   readonly scope: TimelineMediaCacheScope;
@@ -32,10 +34,18 @@ export function trimGestureKey(view: SourceView, clipId: string): string | undef
     return;
   const asset = clip.kind === 'video' ? assets?.[clip.assetId] : undefined;
   if (asset && (clip.kind !== 'video' || asset.id !== clip.assetId)) return;
+  const maskId = view.masks?.[clipId];
+  const mask = maskId === undefined ? undefined : assets?.[maskId];
   const media =
     clip.kind === 'video'
       ? [
           scope.assetKey(clip.assetId),
+          view.offline?.has(clip.assetId) ?? false,
+          maskId,
+          maskId === undefined ? undefined : scope.assetKey(maskId),
+          maskId === undefined ? undefined : (view.offline?.has(maskId) ?? false),
+          mask?.sha256,
+          mask?.descriptor?.durationUs,
           asset?.sha256,
           asset?.bytes,
           asset?.kind,

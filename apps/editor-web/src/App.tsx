@@ -4265,6 +4265,9 @@ function EditorWorkspace({
       ),
     [missingMediaEntries],
   );
+  useLayoutEffect(() => {
+    session.setTrimMissingAssets(confirmedMissingAssetIds);
+  }, [session, confirmedMissingAssetIds]);
   const { exportPreset, exportCanvas, exportPresetMismatch, setExportPresetMismatch } =
     useExportPresetSelection(session, showToast);
   useEffect(() => {

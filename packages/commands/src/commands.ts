@@ -34,7 +34,7 @@ import {
   validateTimeRemap,
 } from '@joy-media/project-schema';
 
-import { clampMediaTrimBoundary, type TrimMediaAssets } from './media-trim.js';
+import { clampPairedMediaTrimBoundary, type TrimMediaAssets } from './media-trim.js';
 
 export class CommandError extends Error {
   readonly code: string;
@@ -49,6 +49,12 @@ export interface TrackTarget {
   readonly compositionId: CompositionId;
   readonly trackId: TrackId;
 }
+
+/** Authority derived from the paired document and current source state. */
+export type TrimSourceAuthority = (
+  target: TrackTarget & { readonly clipId: string },
+  clip: VideoClip,
+) => 'authored' | 'unverified' | undefined;
 
 export interface InsertClipPayload extends TrackTarget {
   readonly clip: Clip;
@@ -686,6 +692,7 @@ export function applyCommand(
   project: SpikeProject,
   command: SpikeCommand,
   trimMediaAssets?: TrimMediaAssets,
+  readTrimSourceAuthority?: TrimSourceAuthority,
 ): ApplyResult {
   assertLinkAuthorityAvailable(command);
   if (
@@ -716,7 +723,17 @@ export function applyCommand(
           : command.payload.newEndUs;
       const current = edge === 'start' ? clip.startUs : clip.startUs + clip.durationUs;
       if (boundary === current) return { project, inverse: command };
-      if (clampMediaTrimBoundary(clip, asset, edge, boundary) !== boundary) {
+      const sourceAuthority = readTrimSourceAuthority?.(command.payload, clip);
+      if (
+        clampPairedMediaTrimBoundary(
+          clip,
+          asset,
+          edge,
+          boundary,
+          sourceAuthority === 'authored',
+          sourceAuthority === 'unverified',
+        ) !== boundary
+      ) {
         throw new CommandError(
           'COMMAND_VALIDATION_SOURCE_BOUNDARY',
           `trim would extend clip "${clip.id}" beyond its available source`,

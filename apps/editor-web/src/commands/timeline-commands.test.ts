@@ -208,9 +208,15 @@ describe('EDIT-01-T3 timeline gestures on the shared OPS-01 Undo stack', () => {
         id: `edit01-t3-${rate.num}`,
       };
       const withVideo = withClips(base, 'track-0', [
-        makeVideoClip('a', 0, frame(30)),
-        makeVideoClip('b', frame(30), frame(60) - frame(30), { sourceInUs: frame(100) }),
-        makeVideoClip('c', frame(60), frame(90) - frame(60), { sourceInUs: frame(200) }),
+        makeVideoClip('a', 0, frame(30), { assetId: 'asset-intro' }),
+        makeVideoClip('b', frame(30), frame(60) - frame(30), {
+          assetId: 'asset-product',
+          sourceInUs: frame(100),
+        }),
+        makeVideoClip('c', frame(60), frame(90) - frame(60), {
+          assetId: 'asset-outro',
+          sourceInUs: frame(200),
+        }),
       ]);
       const withMusic = withClips(withVideo, 'track-1', [makeVideoClip('music', 0, frame(90))]);
       const root = withMusic.compositions.root!;
@@ -306,6 +312,27 @@ describe('EDIT-01-T3 timeline gestures on the shared OPS-01 Undo stack', () => {
         session.redo();
         expect(session.timelineProject).toEqual(states[index]);
       }
+    });
+
+    it(`refuses the same roll atomically when its asset records are missing at ${rate.num}/${rate.den}`, () => {
+      const session = new EditorSession(memoryStorage(), fixture(), {
+        ...INITIAL_EDITOR_PROJECT,
+        assets: {},
+      });
+      const before = session.timelineProject;
+      const history = session.historyEntries;
+      const revision = session.projectRevisionId;
+      expect(() =>
+        dispatchTimelineEditGesture(
+          session,
+          'root',
+          { kind: 'roll', trackId: 'track-0', leftClipId: 'a', rightClipId: 'b', frameIndex: 35 },
+          revision,
+        ),
+      ).toThrow(expect.objectContaining({ code: 'COMMAND_VALIDATION_SOURCE_BOUNDARY' }));
+      expect(session.timelineProject).toBe(before);
+      expect(session.historyEntries).toEqual(history);
+      expect(session.projectRevisionId).toBe(revision);
     });
 
     it(`refuses stale, locked and off-grid gestures without touching the stack at ${rate.num}/${rate.den}`, () => {

@@ -308,6 +308,103 @@ describe('TimelinePanel toolbar and track controls', () => {
     },
   );
 
+  it.each([
+    ['missing-record', 'outward'],
+    ['missing-record', 'inward'],
+    ['confirmed-offline', 'outward'],
+    ['confirmed-offline', 'inward'],
+  ] as const)('handles %s timed media %s trim', async (state, direction) => {
+    const base = project();
+    const composition = base.compositions.root!;
+    const track = composition.tracks[0]!;
+    const video = makeVideoClip('clip-a', 2 * SECOND_US, 4 * SECOND_US, {
+      assetId: 'source',
+      sourceInUs: SECOND_US,
+    });
+    const timeline = {
+      ...base,
+      compositions: {
+        ...base.compositions,
+        root: { ...composition, tracks: [{ ...track, clips: [video] }] },
+      },
+    };
+    const assets =
+      state === 'missing-record'
+        ? {}
+        : {
+            source: {
+              id: 'source',
+              kind: 'video' as const,
+              displayName: 'Offline',
+              descriptor: { mimeType: 'video/mp4', durationUs: 10 * SECOND_US },
+            },
+          };
+    mounted = await mount({
+      customProject: timeline,
+      snapping: false,
+      visualProject: { ...INITIAL_EDITOR_PROJECT, assets },
+      ...(state === 'confirmed-offline'
+        ? { missingAssetIds: new Set(['source']), confirmedMissingAssetIds: new Set(['source']) }
+        : {}),
+    });
+    const handle = mounted.container.querySelector<HTMLButtonElement>(
+      '[data-clip-id="clip-a"] [data-trim-edge="start"]',
+    )!;
+    await act(async () =>
+      handle.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: direction === 'outward' ? 'ArrowLeft' : 'ArrowRight',
+          bubbles: true,
+        }),
+      ),
+    );
+    if (direction === 'outward') expect(mounted.dispatch).not.toHaveBeenCalled();
+    else {
+      expect(mounted.dispatch).toHaveBeenCalledOnce();
+      expect(mounted.dispatch.mock.calls[0]![0].commands[0]).toMatchObject({
+        type: 'timeline.trimClipStart',
+        payload: { clipId: 'clip-a', newStartUs: 2_100_000 },
+      });
+    }
+  });
+
+  it('still permits outward trim for a verified image asset', async () => {
+    const base = project();
+    const composition = base.compositions.root!;
+    const track = composition.tracks[0]!;
+    const still = makeVideoClip('clip-a', 2 * SECOND_US, 4 * SECOND_US, {
+      assetId: 'still',
+      sourceInUs: 0,
+    });
+    const timeline = {
+      ...base,
+      compositions: {
+        ...base.compositions,
+        root: { ...composition, tracks: [{ ...track, clips: [still] }] },
+      },
+    };
+    mounted = await mount({
+      customProject: timeline,
+      snapping: false,
+      visualProject: {
+        ...INITIAL_EDITOR_PROJECT,
+        assets: { still: { id: 'still', kind: 'image', displayName: 'Still' } },
+      },
+    });
+    const handle = mounted.container.querySelector<HTMLButtonElement>(
+      '[data-clip-id="clip-a"] [data-trim-edge="start"]',
+    )!;
+    await act(async () =>
+      handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true })),
+    );
+    expect(mounted.dispatch).toHaveBeenCalledOnce();
+    const changed = new ProjectHistory(timeline).apply(mounted.dispatch.mock.calls[0]![0]);
+    expect(changed.compositions.root!.tracks[0]!.clips[0]).toMatchObject({
+      startUs: 1_900_000,
+      sourceInUs: 0,
+    });
+  });
+
   it('does not expose still trim handles on a locked track', async () => {
     const timeline = project(true);
     const clip = timeline.compositions.root!.tracks[0]!.clips[0]!;

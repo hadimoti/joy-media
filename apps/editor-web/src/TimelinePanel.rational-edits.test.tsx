@@ -59,9 +59,15 @@ function fixture(): SpikeProject {
     id: 'edit01-t4-ui',
   };
   const video = withClips(base, 'track-0', [
-    makeVideoClip('a', 0, frame(30)),
-    makeVideoClip('b', frame(30), frame(60) - frame(30), { sourceInUs: frame(100) }),
-    makeVideoClip('c', frame(60), frame(90) - frame(60), { sourceInUs: frame(200) }),
+    makeVideoClip('a', 0, frame(30), { assetId: 'asset-intro' }),
+    makeVideoClip('b', frame(30), frame(60) - frame(30), {
+      assetId: 'asset-product',
+      sourceInUs: frame(100),
+    }),
+    makeVideoClip('c', frame(60), frame(90) - frame(60), {
+      assetId: 'asset-outro',
+      sourceInUs: frame(200),
+    }),
   ]);
   const music = withClips(video, 'track-1', [makeVideoClip('music', 0, frame(90))]);
   const composition = music.compositions.root!;
