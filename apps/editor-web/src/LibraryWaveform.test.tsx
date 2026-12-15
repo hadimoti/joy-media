@@ -76,7 +76,7 @@ it('starts only when visible, releases old generation and never paints a late re
     vi.unstubAllGlobals();
   }
 });
-it.each(['missing', 'unsupported', 'stale', 'busy', 'unavailable', 'invalid'] as const)(
+it.each(['missing', 'unsupported', 'stale', 'unavailable', 'invalid'] as const)(
   'reports %s distinctly without drawing invented bars',
   async (kind) => {
     api.request.mockReset().mockResolvedValue({ kind });

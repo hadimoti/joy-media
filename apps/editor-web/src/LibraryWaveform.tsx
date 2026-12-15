@@ -7,7 +7,7 @@ import {
   derivePackedWaveformCardPreview,
   type WaveformPeakSourceRequest,
 } from '@joy-media/audio-core';
-import { requestDesktopWaveformPeaks } from './desktop-client.js';
+import { requestWaveformWithRetry } from './waveform-retry.js';
 import { WaveformPendingScheduler } from './waveform-pending-scheduler.js';
 import { WaveformPreviewCache } from './waveform-preview-cache.js';
 
@@ -181,8 +181,7 @@ function WitnessedWaveform({
           key,
           true,
           async (signal) => {
-            const result =
-              requestSource && (await requestDesktopWaveformPeaks(requestSource, signal));
+            const result = requestSource && (await requestWaveformWithRetry(requestSource, signal));
             if (signal.aborted) return { kind: 'cancelled' } as const;
             // Only unsupported formats or browser originals can bypass the packed WAV path.
             // A stale or missing desktop source must never fall back to another generation.
