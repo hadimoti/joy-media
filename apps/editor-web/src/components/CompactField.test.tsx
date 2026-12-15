@@ -2,6 +2,7 @@
 import { act, useEffect, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ScenePrimitiveFields } from '../ScenePrimitiveFields.js';
 import { CompactField, CompactFieldGroup } from './CompactField.js';
 import { InspectorSliderRow } from './InspectorSliderRow.js';
 import { compactFieldRows, compactGroupMinimum } from './compact-field-layout.js';
@@ -266,6 +267,79 @@ describe('compact field whole-group sheet state', () => {
     expect(dialog.querySelector('[aria-label="Reset Opacity"]')).not.toBeNull();
     expect(document.activeElement).toBe(numeric);
     expect(adapter.commit).not.toHaveBeenCalled();
+  });
+
+  it('measures a closed group with its text action and keeps all 3D primitive inputs reachable', () => {
+    availableWidth = 80;
+    style.textContent += `
+      input { padding-inline-start: 6px; padding-inline-end: 6px; }
+      input { border-inline-start-width: 1px; border-inline-end-width: 1px; }
+    `;
+    const add = vi.fn();
+    act(() => root.render(<ScenePrimitiveFields onAdd={add} />));
+    const [cube, cylinder] = container.querySelectorAll<HTMLElement>('.compact-field-group');
+    expect(cube!.dataset.compactLayout).toBe('3');
+    expect(cylinder!.dataset.compactLayout).toBe('2+2');
+    expect(cube!.dataset.compactFallback).toBe('true');
+    expect(cylinder!.dataset.compactFallback).toBe('true');
+    const minimumWithAction = Number(cube!.dataset.compactMinWidth);
+    // Three 44px numbers, three 7px labels, two 6px grid gaps, one 4px
+    // control gap and the 42px text action. The closed dialog has no boxes.
+    expect(minimumWithAction).toBe(211);
+    const dialog = cube!.querySelector('dialog')!;
+    const originalInputs = dialog.querySelectorAll('input');
+    act(() =>
+      cube!.querySelector<HTMLButtonElement>('[aria-label="Expand Cube dimensions"]')!.click(),
+    );
+    expect(dialog.open).toBe(true);
+    expect(Array.from(dialog.querySelectorAll('input'))).toEqual(Array.from(originalInputs));
+    expect(Number(cube!.dataset.compactMinWidth)).toBe(minimumWithAction);
+    const setInputValue = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!;
+    act(() => {
+      setInputValue.call(originalInputs[0], '0.142857');
+      originalInputs[0]!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(add).not.toHaveBeenCalled();
+    act(() => dialog.querySelector<HTMLButtonElement>('[aria-label="Add cube"]')!.click());
+    expect(add).toHaveBeenNthCalledWith(1, { kind: 'cube', width: 0.142857, height: 1, depth: 1 });
+    act(() =>
+      dialog.querySelector<HTMLButtonElement>('[aria-label="Close Cube dimensions"]')!.click(),
+    );
+    act(() =>
+      cylinder!
+        .querySelector<HTMLButtonElement>('[aria-label="Expand Cylinder dimensions"]')!
+        .click(),
+    );
+    const cylinderDialog = cylinder!.querySelector('dialog')!;
+    expect(cylinderDialog.open).toBe(true);
+    expect(cylinderDialog.querySelectorAll('input')).toHaveLength(4);
+    act(() =>
+      cylinderDialog.querySelector<HTMLButtonElement>('[aria-label="Add cylinder"]')!.click(),
+    );
+    expect(add).toHaveBeenNthCalledWith(2, {
+      kind: 'cylinder',
+      radiusTop: 0.5,
+      radiusBottom: 0.5,
+      height: 1.5,
+      radialSegments: 24,
+    });
+    act(() =>
+      cylinderDialog
+        .querySelector<HTMLButtonElement>('[aria-label="Close Cylinder dimensions"]')!
+        .click(),
+    );
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label="Add plane"]')!.click());
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label="Add sphere"]')!.click());
+    expect(add).toHaveBeenNthCalledWith(3, { kind: 'plane', width: 2, height: 2 });
+    expect(add).toHaveBeenNthCalledWith(4, {
+      kind: 'sphere',
+      radius: 0.75,
+      widthSegments: 16,
+      heightSegments: 12,
+    });
   });
 
   it('retains the open sheet after widening until the user closes it', () => {

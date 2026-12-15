@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, useEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as THREE from 'three';
 import { buildPresetSceneDocument } from '@joy-media/commands';
 import { EditorPanelContext, type EditorPanelContextValue } from './editor-panel-context.js';
@@ -124,6 +124,16 @@ vi.mock('./JoyCode3DViewer.js', async (importOriginal) => {
 
 let root: Root | undefined;
 let container: HTMLDivElement | undefined;
+
+beforeEach(() => {
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+  Object.defineProperty(HTMLDialogElement.prototype, 'close', {
+    configurable: true,
+    value: function (this: HTMLDialogElement) {
+      this.open = false;
+    },
+  });
+});
 
 afterEach(async () => {
   await act(async () => root?.unmount());
@@ -530,10 +540,12 @@ describe('Scene3DPanel', () => {
       const input = container!.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!;
       expect(input).not.toBeNull();
       await act(async () => {
+        input.focus();
         setValue.call(input, val);
         input.dispatchEvent(new Event('input', { bubbles: true }));
         input.dispatchEvent(new Event('change', { bubbles: true }));
       });
+      await act(async () => input.blur());
     };
 
     // BL1: Create numeric cube (2 x 3 x 4)

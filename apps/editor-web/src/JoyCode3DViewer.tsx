@@ -7,12 +7,17 @@ import {
   SCENE_PRESET_IDS,
   type ScenePresetId,
 } from '@joy-media/commands';
-import type { SceneDocumentV1, SceneVector3 } from '@joy-media/project-schema';
+import type {
+  SceneDocumentV1,
+  ScenePrimitiveSpecV1,
+  SceneVector3,
+} from '@joy-media/project-schema';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { AgentPreviewBadge } from './AgentPreviewBadge.js';
+import { ScenePrimitiveFields } from './ScenePrimitiveFields.js';
 import { SceneTransformFields } from './SceneTransformFields.js';
 import { CubeIcon, UploadIcon } from './icons.js';
 import { revokeDetachedObjectUrl } from './media-object-url.js';
@@ -156,10 +161,6 @@ function firstEditableMeshNodeId(scene: SceneDocumentV1): string | undefined {
   );
 }
 
-function clampPositive(value: number, fallback: number): number {
-  return Number.isFinite(value) && value > 0 ? value : fallback;
-}
-
 export function JoyCode3DViewer({
   onAddToTimeline,
   sourceClipId,
@@ -245,13 +246,6 @@ export function JoyCode3DViewer({
       '',
   );
   const [cameraKeyTimeSec, setCameraKeyTimeSec] = useState(1.5);
-  const [cubeWidth, setCubeWidth] = useState(1);
-  const [cubeHeight, setCubeHeight] = useState(1);
-  const [cubeDepth, setCubeDepth] = useState(1);
-  const [cylRadiusTop, setCylRadiusTop] = useState(0.5);
-  const [cylRadiusBottom, setCylRadiusBottom] = useState(0.5);
-  const [cylHeight, setCylHeight] = useState(1.5);
-  const [cylSegments, setCylSegments] = useState(24);
 
   const [status, setStatus] = useState('Ready — drag to orbit, scroll to zoom');
   const [fileList, setFileList] = useState<readonly string[]>([]);
@@ -888,53 +882,17 @@ export function JoyCode3DViewer({
   ]);
 
   const addPrimitive = useCallback(
-    (kind: 'cube' | 'cylinder' | 'plane' | 'sphere') => {
+    (spec: ScenePrimitiveSpecV1) => {
       try {
-        const spec =
-          kind === 'cube'
-            ? {
-                kind: 'cube' as const,
-                width: clampPositive(cubeWidth, 1),
-                height: clampPositive(cubeHeight, 1),
-                depth: clampPositive(cubeDepth, 1),
-              }
-            : kind === 'cylinder'
-              ? {
-                  kind: 'cylinder' as const,
-                  radiusTop: Math.max(0, Number.isFinite(cylRadiusTop) ? cylRadiusTop : 0.5),
-                  radiusBottom: Math.max(
-                    0,
-                    Number.isFinite(cylRadiusBottom) ? cylRadiusBottom : 0.5,
-                  ),
-                  height: clampPositive(cylHeight, 1.5),
-                  radialSegments: Math.max(
-                    3,
-                    Math.min(128, Math.round(Number.isFinite(cylSegments) ? cylSegments : 24)),
-                  ),
-                }
-              : kind === 'plane'
-                ? { kind: 'plane' as const, width: 2, height: 2 }
-                : { kind: 'sphere' as const, radius: 0.75, widthSegments: 16, heightSegments: 12 };
-
-        const result = addPrimitiveNodeToScene(authoringScene, { spec });
-        commitAuthoringScene(result.scene, `Add ${kind}`);
+        const result = addPrimitiveNodeToScene(authoringSceneRef.current, { spec });
+        commitAuthoringScene(result.scene, `Add ${spec.kind}`);
         setSelectedNodeId(result.nodeId);
-        setStatus(`Added ${result.scene.nodes[result.nodeId]?.name ?? kind}`);
+        setStatus(`Added ${result.scene.nodes[result.nodeId]?.name ?? spec.kind}`);
       } catch (err) {
         setStatus(err instanceof Error ? err.message : String(err));
       }
     },
-    [
-      authoringScene,
-      commitAuthoringScene,
-      cubeDepth,
-      cubeHeight,
-      cubeWidth,
-      cylHeight,
-      cylRadiusBottom,
-      cylRadiusTop,
-      cylSegments,
-    ],
+    [commitAuthoringScene],
   );
 
   const exportScene = useCallback(
@@ -1282,125 +1240,7 @@ export function JoyCode3DViewer({
                 )}
               </fieldset>
 
-              <fieldset className="joy-code-3d-section">
-                <legend>Primitives</legend>
-                <div className="joy-code-3d-row">
-                  <label>
-                    W
-                    <input
-                      aria-label="Cube width"
-                      type="number"
-                      min="0.05"
-                      step="0.1"
-                      value={cubeWidth}
-                      onChange={(e) => setCubeWidth(Number(e.currentTarget.value))}
-                    />
-                  </label>
-                  <label>
-                    H
-                    <input
-                      aria-label="Cube height"
-                      type="number"
-                      min="0.05"
-                      step="0.1"
-                      value={cubeHeight}
-                      onChange={(e) => setCubeHeight(Number(e.currentTarget.value))}
-                    />
-                  </label>
-                  <label>
-                    D
-                    <input
-                      aria-label="Cube depth"
-                      type="number"
-                      min="0.05"
-                      step="0.1"
-                      value={cubeDepth}
-                      onChange={(e) => setCubeDepth(Number(e.currentTarget.value))}
-                    />
-                  </label>
-                  <button
-                    type="button"
-                    className="joy-code-3d-btn"
-                    aria-label="Add cube"
-                    onClick={() => addPrimitive('cube')}
-                  >
-                    + Cube
-                  </button>
-                </div>
-                <div className="joy-code-3d-row">
-                  <label>
-                    R1
-                    <input
-                      aria-label="Cylinder radius top"
-                      type="number"
-                      min="0"
-                      step="0.1"
-                      value={cylRadiusTop}
-                      onChange={(e) => setCylRadiusTop(Number(e.currentTarget.value))}
-                    />
-                  </label>
-                  <label>
-                    R2
-                    <input
-                      aria-label="Cylinder radius bottom"
-                      type="number"
-                      min="0"
-                      step="0.1"
-                      value={cylRadiusBottom}
-                      onChange={(e) => setCylRadiusBottom(Number(e.currentTarget.value))}
-                    />
-                  </label>
-                  <label>
-                    H
-                    <input
-                      aria-label="Cylinder height"
-                      type="number"
-                      min="0.05"
-                      step="0.1"
-                      value={cylHeight}
-                      onChange={(e) => setCylHeight(Number(e.currentTarget.value))}
-                    />
-                  </label>
-                  <label>
-                    Seg
-                    <input
-                      aria-label="Cylinder radial segments"
-                      type="number"
-                      min="3"
-                      max="128"
-                      step="1"
-                      value={cylSegments}
-                      onChange={(e) => setCylSegments(Number(e.currentTarget.value))}
-                    />
-                  </label>
-                  <button
-                    type="button"
-                    className="joy-code-3d-btn"
-                    aria-label="Add cylinder"
-                    onClick={() => addPrimitive('cylinder')}
-                  >
-                    + Cylinder
-                  </button>
-                </div>
-                <div className="joy-code-3d-row">
-                  <button
-                    type="button"
-                    className="joy-code-3d-btn"
-                    aria-label="Add plane"
-                    onClick={() => addPrimitive('plane')}
-                  >
-                    + Plane
-                  </button>
-                  <button
-                    type="button"
-                    className="joy-code-3d-btn"
-                    aria-label="Add sphere"
-                    onClick={() => addPrimitive('sphere')}
-                  >
-                    + Sphere
-                  </button>
-                </div>
-              </fieldset>
+              <ScenePrimitiveFields onAdd={addPrimitive} />
 
               <fieldset className="joy-code-3d-section">
                 <legend>Outliner</legend>

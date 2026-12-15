@@ -128,7 +128,16 @@ function measureField(field: HTMLElement, context: CanvasRenderingContext2D): nu
       controlWidth +=
         buttons.reduce((sum, button) => {
           const buttonStyle = getComputedStyle(button);
-          return sum + Math.max(28, px(buttonStyle.minWidth), button.getBoundingClientRect().width);
+          const labelWidth = textWidth(button.textContent?.trim() ?? '', button, context);
+          return (
+            sum +
+            Math.max(
+              28,
+              px(buttonStyle.minWidth),
+              button.getBoundingClientRect().width,
+              labelWidth + inlineBox(buttonStyle),
+            )
+          );
         }, 0) +
         Math.max(0, buttons.length - 1) * px(getComputedStyle(actions).columnGap) +
         gap;

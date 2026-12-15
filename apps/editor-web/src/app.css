@@ -21923,8 +21923,17 @@ input[type='number']::-webkit-outer-spin-button {
 }
 
 /* Shared measured field groups: keep a single mounted row in the wider sheet. */
-.joy-code-3d-transform {
+.joy-code-3d-transform,
+.joy-code-3d-primitives {
   min-inline-size: 0;
+}
+.joy-code-3d-primitive-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.joy-code-3d-primitive-actions > button {
+  min-height: 28px;
 }
 .joy-code-3d-transform-row {
   display: grid;
