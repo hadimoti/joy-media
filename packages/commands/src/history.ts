@@ -9,7 +9,7 @@
 
 import type { SpikeProject } from '@joy-media/project-schema';
 import type { SpikeCommand } from './commands.js';
-import type { TrimMediaAssets } from './media-trim.js';
+import { findSavedMediaOverrun, type TrimMediaAssets } from './media-trim.js';
 import { applyCommand, CommandError } from './commands.js';
 
 export interface CommandTransaction {
@@ -53,6 +53,20 @@ export function applyTransaction(
     current = result.project;
     inverses.unshift(result.inverse);
   }
+  // A rate change can be paired with a compensating trim. Validate the final
+  // mapping before recording history, not an intermediate command result.
+  if (
+    trimMediaAssets &&
+    current !== project &&
+    findSavedMediaOverrun(
+      { timeline: project, assets: trimMediaAssets },
+      { timeline: current, assets: trimMediaAssets },
+    )
+  )
+    throw new CommandError(
+      'COMMAND_VALIDATION_SOURCE_BOUNDARY',
+      'The media edit would exceed its known source duration.',
+    );
   return {
     project: current,
     // Keep the inverse and replay commands independent of caller-owned objects

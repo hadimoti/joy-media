@@ -7,7 +7,7 @@ import { emptySpikeProject, withClips } from '@joy-media/test-fixtures';
 import { describe, expect, it } from 'vitest';
 import { applyCommand, type SpikeCommand } from './commands.js';
 import { applyRecordedTransaction, applyTransaction } from './history.js';
-import { clampMediaTrimBoundary } from './media-trim.js';
+import { clampMediaTrimBoundary, findSavedMediaOverrun } from './media-trim.js';
 
 const asset: AssetRecordV1 = {
   id: 'media',
@@ -149,5 +149,145 @@ describe('media trim boundaries', () => {
       expect.objectContaining({ code: 'COMMAND_CONFLICT_LINK_MEMBER_LIFECYCLE' }),
     );
     expect(applyCommand(project, trimEnd(6_000_000), { [asset.id]: asset }).project).toBe(project);
+  });
+});
+
+describe('saved media overruns', () => {
+  const projectWith = (...clips: VideoClip[]) => withClips(emptySpikeProject(), 'track-0', clips);
+  const withDuration = (media: AssetRecordV1, durationUs: number): AssetRecordV1 => ({
+    ...media,
+    descriptor: { ...media.descriptor!, durationUs },
+  });
+  const offender = { compositionId: identity.compositionId, clipId: identity.clipId };
+
+  it.each([
+    ['video', 'forward'],
+    ['video', 'reverse'],
+    ['audio', 'forward'],
+    ['audio', 'reverse'],
+  ] as const)('checks only played samples of a known-duration %s %s hold', (kind, direction) => {
+    const media = {
+      ...asset,
+      kind,
+      descriptor: { ...asset.descriptor!, mimeType: kind === 'audio' ? 'audio/wav' : 'video/mp4' },
+    };
+    const heldSourceUs = 8_000_000;
+    const remapped: VideoClip = {
+      ...clip,
+      timeRemap: {
+        version: 2,
+        direction,
+        keyframes: [
+          { timeUs: 0, sourceTimeUs: heldSourceUs, interpolation: 'hold' },
+          {
+            timeUs: clip.durationUs,
+            sourceTimeUs: direction === 'forward' ? 10_000_000 : 0,
+            interpolation: 'hold',
+          },
+        ],
+      },
+    };
+    const before = { timeline: projectWith(clip), assets: { [asset.id]: media } };
+    const after = { ...before, timeline: projectWith(remapped) };
+    expect(lastSample(remapped, remapped.startUs + remapped.durationUs)).toBe(heldSourceUs);
+    expect(findSavedMediaOverrun(before, after)).toBeUndefined();
+    expect(
+      findSavedMediaOverrun(after, {
+        ...after,
+        assets: { [asset.id]: withDuration(media, heldSourceUs + 1) },
+      }),
+    ).toBeUndefined();
+    expect(
+      findSavedMediaOverrun(after, {
+        ...after,
+        assets: { [asset.id]: withDuration(media, heldSourceUs) },
+      }),
+    ).toEqual(offender);
+  });
+
+  it('rejects a forward hold once extending the clip makes its terminal key playable', () => {
+    const held: VideoClip = {
+      ...clip,
+      timeRemap: {
+        version: 2,
+        direction: 'forward',
+        keyframes: [
+          { timeUs: 0, sourceTimeUs: 8_000_000, interpolation: 'hold' },
+          { timeUs: clip.durationUs, sourceTimeUs: 10_000_000, interpolation: 'hold' },
+        ],
+      },
+    };
+    const before = { timeline: projectWith(held), assets: { [asset.id]: asset } };
+    const extended = { ...held, durationUs: held.durationUs + 2 };
+    expect(lastSample(extended, extended.startUs + extended.durationUs)).toBe(10_000_000);
+    expect(findSavedMediaOverrun(before, { ...before, timeline: projectWith(extended) })).toEqual(
+      offender,
+    );
+  });
+
+  it('checks a replacement clip against the replacement asset duration', () => {
+    const replacement = { ...withDuration(asset, 4_999_999), id: 'replacement' };
+    const before = { timeline: projectWith(clip), assets: { [asset.id]: asset } };
+    const { project: timeline } = applyCommand(before.timeline, {
+      type: 'timeline.setClipAsset',
+      payload: { ...identity, assetId: replacement.id },
+    });
+    expect(
+      findSavedMediaOverrun(before, {
+        timeline,
+        assets: { ...before.assets, [replacement.id]: replacement },
+      }),
+    ).toEqual(offender);
+    expect(
+      findSavedMediaOverrun(before, {
+        timeline,
+        assets: { ...before.assets, [replacement.id]: withDuration(replacement, 5_000_000) },
+      }),
+    ).toBeUndefined();
+  });
+
+  it('rejects a fixed-duration rate change that introduces out-of-range samples', () => {
+    const before = { timeline: projectWith(clip), assets: { [asset.id]: asset } };
+    const { project: fast } = applyCommand(before.timeline, {
+      type: 'timeline.setClipRate',
+      payload: { ...identity, playbackRate: 4, preserveSourceRange: false },
+    });
+    expect(findSavedMediaOverrun(before, { ...before, timeline: fast })).toEqual(offender);
+  });
+
+  it('rejects a direction change that underflows source time and accepts a window-preserving flip', () => {
+    const before = { timeline: projectWith(clip), assets: { [asset.id]: asset } };
+    expect(
+      findSavedMediaOverrun(before, {
+        ...before,
+        timeline: projectWith({ ...clip, reversed: true }),
+      }),
+    ).toEqual(offender);
+    const { project: reversed } = applyCommand(before.timeline, {
+      type: 'timeline.toggleClipReverse',
+      payload: identity,
+    });
+    expect(findSavedMediaOverrun(before, { ...before, timeline: reversed })).toBeUndefined();
+  });
+
+  it('allows reducing an old overrun without recertifying other legacy clips', () => {
+    const legacy = { ...clip, durationUs: 9_000_000 };
+    const other = { ...legacy, id: 'other-legacy-clip', startUs: 15_000_000 };
+    const before = { timeline: projectWith(legacy, other), assets: { [asset.id]: asset } };
+    const corrected = { ...legacy, durationUs: 8_500_000 };
+    const worse = { ...legacy, durationUs: 9_000_001 };
+    expect(
+      findSavedMediaOverrun(before, { ...before, timeline: projectWith(corrected, other) }),
+    ).toBeUndefined();
+    expect(
+      findSavedMediaOverrun(before, { ...before, timeline: projectWith(worse, other) }),
+    ).toEqual(offender);
+    expect(
+      findSavedMediaOverrun(before, {
+        ...before,
+        timeline: projectWith(corrected, other),
+        assets: { [asset.id]: withDuration(asset, 9_999_999) },
+      }),
+    ).toEqual({ compositionId: identity.compositionId, clipId: other.id });
   });
 });

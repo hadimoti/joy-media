@@ -98,6 +98,8 @@ export function findSavedMediaOverrun(
   after: SavedMediaTrimView,
 ): { readonly compositionId: string; readonly clipId: string } | undefined {
   const ranges = (clip: VideoClip, duration: number): readonly [number, number] => {
+    // Both constant-rate and validated remap curves are monotone. A hold can
+    // skip its last key entirely, so sample playback rather than key extrema.
     const first = sourceTimeAtVideoClipTime(clip, clip.startUs);
     const last = sourceTimeAtVideoClipTime(clip, clip.startUs + clip.durationUs - 1);
     return [Math.max(0, -Math.min(first, last)), Math.max(0, Math.max(first, last) - duration + 1)];
@@ -110,22 +112,18 @@ export function findSavedMediaOverrun(
     );
     for (const track of composition.tracks) {
       for (const clip of track.clips) {
-        if (clip.kind !== 'video' || clip.timeRemap !== undefined) continue;
-        const oldDuration = mediaDuration(before.assets[clip.assetId]);
-        const proposedDuration = mediaDuration(after.assets[clip.assetId]);
+        if (clip.kind !== 'video') continue;
+        const oldAsset = before.assets[clip.assetId];
+        const nextAsset = after.assets[clip.assetId];
+        if (nextAsset?.kind === 'image' || nextAsset?.kind === 'other') continue;
+        const oldDuration = mediaDuration(oldAsset);
+        const proposedDuration = mediaDuration(nextAsset);
         const prior = priorClips.get(clip.id);
-        const sameSource = prior?.kind === 'video' && prior.assetId === clip.assetId;
-        const shrink =
-          oldDuration !== undefined &&
-          proposedDuration !== undefined &&
-          proposedDuration < oldDuration;
-        const ordinaryTrim =
-          sameSource &&
-          prior.timeRemap === undefined &&
-          normalizePlaybackRate(prior.playbackRate) === normalizePlaybackRate(clip.playbackRate) &&
-          (prior.reversed === true) === (clip.reversed === true) &&
-          (prior.durationUs !== clip.durationUs || prior.sourceInUs !== clip.sourceInUs);
-        if (!shrink && !ordinaryTrim) continue;
+        if (prior === clip && oldAsset === nextAsset) continue;
+        const sameSource =
+          prior?.kind === 'video' &&
+          prior.assetId === clip.assetId &&
+          oldAsset?.sha256 === nextAsset?.sha256;
 
         // A simultaneous metadata increase cannot authorize additional source
         // samples in the same edit. A decrease has to fit every surviving use.
@@ -139,9 +137,7 @@ export function findSavedMediaOverrun(
         const [low, high] = ranges(clip, duration);
         if (low === 0 && high === 0) continue;
         const [oldLow, oldHigh] =
-          sameSource && prior.timeRemap === undefined && oldDuration !== undefined
-            ? ranges(prior, oldDuration)
-            : [0, 0];
+          sameSource && oldDuration !== undefined ? ranges(prior, oldDuration) : [0, 0];
         if (low > oldLow || high > oldHigh) return { compositionId, clipId: clip.id };
       }
     }
