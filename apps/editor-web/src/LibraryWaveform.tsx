@@ -1,4 +1,5 @@
 import { paintWaveform } from './waveform-canvas-painter.js';
+import { useDevicePixelRatio } from './monitor/MonitorViewport.js';
 import type { AuditionSource } from './library-audio-audition.js';
 import { decodeSourcePeaks } from './timeline-media-cache.js';
 import { useEffect, useRef, useState } from 'react';
@@ -130,6 +131,7 @@ function WitnessedWaveform({
   readonly progress: number;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
+  const pixelRatio = useDevicePixelRatio();
   const key = JSON.stringify([source, expectedHash, original?.key]);
   const reader = useRef(original?.readOriginal);
   useEffect(() => {
@@ -253,7 +255,7 @@ function WitnessedWaveform({
       const rect = node.getBoundingClientRect();
       const width = Math.max(1, rect.width),
         height = Math.max(1, rect.height),
-        dpr = window.devicePixelRatio || 1;
+        dpr = window.devicePixelRatio || pixelRatio;
       const pixelsWide = Math.max(1, Math.round(width * dpr));
       const pixelsHigh = Math.max(1, Math.round(height * dpr));
       if (node.width !== pixelsWide) node.width = pixelsWide;
@@ -287,7 +289,7 @@ function WitnessedWaveform({
       window.removeEventListener('resize', draw);
       observer?.disconnect();
     };
-  }, [key, state, playing, progress]);
+  }, [key, state, playing, progress, pixelRatio]);
   return (
     <canvas
       ref={canvas}

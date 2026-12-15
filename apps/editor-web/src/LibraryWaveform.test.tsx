@@ -416,3 +416,72 @@ it('shares pending work and cached peaks for visible same-source consumers', asy
     vi.unstubAllGlobals();
   }
 });
+
+it('reallocates the canvas on resolution changes without a resize and removes listeners', async () => {
+  const ratio = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio');
+  const media: (EventTarget & {
+    add: ReturnType<typeof vi.spyOn>;
+    remove: ReturnType<typeof vi.spyOn>;
+  })[] = [];
+  const matchMedia = vi.fn(() => {
+    const target = new EventTarget();
+    const add = vi.spyOn(target, 'addEventListener');
+    const remove = vi.spyOn(target, 'removeEventListener');
+    media.push(Object.assign(target, { add, remove }));
+    return target as unknown as MediaQueryList;
+  });
+  vi.stubGlobal('matchMedia', matchMedia);
+  vi.stubGlobal('ResizeObserver', undefined);
+  vi.stubGlobal('IntersectionObserver', undefined);
+  Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 1 });
+  const ctx = { setTransform: vi.fn(), clearRect: vi.fn(), fillText: vi.fn() };
+  const prototype: { getContext(type: '2d'): CanvasRenderingContext2D | null } =
+    HTMLCanvasElement.prototype;
+  vi.spyOn(prototype, 'getContext').mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
+  vi.spyOn(HTMLCanvasElement.prototype, 'getBoundingClientRect').mockReturnValue({
+    width: 120,
+    height: 40,
+    x: 0,
+    y: 0,
+    top: 0,
+    left: 0,
+    right: 120,
+    bottom: 40,
+    toJSON: () => ({}),
+  });
+  api.request.mockReset().mockResolvedValue({ kind: 'missing' });
+  const node = document.createElement('div');
+  document.body.append(node);
+  const root = createRoot(node);
+  let unmounted = false;
+  try {
+    await act(async () => {
+      root.render(<LibraryWaveform libraryWitness="resolution" assetId="a" playing={false} />);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    const canvas = node.querySelector('canvas')!;
+    expect([canvas.width, canvas.height]).toEqual([120, 40]);
+    const current = media.at(-1)!;
+    expect(current).toBeDefined();
+    Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 2 });
+    await act(async () => {
+      current.dispatchEvent(new Event('change'));
+    });
+    expect([canvas.width, canvas.height]).toEqual([240, 80]);
+    expect(ctx.setTransform).toHaveBeenLastCalledWith(2, 0, 0, 2, 0, 0);
+    expect(media.length).toBeGreaterThan(1);
+    await act(async () => root.unmount());
+    unmounted = true;
+    for (const target of media) {
+      const registrations = target.add.mock.calls.filter(([type]) => type === 'change');
+      for (const [, listener] of registrations)
+        expect(target.remove).toHaveBeenCalledWith('change', listener);
+    }
+  } finally {
+    if (!unmounted) await act(async () => root.unmount());
+    node.remove();
+    if (ratio) Object.defineProperty(window, 'devicePixelRatio', ratio);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
