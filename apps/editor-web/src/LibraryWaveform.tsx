@@ -134,11 +134,14 @@ function WitnessedWaveform({
     if (!node) return;
     const [requestSource, hash] = JSON.parse(key) as [WaveformPeakSourceRequest, string | null];
     let alive = true,
+      visible = false,
+      visibilityEpoch = 0,
       release: (() => void) | undefined;
     owners.set(key, (owners.get(key) ?? 0) + 1);
     setState({ key, kind: 'pending' });
     const begin = () => {
-      if (!alive || release) return;
+      if (!alive || !visible || release) return;
+      const epoch = visibilityEpoch;
       const cached = cache.get(key);
       if (cached) {
         const kind = previewKind(cached.value);
@@ -165,34 +168,50 @@ function WitnessedWaveform({
             return kind === 'unavailable' ? { kind } : { kind, preview };
           },
           (outcome) => {
-            if (!alive) return;
+            if (!alive || !visible || epoch !== visibilityEpoch) return;
             if (outcome.kind === 'ready' || outcome.kind === 'silent') {
               keep(key, outcome.preview);
               setState({ key, kind: outcome.kind, preview: outcome.preview });
             } else setState({ key, kind: outcome.kind });
           },
           () => {
-            if (alive) setState({ key, kind: 'unavailable' });
+            if (alive && visible && epoch === visibilityEpoch)
+              setState({ key, kind: 'unavailable' });
           },
         );
       } catch {
-        if (alive) setState({ key, kind: 'unavailable' });
+        if (alive && visible && epoch === visibilityEpoch) setState({ key, kind: 'unavailable' });
       }
     };
     const observer =
       typeof IntersectionObserver === 'undefined'
         ? undefined
         : new IntersectionObserver((entries) => {
-            if (entries.some((entry) => entry.isIntersecting)) begin();
-            else {
+            if (!alive || entries.length === 0) return;
+            // A single observed canvas may cross the viewport twice in one delivery.
+            if (entries.at(-1)!.isIntersecting) {
+              if (!visible) {
+                visible = true;
+                visibilityEpoch++;
+              }
+              begin();
+            } else if (visible) {
+              visible = false;
+              visibilityEpoch++;
               release?.();
               release = undefined;
+              setState({ key, kind: 'pending' });
             }
           });
     if (observer) observer.observe(node);
-    else begin();
+    else {
+      visible = true;
+      begin();
+    }
     return () => {
       alive = false;
+      visible = false;
+      visibilityEpoch++;
       observer?.disconnect();
       release?.();
       releaseOwner(key);

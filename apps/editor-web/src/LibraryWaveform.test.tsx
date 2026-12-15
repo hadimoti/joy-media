@@ -224,3 +224,152 @@ it('scopes project requests by revision and ignores a late prior result', async 
     vi.unstubAllGlobals();
   }
 });
+it('retires offscreen requests, ignores late work and starts fresh on re-entry', async () => {
+  let notify!: (entries: { isIntersecting: boolean }[]) => void;
+  class Observer {
+    constructor(callback: typeof notify) {
+      notify = callback;
+    }
+    observe() {}
+    disconnect() {}
+  }
+  vi.stubGlobal('IntersectionObserver', Observer);
+  const canvas: { getContext(type: '2d'): CanvasRenderingContext2D | null } =
+    HTMLCanvasElement.prototype;
+  vi.spyOn(canvas, 'getContext').mockReturnValue({
+    setTransform: vi.fn(),
+    clearRect: vi.fn(),
+    fillRect: vi.fn(),
+    fillText: vi.fn(),
+    save: vi.fn(),
+    restore: vi.fn(),
+    beginPath: vi.fn(),
+    rect: vi.fn(),
+    clip: vi.fn(),
+  } as unknown as CanvasRenderingContext2D);
+  let oldResolve!: (value: unknown) => void;
+  let oldSignal: AbortSignal | undefined;
+  api.request
+    .mockReset()
+    .mockImplementationOnce((_source, signal) => {
+      oldSignal = signal;
+      return new Promise((r) => (oldResolve = r));
+    })
+    .mockResolvedValueOnce({ kind: 'missing' });
+  api.derive.mockReset();
+  const node = document.createElement('div');
+  document.body.append(node);
+  const root = createRoot(node);
+  try {
+    await act(async () =>
+      root.render(<LibraryWaveform libraryWitness="visibility-one" assetId="a" playing={false} />),
+    );
+    await act(async () => {
+      notify([{ isIntersecting: true }]);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      notify([{ isIntersecting: true }, { isIntersecting: false }]);
+    });
+    expect(oldSignal?.aborted).toBe(true);
+    await act(async () => {
+      notify([{ isIntersecting: true }]);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      oldResolve({
+        kind: 'ready',
+        identity: { sha256: 'aa'.repeat(32) },
+        bytes: new Uint8Array(),
+      });
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(api.request).toHaveBeenCalledTimes(2);
+    expect(api.derive).not.toHaveBeenCalled();
+    expect(node.querySelector('canvas')?.dataset.waveformState).toBe('missing');
+  } finally {
+    await act(async () => root.unmount());
+    node.remove();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+it('shares pending work and cached peaks for visible same-source consumers', async () => {
+  const callbacks: ((entries: { isIntersecting: boolean }[]) => void)[] = [];
+  class Observer {
+    constructor(callback: (entries: { isIntersecting: boolean }[]) => void) {
+      callbacks.push(callback);
+    }
+    observe() {}
+    disconnect() {}
+  }
+  vi.stubGlobal('IntersectionObserver', Observer);
+  const canvas: { getContext(type: '2d'): CanvasRenderingContext2D | null } =
+    HTMLCanvasElement.prototype;
+  vi.spyOn(canvas, 'getContext').mockReturnValue({
+    setTransform: vi.fn(),
+    clearRect: vi.fn(),
+    fillRect: vi.fn(),
+    fillText: vi.fn(),
+    save: vi.fn(),
+    restore: vi.fn(),
+    beginPath: vi.fn(),
+    rect: vi.fn(),
+    clip: vi.fn(),
+  } as unknown as CanvasRenderingContext2D);
+  const hash = 'ab'.repeat(32);
+  let finish!: (value: unknown) => void;
+  api.request.mockReset().mockImplementation(() => new Promise((r) => (finish = r)));
+  api.derive.mockReset().mockReturnValue([[{ min: -1, max: 1 }]]);
+  const node = document.createElement('div');
+  document.body.append(node);
+  const root = createRoot(node);
+  try {
+    await act(async () =>
+      root.render(
+        <>
+          <LibraryWaveform
+            libraryWitness="shared-root"
+            assetId={'joylib-' + hash}
+            playing={false}
+          />
+          <LibraryWaveform
+            libraryWitness="shared-root"
+            assetId={'joylib-' + hash}
+            playing={false}
+          />
+        </>,
+      ),
+    );
+    await act(async () => {
+      callbacks[0]!([{ isIntersecting: true }]);
+      callbacks[1]!([{ isIntersecting: true }]);
+      await Promise.resolve();
+    });
+    expect(api.request).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      finish({
+        kind: 'ready',
+        identity: { sha256: hash },
+        bytes: new Uint8Array(),
+      });
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect([...node.querySelectorAll('canvas')].map((c) => c.dataset.waveformState)).toEqual([
+      'ready',
+      'ready',
+    ]);
+    await act(async () => {
+      callbacks[0]!([{ isIntersecting: false }]);
+      callbacks[0]!([{ isIntersecting: true }]);
+    });
+    expect(api.request).toHaveBeenCalledTimes(1);
+    expect(node.querySelector('canvas')?.dataset.waveformState).toBe('ready');
+  } finally {
+    await act(async () => root.unmount());
+    node.remove();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
