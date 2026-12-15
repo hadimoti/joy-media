@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { IDockviewPanelHeaderProps } from 'dockview';
 import { panelLabel, panelTabIconUrl, panelTabSvgIcon } from './panel-tab-icons.js';
 import { useAgentPanelPresence } from './agent-presence.js';
 import { JoyCodeProcessingIcon } from './JoyCodeProcessingIcon.js';
+import { navigatePanelTabs } from './panel-tab-keyboard.js';
 import type { PanelId } from './workspace.js';
 
 /**
@@ -13,32 +14,6 @@ export const LABELLED_TAB_STRIP_WIDTH = 480;
 export const TAB_LABEL_HYSTERESIS_PX = 24;
 const TAB_HEADER_ACTION_SLOTS =
   '.dv-pre-actions-container, .dv-left-actions-container, .dv-right-actions-container';
-
-function moveTabFocus(event: KeyboardEvent<HTMLButtonElement>): void {
-  const key = event.key;
-  if (key !== 'ArrowLeft' && key !== 'ArrowRight' && key !== 'Home' && key !== 'End') return;
-  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-  const list = event.currentTarget.closest('.dv-tabs-container');
-  if (!list) return;
-  const tabs = Array.from(list.querySelectorAll<HTMLButtonElement>('.panel-tab-activate')).filter(
-    (tab) => tab.getClientRects().length > 0,
-  );
-  const current = tabs.indexOf(event.currentTarget);
-  if (current < 0) return;
-  const rtl = getComputedStyle(list).direction === 'rtl';
-  const step = (key === 'ArrowRight' ? 1 : -1) * (rtl ? -1 : 1);
-  const next =
-    key === 'Home'
-      ? tabs[0]
-      : key === 'End'
-        ? tabs.at(-1)
-        : tabs[(current + step + tabs.length) % tabs.length];
-  if (!next) return;
-  event.preventDefault();
-  event.stopPropagation();
-  next.focus();
-  next.click();
-}
 
 /** Does a tab strip of this width have room for a name on every tab? */
 export function stripHasRoomForLabels(widthPx: number, alreadyLabelled = false): boolean {
@@ -169,7 +144,7 @@ export function PanelTab({ api }: IDockviewPanelHeaderProps) {
         aria-label={label}
         aria-selected={selected}
         tabIndex={selected ? 0 : -1}
-        onKeyDown={moveTabFocus}
+        onKeyDown={navigatePanelTabs}
         onClick={() => {
           if (api.group.activePanel?.id !== api.id || !api.isGroupActive) api.setActive();
         }}

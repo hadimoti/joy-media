@@ -740,6 +740,7 @@ import {
   type ShortcutOverrides,
 } from './custom-shortcuts.js';
 import { panelLabel, panelTabIconUrl } from './panel-tab-icons.js';
+import { focusPanelEntry } from './panel-tab-keyboard.js';
 import { PanelShell } from './PanelShell.js';
 import {
   canUseEditorSpaceTarget,
@@ -11057,7 +11058,12 @@ function EditorWorkspace({
   }, []);
   /** Moves keyboard focus into a dock panel once its tab is showing (Window > Focus <panel>). */
   const focusPanelContent = useCallback(
-    (panelId: string | DestinationRequest, restoreLast = false, guard?: () => boolean) => {
+    (
+      panelId: string | DestinationRequest,
+      restoreLast = false,
+      guard?: () => boolean,
+      dockContent?: () => HTMLElement | null,
+    ) => {
       const routeRequest =
         typeof panelId === 'string'
           ? captureDestinationRequest(panelId, readDestinationContext(), {
@@ -11075,21 +11081,24 @@ function EditorWorkspace({
       // A moment later, so a closing palette or menu has given focus back before this takes it.
       window.setTimeout(() => {
         if (!routeIsCurrent()) return;
+        const content = dockContent?.();
+        if (content === null) return;
         const preferred = shouldRestoreLast
           ? WORKBENCH_CONTENT_ROOTS[dockPanelId]
           : WINDOW_MENU_PANEL_CONTENT[dockPanelId];
         const direct =
           preferred === undefined
             ? undefined
-            : Array.from(document.querySelectorAll<HTMLElement>(preferred)).find(
+            : Array.from((content ?? document).querySelectorAll<HTMLElement>(preferred)).find(
                 (element) =>
                   element.getClientRects().length > 0 &&
                   element.closest('[hidden],[inert]') === null &&
                   element.closest('.workspace') !== null,
               );
-        if (preferred !== undefined && direct === undefined) return;
+        if (preferred !== undefined && direct === undefined && content === undefined) return;
         const root =
           direct ??
+          content ??
           Array.from(document.querySelectorAll<HTMLElement>('[aria-label]')).find(
             (element) =>
               element.getAttribute('aria-label') === label &&
@@ -11155,22 +11164,7 @@ function EditorWorkspace({
             }
           }
         }
-        const candidates = Array.from(
-          root.querySelectorAll<HTMLElement>('button, input, select, textarea, [tabindex="0"]'),
-        );
-        const selectedTab = root.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
-        for (const target of [...(selectedTab === null ? [] : [selectedTab]), ...candidates]) {
-          if (
-            target.matches(':disabled,[aria-disabled="true"]') ||
-            target.getClientRects().length === 0 ||
-            target.closest('[hidden],[inert],[aria-hidden="true"]') !== null
-          )
-            continue;
-          target.focus({ preventScroll: true });
-          if (document.activeElement === target) return;
-        }
-        root.tabIndex = -1;
-        root.focus({ preventScroll: true });
+        focusPanelEntry(root);
       }, 80);
     },
     [readDestinationContext, resolvePanelDestination],
@@ -11234,9 +11228,17 @@ function EditorWorkspace({
       if (api === null) return false;
       const visible = api.groups.flatMap((group) => {
         const panel = group.activePanel;
-        return group.api.getWindow() === window && panel?.api.isVisible ? [panel.id] : [];
+        return group.api.getWindow() === window && panel?.api.isVisible
+          ? [{ element: group.element, id: panel.id }]
+          : [];
       });
-      const next = nextVisibleDockPanel(visible, api.activePanel?.id, reverse);
+      // Tab can reach a group header without activating that group in Dockview.
+      const focusedPanel = visible.find(({ element }) => element.contains(active));
+      const next = nextVisibleDockPanel(
+        visible.map(({ id }) => id),
+        focusedPanel?.id ?? api.activePanel?.id,
+        reverse,
+      );
       if (next === undefined) return false;
       const panel = api.getPanel(next);
       if (panel === undefined || !panel.api.isVisible) return false;
@@ -11259,6 +11261,7 @@ function EditorWorkspace({
             (focusAfterActivation !== null &&
               !focusAfterActivation.isConnected &&
               document.activeElement === document.body)),
+        () => panel.group.element.querySelector<HTMLElement>(':scope > .dv-content-container'),
       );
       return true;
     },

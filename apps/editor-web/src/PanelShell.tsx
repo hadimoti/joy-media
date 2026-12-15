@@ -28,6 +28,7 @@ import {
   useAgentSectionPresence,
 } from './agent-presence.js';
 import type { PanelId } from './workspace.js';
+import { navigatePanelTabs } from './panel-tab-keyboard.js';
 
 export interface PanelTabSpec {
   readonly id: string;
@@ -93,20 +94,16 @@ export interface PanelShellProps {
 
 function PanelSectionTab({
   tab,
-  index: _index,
   selected,
   panelId,
   onSelect,
-  onTabChange,
-  fallbackFirst,
+  tabbable,
 }: {
   readonly tab: PanelTabSpec;
-  readonly index: number;
   readonly selected: boolean;
-  readonly fallbackFirst: boolean;
+  readonly tabbable: boolean;
   readonly panelId: PanelId | undefined;
   readonly onSelect: () => void;
-  readonly onTabChange: ((id: string) => void) | undefined;
 }) {
   const presence = useAgentSectionPresence(panelId ?? 'agent', tab.id);
   const TabIcon = tab.icon;
@@ -122,29 +119,9 @@ function PanelSectionTab({
       aria-selected={selected}
       aria-label={(tab.ariaLabel ?? tab.label) || tab.id}
       disabled={tab.disabled === true}
-      tabIndex={selected || fallbackFirst ? 0 : -1}
+      tabIndex={tabbable ? 0 : -1}
       onClick={onSelect}
-      onKeyDown={(event) => {
-        if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-        const siblings = Array.from(
-          event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>(
-            '[role="tab"]:not(:disabled)',
-          ) ?? [],
-        );
-        if (siblings.length === 0) return;
-        event.preventDefault();
-        const currentIndex = siblings.indexOf(event.currentTarget);
-        const nextIndex =
-          event.key === 'Home'
-            ? 0
-            : event.key === 'End'
-              ? siblings.length - 1
-              : (currentIndex + (event.key === 'ArrowLeft' ? -1 : 1) + siblings.length) %
-                siblings.length;
-        siblings[nextIndex]?.focus();
-        const nextId = siblings[nextIndex]?.dataset.panelTabId;
-        if (nextId !== undefined) onTabChange?.(nextId);
-      }}
+      onKeyDown={navigatePanelTabs}
     >
       {TabIcon !== undefined ? (
         <span className="joy-panel-tab-svg" aria-hidden="true">
@@ -217,18 +194,19 @@ export function PanelShell({
   }, [search]);
 
   const searchFieldId = `${title.toLowerCase().replace(/\s+/g, '-')}-panel-search`;
+  const tabbableTab =
+    tabs?.find((tab) => tab.id === activeTab && !tab.disabled) ??
+    tabs?.find((tab) => !tab.disabled);
   const tabButtons =
     tabs !== undefined && tabs.length > 0
-      ? tabs.map((tab, index) => (
+      ? tabs.map((tab) => (
           <PanelSectionTab
             key={tab.id}
             tab={tab}
-            index={index}
             selected={activeTab === tab.id}
-            fallbackFirst={activeTab === undefined && index === 0}
+            tabbable={tab === tabbableTab}
             panelId={effectivePanelId}
             onSelect={() => onTabChange?.(tab.id)}
-            onTabChange={onTabChange}
           />
         ))
       : null;
