@@ -1,5 +1,5 @@
 import type { JoyAgentRunController } from './joy-agent/run-controller.js';
-import { createContext } from 'react';
+import { createContext, type RefCallback } from 'react';
 import type { CreativeBriefV1, EditorContext } from '@joy-media/agent-tools';
 import type { DroppedImportProgressState } from './DroppedImportProgress.js';
 import type {
@@ -250,9 +250,9 @@ export interface EditorPanelContextValue {
 
 // Only the Monitor needs to render again when its header slot moves.
 export const MonitorHeaderContext = createContext<HTMLSpanElement | null>(null);
-export const MonitorHeaderRefContext = createContext<
-  ((node: HTMLSpanElement | null) => void) | undefined
->(undefined);
+export const MonitorHeaderRefContext = createContext<RefCallback<HTMLSpanElement> | undefined>(
+  undefined,
+);
 export const EditorPanelContext = createContext<EditorPanelContextValue | undefined>(undefined);
 
 /** Prefer the live context value when a dock panel still holds first-render props. */

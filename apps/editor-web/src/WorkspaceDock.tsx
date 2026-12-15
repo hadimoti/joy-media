@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FunctionComponent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FunctionComponent } from 'react';
 import { MonitorHeaderContext, MonitorHeaderRefContext } from './editor-panel-context.js';
 import {
   createDockview,
@@ -15,15 +15,29 @@ import {
   type ReactPortalStore,
 } from 'dockview';
 
-const idleHosts = new Map<string, HTMLDivElement>();
+const idleHosts = new Map<string, HTMLElement>();
 let expireHosts: ReturnType<typeof setTimeout> | undefined;
 
-function takeHost(key: string): HTMLDivElement {
+function takeCachedHost<Tag extends 'div' | 'span'>(
+  key: string,
+  tag: Tag,
+  owner: Document,
+): HTMLElementTagNameMap[Tag] | undefined {
   const cached = idleHosts.get(key);
-  if (cached !== undefined) {
+  if (
+    cached?.ownerDocument === owner &&
+    cached.localName === tag &&
+    !cached.isConnected &&
+    !cached.hasChildNodes()
+  ) {
     idleHosts.delete(key);
-    return cached;
+    return cached as HTMLElementTagNameMap[Tag];
   }
+}
+
+function takeHost(key: string): HTMLDivElement {
+  const cached = takeCachedHost(key, 'div', document);
+  if (cached !== undefined) return cached;
   const host = document.createElement('div');
   host.className = 'dv-react-part';
   host.style.width = '100%';
@@ -31,7 +45,7 @@ function takeHost(key: string): HTMLDivElement {
   return host;
 }
 
-function returnHost(key: string, host: HTMLDivElement): void {
+function returnHost(key: string, host: HTMLElement): void {
   // React first removes the old portal and disposes its project-owned subtree.
   queueMicrotask(() => {
     if (host.isConnected || host.hasChildNodes() || host.ownerDocument !== document) return;
@@ -162,6 +176,22 @@ export function WorkspaceDock({
   const containerRef = useRef<HTMLDivElement>(null);
   const [portals, addPortal] = usePortalsLifecycle();
   const [monitorHeader, setMonitorHeader] = useState<HTMLSpanElement | null>(null);
+  const attachMonitorHeader = useCallback((slot: HTMLSpanElement | null) => {
+    if (slot === null) return;
+    const owner = slot.ownerDocument;
+    const key = 'monitor-header:controls';
+    const host = takeCachedHost(key, 'span', owner) ?? owner.createElement('span');
+    // Keep the existing Dockview header slot as the visible layout and menu anchor.
+    host.style.display = 'flex';
+    host.style.alignItems = 'center';
+    slot.append(host);
+    setMonitorHeader(host);
+    return () => {
+      setMonitorHeader((current) => (current === host ? null : current));
+      host.remove();
+      if (owner === document) returnHost(key, host);
+    };
+  }, []);
   useEffect(() => {
     const container = containerRef.current;
     if (container === null) return;
@@ -200,7 +230,7 @@ export function WorkspaceDock({
   }, [actions, addPortal, onReady, panel, tab]);
   return (
     <div ref={containerRef} style={{ height: '100%', width: '100%' }}>
-      <MonitorHeaderRefContext.Provider value={setMonitorHeader}>
+      <MonitorHeaderRefContext.Provider value={attachMonitorHeader}>
         <MonitorHeaderContext.Provider value={monitorHeader}>
           {portals}
         </MonitorHeaderContext.Provider>

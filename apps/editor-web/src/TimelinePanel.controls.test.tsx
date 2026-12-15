@@ -203,6 +203,25 @@ afterEach(async () => {
 });
 
 describe('TimelinePanel toolbar and track controls', () => {
+  it('retains the trim click handlers across tool changes without selecting the clip', async () => {
+    mounted = await mount({ selectedIds: [] });
+    const body = mounted.container.querySelector<HTMLElement>('[data-clip-id="clip-a"]')!;
+    const handles = [...body.querySelectorAll<HTMLButtonElement>('[data-trim-edge]')];
+    expect(handles).toHaveLength(2);
+    const assignments = handles.map((handle) => vi.spyOn(handle, 'onclick', 'set'));
+    const ripple = mounted.container.querySelector<HTMLButtonElement>(
+      '[aria-label="Ripple edit tool"]',
+    )!;
+    await click(ripple);
+    expect(ripple.getAttribute('aria-pressed')).toBe('true');
+    expect([...body.querySelectorAll('[data-trim-edge]')]).toEqual(handles);
+    for (const assignment of assignments) expect(assignment).not.toHaveBeenCalled();
+    for (const handle of handles) await click(handle);
+    expect(mounted.callbacks.toggleSelection).not.toHaveBeenCalled();
+    await click(body);
+    expect(mounted.callbacks.toggleSelection).toHaveBeenCalledExactlyOnceWith('clip-a');
+  });
+
   it('offers a separate keyboard accessible relink action only for confirmed missing clips', async () => {
     const current = project();
     const clip = current.compositions.root!.tracks[0]!.clips[0]!;

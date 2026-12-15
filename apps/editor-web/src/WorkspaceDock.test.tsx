@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createContext, useContext, useState } from 'react';
+import { act, createContext, StrictMode, useContext, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createPortal } from 'react-dom';
 import { MonitorHeaderContext, MonitorHeaderRefContext } from './editor-panel-context.js';
@@ -8,24 +8,37 @@ import { expect, it, vi } from 'vitest';
 import { WorkspaceDock } from './WorkspaceDock.js';
 
 const project = createContext('');
+const headerDocument = createContext<HTMLElement | null>(null);
 function Panel({ api }: IDockviewPanelProps) {
   const title = useContext(project);
   const header = useContext(MonitorHeaderContext);
   const [clicks, setClicks] = useState(0);
+  const [headerClicks, setHeaderClicks] = useState(0);
   return (
-    <button onClick={() => setClicks((count) => count + 1)}>
-      {title} {api.id} {clicks}
-      {header && api.id === 'editor' && createPortal(<span>{title} controls</span>, header)}
-    </button>
+    <>
+      <button data-panel-count="" onClick={() => setClicks((count) => count + 1)}>
+        {title} {api.id} {clicks}
+      </button>
+      {header &&
+        api.id === 'editor' &&
+        createPortal(
+          <button data-header-count="" onClick={() => setHeaderClicks((count) => count + 1)}>
+            {title} controls {headerClicks}
+          </button>,
+          header,
+        )}
+    </>
   );
 }
 const Tab = () => <span>Tab</span>;
 function Actions() {
   const setHeader = useContext(MonitorHeaderRefContext);
-  return <span data-slot="" ref={setHeader} />;
+  const popout = useContext(headerDocument);
+  const slot = <span data-slot="" ref={setHeader} />;
+  return popout === null ? slot : createPortal(slot, popout);
 }
 
-it('reuses empty hosts while project state and deferred panel lifetimes remain isolated', async () => {
+async function verifyWorkspaceLifecycle(strict: boolean) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal(
     'ResizeObserver',
@@ -45,7 +58,9 @@ it('reuses empty hosts while project state and deferred panel lifetimes remain i
     },
   );
   const element = document.createElement('main');
-  document.body.append(element);
+  const iframe = document.createElement('iframe');
+  document.body.append(element, iframe);
+  const foreign = iframe.contentDocument!.body;
   const root = createRoot(element);
   let dock: DockviewApi | undefined;
   const onReady = ({ api }: DockviewReadyEvent) => {
@@ -64,49 +79,85 @@ it('reuses empty hosts while project state and deferred panel lifetimes remain i
       position: { referencePanel: 'editor', direction: 'within' },
     });
   };
-  const render = (title: string) =>
+  const render = (title: string, headerOutlet: HTMLElement | null = null) =>
     act(async () => {
-      root.render(
+      const workspace = (
         <project.Provider value={title}>
-          <WorkspaceDock panel={Panel} tab={Tab} actions={Actions} onReady={onReady} />
-        </project.Provider>,
+          <headerDocument.Provider value={headerOutlet}>
+            <WorkspaceDock panel={Panel} tab={Tab} actions={Actions} onReady={onReady} />
+          </headerDocument.Provider>
+        </project.Provider>
       );
+      root.render(strict ? <StrictMode>{workspace}</StrictMode> : workspace);
     });
   try {
     await render('First');
     expect(element.querySelector('.workspace')).not.toBeNull();
     expect(element.textContent).toContain('First editor 0');
-    const firstHeader = element.querySelector('[data-slot]');
-    expect(firstHeader?.textContent).toBe('First controls');
+    const firstControl = element.querySelector<HTMLButtonElement>('[data-header-count]')!;
+    const firstHeader = firstControl.parentElement!;
+    expect(firstHeader.textContent).toBe('First controls 0');
+    firstControl.focus();
+    await act(async () => firstControl.click());
+    expect(firstHeader.textContent).toBe('First controls 1');
     expect(element.textContent).not.toContain('First flow');
     expect(element.textContent).not.toContain('First inspector');
     await act(async () => dock?.getPanel('flow')?.api.setActive());
-    const firstButton = element.querySelector('button')!;
+    const firstButton = element.querySelector<HTMLButtonElement>('[data-panel-count]')!;
     expect(firstButton.textContent).toBe('First flow 0');
     await act(async () => firstButton.click());
     expect(firstButton.textContent).toBe('First flow 1');
     const previous = [...element.querySelectorAll('.dv-react-part')];
     await act(async () => root.render(null));
     expect(previous.every((host) => !host.hasChildNodes() && !host.isConnected)).toBe(true);
+    expect(firstHeader.isConnected).toBe(false);
+    expect(firstHeader.textContent).toBe('');
+    expect(document.activeElement).not.toBe(firstControl);
+    const reusedHostAdds = vi.spyOn(firstHeader, 'addEventListener');
+
+    await render('Popout', foreign);
+    const popoutControl = foreign.querySelector<HTMLButtonElement>('[data-header-count]')!;
+    const popoutHeader = popoutControl.parentElement!;
+    expect(popoutHeader).not.toBe(firstHeader);
+    expect(popoutHeader.ownerDocument).toBe(iframe.contentDocument);
+    expect(popoutHeader.textContent).toBe('Popout controls 0');
+    await act(async () => popoutControl.click());
+    expect(popoutHeader.textContent).toBe('Popout controls 1');
+    await act(async () => root.render(null));
+    expect(popoutHeader.isConnected).toBe(false);
+    expect(popoutHeader.textContent).toBe('');
 
     await render('Second');
-    expect(firstHeader?.isConnected).toBe(false);
-    expect(firstHeader?.textContent).toBe('');
-    expect(element.querySelector('[data-slot]')?.textContent).toBe('Second controls');
+    const secondControl = element.querySelector<HTMLButtonElement>('[data-header-count]')!;
+    expect(secondControl.parentElement).not.toBe(popoutHeader);
+    if (!strict) {
+      expect(secondControl.parentElement).toBe(firstHeader);
+      expect(reusedHostAdds).not.toHaveBeenCalled();
+    }
+    expect(secondControl.textContent).toBe('Second controls 0');
+    expect(document.activeElement).not.toBe(secondControl);
+    await act(async () => secondControl.click());
+    expect(secondControl.textContent).toBe('Second controls 1');
     expect(element.textContent).toContain('Second editor 0');
     const current = [...element.querySelectorAll('.dv-react-part')];
-    expect(current.some((host) => previous.includes(host))).toBe(true);
+    if (!strict) expect(current.some((host) => previous.includes(host))).toBe(true);
     await act(async () => dock?.getPanel('flow')?.api.setActive());
-    const secondButton = element.querySelector('button')!;
+    const secondButton = element.querySelector<HTMLButtonElement>('[data-panel-count]')!;
     expect(secondButton.textContent).toBe('Second flow 0');
     await act(async () => secondButton.click());
     expect(secondButton.textContent).toBe('Second flow 1');
     await act(async () => dock?.getPanel('inspector')?.api.setActive());
-    expect(element.querySelector('button')?.textContent).toBe('Second inspector 0');
+    expect(element.querySelector('[data-panel-count]')?.textContent).toBe('Second inspector 0');
     expect(element.textContent).not.toContain('First');
   } finally {
     await act(async () => root.unmount());
     element.remove();
+    iframe.remove();
     vi.unstubAllGlobals();
   }
-});
+}
+
+it.each([false, true])(
+  'isolates recycled portal hosts and deferred panels (StrictMode %s)',
+  verifyWorkspaceLifecycle,
+);

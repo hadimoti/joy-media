@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type MouseEvent,
   type PointerEvent,
 } from 'react';
 import './designer-ui-polish.css';
@@ -388,6 +389,10 @@ function TimelineGapIndicator({
       <span aria-hidden="true">Gap</span>
     </span>
   );
+}
+
+function stopTrimClick(event: MouseEvent<HTMLButtonElement>): void {
+  event.stopPropagation();
 }
 
 function TimelineClip({
@@ -925,7 +930,7 @@ function TimelineClip({
                 mode: trimGestureMode(event, editTool),
               };
             }}
-            onClick={(event) => event.stopPropagation()}
+            onClick={stopTrimClick}
             onKeyDown={(event) => {
               if (event.altKey) {
                 if (
@@ -970,7 +975,7 @@ function TimelineClip({
                 mode: trimGestureMode(event, editTool),
               };
             }}
-            onClick={(event) => event.stopPropagation()}
+            onClick={stopTrimClick}
             onKeyDown={(event) => {
               if (event.altKey) {
                 if (
