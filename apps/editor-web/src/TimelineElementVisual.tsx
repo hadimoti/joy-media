@@ -9,7 +9,6 @@ import {
 } from 'react';
 import type { WaveformBucket } from '@joy-media/audio-core';
 import type { VideoClip } from '@joy-media/project-schema';
-import { decodeTimelineFineWaveform } from './timeline-fine-waveform.js';
 import { WaveformPendingScheduler } from './waveform-pending-scheduler.js';
 import {
   AudioIcon,
@@ -268,6 +267,8 @@ function Waveform({
           const blob = await loadTimelineAssetBlob(cacheScope, clip.assetId, loadAssetBlob, signal);
           if (!blob || signal.aborted || cacheScope.assetKey(clip.assetId) !== assetKey)
             return undefined;
+          const { decodeTimelineFineWaveform } = await import('./timeline-fine-waveform.js');
+          if (signal.aborted || cacheScope.assetKey(clip.assetId) !== assetKey) return undefined;
           return decodeTimelineFineWaveform(blob, clip, interval, count, signal);
         },
         (result) => {
