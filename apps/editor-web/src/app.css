@@ -6888,6 +6888,7 @@ label {
 /* ─── Motion Studio Overlay ─── */
 
 .motion-studio-overlay {
+  -webkit-app-region: no-drag;
   position: fixed;
   inset: 0;
   z-index: 1000;

@@ -606,21 +606,24 @@ function installFolderProjectDesktopBridge(
 
 function createProductionPlacementSetup(options?: {
   readonly timeline?: SpikeProject;
+  readonly projectId?: string;
   readonly folderBound?: boolean;
   readonly originalAssetCache?: Promise<OpfsOriginalAssetCache>;
   readonly hostOverrides?: Partial<LibraryFolderPlacementHost>;
 }) {
+  const projectId = options?.projectId ?? 'project-folder-1';
   const timeline =
     options?.timeline ?? emptySpikeProject({ trackCount: 1, durationUs: 60 * SECOND_US });
   const session = new EditorSession(storage, timeline, {
     ...INITIAL_EDITOR_PROJECT,
+    ...(options?.projectId === undefined ? {} : { id: projectId }),
     assets: {},
     visualObjects: {},
   });
   const audioStateRef: { current: AudioState } = {
     current: audioStateFromProject(session.visualProject),
   };
-  const operationLedger = new ProjectOperationLedger(storage, 'project-folder-1');
+  const operationLedger = new ProjectOperationLedger(storage, projectId);
   const persistFolderPublication = createFolderPublicationPersister({
     operationLedger,
     getRevision: () => session.historyCursorSequence,
@@ -682,9 +685,9 @@ function createProductionPlacementSetup(options?: {
     getDesktopBridge: () => (window as unknown as { joyDesktop?: unknown }).joyDesktop,
     isOwnerCurrent: () => true,
     isFolderBound: () => folderBound,
-    getProjectId: () => 'project-folder-1',
+    getProjectId: () => projectId,
     getControlPlaneProject: () => ({
-      controlPlaneProjectId: 'project-folder-1',
+      controlPlaneProjectId: projectId,
       title: 'Folder Project',
     }),
     getClient: () => controlPlaneClient,
@@ -742,7 +745,7 @@ function createProductionPlacementSetup(options?: {
         kind: 'resolved',
         asset: {
           id: existing.id,
-          projectId: 'project-folder-1',
+          projectId,
           kind: existing.kind,
           displayName: existing.displayName,
           sha256: existing.sha256 ?? '',
@@ -773,7 +776,7 @@ function createProductionPlacementSetup(options?: {
         });
         return { kind: 'aborted' };
       }
-      const disposition = await inspectFolderMediaImport('project-folder-1').catch(() => ({
+      const disposition = await inspectFolderMediaImport(projectId).catch(() => ({
         kind: 'unavailable' as const,
       }));
       if (!fence.isCurrent()) return { kind: 'aborted' };
@@ -802,6 +805,7 @@ function createProductionPlacementSetup(options?: {
   };
 
   return {
+    projectId,
     session,
     audioStateRef,
     operationLedger,
@@ -2978,10 +2982,19 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
     'mask-identity',
     'mask-generation',
     'replacement-generation',
+    'project-switch',
+    'resolved-replacement-generation',
   ] as const)(
     'refuses delayed Alt+Replace when target %s changes at the same range',
     async (change) => {
-      let releaseImport!: () => void;
+      const projectSwitch = change === 'project-switch';
+      const resolvedGeneration = change === 'resolved-replacement-generation';
+      let ownerIsCurrent = true;
+      let releaseImport: (() => void) | undefined;
+      let releaseAttachment: (() => void) | undefined;
+      let resolvedId: string | undefined;
+      let pointerDrop: Promise<LibraryPlacementResolution> | undefined;
+      const rollbackAttachment = vi.fn();
       installFolderProjectDesktopBridge({
         primaryAssets:
           change === 'shorter'
@@ -2993,10 +3006,14 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
                 },
               ]
             : [PRIMARY_BADGE, PRIMARY_POSTER],
-        beforeFinalizeImport: () =>
-          new Promise<void>((resolve) => {
-            releaseImport = resolve;
-          }),
+        ...(resolvedGeneration
+          ? {}
+          : {
+              beforeFinalizeImport: () =>
+                new Promise<void>((resolve) => {
+                  releaseImport = resolve;
+                }),
+            }),
       });
 
       const base = emptySpikeProject({ trackCount: 1, durationUs: 30 * SECOND_US });
@@ -3022,7 +3039,10 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
         },
       };
 
-      const setup = createProductionPlacementSetup({ timeline: initialTimeline });
+      const setup = createProductionPlacementSetup({
+        timeline: initialTimeline,
+        ...(projectSwitch ? { hostOverrides: { isOwnerCurrent: () => ownerIsCurrent } } : {}),
+      });
       if (change === 'shorter')
         setup.session.replaceVisualProject({
           ...setup.session.visualProject,
@@ -3038,7 +3058,8 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
       const generationCase =
         change === 'mask-identity' ||
         change === 'mask-generation' ||
-        change === 'replacement-generation';
+        change === 'replacement-generation' ||
+        resolvedGeneration;
       if (change === 'mask-identity' || change === 'mask-generation') {
         setup.session.replaceVisualProject({
           ...setup.session.visualProject,
@@ -3068,7 +3089,8 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
       }
       const scope = setup.session.timelineMediaCacheScope;
       const generationId = change === 'replacement-generation' ? PRIMARY_BADGE.id : 'mask';
-      const initialGenerationKey = generationCase ? scope.assetKey(generationId) : undefined;
+      const initialGenerationKey =
+        generationCase && !resolvedGeneration ? scope.assetKey(generationId) : undefined;
       const placement = vi.spyOn(setup, 'dispatchMediaPlacement');
       const showToast = vi.fn();
       const noop = vi.fn();
@@ -3077,15 +3099,19 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
       document.body.append(container);
       root = createRoot(container);
 
-      const renderWithTimeline = (project: SpikeProject, selectedIds: readonly string[] = []) =>
+      const renderWithTimeline = (
+        project: SpikeProject,
+        selectedIds: readonly string[] = [],
+        active = setup,
+      ) =>
         root?.render(
           <div>
             <AssetLibraryPanel
-              projectId="project-folder-1"
+              projectId={active.projectId}
               storage={storage}
               folderProjectBound={true}
               onResolveLibraryAssetForPlacement={(source, commitInQueue, surfaceGuard) =>
-                setup.controller.resolve(source, {
+                active.controller.resolve(source, {
                   toastOnError: false,
                   ...(commitInQueue === undefined ? {} : { commitInQueue }),
                   ...(surfaceGuard === undefined ? {} : { surfaceGuard }),
@@ -3095,12 +3121,14 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
             />
             <EditorPanelContext.Provider
               value={
-                generationCase ? makeMinimalMonitorContext(setup.session, showToast) : undefined
+                generationCase || projectSwitch
+                  ? makeMinimalMonitorContext(active.session, showToast)
+                  : undefined
               }
             >
               <TimelinePanel
                 project={project}
-                visualProject={setup.session.visualProject}
+                visualProject={active.session.visualProject}
                 playheadUs={0}
                 playing={false}
                 selectedIds={selectedIds}
@@ -3115,14 +3143,40 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
                 onDispatch={noop}
                 showToast={showToast}
                 folderProjectBound={true}
-                onResolveLibraryAssetForPlacement={(source, surfaceGuard) =>
-                  setup.controller.resolve(source, {
+                onResolveLibraryAssetForPlacement={(source, surfaceGuard, commitInQueue) => {
+                  pointerDrop = active.controller.resolve(source, {
                     toastOnError: true,
                     ...(surfaceGuard === undefined ? {} : { surfaceGuard }),
-                  })
-                }
+                    ...(commitInQueue !== undefined && (projectSwitch || resolvedGeneration)
+                      ? {
+                          commitInQueue: async (resolution) => {
+                            if (!resolvedGeneration || resolution.kind !== 'resolved') {
+                              await commitInQueue(resolution);
+                              return;
+                            }
+                            resolvedId = resolution.asset.id;
+                            await commitInQueue({
+                              ...resolution,
+                              prepareAttachment: async () => {
+                                // Keep the real folder resolution and pause only the pre-attachment await.
+                                await resolution.prepareAttachment?.();
+                                await new Promise<void>((resolve) => {
+                                  releaseAttachment = resolve;
+                                });
+                              },
+                              rollbackAttachment: async () => {
+                                rollbackAttachment();
+                                await resolution.rollbackAttachment?.();
+                              },
+                            });
+                          },
+                        }
+                      : {}),
+                  });
+                  return pointerDrop;
+                }}
                 onMediaPlacement={(placements, transaction) =>
-                  setup.dispatchMediaPlacement(placements, transaction)
+                  active.dispatchMediaPlacement(placements, transaction)
                 }
               />
             </EditorPanelContext.Provider>
@@ -3175,7 +3229,38 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
         await flushAsync();
       });
 
-      expect(releaseImport).toBeTypeOf('function');
+      if (resolvedGeneration) {
+        expect(releaseAttachment).toBeTypeOf('function');
+        expect(resolvedId).toBe(`folder-import-${'0'.repeat(31)}1`);
+        expect(resolvedId).not.toBe(PRIMARY_BADGE.id);
+      } else {
+        expect(releaseImport).toBeTypeOf('function');
+      }
+      const next = projectSwitch
+        ? createProductionPlacementSetup({
+            timeline: { ...initialTimeline, id: 'second-project-timeline' },
+            projectId: 'project-folder-2',
+          })
+        : undefined;
+      const nextPlacement =
+        next === undefined ? undefined : vi.spyOn(next, 'dispatchMediaPlacement');
+      if (next !== undefined) {
+        next.session.dispatchTimeline({
+          label: 'New project track edit',
+          commands: [
+            {
+              type: 'timeline.renameTrack',
+              payload: {
+                compositionId: base.rootCompositionId,
+                trackId,
+                newName: 'New project edit',
+              },
+            },
+          ],
+        });
+        ownerIsCurrent = false;
+        setup.bumpEpoch();
+      }
       const timeRemap = {
         version: 2 as const,
         direction: 'forward' as const,
@@ -3221,7 +3306,15 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
       } else if (change === 'mask-generation' || change === 'replacement-generation') {
         scope.invalidateAsset(generationId);
       }
-      if (generationCase) expect(scope.assetKey(generationId)).not.toBe(initialGenerationKey);
+      if (generationCase && !resolvedGeneration)
+        expect(scope.assetKey(generationId)).not.toBe(initialGenerationKey);
+      if (resolvedGeneration) {
+        const catalogGeneration = scope.assetKey(PRIMARY_BADGE.id);
+        const projectGeneration = scope.assetKey(resolvedId!);
+        scope.invalidateAsset(resolvedId!);
+        expect(scope.assetKey(resolvedId!)).not.toBe(projectGeneration);
+        expect(scope.assetKey(PRIMARY_BADGE.id)).toBe(catalogGeneration);
+      }
       const editedTimeline: SpikeProject =
         change === 'sourceIn'
           ? {
@@ -3247,8 +3340,9 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
           : setup.session.timelineProject;
       await act(async () => {
         renderWithTimeline(
-          editedTimeline,
+          next?.session.timelineProject ?? editedTimeline,
           change === 'selection' || change === 'selection-away-and-back' ? ['target-clip'] : [],
+          next,
         );
         await flushAsync();
       });
@@ -3262,11 +3356,36 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
       const beforeVisual = setup.session.visualProject;
       const beforeRevision = setup.session.projectRevisionId;
       const beforeHistory = setup.session.historyEntries;
+      const nextTimeline = next?.session.timelineProject;
+      const nextVisual = next?.session.visualProject;
+      const nextRevision = next?.session.projectRevisionId;
+      const nextHistory = next?.session.historyEntries;
       await act(async () => {
-        releaseImport();
+        if (resolvedGeneration) releaseAttachment?.();
+        else releaseImport?.();
+        if (projectSwitch || resolvedGeneration) await pointerDrop;
         await flushAsync();
       });
-      if (change === 'shorter') {
+      if (projectSwitch || resolvedGeneration) {
+        expect(placement).not.toHaveBeenCalled();
+        expect(setup.session.timelineProject).toStrictEqual(beforeTimeline);
+        expect(setup.session.visualProject).toStrictEqual(beforeVisual);
+        expect(setup.session.projectRevisionId).toBe(beforeRevision);
+        expect(setup.session.historyEntries).toStrictEqual(beforeHistory);
+        expect(setup.publications.every(({ attached }) => !attached)).toBe(true);
+        if (next !== undefined) {
+          expect(nextPlacement).not.toHaveBeenCalled();
+          expect(next.session.timelineProject).toStrictEqual(nextTimeline);
+          expect(next.session.visualProject).toStrictEqual(nextVisual);
+          expect(next.session.projectRevisionId).toBe(nextRevision);
+          expect(next.session.historyEntries).toStrictEqual(nextHistory);
+          expect(
+            next.session.timelineProject.compositions[base.rootCompositionId]!.tracks[0]!.name,
+          ).toBe('New project edit');
+        } else {
+          expect(rollbackAttachment).toHaveBeenCalled();
+        }
+      } else if (change === 'shorter') {
         expect(placement).toHaveBeenCalledOnce();
         expect(placement.mock.results[0]).toMatchObject({
           type: 'throw',
@@ -3302,8 +3421,13 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
       const ledger = setup.operationLedger.get(
         `folder-publication:confirmed:folder-import-${'0'.repeat(31)}1`,
       );
-      expect(ledger?.status).toBe('review');
-      expect(JSON.parse(ledger!.resultRef!)).toMatchObject({ attachment: 'not-attached' });
+      if (projectSwitch && ledger === undefined) {
+        // A fenced import may cancel before publication becomes visible to the old owner.
+        expect(setup.publications).toHaveLength(0);
+      } else {
+        expect(ledger?.status).toBe('review');
+        expect(JSON.parse(ledger!.resultRef!)).toMatchObject({ attachment: 'not-attached' });
+      }
     },
   );
 

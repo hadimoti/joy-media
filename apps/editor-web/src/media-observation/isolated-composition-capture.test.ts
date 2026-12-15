@@ -2106,6 +2106,126 @@ describe('isolated composition capture', () => {
     }
   });
 
+  describe('masked video display geometry', () => {
+    const original = { width: 480, height: 270 };
+    const generated = { width: 1280, height: 720 };
+    const timeUs = 2_000_000;
+    const clip = makeVideoClip('qa-right', timeUs, 1_000_000, {
+      assetId: 'qa-original',
+      sourceInUs: 2_499_999,
+      reversed: true,
+    });
+    const child = {
+      ...withClips(emptySpikeProject({ durationUs: 3_000_000 }), 'track-0', [clip]).compositions
+        .root!,
+      id: 'qa-child',
+      width: 1920,
+      height: 1080,
+    };
+    const root = withClips(emptySpikeProject({ durationUs: 3_000_000 }), 'track-0', [
+      makeCompositionClip('full', 0, child.durationUs, child.id),
+    ]);
+    const timeline = { ...root, compositions: { ...root.compositions, [child.id]: child } };
+
+    const frame = ({
+      masked,
+      proxy = false,
+      bitmap,
+      originalSize = original,
+      maskSize = bitmap,
+    }: {
+      masked: boolean;
+      proxy?: boolean;
+      bitmap: typeof original;
+      originalSize?: Partial<typeof original>;
+      maskSize?: Partial<typeof original>;
+    }) => {
+      const project: JoyProjectV1 = {
+        ...visualProject({
+          'media-controller-qa-right': {
+            id: 'media-controller-qa-right',
+            kind: 'null',
+            assetId: clip.assetId,
+            transform: transform({ scaleX: 4, scaleY: 4 }),
+          },
+        }),
+        assets: {
+          [clip.assetId]: {
+            id: clip.assetId,
+            kind: 'video',
+            displayName: 'Original',
+            descriptor: { mimeType: 'video/mp4', durationUs: 12_000_000, ...originalSize },
+          },
+          'qa-short-mask': {
+            id: 'qa-short-mask',
+            kind: 'video',
+            displayName: 'Generated mask',
+            descriptor: { mimeType: 'video/mp4', durationUs: 3_000_000, ...maskSize },
+          },
+        },
+        pluginData: {
+          'joy.clipObjects': { [clip.id]: 'media-controller-qa-right' },
+          ...(masked ? { 'joy.videoMaskSource': { [clip.id]: 'qa-short-mask' } } : {}),
+        },
+      };
+      return videoFrameNodeFromDecoded(
+        videoClipSpecAt(project, timeline, clip, timeUs, 1080, proxy),
+        {
+          assetId: masked ? 'qa-short-mask' : clip.assetId,
+          sourceTimeUs: clip.sourceInUs,
+          token: 'fixture-frame',
+          bitmap: { ...bitmap, data: new Uint8ClampedArray(bitmap.width * bitmap.height * 4) },
+        },
+      );
+    };
+    const bounds = (node: ReturnType<typeof frame>) =>
+      nodeBoundsFromBox(node.id, node.transform, {
+        x: 0,
+        y: 0,
+        width: node.width,
+        height: node.height,
+      });
+
+    it.each([
+      { label: 'higher-resolution mask', masked: true, bitmap: generated, expected: original },
+      {
+        label: 'smaller proxy',
+        masked: false,
+        proxy: true,
+        bitmap: { width: 240, height: 135 },
+        expected: original,
+      },
+      { label: 'unsubstituted decode', masked: false, bitmap: generated, expected: generated },
+      { label: 'same-resolution mask', masked: true, bitmap: original, expected: original },
+      {
+        label: 'mask with no dimensions in metadata',
+        masked: true,
+        bitmap: generated,
+        maskSize: {},
+        expected: original,
+      },
+      {
+        label: 'original with no dimensions in metadata',
+        masked: true,
+        bitmap: generated,
+        originalSize: {},
+        expected: generated,
+      },
+      { label: 'unmasked original', masked: false, bitmap: original, expected: original },
+    ])('preserves the correct authored display space for $label', ({ expected, ...fixture }) => {
+      const node = frame(fixture);
+      expect(node.transform).toMatchObject({ translateX: 0, translateY: 0, scaleX: 4, scaleY: 4 });
+      expect(node).toMatchObject(expected);
+      expect(bounds(node)).toMatchObject({
+        width: expected.width * 4,
+        height: expected.height * 4,
+      });
+      if (expected === original && fixture.masked) {
+        expect(bounds(node)).toEqual(bounds(frame({ masked: false, bitmap: original })));
+      }
+    });
+  });
+
   it('copies video transform, grade, and effects from the export clip-spec glue', () => {
     const clip: VideoClip = {
       id: 'video-clip',

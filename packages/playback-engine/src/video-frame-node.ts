@@ -38,6 +38,8 @@ export interface VideoClipSpec {
   readonly opacity: number;
   /** Draw order. Higher values render later. */
   readonly zIndex: number;
+  /** Original source pixels used by the transform when the decoded file is a derivative. */
+  readonly displaySize?: { readonly width: number; readonly height: number };
   /** Optional grade resolved for this timeline clip before compositing. */
   readonly colorGrade?: ColorGradeIR;
   /** Evaluated effects applied to the decoded frame before compositing. */
@@ -68,8 +70,7 @@ export function videoFrameNodeFromDecoded(
     height: 0,
   },
 ): VideoFrameNode {
-  const width = decoded.bitmap?.width ?? intrinsic.width;
-  const height = decoded.bitmap?.height ?? intrinsic.height;
+  const { width, height } = clip.displaySize ?? decoded.bitmap ?? intrinsic;
   return {
     kind: 'video-frame',
     id: clip.id,

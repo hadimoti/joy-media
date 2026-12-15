@@ -47,14 +47,8 @@ import {
   type ImageDataLike,
   type MediaClock,
   type VideoFramePresentationMetadata,
-  type VideoClipSpec,
 } from '@joy-media/playback-engine';
-import type {
-  ColorGradeIR,
-  EffectInstanceIR,
-  Transform2D,
-  VideoFrameNode,
-} from '@joy-media/render-ir';
+import type { VideoFrameNode } from '@joy-media/render-ir';
 import { toggleSelection } from '@joy-media/timeline-engine';
 import { buildDuplicateSelectionTransaction } from './timeline-clip-interaction.js';
 import { inspectorClipTitle } from './inspector-title.js';
@@ -117,12 +111,7 @@ import {
   evaluateAudioClipAtTime,
   evaluateProjectAudioAtTime,
 } from '@joy-media/evaluator';
-import {
-  buildRenderFrameIR,
-  evaluateEffectInstances,
-  transformToRenderTransform,
-  type ResolvedObject,
-} from '@joy-media/visual-object-renderer';
+import { buildRenderFrameIR, type ResolvedObject } from '@joy-media/visual-object-renderer';
 import { registerBuiltins, effectRegistry } from '@joy-media/visual-effects';
 import {
   createAnimatedImageFrameSource,
@@ -517,7 +506,6 @@ import {
   readClipMediaKindMap,
   readImageMatteMap,
   resolveObjectIdForSelection,
-  resolveVideoClipObjectId,
   writeImageMatte,
 } from './sticker-bindings.js';
 import {
@@ -855,7 +843,7 @@ import './app.css';
 import 'dockview/dist/styles/dockview.css';
 import { JOY_COLORS } from './theme.js';
 import { JOY_MEDIA_NAME } from './product-identity.js';
-import { effectInstancesForTimelineClip } from './adjustment-render.js';
+import { videoClipSpecAt } from './video-clip-spec.js';
 import {
   buildTreatmentLayerInsertion,
   type TreatmentLayerEffectSeed,
@@ -907,7 +895,6 @@ import {
 import {
   activeTransitionAt,
   applyClipGradesToTransitionBitmaps,
-  colorGradeForClipAtTime,
   findVideoClipById,
   renderFrameOptions,
   transitionClipTimes,
@@ -1024,67 +1011,6 @@ function activeVideoClipAt(
 
 function playbackAssetId(project: JoyProjectV1, clip: VideoClip): string {
   return readVideoMaskSourceMap(project)[clip.id] ?? clip.assetId;
-}
-
-/** Resolve the currently playing timeline clip from the live media URL. */
-function videoClipSpec(
-  clip: VideoClip,
-  transform: Transform2D = {
-    translateX: 0,
-    translateY: 0,
-    scaleX: 1,
-    scaleY: 1,
-  },
-  opacity = 1,
-  colorGrade?: ColorGradeIR,
-  effects?: readonly EffectInstanceIR[],
-): VideoClipSpec {
-  return {
-    // IR / bitmap map key — must match TransitionV1 left/right clip ids.
-    id: clip.id,
-    originalToken: clip.assetId,
-    startUs: clip.startUs,
-    durationUs: clip.durationUs,
-    sourceInUs: clip.sourceInUs,
-    transform,
-    opacity,
-    zIndex: 0,
-    ...(colorGrade === undefined ? {} : { colorGrade }),
-    ...(effects === undefined ? {} : { effects }),
-  };
-}
-
-function videoClipSpecAt(
-  project: JoyProjectV1,
-  timeline: SpikeProject,
-  clip: VideoClip,
-  timeUs: number,
-  height: number,
-): VideoClipSpec {
-  const colorGrade = colorGradeForClipAtTime(project, clip, timeUs);
-  const objectId = resolveVideoClipObjectId(project, timeline, clip.id);
-  const object = objectId === undefined ? undefined : project.visualObjects[objectId];
-  const effectInstances = effectInstancesForTimelineClip(project, timeline, clip.id, timeUs);
-  const effects = evaluateEffectInstances(effectInstances, timeUs, project.propertyAnimations);
-  if (object === undefined) return videoClipSpec(clip, undefined, 1, colorGrade, effects);
-  const composition = project.compositions[project.rootCompositionId];
-  const evaluated = evaluateCameraExpressionTransform(
-    object.id,
-    composition?.activeCameraId,
-    project.visualObjects,
-    timeUs,
-    height,
-    project.propertyAnimations,
-  ).transform;
-  // The same conversion as every other element (T-M05a): a saved rotation is
-  // drawn in the Monitor and the export; rotation 0 adds nothing.
-  return videoClipSpec(
-    clip,
-    transformToRenderTransform(evaluated),
-    evaluated.opacity,
-    colorGrade,
-    effects,
-  );
 }
 
 /** Composition playhead → source media time, honoring clip.playbackRate (0 = freeze). */
@@ -5879,6 +5805,7 @@ function EditorWorkspace({
                 clip,
                 playheadUs,
                 visualComposition?.height ?? 1920,
+                video.dataset.previewMediaKind === 'proxy',
               ),
               frame,
               {
@@ -6136,6 +6063,7 @@ function EditorWorkspace({
               clip,
               compositionTimeUs,
               visualComposition?.height ?? 1920,
+              video.dataset.previewMediaKind === 'proxy',
             ),
             frame,
             { width: video.videoWidth, height: video.videoHeight },
@@ -6228,6 +6156,7 @@ function EditorWorkspace({
         clip,
         compositionTimeUs,
         visualComposition?.height ?? 1920,
+        video.dataset.previewMediaKind === 'proxy',
       );
       const node = videoFrameNodeFromDecoded(clipSpec, frame, {
         width: video.videoWidth,

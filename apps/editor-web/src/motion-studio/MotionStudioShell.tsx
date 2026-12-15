@@ -18,6 +18,7 @@ import { MotionStudioTimeline } from './MotionStudioTimeline.js';
 import { useSceneEditor } from './state/useSceneEditor.js';
 import type { MotionLayer, MotionLayerId } from '@joy-media/motion-core';
 import { createBlankScene } from '@joy-media/motion-core';
+import { motionHistoryKeyDown } from './motion-history-shortcut.js';
 import {
   createTextLayer,
   createRectangleLayer,
@@ -274,6 +275,12 @@ export function MotionStudioShell({ sceneId, storage, onClose }: MotionStudioShe
     },
     [commitTransaction],
   );
+
+  useEffect(() => {
+    const handleHistory = (event: KeyboardEvent) => motionHistoryKeyDown(event, undo, redo);
+    window.addEventListener('keydown', handleHistory, true);
+    return () => window.removeEventListener('keydown', handleHistory, true);
+  }, [undo, redo]);
 
   const handleKeyDown = useCallback(
     (event: KeyboardEvent) => {

@@ -30,7 +30,7 @@ const root = resolve(import.meta.dirname, '../../..');
 const [stagePath, outputPath, ...flags] = process.argv.slice(2);
 if (!stagePath || !outputPath)
   throw Error(
-    'Usage: measure-native-performance.mjs <disposable stage> <new output directory> [--visible-focused] [--mcp-after] [--park-reopens] [--mixed-playback] [--profile] [--short] [--require-worker] [--diagnostic-listeners [--diagnostic-listener-brackets]] [--diagnostic-detached-roots]',
+    'Usage: measure-native-performance.mjs <disposable stage> <new output directory> [--visible-focused] [--mcp-after] [--park-reopens] [--mixed-playback] [--profile] [--short] [--require-worker] [--diagnostic-listeners [--diagnostic-listener-brackets]] [--diagnostic-detached-roots] [--diagnostic-property-handlers]',
   );
 const stage = resolve(stagePath);
 const output = resolve(outputPath);
@@ -44,6 +44,7 @@ const diagnosticPixiWorker = flags.includes('--diagnostic-pixi-worker');
 const diagnosticListeners = flags.includes('--diagnostic-listeners');
 const diagnosticListenerBrackets = flags.includes('--diagnostic-listener-brackets');
 const diagnosticDetachedRoots = flags.includes('--diagnostic-detached-roots');
+const diagnosticPropertyHandlers = flags.includes('--diagnostic-property-handlers');
 const requireWorker = flags.includes('--require-worker');
 const parkReopens = flags.includes('--park-reopens');
 const mixedPlayback = flags.includes('--mixed-playback');
@@ -123,7 +124,9 @@ write('source', {
   renderer: fileHash(join(stage, 'renderer/index.html')),
   electron: fileHash(executablePath),
   flags,
-  ...(diagnosticListenerBrackets || diagnosticDetachedRoots ? { diagnosticOnly: true } : {}),
+  ...(diagnosticListenerBrackets || diagnosticDetachedRoots || diagnosticPropertyHandlers
+    ? { diagnosticOnly: true }
+    : {}),
   window: visibleFocused
     ? 'visible and focused on primary display, timed input scoped through CDP'
     : 'transparent, non-focusable, input scoped through CDP',
@@ -279,6 +282,68 @@ try {
   }, profile);
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Performance.enable');
+  if (diagnosticPropertyHandlers) {
+    const setup = await page.evaluate(() => {
+      // Property setters install listeners without calling the JS addEventListener hook.
+      // Retain counts only. No target, callback, event payload or stack leaves the page.
+      const counts = Object.create(null);
+      const observed = [];
+      for (const name of [
+        'HTMLElement',
+        'SVGElement',
+        'Document',
+        'Window',
+        'IDBRequest',
+        'IDBOpenDBRequest',
+        'IDBTransaction',
+        'IDBDatabase',
+        'FileReader',
+        'MessagePort',
+        'BroadcastChannel',
+        'Worker',
+        'XMLHttpRequestEventTarget',
+        'AbortSignal',
+        'WebSocket',
+        'MediaQueryList',
+        'FontFaceSet',
+        'BaseAudioContext',
+        'AudioScheduledSourceNode',
+      ]) {
+        const prototype = window[name]?.prototype;
+        if (!prototype) continue;
+        let hooked = 0;
+        for (const [key, descriptor] of Object.entries(
+          Object.getOwnPropertyDescriptors(prototype),
+        )) {
+          if (!key.startsWith('on') || !descriptor.configurable || !descriptor.set) continue;
+          const setter = descriptor.set;
+          const seen = new WeakSet();
+          Object.defineProperty(prototype, key, {
+            ...descriptor,
+            set(value) {
+              setter.call(this, value);
+              const target = this instanceof Element ? this.tagName : name;
+              const label = target + '.' + key;
+              const entry = (counts[label] ??= { assigned: 0, cleared: 0, distinct: 0 });
+              if (value == null) entry.cleared++;
+              else {
+                entry.assigned++;
+                if (!seen.has(this)) {
+                  seen.add(this);
+                  entry.distinct++;
+                }
+              }
+            },
+          });
+          hooked++;
+        }
+        observed.push({ name, hooked });
+      }
+      window.__joyHandlerCounts = counts;
+      return observed;
+    });
+    write('property-handler-setup', setup);
+  }
   if (diagnosticListeners) {
     await page.evaluate(() => {
       const prototype = EventTarget.prototype;
@@ -594,6 +659,7 @@ try {
       marks: performance
         .getEntriesByType('mark')
         .map(({ name, startTime }) => ({ name, startTime })),
+      ...(window.__joyHandlerCounts ? { propertyHandlers: window.__joyHandlerCounts } : {}),
       ...(window.__joyListenerAdditions
         ? {
             observedListenerAdds: [...window.__joyListenerAdditions.values()].reduce(

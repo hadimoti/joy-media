@@ -12,7 +12,8 @@ function compactHeaderCss(): string {
 }
 
 describe('compact application header layout contract', () => {
-  it('excludes the Effect Studio overlay from the underlying draggable titlebar', () => {
+  it('excludes both studio overlays from the underlying draggable titlebar', () => {
+    expect(appCss).toMatch(/\.motion-studio-overlay\s*\{[^}]*-webkit-app-region:\s*no-drag;/);
     expect(appCss).toMatch(/\.effect-studio-overlay\s*\{[^}]*-webkit-app-region:\s*no-drag;/);
   });
 

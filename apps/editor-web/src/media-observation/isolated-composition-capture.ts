@@ -1,18 +1,10 @@
 import { seedSceneVariables } from '../seed-scene-text.js';
-import type {
-  ColorGradeIR,
-  EffectInstanceIR,
-  RenderFrameIR,
-  RenderNode,
-  VideoFrameNode,
-} from '@joy-media/render-ir';
+import type { RenderFrameIR, RenderNode, VideoFrameNode } from '@joy-media/render-ir';
 import { validateRenderFrameIR } from '@joy-media/render-ir';
 import { evaluateCameraExpressionTransform } from '@joy-media/evaluator';
 import {
   buildRenderFrameIR,
-  evaluateEffectInstances,
   isBoundObjectActive,
-  transformToRenderTransform,
   type ResolvedObject,
 } from '@joy-media/visual-object-renderer';
 import {
@@ -20,14 +12,8 @@ import {
   videoFrameNodeFromDecoded,
   withVideoFrameNodes,
   type DecodedFrame,
-  type VideoClipSpec,
 } from '@joy-media/playback-engine';
-import type {
-  JoyProjectV1,
-  SpikeProject,
-  VideoClip,
-  VisualObjectV1,
-} from '@joy-media/project-schema';
+import type { JoyProjectV1, SpikeProject, VisualObjectV1 } from '@joy-media/project-schema';
 import { declaredProjectFontFamilies } from '@joy-media/project-schema';
 import type {
   BrowserPixiRenderer,
@@ -50,19 +36,14 @@ import { hiddenClipIds } from '../timeline-hidden-clips.js';
 import {
   applyClipGradesToTransitionBitmaps,
   activeTransitionAt,
-  colorGradeForClipAtTime,
   renderFrameOptions,
   transitionClipTimes,
 } from '../preview-frame-helpers.js';
 import { withCaptionBurnInNodes } from '../caption-burn-in.js';
 import { hasClipOwnedStillController } from './clip-owned-still-controller.js';
 import { waitForContentFonts } from '../font-readiness.js';
-import { effectInstancesForTimelineClip } from '../adjustment-render.js';
-import {
-  readClipObjectIdsMap,
-  resolveVideoClipObjectId,
-  seedVisibilityBindings,
-} from '../sticker-bindings.js';
+import { videoClipSpecAt } from '../video-clip-spec.js';
+import { readClipObjectIdsMap, seedVisibilityBindings } from '../sticker-bindings.js';
 import { readImageMatteMap } from '../sticker-bindings.js';
 import { sourceTimeForTransitionSample } from '../transition-source-time.js';
 import { createCaptureOccurrenceBindings } from './capture-occurrence-bindings.js';
@@ -291,9 +272,8 @@ export function createIsolatedCompositionCapture(
   async function paintEvaluatedFrame(frame: RenderFrameIR, timeUs: number, signal: AbortSignal) {
     if (closed) throw new Error('Capture session is closed');
     signal.throwIfAborted();
-    const { createBrowserPixiRenderer, waitForFrameTextFonts } = await import(
-      '@joy-media/renderer-pixi/browser'
-    );
+    const { createBrowserPixiRenderer, waitForFrameTextFonts } =
+      await import('@joy-media/renderer-pixi/browser');
     assertOpen(signal);
     const { width, height } = frame.viewport;
     const renderer = await (rendererPromise ??= createBrowserPixiRenderer({
@@ -1060,57 +1040,7 @@ export function createIsolatedCompositionCapture(
   };
 }
 
-/** Kept as a tested copy of App.tsx's private videoClipSpecAt glue. */
-export function videoClipSpecAt(
-  project: JoyProjectV1,
-  timeline: SpikeProject,
-  clip: VideoClip,
-  timeUs: number,
-  height: number,
-): VideoClipSpec {
-  const colorGrade = colorGradeForClipAtTime(project, clip, timeUs);
-  const objectId = resolveVideoClipObjectId(project, timeline, clip.id);
-  const object = objectId === undefined ? undefined : project.visualObjects[objectId];
-  const effectInstances = effectInstancesForTimelineClip(project, timeline, clip.id, timeUs);
-  const effects = evaluateEffectInstances(effectInstances, timeUs, project.propertyAnimations);
-  if (object === undefined) return baseVideoClipSpec(clip, undefined, 1, colorGrade, effects);
-  const evaluated = evaluateCameraExpressionTransform(
-    object.id,
-    project.compositions[project.rootCompositionId]?.activeCameraId,
-    project.visualObjects,
-    timeUs,
-    height,
-    project.propertyAnimations,
-  ).transform;
-  return baseVideoClipSpec(
-    clip,
-    transformToRenderTransform(evaluated),
-    evaluated.opacity,
-    colorGrade,
-    effects,
-  );
-}
-
-function baseVideoClipSpec(
-  clip: VideoClip,
-  transform: VideoClipSpec['transform'] | undefined,
-  opacity: number,
-  colorGrade: ColorGradeIR | undefined,
-  effects: readonly EffectInstanceIR[] | undefined,
-): VideoClipSpec {
-  return {
-    id: clip.id,
-    originalToken: clip.assetId,
-    startUs: clip.startUs,
-    durationUs: clip.durationUs,
-    sourceInUs: clip.sourceInUs,
-    transform: transform ?? { translateX: 0, translateY: 0, scaleX: 1, scaleY: 1 },
-    opacity,
-    zIndex: 0,
-    ...(colorGrade === undefined ? {} : { colorGrade }),
-    ...(effects === undefined ? {} : { effects }),
-  };
-}
+export { videoClipSpecAt };
 
 function activeVideoClips(
   clips: readonly RootTimelineVideoClip[],
