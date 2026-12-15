@@ -36,6 +36,7 @@ export function trimGestureKey(view: SourceView, clipId: string): string | undef
   if (asset && (clip.kind !== 'video' || asset.id !== clip.assetId)) return;
   const maskId = view.masks?.[clipId];
   const mask = maskId === undefined ? undefined : assets?.[maskId];
+  if (mask && mask.id !== maskId) return;
   const media =
     clip.kind === 'video'
       ? [
@@ -45,6 +46,9 @@ export function trimGestureKey(view: SourceView, clipId: string): string | undef
           maskId === undefined ? undefined : scope.assetKey(maskId),
           maskId === undefined ? undefined : (view.offline?.has(maskId) ?? false),
           mask?.sha256,
+          mask?.kind,
+          mask?.bytes,
+          mask?.originalIdentity?.state,
           mask?.descriptor?.durationUs,
           asset?.sha256,
           asset?.bytes,
@@ -62,6 +66,8 @@ export function trimGestureKey(view: SourceView, clipId: string): string | undef
     compositionId,
     instancePath,
     occurrence.rootOffsetUs,
+    occurrence.playableRootStartUs,
+    occurrence.playableRootEndUs,
     composition.frameRate,
     track.id,
     cuts,

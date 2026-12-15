@@ -6,12 +6,14 @@ import { dirname, resolve } from 'node:path';
 import {
   CLIP_DOCUMENT_ROUTES,
   CLIP_JOURNAL_VARIANT,
+  DIRECT_CLIP_DOCUMENT_TARGETS,
+  DIRECT_CLIP_JOURNAL_VARIANT,
   TRACK_DOCUMENT_COMMANDS,
   isSourceAction,
   reconcileSourceControls,
 } from './control-source-evidence.mjs';
 import { reconcileSourceDispositions } from './control-dispositions.mjs';
-import { assertClipJournal } from './control-clip-journal.mjs';
+import { assertClipJournal, assertDirectClipJournal } from './control-clip-journal.mjs';
 import { TRACK_JOURNAL_VARIANT, assertTrackJournal } from './control-track-journal.mjs';
 
 const acceptedStatuses = new Set(['passed', 'failed', 'blocked']);
@@ -110,6 +112,21 @@ export function reconcileMatrix({
         assert.equal(item.variant, CLIP_JOURNAL_VARIANT);
         assert.equal(result.witnessVersion, 2);
         assertClipJournal(
+          registration,
+          result.documentCommandJournal,
+          result.witnesses ?? [],
+          sourceIds,
+        );
+      }
+      if (
+        item.variant === DIRECT_CLIP_JOURNAL_VARIANT ||
+        (result.witnessVersion === 2 &&
+          registration.category === 'document-command' &&
+          DIRECT_CLIP_DOCUMENT_TARGETS.includes(registration.target))
+      ) {
+        assert.equal(item.variant, DIRECT_CLIP_JOURNAL_VARIANT);
+        assert.equal(result.witnessVersion, 2);
+        assertDirectClipJournal(
           registration,
           result.documentCommandJournal,
           result.witnesses ?? [],

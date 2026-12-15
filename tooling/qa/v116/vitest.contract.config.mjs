@@ -22,7 +22,21 @@ const targets = {
     prefix: "'document-command', command.type",
     suffix: 'project',
     expression: (text) => text === 'result',
-    recordErrors: true,
+    errorCategory: 'document-command',
+  },
+  'packages/commands/src/graph-commands.ts': {
+    function: 'applyGraphCommand',
+    prefix: "'graph-command', command.type",
+    suffix: 'graph',
+    expression: (text) => text === 'result',
+    errorCategory: 'graph-command',
+  },
+  'packages/commands/src/artifact-commands.ts': {
+    function: 'applyArtifactCommand',
+    prefix: "'artifact-command', command.type",
+    suffix: 'store',
+    expression: (text) => text === 'result',
+    errorCategory: 'artifact-command',
   },
   'packages/motion-core/src/looks/compile.ts': {
     function: 'compileLook',
@@ -84,14 +98,14 @@ const witness = {
         : `__joyRecordContract(${target.prefix}, (${original})${extra})`;
       code = code.slice(0, start) + wrapped + code.slice(end);
     }
-    if (target.recordErrors) {
+    if (target.errorCategory) {
       const start = fn.body.getStart(file) + 1;
       const end = code.lastIndexOf('}', fn.body.end - 1 + code.length - source.length);
       code =
         code.slice(0, start) +
         '\ntry {' +
         code.slice(start, end) +
-        "} catch (error) { __joyRecordContract('document-command', command?.type, { code: error?.code }); throw error; }\n" +
+        `} catch (error) { __joyRecordContract(${JSON.stringify(target.errorCategory)}, command?.type, { code: error?.code }); throw error; }\n` +
         code.slice(end);
     }
     return {

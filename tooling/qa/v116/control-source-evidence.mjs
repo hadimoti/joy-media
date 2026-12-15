@@ -189,6 +189,40 @@ function isTimelineToolbarControl(command, row, trace) {
 
 export const CLIP_JOURNAL_VARIANT = 'clip-journal-undo-redo';
 
+export const DIRECT_CLIP_JOURNAL_VARIANT = 'direct-clip-journal-undo-redo';
+export const DIRECT_CLIP_DOCUMENT_TARGETS = Object.freeze([
+  'timeline.trimClipStart',
+  'timeline.setClipAsset',
+]);
+
+function isDirectClipControl(target, row, trace) {
+  switch (target) {
+    case 'timeline.trimClipStart':
+      return (
+        row.path === 'apps/editor-web/src/TimelinePanel.tsx' &&
+        row.tag === 'button' &&
+        row.props?.['data-trim-edge'] === '"start"' &&
+        trace.handler === 'onKeyDown' &&
+        trace.key === 'ArrowRight' &&
+        trace.timelineTrimEdge === 'start' &&
+        trace.timelineTrimClipId === 'intro' &&
+        trace.timelineTrackId === 'track-0'
+      );
+    case 'timeline.setClipAsset':
+      return (
+        row.path === 'apps/editor-web/src/MissingMediaSection.tsx' &&
+        row.tag === 'input' &&
+        row.props?.type === '"file"' &&
+        row.props.onChange?.includes('overrideWithFile(entry, file)') === true &&
+        trace.handler === 'onChange' &&
+        typeof trace.missingAssetId === 'string' &&
+        typeof trace.pickedFile === 'string'
+      );
+    default:
+      return false;
+  }
+}
+
 export const CLIP_DOCUMENT_ROUTES = Object.freeze({
   'timeline.removeClip': 'clip.delete',
   'timeline.moveClip': 'clip.delete',
@@ -281,6 +315,8 @@ export function isSourceAction(registration, row, trace, variant) {
       : registration.menu?.replace(/^./u, (initial) => initial.toUpperCase());
   switch (registration.category) {
     case 'document-command':
+      if (variant === DIRECT_CLIP_JOURNAL_VARIANT)
+        return isDirectClipControl(registration.target, row, trace);
       if (variant === CLIP_JOURNAL_VARIANT)
         return isClipContextLeaf(row, trace, CLIP_DOCUMENT_ROUTES[registration.target]);
       return (

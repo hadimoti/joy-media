@@ -5,6 +5,11 @@ import { afterAll, expect } from 'vitest';
 
 const output = process.env.JOY_V116_CONTRACT_OUTPUT;
 const observations = [];
+const commandStateKey = {
+  'document-command': 'project',
+  'graph-command': 'graph',
+  'artifact-command': 'store',
+};
 afterAll(() => {
   if (output && observations.length > 0) {
     writeFileSync(join(output, `worker-${randomUUID()}.ndjson`), observations.join('\n') + '\n');
@@ -14,11 +19,12 @@ afterAll(() => {
 export function recordContract(category, target, result, input) {
   const { currentTestName, testPath } = expect.getState();
   if (!output || !currentTestName || !testPath || typeof target !== 'string') return result;
+  const stateKey = commandStateKey[category];
   const evidence =
-    category === 'document-command'
-      ? result.project === undefined
+    stateKey !== undefined
+      ? result[stateKey] === undefined
         ? { accepted: false, code: result.code }
-        : { accepted: true, changed: result.project !== input, inverse: result.inverse.type }
+        : { accepted: true, changed: result[stateKey] !== input, inverse: result.inverse.type }
       : category === 'look-pack'
         ? { accepted: result.ok, format: input, operations: result.operations.length }
         : { accepted: result.ok };

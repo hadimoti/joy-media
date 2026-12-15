@@ -2975,6 +2975,9 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
     'selection',
     'selection-away-and-back',
     'shorter',
+    'mask-identity',
+    'mask-generation',
+    'replacement-generation',
   ] as const)(
     'refuses delayed Alt+Replace when target %s changes at the same range',
     async (change) => {
@@ -3032,6 +3035,40 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
             },
           },
         });
+      const generationCase =
+        change === 'mask-identity' ||
+        change === 'mask-generation' ||
+        change === 'replacement-generation';
+      if (change === 'mask-identity' || change === 'mask-generation') {
+        setup.session.replaceVisualProject({
+          ...setup.session.visualProject,
+          assets: {
+            'orig-asset': {
+              id: 'orig-asset',
+              kind: 'video',
+              displayName: 'Original',
+              sha256: 'a'.repeat(64),
+              bytes: 42,
+              descriptor: { mimeType: 'video/mp4', durationUs: 10 * SECOND_US },
+            },
+            mask: {
+              id: 'mask',
+              kind: 'video',
+              displayName: 'Mask',
+              sha256: 'b'.repeat(64),
+              bytes: 42,
+              descriptor: { mimeType: 'video/webm', durationUs: 10 * SECOND_US },
+            },
+          },
+          pluginData: {
+            ...setup.session.visualProject.pluginData,
+            'joy.videoMaskSource': { 'target-clip': 'mask' },
+          },
+        });
+      }
+      const scope = setup.session.timelineMediaCacheScope;
+      const generationId = change === 'replacement-generation' ? PRIMARY_BADGE.id : 'mask';
+      const initialGenerationKey = generationCase ? scope.assetKey(generationId) : undefined;
       const placement = vi.spyOn(setup, 'dispatchMediaPlacement');
       const showToast = vi.fn();
       const noop = vi.fn();
@@ -3056,33 +3093,39 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
               }
               onAddToTimeline={noop}
             />
-            <TimelinePanel
-              project={project}
-              visualProject={setup.session.visualProject}
-              playheadUs={0}
-              playing={false}
-              selectedIds={selectedIds}
-              viewport={{ originUs: 0, pixelsPerSecond: 50 }}
-              onViewportChange={noop}
-              autoFit={false}
-              onAutoFitChange={noop}
-              onTogglePlayback={noop}
-              onSeek={noop}
-              onToggleSelection={noop}
-              onClearSelection={noop}
-              onDispatch={noop}
-              showToast={showToast}
-              folderProjectBound={true}
-              onResolveLibraryAssetForPlacement={(source, surfaceGuard) =>
-                setup.controller.resolve(source, {
-                  toastOnError: true,
-                  ...(surfaceGuard === undefined ? {} : { surfaceGuard }),
-                })
+            <EditorPanelContext.Provider
+              value={
+                generationCase ? makeMinimalMonitorContext(setup.session, showToast) : undefined
               }
-              onMediaPlacement={(placements, transaction) =>
-                setup.dispatchMediaPlacement(placements, transaction)
-              }
-            />
+            >
+              <TimelinePanel
+                project={project}
+                visualProject={setup.session.visualProject}
+                playheadUs={0}
+                playing={false}
+                selectedIds={selectedIds}
+                viewport={{ originUs: 0, pixelsPerSecond: 50 }}
+                onViewportChange={noop}
+                autoFit={false}
+                onAutoFitChange={noop}
+                onTogglePlayback={noop}
+                onSeek={noop}
+                onToggleSelection={noop}
+                onClearSelection={noop}
+                onDispatch={noop}
+                showToast={showToast}
+                folderProjectBound={true}
+                onResolveLibraryAssetForPlacement={(source, surfaceGuard) =>
+                  setup.controller.resolve(source, {
+                    toastOnError: true,
+                    ...(surfaceGuard === undefined ? {} : { surfaceGuard }),
+                  })
+                }
+                onMediaPlacement={(placements, transaction) =>
+                  setup.dispatchMediaPlacement(placements, transaction)
+                }
+              />
+            </EditorPanelContext.Provider>
           </div>,
         );
 
@@ -3169,6 +3212,16 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
           ],
         });
       }
+      if (change === 'mask-identity') {
+        const visual = setup.session.visualProject;
+        setup.session.replaceVisualProject({
+          ...visual,
+          assets: { ...visual.assets, mask: { ...visual.assets.mask!, sha256: 'c'.repeat(64) } },
+        });
+      } else if (change === 'mask-generation' || change === 'replacement-generation') {
+        scope.invalidateAsset(generationId);
+      }
+      if (generationCase) expect(scope.assetKey(generationId)).not.toBe(initialGenerationKey);
       const editedTimeline: SpikeProject =
         change === 'sourceIn'
           ? {
@@ -3240,6 +3293,12 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
         expect(live).toMatchObject({ id: 'target-clip', assetId: 'newer-user-asset' });
       if (change === 'timeRemap')
         expect(live).toMatchObject({ id: 'target-clip', assetId: 'orig-asset', timeRemap });
+      if (generationCase) {
+        expect(setup.session.timelineProject).toStrictEqual(beforeTimeline);
+        expect(setup.session.visualProject).toStrictEqual(beforeVisual);
+        expect(setup.session.projectRevisionId).toBe(beforeRevision);
+        expect(setup.session.historyEntries).toStrictEqual(beforeHistory);
+      }
       const ledger = setup.operationLedger.get(
         `folder-publication:confirmed:folder-import-${'0'.repeat(31)}1`,
       );

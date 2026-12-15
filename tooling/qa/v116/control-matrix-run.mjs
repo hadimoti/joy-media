@@ -11,6 +11,7 @@ import { inventory } from './inventory.mjs';
 import {
   CLIP_DOCUMENT_ROUTES,
   CLIP_JOURNAL_VARIANT,
+  DIRECT_CLIP_JOURNAL_VARIANT,
   clipCommandTarget,
   isSourceAction,
   TIMELINE_CLIP_COMMAND_LABELS,
@@ -18,7 +19,7 @@ import {
   TRACK_DOCUMENT_COMMANDS,
 } from './control-source-evidence.mjs';
 import { sourceInventoryDigest } from './control-dispositions.mjs';
-import { assertClipJournal } from './control-clip-journal.mjs';
+import { assertClipJournal, assertDirectClipJournal } from './control-clip-journal.mjs';
 import { TRACK_JOURNAL_VARIANT, assertTrackJournal } from './control-track-journal.mjs';
 
 const [origin, catalogPath, outputPath] = process.argv.slice(2);
@@ -120,6 +121,16 @@ const openControlPage = async () => {
             timelineClipId: node.matches('.timeline-clip[data-clip-id]')
               ? node.getAttribute('data-clip-id')
               : undefined,
+            key: event.key,
+            timelineTrimEdge: node.getAttribute('data-trim-edge') ?? undefined,
+            timelineTrimClipId: node
+              .closest('.timeline-clip[data-clip-id]')
+              ?.getAttribute('data-clip-id'),
+            missingAssetId: node
+              .closest('[data-missing-asset-id]')
+              ?.getAttribute('data-missing-asset-id'),
+            pickedFile: handler === 'onChange' ? node.files?.[0]?.name : undefined,
+            pickedFileBytes: handler === 'onChange' ? node.files?.[0]?.size : undefined,
             timelineToolbar: node.closest('.timeline-toolbar') !== null,
             timelineContextLabel: node.closest('.timeline-context-menu')
               ? node.querySelector('.timeline-context-label')?.textContent?.trim()
@@ -248,6 +259,13 @@ try {
         assertTrackJournal(registration, details.documentCommandJournal, witnesses, staticRows);
       if (variant === CLIP_JOURNAL_VARIANT)
         assertClipJournal(registration, details.documentCommandJournal, witnesses, staticRows);
+      if (variant === DIRECT_CLIP_JOURNAL_VARIANT)
+        assertDirectClipJournal(
+          registration,
+          details.documentCommandJournal,
+          witnesses,
+          staticRows,
+        );
       if (registration.category === 'timeline-command') {
         if (variant === TIMELINE_TOOLBAR_VARIANT) {
           assert.equal(witnessed.length, 1, `Missing unique trusted toolbar witness for ${action}`);
@@ -1771,12 +1789,16 @@ try {
   // write access to the browser store.
   const projectId = 'golden-social-edit';
   const persistenceUrl = `/@fs/${resolve(import.meta.dirname, '../../../packages/project-persistence/dist/browser.js').replaceAll('\\', '/')}`;
-  const readReferenceState = (fixturePage, sinceRevision) =>
+  const readReferenceState = (fixturePage, sinceRevision, id = projectId) =>
     fixturePage.evaluate(
       async ({ persistence, id, since }) => {
         const { BrowserProjectStore, LocalProjectPersistence } = await import(persistence);
-        const { TIMELINE_PROJECT_LOG_KEY, timelineAdapter } =
-          await import('/src/editor-session.ts');
+        const {
+          TIMELINE_PROJECT_LOG_KEY,
+          VISUAL_OBJECT_PROJECT_LOG_KEY,
+          timelineAdapter,
+          visualObjectAdapter,
+        } = await import('/src/editor-session.ts');
         const { getTimelineClipClipboard } = await import('/src/timeline-clip-clipboard.ts');
         const readOnly = {
           getItem: (key) => window.localStorage.getItem(key),
@@ -1787,7 +1809,21 @@ try {
         const store = new BrowserProjectStore(readOnly, TIMELINE_PROJECT_LOG_KEY, true);
         const saved = new LocalProjectPersistence(store, timelineAdapter).recover(id);
         if (saved.recoveredWithWarnings) throw new Error(saved.warnings.join('; '));
+        let visual;
+        if (id !== 'golden-social-edit') {
+          const visualStore = new BrowserProjectStore(
+            readOnly,
+            VISUAL_OBJECT_PROJECT_LOG_KEY,
+            true,
+          );
+          const recovered = new LocalProjectPersistence(visualStore, visualObjectAdapter).recover(
+            id,
+          );
+          if (recovered.recoveredWithWarnings) throw new Error(recovered.warnings.join('; '));
+          visual = recovered.project;
+        }
         return {
+          ...(visual === undefined ? {} : { visual }),
           timeline: saved.project,
           revision: saved.revision,
           ...(since === undefined
@@ -1796,7 +1832,7 @@ try {
           clipboard: getTimelineClipClipboard()?.items ?? [],
         };
       },
-      { persistence: persistenceUrl, id: projectId, since: sinceRevision },
+      { persistence: persistenceUrl, id, since: sinceRevision },
     );
   const openReferenceProject = async (fixturePage) => {
     await fixturePage.goto(`${origin}/`, { waitUntil: 'load', timeout: 20_000 });
@@ -1806,6 +1842,135 @@ try {
     await openAppMenu(fixturePage, 'Edit');
     await fixturePage.getByRole('menuitem', { name: new RegExp(`^${direction}\\b`, 'u') }).click();
   };
+
+  const directClipCase = async ({ action, state, input, id, fixturePage, prepare, edit }) => {
+    await verify(
+      {
+        action: `document-command/${action}`,
+        state,
+        input,
+        variant: DIRECT_CLIP_JOURNAL_VARIANT,
+        expected: { changedDocument: true, exactUndoRedo: true },
+        casePage: fixturePage,
+        prepare,
+        recover: async () => {},
+      },
+      async (details) => {
+        const journal = { projectId: id };
+        details.documentCommandJournal = journal;
+        const read = (since) => readReferenceState(fixturePage, since, id);
+        try {
+          journal.before = await read();
+          await edit();
+          await expect
+            .poll(async () => (await read()).revision, { timeout: 12_000 })
+            .toBe(journal.before.revision + 1);
+          journal.after = await read(journal.before.revision);
+          journal.transactions = journal.after.transactions;
+          for (const [phase, direction] of [
+            ['undo', 'Undo'],
+            ['redo', 'Redo'],
+            ['final', 'Undo'],
+          ]) {
+            await clickEditHistory(fixturePage, direction);
+            journal[phase] = await read();
+          }
+          return {
+            changedDocument: !isDeepStrictEqual(journal.after.timeline, journal.before.timeline),
+            exactUndoRedo:
+              isDeepStrictEqual(journal.undo.timeline, journal.before.timeline) &&
+              isDeepStrictEqual(journal.redo.timeline, journal.after.timeline) &&
+              isDeepStrictEqual(journal.final.timeline, journal.before.timeline),
+          };
+        } finally {
+          write(`${state}-readback`, journal);
+        }
+      },
+    );
+  };
+
+  const directTrimPage = await openControlPage();
+  try {
+    await openReferenceProject(directTrimPage);
+    const handle = directTrimPage
+      .locator('.timeline-clip[data-clip-id="intro"]')
+      .locator('[data-trim-edge="start"]');
+    await directClipCase({
+      action: 'timeline.trimClipStart',
+      state: 'clip-start-handle',
+      input: 'keyboard-and-undo',
+      id: projectId,
+      fixturePage: directTrimPage,
+      prepare: () => expect(handle).toBeVisible(),
+      edit: () => handle.press('ArrowRight'),
+    });
+  } finally {
+    await directTrimPage.context().close();
+  }
+
+  const replacementPage = await openControlPage();
+  try {
+    await openReferenceProject(replacementPage);
+    const id = 'qa-offline-replacement';
+    const name = 'QA offline video';
+    const file = 'asset-outro.mp4';
+    const picker = replacementPage.getByLabel(`Use a different file for ${name}`, { exact: true });
+    const close = replacementPage.getByRole('button', { name: 'Close missing media', exact: true });
+    await directClipCase({
+      action: 'timeline.setClipAsset',
+      state: 'offline-import-replacement',
+      input: 'file-chooser-and-undo',
+      id,
+      fixturePage: replacementPage,
+      prepare: async () => {
+        // Use the actual downloaded package schema. Import an intentionally offline record in
+        // this disposable profile so the public Missing Media action has a real target.
+        const fixture = JSON.parse(
+          readFileSync(join(output, 'editable-project.joyproject.json'), 'utf8'),
+        );
+        const assetId = 'qa-offline-video';
+        fixture.source = { ...fixture.source, id, title: 'QA offline replacement' };
+        fixture.documents.timeline.compositions.root.tracks[0].clips.push({
+          id: 'qa-offline-clip',
+          kind: 'video',
+          assetId,
+          startUs: 0,
+          durationUs: 2_000_000,
+          sourceInUs: 0,
+        });
+        fixture.documents.visual.assets[assetId] = {
+          id: assetId,
+          kind: 'video',
+          displayName: name,
+          descriptor: { mimeType: 'video/mp4', durationUs: 3_000_000 },
+        };
+        write('offline-import-fixture', fixture);
+        await openAppMenu(replacementPage, 'File');
+        const [chooser] = await Promise.all([
+          replacementPage.waitForEvent('filechooser'),
+          replacementPage.getByRole('menuitem', { name: /^Import Editable Project/u }).click(),
+        ]);
+        await chooser.setFiles(join(output, 'offline-import-fixture.json'));
+        const relink = replacementPage.getByRole('button', { name: `Relink ${name}`, exact: true });
+        await expect(relink).toBeVisible({ timeout: 12_000 });
+        await relink.click();
+        await expect(picker.locator('..')).toBeVisible();
+      },
+      edit: async () => {
+        const [chooser] = await Promise.all([
+          replacementPage.waitForEvent('filechooser'),
+          picker.locator('..').click(),
+        ]);
+        await chooser.setFiles(
+          resolve(import.meta.dirname, '../../../apps/editor-web/public/media/reference', file),
+        );
+        await expect(picker).toHaveCount(0, { timeout: 12_000 });
+        await close.click();
+      },
+    });
+  } finally {
+    await replacementPage.context().close();
+  }
 
   const toolbarPage = await openControlPage();
   try {

@@ -87,6 +87,14 @@ describe('trim gesture identity', () => {
       ],
     };
     const project = { ...view.project, compositions: { [root.id]: parent, child } };
+    const active = { ...view, project, compositionId: 'child', instancePath: ['instance'] };
+    const shorter = changeTrack(project, (track) => ({
+      ...track,
+      clips: track.clips.map((c) => ({ ...c, durationUs: 3_000_000 })),
+    }));
+    expect(trimGestureKey({ ...active, project: shorter }, 'clip')).not.toBe(
+      trimGestureKey(active, 'clip'),
+    );
     expect(
       trimGestureKey(
         { ...view, project, compositionId: 'child', instancePath: ['instance'] },
@@ -155,6 +163,9 @@ describe('trim gesture identity', () => {
 
   it('rejects a mismatched asset record identity', () => {
     const view = fixture();
+    expect(
+      trimGestureKey({ ...view, masks: { clip: 'mask' }, assets: { asset, mask: asset } }, 'clip'),
+    ).toBeUndefined();
     expect(
       trimGestureKey({ ...view, assets: { asset: { ...asset, id: 'another' } } }, 'clip'),
     ).toBeUndefined();

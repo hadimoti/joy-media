@@ -1803,7 +1803,6 @@ export function TimelinePanel({
   const selectionKey = JSON.stringify(selectedIds);
   const replacementOwner = useRef({
     mediaCacheScope,
-    projectRevisionId,
     selectionKey,
     selectionRevision: 0,
   });
@@ -1811,12 +1810,11 @@ export function TimelinePanel({
     const previous = replacementOwner.current;
     replacementOwner.current = {
       mediaCacheScope,
-      projectRevisionId,
       selectionKey,
       selectionRevision:
         previous.selectionRevision + Number(previous.selectionKey !== selectionKey),
     };
-  }, [mediaCacheScope, projectRevisionId, selectionKey]);
+  }, [mediaCacheScope, selectionKey]);
   const visualProjectRef = useRef(visualProject);
   const instancePathRef = useRef(instancePath);
   const tracksRef = useRef(tracks);
@@ -2610,6 +2608,10 @@ export function TimelinePanel({
       clipId,
     );
   };
+  const liveTrimKey = useRef(readTrimKey);
+  useLayoutEffect(() => {
+    liveTrimKey.current = readTrimKey;
+  });
   const resolveTrackTrim =
     (trackId: string) =>
     (clip: Clip, edge: 'start' | 'end', requestedUs: number): number => {
@@ -4129,9 +4131,8 @@ export function TimelinePanel({
               readonly mode: 'replace';
               readonly trackId: string;
               readonly clipId: string;
-              readonly clipSnapshot: string;
+              readonly occurrenceKey: string;
               readonly selectionRevision: number;
-              readonly sourceKey: string | undefined;
               readonly replacementKey: string;
             }
           | {
@@ -4201,17 +4202,17 @@ export function TimelinePanel({
               showToast?.('Drop onto a clip while holding Alt to replace it.', 'info');
               return;
             }
+            const occurrenceKey = liveTrimKey.current(existingClip.id);
+            if (occurrenceKey === undefined) {
+              showToast?.('This clip cannot be replaced in its current state.', 'info');
+              return;
+            }
             capturedTrackIntent = {
               mode: 'replace',
               trackId: track.id,
               clipId: existingClip.id,
-              // Preserve the complete mapping, including holds, jumps and link identity.
-              clipSnapshot: JSON.stringify(existingClip),
+              occurrenceKey,
               selectionRevision: replacementOwner.current.selectionRevision,
-              sourceKey:
-                existingClip.kind === 'video'
-                  ? mediaCacheScope.assetKey(existingClip.assetId)
-                  : undefined,
               replacementKey: mediaCacheScope.assetKey(asset.assetId),
             };
           } else if (insertMode) {
@@ -4355,18 +4356,12 @@ export function TimelinePanel({
               (candidate) => candidate.id === capturedTrackIntent.clipId,
             );
             const owner = replacementOwner.current;
-            const currentRevision =
-              panelContext?.session?.projectRevisionId ?? owner.projectRevisionId;
             if (
               liveClip === undefined ||
               owner.selectionRevision !== capturedTrackIntent.selectionRevision ||
               owner.mediaCacheScope !== mediaCacheScope ||
-              JSON.stringify(liveClip) !== capturedTrackIntent.clipSnapshot ||
-              (projectRevisionId !== undefined && currentRevision !== projectRevisionId) ||
-              owner.mediaCacheScope.assetKey(asset.assetId) !==
-                capturedTrackIntent.replacementKey ||
-              (liveClip.kind === 'video' &&
-                owner.mediaCacheScope.assetKey(liveClip.assetId) !== capturedTrackIntent.sourceKey)
+              liveTrimKey.current(liveClip.id) !== capturedTrackIntent.occurrenceKey ||
+              owner.mediaCacheScope.assetKey(asset.assetId) !== capturedTrackIntent.replacementKey
             ) {
               showToastRef.current?.(
                 'The target clip changed before media replacement could finish.',
@@ -4634,8 +4629,6 @@ export function TimelinePanel({
       instancePath,
       onEffectDrop,
       mediaCacheScope,
-      panelContext?.session,
-      projectRevisionId,
       onResolveLibraryAssetForPlacement,
       onTransitionDrop,
       libraryDragAutoScroll,
