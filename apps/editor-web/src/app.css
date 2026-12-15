@@ -15697,7 +15697,12 @@ body:has(.joy-code-composer[data-agent-processing='true'])
 .mask-inspector {
   display: grid;
   gap: 0;
-  min-width: 0;
+  container: mask-inspector / inline-size;
+}
+.mask-inspector,
+.mask-inspector > .inspector-section {
+  grid-template-columns: minmax(0, 1fr);
+  min-inline-size: 0;
 }
 .mask-section-heading,
 .mask-action-row,
@@ -15719,9 +15724,7 @@ body:has(.joy-code-composer[data-agent-processing='true'])
   min-width: 0;
   color: var(--joy-text-secondary);
   font-size: var(--joy-type-xs);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .mask-runtime-state > span {
   width: 0.42rem;
@@ -15771,6 +15774,7 @@ body:has(.joy-code-composer[data-agent-processing='true'])
   gap: 0.15rem;
   min-width: 0;
   min-height: calc(var(--control-md) + var(--space-2));
+  padding-inline: 2px;
   border: 1px solid var(--joy-border-subtle);
   border-radius: var(--radius-sm);
   background: var(--joy-bg-control);
@@ -15817,7 +15821,7 @@ body:has(.joy-code-composer[data-agent-processing='true'])
 }
 .mask-range {
   display: grid;
-  grid-template-columns: 4.2rem minmax(3rem, 1fr) 3rem;
+  grid-template-columns: max-content minmax(0, 1fr) max-content;
   align-items: center;
   gap: var(--space-2);
   color: var(--joy-text-secondary);
@@ -15825,6 +15829,8 @@ body:has(.joy-code-composer[data-agent-processing='true'])
 }
 .mask-range input {
   width: 100%;
+  min-width: 0;
+  margin-inline: 0;
   accent-color: var(--joy-accent);
 }
 .mask-range output {
@@ -15847,7 +15853,7 @@ body:has(.joy-code-composer[data-agent-processing='true'])
 .mask-segmented {
   display: grid;
   grid-auto-flow: column;
-  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-columns: minmax(min-content, 1fr);
   border: 1px solid var(--joy-border-subtle);
   border-radius: var(--radius-sm);
   overflow: hidden;
@@ -15857,6 +15863,7 @@ body:has(.joy-code-composer[data-agent-processing='true'])
   min-height: var(--control-sm);
   border: 0;
   border-inline-end: 1px solid var(--joy-border-subtle);
+  padding-inline: 2px;
   background: var(--joy-bg-control);
   color: var(--joy-text-secondary);
   font-size: var(--joy-type-xs);
@@ -15871,13 +15878,16 @@ body:has(.joy-code-composer[data-agent-processing='true'])
 }
 .mask-job-status {
   display: grid;
-  grid-template-columns: 4rem minmax(0, 1fr) 2.5rem var(--control-sm);
+  grid-template-columns: max-content minmax(0, 1fr) max-content;
+  grid-auto-flow: column;
+  grid-auto-columns: max-content;
   color: var(--joy-text-secondary);
   font-size: var(--joy-type-xs);
   text-transform: capitalize;
 }
 .mask-job-status progress {
   width: 100%;
+  min-width: 0;
   height: 0.28rem;
   accent-color: var(--joy-accent);
 }
@@ -15901,6 +15911,7 @@ body:has(.joy-code-composer[data-agent-processing='true'])
 }
 .mask-model-inventory {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-1);
   padding: var(--space-1) var(--space-2);
   border: 1px solid var(--joy-border-subtle);
@@ -15943,12 +15954,17 @@ body:has(.joy-code-composer[data-agent-processing='true'])
   margin: 0;
   color: var(--joy-warning);
   font-size: var(--joy-type-xs);
+  overflow-wrap: anywhere;
 }
 .mask-quality-row {
-  display: grid;
-  grid-template-columns: 4.2rem minmax(0, 1fr);
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
+}
+.mask-quality-row .mask-segmented {
+  flex: 1 1 max-content;
+  min-inline-size: 0;
 }
 .mask-field-label {
   color: var(--joy-text-secondary);
@@ -15989,6 +16005,43 @@ body:has(.joy-code-composer[data-agent-processing='true'])
 }
 .mask-track-key-status {
   color: var(--joy-text-faint);
+}
+
+@container mask-inspector (max-width: 13rem) {
+  .mask-model-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .mask-model-name {
+    grid-column: 1 / -1;
+    overflow: visible;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .mask-model-license,
+  .mask-model-badge {
+    overflow-wrap: anywhere;
+  }
+  .mask-model-license {
+    justify-self: start;
+  }
+  .mask-model-badge {
+    justify-self: end;
+  }
+  .mask-motion-coordinate {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .mask-track-key-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .mask-track-key-row > :first-child {
+    grid-row: 1;
+    grid-column: 1;
+  }
+  .mask-track-key-status {
+    grid-row: 1;
+    grid-column: 2;
+    justify-self: end;
+  }
 }
 
 /* WP34: a semantic, reusable frameable property shell.  It is deliberately
