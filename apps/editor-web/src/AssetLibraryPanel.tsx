@@ -1,4 +1,4 @@
-import { AssetCardAudition, handleAuditionKey } from './AssetCardAudition.js';
+import { AssetCardAudition } from './AssetCardAudition.js';
 import { libraryAudioAudition, type AuditionSource } from './library-audio-audition.js';
 import { LibraryWaveform } from './LibraryWaveform.js';
 import { initialAssetLibraryView, readAssetScope } from './asset-library-preferences.js';
@@ -2973,6 +2973,37 @@ export function AssetLibraryPanel({
                           };
                     const isAdditional =
                       item.source?.root !== undefined && item.source.root !== libraryRoot;
+                    const canAdd =
+                      onAddToTimeline !== undefined ||
+                      (isAdditional &&
+                        (onImportFilesToTimeline !== undefined ||
+                          onResolveLibraryAssetForPlacement !== undefined));
+                    const addLabel = isAdditional
+                      ? `Add ${asset.displayName} from ${item.source?.root} to timeline`
+                      : `Add ${asset.displayName} to timeline`;
+                    const addCardAsset = () => {
+                      if (!canAdd) return;
+                      if (isAdditional) {
+                        void addAdditionalLibraryAsset(item);
+                        return;
+                      }
+                      const witnessedSource =
+                        item.source?.witness === undefined
+                          ? undefined
+                          : { witness: item.source.witness, asset };
+                      void addAssetToTimeline(
+                        {
+                          assetId: asset.id,
+                          kind: asset.kind,
+                          displayName: asset.displayName,
+                          sha256: asset.sha256,
+                          bytes: asset.bytes,
+                          descriptor: asset.descriptor,
+                        },
+                        witnessedSource,
+                        item,
+                      );
+                    };
                     const assetCollection = assetCollectionLabel(assetCollectionId(asset));
                     const detailHint = [
                       asset.kind,
@@ -3000,7 +3031,10 @@ export function AssetLibraryPanel({
                             context: catalogContext,
                             x: event.clientX,
                             y: event.clientY,
-                            opener: event.target instanceof HTMLElement ? event.target : event.currentTarget,
+                            opener:
+                              event.target instanceof HTMLElement
+                                ? event.target
+                                : event.currentTarget,
                           });
                         }}
                         className={`asset-card${selected ? ' is-selected' : ''}`}
@@ -3055,18 +3089,33 @@ export function AssetLibraryPanel({
                               context: catalogContext,
                               x: rect.left + 12,
                               y: rect.top + 12,
-                              opener: event.target instanceof HTMLElement ? event.target : event.currentTarget,
+                              opener:
+                                event.target instanceof HTMLElement
+                                  ? event.target
+                                  : event.currentTarget,
                             });
                             return;
                           }
-                          if (audition && event.target === event.currentTarget)
-                            handleAuditionKey(event, audition);
+                          if (
+                            event.target === event.currentTarget &&
+                            (event.key === 'Enter' || event.key === ' ')
+                          ) {
+                            event.preventDefault();
+                            if (!event.repeat) addCardAsset();
+                          }
                         }}
                         onClick={(event) => {
-                          if ((event.target as HTMLElement).closest('button, input, label')) return;
-                          if (audition !== undefined) libraryAudioAudition.toggle(audition);
-                          else if (!isAdditional && asset.kind === 'video')
-                            void openPreview(asset, derivatives);
+                          if (event.defaultPrevented || event.detail > 1) return;
+                          const target = event.target as HTMLElement;
+                          if (
+                            target.closest(
+                              'input, label, .asset-card-actions, .asset-card-audition-toggle, .asset-card-media-status',
+                            )
+                          )
+                            return;
+                          if (target.closest('button') && !target.closest('.asset-card-media'))
+                            return;
+                          addCardAsset();
                         }}
                       >
                         <label
@@ -3086,12 +3135,20 @@ export function AssetLibraryPanel({
                           {audition !== undefined ? (
                             <AssetCardAudition
                               name={asset.displayName}
+                              addLabel={canAdd ? addLabel : undefined}
                               assetId={asset.id}
                               source={audition}
                               libraryWitness={libraryWitness}
                             />
                           ) : isAdditional ? (
-                            <span aria-label="Additional library item">{asset.kind}</span>
+                            <button
+                              type="button"
+                              className="asset-card-media"
+                              aria-label={addLabel}
+                              disabled={!canAdd}
+                            >
+                              <span aria-hidden="true">{asset.kind}</span>
+                            </button>
                           ) : (
                             <AssetCardMedia
                               asset={asset}
@@ -3100,11 +3157,11 @@ export function AssetLibraryPanel({
                               resolverPromise={resolver}
                               originalCachePromise={originalAssetCache}
                               libraryRoot={libraryRoot}
-                              {...(item.source?.witness ? { libraryWitness: item.source.witness } : {})}
-                              retryKey={mediaRetryKey}
-                              {...(asset.kind === 'video'
-                                ? { onOpenDerivative: () => void openPreview(asset, derivatives) }
+                              {...(item.source?.witness
+                                ? { libraryWitness: item.source.witness }
                                 : {})}
+                              retryKey={mediaRetryKey}
+                              {...(canAdd ? { addLabel } : {})}
                             />
                           )}
                         </div>
@@ -3122,51 +3179,6 @@ export function AssetLibraryPanel({
                           {asset.descriptor.animation !== undefined ? ' · Animated' : ''}
                         </span>
                         <div className="asset-card-actions">
-                          {(onAddToTimeline !== undefined ||
-                            (isAdditional &&
-                              (onImportFilesToTimeline !== undefined ||
-                                onResolveLibraryAssetForPlacement !== undefined))) && (
-                            <button
-                              type="button"
-                              className="icon-button asset-card-add"
-                              aria-label={
-                                isAdditional
-                                  ? `Add ${asset.displayName} from ${item.source?.root} to timeline`
-                                  : `Add ${asset.displayName} to timeline`
-                              }
-                              title={
-                                isAdditional
-                                  ? 'Copy verified original into this project and add to timeline'
-                                  : 'Add to timeline'
-                              }
-                              data-guide="Add to timeline"
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                if (isAdditional) {
-                                  void addAdditionalLibraryAsset(item);
-                                  return;
-                                }
-                                const witnessedSource =
-                                  item.source?.witness === undefined
-                                    ? undefined
-                                    : { witness: item.source.witness, asset };
-                                void addAssetToTimeline(
-                                  {
-                                    assetId: asset.id,
-                                    kind: asset.kind,
-                                    displayName: asset.displayName,
-                                    sha256: asset.sha256,
-                                    bytes: asset.bytes,
-                                    descriptor: asset.descriptor,
-                                  },
-                                  witnessedSource,
-                                  item,
-                                );
-                              }}
-                            >
-                              <PlusIcon />
-                            </button>
-                          )}
                           {!isAdditional && asset.kind === 'video' && (
                             <AssetLocateOriginalButton
                               asset={asset}
@@ -3190,6 +3202,23 @@ export function AssetLibraryPanel({
             x: assetMenu.x,
             y: assetMenu.y,
             items: [
+              ...(assetMenu.item.asset.kind === 'video'
+                ? [
+                    {
+                      label: 'Preview',
+                      icon: PlayIcon,
+                      action: () => {
+                        menuAction.current = true;
+                        if (
+                          assetMenu.projectId !== projectId ||
+                          assetMenu.context !== activeCatalogContextRef.current
+                        )
+                          return;
+                        void openPreview(assetMenu.item.asset, assetMenu.item.derivatives);
+                      },
+                    },
+                  ]
+                : []),
               ...(assetMenu.item.asset.kind === 'image' || assetMenu.item.asset.kind === 'video'
                 ? [
                     {
@@ -3197,7 +3226,11 @@ export function AssetLibraryPanel({
                       icon: AiEffectIcon,
                       action: () => {
                         menuAction.current = true;
-                        if (assetMenu.projectId !== projectId || assetMenu.context !== activeCatalogContextRef.current) return;
+                        if (
+                          assetMenu.projectId !== projectId ||
+                          assetMenu.context !== activeCatalogContextRef.current
+                        )
+                          return;
                         editWithAi(assetMenu.item.asset);
                       },
                     },
@@ -3283,6 +3316,7 @@ export function AssetCardMedia({
   libraryRoot = '',
   libraryWitness,
   onOpenDerivative,
+  addLabel,
   audioPlaying = false,
   retryKey = 0,
 }: {
@@ -3295,6 +3329,7 @@ export function AssetCardMedia({
   readonly libraryRoot?: string;
   readonly libraryWitness?: string;
   readonly onOpenDerivative?: () => void;
+  readonly addLabel?: string;
   readonly audioPlaying?: boolean;
   /** Incremented by explicit refresh only. */
   readonly retryKey?: number;
@@ -3421,7 +3456,7 @@ export function AssetCardMedia({
     setRetryNonce((nonce) => nonce + 1);
   }, [retryKey, sourceKey]);
 
-  const interactive = onOpenDerivative !== undefined;
+  const interactive = addLabel !== undefined || onOpenDerivative !== undefined;
   const previewLabel = audioPlaying
     ? `Stop preview of ${asset.displayName}`
     : `Preview ${asset.displayName}`;
@@ -3444,9 +3479,9 @@ export function AssetCardMedia({
         ref={mediaRef}
         type="button"
         className={`asset-card-media asset-card-media--${asset.kind}${loading ? ' is-loading' : ''}`}
-        aria-label={interactive ? previewLabel : `${asset.kind} preview for ${asset.displayName}`}
+        aria-label={addLabel ?? (interactive ? previewLabel : `${asset.kind} preview for ${asset.displayName}`)}
         disabled={!interactive}
-        onClick={() => onOpenDerivative?.()}
+        onClick={() => { if (!addLabel) onOpenDerivative?.(); }}
         data-source={source}
       >
         {asset.kind === 'audio' ? (

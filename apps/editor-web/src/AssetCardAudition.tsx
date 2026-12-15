@@ -39,13 +39,18 @@ export function AssetCardAudition({
   name,
   assetId,
   libraryWitness,
+  addLabel,
 }: {
   readonly source: AuditionSource;
   readonly name: string;
   readonly assetId: string;
   readonly libraryWitness?: string | undefined;
+  readonly addLabel?: string | undefined;
 }) {
-  const pointer = useRef<number | undefined>(undefined);
+  const pointer = useRef<{ id: number; x: number; y: number; moved: boolean } | undefined>(
+    undefined,
+  );
+  const suppressClick = useRef(false);
   const state = useSyncExternalStore(
     libraryAudioAudition.subscribe,
     () => libraryAudioAudition.stateFor(source.owner, source.key),
@@ -65,7 +70,7 @@ export function AssetCardAudition({
     if (width > 0) libraryAudioAudition.seek(source, (event.clientX - left) / width);
   };
   const cancel = (event: PointerEvent<HTMLButtonElement>) => {
-    if (pointer.current !== event.pointerId) return;
+    if (pointer.current?.id !== event.pointerId) return;
     pointer.current = undefined;
     libraryAudioAudition.stop(source.owner, source.key);
   };
@@ -76,27 +81,44 @@ export function AssetCardAudition({
       <button
         type="button"
         className="asset-card-media asset-card-media--audio asset-card-audition-waveform"
-        aria-label={`Scrub ${name}`}
-        aria-keyshortcuts="Space Escape"
-        onKeyDown={onKeyDown}
+        aria-label={addLabel ?? `Scrub ${name}`}
+        onKeyDown={addLabel ? undefined : onKeyDown}
         onClick={(event) => {
-          if (event.detail === 0) libraryAudioAudition.toggle(source);
+          if (suppressClick.current) {
+            suppressClick.current = false;
+            event.preventDefault();
+            event.stopPropagation();
+            return;
+          }
+          if (!addLabel && event.detail === 0) libraryAudioAudition.toggle(source);
         }}
         onPointerDown={(event) => {
           if (event.button !== 0 || !event.isPrimary || pointer.current !== undefined) return;
           event.stopPropagation();
           event.currentTarget.focus({ preventScroll: true });
           event.currentTarget.setPointerCapture?.(event.pointerId);
-          pointer.current = event.pointerId;
-          seek(event);
+          suppressClick.current = false;
+          pointer.current = {
+            id: event.pointerId,
+            x: event.clientX,
+            y: event.clientY,
+            moved: false,
+          };
+          if (!addLabel) seek(event);
         }}
         onPointerMove={(event) => {
-          if (pointer.current === event.pointerId) seek(event);
+          const drag = pointer.current;
+          if (!drag || drag.id !== event.pointerId) return;
+          if (!drag.moved && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) > 5)
+            drag.moved = true;
+          if (drag.moved || !addLabel) seek(event);
         }}
         onPointerUp={(event) => {
-          if (pointer.current !== event.pointerId) return;
+          const drag = pointer.current;
+          if (!drag || drag.id !== event.pointerId) return;
           pointer.current = undefined;
-          seek(event);
+          if (drag.moved || !addLabel) seek(event);
+          suppressClick.current = Boolean(addLabel && drag.moved);
         }}
         onPointerCancel={cancel}
         onLostPointerCapture={cancel}

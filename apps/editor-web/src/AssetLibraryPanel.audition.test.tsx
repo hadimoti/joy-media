@@ -2,6 +2,8 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
+import { AssetCardAudition } from './AssetCardAudition.js';
+import { libraryAudioAudition } from './library-audio-audition.js';
 import { ASSET_LIBRARY_CHANGED_EVENT, AssetLibraryPanel } from './AssetLibraryPanel.js';
 import type { BrowserAsset } from './control-plane-client.js';
 import type * as Desktop from './desktop-client.js';
@@ -186,5 +188,47 @@ it('keeps verified Library play, pointer scrubbing, focus keys and source cleanu
   } finally {
     await act(async () => root.unmount());
     container.remove();
+  }
+});
+it('lets a waveform click add once while dragging scrubs without adding', async () => {
+  const node = document.createElement('div');
+  document.body.append(node);
+  const root = createRoot(node);
+  const add = vi.fn();
+  const seek = vi.spyOn(libraryAudioAudition, 'seek').mockImplementation(() => {});
+  const source = { owner: Symbol(), key: 'scrub-test', duration: 10, resolve: vi.fn() };
+  try {
+    await act(async () =>
+      root.render(
+        <div onClick={add}>
+          <AssetCardAudition source={source} name="A" assetId="a" addLabel="Add A to timeline" />
+        </div>,
+      ),
+    );
+    const waveform = node.querySelector<HTMLButtonElement>('[aria-label="Add A to timeline"]')!;
+    vi.spyOn(waveform, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 0, 200, 30));
+    await act(async () => {
+      pointer(waveform, 'pointerdown', 100);
+      pointer(waveform, 'pointerup', 100);
+      waveform.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }),
+      );
+    });
+    expect(add).toHaveBeenCalledOnce();
+    expect(seek).not.toHaveBeenCalled();
+    await act(async () => {
+      pointer(waveform, 'pointerdown', 100);
+      pointer(waveform, 'pointermove', 140);
+      pointer(waveform, 'pointerup', 140);
+      waveform.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }),
+      );
+    });
+    expect(add).toHaveBeenCalledOnce();
+    expect(seek).toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    node.remove();
+    vi.restoreAllMocks();
   }
 });

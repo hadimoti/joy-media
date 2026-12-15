@@ -1075,11 +1075,22 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
     expect(badgeButton).not.toBeNull();
     expect(posterButton).not.toBeNull();
 
-    // Fire 3 rapid un-awaited clicks on 24 Badge + 1 click on Hero Poster in the same tick (#7):
+    // A second click of one physical double-click must not enqueue another placement.
+    await act(async () =>
+      badgeButton.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, cancelable: true, detail: 2 }),
+      ),
+    );
+    expect(addToTimeline).not.toHaveBeenCalled();
+    // Distinct activations still enqueue separately and reuse the verified import.
     await act(async () => {
       badgeButton.click();
       badgeButton.click();
-      badgeButton.click();
+      badgeButton
+        .closest('li')!
+        .dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+        );
       posterButton.click();
       await flushAsync(14);
     });
