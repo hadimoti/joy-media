@@ -4362,13 +4362,16 @@ label {
     linear-gradient(165deg, rgb(255 255 255 / 12%), transparent 48%),
     var(--clip-tint, var(--joy-bg-control));
 }
+.waveform-preview-canvas {
+  background: var(--joy-bg-panel);
+}
 .timeline-clip-waveform {
   position: absolute;
   inset: 0;
   z-index: 0;
   display: flex;
   align-items: flex-end;
-  background: #242426;
+  background: var(--joy-bg-panel);
   pointer-events: none;
   box-sizing: border-box;
   border-radius: inherit;
@@ -4413,7 +4416,7 @@ label {
   border: 1px solid var(--joy-border-subtle);
   border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--joy-text-secondary) 8%, transparent);
-  opacity: 0.5;
+  opacity: 1;
   pointer-events: none;
   user-select: none;
 }
@@ -4434,6 +4437,9 @@ label {
   background: linear-gradient(180deg, rgb(0 0 0 / 12%), rgb(0 0 0 / 26%));
   border-radius: inherit;
   overflow: hidden;
+}
+.timeline-clip--audio .timeline-clip-chrome {
+  background: transparent;
 }
 .timeline-clip-icon {
   flex: none;
