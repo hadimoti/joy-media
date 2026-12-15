@@ -29,6 +29,14 @@ import {
   type NativeLookOperation,
 } from './look-edit.js';
 import { prepareNativeLookAudio, verifyNativeLookAudio } from './look-audio-native.js';
+import {
+  compileSpeedEdit,
+  isSpeedEdit,
+  isSpeedEditKind,
+  prepareSpeedEdit,
+  readSpeedEdit,
+  type SpeedEditOperation,
+} from './speed-curve-edit.js';
 import type { LookAudioBakeInput } from '@joy-media/motion-core';
 import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
 import {
@@ -534,6 +542,7 @@ interface ClipEffectReorderOperation {
 
 type EditOperation =
   | NativeLookOperation
+  | SpeedEditOperation
   | ScopedAppearanceOperation
   | MediaReplaceAssetOperation
   | ClipEffectParamOperation
@@ -585,6 +594,11 @@ export function handleEditCommand(args: string[], flags: CliFlags): number | Pro
     if (projectId === undefined || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/u.test(projectId)) {
       throw usageFailure('Specify the target catalog ID with --project.');
     }
+    if (args[0] === 'prepare' && isSpeedEditKind(args[1]))
+      throw new CommandFailure(
+        'PROJECT_FOLDER_REQUIRED',
+        'Speed edits require a catalog-bound project folder selected with --project.',
+      );
     if (args[0] === 'prepare' && args[1] === 'timeline.setTrackLabelColor') {
       throw new CommandFailure(
         'PROJECT_FOLDER_REQUIRED',
@@ -1021,6 +1035,11 @@ export function handleEditCommand(args: string[], flags: CliFlags): number | Pro
         args[1] === undefined
           ? validatePlan(flags.machine?.editPlan, projectId)
           : loadPlan(args[1], projectId);
+      if (isSpeedEditKind(plan.operation.kind))
+        throw new CommandFailure(
+          'PROJECT_FOLDER_REQUIRED',
+          'Speed edits require a catalog-bound project folder selected with --project.',
+        );
       if (plan.operation.kind === 'timeline.setTrackLabelColor')
         throw new CommandFailure(
           'PROJECT_FOLDER_REQUIRED',
@@ -1439,7 +1458,9 @@ function compileEdit(
   planId: string,
   policyDigest: EditPolicy = POLICY,
   audioBakes?: readonly LookAudioBakeInput[],
+  resolveOriginal?: OriginalResolver,
 ): ProjectDocumentBundle {
+  if (isSpeedEdit(operation)) return compileSpeedEdit(head, operation, resolveOriginal);
   if (isNativeLookOperation(operation)) return compileNativeLook(head, operation, audioBakes);
   return markNativeLookOverrides(
     head.bundle,
@@ -2163,7 +2184,7 @@ export function compileStockMediaInsert(
 }
 function compileEditOperation(
   head: ProjectHead,
-  operation: Exclude<EditOperation, NativeLookOperation>,
+  operation: Exclude<EditOperation, NativeLookOperation | SpeedEditOperation>,
   planId: string,
   policyDigest: EditPolicy = POLICY,
 ) {
@@ -4799,7 +4820,8 @@ function resolveAppearanceChannel(
 
 function applyEditTransaction(head: ProjectHead, label: string, commands: readonly SpikeCommand[]) {
   try {
-    return applyTransaction(head.bundle.timeline, { label, commands }, head.bundle.visual.assets).project;
+    return applyTransaction(head.bundle.timeline, { label, commands }, head.bundle.visual.assets)
+      .project;
   } catch (error) {
     throw new CommandFailure(
       'EDIT_OPERATION_REJECTED',
@@ -7249,6 +7271,11 @@ function commitEdit(
   resolveOriginal?: OriginalResolver,
 ): ProjectHeadReceipt {
   assertEditActive({ machine });
+  if (isSpeedEditKind(plan.operation.kind) && (boundDb === undefined || !resolveOriginal))
+    throw new CommandFailure(
+      'PROJECT_FOLDER_REQUIRED',
+      'Speed edits require a catalog-bound project folder selected with --project.',
+    );
   const isTrackColor = plan.operation.kind === 'timeline.setTrackLabelColor';
   if (isTrackColor && boundDb === undefined)
     throw new CommandFailure(
@@ -7296,6 +7323,7 @@ function commitEdit(
           plan.requestKey,
           plan.policyDigest,
           audioBakes,
+          resolveOriginal,
         );
         verifyAppearanceLutOperation(database, bundle.visual, plan.operation, resolveOriginal);
         return bundle;
@@ -7421,7 +7449,11 @@ function validatePlan(value: unknown, projectId: string): PreparedEdit {
         (value.policyDigest === TRANSITION_REMOVE_POLICY &&
           operation.kind === 'transition.remove') ||
         (value.policyDigest === TRANSITION_EDIT_POLICY && isTransitionOperation(operation)));
-    if (operation !== undefined && validPolicy) {
+    if (
+      operation !== undefined &&
+      validPolicy &&
+      (!isSpeedEdit(operation) || operation.request.baseRevision === value.baseRevision)
+    ) {
       const plan = createPreparedEditPlan(
         projectId,
         value.baseRevision,
@@ -7521,6 +7553,7 @@ function parseOperation(
   requestKey: string,
 ): EditOperation {
   const kind = args[1];
+  if (isSpeedEditKind(kind)) return prepareSpeedEdit(head, kind, args, flags);
   const transition = parseTransitionOperation(args, flags, head);
   if (transition !== undefined) return transition;
   const look = parseNativeLookOperation(args, flags, head, requestKey);
@@ -8376,6 +8409,7 @@ function operationFromPlan(
   value: Record<string, unknown>,
   requestKey: string,
 ): EditOperation | undefined {
+  if (isSpeedEditKind(value.kind)) return readSpeedEdit(value);
   if (isTransitionOperationKind(value.kind)) return readTransitionOperation(value);
   if (isNativeLookKind(value.kind)) return readNativeLookOperation(value, requestKey);
   if (isScopedAppearanceKind(value.kind)) return readScopedAppearanceOperation(value);
@@ -9419,6 +9453,15 @@ export async function handleFolderAwareEdit(args: string[], flags: CliFlags): Pr
         'PROJECT_FOLDER_REQUIRED',
         'Track label edits require a catalog-bound project folder selected with --project.',
       );
+    if (
+      args[0] === 'prepare' &&
+      isSpeedEditKind(args[1]) &&
+      (flags.projectFolder !== undefined || flags.project === undefined)
+    )
+      throw new CommandFailure(
+        'PROJECT_FOLDER_REQUIRED',
+        'Speed edits require a catalog-bound project folder selected with --project.',
+      );
     const folder = await openSelectedFolder(
       folderProfile(flags.sqlitePath).catalogPath,
       flags.project,
@@ -9464,7 +9507,14 @@ export async function handleFolderAwareEdit(args: string[], flags: CliFlags): Pr
               if (preparedOperation.kind === 'media.replaceAsset')
                 verifyMediaReplacementOriginal('', head, preparedOperation, source);
               const policyDigest = policyForOperation(preparedOperation);
-              const preview = compileEdit(head, preparedOperation, requestKey, policyDigest, bakes);
+              const preview = compileEdit(
+                head,
+                preparedOperation,
+                requestKey,
+                policyDigest,
+                bakes,
+                resolveOriginal,
+              );
               verifyAppearanceLutOperation('', preview.visual, preparedOperation, resolveOriginal);
               const plan = createPreparedEditPlan(
                 id,
@@ -9493,6 +9543,14 @@ export async function handleFolderAwareEdit(args: string[], flags: CliFlags): Pr
               args[1] === undefined
                 ? validatePlan(flags.machine?.editPlan, id)
                 : loadPlan(args[1], id);
+            if (
+              isSpeedEditKind(plan.operation.kind) &&
+              (flags.projectFolder !== undefined || flags.project === undefined)
+            )
+              throw new CommandFailure(
+                'PROJECT_FOLDER_REQUIRED',
+                'Speed edits require a catalog-bound project folder selected with --project.',
+              );
             if (
               plan.operation.kind === 'timeline.setTrackLabelColor' &&
               flags.projectFolder !== undefined
@@ -9568,6 +9626,7 @@ export async function handleFolderAwareEdit(args: string[], flags: CliFlags): Pr
                   plan.requestKey,
                   plan.policyDigest,
                   bakes,
+                  resolveOriginal,
                 );
                 verifyAppearanceLutOperation('', preview.visual, plan.operation, resolveOriginal);
                 if (flags.dryRun)

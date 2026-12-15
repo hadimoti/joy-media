@@ -27,6 +27,7 @@ import type {
   JoyCodeAttachmentOwner,
 } from './joy-code-attachment-chips.js';
 import type { InspectorTabRequest } from './InspectorPanel.js';
+import type { TimelineEditTool } from './TimelinePanel.js';
 import type { AgentPolicyPreferences } from './agent-policy-settings.js';
 import type { TreatmentLayerEffectSeed, TreatmentLayerKind } from './adjustment-layer.js';
 import type { DataLane } from './data-lanes.js';
@@ -108,7 +109,10 @@ export interface EditorPanelContextValue {
     trackId: string,
     clip: VideoClip,
     placement: SpeedCurvePlacement,
+    startUs?: number,
   ) => void;
+  readonly editTool?: TimelineEditTool | undefined;
+  readonly setEditTool?: (tool: TimelineEditTool | undefined) => void;
   readonly playback: PlaybackDiagnosticsSnapshot;
   readonly canUndo: boolean;
   readonly canRedo: boolean;

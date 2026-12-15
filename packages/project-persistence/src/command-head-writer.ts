@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import {
   applyCommand,
   applyRecordedTransaction,
+  assertAuthoredTimingCompanionSupport,
   CommandError,
   validateCommandEnvelope,
 } from '@joy-media/commands';
@@ -98,6 +99,11 @@ export function executeSqliteProjectCommand(
   const applied = applyCommand(head.bundle.timeline, command, head.bundle.visual.assets);
   if (command.type === 'timeline.retimeClip' && applied.project === head.bundle.timeline)
     throw new CommandError('COMMAND_VALIDATION_NO_CHANGE', 'The clip timing is unchanged.');
+  if (applied.project !== head.bundle.timeline)
+    assertAuthoredTimingCompanionSupport(head.bundle.timeline, command, {
+      before: head.bundle.visual,
+      after: head.bundle.visual,
+    });
   const inverse = JSON.parse(canonicalJson(applied.inverse)) as SpikeCommand;
   const record = { commands: [command], inverses: [inverse] };
   const resultBundle = projectTrackColor(head.bundle, applied.project, command);

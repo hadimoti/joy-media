@@ -487,6 +487,43 @@
   justify-self: end;
 }
 
+/* Speed controls must fit even when the inspector is narrower than a property row. */
+.inspector-panel .inspector-speed-section {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+
+.inspector-speed-section .inspector-speed-control {
+  min-width: 0;
+}
+
+.inspector-speed-section input[type='range'] {
+  width: 100%;
+  min-width: 0;
+}
+
+.inspector-speed-section .inspector-speed-rate {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--space-2);
+}
+
+.inspector-speed-section .inspector-speed-rate > label {
+  grid-area: 1 / 1;
+}
+
+.inspector-speed-section .inspector-speed-rate > input {
+  grid-area: 1 / 2;
+}
+
+.inspector-speed-section .inspector-speed-rate > .inspector-speed-apply {
+  grid-area: 2 / 1;
+  min-width: 0;
+}
+
+.inspector-speed-section .inspector-speed-rate > .inspector-speed-value {
+  grid-area: 2 / 2;
+}
+
 /* ---- Effect, animation and adjustment blocks use the same rhythm ---- */
 
 .inspector-panel .inspector-effects-list {

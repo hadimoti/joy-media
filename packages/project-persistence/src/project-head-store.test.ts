@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { createSpeedCurvePlacement, resolveSpeedCurveEdit } from '@joy-media/project-schema';
+import { createSpeedCurvePlacement, resolveSpeedCurveEdit, VIDEO_MASK_SOURCE_PLUGIN_KEY } from '@joy-media/project-schema';
 import type {
   CreativeArtifactV2,
   LookInstancesDocument,
@@ -165,6 +165,75 @@ function authoredSpeedFixture() {
 }
 
 describe('SqliteProjectHeadStore', () => {
+
+  it.each(['mask', 'transition', 'replacement-audio'] as const)(
+    'refuses a new saved retime with %s and permits cleanup and its exact inverse',
+    (kind) => {
+      const database = new DatabaseSync(':memory:');
+      try {
+        const store = new SqliteProjectHeadStore({ database });
+        const projectId = `authored-companion-${kind}`;
+        const { asset, clip } = authoredSpeedFixture();
+        const before = makeVideoClip(clip.id, clip.startUs, clip.durationUs, {
+          assetId: asset.id, sourceInUs: clip.sourceInUs,
+        });
+        const companion = {
+          ...asset,
+          id: 'companion',
+          kind: kind === 'mask' ? 'video' as const : 'audio' as const,
+          sha256: 'b'.repeat(64),
+          descriptor: { ...asset.descriptor, mimeType: kind === 'mask' ? 'video/mp4' : 'audio/wav' },
+        };
+        const legacy = bundle();
+        const visual = {
+          ...legacy.visual,
+          assets: { ...legacy.visual.assets, [asset.id]: asset, [companion.id]: companion },
+          ...(kind === 'mask' ? {
+            pluginData: { ...legacy.visual.pluginData, [VIDEO_MASK_SOURCE_PLUGIN_KEY]: { [clip.id]: companion.id } },
+          } : {}),
+          ...(kind === 'transition' ? { transitions: [{
+            id: 'cut-companion', trackId: 'track-0', leftClipId: clip.id, rightClipId: 'neighbor',
+            type: 'crossfade', durationUs: 200_000,
+          }] } : {}),
+          ...(kind === 'replacement-audio' ? { audio: { clips: {
+            [clip.id]: { sourceAssetId: companion.id, gain: 1, pan: 0, mute: false, solo: false },
+          }, buses: [], effects: [] } } : {}),
+        };
+        const neighbor = makeVideoClip('neighbor', clip.durationUs, 2_000_000, { assetId: asset.id });
+        const timeline = withClips(legacy.timeline, 'track-0', [before, neighbor]);
+        const original = { ...legacy, timeline, visual };
+        const meta = { projectId, actor: { type: 'human' as const, id: 'qa' } };
+        const seed = store.commit(request(projectId, original, 'seed', null));
+        const payload = { compositionId: 'root', trackId: 'track-0', clipId: clip.id };
+        const snapshot = store.readHead(projectId);
+        const counters = () => ({
+          receipts: database.prepare('SELECT count(*) AS count FROM project_head_receipts').get(),
+          history: database.prepare('SELECT count(*) AS count FROM project_head_command_history').get(),
+        });
+        const priorCounts = counters();
+        expect(() => executeSqliteProjectCommand(store, {
+          ...meta, requestId: 'blocked', expectedRevision: seed.resultingRevision,
+          command: { type: 'timeline.retimeClip', payload: { ...payload, before, after: clip } },
+        })).toThrow(/requires a standalone clip/);
+        expect(store.readHead(projectId)).toEqual(snapshot);
+        expect(counters()).toEqual(priorCounts);
+
+        const oldSavedState = store.commit(request(projectId, {
+          ...original, timeline: withClips(timeline, 'track-0', [clip, neighbor]),
+        }, 'historical', seed.resultingRevision));
+        const historical = store.readHead(projectId)!.bundle;
+        const clean = executeSqliteProjectCommand(store, {
+          ...meta, requestId: 'cleanup', expectedRevision: oldSavedState.resultingRevision,
+          command: { type: 'timeline.retimeClip', payload: { ...payload, before: clip, after: before } },
+        });
+        expect(store.readHead(projectId)?.bundle.timeline.compositions.root!.tracks[0]!.clips[0]).toEqual(before);
+        undoSqliteProjectCommand(store, {
+          ...meta, requestId: 'restore-existing', expectedRevision: clean.resultingRevision,
+        });
+        expect(store.readHead(projectId)?.bundle).toEqual(historical);
+      } finally { database.close(); }
+    },
+  );
 
   it('saves paired retime direction and restores the exact pair through native history', () => {
     const database = new DatabaseSync(':memory:');

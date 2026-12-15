@@ -40,11 +40,15 @@ import {
   occurrenceTrimAsset,
   resolveOrdinaryTrim,
 } from './timeline-feasible-trim.js';
+import { resolveRateStretch, type RateStretchResult } from './timeline-rate-stretch.js';
+import { editableSpeedPlacement } from './inspector-speed-curve.js';
+import { prepareSpeedCurvePlacement } from '@joy-media/project-schema';
 import type {
   Clip,
   JoyProjectV1,
   SpikeProject,
   TransitionV1,
+  VideoClip,
   VisualObjectV1,
 } from '@joy-media/project-schema';
 import { frameIndexAtUs, frameStartUs, normalizePlaybackRate } from '@joy-media/project-schema';
@@ -306,7 +310,7 @@ export type TimelineClipEditRequest =
   | { readonly kind: 'slip' | 'slide'; readonly deltaUs: number };
 
 /** Toolbar edit tools that make a plain drag a rational edit (modifier drags work with any tool). */
-export type TimelineEditTool = 'ripple' | 'slip';
+export type TimelineEditTool = 'ripple' | 'slip' | 'rate-stretch';
 
 function trimGestureMode(
   event: { readonly altKey: boolean; readonly shiftKey: boolean },
@@ -337,6 +341,19 @@ function SlipToolIcon() {
     <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
       <path
         d="M2 4h12v8H2zM5 8h6M5 8l2-2M5 8l2 2M11 8l-2-2M11 8l-2 2"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.3"
+      />
+    </svg>
+  );
+}
+
+function RateStretchToolIcon() {
+  return (
+    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
+      <path
+        d="M2 3v10M14 3v10M4 8h8M4 8l2-2M4 8l2 2M12 8l-2-2M12 8l-2 2"
         fill="none"
         stroke="currentColor"
         strokeWidth="1.3"
@@ -415,6 +432,7 @@ function TimelineClip({
   trimAsset,
   elementKind,
   resolveTrim,
+  rateStretch,
   readTrimKey,
   effectFlags,
   loadAssetBlob,
@@ -452,6 +470,13 @@ function TimelineClip({
   readonly trimAsset?: JoyProjectV1['assets'][string] | undefined;
   readonly elementKind: TimelineElementPresentationKind;
   readonly resolveTrim: (clip: Clip, edge: 'start' | 'end', timeUs: number) => number;
+  readonly rateStretch?:
+    | {
+        readonly readKey: () => string | undefined;
+        readonly resolve: (edge: 'start' | 'end', timeUs: number) => RateStretchResult | undefined;
+        readonly apply: (result: RateStretchResult) => void;
+      }
+    | undefined;
   readonly readTrimKey: (id: string) => string | undefined;
   /** Set when the clip has an effect, a filter or a transition: shows a small icon for each. */
   readonly effectFlags?: ClipEffectFlags | undefined;
@@ -512,7 +537,7 @@ function TimelineClip({
   );
   const [dragPx, setDragPx] = useState<number | undefined>(undefined);
   const [trimPreview, setTrimPreview] = useState<
-    { edge: 'start' | 'end'; timeUs: number; ordinary: boolean } | undefined
+    { edge: 'start' | 'end'; timeUs: number; ordinary: boolean; stretchRate?: number } | undefined
   >(undefined);
   const dragRef = useRef<{
     originX: number;
@@ -534,38 +559,55 @@ function TimelineClip({
     cleanup: () => void;
     edge: 'start' | 'end';
     originX: number;
-    mode: 'trim' | 'ripple' | 'roll';
+    mode: 'trim' | 'ripple' | 'roll' | 'rate-stretch';
+    cancel: () => void;
   } | null>(null);
   const lastCompoundOpenAtRef = useRef(0);
   const beginTrim = (event: PointerEvent<HTMLButtonElement>, edge: 'start' | 'end') => {
     event.stopPropagation();
     event.preventDefault();
     if (event.button !== 0 || trimRef.current) return;
-    const key = readTrimKey(clip.id);
+    const mode = editTool === 'rate-stretch' ? editTool : trimGestureMode(event, editTool);
+    const key = mode === 'rate-stretch' ? rateStretch?.readKey() : readTrimKey(clip.id);
     if (key === undefined) return;
     const parent = event.currentTarget.parentElement!;
     const pointerId = event.pointerId;
     parent.setPointerCapture(pointerId);
-    const cancel = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      e.stopPropagation();
+    const cancel = () => {
       trimRef.current?.cleanup();
       trimRef.current = null;
       setTrimPreview(undefined);
       if (parent.hasPointerCapture(pointerId)) parent.releasePointerCapture(pointerId);
     };
+    const cancelOnEscape = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (mode !== 'rate-stretch') {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      cancel();
+    };
     const owner = parent.ownerDocument;
-    owner.addEventListener('keydown', cancel, true);
+    owner.addEventListener('keydown', cancelOnEscape, true);
     trimRef.current = {
       edge,
       key,
       pointerId,
       originX: event.clientX,
-      mode: trimGestureMode(event, editTool),
-      cleanup: () => owner.removeEventListener('keydown', cancel, true),
+      mode,
+      cancel,
+      cleanup: () => owner.removeEventListener('keydown', cancelOnEscape, true),
     };
   };
+  useLayoutEffect(() => {
+    const trim = trimRef.current;
+    if (
+      trim?.mode === 'rate-stretch' &&
+      (editTool !== 'rate-stretch' || trim.key !== rateStretch?.readKey())
+    ) {
+      trim.cancel();
+    }
+  });
   useEffect(
     () => () => {
       trimRef.current?.cleanup();
@@ -677,6 +719,7 @@ function TimelineClip({
   };
 
   const ordinaryTrimPreview = trimPreview?.ordinary === true ? trimPreview : undefined;
+  const stretchPreview = trimPreview?.stretchRate;
   const trimAtCurrent =
     ordinaryTrimPreview !== undefined &&
     ordinaryTrimPreview.timeUs ===
@@ -701,12 +744,14 @@ function TimelineClip({
   // The clip's name is its file name without the extension; ids are never shown.
   const label = clipNameWithoutExtension(displayName ?? '') || 'Clip';
   const durationLabel = `${(displayDurationUs / 1_000_000).toFixed(1)}s`;
-  const startLabel = ordinaryTrimPreview
-    ? formatTrimSeconds(displayStartUs)
-    : `${(clip.startUs / 1_000_000).toFixed(1)}s`;
-  const endLabel = ordinaryTrimPreview
-    ? formatTrimSeconds(displayStartUs + displayDurationUs)
-    : `${((clip.startUs + clip.durationUs) / 1_000_000).toFixed(1)}s`;
+  const startLabel =
+    ordinaryTrimPreview || stretchPreview !== undefined
+      ? formatTrimSeconds(displayStartUs)
+      : `${(clip.startUs / 1_000_000).toFixed(1)}s`;
+  const endLabel =
+    ordinaryTrimPreview || stretchPreview !== undefined
+      ? formatTrimSeconds(displayStartUs + displayDurationUs)
+      : `${((clip.startUs + clip.durationUs) / 1_000_000).toFixed(1)}s`;
   // Parts drop in order as the clip shrinks (length, effect icons, speed badge): never cut in half.
   const chromeLayout = clipChromeLayout(layoutWidthPx, {
     flagCount: (effectFlags?.effects === true ? 1 : 0) + (effectFlags?.transition === true ? 1 : 0),
@@ -726,6 +771,7 @@ function TimelineClip({
       aria-pressed={selected}
       aria-label={`${label}, ${durationLabel}, ${startLabel}–${endLabel}${missingName !== undefined ? ', media missing' : ''}`}
       aria-roledescription="timeline clip"
+      data-rate-stretch={rateStretch === undefined ? undefined : true}
       // Defect 209: Chromium could start a native HTML5 drag (arrow with a small '+') when a
       // press-and-hold selected the clip text. That cancelled the pointer stream mid-gesture.
       draggable={false}
@@ -880,6 +926,34 @@ function TimelineClip({
         const trim = trimRef.current;
         if (trim !== null) {
           if (trim.pointerId !== event.pointerId) return;
+          if (trim.mode === 'rate-stretch') {
+            if (!rateStretch || trim.key !== rateStretch.readKey()) {
+              trim.cancel();
+              return;
+            }
+            const requestedUs = trimTimeUs(trim.edge, event.clientX, trim.originX, false);
+            const next = rateStretch.resolve(trim.edge, requestedUs);
+            if (!next || event.clientX === trim.originX) {
+              setTrimPreview(undefined);
+              return;
+            }
+            const { startUs, placement } = next;
+            const timeUs = trim.edge === 'start' ? startUs : startUs + placement.durationUs;
+            setTrimPreview((previous) => {
+              if (
+                previous?.edge === trim.edge &&
+                previous.timeUs === timeUs &&
+                previous.stretchRate !== undefined
+              )
+                return previous;
+              const curve = prepareSpeedCurvePlacement(placement);
+              const stretchRate =
+                (curve.progressAtUs(placement.durationUs) - curve.progressAtUs(0)) /
+                placement.durationUs;
+              return { edge: trim.edge, timeUs, ordinary: false, stretchRate };
+            });
+            return;
+          }
           const ordinary = trim.mode === 'trim';
           const timeUs = trimTimeUs(trim.edge, event.clientX, trim.originX, ordinary);
           setTrimPreview((previous) =>
@@ -929,7 +1003,21 @@ function TimelineClip({
           trim.cleanup();
           trimRef.current = null;
           setTrimPreview(undefined);
-          if (locked || trim.key !== readTrimKey(clip.id)) return;
+          if (locked) return;
+          if (trim.mode === 'rate-stretch') {
+            if (
+              !rateStretch ||
+              editTool !== 'rate-stretch' ||
+              trim.key !== rateStretch.readKey() ||
+              event.clientX === trim.originX
+            )
+              return;
+            const requestedUs = trimTimeUs(trim.edge, event.clientX, trim.originX, false);
+            const result = rateStretch.resolve(trim.edge, requestedUs);
+            if (result) rateStretch.apply(result);
+            return;
+          }
+          if (editTool === 'rate-stretch' || trim.key !== readTrimKey(clip.id)) return;
           const timeUs = trimTimeUs(trim.edge, event.clientX, trim.originX, trim.mode === 'trim');
           if (trim.mode !== 'trim' && onEditGesture !== undefined) {
             onEditGesture(clip.id, { kind: trim.mode, edge: trim.edge, timeUs });
@@ -981,14 +1069,15 @@ function TimelineClip({
         }
       }}
     >
-      {!locked && (
+      {!locked && (editTool !== 'rate-stretch' || rateStretch !== undefined) && (
         <>
           <button
             type="button"
             className="timeline-clip-trim timeline-clip-trim-start"
             data-trim-edge="start"
             data-source-limit={
-              (frameRate &&
+              (!rateStretch &&
+                frameRate &&
                 atMediaLimit(
                   clip,
                   trimAsset,
@@ -999,9 +1088,13 @@ function TimelineClip({
                 )) ||
               undefined
             }
-            aria-label={`Trim start of ${label}`}
+            aria-label={`${rateStretch ? 'Stretch' : 'Trim'} start of ${label}`}
             aria-keyshortcuts="ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight Alt+ArrowRight"
-            title="Trim start · Arrow keys nudge 0.1s; Shift nudges 1s; Alt+Right trims one frame inward"
+            title={
+              rateStretch
+                ? 'Rate Stretch · Arrow keys move the edge'
+                : 'Trim start · Arrow keys nudge 0.1s; Shift nudges 1s; Alt+Right trims one frame inward'
+            }
             onPointerDown={(event) => beginTrim(event, 'start')}
             onClick={stopTrimClick}
             onKeyDown={(event) => {
@@ -1037,7 +1130,8 @@ function TimelineClip({
             className="timeline-clip-trim timeline-clip-trim-end"
             data-trim-edge="end"
             data-source-limit={
-              (frameRate &&
+              (!rateStretch &&
+                frameRate &&
                 atMediaLimit(
                   clip,
                   trimAsset,
@@ -1050,9 +1144,13 @@ function TimelineClip({
                 )) ||
               undefined
             }
-            aria-label={`Trim end of ${label}`}
+            aria-label={`${rateStretch ? 'Stretch' : 'Trim'} end of ${label}`}
             aria-keyshortcuts="ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight Alt+ArrowLeft"
-            title="Trim end · Arrow keys nudge 0.1s; Shift nudges 1s; Alt+Left trims one frame inward"
+            title={
+              rateStretch
+                ? 'Rate Stretch · Arrow keys move the edge'
+                : 'Trim end · Arrow keys nudge 0.1s; Shift nudges 1s; Alt+Left trims one frame inward'
+            }
             onPointerDown={(event) => beginTrim(event, 'end')}
             onClick={stopTrimClick}
             onKeyDown={(event) => {
@@ -1147,6 +1245,17 @@ function TimelineClip({
           style={{ left: `${timeToPixel(ordinaryTrimPreview.timeUs, viewport)}px` }}
         >
           {`Trim ${ordinaryTrimPreview.edge} at ${formatTrimSeconds(ordinaryTrimPreview.timeUs)}${trimAtCurrent ? ' · No change' : ''}`}
+        </span>
+      )}
+      {stretchPreview !== undefined && trimPreview && (
+        <span
+          className="timeline-clip-trim-tooltip timeline-clip-stretch-tooltip"
+          role="tooltip"
+          dir="ltr"
+          data-trim-preview-edge={trimPreview.edge}
+          style={{ left: `${timeToPixel(trimPreview.timeUs, viewport)}px` }}
+        >
+          {`${stretchPreview.toFixed(2)}× · ${(displayDurationUs / 1_000_000).toFixed(2)}s`}
         </span>
       )}
       {missingName !== undefined && onRelinkMissing !== undefined && 'assetId' in clip && (
@@ -1357,6 +1466,8 @@ export function TimelinePanel({
   selectedObject,
   onPropertyDispatch,
   trackLabelColors,
+  editTool: editToolProp,
+  onEditToolChange,
   snapping: snappingProp = true,
   onSnappingChange,
   agentPreview,
@@ -1365,6 +1476,8 @@ export function TimelinePanel({
   onAgentPreviewRendered,
 }: {
   readonly project: SpikeProject;
+  readonly editTool?: TimelineEditTool | undefined;
+  readonly onEditToolChange?: (tool: TimelineEditTool | undefined) => void;
   readonly snapping?: boolean;
   readonly onSnappingChange?: (snapping: boolean) => void;
   /** Durable clip presentation kinds from the paired creative project. */
@@ -1517,25 +1630,37 @@ export function TimelinePanel({
   const instancePath = activeInstancePathProp ?? localInstancePath;
   const trackFlags = trackFlagsProp ?? localTrackFlags;
   const setTrackFlags = onTrackFlagsChange ?? setLocalTrackFlags;
-  const [selectToolActive, setSelectToolActive] = useState(true);
-  const [splitToolActive, setSplitToolActive] = useState(false);
-  const [editTool, setEditTool] = useState<TimelineEditTool | undefined>(undefined);
+  const [selectToolRequested, setSelectToolActive] = useState(true);
+  const [splitToolRequested, setSplitToolActive] = useState(false);
+  const [localEditTool, setLocalEditTool] = useState<TimelineEditTool | undefined>(undefined);
+  const editTool = onEditToolChange ? editToolProp : localEditTool;
+  const setEditTool = onEditToolChange ?? setLocalEditTool;
+  const selectToolActive = editTool === undefined && selectToolRequested;
+  const splitToolActive = editTool === undefined && splitToolRequested;
   const handleSelectToolClick = useCallback(() => {
     setEditTool(undefined);
     setSelectToolActive((active) => {
+      if (editTool !== undefined) {
+        setSplitToolActive(false);
+        return true;
+      }
       if (active) return false;
       setSplitToolActive(false);
       return true;
     });
-  }, []);
+  }, [editTool, setEditTool]);
   const handleSplitToolClick = useCallback(() => {
     setEditTool(undefined);
     setSplitToolActive((active) => {
+      if (editTool !== undefined) {
+        setSelectToolActive(false);
+        return true;
+      }
       if (active) return false;
       setSelectToolActive(false);
       return true;
     });
-  }, []);
+  }, [editTool, setEditTool]);
   const toggleEditTool = (tool: TimelineEditTool) => {
     const next = editTool === tool ? undefined : tool;
     setEditTool(next);
@@ -2605,9 +2730,7 @@ export function TimelinePanel({
       });
     };
 
-  const canTrimAuthoredCurve = (trackId: string, clip: Clip) =>
-    clip.kind === 'video' &&
-    clip.speedCurve !== undefined &&
+  const hasStandaloneTiming = (trackId: string, clip: VideoClip) =>
     visualProject !== undefined &&
     composition.id === project.rootCompositionId &&
     instancePath.length === 0 &&
@@ -2621,6 +2744,9 @@ export function TimelinePanel({
     ) &&
     (panelContext?.audioState.clips[clip.id]?.sourceAssetId ??
       visualProject.audio?.clips[clip.id]?.sourceAssetId) === undefined;
+
+  const canTrimAuthoredCurve = (trackId: string, clip: Clip) =>
+    clip.kind === 'video' && clip.speedCurve !== undefined && hasStandaloneTiming(trackId, clip);
 
   const trimAssetFor = (trackId: string, clip: Clip) => {
     if (clip.kind !== 'video') return;
@@ -2654,6 +2780,39 @@ export function TimelinePanel({
   useLayoutEffect(() => {
     liveTrimKey.current = readTrimKey;
   });
+  const rateStretchFor = (trackId: string, clipId: string) => {
+    const track = composition.tracks.find((item) => item.id === trackId);
+    const clip = track?.clips.find((item) => item.id === clipId);
+    const apply = panelContext?.editSpeedCurve;
+    if (
+      editTool !== 'rate-stretch' ||
+      !apply ||
+      !track ||
+      track.locked ||
+      clip?.kind !== 'video' ||
+      selectedIds.length !== 1 ||
+      selectedIds[0] !== clipId ||
+      timelineElementKindForClip(clip, elementKinds) !== 'video' ||
+      !hasStandaloneTiming(trackId, clip) ||
+      liveConfirmedMissingAssetIds?.has(clip.assetId)
+    )
+      return;
+    const asset = visualProject?.assets[clip.assetId];
+    if (!editableSpeedPlacement(clip, asset)) return;
+    const readKey = () => {
+      const current = readTrimKey(clipId);
+      return current === undefined
+        ? undefined
+        : JSON.stringify([current, replacementOwner.current.selectionRevision]);
+    };
+    return {
+      readKey,
+      resolve: (edge: 'start' | 'end', requestedUs: number) =>
+        resolveRateStretch(composition, track, clip, asset, edge, requestedUs),
+      apply: (result: RateStretchResult) => apply(trackId, clip, result.placement, result.startUs),
+    };
+  };
+
   const resolveTrackTrim =
     (trackId: string) =>
     (clip: Clip, edge: 'start' | 'end', requestedUs: number): number => {
@@ -2702,6 +2861,13 @@ export function TimelinePanel({
         const track = composition.tracks.find((item) => item.id === trackId);
         const clip = track?.clips.find((item) => item.id === clipId);
         if (!clip || track?.locked || readTrimKey(clipId) === undefined) return false;
+        if (editTool === 'rate-stretch') {
+          const stretch = rateStretchFor(trackId, clipId);
+          const result = stretch?.resolve(edge, timeUs);
+          if (!stretch || !result) return false;
+          stretch.apply(result);
+          return true;
+        }
         const asset = clip.kind === 'video' ? visualProject?.assets[clip.assetId] : undefined;
         const boundaryUs = resolveTrackTrim(trackId)(clip, edge, timeUs);
         const currentUs = edge === 'start' ? clip.startUs : clip.startUs + clip.durationUs;
@@ -2744,6 +2910,18 @@ export function TimelinePanel({
           timelineElementKindForClip(clip, elementKinds) !== 'video'
         )
           return false;
+        if (editTool === 'rate-stretch') {
+          const boundary = edge === 'start' ? clip.startUs : clip.startUs + clip.durationUs;
+          const index = frameIndexAtUs(boundary, composition.frameRate);
+          const inward =
+            edge === 'start'
+              ? index + 1
+              : index - Number(frameStartUs(index, composition.frameRate) === boundary);
+          return (
+            inward >= 0 &&
+            trimClip(trackId)(clipId, edge, frameStartUs(inward, composition.frameRate))
+          );
+        }
         // No durable link ownership exists yet, including for different assets.
         // A locked empty audio row can also display this clip's linked audio.
         if (
@@ -4708,6 +4886,8 @@ export function TimelinePanel({
   const toolKeyActions = useRef<Record<TimelineToolKeyAction, () => void>>(
     {} as Record<TimelineToolKeyAction, () => void>,
   );
+  const rateStretchActiveRef = useRef(false);
+  rateStretchActiveRef.current = editTool === 'rate-stretch';
   toolKeyActions.current = {
     'tool.select': () => {
       setEditTool(undefined);
@@ -4720,6 +4900,12 @@ export function TimelinePanel({
         setSelectToolActive(active);
         return !active;
       });
+    },
+    'tool.rateStretch': () => {
+      const next = editTool === 'rate-stretch' ? undefined : 'rate-stretch';
+      setEditTool(next);
+      setSelectToolActive(next === undefined);
+      setSplitToolActive(false);
     },
     'marker.add': () => onAddMarker?.(playheadUs, nextTimelineMarkerLabel(markers)),
     'track.addVisual': () => addTrack('visual'),
@@ -4770,10 +4956,19 @@ export function TimelinePanel({
     });
     const removeKeys = scopedKeyTable.register({
       scope: TIMELINE_KEY_SCOPE,
-      match: (event) => timelineToolKey(event) !== undefined,
+      match: (event) =>
+        timelineToolKey(event) !== undefined ||
+        (rateStretchActiveRef.current &&
+          event.key === 'Escape' &&
+          !event.ctrlKey &&
+          !event.metaKey &&
+          !event.altKey &&
+          !event.shiftKey),
       run: (event) => {
         const action = timelineToolKey(event);
+        if (action === 'tool.rateStretch' && event.repeat) return;
         if (action !== undefined) toolKeyActions.current[action]();
+        else if (event.key === 'Escape') toolKeyActions.current['tool.select']();
       },
     });
     return () => {
@@ -4985,6 +5180,17 @@ export function TimelinePanel({
             onClick={() => toggleEditTool('slip')}
           >
             <SlipToolIcon />
+          </button>
+          <button
+            type="button"
+            className="icon-button"
+            data-guide="Rate Stretch"
+            aria-label="Rate Stretch tool"
+            title="Rate Stretch tool (R)"
+            aria-pressed={editTool === 'rate-stretch'}
+            onClick={() => toggleEditTool('rate-stretch')}
+          >
+            <RateStretchToolIcon />
           </button>
           <button
             type="button"
@@ -5802,6 +6008,7 @@ export function TimelinePanel({
                         readTrimKey={readTrimKey}
                         trimAsset={trimAssetFor(track.id, clip)}
                         resolveTrim={resolveTrackTrim(track.id)}
+                        rateStretch={rateStretchFor(track.id, clip.id)}
                         {...(clipEffectFlags[clip.id] === undefined
                           ? {}
                           : { effectFlags: clipEffectFlags[clip.id] })}

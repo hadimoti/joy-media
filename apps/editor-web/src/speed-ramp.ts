@@ -12,7 +12,6 @@ import {
   splitClipPropertyAnimations,
 } from '@joy-media/property-system';
 import { withProjectAudio } from './audio-session.js';
-import type { SpeedRampPreset } from './InspectorPanel.js';
 import {
   CLIP_OBJECTS_PLUGIN_KEY,
   readClipObjectMap,
@@ -28,6 +27,8 @@ import {
   resolveThreeDSceneForSelection,
   THREE_D_CLIP_SCENES_PLUGIN_KEY,
 } from './three-d-render-layer.js';
+
+export type SpeedRampPreset = 'ease-in' | 'ease-out' | 'ease-in-out';
 
 function pluginRecord(value: JsonValue | undefined): Record<string, JsonValue> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)

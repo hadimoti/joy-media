@@ -7,6 +7,7 @@
  * head store provides durable replay. Desktop and CLI integration remain separate.
  */
 export const PACKAGE_NAME = '@joy-media/commands' as const;
+export { prepareSavedSpeedCurve } from './saved-speed-curve.js';
 
 export type {
   SpikeCommand,
@@ -57,7 +58,12 @@ export type {
   TransactionRecord,
   TransactionResult,
 } from './history.js';
-export { applyRecordedTransaction, applyTransaction, ProjectHistory } from './history.js';
+export {
+  applyRecordedTransaction,
+  applyTransaction,
+  assertAuthoredTimingCompanionSupport,
+  ProjectHistory,
+} from './history.js';
 export {
   clampMediaTrimBoundary,
   clampPairedMediaTrimBoundary,

@@ -15,6 +15,7 @@ describe('the Timeline tool keys', () => {
   it('maps the tools', () => {
     expect(key('v')).toBe('tool.select');
     expect(key('b')).toBe('tool.split');
+    expect(key('r')).toBe('tool.rateStretch');
     expect(key('m')).toBe('marker.add');
     expect(key('t')).toBe('track.addVisual');
     expect(key('a')).toBe('track.addAudio');
@@ -39,5 +40,6 @@ describe('the Timeline tool keys', () => {
     expect(key('v', { ctrlKey: true })).toBeUndefined();
     expect(key('d', { metaKey: true })).toBeUndefined();
     expect(key('t', { altKey: true })).toBeUndefined();
+    expect(key('r', { ctrlKey: true })).toBeUndefined();
   });
 });

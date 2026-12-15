@@ -1,6 +1,8 @@
 import {
   createSpeedCurvePlacement,
+  isValidPlaybackRate,
   resolveSpeedCurveEdit,
+  speedCurveOutputLimitUs,
   type JoyProjectV1,
   type VideoClip,
   type SpeedCurvePlacement,
@@ -27,12 +29,17 @@ export function editableSpeedPlacement(clip: VideoClip, asset: Asset | undefined
   )
     return;
   if (clip.speedCurve) return clip.speedCurve.placement;
-  const startUs = clip.reversed ? clip.sourceInUs - clip.durationUs + 1 : clip.sourceInUs;
+  const rate = clip.playbackRate ?? 1;
+  const span = clip.durationUs * rate;
+  const startUs = clip.reversed ? clip.sourceInUs - span + 1 : clip.sourceInUs;
   if (
     clip.timeRemap ||
-    (clip.playbackRate ?? 1) !== 1 ||
+    !isValidPlaybackRate(rate) ||
+    !Number.isSafeInteger(span) ||
+    span <= 0 ||
+    Math.round((clip.durationUs - 1) * rate) >= span ||
     startUs < 0 ||
-    startUs + clip.durationUs > duration
+    startUs + span > duration
   )
     return;
   return createSpeedCurvePlacement(
@@ -46,7 +53,7 @@ export function editableSpeedPlacement(clip: VideoClip, asset: Asset | undefined
     },
     {
       startUs,
-      endUs: startUs + clip.durationUs,
+      endUs: startUs + span,
       mediaDurationUs: duration,
       direction: clip.reversed ? 'reverse' : 'forward',
     },
@@ -55,8 +62,14 @@ export function editableSpeedPlacement(clip: VideoClip, asset: Asset | undefined
 }
 
 export function canRestoreConstant(p: SpeedCurvePlacement) {
+  const span = p.source.endUs - p.source.startUs;
+  const rate = span / p.durationUs;
   return (
-    p.domain.start === 0 && p.domain.end === 1 && p.source.endUs - p.source.startUs === p.durationUs
+    p.domain.start === 0 &&
+    p.domain.end === 1 &&
+    isValidPlaybackRate(rate) &&
+    rate * p.durationUs === span &&
+    Math.round((p.durationUs - 1) * rate) < span
   );
 }
 
@@ -70,8 +83,10 @@ export function restoreInspectorConstant(
     throw new Error('The retained source range cannot be represented at constant speed.');
   const { source } = speedCurve.placement;
   const reverse = source.direction === 'reverse';
+  const rate = (source.endUs - source.startUs) / before.durationUs;
   const after = {
     ...rest,
+    ...(rate === 1 ? {} : { playbackRate: rate }),
     sourceInUs: reverse ? source.endUs - 1 : source.startUs,
     ...(reverse ? { reversed: true } : {}),
   };
@@ -94,14 +109,22 @@ export function prepareInspectorCurve(
   placement: SpeedCurvePlacement,
   clocks: Required<Pick<AuthoredSpeedCurveV1, 'sourceFrameRate'>> &
     Pick<AuthoredSpeedCurveV1, 'audioSampleRate'>,
+  stretchStartUs?: number,
 ): CommandTransaction | undefined {
   const base = editableSpeedPlacement(before, asset);
+  const startUs = stretchStartUs ?? before.startUs;
+  const stretch = stretchStartUs !== undefined;
   if (
     !base ||
     !asset.sha256 ||
     !asset.bytes ||
     placement.curve.preservePitch ||
-    placement.durationUs !== base.durationUs ||
+    (!stretch && placement.durationUs !== base.durationUs) ||
+    (stretch &&
+      ((startUs !== before.startUs &&
+        startUs + placement.durationUs !== before.startUs + before.durationUs) ||
+        placement.source.direction !== base.source.direction ||
+        JSON.stringify(placement.curve) !== JSON.stringify(base.curve))) ||
     placement.source.startUs !== base.source.startUs ||
     placement.source.endUs !== base.source.endUs ||
     placement.source.mediaDurationUs !== base.source.mediaDurationUs ||
@@ -110,11 +133,7 @@ export function prepareInspectorCurve(
   )
     throw new Error('The selected source range changed.');
   if (JSON.stringify(base) === JSON.stringify(placement)) return;
-  if (
-    clocks.audioSampleRate !== undefined &&
-    ((base.source.endUs - base.source.startUs) * clocks.audioSampleRate > 999_998 * 1_000_000 ||
-      base.durationUs * 96_000 > 1_000_000 * 1_000_000)
-  )
+  if (placement.durationUs > speedCurveOutputLimitUs(base, clocks.audioSampleRate))
     throw new Error('This clip exceeds the supported audio window. Trim it before editing speed.');
   const deadline = performance.now() + 100;
   const edit = resolveSpeedCurveEdit(placement, {
@@ -125,6 +144,8 @@ export function prepareInspectorCurve(
   const { reversed: _reverse, playbackRate: _rate, ...untimed } = before;
   const after: VideoClip = {
     ...untimed,
+    startUs,
+    durationUs: placement.durationUs,
     sourceInUs: edit.remap.keyframes[0]!.sourceTimeUs,
     timeRemap: edit.remap,
     speedCurve: {
@@ -140,7 +161,7 @@ export function prepareInspectorCurve(
     },
   };
   return {
-    label: 'Edit speed curve',
+    label: stretch ? 'Rate stretch' : 'Edit speed curve',
     commands: [
       {
         type: 'timeline.retimeClip',

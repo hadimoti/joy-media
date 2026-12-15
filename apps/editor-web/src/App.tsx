@@ -355,7 +355,7 @@ import type { ProjectWriterHandle } from './project-writer.js';
 import { runReleaseObserverTimelineProbe } from './release-observer-timeline.js';
 import { prepareTimelinePresentation } from './timeline-presentation.js';
 import type { TimelineClipCopy, TimelineMediaPlacement } from './timeline-media-placement.js';
-import { TimelinePanel, type TimelinePickerBatch } from './TimelinePanel.js';
+import { TimelinePanel, type TimelinePickerBatch, type TimelineEditTool } from './TimelinePanel.js';
 import { dispatchTimelineEditGesture } from './commands/timeline-commands.js';
 import type { DroppedImportProgressState } from './DroppedImportProgress.js';
 import {
@@ -817,7 +817,6 @@ import {
   seekPreviewMedia as seekDetachedVideo,
 } from './preview-media-seek.js';
 import { timelineEffectiveDurationUs } from './timeline-layout.js';
-import { buildSpeedRampPresentation, buildSpeedRampTransaction } from './speed-ramp.js';
 import { prepareInspectorCurve, restoreInspectorConstant } from './inspector-speed-curve.js';
 import {
   flattenRootTimelineVideoClips,
@@ -3185,6 +3184,7 @@ function EditorWorkspace({
     pixelsPerSecond: 20,
   });
   const [timelineTrackFlags, setTimelineTrackFlags] = useState<readonly TimelineTrackView[]>([]);
+  const [editTool, setEditTool] = useState<TimelineEditTool>();
   const [timelineAutoFit, setTimelineAutoFit] = useState(true);
   // Header popups and the command palette share one open slot (OB-18): opening one closes the rest.
   const {
@@ -6764,11 +6764,17 @@ function EditorWorkspace({
   );
 
   const pendingCurve = useRef<AbortController | null>(null);
-  useEffect(() => () => pendingCurve.current?.abort(), [session]);
+  const curveSelection = state.selectedIds.length === 1 ? state.selectedIds[0] : undefined;
+  const curveAtRoot = activeTimelineInstancePath.length === 0;
+  useLayoutEffect(
+    () => () => pendingCurve.current?.abort(),
+    [session, projectId, curveSelection, curveAtRoot, editTool],
+  );
   const editSpeedCurve = async (
     trackId: string,
     clip: VideoClip,
     placement: SpeedCurvePlacement,
+    startUs?: number,
   ) => {
     pendingCurve.current?.abort();
     const visual = session.visualProject;
@@ -6795,6 +6801,7 @@ function EditorWorkspace({
         asset,
         placement,
         clocks,
+        startUs,
       );
       if (!transaction) return;
       if (
@@ -6813,6 +6820,10 @@ function EditorWorkspace({
         session.visualProject !== visual ||
         session.timelineProject !== timeline ||
         session.historyCursorSequence !== history ||
+        activeTimelineInstancePathRef.current.length !== 0 ||
+        latestImportPlacementRef.current.timelineTrackFlags.some(
+          (row) => row.id === trackId && row.locked,
+        ) ||
         stateRef.current.selectedIds.length !== 1 ||
         stateRef.current.selectedIds[0] !== clip.id
       )
@@ -12325,40 +12336,7 @@ function EditorWorkspace({
           context.showToast(label, 'success');
           return;
         }
-        if (Object.hasOwn(change, 'ramp')) {
-          if (change.ramp === undefined) {
-            context.showToast('Undo the ramp to restore the original constant-speed clip.', 'info');
-            return;
-          }
-          if (composition.id !== context.timelineProject.rootCompositionId) {
-            context.showToast(
-              'Speed ramps are unavailable inside a merged timeline because its parent timing is fixed.',
-              'info',
-            );
-            return;
-          }
-          const result = buildSpeedRampTransaction({
-            compositionId: composition.id,
-            track,
-            clip,
-            preset: change.ramp,
-          });
-          const presentation = buildSpeedRampPresentation(
-            context.visualProject,
-            context.audioState,
-            clip.id,
-            result.segmentIds,
-          );
-          context.dispatchTimelineAndProjectAudio(
-            result.transaction.label,
-            result.transaction,
-            presentation.project,
-            presentation.audio,
-          );
-          context.selectClips([result.segmentIds[0]]);
-          context.showToast(`${label}. The clip is now three editable speed segments.`, 'success');
-          return;
-        }
+
         if (change.rate === undefined) return;
         const requestedRate = Math.abs(change.rate);
         const currentRate = normalizePlaybackRate(clip.playbackRate);
@@ -12624,10 +12602,6 @@ function EditorWorkspace({
                     normalizePlaybackRate(selectedTimelineVideo.clip.playbackRate),
                   supportsReverse:
                     normalizePlaybackRate(selectedTimelineVideo.clip.playbackRate) !== 0,
-                  supportsRamps:
-                    selectedTimelineVideo.clip.reversed !== true &&
-                    normalizePlaybackRate(selectedTimelineVideo.clip.playbackRate) * 0.75 >= 0.1 &&
-                    normalizePlaybackRate(selectedTimelineVideo.clip.playbackRate) * 2 <= 8,
                   timeRemap: selectedTimelineVideo.clip.timeRemap,
                   curveAsset,
                   curveClip: curveTarget,
@@ -13751,6 +13725,8 @@ function EditorWorkspace({
         selectedObjectId === undefined ? undefined : visualProject.visualObjects[selectedObjectId];
       return (
         <TimelinePanel
+          editTool={context.editTool}
+          {...(context.setEditTool ? { onEditToolChange: context.setEditTool } : {})}
           surfaceAnchors={timelineAnchors}
           project={context.timelineProject}
           elementKinds={timelineElementKinds}
@@ -15226,6 +15202,8 @@ function EditorWorkspace({
               controlPlaneReady: controlPlaneProjectReady,
               loadProjectAssetBlob,
               applyOriginalImageFit,
+              editTool,
+              setEditTool,
               ...(nativeSave?.confirmedRevision !== undefined &&
               libraryPlacementFolder.isFolderBound()
                 ? { editSpeedCurve }

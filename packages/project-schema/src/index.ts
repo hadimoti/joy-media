@@ -30,6 +30,7 @@ export type {
   AssetId,
   TimelineTrackFamily,
   TimelineTrackLabelColor,
+  TimelineLinkGroup,
   SpikeProject,
   Composition,
   Track,
@@ -86,6 +87,12 @@ export {
   makeSpeedCurveCustom,
   type SpeedCurvePresetId,
 } from './speed-curve-presets.js';
+export {
+  validateSpeedCurveRequest,
+  speedCurveOutputLimitUs,
+  type SpeedCurveRequest,
+  type SpeedCurveRequestValidation,
+} from './speed-curve-request.js';
 export type { SpeedCurveCompileOptions, CompiledSpeedCurve } from './speed-curve-remap.js';
 export { compileSpeedCurveRemap, MAX_SPEED_CURVE_REMAP_KEYS } from './speed-curve-remap.js';
 export { previewLegacySpeedCurve, resolveSpeedCurveEdit } from './speed-curve-edit.js';

@@ -13,6 +13,7 @@ import { handleBenchmarkCommand } from './commands/benchmark-cmd.js';
 import { handleDoctorCommand } from './commands/doctor-cmd.js';
 import { handleDoctorLocalCommand } from './commands/doctor-local-cmd.js';
 import { handleFolderAwareEdit } from './commands/edit-cmd.js';
+import { isSpeedEditKind, SPEED_EDIT_OPTIONS } from './commands/speed-curve-edit.js';
 import { isTransitionOperationKind } from './commands/transition-edit.js';
 import { ConfigFileError, migrateLegacyProviders } from './utils/config.js';
 import { handleProjectCommand } from './commands/project-cmd.js';
@@ -155,6 +156,11 @@ export interface CliFlags {
   restoreDb?: string | undefined;
   expectedBackupDigest?: string | undefined;
   preset: string | undefined;
+  points?: string | undefined;
+  targetDuration?: string | undefined;
+  targetTime?: string | undefined;
+  keepPitch?: string | undefined;
+  edge?: string | undefined;
   out: string | undefined;
   concurrency: number | undefined;
   json: boolean;
@@ -318,6 +324,11 @@ export const CLI_OPTIONS = {
   'expected-profile-revision': { type: 'string' },
   'frame-extent': { type: 'string', numeric: true },
   preset: { type: 'string' },
+  points: { type: 'string' },
+  'target-duration': { type: 'string' },
+  'target-time': { type: 'string' },
+  'keep-pitch': { type: 'string' },
+  edge: { type: 'string' },
   out: { type: 'string' },
   concurrency: { type: 'string', numeric: true },
   system: { type: 'boolean' },
@@ -1243,6 +1254,14 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
         'Prepare a source-continuous asset split',
       ],
       [
+        'prepare timeline.setSpeedCurve --clip <id> --track <id> (--preset <id> | --points <json>) [--target-duration <seconds>] [--keep-pitch false]',
+        'Prepare an authored video speed curve shape change',
+      ],
+      [
+        'prepare timeline.rateStretchClip --clip <id> --track <id> (--target-duration <seconds> | --edge <start|end> --target-time <seconds>) [--keep-pitch false]',
+        'Prepare an authored video speed curve duration change',
+      ],
+      [
         'prepare transition.addAtJunction <outgoing-id> <incoming-id> --track <id> --duration <seconds> [--preset <catalog-id>]',
         'Prepare a root-track preset transition; default gl:fade, discover with catalog list transitions',
       ],
@@ -1631,6 +1650,11 @@ function parseFlags(v: Record<string, string | boolean | undefined>): CliFlags {
     expectedProfileRevision: str('expected-profile-revision'),
     frameExtent: parseFloatFlag('frame-extent', v['frame-extent']),
     preset: str('preset'),
+    points: str('points'),
+    targetDuration: str('target-duration'),
+    targetTime: str('target-time'),
+    keepPitch: str('keep-pitch'),
+    edge: str('edge'),
     out: str('out'),
     concurrency: parseIntFlag('concurrency', v.concurrency, {
       min: 1,
@@ -1867,6 +1891,40 @@ async function dispatchParsed(
     if (values.json === true) printHelpJson(undefined, machine !== undefined);
     else printHelp();
     return 0;
+  }
+
+  const speedPrepare =
+    command === 'edit' && subArgs[0] === 'prepare' && isSpeedEditKind(subArgs[1]);
+  if (speedPrepare) {
+    const allowed = [
+      'clip',
+      'track',
+      'preset',
+      'project',
+      'project-folder',
+      'expected-revision',
+      'sqlite-path',
+      'json',
+      ...SPEED_EDIT_OPTIONS,
+    ];
+    const unsupported = Object.keys(values).find((name) => !allowed.includes(name));
+    if (unsupported !== undefined || (parsed.repeatedOptions?.length ?? 0) > 0) {
+      reportUsageError(
+        command,
+        unsupported === undefined
+          ? 'Speed edit options must not be repeated.'
+          : 'Unsupported speed edit option --' + unsupported + '.',
+        values.json === true,
+      );
+      return 2;
+    }
+  } else if (SPEED_EDIT_OPTIONS.some((name) => Object.hasOwn(values, name))) {
+    reportUsageError(
+      command,
+      'Speed edit options require edit prepare for a speed operation.',
+      values.json === true,
+    );
+    return 2;
   }
 
   if (

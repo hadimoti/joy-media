@@ -291,6 +291,7 @@ export function resolveShortcut(event: ShortcutKeyEvent): ShortcutAction | undef
 /** A key press as the scoped key table sees it (`code` is optional for tests). */
 export interface ScopedKeyEvent extends ShortcutKeyEvent {
   readonly code?: string;
+  readonly repeat?: boolean;
   readonly target?: EventTarget | null;
 }
 

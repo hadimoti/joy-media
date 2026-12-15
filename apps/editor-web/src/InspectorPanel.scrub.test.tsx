@@ -78,7 +78,6 @@ function mountSpeed(
   speed: InspectorClipSpeed = {
     rate: 1,
     supportsReverse: true,
-    supportsRamps: false,
     sourceInUs: 0,
     durationUs: 1_000_000,
   },

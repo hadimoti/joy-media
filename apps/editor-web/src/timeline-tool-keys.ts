@@ -6,6 +6,7 @@ export const TIMELINE_KEY_SCOPE = 'timeline';
 export type TimelineToolKeyAction =
   | 'tool.select'
   | 'tool.split'
+  | 'tool.rateStretch'
   | 'marker.add'
   | 'track.addVisual'
   | 'track.addAudio'
@@ -40,6 +41,8 @@ export function timelineToolKey(event: ShortcutKeyEvent): TimelineToolKeyAction 
       return 'tool.select';
     case 'b':
       return 'tool.split';
+    case 'r':
+      return 'tool.rateStretch';
     case 'm':
       return 'marker.add';
     case 't':

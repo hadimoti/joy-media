@@ -355,6 +355,132 @@ function authoredSpeedFixture() {
 }
 
 describe('EditorSession authored speed source binding', () => {
+  it.each([1.5, 2])(
+    'retains the original source span across %ix constant → curve → constant',
+    (playbackRate) => {
+      const { storage, visual, asset, empty } = fixture();
+      const original = makeVideoClip('fast', 0, 2_000_000, {
+        assetId: asset.id,
+        sourceInUs: 100_000,
+        playbackRate,
+      });
+      const initial = withClips(empty, 'track-0', [original]);
+      const session = new EditorSession(storage, initial, visual);
+      const base = editableSpeedPlacement(original, asset)!;
+      expect(base.source.endUs).toBe(100_000 + 2_000_000 * playbackRate);
+      const next = {
+        ...base,
+        curve: {
+          ...base.curve,
+          points: [
+            { at: 0, speed: 1, easing: 'smooth' as const },
+            { at: 1, speed: 2, easing: 'linear' as const },
+          ],
+        },
+      };
+      session.dispatchTimeline(
+        prepareInspectorCurve('root', 'track-0', original, asset, next, {
+          sourceFrameRate: { num: 30, den: 1 },
+        })!,
+      );
+      const result = session.timelineProject.compositions.root!.tracks[0]!.clips[0]!;
+      if (result.kind !== 'video') throw new Error('Expected video');
+      expect(result.playbackRate).toBeUndefined();
+      session.dispatchTimeline(restoreInspectorConstant('root', 'track-0', result));
+      expect(session.timelineProject).toEqual(initial);
+    },
+  );
+
+  it('refuses authoring with a mask in either side of the paired session write', () => {
+    const { storage, values, visual, asset, clip, empty } = fixture();
+    const before = makeVideoClip(clip.id, clip.startUs, clip.durationUs, {
+      assetId: asset.id,
+      sourceInUs: clip.sourceInUs,
+    });
+    const timeline = withClips(empty, 'track-0', [before]);
+    const masked = writeVideoMaskSource(visual, clip.id, asset.id);
+    const transaction: CommandTransaction = {
+      label: 'Author clip speed',
+      commands: [
+        {
+          type: 'timeline.retimeClip',
+          payload: {
+            compositionId: 'root',
+            trackId: 'track-0',
+            clipId: clip.id,
+            before,
+            after: clip,
+          },
+        },
+      ],
+    };
+    for (const [current, document] of [
+      [visual, masked],
+      [masked, visual],
+    ] as const) {
+      values.clear();
+      const session = new EditorSession(storage, timeline, current);
+      const snapshot = [...values];
+      const revision = session.projectRevisionId;
+      storage.setItem.mockClear();
+      storage.removeItem.mockClear();
+      expect(() =>
+        session.dispatchCompound(transaction.label, { timeline: transaction, document }),
+      ).toThrow(/requires a standalone clip/);
+      expect(storage.setItem).not.toHaveBeenCalled();
+      expect(storage.removeItem).not.toHaveBeenCalled();
+      expect([...values]).toEqual(snapshot);
+      expect(session.projectRevisionId).toBe(revision);
+      expect(session.canUndo).toBe(false);
+    }
+  });
+
+  it.each([
+    [0, 6_000_000],
+    [2_000_000, 2_000_000],
+  ])(
+    'stretches at %i to %i while keeping the source span and opposite edge',
+    (startUs, durationUs) => {
+      const { storage, visual, asset, empty } = fixture();
+      const clip = makeVideoClip('stretch', 0, 4_000_000, {
+        assetId: asset.id,
+        sourceInUs: 100_000,
+      });
+      const timeline = withClips(empty, 'track-0', [clip]);
+      const session = new EditorSession(storage, timeline, visual);
+      const base = editableSpeedPlacement(clip, asset)!;
+      const clocks = { sourceFrameRate: { num: 30, den: 1 } };
+      const request = (start: number, duration: number) =>
+        prepareInspectorCurve(
+          empty.rootCompositionId,
+          'track-0',
+          clip,
+          asset,
+          { ...base, durationUs: duration },
+          clocks,
+          start,
+        );
+      expect(() => request(1_000_000, 5_000_000)).toThrow(/range/);
+      const transaction = request(startUs, durationUs)!;
+      session.dispatchTimeline(transaction);
+      const saved = session.timelineProject;
+      const result = saved.compositions[empty.rootCompositionId]!.tracks[0]!.clips[0]!;
+      if (result.kind !== 'video') throw new Error('Expected video');
+      expect(result).toMatchObject({
+        startUs,
+        durationUs,
+        speedCurve: { placement: { source: base.source, domain: base.domain } },
+      });
+      expect(result.speedCurve!.effectiveSpeedScale).toBeCloseTo(4_000_000 / durationUs);
+      expect(new EditorSession(storage, timeline, visual).timelineProject).toEqual(saved);
+      session.undo();
+      expect(session.timelineProject).toEqual(timeline);
+      expect(session.canUndo).toBe(false);
+      session.redo();
+      expect(session.timelineProject).toEqual(saved);
+    },
+  );
+
   it('mirrors Inspector direction to the scoped placement and keeps one exact Undo and Redo', () => {
     const { storage, visual, asset, clip, empty } = fixture();
     const before = makeVideoClip(clip.id, clip.startUs, clip.durationUs, {

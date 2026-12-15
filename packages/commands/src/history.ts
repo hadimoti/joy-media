@@ -97,6 +97,51 @@ function proveUnknownRateTail(
   );
 }
 
+/** Check prospective paired writes. Exact recorded Undo/Redo need not re-admit old media state. */
+export function assertAuthoredTimingCompanionSupport(
+  timeline: SpikeProject,
+  command: SpikeCommand,
+  visual: { readonly before: JoyProjectV1; readonly after: JoyProjectV1 },
+): void {
+  let ids: readonly string[];
+  switch (command.type) {
+    case 'timeline.retimeClip':
+      // Returning to legacy timing is permitted even if a companion was added
+      // since authoring. It removes the unsupported combination.
+      if (command.payload.after.speedCurve === undefined) return;
+      ids = [command.payload.clipId];
+      break;
+    case 'timeline.trimClipStart':
+    case 'timeline.trimClipEnd':
+    case 'timeline.splitClip': {
+      const { compositionId, trackId, clipId } = command.payload;
+      const clip = timeline.compositions[compositionId]?.tracks
+        .find((track) => track.id === trackId)
+        ?.clips.find((item) => item.id === clipId);
+      if (clip?.kind !== 'video' || clip.speedCurve === undefined) return;
+      ids = command.type === 'timeline.splitClip' ? [clipId, command.payload.newClipId] : [clipId];
+      break;
+    }
+    default:
+      return;
+  }
+  for (const document of [visual.before, visual.after]) {
+    const masks = readVideoMaskSourceMap(document);
+    if (
+      ids.some(
+        (id) => Object.hasOwn(masks, id) || document.audio?.clips[id]?.sourceAssetId !== undefined,
+      ) ||
+      document.transitions?.some(
+        (transition) => ids.includes(transition.leftClipId) || ids.includes(transition.rightClipId),
+      )
+    )
+      throw new CommandError(
+        'COMMAND_VALIDATION_UNSUPPORTED',
+        'Authored retime, split or trim requires a standalone clip without a mask, transition or replacement audio.',
+      );
+  }
+}
+
 /** Applies all commands atomically. Throws (leaving the input untouched) if any command fails. */
 export function applyTransaction(
   project: SpikeProject,
@@ -127,41 +172,8 @@ export function applyTransaction(
         );
     }
     const result = applyCommand(current, command, assets, authority);
-    if (
-      visual &&
-      result.project !== current &&
-      (command.type === 'timeline.trimClipStart' ||
-        command.type === 'timeline.trimClipEnd' ||
-        command.type === 'timeline.splitClip')
-    ) {
-      const { compositionId, trackId, clipId } = command.payload;
-      const clip = current.compositions[compositionId]?.tracks
-        .find((track) => track.id === trackId)
-        ?.clips.find((item) => item.id === clipId);
-      if (clip?.kind === 'video' && clip.speedCurve !== undefined) {
-        const ids =
-          command.type === 'timeline.splitClip' ? [clipId, command.payload.newClipId] : [clipId];
-        const hasCompanion = (document: JoyProjectV1) => {
-          const masks = readVideoMaskSourceMap(document);
-          return (
-            ids.some(
-              (id) =>
-                Object.hasOwn(masks, id) || document.audio?.clips[id]?.sourceAssetId !== undefined,
-            ) ||
-            document.transitions?.some(
-              (transition) =>
-                ids.includes(transition.leftClipId) || ids.includes(transition.rightClipId),
-            )
-          );
-        };
-        if (hasCompanion(visual.before) || hasCompanion(visual.after)) {
-          throw new CommandError(
-            'COMMAND_VALIDATION_UNSUPPORTED',
-            'Authored split or trim requires a standalone clip without a mask, transition or replacement audio.',
-          );
-        }
-      }
-    }
+    if (visual && result.project !== current)
+      assertAuthoredTimingCompanionSupport(current, command, visual);
     current = result.project;
     inverses.unshift(result.inverse);
   }

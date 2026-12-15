@@ -114,14 +114,6 @@ const TABS: readonly PanelTabSpec[] = [
   { id: 'speed', label: 'Speed' },
 ];
 
-/**
- * The curve is intentionally a compact UI contract. The timeline/controller
- * owns how a supported clip stores or renders the ramp; keeping that concern
- * out of the Inspector lets audio, still, and video selections share the
- * same panel without pretending every format supports ramps.
- */
-export type SpeedRampPreset = 'ease-in' | 'ease-out' | 'ease-in-out';
-
 /** The playback capabilities and current value of the selected timeline clip. */
 export interface InspectorClipSpeed {
   readonly curveClip?: VideoClip | undefined;
@@ -132,10 +124,6 @@ export interface InspectorClipSpeed {
   readonly rate: number;
   /** Reverse is exposed only when the timeline/media pipeline supports it. */
   readonly supportsReverse?: boolean | undefined;
-  /** Ramps are exposed only when the timeline/media pipeline supports them. */
-  readonly supportsRamps?: boolean | undefined;
-  /** Omit to use a constant rate. */
-  readonly ramp?: SpeedRampPreset | undefined;
   readonly timeRemap?: TimeRemapV2 | undefined;
   readonly durationUs?: number | undefined;
   readonly sourceInUs?: number | undefined;
@@ -168,8 +156,6 @@ export interface InspectorSpeedChange {
   readonly placement?: SpeedCurvePlacement;
   /** When set, replace the selected clip's constant playback multiplier. */
   readonly rate?: number | undefined;
-  /** Apply the selected source-continuous three-segment ramp. */
-  readonly ramp?: SpeedRampPreset | undefined;
   readonly timeRemap?: TimeRemapV2 | undefined;
 }
 
@@ -1538,7 +1524,7 @@ export function InspectorPanel({
           open={speedOpen}
           onToggle={() => setSpeedOpen((value) => !value)}
           clipId={selectedClipId ?? 'none'}
-          speed={clipSpeed ?? { rate: 1, supportsReverse: false, supportsRamps: false }}
+          speed={clipSpeed ?? { rate: 1, supportsReverse: false }}
           {...(clipSpeed === undefined || selectedClipId === undefined
             ? {}
             : { onChange: onSpeedChange })}
@@ -2082,16 +2068,6 @@ function EffectNumericParamControl({
   );
 }
 
-export const SPEED_RAMP_PRESETS: readonly {
-  readonly id: SpeedRampPreset;
-  readonly label: string;
-  readonly description: string;
-}[] = [
-  { id: 'ease-in', label: 'Ease In', description: 'Gradually accelerate' },
-  { id: 'ease-out', label: 'Ease Out', description: 'Gradually decelerate' },
-  { id: 'ease-in-out', label: 'Ease In/Out', description: 'Ease at both ends' },
-];
-
 export function formatInspectorSpeedRate(rate: number): string {
   const magnitude = Math.abs(rate);
   const rounded = Math.round(magnitude * 100) / 100;
@@ -2100,8 +2076,7 @@ export function formatInspectorSpeedRate(rate: number): string {
 
 /**
  * Selected-clip speed controls. The Inspector deliberately requests semantic
- * changes through `onChange`; the timeline integration decides how a rate or
- * ramp becomes an undoable command for the current clip kind.
+ * changes through `onChange`; the timeline integration owns undoable edits.
  */
 export function SpeedSection({
   open,
@@ -2117,6 +2092,8 @@ export function SpeedSection({
   readonly onChange?: ((change: InspectorSpeedChange, label: string) => void) | undefined;
 }) {
   const frozen = speed.rate === 0;
+  const toolContext = useContext(EditorPanelContext);
+  const stretching = toolContext?.editTool === 'rate-stretch';
   const [curveMode, setCurveMode] = useState(false);
   const placement = useMemo(
     () => speed.curveClip && editableSpeedPlacement(speed.curveClip, speed.curveAsset),
@@ -2125,7 +2102,6 @@ export function SpeedSection({
   const showCurve = speed.authored || (curveMode && placement !== undefined);
   const canChange = onChange !== undefined && !frozen;
   const supportsReverse = speed.supportsReverse === true;
-  const supportsRamps = speed.supportsRamps === true;
   const rate = frozen ? 0 : (validInspectorSpeedRate(speed.rate, supportsReverse) ?? 1);
   const remapDurationUs = Math.max(1, speed.durationUs ?? 1_000_000);
   const remapStartUs = speed.timeRemap?.keyframes[0]?.sourceTimeUs ?? speed.sourceInUs ?? 0;
@@ -2152,7 +2128,6 @@ export function SpeedSection({
   const rateInputMax = MAX_INSPECTOR_SPEED_RATE;
   const rateControlId = `insp-speed-rate-${clipId}`;
   const rateOutputId = `${rateControlId}-value`;
-  const rampHintId = `insp-speed-ramp-support-${clipId}`;
   const [draftRate, setDraftRate] = useState(String(rate));
   const [sliderRate, setSliderRate] = useState<number>();
   const [rateError, setRateError] = useState<string | undefined>();
@@ -2230,14 +2205,6 @@ export function SpeedSection({
         : Math.max(MIN_INSPECTOR_SPEED_RATE, next);
     },
   });
-
-  const requestRamp = (ramp: SpeedRampPreset) => {
-    // The Inspector always shows the selected clip, so the history names it that way.
-    const label = `Speed ramp on selected clip → ${
-      SPEED_RAMP_PRESETS.find((preset) => preset.id === ramp)?.label ?? ramp
-    }`;
-    onChange?.({ ramp }, label);
-  };
 
   const requestTimeRemap = () => {
     const start = parseSeconds(draftRemapStartUs);
@@ -2353,6 +2320,11 @@ export function SpeedSection({
           </button>
         </div>
       )}
+      {open && !placement && !speed.authored && (
+        <p className="inspector-speed-support-note">
+          Speed curves require a supported video with verified source timing.
+        </p>
+      )}
       {open &&
         showCurve &&
         (placement ? (
@@ -2367,6 +2339,17 @@ export function SpeedSection({
             This curve is read-only for the current selection.
           </p>
         ))}
+      {open && placement && toolContext?.setEditTool && (
+        <button
+          type="button"
+          className="inspector-speed-preset"
+          aria-pressed={stretching}
+          aria-keyshortcuts="R"
+          onClick={() => toolContext.setEditTool?.(stretching ? undefined : 'rate-stretch')}
+        >
+          Stretch on timeline (R)
+        </button>
+      )}
       {open && !showCurve && (
         <>
           {frozen && (
@@ -2641,37 +2624,6 @@ export function SpeedSection({
             )}
           </div>
 
-          {!placement && (
-            <div className="inspector-speed-control">
-              <span className="inspector-speed-label">Legacy ramp · splits into three clips</span>
-              <div
-                className="inspector-speed-presets"
-                role="group"
-                aria-label="Speed ramp presets"
-                aria-describedby={supportsRamps ? undefined : rampHintId}
-              >
-                {SPEED_RAMP_PRESETS.map((preset) => (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    className="inspector-speed-preset"
-                    aria-label={preset.label}
-                    aria-description={preset.description}
-                    aria-pressed={speed.ramp === preset.id}
-                    disabled={!canChange || !supportsRamps}
-                    onClick={() => requestRamp(preset.id)}
-                  >
-                    {preset.label}
-                  </button>
-                ))}
-              </div>
-              {!supportsRamps && (
-                <p id={rampHintId} className="inspector-speed-support-note">
-                  Speed ramps are unavailable for this clip.
-                </p>
-              )}
-            </div>
-          )}
         </>
       )}
     </section>

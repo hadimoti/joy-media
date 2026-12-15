@@ -4890,6 +4890,23 @@ label {
   outline: 1px solid var(--joy-accent);
   outline-offset: -1px;
 }
+.timeline-clip[data-rate-stretch='true'] .timeline-clip-trim {
+  background: color-mix(in srgb, var(--joy-warning) 42%, transparent);
+}
+.timeline-clip[data-rate-stretch='true'] .timeline-clip-trim:hover,
+.timeline-clip[data-rate-stretch='true'] .timeline-clip-trim:active {
+  background: var(--joy-accent);
+}
+.timeline-clip[data-rate-stretch='true'] .timeline-clip-trim::before {
+  content: '↔';
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--joy-text);
+  font-size: 0.55rem;
+  pointer-events: none;
+}
 /* The solver marks each edge independently; the existing button retains its hit area. */
 .timeline-clip-trim[data-source-limit='true']::after {
   content: '';
@@ -4925,6 +4942,9 @@ label {
 }
 .timeline-clip-trim-tooltip[data-trim-preview-edge='end'] {
   translate: calc(-100% - 0.35rem) 0;
+}
+.timeline-clip-stretch-tooltip {
+  border-color: var(--joy-accent);
 }
 .timeline-clip-trim-start {
   left: 0;

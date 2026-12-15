@@ -27,13 +27,13 @@ describe('Inspector Speed tab controls', () => {
     expect(markup).not.toContain('joy-panel-body is-inactive');
   });
 
-  it('renders manual, common-rate, reverse, and ramp controls for a capable video clip', () => {
+  it('renders manual, common-rate and reverse controls without the legacy ramp buttons', () => {
     const markup = renderToStaticMarkup(
       <SpeedSection
         open={true}
         onToggle={() => undefined}
         clipId="clip-video-1"
-        speed={{ rate: 1.25, supportsReverse: true, supportsRamps: true, ramp: 'ease-in-out' }}
+        speed={{ rate: 1.25, supportsReverse: true }}
         onChange={() => undefined}
       />,
     );
@@ -43,12 +43,10 @@ describe('Inspector Speed tab controls', () => {
     expect(markup).toContain('aria-label="Set speed to 0.25×"');
     expect(markup).toContain('aria-label="Set speed to 4×"');
     expect(markup).toContain('aria-label="Set speed to reverse"');
-    expect(markup).toContain('aria-label="Speed ramp presets"');
-    expect(markup).toContain('aria-label="Ease In/Out"');
-    expect(markup).toContain('aria-pressed="true"');
+    expect(markup).not.toContain('aria-label="Speed ramp presets"');
   });
 
-  it('keeps unsupported reverse and ramp actions visibly disabled', () => {
+  it('explains unavailable curves and keeps unsupported reverse disabled', () => {
     const markup = renderToStaticMarkup(
       <SpeedSection
         open={true}
@@ -60,7 +58,7 @@ describe('Inspector Speed tab controls', () => {
     );
 
     expect(markup).toContain('title="Reverse is unavailable for this clip"');
-    expect(markup).toContain('Speed ramps are unavailable for this clip.');
+    expect(markup).toContain('Speed curves require a supported video with verified source timing.');
     expect(markup).toContain('disabled=""');
   });
 

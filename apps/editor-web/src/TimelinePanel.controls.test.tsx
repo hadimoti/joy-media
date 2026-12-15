@@ -14,8 +14,16 @@ import {
 } from '@joy-media/project-schema';
 import { emptySpikeProject, makeVideoClip } from '@joy-media/test-fixtures';
 import { TimelinePanel } from './TimelinePanel.js';
+import {
+  canUseEditorSpaceTarget,
+  editorPointerSpaceButton,
+  scopedKeyTable,
+} from './keyboard-shortcuts.js';
+import { createPointerFocusOwner } from './focus-modality.js';
+import { createSpaceGesture, createSpaceKeyHandlers } from './monitor/monitor-tools.js';
 import { clearTimelineClipClipboard, copyTimelineClips } from './timeline-clip-clipboard.js';
 import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
+import { EditorPanelContext, type EditorPanelContextValue } from './editor-panel-context.js';
 import { EditorSession } from './editor-session.js';
 import { addEditableSceneClipWithUndo } from './scene-clip-runtime.js';
 import { canTrimStill } from './timeline-static-trim.js';
@@ -50,6 +58,8 @@ interface Mounted {
 }
 
 interface MountOptions {
+  readonly editTool?: ComponentProps<typeof TimelinePanel>['editTool'];
+  readonly onEditToolChange?: ComponentProps<typeof TimelinePanel>['onEditToolChange'];
   readonly locked?: boolean;
   readonly playheadUs?: number;
   readonly selectedIds?: readonly string[];
@@ -69,6 +79,7 @@ interface MountOptions {
   readonly missingAssetIds?: ReadonlySet<string>;
   readonly confirmedMissingAssetIds?: ReadonlySet<string>;
   readonly onRelinkMissing?: (assetId: string) => void;
+  readonly editSpeedCurve?: NonNullable<EditorPanelContextValue['editSpeedCurve']>;
 }
 
 function project(locked = false, muted = false): ComponentProps<typeof TimelinePanel>['project'] {
@@ -89,6 +100,46 @@ function project(locked = false, muted = false): ComponentProps<typeof TimelineP
       },
     },
   };
+}
+
+function stretchProject() {
+  return {
+    ...INITIAL_EDITOR_PROJECT,
+    assets: {
+      'asset-clip-a': {
+        id: 'asset-clip-a',
+        kind: 'video' as const,
+        displayName: 'Stretch.mp4',
+        sha256: 'a'.repeat(64),
+        bytes: 42,
+        descriptor: { mimeType: 'video/mp4', durationUs: 12 * SECOND_US },
+      },
+    },
+  };
+}
+
+function stretchTimeline() {
+  const timeline = project();
+  return {
+    ...timeline,
+    compositions: {
+      root: { ...timeline.compositions.root!, frameRate: { num: 25, den: 1 } },
+    },
+  };
+}
+
+function stretchEdge(mounted: Mounted, edge: 'start' | 'end') {
+  const handle = mounted.container.querySelector<HTMLButtonElement>(`[data-trim-edge="${edge}"]`)!;
+  expect(handle?.getAttribute('aria-label')).toMatch(/^Stretch/);
+  const body = handle.parentElement!;
+  body.setPointerCapture = () => undefined;
+  body.hasPointerCapture = () => false;
+  body.releasePointerCapture = () => undefined;
+  return { handle, body };
+}
+
+async function stretchPointer(target: HTMLElement, type: string, clientX: number) {
+  await act(async () => target.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX, button: 0 })));
 }
 
 async function mount(options: MountOptions = {}): Promise<Mounted> {
@@ -114,10 +165,13 @@ async function mount(options: MountOptions = {}): Promise<Mounted> {
     toast: vi.fn(),
   };
   const noop = vi.fn();
-  const render = () =>
-    root.render(
+  const render = () => {
+    const panel = (
       <TimelinePanel
         project={currentProject}
+        {...(options.onEditToolChange === undefined
+          ? {}
+          : { editTool: options.editTool, onEditToolChange: options.onEditToolChange })}
         projectRevisionId={revision}
         {...(options.activeCompositionId === undefined
           ? {}
@@ -154,8 +208,18 @@ async function mount(options: MountOptions = {}): Promise<Mounted> {
         {...(options.onRelinkMissing === undefined
           ? {}
           : { onRelinkMissing: options.onRelinkMissing })}
-      />,
+      />
     );
+    if (!options.editSpeedCurve) {
+      root.render(panel);
+      return;
+    }
+    const context = {
+      editSpeedCurve: options.editSpeedCurve,
+      audioState: audioStateFromProject(options.visualProject ?? INITIAL_EDITOR_PROJECT),
+    } as EditorPanelContextValue;
+    root.render(<EditorPanelContext.Provider value={context}>{panel}</EditorPanelContext.Provider>);
+  };
   const dispatch = vi.fn<(transaction: CommandTransaction) => void>((transaction) => {
     const composition = currentProject.compositions[currentProject.rootCompositionId];
     if (composition === undefined) return;
@@ -999,6 +1063,12 @@ describe('TimelinePanel toolbar and track controls', () => {
     await click(button('Select tool'));
     expect(button('Select tool').getAttribute('aria-pressed')).toBe('true');
     expect(button('Split tool').getAttribute('aria-pressed')).toBe('false');
+    await click(button('Rate Stretch tool'));
+    expect(button('Rate Stretch tool').getAttribute('aria-pressed')).toBe('true');
+    expect(button('Select tool').getAttribute('aria-pressed')).toBe('false');
+    await click(button('Select tool'));
+    expect(button('Rate Stretch tool').getAttribute('aria-pressed')).toBe('false');
+    expect(button('Select tool').getAttribute('aria-pressed')).toBe('true');
     expect(mounted.dispatch).toHaveBeenCalledTimes(2);
 
     await click(button('Snapping enabled'));
@@ -1008,6 +1078,194 @@ describe('TimelinePanel toolbar and track controls', () => {
     mounted = await mount({ playing: true });
     await click(mounted.container.querySelector<HTMLButtonElement>('button[aria-label="Pause"]')!);
     expect(mounted.callbacks.togglePlayback).toHaveBeenCalledOnce();
+  });
+
+  it('reflects externally controlled Rate Stretch and requests Select on exit', async () => {
+    const change = vi.fn();
+    mounted = await mount({ editTool: 'rate-stretch', onEditToolChange: change });
+    const rate = mounted.container.querySelector<HTMLButtonElement>(
+      '[aria-label="Rate Stretch tool"]',
+    )!;
+    const select = mounted.container.querySelector<HTMLButtonElement>('[aria-label="Select tool"]')!;
+    expect(rate.getAttribute('aria-pressed')).toBe('true');
+    expect(select.getAttribute('aria-pressed')).toBe('false');
+    await click(select);
+    expect(change).toHaveBeenCalledWith(undefined);
+  });
+
+  it('toggles Rate Stretch once per R press and hands pointer-focused Space to transport', async () => {
+    mounted = await mount();
+    const rate = mounted.container.querySelector<HTMLButtonElement>('[aria-label="Rate Stretch tool"]')!;
+    rate.focus();
+    const send = async (repeat = false) => {
+      let handled = false;
+      await act(async () => {
+        handled = scopedKeyTable.dispatch(new KeyboardEvent('keydown', { key: 'r', repeat }));
+      });
+      expect(handled).toBe(true);
+    };
+    await send();
+    expect(rate.getAttribute('aria-pressed')).toBe('true');
+    await send(true);
+    expect(rate.getAttribute('aria-pressed')).toBe('true');
+    await send();
+    expect(rate.getAttribute('aria-pressed')).toBe('false');
+
+    await click(rate);
+    const owner = createPointerFocusOwner(document);
+    owner.click({ target: rate, isTrusted: true, detail: 1 });
+    const tap = vi.fn();
+    const handlers = createSpaceKeyHandlers(createSpaceGesture(), tap, (target) =>
+      canUseEditorSpaceTarget(target, editorPointerSpaceButton(owner.clickedTarget() ?? null)),
+    );
+    const key = (type: 'keydown' | 'keyup') => {
+      const event = new KeyboardEvent(type, { key: ' ', cancelable: true });
+      Object.defineProperty(event, 'target', { value: rate });
+      return event;
+    };
+    const down = key('keydown');
+    const up = key('keyup');
+    handlers.keyDown(down);
+    handlers.keyUp(up);
+    expect(down.defaultPrevented).toBe(true);
+    expect(up.defaultPrevented).toBe(true);
+    expect(tap).toHaveBeenCalledOnce();
+    expect(rate.getAttribute('aria-pressed')).toBe('true');
+    owner.dispose();
+  });
+
+  it.each([
+    ['end', 2_000_000, 5_000_000, '0.80× · 5.00s'],
+    ['start', 3_000_000, 3_000_000, '1.33× · 3.00s'],
+  ] as const)(
+    'Rate Stretch previews and commits the %s edge with the opposite edge fixed',
+    async (edge, startUs, durationUs, label) => {
+      const editSpeedCurve = vi.fn(async () => true);
+      mounted = await mount({
+        visualProject: stretchProject(),
+        customProject: stretchTimeline(),
+        editSpeedCurve,
+        snapping: false,
+      });
+      await click(mounted.container.querySelector<HTMLButtonElement>('[aria-label="Rate Stretch tool"]')!);
+      const { handle, body } = stretchEdge(mounted, edge);
+      await stretchPointer(handle, 'pointerdown', 100);
+      await stretchPointer(body, 'pointermove', 120);
+      expect(mounted.container.querySelector('.timeline-clip-stretch-tooltip')?.textContent).toBe(label);
+      expect(parseFloat(body.style.width)).toBeCloseTo((durationUs / SECOND_US) * 20 - 1);
+      expect(editSpeedCurve).not.toHaveBeenCalled();
+      await stretchPointer(body, 'pointerup', 120);
+      expect(editSpeedCurve).toHaveBeenCalledOnce();
+      expect(editSpeedCurve).toHaveBeenCalledWith(
+        'track-0',
+        expect.objectContaining({ id: 'clip-a' }),
+        expect.objectContaining({
+          durationUs,
+          source: expect.objectContaining({ startUs: 5_000_000, endUs: 9_000_000 }),
+        }),
+        startUs,
+      );
+      expect(mounted.dispatch).not.toHaveBeenCalled();
+      expect(mounted.container.querySelector('.timeline-clip-stretch-tooltip')).toBeNull();
+    },
+  );
+
+  it.each(['Escape', 'revision', 'pointercancel'] as const)(
+    'discards the live Rate Stretch ghost on %s and ignores release',
+    async (reason) => {
+      const editSpeedCurve = vi.fn(async () => true);
+      mounted = await mount({ visualProject: stretchProject(), editSpeedCurve, snapping: false });
+      await click(mounted.container.querySelector<HTMLButtonElement>('[aria-label="Rate Stretch tool"]')!);
+      const { handle, body } = stretchEdge(mounted, 'end');
+      await stretchPointer(handle, 'pointerdown', 100);
+      await stretchPointer(body, 'pointermove', 120);
+      expect(mounted.container.querySelector('.timeline-clip-stretch-tooltip')).not.toBeNull();
+      await act(async () => {
+        if (reason === 'Escape') {
+          handle.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Escape' }));
+        } else if (reason === 'revision') {
+          mounted!.setRevision('revision-b');
+        } else {
+          body.dispatchEvent(new MouseEvent('pointercancel', { bubbles: true }));
+        }
+      });
+      expect(mounted.container.querySelector('.timeline-clip-stretch-tooltip')).toBeNull();
+      await stretchPointer(body, 'pointerup', 120);
+      expect(editSpeedCurve).not.toHaveBeenCalled();
+      expect(mounted.dispatch).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ['end', 'ArrowLeft', 2_000_000, 3_960_000],
+    ['start', 'ArrowRight', 2_040_000, 3_960_000],
+  ] as const)(
+    'routes Alt+%s edge keyboard input to Rate Stretch by one frame (%s)',
+    async (edge, key, startUs, durationUs) => {
+      const editSpeedCurve = vi.fn(async () => true);
+      mounted = await mount({
+        visualProject: stretchProject(),
+        customProject: stretchTimeline(),
+        editSpeedCurve,
+      });
+      await click(mounted.container.querySelector<HTMLButtonElement>('[aria-label="Rate Stretch tool"]')!);
+      const { handle } = stretchEdge(mounted, edge);
+      await act(async () =>
+        handle.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, altKey: true, key })),
+      );
+      expect(editSpeedCurve).toHaveBeenCalledExactlyOnceWith(
+        'track-0',
+        expect.objectContaining({ id: 'clip-a' }),
+        expect.objectContaining({ durationUs }),
+        startUs,
+      );
+      expect(mounted.dispatch).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['playhead', 'marker'] as const)('magnetically snaps Rate Stretch to a %s', async (anchor) => {
+    const timeUs = 7_200_000;
+    const editSpeedCurve = vi.fn(async () => true);
+    mounted = await mount({
+      visualProject: stretchProject(),
+      customProject: stretchTimeline(),
+      editSpeedCurve,
+      snapping: true,
+      ...(anchor === 'playhead'
+        ? { playheadUs: timeUs }
+        : { markers: [{ id: 'beat', timeUs, label: 'Beat' }] }),
+    });
+    await click(mounted.container.querySelector<HTMLButtonElement>('[aria-label="Rate Stretch tool"]')!);
+    const { handle, body } = stretchEdge(mounted, 'end');
+    await stretchPointer(handle, 'pointerdown', 100);
+    await stretchPointer(body, 'pointermove', 120);
+    expect(mounted.container.querySelector('.timeline-clip-stretch-tooltip')?.textContent).toBe(
+      '0.77× · 5.20s',
+    );
+    await stretchPointer(body, 'pointerup', 120);
+    expect(editSpeedCurve).toHaveBeenCalledExactlyOnceWith(
+      'track-0',
+      expect.objectContaining({ id: 'clip-a' }),
+      expect.objectContaining({ durationUs: 5_200_000 }),
+      2_000_000,
+    );
+    expect(mounted.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('offers no Rate Stretch handles for a multi-selection or confirmed offline source', async () => {
+    for (const options of [
+      { selectedIds: ['clip-a', 'clip-b'] },
+      { confirmedMissingAssetIds: new Set(['asset-clip-a']) },
+    ]) {
+      const editSpeedCurve = vi.fn(async () => true);
+      mounted = await mount({ visualProject: stretchProject(), editSpeedCurve, ...options });
+      await click(mounted.container.querySelector<HTMLButtonElement>('[aria-label="Rate Stretch tool"]')!);
+      expect(mounted.container.querySelector('[data-trim-edge]')).toBeNull();
+      expect(editSpeedCurve).not.toHaveBeenCalled();
+      expect(mounted.dispatch).not.toHaveBeenCalled();
+      await unmount(mounted);
+      mounted = undefined;
+    }
   });
 
   it('keeps clip copy and viewport controls outside project dispatch history', async () => {
