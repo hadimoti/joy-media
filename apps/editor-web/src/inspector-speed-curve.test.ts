@@ -53,6 +53,64 @@ describe('inspector speed duration guidance', () => {
     ).toBeDefined();
   });
 
+  it('compiles a short retained window near the end of a 90-second original', () => {
+    const nearEnd = { ...clip, playbackRate: 1, sourceInUs: 88_000_000 };
+    const longAsset = { ...asset, descriptor: { ...asset.descriptor, durationUs: 90_000_000 } };
+    const base = editableSpeedPlacement(nearEnd, longAsset)!;
+    const transaction = prepareInspectorCurve(
+      'root',
+      'track',
+      nearEnd,
+      longAsset,
+      { ...base, durationUs: 1_500_000 },
+      clocks,
+      0,
+    );
+    expect(transaction?.commands[0]).toMatchObject({
+      type: 'timeline.retimeClip',
+      payload: {
+        after: {
+          durationUs: 1_500_000,
+          sourceInUs: 88_000_000,
+          speedCurve: {
+            placement: {
+              source: { startUs: 88_000_000, endUs: 90_000_000, mediaDurationUs: 90_000_000 },
+            },
+          },
+        },
+      },
+    });
+    expect(
+      editableSpeedPlacement(nearEnd, { ...longAsset, bytes: 128 * 1024 * 1024 + 1 }),
+    ).toBeUndefined();
+  });
+
+  it.each([
+    [48_000, 10_416_667, '10.416'],
+    [undefined, 60_000_001, '60'],
+  ] as const)(
+    'refuses over-limit output from a 90-second original at audio rate %s',
+    (rate, duration, max) => {
+      const longAsset = { ...asset, descriptor: { ...asset.descriptor, durationUs: 90_000_000 } };
+      const placement = editableSpeedPlacement(clip, longAsset)!;
+      const sourceClocks = {
+        sourceFrameRate: clocks.sourceFrameRate,
+        ...(rate === undefined ? {} : { audioSampleRate: rate }),
+      };
+      expect(() =>
+        prepareInspectorCurve(
+          'root',
+          'track',
+          clip,
+          longAsset,
+          { ...placement, durationUs: duration },
+          sourceClocks,
+          0,
+        ),
+      ).toThrow(`Shorten the output duration to at most ${max} seconds`);
+    },
+  );
+
   it('allows a compatible fast source at 48 kHz', () => {
     const base = editableSpeedPlacement(clip, asset)!;
     const transaction = prepareInspectorCurve(

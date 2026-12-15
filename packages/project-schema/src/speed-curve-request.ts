@@ -6,13 +6,15 @@ import {
   type SpeedCurvePlacement,
 } from './speed-curve.js';
 
+export const MAX_SPEED_CURVE_ORIGINAL_DURATION_US = 120_000_000;
+
 /** The original is decoded in windows. Only the completed output PCM needs
  * to fit the million-frame mixer buffer at the highest supported output rate. */
 export function speedCurveOutputLimitUs(
   { source }: SpeedCurvePlacement,
   audioSampleRate?: number,
 ): number {
-  if (source.mediaDurationUs > 60_000_000) return 0;
+  if (source.mediaDurationUs > MAX_SPEED_CURVE_ORIGINAL_DURATION_US) return 0;
   if (audioSampleRate === undefined) return 60_000_000;
   if (!Number.isSafeInteger(audioSampleRate) || audioSampleRate <= 0) return 0;
   return Math.floor((1_000_000 * 1_000_000) / 96_000);

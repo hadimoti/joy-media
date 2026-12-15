@@ -72,6 +72,31 @@ describe('speed source clock probe', () => {
     });
   });
 
+  it('accepts a source that spans exactly 120 seconds', async () => {
+    fixture.video = video(120);
+    const interval = 1 / 64;
+    fixture.packets = Array.from({ length: 120 * 64 }, (_, index) => ({
+      timestamp: index * interval,
+      duration: interval,
+    }));
+    expect(await probeSpeedSourceClocks(new Blob(), new AbortController().signal)).toEqual({
+      sourceFrameRate: { num: 1_000_000, den: 15_625 },
+    });
+    expect(fixture.disposed).toHaveBeenCalledOnce();
+  });
+
+  it('refuses a 90-second 120 fps original above the 10,000-packet budget', async () => {
+    fixture.video = video(90);
+    fixture.packets = Array.from({ length: 90 * 120 }, (_, index) => ({
+      timestamp: index / 120,
+      duration: 1 / 120,
+    }));
+    await expect(probeSpeedSourceClocks(new Blob(), new AbortController().signal)).rejects.toThrow(
+      'Video packet timing exceeds the probe budget.',
+    );
+    expect(fixture.disposed).toHaveBeenCalledOnce();
+  });
+
   it.each([
     'missing video',
     'unsupported video',
@@ -83,7 +108,7 @@ describe('speed source clock probe', () => {
     'missing duration',
     'insufficient',
   ] as const)('fails closed for %s and disposes input', async (kind) => {
-    fixture.video = kind === 'missing video' ? null : video(kind === 'long' ? 60.01 : 1);
+    fixture.video = kind === 'missing video' ? null : video(kind === 'long' ? 120.01 : 1);
     if (kind === 'unsupported video') fixture.video = { ...video(), canDecode: async () => false };
     if (kind === 'unsupported audio')
       fixture.audio = { canDecode: async () => false, sampleRate: 48_000, numberOfChannels: 2 };

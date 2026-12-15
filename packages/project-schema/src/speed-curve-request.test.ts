@@ -34,15 +34,16 @@ describe('speed curve output limits', () => {
   }
 
   it('limits audio output independently of original duration', () => {
-    const original = placement(30_000_000);
+    const original = placement(90_000_000);
     const limit = speedCurveOutputLimitUs(original, 48_000);
     expect(limit).toBe(10_416_666);
     expect(limit).toBeGreaterThanOrEqual(10_000_000);
     expect(speedCurveOutputLimitUs(original)).toBe(60_000_000);
   });
 
-  it('rejects originals over 60 seconds and invalid audio sample rates', () => {
-    expect(speedCurveOutputLimitUs(placement(60_000_001), 48_000)).toBe(0);
+  it('accepts the 120-second original limit and rejects longer originals and invalid audio rates', () => {
+    expect(speedCurveOutputLimitUs(placement(120_000_000), 48_000)).toBe(10_416_666);
+    expect(speedCurveOutputLimitUs(placement(120_000_001), 48_000)).toBe(0);
     for (const rate of [0, -1, 1.5, NaN, Infinity])
       expect(speedCurveOutputLimitUs(placement(60_000_000), rate)).toBe(0);
   });

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { afterEach, expect, it, vi } from 'vitest';
+import { AudioSampleSink } from 'mediabunny';
 import {
   createSpeedCurvePlacement,
   resolveSpeedCurveEdit,
@@ -12,13 +13,15 @@ import { prepareSavedRemappedAudio } from './export-saved-remapped-audio.js';
 import type { ExportMediaSource } from './project-media-resolver.js';
 
 const rate = 8000;
-function wav(): Blob {
-  const bytes = new ArrayBuffer(44 + rate * 2);
+function wav(seconds = 1, sampleAt = (frame: number) => frame * 2): Blob {
+  const frames = seconds * rate;
+  const pcmBytes = frames * 2;
+  const bytes = new ArrayBuffer(44 + pcmBytes);
   const view = new DataView(bytes);
   const text = (at: number, value: string) =>
     [...value].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
   text(0, 'RIFF');
-  view.setUint32(4, 36 + rate * 2, true);
+  view.setUint32(4, 36 + pcmBytes, true);
   text(8, 'WAVE');
   text(12, 'fmt ');
   view.setUint32(16, 16, true);
@@ -29,8 +32,8 @@ function wav(): Blob {
   view.setUint16(32, 2, true);
   view.setUint16(34, 16, true);
   text(36, 'data');
-  view.setUint32(40, rate * 2, true);
-  for (let i = 0; i < rate; i++) view.setInt16(44 + i * 2, i * 2, true);
+  view.setUint32(40, pcmBytes, true);
+  for (let frame = 0; frame < frames; frame++) view.setInt16(44 + frame * 2, sampleAt(frame), true);
   return new Blob([bytes], { type: 'audio/wav' });
 }
 const clip: VideoClip = {
@@ -85,6 +88,60 @@ it('runs the actual caller through WAV decode and reverse/hold PCM rendering', a
   expect(output[0]![0]).toBeCloseTo(12000 / 32768);
   expect(output[0]![2000]).toBeCloseTo(8000 / 32768);
   expect(output[0]![3999]).toBeCloseTo(8000 / 32768);
+});
+
+it('decodes only the requested window at 88 seconds in a real 90-second WAV', async () => {
+  const firstFrame = 88 * rate;
+  const endFrame = firstFrame + rate / 2;
+  const original = wav(90, (frame) =>
+    frame >= firstFrame && frame < endFrame ? 8192 + (frame - firstFrame) * 2 : 0,
+  );
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => new Response(original)),
+  );
+  const readSamples = vi.spyOn(AudioSampleSink.prototype, 'samples');
+  const sourceFrameRate = { num: 30, den: 1 };
+  const placement = createSpeedCurvePlacement(
+    {
+      version: 1,
+      preservePitch: false,
+      points: [
+        { at: 0, speed: 1, easing: 'linear' },
+        { at: 1, speed: 1, easing: 'linear' },
+      ],
+    },
+    { startUs: 88_000_000, endUs: 88_500_000, mediaDurationUs: 90_000_000, direction: 'forward' },
+    500_000,
+  );
+  const compiled = resolveSpeedCurveEdit(placement, { sourceFrameRate, audioSampleRate: rate });
+  if (!compiled.ok) throw new Error(compiled.reason);
+  const output = await prepareSavedRemappedAudio({
+    ...options(),
+    clip: {
+      ...clip,
+      sourceInUs: compiled.remap.keyframes[0]!.sourceTimeUs,
+      timeRemap: compiled.remap,
+      speedCurve: {
+        version: 1,
+        placement: compiled.placement,
+        effectiveSpeedScale: compiled.effectiveSpeedScale,
+        pitchMode: 'follow-rate',
+        assetId: clip.assetId,
+        kind: 'video',
+        sha256: 'a'.repeat(64),
+        bytes: original.size,
+        sourceFrameRate,
+        audioSampleRate: rate,
+      },
+    },
+  });
+  expect(readSamples).toHaveBeenCalledOnce();
+  expect(readSamples).toHaveBeenCalledWith(88, 88.5);
+  expect(output[0]).toHaveLength(4_000);
+  expect(output[0]![0]).toBe(8192 / 32768);
+  expect(output[0]![2_000]).toBe(12192 / 32768);
+  expect(output[0]![3_999]).toBe(16190 / 32768);
 });
 
 it('rejects a real EOF shortage and an explicitly reported decoded gap', async () => {

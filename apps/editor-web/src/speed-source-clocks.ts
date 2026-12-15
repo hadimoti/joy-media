@@ -1,7 +1,8 @@
 import { ALL_FORMATS, AudioSampleSink, BlobSource, EncodedPacketSink, Input } from 'mediabunny';
+import { MAX_SPEED_CURVE_ORIGINAL_DURATION_US } from '@joy-media/project-schema';
 import { abortable, abortIfCancelled } from './export-seek-target.js';
 
-const MAX_VIDEO_SECONDS = 60;
+const MAX_ORIGINAL_SECONDS = MAX_SPEED_CURVE_ORIGINAL_DURATION_US / 1_000_000;
 const MAX_VIDEO_PACKETS = 10_000;
 
 /** Probe all video packet times on a bounded original; never substitute an average frame rate. */
@@ -46,8 +47,10 @@ async function probe(blob: Blob, signal: AbortSignal, compare: boolean) {
     if (video === null || !(await abortable(video.canDecode(), signal)))
       throw new Error('A decodable video track is required.');
     const duration = await abortable(video.computeDuration({ metadataOnly: true }), signal);
-    if (!Number.isFinite(duration) || duration <= 0 || duration > MAX_VIDEO_SECONDS)
-      throw new Error('Video timing cannot be verified within the 60-second probe limit.');
+    if (!Number.isFinite(duration) || duration <= 0 || duration > MAX_ORIGINAL_SECONDS)
+      throw new Error(
+        `Video timing cannot be verified within the ${MAX_ORIGINAL_SECONDS}-second probe limit.`,
+      );
     const audio = await abortable(input.getPrimaryAudioTrack(), signal);
     let audioSampleRate: number | undefined;
     if (audio !== null) {
@@ -122,7 +125,7 @@ async function probe(blob: Blob, signal: AbortSignal, compare: boolean) {
         !Number.isSafeInteger(firstSample) ||
         !Number.isSafeInteger(audibleEnd) ||
         audibleEnd <= audibleStart ||
-        audibleEnd > MAX_VIDEO_SECONDS * audioSampleRate
+        audibleEnd > MAX_ORIGINAL_SECONDS * audioSampleRate
       )
         throw new Error('Replacement audio coverage cannot be verified.');
       // The remapped mixer rejects missing source samples. Require coverage across

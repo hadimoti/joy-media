@@ -88,6 +88,7 @@ export {
   type SpeedCurvePresetId,
 } from './speed-curve-presets.js';
 export {
+  MAX_SPEED_CURVE_ORIGINAL_DURATION_US,
   validateSpeedCurveRequest,
   speedCurveOutputLimitUs,
   type SpeedCurveRequest,

@@ -1,4 +1,5 @@
 import {
+  MAX_SPEED_CURVE_ORIGINAL_DURATION_US,
   createSpeedCurvePlacement,
   isValidPlaybackRate,
   resolveSpeedCurveEdit,
@@ -76,7 +77,7 @@ export function editableSpeedPlacement(clip: VideoClip, asset: Asset | undefined
     !asset.sha256 ||
     !asset.bytes ||
     asset.bytes > 128 * 1024 * 1024 ||
-    duration > 60_000_000 ||
+    duration > MAX_SPEED_CURVE_ORIGINAL_DURATION_US ||
     clip.durationUs > 60_000_000 ||
     clip.speedCurve?.pitchMode === 'preserve'
   )

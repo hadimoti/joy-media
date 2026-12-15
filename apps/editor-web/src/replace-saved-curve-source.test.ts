@@ -52,7 +52,7 @@ function fixture() {
     timeline,
     visual,
   );
-  return { session, clip };
+  return { session, clip, asset };
 }
 
 describe('saved curve replacement orchestration', () => {
@@ -142,6 +142,103 @@ describe('saved curve replacement orchestration', () => {
     expect(resolver.loadExportOriginalBlob).not.toHaveBeenCalled();
     expect(resolver.clear).toHaveBeenCalledOnce();
     expect(dispatch).not.toHaveBeenCalled();
+  });
+  it('refuses replacement when only the curve shape changes during proof', async () => {
+    const { session, clip, asset } = fixture();
+    let release!: () => void;
+    let started!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const proof = vi
+      .spyOn(clock, 'assertEquivalentSpeedSourceTiming')
+      .mockImplementation(async () => {
+        started();
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      });
+    const resolver = {
+      loadExportOriginalBlob: vi.fn(async () => new Blob(['media'])),
+      assertExportOriginalsCurrent: vi.fn(async () => {}),
+      clear: vi.fn(),
+    };
+    const dispatch = vi.fn((tx) => session.dispatchTimeline(tx));
+    const controller = new AbortController();
+    const task = replaceSavedCurveSource({
+      session,
+      projectId: 'project',
+      trackId: 'track-0',
+      clip,
+      assetId: 'replacement',
+      signal: controller.signal,
+      isCurrent: () => true,
+      readRevision: () => 'saved',
+      matchesSavedDraft: async () => true,
+      owner: () => ({ session, projectId: 'project' }),
+      instancePath: () => [],
+      trackLocked: () => false,
+      forkResolver: () => resolver,
+      dispatch,
+    });
+    try {
+      await Promise.race([
+        entered,
+        task.then(() => {
+          throw new Error('Replacement completed before the proof gate');
+        }),
+      ]);
+      const placement = clip.speedCurve!.placement;
+      const edit = prepareInspectorCurve(
+        'root',
+        'track-0',
+        clip,
+        asset,
+        {
+          ...placement,
+          curve: {
+            ...placement.curve,
+            points: [
+              { at: 0, speed: 2, easing: 'smooth' },
+              { at: 1, speed: 1, easing: 'linear' },
+            ],
+          },
+        },
+        { sourceFrameRate: { num: 30, den: 1 } },
+      )!;
+      expect(edit.commands[0]!.type).toBe('timeline.retimeClip');
+      session.dispatchTimeline(edit);
+      const edited = session.timelineProject;
+      const editedClip = edited.compositions.root!.tracks[0]!.clips[0]!;
+      if (editedClip.kind !== 'video' || !editedClip.speedCurve)
+        throw new Error('Expected edited video curve');
+      expect(editedClip.speedCurve.placement.curve).not.toEqual(placement.curve);
+      expect(editedClip.assetId).toBe(clip.assetId);
+      expect(editedClip.durationUs).toBe(clip.durationUs);
+      expect(editedClip.speedCurve.placement.source).toEqual(placement.source);
+      const history = session.historyEntries;
+      release();
+      await expect(task).rejects.toThrow(/changed/);
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(session.timelineProject).toBe(edited);
+      expect(session.historyEntries).toEqual(history);
+      expect(resolver.clear).toHaveBeenCalledOnce();
+    } finally {
+      release?.();
+      controller.abort();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          task.catch(() => {}),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error('Replacement cleanup timed out')), 1000);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+        proof.mockRestore();
+      }
+    }
   });
   it.each(['valid', 'closed', 'selection', 'lock', 'revision', 'mapping', 'generation'] as const)(
     'checks %s after the real proof boundary and disposes its resolver',

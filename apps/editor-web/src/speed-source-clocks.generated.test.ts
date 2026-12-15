@@ -9,7 +9,7 @@ import {
   probeSpeedSourceClocks,
 } from './speed-source-clocks.js';
 
-it('compares real generated MP4 video packet clocks independently of equal-length content bytes', async () => {
+it('compares 90-second generated MP4 video packet clocks independently of equal-length content bytes', async () => {
   vi.stubGlobal(
     'VideoDecoder',
     class {
@@ -31,7 +31,7 @@ it('compares real generated MP4 video packet clocks independently of equal-lengt
           '-f',
           'lavfi',
           '-i',
-          `color=c=${color}:s=32x32:r=${fps}:d=1`,
+          `color=c=${color}:s=32x32:r=${fps}:d=90`,
           '-an',
           '-c:v',
           'libx264',
@@ -69,7 +69,7 @@ it('compares real generated MP4 video packet clocks independently of equal-lengt
     rmSync(dir, { recursive: true, force: true });
   }
 });
-it('allows AAC priming and decoder padding but requires the complete audible schedule', async () => {
+it('allows 90-second AAC priming and padding but requires the complete audible schedule', async () => {
   class DecoderCapability {
     static async isConfigSupported(config: unknown) {
       return { supported: true, config };
@@ -88,11 +88,11 @@ it('allows AAC priming and decoder padding but requires the complete audible sch
         '-f',
         'lavfi',
         '-i',
-        'color=s=32x32:r=10:d=1',
+        'color=s=32x32:r=10:d=90',
         '-f',
         'lavfi',
         '-i',
-        'sine=sample_rate=48000:duration=1',
+        'sine=sample_rate=48000:duration=90',
         '-c:v',
         'libx264',
         '-bf',
@@ -114,7 +114,7 @@ it('allows AAC priming and decoder padding but requires the complete audible sch
     let decodeGap = false;
     const frames = vi.spyOn(AudioSampleSink.prototype, 'samples');
     frames.mockImplementation(async function* () {
-      for (let start = -1024; start < 48_000; start += 1024) {
+      for (let start = -1024; start < 90 * 48_000; start += 1024) {
         if (decodeGap && start === 1024) continue;
         yield new AudioSample({
           data: new Float32Array(1024),
@@ -126,11 +126,11 @@ it('allows AAC priming and decoder padding but requires the complete audible sch
       }
     });
     await expect(
-      assertEquivalentSpeedSourceTiming(blob, blob, clocks, signal, 1_000_000),
+      assertEquivalentSpeedSourceTiming(blob, blob, clocks, signal, 90_000_000),
     ).resolves.toBeUndefined();
     decodeGap = true;
     await expect(
-      assertEquivalentSpeedSourceTiming(blob, blob, clocks, signal, 1_000_000),
+      assertEquivalentSpeedSourceTiming(blob, blob, clocks, signal, 90_000_000),
     ).rejects.toThrow('Replacement audio coverage cannot be verified.');
 
     // Both originals advertise the same delayed or truncated audio track.
@@ -139,12 +139,12 @@ it('allows AAC priming and decoder padding but requires the complete audible sch
       .spyOn(InputAudioTrack.prototype, 'getFirstTimestamp')
       .mockResolvedValue(0.125);
     await expect(
-      assertEquivalentSpeedSourceTiming(blob, blob, clocks, signal, 1_000_000),
+      assertEquivalentSpeedSourceTiming(blob, blob, clocks, signal, 90_000_000),
     ).rejects.toThrow('Replacement audio does not cover the full video source.');
     firstTimestamp.mockRestore();
-    vi.spyOn(InputAudioTrack.prototype, 'computeDuration').mockResolvedValue(0.875);
+    vi.spyOn(InputAudioTrack.prototype, 'computeDuration').mockResolvedValue(89.875);
     await expect(
-      assertEquivalentSpeedSourceTiming(blob, blob, clocks, signal, 1_000_000),
+      assertEquivalentSpeedSourceTiming(blob, blob, clocks, signal, 90_000_000),
     ).rejects.toThrow('Replacement audio does not cover the full video source.');
   } finally {
     rmSync(dir, { recursive: true, force: true });
