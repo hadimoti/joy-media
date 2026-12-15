@@ -87,3 +87,30 @@ describe('Inspector effects ordering controls', () => {
     expect(markup).toContain('type="range"');
   });
 });
+
+it('uses the shared accordion while keeping closed effect controls unmounted', () => {
+  const closed = renderToStaticMarkup(
+    <EffectsSection
+      object={OBJECT}
+      open={false}
+      onToggle={() => undefined}
+      playheadUs={0}
+      onDispatch={() => undefined}
+    />,
+  );
+  expect(closed).toContain('class="section-accordion-trigger"');
+  expect(closed).toContain('aria-expanded="false"');
+  expect(closed).toContain('hidden=""');
+  expect(closed).not.toContain('data-effect-instance-id=');
+  const open = renderToStaticMarkup(
+    <EffectsSection
+      object={OBJECT}
+      open={true}
+      onToggle={() => undefined}
+      playheadUs={0}
+      onDispatch={() => undefined}
+    />,
+  );
+  expect(open).toContain('aria-expanded="true"');
+  expect(open).toContain('data-effect-instance-id="effect-1"');
+});

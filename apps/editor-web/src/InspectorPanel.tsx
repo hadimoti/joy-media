@@ -7,6 +7,7 @@
  */
 
 import './InspectorPanel.css';
+import { SectionAccordion } from './components/SectionAccordion.js';
 import './designer-ui-polish.css';
 import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
@@ -1639,36 +1640,14 @@ export function EffectsSection({
   const effects = object.effects ?? [];
   const [draggedEffectId, setDraggedEffectId] = useState<string | null>(null);
 
-  if (effects.length === 0)
-    return (
-      <section className="inspector-section" aria-label="Effects">
-        <button
-          type="button"
-          className="inspector-section-toggle"
-          aria-expanded={open}
-          onClick={onToggle}
-        >
-          <h3>Effects</h3>
-        </button>
-        {open && (
-          <div className="inspector-empty-state" role="status">
-            <strong>No effects applied</strong>
-          </div>
-        )}
-      </section>
-    );
-
   return (
-    <section className="inspector-section">
-      <button
-        type="button"
-        className="inspector-section-toggle"
-        aria-expanded={open}
-        onClick={onToggle}
-      >
-        <h3>Effects</h3>
-      </button>
-      {open && (
+    <SectionAccordion title="Effects" open={open} onOpenChange={onToggle}>
+      {open && effects.length === 0 && (
+        <div className="inspector-empty-state" role="status">
+          <strong>No effects applied</strong>
+        </div>
+      )}
+      {open && effects.length > 0 && (
         <ul className="inspector-effects-list">
           {effects.map((effect, index) => {
             const descriptor = effectRegistry.getEffect(effect.effectId);
@@ -1818,7 +1797,7 @@ export function EffectsSection({
           })}
         </ul>
       )}
-    </section>
+    </SectionAccordion>
   );
 }
 
