@@ -12,6 +12,7 @@ import {
 } from 'react';
 import './designer-ui-polish.css';
 import type { TimelineSurfaceAnchors } from './timeline-surface-anchors.js';
+import { trimGestureKey } from './timeline-trim-gesture.js';
 import {
   buildRulerTicks,
   applyFrameTrim,
@@ -202,9 +203,11 @@ import {
 import type { TimelineElementMediaSource } from './timeline-media.js';
 import {
   timelineElementKindForClip,
-  type TimelineElementKind,
+  timelinePresentationKindForClip,
   type TimelineElementKindMap,
+  type TimelineElementPresentationKind,
 } from './timeline-element-kind.js';
+import { readClipObjectMap } from './sticker-bindings.js';
 import { TimelineTransitionJunction } from './TimelineTransitionJunction.js';
 import { TimelineTrackColorMenu } from './TimelineTrackColorMenu.js';
 import { createTimelineEdgeAutoScrollLoop } from './timeline-edge-autoscroll.js';
@@ -399,6 +402,7 @@ function TimelineClip({
   clip,
   elementKind,
   mediaTrimAsset,
+  readTrimKey,
   effectFlags,
   loadAssetBlob,
   cacheScope,
@@ -432,8 +436,9 @@ function TimelineClip({
   onRelinkMissing,
 }: {
   readonly clip: Clip;
-  readonly elementKind: TimelineElementKind;
+  readonly elementKind: TimelineElementPresentationKind;
   readonly mediaTrimAsset?: AssetRecordV1 | undefined;
+  readonly readTrimKey: (id: string) => string | undefined;
   /** Set when the clip has an effect, a filter or a transition: shows a small icon for each. */
   readonly effectFlags?: ClipEffectFlags | undefined;
   readonly loadAssetBlob?: (assetId: string) => Promise<Blob | undefined>;
@@ -509,13 +514,46 @@ function TimelineClip({
   const autoScrollFrameRef = useRef<number | undefined>(undefined);
   const suppressClickRef = useRef(false);
   const trimRef = useRef<{
+    key: string;
+    pointerId: number;
+    cleanup: () => void;
     edge: 'start' | 'end';
     originX: number;
     mode: 'trim' | 'ripple' | 'roll';
   } | null>(null);
   const lastCompoundOpenAtRef = useRef(0);
+  const beginTrim = (event: PointerEvent<HTMLButtonElement>, edge: 'start' | 'end') => {
+    event.stopPropagation();
+    event.preventDefault();
+    if (event.button !== 0 || trimRef.current) return;
+    const key = readTrimKey(clip.id);
+    if (key === undefined) return;
+    const parent = event.currentTarget.parentElement!;
+    const pointerId = event.pointerId;
+    parent.setPointerCapture(pointerId);
+    const cancel = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      trimRef.current?.cleanup();
+      trimRef.current = null;
+      setTrimPreview(undefined);
+      if (parent.hasPointerCapture(pointerId)) parent.releasePointerCapture(pointerId);
+    };
+    const owner = parent.ownerDocument;
+    owner.addEventListener('keydown', cancel, true);
+    trimRef.current = {
+      edge,
+      key,
+      pointerId,
+      originX: event.clientX,
+      mode: trimGestureMode(event, editTool),
+      cleanup: () => owner.removeEventListener('keydown', cancel, true),
+    };
+  };
   useEffect(
     () => () => {
+      trimRef.current?.cleanup();
       dragRef.current?.cleanupEscape();
       if (autoScrollFrameRef.current !== undefined)
         cancelAnimationFrame(autoScrollFrameRef.current);
@@ -828,6 +866,7 @@ function TimelineClip({
         }
         const trim = trimRef.current;
         if (trim !== null) {
+          if (trim.pointerId !== event.pointerId) return;
           setTrimPreview({
             edge: trim.edge,
             timeUs: trimTimeUs(trim.edge, event.clientX, trim.originX, trim.mode === 'trim'),
@@ -868,9 +907,12 @@ function TimelineClip({
         }
         const trim = trimRef.current;
         if (trim !== null) {
-          const timeUs = trimTimeUs(trim.edge, event.clientX, trim.originX, trim.mode === 'trim');
+          if (trim.pointerId !== event.pointerId) return;
+          trim.cleanup();
           trimRef.current = null;
           setTrimPreview(undefined);
+          if (locked || trim.key !== readTrimKey(clip.id)) return;
+          const timeUs = trimTimeUs(trim.edge, event.clientX, trim.originX, trim.mode === 'trim');
           if (trim.mode !== 'trim' && onEditGesture !== undefined) {
             onEditGesture(clip.id, { kind: trim.mode, edge: trim.edge, timeUs });
           } else {
@@ -908,7 +950,16 @@ function TimelineClip({
         setDragPx(undefined);
         setTrimPreview(undefined);
         dragRef.current = null;
+        trimRef.current?.cleanup();
         trimRef.current = null;
+      }}
+      onLostPointerCapture={(event) => {
+        const trim = trimRef.current;
+        if (trim && trim.pointerId === event.pointerId) {
+          trim.cleanup();
+          trimRef.current = null;
+          setTrimPreview(undefined);
+        }
       }}
     >
       {!locked && (
@@ -920,16 +971,7 @@ function TimelineClip({
             aria-label={`Trim start of ${label}`}
             aria-keyshortcuts="ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight Alt+ArrowRight"
             title="Trim start · Arrow keys nudge 0.1s; Shift nudges 1s; Alt+Right trims one frame inward"
-            onPointerDown={(event) => {
-              event.stopPropagation();
-              event.preventDefault();
-              (event.currentTarget.parentElement as HTMLElement).setPointerCapture(event.pointerId);
-              trimRef.current = {
-                edge: 'start',
-                originX: event.clientX,
-                mode: trimGestureMode(event, editTool),
-              };
-            }}
+            onPointerDown={(event) => beginTrim(event, 'start')}
             onClick={stopTrimClick}
             onKeyDown={(event) => {
               if (event.altKey) {
@@ -965,16 +1007,7 @@ function TimelineClip({
             aria-label={`Trim end of ${label}`}
             aria-keyshortcuts="ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight Alt+ArrowLeft"
             title="Trim end · Arrow keys nudge 0.1s; Shift nudges 1s; Alt+Left trims one frame inward"
-            onPointerDown={(event) => {
-              event.stopPropagation();
-              event.preventDefault();
-              (event.currentTarget.parentElement as HTMLElement).setPointerCapture(event.pointerId);
-              trimRef.current = {
-                edge: 'end',
-                originX: event.clientX,
-                mode: trimGestureMode(event, editTool),
-              };
-            }}
+            onPointerDown={(event) => beginTrim(event, 'end')}
             onClick={stopTrimClick}
             onKeyDown={(event) => {
               if (event.altKey) {
@@ -1605,6 +1638,10 @@ export function TimelinePanel({
   const linkedAudioInputs = useMemo(
     () => collectLinkedAudioInputs(composition.tracks, elementKinds),
     [composition.tracks, elementKinds],
+  );
+  const presentationBindings = useMemo(
+    () => (visualProject === undefined ? undefined : readClipObjectMap(visualProject)),
+    [visualProject],
   );
   // The span on screen, so only the clips in or near it are probed for audio (nothing is known before the first measure).
   const linkedAudioVisibleRange = useMemo(
@@ -2455,6 +2492,21 @@ export function TimelinePanel({
       });
     };
 
+  const readTrimKey = (clipId: string) => {
+    const live = panelContext?.session?.projectRevisionId;
+    if (projectRevisionId !== undefined && live !== undefined && live !== projectRevisionId) return;
+    return trimGestureKey(
+      {
+        project,
+        compositionId: composition.id,
+        instancePath,
+        revision: live ?? projectRevisionId,
+        assets: visualProject?.assets,
+        scope: mediaCacheScope,
+      },
+      clipId,
+    );
+  };
   const trimClip =
     (trackId: string) =>
     (clipId: string, edge: 'start' | 'end', timeUs: number): boolean => {
@@ -5543,7 +5595,13 @@ export function TimelinePanel({
                         key={clip.id}
                         cacheScope={mediaCacheScope}
                         clip={clip}
-                        elementKind={timelineElementKindForClip(clip, elementKinds)}
+                        elementKind={timelinePresentationKindForClip(
+                          clip,
+                          elementKinds,
+                          visualProject,
+                          presentationBindings?.[clip.id],
+                        )}
+                        readTrimKey={readTrimKey}
                         mediaTrimAsset={
                           clip.kind === 'video' ? visualProject?.assets[clip.assetId] : undefined
                         }

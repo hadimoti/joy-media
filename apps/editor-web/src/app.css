@@ -4225,6 +4225,10 @@ label {
 .timeline-clip--video {
   --clip-type: #5b8def;
 }
+.timeline-clip--image {
+  --clip-type: #a5b4fc;
+  --clip-rail-fill: var(--clip-type);
+}
 .timeline-clip--audio {
   --clip-type: #3cc8b4;
 }

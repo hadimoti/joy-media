@@ -1,0 +1,115 @@
+import { describe, expect, it } from 'vitest';
+import type { JoyProjectV1, VisualObjectV1 } from '@joy-media/project-schema';
+import { makeVideoClip } from '@joy-media/test-fixtures';
+import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
+import { CLIP_OBJECTS_PLUGIN_KEY, readClipObjectMap } from './sticker-bindings.js';
+import {
+  readTimelineElementKindMap,
+  TIMELINE_ELEMENT_KIND_PLUGIN_KEY,
+  TIMELINE_ELEMENT_KINDS,
+  timelineElementKindForClip,
+  timelinePresentationKindForClip,
+} from './timeline-element-kind.js';
+
+const still = makeVideoClip('imported-item', 0, 3_000_000, { assetId: 'voice-photo' });
+const catalog: JoyProjectV1 = {
+  ...INITIAL_EDITOR_PROJECT,
+  assets: {
+    [still.assetId]: { id: still.assetId, kind: 'image', displayName: 'voice-photo.png' },
+  },
+  pluginData: {},
+  visualObjects: {},
+};
+
+function presentation(project: JoyProjectV1, clip = still) {
+  return timelinePresentationKindForClip(
+    clip,
+    readTimelineElementKindMap(project),
+    project,
+    readClipObjectMap(project)[clip.id],
+  );
+}
+
+function bind(object?: VisualObjectV1): JoyProjectV1 {
+  return {
+    ...catalog,
+    pluginData: { [CLIP_OBJECTS_PLUGIN_KEY]: { [still.id]: 'bound' } },
+    visualObjects: object === undefined ? {} : { [object.id]: object },
+  };
+}
+
+const boundImage: VisualObjectV1 = {
+  id: 'bound',
+  kind: 'image',
+  assetId: still.assetId,
+  transform: {
+    x: 0,
+    y: 0,
+    scaleX: 1,
+    scaleY: 1,
+    rotationDeg: 0,
+    opacity: 1,
+    crop: { left: 0, top: 0, right: 0, bottom: 0 },
+  },
+};
+
+describe('Timeline presentation kind', () => {
+  it('uses the real asset kind ahead of legacy name hints, leaving the legacy helper intact', () => {
+    expect(timelineElementKindForClip(still)).toBe('audio');
+    expect(presentation(catalog)).toBe('image');
+    expect(presentation(bind(boundImage))).toBe('image');
+    expect(presentation({ ...catalog, assets: {} })).toBe('audio');
+    expect(
+      presentation({
+        ...catalog,
+        assets: { [still.assetId]: { id: still.assetId, kind: 'video', displayName: 'still.png' } },
+      }),
+    ).toBe('video');
+    expect(
+      presentation({
+        ...catalog,
+        assets: { [still.assetId]: { id: still.assetId, kind: 'audio', displayName: 'still.png' } },
+      }),
+    ).toBe('audio');
+  });
+
+  it.each(TIMELINE_ELEMENT_KINDS)(
+    'keeps the explicit %s classification over its image backing',
+    (kind) => {
+      const project = bind(boundImage);
+      expect(
+        presentation({
+          ...project,
+          pluginData: {
+            ...project.pluginData,
+            [TIMELINE_ELEMENT_KIND_PLUGIN_KEY]: { [still.id]: kind },
+          },
+        }),
+      ).toBe(kind);
+    },
+  );
+
+  it('honors recovered HTML and declines conflicting or unresolved authored image bindings', () => {
+    expect(
+      presentation(bind({ ...boundImage, kind: 'html-scene', scenePackageId: 'legacy' })),
+    ).toBe('html-scene');
+    expect(presentation(bind({ ...boundImage, kind: 'null' }))).toBe('audio');
+    expect(presentation(bind({ ...boundImage, assetId: 'different-source' }))).toBe('audio');
+    expect(presentation(bind())).toBe('audio');
+  });
+
+  it('does not trust an image record for a different asset or a filename without metadata', () => {
+    expect(
+      presentation({
+        ...catalog,
+        assets: {
+          [still.assetId]: { id: 'different-source', kind: 'image', displayName: 'image.png' },
+        },
+      }),
+    ).toBe('audio');
+    expect(presentation({ ...catalog, assets: {} }, makeVideoClip('photo.jpg', 0, 3_000_000))).toBe(
+      'video',
+    );
+    expect(presentation(catalog, { ...still, id: 'intro' })).toBe('image');
+  });
+});

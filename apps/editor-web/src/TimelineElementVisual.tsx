@@ -15,12 +15,13 @@ import {
   EffectsUiIcon,
   FilmIcon,
   FilterIcon,
+  ImageIcon,
   LayersIcon,
   SlidersIcon,
   TextTabIcon,
   WorkflowPathIcon,
 } from './icons.js';
-import type { TimelineElementKind } from './timeline-element-kind.js';
+import type { TimelineElementPresentationKind } from './timeline-element-kind.js';
 import {
   decodeTimelineFilmstripFrames,
   decodeTimelineWaveform,
@@ -46,8 +47,10 @@ function waveformBarCount(widthPx: number, pixelsPerSecond: number): number {
   return Math.max(8, Math.min(512, Math.round(widthPx / barPitchPx)));
 }
 
-export function TimelineElementGlyph({ kind }: { readonly kind: TimelineElementKind }) {
+export function TimelineElementGlyph({ kind }: { readonly kind: TimelineElementPresentationKind }) {
   switch (kind) {
+    case 'image':
+      return <ImageIcon />;
     case 'text':
       return <TextTabIcon />;
     case 'caption':
@@ -154,7 +157,7 @@ export const TimelineElementMedia = memo(function TimelineElementMedia({
   loadAssetBlob,
   cacheScope,
 }: {
-  readonly kind: TimelineElementKind;
+  readonly kind: TimelineElementPresentationKind;
   readonly widthPx: number;
   readonly pixelsPerSecond: number;
   readonly media?: TimelineElementMediaSource;
@@ -162,6 +165,7 @@ export const TimelineElementMedia = memo(function TimelineElementMedia({
   readonly cacheScope?: TimelineMediaCacheScope;
 }) {
   const mediaRef = useRef<HTMLSpanElement>(null);
+  const showsFilmstrip = kind === 'image' || kind === 'video' || kind === 'overlay';
   const [localCacheScope] = useState(() => new TimelineMediaCacheScope());
   const mediaCacheScope = cacheScope ?? localCacheScope;
   const [isInView, setIsInView] = useState(false);
@@ -216,12 +220,7 @@ export const TimelineElementMedia = memo(function TimelineElementMedia({
   }, [assetId, kind]);
 
   useEffect(() => {
-    if (
-      !isInView ||
-      assetId === undefined ||
-      loadAssetBlob === undefined ||
-      (kind !== 'video' && kind !== 'overlay')
-    )
+    if (!isInView || assetId === undefined || loadAssetBlob === undefined || !showsFilmstrip)
       return;
     let current = true;
     const controller = new AbortController();
@@ -248,7 +247,16 @@ export const TimelineElementMedia = memo(function TimelineElementMedia({
       current = false;
       controller.abort();
     };
-  }, [assetId, assetKey, cacheScope, frameTimesUs, isInView, kind, loadAssetBlob, mediaCacheScope]);
+  }, [
+    assetId,
+    assetKey,
+    cacheScope,
+    frameTimesUs,
+    isInView,
+    loadAssetBlob,
+    mediaCacheScope,
+    showsFilmstrip,
+  ]);
 
   useEffect(() => {
     if (!isInView || assetId === undefined || loadAssetBlob === undefined || kind !== 'audio')
@@ -301,7 +309,7 @@ export const TimelineElementMedia = memo(function TimelineElementMedia({
       />
     );
   }
-  if (kind === 'overlay' || kind === 'video') {
+  if (showsFilmstrip) {
     return (
       <Filmstrip
         widthPx={widthPx}

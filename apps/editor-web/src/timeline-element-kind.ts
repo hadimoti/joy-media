@@ -5,7 +5,7 @@ import type {
   SpikeProject,
   VisualObjectV1,
 } from '@joy-media/project-schema';
-import { readClipObjectMap } from './sticker-bindings.js';
+import { CLIP_OBJECTS_PLUGIN_KEY, readClipObjectMap } from './sticker-bindings.js';
 
 /**
  * Presentation taxonomy for authored timeline elements.
@@ -32,6 +32,7 @@ export const TIMELINE_ELEMENT_KINDS = [
 ] as const;
 
 export type TimelineElementKind = (typeof TIMELINE_ELEMENT_KINDS)[number];
+export type TimelineElementPresentationKind = TimelineElementKind | 'image';
 export type TimelineElementKindMap = Readonly<Record<string, TimelineElementKind>>;
 export type EffectLayerTargetMap = Readonly<Record<string, string>>;
 
@@ -104,6 +105,39 @@ export function timelineElementKindForClip(
   if (explicit !== undefined) return explicit;
   if (clip.kind === 'video' && AUDIO_TOKEN.test(`${clip.id}\0${clip.assetId}`)) return 'audio';
   return 'video';
+}
+
+/** Visual chrome only. This classification does not authorize timeline edits. */
+export function timelinePresentationKindForClip(
+  clip: Clip,
+  kinds: TimelineElementKindMap,
+  project: Pick<JoyProjectV1, 'assets' | 'pluginData' | 'visualObjects'> | undefined,
+  boundObjectId: string | undefined,
+): TimelineElementPresentationKind {
+  const authored = kinds[clip.id];
+  if (authored !== undefined) return authored;
+  if (clip.kind === 'video' && project !== undefined) {
+    const asset = project.assets[clip.assetId];
+    if (asset?.id === clip.assetId) {
+      if (asset.kind === 'video' || asset.kind === 'audio') return asset.kind;
+      if (asset.kind === 'image') {
+        const bound =
+          boundObjectId === undefined ? undefined : project.visualObjects[boundObjectId];
+        const persistedBindings = project.pluginData[CLIP_OBJECTS_PLUGIN_KEY];
+        const hasSavedBinding =
+          boundObjectId !== undefined &&
+          isRecord(persistedBindings) &&
+          persistedBindings[clip.id] === boundObjectId;
+        if (
+          bound === undefined
+            ? !hasSavedBinding
+            : bound.kind === 'image' && bound.assetId === asset.id
+        )
+          return 'image';
+      }
+    }
+  }
+  return timelineElementKindForClip(clip, kinds);
 }
 
 export function isControlTimelineElement(kind: TimelineElementKind): boolean {

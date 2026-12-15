@@ -21,6 +21,7 @@ const SECOND_US = 1_000_000;
 interface Mounted {
   readonly container: HTMLElement;
   readonly root: Root;
+  readonly setRevision: (revision: string) => void;
   readonly dispatch: ReturnType<typeof vi.fn<(transaction: CommandTransaction) => void>>;
   readonly callbacks: {
     readonly seek: ReturnType<typeof vi.fn>;
@@ -85,6 +86,7 @@ async function mount(options: MountOptions = {}): Promise<Mounted> {
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root = createRoot(container);
+  let revision = 'revision-a';
   let currentProject: ComponentProps<typeof TimelinePanel>['project'] =
     options.customProject ?? project(options.locked, options.muted);
   const callbacks = {
@@ -107,6 +109,7 @@ async function mount(options: MountOptions = {}): Promise<Mounted> {
     root.render(
       <TimelinePanel
         project={currentProject}
+        projectRevisionId={revision}
         {...(options.activeCompositionId === undefined
           ? {}
           : { activeCompositionId: options.activeCompositionId })}
@@ -171,7 +174,16 @@ async function mount(options: MountOptions = {}): Promise<Mounted> {
     render();
   });
   await act(async () => render());
-  return { container, root, dispatch, callbacks };
+  return {
+    container,
+    root,
+    dispatch,
+    callbacks,
+    setRevision: (next) => {
+      revision = next;
+      render();
+    },
+  };
 }
 
 async function unmount({ container, root }: Mounted): Promise<void> {
@@ -203,6 +215,28 @@ afterEach(async () => {
 });
 
 describe('TimelinePanel toolbar and track controls', () => {
+  it('renders a verified still as an image while retaining its normal trim controls', async () => {
+    const timeline = project();
+    const clip = timeline.compositions.root!.tracks[0]!.clips[0]!;
+    if (clip.kind !== 'video') throw new Error('Expected the video-shaped clip fixture');
+    mounted = await mount({
+      customProject: timeline,
+      visualProject: {
+        ...INITIAL_EDITOR_PROJECT,
+        assets: {
+          ...INITIAL_EDITOR_PROJECT.assets,
+          [clip.assetId]: { id: clip.assetId, kind: 'image', displayName: 'Still photo' },
+        },
+      },
+    });
+
+    const body = mounted.container.querySelector('[data-clip-id="clip-a"]')!;
+    expect(body.getAttribute('data-element-kind')).toBe('image');
+    expect(body.classList.contains('timeline-clip--image')).toBe(true);
+    expect(body.querySelector('.timeline-clip-filmstrip')).not.toBeNull();
+    expect(body.querySelectorAll('button[data-trim-edge]')).toHaveLength(2);
+  });
+
   it('retains the trim click handlers across tool changes without selecting the clip', async () => {
     mounted = await mount({ selectedIds: [] });
     const body = mounted.container.querySelector<HTMLElement>('[data-clip-id="clip-a"]')!;
@@ -941,6 +975,53 @@ describe('TimelinePanel toolbar and track controls', () => {
     );
     expect(mounted.callbacks.openAssetLibrary).toHaveBeenCalledOnce();
   });
+
+  it.each(['stable', 'changed', 'escape', 'capture-lost'] as const)(
+    'checks revision and cancellation before pointer trim dispatch: %s',
+    async (scenario) => {
+      mounted = await mount({ snapping: false });
+      const handle = mounted.container.querySelector<HTMLButtonElement>(
+        'button[data-trim-edge="start"]',
+      )!;
+      const clip = handle.parentElement!;
+      clip.setPointerCapture = () => undefined;
+      clip.hasPointerCapture = () => false;
+      clip.releasePointerCapture = () => undefined;
+      await act(async () =>
+        handle.dispatchEvent(
+          new MouseEvent('pointerdown', { bubbles: true, clientX: 100, button: 0 }),
+        ),
+      );
+      await act(async () =>
+        clip.dispatchEvent(
+          new MouseEvent('pointermove', { bubbles: true, clientX: 110, button: 0 }),
+        ),
+      );
+      if (scenario === 'changed') await act(async () => mounted!.setRevision('revision-b'));
+      if (scenario === 'escape')
+        await act(async () => {
+          document.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+          );
+        });
+      if (scenario === 'capture-lost')
+        await act(async () => {
+          clip.dispatchEvent(new MouseEvent('lostpointercapture', { bubbles: true }));
+        });
+      await act(async () =>
+        clip.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: 110, button: 0 })),
+      );
+      if (scenario === 'stable') {
+        expect(mounted.dispatch).toHaveBeenCalledOnce();
+        expect(mounted.dispatch.mock.calls[0]?.[0].commands[0]).toMatchObject({
+          type: 'timeline.trimClipStart',
+          payload: { clipId: 'clip-a', newStartUs: 2_500_000 },
+        });
+      } else {
+        expect(mounted.dispatch).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it('trims both edges from their accessible keyboard controls', async () => {
     mounted = await mount();
