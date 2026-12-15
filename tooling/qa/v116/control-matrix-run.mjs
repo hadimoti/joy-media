@@ -47,7 +47,7 @@ const denied = [];
 const write = (filename, value) =>
   writeFileSync(join(output, `${filename}.json`), `${JSON.stringify(value, null, 2)}\n`);
 const browser = await chromium.launch();
-try {
+const openControlPage = async () => {
   const context = await browser.newContext({
     viewport: { width: 1440, height: 900 },
     serviceWorkers: 'block',
@@ -57,6 +57,12 @@ try {
     if (target.origin === origin) return route.continue();
     denied.push(target.origin);
     return route.abort();
+  });
+  await context.routeWebSocket('**/*', (socket) => {
+    const target = new URL(socket.url());
+    if (target.host === url.host && target.protocol === 'ws:') return socket.connectToServer();
+    denied.push(target.origin);
+    return socket.close();
   });
   const page = await context.newPage();
   page.setDefaultTimeout(4_000);
@@ -95,6 +101,9 @@ try {
               .trim()
               .slice(0, 100),
             feature: node.getAttribute('data-feature-tool'),
+            workspacePresetLabel: node.closest('.workspace-switcher-menu')
+              ? node.querySelector('strong')?.textContent?.trim()
+              : undefined,
             libraryId: node.closest('[data-library-id]')?.getAttribute('data-library-id'),
             panelId: node.closest('[data-panel-id]')?.getAttribute('data-panel-id'),
           });
@@ -103,6 +112,10 @@ try {
       };
     };
   });
+  return page;
+};
+try {
+  const page = await openControlPage();
   await page.goto(`${origin}/`, { waitUntil: 'load', timeout: 20_000 });
   const menu = page.locator('.app-menu-dropdown:visible');
   const menubar = page.locator('.app-menubar');
@@ -125,8 +138,8 @@ try {
   const clips = () => page.locator('.timeline-clip[data-clip-id]');
 
   const active = (locator) => locator.evaluate((node) => document.activeElement === node);
-  const remember = async (id) => {
-    const dom = await domInventory(page);
+  const remember = async (id, casePage = page) => {
+    const dom = await domInventory(casePage);
     write(`state-${id}`, dom);
     run.states.push({ id, dom, evidence: `state-${id}.json` });
   };
@@ -138,7 +151,9 @@ try {
     if (await shortcuts().isVisible())
       await shortcuts().getByRole('button', { name: 'Close shortcuts', exact: true }).click();
   };
-  const verify = async ({ action, state, input, variant = 'default', expected, prepare }, perform) => {
+  const verify = async ({
+    action, state, input, variant = 'default', expected, prepare, casePage = page, recover = reset,
+  }, perform) => {
     assert(map.has(action), `Missing registered action ${action}`);
     const id = `${action}@${state}/${input}/${variant}`;
     const started = performance.now();
@@ -153,7 +168,7 @@ try {
       sourceRefs: registration.sourceRef ? [registration.sourceRef] : [],
     };
     run.expected.push(planned);
-    const beginWitness = () => page.evaluate(() => {
+    const beginWitness = () => casePage.evaluate(() => {
       window.__joyControlTrace.length = 0;
       return window.__joyControlDocument;
     });
@@ -163,13 +178,13 @@ try {
     try {
       if (prepare !== undefined) {
         await prepare();
-        await remember(state);
+        await remember(state, casePage);
         assert.equal(await beginWitness(), documentId, 'Control document reloaded during setup');
         prepared = true;
       }
       observed = await perform();
       assert.deepEqual(observed, expected);
-      const eventTrace = await page.evaluate((expectedDocument) => {
+      const eventTrace = await casePage.evaluate((expectedDocument) => {
         if (window.__joyControlDocument !== expectedDocument)
           throw new Error('Control document reloaded during the case');
         return window.__joyControlTrace;
@@ -192,6 +207,8 @@ try {
           witnessed.includes(registration.sourceRef),
           `Missing trusted Monitor handler witness for ${action}: ${registration.sourceRef}`,
         );
+      if (registration.category === 'workspace-preset')
+        assert(witnessed.length > 0, `Missing trusted Workspace preset witness for ${action}`);
       planned.sourceRefs = witnessed;
       run.observations.push({
         id,
@@ -202,11 +219,11 @@ try {
         elapsedMs: performance.now() - started,
       });
     } catch (error) {
-      const currentDocument = await page.evaluate(() => window.__joyControlDocument).catch(() => undefined);
+      const currentDocument = await casePage.evaluate(() => window.__joyControlDocument).catch(() => undefined);
       const reloaded = currentDocument !== documentId;
       if (prepare !== undefined && !run.states.some(({ id: captured }) => captured === state)) {
         const reason = 'Required before-state could not be established';
-        const dom = reloaded ? [] : await domInventory(page).catch(() => []);
+        const dom = reloaded ? [] : await domInventory(casePage).catch(() => []);
         write(`state-${state}`, dom);
         run.states.push({
           id: state,
@@ -227,7 +244,7 @@ try {
       });
       console.error(id, error.message.split('\n')[0]);
       // Re-read the workspace before continuing. Escape may restore an open menu's focus.
-      await reset();
+      await recover();
     }
   };
   const openMenu = async (id) => {
@@ -1541,6 +1558,147 @@ try {
       },
     );
   }
+
+  // Use a fresh browser profile so the preset switches cannot write the
+  // preceding sweep's saved layouts or active project.
+  const workspacePage = await openControlPage();
+  try {
+    await workspacePage.goto(`${origin}/`, { waitUntil: 'load', timeout: 20_000 });
+    const presetPanels = {
+      enhance: ['agent', 'effects', 'inspector', 'monitor', 'timeline'],
+      'audio-captions': ['agent', 'audio', 'media', 'monitor', 'timeline'],
+      automate: ['agent', 'media', 'monitor', 'timeline', 'workflows'],
+      custom: ['agent', 'jobs', 'media', 'monitor', 'timeline'],
+      edit: ['agent', 'inspector', 'media', 'monitor', 'timeline'],
+    };
+    const presets = new Map(
+      byCategory('workspace-preset').map((preset) => [preset.target, preset]),
+    );
+    assert.deepEqual([...presets.keys()].sort(), Object.keys(presetPanels).sort());
+    const switcher = workspacePage.getByRole('button', { name: /^Workspace: /u });
+    const workspaceMenu = workspacePage.getByRole('menu', {
+      name: 'Workspace presets',
+      exact: true,
+    });
+    const option = (preset) =>
+      workspaceMenu.getByRole('menuitemradio').filter({
+        has: workspacePage.getByText(presets.get(preset).label, { exact: true }),
+      });
+    const panels = () =>
+      workspacePage
+        .locator('.workspace .panel-tab[data-panel-id]:has([role="tab"][aria-selected="true"])')
+        .evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-panel-id')).sort());
+    const readWorkspace = () =>
+      workspacePage.evaluate(
+        async (ids) => {
+          const { workspacePresetLayoutKey } = await import('/src/workspace-presets.ts');
+          const { EDITOR_UI_PREFERENCES_KEY } = await import('/src/ui-preferences.ts');
+          const profile = JSON.parse(
+            window.localStorage.getItem(EDITOR_UI_PREFERENCES_KEY) ?? '{}',
+          );
+          const mode = profile.viewMode ?? 'widescreen';
+          const layouts = Object.fromEntries(
+            ids.flatMap((id) =>
+              ['widescreen', 'vertical'].map((view) => [
+                `${id}/${view}`,
+                window.localStorage.getItem(workspacePresetLayoutKey(view, id)),
+              ]),
+            ),
+          );
+          return { preset: profile.workspacePreset, mode, layouts };
+        },
+        [...presets.keys()],
+      );
+    const choose = async (target) => {
+      await switcher.click();
+      await option(target).click();
+      await expect(workspaceMenu).toBeHidden();
+      await expect(switcher).toHaveText(`Workspace: ${presets.get(target).label}`);
+    };
+    let customLayout;
+    let prepared = false;
+    const prepareCustom = async () => {
+      if (prepared) return;
+      await newProject(workspacePage, `0A Workspace Presets ${randomUUID().slice(0, 8)}`);
+      await expect(switcher).toHaveText('Workspace: Edit');
+      await choose('custom');
+      await workspacePage.locator('.panel-tab[data-panel-id="jobs"] button[role="tab"]').click();
+      await expect.poll(panels).toEqual(presetPanels.custom);
+      await choose('edit');
+      await expect.poll(panels).toEqual(presetPanels.edit);
+      const saved = await readWorkspace();
+      customLayout = saved.layouts[`custom/${saved.mode}`];
+      assert(customLayout, 'Custom must retain the layout changed through the Jobs tab');
+      prepared = true;
+    };
+
+    let previous = 'edit';
+    for (const [target, activePanels] of Object.entries(presetPanels)) {
+      const registration = presets.get(target);
+      let before;
+      let beforePanels;
+      await verify(
+        {
+          action: registration.id,
+          state: `workspace-${previous}-to-${target}`,
+          input: 'pointer',
+          variant: 'switch-and-isolate-layouts',
+          expected: {
+            from: previous,
+            selected: target,
+            stored: target,
+            activePanels,
+            layoutChanged: true,
+            modeUnchanged: true,
+            otherLayoutsUnchanged: true,
+            customLayoutIntact: true,
+            menuClosed: true,
+          },
+          casePage: workspacePage,
+          recover: async () => {
+            if (await workspaceMenu.isVisible()) await workspacePage.keyboard.press('Escape');
+          },
+          prepare: async () => {
+            await prepareCustom();
+            await expect(switcher).toHaveText(`Workspace: ${presets.get(previous).label}`);
+            before = await readWorkspace();
+            beforePanels = await panels();
+            await switcher.click();
+            await expect(option(target)).toHaveAttribute('aria-checked', 'false');
+          },
+        },
+        async () => {
+          await option(target).click();
+          await expect(workspaceMenu).toBeHidden();
+          await expect(switcher).toHaveText(`Workspace: ${registration.label}`);
+          await expect.poll(panels).toEqual(activePanels);
+          const current = await readWorkspace();
+          const selectedPanels = await panels();
+          const switcherText = (await switcher.textContent()).trim();
+          return {
+            from: before.preset,
+            selected: [...presets.values()].find(
+              ({ label }) => `Workspace: ${label}` === switcherText,
+            )?.target,
+            stored: current.preset,
+            activePanels: selectedPanels,
+            layoutChanged: JSON.stringify(beforePanels) !== JSON.stringify(selectedPanels),
+            modeUnchanged: before.mode === current.mode,
+            otherLayoutsUnchanged: Object.entries(before.layouts).every(
+              ([key, value]) =>
+                key === `${target}/${before.mode}` || current.layouts[key] === value,
+            ),
+            customLayoutIntact: current.layouts[`custom/${current.mode}`] === customLayout,
+            menuClosed: !(await workspaceMenu.isVisible()),
+          };
+        },
+      );
+      previous = target;
+    }
+  } finally {
+    await workspacePage.context().close();
+  }
+
   run.finished = true;
   console.log({
     executed: run.observations.length,

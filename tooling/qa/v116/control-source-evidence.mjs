@@ -155,6 +155,15 @@ export function isSourceAction(registration, row, trace, variant) {
       ? 'Joy Code'
       : registration.menu?.replace(/^./u, (initial) => initial.toUpperCase());
   switch (registration.category) {
+    case 'workspace-preset':
+      return (
+        row.path === 'apps/editor-web/src/WorkspaceSwitcher.tsx' &&
+        row.iterators?.includes('WORKSPACE_PRESETS.map') === true &&
+        row.tag === 'button' &&
+        trace.handler === 'onClick' &&
+        trace.role === 'menuitemradio' &&
+        trace.workspacePresetLabel === registration.label
+      );
     case 'menu-group':
       return trace.menu === registration.label && trace.menuRole === 'trigger';
     case 'menu':

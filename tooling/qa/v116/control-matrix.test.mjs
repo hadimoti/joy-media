@@ -2,12 +2,43 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { reconcileMatrix } from './control-matrix.mjs';
 import { inspectSource } from './inventory.mjs';
+import { isSourceAction } from './control-source-evidence.mjs';
+import { readFileSync } from 'node:fs';
 import {
   evidenceDigest,
   matrixQualification,
   observedCaseContent,
   sourceInventoryDigest,
 } from './control-dispositions.mjs';
+
+test('workspace preset evidence requires the correct trusted mapped radio handler', () => {
+  const path = 'apps/editor-web/src/WorkspaceSwitcher.tsx';
+  const code = readFileSync(new URL(`../../../${path}`, import.meta.url), 'utf8');
+  const [row] = inspectSource(path, code).filter(
+    ({ props, iterators }) =>
+      props?.role === '"menuitemradio"' && iterators?.includes('WORKSPACE_PRESETS.map'),
+  );
+  const registration = { category: 'workspace-preset', target: 'custom', label: 'Custom' };
+  const trace = {
+    trusted: true,
+    source: row.id,
+    domSource: row.id,
+    handler: 'onClick',
+    role: 'menuitemradio',
+    workspacePresetLabel: 'Custom',
+  };
+  assert.equal(isSourceAction(registration, row, trace), true);
+  for (const change of [
+    { workspacePresetLabel: 'Edit', name: 'Custom' },
+    { workspacePresetLabel: undefined, name: 'Custom' },
+    { domSource: 'different-source' },
+    { trusted: false },
+    { role: 'menuitem' },
+  ]) {
+    assert.equal(isSourceAction(registration, row, { ...trace, ...change }), false);
+  }
+  assert.equal(isSourceAction(registration, { ...row, iterators: [] }, trace), false);
+});
 
 function qualifyControl(input) {
   const [row] = input.inventory.rows;
