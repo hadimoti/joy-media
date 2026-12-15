@@ -83,8 +83,17 @@ export async function measureInputs(page) {
 
 export async function measurePlayback(page, { targetFrames = 6, timeoutMs = 5500 } = {}) {
   const monitor = page.locator('.monitor-panel');
-  const play = monitor.getByRole('button', { name: 'Play', exact: true });
-  await play.waitFor({ timeout: 5000 });
+  const play = monitor.getByRole('button', {
+    name: 'Play forward, press again to go faster (L)',
+    exact: true,
+  });
+  const stop = monitor.getByRole('button', { name: 'Stop (K)', exact: true });
+  await play.waitFor({ state: 'visible', timeout: 5000 });
+  await stop.waitFor({ state: 'visible', timeout: 5000 });
+  if ((await play.count()) !== 1 || (await stop.count()) !== 1)
+    throw Error('Expected one Monitor forward and stop control');
+  if ((await play.getAttribute('aria-pressed')) !== 'false')
+    throw Error('Monitor must be stopped before playback measurement');
   await page.evaluate(() => {
     const callbacks = [];
     const ids = new WeakMap();
@@ -132,8 +141,7 @@ export async function measurePlayback(page, { targetFrames = 6, timeoutMs = 5500
       .catch(() => undefined);
   } finally {
     await page.evaluate(() => window.__joyV116Playback.stop());
-    const pause = monitor.getByRole('button', { name: 'Pause', exact: true });
-    if (await pause.isVisible()) await pause.click();
+    await stop.click();
   }
   return page.evaluate(() => window.__joyV116Playback.callbacks);
 }
@@ -158,7 +166,9 @@ export function summarizePlayback(samples) {
     dropped += lost;
   }
   return {
-    total, dropped, counterResets,
+    total,
+    dropped,
+    counterResets,
     droppedFramePercent: total > 0 ? (100 * dropped) / total : undefined,
   };
 }
@@ -167,10 +177,12 @@ export function summarizePlayback(samples) {
 export function worstPlaybackDropRate(qualities, minimumFrames = 60) {
   if (
     qualities.length === 0 ||
-    qualities.some(({ total, droppedFramePercent }) =>
-      total < minimumFrames || !Number.isFinite(droppedFramePercent),
+    qualities.some(
+      ({ total, droppedFramePercent }) =>
+        total < minimumFrames || !Number.isFinite(droppedFramePercent),
     )
-  ) return undefined;
+  )
+    return undefined;
   return Math.max(...qualities.map(({ droppedFramePercent }) => droppedFramePercent));
 }
 

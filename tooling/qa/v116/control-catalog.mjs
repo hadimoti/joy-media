@@ -40,6 +40,33 @@ export function monitorControls(sourceRows) {
     ['proxy', 'Use proxy playback', 'onChange', 'CanvasFormatMenu.tsx'],
     ['quality', 'Preview quality', 'onChange'],
     ['format', 'Format: {value}{value}', 'onClick', 'App.tsx'],
+    ['view', 'View options for Program Monitor', 'onClick', 'monitor/MonitorViewMenu.tsx'],
+    ['crop', 'Crop', 'onClick'],
+    ['step-back', 'Step back one frame', 'onClick', 'monitor/MonitorTimeControls.tsx'],
+    [
+      'jkl-reverse',
+      'Reverse, press again to go faster (J)',
+      'onClick',
+      'monitor/MonitorTimeControls.tsx',
+    ],
+    ['jkl-stop', 'Stop (K)', 'onClick', 'monitor/MonitorTimeControls.tsx'],
+    [
+      'jkl-forward',
+      'Play forward, press again to go faster (L)',
+      'onClick',
+      'monitor/MonitorTimeControls.tsx',
+    ],
+    ['step-forward', 'Step forward one frame', 'onClick', 'monitor/MonitorTimeControls.tsx'],
+    ['mark-in', 'Set in point (I)', 'onClick', 'monitor/MonitorTimeControls.tsx'],
+    ['mark-out', 'Set out point (O)', 'onClick', 'monitor/MonitorTimeControls.tsx'],
+    [
+      'clear-marks',
+      'Clear in and out points (Shift+X)',
+      'onClick',
+      'monitor/MonitorTimeControls.tsx',
+    ],
+    ['play-in-out', 'Play in to out (/)', 'onClick', 'monitor/MonitorTimeControls.tsx'],
+    ['loop', 'Loop on or off (\\)', 'onClick', 'monitor/MonitorTimeControls.tsx'],
   ].map(([target, label, handler, file = 'monitor/MonitorTransport.tsx']) => {
     const path = `apps/editor-web/src/${file}`;
     const matches = sourceRows.filter(
@@ -64,8 +91,8 @@ function item(category, target, label, details = {}) {
   return { id: `${category}/${target}`, category, target, label, ...details };
 }
 
-export async function collectCatalog({ origin, stage }) {
-  const sourceInventory = inventory();
+export async function collectCatalog({ origin, stage, sourceRoot }) {
+  const sourceInventory = inventory({ sourceRoot });
   const sourceInventorySha256 = sourceInventoryDigest(sourceInventory);
   const projectActions = projectControls(sourceInventory.rows);
   const monitorActions = monitorControls(sourceInventory.rows);
@@ -100,6 +127,7 @@ export async function collectCatalog({ origin, stage }) {
           '/src/text-template-catalog.ts',
           '/src/commands/timeline-commands.tsx',
           '/src/workspace.ts',
+          '/src/workspace-presets.ts',
         ];
         const [
           menu,
@@ -111,6 +139,7 @@ export async function collectCatalog({ origin, stage }) {
           templates,
           timeline,
           workspace,
+          presets,
         ] = await Promise.all(modules.map((path) => import(path)));
         return {
           menu: menu.APP_MENU_GROUPS,
@@ -134,6 +163,7 @@ export async function collectCatalog({ origin, stage }) {
           })),
           timelineCommands: timeline.TIMELINE_COMMANDS.map(({ id, label }) => ({ id, label })),
           panelIds: workspace.PANEL_IDS,
+          workspacePresets: presets.WORKSPACE_PRESETS,
           activationRoutes: activationKeys.map((id) => ({
             id,
             route: features.featureActivationRoute(id),
@@ -183,6 +213,7 @@ export async function collectCatalog({ origin, stage }) {
     ),
     ...editor.settings.map(({ id, name, title }) => item('setting-page', id, name, { title })),
     ...editor.templates.map(({ id, label }) => item('text-template', id, label)),
+    ...editor.workspacePresets.map(({ id, label }) => item('workspace-preset', id, label)),
     ...editor.timelineCommands.map(({ id, label }) => item('timeline-command', id, label)),
     ...ipc.IPC_CHANNELS.map((channel) => item('ipc', channel, channel)),
     ...Object.entries(commands.COMMAND_REGISTRY).map(([id, definition]) =>
@@ -262,6 +293,31 @@ export async function collectCatalog({ origin, stage }) {
       'PANEL_IDS',
       editor.panelIds.map((id) => ({ id, action: `panel/${id}` })),
     ),
+    declare(
+      'apps/editor-web/src/settings-wording.ts',
+      'SETTINGS_PAGE_IDS',
+      variants('setting-page'),
+    ),
+    declare(
+      'packages/project-schema/src/text-template-catalog.ts',
+      'TEXT_TEMPLATES',
+      variants('text-template'),
+    ),
+    declare(
+      'packages/project-persistence/src/profile-settings-contract.ts',
+      'WORKSPACE_PROFILE_PRESETS',
+      variants('workspace-preset'),
+    ),
+    declare(
+      'packages/transition-shaders/src/categories.ts',
+      'TRANSITION_CATEGORIES',
+      variants('transition-category'),
+    ),
+    declare(
+      'packages/motion-core/src/looks/packs/index.ts',
+      'BUILT_IN_LOOK_PACKS',
+      variants('look-pack'),
+    ),
     declare('packages/commands/src/commands.ts', 'COMMAND_REGISTRY', variants('document-command')),
     declare(
       'packages/commands/src/graph-commands.ts',
@@ -275,7 +331,7 @@ export async function collectCatalog({ origin, stage }) {
     ),
   ];
   assert.equal(
-    sourceInventoryDigest(inventory()),
+    sourceInventoryDigest(inventory({ sourceRoot })),
     sourceInventorySha256,
     'Source changed while collecting the catalog',
   );

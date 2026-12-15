@@ -429,7 +429,10 @@ try {
     if (diagnosticListeners) {
       const objectGroup = 'diagnostic-dom-listeners';
       try {
-        const document = await cdp.send('Runtime.evaluate', { expression: 'document', objectGroup });
+        const document = await cdp.send('Runtime.evaluate', {
+          expression: 'document',
+          objectGroup,
+        });
         const { listeners: attached } = await cdp.send('DOMDebugger.getEventListeners', {
           objectId: document.result.objectId,
           depth: -1,
@@ -499,7 +502,8 @@ try {
                 return {
                   stage,
                   name,
-                  state: node === undefined ? 'released' : node.isConnected ? 'reattached' : 'detached',
+                  state:
+                    node === undefined ? 'released' : node.isConnected ? 'reattached' : 'detached',
                 };
               },
             ),
@@ -642,11 +646,11 @@ try {
   const playhead = page.getByRole('slider', { name: 'Playhead', exact: true });
   const htmlScene = page.locator('iframe[title="joy-scene:showcase-scene3d-object"]');
   await playhead.press('Home');
-  await playhead.press('Shift+ArrowRight');
-  await playhead.press('Shift+ArrowRight');
-  await playhead.press('Shift+ArrowRight');
-  await htmlScene.waitFor({ state: 'attached' });
+  await playhead.press('ArrowRight');
+  await playhead.press('ArrowRight');
+  await playhead.press('ArrowRight');
   assert.equal(await playhead.getAttribute('aria-valuenow'), '3000000');
+  await htmlScene.waitFor({ state: 'attached', timeout: 5000 });
   assert.equal(await htmlScene.getAttribute('sandbox'), 'allow-scripts');
   await snapshot('scene-visible');
   await playhead.press('Home');

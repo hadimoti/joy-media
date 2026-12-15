@@ -5,7 +5,15 @@ import { resolve } from 'node:path';
 import ts from 'typescript';
 
 const root = resolve(import.meta.dirname, '../../..');
-const roots = ['apps/editor-web/src', 'apps/desktop/src', 'packages/commands/src'];
+const sourcePaths = [
+  'apps/editor-web/src',
+  'apps/desktop/src',
+  'packages/commands/src',
+  'packages/motion-core/src/looks/packs/index.ts',
+  'packages/project-persistence/src/profile-settings-contract.ts',
+  'packages/project-schema/src/text-template-catalog.ts',
+  'packages/transition-shaders/src/categories.ts',
+];
 const inputs = new Set([
   'button',
   'input',
@@ -20,10 +28,20 @@ const components =
   /(?:Button|Checkbox|Combobox|Dropdown|Field|Input|Link|MenuItem|Popover|Radio|Select|Slider|Spinbutton|Switch|Tab|Toggle|ToolbarAction|Trigger)$/u;
 const event =
   /^on(?:Click|Change|Input|Pointer|Mouse|Key|Wheel|ContextMenu|Drop|Drag|Submit|Select|Checked|Toggle|ValueChange|OpenChange)/u;
-const catalogs =
-  /(?:^APP_MENU_GROUPS$|^IPC_CHANNELS$|ROUTES|REGISTR|FEATURE|COMMANDS|SHORTCUT|KEYBIND|PANEL_IDS|PANEL_COMPONENTS|^TOOLS$)/u;
+const namedCatalogs = new Set([
+  'APP_MENU_GROUPS',
+  'IPC_CHANNELS',
+  'TOOLS',
+  'SETTINGS_PAGE_IDS',
+  'TEXT_TEMPLATES',
+  'TRANSITION_CATEGORIES',
+  'BUILT_IN_LOOK_PACKS',
+  'WORKSPACE_PROFILE_PRESETS',
+]);
+const catalogFamily =
+  /(?:ROUTES|REGISTR|FEATURE|COMMANDS|SHORTCUT|KEYBIND|PANEL_IDS|PANEL_COMPONENTS)/u;
 const dispatch =
-  /(?:\.addPanel|\.register|\.registerHandler|\.bindKey|\.registerShortcut|\.handle|\.navigate|\.route)$/u;
+  /(?:^registerEditorPointerDndRoot|\.addPanel|\.register|\.registerHandler|\.bindKey|\.registerShortcut|\.setScope|\.handle|\.navigate|\.route)$/u;
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 
 function excerpt(node, file) {
@@ -148,7 +166,7 @@ export function inspectSource(path, source) {
     if (
       ts.isVariableDeclaration(node) &&
       ts.isIdentifier(node.name) &&
-      catalogs.test(node.name.text) &&
+      (namedCatalogs.has(node.name.text) || catalogFamily.test(node.name.text)) &&
       node.initializer
     ) {
       const values = [];
@@ -174,12 +192,12 @@ export function inspectSource(path, source) {
     }
     if (ts.isCallExpression(node)) {
       const target = node.expression.getText(file);
-      const addKey =
+      const inputListener =
         target.endsWith('.addEventListener') &&
-        /^['"](?:keydown|keyup|pointerdown|wheel|drop|contextmenu)['"]$/u.test(
+        /^['"](?:keydown|keyup|pointerdown|wheel|drop|contextmenu|focusin|focusout)['"]$/u.test(
           node.arguments[0]?.getText(file) ?? '',
         );
-      if (dispatch.test(target) || addKey)
+      if (dispatch.test(target) || inputListener)
         row(node, 'call', { target, arguments: node.arguments.map((arg) => excerpt(arg, file)) });
     }
     ts.forEachChild(node, visit);
@@ -192,7 +210,7 @@ export function inventory({ sourceRoot = root } = {}) {
   const git = (...args) => execFileSync('git', args, { cwd: sourceRoot, encoding: 'utf8' }).trim();
   const files = [
     ...new Set(
-      git('ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ...roots)
+      git('ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ...sourcePaths)
         .split('\0')
         .filter(
           (name) =>

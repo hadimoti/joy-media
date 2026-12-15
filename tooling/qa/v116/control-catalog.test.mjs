@@ -16,6 +16,20 @@ test('preserves the Monitor actions and binds each one to its current source han
     ['proxy', 'CanvasFormatMenu.tsx', 'onChange'],
     ['quality', 'monitor/MonitorTransport.tsx', 'onChange'],
     ['format', 'App.tsx', 'onClick'],
+    ['view', 'monitor/MonitorViewMenu.tsx', 'onClick'],
+    ['crop', 'monitor/MonitorTransport.tsx', 'onClick'],
+    ...[
+      'step-back',
+      'jkl-reverse',
+      'jkl-stop',
+      'jkl-forward',
+      'step-forward',
+      'mark-in',
+      'mark-out',
+      'clear-marks',
+      'play-in-out',
+      'loop',
+    ].map((id) => [id, 'monitor/MonitorTimeControls.tsx', 'onClick']),
   ];
   const actions = monitorControls(current.rows);
   assert.deepEqual(
@@ -57,4 +71,41 @@ test('binds Format to the shell trigger, Proxy to its dialog checkbox and Scale 
   assert.equal(source('proxy').props.type, '"checkbox"');
   assert.equal(source('scale').props['aria-controls'], '"monitor-zoom-drawer"');
   assert.equal(source('quality').tag, 'select');
+  assert.equal(source('view').props['aria-controls'], '{MONITOR_VIEW_POPOVER_ID}');
+  assert.equal(source('crop').props.disabled, '{!cropAvailable && !cropMode}');
+  assert.equal(source('loop').props['aria-pressed'], '{controls.loop}');
+});
+
+test('captures the installed catalog declarations and their real editor input registrations', () => {
+  for (const [path, name] of [
+    ['apps/editor-web/src/settings-wording.ts', 'SETTINGS_PAGE_IDS'],
+    ['packages/project-schema/src/text-template-catalog.ts', 'TEXT_TEMPLATES'],
+    ['packages/project-persistence/src/profile-settings-contract.ts', 'WORKSPACE_PROFILE_PRESETS'],
+    ['packages/transition-shaders/src/categories.ts', 'TRANSITION_CATEGORIES'],
+    ['packages/motion-core/src/looks/packs/index.ts', 'BUILT_IN_LOOK_PACKS'],
+  ]) {
+    const [row, ...duplicates] = current.rows.filter(
+      (row) => row.path === path && row.target === name && row.kind === 'catalog',
+    );
+    assert(row, `Missing ${name} declaration`);
+    assert.equal(duplicates.length, 0);
+    assert.equal(row.sourceSha256, current.sourceFiles.find((file) => file.path === path)?.sha256);
+  }
+  for (const [path, target, firstArg] of [
+    ['monitor/MonitorViewport.tsx', 'scopedKeyTable.setScope', 'MONITOR_KEY_SCOPE'],
+    ['TimelinePanel.tsx', 'scopedKeyTable.setScope', 'TIMELINE_KEY_SCOPE'],
+    ['monitor/MonitorPanel.tsx', 'registerEditorPointerDndRoot', 'programSurface'],
+    ['TimelinePanel.tsx', 'registerEditorPointerDndRoot', 'root'],
+    ['focus-modality.ts', 'doc.addEventListener', "'focusin'"],
+    ['focus-modality.ts', 'doc.addEventListener', "'focusout'"],
+  ]) {
+    const matches = current.rows.filter(
+      (row) =>
+        row.path === `apps/editor-web/src/${path}` &&
+        row.kind === 'call' &&
+        row.target === target &&
+        row.arguments[0] === firstArg,
+    );
+    assert.equal(matches.length, 1, `Missing or ambiguous ${path} ${target} ${firstArg}`);
+  }
 });
