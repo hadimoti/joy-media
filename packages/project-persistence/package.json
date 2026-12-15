@@ -38,6 +38,7 @@
   },
   "dependencies": {
     "@joy-media/plugin-sdk": "workspace:*",
+    "@joy-media/joy-agent-engine": "workspace:*",
     "@joy-media/commands": "workspace:*",
     "@joy-media/project-schema": "workspace:*"
   },

@@ -102,7 +102,8 @@ const publicPart = z.union([
   part('legacy-failure', { code: failureCode }).readonly(),
 ]);
 
-const terminalStatus = z.enum(['completed', 'failed', 'cancelled']);
+// A provider request can finish before the logical worker run settles.
+const terminalStatus = z.enum(['completed', 'failed', 'cancelled', 'continued', 'interrupted']);
 const attempt = z
   .strictObject({
     runId: id,
@@ -378,4 +379,82 @@ export function replayJoyCodePublicSession(
     current = result.session;
   }
   return { status: 'applied', session: current };
+}
+
+const HISTORY_MAX_BYTES = 32 * 1024;
+const HISTORY_MAX_MESSAGES = 24;
+const HISTORY_MAX_TAIL = 8;
+const history = z
+  .strictObject({
+    version,
+    checkpoint: session,
+    events: z.array(event).max(HISTORY_MAX_TAIL).readonly(),
+  })
+  .readonly();
+
+export type JoyCodePublicHistory = z.infer<typeof history>;
+
+/** Validate the page at the session CAS boundary, including every tail event's ownership. */
+export function readJoyCodePublicHistory(
+  value: unknown,
+  projectId: string,
+  sessionId: string,
+): JoyCodePublicSession | undefined {
+  const parsed = history.safeParse(value);
+  if (!parsed.success || byteLength(JSON.stringify(parsed.data)) > HISTORY_MAX_BYTES) return;
+  const { checkpoint, events } = parsed.data;
+  if (checkpoint.projectId !== projectId || checkpoint.sessionId !== sessionId) return;
+  let current = checkpoint;
+  for (const input of events) {
+    const reduced = reduceJoyCodePublicSession(current, input);
+    if (reduced.status !== 'applied') return;
+    current = reduced.session;
+  }
+  if (current.messages.length <= HISTORY_MAX_MESSAGES) return current;
+}
+
+/**
+ * Fold a bounded tail into the checkpoint as needed. Retention drops the oldest
+ * settled public row, keeping the newest attempt and leaving legacy rows alone.
+ */
+export function appendJoyCodePublicHistory(
+  prior: JoyCodePublicHistory | undefined,
+  inputs: readonly JoyCodePublicEvent[],
+): JoyCodePublicHistory | undefined {
+  const first = inputs[0];
+  if (first === undefined) return prior;
+  let checkpoint = prior?.checkpoint ?? {
+    version: first.version,
+    projectId: first.projectId,
+    sessionId: first.sessionId,
+    messages: [],
+  };
+  let current = prior
+    ? readJoyCodePublicHistory(prior, first.projectId, first.sessionId)
+    : checkpoint;
+  if (current === undefined) return;
+  const events = [...(prior?.events ?? [])];
+  const priorLength = events.length;
+  for (const input of inputs) {
+    const reduced = reduceJoyCodePublicSession(current, input);
+    if (reduced.status === 'duplicate') continue;
+    if (reduced.status !== 'applied') return;
+    current = reduced.session;
+    events.push(input);
+  }
+  if (events.length === priorLength) return prior;
+
+  const page = { version: first.version, checkpoint, events };
+  if (
+    events.length <= HISTORY_MAX_TAIL &&
+    current.messages.length <= HISTORY_MAX_MESSAGES &&
+    byteLength(JSON.stringify(page)) <= HISTORY_MAX_BYTES
+  )
+    return page;
+  checkpoint = { ...current, messages: current.messages.slice(-HISTORY_MAX_MESSAGES) };
+  while (byteLength(JSON.stringify({ ...page, checkpoint, events: [] })) > HISTORY_MAX_BYTES) {
+    if (checkpoint.messages.length <= 1) return;
+    checkpoint = { ...checkpoint, messages: checkpoint.messages.slice(1) };
+  }
+  return { ...page, checkpoint, events: [] };
 }

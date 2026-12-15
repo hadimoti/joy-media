@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
   JOY_CODE_PUBLIC_MAX_BYTES,
+  appendJoyCodePublicHistory,
   parseJoyCodePublicEvent,
   parseJoyCodePublicMessage,
   parseJoyCodePublicPart,
   parseJoyCodePublicSession,
+  readJoyCodePublicHistory,
   reduceJoyCodePublicSession,
   replayJoyCodePublicSession,
+  type JoyCodePublicHistory,
 } from './parts.js';
 
 const scope = { version: 1, projectId: 'project', sessionId: 'session' };
@@ -28,6 +31,39 @@ const terminal = (sequence: number, status: string) =>
   readEvent({ type: 'terminal', sequence, status });
 
 describe('public Joy Code reducer', () => {
+  it('retains the newest public rows and replays its compacted checkpoint and bounded tail', () => {
+    let history: JoyCodePublicHistory | undefined;
+    for (let turn = 0; turn < 30; turn++) {
+      const attemptScope = { runId: `run-${turn}`, attemptId: `attempt-${turn}` };
+      const batch = [
+        readEvent({ ...attemptScope, type: 'start', sequence: 0, messageId: `reply-${turn}`, at }),
+        readEvent({
+          ...attemptScope,
+          type: 'part',
+          sequence: 1,
+          part: { version: 1, kind: 'text', text: `${turn}: ${'ر'.repeat(650)}` },
+        }),
+        readEvent({ ...attemptScope, type: 'terminal', sequence: 2, status: 'completed' }),
+      ];
+      history = appendJoyCodePublicHistory(history, batch);
+      expect(history).toBeDefined();
+      expect(appendJoyCodePublicHistory(history, batch)).toBe(history);
+    }
+
+    const stored = JSON.parse(JSON.stringify(history)) as JoyCodePublicHistory;
+    const restored = readJoyCodePublicHistory(stored, scope.projectId, scope.sessionId);
+    expect(stored.checkpoint.messages.length).toBeGreaterThan(0);
+    expect(stored.events.length).toBeLessThanOrEqual(8);
+    expect(restored?.messages.length).toBeLessThanOrEqual(24);
+    expect(restored?.messages[0]?.id).not.toBe('reply-0');
+    expect(restored?.messages.at(-1)).toMatchObject({
+      id: 'reply-29',
+      parts: [{ version: 1, kind: 'text', text: `29: ${'ر'.repeat(650)}` }],
+      attempt: { status: 'completed', lastSequence: 2 },
+    });
+    expect(readJoyCodePublicHistory(stored, 'other-project', scope.sessionId)).toBeUndefined();
+  });
+
   it('replays all sanctioned parts deterministically through a checkpoint', () => {
     const parts = [
       { kind: 'summary', text: 'Inspect duration', elapsedMs: 412 },

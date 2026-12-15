@@ -18,6 +18,10 @@ import {
   resolveJoyAgentTimelinePointer,
 } from './joy-agent-pointer.js';
 import type { SpikeProject } from '@joy-media/project-schema';
+import {
+  appendJoyCodePublicHistory,
+  type JoyCodePublicEvent,
+} from '@joy-media/joy-agent-engine/parts';
 
 const payload = JSON.stringify({ schemaVersion: 3, sessions: [{ id: 'session-1' }] });
 
@@ -38,6 +42,24 @@ describe('SqliteJoyCodeSessionStore', () => {
       conversation: { version: 1, id, status: 'draft', messages, updatedAt: at },
     });
     const message = (id: string) => ({ id, role: 'user', body: id, createdAt: at });
+    const publicBinding = {
+      version: 1,
+      projectId: 'project-a',
+      sessionId: 'session-b',
+      runId: 'run-a',
+      attemptId: 'attempt-a',
+    } as const;
+    const publicStart: JoyCodePublicEvent = {
+      ...publicBinding,
+      type: 'start',
+      messageId: 'host-reply',
+      sequence: 0,
+      at,
+    };
+    const publicHistory = appendJoyCodePublicHistory(undefined, [publicStart]);
+    const latePublicHistory = appendJoyCodePublicHistory(publicHistory, [
+      { ...publicBinding, type: 'terminal', sequence: 1, status: 'interrupted' },
+    ]);
     const document = (revision: number, sessions: readonly unknown[]) =>
       JSON.stringify({
         schemaVersion: 3,
@@ -81,7 +103,10 @@ describe('SqliteJoyCodeSessionStore', () => {
         'append',
         'index-r1',
         'index-r2',
-        document(2, [session('session-a'), session('session-b', [message('before-delete')])]),
+        document(2, [
+          session('session-a'),
+          { ...session('session-b', [message('before-delete')]), publicHistory },
+        ]),
       );
       expect(a.commitProject(append)).toEqual({ status: 'committed', revision: 'index-r2' });
       expect(b.commitProject(earlyDelete)).toEqual({ status: 'stale', actualRevision: 'index-r2' });
@@ -99,7 +124,10 @@ describe('SqliteJoyCodeSessionStore', () => {
         'index-r4',
         document(3, [
           session('session-a'),
-          session('session-b', [message('before-delete'), message('late')]),
+          {
+            ...session('session-b', [message('before-delete'), message('late')]),
+            publicHistory: latePublicHistory,
+          },
         ]),
       );
       expect(b.commitProject(remove)).toEqual({ status: 'committed', revision: 'index-r3' });

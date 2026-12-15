@@ -589,6 +589,9 @@ importers:
       '@joy-media/commands':
         specifier: workspace:*
         version: link:../commands
+      '@joy-media/joy-agent-engine':
+        specifier: workspace:*
+        version: link:../joy-agent-engine
       '@joy-media/plugin-sdk':
         specifier: workspace:*
         version: link:../plugin-sdk

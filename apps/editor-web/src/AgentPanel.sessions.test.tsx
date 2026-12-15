@@ -2,6 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DatabaseSync } from 'node:sqlite';
 import {
   ApprovalEngine,
   analyseShortenIntro,
@@ -11,6 +12,10 @@ import {
   runPlanAtomically,
 } from '@joy-media/agent-tools';
 import { buildReferenceSpikeProject } from '@joy-media/test-fixtures';
+import { SqliteJoyCodeSessionStore } from '@joy-media/project-persistence/desktop';
+import type { JoyCodeProjectSessionContract } from '@joy-media/project-persistence';
+import { readJoyCodePublicHistory } from '@joy-media/joy-agent-engine/parts';
+import type { JoyCodeStreamCommand } from '@joy-media/joy-agent-engine';
 import { AgentPanel, RunActions } from './AgentPanel.js';
 import { createAgentCommandBus } from './agent-command-bus.js';
 import {
@@ -21,7 +26,11 @@ import {
 import { DEFAULT_AGENT_POLICY } from './agent-policy-settings.js';
 import { EditorSession } from './editor-session.js';
 import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
-import type { JoyCodeProjectSessionNativeHost } from './joy-code-session-native-adapter.js';
+import {
+  createDesktopJoyCodeProjectSessionNativeHost,
+  type JoyCodeProjectSessionNativeCommitRequest,
+  type JoyCodeProjectSessionNativeHost,
+} from './joy-code-session-native-adapter.js';
 import {
   addJoyCodeConversationMessage,
   createJoyCodeConversation,
@@ -29,8 +38,15 @@ import {
   saveJoyCodeConversation,
 } from './joy-code-conversation.js';
 import { ExternalAgentCoexistenceController } from './joy-agent/external-agent-coexistence.js';
-import type { JoyAgentEngineClient } from './joy-agent/engine-client.js';
-import type { ByokSessionStatus } from './joy-agent/protocol.js';
+import {
+  createSingleWorkerEngineClient,
+  type JoyAgentEngineClient,
+} from './joy-agent/engine-client.js';
+import {
+  JOY_AGENT_PROTOCOL_VERSION,
+  type ByokSessionStatus,
+  type MainToWorkerMessage,
+} from './joy-agent/protocol.js';
 
 (
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -55,6 +71,7 @@ function mount(
   storage = sharedStorage,
   factory?: () => Promise<JoyCodeProjectSessionNativeHost | undefined>,
   onIdentity?: (sessionId: string) => void,
+  client?: JoyAgentEngineClient,
 ) {
   const project = buildReferenceSpikeProject();
   const session = new EditorSession(storage, project, INITIAL_EDITOR_PROJECT);
@@ -74,6 +91,16 @@ function mount(
         storage={storage as never}
         {...(onIdentity === undefined ? {} : { onJoyCodeSessionIdentityChange: onIdentity })}
         {...(factory === undefined ? {} : { nativeProjectSessionHostFactory: factory })}
+        {...(client === undefined
+          ? {}
+          : {
+              joyAgentEngineClient: client,
+              activeConnectionRoute: {
+                category: 'local-endpoint',
+                routeKind: 'local-loopback',
+                baseUrl: 'http://127.0.0.1:8080/v1',
+              },
+            })}
       />,
     ),
   );
@@ -120,6 +147,301 @@ afterEach(() => {
 });
 
 describe('AgentPanel project sessions', () => {
+  it('saves admitted desktop attempts and public answers through the project CAS and reopens without execution', async () => {
+    const storage = memoryStorage();
+    const projectId = buildReferenceSpikeProject().id;
+    const catalogProjectId = 'synthetic-catalog-project';
+    const projectRevision = 'head-1';
+    const publicText = 'سلام، این پاسخ از تاریخچه بازگردانده شد.';
+    const rawArguments = 'private-tool-arguments-marker';
+    const privateReply = 'private-provider-transcript-marker';
+    const streamDelta = 'temporary-provider-chunk';
+    const approvalId = 'old-approval-marker';
+    const baseUrl = 'http://127.0.0.1:8080/v1';
+    const at = '2026-01-01T00:00:00.000Z';
+    const protocolVersion = JOY_AGENT_PROTOCOL_VERSION;
+    const localKey = joyCodeLocalSessionIndexKey(projectId);
+    const legacy = addJoyCodeConversationMessage(createJoyCodeConversation('legacy-record', at), {
+      id: 'preserved-legacy-row',
+      role: 'assistant',
+      body: 'A prior legacy response',
+      createdAt: at,
+    });
+    const legacyKey = joyCodeConversationKey(projectId);
+    const legacySource = JSON.stringify({
+      ...legacy,
+      messages: [
+        ...legacy.messages,
+        { id: 'malformed-row', role: 'assistant', body: 'x'.repeat(8001), createdAt: at },
+      ],
+    });
+    storage.setItem(legacyKey, legacySource);
+
+    const db = new DatabaseSync(':memory:');
+    db.exec('CREATE TABLE project_heads (project_id TEXT PRIMARY KEY, revision TEXT NOT NULL)');
+    db.prepare('INSERT INTO project_heads VALUES (?, ?)').run(catalogProjectId, projectRevision);
+    // SQLite returns Node typed arrays. Keep its BLOB readback check in that realm in jsdom.
+    const blob = db.prepare('SELECT zeroblob(1) AS payload').get()!.payload!;
+    vi.stubGlobal('Uint8Array', blob.constructor);
+    const sessionStore = new SqliteJoyCodeSessionStore(db);
+    const getStored = () => {
+      const read = sessionStore.readProjectInProjectScope(catalogProjectId, projectRevision);
+      return read.status === 'ready'
+        ? {
+            indexRevision: read.record.revision,
+            record: JSON.parse(read.record.payload) as JoyCodeProjectSessionContract,
+          }
+        : undefined;
+    };
+    const getPublic = () => {
+      const record = getStored()?.record;
+      const active = record?.sessions.find((entry) => entry.id === record.activeSessionId);
+      return active && readJoyCodePublicHistory(active.publicHistory, catalogProjectId, active.id);
+    };
+    let pauseMirrorForRunningAttempt = false;
+    let acknowledge: (() => void) | undefined;
+    const host = createDesktopJoyCodeProjectSessionNativeHost({
+      browserProjectId: projectId,
+      catalogProjectId,
+      resolveNativeHead: async () => ({
+        browserProjectId: projectId,
+        catalogProjectId,
+        projectRevision,
+        mappingVerified: true,
+      }),
+      bridge: {
+        async invoke(channel, body) {
+          if (channel === 'desktop.joy-code.project.read') {
+            const stored = getStored();
+            return {
+              status: stored === undefined ? 'missing' : 'ready',
+              projectRevision,
+              projectId: catalogProjectId,
+              ...stored,
+            };
+          }
+          expect(channel).toBe('desktop.joy-code.project.commit');
+          const request = body as JoyCodeProjectSessionNativeCommitRequest;
+          const result = sessionStore.commitProject({
+            projectId: request.projectId,
+            expectedProjectRevision: request.expectedProjectRevision,
+            expectedRevision: request.expectedIndexRevision,
+            revision: request.indexRevision,
+            operationId: request.operationId,
+            payload: JSON.stringify(request.record),
+          });
+          if (
+            pauseMirrorForRunningAttempt &&
+            getPublic()?.messages.at(-1)?.attempt?.status === 'running'
+          ) {
+            pauseMirrorForRunningAttempt = false;
+            await new Promise<void>((resolve) => {
+              acknowledge = resolve;
+            });
+          }
+          return {
+            status: result.status,
+            indexRevision: result.status === 'committed' ? result.revision : undefined,
+          };
+        },
+      },
+    });
+    const openNative = async () => host;
+    const posts: MainToWorkerMessage[] = [];
+    const worker = {
+      onmessage: null as ((event: { data: unknown }) => void) | null,
+      postMessage(message: MainToWorkerMessage) {
+        posts.push(message);
+        if (message.type === 'configure') {
+          queueMicrotask(() =>
+            this.emit({
+              type: 'configured',
+              protocolVersion,
+              status: {
+                provider: 'openai-compatible',
+                modelId: 'local-fixture',
+                capability: 'tool-loop',
+              },
+            }),
+          );
+        }
+      },
+      emit(data: unknown) {
+        this.onmessage?.({ data });
+      },
+      terminate() {},
+    };
+    const client = createSingleWorkerEngineClient(() => worker as unknown as Worker);
+    let receive: ((event: unknown) => void) | undefined;
+    let openStream: Extract<JoyCodeStreamCommand, { type: 'start' }> | undefined;
+    let reply: ((response: unknown) => void) | undefined;
+    vi.stubGlobal('joyDesktop', {
+      channels: ['desktop.agent.stream-v1.start', 'desktop.agent.stream-v1.cancel'],
+      onAgentStreamV1(listener: (event: unknown) => void) {
+        receive = listener;
+        return () => {
+          receive = undefined;
+        };
+      },
+      invoke(channel: string, payload: { command: typeof openStream }) {
+        if (channel === 'desktop.agent.stream-v1.cancel') return Promise.resolve();
+        expect(channel).toBe('desktop.agent.stream-v1.start');
+        openStream = payload.command;
+        receive?.({ ...openStream, type: 'accepted', capability: 'streaming' });
+        return new Promise((resolve) => {
+          reply = resolve;
+        });
+      },
+    });
+    const send = async (prompt: string) => {
+      typeDraft(prompt);
+      await act(async () =>
+        container!.querySelector<HTMLButtonElement>('[aria-label="Send message"]')!.click(),
+      );
+      const dispatched = [...posts].reverse().find((message) => message.type === 'run');
+      if (dispatched?.type !== 'run') throw new Error('Expected composer request');
+      return dispatched.request;
+    };
+    const startAttempt = async (request: Awaited<ReturnType<typeof send>>, requestId: string) => {
+      await act(async () => {
+        worker.emit({
+          type: 'provider-request',
+          protocolVersion,
+          requestId,
+          profileId: 'local-profile',
+          baseUrl,
+          modelId: 'local-fixture',
+          run: { runId: request.runId, epoch: request.runEpoch },
+          body: { messages: [{ role: 'user', content: rawArguments }] },
+        });
+        await vi.waitFor(() =>
+          expect(openStream?.attemptId).toBe(`epoch-${request.runEpoch}.${requestId}`),
+        );
+      });
+    };
+    const completeAttempt = async (requestId: string) => {
+      await act(async () => {
+        receive?.({
+          ...openStream,
+          type: 'part',
+          seq: 1,
+          partId: 'text',
+          kind: 'text',
+          text: streamDelta,
+        });
+        receive?.({ ...openStream, type: 'approval', seq: 2, approvalId, callId: 'private-call' });
+        receive?.({ ...openStream, type: 'terminal', seq: 3, status: 'completed' });
+        reply?.({ ok: true, text: JSON.stringify({ reasoning: privateReply }) });
+        await vi.waitFor(() =>
+          expect(posts).toContainEqual(
+            expect.objectContaining({ type: 'provider-response', requestId }),
+          ),
+        );
+      });
+    };
+    const unmount = () => {
+      act(() => root?.unmount());
+      root = undefined;
+      container?.remove();
+      container = undefined;
+    };
+
+    try {
+      await client.configure({
+        provider: 'openai-compatible',
+        profileId: 'local-profile',
+        baseUrl,
+        modelId: 'local-fixture',
+      });
+      mount(storage, openNative, undefined, client);
+      await act(async () => undefined);
+      const originalSession = sessionSelect().value;
+      expect(getStored()?.record.activeSessionId, container?.textContent ?? '').toBe(
+        originalSession,
+      );
+      const request = await send('What is in the current timeline?');
+      await startAttempt(request, 'provider-first');
+      await completeAttempt('provider-first');
+      await startAttempt(request, 'provider-second');
+      await completeAttempt('provider-second');
+      expect(getStored()?.record.sessions).toContainEqual(
+        expect.objectContaining({ id: originalSession, publicHistory: expect.any(Object) }),
+      );
+      expect(getPublic()?.messages.map((entry) => entry.attempt?.status)).toEqual([
+        'continued',
+        'running',
+      ]);
+      await act(async () =>
+        worker.emit({
+          type: 'event',
+          protocolVersion,
+          event: {
+            protocolVersion,
+            runId: request.runId,
+            runEpoch: request.runEpoch,
+            seq: 1,
+            at: new Date().toISOString(),
+            phase: 'completed',
+            result: { kind: 'answer', text: publicText },
+          },
+        }),
+      );
+      const saved = getPublic()?.messages.at(-1);
+      expect(saved).toMatchObject({
+        attempt: { runId: request.runId, attemptId: openStream?.attemptId, status: 'completed' },
+        parts: [{ version: 1, kind: 'text', text: publicText }],
+      });
+      const stored = JSON.stringify(getStored());
+      expect(stored.split(publicText)).toHaveLength(2);
+      expect(stored).not.toContain(rawArguments);
+      expect(stored).not.toContain(privateReply);
+      expect(stored).not.toContain(streamDelta);
+      expect(stored).not.toContain(approvalId);
+
+      const unfinished = await send('What is the current selection?');
+      pauseMirrorForRunningAttempt = true;
+      await startAttempt(unfinished, 'provider-interrupted');
+      await vi.waitFor(() => expect(acknowledge).toBeDefined());
+      expect(storage.getItem(localKey)).not.toContain(openStream?.attemptId);
+      unmount();
+      acknowledge?.();
+      const runCount = posts.filter((message) => message.type === 'run').length;
+      mount(storage, openNative, undefined, client);
+      await act(async () => undefined);
+      expect(sessionSelect().value).toBe(originalSession);
+      expect(container!.textContent).toContain('JOY run interrupted');
+      expect(container!.textContent!.split(publicText)).toHaveLength(2);
+      expect(container!.textContent).toContain('A prior legacy response');
+      expect(storage.getItem(legacyKey)).toBe(legacySource);
+      expect(container!.textContent).not.toContain(approvalId);
+      expect(posts.filter((message) => message.type === 'run')).toHaveLength(runCount);
+      expect(storage.getItem(localKey)).toContain(openStream?.attemptId);
+
+      await act(async () =>
+        container!.querySelector<HTMLButtonElement>('[aria-label="New session"]')!.click(),
+      );
+      await act(async () => {
+        sessionSelect().value = originalSession;
+        sessionSelect().dispatchEvent(new window.Event('change', { bubbles: true }));
+      });
+      await act(async () =>
+        container!.querySelector<HTMLButtonElement>('[aria-label="Delete"]')!.click(),
+      );
+      expect(getStored()?.record.sessions.some((entry) => entry.id === originalSession)).toBe(
+        false,
+      );
+      expect(JSON.stringify(getStored())).not.toContain(publicText);
+      expect(storage.getItem(localKey)).not.toContain(publicText);
+    } finally {
+      unmount();
+      acknowledge?.();
+      client.dispose();
+      sessionStore.close();
+      db.close();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('does not expose run Undo when a human edit follows a synthetic agent transaction', () => {
     const session = new EditorSession(
       memoryStorage(),

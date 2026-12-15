@@ -50,10 +50,12 @@ import type { TimelineQcTextBox } from './media-observation/qc-sampler.js';
 import type { ProjectWriterStorage } from './project-writer.js';
 import {
   activateJoyCodeProjectSession,
+  appendJoyCodeSessionPublicEvents,
   archiveJoyCodeProjectSession,
   createJoyCodeProjectSession,
   createJoyCodeSessionProject,
   deleteJoyCodeProjectSession,
+  displayJoyCodeSessionMessages,
   loadJoyCodeLocalSessionProject,
   joyCodeLocalSessionIndexKey,
   renameJoyCodeProjectSession,
@@ -62,6 +64,8 @@ import {
   updateJoyCodeSessionConversation,
   updateJoyCodeSessionDraft,
 } from './joy-code-session-project.js';
+import { createJoyCodePublicRun } from './joy-code-public-run.js';
+import { readJoyCodePublicHistory } from '@joy-media/joy-agent-engine/parts';
 import type { JoyCodeProjectSessionContract } from './joy-code-session-contract.js';
 import { projectJoyCodeSessionSupportReport } from './joy-code-diagnostics.js';
 import { joyCodeRunConversationId } from './joy-code-run-scope.js';
@@ -1333,12 +1337,13 @@ export function AgentPanel({
         return;
       }
       const serialized = JSON.stringify(record);
-      if (serialized === nativeLastCommittedRef.current) return;
       const operation = nativeCommitQueueRef.current
         .catch(() => undefined)
         .then(async () => {
+          if (nativeWritesBlockedRef.current) throw new Error('native session writes are blocked');
           if (nativeSessionHostRef.current !== host)
             throw new Error('native session scope changed');
+          if (serialized === nativeLastCommittedRef.current) return;
           const expectedIndexRevision = nativeIndexRevisionRef.current;
           if (expectedIndexRevision === undefined)
             throw new Error('native session index is not loaded');
@@ -1355,6 +1360,8 @@ export function AgentPanel({
             response.indexRevision !== nextIndexRevision
           )
             throw new Error('native session compare-and-swap did not commit');
+          if (nativeSessionHostRef.current !== host)
+            throw new Error('native session scope changed');
           nativeIndexRevisionRef.current = nextIndexRevision;
           nativeLastCommittedRef.current = serialized;
           setSessionPersistenceNotice(undefined);
@@ -1363,10 +1370,12 @@ export function AgentPanel({
       try {
         await operation;
       } catch (error) {
-        nativeWritesBlockedRef.current = true;
-        setSessionPersistenceNotice(
-          'Native session save conflicted or failed. Your local session copy is preserved; reload before retrying.',
-        );
+        if (nativeSessionHostRef.current === host) {
+          nativeWritesBlockedRef.current = true;
+          setSessionPersistenceNotice(
+            'Native session save conflicted or failed. Your local session copy is preserved; reload before retrying.',
+          );
+        }
         throw error;
       }
     },
@@ -1414,22 +1423,35 @@ export function AgentPanel({
     () => activeSession?.conversation ?? initialJoyCodeConversation(storage, project.id),
   );
   const persistLocalSessionContract = useCallback(
-    (record: JoyCodeProjectSessionContract) => {
-      const serialized = JSON.stringify(record);
-      saveJoyCodeLocalSessionProject(storage, project.id, record, localSessionIndexRawRef.current);
-      localSessionIndexRawRef.current = serialized;
+    (record: JoyCodeProjectSessionContract, nativeMirror = false) => {
+      localSessionIndexRawRef.current = saveJoyCodeLocalSessionProject(
+        storage,
+        project.id,
+        record,
+        localSessionIndexRawRef.current,
+        nativeMirror,
+      );
     },
     [project.id, storage],
   );
-  const mirrorConfirmedSession = (record: JoyCodeProjectSessionContract) => {
-    try {
-      persistLocalSessionContract(record);
-    } catch (error) {
+  const persistSessionAutosaveLocally = useCallback(
+    (record: JoyCodeProjectSessionContract) => {
       if (
-        nativeSessionHostRef.current === undefined ||
-        nativeLastCommittedRef.current !== JSON.stringify(record)
+        nativeSessionHostRef.current === undefined &&
+        (nativeProjectSessionHostFactory === undefined || nativeSessionReadCompleteRef.current)
       )
-        throw error;
+        persistLocalSessionContract(record);
+    },
+    [nativeProjectSessionHostFactory, persistLocalSessionContract],
+  );
+  const mirrorConfirmedSession = (record: JoyCodeProjectSessionContract) => {
+    const confirmed =
+      nativeSessionHostRef.current !== undefined &&
+      nativeLastCommittedRef.current === JSON.stringify(record);
+    try {
+      persistLocalSessionContract(record, confirmed);
+    } catch (error) {
+      if (!confirmed) throw error;
       setSessionPersistenceNotice(
         'The native session was saved. The local session copy could not be updated and is preserved.',
       );
@@ -1442,7 +1464,7 @@ export function AgentPanel({
     const next = updateJoyCodeSessionDraft(current, draft);
     sessionContractRef.current = next;
     setSessionContract(next);
-    persistLocalSessionContract(next);
+    persistSessionAutosaveLocally(next);
     return next;
   };
   const conversationRef = useRef(conversation);
@@ -1525,12 +1547,20 @@ export function AgentPanel({
           localSessionIndexRawRef.current !== null &&
           JSON.stringify(sessionContractRef.current) !== JSON.stringify(browserRecord)
         ) {
-          nativeSessionHostRef.current = undefined;
-          nativeSessionReadCompleteRef.current = true;
-          setSessionPersistenceNotice(
-            'The native and local session copies differ. Both are preserved; reload or compare before continuing.',
-          );
-          return;
+          const local = loadJoyCodeLocalSessionProject(storage, project.id);
+          const acknowledgedMirror =
+            response.indexRevision !== null &&
+            local.status === 'ready' &&
+            local.nativeMirror === true &&
+            readLocalSessionIndexRaw(storage, project.id) === localSessionIndexRawRef.current;
+          if (!acknowledgedMirror) {
+            nativeSessionHostRef.current = undefined;
+            nativeSessionReadCompleteRef.current = true;
+            setSessionPersistenceNotice(
+              'The native and local session copies differ. Both are preserved; reload or compare before continuing.',
+            );
+            return;
+          }
         }
         if (
           JSON.stringify(sessionContractRef.current) !== original ||
@@ -1584,9 +1614,34 @@ export function AgentPanel({
     )
       return;
     const record = sessionContract;
-    if (JSON.stringify(record) === nativeLastCommittedRef.current) return;
-    void commitNativeSessionContract(record).catch(() => undefined);
-  }, [commitNativeSessionContract, nativeReadyVersion, sessionContract, sessionTransition]);
+    const host = nativeSessionHostRef.current;
+    const serialized = JSON.stringify(record);
+    void commitNativeSessionContract(record)
+      .then(() => {
+        if (
+          nativeSessionHostRef.current === host &&
+          nativeLastCommittedRef.current === serialized &&
+          !sessionTransitionRef.current &&
+          record === sessionContractRef.current &&
+          serialized !== localSessionIndexRawRef.current
+        ) {
+          try {
+            persistLocalSessionContract(record, true);
+          } catch {
+            setSessionPersistenceNotice(
+              'The native session was saved. The local session copy could not be updated and is preserved.',
+            );
+          }
+        }
+      })
+      .catch(() => undefined);
+  }, [
+    commitNativeSessionContract,
+    nativeReadyVersion,
+    persistLocalSessionContract,
+    sessionContract,
+    sessionTransition,
+  ]);
 
   useEffect(() => {
     onJoyCodeSessionIdentityChange?.(sessionContract.activeSessionId);
@@ -1599,7 +1654,7 @@ export function AgentPanel({
       const contract = updateJoyCodeSessionConversation(sessionContractRef.current, next);
       sessionContractRef.current = contract;
       setSessionContract(contract);
-      persistLocalSessionContract(contract);
+      persistSessionAutosaveLocally(contract);
       if (nativeProjectSessionHostFactory === undefined)
         saveJoyCodeConversation(storage, project.id, next);
     } catch {
@@ -2587,7 +2642,31 @@ export function AgentPanel({
   }, [settings]);
   // Internal runner records retain a threadId field for compatibility with
   // plans and audit entries. It is now the stable project conversation ID.
-  const activeThread = conversation;
+  const activePublicHistory = activeSession?.publicHistory;
+  const activePublicSessionId = activeSession?.id;
+  const restoredPublicSession = useMemo(
+    () =>
+      activePublicSessionId === undefined
+        ? undefined
+        : readJoyCodePublicHistory(
+            activePublicHistory,
+            sessionContract.projectId,
+            activePublicSessionId,
+          ),
+    [activePublicHistory, activePublicSessionId, sessionContract.projectId],
+  );
+  const activeThread = useMemo(
+    () => ({
+      ...conversation,
+      messages: displayJoyCodeSessionMessages(restoredPublicSession, conversation),
+    }),
+    [conversation, restoredPublicSession],
+  );
+  const lastPublicAttempt = restoredPublicSession?.messages.at(-1)?.attempt;
+  const showInterruptedPublicRun =
+    lastPublicAttempt?.status === 'interrupted' ||
+    (lastPublicAttempt?.status === 'running' &&
+      lastPublicAttempt.runId !== activeModelRunIdRef.current);
   const modelView =
     modelChangeSetId === undefined ? undefined : preparedChanges.getView(modelChangeSetId);
   const stockSourcesOnly =
@@ -2871,7 +2950,7 @@ export function AgentPanel({
           session: latestSessionRef.current,
           selectedClipIds,
           playheadUs,
-          conversationMessages: conversation.messages.slice(-8).map((message) => ({
+          conversationMessages: activeThread.messages.slice(-8).map((message) => ({
             role: message.role,
             body: message.body,
           })),
@@ -2914,7 +2993,7 @@ export function AgentPanel({
     isRecipeAuthorityCurrent,
     selectedClipIds,
     playheadUs,
-    conversation.messages,
+    activeThread.messages,
     registerObservationReviewCandidate,
     waitForObservationReview,
     qcImageSupported,
@@ -3014,7 +3093,7 @@ export function AgentPanel({
     // not republish the outgoing active ID after native has begun switching.
     if (sessionTransitionRef.current) return;
     try {
-      persistLocalSessionContract(sessionContract);
+      persistSessionAutosaveLocally(sessionContract);
       if (nativeProjectSessionHostFactory === undefined)
         saveJoyCodeConversation(storage, project.id, conversation);
     } catch {
@@ -3025,7 +3104,7 @@ export function AgentPanel({
     initialJoyCodeSessionId,
     nativeProjectSessionHostFactory,
     nativeReadyVersion,
-    persistLocalSessionContract,
+    persistSessionAutosaveLocally,
     project.id,
     sessionContract,
     sessionTransition,
@@ -3042,7 +3121,7 @@ export function AgentPanel({
         const next = updateJoyCodeSessionDraft(current, draft);
         sessionContractRef.current = next;
         setSessionContract(next);
-        persistLocalSessionContract(next);
+        persistSessionAutosaveLocally(next);
       } catch {
         setSessionPersistenceNotice(
           'This session draft changed in another window or could not be saved.',
@@ -3050,7 +3129,7 @@ export function AgentPanel({
       }
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [draft, persistLocalSessionContract, project.id, storage]);
+  }, [draft, persistSessionAutosaveLocally, project.id, storage]);
 
   const cancelActiveSessionRun = (reason: string) => {
     const run = runController.getSnapshot().run;
@@ -4593,6 +4672,7 @@ export function AgentPanel({
         let activeComposerHostLease: JoyAgentComposerHostLease | undefined;
         let runDispatched = false;
         let runOutcome: 'succeeded' | 'failed' | 'cancelled' = 'succeeded';
+        let publicRun: ReturnType<typeof createJoyCodePublicRun> | undefined;
         const routeInfo = resolveActiveUsageRouteInfo({
           status: connectionStatus,
           storage,
@@ -4605,7 +4685,7 @@ export function AgentPanel({
             session,
             selectedClipIds: effectiveSelectedClipIds,
             playheadUs,
-            conversationMessages: conversation.messages.slice(-8).map((message) => ({
+            conversationMessages: activeThread.messages.slice(-8).map((message) => ({
               role: message.role,
               body: message.body,
             })),
@@ -4963,6 +5043,7 @@ export function AgentPanel({
             revokeStagedChange();
             revokeActiveComposerHostLease(runId);
             if (activeModelRunIdRef.current !== runId) return;
+            publicRun?.finish('cancelled', new Date().toISOString());
 
             const current = runController.getSnapshot().run;
             const receiptExists = current?.artifacts.some(
@@ -5118,6 +5199,36 @@ export function AgentPanel({
             throw new Error('Configured connection route is disabled before run dispatch.');
           }
           const runScope = currentGenerationScope();
+          if (mode === 'tool-loop') {
+            publicRun = createJoyCodePublicRun({
+              projectId: runScope.projectId,
+              sessionId: runScope.sessionId,
+              runId,
+              makeMessageId: () => makeJoyCodeId('message'),
+              read: () => {
+                const active = sessionContractRef.current.sessions.find(
+                  (entry) => entry.id === runScope.sessionId,
+                );
+                return readJoyCodePublicHistory(
+                  active?.publicHistory,
+                  runScope.projectId,
+                  runScope.sessionId,
+                );
+              },
+              append: (events, at) => {
+                if (!isCurrentGenerationScope(runScope) || sessionTransitionRef.current)
+                  return false;
+                const current = sessionContractRef.current;
+                const next = appendJoyCodeSessionPublicEvents(current, events, at);
+                if (next === undefined) return false;
+                if (next !== current) {
+                  sessionContractRef.current = next;
+                  setSessionContract(next);
+                }
+                return true;
+              },
+            });
+          }
           const runIterator = joyAgentEngineClient.startRun(
             {
               runId,
@@ -5142,6 +5253,7 @@ export function AgentPanel({
                           activeRevocationGuardRef.current?.isRevoked() === true
                         )
                           return;
+                        publicRun?.receive(events);
                         const reset = events.some((event) => event.type === 'accepted');
                         const text = events
                           .flatMap((event) => (event.type === 'part' ? [event.text] : []))
@@ -5395,7 +5507,12 @@ export function AgentPanel({
                 }
               }
               const resultText = boundedAgentResultText(event.result);
-              if (pendingGeneration === undefined) {
+              const storedPublicReply = publicRun?.finish(
+                'completed',
+                event.at,
+                pendingGeneration === undefined ? resultText : undefined,
+              );
+              if (pendingGeneration === undefined && !storedPublicReply) {
                 appendMessage(
                   threadId,
                   'assistant',
@@ -5408,6 +5525,7 @@ export function AgentPanel({
             }
             if (event.phase === 'failed') {
               runOutcome = 'failed';
+              publicRun?.finish('failed', event.at);
               // The run error code picks the entry; an unknown or missing code gets the generic one.
               // The engine's own text is never shown: it can carry paths or provider payloads.
               const failureCode = runErrorCodeForAgentError(event.errorCode);
@@ -5418,7 +5536,10 @@ export function AgentPanel({
                 failedPrompt,
               );
             }
-            if (event.phase === 'cancelled') runOutcome = 'cancelled';
+            if (event.phase === 'cancelled') {
+              runOutcome = 'cancelled';
+              publicRun?.finish('cancelled', event.at);
+            }
             if (event.phase === 'cancelled')
               appendMessage(threadId, 'assistant', 'JOY run cancelled. No edits were applied.');
             if (event.phase === 'failed' || event.phase === 'cancelled') {
@@ -5467,6 +5588,10 @@ export function AgentPanel({
           );
           setAgentPhase('failed');
         } finally {
+          publicRun?.finish(
+            runOutcome === 'succeeded' ? 'interrupted' : runOutcome,
+            new Date().toISOString(),
+          );
           setReplyPreview((current) => (current?.runId === runId ? undefined : current));
           if (runDispatched) {
             const finalOutcome =
@@ -6207,7 +6332,7 @@ export function AgentPanel({
               session: latestSessionRef.current,
               selectedClipIds,
               playheadUs,
-              conversationMessages: conversation.messages.slice(-8).map((message) => ({
+              conversationMessages: activeThread.messages.slice(-8).map((message) => ({
                 role: message.role,
                 body: message.body,
               })),
@@ -7326,9 +7451,9 @@ export function AgentPanel({
   }, []);
 
   useLayoutEffect(() => {
-    if (conversation.messages.length === 0 && lastRun === undefined && !hasDecisionCards) return;
+    if (activeThread.messages.length === 0 && lastRun === undefined && !hasDecisionCards) return;
     scrollMessagesToEnd();
-  }, [scrollMessagesToEnd, conversation.messages, composerCapability, lastRun, hasDecisionCards]);
+  }, [scrollMessagesToEnd, activeThread.messages, composerCapability, lastRun, hasDecisionCards]);
 
   const recoverNativeSessions = async () => {
     const host = nativeRecoveryHostRef.current;
@@ -8091,6 +8216,9 @@ export function AgentPanel({
               </div>
             )}
 
+            {showInterruptedPublicRun && (
+              <p role="status">JOY run interrupted. Send a new message to continue.</p>
+            )}
             {activeThread?.messages.map((message) => {
               const committedEdit = findCommittedEditForMessage(
                 committedEdits,

@@ -133,6 +133,11 @@ describe('public Joy Code session migration', () => {
       const original = records.get(key);
       const projected = projectJoyCodePublicSessionFromBrowser(storage, projectId);
       expect(projected).toEqual(expected);
+      expect(inspectJoyCodePublicSessionFromBrowser(storage, projectId)).toMatchObject({
+        session: expected,
+        omittedLegacyRows: oversizedRows.length,
+        ignoredSiblingSessions: 0,
+      });
       expect(projectJoyCodeSessionContractFromBrowser(storage, projectId)).toBeUndefined();
       expect(projectJoyCodePublicSessionFromBrowser(storage, projectId)).toEqual(expected);
       expect(records.get(key)).toBe(original);

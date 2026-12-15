@@ -1,9 +1,15 @@
 import type { JoyCodeHistoryStorage } from './joy-code-history.js';
 import {
+  appendJoyCodePublicHistory,
+  type JoyCodePublicEvent,
+  type JoyCodePublicSession,
+} from '@joy-media/joy-agent-engine/parts';
+import {
   appendJoyCodeSessionEvent,
   projectJoyCodeSessionContractFromBrowser,
   readJoyCodeProjectSessionMirror,
 } from './joy-code-session-contract.js';
+import { recoverJoyCodeV1SessionProject } from './joy-code-public-session-migration.js';
 import {
   isJoyCodeProjectSessionContract,
   JOY_CODE_SESSION_VALIDATION_MAX_SESSIONS,
@@ -24,6 +30,7 @@ export type JoyCodeLocalSessionProjectRead =
       readonly status: 'ready';
       readonly source: 'local-index' | 'migration-mirror' | 'legacy';
       readonly record: JoyCodeProjectSessionContract;
+      readonly nativeMirror?: true;
     };
 
 export function joyCodeLocalSessionIndexKey(projectId: string): string {
@@ -47,6 +54,11 @@ export function loadJoyCodeLocalSessionProject(
       const value: unknown = JSON.parse(raw);
       if (isJoyCodeProjectSessionContract(value, projectId))
         return { status: 'ready', source: 'local-index', record: value };
+      if (value !== null && typeof value === 'object' && 'nativeMirror' in value) {
+        const { nativeMirror, ...record } = value;
+        if (nativeMirror === true && isJoyCodeProjectSessionContract(record, projectId))
+          return { status: 'ready', source: 'local-index', record, nativeMirror };
+      }
     } catch {
       // Retain the unreadable bytes and try the older readable conversation below.
     }
@@ -93,11 +105,12 @@ export function saveJoyCodeLocalSessionProject(
   projectId: string,
   record: JoyCodeProjectSessionContract,
   expectedRaw?: string | null,
-): void {
+  nativeMirror = false,
+): string {
   if (!isJoyCodeProjectSessionContract(record, projectId))
     throw new Error('The Joy Code session project is invalid.');
   const key = joyCodeLocalSessionIndexKey(projectId);
-  const serialized = JSON.stringify(record);
+  const serialized = JSON.stringify(nativeMirror ? { ...record, nativeMirror: true } : record);
   if (expectedRaw !== undefined) {
     let actual: string | null;
     try {
@@ -113,6 +126,7 @@ export function saveJoyCodeLocalSessionProject(
   } catch {
     throw new Error('Joy Code sessions could not be saved in this browser.');
   }
+  return serialized;
 }
 
 export function updateJoyCodeSessionConversation(
@@ -130,6 +144,50 @@ export function updateJoyCodeSessionConversation(
         : session,
     ),
   };
+}
+
+/** Apply public events to the same active project record as drafts and legacy rows. */
+export function appendJoyCodeSessionPublicEvents(
+  record: JoyCodeProjectSessionContract,
+  events: readonly JoyCodePublicEvent[],
+  at: string,
+): JoyCodeProjectSessionContract | undefined {
+  const active = record.sessions.find((session) => session.id === record.activeSessionId);
+  if (
+    active === undefined ||
+    events.some((event) => event.projectId !== record.projectId || event.sessionId !== active.id)
+  )
+    return;
+  const publicHistory = appendJoyCodePublicHistory(active.publicHistory, events);
+  if (publicHistory === undefined) return;
+  if (publicHistory === active.publicHistory) return record;
+  const next = {
+    ...record,
+    sessions: record.sessions.map((session) =>
+      session === active ? { ...session, updatedAt: at, publicHistory } : session,
+    ),
+  };
+  if (isJoyCodeProjectSessionContract(next, record.projectId)) return next;
+}
+
+/** Display text in the original conversation without exposing approval or tool identities. */
+export function displayJoyCodeSessionMessages(
+  restored: JoyCodePublicSession | undefined,
+  conversation: JoyCodeProjectSession['conversation'],
+): JoyCodeProjectSession['conversation']['messages'] {
+  if (restored === undefined) return conversation.messages;
+  const display = [...conversation.messages];
+  const legacyIds = new Set(display.map((message) => message.id));
+  for (const { id, createdAt, parts, attempt } of restored.messages) {
+    if (attempt?.status !== 'completed' || legacyIds.has(id)) continue;
+    const body = parts.flatMap((part) => (part.kind === 'text' ? [part.text] : [])).join('');
+    if (!body) continue;
+    // Keep legacy row order even when an older source has non-monotone timestamps.
+    let insertAt = display.length;
+    while (insertAt > 0 && display[insertAt - 1]!.createdAt > createdAt) insertAt--;
+    display.splice(insertAt, 0, { id, role: 'assistant', body, createdAt });
+  }
+  return display;
 }
 
 export function updateJoyCodeSessionDraft(
@@ -307,7 +365,10 @@ function loadLegacySessionProject(
   projectId: string,
 ): JoyCodeProjectSessionContract | undefined {
   try {
-    return projectJoyCodeSessionContractFromBrowser(storage, projectId);
+    return (
+      projectJoyCodeSessionContractFromBrowser(storage, projectId) ??
+      recoverJoyCodeV1SessionProject(storage, projectId)?.contract
+    );
   } catch {
     return undefined;
   }

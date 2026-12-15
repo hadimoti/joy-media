@@ -16,7 +16,11 @@ import {
   type JoyCodeSessionConversationPart,
 } from '@joy-media/project-persistence';
 import { joyCodeHistoryKey, type JoyCodeHistoryStorage } from './joy-code-history.js';
-import { joyCodeConversationKey, joyCodeSessionStoreKey } from './joy-code-conversation.js';
+import {
+  joyCodeConversationKey,
+  joyCodeSessionStoreKey,
+  parseJoyCodeConversation,
+} from './joy-code-conversation.js';
 import { projectJoyCodeSessionContractFromBrowser } from './joy-code-session-contract.js';
 
 const version = JOY_CODE_PUBLIC_VERSION;
@@ -186,7 +190,7 @@ function projectLegacyBrowser(
   return contract && projectJoyCodePublicSessionFromV3(contract, projectId);
 }
 
-/** Inspect the stored V2 active session itself, without the V1 compatibility overlay or writes. */
+/** Inspect the standalone V1 source or the stored V2 target without writes. */
 export function inspectJoyCodePublicSessionFromBrowser(
   storage: JoyCodeHistoryStorage,
   projectId: string,
@@ -198,8 +202,16 @@ export function inspectJoyCodePublicSessionFromBrowser(
     return undefined;
   }
   if (raw === null) {
-    // V1 recovery does not yet expose omission counts.
-    return undefined;
+    const recovered = recoverJoyCodeV1SessionProject(storage, projectId);
+    if (recovered === undefined) return;
+    const report = inspectJoyCodePublicSessionFromV3(recovered.contract, projectId);
+    return (
+      report && {
+        ...report,
+        omittedLegacyRows: report.omittedLegacyRows + recovered.omittedLegacyRows,
+        ignoredSiblingSessions: recovered.contract.sessions.length - 1,
+      }
+    );
   }
   if (
     raw.length > JOY_CODE_SESSION_VALIDATION_MAX_BYTES ||
@@ -274,7 +286,43 @@ export function inspectJoyCodePublicSessionFromBrowser(
   return report && { ...report, ignoredSiblingSessions: record.sessions.length - 1 };
 }
 
-/** Compatibility read-only view. The inspection API exposes V2 omission counts. */
+/** Recover valid rows from an older standalone conversation without changing its source. */
+export function recoverJoyCodeV1SessionProject(
+  storage: JoyCodeHistoryStorage,
+  projectId: string,
+):
+  | { readonly contract: JoyCodeProjectSessionContract; readonly omittedLegacyRows: number }
+  | undefined {
+  try {
+    const raw = storage.getItem(joyCodeConversationKey(projectId));
+    if (
+      raw === null ||
+      raw.length > JOY_CODE_SESSION_VALIDATION_MAX_BYTES ||
+      encoder.encode(raw).byteLength > JOY_CODE_SESSION_VALIDATION_MAX_BYTES
+    )
+      return;
+    const value: unknown = JSON.parse(raw);
+    if (
+      !value ||
+      typeof value !== 'object' ||
+      !('messages' in value) ||
+      !Array.isArray(value.messages)
+    )
+      return;
+    const recovered = recoverJoyCodeSessionMessages(value.messages);
+    const conversation = parseJoyCodeConversation(
+      JSON.stringify({ ...value, messages: recovered }),
+    );
+    if (conversation === undefined) return;
+    const contract = projectJoyCodeSessionContractFromBrowser(storage, projectId, conversation);
+    return contract && { contract, omittedLegacyRows: value.messages.length - recovered.length };
+  } catch {
+    // Unreadable legacy bytes remain in their original key.
+    return undefined;
+  }
+}
+
+/** Compatibility read-only view. The inspection API exposes V1 and V2 omission counts. */
 export function projectJoyCodePublicSessionFromBrowser(
   storage: JoyCodeHistoryStorage,
   projectId: string,
