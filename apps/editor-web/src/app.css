@@ -13841,6 +13841,8 @@ body:has(.joy-code-composer[data-agent-processing='true'])
 
 /* ─── Effect Studio ─── */
 .effect-studio-overlay {
+  /* Keep the native titlebar underneath from intercepting Studio clicks. */
+  -webkit-app-region: no-drag;
   --es-accent: var(--joy-accent);
   --es-cyan: #55d9f3;
   --es-panel: #151719;

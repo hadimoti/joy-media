@@ -12,6 +12,10 @@ function compactHeaderCss(): string {
 }
 
 describe('compact application header layout contract', () => {
+  it('excludes the Effect Studio overlay from the underlying draggable titlebar', () => {
+    expect(appCss).toMatch(/\.effect-studio-overlay\s*\{[^}]*-webkit-app-region:\s*no-drag;/);
+  });
+
   it('reflows supported narrow desktop widths without clipping delivery popovers', () => {
     const start = appCss.indexOf('@media (min-width: 45.001rem) and (max-width: 80rem)');
     const nativeStart = appCss.indexOf(
