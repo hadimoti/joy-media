@@ -38,14 +38,17 @@ describe('Clip colour by type (T-D11)', () => {
   });
 
   it('fills every typed clip with a 28 percent tint of its colour', () => {
-    expect(sharedFillDeclarations()).toContain(
-      '--clip-tint: color-mix(in srgb, var(--clip-type) 28%, var(--joy-bg-raised));',
+    expect(declarationsOf('.timeline-clip')).toMatch(
+      /--clip-tint:\s*color-mix\(\s*in srgb,\s*var\(--timeline-track-color, var\(--clip-type\)\) 28%,\s*var\(--joy-bg-raised\)\s*\);/,
     );
+    expect(declarationsOf('.timeline-clip')).toContain('var(--clip-tint, var(--joy-bg-raised))');
   });
 
-  it('draws the typed clip rail in full colour, not the track label colour', () => {
+  it('uses the explicit track colour before the type colour on the rail', () => {
     expect(sharedFillDeclarations()).toContain('--clip-rail-fill: var(--clip-type);');
-    expect(declarationsOf('.timeline-clip::before')).toContain('--clip-rail-fill,');
+    expect(declarationsOf('.timeline-clip::before')).toMatch(
+      /background:\s*var\(\s*--timeline-track-color,\s*var\(\s*--clip-rail-fill,/,
+    );
   });
 
   it('paints the video filmstrip cells, text and effect surfaces with the tint', () => {
@@ -61,10 +64,9 @@ describe('Clip colour by type (T-D11)', () => {
   });
 
   it('keeps the tint on hover', () => {
-    const hover = appCss.match(
-      /\.timeline-clip--video:hover,\n\.timeline-clip--audio:hover,\n\.timeline-clip--text:hover,\n\.timeline-clip--effect:hover \{([\s\S]*?)\n\}/,
+    expect(declarationsOf('.timeline-clip:hover')).toContain(
+      'var(--clip-tint, var(--joy-bg-active))',
     );
-    expect(hover?.[1]).toContain('var(--clip-tint)');
   });
 
   it('keeps the selection outline gold', () => {

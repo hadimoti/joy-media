@@ -2700,9 +2700,6 @@ h2 {
   .monitor-time-speed {
     min-width: 0;
   }
-  .monitor-time-marks {
-    font-size: 0.6875rem;
-  }
   .monitor-meter {
     margin-inline: 0;
   }
