@@ -1,5 +1,11 @@
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { VideoClip } from '@joy-media/project-schema';
+import {
+  createSpeedCurvePlacement,
+  resolveSpeedCurveEdit,
+  type VideoClip,
+} from '@joy-media/project-schema';
 import * as decoder from './export-audio-window.js';
 import { silentExportAudioChannels } from './export-audio.js';
 import { prepareSavedRemappedAudio } from './export-saved-remapped-audio.js';
@@ -170,8 +176,6 @@ it('returns standard silence only for authored video whose verified original has
     vi.fn(async () => new Response(wav())),
   );
   vi.spyOn(decoder, 'openStrictExportAudioWindowSession').mockResolvedValue({ status: 'no-audio' });
-  const { createSpeedCurvePlacement, resolveSpeedCurveEdit } =
-    await import('@joy-media/project-schema');
   const placement = createSpeedCurvePlacement(
     {
       version: 1,
@@ -227,6 +231,100 @@ it('returns standard silence only for authored video whose verified original has
   await expect(prepareSavedRemappedAudio({ ...options(), clip: authored })).rejects.toThrow(
     /demux failed/i,
   );
+});
+
+it('omits oversized silence only after probing a real video-only original and rechecking its revision', async () => {
+  const bytes = await readFile(
+    new URL(
+      '../../../packages/test-fixtures/live-director-generated/long-sequence.mp4',
+      import.meta.url,
+    ),
+  );
+  const video = new Blob([new Uint8Array(bytes)], { type: 'video/mp4' });
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => new Response(video)),
+  );
+  const sourceFrameRate = { num: 30, den: 1 };
+  const placement = createSpeedCurvePlacement(
+    {
+      version: 1,
+      preservePitch: false,
+      points: [
+        { at: 0, speed: 1, easing: 'hold' },
+        { at: 1, speed: 1, easing: 'hold' },
+      ],
+    },
+    { startUs: 0, endUs: 12_000_000, mediaDurationUs: 12_000_000, direction: 'forward' },
+    60_000_000,
+  );
+  const compiled = resolveSpeedCurveEdit(placement, { sourceFrameRate });
+  if (!compiled.ok) throw new Error(compiled.reason);
+  const legacy: VideoClip = {
+    ...clip,
+    durationUs: placement.durationUs,
+    sourceInUs: compiled.remap.keyframes[0]!.sourceTimeUs,
+    timeRemap: compiled.remap,
+  };
+  const authored: VideoClip = {
+    ...legacy,
+    speedCurve: {
+      version: 1,
+      placement: compiled.placement,
+      effectiveSpeedScale: compiled.effectiveSpeedScale,
+      pitchMode: 'follow-rate',
+      assetId: clip.assetId,
+      kind: 'video',
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+      bytes: bytes.length,
+      sourceFrameRate,
+    },
+  };
+  const input = {
+    ...options(),
+    clip: authored,
+    outputSampleRate: 48_000,
+    source: { ...source, mimeType: 'video/mp4' },
+  };
+  expect(await prepareSavedRemappedAudio(input)).toEqual([new Float32Array(0)]);
+  expect(input.assertCurrent).toHaveBeenCalledTimes(2);
+  await expect(prepareSavedRemappedAudio({ ...input, clip: legacy })).rejects.toThrow(/coverage/i);
+  const revoked = vi.fn(async () => {});
+  revoked.mockResolvedValueOnce().mockRejectedValueOnce(new Error('stale after video probe'));
+  await expect(prepareSavedRemappedAudio({ ...input, assertCurrent: revoked })).rejects.toThrow(
+    /stale after video probe/i,
+  );
+});
+
+it('refuses oversized output for a real audio track and disposes it without reading PCM', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => new Response(wav())),
+  );
+  const open = decoder.openStrictExportAudioWindowSession;
+  const read = vi.fn();
+  const dispose = vi.fn();
+  vi.spyOn(decoder, 'openStrictExportAudioWindowSession').mockImplementation(async (args) => {
+    const result = await open(args);
+    if (result.status !== 'ready') throw new Error('Expected the WAV audio track');
+    return {
+      ...result,
+      read,
+      dispose: () => {
+        dispose();
+        result.dispose();
+      },
+    };
+  });
+  await expect(
+    prepareSavedRemappedAudio({
+      ...options(),
+      clip: { ...clip, durationUs: 30_000_000 },
+      outputSampleRate: 48_000,
+    }),
+  ).rejects.toThrow(/output is too long/i);
+  expect(read).not.toHaveBeenCalled();
+  expect(dispose).toHaveBeenCalledOnce();
 });
 
 it('validates muted and empty ranges without requesting or decoding bytes', async () => {

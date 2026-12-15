@@ -8,6 +8,7 @@
  */
 export const PACKAGE_NAME = '@joy-media/commands' as const;
 export { prepareSavedSpeedCurve } from './saved-speed-curve.js';
+export { projectSlipClip } from './slip-clip-projection.js';
 
 export type {
   SpikeCommand,
@@ -35,6 +36,7 @@ export type {
   ToggleClipReversePayload,
   SetTimeRemapPayload,
   RetimeClipPayload,
+  SlipClipPayload,
   CreateCompoundPayload,
   RestoreCompoundPayload,
   RestoreTrackClipsPayload,

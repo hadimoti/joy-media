@@ -7,6 +7,7 @@ import {
   normalizePlaybackRate,
   frameIndexAtUs,
   frameStartUs,
+  isUnresolvedImportAssetId,
   type AssetRecordV1,
   type JoyProjectV1,
   readVideoMaskSourceMap,
@@ -965,7 +966,11 @@ function boundCompoundGesture(
     return gesture;
   if (
     clip.kind === 'video' &&
-    (!asset || asset.id !== clip.assetId || (asset.kind !== 'video' && asset.kind !== 'audio'))
+    (!asset ||
+      asset.id !== clip.assetId ||
+      asset.originalIdentity !== undefined ||
+      isUnresolvedImportAssetId(clip.assetId) ||
+      (asset.kind !== 'video' && asset.kind !== 'audio'))
   )
     return fail();
   const duration =
@@ -1009,7 +1014,7 @@ export function compileTimelineEditGesture(
           gesture.frameIndex,
         );
       case 'slip':
-        return applySlipEdit(project, target, gesture.clipId, gesture.deltaFrames);
+        return applySlipEdit(project, target, gesture.clipId, gesture.deltaFrames, assets);
       case 'slide':
         return applySlideEdit(project, target, gesture.clipId, gesture.deltaFrames);
       case 'speed':

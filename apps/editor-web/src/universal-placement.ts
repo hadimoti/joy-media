@@ -1,5 +1,6 @@
 import {
   CommandError,
+  projectSlipClip,
   syncSceneClipsForTransaction,
   type CommandTransaction,
 } from '@joy-media/commands';
@@ -90,6 +91,8 @@ export function updateUniversalTimelineForTransaction(
   const first = transaction.commands[0];
   if (transaction.commands.length === 1 && first?.type === 'timeline.retimeClip')
     return applyUniversalRetime(project, first.payload);
+  if (transaction.commands.length === 1 && first?.type === 'timeline.slipClip')
+    return applySlipPlacement(project, first.payload);
   const normalized = normalizeUniversalTimeline(project);
   let items = [...normalized.document.items];
   let changed = false;
@@ -104,6 +107,18 @@ export function updateUniversalTimelineForTransaction(
           items = [...next.universalTimeline!.items];
           changed = true;
         }
+        break;
+      }
+      case 'timeline.slipClip': {
+        const previous = changed
+          ? { ...project, universalTimeline: { ...normalized.document, items } }
+          : project;
+        const projected = applySlipPlacement(previous, command.payload);
+        if (projected.universalTimeline !== previous.universalTimeline) {
+          items = [...projected.universalTimeline!.items];
+          changed = true;
+        }
+        project = projected;
         break;
       }
       case 'timeline.trimClipStart': {
@@ -598,6 +613,19 @@ function applyUniversalRetime(
     throw new CommandError(
       'COMMAND_VALIDATION_UNSUPPORTED',
       'The saved timeline placement does not match the clip being retimed.',
+    );
+  return projected;
+}
+
+function applySlipPlacement(
+  project: JoyProjectV1,
+  payload: Parameters<typeof projectSlipClip>[1],
+): JoyProjectV1 {
+  const projected = projectSlipClip(project, payload);
+  if (!projected)
+    throw new CommandError(
+      'COMMAND_VALIDATION_UNSUPPORTED',
+      'The saved timeline source does not match the clip being slipped.',
     );
   return projected;
 }

@@ -445,6 +445,62 @@ describe('occurrence-specific mask bounds', () => {
       expect(applyRecordedTransaction(result.project, result.record, 'undo')).toEqual(project);
     },
   );
+
+  it.each([
+    { id: 'unresolved-import-marked', originalIdentity: { state: 'unresolved-import' } as const },
+    { id: 'unresolved-import-fixture' },
+  ])('refuses Slip before compiling from unverified media $id', (identity) => {
+    const clip = makeVideoClip('subject', 0, 2_000_000, {
+      assetId: identity.id,
+      sourceInUs: 1_000_000,
+    });
+    const project = withClips(
+      emptySpikeProject({
+        trackCount: 1,
+        durationUs: 15_000_000,
+        frameRate: { num: 30, den: 1 },
+      }),
+      'track-0',
+      [clip],
+    );
+    const asset: AssetRecordV1 = {
+      ...identity,
+      kind: 'video',
+      displayName: 'Unresolved original',
+      descriptor: { mimeType: 'video/mp4', durationUs: 12_000_000 },
+    };
+    const assets = { [asset.id]: asset };
+    const gesture = { kind: 'slip' as const, trackId: 'track-0', clipId: clip.id, deltaFrames: 5 };
+    const error = expect.objectContaining({ code: 'COMMAND_VALIDATION_SOURCE_BOUNDARY' });
+    expect(() => compileTimelineEditGesture(project, 'root', gesture, assets)).toThrow(error);
+
+    const values = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => void values.set(key, value),
+    };
+    const session = new EditorSession(storage, project, { ...INITIAL_EDITOR_PROJECT, assets });
+    session.dispatchTimeline({
+      label: 'Seed a redo branch',
+      commands: [
+        {
+          type: 'timeline.setTrackLocked',
+          payload: { compositionId: 'root', trackId: 'track-0', locked: true },
+        },
+      ],
+    });
+    session.undo();
+    const revision = session.projectRevisionId;
+    const history = session.historyEntries;
+    const timeline = session.timelineProject;
+    const write = vi.spyOn(storage, 'setItem');
+    expect(() => dispatchTimelineEditGesture(session, 'root', gesture, revision)).toThrow(error);
+    expect(session.timelineProject).toBe(timeline);
+    expect(session.projectRevisionId).toBe(revision);
+    expect(session.historyEntries).toEqual(history);
+    expect(session.canRedo).toBe(true);
+    expect(write).not.toHaveBeenCalled();
+  });
 });
 
 describe('duration-aware speed gestures', () => {

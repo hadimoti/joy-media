@@ -2170,6 +2170,17 @@ describe('TimelinePanel toolbar and track controls', () => {
       range: '1.75s–6s',
       width: '84px',
     },
+    {
+      edge: 'end',
+      reversed: true,
+      sourceInUs: 4_249_999,
+      sourceDurationUs: 5_000_000,
+      deltaPx: 20,
+      boundaryUs: 6_250_000,
+      label: '6.25s',
+      range: '2s–6.25s',
+      width: '84px',
+    },
   ] as const)(
     'uses the resolved $edge trim ghost and tooltip at the source limit (reverse $reversed)',
     async ({

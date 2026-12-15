@@ -549,7 +549,13 @@ function TimelineClip({
     scrollDeltaPx: number;
     cleanupEscape: () => void;
     /** Alt: slip the source; Alt+Shift: slide between neighbours. */
-    editMode: 'slip' | 'slide' | undefined;
+    edit:
+      | {
+          kind: 'slip' | 'slide';
+          authority: string | undefined;
+          tool: TimelineEditTool | undefined;
+        }
+      | undefined;
   } | null>(null);
   const autoScrollFrameRef = useRef<number | undefined>(undefined);
   const suppressClickRef = useRef(false);
@@ -865,6 +871,14 @@ function TimelineClip({
           event.preventDefault();
           return;
         }
+        const edit =
+          onEditGesture !== undefined && (event.altKey || editTool === 'slip')
+            ? {
+                kind: event.altKey && event.shiftKey ? ('slide' as const) : ('slip' as const),
+                authority: readTrimKey(clip.id),
+                tool: editTool,
+              }
+            : undefined;
         // A drag starts before the browser emits click. Select an unselected
         // item now so the drag moves exactly the item the user grabbed rather
         // than the prior selection. Modifier-click remains additive/toggle on
@@ -909,12 +923,7 @@ function TimelineClip({
           clientY: event.clientY,
           scrollDeltaPx: 0,
           cleanupEscape: () => document.removeEventListener('keydown', onEscape, true),
-          editMode:
-            onEditGesture !== undefined && (event.altKey || editTool === 'slip')
-              ? event.altKey && event.shiftKey
-                ? 'slide'
-                : 'slip'
-              : undefined,
+          edit,
         };
       }}
       onPointerMove={(event) => {
@@ -967,11 +976,12 @@ function TimelineClip({
         }
         const drag = dragRef.current;
         if (drag === null) return;
+        if (drag.edit !== undefined && drag.pointerId !== event.pointerId) return;
         const deltaPx = event.clientX - drag.originX;
         if (hasExceededDragThreshold(deltaPx, event.clientY - drag.originY, DRAG_THRESHOLD_PX))
           drag.moved = true;
         // Slip and slide show no move ghost: the clip keeps its place until the edit lands.
-        if (drag.moved && drag.editMode !== undefined) return;
+        if (drag.moved && drag.edit !== undefined) return;
         if (drag.moved) {
           drag.clientX = event.clientX;
           drag.clientY = event.clientY;
@@ -1028,13 +1038,22 @@ function TimelineClip({
           return;
         }
         const drag = dragRef.current;
+        if (drag?.edit !== undefined && drag.pointerId !== event.pointerId) return;
         drag?.cleanupEscape();
         stopAutoScroll();
         setDragPx(undefined);
         if (drag === null || !drag.moved) return;
-        if (drag.editMode !== undefined) {
+        if (drag.edit !== undefined) {
+          if (
+            locked ||
+            splitToolActive ||
+            drag.edit.tool !== editTool ||
+            drag.edit.authority === undefined ||
+            drag.edit.authority !== readTrimKey(clip.id)
+          )
+            return;
           onEditGesture?.(clip.id, {
-            kind: drag.editMode,
+            kind: drag.edit.kind,
             deltaUs: (event.clientX - drag.originX + drag.scrollDeltaPx) / pxPerUs,
           });
           return;

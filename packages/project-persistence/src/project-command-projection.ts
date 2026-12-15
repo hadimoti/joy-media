@@ -1,7 +1,22 @@
-import { applyCommand, CommandError } from '@joy-media/commands';
+import { applyCommand, CommandError, projectSlipClip } from '@joy-media/commands';
 import type { SpikeCommand } from '@joy-media/commands';
 import { projectUniversalRetime } from '@joy-media/project-schema';
 import type { ProjectDocumentBundle } from './project-package.js';
+
+/** A saved source window may start at zero without storing that field. */
+export function projectCommandInverse(
+  bundle: ProjectDocumentBundle,
+  inverse: SpikeCommand,
+): SpikeCommand {
+  if (inverse.type !== 'timeline.slipClip' || inverse.payload.newSourceInUs !== 0) return inverse;
+  const { compositionId, trackId, clipId } = inverse.payload;
+  const item = bundle.visual.universalTimeline?.items.find(
+    (row) => row.compositionId === compositionId && row.trackId === trackId && row.id === clipId,
+  );
+  return item !== undefined && item.sourceInUs === undefined
+    ? { ...inverse, payload: { ...inverse.payload, omitUniversalSourceIn: true } }
+    : inverse;
+}
 
 /** Apply the same typed command and mirrored editor-deck update as the saved head. */
 export function projectCommandBundle(
@@ -17,6 +32,15 @@ export function projectCommandTimeline(
   timeline: ProjectDocumentBundle['timeline'],
   command: SpikeCommand,
 ): ProjectDocumentBundle {
+  if (command.type === 'timeline.slipClip') {
+    const visual = projectSlipClip(bundle.visual, command.payload);
+    if (!visual)
+      throw new CommandError(
+        'COMMAND_HISTORY_INVERSE_MISMATCH',
+        'The saved timeline source does not match the clip being slipped.',
+      );
+    return { ...bundle, timeline, visual };
+  }
   if (command.type === 'timeline.retimeClip') {
     const visual = projectUniversalRetime(bundle.visual, command.payload);
     if (!visual)

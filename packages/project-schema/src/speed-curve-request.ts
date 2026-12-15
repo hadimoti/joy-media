@@ -6,15 +6,15 @@ import {
   type SpeedCurvePlacement,
 } from './speed-curve.js';
 
-/** Match the bounded original probe and one-million-frame export buffers.
- * Reserve two source samples for interpolation and allow output up to 96 kHz. */
+/** The original is decoded in windows. Only the completed output PCM needs
+ * to fit the million-frame mixer buffer at the highest supported output rate. */
 export function speedCurveOutputLimitUs(
   { source }: SpeedCurvePlacement,
   audioSampleRate?: number,
 ): number {
   if (source.mediaDurationUs > 60_000_000) return 0;
   if (audioSampleRate === undefined) return 60_000_000;
-  if ((source.endUs - source.startUs) * audioSampleRate > 999_998 * 1_000_000) return 0;
+  if (!Number.isSafeInteger(audioSampleRate) || audioSampleRate <= 0) return 0;
   return Math.floor((1_000_000 * 1_000_000) / 96_000);
 }
 

@@ -133,8 +133,12 @@ export function prepareInspectorCurve(
   )
     throw new Error('The selected source range changed.');
   if (JSON.stringify(base) === JSON.stringify(placement)) return;
-  if (placement.durationUs > speedCurveOutputLimitUs(base, clocks.audioSampleRate))
-    throw new Error('This clip exceeds the supported audio window. Trim it before editing speed.');
+  const outputLimitUs = speedCurveOutputLimitUs(base, clocks.audioSampleRate);
+  if (placement.durationUs > outputLimitUs) {
+    if (outputLimitUs === 0) throw new Error('This source is not supported for speed editing.');
+    const seconds = Math.floor(outputLimitUs / 1_000) / 1_000;
+    throw new Error(`Shorten the output duration to at most ${seconds} seconds before editing speed.`);
+  }
   const deadline = performance.now() + 100;
   const edit = resolveSpeedCurveEdit(placement, {
     ...clocks,

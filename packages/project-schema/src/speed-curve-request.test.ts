@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { SPEED_CURVE_PRESETS } from './speed-curve-presets.js';
-import { validateSpeedCurveRequest } from './speed-curve-request.js';
+import { speedCurveOutputLimitUs, validateSpeedCurveRequest } from './speed-curve-request.js';
+import { createSpeedCurvePlacement } from './speed-curve.js';
 
 const base = {
   compositionId: 'root',
@@ -15,6 +16,37 @@ const points = [
   { at: 0, speed: 1, easing: 'linear' },
   { at: 1, speed: 2, easing: 'hold' },
 ];
+
+describe('speed curve output limits', () => {
+  function placement(mediaDurationUs: number) {
+    return createSpeedCurvePlacement(
+      {
+        version: 1,
+        preservePitch: true,
+        points: [
+          { at: 0, speed: 1, easing: 'linear' },
+          { at: 1, speed: 1, easing: 'hold' },
+        ],
+      },
+      { startUs: 0, endUs: mediaDurationUs, mediaDurationUs, direction: 'forward' },
+      mediaDurationUs,
+    );
+  }
+
+  it('limits audio output independently of original duration', () => {
+    const original = placement(30_000_000);
+    const limit = speedCurveOutputLimitUs(original, 48_000);
+    expect(limit).toBe(10_416_666);
+    expect(limit).toBeGreaterThanOrEqual(10_000_000);
+    expect(speedCurveOutputLimitUs(original)).toBe(60_000_000);
+  });
+
+  it('rejects originals over 60 seconds and invalid audio sample rates', () => {
+    expect(speedCurveOutputLimitUs(placement(60_000_001), 48_000)).toBe(0);
+    for (const rate of [0, -1, 1.5, NaN, Infinity])
+      expect(speedCurveOutputLimitUs(placement(60_000_000), rate)).toBe(0);
+  });
+});
 describe('shared speed curve request syntax', () => {
   it('accepts every shipped preset and a validated custom point list with either target form', () => {
     for (const preset of SPEED_CURVE_PRESETS)

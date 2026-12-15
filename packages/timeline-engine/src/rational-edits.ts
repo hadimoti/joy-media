@@ -289,6 +289,7 @@ export function applySlipEdit(
   target: RationalEditTarget,
   clipId: string,
   deltaFrames: number,
+  assets?: Readonly<Record<string, AssetRecordV1>>,
 ): TransactionResult {
   const context = editContext(project, target);
   const clip = clipOnTrack(context, clipId);
@@ -299,6 +300,39 @@ export function applySlipEdit(
   const sourceFrame = frameIndexAtUs(sourceUs, context.rate);
   const headShiftUs = context.frame(sourceFrame + deltaFrames) - context.frame(sourceFrame);
   const endUs = clip.startUs + clip.durationUs;
+  if (Math.abs(headShiftUs) >= clip.durationUs) {
+    // Neither edge can be trimmed by a whole clip length as an intermediate step.
+    const asset = clip.kind === 'video' ? assets?.[clip.assetId] : undefined;
+    const durationUs = asset?.descriptor?.durationUs;
+    const source =
+      (asset?.kind === 'video' || asset?.kind === 'audio') && durationUs !== undefined
+        ? {
+            kind: asset.kind,
+            durationUs,
+            ...(asset.sha256 === undefined ? {} : { sha256: asset.sha256 }),
+            ...(asset.bytes === undefined ? {} : { bytes: asset.bytes }),
+          }
+        : undefined;
+    return applyTransaction(
+      project,
+      {
+        label: 'Slip edit',
+        commands: [
+          {
+            type: 'timeline.slipClip',
+            payload: {
+              ...target,
+              clipId,
+              before: clip,
+              newSourceInUs: sourceUs + headShiftUs,
+              ...(source === undefined ? {} : { source }),
+            },
+          },
+        ],
+      },
+      assets,
+    );
+  }
   return commit(
     project,
     'Slip edit',

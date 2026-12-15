@@ -5,6 +5,7 @@ import {
   frameStartUs,
   resolveSpeedCurveEdit,
   speedCurveDurationBounds,
+  speedCurveOutputLimitUs,
   trimSpeedCurve,
   type AssetRecordV1,
   type Clip,
@@ -110,11 +111,10 @@ function feasibleCurvePlacement(
       edge === 'end' ? offsetUs : prior.durationUs,
     );
     const { minUs, maxUs } = speedCurveDurationBounds(next);
-    if (next.durationUs < minUs || next.durationUs > maxUs || next.durationUs > 60_000_000) return;
     if (
-      curve.audioSampleRate !== undefined &&
-      ((prior.source.endUs - prior.source.startUs) * curve.audioSampleRate > 999_998 * 1_000_000 ||
-        next.durationUs * 96_000 > 1_000_000 * 1_000_000)
+      next.durationUs < minUs ||
+      next.durationUs > maxUs ||
+      next.durationUs > speedCurveOutputLimitUs(next, curve.audioSampleRate)
     )
       return;
     return next;

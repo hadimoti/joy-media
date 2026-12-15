@@ -54,7 +54,13 @@ function mockFolderOriginal(frameCount: number) {
   );
 }
 
-function fastClip(id: string, startUs: number, durationUs: number, sourceInUs: number): VideoClip {
+function fastClip(
+  id: string,
+  startUs: number,
+  durationUs: number,
+  sourceInUs: number,
+  rate = 2,
+): VideoClip {
   return {
     id,
     kind: 'video',
@@ -67,7 +73,11 @@ function fastClip(id: string, startUs: number, durationUs: number, sourceInUs: n
       direction: 'forward',
       keyframes: [
         { timeUs: 0, sourceTimeUs: sourceInUs, interpolation: 'linear' },
-        { timeUs: durationUs, sourceTimeUs: sourceInUs + 2 * durationUs, interpolation: 'linear' },
+        {
+          timeUs: durationUs,
+          sourceTimeUs: sourceInUs + rate * durationUs,
+          interpolation: 'linear',
+        },
       ],
     },
   };
@@ -121,16 +131,16 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('decodes 30 s of stereo source for a 15 s 2× clip and mixes exactly one retime', async () => {
+it.each([2, 3])('decodes 30 s of stereo source and mixes exactly one %i× retime', async (rate) => {
   mockFolderOriginal(30 * RATE);
-  const clip = fastClip('fast', 1_003_000, 15_000_000, 0);
+  const clip = fastClip('fast', 1_003_000, 30_000_000 / rate, 0, rate);
   const prepared = await prepare(clip);
   const render = mix([prepared], clip.startUs, clip.startUs + clip.durationUs);
   for (const [channel, data] of render.entries()) {
-    expect(data).toHaveLength(15 * RATE);
+    expect(data).toHaveLength((30 * RATE) / rate);
     // Scan without per-frame assertions to cover every decoder and render block boundary.
     const firstMismatch = data.findIndex(
-      (sample, i) => Math.abs(sample - pcm16At(channel, 2 * i) / 32_768) > 1e-7,
+      (sample, i) => Math.abs(sample - pcm16At(channel, rate * i) / 32_768) > 1e-7,
     );
     expect(firstMismatch, `channel ${channel} first mismatched sample`).toBe(-1);
   }

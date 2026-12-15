@@ -493,11 +493,13 @@ describe('applyCommand', () => {
       'timeline.setTrackLocked',
       'timeline.setTrackMuted',
       'timeline.setTrackSolo',
+      'timeline.slipClip',
       'timeline.splitClip',
       'timeline.toggleClipReverse',
       'timeline.trimClipEnd',
       'timeline.trimClipStart',
     ]);
+    expect(COMMAND_REGISTRY['timeline.slipClip'].internalOnly).toBe(true);
   });
   it('inserts a clip into a gap and inverts to a remove', () => {
     const project = baseProject();

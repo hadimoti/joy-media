@@ -9,7 +9,10 @@ import {
   validateCommandEnvelope,
 } from '@joy-media/commands';
 import type { CommandEnvelope, SpikeCommand } from '@joy-media/commands';
-import { projectCommandTimeline as projectTrackColor } from './project-command-projection.js';
+import {
+  projectCommandInverse,
+  projectCommandTimeline as projectTrackColor,
+} from './project-command-projection.js';
 import {
   ProjectHeadRequestConflictError,
   StaleProjectHeadError,
@@ -110,7 +113,9 @@ export function executeSqliteProjectCommand(
       before: head.bundle.visual,
       after: head.bundle.visual,
     });
-  const inverse = JSON.parse(canonicalJson(applied.inverse)) as SpikeCommand;
+  const inverse = JSON.parse(
+    canonicalJson(projectCommandInverse(head.bundle, applied.inverse)),
+  ) as SpikeCommand;
   const record = { commands: [command], inverses: [inverse] };
   const resultBundle = projectTrackColor(head.bundle, applied.project, command);
   const undone = applyRecordedTransaction(applied.project, record, 'undo');

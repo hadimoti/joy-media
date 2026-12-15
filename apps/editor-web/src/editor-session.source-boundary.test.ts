@@ -394,6 +394,76 @@ function authoredSpeedFixture() {
 }
 
 describe('EditorSession authored speed source binding', () => {
+  it('stretches a 30-second stereo source to 10 seconds, trims inward and undoes while retaining the output cap', () => {
+    const values = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => void values.set(key, value),
+      removeItem: (key: string) => void values.delete(key),
+    };
+    const asset = {
+      id: 'long-stereo',
+      kind: 'video' as const,
+      displayName: '30 second stereo video',
+      sha256: 'a'.repeat(64),
+      bytes: 42,
+      descriptor: { mimeType: 'video/mp4', durationUs: 30_000_000 },
+    };
+    const clip = makeVideoClip('long-clip', 0, 30_000_000, {
+      assetId: asset.id,
+      sourceInUs: 0,
+    });
+    const timeline = withClips(
+      emptySpikeProject({ trackCount: 1, durationUs: 60_000_000, frameRate: { num: 30, den: 1 } }),
+      'track-0',
+      [clip],
+    );
+    const visual = { ...INITIAL_EDITOR_PROJECT, assets: { [asset.id]: asset } };
+    const session = new EditorSession(storage, timeline, visual);
+    const base = editableSpeedPlacement(clip, asset)!;
+    const clocks = { sourceFrameRate: { num: 30, den: 1 }, audioSampleRate: 48_000 };
+    const prepare = (durationUs: number) =>
+      prepareInspectorCurve('root', 'track-0', clip, asset, { ...base, durationUs }, clocks, 0);
+    expect(() => prepare(11_000_000)).toThrow(
+      'Shorten the output duration to at most 10.416 seconds before editing speed.',
+    );
+    expect(session.timelineProject).toEqual(timeline);
+    expect(session.canUndo).toBe(false);
+    const transaction = prepare(10_000_000);
+    expect(transaction).toBeDefined();
+    session.dispatchTimeline(transaction!);
+    const stretched = session.timelineProject;
+    const stretchedClip = stretched.compositions.root!.tracks[0]!.clips[0]!;
+    expect(stretchedClip).toMatchObject({
+      durationUs: 10_000_000,
+      speedCurve: {
+        effectiveSpeedScale: 3,
+        audioSampleRate: 48_000,
+        placement: { source: { startUs: 0, endUs: 30_000_000 } },
+      },
+    });
+    session.dispatchTimeline({
+      label: 'Trim inward',
+      commands: [
+        {
+          type: 'timeline.trimClipEnd',
+          payload: {
+            compositionId: 'root',
+            trackId: 'track-0',
+            clipId: clip.id,
+            newEndUs: 9_000_000,
+          },
+        },
+      ],
+    });
+    expect(session.timelineProject.compositions.root!.tracks[0]!.clips[0]!.durationUs).toBe(
+      9_000_000,
+    );
+    session.undo();
+    expect(session.timelineProject).toEqual(stretched);
+    session.undo();
+    expect(session.timelineProject).toEqual(timeline);
+  });
   it.each([1.5, 2])(
     'retains the original source span across %ix constant → curve → constant',
     (playbackRate) => {

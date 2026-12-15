@@ -552,9 +552,12 @@ describe('EDIT-01-T1 rational-tick ripple, roll, slip and slide', () => {
     const roundTrip = (project: SpikeProject, result: ReturnType<typeof applyRippleTrim>) => {
       expect(result.record.commands.length).toBeGreaterThan(0);
       for (const command of result.record.commands) {
-        expect(['timeline.trimClipStart', 'timeline.trimClipEnd', 'timeline.moveClip']).toContain(
-          command.type,
-        );
+        expect([
+          'timeline.trimClipStart',
+          'timeline.trimClipEnd',
+          'timeline.moveClip',
+          'timeline.slipClip',
+        ]).toContain(command.type);
       }
       const undone = applyRecordedTransaction(result.project, result.record, 'undo');
       expect(undone).toEqual(project);
@@ -661,6 +664,54 @@ describe('EDIT-01-T1 rational-tick ripple, roll, slip and slide', () => {
         },
       });
       roundTrip(project, slideBack);
+    });
+
+    it(`slips an entire nested window in either direction at ${num}/${den} with an exact inverse`, () => {
+      const base = fixture();
+      const root = base.compositions.root!;
+      const original = {
+        id: 'compound',
+        kind: 'composition' as const,
+        compositionId: 'child',
+        startUs: frame(30),
+        durationUs: frame(60) - frame(30),
+        childOffsetUs: frame(60),
+      };
+      const project = {
+        ...base,
+        compositions: {
+          ...base.compositions,
+          child: { ...root, id: 'child', tracks: [] },
+          root: {
+            ...root,
+            tracks: root.tracks.map((track) =>
+              track.id === 'v'
+                ? {
+                    ...track,
+                    clips: track.clips.map((clip) => (clip.id === 'b' ? original : clip)),
+                  }
+                : track,
+            ),
+          },
+        },
+      };
+      for (const delta of [-50, 50]) {
+        const result = applySlipEdit(project, target, original.id, delta);
+        expect(result.record.commands.map((command) => command.type)).toEqual([
+          'timeline.slipClip',
+        ]);
+        expect(clips(result.project)[original.id]).toEqual({
+          ...original,
+          childOffsetUs: frame(60 + delta),
+        });
+        roundTrip(project, result);
+      }
+    });
+
+    it(`requires known media for a large video slip at ${num}/${den}`, () => {
+      expect(() => applySlipEdit(fixture(), target, 'b', 60)).toThrow(
+        expect.objectContaining({ code: 'COMMAND_VALIDATION_SOURCE_BOUNDARY' }),
+      );
     });
 
     it(`stays on the grid and undoes 120 mixed edits exactly at ${num}/${den}`, () => {

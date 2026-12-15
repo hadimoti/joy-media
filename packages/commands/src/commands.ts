@@ -41,6 +41,7 @@ import {
 } from '@joy-media/project-schema';
 
 import { clampPairedMediaTrimBoundary, type TrimMediaAssets } from './media-trim.js';
+import { matchesSlipAsset } from './slip-clip-projection.js';
 
 export class CommandError extends Error {
   readonly code: string;
@@ -237,6 +238,21 @@ export interface RemoveTrackPayload {
   readonly trackId: TrackId;
 }
 
+/** An exact source-window edit with unchanged timeline placement. */
+export interface SlipClipPayload extends TrackTarget {
+  readonly clipId: string;
+  readonly before: Clip;
+  readonly newSourceInUs: TimeUs;
+  /** Preserve an omitted zero in the exact saved presentation inverse. */
+  readonly omitUniversalSourceIn?: true;
+  readonly source?: {
+    readonly kind: 'video' | 'audio';
+    readonly durationUs: TimeUs;
+    readonly sha256?: string;
+    readonly bytes?: number;
+  };
+}
+
 export type SpikeCommand =
   | { readonly type: 'timeline.insertClip'; readonly payload: InsertClipPayload }
   | { readonly type: 'timeline.removeClip'; readonly payload: RemoveClipPayload }
@@ -255,6 +271,7 @@ export type SpikeCommand =
   | { readonly type: 'timeline.toggleClipReverse'; readonly payload: ToggleClipReversePayload }
   | { readonly type: 'timeline.setTimeRemap'; readonly payload: SetTimeRemapPayload }
   | { readonly type: 'timeline.retimeClip'; readonly payload: RetimeClipPayload }
+  | { readonly type: 'timeline.slipClip'; readonly payload: SlipClipPayload }
   | { readonly type: 'timeline.createCompound'; readonly payload: CreateCompoundPayload }
   | { readonly type: 'timeline.restoreCompound'; readonly payload: RestoreCompoundPayload }
   | { readonly type: 'timeline.restoreTrackClips'; readonly payload: RestoreTrackClipsPayload }
@@ -327,6 +344,10 @@ export const COMMAND_REGISTRY: Readonly<
   },
   'timeline.retimeClip': {
     description: 'Atomically replace a clip’s authored timing with exact prior-state matching.',
+    internalOnly: true,
+  },
+  'timeline.slipClip': {
+    description: 'Move a clip source window without changing its timeline placement.',
     internalOnly: true,
   },
   'timeline.createCompound': {
@@ -489,6 +510,25 @@ function isCommandPayload(command: SpikeCommand): boolean {
       return hasClip && (payload.timeRemap === undefined || isTimeRemapPayload(payload.timeRemap));
     case 'timeline.retimeClip':
       return hasClip && isVideoClipSnapshot(payload.before) && isVideoClipSnapshot(payload.after);
+    case 'timeline.slipClip': {
+      const source = payload.source;
+      return (
+        hasClip &&
+        isClipPayload(payload.before) &&
+        isNonNegativeSafeInteger(payload.newSourceInUs) &&
+        (payload.omitUniversalSourceIn === undefined ||
+          (payload.omitUniversalSourceIn === true && payload.newSourceInUs === 0)) &&
+        (source === undefined ||
+          (isRecord(source) &&
+            (source.kind === 'video' || source.kind === 'audio') &&
+            isNonNegativeSafeInteger(source.durationUs) &&
+            source.durationUs > 0 &&
+            (source.sha256 === undefined ||
+              (typeof source.sha256 === 'string' && /^[a-f0-9]{64}$/u.test(source.sha256))) &&
+            (source.bytes === undefined ||
+              (isNonNegativeSafeInteger(source.bytes) && source.bytes > 0))))
+      );
+    }
     case 'timeline.createCompound':
       return (
         hasTrack &&
@@ -786,7 +826,9 @@ export function applyCommand(
     authoredRangeEdit ??
     (command.type === 'timeline.retimeClip'
       ? applyRetimeClip(project, command.payload, trimMediaAssets, readTrimSourceAuthority)
-      : applyCommandUnchecked(project, command));
+      : command.type === 'timeline.slipClip'
+        ? applySlipClip(project, command.payload, trimMediaAssets, readTrimSourceAuthority)
+        : applyCommandUnchecked(project, command));
   // An old unresolved reference must never start referring to a newly created
   // clip, and other edit paths must not leave a live member dangling. The
   // retained references must keep their matching clips and track placement unchanged.
@@ -826,7 +868,7 @@ export function applyCommand(
 
 function applyCommandUnchecked(
   project: SpikeProject,
-  command: Exclude<SpikeCommand, { readonly type: 'timeline.retimeClip' }>,
+  command: Exclude<SpikeCommand, { readonly type: 'timeline.retimeClip' | 'timeline.slipClip' }>,
 ): ApplyResult {
   switch (command.type) {
     case 'timeline.insertClip':
@@ -2007,12 +2049,98 @@ function applyFreezeFrame(project: SpikeProject, payload: FreezeFramePayload): A
   };
 }
 
-/**
- * Flip direction without storing a signed playback rate. `sourceInUs` always
- * names the source frame at the timeline start, so swapping direction moves it
- * to the opposite end of the existing source window. The `-1` is the same
- * end-exclusive boundary convention used by preview sampling.
- */
+function applySlipClip(
+  project: SpikeProject,
+  payload: SlipClipPayload,
+  assets?: TrimMediaAssets,
+  readAuthority?: TrimSourceAuthority,
+): ApplyResult {
+  const { compositionId, trackId, clipId, before, newSourceInUs, source } = payload;
+  const track = getTrack(project, payload);
+  const clip = getClip(track, clipId);
+  if (!sameClipState(clip, before))
+    throw new CommandError('COMMAND_CONFLICT_STALE_TARGET', 'slipClip: the target clip changed');
+  if (track.locked === true)
+    throw new CommandError('COMMAND_VALIDATION_TRACK_LOCKED', 'slipClip: track is locked');
+  if (
+    project.linkGroups?.some(
+      (group) => group.compositionId === compositionId && group.clipIds.includes(clipId),
+    )
+  )
+    throw new CommandError(
+      'COMMAND_CONFLICT_LINK_AUTHORITY_UNAVAILABLE',
+      'slipClip: linked clip requires an atomic linked edit',
+    );
+  const oldSourceInUs = clip.kind === 'video' ? clip.sourceInUs : clip.childOffsetUs;
+  const endUs = newSourceInUs + clip.durationUs;
+  if (
+    !isNonNegativeSafeInteger(newSourceInUs) ||
+    !Number.isSafeInteger(endUs) ||
+    (payload.omitUniversalSourceIn !== undefined &&
+      (payload.omitUniversalSourceIn !== true || newSourceInUs !== 0))
+  )
+    throw new CommandError('COMMAND_VALIDATION_RANGE', 'slipClip: invalid source range');
+  if (newSourceInUs === oldSourceInUs)
+    throw new CommandError('COMMAND_VALIDATION_NO_CHANGE', 'The clip source is unchanged.');
+  const outsideSource = () =>
+    new CommandError(
+      'COMMAND_VALIDATION_SOURCE_BOUNDARY',
+      'slipClip: the new source window requires verified available media',
+    );
+  if (clip.kind === 'composition') {
+    const child = project.compositions[clip.compositionId];
+    if (
+      !child ||
+      source !== undefined ||
+      Math.max(endUs, clip.childOffsetUs + clip.durationUs) > child.durationUs
+    )
+      throw outsideSource();
+  } else {
+    if (
+      (clip.playbackRate ?? 1) !== 1 ||
+      clip.reversed === true ||
+      clip.timeRemap !== undefined ||
+      clip.speedCurve !== undefined
+    )
+      throw new CommandError(
+        'COMMAND_VALIDATION_UNSUPPORTED',
+        'slipClip: source edits require forward normal-speed video or audio',
+      );
+    if (readAuthority?.(payload, clip) === 'unverified' || isUnresolvedImportAssetId(clip.assetId))
+      throw outsideSource();
+    if (
+      source === undefined ||
+      !Number.isSafeInteger(source.durationUs) ||
+      Math.max(endUs, clip.sourceInUs + clip.durationUs) > source.durationUs ||
+      (assets !== undefined && !matchesSlipAsset(clip, source, assets[clip.assetId]))
+    )
+      throw outsideSource();
+  }
+  const after =
+    clip.kind === 'video'
+      ? { ...clip, sourceInUs: newSourceInUs }
+      : { ...clip, childOffsetUs: newSourceInUs };
+  return {
+    project: withTrackClips(
+      project,
+      payload,
+      track.clips.map((item) => (item === clip ? after : item)),
+      true,
+    ),
+    inverse: {
+      type: 'timeline.slipClip',
+      payload: {
+        compositionId,
+        trackId,
+        clipId,
+        before: structuredClone(after),
+        newSourceInUs: oldSourceInUs,
+        ...(source === undefined ? {} : { source }),
+      },
+    },
+  };
+}
+
 const RETIMED_CLIP_FIELDS = new Set([
   'startUs',
   'durationUs',
