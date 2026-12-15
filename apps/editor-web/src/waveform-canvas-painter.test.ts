@@ -50,6 +50,26 @@ it('does not draw silent or missing intervals', () => {
   paintWaveform(ctx, [peaks], 80, 20, 2);
   expect(rects).toHaveLength(0);
 });
+it('keeps silent buckets empty between upper-only spaced bars', () => {
+  const { ctx, rects } = context();
+  const peaks = Array.from({ length: 160 }, () => ({ min: 0, max: 0 }));
+  peaks[0] = { min: 0, max: 0.5 };
+  peaks[5] = { min: 0, max: 0.25 };
+  paintWaveform(ctx, [peaks], 280, 20, 2);
+  expect(rects).toEqual([
+    { x: 0, y: 10, w: 3, h: 10, color: '#c4c4c7' },
+    { x: 7, y: 15, w: 3, h: 5, color: '#c4c4c7' },
+  ]);
+});
+it('keeps exact playback boundaries from painting the next spaced bar', () => {
+  const { ctx, rects } = context();
+  paintWaveform(ctx, [Array(80).fill({ min: 0, max: 0.5 })], 280, 20, 2, 0.125);
+  const played = rects.filter((r) => r.color === '#eeeeef');
+  const remaining = rects.filter((r) => r.color === '#c4c4c7');
+  expect(played).toHaveLength(10);
+  expect(played.at(-1)).toMatchObject({ x: 31.5, w: 3 });
+  expect(remaining[0]).toMatchObject({ x: 35, w: 3 });
+});
 it('uses one physical pixel gaps at fractional scale', () => {
   const { ctx, rects } = context();
   paintWaveform(ctx, [Array(80).fill({ min: -0.5, max: 0.5 })], 91, 20, 1.75);

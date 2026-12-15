@@ -89,7 +89,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('shares checked peaks across saved project card and timeline and retires them on replacement', async () => {
+async function exerciseMountedWaveform(fineZoom: boolean) {
   const loud = wav(true),
     silent = wav(false);
   const [loudPacked, silentPacked] = await Promise.all([packed(loud), packed(silent)]);
@@ -237,6 +237,19 @@ it('shares checked peaks across saved project card and timeline and retires them
     expect(heights().filter((h) => h > 0)).toEqual([75, 75]);
     expect(desktop.request).toHaveBeenCalledOnce();
     expect(load).not.toHaveBeenCalled();
+    if (fineZoom) {
+      // At this scale each bar spans less source time than a packed peak bucket.
+      await act(async () => render(loud, 'w1', 3500, 1_000_000));
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      });
+      expect(origin()).toBe('fine');
+      expect(load).toHaveBeenCalledOnce();
+      expect(load).toHaveBeenCalledWith('project-audio', expect.any(AbortSignal));
+      expect(desktop.request).toHaveBeenCalledOnce();
+      expect(heights().some((height) => Math.abs(height - 75) < 0.004)).toBe(true);
+      return;
+    }
     current = silent;
     await act(async () => {
       scope.invalidateAsset('project-audio');
@@ -265,4 +278,12 @@ it('shares checked peaks across saved project card and timeline and retires them
     await act(async () => root.unmount());
     host.remove();
   }
+}
+
+it('shares checked peaks across saved project card and timeline and retires them on replacement', async () => {
+  await exerciseMountedWaveform(false);
+});
+
+it('loads the verified original for fine-zoom PCM waveform bars', async () => {
+  await exerciseMountedWaveform(true);
 });
