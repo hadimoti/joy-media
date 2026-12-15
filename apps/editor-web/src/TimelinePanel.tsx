@@ -35,7 +35,11 @@ import {
   type TimelineViewport,
 } from '@joy-media/timeline-engine';
 import { CommandError, type CommandTransaction } from '@joy-media/commands';
-import { atMediaLimit, resolveOrdinaryTrim } from './timeline-feasible-trim.js';
+import {
+  atMediaLimit,
+  occurrenceTrimAsset,
+  resolveOrdinaryTrim,
+} from './timeline-feasible-trim.js';
 import type {
   Clip,
   JoyProjectV1,
@@ -1496,6 +1500,10 @@ export function TimelinePanel({
       : undefined) ?? standaloneMediaCacheScope;
   const liveConfirmedMissingAssetIds =
     panelContext?.confirmedMissingAssetIds ?? confirmedMissingAssetIds;
+  const trimMasks = useMemo(
+    () => visualProject && readVideoMaskSourceMap(visualProject),
+    [visualProject],
+  );
   const trimAuthority = useMemo(
     () =>
       visualProject && trimSourceAuthority(visualProject, liveConfirmedMissingAssetIds, project),
@@ -2518,7 +2526,13 @@ export function TimelinePanel({
       if (onEditGesture !== undefined) onEditGesture(composition.id, gesture, projectRevisionId);
       else
         onDispatch(
-          compileTimelineEditGesture(project, composition.id, gesture, visualProject?.assets),
+          compileTimelineEditGesture(
+            project,
+            composition.id,
+            gesture,
+            visualProject?.assets,
+            visualProject,
+          ),
         );
       return true;
     } catch (error) {
@@ -2571,7 +2585,7 @@ export function TimelinePanel({
 
   const trimAssetFor = (trackId: string, clip: Clip) => {
     if (clip.kind !== 'video') return;
-    const asset = visualProject?.assets[clip.assetId];
+    const asset = occurrenceTrimAsset(clip, visualProject?.assets, trimMasks);
     if (asset?.kind !== 'video' && asset?.kind !== 'audio') return;
     if (
       trimAuthority?.({ compositionId: composition.id, trackId, clipId: clip.id }, clip) !==
@@ -2589,7 +2603,7 @@ export function TimelinePanel({
         instancePath,
         revision: live ?? projectRevisionId,
         assets: visualProject?.assets,
-        masks: visualProject && readVideoMaskSourceMap(visualProject),
+        masks: trimMasks,
         offline: liveConfirmedMissingAssetIds,
         scope: mediaCacheScope,
       },
@@ -2627,7 +2641,7 @@ export function TimelinePanel({
         snapping,
         previousEndUs,
         frameRate: composition.frameRate,
-        asset: clip.kind === 'video' ? visualProject?.assets[clip.assetId] : undefined,
+        asset: occurrenceTrimAsset(clip, visualProject?.assets, trimMasks),
         ...(nextStartUs === undefined ? {} : { nextStartUs }),
         ...(child === undefined ? {} : { childDurationUs: child.durationUs }),
       });

@@ -406,6 +406,47 @@ describe('EDIT-01-T3 timeline gestures on the shared OPS-01 Undo stack', () => {
   }
 });
 
+describe('occurrence-specific mask bounds', () => {
+  it.each(['slip', 'rippleTrim'] as const)(
+    'caps %s against the shorter playable source',
+    (kind) => {
+      const project = withClips(
+        emptySpikeProject({
+          trackCount: 1,
+          durationUs: 15_000_000,
+          frameRate: { num: 30, den: 1 },
+        }),
+        'track-0',
+        [makeVideoClip('subject', 0, 2_000_000, { assetId: 'original', sourceInUs: 0 })],
+      );
+      const video = (id: string, durationUs: number): AssetRecordV1 => ({
+        id,
+        kind: 'video',
+        displayName: id,
+        descriptor: { mimeType: 'video/mp4', durationUs },
+      });
+      const assets = { original: video('original', 12_000_000), mask: video('mask', 3_000_000) };
+      const target = { trackId: 'track-0', clipId: 'subject' };
+      const transaction = compileTimelineEditGesture(
+        project,
+        'root',
+        kind === 'slip'
+          ? { ...target, kind, deltaFrames: 150 }
+          : { ...target, kind, edge: 'end', frameIndex: 150 },
+        assets,
+        { pluginData: { 'joy.videoMaskSource': { subject: 'mask' } } },
+      );
+      const result = applyTransaction(project, transaction, assets);
+      expect(result.project.compositions.root!.tracks[0]!.clips[0]).toMatchObject(
+        kind === 'slip'
+          ? { sourceInUs: 1_000_000, durationUs: 2_000_000 }
+          : { sourceInUs: 0, durationUs: 3_000_000 },
+      );
+      expect(applyRecordedTransaction(result.project, result.record, 'undo')).toEqual(project);
+    },
+  );
+});
+
 describe('duration-aware speed gestures', () => {
   it.each([
     { label: 'missing duration', durationUs: undefined, expectedFrame: 59 },

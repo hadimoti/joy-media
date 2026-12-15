@@ -8,6 +8,8 @@ import {
   frameIndexAtUs,
   frameStartUs,
   type AssetRecordV1,
+  type JoyProjectV1,
+  readVideoMaskSourceMap,
   type SpikeProject,
   type Clip,
   type Track,
@@ -18,7 +20,7 @@ import {
   type CommandTransaction,
   type SpikeCommand,
 } from '@joy-media/commands';
-import { resolveOrdinaryTrim } from '../timeline-feasible-trim.js';
+import { occurrenceTrimAsset, resolveOrdinaryTrim } from '../timeline-feasible-trim.js';
 import {
   applyMulticamAngleSwitch,
   applyRationalClipRate,
@@ -880,6 +882,7 @@ function boundCompoundGesture(
   compositionId: string,
   gesture: TimelineEditGesture,
   assets: Readonly<Record<string, AssetRecordV1>> | undefined,
+  visual?: Pick<JoyProjectV1, 'pluginData'>,
 ): TimelineEditGesture {
   if (
     !assets ||
@@ -892,6 +895,7 @@ function boundCompoundGesture(
   const composition = project.compositions[compositionId];
   const track = composition?.tracks.find((row) => row.id === gesture.trackId);
   if (!composition || !track || track.locked) return gesture;
+  const masks = visual && readVideoMaskSourceMap(visual);
   const rate = composition.frameRate;
   const frame = (us: number) => frameIndexAtUs(us, rate);
   const at = (index: number) => frameStartUs(index, rate);
@@ -911,7 +915,7 @@ function boundCompoundGesture(
       requestedUs,
       frameRate: rate,
       snapping: true,
-      asset: clip.kind === 'video' ? assets[clip.assetId] : undefined,
+      asset: occurrenceTrimAsset(clip, assets, masks),
       childDurationUs:
         clip.kind === 'composition'
           ? project.compositions[clip.compositionId]?.durationUs
@@ -956,7 +960,7 @@ function boundCompoundGesture(
     if (resolve(left, 'end', startFrame + deltaFrames) !== startFrame + deltaFrames) return fail();
     return { ...gesture, deltaFrames };
   }
-  const asset = clip.kind === 'video' ? assets[clip.assetId] : undefined;
+  const asset = occurrenceTrimAsset(clip, assets, masks);
   if (clip.kind === 'video' && (clip.timeRemap || clip.reversed || (clip.playbackRate ?? 1) !== 1))
     return gesture;
   if (
@@ -989,6 +993,7 @@ export function compileTimelineEditGesture(
   compositionId: string,
   requested: TimelineEditGesture,
   assets?: Readonly<Record<string, AssetRecordV1>>,
+  visual?: Pick<JoyProjectV1, 'pluginData'>,
 ): CommandTransaction {
   const target = { compositionId, trackId: requested.trackId };
   const compile = (gesture: TimelineEditGesture) => {
@@ -1033,7 +1038,7 @@ export function compileTimelineEditGesture(
         );
     }
   };
-  let candidate = boundCompoundGesture(project, compositionId, requested, assets);
+  let candidate = boundCompoundGesture(project, compositionId, requested, assets, visual);
   // Shifting a span on a fractional grid can add a microsecond to its
   // duration. Check the actual result, including every displaced neighbour.
   for (let attempt = 0; attempt < 8; attempt++) {
@@ -1056,7 +1061,10 @@ export function compileTimelineEditGesture(
     });
     if (
       !nestedOverrun &&
-      !findSavedMediaOverrun({ timeline: project, assets }, { timeline: after, assets })
+      !findSavedMediaOverrun(
+        { timeline: project, assets, visual },
+        { timeline: after, assets, visual },
+      )
     )
       return { label: record.label, commands: record.commands };
     if (candidate.kind === 'slide') {
@@ -1088,7 +1096,7 @@ export function compileTimelineEditGesture(
  */
 export interface TimelineEditSink {
   readonly timelineProject: SpikeProject;
-  readonly visualProject?: { readonly assets: Readonly<Record<string, AssetRecordV1>> };
+  readonly visualProject?: Pick<JoyProjectV1, 'assets'> & Partial<Pick<JoyProjectV1, 'pluginData'>>;
   readonly projectRevisionId: string;
   dispatchTimeline(transaction: CommandTransaction): SpikeProject;
 }
@@ -1117,6 +1125,7 @@ export function dispatchTimelineEditGesture(
       compositionId,
       gesture,
       sink.visualProject?.assets,
+      sink.visualProject?.pluginData ? { pluginData: sink.visualProject.pluginData } : undefined,
     ),
   );
 }

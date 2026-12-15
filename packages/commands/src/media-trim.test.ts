@@ -1,5 +1,7 @@
 import {
   sourceTimeAtVideoClipTime,
+  validateSpikeProject,
+  VIDEO_MASK_SOURCE_PLUGIN_KEY,
   type AssetRecordV1,
   type VideoClip,
 } from '@joy-media/project-schema';
@@ -355,6 +357,90 @@ describe('saved media overruns', () => {
     descriptor: { ...media.descriptor!, durationUs },
   });
   const offender = { compositionId: identity.compositionId, clipId: identity.clipId };
+
+  describe('nested video mask identity', () => {
+    const durationUs = 3_000_000;
+    const otherOriginal = { ...asset, id: 'other-original' };
+    const mask = {
+      ...withDuration(asset, durationUs),
+      id: 'mask',
+      sha256: 'a'.repeat(64),
+      bytes: 42,
+    };
+    const assets = { [asset.id]: asset, [otherOriginal.id]: otherOriginal, [mask.id]: mask };
+    const visual = { pluginData: { [VIDEO_MASK_SOURCE_PLUGIN_KEY]: { [clip.id]: mask.id } } };
+    const nestedTimeline = (differentChild: boolean) => {
+      const leaf = { ...clip, startUs: 0, sourceInUs: 0, durationUs };
+      const base = projectWith(leaf);
+      const left = { ...base.compositions.root!, id: 'left-child', durationUs };
+      const right = {
+        ...left,
+        id: 'right-child',
+        tracks: withClips(base, 'track-0', [{ ...leaf, assetId: otherOriginal.id }]).compositions
+          .root!.tracks,
+      };
+      const parent = withClips(emptySpikeProject(), 'track-0', [
+        {
+          kind: 'composition',
+          id: 'first-instance',
+          compositionId: left.id,
+          startUs: 0,
+          durationUs,
+          childOffsetUs: 0,
+        },
+        {
+          kind: 'composition',
+          id: 'second-instance',
+          compositionId: differentChild ? right.id : left.id,
+          startUs: durationUs,
+          durationUs,
+          childOffsetUs: 0,
+        },
+      ]);
+      return {
+        ...parent,
+        compositions: {
+          ...parent.compositions,
+          [left.id]: left,
+          ...(differentChild ? { [right.id]: right } : {}),
+        },
+      };
+    };
+
+    it('refuses one new mask binding for distinct authored clips sharing an ID', () => {
+      const timeline = nestedTimeline(true);
+      expect(validateSpikeProject(timeline)).toEqual([]);
+      expect(findSavedMediaOverrun({ timeline, assets }, { timeline, assets, visual })).toEqual(
+        expect.objectContaining({ clipId: clip.id }),
+      );
+    });
+
+    it('allows one mask binding for multiple placements of the same authored clip', () => {
+      const timeline = nestedTimeline(false);
+      expect(validateSpikeProject(timeline)).toEqual([]);
+      expect(
+        findSavedMediaOverrun({ timeline, assets }, { timeline, assets, visual }),
+      ).toBeUndefined();
+    });
+
+    it('refuses a new owner of an existing mask ID without blocking repair of old collisions', () => {
+      const unambiguous = { timeline: nestedTimeline(false), assets, visual };
+      const ambiguous = { ...unambiguous, timeline: nestedTimeline(true) };
+      expect(findSavedMediaOverrun(unambiguous, ambiguous)).toEqual({
+        compositionId: 'right-child',
+        clipId: clip.id,
+      });
+      expect(findSavedMediaOverrun(ambiguous, { ...ambiguous })).toBeUndefined();
+      expect(findSavedMediaOverrun(ambiguous, unambiguous)).toBeUndefined();
+      const newBytes = { ...mask, sha256: 'b'.repeat(64) };
+      expect(
+        findSavedMediaOverrun(ambiguous, {
+          ...ambiguous,
+          assets: { ...assets, [mask.id]: newBytes },
+        }),
+      ).toEqual(expect.objectContaining({ clipId: clip.id }));
+    });
+  });
 
   it('distinguishes an offline record from a different unmeasured file at the same ID', () => {
     const timeline = projectWith(clip);

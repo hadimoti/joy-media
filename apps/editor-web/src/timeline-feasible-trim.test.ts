@@ -1,6 +1,12 @@
 import { frameStartUs, type AssetRecordV1, type VideoClip } from '@joy-media/project-schema';
 import { describe, expect, it } from 'vitest';
-import { atMediaLimit, resolveOrdinaryTrim } from './timeline-feasible-trim.js';
+import {
+  atMediaLimit,
+  occurrenceTrimAsset,
+  resolveOrdinaryTrim,
+} from './timeline-feasible-trim.js';
+import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
+import { trimSourceAuthority } from './timeline-trim-authority.js';
 
 const rate = { num: 30, den: 1 };
 const frame = (index: number) => frameStartUs(index, rate);
@@ -175,5 +181,46 @@ describe('ordinary feasible trim', () => {
       resolveOrdinaryTrim({ ...base, asset: unknown, edge: 'end', requestedUs: frame(8) }),
     ).toBe(frame(8));
     expect(resolveOrdinaryTrim({ ...base, edge: 'end', requestedUs: frame(10) })).toBe(frame(10));
+  });
+});
+
+describe('per-occurrence video mask trim authority', () => {
+  it('narrows only the bound occurrence and never mutates the original record', () => {
+    const original = media(12_000_000);
+    const mask = { ...media(3_000_000), id: 'mask' };
+    const assets = { media: original, mask };
+    const masks = { [clip.id]: mask.id };
+    const projected = occurrenceTrimAsset(clip, assets, masks)!;
+    expect(projected.descriptor?.durationUs).toBe(3_000_000);
+    expect(projected.id).toBe(original.id);
+    expect(original.descriptor?.durationUs).toBe(12_000_000);
+    expect(occurrenceTrimAsset({ ...clip, id: 'sibling' }, assets, masks)).toBe(original);
+  });
+
+  it('fails closed on offline, absent, unmeasured, mismatched and unresolved mask records', () => {
+    const original = media(12_000_000);
+    const mask = { ...media(3_000_000), id: 'mask' };
+    const visual = {
+      ...INITIAL_EDITOR_PROJECT,
+      assets: { media: original, mask },
+      pluginData: {
+        ...INITIAL_EDITOR_PROJECT.pluginData,
+        'joy.videoMaskSource': { [clip.id]: 'mask' },
+      },
+    };
+    const target = { compositionId: 'root', trackId: 'track-0', clipId: clip.id };
+    expect(trimSourceAuthority(visual)(target, clip)).toBeUndefined();
+    expect(trimSourceAuthority(visual, new Set(['mask']))(target, clip)).toBe('unverified');
+    expect(trimSourceAuthority(visual, new Set(['media']))(target, clip)).toBe('unverified');
+    for (const candidate of [
+      undefined,
+      { ...mask, id: 'wrong' },
+      { ...mask, descriptor: { mimeType: 'video/webm' } },
+      { ...mask, kind: 'image' as const },
+    ]) {
+      const assets = { media: original, ...(candidate === undefined ? {} : { mask: candidate }) };
+      expect(trimSourceAuthority({ ...visual, assets })(target, clip)).toBe('unverified');
+      expect(occurrenceTrimAsset(clip, assets, { [clip.id]: 'mask' })).toBeUndefined();
+    }
   });
 });

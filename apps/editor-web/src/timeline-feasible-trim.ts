@@ -1,11 +1,45 @@
 import { clampMediaTrimBoundary, clampPairedMediaTrimBoundary } from '@joy-media/commands';
 import {
   frameIndexAtUs,
+  isUnresolvedImportAssetId,
   frameStartUs,
   type AssetRecordV1,
   type Clip,
   type Rational,
 } from '@joy-media/project-schema';
+
+/** Only narrow the editor's transient bound. Never change the original asset or its siblings. */
+export function occurrenceTrimAsset(
+  clip: Clip,
+  assets: Readonly<Record<string, AssetRecordV1>> | undefined,
+  masks: Readonly<Record<string, string>> | undefined,
+): AssetRecordV1 | undefined {
+  if (clip.kind !== 'video') return;
+  const asset = assets?.[clip.assetId];
+  const id = masks?.[clip.id];
+  if (typeof id !== 'string' || id === clip.assetId) return asset;
+  const mask = assets?.[id];
+  const duration = asset?.descriptor?.durationUs;
+  const limit = mask?.descriptor?.durationUs;
+  if (
+    asset?.kind !== 'video' ||
+    asset.id !== clip.assetId ||
+    mask?.kind !== 'video' ||
+    mask.id !== id ||
+    mask.originalIdentity !== undefined ||
+    isUnresolvedImportAssetId(id) ||
+    !duration ||
+    !Number.isSafeInteger(duration) ||
+    duration <= 0 ||
+    !limit ||
+    !Number.isSafeInteger(limit) ||
+    limit <= 0
+  )
+    return;
+  return limit < duration
+    ? { ...asset, descriptor: { ...asset.descriptor!, durationUs: limit } }
+    : asset;
+}
 
 interface OrdinaryTrimRequest {
   readonly source?: 'authored' | 'unverified' | 'paired' | undefined;

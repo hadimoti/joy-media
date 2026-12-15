@@ -246,6 +246,7 @@ export function findSavedMediaOverrun(
     after.visual === before.visual
       ? beforeMasks
       : after.visual && readVideoMaskSourceMap(after.visual);
+  const maskOwners = new Map<string, { compositionId: string; retained: boolean }>();
   for (const [compositionId, composition] of Object.entries(after.timeline.compositions)) {
     const priorClips = new Map(
       before.timeline.compositions[compositionId]?.tracks.flatMap((track) =>
@@ -264,6 +265,19 @@ export function findSavedMediaOverrun(
             prior?.kind === 'video' &&
             beforeMasks?.[clip.id] === maskId &&
             oldMask?.sha256 === mask?.sha256;
+          // The saved map has no composition key. Preserve existing legacy
+          // owners, but never let a new binding silently redirect two leaves.
+          const retained =
+            sameMask && oldMask?.bytes === mask?.bytes && oldMask?.kind === mask?.kind;
+          const firstOwner = maskOwners.get(clip.id);
+          if (firstOwner === undefined) {
+            maskOwners.set(clip.id, { compositionId, retained });
+          } else if (!retained || !firstOwner.retained) {
+            return {
+              compositionId: retained ? firstOwner.compositionId : compositionId,
+              clipId: clip.id,
+            };
+          }
           const limit = mediaDuration(mask);
           const oldLimit = mediaDuration(oldMask);
           if (mask?.kind !== 'video' || mask.id !== maskId || limit === undefined) {

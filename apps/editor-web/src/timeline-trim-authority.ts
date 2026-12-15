@@ -13,6 +13,7 @@ import {
   normalizeUniversalTimeline,
 } from '@joy-media/project-schema';
 import { readVideoMaskSourceMap } from './masking.js';
+import { occurrenceTrimAsset } from './timeline-feasible-trim.js';
 import {
   EFFECT_LAYER_TARGET_PLUGIN_KEY,
   isAdjustmentTargetKind,
@@ -121,7 +122,11 @@ export function trimSourceAuthority(
   const masks = readVideoMaskSourceMap(visual);
   return ({ compositionId, trackId, clipId }, clip) => {
     const mask = masks[clipId];
-    if ((mask !== undefined && mask !== clip.assetId) || offline?.has(clip.assetId))
+    if (
+      offline?.has(clip.assetId) ||
+      (typeof mask === 'string' &&
+        (offline?.has(mask) || !occurrenceTrimAsset(clip, visual.assets, masks)))
+    )
       return 'unverified';
     if (clip.id !== clipId) return;
     const asset = visual.assets[clip.assetId];

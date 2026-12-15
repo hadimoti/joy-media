@@ -1626,6 +1626,92 @@ describe('TimelinePanel toolbar and track controls', () => {
   });
 
   it.each([
+    { id: 'masked', expectedEnd: 3_000_000, expectedWidth: '59px', capped: true },
+    { id: 'sibling', expectedEnd: 4_000_000, expectedWidth: '79px', capped: false },
+  ] as const)(
+    'previews the effective mask bound only for the $id occurrence',
+    async ({ id, expectedEnd, expectedWidth, capped }) => {
+      const base = emptySpikeProject({ trackCount: 2, durationUs: 12 * SECOND_US });
+      const composition = base.compositions.root!;
+      const timeline = {
+        ...base,
+        compositions: {
+          ...base.compositions,
+          root: {
+            ...composition,
+            tracks: composition.tracks.map((track, index) => ({
+              ...track,
+              clips: [
+                makeVideoClip(index === 0 ? 'masked' : 'sibling', 0, 2 * SECOND_US, {
+                  assetId: 'original',
+                  sourceInUs: 0,
+                }),
+              ],
+            })),
+          },
+        },
+      };
+      const visual = {
+        ...INITIAL_EDITOR_PROJECT,
+        assets: {
+          ...INITIAL_EDITOR_PROJECT.assets,
+          original: {
+            id: 'original',
+            kind: 'video' as const,
+            displayName: 'Original',
+            descriptor: { mimeType: 'video/mp4', durationUs: 12 * SECOND_US },
+          },
+          mask: {
+            id: 'mask',
+            kind: 'video' as const,
+            displayName: 'Mask',
+            descriptor: { mimeType: 'video/webm', durationUs: 3 * SECOND_US },
+          },
+        },
+        pluginData: {
+          ...INITIAL_EDITOR_PROJECT.pluginData,
+          'joy.videoMaskSource': { masked: 'mask' },
+        },
+      };
+      mounted = await mount({
+        customProject: timeline,
+        visualProject: visual,
+        snapping: false,
+        selectedIds: [id],
+      });
+      const body = mounted.container.querySelector<HTMLElement>(`[data-clip-id="${id}"]`)!;
+      const handle = body.querySelector<HTMLButtonElement>('[data-trim-edge="end"]')!;
+      body.setPointerCapture = () => undefined;
+      body.hasPointerCapture = () => false;
+      body.releasePointerCapture = () => undefined;
+      await act(async () =>
+        handle.dispatchEvent(
+          new MouseEvent('pointerdown', { bubbles: true, clientX: 100, button: 0 }),
+        ),
+      );
+      await act(async () =>
+        body.dispatchEvent(
+          new MouseEvent('pointermove', { bubbles: true, clientX: 140, button: 0 }),
+        ),
+      );
+      const tooltip = mounted.container.querySelector<HTMLElement>('[role="tooltip"]')!;
+      expect(tooltip.textContent).toBe(`Trim end at ${expectedEnd / SECOND_US}s`);
+      expect(tooltip.style.left).toBe(`${(expectedEnd / SECOND_US) * 20}px`);
+      expect(parseFloat(body.style.width)).toBeCloseTo(parseFloat(expectedWidth), 6);
+      expect(handle.hasAttribute('data-source-limit')).toBe(capped);
+      await act(async () =>
+        body.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: 140, button: 0 })),
+      );
+      expect(mounted.dispatch).toHaveBeenCalledOnce();
+      const changed = new ProjectHistory(timeline).apply(mounted.dispatch.mock.calls[0]![0]);
+      const actual = changed.compositions
+        .root!.tracks.flatMap((track) => track.clips)
+        .find((clip) => clip.id === id)!;
+      expect(actual.startUs + actual.durationUs).toBe(expectedEnd);
+    },
+  );
+
+  it.each([
     {
       edge: 'end',
       reversed: false,
