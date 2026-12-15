@@ -89,6 +89,18 @@ describe('3D transform fields', () => {
 
   it('keeps nine named axes in three full rows and commits only on Enter or blur', async () => {
     await render();
+    const groups = Array.from(host.querySelectorAll('.joy-code-3d-transform-row'));
+    expect(groups.map((group) => group.firstElementChild?.textContent)).toEqual([
+      'Position',
+      'Rotation',
+      'Scale',
+    ]);
+    for (const group of groups) {
+      expect(group.firstElementChild?.getAttribute('aria-hidden')).toBe('true');
+      expect(group.querySelector('[role="group"]')?.getAttribute('aria-label')).toBe(
+        group.firstElementChild?.textContent,
+      );
+    }
     expect(
       Array.from(
         host.querySelectorAll('.compact-field-group-row'),

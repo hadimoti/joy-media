@@ -21914,6 +21914,21 @@ input[type='number']::-webkit-outer-spin-button {
 .joy-code-3d-transform {
   min-inline-size: 0;
 }
+.joy-code-3d-transform-row {
+  display: grid;
+  min-inline-size: 0;
+  gap: 4px;
+}
+.joy-code-3d-transform-label {
+  color: var(--joy-text-secondary);
+  font-size: var(--joy-type-xs);
+}
+.joy-code-3d-transform-row:has(
+    > .compact-field-group:is([data-compact-fallback='true'], [data-compact-expanded='true'])
+  )
+  > .joy-code-3d-transform-label {
+  display: none;
+}
 .compact-field-group,
 .enhance-control-grid.compact-field-group {
   display: block;

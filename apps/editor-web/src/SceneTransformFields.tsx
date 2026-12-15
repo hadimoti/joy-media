@@ -96,38 +96,50 @@ export function SceneTransformFields({
           ['Scale', 'scale', 0.1],
         ] as const
       ).map(([label, property, step]) => (
-        <CompactFieldGroup key={JSON.stringify([sceneId, node.id, property])} label={label}>
-          {(['X', 'Y', 'Z'] as const).map((axis, index) => {
-            const id = `${prefix}-${property}-${axis}`;
-            const value = node[property][index]!;
-            return (
-              <CompactField key={axis} controlId={id} label={axis} inlineLabel>
-                <TransformAxisInput
-                  id={id}
-                  label={`${label} ${axis}`}
-                  nodeId={node.id}
-                  step={step}
-                  value={value}
-                  onCommit={(previous, next) => {
-                    const { scene, selectedNodeId } = readCurrent();
-                    const current = scene.nodes[node.id];
-                    if (scene.id !== sceneId || selectedNodeId !== node.id || current === undefined)
-                      return value;
-                    const vector = current[property];
-                    if (vector[index] !== previous || next === previous) return vector[index]!;
-                    const coordinates: [number, number, number] = [...vector];
-                    coordinates[index] = next;
-                    onCommitScene(
-                      updateSceneNodeTransform(scene, node.id, { [property]: coordinates }),
-                      `Edit ${node.id} ${property}`,
-                    );
-                    return next;
-                  }}
-                />
-              </CompactField>
-            );
-          })}
-        </CompactFieldGroup>
+        <div
+          className="joy-code-3d-transform-row"
+          key={JSON.stringify([sceneId, node.id, property])}
+        >
+          <span className="joy-code-3d-transform-label" aria-hidden="true">
+            {label}
+          </span>
+          <CompactFieldGroup label={label}>
+            {(['X', 'Y', 'Z'] as const).map((axis, index) => {
+              const id = `${prefix}-${property}-${axis}`;
+              const value = node[property][index]!;
+              return (
+                <CompactField key={axis} controlId={id} label={axis} inlineLabel>
+                  <TransformAxisInput
+                    id={id}
+                    label={`${label} ${axis}`}
+                    nodeId={node.id}
+                    step={step}
+                    value={value}
+                    onCommit={(previous, next) => {
+                      const { scene, selectedNodeId } = readCurrent();
+                      const current = scene.nodes[node.id];
+                      if (
+                        scene.id !== sceneId ||
+                        selectedNodeId !== node.id ||
+                        current === undefined
+                      )
+                        return value;
+                      const vector = current[property];
+                      if (vector[index] !== previous || next === previous) return vector[index]!;
+                      const coordinates: [number, number, number] = [...vector];
+                      coordinates[index] = next;
+                      onCommitScene(
+                        updateSceneNodeTransform(scene, node.id, { [property]: coordinates }),
+                        `Edit ${node.id} ${property}`,
+                      );
+                      return next;
+                    }}
+                  />
+                </CompactField>
+              );
+            })}
+          </CompactFieldGroup>
+        </div>
       ))}
     </fieldset>
   );
