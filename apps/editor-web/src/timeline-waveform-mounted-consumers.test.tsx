@@ -89,7 +89,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function exerciseMountedWaveform(fineZoom: boolean) {
+async function exerciseMountedWaveform(fineZoom: boolean, sourceProgress = false) {
   const loud = wav(true),
     silent = wav(false);
   const [loudPacked, silentPacked] = await Promise.all([packed(loud), packed(silent)]);
@@ -130,7 +130,7 @@ async function exerciseMountedWaveform(fineZoom: boolean) {
     height: 40,
     toJSON: () => ({}),
   });
-  let draws: { x: number; y: number; w: number; h: number }[] = [];
+  let draws: { x: number; y: number; w: number; h: number; color: string }[] = [];
   const context = {
     setTransform() {},
     clearRect() {
@@ -143,7 +143,7 @@ async function exerciseMountedWaveform(fineZoom: boolean) {
     rect() {},
     clip() {},
     fillRect(x: number, y: number, w: number, h: number) {
-      draws.push({ x, y, w, h });
+      draws.push({ x, y, w, h, color: this.fillStyle });
     },
     fillStyle: '',
   };
@@ -161,6 +161,7 @@ async function exerciseMountedWaveform(fineZoom: boolean) {
     revision: string,
     widthPx = 160,
     durationUs = 2_000_125,
+    sourceTimeUs?: number,
   ) => {
     const witness = {
       source: {
@@ -182,7 +183,8 @@ async function exerciseMountedWaveform(fineZoom: boolean) {
           expectedBytes={witness.expectedBytes}
           cacheScope={scope}
           readOriginal={load}
-          playing={false}
+          playing={sourceTimeUs !== undefined}
+          sourceTimeUs={sourceTimeUs}
         />
         <TimelineElementMedia
           kind="audio"
@@ -221,6 +223,15 @@ async function exerciseMountedWaveform(fineZoom: boolean) {
     expect(heights().some((h, i) => i >= 10 && i <= 12 && Math.abs(h - 75) < 0.004)).toBe(true);
     expect(Math.abs(heights().at(-1)! - 50)).toBeLessThan(0.004);
     expect(heights().filter((h) => h > 0).length).toBeLessThan(5);
+    if (sourceProgress) {
+      await act(async () => render(loud, 'w1', 160, 2_000_125, 1_000_000));
+      expect(draws.some((d) => d.color === '#eeeeef' && d.x < 80)).toBe(true);
+      expect(draws.some((d) => d.color === '#c4c4c7' && d.x >= 80)).toBe(true);
+      await act(async () => render(loud, 'w1'));
+      expect(draws.every((d) => d.color === '#c4c4c7')).toBe(true);
+      expect(desktop.request).toHaveBeenCalledOnce();
+      return;
+    }
     // Zoom projects a fresh bar count from the same checked record.
     await act(async () => render(loud, 'w1', 240));
     expect(heights()).toHaveLength(68);
@@ -286,4 +297,8 @@ it('shares checked peaks across saved project card and timeline and retires them
 
 it('loads the verified original for fine-zoom PCM waveform bars', async () => {
   await exerciseMountedWaveform(true);
+});
+
+it('paints saved source progress against the verified waveform duration', async () => {
+  await exerciseMountedWaveform(false, true);
 });

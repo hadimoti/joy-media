@@ -11,7 +11,9 @@ import { WaveformPreviewCache } from './waveform-preview-cache.js';
 type Preview = ReturnType<PackedWaveformPeaks['cardPreview']>;
 type Failure =
   'invalid' | 'cancelled' | 'stale' | 'missing' | 'unsupported' | 'unavailable' | 'busy';
-type Outcome = { kind: 'ready' | 'silent'; preview: Preview } | { kind: Failure };
+type Outcome =
+  | { kind: 'ready' | 'silent'; preview: Preview; durationUs?: number | undefined }
+  | { kind: Failure };
 const scheduler = new WaveformPendingScheduler<Outcome>(2, 256);
 
 // Symbol owners distinguish independent library lifetimes even when their logical
@@ -59,6 +61,7 @@ const labels: Record<'pending' | 'ready' | 'silent' | Failure, string> = {
   busy: 'Audio waveform busy',
 };
 const cache = new WaveformPreviewCache(512 * 1024);
+const durations = new Map<string, number>();
 const owners = new Map<string, number>();
 function keep(key: string, value: Preview): void {
   if (owners.has(key)) cache.put(key, value);
@@ -69,6 +72,7 @@ function releaseOwner(key: string) {
   else {
     owners.delete(key);
     cache.delete(key);
+    durations.delete(key);
   }
 }
 /** Caller must rotate libraryWitness when its source generation changes. */
@@ -105,6 +109,7 @@ export function ProjectWaveform({
   readOriginal,
   playing,
   progress = 0,
+  sourceTimeUs,
 }: {
   readonly projectId: string;
   readonly projectAssetId: string;
@@ -115,6 +120,7 @@ export function ProjectWaveform({
   readonly readOriginal?: (signal: AbortSignal) => Promise<Blob | undefined>;
   readonly playing: boolean;
   readonly progress?: number;
+  readonly sourceTimeUs?: number | undefined;
 }) {
   const generation = useSyncExternalStore(
     cacheScope?.subscribe ?? subscribeNoScope,
@@ -131,6 +137,7 @@ export function ProjectWaveform({
       readProjectOriginal={readOriginal}
       playing={playing}
       progress={progress}
+      sourceTimeUs={sourceTimeUs}
     />
   );
 }
@@ -146,6 +153,7 @@ function WitnessedWaveform({
   readProjectOriginal,
   playing,
   progress,
+  sourceTimeUs,
 }: {
   readonly source: WaveformPeakSourceRequest | undefined;
   readonly original?: AuditionSource | undefined;
@@ -156,6 +164,7 @@ function WitnessedWaveform({
   readonly readProjectOriginal?: ((signal: AbortSignal) => Promise<Blob | undefined>) | undefined;
   readonly playing: boolean;
   readonly progress: number;
+  readonly sourceTimeUs?: number | undefined;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const pixelRatio = useDevicePixelRatio();
@@ -180,6 +189,7 @@ function WitnessedWaveform({
     key: string;
     kind: 'pending' | 'ready' | 'silent' | Failure;
     preview?: Preview;
+    durationUs?: number | undefined;
   }>({ key, kind: 'pending' });
   useEffect(() => {
     const node = canvas.current;
@@ -203,7 +213,7 @@ function WitnessedWaveform({
       const cached = cache.get(key);
       if (cached) {
         const kind = previewKind(cached);
-        setState({ key, kind, preview: cached });
+        setState({ key, kind, preview: cached, durationUs: durations.get(key) });
         return;
       }
       try {
@@ -250,13 +260,22 @@ function WitnessedWaveform({
             if (result.kind !== 'ready') return { kind: result.kind };
             const preview = result.peaks.cardPreview(80);
             const kind = previewKind(preview);
-            return kind === 'unavailable' ? { kind } : { kind, preview };
+            const { sampleCount, sampleRate } = result.peaks.identity;
+            const durationUs = (sampleCount * 1_000_000) / sampleRate;
+            return kind === 'unavailable' ? { kind } : { kind, preview, durationUs };
           },
           (outcome) => {
             if (!alive || !visible || lifetime?.aborted || epoch !== visibilityEpoch) return;
             if (outcome.kind === 'ready' || outcome.kind === 'silent') {
               keep(key, outcome.preview);
-              setState({ key, kind: outcome.kind, preview: outcome.preview });
+              if (outcome.durationUs !== undefined) durations.set(key, outcome.durationUs);
+              else durations.delete(key);
+              setState({
+                key,
+                kind: outcome.kind,
+                preview: outcome.preview,
+                durationUs: outcome.durationUs,
+              });
             } else setState({ key, kind: outcome.kind });
           },
           () => {
@@ -335,7 +354,20 @@ function WitnessedWaveform({
         }
         return;
       }
-      paintWaveform(ctx, state.preview, width, height, dpr, playing ? progress : 0);
+      const ratio =
+        sourceTimeUs === undefined
+          ? progress
+          : state.durationUs && state.durationUs > 0
+            ? sourceTimeUs / state.durationUs
+            : 0;
+      paintWaveform(
+        ctx,
+        state.preview,
+        width,
+        height,
+        dpr,
+        playing && Number.isFinite(ratio) ? ratio : 0,
+      );
     };
     draw();
     const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(draw);
@@ -345,7 +377,7 @@ function WitnessedWaveform({
       window.removeEventListener('resize', draw);
       observer?.disconnect();
     };
-  }, [key, state, playing, progress, pixelRatio]);
+  }, [key, state, playing, progress, sourceTimeUs, pixelRatio]);
   return (
     <canvas
       ref={canvas}

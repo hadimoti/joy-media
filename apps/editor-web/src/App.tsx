@@ -831,6 +831,7 @@ import {
 } from './preview-media-seek.js';
 import { timelineEffectiveDurationUs } from './timeline-layout.js';
 import { prepareInspectorCurve, restoreInspectorConstant } from './inspector-speed-curve.js';
+import { savedWaveformSourceTime } from './saved-waveform-progress.js';
 import { replaceSavedCurveSource } from './replace-saved-curve-source.js';
 import {
   flattenRootTimelineVideoClips,
@@ -12751,6 +12752,16 @@ function EditorWorkspace({
       const sourceClip = selectedTimelineVideo?.clip;
       const original = sourceClip && visualProject.assets[sourceClip.assetId];
       const waveformWitness = sourceClip && context.getProjectWaveformWitness?.(sourceClip.assetId);
+      const waveformSourceTime =
+        sourceClip && selectedTimelineVideo
+          ? savedWaveformSourceTime(
+              sourceClip,
+              selectedTimelineVideo.composition.id,
+              activeTimelineView,
+              state.playheadUs,
+              state.playing,
+            )
+          : undefined;
       return (
         <InspectorPanel
           savedAudioWaveform={
@@ -12776,7 +12787,8 @@ function EditorWorkspace({
                         signal,
                       )
                     }
-                    playing={false}
+                    playing={waveformSourceTime !== undefined}
+                    sourceTimeUs={waveformSourceTime}
                   />
                 </div>
               </div>

@@ -8,7 +8,10 @@ vi.mock('./desktop-client.js', () => ({
   requestDesktopWaveformPeaks: api.request,
 }));
 vi.mock('@joy-media/audio-core', () => ({
-  openPackedWaveformPeaks: () => ({ cardPreview: api.derive }),
+  openPackedWaveformPeaks: () => ({
+    cardPreview: api.derive,
+    identity: { sampleCount: 16000, sampleRate: 8000 },
+  }),
 }));
 import { LibraryWaveform, ProjectWaveform } from './LibraryWaveform.js';
 (
@@ -687,13 +690,21 @@ it('labels a mounted waveform busy after all four attempts', async () => {
     const canvas = node.querySelector('canvas')!;
     expect(api.request).toHaveBeenCalledTimes(1);
     expect(canvas.dataset.waveformState).toBe('pending');
-    for (const [delay, attempts] of [[150, 2], [300, 3], [600, 4]] as const) {
-      await act(async () => { await vi.advanceTimersByTimeAsync(delay); });
+    for (const [delay, attempts] of [
+      [150, 2],
+      [300, 3],
+      [600, 4],
+    ] as const) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(delay);
+      });
       expect(api.request).toHaveBeenCalledTimes(attempts);
     }
     expect(canvas.dataset.waveformState).toBe('busy');
     expect(canvas.getAttribute('aria-label')).toBe('Audio waveform busy');
-    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
     expect(api.request).toHaveBeenCalledTimes(4);
   } finally {
     await act(async () => root.unmount());
