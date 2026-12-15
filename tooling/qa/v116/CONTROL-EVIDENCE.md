@@ -81,10 +81,20 @@ Native receipt fields:
 
 Retain the original Agent Desktop captures and failures alongside normalized receipts. The normalized shape does not replace the required native observe–act–inspect procedure.
 
+### Assemble catalog dispositions from reviewed cases
+
+For each shipped declaration, independently preflight the membership observation with its exact inventory ID in `catalogMembership`. Attach the actual declaration and runtime membership proof in the inspected receipt. For each required variant outcome, preflight `catalogSource`, `catalogVariant`, and the matching registered `action`. Keep physical and native input obligations in those cases where applicable. A membership case may also be a variant case when it supplies both kinds of evidence.
+
+```powershell
+node tooling/qa/v116/control-catalog-dispositions.mjs inventory.json catalog.json requirements.json catalog-dispositions.json run.json more-run.json
+```
+
+The tool checks the original receipt bytes, uses the v3 reconciler, and emits only catalog dispositions that pass. Supply the same runs, requirements, and `--dispositions catalog-dispositions.json` to the final reconciliation. Use `-` in place of the requirements path for a diagnostic count of named action passes. That mode emits no dispositions. A nonzero exit reports at least one catalog row still requiring review or evidence.
+
 ### Bounded validator checks
 
 ```powershell
-node --test tooling/qa/v116/control-dispositions.test.mjs tooling/qa/v116/control-matrix.test.mjs tooling/qa/v116/native-control-evidence.test.mjs
+node --test tooling/qa/v116/control-catalog-dispositions.test.mjs tooling/qa/v116/control-dispositions.test.mjs tooling/qa/v116/control-matrix.test.mjs tooling/qa/v116/native-control-evidence.test.mjs
 ```
 
 These tests use explicitly synthetic format fixtures. They prove acceptance/rejection behavior of the reconciliation code, including mixed evidence classes, artifact tampering, omission, stale identity and lifecycle/variant failures. They are not native JOY Media application evidence and cannot close 0A or the live part of 0A-02.
