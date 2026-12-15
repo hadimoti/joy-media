@@ -2,7 +2,11 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { Sha256, sha256Bytes } from './sha256.js';
 import { decodeWaveformPeakFile, WaveformPeakPyramidBuilder } from './waveform-peak-file.js';
-import { extractWavWaveformPeaks, MAX_WAVEFORM_WAV_CHUNK_BYTES } from './waveform-wav.js';
+import {
+  extractWavWaveformPeaks,
+  inspectWavWaveformSource,
+  MAX_WAVEFORM_WAV_CHUNK_BYTES,
+} from './waveform-wav.js';
 
 function riffChunk(name: string, payload: Uint8Array): Buffer {
   const header = Buffer.alloc(8);
@@ -53,6 +57,26 @@ async function* split(bytes: Uint8Array, size: number): AsyncGenerator<Uint8Arra
 }
 
 describe('verified RIFF waveform extraction', () => {
+  it('derives trusted PCM layout only after reading and verifying even the trailing metadata', async () => {
+    const pcm = Buffer.from([1, 2, 3, 4]);
+    const bytes = wav(1, 16, 44_100, 2, pcm);
+    const expected = witness(bytes);
+    const scan = await inspectWavWaveformSource(expected, split(bytes, 1));
+    expect(scan.identity).toMatchObject({
+      ...expected,
+      channels: 2,
+      sampleRate: 44_100,
+      sampleCount: 1,
+      durationUs: 23,
+    });
+    expect(scan.dataLength).toBe(4);
+    expect(bytes.subarray(scan.dataOffset, scan.dataOffset + scan.dataLength)).toEqual(pcm);
+    expect(new DataView(scan.format.buffer).getUint16(12, true)).toBe(4);
+    bytes[bytes.length - 2] = bytes[bytes.length - 2]! ^ 1;
+    await expect(inspectWavWaveformSource(expected, split(bytes, 1))).rejects.toMatchObject({
+      code: 'WAV_SOURCE_CHANGED',
+    });
+  });
   it.each([
     { format: 1, bits: 8, rate: 8000, extensible: false },
     { format: 1, bits: 16, rate: 48_000, extensible: false },

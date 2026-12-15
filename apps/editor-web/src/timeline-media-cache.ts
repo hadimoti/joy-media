@@ -1,3 +1,4 @@
+import { WaveformPendingScheduler } from './waveform-pending-scheduler.js';
 import { type WaveformBucket, WaveformPeakAccumulator } from '@joy-media/audio-core';
 import { BoundedFrameStore } from './timeline-frame-store.js';
 export { decodeTimelineFilmstripFrames } from './timeline-filmstrip-client.js';
@@ -39,6 +40,35 @@ export function getWaveformSourceDurationUs(peaks: readonly WaveformBucket[]): n
 }
 
 const pendingWaveforms = new Map<string, DecodeTask<readonly WaveformBucket[]>>();
+let waveformScheduler = new WaveformPendingScheduler<readonly WaveformBucket[] | undefined>();
+function scheduleWaveform(
+  key: string,
+  signal: AbortSignal,
+  load: (signal: AbortSignal) => Promise<readonly WaveformBucket[] | undefined>,
+): Promise<readonly WaveformBucket[] | undefined> {
+  return new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve(undefined);
+      return;
+    }
+    let release: (() => void) | undefined;
+    const abort = () => {
+      release?.();
+      resolve(undefined);
+    };
+    signal.addEventListener('abort', abort, { once: true });
+    const finish = (value: readonly WaveformBucket[] | undefined) => {
+      signal.removeEventListener('abort', abort);
+      resolve(signal.aborted ? undefined : value);
+    };
+    try {
+      release = waveformScheduler.acquire(key, key, true, load, finish, () => finish(undefined));
+    } catch {
+      finish(undefined);
+    }
+    if (signal.aborted) abort();
+  });
+}
 const workspaceOwners = new WeakMap<TimelineMediaCacheScope, { count: number }>();
 let cacheEpoch = 0;
 
@@ -237,7 +267,7 @@ export function getCachedWaveformPeaks(
     task = created;
     pendingWaveforms.set(key, task);
     task.promise = Promise.resolve()
-      .then(() => (controller.signal.aborted ? undefined : loadPeaks(controller.signal)))
+      .then(() => scheduleWaveform(key, controller.signal, loadPeaks))
       .catch(() => undefined)
       .then((peaks) => {
         if (controller.signal.aborted || epoch !== cacheEpoch || scope.assetKey(assetId) !== key)
@@ -276,18 +306,28 @@ export async function decodeTimelineWaveform(
     const metadataEnd = await input.getDurationFromMetadata([track]);
     const endTime = metadataEnd ?? (await input.computeDuration([track]));
     const durationSeconds = Math.max(0, endTime - startTime);
-    const sampleCount = Math.ceil(durationSeconds * sampleRate);
+    // Container time bases can place an exact frame boundary a few ulps above
+    // its integer value (e.g. 46,080 AAC samples at 44.1 kHz).
+    const frames = durationSeconds * sampleRate;
+    const nearest = Math.round(frames);
+    const sampleCount =
+      Math.abs(frames - nearest) <= 4 * Number.EPSILON * frames ? nearest : Math.ceil(frames);
     if (!Number.isSafeInteger(sampleCount) || sampleCount < 1) return undefined;
 
     const peaks = new WaveformPeakAccumulator(sampleCount, WAVEFORM_BUCKETS);
     const sink = new AudioBufferSink(track);
+    let covered = 0;
     for await (const wrapped of sink.buffers(startTime, endTime)) {
       if (signal?.aborted) return undefined;
       const offset = Math.max(0, Math.round((wrapped.timestamp - startTime) * sampleRate));
+      if (wrapped.buffer.numberOfChannels < 1 || offset > covered) return undefined;
+      const length = wrapped.buffer.length;
+      if (!Number.isSafeInteger(length) || length < 1) return undefined;
       for (let channel = 0; channel < wrapped.buffer.numberOfChannels; channel += 1)
         peaks.add(wrapped.buffer.getChannelData(channel), offset);
+      covered = Math.max(covered, offset + length);
     }
-    if (signal?.aborted) return undefined;
+    if (signal?.aborted || covered < sampleCount) return undefined;
     const finished = peaks.finish();
     waveformSourceDurationUs.set(finished, Math.round(durationSeconds * 1_000_000));
     return finished;
@@ -323,6 +363,8 @@ export function mountTimelineMediaCache(scope: TimelineMediaCacheScope): () => v
 /** Clear all bounded stores; used by deterministic cache tests. */
 export function clearTimelineMediaCaches(): void {
   cacheEpoch += 1;
+  waveformScheduler.dispose();
+  waveformScheduler = new WaveformPendingScheduler<readonly WaveformBucket[] | undefined>();
   assetBlobs.clear();
   filmstripFrames.clear();
   waveforms.clear();

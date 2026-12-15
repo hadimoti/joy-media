@@ -1,6 +1,10 @@
 import type { TimeRemapV2 } from '@joy-media/project-schema';
 import { describe, expect, it } from 'vitest';
-import { mapRemappedWaveformPeaks, MAX_TIMELINE_WAVEFORM_BARS } from './timeline-waveform.js';
+import {
+  fineWaveformIntervals,
+  mapRemappedWaveformPeaks,
+  MAX_TIMELINE_WAVEFORM_BARS,
+} from './timeline-waveform.js';
 
 const peak = (value: number) => ({ min: -value, max: value });
 const keyframes = [
@@ -12,6 +16,27 @@ const keyframes = [
 const remap: TimeRemapV2 = { version: 2, direction: 'forward', keyframes };
 
 describe('remapped waveform source peaks', () => {
+  it('requests separate forward and reverse PCM intervals around a skipped source range', () => {
+    expect(fineWaveformIntervals(remap, 0, 8)).toEqual([
+      { startUs: 0, endUs: 3, reverse: false },
+      { startUs: 7, endUs: 10, reverse: false },
+    ]);
+    expect(fineWaveformIntervals(remap, 3, 5)).toEqual([]);
+    expect(
+      fineWaveformIntervals(
+        {
+          ...remap,
+          direction: 'reverse',
+          keyframes: keyframes.map((k) => ({ ...k, sourceTimeUs: 11 - k.sourceTimeUs })),
+        },
+        1,
+        7,
+      ),
+    ).toEqual([
+      { startUs: 9, endUs: 11, reverse: true },
+      { startUs: 3, endUs: 5, reverse: true },
+    ]);
+  });
   it('keeps the incoming linear endpoint and starts after the exact right knot of a legacy hold', () => {
     const values = [0.1, 0.2, 0.3, 1, 1, 1, 1, 0.4, 0.5, 0.6, 1, 1];
     const peaks = values.map(peak);

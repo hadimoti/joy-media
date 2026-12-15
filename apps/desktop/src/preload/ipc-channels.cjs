@@ -100,6 +100,8 @@ const IPC_CHANNELS = Object.freeze([
   'desktop.media.project.folder.preview',
   'desktop.media.project.folder.prores-preview',
   'desktop.media.project.folder.export-original',
+  'desktop.media.get-waveform-peaks',
+  'desktop.media.get-waveform-peaks.cancel',
   'desktop.media.project.folder.preview.release',
   'desktop.media.project.folder.proxy',
   'desktop.media.project.folder.restore-original',

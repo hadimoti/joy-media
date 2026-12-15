@@ -54,6 +54,9 @@ import {
   profileSettingsBridgeFailure,
 } from './profile-settings-bridge.js';
 import { AgentRequestRegistry, cancelWhenPageGoes } from './agent-requests.js';
+import { WaveformPeakCache } from './waveform-peak-cache.js';
+import { createWaveformPeakIpc } from './waveform-peak-ipc.js';
+import { createProjectWaveformResolver } from './project-waveform-source.js';
 import {
   createPairedTitleBridge,
   isPairedTitleMainFrame,
@@ -70,6 +73,8 @@ import {
   isStockChannel,
   PAIRED_TITLE_CHANNEL,
   SAVED_FOLDER_ORIGINAL_CHANNEL,
+  WAVEFORM_PEAK_READ_CHANNEL,
+  WAVEFORM_PEAK_CANCEL_CHANNEL,
 } from '../ipc.js';
 import { isAllowedEditorOrigin, originOfPageUrl } from '../origin-policy.js';
 import { writeSupportReport } from './support-report.js';
@@ -587,6 +592,16 @@ if (invalidManagedProfile) {
     localDatabase.projectDocuments,
   );
   const folderControl = createProjectFolderControl(folderWorker);
+  const waveformPeaks = createWaveformPeakIpc({
+    cache: new WaveformPeakCache(
+      join(paths.mediaRoot, 'waveform-peaks'),
+      64 * 1024 * 1024,
+      512 * 1024 * 1024,
+    ),
+    libraryWitnesses: assetLibraryWitnesses,
+    resolveProject: createProjectWaveformResolver(folderControl, app.getPath('temp')),
+  });
+  let waveformPage = {};
   const projectDirectoryPicker = createProjectDirectoryPicker({
     choose: async (kind) => {
       const win = mainWindow;
@@ -669,6 +684,7 @@ if (invalidManagedProfile) {
     },
   });
   const ipcHandlers = createIpcHandlers({
+    waveformPeaks,
     agentRequests,
     folderWorker,
     fileRegistry,
@@ -917,6 +933,22 @@ if (invalidManagedProfile) {
     )
       return { ok: false, error: 'Blocked IPC request' };
     const senderOrigin = originOfPageUrl(event.senderFrame?.url ?? '');
+    if (
+      request?.channel === WAVEFORM_PEAK_READ_CHANNEL ||
+      request?.channel === WAVEFORM_PEAK_CANCEL_CHANNEL
+    ) {
+      const page = waveformPage;
+      const isCurrent = () =>
+        !shuttingDown &&
+        page === waveformPage &&
+        senderOrigin !== undefined &&
+        senderOrigin === request.origin &&
+        originOfPageUrl(event.senderFrame?.url ?? '') === senderOrigin &&
+        isAllowedEditorOrigin(senderOrigin, !isDev) &&
+        isProfileSettingsMainFrame(event, mainWindow);
+      if (!isCurrent()) return { ok: false, error: 'Blocked IPC request' };
+      return dispatchIpcRequest(ipcHandlers, request, { waveformPage: { page, isCurrent } });
+    }
     if (agentCancelV1 || request?.channel === 'desktop.agent.request') {
       const owner =
         senderOrigin !== undefined &&
@@ -1027,6 +1059,7 @@ if (invalidManagedProfile) {
     onProcessSignal: (signalName, listener) => process.on(signalName, listener),
     beforeShutdown: async () => {
       shuttingDown = true;
+      waveformPeaks.revoke();
       pairedTitle.cancel();
       storageFlush.flushNow();
       droppedMediaImports.cancelFolderImports();
@@ -1360,6 +1393,8 @@ if (invalidManagedProfile) {
     cancelWhenPageGoes(agentRequests, win);
     const replaceAgentStreamPage = (): void => {
       agentStreamPage = {};
+      waveformPeaks.revoke(waveformPage);
+      waveformPage = {};
     };
     win.webContents.on('did-start-loading', replaceAgentStreamPage);
     win.webContents.on('render-process-gone', replaceAgentStreamPage);

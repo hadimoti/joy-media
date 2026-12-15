@@ -22,6 +22,14 @@ export interface ExtractedWaveformPeaks {
   readonly bytes: Uint8Array;
 }
 
+/** Internal PCM layout from the same bytes whose digest matched the source witness. */
+export interface VerifiedWaveformWavScan {
+  readonly identity: WaveformPeakIdentity;
+  readonly dataOffset: number;
+  readonly dataLength: number;
+  readonly format: Uint8Array;
+}
+
 export type WaveformWavErrorCode =
   'WAV_INVALID' | 'WAV_UNSUPPORTED' | 'WAV_SOURCE_CHANGED' | 'WAV_LIMIT';
 export type WaveformWavWorkerReply =
@@ -127,7 +135,7 @@ const pcmReaders: Readonly<Record<number, WavFormat['readSample']>> = {
   32: (view, offset) => view.getInt32(offset, true) / 2_147_483_648,
 };
 
-function parseFormat(bytes: Uint8Array): WavFormat {
+export function parseFormat(bytes: Uint8Array): WavFormat {
   if (bytes.length < 16) fail('WAV_INVALID');
   const view = viewOf(bytes);
   let format = view.getUint16(0, true);
@@ -167,7 +175,6 @@ function parseFormat(bytes: Uint8Array): WavFormat {
 
 async function decodeData(
   reader: WavReader,
-  length: number,
   format: WavFormat,
   identity: WaveformPeakIdentity,
   signal?: AbortSignal,
@@ -203,7 +210,6 @@ async function decodeData(
     );
     frame += frames;
   }
-  if (length % 2 !== 0) await reader.consume(1);
   return builder;
 }
 
@@ -217,6 +223,29 @@ export async function extractWavWaveformPeaks(
   input: AsyncIterable<Uint8Array>,
   signal?: AbortSignal,
 ): Promise<ExtractedWaveformPeaks> {
+  const { scan, builder } = await scanWavWaveformSource(witness, input, true, signal);
+  signal?.throwIfAborted();
+  if (!builder) return fail('WAV_INVALID');
+  return { identity: scan.identity, bytes: builder.finish() };
+}
+
+/** Verifies the complete original and reports its PCM layout without building peaks. */
+export async function inspectWavWaveformSource(
+  witness: WaveformWavWitness,
+  input: AsyncIterable<Uint8Array>,
+  signal?: AbortSignal,
+): Promise<VerifiedWaveformWavScan> {
+  const { scan } = await scanWavWaveformSource(witness, input, false, signal);
+  signal?.throwIfAborted();
+  return scan;
+}
+
+async function scanWavWaveformSource(
+  witness: WaveformWavWitness,
+  input: AsyncIterable<Uint8Array>,
+  buildPeaks: boolean,
+  signal?: AbortSignal,
+) {
   const { sha256, sourceBytes, durationUs } = witness;
   if (
     typeof sha256 !== 'string' ||
@@ -236,8 +265,9 @@ export async function extractWavWaveformPeaks(
     if (viewOf(head).getUint32(4, true) + 8 !== sourceBytes) fail('WAV_SOURCE_CHANGED');
     let remaining = sourceBytes - 12;
     let chunkCount = 0;
+    let formatBytes: Uint8Array | undefined;
     let format: WavFormat | undefined;
-    let identity: WaveformPeakIdentity | undefined;
+    let scan: VerifiedWaveformWavScan | undefined;
     let builder: WaveformPeakPyramidBuilder | undefined;
     while (remaining > 0) {
       if (++chunkCount > MAX_RIFF_CHUNKS) fail('WAV_LIMIT');
@@ -251,13 +281,14 @@ export async function extractWavWaveformPeaks(
       if (type === 'fmt ') {
         if (format !== undefined) fail('WAV_INVALID');
         if (length > 40) fail('WAV_UNSUPPORTED');
-        format = parseFormat(await reader.read(length));
+        formatBytes = await reader.read(length);
+        format = parseFormat(formatBytes);
         if (length % 2 !== 0) await reader.consume(1);
       } else if (type === 'data') {
-        if (!format || builder || length === 0 || length % format.blockAlign !== 0)
+        if (!format || !formatBytes || scan || length === 0 || length % format.blockAlign !== 0)
           fail('WAV_INVALID');
         const sampleCount = length / format.blockAlign;
-        identity = {
+        const identity: WaveformPeakIdentity = {
           sha256,
           sourceBytes,
           streamIndex: 0,
@@ -267,15 +298,23 @@ export async function extractWavWaveformPeaks(
           sampleCount,
           durationUs: durationUs ?? Math.ceil((sampleCount * 1_000_000) / format.sampleRate),
         };
-        builder = await decodeData(reader, length, format, identity, signal);
+        scan = {
+          identity,
+          dataOffset: sourceBytes - remaining - padded,
+          dataLength: length,
+          format: formatBytes,
+        };
+        if (buildPeaks) builder = await decodeData(reader, format, identity, signal);
+        else await reader.consume(length);
+        if (length % 2 !== 0) await reader.consume(1);
       } else {
         await reader.consume(padded);
       }
     }
-    if (!builder || !identity) fail('WAV_INVALID');
+    if (!scan) fail('WAV_INVALID');
     await reader.verify(sha256);
     signal?.throwIfAborted();
-    return { identity, bytes: builder.finish() };
+    return { scan, builder };
   } finally {
     await iterator.return?.();
   }

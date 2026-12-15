@@ -3,6 +3,35 @@ import { sampleTimeRemap, type TimeRemapV2 } from '@joy-media/project-schema';
 
 export const MAX_TIMELINE_WAVEFORM_BARS = 512;
 
+/** Source windows in playback order. Holds and jumps request no intervening PCM. */
+export function fineWaveformIntervals(remap: TimeRemapV2, startUs: number, endUs: number) {
+  if (
+    !Number.isSafeInteger(startUs) ||
+    !Number.isSafeInteger(endUs) ||
+    startUs < 0 ||
+    endUs <= startUs
+  )
+    throw new RangeError('Invalid waveform interval');
+  const windows: { startUs: number; endUs: number; reverse: boolean }[] = [];
+  for (let i = 1; i < remap.keyframes.length; i++) {
+    const left = remap.keyframes[i - 1]!,
+      right = remap.keyframes[i]!;
+    if (left.interpolation !== 'linear' || left.sourceTimeUs === right.sourceTimeUs) continue;
+    // The incoming segment owns its right knot, including after a legacy hold.
+    const first = Math.max(startUs, i === 1 ? 0 : left.timeUs + 1),
+      last = Math.min(endUs - 1, right.timeUs);
+    if (first > last) continue;
+    const a = sampleTimeRemap(remap, first),
+      b = sampleTimeRemap(remap, last);
+    windows.push({
+      startUs: Math.min(a, b),
+      endUs: Math.max(a, b) + 1,
+      reverse: left.sourceTimeUs > right.sourceTimeUs,
+    });
+  }
+  return windows;
+}
+
 /**
  * Source-peak preview in output order. Cached bins summarize entire source intervals.
  * Use bins wholly inside one continuous source sweep, so a bin straddling a skipped

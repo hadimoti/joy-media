@@ -128,12 +128,21 @@ export type {
 } from './waveform-peak-file.js';
 export {
   extractWavWaveformPeaks,
+  inspectWavWaveformSource,
   WaveformWavError,
   MAX_WAVEFORM_WAV_CHUNK_BYTES,
 } from './waveform-wav.js';
+export { readVerifiedWavWindow } from './waveform-wav-window.js';
 export type {
   ExtractedWaveformPeaks,
+  VerifiedWaveformWavScan,
   WaveformWavErrorCode,
   WaveformWavWitness,
   WaveformWavWorkerReply,
 } from './waveform-wav.js';
+export type {
+  WaveformPeakCancelResult,
+  WaveformPeakFailure,
+  WaveformPeakResult,
+  WaveformPeakSourceRequest,
+} from './waveform-peak-request.js';

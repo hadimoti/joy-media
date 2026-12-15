@@ -7,6 +7,7 @@ export interface VerifiedWaveformSource {
   readonly path: string;
   readonly identity: WaveformPeakIdentity;
   readonly isCurrent: () => boolean;
+  readonly revalidate?: () => Promise<boolean>;
 }
 
 export async function readDesktopWaveformPeaks(
@@ -17,17 +18,22 @@ export async function readDesktopWaveformPeaks(
   const identity = { ...source.identity };
   const path = source.path;
   const current = () => !signal.aborted && source.isCurrent();
-  const bytes = await cache.get(identity, current, async () => {
-    const { sha256, sourceBytes, durationUs } = identity;
-    const result = await extractDesktopWavWaveformPeaks(
-      path,
-      { sha256, sourceBytes, durationUs },
-      signal,
-    );
-    // Cache validation checks every packed identity field, including channel
-    // count, stream, decoder generation and exact PCM frame count.
-    return result.bytes;
-  });
+  const bytes = await cache.get(
+    identity,
+    current,
+    async () => {
+      const { sha256, sourceBytes, durationUs } = identity;
+      const result = await extractDesktopWavWaveformPeaks(
+        path,
+        { sha256, sourceBytes, durationUs },
+        signal,
+      );
+      // Cache validation checks every packed identity field, including channel
+      // count, stream, decoder generation and exact PCM frame count.
+      return result.bytes;
+    },
+    source.revalidate,
+  );
   signal.throwIfAborted();
   if (!source.isCurrent()) throw new DOMException('Waveform owner changed', 'AbortError');
   return { identity, bytes };

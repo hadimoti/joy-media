@@ -9,6 +9,7 @@ import {
   type JoyCodeStreamEvent,
   type JoyCodeStreamIdentity,
 } from '@joy-media/joy-agent-engine';
+import type { WaveformPeakResult, WaveformPeakSourceRequest } from '@joy-media/audio-core';
 import type {
   ProfileSettingsBridgeRequest,
   ProfileSettingsSnapshot,
@@ -85,6 +86,61 @@ declare global {
   interface Window {
     /** Present only inside the Electron desktop shell; undefined in the browser. */
     joyDesktop?: DesktopJoyBridge;
+  }
+}
+
+/** Fetches checked waveform bytes from an existing Desktop source owner. */
+export async function requestDesktopWaveformPeaks(
+  source: WaveformPeakSourceRequest,
+  signal?: AbortSignal,
+): Promise<WaveformPeakResult> {
+  const bridge = typeof window === 'undefined' ? undefined : window.joyDesktop;
+  const channel = 'desktop.media.get-waveform-peaks';
+  const cancelChannel = 'desktop.media.get-waveform-peaks.cancel';
+  if (signal?.aborted) return { kind: 'cancelled' };
+  if (!bridge?.channels.includes(channel) || !bridge.channels.includes(cancelChannel))
+    return { kind: 'unsupported' };
+  const requestId = `waveform-${crypto.randomUUID()}`;
+  let stop: (() => void) | undefined;
+  const cancelled = new Promise<WaveformPeakResult>((resolve) => {
+    stop = () => resolve({ kind: 'cancelled' });
+  });
+  const cancel = (): void => {
+    stop?.();
+    void bridge.invoke(cancelChannel, { version: 1, requestId }).catch(() => undefined);
+  };
+  signal?.addEventListener('abort', cancel, { once: true });
+  try {
+    const data = await Promise.race([
+      bridge.invoke(channel, { version: 1, requestId, source }),
+      cancelled,
+    ]);
+    if (signal?.aborted) return { kind: 'cancelled' };
+    if (!data || typeof data !== 'object' || !('kind' in data)) return { kind: 'unavailable' };
+    switch (data.kind) {
+      case 'ready':
+        return 'identity' in data &&
+          data.identity !== null &&
+          typeof data.identity === 'object' &&
+          'bytes' in data &&
+          data.bytes instanceof Uint8Array
+          ? (data as WaveformPeakResult)
+          : { kind: 'unavailable' };
+      case 'invalid':
+      case 'cancelled':
+      case 'stale':
+      case 'missing':
+      case 'unsupported':
+      case 'unavailable':
+      case 'busy':
+        return { kind: data.kind };
+      default:
+        return { kind: 'unavailable' };
+    }
+  } catch {
+    return { kind: signal?.aborted ? 'cancelled' : 'unavailable' };
+  } finally {
+    signal?.removeEventListener('abort', cancel);
   }
 }
 
@@ -239,7 +295,11 @@ export async function listDesktopProviderProfiles(): Promise<readonly DesktopPro
 }
 
 export type DesktopVerifiedAgentCapability = 'tool-loop' | 'plan-only';
-type DesktopWorkhorseIdentity = { readonly profileId: string; readonly modelId: string; readonly baseUrl: string };
+type DesktopWorkhorseIdentity = {
+  readonly profileId: string;
+  readonly modelId: string;
+  readonly baseUrl: string;
+};
 
 export async function desktopWorkhorseCapability(request: DesktopWorkhorseIdentity): Promise<
   | {

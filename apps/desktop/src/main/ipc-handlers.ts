@@ -15,6 +15,8 @@ import {
   isJoyCodeSessionChannel,
   PAIRED_TITLE_CHANNEL,
   SAVED_FOLDER_ORIGINAL_CHANNEL,
+  WAVEFORM_PEAK_READ_CHANNEL,
+  WAVEFORM_PEAK_CANCEL_CHANNEL,
 } from '../ipc.js';
 import type { IpcChannel, IpcRequest } from '../ipc.js';
 import type { DerivativeKind, OpaqueFileRef } from '../file-boundary.js';
@@ -52,6 +54,7 @@ import {
 } from '../store/agent-slots.js';
 import { resolveSlotRequest } from './agent-slot-request.js';
 import { AgentRequestRegistry } from './agent-requests.js';
+import type { createWaveformPeakIpc, WaveformPeakPage } from './waveform-peak-ipc.js';
 import { isRecord } from './providers/request-body.js';
 import { OAuthFlowError } from './oauth/errors.js';
 import { decodeTokenRecord, type ChatGptTokenRecord } from './oauth/chatgpt.js';
@@ -162,6 +165,7 @@ export interface IpcHandlerDeps {
   readonly localDatabase: LocalDatabase;
   readonly folderWorker?: Pick<ProjectFolderWorkerClient, 'request'>;
   readonly assetLibraryWitnesses?: AssetLibraryCatalogWitnesses;
+  readonly waveformPeaks?: ReturnType<typeof createWaveformPeakIpc>;
   readonly probeMedia: ProbeMedia;
   readonly secretStore: SecretStore;
   /** Every provider call goes through the broker (providers/provider-broker.ts). */
@@ -207,6 +211,7 @@ interface IpcHandlerContext {
   readonly signal?: AbortSignal;
   readonly onProfileSaved?: () => void;
   readonly agentPage?: object;
+  readonly waveformPage?: WaveformPeakPage;
   readonly agentStream?: {
     readonly page: object;
     readonly publish: (event: JoyCodeStreamEvent) => void;
@@ -314,6 +319,16 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
   };
 
   const handlers: Record<IpcChannel, IpcHandler> = {
+    [WAVEFORM_PEAK_READ_CHANNEL]: async (payload, context) => ({
+      ok: true,
+      data: (await deps.waveformPeaks?.read(payload, context?.waveformPage)) ?? {
+        kind: 'unavailable',
+      },
+    }),
+    [WAVEFORM_PEAK_CANCEL_CHANNEL]: (payload, context) => ({
+      ok: true,
+      data: deps.waveformPeaks?.cancel(payload, context?.waveformPage) ?? { kind: 'unknown' },
+    }),
     ...mediaChannelTable(deps.mediaChannel),
     [PAIRED_TITLE_CHANNEL]: () => ({
       ok: false,
@@ -733,7 +748,9 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
           // then expose only the access expiration to the renderer.
           let xaiAuthorizationExpiresAt: number | undefined;
           const chatGptOAuth =
-            bound && (state?.state ?? 'active') === 'active' && await hasBoundChatGptOAuth(deps, profile);
+            bound &&
+            (state?.state ?? 'active') === 'active' &&
+            (await hasBoundChatGptOAuth(deps, profile));
           if (profile.provider === 'xai' && bound && (state?.state ?? 'active') === 'active') {
             try {
               const stored = await deps.secretStore.get(profile.secretHandleId);
@@ -2234,7 +2251,7 @@ async function workhorseCapability(
   if (currentBinding === undefined) return { ok: true, data: null };
   const readAuthentication = async () => {
     const profile = store.getProviderProfile(profileId);
-    return profile !== undefined && await hasBoundChatGptOAuth(deps, profile)
+    return profile !== undefined && (await hasBoundChatGptOAuth(deps, profile))
       ? { authentication: 'chatgpt-oauth' as const }
       : {};
   };

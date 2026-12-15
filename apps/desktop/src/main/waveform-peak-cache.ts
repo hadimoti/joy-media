@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { lstat, mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises';
+import { renameSync } from 'node:fs';
+import { lstat, mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { validateWaveformPeakFile, type WaveformPeakIdentity } from '@joy-media/audio-core';
 
@@ -32,6 +33,7 @@ export class WaveformPeakCache {
   readonly #memory = new Map<string, Uint8Array>();
   #used = 0;
   #writes = Promise.resolve();
+  #startup?: Promise<void>;
   constructor(
     private readonly directory: string,
     private readonly memoryBytes: number,
@@ -48,10 +50,14 @@ export class WaveformPeakCache {
     identity: WaveformPeakIdentity,
     isCurrent: () => boolean,
     build: () => Promise<Uint8Array>,
+    revalidate?: () => Promise<boolean>,
   ): Promise<Uint8Array> {
     check(isCurrent);
     const expected = { ...identity };
     const key = waveformPeakKey(expected);
+    this.#startup ??= this.#trim();
+    await this.#startup;
+    check(isCurrent);
     const hit = this.#memory.get(key);
     if (hit) {
       this.#memory.delete(key);
@@ -76,11 +82,13 @@ export class WaveformPeakCache {
     check(isCurrent);
     if (!bytes) {
       const built = await build();
+      if (revalidate && !(await revalidate()))
+        throw new DOMException('Waveform owner changed', 'AbortError');
       check(isCurrent);
       validateWaveformPeakFile(built, expected);
       const packed = new Uint8Array(built);
       if (packed.length <= this.diskBytes) {
-        const publish = this.#writes.then(() => this.#publish(path, packed, isCurrent));
+        const publish = this.#writes.then(() => this.#publish(path, packed, isCurrent, revalidate));
         this.#writes = publish.catch(() => {});
         await publish;
       }
@@ -99,31 +107,56 @@ export class WaveformPeakCache {
     return bytes.slice();
   }
 
-  async #publish(path: string, bytes: Uint8Array, current: () => boolean) {
+  async #trim(keep?: string) {
+    let names: string[];
+    try {
+      names = await readdir(this.directory);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+      throw error;
+    }
+    const entries = [];
+    let size = 0;
+    for (const name of names) {
+      const abandoned =
+        keep === undefined &&
+        /^[a-f0-9]{64}\.jwpk\.[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.tmp$/.test(name);
+      if (!abandoned && !/^[a-f0-9]{64}\.jwpk$/.test(name)) continue;
+      const file = join(this.directory, name);
+      const stat = await lstat(file);
+      if (!stat.isFile()) continue;
+      if (abandoned) {
+        await unlink(file);
+        continue;
+      }
+      if (file !== keep) entries.push({ file, size: stat.size, time: stat.mtimeMs });
+      size += stat.size;
+    }
+    for (const entry of entries.sort((a, b) => a.time - b.time)) {
+      if (size <= this.diskBytes) break;
+      await unlink(entry.file);
+      size -= entry.size;
+    }
+  }
+
+  async #publish(
+    path: string,
+    bytes: Uint8Array,
+    current: () => boolean,
+    revalidate?: () => Promise<boolean>,
+  ) {
     check(current);
     await mkdir(this.directory, { recursive: true });
     const tmp = path + '.' + randomUUID() + '.tmp';
     try {
       await writeFile(tmp, bytes, { flag: 'wx' });
-      const entries = [];
-      let size = bytes.length;
-      for (const name of await readdir(this.directory)) {
-        if (!/^[a-f0-9]{64}\.jwpk$/.test(name)) continue;
-        const file = join(this.directory, name);
-        if (file === path) continue;
-        const stat = await lstat(file);
-        if (!stat.isFile()) continue;
-        entries.push({ file, size: stat.size, time: stat.mtimeMs });
-        size += stat.size;
-      }
-      for (const entry of entries.sort((a, b) => a.time - b.time)) {
-        if (size <= this.diskBytes) break;
-        check(current);
-        await unlink(entry.file);
-        size -= entry.size;
-      }
+      if (revalidate && !(await revalidate()))
+        throw new DOMException('Waveform owner changed', 'AbortError');
+      // No event-loop turn between checking ownership and the atomic commit.
+      // Only a committed file can displace an existing entry.
       check(current);
-      await rename(tmp, path);
+      renameSync(tmp, path);
+      await this.#trim(path);
     } finally {
       await unlink(tmp).catch((error: NodeJS.ErrnoException) => {
         if (error.code !== 'ENOENT') throw error;

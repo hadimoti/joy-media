@@ -1,6 +1,8 @@
 import { assertAllowedEditorOrigin } from './origin-policy.js';
 export const PAIRED_TITLE_CHANNEL = 'desktop.media.project.folder.paired-title';
 export const SAVED_FOLDER_ORIGINAL_CHANNEL = 'desktop.media.project.folder.export-original';
+export const WAVEFORM_PEAK_READ_CHANNEL = 'desktop.media.get-waveform-peaks';
+export const WAVEFORM_PEAK_CANCEL_CHANNEL = 'desktop.media.get-waveform-peaks.cancel';
 export const AGENT_STREAM_EVENT_CHANNEL = 'joy-desktop-agent-stream-v1-event';
 export const IPC_CHANNELS = [
   'desktop.select-file',
@@ -96,6 +98,8 @@ export const IPC_CHANNELS = [
   'desktop.media.project.folder.preview',
   'desktop.media.project.folder.prores-preview',
   SAVED_FOLDER_ORIGINAL_CHANNEL,
+  WAVEFORM_PEAK_READ_CHANNEL,
+  WAVEFORM_PEAK_CANCEL_CHANNEL,
   'desktop.media.project.folder.preview.release',
   'desktop.media.project.folder.proxy',
   'desktop.media.project.folder.restore-original',
