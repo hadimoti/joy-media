@@ -27,13 +27,24 @@ export class PlaybackOperationGate<Owner = undefined> {
   private playIntent = false;
   private preparedMedia: { readonly epoch: number; readonly owner: Owner } | undefined;
   private readyEpoch: number | undefined;
+  private controller: AbortController | undefined;
 
   begin(play: boolean): number {
+    const previous = this.controller;
+    this.controller = undefined;
+    const epoch = ++this.epoch;
     this.playIntent = play;
     this.preparedMedia = undefined;
     this.readyEpoch = undefined;
-    this.epoch += 1;
-    return this.epoch;
+    previous?.abort();
+    return epoch;
+  }
+
+  /** Lazily bind cancellable work to an exact transport operation. */
+  signalFor(epoch: number): AbortSignal {
+    if (!this.isCurrent(epoch)) return AbortSignal.abort();
+    this.controller ??= new AbortController();
+    return this.controller.signal;
   }
 
   isCurrent(epoch: number): boolean {

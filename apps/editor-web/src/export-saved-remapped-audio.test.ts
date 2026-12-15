@@ -95,12 +95,17 @@ it('rejects a real EOF shortage and an explicitly reported decoded gap', async (
     },
   };
   await expect(prepareSavedRemappedAudio({ ...input, clip: beyond })).rejects.toThrow(/coverage/i);
-  vi.spyOn(decoder, 'decodeStrictExportAudioWindow').mockResolvedValue({
-    status: 'incomplete',
+  vi.spyOn(decoder, 'openStrictExportAudioWindowSession').mockResolvedValue({
+    status: 'ready',
     sampleRate: rate,
-    firstSample: 0,
-    channels: [new Float32Array(1)],
-    missing: [{ startSample: 0, endSample: 1, reason: 'gap' }],
+    dispose: vi.fn(),
+    read: async () => ({
+      status: 'incomplete',
+      sampleRate: rate,
+      firstSample: 0,
+      channels: [new Float32Array(1)],
+      missing: [{ startSample: 0, endSample: 1, reason: 'gap' }],
+    }),
   });
   await expect(prepareSavedRemappedAudio(input)).rejects.toThrow(/coverage/i);
 });
@@ -139,12 +144,19 @@ it('observes cancellation after decoding while rendering cooperatively', async (
   );
   const controller = new AbortController();
   const input = options();
-  const originalDecode = decoder.decodeStrictExportAudioWindow;
-  const decode = vi.spyOn(decoder, 'decodeStrictExportAudioWindow');
+  const originalDecode = decoder.openStrictExportAudioWindowSession;
+  const decode = vi.spyOn(decoder, 'openStrictExportAudioWindowSession');
   decode.mockImplementation(async (args) => {
     const result = await originalDecode(args);
-    setTimeout(() => controller.abort(), 0);
-    return result;
+    if (result.status !== 'ready') return result;
+    return {
+      ...result,
+      read: async (window) => {
+        const decoded = await result.read(window);
+        queueMicrotask(() => controller.abort());
+        return decoded;
+      },
+    };
   });
   await expect(
     prepareSavedRemappedAudio({ ...input, signal: controller.signal }),
@@ -157,7 +169,7 @@ it('returns standard silence only for authored video whose verified original has
     'fetch',
     vi.fn(async () => new Response(wav())),
   );
-  vi.spyOn(decoder, 'decodeStrictExportAudioWindow').mockResolvedValue({ status: 'no-audio' });
+  vi.spyOn(decoder, 'openStrictExportAudioWindowSession').mockResolvedValue({ status: 'no-audio' });
   const { createSpeedCurvePlacement, resolveSpeedCurveEdit } =
     await import('@joy-media/project-schema');
   const placement = createSpeedCurvePlacement(
@@ -209,8 +221,46 @@ it('returns standard silence only for authored video whose verified original has
   await expect(prepareSavedRemappedAudio({ ...stale, clip: authored })).rejects.toThrow(
     /stale after probe/i,
   );
-  vi.mocked(decoder.decodeStrictExportAudioWindow).mockRejectedValueOnce(new Error('demux failed'));
+  vi.mocked(decoder.openStrictExportAudioWindowSession).mockRejectedValueOnce(
+    new Error('demux failed'),
+  );
   await expect(prepareSavedRemappedAudio({ ...options(), clip: authored })).rejects.toThrow(
     /demux failed/i,
   );
+});
+
+it('validates muted and empty ranges without requesting or decoding bytes', async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  const input = options();
+  const muted = await prepareSavedRemappedAudio({ ...input, muted: true });
+  expect(muted[0]).toHaveLength(0);
+  const empty = await prepareSavedRemappedAudio({
+    ...input,
+    selection: { rootRange: { startUs: 1, endUs: 2 } },
+  });
+  expect(empty[0]).toHaveLength(0);
+  expect(input.assertCurrent).toHaveBeenCalledTimes(2);
+  await expect(
+    prepareSavedRemappedAudio({
+      ...input,
+      muted: true,
+      replacementAssetId: 'replacement',
+    }),
+  ).rejects.toThrow(/without replacement/);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('decodes an unaligned marked range at exactly the full-render phase', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => new Response(wav())),
+  );
+  const input = { ...options(), clip: { ...clip, startUs: 43 } };
+  const full = await prepareSavedRemappedAudio(input);
+  const part = await prepareSavedRemappedAudio({
+    ...input,
+    selection: { rootRange: { startUs: 501, endUs: 250_126 } },
+  });
+  expect(part[0]).toEqual(full[0]!.slice(4, 2001));
 });

@@ -6,6 +6,8 @@ import { exportAudioSourceWindow, type ExportAudioClipTiming } from './export-au
  * back, which is the failure this module exists to prevent.
  */
 export const EXPORT_AUDIO_MAX_WINDOW_SECONDS = 3_600;
+/** The reusable strict decoder allocates at most eight MB of planar PCM per read. */
+export const STRICT_EXPORT_AUDIO_MAX_WINDOW_FRAMES = 1_000_000;
 
 /** Compressed bytes the Blob reader keeps in memory, as the video frame source does. */
 const SOURCE_CACHE_BYTES = 16 * 1024 * 1024;
@@ -19,29 +21,44 @@ export interface ExportAudioWindow {
   readonly firstSample: number;
 }
 
-export interface StrictExportAudioWindowOptions {
+interface AudioSampleInterval {
+  readonly startSample: number;
+  readonly endSample: number;
+}
+
+export interface StrictExportAudioWindowSessionOptions {
   readonly blob: Blob;
-  /** Compute the exact half-open interval after the source sample rate is known. */
-  readonly sourceWindow: (sampleRate: number) => {
-    readonly startSample: number;
-    readonly endSample: number;
-  };
   readonly label: string;
   readonly signal: AbortSignal;
 }
 
-export type StrictExportAudioWindowResult =
-  | { readonly status: 'no-audio' }
+export interface StrictExportAudioWindowOptions extends StrictExportAudioWindowSessionOptions {
+  /** Compute the exact half-open interval after the source sample rate is known. */
+  readonly sourceWindow: (sampleRate: number) => AudioSampleInterval;
+}
+
+type StrictAudioCoverage =
   | ({ readonly status: 'complete' } & ExportAudioWindow)
   | ({
       readonly status: 'incomplete';
-      readonly missing: readonly {
-        readonly startSample: number;
-        readonly endSample: number;
+      readonly missing: readonly (AudioSampleInterval & {
         /** EOF is the demuxed last packet end, not a claim about its decoded contents. */
         readonly reason: 'gap' | 'eof';
-      }[];
+      })[];
     } & ExportAudioWindow);
+
+export type StrictExportAudioWindowResult = { readonly status: 'no-audio' } | StrictAudioCoverage;
+
+export type StrictExportAudioWindowSession =
+  | { readonly status: 'no-audio' }
+  | {
+      readonly status: 'ready';
+      readonly sampleRate: number;
+      /** Read one half-open sample window. Consecutive calls may seek in either direction. */
+      read(range: AudioSampleInterval): Promise<StrictAudioCoverage>;
+      /** Cancel an active read and free the input. Safe to call more than once. */
+      dispose(): void;
+    };
 
 export interface DecodeExportAudioWindowOptions {
   readonly blob: Blob;
@@ -88,7 +105,11 @@ export async function decodeExportAudioWindow(
         sample.close();
       }
     }
-    return { channels, sampleRate: track.sampleRate, firstSample: range.startSample };
+    return {
+      channels,
+      sampleRate: track.sampleRate,
+      firstSample: range.startSample,
+    };
   } finally {
     input.dispose();
   }
@@ -96,87 +117,181 @@ export async function decodeExportAudioWindow(
 
 /** Strictly reports decoded coverage; zero-valued PCM still counts as decoded audio. */
 export async function decodeStrictExportAudioWindow({
-  blob,
   sourceWindow,
-  label,
-  signal,
+  ...options
 }: StrictExportAudioWindowOptions): Promise<StrictExportAudioWindowResult> {
+  const session = await openStrictAudioSession(options, Infinity);
+  if (session.status === 'no-audio') return session;
+  try {
+    return await session.read(sourceWindow(session.sampleRate));
+  } finally {
+    session.dispose();
+  }
+}
+
+/** Open the source once for a sequence of bounded reads, including reverse traversal. */
+export function openStrictExportAudioWindowSession(
+  options: StrictExportAudioWindowSessionOptions,
+): Promise<StrictExportAudioWindowSession> {
+  return openStrictAudioSession(options, STRICT_EXPORT_AUDIO_MAX_WINDOW_FRAMES);
+}
+
+async function openStrictAudioSession(
+  { blob, label, signal }: StrictExportAudioWindowSessionOptions,
+  maxFrames: number,
+): Promise<StrictExportAudioWindowSession> {
   throwIfAborted(signal);
   const input = new Input({
     formats: ALL_FORMATS,
     source: new BlobSource(blob, { maxCacheSize: SOURCE_CACHE_BYTES }),
   });
-  try {
-    const track = await input.getPrimaryAudioTrack();
-    throwIfAborted(signal);
-    if (track === null) return { status: 'no-audio' };
-    if (track.numberOfChannels < 1 || track.numberOfChannels > 2)
-      throw new Error('Export currently supports mono or stereo source audio');
-    const rate = track.sampleRate;
-    const range = sourceWindow(rate);
-    if (
-      !Number.isSafeInteger(rate) ||
-      rate <= 0 ||
-      !Number.isSafeInteger(range.startSample) ||
-      !Number.isSafeInteger(range.endSample) ||
-      range.startSample < 0 ||
-      range.endSample <= range.startSample
-    )
-      throw new Error('Invalid strict export audio window');
-    const frames = range.endSample - range.startSample;
-    if (frames / rate > EXPORT_AUDIO_MAX_WINDOW_SECONDS)
-      throw new Error(`Export audio window too long: ${Math.ceil(frames / rate)} s for ${label}`);
-    const duration = await track.computeDuration();
-    throwIfAborted(signal);
-    const eof = Math.floor(duration * rate);
-    if (!Number.isFinite(duration) || duration < 0 || !Number.isSafeInteger(eof))
-      throw new Error('Invalid export audio track end');
-    const channels = Array.from({ length: track.numberOfChannels }, () => new Float32Array(frames));
-    const covered: Array<{ start: number; end: number }> = [];
-    const sink = new AudioSampleSink(track);
-    for await (const sample of sink.samples(range.startSample / rate, range.endSample / rate)) {
-      try {
-        throwIfAborted(signal);
-        const start = Math.round(sample.timestamp * rate);
-        const end = start + sample.numberOfFrames;
-        if (
-          !Number.isSafeInteger(start) ||
-          !Number.isSafeInteger(end) ||
-          !Number.isSafeInteger(sample.numberOfFrames) ||
-          sample.numberOfFrames < 0 ||
-          sample.sampleRate !== rate
-        )
-          throw new Error('Invalid decoded export audio sample');
-        copySampleIntoWindow(sample, channels, range.startSample, rate);
-        const from = Math.max(start, range.startSample);
-        const to = Math.min(end, range.endSample);
-        if (from < to) covered.push({ start: from, end: to });
-      } finally {
-        sample.close();
-      }
-    }
-    throwIfAborted(signal);
-    covered.sort((a, b) => a.start - b.start || a.end - b.end);
-    const missing: Array<{ startSample: number; endSample: number; reason: 'gap' | 'eof' }> = [];
-    const addMissing = (start: number, end: number): void => {
-      if (start < Math.min(end, eof))
-        missing.push({ startSample: start, endSample: Math.min(end, eof), reason: 'gap' });
-      if (Math.max(start, eof) < end)
-        missing.push({ startSample: Math.max(start, eof), endSample: end, reason: 'eof' });
-    };
-    let cursor = range.startSample;
-    for (const span of covered) {
-      if (span.start > cursor) addMissing(cursor, span.start);
-      cursor = Math.max(cursor, span.end);
-    }
-    if (cursor < range.endSample) addMissing(cursor, range.endSample);
-    const window = { channels, sampleRate: rate, firstSample: range.startSample };
-    return missing.length === 0
-      ? { status: 'complete', ...window }
-      : { status: 'incomplete', ...window, missing };
-  } finally {
+  let disposed = false;
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    signal.removeEventListener('abort', dispose);
     input.dispose();
   }
+  function assertOpen() {
+    throwIfAborted(signal);
+    if (disposed) throw new Error('Export audio window session is closed');
+  }
+  signal.addEventListener('abort', dispose, { once: true });
+  try {
+    const track = await input.getPrimaryAudioTrack();
+    assertOpen();
+    if (track === null) {
+      dispose();
+      return { status: 'no-audio' };
+    }
+    const { numberOfChannels: channelCount, sampleRate: rate } = track;
+    if (channelCount !== 1 && channelCount !== 2)
+      throw new Error('Export currently supports mono or stereo source audio');
+    if (!Number.isSafeInteger(rate) || rate <= 0)
+      throw new Error('Invalid strict export audio window');
+    const sink = new AudioSampleSink(track);
+    let knownEnd: number | undefined;
+    let reading = false;
+    return {
+      status: 'ready',
+      sampleRate: rate,
+      async read({ startSample, endSample }) {
+        assertOpen();
+        if (reading) throw new Error('Export audio window reads must be sequential');
+        if (
+          !Number.isSafeInteger(startSample) ||
+          !Number.isSafeInteger(endSample) ||
+          startSample < 0 ||
+          endSample <= startSample
+        )
+          throw new Error('Invalid strict export audio window');
+        const frames = endSample - startSample;
+        const seconds = frames / rate;
+        if (seconds > EXPORT_AUDIO_MAX_WINDOW_SECONDS)
+          throw new Error(`Export audio window too long: ${Math.ceil(seconds)} s for ${label}`);
+        if (frames > maxFrames)
+          throw new RangeError(`Export audio window exceeds ${maxFrames} frames for ${label}`);
+        reading = true;
+        try {
+          if (knownEnd === undefined) {
+            const duration = await track.computeDuration();
+            assertOpen();
+            const end = Math.floor(duration * rate);
+            if (!Number.isFinite(duration) || duration < 0 || !Number.isSafeInteger(end))
+              throw new Error('Invalid export audio track end');
+            knownEnd = end;
+          }
+          return await readStrictWindow(
+            sink,
+            rate,
+            channelCount,
+            knownEnd,
+            { startSample, endSample },
+            assertOpen,
+          );
+        } catch (error) {
+          assertOpen();
+          throw error;
+        } finally {
+          reading = false;
+        }
+      },
+      dispose,
+    };
+  } catch (error) {
+    dispose();
+    throwIfAborted(signal);
+    throw error;
+  }
+}
+
+async function readStrictWindow(
+  sink: AudioSampleSink,
+  rate: number,
+  channelCount: number,
+  eof: number,
+  { startSample, endSample }: AudioSampleInterval,
+  assertOpen: () => void,
+): Promise<StrictAudioCoverage> {
+  const frames = endSample - startSample;
+  const channels = Array.from({ length: channelCount }, () => new Float32Array(frames));
+  const covered: Array<{ start: number; end: number }> = [];
+  for await (const sample of sink.samples(startSample / rate, endSample / rate)) {
+    try {
+      assertOpen();
+      const start = Math.round(sample.timestamp * rate);
+      const end = start + sample.numberOfFrames;
+      if (
+        !Number.isSafeInteger(start) ||
+        !Number.isSafeInteger(end) ||
+        !Number.isSafeInteger(sample.numberOfFrames) ||
+        sample.numberOfFrames < 0 ||
+        sample.sampleRate !== rate
+      )
+        throw new Error('Invalid decoded export audio sample');
+      copySampleIntoWindow(sample, channels, startSample, rate);
+      const from = Math.max(start, startSample);
+      const to = Math.min(end, endSample);
+      if (from < to) {
+        const last = covered.at(-1);
+        if (last && last.start <= from && from <= last.end) last.end = Math.max(last.end, to);
+        else covered.push({ start: from, end: to });
+      }
+    } finally {
+      sample.close();
+    }
+  }
+  assertOpen();
+  covered.sort((a, b) => a.start - b.start || a.end - b.end);
+  const missing: Array<{
+    startSample: number;
+    endSample: number;
+    reason: 'gap' | 'eof';
+  }> = [];
+  const addMissing = (start: number, end: number): void => {
+    if (start < Math.min(end, eof))
+      missing.push({
+        startSample: start,
+        endSample: Math.min(end, eof),
+        reason: 'gap',
+      });
+    if (Math.max(start, eof) < end)
+      missing.push({
+        startSample: Math.max(start, eof),
+        endSample: end,
+        reason: 'eof',
+      });
+  };
+  let cursor = startSample;
+  for (const span of covered) {
+    if (span.start > cursor) addMissing(cursor, span.start);
+    cursor = Math.max(cursor, span.end);
+  }
+  if (cursor < endSample) addMissing(cursor, endSample);
+  const window = { channels, sampleRate: rate, firstSample: startSample };
+  return missing.length === 0
+    ? { status: 'complete', ...window }
+    : { status: 'incomplete', ...window, missing };
 }
 
 /** Copies the frames of one decoded sample that fall inside the window. */

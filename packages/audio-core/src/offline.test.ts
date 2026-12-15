@@ -125,14 +125,30 @@ describe('offline audio renderer', () => {
         ).toThrow(/placement/i);
         expect(() =>
           renderOfflineAudio(
-            [{ ...clip, rootFrame: { firstFrame: Number.MAX_SAFE_INTEGER + 1, sampleRate: 4 } }],
+            [
+              {
+                ...clip,
+                rootFrame: {
+                  firstFrame: Number.MAX_SAFE_INTEGER + 1,
+                  sampleRate: 4,
+                },
+              },
+            ],
             [],
             config,
           ),
         ).toThrow(/placement/i);
         expect(() =>
           renderOfflineAudio(
-            [{ ...clip, rootFrame: { firstFrame: Number.MAX_SAFE_INTEGER, sampleRate: 4 } }],
+            [
+              {
+                ...clip,
+                rootFrame: {
+                  firstFrame: Number.MAX_SAFE_INTEGER,
+                  sampleRate: 4,
+                },
+              },
+            ],
             [],
             config,
           ),
@@ -164,6 +180,143 @@ describe('offline audio renderer', () => {
         endUs: 625_000,
       });
       expect([...result.samples]).toEqual([0, 0.5, 0]);
+    });
+  });
+
+  describe('absolute output intervals', () => {
+    it.each([1, 2] as const)(
+      'places ordinary and prepared PCM on the same grid in %i-channel output',
+      (channels) => {
+        const ordinary = new Float32Array([0.125, 0.25, 0.375]);
+        const root = new Float32Array([0.0625, 0.125, 0.25, 0.5]);
+        const clips: AudioClipRenderSpec[] = [
+          {
+            clipId: 'ordinary',
+            samples: ordinary,
+            channelData: [ordinary, ordinary],
+            startUs: 375_000,
+            config: defaultClipConfig,
+            effects: [],
+          },
+          {
+            clipId: 'root',
+            samples: root,
+            channelData: [root, root],
+            startUs: 999_999,
+            rootFrame: { firstFrame: 1, sampleRate: 4 },
+            config: defaultClipConfig,
+            effects: [],
+          },
+        ];
+        const config: OfflineRenderConfig = {
+          sampleRate: 4,
+          channels,
+          startUs: 125_000,
+          endUs: 1_000_001,
+          outputInterval: 'absolute-frame',
+        };
+        expect([...renderOfflineAudio(clips, [], config).samples]).toEqual([
+          0.0625, 0.25, 0.5, 0.875,
+        ]);
+        // An aligned out-point is excluded even when there is PCM at that instant.
+        expect([...renderOfflineAudio(clips, [], { ...config, endUs: 1_000_000 }).samples]).toEqual(
+          [0.0625, 0.25, 0.5],
+        );
+
+        const bus: AudioBus = {
+          id: 'track-bus',
+          name: 'Track',
+          inputs: ['ordinary', 'root'],
+          track: { compositionId: 'root', trackId: 'track' },
+          gain: 1,
+          pan: 0,
+          mute: false,
+          solo: false,
+        };
+        const clipTimes = new Set<number>();
+        const busTimes = new Set<number>();
+        const driven: OfflineRenderConfig = {
+          ...config,
+          automation: {
+            blockSize: 2,
+            clipAt: (_id, timeUs, fallback) => {
+              clipTimes.add(timeUs);
+              return {
+                ...fallback,
+                gain: timeUs === 0 || timeUs === 1_000_000 ? 0.25 : 0.5,
+              };
+            },
+            busAt: (_id, timeUs, fallback) => {
+              busTimes.add(timeUs);
+              return { ...fallback, gain: timeUs === 500_000 ? 0.25 : 0.75 };
+            },
+          },
+        };
+        const full = renderOfflineAudio(clips, [bus], driven);
+        expect([...clipTimes]).toEqual([500_000, 1_000_000, 1_500_000, 0]);
+        expect([...busTimes]).toEqual([0, 500_000, 1_000_000, 1_500_000]);
+        const split = 520_000;
+        const before = renderOfflineAudio(clips, [bus], {
+          ...driven,
+          endUs: split,
+        });
+        const after = renderOfflineAudio(clips, [bus], {
+          ...driven,
+          startUs: split,
+        });
+        expect(before.samples.length).toBe(2);
+        expect(after.samples.length).toBe(2);
+        for (let channel = 0; channel < channels; channel++)
+          expect([...before.channelData[channel]!, ...after.channelData[channel]!]).toEqual([
+            ...full.channelData[channel]!,
+          ]);
+
+        clipTimes.clear();
+        busTimes.clear();
+        const empty = renderOfflineAudio(clips, [bus], {
+          ...driven,
+          startUs: 520_000,
+          endUs: 530_000,
+        });
+        expect(empty.durationUs).toBe(10_000);
+        expect(empty.channelData.map((data) => data.length)).toEqual(Array(channels).fill(0));
+        expect(empty.samples.length).toBe(0);
+        expect(clipTimes.size).toBe(0);
+        expect(busTimes.size).toBe(0);
+      },
+    );
+
+    it('uses the absolute fractional sample timestamp at 44.1 kHz', () => {
+      const rate = 44_100;
+      const parsedTimes: number[] = [];
+      const result = renderOfflineAudio(
+        [
+          {
+            clipId: 'future',
+            samples: new Float32Array([0.25]),
+            startUs: 24,
+            config: defaultClipConfig,
+            effects: [],
+          },
+        ],
+        [],
+        {
+          channels: 1,
+          sampleRate: rate,
+          startUs: 1,
+          endUs: 46,
+          outputInterval: 'absolute-frame',
+          automation: {
+            blockSize: 1,
+            clipAt: (_id, timeUs, fallback) => {
+              parsedTimes.push(timeUs);
+              return fallback;
+            },
+          },
+        },
+      );
+      expect([...result.samples]).toEqual([0, 0.25]);
+      expect(parsedTimes).toEqual([45, 68]);
     });
   });
 
@@ -255,10 +408,23 @@ describe('offline audio renderer', () => {
       const musicRight = new Float32Array([0.1875, -0.0625, 0.0625, -0.375, 0.0625, 0]);
       const clips: AudioClipRenderSpec[] = [
         { ...clip, samples: voiceLeft, channelData: [voiceLeft, voiceRight] },
-        { ...clip, clipId: 'music', samples: musicLeft, channelData: [musicLeft, musicRight] },
+        {
+          ...clip,
+          clipId: 'music',
+          samples: musicLeft,
+          channelData: [musicLeft, musicRight],
+        },
       ];
       const buses: AudioBus[] = [
-        { id: 'master', name: 'Master', gain: 1, pan: 0, mute: false, solo: false, inputs: [] },
+        {
+          id: 'master',
+          name: 'Master',
+          gain: 1,
+          pan: 0,
+          mute: false,
+          solo: false,
+          inputs: [],
+        },
         {
           id: 'music-bus',
           name: 'Music',
@@ -343,7 +509,15 @@ describe('offline audio renderer', () => {
     });
     it('combines bus and clip pan and respects explicit routing, solo and mute', () => {
       const buses: AudioBus[] = [
-        { id: 'master', name: 'Master', gain: 1, pan: 0, mute: false, solo: false, inputs: [] },
+        {
+          id: 'master',
+          name: 'Master',
+          gain: 1,
+          pan: 0,
+          mute: false,
+          solo: false,
+          inputs: [],
+        },
         {
           id: 'voice-bus',
           name: 'Voice',
@@ -354,7 +528,10 @@ describe('offline audio renderer', () => {
           inputs: ['voice'],
         },
       ];
-      const voice = { ...clip, config: { ...clip.config, pan: -0.5, solo: true } };
+      const voice = {
+        ...clip,
+        config: { ...clip.config, pan: -0.5, solo: true },
+      };
       const result = renderOfflineAudio([voice, { ...clip, clipId: 'music' }], buses, config);
       expect(result.channelData[0]![0]).toBeCloseTo(0.5);
       expect(result.channelData[1]![0]).toBeCloseTo(0);
@@ -369,7 +546,13 @@ describe('offline audio renderer', () => {
     });
     it('renders clip overlap when the export range starts inside the clip', () => {
       const result = renderOfflineAudio(
-        [{ ...clip, samples: new Float32Array([1, 2, 3, 4]), config: { ...clip.config, pan: -1 } }],
+        [
+          {
+            ...clip,
+            samples: new Float32Array([1, 2, 3, 4]),
+            config: { ...clip.config, pan: -1 },
+          },
+        ],
         [],
         { ...config, startUs: 2 },
       );
@@ -380,7 +563,10 @@ describe('offline audio renderer', () => {
         ...config,
         automation: {
           blockSize: 4,
-          clipAt: (_id, timeUs, fallback) => ({ ...fallback, pan: -1 + timeUs / 2 }),
+          clipAt: (_id, timeUs, fallback) => ({
+            ...fallback,
+            pan: -1 + timeUs / 2,
+          }),
         },
       });
       expect(result.channelData[0]![0]).toBeCloseTo(1);
@@ -459,7 +645,10 @@ describe('offline audio renderer', () => {
       expect(raw.channelData[1]![3]).toBeCloseTo(-1.5);
       expect(raw.clipping).toBe(true);
 
-      const result = renderOfflineAudio(clips, buses, { ...config, automation: { blockSize: 2 } });
+      const result = renderOfflineAudio(clips, buses, {
+        ...config,
+        automation: { blockSize: 2 },
+      });
       const [left, right] = result.channelData;
       const releaseAfterAttack = 1 - (2 / 3) * Math.exp(-0.5);
       expect(left![0]).toBeCloseTo(0.5);
@@ -478,7 +667,10 @@ describe('offline audio renderer', () => {
         expect(result.samples[i]).toBeCloseTo((left![i]! + right![i]!) / 2);
       }
       for (const blockSize of [1, 4, 10]) {
-        const other = renderOfflineAudio(clips, buses, { ...config, automation: { blockSize } });
+        const other = renderOfflineAudio(clips, buses, {
+          ...config,
+          automation: { blockSize },
+        });
         expect(other.channelData).toEqual(result.channelData);
       }
       expect(result.peakLevel).toBeCloseTo(20 * Math.log10(0.5 + 1e-10));
@@ -608,7 +800,12 @@ describe('offline audio renderer', () => {
       };
       const result = renderOfflineAudio(
         [source],
-        [{ ...master, masterLimiter: { enabled: true, ceiling: 0, releaseUs: 0 } }],
+        [
+          {
+            ...master,
+            masterLimiter: { enabled: true, ceiling: 0, releaseUs: 0 },
+          },
+        ],
         {
           ...config,
           channels: 1,
@@ -635,10 +832,19 @@ describe('offline audio renderer', () => {
         [
           {
             ...master,
-            masterLimiter: { enabled: true, ceiling: -120, releaseUs: Number.MAX_SAFE_INTEGER },
+            masterLimiter: {
+              enabled: true,
+              ceiling: -120,
+              releaseUs: Number.MAX_SAFE_INTEGER,
+            },
           },
         ],
-        { ...config, channels: 1, endUs: 200_000, automation: { blockSize: 1 } },
+        {
+          ...config,
+          channels: 1,
+          endUs: 200_000,
+          automation: { blockSize: 1 },
+        },
       );
       expect(result.samples[0]).toBeCloseTo(0.000001, 10);
       expect(result.samples[1]).toBeCloseTo(0.00000025, 10);
@@ -814,7 +1020,10 @@ describe('offline audio renderer', () => {
 
       const samples = generateSineWave(1000, 0.5, 1, sampleRate);
       const effects: AudioEffect[] = [
-        { kind: 'eq', bands: [{ frequency: 1000, gain: 3, q: 1, type: 'peaking' }] },
+        {
+          kind: 'eq',
+          bands: [{ frequency: 1000, gain: 3, q: 1, type: 'peaking' }],
+        },
         { kind: 'limiter', ceiling: -6, releaseUs: 50000 },
       ];
 
@@ -873,7 +1082,12 @@ describe('offline audio renderer', () => {
         busEffects: new Map([
           [
             'dialogue',
-            [{ kind: 'eq', bands: [{ frequency: 1000, gain: 6, q: 1, type: 'peaking' }] }],
+            [
+              {
+                kind: 'eq',
+                bands: [{ frequency: 1000, gain: 6, q: 1, type: 'peaking' }],
+              },
+            ],
           ],
         ]),
       });

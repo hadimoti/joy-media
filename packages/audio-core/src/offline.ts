@@ -15,6 +15,8 @@ export interface OfflineRenderConfig {
   readonly channels: 1 | 2;
   readonly startUs: number;
   readonly endUs: number;
+  /** Emit only sample frames in [startUs, endUs) on the absolute timeline grid. */
+  readonly outputInterval?: 'absolute-frame';
   /**
    * Optional time-varying mixer resolver. Hosts provide it from their
    * project/evaluator boundary; audio-core remains independent of that model.
@@ -38,18 +40,75 @@ export interface AudioClipRenderSpec {
   readonly channelData?: readonly Float32Array[];
   readonly startUs: number;
   /** Prepared PCM indexed on the root timeline grid at this sample rate.
-   * Output index zero corresponds to the root frame containing config.startUs;
-   * an unaligned range retains its existing output length and phase (no resampling).
-   * Legacy clips continue to use their existing microsecond placement.
+   * By default the first output frame contains config.startUs. In absolute-frame
+   * mode it is the first frame at or after config.startUs. No resampling occurs.
    */
-  readonly rootFrame?: { readonly firstFrame: number; readonly sampleRate: number };
+  readonly rootFrame?: {
+    readonly firstFrame: number;
+    readonly sampleRate: number;
+  };
   readonly config: AudioClipConfig;
   readonly effects: readonly AudioEffect[];
 }
 
-function clipSampleOffset(clip: AudioClipRenderSpec, config: OfflineRenderConfig): number {
-  if (clip.rootFrame === undefined)
-    return Math.floor(((clip.startUs - config.startUs) * config.sampleRate) / 1_000_000);
+const US_PER_SECOND = 1_000_000n;
+
+function floorDiv(numerator: bigint, denominator: bigint): bigint {
+  return numerator >= 0n
+    ? numerator / denominator
+    : -((-numerator + denominator - 1n) / denominator);
+}
+
+function safeNumber(value: bigint, message: string): number {
+  const number = Number(value);
+  if (!Number.isSafeInteger(number)) throw new RangeError(message);
+  return number;
+}
+
+function absoluteFrameAtOrAfter(timeUs: number, sampleRate: bigint): bigint {
+  if (!Number.isSafeInteger(timeUs)) throw new RangeError('Invalid absolute audio time');
+  return -floorDiv(-BigInt(timeUs) * sampleRate, US_PER_SECOND);
+}
+
+function renderInterval(config: OfflineRenderConfig) {
+  const durationUs = config.endUs - config.startUs;
+  if (config.outputInterval !== 'absolute-frame') {
+    return {
+      durationUs,
+      length: Math.floor((durationUs * config.sampleRate) / 1_000_000),
+      firstFrame: undefined,
+      timeUs: (sample: number) =>
+        config.startUs + Math.floor((sample * 1_000_000) / config.sampleRate),
+    };
+  }
+  if (!Number.isSafeInteger(config.sampleRate) || config.sampleRate <= 0 || durationUs < 0)
+    throw new RangeError('Invalid absolute audio interval');
+  const rate = BigInt(config.sampleRate);
+  const firstFrame = absoluteFrameAtOrAfter(config.startUs, rate);
+  const endFrame = absoluteFrameAtOrAfter(config.endUs, rate);
+  return {
+    durationUs,
+    length: safeNumber(endFrame - firstFrame, 'Absolute audio interval exceeds safe frame range'),
+    firstFrame,
+    timeUs: (sample: number) =>
+      safeNumber(
+        floorDiv((firstFrame + BigInt(sample)) * US_PER_SECOND, rate),
+        'Absolute audio sample exceeds safe time range',
+      ),
+  };
+}
+
+function clipSampleOffset(
+  clip: AudioClipRenderSpec,
+  config: OfflineRenderConfig,
+  outputFirst: bigint | undefined,
+): number {
+  if (clip.rootFrame === undefined) {
+    if (outputFirst === undefined)
+      return Math.floor(((clip.startUs - config.startUs) * config.sampleRate) / 1_000_000);
+    const clipFirst = absoluteFrameAtOrAfter(clip.startUs, BigInt(config.sampleRate));
+    return safeNumber(clipFirst - outputFirst, 'Clip audio placement exceeds safe frame range');
+  }
 
   const { firstFrame, sampleRate } = clip.rootFrame;
   if (
@@ -70,14 +129,18 @@ function clipSampleOffset(clip: AudioClipRenderSpec, config: OfflineRenderConfig
   )
     throw new RangeError('Root frame audio channels must be aligned');
 
-  const product = BigInt(config.startUs) * BigInt(sampleRate);
-  const divisor = 1_000_000n;
-  // BigInt division truncates toward zero; the timeline frame grid uses floor.
-  const origin = product >= 0n ? product / divisor : -((-product + divisor - 1n) / divisor);
-  const offset = BigInt(firstFrame) - origin;
-  if (offset < BigInt(Number.MIN_SAFE_INTEGER) || offset > BigInt(Number.MAX_SAFE_INTEGER))
-    throw new RangeError('Root frame audio placement exceeds safe frame range');
-  return Number(offset);
+  const origin =
+    outputFirst ?? floorDiv(BigInt(config.startUs) * BigInt(sampleRate), US_PER_SECOND);
+  return safeNumber(
+    BigInt(firstFrame) - origin,
+    'Root frame audio placement exceeds safe frame range',
+  );
+}
+
+function automationBlockPhase(firstFrame: bigint | undefined, blockSize: number): number {
+  if (firstFrame === undefined) return 0;
+  const size = BigInt(blockSize);
+  return Number(((firstFrame % size) + size) % size);
 }
 
 export interface OfflineRenderResult {
@@ -219,8 +282,7 @@ export function renderOfflineAudio(
   config: OfflineRenderConfig,
 ): OfflineRenderResult {
   if (config.channels === 2) return renderStereoAudio(clips, buses, config);
-  const durationUs = config.endUs - config.startUs;
-  const totalSamples = Math.floor((durationUs * config.sampleRate) / 1_000_000);
+  const { durationUs, length: totalSamples, firstFrame, timeUs } = renderInterval(config);
   const output = new Float32Array(totalSamples);
 
   const busBuffers = new Map<string, Float32Array>();
@@ -234,6 +296,7 @@ export function renderOfflineAudio(
   const blockSize = config.automation?.blockSize ?? 256;
   if (!Number.isSafeInteger(blockSize) || blockSize < 1)
     throw new RangeError('automation blockSize must be a positive safe integer');
+  const phase = automationBlockPhase(firstFrame, blockSize);
 
   for (const clip of clips) {
     if (config.automation?.clipAt === undefined && clip.config.mute) continue;
@@ -241,8 +304,13 @@ export function renderOfflineAudio(
     const bus = buses.find((candidate) => candidate.inputs.includes(clip.clipId)) ?? master;
     if (anyBusSolo && !bus?.solo) continue;
 
-    if (clip.rootFrame === undefined && clip.startUs - config.startUs >= durationUs) continue;
-    const sampleOffset = clipSampleOffset(clip, config);
+    if (
+      firstFrame === undefined &&
+      clip.rootFrame === undefined &&
+      clip.startUs - config.startUs >= durationUs
+    )
+      continue;
+    const sampleOffset = clipSampleOffset(clip, config, firstFrame);
     if (sampleOffset >= totalSamples) continue;
 
     let processed = applyClipEffects(clip.samples, clip.effects, config.sampleRate);
@@ -258,17 +326,19 @@ export function renderOfflineAudio(
     let endConfig = clip.config;
     for (let i = sourceStart; i < mixLength; i++) {
       const outputSample = sampleOffset + i;
-      const nextBlockIndex = Math.floor(outputSample / blockSize);
+      const nextBlockIndex = Math.floor((outputSample + phase) / blockSize);
+      const blockStart = nextBlockIndex * blockSize - phase;
+      const blockEnd =
+        firstFrame === undefined
+          ? Math.min(totalSamples, blockStart + blockSize)
+          : blockStart + blockSize;
       if (nextBlockIndex !== blockIndex) {
         blockIndex = nextBlockIndex;
-        const startUs = config.startUs + Math.floor((outputSample * 1_000_000) / config.sampleRate);
-        const endSample = Math.min(totalSamples, (blockIndex + 1) * blockSize);
-        const endUs = config.startUs + Math.floor((endSample * 1_000_000) / config.sampleRate);
+        const startUs = timeUs(firstFrame === undefined ? outputSample : blockStart);
+        const endUs = timeUs(blockEnd);
         startConfig = config.automation?.clipAt?.(clip.clipId, startUs, clip.config) ?? clip.config;
         endConfig = config.automation?.clipAt?.(clip.clipId, endUs, clip.config) ?? clip.config;
       }
-      const blockStart = blockIndex * blockSize;
-      const blockEnd = Math.min(totalSamples, blockStart + blockSize);
       const fraction =
         blockEnd === blockStart ? 0 : (outputSample - blockStart) / (blockEnd - blockStart);
       if (startConfig.mute) continue;
@@ -293,12 +363,16 @@ export function renderOfflineAudio(
     let startMaster = master;
     let endMaster = master;
     for (let i = 0; i < buffer.length; i++) {
-      const nextBlockIndex = Math.floor(i / blockSize);
+      const nextBlockIndex = Math.floor((i + phase) / blockSize);
+      const blockStart = nextBlockIndex * blockSize - phase;
+      const blockEnd =
+        firstFrame === undefined
+          ? Math.min(totalSamples, blockStart + blockSize)
+          : blockStart + blockSize;
       if (nextBlockIndex !== blockIndex) {
         blockIndex = nextBlockIndex;
-        const startUs = config.startUs + Math.floor((i * 1_000_000) / config.sampleRate);
-        const endSample = Math.min(totalSamples, (blockIndex + 1) * blockSize);
-        const endUs = config.startUs + Math.floor((endSample * 1_000_000) / config.sampleRate);
+        const startUs = timeUs(blockStart);
+        const endUs = timeUs(blockEnd);
         startBus = config.automation?.busAt?.(bus.id, startUs, bus) ?? bus;
         endBus = config.automation?.busAt?.(bus.id, endUs, bus) ?? bus;
         if (bus.track !== undefined && master !== undefined) {
@@ -307,8 +381,6 @@ export function renderOfflineAudio(
         }
       }
       if (startBus.mute) continue;
-      const blockStart = blockIndex * blockSize;
-      const blockEnd = Math.min(totalSamples, blockStart + blockSize);
       const fraction = blockEnd === blockStart ? 0 : (i - blockStart) / (blockEnd - blockStart);
       let contribution =
         processedBus[i]! *
@@ -363,13 +435,13 @@ function renderStereoAudio(
   buses: readonly AudioBus[],
   config: OfflineRenderConfig,
 ): OfflineRenderResult {
-  const durationUs = config.endUs - config.startUs;
-  const length = Math.floor((durationUs * config.sampleRate) / 1_000_000);
+  const { durationUs, length, firstFrame, timeUs } = renderInterval(config);
   const left = new Float32Array(length);
   const right = new Float32Array(length);
   const blockSize = config.automation?.blockSize ?? 256;
   if (!Number.isSafeInteger(blockSize) || blockSize < 1)
     throw new RangeError('automation blockSize must be a positive safe integer');
+  const phase = automationBlockPhase(firstFrame, blockSize);
   const anySolo = clips.some((clip) => clip.config.solo);
   const anyBusSolo = buses.some((bus) => bus.solo);
   const master =
@@ -389,13 +461,19 @@ function renderStereoAudio(
     processed = processed.map((samples) =>
       applyClipConfig(samples, clip.config, config.sampleRate),
     );
-    const offset = clipSampleOffset(clip, config);
+    const offset = clipSampleOffset(clip, config, firstFrame);
     const first = Math.max(0, offset);
     const end = Math.min(length, offset + Math.max(...processed.map((channel) => channel.length)));
-    for (let block = Math.floor(first / blockSize) * blockSize; block < end; block += blockSize) {
-      const blockEnd = Math.min(length, block + blockSize);
-      const startUs = config.startUs + Math.floor((block * 1_000_000) / config.sampleRate);
-      const endUs = config.startUs + Math.floor((blockEnd * 1_000_000) / config.sampleRate);
+    for (
+      let block = Math.floor((first + phase) / blockSize) * blockSize - phase;
+      block < end;
+      block += blockSize
+    ) {
+      if (first >= end) break;
+      const blockEnd =
+        firstFrame === undefined ? Math.min(length, block + blockSize) : block + blockSize;
+      const startUs = timeUs(block);
+      const endUs = timeUs(blockEnd);
       const from = config.automation?.clipAt?.(clip.clipId, startUs, clip.config) ?? clip.config;
       const to = config.automation?.clipAt?.(clip.clipId, endUs, clip.config) ?? clip.config;
       const clipBus = bus?.track === undefined ? bus : undefined;
@@ -434,18 +512,19 @@ function renderStereoAudio(
       config.busEffects?.get(bus.id) ?? [],
       config.sampleRate,
     );
-    for (let block = 0; block < length; block += blockSize) {
+    for (let block = -phase; length > 0 && block < length; block += blockSize) {
       const end = Math.min(length, block + blockSize);
-      const startUs = config.startUs + Math.floor((block * 1_000_000) / config.sampleRate);
-      const endUs = config.startUs + Math.floor((end * 1_000_000) / config.sampleRate);
+      const startUs = timeUs(block);
+      const blockEnd = firstFrame === undefined ? end : block + blockSize;
+      const endUs = timeUs(blockEnd);
       const from = config.automation?.busAt?.(bus.id, startUs, bus) ?? bus;
       const to = config.automation?.busAt?.(bus.id, endUs, bus) ?? bus;
       const masterFrom =
         master && (config.automation?.busAt?.(master.id, startUs, master) ?? master);
       const masterTo = master && (config.automation?.busAt?.(master.id, endUs, master) ?? master);
       if (from.mute || masterFrom?.mute) continue;
-      for (let i = block; i < end; i++) {
-        const fraction = (i - block) / (end - block);
+      for (let i = Math.max(0, block); i < end; i++) {
+        const fraction = (i - block) / (blockEnd - block);
         const [trackLeft, trackRight] = stereoPan(
           trackBufferLeft![i]!,
           trackBufferRight![i]!,

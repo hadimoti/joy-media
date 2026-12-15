@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { decodeExportAudioWindow, decodeStrictExportAudioWindow } from './export-audio-window.js';
+import {
+  decodeExportAudioWindow,
+  decodeStrictExportAudioWindow,
+  openStrictExportAudioWindowSession,
+} from './export-audio-window.js';
 
 interface CopyOptions {
   readonly planeIndex: number;
@@ -18,6 +22,9 @@ const fake = vi.hoisted(() => {
     yielded: 0,
     closed: 0,
     disposed: 0,
+    opened: 0,
+    durationReads: 0,
+    sinks: 0,
     onYield: undefined as ((count: number) => void) | undefined,
     skipStarts: [] as number[],
     silent: false,
@@ -62,16 +69,28 @@ vi.mock('mediabunny', () => ({
   ALL_FORMATS: [],
   BlobSource: class {},
   Input: class {
+    constructor() {
+      fake.opened++;
+    }
     async getPrimaryAudioTrack() {
       return fake.track === null
         ? null
-        : { ...fake.track, computeDuration: async () => fake.totalFrames / fake.rate };
+        : {
+            ...fake.track,
+            computeDuration: async () => {
+              fake.durationReads++;
+              return fake.totalFrames / fake.rate;
+            },
+          };
     }
     dispose() {
       fake.disposed += 1;
     }
   },
   AudioSampleSink: class {
+    constructor() {
+      fake.sinks++;
+    }
     samples(startSec: number, endSec: number) {
       fake.requested.push([startSec, endSec]);
       return fake.samples(startSec, endSec);
@@ -97,6 +116,9 @@ beforeEach(() => {
   fake.yielded = 0;
   fake.closed = 0;
   fake.disposed = 0;
+  fake.opened = 0;
+  fake.durationReads = 0;
+  fake.sinks = 0;
   fake.onYield = undefined;
   fake.skipStarts = [];
   fake.silent = false;
@@ -241,5 +263,62 @@ describe('strict decoded audio coverage', () => {
     await expect(strict(0, 300, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
     expect(fake.closed).toBe(fake.yielded);
     expect(fake.disposed).toBe(2);
+  });
+});
+
+describe('reusable strict window decoder', () => {
+  it('uses one input, one sink and one duration probe while rejecting overlap and oversized reads', async () => {
+    const session = await openStrictExportAudioWindowSession({
+      blob: new Blob([]),
+      label: 'fixture.wav',
+      signal: new AbortController().signal,
+    });
+    if (session.status !== 'ready') throw new Error('expected a decoder');
+    expect(session.sampleRate).toBe(fake.rate);
+    await expect(session.read({ startSample: 0, endSample: 1_000_001 })).rejects.toThrow(
+      'Export audio window exceeds 1000000 frames for fixture.wav',
+    );
+    expect(fake.durationReads).toBe(0);
+    expect(fake.requested).toEqual([]);
+    const late = session.read({ startSample: 700, endSample: 801 });
+    await expect(session.read({ startSample: 99, endSample: 105 })).rejects.toThrow(/sequential/);
+    await expect(late).resolves.toMatchObject({ status: 'complete', firstSample: 700 });
+    expect(await session.read({ startSample: 99, endSample: 105 })).toMatchObject({
+      status: 'complete',
+      firstSample: 99,
+    });
+    expect(fake.requested).toEqual([
+      [0.7, 0.801],
+      [0.099, 0.105],
+    ]);
+    expect(fake.opened).toBe(1);
+    expect(fake.sinks).toBe(1);
+    expect(fake.durationReads).toBe(1);
+    expect(fake.closed).toBe(fake.yielded);
+    expect(fake.disposed).toBe(0);
+    session.dispose();
+    session.dispose();
+    expect(fake.disposed).toBe(1);
+  });
+
+  it('disposes immediately on abort during sample yield and still closes that sample', async () => {
+    const controller = new AbortController();
+    const session = await openStrictExportAudioWindowSession({
+      blob: new Blob([]),
+      label: 'fixture',
+      signal: controller.signal,
+    });
+    if (session.status !== 'ready') throw new Error('expected a decoder');
+    fake.onYield = () => {
+      controller.abort();
+      expect(fake.disposed).toBe(1);
+    };
+    await expect(session.read({ startSample: 0, endSample: 200 })).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+    expect(fake.closed).toBe(1);
+    expect(fake.yielded).toBe(1);
+    session.dispose();
+    expect(fake.disposed).toBe(1);
   });
 });

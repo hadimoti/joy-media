@@ -14,6 +14,44 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
 }
 
 describe('PlaybackOperationGate', () => {
+  it('lazily shares one signal per epoch and aborts stale work synchronously on play or pause', () => {
+    const gate = new PlaybackOperationGate();
+    const first = gate.begin(true);
+    const signal = gate.signalFor(first);
+    expect(gate.signalFor(first)).toBe(signal);
+    let invalidatedBeforeAbort = false;
+    signal.addEventListener('abort', () => {
+      invalidatedBeforeAbort = !gate.isCurrent(first);
+    });
+    const next = gate.begin(true);
+    expect(invalidatedBeforeAbort).toBe(true);
+    expect(signal.aborted).toBe(true);
+    expect(gate.signalFor(first).aborted).toBe(true);
+    const nextSignal = gate.signalFor(next);
+    expect(nextSignal.aborted).toBe(false);
+    gate.begin(false);
+    expect(nextSignal.aborted).toBe(true);
+  });
+
+  it('does not overwrite a newer epoch created reentrantly by an abort handler', () => {
+    const gate = new PlaybackOperationGate();
+    const first = gate.begin(true);
+    let reentrant = -1;
+    let reentrantSignal: AbortSignal | undefined;
+    gate.signalFor(first).addEventListener('abort', () => {
+      reentrant = gate.begin(true);
+      reentrantSignal = gate.signalFor(reentrant);
+    });
+    const supersededPause = gate.begin(false);
+    expect(gate.isCurrent(supersededPause)).toBe(false);
+    expect(gate.isCurrent(reentrant)).toBe(true);
+    expect(gate.intendsToPlay).toBe(true);
+    expect(gate.signalFor(reentrant)).toBe(reentrantSignal);
+    expect(reentrantSignal?.aborted).toBe(false);
+    expect(gate.signalFor(supersededPause).aborted).toBe(true);
+    gate.begin(false);
+    expect(reentrantSignal?.aborted).toBe(true);
+  });
   it('cannot advance a newly selected overlapping board card using the old live clock while media resolves', async () => {
     const gate = new PlaybackOperationGate();
     const oldEpoch = gate.begin(true);

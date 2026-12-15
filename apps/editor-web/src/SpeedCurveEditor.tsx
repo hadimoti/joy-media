@@ -607,8 +607,9 @@ export function SpeedCurveEditor({
         {formatValue(shown.durationUs / US_PER_SECOND)}s
       </output>
       <p className="speed-curve-preview">
-        {shown.curve.preservePitch ? 'Preserve pitch policy' : 'Pitch follows rate'}. Curve preview
-        is silent.
+        {shown.curve.preservePitch
+          ? 'Preserve pitch policy · silent preview'
+          : 'Pitch follows rate'}
       </p>
       {error && (
         <p className="speed-curve-error" role="status">

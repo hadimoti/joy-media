@@ -1,15 +1,18 @@
 import type { VideoClip } from '@joy-media/project-schema';
 import {
-  remappedAudioSourceWindow,
   renderRemappedAudio,
-  silentExportAudioChannels,
+  remappedAudioOutputFrames,
+  type RemappedAudioSelection,
 } from './export-audio.js';
-import { decodeStrictExportAudioWindow } from './export-audio-window.js';
+import { remappedAudioBlocks } from './remapped-audio-blocks.js';
+import { openStrictExportAudioWindowSession } from './export-audio-window.js';
 import type { ExportMediaSource } from './project-media-resolver.js';
 
 /** Prepare only revision-bound folder originals; every await is followed by a fresh guard. */
 export async function prepareSavedRemappedAudio(options: {
   readonly clip: VideoClip;
+  readonly selection?: RemappedAudioSelection;
+  readonly muted?: boolean;
   readonly source: ExportMediaSource;
   readonly revision: string | undefined;
   readonly replacementAssetId: string | undefined;
@@ -33,33 +36,71 @@ export async function prepareSavedRemappedAudio(options: {
     );
   await assertCurrent(signal);
   signal.throwIfAborted();
+  const { firstFrame, endFrame } = remappedAudioOutputFrames(
+    clip,
+    outputSampleRate,
+    options.selection,
+  );
+  if (options.muted || firstFrame === endFrame) return [new Float32Array(0)];
+  // The mixer still consumes a complete output buffer, even though source reads are bounded.
+  const length = endFrame - firstFrame;
+  if (length > 1_000_000) throw new RangeError('Remapped audio output is too long');
   const response = await fetch(source.url, { signal, cache: 'no-store' });
   if (!response.ok) throw new Error('Saved original audio is unavailable');
   const blob = await response.blob();
   signal.throwIfAborted();
-  const decoded = await decodeStrictExportAudioWindow({
-    blob,
-    signal,
-    label: clip.assetId,
-    sourceWindow: (rate) => remappedAudioSourceWindow(clip, rate, outputSampleRate),
-  });
-  signal.throwIfAborted();
-  if (decoded.status === 'no-audio' && clip.speedCurve?.kind === 'video') {
+  const session = await openStrictExportAudioWindowSession({ blob, signal, label: clip.assetId });
+  if (session.status === 'no-audio') {
+    signal.throwIfAborted();
+    if (clip.speedCurve?.kind !== 'video')
+      throw new Error('Time-remapped audio has missing decoded coverage');
     await assertCurrent(signal);
     signal.throwIfAborted();
-    return silentExportAudioChannels(clip, outputSampleRate);
+    return [new Float32Array(length)];
   }
-  if (decoded.status !== 'complete')
-    throw new Error('Time-remapped audio has missing decoded coverage');
-  const channels = await renderRemappedAudio(
-    decoded.channels,
-    decoded.sampleRate,
-    outputSampleRate,
-    clip,
-    decoded.firstSample,
-    signal,
-  );
-  await assertCurrent(signal);
-  signal.throwIfAborted();
-  return channels;
+  try {
+    let output: Float32Array[] | undefined;
+    let lastYield = performance.now();
+    for (const block of remappedAudioBlocks(
+      clip,
+      session.sampleRate,
+      outputSampleRate,
+      options.selection,
+    )) {
+      signal.throwIfAborted();
+      const decoded = await session.read({
+        startSample: block.startSample,
+        endSample: block.endSample,
+      });
+      signal.throwIfAborted();
+      if (decoded.status !== 'complete')
+        throw new Error('Time-remapped audio has missing decoded coverage');
+      const channels = await renderRemappedAudio(
+        decoded.channels,
+        session.sampleRate,
+        outputSampleRate,
+        clip,
+        decoded.firstSample,
+        signal,
+        { ...options.selection, frames: block },
+      );
+      signal.throwIfAborted();
+      output ??= channels.map(() => new Float32Array(length));
+      if (channels.length !== output.length)
+        throw new Error('Audio channel count changed while decoding');
+      channels.forEach((channel, index) =>
+        output![index]!.set(channel, block.firstFrame - firstFrame),
+      );
+      if (block.endFrame < endFrame && performance.now() - lastYield >= 6) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        lastYield = performance.now();
+      }
+    }
+    if (!output) throw new Error('Time-remapped audio has missing decoded coverage');
+    await assertCurrent(signal);
+    signal.throwIfAborted();
+    return output;
+  } finally {
+    session.dispose();
+  }
 }

@@ -33,7 +33,7 @@ describe('synthetic remapped PCM', () => {
         0,
         new AbortController().signal,
       )[0]!,
-    ]).toEqual([1, 2, 3, 3]);
+    ]).toEqual([...Float32Array.from([1.6, 2.6, 3, 4])]);
   });
 
   it('reads reverse samples from a window and respects the inclusive hold boundary', () => {
@@ -59,7 +59,7 @@ describe('synthetic remapped PCM', () => {
         1,
         new AbortController().signal,
       )[0]!,
-    ]).toEqual([4, 3, 2, 2]);
+    ]).toEqual([...Float32Array.from([3.4, 2.4, 2, 1])]);
   });
 
   it('rejects cancellation and insufficient source windows', () => {
@@ -72,9 +72,10 @@ describe('synthetic remapped PCM', () => {
     ).toThrow(/window/i);
   });
 
-  it('uses rounded microseconds before interpolating source PCM', () => {
+  it('preserves fractional microseconds when interpolating source PCM', () => {
     const fractional: VideoClip = {
       ...clip,
+      startUs: 0,
       durationUs: 3_000_000,
       timeRemap: {
         version: 2,
@@ -95,7 +96,7 @@ describe('synthetic remapped PCM', () => {
         0,
         new AbortController().signal,
       )[0]!,
-    ]).toEqual([...Float32Array.from([0, 0.333333, 0.666667])]);
+    ]).toEqual([...Float32Array.from([0, 1 / 3, 2 / 3])]);
   });
 
   it('rejects output beyond its fixed allocation bound', () => {
@@ -121,8 +122,8 @@ it('derives the exact sampled window including interpolation and rejects an inco
     },
   };
   const window = audio.remappedAudioSourceWindow(fractional, 4, 4);
-  expect(window).toEqual({ startSample: 1, endSample: 5 });
-  const channels = [Float32Array.from([1, 2, 3, 4]), Float32Array.from([10, 20, 30, 40])];
+  expect(window).toEqual({ startSample: 0, endSample: 4 });
+  const channels = [Float32Array.from([0, 1, 2, 3]), Float32Array.from([0, 10, 20, 30])];
   const result = await audio.renderRemappedAudio(
     channels,
     4,
@@ -131,15 +132,15 @@ it('derives the exact sampled window including interpolation and rejects an inco
     window.startSample,
     new AbortController().signal,
   );
-  expect([...result[0]!]).toEqual([3.5, 2.5, 1.5, 1.5]);
-  expect([...result[1]!]).toEqual([35, 25, 15, 15]);
+  expect([...result[0]!]).toEqual([...Float32Array.from([2.9, 1.9, 1.5, 0.5])]);
+  expect([...result[1]!]).toEqual([29, 19, 15, 5]);
   await expect(
     audio.renderRemappedAudio(
       channels.map((c) => c.subarray(0, 3)),
       4,
       4,
       fractional,
-      1,
+      0,
       new AbortController().signal,
     ),
   ).rejects.toThrow(/window/i);
@@ -186,6 +187,7 @@ it('rejects windows beyond the bounded source allocation', () => {
 it('uses sampled extrema, including a held endpoint without a spare neighbour', async () => {
   const held: VideoClip = {
     ...clip,
+    startUs: 0,
     timeRemap: {
       version: 2,
       direction: 'forward',
@@ -235,4 +237,119 @@ it('uses different source and output sample rates without rounding away a neighb
   );
   expect(result[0]).toHaveLength(48);
   expect(result[0]![47]).toBeCloseTo(0.441);
+});
+
+it.each([44_100, 48_000, 96_000])(
+  'retains exactly the same fractional samples across a large root translation at %d Hz',
+  (rate) => {
+    const short: VideoClip = {
+      ...clip,
+      startUs: 3,
+      durationUs: 1000,
+      timeRemap: {
+        version: 2,
+        direction: 'forward',
+        keyframes: [
+          { timeUs: 0, sourceTimeUs: 0, interpolation: 'linear' },
+          { timeUs: 1000, sourceTimeUs: 2000, interpolation: 'linear' },
+        ],
+      },
+    };
+    const translated = { ...short, startUs: 8_000_000_000_000_003 };
+    const source = [Float32Array.from({ length: 256 }, (_, sample) => sample)];
+    const signal = new AbortController().signal;
+    expect(audio.remappedAudioSourceWindow(translated, rate, rate)).toEqual(
+      audio.remappedAudioSourceWindow(short, rate, rate),
+    );
+    expect(audio.renderSyntheticRemappedAudio(source, rate, rate, translated, 0, signal)).toEqual(
+      audio.renderSyntheticRemappedAudio(source, rate, rate, short, 0, signal),
+    );
+  },
+);
+
+it('retains the right knot of a hold and jumps only once the exact knot has passed', async () => {
+  const held: VideoClip = {
+    ...clip,
+    startUs: 0,
+    durationUs: 1000,
+    timeRemap: {
+      version: 2,
+      direction: 'forward',
+      keyframes: [
+        { timeUs: 0, sourceTimeUs: 0, interpolation: 'hold' },
+        { timeUs: 501, sourceTimeUs: 1000, interpolation: 'hold' },
+      ],
+    },
+  };
+  expect(
+    await audio.renderRemappedAudio(
+      [Float32Array.of(7, 11)],
+      1000,
+      2_000_000,
+      held,
+      0,
+      new AbortController().signal,
+      { frames: { firstFrame: 1001, endFrame: 1005 } },
+    ),
+  ).toEqual([Float32Array.of(7, 7, 11, 11)]);
+});
+
+it('permits a positive occurrence with no output samples or decoded source window', () => {
+  const empty: VideoClip = {
+    ...clip,
+    startUs: 1,
+    durationUs: 1,
+    timeRemap: {
+      version: 2,
+      direction: 'forward',
+      keyframes: [{ timeUs: 0, sourceTimeUs: 0, interpolation: 'hold' }],
+    },
+  };
+  expect(audio.remappedAudioOutputFrames(empty, 48_000)).toEqual({ firstFrame: 1, endFrame: 1 });
+  expect(audio.remappedAudioSourceWindow(empty, 48_000, 48_000)).toEqual({
+    startSample: 0,
+    endSample: 0,
+  });
+  expect(
+    audio.renderSyntheticRemappedAudio(
+      [new Float32Array()],
+      48_000,
+      48_000,
+      empty,
+      0,
+      new AbortController().signal,
+    ),
+  ).toEqual([new Float32Array()]);
+});
+
+it('projects a clipped nested occurrence from its original map and shares its exact decode window', () => {
+  const rate = 48_000;
+  const occurrence = { rootStartUs: 421_003, clipOffsetUs: 137_003, durationUs: 2000 };
+  const rootRange = {
+    startUs: clip.startUs + occurrence.clipOffsetUs,
+    endUs: clip.startUs + occurrence.clipOffsetUs + occurrence.durationUs,
+  };
+  const source = [Float32Array.from({ length: 48_000 }, (_, i) => i)];
+  const signal = new AbortController().signal;
+  const expected = audio.renderSyntheticRemappedAudio(source, rate, rate, clip, 0, signal, {
+    rootRange,
+  });
+  const { startSample, endSample } = audio.remappedAudioSourceWindow(clip, rate, rate, {
+    occurrence,
+  });
+  expect({ startSample, endSample }).toEqual(
+    audio.remappedAudioSourceWindow(clip, rate, rate, { rootRange }),
+  );
+  expect(
+    audio.renderSyntheticRemappedAudio(
+      source.map((channel) => channel.subarray(startSample, endSample)),
+      rate,
+      rate,
+      clip,
+      startSample,
+      signal,
+      { occurrence },
+    ),
+  ).toEqual(expected);
+  expect(expected[0]).toHaveLength(96);
 });

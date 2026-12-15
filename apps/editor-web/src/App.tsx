@@ -801,6 +801,7 @@ import {
   prepareExportAudioChannels,
   selectExportAudioClips,
   silentExportAudioChannels,
+  remappedAudioOutputFrames,
 } from './export-audio.js';
 import {
   PlaybackOperationGate,
@@ -5469,6 +5470,7 @@ function EditorWorkspace({
         play &&
         proxyPlaybackRef.current &&
         activeOriginal !== undefined &&
+        clip.timeRemap === undefined &&
         clip.reversed !== true &&
         clip.playbackRate !== 0 &&
         transition === undefined &&
@@ -5711,6 +5713,74 @@ function EditorWorkspace({
           video.pause();
           replacementAudio.pause();
           freezeWallStartRef.current = undefined;
+          if (
+            mode === 'curve' &&
+            clip.speedCurve?.kind === 'video' &&
+            clip.speedCurve.pitchMode === 'follow-rate' &&
+            clip.speedCurve.audioSampleRate !== undefined &&
+            clip.isTrackMuted !== true &&
+            clip.compositionPath.length === 1 &&
+            activeAssetId === clip.assetId &&
+            replacementSource === undefined &&
+            transition === undefined
+          ) {
+            const signal = operation.signalFor(epoch);
+            const context = audioContextRef.current;
+            const destination = previewGainNodeRef.current;
+            if (
+              !savedRevision ||
+              !matchesSavedDraft ||
+              !context ||
+              !destination ||
+              !activeOriginal
+            ) {
+              showToast(
+                'Save the project with its original video to hear the speed curve.',
+                'info',
+              );
+            } else {
+              const resolver = mediaResolver.forkForProject(
+                session.visualProject,
+                undefined,
+                savedRevision,
+              );
+              try {
+                const { startRemappedPreviewAudio } = await import('./remapped-preview-audio.js');
+                signal.throwIfAborted();
+                const original = await resolver.resolveForExport(activeAssetId);
+                signal.throwIfAborted();
+                await startRemappedPreviewAudio({
+                  clip,
+                  playheadUs,
+                  context,
+                  destination,
+                  source: original,
+                  revision: savedRevision,
+                  signal,
+                  assertCurrent: async (current) => {
+                    current.throwIfAborted();
+                    await verifyMonitorOriginal();
+                    await resolver.assertLiveOriginalsCurrent(current);
+                    if (
+                      !originalOwnerCurrent() ||
+                      nativeSave?.readConfirmedRevision() !== savedRevision
+                    )
+                      throw new Error('The saved project changed during playback preparation.');
+                  },
+                });
+              } catch {
+                if (!signal.aborted && originalOwnerCurrent())
+                  showToast('Could not verify or decode curve audio. Preview is silent.', 'info');
+              } finally {
+                resolver.clear();
+              }
+              if (!operation.isCurrent(epoch)) return false;
+              if (!originalOwnerCurrent()) {
+                operation.begin(false);
+                return false;
+              }
+            }
+          }
           reverseWallStartRef.current = { wallMs: performance.now(), playheadUs, epoch };
         } else {
           freezeWallStartRef.current = undefined;
@@ -9941,6 +10011,7 @@ function EditorWorkspace({
                       revision: savedExportRevision,
                       replacementAssetId: clipAudioConfig.sourceAssetId,
                       outputSampleRate: audioContext.sampleRate,
+                      muted: clip.isTrackMuted === true,
                       signal,
                       assertCurrent: assertExportCurrent,
                     }),
@@ -10046,12 +10117,25 @@ function EditorWorkspace({
         const audioSampleRate = audioContext.sampleRate;
         const offlineAudio = renderOfflineAudio(
           exportMedia
-            .filter((media) => audioClips.has(media.clip))
+            .filter(
+              (media) =>
+                audioClips.has(media.clip) &&
+                media.clip.isTrackMuted !== true &&
+                media.audio.channelData[0]!.length > 0,
+            )
             .map((media) => ({
               clipId: occurrenceAudio.key(media.clip),
               samples: media.audio.channelData[0]!,
               channelData: media.audio.channelData,
               startUs: media.clip.startUs,
+              ...(media.clip.timeRemap === undefined
+                ? {}
+                : {
+                    rootFrame: {
+                      firstFrame: remappedAudioOutputFrames(media.clip, audioSampleRate).firstFrame,
+                      sampleRate: audioSampleRate,
+                    },
+                  }),
               config: occurrenceAudio.get(occurrenceAudio.key(media.clip)).config,
               effects: occurrenceAudio
                 .get(occurrenceAudio.key(media.clip))
@@ -10061,6 +10145,11 @@ function EditorWorkspace({
           {
             sampleRate: audioSampleRate,
             channels: 2,
+            ...(audioMixClips.some(
+              (clip) => clip.timeRemap !== undefined && clip.isTrackMuted !== true,
+            )
+              ? { outputInterval: 'absolute-frame' as const }
+              : {}),
             startUs: markedPlan?.sourceRange.startUs ?? 0,
             endUs: markedPlan?.sourceRange.endUs ?? durationUs,
             automation: {
