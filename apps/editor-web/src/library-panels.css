@@ -910,17 +910,36 @@
   bottom: 0.35rem;
   width: 1.65rem;
   height: 1.65rem;
-  background: var(--joy-bg-inset);
-  color: var(--joy-text-primary);
+  background: transparent;
+  color: #f5f5f5;
+}
+.asset-card-audition .asset-card-audition-toggle::before {
+  content: '';
+  position: absolute;
+  inset: 0.16rem;
+  border-radius: 0.25rem;
+  background: rgb(22 22 24 / 84%);
+}
+.asset-card-audition .asset-card-audition-toggle svg {
+  position: relative;
+  width: 0.85rem;
+  height: 0.85rem;
+}
+.asset-card-audition .asset-card-audition-toggle:hover:not(:disabled) {
+  background: transparent;
+  color: #fff;
+}
+.asset-card-audition .asset-card-audition-toggle:hover:not(:disabled)::before {
+  background: rgb(22 22 24 / 94%);
 }
 .asset-card-audition-time {
   position: absolute;
   inset-inline-end: 0.35rem;
   top: 0.35rem;
   border-radius: 0.2rem;
-  padding: 0.125rem 0.3rem;
-  background: var(--joy-bg-inset);
-  color: var(--joy-text-primary);
+  padding: 0.06rem 0.22rem;
+  background: rgb(22 22 24 / 84%);
+  color: #f5f5f5;
   font-size: 0.7rem;
   font-variant-numeric: tabular-nums;
   pointer-events: none;

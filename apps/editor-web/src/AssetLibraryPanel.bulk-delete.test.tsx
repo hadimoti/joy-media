@@ -54,6 +54,46 @@ afterEach(async () => {
 });
 
 describe('AssetLibraryPanel bulk deletion', () => {
+  async function openAssetMenu(rendered: HTMLElement, assetId: string) {
+    const card = rendered.querySelector<HTMLElement>(`[data-asset-id="${assetId}"]`)!;
+    await act(async () => card.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })));
+  }
+  it('moves per-asset actions into an accessible context menu without changing their targets', async () => {
+    const fixture = await mountSyntheticCatalog([asset, video]);
+    const card = fixture.rendered.querySelector<HTMLElement>(`[data-asset-id="${asset.id}"]`)!;
+    expect(card.querySelector(`[aria-label="Edit ${asset.displayName} with AI"]`)).toBeNull();
+    expect(card.querySelector(`[aria-label="Delete ${asset.displayName}"]`)).toBeNull();
+    await act(async () => card.dispatchEvent(new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true, cancelable: true })));
+    const menu = document.body.querySelector('[role="menu"]')!;
+    expect(menu).not.toBeNull();
+    const edit = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(button => button.textContent?.includes('Edit with AI'))!;
+    expect(document.activeElement).toBe(edit);
+    await act(async () => edit.click());
+    expect(fixture.onEditWithAi).toHaveBeenCalledWith({ assetId: asset.id, kind: 'image', displayName: asset.displayName });
+    expect(document.body.querySelector('[role="menu"]')).toBeNull();
+  });
+
+  it('restores focus to the actual child opener after Escape', async () => {
+    const fixture = await mountSyntheticCatalog([video]);
+    const card = fixture.rendered.querySelector<HTMLElement>(`[data-asset-id="${video.id}"]`)!;
+    const child = card.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    await act(async () => child.focus());
+    await act(async () => child.dispatchEvent(new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true, cancelable: true })));
+    expect(document.body.querySelector('[role="menu"]')).not.toBeNull();
+    await act(async () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })));
+    expect(document.activeElement).toBe(child);
+  });
+
+  it('retires the menu when the library identity changes', async () => {
+    const fixture = await mountSyntheticCatalog([asset]);
+    await openAssetMenu(fixture.rendered, asset.id);
+    expect(document.body.querySelector('[role="menu"]')).not.toBeNull();
+    fixture.setRoot('other-root');
+    await act(async () => { window.dispatchEvent(new Event(ASSET_LIBRARY_CHANGED_EVENT)); await Promise.resolve(); await Promise.resolve(); });
+    expect(document.body.querySelector('[role="menu"]')).toBeNull();
+    expect(fixture.onEditWithAi).not.toHaveBeenCalled();
+  });
+
   it('waits for the app confirmation before removing and refreshing the selected asset', async () => {
     let catalog: readonly BrowserAsset[] = [asset];
     const removeEntry = vi.fn(async () => {
@@ -417,11 +457,11 @@ describe('AssetLibraryPanel bulk deletion', () => {
 
   it('refuses a same-path replacement made while confirmation is open', async () => {
     const fixture = await mountSyntheticCatalog([asset]);
-    await act(async () =>
-      fixture.rendered
-        .querySelector<HTMLButtonElement>(`button[aria-label="Delete ${asset.displayName}"]`)!
-        .click(),
-    );
+    await openAssetMenu(fixture.rendered, asset.id);
+    await act(async () => {
+      [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+        .find((button) => button.textContent?.includes('Remove'))!.click();
+    });
     fixture.replaceRoot();
     const dialog = fixture.rendered.querySelector('[role="alertdialog"]');
     await act(async () => {
@@ -444,11 +484,11 @@ describe('AssetLibraryPanel bulk deletion', () => {
       identityError:
         'This filesystem does not provide a supported asset library identity. Catalog deletion is unavailable.',
     });
-    await act(async () =>
-      fixture.rendered
-        .querySelector<HTMLButtonElement>(`button[aria-label="Delete ${asset.displayName}"]`)!
-        .click(),
-    );
+    await openAssetMenu(fixture.rendered, asset.id);
+    await act(async () => {
+      [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+        .find((button) => button.textContent?.includes('Remove'))!.click();
+    });
     expect(fixture.rendered.textContent).toContain('filesystem does not provide a supported');
     expect(fixture.removeEntry).not.toHaveBeenCalled();
   });
@@ -607,11 +647,11 @@ describe('AssetLibraryPanel bulk deletion', () => {
 
   it('also binds a single-item confirmation to its original library', async () => {
     const fixture = await mountSyntheticCatalog([asset]);
-    await act(async () =>
-      fixture.rendered
-        .querySelector<HTMLButtonElement>(`button[aria-label="Delete ${asset.displayName}"]`)!
-        .click(),
-    );
+    await openAssetMenu(fixture.rendered, asset.id);
+    await act(async () => {
+      [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+        .find((button) => button.textContent?.includes('Remove'))!.click();
+    });
     const dialog = fixture.rendered.querySelector('[role="alertdialog"]');
     fixture.setRoot('other-root');
     await act(async () => {

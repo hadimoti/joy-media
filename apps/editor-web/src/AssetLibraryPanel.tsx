@@ -39,6 +39,7 @@ import {
   type AssetViewMode,
 } from './asset-library-state.js';
 import { VirtualAssetGrid } from './VirtualAssetGrid.js';
+import { TimelineContextMenu } from './TimelineContextMenu.js';
 import { StockThumbnail } from './StockThumbnail.js';
 import { openOpfsDerivativeCache } from './opfs-asset-cache.js';
 import {
@@ -302,6 +303,19 @@ export function AssetLibraryPanel({
     readonly items: readonly AssetLibraryItem[];
   }>({ context: undefined, items: [] });
   const { context: catalogContext, items } = catalogView;
+  const [assetMenu, setAssetMenu] = useState<{
+    item: AssetLibraryItem;
+    x: number;
+    y: number;
+    opener: HTMLElement;
+    projectId: string;
+    context: CatalogContext | undefined;
+  }>();
+  const menuAction = useRef(false);
+  useEffect(() => {
+    setAssetMenu(undefined);
+  }, [projectId, catalogContext]);
+
   const [mediaRetryKey, setMediaRetryKey] = useState(0);
   const [libraryRoot, setLibraryRoot] = useState('');
   const [libraryIdentityError, setLibraryIdentityError] = useState<string | undefined>();
@@ -2974,7 +2988,21 @@ export function AssetLibraryPanel({
                         role="listitem"
                         aria-posinset={index + 1}
                         aria-setsize={visible.length}
-                        tabIndex={-1}
+                        tabIndex={0}
+                        onContextMenu={(event) => {
+                          if (isAdditional) return;
+                          event.preventDefault();
+                          event.stopPropagation();
+                          menuAction.current = false;
+                          setAssetMenu({
+                            item,
+                            projectId,
+                            context: catalogContext,
+                            x: event.clientX,
+                            y: event.clientY,
+                            opener: event.target instanceof HTMLElement ? event.target : event.currentTarget,
+                          });
+                        }}
                         className={`asset-card${selected ? ' is-selected' : ''}`}
                         onPointerDown={(event) => {
                           if (isAdditional) return;
@@ -3013,6 +3041,24 @@ export function AssetLibraryPanel({
                         // would start first on the thumbnail and drop it as a skipped file.
                         onDragStart={(event) => event.preventDefault()}
                         onKeyDown={(event) => {
+                          if (
+                            !isAdditional &&
+                            (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))
+                          ) {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            const rect = event.currentTarget.getBoundingClientRect();
+                            menuAction.current = false;
+                            setAssetMenu({
+                              item,
+                              projectId,
+                              context: catalogContext,
+                              x: rect.left + 12,
+                              y: rect.top + 12,
+                              opener: event.target instanceof HTMLElement ? event.target : event.currentTarget,
+                            });
+                            return;
+                          }
                           if (audition && event.target === event.currentTarget)
                             handleAuditionKey(event, audition);
                         }}
@@ -3076,18 +3122,6 @@ export function AssetLibraryPanel({
                           {asset.descriptor.animation !== undefined ? ' · Animated' : ''}
                         </span>
                         <div className="asset-card-actions">
-                          {!isAdditional && (asset.kind === 'image' || asset.kind === 'video') && (
-                            <button
-                              type="button"
-                              className="icon-button"
-                              aria-label={`Edit ${asset.displayName} with AI`}
-                              title="Edit with AI"
-                              data-guide="Edit with AI"
-                              onClick={() => editWithAi(asset)}
-                            >
-                              <AiEffectIcon />
-                            </button>
-                          )}
                           {(onAddToTimeline !== undefined ||
                             (isAdditional &&
                               (onImportFilesToTimeline !== undefined ||
@@ -3140,18 +3174,6 @@ export function AssetLibraryPanel({
                               onRecover={(file) => void recoverOriginal(asset, file)}
                             />
                           )}
-                          {!isAdditional && (
-                            <button
-                              type="button"
-                              className="icon-button"
-                              aria-label={`Delete ${asset.displayName}`}
-                              title="Delete"
-                              data-guide="Delete"
-                              onClick={() => void deleteAsset(item)}
-                            >
-                              <TrashIcon />
-                            </button>
-                          )}
                         </div>
                       </li>
                     );
@@ -3161,6 +3183,43 @@ export function AssetLibraryPanel({
             ))}
         </div>
       </div>
+      {assetMenu && (
+        <TimelineContextMenu
+          autoFocus
+          menu={{
+            x: assetMenu.x,
+            y: assetMenu.y,
+            items: [
+              ...(assetMenu.item.asset.kind === 'image' || assetMenu.item.asset.kind === 'video'
+                ? [
+                    {
+                      label: 'Edit with AI',
+                      icon: AiEffectIcon,
+                      action: () => {
+                        menuAction.current = true;
+                        if (assetMenu.projectId !== projectId || assetMenu.context !== activeCatalogContextRef.current) return;
+                        editWithAi(assetMenu.item.asset);
+                      },
+                    },
+                  ]
+                : []),
+              {
+                label: 'Remove',
+                icon: TrashIcon,
+                action: () => {
+                  menuAction.current = true;
+                  void deleteAsset(assetMenu.item);
+                },
+              },
+            ],
+          }}
+          onClose={() => {
+            const opener = assetMenu.opener;
+            setAssetMenu(undefined);
+            if (!menuAction.current && opener.isConnected) opener.focus();
+          }}
+        />
+      )}
     </PanelShell>
   );
 }

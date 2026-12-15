@@ -17039,8 +17039,9 @@ body:has(.joy-code-composer[data-agent-processing='true'])
   top: 0.38rem;
   left: 0.38rem;
   z-index: 5;
-  border: 1px solid rgb(255 255 255 / 8%);
-  border-radius: 999px;
+  border: 0;
+  border-radius: 0.2rem;
+  background: transparent;
 }
 .asset-grid--large .asset-card-name,
 .asset-grid--medium .asset-card-name {

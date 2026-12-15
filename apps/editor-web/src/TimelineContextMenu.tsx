@@ -23,12 +23,18 @@ export interface TimelineContextMenuState {
 export function TimelineContextMenu({
   menu,
   onClose,
+  autoFocus = false,
 }: {
   readonly menu: TimelineContextMenuState;
   readonly onClose: () => void;
+  readonly autoFocus?: boolean;
 }) {
   const menuRef = useRef<HTMLDivElement>(null);
   const focusedIndexRef = useRef(-1);
+  useEffect(() => {
+    if (autoFocus)
+      menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)')?.focus();
+  }, [autoFocus]);
 
   useEffect(() => {
     const clampToViewport = () => {
