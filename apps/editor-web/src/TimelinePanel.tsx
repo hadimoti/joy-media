@@ -35,7 +35,7 @@ import {
   type TimelineViewport,
 } from '@joy-media/timeline-engine';
 import type { CommandTransaction } from '@joy-media/commands';
-import { resolveOrdinaryTrim } from './timeline-feasible-trim.js';
+import { atMediaLimit, resolveOrdinaryTrim } from './timeline-feasible-trim.js';
 import type {
   Clip,
   JoyProjectV1,
@@ -401,8 +401,14 @@ function stopTrimClick(event: MouseEvent<HTMLButtonElement>): void {
   event.stopPropagation();
 }
 
+function formatTrimSeconds(timeUs: number): string {
+  const seconds = (timeUs / 1_000_000).toFixed(6).replace(/0+$/u, '').replace(/\.$/u, '');
+  return `${seconds}s`;
+}
+
 function TimelineClip({
   clip,
+  trimAsset,
   elementKind,
   resolveTrim,
   readTrimKey,
@@ -439,6 +445,7 @@ function TimelineClip({
   onRelinkMissing,
 }: {
   readonly clip: Clip;
+  readonly trimAsset?: JoyProjectV1['assets'][string] | undefined;
   readonly elementKind: TimelineElementPresentationKind;
   readonly resolveTrim: (clip: Clip, edge: 'start' | 'end', timeUs: number) => number;
   readonly readTrimKey: (id: string) => string | undefined;
@@ -500,7 +507,7 @@ function TimelineClip({
   );
   const [dragPx, setDragPx] = useState<number | undefined>(undefined);
   const [trimPreview, setTrimPreview] = useState<
-    { edge: 'start' | 'end'; timeUs: number } | undefined
+    { edge: 'start' | 'end'; timeUs: number; ordinary: boolean } | undefined
   >(undefined);
   const dragRef = useRef<{
     originX: number;
@@ -664,6 +671,11 @@ function TimelineClip({
     onOpenComposition?.(clip.compositionId, clip.id);
   };
 
+  const ordinaryTrimPreview = trimPreview?.ordinary === true ? trimPreview : undefined;
+  const trimAtCurrent =
+    ordinaryTrimPreview !== undefined &&
+    ordinaryTrimPreview.timeUs ===
+      (ordinaryTrimPreview.edge === 'start' ? clip.startUs : clip.startUs + clip.durationUs);
   const displayStartUs =
     trimPreview?.edge === 'start'
       ? trimPreview.timeUs
@@ -684,8 +696,12 @@ function TimelineClip({
   // The clip's name is its file name without the extension; ids are never shown.
   const label = clipNameWithoutExtension(displayName ?? '') || 'Clip';
   const durationLabel = `${(displayDurationUs / 1_000_000).toFixed(1)}s`;
-  const startLabel = `${(clip.startUs / 1_000_000).toFixed(1)}s`;
-  const endLabel = `${((clip.startUs + clip.durationUs) / 1_000_000).toFixed(1)}s`;
+  const startLabel = ordinaryTrimPreview
+    ? formatTrimSeconds(displayStartUs)
+    : `${(clip.startUs / 1_000_000).toFixed(1)}s`;
+  const endLabel = ordinaryTrimPreview
+    ? formatTrimSeconds(displayStartUs + displayDurationUs)
+    : `${((clip.startUs + clip.durationUs) / 1_000_000).toFixed(1)}s`;
   // Parts drop in order as the clip shrinks (length, effect icons, speed badge): never cut in half.
   const chromeLayout = clipChromeLayout(layoutWidthPx, {
     flagCount: (effectFlags?.effects === true ? 1 : 0) + (effectFlags?.transition === true ? 1 : 0),
@@ -701,7 +717,7 @@ function TimelineClip({
     <div
       role="button"
       tabIndex={0}
-      className={`timeline-clip ${kindClass} ${laneClass}${dragPx !== undefined || trimPreview !== undefined ? ' dragging' : ''}${isDragOver ? ' is-drag-over' : ''}${missingName !== undefined ? ' is-missing' : ''}`}
+      className={`timeline-clip ${kindClass} ${laneClass}${dragPx !== undefined || (trimPreview !== undefined && !trimAtCurrent) ? ' dragging' : ''}${isDragOver ? ' is-drag-over' : ''}${missingName !== undefined ? ' is-missing' : ''}`}
       aria-pressed={selected}
       aria-label={`${label}, ${durationLabel}, ${startLabel}–${endLabel}${missingName !== undefined ? ', media missing' : ''}`}
       aria-roledescription="timeline clip"
@@ -717,7 +733,7 @@ function TimelineClip({
       title={
         missingName !== undefined
           ? `Media is missing: ${missingName}.`
-          : `${label} · ${(clip.startUs / 1_000_000).toFixed(1)}s–${((clip.startUs + clip.durationUs) / 1_000_000).toFixed(1)}s${clip.kind === 'composition' ? ' · Double-click to edit the merged timeline' : ''}`
+          : `${label} · ${startLabel}–${endLabel}${clip.kind === 'composition' ? ' · Double-click to edit the merged timeline' : ''}`
       }
       style={{
         left: `${timeToPixel(displayStartUs, viewport)}px`,
@@ -859,10 +875,15 @@ function TimelineClip({
         const trim = trimRef.current;
         if (trim !== null) {
           if (trim.pointerId !== event.pointerId) return;
-          setTrimPreview({
-            edge: trim.edge,
-            timeUs: trimTimeUs(trim.edge, event.clientX, trim.originX, trim.mode === 'trim'),
-          });
+          const ordinary = trim.mode === 'trim';
+          const timeUs = trimTimeUs(trim.edge, event.clientX, trim.originX, ordinary);
+          setTrimPreview((previous) =>
+            previous?.edge === trim.edge &&
+            previous.timeUs === timeUs &&
+            previous.ordinary === ordinary
+              ? previous
+              : { edge: trim.edge, timeUs, ordinary },
+          );
           return;
         }
         const drag = dragRef.current;
@@ -908,7 +929,8 @@ function TimelineClip({
           if (trim.mode !== 'trim' && onEditGesture !== undefined) {
             onEditGesture(clip.id, { kind: trim.mode, edge: trim.edge, timeUs });
           } else {
-            onTrim(clip.id, trim.edge, timeUs);
+            const current = trim.edge === 'start' ? clip.startUs : clip.startUs + clip.durationUs;
+            if (timeUs !== current) onTrim(clip.id, trim.edge, timeUs);
           }
           return;
         }
@@ -960,6 +982,18 @@ function TimelineClip({
             type="button"
             className="timeline-clip-trim timeline-clip-trim-start"
             data-trim-edge="start"
+            data-source-limit={
+              (frameRate &&
+                atMediaLimit(
+                  clip,
+                  trimAsset,
+                  'start',
+                  ordinaryTrimPreview?.edge === 'start' ? ordinaryTrimPreview.timeUs : clip.startUs,
+                  frameRate,
+                  snapping,
+                )) ||
+              undefined
+            }
             aria-label={`Trim start of ${label}`}
             aria-keyshortcuts="ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight Alt+ArrowRight"
             title="Trim start · Arrow keys nudge 0.1s; Shift nudges 1s; Alt+Right trims one frame inward"
@@ -985,6 +1019,7 @@ function TimelineClip({
                 key: event.key,
                 shiftKey: event.shiftKey,
                 timelineDurationUs: maxStartUs + clip.durationUs,
+                minimumDurationUs: 0,
               });
               if (timeUs === undefined) return;
               event.preventDefault();
@@ -996,6 +1031,20 @@ function TimelineClip({
             type="button"
             className="timeline-clip-trim timeline-clip-trim-end"
             data-trim-edge="end"
+            data-source-limit={
+              (frameRate &&
+                atMediaLimit(
+                  clip,
+                  trimAsset,
+                  'end',
+                  ordinaryTrimPreview?.edge === 'end'
+                    ? ordinaryTrimPreview.timeUs
+                    : clip.startUs + clip.durationUs,
+                  frameRate,
+                  snapping,
+                )) ||
+              undefined
+            }
             aria-label={`Trim end of ${label}`}
             aria-keyshortcuts="ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight Alt+ArrowLeft"
             title="Trim end · Arrow keys nudge 0.1s; Shift nudges 1s; Alt+Left trims one frame inward"
@@ -1021,6 +1070,7 @@ function TimelineClip({
                 key: event.key,
                 shiftKey: event.shiftKey,
                 timelineDurationUs: maxStartUs + clip.durationUs,
+                minimumDurationUs: 0,
               });
               if (timeUs === undefined) return;
               event.preventDefault();
@@ -1083,6 +1133,17 @@ function TimelineClip({
   return (
     <>
       {clipElement}
+      {ordinaryTrimPreview && (
+        <span
+          className="timeline-clip-trim-tooltip"
+          role="tooltip"
+          dir="ltr"
+          data-trim-preview-edge={ordinaryTrimPreview.edge}
+          style={{ left: `${timeToPixel(ordinaryTrimPreview.timeUs, viewport)}px` }}
+        >
+          {`Trim ${ordinaryTrimPreview.edge} at ${formatTrimSeconds(ordinaryTrimPreview.timeUs)}${trimAtCurrent ? ' · No change' : ''}`}
+        </span>
+      )}
       {missingName !== undefined && onRelinkMissing !== undefined && 'assetId' in clip && (
         <button
           type="button"
@@ -2494,6 +2555,16 @@ export function TimelinePanel({
       });
     };
 
+  const trimAssetFor = (trackId: string, clip: Clip) => {
+    if (clip.kind !== 'video') return;
+    const asset = visualProject?.assets[clip.assetId];
+    if (asset?.kind !== 'video' && asset?.kind !== 'audio') return;
+    if (
+      trimAuthority?.({ compositionId: composition.id, trackId, clipId: clip.id }, clip) !==
+      'unverified'
+    )
+      return asset;
+  };
   const readTrimKey = (clipId: string) => {
     const live = panelContext?.session?.projectRevisionId;
     if (projectRevisionId !== undefined && live !== undefined && live !== projectRevisionId) return;
@@ -5664,6 +5735,7 @@ export function TimelinePanel({
                           presentationBindings?.[clip.id],
                         )}
                         readTrimKey={readTrimKey}
+                        trimAsset={trimAssetFor(track.id, clip)}
                         resolveTrim={resolveTrackTrim(track.id)}
                         {...(clipEffectFlags[clip.id] === undefined
                           ? {}

@@ -35,6 +35,48 @@ function gridTowardsCurrent(timeUs: number, direction: number, frameRate: Ration
   return direction < 0 && at !== timeUs ? frameStartUs(index + 1, frameRate) : at;
 }
 
+/** A cap represents a media boundary, independent of neighbours and timeline origin.
+ * Probe one further frame (one microsecond with snapping off) against the original
+ * mapping, including during a drag. A negative probe is translated into timeline space. */
+export function atMediaLimit(
+  clip: Clip,
+  asset: AssetRecordV1 | undefined,
+  edge: 'start' | 'end',
+  boundaryUs: number,
+  frameRate: Rational,
+  snapping: boolean,
+): boolean {
+  const duration = asset?.descriptor?.durationUs;
+  if (
+    clip.kind !== 'video' ||
+    clip.timeRemap !== undefined ||
+    clip.playbackRate === 0 ||
+    !asset ||
+    asset.id !== clip.assetId ||
+    asset.originalIdentity !== undefined ||
+    (asset.kind !== 'video' && asset.kind !== 'audio') ||
+    duration === undefined ||
+    !Number.isSafeInteger(duration) ||
+    duration <= 0
+  )
+    return false;
+  const start = edge === 'start';
+  const index = frameIndexAtUs(boundaryUs, frameRate);
+  const probeUs = !snapping
+    ? boundaryUs + (start ? -1 : 1)
+    : !start
+      ? frameStartUs(index + 1, frameRate)
+      : frameStartUs(index, frameRate) !== boundaryUs
+        ? frameStartUs(index, frameRate)
+        : index > 0
+          ? frameStartUs(index - 1, frameRate)
+          : -frameStartUs(1, frameRate);
+  if (start ? probeUs >= clip.startUs : probeUs <= clip.startUs + clip.durationUs) return false;
+  const translated = probeUs < 0 ? { ...clip, startUs: clip.startUs - probeUs } : clip;
+  const requestedUs = Math.max(0, probeUs);
+  return clampPairedMediaTrimBoundary(translated, asset, edge, requestedUs) !== requestedUs;
+}
+
 /** Resolve an ordinary edge request after the caller has checked edit authority. */
 export function resolveOrdinaryTrim({
   source,

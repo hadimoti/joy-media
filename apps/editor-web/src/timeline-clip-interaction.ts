@@ -15,18 +15,20 @@ export function keyboardTrimTimeUs(input: {
   readonly key: string;
   readonly shiftKey?: boolean;
   readonly timelineDurationUs: number;
+  /** Use zero when the caller resolves the minimum on the composition frame grid. */
+  readonly minimumDurationUs?: number;
 }): number | undefined {
   if (input.key !== 'ArrowLeft' && input.key !== 'ArrowRight') return undefined;
   const direction = input.key === 'ArrowLeft' ? -1 : 1;
   const delta = TIMELINE_KEYBOARD_NUDGE_US * (input.shiftKey ? 10 : 1) * direction;
   const clipEndUs = input.clip.startUs + input.clip.durationUs;
-  const minimumUs = Math.min(input.clip.durationUs, TIMELINE_KEYBOARD_NUDGE_US);
+  const minimumUs = Math.min(
+    input.clip.durationUs,
+    input.minimumDurationUs ?? TIMELINE_KEYBOARD_NUDGE_US,
+  );
 
   if (input.edge === 'start') {
-    return Math.min(
-      clipEndUs - minimumUs,
-      Math.max(0, input.clip.startUs + delta),
-    );
+    return Math.min(clipEndUs - minimumUs, Math.max(0, input.clip.startUs + delta));
   }
 
   return Math.min(

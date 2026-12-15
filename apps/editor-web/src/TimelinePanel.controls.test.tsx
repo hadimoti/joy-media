@@ -1579,6 +1579,148 @@ describe('TimelinePanel toolbar and track controls', () => {
     expect(mounted.dispatch).not.toHaveBeenCalled();
   });
 
+  it.each([
+    {
+      edge: 'end',
+      reversed: false,
+      sourceInUs: 2_000_000,
+      sourceDurationUs: 6_250_000,
+      deltaPx: 20,
+      boundaryUs: 6_250_000,
+      label: '6.25s',
+      range: '2s–6.25s',
+      width: '84px',
+    },
+    {
+      edge: 'start',
+      reversed: true,
+      sourceInUs: 4_749_999,
+      sourceDurationUs: 5_000_000,
+      deltaPx: -20,
+      boundaryUs: 1_750_000,
+      label: '1.75s',
+      range: '1.75s–6s',
+      width: '84px',
+    },
+  ] as const)(
+    'uses the resolved $edge trim ghost and tooltip at the source limit (reverse $reversed)',
+    async ({
+      edge,
+      reversed,
+      sourceInUs,
+      sourceDurationUs,
+      deltaPx,
+      boundaryUs,
+      label,
+      range,
+      width,
+    }) => {
+      const base = project();
+      const composition = base.compositions.root!;
+      const track = composition.tracks[0]!;
+      const source = makeVideoClip('clip-a', 2_000_000, 4_000_000, {
+        assetId: 'trim-limit-media',
+        sourceInUs,
+        reversed,
+      });
+      const timeline = {
+        ...base,
+        compositions: { root: { ...composition, tracks: [{ ...track, clips: [source] }] } },
+      };
+      const visual = {
+        ...INITIAL_EDITOR_PROJECT,
+        assets: {
+          ...INITIAL_EDITOR_PROJECT.assets,
+          'trim-limit-media': {
+            id: 'trim-limit-media',
+            kind: 'video' as const,
+            displayName: 'Media',
+            descriptor: { mimeType: 'video/mp4', durationUs: sourceDurationUs },
+          },
+        },
+      };
+      const dragToLimit = async (noChange: boolean) => {
+        const body = mounted!.container.querySelector<HTMLElement>('[data-clip-id="clip-a"]')!;
+        const handle = body.querySelector<HTMLButtonElement>(`[data-trim-edge="${edge}"]`)!;
+        expect(handle.hasAttribute('data-source-limit')).toBe(noChange);
+        body.setPointerCapture = () => undefined;
+        body.hasPointerCapture = () => false;
+        body.releasePointerCapture = () => undefined;
+        await act(async () =>
+          handle.dispatchEvent(
+            new MouseEvent('pointerdown', {
+              bubbles: true,
+              clientX: 100,
+              button: 0,
+            }),
+          ),
+        );
+        await act(async () =>
+          body.dispatchEvent(
+            new MouseEvent('pointermove', {
+              bubbles: true,
+              clientX: 100 + deltaPx,
+              button: 0,
+            }),
+          ),
+        );
+        const tooltip = mounted!.container.querySelector<HTMLElement>('[role="tooltip"]')!;
+        expect(tooltip.textContent).toBe(
+          `Trim ${edge} at ${label}${noChange ? ' · No change' : ''}`,
+        );
+        expect(tooltip.style.left).toBe(`${(boundaryUs * 20) / 1_000_000}px`);
+        expect(handle.dataset.sourceLimit).toBe('true');
+        expect(body.querySelectorAll('[data-source-limit]')).toHaveLength(1);
+        expect(body.style.width).toBe(width);
+        expect(body.title).toContain(range);
+        expect(body.getAttribute('aria-label')).toContain(range);
+        expect(body.classList.contains('dragging')).toBe(!noChange);
+        await act(async () =>
+          body.dispatchEvent(
+            new MouseEvent('pointerup', {
+              bubbles: true,
+              clientX: 100 + deltaPx,
+              button: 0,
+            }),
+          ),
+        );
+        expect(mounted!.container.querySelector('[role="tooltip"]')).toBeNull();
+      };
+      mounted = await mount({ customProject: timeline, visualProject: visual, snapping: false });
+      await dragToLimit(false);
+      expect(mounted.dispatch).toHaveBeenCalledOnce();
+      const changed = new ProjectHistory(timeline).apply(mounted.dispatch.mock.calls[0]![0]);
+      const clip = changed.compositions.root!.tracks[0]!.clips[0]!;
+      expect(edge === 'start' ? clip.startUs : clip.startUs + clip.durationUs).toBe(boundaryUs);
+      const nudgeToLimit = async () => {
+        const handle = mounted!.container.querySelector<HTMLButtonElement>(
+          `[data-clip-id="clip-a"] [data-trim-edge="${edge}"]`,
+        )!;
+        await act(async () =>
+          handle.dispatchEvent(
+            new KeyboardEvent('keydown', {
+              key: edge === 'start' ? 'ArrowLeft' : 'ArrowRight',
+              shiftKey: true,
+              bubbles: true,
+            }),
+          ),
+        );
+      };
+      await unmount(mounted);
+      mounted = await mount({ customProject: timeline, visualProject: visual, snapping: false });
+      await nudgeToLimit();
+      expect(mounted.dispatch).toHaveBeenCalledOnce();
+      expect(new ProjectHistory(timeline).apply(mounted.dispatch.mock.calls[0]![0])).toEqual(
+        changed,
+      );
+      await unmount(mounted);
+      mounted = await mount({ customProject: changed, visualProject: visual, snapping: false });
+      await dragToLimit(true);
+      await nudgeToLimit();
+      expect(mounted.dispatch).not.toHaveBeenCalled();
+    },
+  );
+
   it('clamps a pointer end trim to the next clip without snapping and treats an abutting retry as a no-op', async () => {
     const base = project();
     const composition = base.compositions.root!;
@@ -1690,6 +1832,48 @@ describe('TimelinePanel toolbar and track controls', () => {
     );
     expect(mounted.dispatch).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { num: 30, den: 1, edge: 'start', key: 'ArrowRight' },
+    { num: 30, den: 1, edge: 'end', key: 'ArrowLeft' },
+    { num: 30_000, den: 1_001, edge: 'start', key: 'ArrowRight' },
+    { num: 30_000, den: 1_001, edge: 'end', key: 'ArrowLeft' },
+  ] as const)(
+    'keyboard-trims a sub-100ms $edge to one rational frame at $num/$den',
+    async ({ num, den, edge, key }) => {
+      const frameRate = { num, den };
+      const frame = (index: number) => frameStartUs(index, frameRate);
+      const base = project();
+      const root = base.compositions.root!;
+      const track = root.tracks[0]!;
+      const clip = makeVideoClip('clip-a', frame(1), frame(3) - frame(1), { sourceInUs: 0 });
+      const timeline = {
+        ...base,
+        compositions: { root: { ...root, frameRate, tracks: [{ ...track, clips: [clip] }] } },
+      };
+      const pressInward = async () => {
+        const handle = mounted!.container.querySelector<HTMLButtonElement>(
+          `[data-clip-id="${clip.id}"] [data-trim-edge="${edge}"]`,
+        )!;
+        await act(async () =>
+          handle.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })),
+        );
+      };
+      mounted = await mount({ customProject: timeline });
+      await pressInward();
+      expect(mounted.dispatch).toHaveBeenCalledOnce();
+      const after = new ProjectHistory(timeline).apply(mounted.dispatch.mock.calls[0]![0]);
+      expect(after.compositions.root!.tracks[0]!.clips[0]).toMatchObject({
+        startUs: edge === 'start' ? frame(2) : frame(1),
+        durationUs: edge === 'start' ? frame(3) - frame(2) : frame(2) - frame(1),
+        sourceInUs: edge === 'start' ? frame(2) - frame(1) : 0,
+      });
+      await unmount(mounted);
+      mounted = await mount({ customProject: after });
+      await pressInward();
+      expect(mounted.dispatch).not.toHaveBeenCalled();
+    },
+  );
 
   it('trims both edges from their accessible keyboard controls', async () => {
     mounted = await mount();

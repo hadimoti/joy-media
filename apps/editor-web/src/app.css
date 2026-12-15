@@ -4889,6 +4889,42 @@ label {
   outline: 1px solid var(--joy-accent);
   outline-offset: -1px;
 }
+/* The solver marks each edge independently; the existing button retains its hit area. */
+.timeline-clip-trim[data-source-limit='true']::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  width: 6px;
+  height: 6px;
+  background: var(--joy-warning);
+  pointer-events: none;
+}
+.timeline-clip-trim-start[data-source-limit='true']::after {
+  left: 0;
+  clip-path: polygon(0 0, 0 100%, 100% 100%);
+}
+.timeline-clip-trim-end[data-source-limit='true']::after {
+  right: 0;
+  clip-path: polygon(100% 0, 100% 100%, 0 100%);
+}
+.timeline-clip-trim-tooltip {
+  position: absolute;
+  top: 0.25rem;
+  z-index: 5;
+  translate: 0.35rem 0;
+  padding: 0.15rem 0.35rem;
+  border: 1px solid var(--joy-border);
+  border-radius: var(--radius-sm);
+  background: var(--joy-bg-raised);
+  color: var(--joy-text);
+  font-size: var(--joy-type-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.timeline-clip-trim-tooltip[data-trim-preview-edge='end'] {
+  translate: calc(-100% - 0.35rem) 0;
+}
 .timeline-clip-trim-start {
   left: 0;
 }

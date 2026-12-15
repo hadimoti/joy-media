@@ -1,6 +1,6 @@
 import { frameStartUs, type AssetRecordV1, type VideoClip } from '@joy-media/project-schema';
 import { describe, expect, it } from 'vitest';
-import { resolveOrdinaryTrim } from './timeline-feasible-trim.js';
+import { atMediaLimit, resolveOrdinaryTrim } from './timeline-feasible-trim.js';
 
 const rate = { num: 30, den: 1 };
 const frame = (index: number) => frameStartUs(index, rate);
@@ -24,6 +24,34 @@ function media(durationUs: number): AssetRecordV1 {
 }
 
 describe('ordinary feasible trim', () => {
+  it.each([false, true])(
+    'shows each actual source boundary independently (reverse %s)',
+    (reversed) => {
+      const span = frame(3);
+      const asset = media(2 * span);
+      const first = {
+        ...clip,
+        reversed,
+        startUs: 0,
+        durationUs: span,
+        sourceInUs: reversed ? 2 * span - 1 : 0,
+      };
+      const last = { ...first, sourceInUs: reversed ? span - 1 : span };
+      expect(atMediaLimit(first, asset, 'start', 0, rate, true)).toBe(true);
+      expect(atMediaLimit(first, asset, 'end', span, rate, true)).toBe(false);
+      expect(atMediaLimit(last, asset, 'start', 0, rate, true)).toBe(false);
+      expect(atMediaLimit(last, asset, 'end', span, rate, true)).toBe(true);
+      expect(atMediaLimit(first, asset, 'end', 2 * span, rate, true)).toBe(true);
+      expect(atMediaLimit(last, asset, 'end', frame(2), rate, true)).toBe(false);
+      expect(atMediaLimit(first, undefined, 'start', 0, rate, true)).toBe(false);
+      expect(atMediaLimit(first, { ...asset, kind: 'image' }, 'start', 0, rate, true)).toBe(false);
+    },
+  );
+  it('distinguishes a partial frame of spare source from a usable snapped handle', () => {
+    const source = { ...clip, sourceInUs: 0, startUs: 0, durationUs: frame(3) };
+    expect(atMediaLimit(source, media(frame(3) + 200), 'end', frame(3), rate, true)).toBe(true);
+    expect(atMediaLimit(source, media(frame(3) + 200), 'end', frame(3), rate, false)).toBe(false);
+  });
   it('quantizes neighbor constraints inward and preserves an exact feasible anchor', () => {
     expect(
       resolveOrdinaryTrim({ ...base, edge: 'start', requestedUs: 0, previousEndUs: 45_000 }),
