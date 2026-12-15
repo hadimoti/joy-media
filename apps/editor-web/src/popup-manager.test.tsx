@@ -338,6 +338,26 @@ describe('one popup open at a time', () => {
     },
   );
 
+  it('does not steal focus after an outside dismissal when focus moves before deferred restoration', async () => {
+    await render(<Harness />);
+    const id = ALL_POPUP_IDS[0]!;
+    await click(trigger(id));
+    const item = query<HTMLButtonElement>(`[data-item="${id}"]`);
+    const other = query<HTMLButtonElement>('[data-testid="other-button"]');
+    await act(async () => item.focus());
+    vi.useFakeTimers();
+    try {
+      await pointerDown(query<HTMLElement>('[data-testid="plain-background"]'));
+      await act(async () => other.focus());
+      await act(async () => {
+        vi.runAllTimers();
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(document.activeElement).toBe(other);
+  });
+
   it.each(ALL_POPUP_IDS)(
     '%s: an outside click on another focusable control closes it and keeps that control focused',
     async (id) => {

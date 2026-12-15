@@ -168,8 +168,17 @@ function usePopupStore(): PopupManager {
       // another focusable control keeps its focus; a click on plain background
       // returns focus to the opener.
       if (!isFocusableTarget(target) && opener !== null) {
+        const generation = generationRef.current;
+        const focusedAtClose = document.activeElement;
         window.setTimeout(() => {
-          if (openIdRef.current === null && opener.isConnected) opener.focus();
+          const active = document.activeElement;
+          if (
+            generationRef.current === generation &&
+            openIdRef.current === null &&
+            opener.isConnected &&
+            (active === focusedAtClose || active === document.body || active === null)
+          )
+            opener.focus();
         }, 0);
       }
     };
