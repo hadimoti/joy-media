@@ -1,5 +1,5 @@
 import type { WaveformBucket } from './audio.js';
-import { encodeWaveformPeaks, decodeWaveformPeaks } from './peaks.js';
+import { quantizeWaveformPeak, decodeWaveformPeaks } from './peaks.js';
 import { sha256Bytes } from './sha256.js';
 
 // v1: fixed header and directory, channel-major int16 LE pairs, then SHA-256
@@ -10,6 +10,8 @@ const RATES = [256, 64, 16, 4] as const;
 const DATA = HEADER + ENTRY * RATES.length;
 const DIGEST = 32;
 const MAX_BYTES = 64 * 1024 * 1024;
+export const MAX_WAVEFORM_PEAK_CHUNK_FRAMES = 65_536;
+export const WAVEFORM_CARD_PREVIEW_BINS = 128;
 
 export interface WaveformPeakIdentity {
   readonly sha256: string;
@@ -65,34 +67,27 @@ function toHex(bytes: Uint8Array): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-export function encodeWaveformPeakFile(file: WaveformPeakFile): Uint8Array {
-  const i = file.identity;
+interface PeakLevelLayout {
+  readonly rate: number;
+  readonly count: number;
+  readonly offset: number;
+}
+
+function peakFileLayout(i: WaveformPeakIdentity) {
   validateIdentity(i);
-  if (file.levels.length !== RATES.length) fail();
-  let total = DATA + DIGEST;
-  for (let k = 0; k < RATES.length; k++) {
-    const level = file.levels[k]!;
-    const expected = count(i, RATES[k]!);
-    if (
-      level.bucketsPerSecond !== RATES[k] ||
-      level.channels.length !== i.channels ||
-      level.channels.some((c) => c.length !== expected)
-    )
-      fail();
-    for (const channel of level.channels)
-      for (const p of channel)
-        if (
-          !Number.isFinite(p.min) ||
-          !Number.isFinite(p.max) ||
-          p.min < -1 ||
-          p.max > 1 ||
-          p.min > p.max
-        )
-          fail();
-    total += expected * i.channels * 4;
-    if (!Number.isSafeInteger(total) || total > MAX_BYTES) fail();
-  }
-  const bytes = new Uint8Array(total);
+  let end = DATA;
+  const levels = RATES.map((rate): PeakLevelLayout => {
+    const n = count(i, rate);
+    const offset = end;
+    end += n * i.channels * 4;
+    if (!Number.isSafeInteger(end) || end + DIGEST > MAX_BYTES) fail();
+    return { rate, count: n, offset };
+  });
+  return { levels, totalBytes: end + DIGEST };
+}
+
+function allocatePeakFile(i: WaveformPeakIdentity, layout: ReturnType<typeof peakFileLayout>) {
+  const bytes = new Uint8Array(layout.totalBytes);
   const v = new DataView(bytes.buffer);
   bytes.set([0x4a, 0x57, 0x50, 0x4b]);
   v.setUint16(4, 1, true);
@@ -108,31 +103,246 @@ export function encodeWaveformPeakFile(file: WaveformPeakFile): Uint8Array {
   bytes.set(hexBytes(i.sha256), 48);
   v.setUint32(80, RATES.length, true);
   v.setUint32(84, 0, true);
-  let offset = DATA;
-  for (let k = 0; k < RATES.length; k++) {
-    const level = file.levels[k]!;
-    const n = count(i, RATES[k]!);
-    const size = n * i.channels * 4;
+  for (let k = 0; k < layout.levels.length; k++) {
+    const level = layout.levels[k]!;
     const pos = HEADER + k * ENTRY;
-    v.setUint32(pos, RATES[k]!, true);
+    v.setUint32(pos, level.rate, true);
     v.setUint32(pos + 4, 0, true);
-    v.setBigUint64(pos + 8, BigInt(n), true);
-    v.setBigUint64(pos + 16, BigInt(offset), true);
-    for (const channel of level.channels) {
-      const encoded = encodeWaveformPeaks(channel);
-      bytes.set(encoded, offset);
-      offset += encoded.length;
-    }
-    if (offset > total - DIGEST || size !== n * i.channels * 4) fail();
+    v.setBigUint64(pos + 8, BigInt(level.count), true);
+    v.setBigUint64(pos + 16, BigInt(level.offset), true);
   }
-  bytes.set(hexBytes(sha256Bytes(bytes.subarray(0, total - DIGEST))), total - DIGEST);
+  return { bytes, view: v };
+}
+
+function sealPeakFile(bytes: Uint8Array): Uint8Array {
+  const offset = bytes.length - DIGEST;
+  bytes.set(hexBytes(sha256Bytes(bytes.subarray(0, offset))), offset);
   return bytes;
+}
+
+function writePeak(view: DataView, offset: number, min: number, max: number): void {
+  view.setInt16(offset, min, true);
+  view.setInt16(offset + 2, max, true);
+}
+
+export function encodeWaveformPeakFile(file: WaveformPeakFile): Uint8Array {
+  const layout = peakFileLayout(file.identity);
+  if (file.levels.length !== RATES.length) fail();
+  for (const [k, level] of file.levels.entries()) {
+    if (
+      level.bucketsPerSecond !== layout.levels[k]!.rate ||
+      level.channels.length !== file.identity.channels ||
+      level.channels.some((channel) => channel.length !== layout.levels[k]!.count)
+    )
+      fail();
+    for (const channel of level.channels)
+      for (const p of channel)
+        if (
+          !Number.isFinite(p.min) ||
+          !Number.isFinite(p.max) ||
+          p.min < -1 ||
+          p.max > 1 ||
+          p.min > p.max
+        )
+          fail();
+  }
+  const { bytes, view } = allocatePeakFile(file.identity, layout);
+  let offset = DATA;
+  for (const level of file.levels)
+    for (const channel of level.channels)
+      for (const p of channel) {
+        writePeak(view, offset, quantizeWaveformPeak(p.min), quantizeWaveformPeak(p.max));
+        offset += 4;
+      }
+  return sealPeakFile(bytes);
+}
+
+// A sample belongs to the bucket containing its start time. Dividing first
+// keeps the integer products exact even for the widest allowed sample rate.
+function sampleBoundary(bucket: number, rate: number, sampleRate: number): number {
+  const seconds = Math.floor(bucket / rate);
+  return seconds * sampleRate + Math.ceil(((bucket % rate) * sampleRate) / rate);
+}
+
+function peakOffset(level: PeakLevelLayout, channel: number, bucket: number): number {
+  return level.offset + (channel * level.count + bucket) * 4;
+}
+
+/**
+ * Builds one checked v1 file from source-rate, normalized planar PCM. The caller
+ * supplies the verified identity and exact frame count and streams equal-length
+ * channel chunks in order. Only packed output is retained between chunks.
+ */
+export class WaveformPeakPyramidBuilder {
+  readonly #identity: WaveformPeakIdentity;
+  readonly #levels: readonly PeakLevelLayout[];
+  #target: ReturnType<typeof allocatePeakFile> | undefined;
+  #frames = 0;
+
+  constructor(
+    identity: WaveformPeakIdentity,
+    private readonly signal?: AbortSignal,
+  ) {
+    signal?.throwIfAborted();
+    this.#identity = { ...identity };
+    const layout = peakFileLayout(this.#identity);
+    this.#levels = layout.levels;
+    this.#target = allocatePeakFile(this.#identity, layout);
+  }
+
+  add(channels: readonly Float32Array[], sampleOffset: number): void {
+    const { view } = this.#open();
+    const identity = this.#identity;
+    const length = channels[0]?.length ?? 0;
+    const end = sampleOffset + length;
+    if (
+      sampleOffset !== this.#frames ||
+      length < 1 ||
+      length > MAX_WAVEFORM_PEAK_CHUNK_FRAMES ||
+      channels.length !== identity.channels ||
+      end > identity.sampleCount
+    )
+      fail();
+    for (const channel of channels)
+      if (!(channel instanceof Float32Array) || channel.length !== length) fail();
+
+    const level = this.#levels[0]!;
+    let frame = sampleOffset;
+    while (frame < end) {
+      const { sampleRate } = identity;
+      const bucket =
+        Math.floor(frame / sampleRate) * level.rate +
+        Math.floor(((frame % sampleRate) * level.rate) / sampleRate);
+      const stop = Math.min(end, sampleBoundary(bucket + 1, level.rate, sampleRate));
+      const firstInBucket = frame === sampleBoundary(bucket, level.rate, sampleRate);
+      for (let channel = 0; channel < channels.length; channel++) {
+        const samples = channels[channel]!;
+        let min = Infinity;
+        let max = -Infinity;
+        for (let n = frame - sampleOffset; n < stop - sampleOffset; n++) {
+          const value = samples[n]!;
+          if (!Number.isFinite(value) || value < -1 || value > 1) {
+            this.#target = undefined;
+            fail();
+          }
+          min = Math.min(min, value);
+          max = Math.max(max, value);
+        }
+        const offset = peakOffset(level, channel, bucket);
+        min = quantizeWaveformPeak(min);
+        max = quantizeWaveformPeak(max);
+        if (!firstInBucket) {
+          min = Math.min(view.getInt16(offset, true), min);
+          max = Math.max(view.getInt16(offset + 2, true), max);
+        }
+        writePeak(view, offset, min, max);
+      }
+      frame = stop;
+    }
+    this.#frames = end;
+  }
+
+  finish(): Uint8Array {
+    const { bytes, view } = this.#open();
+    if (this.#frames !== this.#identity.sampleCount) fail();
+    for (let k = 1; k < this.#levels.length; k++)
+      this.#aggregate(view, this.#levels[k - 1]!, this.#levels[k]!);
+    this.#target = undefined;
+    return sealPeakFile(bytes);
+  }
+
+  #open() {
+    if (this.signal?.aborted) {
+      this.#target = undefined;
+      this.signal.throwIfAborted();
+    }
+    return this.#target ?? fail();
+  }
+
+  #aggregate(view: DataView, source: PeakLevelLayout, parent: PeakLevelLayout): void {
+    const { channels, sampleRate, sampleCount } = this.#identity;
+    for (let bucket = 0; bucket < parent.count; bucket++) {
+      const end = Math.min(source.count, bucket * 4 + 4);
+      for (let channel = 0; channel < channels; channel++) {
+        let min = Infinity;
+        let max = -Infinity;
+        for (let child = bucket * 4; child < end; child++) {
+          const start = sampleBoundary(child, source.rate, sampleRate);
+          const stop = Math.min(sampleCount, sampleBoundary(child + 1, source.rate, sampleRate));
+          // A bucket without a source sample has two zero slots in v1. Those
+          // slots must stay out of extrema for a parent with real samples.
+          if (start >= stop) continue;
+          const offset = peakOffset(source, channel, child);
+          min = Math.min(min, view.getInt16(offset, true));
+          max = Math.max(max, view.getInt16(offset + 2, true));
+        }
+        if (min !== Infinity) writePeak(view, peakOffset(parent, channel, bucket), min, max);
+      }
+    }
+  }
+}
+
+/** Derives display bins from the checked file. Slots with no source evidence are undefined. */
+export function deriveWaveformCardPreview(
+  file: WaveformPeakFile,
+): readonly (readonly (WaveformBucket | undefined)[])[] {
+  const { identity } = file;
+  const { levels } = peakFileLayout(identity);
+  // Use the coarsest level with enough groups. Short sources use their finest level.
+  let k = 0;
+  for (let n = 1; n < levels.length; n++) if (levels[n]!.count >= WAVEFORM_CARD_PREVIEW_BINS) k = n;
+  const { rate, count: n } = levels[k]!;
+  const peaks = file.levels[k];
+  if (
+    peaks?.bucketsPerSecond !== rate ||
+    peaks.channels.length !== identity.channels ||
+    peaks.channels.some((channel) => channel.length !== n)
+  )
+    fail();
+  const preview = peaks.channels.map(() =>
+    Array<WaveformBucket | undefined>(WAVEFORM_CARD_PREVIEW_BINS).fill(undefined),
+  );
+  const sampleCount = BigInt(identity.sampleCount);
+  for (let bucket = 0; bucket < n; bucket++) {
+    const start = sampleBoundary(bucket, rate, identity.sampleRate);
+    const stop = Math.min(
+      identity.sampleCount,
+      sampleBoundary(bucket + 1, rate, identity.sampleRate),
+    );
+    if (start >= stop) continue;
+    const bin = Number((BigInt(start) * BigInt(WAVEFORM_CARD_PREVIEW_BINS)) / sampleCount);
+    for (let channel = 0; channel < identity.channels; channel++) {
+      const p = peaks.channels[channel]![bucket]!;
+      const current = preview[channel]![bin];
+      preview[channel]![bin] =
+        current === undefined
+          ? { min: p.min, max: p.max }
+          : {
+              min: Math.min(current.min, p.min),
+              max: Math.max(current.max, p.max),
+            };
+    }
+  }
+  return preview;
 }
 
 /** Decoding requires a caller-owned verified source identity, to reject stale cache generations. */
 export function decodeWaveformPeakFile(
   bytes: Uint8Array,
   expected: WaveformPeakIdentity,
+): WaveformPeakFile {
+  return readPeakFile(bytes, expected, true);
+}
+
+/** Validate packed cache entries without allocating a JS object per bucket. */
+export function validateWaveformPeakFile(bytes: Uint8Array, expected: WaveformPeakIdentity): void {
+  readPeakFile(bytes, expected, false);
+}
+
+function readPeakFile(
+  bytes: Uint8Array,
+  expected: WaveformPeakIdentity,
+  unpack: boolean,
 ): WaveformPeakFile {
   validateIdentity(expected);
   if (bytes.length < DATA + DIGEST || bytes.length > MAX_BYTES) fail();
@@ -183,6 +393,12 @@ export function decodeWaveformPeakFile(
       end > bytes.length - DIGEST
     )
       fail();
+    if (!unpack) {
+      for (; offset < end; offset += 4) {
+        if (v.getInt16(offset, true) > v.getInt16(offset + 2, true)) fail();
+      }
+      continue;
+    }
     const channels: WaveformBucket[][] = [];
     for (let c = 0; c < identity.channels; c++) {
       const decoded = decodeWaveformPeaks(bytes.subarray(offset, offset + n * 4));

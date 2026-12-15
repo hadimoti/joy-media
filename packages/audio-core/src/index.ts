@@ -112,9 +112,28 @@ export {
   MAX_AUDIO_ENVELOPE_POINTS,
   MAX_AUDIO_ENVELOPE_SAMPLE_VISITS,
 } from './beat-envelope.js';
-export { encodeWaveformPeakFile, decodeWaveformPeakFile } from './waveform-peak-file.js';
+export {
+  encodeWaveformPeakFile,
+  validateWaveformPeakFile,
+  decodeWaveformPeakFile,
+  WaveformPeakPyramidBuilder,
+  deriveWaveformCardPreview,
+  MAX_WAVEFORM_PEAK_CHUNK_FRAMES,
+  WAVEFORM_CARD_PREVIEW_BINS,
+} from './waveform-peak-file.js';
 export type {
   WaveformPeakIdentity,
   WaveformPeakLevel,
   WaveformPeakFile,
 } from './waveform-peak-file.js';
+export {
+  extractWavWaveformPeaks,
+  WaveformWavError,
+  MAX_WAVEFORM_WAV_CHUNK_BYTES,
+} from './waveform-wav.js';
+export type {
+  ExtractedWaveformPeaks,
+  WaveformWavErrorCode,
+  WaveformWavWitness,
+  WaveformWavWorkerReply,
+} from './waveform-wav.js';

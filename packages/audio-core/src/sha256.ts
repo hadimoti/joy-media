@@ -22,22 +22,53 @@ function rotr(value: number, bits: number): number {
   return ((value >>> bits) | (value << (32 - bits))) >>> 0;
 }
 
-function sha256Core(bytes: Uint8Array): string {
-  const bitLength = bytes.length * 8;
-  const paddedLength = (((bytes.length + 8) >> 6) + 1) << 6;
-  const padded = new Uint8Array(paddedLength);
-  padded.set(bytes);
-  padded[bytes.length] = 0x80;
-  const view = new DataView(padded.buffer);
-  view.setUint32(paddedLength - 8, Math.floor(bitLength / 0x1_0000_0000), false);
-  view.setUint32(paddedLength - 4, bitLength >>> 0, false);
-
-  const h = [
+/** Incremental SHA-256 with one partial block of retained input. */
+export class Sha256 {
+  readonly #h = [
     0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
   ];
-  const w = new Array<number>(64).fill(0);
+  readonly #w = new Uint32Array(64);
+  readonly #tail = new Uint8Array(64);
+  readonly #tailView = new DataView(this.#tail.buffer);
+  #length = 0;
+  #finished = false;
 
-  for (let offset = 0; offset < paddedLength; offset += 64) {
+  update(bytes: Uint8Array): void {
+    if (this.#finished) throw new Error('SHA-256 already finalized');
+    let tailLength = this.#length % 64;
+    this.#length += bytes.length;
+    if (!Number.isSafeInteger(this.#length)) throw new RangeError('SHA-256 input too large');
+    let offset = 0;
+    if (tailLength > 0) {
+      offset = Math.min(64 - tailLength, bytes.length);
+      this.#tail.set(bytes.subarray(0, offset), tailLength);
+      tailLength += offset;
+      if (tailLength < 64) return;
+      this.#processBlock(this.#tailView, 0);
+    }
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    for (; offset + 64 <= bytes.length; offset += 64) this.#processBlock(view, offset);
+    this.#tail.set(bytes.subarray(offset));
+  }
+
+  digestHex(): string {
+    if (this.#finished) throw new Error('SHA-256 already finalized');
+    const tailLength = this.#length % 64;
+    this.#tail.fill(0, tailLength);
+    this.#tail[tailLength] = 0x80;
+    if (tailLength >= 56) {
+      this.#processBlock(this.#tailView, 0);
+      this.#tail.fill(0);
+    }
+    this.#tailView.setBigUint64(56, BigInt(this.#length) * 8n, false);
+    this.#processBlock(this.#tailView, 0);
+    this.#finished = true;
+    return this.#h.map((word) => word.toString(16).padStart(8, '0')).join('');
+  }
+
+  #processBlock(view: DataView, offset: number): void {
+    const h = this.#h;
+    const w = this.#w;
     for (let i = 0; i < 16; i++) w[i] = view.getUint32(offset + i * 4, false);
     for (let i = 16; i < 64; i++) {
       const w15 = w[i - 15]!;
@@ -82,14 +113,14 @@ function sha256Core(bytes: Uint8Array): string {
     h[6] = (h[6]! + g) >>> 0;
     h[7] = (h[7]! + hh) >>> 0;
   }
-
-  return h.map((word) => word.toString(16).padStart(8, '0')).join('');
 }
 
 export function sha256Hex(text: string): string {
-  return sha256Core(new TextEncoder().encode(text));
+  return sha256Bytes(new TextEncoder().encode(text));
 }
 
 export function sha256Bytes(bytes: Uint8Array): string {
-  return sha256Core(bytes);
+  const hash = new Sha256();
+  hash.update(bytes);
+  return hash.digestHex();
 }
