@@ -38,8 +38,7 @@ export async function appendInterleavedPcm(
     channels[0]!.length < 1 ||
     channels[0]!.length !== channels[1]!.length ||
     !Number.isSafeInteger(frames) ||
-    frames < channels[0]!.length ||
-    frames > channels[0]!.length + 1
+    frames !== channels[0]!.length
   )
     throw new Error('Invalid stereo PCM channels');
   const framesPerChunk = HEADLESS_RENDER_CHUNK_BYTES / 8;
@@ -48,8 +47,8 @@ export async function appendInterleavedPcm(
     const bytes = new ArrayBuffer(count * 8);
     const view = new DataView(bytes);
     for (let index = 0; index < count; index++) {
-      view.setFloat32(index * 8, channels[0]![start + index] ?? 0, true);
-      view.setFloat32(index * 8 + 4, channels[1]![start + index] ?? 0, true);
+      view.setFloat32(index * 8, channels[0]![start + index]!, true);
+      view.setFloat32(index * 8 + 4, channels[1]![start + index]!, true);
     }
     await append(bytes);
   }

@@ -97,3 +97,9 @@ export {
 } from './engine.js';
 
 export * from './joy-code-stream-contract.js';
+export { ProviderSseDecoder, type ProviderSseEvent } from './provider-sse.js';
+export {
+  PrivateToolAssembly,
+  type PrivateProviderPart,
+  type AdmittedTool,
+} from './private-tool-assembly.js';

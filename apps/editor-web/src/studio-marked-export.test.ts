@@ -121,6 +121,36 @@ describe('Studio marked export', () => {
     expect(deps.audioKeys.has(key)).toBe(true);
   });
 
+  it('can include audio warm-up clips without retaining their earlier picture dependencies', async () => {
+    const timeline = withClips(
+      emptySpikeProject({ trackCount: 1, durationUs: 1_000_000 }),
+      'track-0',
+      [
+        makeVideoClip('before-in', 0, 100_000),
+        makeVideoClip('within-range', 150_000, 250_000),
+        makeVideoClip('after-out', 500_000, 100_000),
+      ],
+    );
+    const plan = planStudioMarkedExport(
+      1_000_000,
+      { num: 30, den: 1 },
+      { startUs: 200_000, endUs: 400_000 },
+      true,
+    );
+    const dependencies = await markedExportDependencies({
+      project: INITIAL_EDITOR_PROJECT,
+      timeline,
+      clips: flattenRootTimelineVideoClips(timeline),
+      hidden: new Set(),
+      plan,
+      audioStartUs: 0,
+      legacyPreset: true,
+    });
+    const keys = ['before-in', 'within-range'].map((id) => JSON.stringify([null, [id]]));
+    expect([...dependencies.keys]).toEqual([keys[1]]);
+    expect([...dependencies.audioKeys]).toEqual(keys);
+  });
+
   it('finds nested transition partners while an unrelated root transition is active', async () => {
     const base = emptySpikeProject({ trackCount: 2, durationUs: 1_000_000 });
     const root = withClips(base, 'track-0', [

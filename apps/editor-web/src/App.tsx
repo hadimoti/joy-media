@@ -560,6 +560,7 @@ import {
 import { createExportOccurrenceAudioBindings } from './export-occurrence-audio.js';
 import type { AudioState } from '@joy-media/commands';
 import { renderOfflineAudio } from '@joy-media/audio-core/offline';
+import { exportAudioMixStartUs, sliceExportAudioRange } from './export-audio-range.js';
 import { preflightExportPcm } from './export-pcm-budget.js';
 import {
   AgentPanel,
@@ -9434,6 +9435,10 @@ function EditorWorkspace({
             hidden: hiddenClipIds(exportTimelineProject, exportVisualProject),
             ...(savedExportRevision === undefined ? {} : { revision: savedExportRevision }),
             plan: markedPlan,
+            audioStartUs: exportAudioMixStartUs(
+              markedPlan.sourceRange.startUs,
+              exportAudioState.buses,
+            ),
             legacyPreset: frameRateRational === undefined,
             signal: abortController.signal,
             isCurrent: isOwnerCurrent,
@@ -9940,7 +9945,10 @@ function EditorWorkspace({
           sampleRate: audioContext.sampleRate,
           channels: 2,
           outputInterval: 'absolute-frame',
-          startUs: markedPlan?.sourceRange.startUs ?? 0,
+          startUs: exportAudioMixStartUs(
+            markedPlan?.sourceRange.startUs ?? 0,
+            occurrenceAudio.buses,
+          ),
           endUs: markedPlan?.sourceRange.endUs ?? durationUs,
         } as const;
         const maxSourceBytes = preflightExportPcm(
@@ -10269,6 +10277,12 @@ function EditorWorkspace({
             },
           },
         );
+        const exportAudioChannels = sliceExportAudioRange(
+          offlineAudio.channelData,
+          audioSampleRate,
+          mixInterval,
+          markedPlan?.sourceRange ?? mixInterval,
+        );
         // Prefer hardware WebCodecs encoding. The browser route can select software after a
         // color check. Use the real-time recorder when offline encoding is unavailable.
         let offlineCapability: OfflineMp4Capability;
@@ -10331,7 +10345,7 @@ function EditorWorkspace({
         if (!offlineCapability.ok) {
           const mixedAudioBuffer = createExportAudioBuffer(
             audioContext,
-            offlineAudio.channelData,
+            exportAudioChannels,
             audioSampleRate,
           );
           const mixedAudioSource = audioContext.createBufferSource();
@@ -10657,7 +10671,7 @@ function EditorWorkspace({
             ...encodeSource,
             capability: offlineCapability,
             audio: createOfflineAacTrack({
-              channelData: offlineAudio.channelData,
+              channelData: exportAudioChannels,
               sampleRate: audioSampleRate,
               rootStartUs: markedPlan?.sourceRange.startUs ?? 0,
               durationUs,

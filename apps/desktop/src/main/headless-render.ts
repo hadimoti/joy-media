@@ -39,7 +39,7 @@ import {
   type ProjectFolderBinding,
   type ProjectFolderHandle,
 } from '@joy-media/project-persistence/desktop';
-import { normalizeRational, rational } from '@joy-media/project-schema';
+import { absoluteAudioFrames, normalizeRational, rational } from '@joy-media/project-schema';
 import { PACKAGED_RENDERER_ORIGIN, PACKAGED_RENDERER_SCHEME } from './window.js';
 import { localMediaResponse } from './local-media-response.js';
 import { assertHeadlessRenderOwner } from './headless-render-owner.js';
@@ -1136,8 +1136,12 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
           preset: request.preset,
           ...(request.range === undefined ? {} : { range: request.range }),
           ...(request.preset === 'audio-bus' && request.busId !== undefined
-            ? { busId: request.busId, ownerRevision: head.revision }
+            ? { busId: request.busId }
             : {}),
+          ...(request.preset === 'audio-bus' || renderFolder !== undefined
+            ? { ownerRevision: head.revision }
+            : {}),
+          ...(renderFolder === undefined ? {} : { verifiedFolderMedia: true }),
           nativeAac: process.platform === 'linux' && request.preset !== 'audio-bus',
         };
       });
@@ -1793,7 +1797,8 @@ function checkedAudioBusPcmVerification(
   const startUs = Math.round(range.startSeconds * 1_000_000);
   const endUs = Math.round(range.endSeconds * 1_000_000);
   const durationUs = endUs - startUs;
-  const frames = Math.floor((durationUs * 48_000) / 1_000_000);
+  const { firstFrame, endFrame } = absoluteAudioFrames(startUs, endUs, 48_000);
+  const frames = endFrame - firstFrame;
   if (
     !isRecord(value) ||
     value.format !== 'f32le-interleaved' ||

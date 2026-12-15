@@ -6,12 +6,13 @@
  */
 export const PACKAGE_NAME = '@joy-media/project-schema' as const;
 
-export type { TimeUs, Rational, TimeRange } from './time.js';
+export type { AbsoluteAudioFrames, TimeUs, Rational, TimeRange } from './time.js';
 export {
   rational,
   normalizeRational,
   rationalsEqual,
   compareRationals,
+  absoluteAudioFrames,
   frameStartUs,
   frameIndexAtUs,
   snapUsToFrame,

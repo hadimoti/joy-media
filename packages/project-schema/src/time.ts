@@ -59,6 +59,36 @@ function ceilDiv(a: bigint, b: bigint): bigint {
   return (a + b - 1n) / b;
 }
 
+export interface AbsoluteAudioFrames {
+  readonly firstFrame: number;
+  readonly endFrame: number;
+}
+
+/** Own every frame whose exact timestamp is in the half-open root time interval. */
+export function absoluteAudioFrames(
+  startUs: number,
+  endUs: number,
+  sampleRate: number,
+): AbsoluteAudioFrames {
+  if (
+    !Number.isSafeInteger(startUs) ||
+    startUs < 0 ||
+    !Number.isSafeInteger(endUs) ||
+    endUs < startUs ||
+    !Number.isSafeInteger(sampleRate) ||
+    sampleRate <= 0
+  )
+    throw new RangeError('Invalid absolute audio grid');
+  const rate = BigInt(sampleRate);
+  const end = ceilDiv(BigInt(endUs) * rate, US_PER_SECOND);
+  if (end > BigInt(Number.MAX_SAFE_INTEGER))
+    throw new RangeError('Audio grid exceeds safe frame range');
+  return {
+    firstFrame: Number(ceilDiv(BigInt(startUs) * rate, US_PER_SECOND)),
+    endFrame: Number(end),
+  };
+}
+
 /** Validates and constructs a positive rational (frame rates, aspect ratios). */
 export function rational(num: number, den: number): Rational {
   if (!Number.isSafeInteger(num) || num <= 0) {

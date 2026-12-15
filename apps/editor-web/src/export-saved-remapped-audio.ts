@@ -5,7 +5,10 @@ import {
   type RemappedAudioSelection,
 } from './export-audio.js';
 import { remappedAudioBlocks } from './remapped-audio-blocks.js';
-import { openStrictExportAudioWindowSession } from './export-audio-window.js';
+import {
+  openStrictExportAudioWindowSession,
+  type StrictExportAudioWindowSession,
+} from './export-audio-window.js';
 import type { ExportMediaSource } from './project-media-resolver.js';
 
 const MAX_OUTPUT_FRAMES = 1_000_000;
@@ -48,14 +51,59 @@ export async function openVerifiedRemappedAudio(options: SavedRemappedSource) {
   return openStrictExportAudioWindowSession({ blob, signal, label: clip.assetId });
 }
 
-export async function prepareSavedRemappedAudio(
-  options: SavedRemappedSource & {
-    readonly selection?: RemappedAudioSelection;
-    readonly muted?: boolean;
-    readonly outputSampleRate: number;
+interface PreparedRemapOptions {
+  readonly clip: VideoClip;
+  readonly selection?: RemappedAudioSelection;
+  readonly muted?: boolean;
+  readonly outputSampleRate: number;
+  readonly signal: AbortSignal;
+}
+
+export function prepareSavedRemappedAudio(
+  options: SavedRemappedSource & PreparedRemapOptions,
+): Promise<readonly Float32Array[]> {
+  return prepareRemappedPcm(
+    options,
+    () => openVerifiedRemappedAudio(options),
+    async () => {
+      await options.assertCurrent(options.signal);
+    },
+    () => verifySavedSource(options),
+  );
+}
+
+/**
+ * The offscreen worker obtains immutable, hash-verified media through its
+ * private saved-folder asset route. The host revalidates the owning revision
+ * before it publishes the worker's result.
+ */
+export function prepareWorkerSavedRemappedAudio(
+  options: PreparedRemapOptions & {
+    readonly expectedBytes: number;
+    readonly loadVerifiedOriginal: (signal: AbortSignal) => Promise<Blob | undefined>;
   },
 ): Promise<readonly Float32Array[]> {
-  const { clip, outputSampleRate, signal, assertCurrent } = options;
+  const { clip, signal } = options;
+  return prepareRemappedPcm(
+    options,
+    async () => {
+      const blob = await options.loadVerifiedOriginal(signal);
+      signal.throwIfAborted();
+      if (blob === undefined || blob.size !== options.expectedBytes)
+        throw new Error('The saved original audio is unavailable or changed.');
+      return openStrictExportAudioWindowSession({ blob, signal, label: clip.assetId });
+    },
+    () => signal.throwIfAborted(),
+  );
+}
+
+async function prepareRemappedPcm(
+  options: PreparedRemapOptions,
+  open: () => Promise<StrictExportAudioWindowSession>,
+  recheck: () => void | Promise<void>,
+  verifyWithoutDecoding = recheck,
+): Promise<readonly Float32Array[]> {
+  const { clip, outputSampleRate, signal } = options;
   signal.throwIfAborted();
   const { firstFrame, endFrame } = remappedAudioOutputFrames(
     clip,
@@ -63,16 +111,17 @@ export async function prepareSavedRemappedAudio(
     options.selection,
   );
   if (options.muted || firstFrame === endFrame) {
-    await verifySavedSource(options);
+    await verifyWithoutDecoding();
+    signal.throwIfAborted();
     return [new Float32Array(0)];
   }
   const length = endFrame - firstFrame;
-  const session = await openVerifiedRemappedAudio(options);
+  const session = await open();
   if (session.status === 'no-audio') {
     signal.throwIfAborted();
     if (clip.speedCurve?.kind !== 'video')
       throw new Error('Time-remapped audio has missing decoded coverage');
-    await assertCurrent(signal);
+    await recheck();
     signal.throwIfAborted();
     // The mixer already skips empty channels. A long video-only curve has no PCM to allocate.
     return [new Float32Array(length <= MAX_OUTPUT_FRAMES ? length : 0)];
@@ -118,7 +167,7 @@ export async function prepareSavedRemappedAudio(
       }
     }
     if (!output) throw new Error('Time-remapped audio has missing decoded coverage');
-    await assertCurrent(signal);
+    await recheck();
     signal.throwIfAborted();
     return output;
   } finally {

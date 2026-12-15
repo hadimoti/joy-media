@@ -4,6 +4,7 @@ import {
   planHeadlessFrames,
 } from './export-frame-range.js';
 import { renderOfflineAudio } from '@joy-media/audio-core/offline';
+import { exportAudioMixStartUs, sliceExportAudioRange } from './export-audio-range.js';
 import { preflightExportPcm } from './export-pcm-budget.js';
 import { evaluateAudioBusAtTime, evaluateAudioClipAtTime } from '@joy-media/evaluator';
 import {
@@ -27,8 +28,12 @@ import { audioStateFromProject } from './timeline-presentation.js';
 import {
   ordinaryAudioOutputFrames,
   prepareExportAudioChannels,
+  remappedAudioOutputFrames,
   selectExportAudioClips,
 } from './export-audio.js';
+import { prepareWorkerSavedRemappedAudio } from './export-saved-remapped-audio.js';
+import { isAuthoredVideoCurveAudioCandidate } from './audio-solo-eligibility.js';
+import { absoluteAudioFrames } from './timeline-remap-audio-grid.js';
 import { decodeExportAudioWindow } from './export-audio-window.js';
 import {
   assertScene3dBindingsValid,
@@ -55,9 +60,11 @@ interface HeadlessRenderInput {
   readonly range?: { readonly startSeconds: number; readonly endSeconds: number };
   readonly loadAsset: (id: string, signal: AbortSignal) => Promise<Blob | undefined>;
   readonly signal: AbortSignal;
+  readonly ownerRevision?: string;
+  readonly verifiedFolderMedia?: boolean;
   readonly prepareNativeAac?: (
     audio: { sampleRate: number; bitrate: number },
-    durationUs: number,
+    audioFrames: number,
   ) => Promise<void>;
   readonly nativeProres?: (input: {
     readonly width: number;
@@ -65,6 +72,7 @@ interface HeadlessRenderInput {
     readonly frameCount: number;
     readonly rate: Rational;
     readonly durationUs: number;
+    readonly audioFrames: number;
     readonly channels: readonly Float32Array[];
     readonly frame: (index: number) => Promise<Blob>;
   }) => Promise<Record<string, unknown>>;
@@ -80,7 +88,7 @@ interface HeadlessRenderInput {
     video: Blob,
     channels: readonly Float32Array[],
     audio: { sampleRate: number; bitrate: number },
-    durationUs: number,
+    audioFrames: number,
   ) => Promise<Blob>;
 }
 
@@ -112,6 +120,8 @@ export async function renderHeadlessMp4({
   range,
   loadAsset,
   signal,
+  ownerRevision,
+  verifiedFolderMedia,
   nativeAacMux,
   prepareNativeAac,
   nativeProres,
@@ -192,9 +202,15 @@ export async function renderHeadlessMp4({
   if (isProres && !nativeProres) throw new Error('The native ProRes encoder is unavailable.');
   if (isPngSequence && !nativePngSequence)
     throw new Error('The native PNG sequence renderer is unavailable.');
+  const { firstFrame: firstAudioFrame, endFrame: endAudioFrame } = absoluteAudioFrames(
+    sourceRange?.startUs ?? 0,
+    sourceRange?.endUs ?? durationUs,
+    settings.audio.sampleRate,
+  );
+  const audioFrames = endAudioFrame - firstAudioFrame;
   if (useNativeAac) {
     if (!prepareNativeAac) throw new Error('The native AAC route is unavailable.');
-    await prepareNativeAac(settings.audio, durationUs);
+    await prepareNativeAac(settings.audio, audioFrames);
     signal.throwIfAborted();
   }
 
@@ -217,7 +233,6 @@ export async function renderHeadlessMp4({
     if (ready.font !== 'ready') throw new Error('A project font could not be loaded.');
     if (ready.asset !== 'ready')
       throw new Error('A custom color LUT could not be loaded or verified.');
-    // The headless request does not yet carry a verified owner revision.
     const channelData = isPngSequence
       ? []
       : await mixHeadlessAudio(
@@ -227,9 +242,16 @@ export async function renderHeadlessMp4({
           settings,
           durationUs,
           signal,
-          undefined,
+          ownerRevision,
           sourceRange,
+          undefined,
+          verifiedFolderMedia,
         );
+    if (
+      !isPngSequence &&
+      (channelData.length !== 2 || channelData.some((channel) => channel.length !== audioFrames))
+    )
+      throw new Error('The headless PCM mix does not match its absolute output interval.');
     const sourceTimeForFrame = (frame: number) =>
       headlessFrameTimestampUs(
         frame,
@@ -271,6 +293,7 @@ export async function renderHeadlessMp4({
           rate,
           durationUs,
           channels: channelData,
+          audioFrames,
           frame,
         });
         return { blob: undefined, verification };
@@ -310,7 +333,7 @@ export async function renderHeadlessMp4({
     if (result.blob === undefined || result.blob.size === 0)
       throw new Error('The encoder produced an empty artifact.');
     const blob = useNativeAac
-      ? await nativeAacMux!(result.blob, channelData, settings.audio, durationUs)
+      ? await nativeAacMux!(result.blob, channelData, settings.audio, audioFrames)
       : result.blob;
     const verification = await decodeCompleteMp4(blob, manifest, frameCount, signal);
     return { blob, verification };
@@ -330,13 +353,18 @@ export async function mixHeadlessAudio(
   ownerRevision: string | undefined,
   sourceRange?: { readonly startUs: number; readonly endUs: number },
   selectedBusId?: string,
+  verifiedFolderMedia = false,
 ): Promise<readonly Float32Array[]> {
   const state = audioStateFromProject(visual);
+  const folderRemap = verifiedFolderMedia && ownerRevision !== undefined;
   const occurrenceAudio = createExportOccurrenceAudioBindings(
     clips,
     ownerRevision,
     state,
     timeline,
+    (clip) =>
+      folderRemap &&
+      isAuthoredVideoCurveAudioCandidate(clip, visual.assets[clip.assetId], state.clips[clip.id]),
   );
   const selectedBus =
     selectedBusId === undefined
@@ -376,27 +404,29 @@ export async function mixHeadlessAudio(
   }
   const sampleRate = settings.audio.sampleRate;
   const inputs: Parameters<typeof renderOfflineAudio>[0][number][] = [];
+  const outputInterval = sourceRange ?? { startUs: 0, endUs: durationUs };
+  const mixStartUs = exportAudioMixStartUs(outputInterval.startUs, buses, busEffects);
   const candidates = selectExportAudioClips(
     clips,
     visual.assets,
     {},
     {
       configForClip: (clip) => occurrenceAudio.get(occurrenceAudio.key(clip)).config,
+      allowRemappedForVerifiedEditorExport: folderRemap,
     },
   ).filter(
     (clip) =>
       clip.isTrackMuted !== true &&
-      (sourceRange === undefined ||
-        (clip.startUs < sourceRange.endUs &&
-          clip.startUs + clip.durationUs > sourceRange.startUs)) &&
+      clip.startUs < outputInterval.endUs &&
+      clip.startUs + clip.durationUs > mixStartUs &&
       (selectedInputs === undefined || selectedInputs.has(occurrenceAudio.key(clip))),
   );
   const mixInterval = {
     sampleRate,
     channels: 2,
     outputInterval: 'absolute-frame',
-    startUs: sourceRange?.startUs ?? 0,
-    endUs: sourceRange?.endUs ?? durationUs,
+    startUs: mixStartUs,
+    endUs: outputInterval.endUs,
     ...(busEffects === undefined ? {} : { busEffects }),
   } as const;
   const maxSourceBytes = preflightExportPcm(
@@ -414,32 +444,65 @@ export async function mixHeadlessAudio(
     const selection = {
       occurrence: { rootStartUs: clip.startUs, clipOffsetUs: 0, durationUs: clip.durationUs },
     };
-    const frames = ordinaryAudioOutputFrames(timing, sampleRate, selection);
+    const frames =
+      clip.timeRemap === undefined
+        ? ordinaryAudioOutputFrames(timing, sampleRate, selection)
+        : remappedAudioOutputFrames(clip, sampleRate, selection);
     if (frames.firstFrame === frames.endFrame) continue;
     const id = config.sourceAssetId ?? clip.assetId;
-    const blob = await loadAsset(id);
-    if (blob === undefined) throw new Error('An authored audio source is missing.');
-    const decoded = await decodeExportAudioWindow({
-      blob,
-      maxSourceBytes,
-      clip: timing,
-      selection,
-      outputSampleRate: sampleRate,
-      label: visual.assets[id]?.displayName ?? id,
-      signal,
-    });
-    if (decoded === undefined) {
-      if (visual.assets[id]?.kind === 'video') continue;
-      throw new Error('An authored audio source could not be decoded.');
+    let channelData: readonly Float32Array[];
+    if (clip.timeRemap !== undefined) {
+      const speed = clip.speedCurve;
+      const asset = visual.assets[id];
+      if (
+        !folderRemap ||
+        config.sourceAssetId !== undefined ||
+        speed?.kind !== 'video' ||
+        speed.pitchMode !== 'follow-rate' ||
+        speed.assetId !== id ||
+        asset?.kind !== 'video' ||
+        asset.originalIdentity !== undefined ||
+        asset.sha256 !== speed.sha256 ||
+        asset.bytes !== speed.bytes ||
+        asset.descriptor?.durationUs !== speed.placement.source.mediaDurationUs
+      )
+        throw new Error(
+          'Headless time-remapped audio requires a verified saved-folder video curve.',
+        );
+      channelData = await prepareWorkerSavedRemappedAudio({
+        clip,
+        selection,
+        outputSampleRate: sampleRate,
+        signal,
+        expectedBytes: speed.bytes,
+        loadVerifiedOriginal: () => loadAsset(id),
+      });
+      if (channelData[0]?.length === 0) continue;
+    } else {
+      const blob = await loadAsset(id);
+      if (blob === undefined) throw new Error('An authored audio source is missing.');
+      const decoded = await decodeExportAudioWindow({
+        blob,
+        maxSourceBytes,
+        clip: timing,
+        selection,
+        outputSampleRate: sampleRate,
+        label: visual.assets[id]?.displayName ?? id,
+        signal,
+      });
+      if (decoded === undefined) {
+        if (visual.assets[id]?.kind === 'video') continue;
+        throw new Error('An authored audio source could not be decoded.');
+      }
+      channelData = prepareExportAudioChannels(
+        decoded.channels,
+        decoded.sampleRate,
+        sampleRate,
+        timing,
+        decoded.firstSample,
+        selection,
+      );
     }
-    const channelData = prepareExportAudioChannels(
-      decoded.channels,
-      decoded.sampleRate,
-      sampleRate,
-      timing,
-      decoded.firstSample,
-      selection,
-    );
     const samples = channelData[0];
     if (samples === undefined) throw new Error('An authored audio source has no channels.');
     inputs.push({
@@ -452,7 +515,7 @@ export async function mixHeadlessAudio(
       effects: binding.effects.map((effect) => effect.effect),
     });
   }
-  return renderOfflineAudio(inputs, buses, {
+  const mixed = renderOfflineAudio(inputs, buses, {
     ...mixInterval,
     automation: {
       clipAt: (occurrenceKey, timeUs, fallback) => {
@@ -479,6 +542,7 @@ export async function mixHeadlessAudio(
       },
     },
   }).channelData;
+  return sliceExportAudioRange(mixed, sampleRate, mixInterval, outputInterval);
 }
 
 export async function renderHeadlessAudioBus(input: {
@@ -486,6 +550,7 @@ export async function renderHeadlessAudioBus(input: {
   readonly busId: string;
   readonly range: { readonly startSeconds: number; readonly endSeconds: number };
   readonly ownerRevision: string;
+  readonly verifiedFolderMedia?: boolean;
   readonly loadAsset: (id: string, signal: AbortSignal) => Promise<Blob | undefined>;
   readonly signal: AbortSignal;
 }): Promise<{
@@ -524,6 +589,7 @@ export async function renderHeadlessAudioBus(input: {
     input.ownerRevision,
     { startUs, endUs },
     input.busId,
+    input.verifiedFolderMedia,
   );
   const frames = channels[0]?.length ?? 0;
   if (channels.length !== 2 || frames < 1 || channels.some((channel) => channel.length !== frames))
