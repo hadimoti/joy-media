@@ -6332,7 +6332,9 @@ function EditorWorkspace({
     const video = videoRef.current;
     const replacementAudio = replacementAudioRef.current;
     const playbackOperation = playbackOperationRef.current;
-    if (video === null) return;
+    // Migrating the saved mixer can replace both the project and the media resolver.
+    // Avoid starting a decoder against the provisional graph on the first render.
+    if (!audioHydrated || video === null) return;
     const captureCanvas = document.createElement('canvas');
     // A zero-sized canvas asks the decoder to size it to the decoded media on
     // first use; this avoids treating the DOM default 300×150 as a proxy size.
@@ -6383,7 +6385,14 @@ function EditorWorkspace({
       captureCanvas.height = 0;
       recordPreviewResourceReleased('primary-decoder', decoderResourceToken);
     };
-  }, [abortPausedPreviewFrameWait, handleMediaReady, mediaResolver, session, syncMediaToPlayhead]);
+  }, [
+    abortPausedPreviewFrameWait,
+    audioHydrated,
+    handleMediaReady,
+    mediaResolver,
+    session,
+    syncMediaToPlayhead,
+  ]);
   const handleProxyPlaybackChange = useCallback(
     (enabled: boolean) => {
       const epoch = playbackOperationRef.current.begin(false);
