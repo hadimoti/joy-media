@@ -103,6 +103,7 @@ export function ProjectWaveform({
   projectAssetId,
   revision,
   expectedHash,
+  readOriginal,
   playing,
   progress = 0,
 }: {
@@ -110,6 +111,7 @@ export function ProjectWaveform({
   readonly projectAssetId: string;
   readonly revision: string;
   readonly expectedHash: string;
+  readonly readOriginal?: (signal: AbortSignal) => Promise<Blob | undefined>;
   readonly playing: boolean;
   readonly progress?: number;
 }) {
@@ -117,6 +119,7 @@ export function ProjectWaveform({
     <WitnessedWaveform
       source={{ kind: 'project', projectId, projectAssetId, revision }}
       expectedHash={expectedHash}
+      readProjectOriginal={readOriginal}
       playing={playing}
       progress={progress}
     />
@@ -126,12 +129,14 @@ function WitnessedWaveform({
   source,
   original,
   expectedHash,
+  readProjectOriginal,
   playing,
   progress,
 }: {
   readonly source: WaveformPeakSourceRequest | undefined;
   readonly original?: AuditionSource | undefined;
   readonly expectedHash?: string;
+  readonly readProjectOriginal?: ((signal: AbortSignal) => Promise<Blob | undefined>) | undefined;
   readonly playing: boolean;
   readonly progress: number;
 }) {
@@ -143,10 +148,10 @@ function WitnessedWaveform({
   );
   const ownerId = original ? waveformOwnerId(original.owner, fallbackOwner.id) : undefined;
   const key = JSON.stringify([source, expectedHash, original?.key, ownerId]);
-  const reader = useRef(original?.readOriginal);
+  const reader = useRef(readProjectOriginal ?? original?.readOriginal);
   useEffect(() => {
-    reader.current = original?.readOriginal;
-  }, [original]);
+    reader.current = readProjectOriginal ?? original?.readOriginal;
+  }, [original, readProjectOriginal]);
   const [state, setState] = useState<{
     key: string;
     kind: 'pending' | 'ready' | 'silent' | Failure;
@@ -188,6 +193,15 @@ function WitnessedWaveform({
             if (readOriginal && (!result || result.kind === 'unsupported')) {
               const blob = await readOriginal(signal);
               if (signal.aborted) return { kind: 'cancelled' } as const;
+              if (!blob) return { kind: 'unavailable' } as const;
+              if (requestSource?.kind === 'project') {
+                if (!hash || !/^[a-f0-9]{64}$/.test(hash)) return { kind: 'stale' } as const;
+                const { sha256OfBlob } = await import('./blob-sha256.js');
+                if (signal.aborted) return { kind: 'cancelled' } as const;
+                const actual = await sha256OfBlob(blob, { signal });
+                if (signal.aborted) return { kind: 'cancelled' } as const;
+                if (actual !== hash) return { kind: 'stale' } as const;
+              }
               const preview = await decodeSourcePeaks(blob, true, signal);
               if (signal.aborted) return { kind: 'cancelled' } as const;
               if (!preview) return { kind: 'unsupported' } as const;

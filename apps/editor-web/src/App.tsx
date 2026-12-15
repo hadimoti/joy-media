@@ -12724,6 +12724,7 @@ function EditorWorkspace({
                     projectAssetId={sourceClip.assetId}
                     revision={nativeSave.confirmedRevision}
                     expectedHash={original.sha256}
+                    readOriginal={(signal) => loadProjectAssetBlob(sourceClip.assetId, signal)}
                     playing={false}
                   />
                 </div>
