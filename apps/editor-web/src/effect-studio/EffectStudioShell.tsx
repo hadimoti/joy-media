@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useReducer, useRef, useState, type CSSProperties } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useReducer,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from 'react';
 import type {
   EffectInstanceV1,
   EffectParamValue,
@@ -10,6 +19,9 @@ import {
   publishEffectRecipe,
   saveEffectRecipe,
 } from '../effect-recipe-catalog.js';
+import { pointerClickedFocusTarget } from '../focus-modality.js';
+import { canUseEditorSpaceTarget, editorPointerSpaceButton } from '../keyboard-shortcuts.js';
+import { hasKeyModifier } from '../monitor/monitor-tools.js';
 import {
   createDefaultEffectInstance,
   createEffectRecipeEditorState,
@@ -52,9 +64,27 @@ export function EffectStudioShell({
   const [automationOpen, setAutomationOpen] = useState(true);
   const [playheadMs, setPlayheadMs] = useState(0);
   const [playing, setPlaying] = useState(false);
+  const surfaceRef = useRef<HTMLDivElement>(null);
   const skipAutosave = useRef(true);
   const frameRef = useRef<number | undefined>(undefined);
   const lastTickRef = useRef(0);
+
+  useLayoutEffect(() => {
+    const surface = surfaceRef.current;
+    if (surface === null) return;
+    const doc = surface.ownerDocument;
+    const opener = doc.activeElement;
+    if (surface.contains(opener)) return;
+    surface.focus({ preventScroll: true });
+    return () => {
+      if (
+        opener instanceof HTMLElement &&
+        opener.isConnected &&
+        surface.contains(doc.activeElement)
+      )
+        opener.focus({ preventScroll: true });
+    };
+  }, []);
 
   const saveNow = useCallback(() => {
     setSaveState('saving');
@@ -109,9 +139,6 @@ export function EffectStudioShell({
       } else if (!editing && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
         event.preventDefault();
         dispatch({ type: event.shiftKey ? 'redo' : 'undo' });
-      } else if (!editing && event.key === ' ') {
-        event.preventDefault();
-        setPlaying((value) => !value);
       } else if (!editing && (event.key === 'Delete' || event.key === 'Backspace')) {
         if (state.selectedEffectId !== undefined) {
           event.preventDefault();
@@ -164,6 +191,19 @@ export function EffectStudioShell({
     onClose();
   }, [onClose, saveNow]);
 
+  const handleSpace = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== ' ') return;
+    // Keep Studio Space out of the editor transport while preserving native control activation.
+    event.stopPropagation();
+    if (event.defaultPrevented || event.nativeEvent.isComposing || hasKeyModifier(event)) return;
+    const pointerButton = editorPointerSpaceButton(
+      pointerClickedFocusTarget(event.currentTarget.ownerDocument) ?? null,
+    );
+    if (!canUseEditorSpaceTarget(event.target, pointerButton)) return;
+    event.preventDefault();
+    if (!event.repeat) setPlaying((value) => !value);
+  };
+
   const layoutStyle = {
     '--es-left': stackOpen ? '286px' : '0px',
     '--es-right': inspectorOpen ? '310px' : '0px',
@@ -171,7 +211,7 @@ export function EffectStudioShell({
   } as CSSProperties;
 
   return (
-    <div className="effect-studio-overlay">
+    <div ref={surfaceRef} className="effect-studio-overlay" tabIndex={-1} onKeyDown={handleSpace}>
       <EffectStudioTopBar
         recipeName={state.document.name}
         saveState={saveState}
