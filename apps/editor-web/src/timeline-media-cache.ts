@@ -266,8 +266,7 @@ export function getCachedWaveformPeaks(
     };
     task = created;
     pendingWaveforms.set(key, task);
-    task.promise = Promise.resolve()
-      .then(() => scheduleWaveform(key, controller.signal, loadPeaks))
+    task.promise = scheduleWaveform(key, controller.signal, loadPeaks)
       .catch(() => undefined)
       .then((peaks) => {
         if (controller.signal.aborted || epoch !== cacheEpoch || scope.assetKey(assetId) !== key)

@@ -1,3 +1,4 @@
+import { LibraryWaveform } from './LibraryWaveform.js';
 import { initialAssetLibraryView, readAssetScope } from './asset-library-preferences.js';
 import {
   useCallback,
@@ -3013,7 +3014,9 @@ export function AssetLibraryPanel({
                           />
                         </label>
                         <div className="asset-card-media-wrap">
-                          {isAdditional ? (
+                          {isAdditional && asset.kind === 'audio' && item.source?.witness ? (
+                            <LibraryWaveform libraryWitness={item.source.witness} assetId={asset.id} playing={false} />
+                          ) : isAdditional ? (
                             <span aria-label="Additional library item">{asset.kind}</span>
                           ) : (
                             <AssetCardMedia
@@ -3023,6 +3026,7 @@ export function AssetLibraryPanel({
                               resolverPromise={resolver}
                               originalCachePromise={originalAssetCache}
                               libraryRoot={libraryRoot}
+                              {...(item.source?.witness ? { libraryWitness: item.source.witness } : {})}
                               retryKey={mediaRetryKey}
                               audioPlaying={
                                 audioPreviewPlaying && preview?.derivativeId === asset.id
@@ -3193,6 +3197,7 @@ export function AssetCardMedia({
   resolverPromise,
   originalCachePromise,
   libraryRoot = '',
+  libraryWitness,
   onOpenDerivative,
   audioPlaying = false,
   retryKey = 0,
@@ -3204,6 +3209,7 @@ export function AssetCardMedia({
   readonly originalCachePromise: Promise<OpfsOriginalAssetCache>;
   /** In-memory source identity only; never rendered or persisted. */
   readonly libraryRoot?: string;
+  readonly libraryWitness?: string;
   readonly onOpenDerivative?: () => void;
   readonly audioPlaying?: boolean;
   /** Incremented by explicit refresh only. */
@@ -3360,15 +3366,11 @@ export function AssetCardMedia({
         data-source={source}
       >
         {asset.kind === 'audio' ? (
-          <span className={`asset-audio-bars${audioPlaying ? ' is-playing' : ''}`} aria-hidden>
-            <span />
-            <span />
-            <span />
-            <span />
-            <span />
-            <span />
-            <span />
-          </span>
+          libraryWitness ? (
+            <LibraryWaveform libraryWitness={libraryWitness} assetId={asset.id} playing={audioPlaying} />
+          ) : (
+            <span className="asset-card-placeholder" aria-hidden>♪</span>
+          )
         ) : url !== undefined && mimeType?.startsWith('video/') ? (
           <video
             src={url}

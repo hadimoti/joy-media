@@ -118,6 +118,7 @@ export {
   decodeWaveformPeakFile,
   WaveformPeakPyramidBuilder,
   deriveWaveformCardPreview,
+  derivePackedWaveformCardPreview,
   MAX_WAVEFORM_PEAK_CHUNK_FRAMES,
   WAVEFORM_CARD_PREVIEW_BINS,
 } from './waveform-peak-file.js';

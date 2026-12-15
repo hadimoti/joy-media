@@ -194,7 +194,7 @@ describe('AssetCardMedia library preview', () => {
     expect(container.querySelector('[data-source="library"] img')).not.toBeNull();
   });
 
-  it('shows equalizer lines on audio cards and opens the player on click', async () => {
+  it('keeps playback accessible without inventing peaks for unwitnessed audio', async () => {
     const open = vi.fn();
     await mountAssetCardMedia(
       {
@@ -208,7 +208,8 @@ describe('AssetCardMedia library preview', () => {
     const card = container?.querySelector<HTMLButtonElement>(
       'button[aria-label="Preview Audio fixture"]',
     );
-    expect(card?.querySelectorAll('.asset-audio-bars span').length).toBeGreaterThan(2);
+    expect(card?.querySelector('canvas')).toBeNull();
+    expect(card?.textContent).toContain('♪');
     await act(async () => card?.click());
     expect(open).toHaveBeenCalledOnce();
   });

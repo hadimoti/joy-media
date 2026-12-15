@@ -1,5 +1,5 @@
 import type { WaveformBucket } from './audio.js';
-import { quantizeWaveformPeak, decodeWaveformPeaks } from './peaks.js';
+import { quantizeWaveformPeak } from './peaks.js';
 import { sha256Bytes } from './sha256.js';
 
 // v1: fixed header and directory, channel-major int16 LE pairs, then SHA-256
@@ -282,35 +282,50 @@ export class WaveformPeakPyramidBuilder {
   }
 }
 
+function cardPreviewLevel(levels: readonly PeakLevelLayout[]): number {
+  // Use the coarsest level with enough groups. Short sources use their finest level.
+  let k = 0;
+  for (let n = 1; n < levels.length; n++) if (levels[n]!.count >= WAVEFORM_CARD_PREVIEW_BINS) k = n;
+  return k;
+}
+
+function visitCardBuckets(
+  identity: WaveformPeakIdentity,
+  level: PeakLevelLayout,
+  visit: (bucket: number, bin: number) => void,
+): void {
+  const sampleCount = BigInt(identity.sampleCount);
+  for (let bucket = 0; bucket < level.count; bucket++) {
+    const start = sampleBoundary(bucket, level.rate, identity.sampleRate);
+    const stop = Math.min(
+      identity.sampleCount,
+      sampleBoundary(bucket + 1, level.rate, identity.sampleRate),
+    );
+    if (start >= stop) continue;
+    const bin = Number((BigInt(start) * BigInt(WAVEFORM_CARD_PREVIEW_BINS)) / sampleCount);
+    visit(bucket, bin);
+  }
+}
+
 /** Derives display bins from the checked file. Slots with no source evidence are undefined. */
 export function deriveWaveformCardPreview(
   file: WaveformPeakFile,
 ): readonly (readonly (WaveformBucket | undefined)[])[] {
   const { identity } = file;
   const { levels } = peakFileLayout(identity);
-  // Use the coarsest level with enough groups. Short sources use their finest level.
-  let k = 0;
-  for (let n = 1; n < levels.length; n++) if (levels[n]!.count >= WAVEFORM_CARD_PREVIEW_BINS) k = n;
-  const { rate, count: n } = levels[k]!;
+  const k = cardPreviewLevel(levels);
+  const level = levels[k]!;
   const peaks = file.levels[k];
   if (
-    peaks?.bucketsPerSecond !== rate ||
+    peaks?.bucketsPerSecond !== level.rate ||
     peaks.channels.length !== identity.channels ||
-    peaks.channels.some((channel) => channel.length !== n)
+    peaks.channels.some((channel) => channel.length !== level.count)
   )
     fail();
   const preview = peaks.channels.map(() =>
     Array<WaveformBucket | undefined>(WAVEFORM_CARD_PREVIEW_BINS).fill(undefined),
   );
-  const sampleCount = BigInt(identity.sampleCount);
-  for (let bucket = 0; bucket < n; bucket++) {
-    const start = sampleBoundary(bucket, rate, identity.sampleRate);
-    const stop = Math.min(
-      identity.sampleCount,
-      sampleBoundary(bucket + 1, rate, identity.sampleRate),
-    );
-    if (start >= stop) continue;
-    const bin = Number((BigInt(start) * BigInt(WAVEFORM_CARD_PREVIEW_BINS)) / sampleCount);
+  visitCardBuckets(identity, level, (bucket, bin) => {
     for (let channel = 0; channel < identity.channels; channel++) {
       const p = peaks.channels[channel]![bucket]!;
       const current = preview[channel]![bin];
@@ -322,8 +337,40 @@ export function deriveWaveformCardPreview(
               max: Math.max(current.max, p.max),
             };
     }
-  }
+  });
   return preview;
+}
+
+/** Validates the whole file and projects the card from packed extrema, with one result per populated bin. */
+export function derivePackedWaveformCardPreview(
+  bytes: Uint8Array,
+  expected: WaveformPeakIdentity,
+): readonly (readonly (WaveformBucket | undefined)[])[] {
+  const { identity, view, levels } = checkedPackedPeaks(bytes, expected);
+  const level = levels[cardPreviewLevel(levels)]!;
+  const size = identity.channels * WAVEFORM_CARD_PREVIEW_BINS;
+  const minimums = new Int16Array(size).fill(32767);
+  const maximums = new Int16Array(size).fill(-32768);
+  visitCardBuckets(identity, level, (bucket, bin) => {
+    for (let channel = 0; channel < identity.channels; channel++) {
+      const offset = peakOffset(level, channel, bucket);
+      const index = channel * WAVEFORM_CARD_PREVIEW_BINS + bin;
+      minimums[index] = Math.min(minimums[index]!, view.getInt16(offset, true));
+      maximums[index] = Math.max(maximums[index]!, view.getInt16(offset + 2, true));
+    }
+  });
+  return Array.from({ length: identity.channels }, (_, channel) =>
+    Array.from({ length: WAVEFORM_CARD_PREVIEW_BINS }, (_, bin) => {
+      const index = channel * WAVEFORM_CARD_PREVIEW_BINS + bin;
+      const min = minimums[index]!;
+      const max = maximums[index]!;
+      return min > max ? undefined : decodePair(min, max);
+    }),
+  );
+}
+
+function decodePair(min: number, max: number): WaveformBucket {
+  return { min: min / (min < 0 ? 32768 : 32767), max: max / (max < 0 ? 32768 : 32767) };
 }
 
 /** Decoding requires a caller-owned verified source identity, to reject stale cache generations. */
@@ -331,19 +378,27 @@ export function decodeWaveformPeakFile(
   bytes: Uint8Array,
   expected: WaveformPeakIdentity,
 ): WaveformPeakFile {
-  return readPeakFile(bytes, expected, true);
+  const { identity, view, levels } = checkedPackedPeaks(bytes, expected);
+  return {
+    identity,
+    levels: levels.map((level) => ({
+      bucketsPerSecond: level.rate,
+      channels: Array.from({ length: identity.channels }, (_, channel) =>
+        Array.from({ length: level.count }, (_, bucket) => {
+          const offset = peakOffset(level, channel, bucket);
+          return decodePair(view.getInt16(offset, true), view.getInt16(offset + 2, true));
+        }),
+      ),
+    })),
+  };
 }
 
 /** Validate packed cache entries without allocating a JS object per bucket. */
 export function validateWaveformPeakFile(bytes: Uint8Array, expected: WaveformPeakIdentity): void {
-  readPeakFile(bytes, expected, false);
+  checkedPackedPeaks(bytes, expected);
 }
 
-function readPeakFile(
-  bytes: Uint8Array,
-  expected: WaveformPeakIdentity,
-  unpack: boolean,
-): WaveformPeakFile {
+function checkedPackedPeaks(bytes: Uint8Array, expected: WaveformPeakIdentity) {
   validateIdentity(expected);
   if (bytes.length < DATA + DIGEST || bytes.length > MAX_BYTES) fail();
   const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -356,11 +411,6 @@ function readPeakFile(
     v.getUint32(84, true) !== 0
   )
     fail();
-  if (
-    toHex(bytes.subarray(bytes.length - DIGEST)) !==
-    sha256Bytes(bytes.subarray(0, bytes.length - DIGEST))
-  )
-    fail();
   const identity: WaveformPeakIdentity = {
     sha256: toHex(bytes.subarray(48, 80)),
     sourceBytes: u64(v, 24),
@@ -371,51 +421,29 @@ function readPeakFile(
     streamIndex: v.getUint32(16, true),
     decoderVersion: v.getUint32(20, true),
   };
-  validateIdentity(identity);
   if (
     (Object.keys(identity) as (keyof WaveformPeakIdentity)[]).some(
       (k) => identity[k] !== expected[k],
     )
   )
     fail();
-  let offset = DATA;
-  const levels: WaveformPeakLevel[] = [];
-  for (let k = 0; k < RATES.length; k++) {
+  const { levels, totalBytes } = peakFileLayout(identity);
+  if (totalBytes !== bytes.length) fail();
+  for (let k = 0; k < levels.length; k++) {
     const pos = HEADER + k * ENTRY;
-    const n = count(identity, RATES[k]!);
-    const end = offset + n * identity.channels * 4;
+    const level = levels[k]!;
     if (
-      v.getUint32(pos, true) !== RATES[k] ||
+      v.getUint32(pos, true) !== level.rate ||
       v.getUint32(pos + 4, true) !== 0 ||
-      u64(v, pos + 8) !== n ||
-      u64(v, pos + 16) !== offset ||
-      !Number.isSafeInteger(end) ||
-      end > bytes.length - DIGEST
+      u64(v, pos + 8) !== level.count ||
+      u64(v, pos + 16) !== level.offset
     )
       fail();
-    if (!unpack) {
-      for (; offset < end; offset += 4) {
-        if (v.getInt16(offset, true) > v.getInt16(offset + 2, true)) fail();
-      }
-      continue;
-    }
-    const channels: WaveformBucket[][] = [];
-    for (let c = 0; c < identity.channels; c++) {
-      const decoded = decodeWaveformPeaks(bytes.subarray(offset, offset + n * 4));
-      const peaks = decoded.map((p, index) => {
-        const min = v.getInt16(offset + index * 4, true);
-        const max = v.getInt16(offset + index * 4 + 2, true);
-        if (min > max) fail();
-        return {
-          min: min > 0 ? (p.min * 32768) / 32767 : p.min,
-          max: max < 0 ? (p.max * 32767) / 32768 : p.max,
-        };
-      });
-      channels.push(peaks);
-      offset += n * 4;
-    }
-    levels.push({ bucketsPerSecond: RATES[k]!, channels });
   }
-  if (offset !== bytes.length - DIGEST) fail();
-  return { identity, levels };
+  const end = bytes.length - DIGEST;
+  if (toHex(bytes.subarray(end)) !== sha256Bytes(bytes.subarray(0, end))) fail();
+  for (let offset = DATA; offset < end; offset += 4) {
+    if (v.getInt16(offset, true) > v.getInt16(offset + 2, true)) fail();
+  }
+  return { identity, view: v, levels };
 }
