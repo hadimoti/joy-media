@@ -172,7 +172,8 @@ export function beginEditorPointerDrag(
   document.addEventListener('pointerup', onPointerUp, true);
   document.addEventListener('pointercancel', onPointerCancel, true);
   document.addEventListener('keydown', onKeyDown, true);
-  window.addEventListener('blur', cancelActiveDrag, true);
+  // Only cancel when the window blurs. Pointer-down can move focus between controls.
+  window.addEventListener('blur', cancelActiveDrag);
 }
 
 function onPointerMove(event: PointerEvent): void {
@@ -266,7 +267,7 @@ function finishActiveDrag(): void {
   document.removeEventListener('pointerup', onPointerUp, true);
   document.removeEventListener('pointercancel', onPointerCancel, true);
   document.removeEventListener('keydown', onKeyDown, true);
-  window.removeEventListener('blur', cancelActiveDrag, true);
+  window.removeEventListener('blur', cancelActiveDrag);
   activeDrag = undefined;
   onEnd?.();
 }

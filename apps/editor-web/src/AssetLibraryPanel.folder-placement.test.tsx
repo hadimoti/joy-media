@@ -905,6 +905,7 @@ function makeMinimalMonitorContext(
     clipFrameTick: 0,
     timelineProject: session.timelineProject,
     visualProject: session.visualProject,
+    audioState: audioStateFromProject(session.visualProject),
     controlPlaneProject: {
       visualProjectId: session.visualProject.id,
       controlPlaneProjectId: 'project-folder-1',
@@ -2987,6 +2988,10 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
     'selection-during-attachment',
     'shorter',
     'authored-initial',
+    'authored-proof-valid',
+    'authored-proof-selection',
+    'authored-proof-generation',
+    'authored-proof-project',
     'mask-identity',
     'mask-generation',
     'original-generation',
@@ -2997,8 +3002,28 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
   ] as const)(
     'refuses delayed Alt+Replace when target %s changes at the same range',
     async (change) => {
+      const authoredProof = change.startsWith('authored-proof-');
+      const authoredClip = change === 'authored-initial' || authoredProof;
+      let releaseProof: (() => void) | undefined;
+      const proofCommitted = vi.fn();
+      const proof = vi.fn(
+        async (
+          _track: string,
+          _clip: unknown,
+          _id: string,
+          signal: AbortSignal,
+          current: () => boolean,
+        ) => {
+          await new Promise<void>((resolve) => {
+            releaseProof = resolve;
+          });
+          if (!signal.aborted && current()) proofCommitted();
+        },
+      );
       const projectSwitch =
-        change === 'project-switch' || change === 'project-switch-during-attachment';
+        change === 'project-switch' ||
+        change === 'project-switch-during-attachment' ||
+        change === 'authored-proof-project';
       const resolvedGeneration = change === 'resolved-replacement-generation';
       const resolvedPending =
         resolvedGeneration ||
@@ -3015,7 +3040,7 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
       const prepareAttachment = vi.fn();
       installFolderProjectDesktopBridge({
         primaryAssets:
-          change === 'shorter'
+          change === 'shorter' || authoredProof
             ? [
                 {
                   ...PRIMARY_BADGE,
@@ -3064,7 +3089,7 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
                   makeVideoClip('target-clip', 0, (change === 'shorter' ? 5 : 3) * SECOND_US, {
                     assetId: 'orig-asset',
                     sourceInUs: 0,
-                    ...(change === 'authored-initial'
+                    ...(authoredClip
                       ? {
                           timeRemap: speedEdit.remap,
                           speedCurve: {
@@ -3090,7 +3115,7 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
 
       const setup = createProductionPlacementSetup({
         timeline: initialTimeline,
-        ...(change === 'authored-initial'
+        ...(authoredClip
           ? {
               assets: {
                 'orig-asset': {
@@ -3101,6 +3126,18 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
                   bytes: 42,
                   descriptor: { mimeType: 'video/mp4', durationUs: 3 * SECOND_US },
                 },
+                ...(authoredProof
+                  ? {
+                      'saved-replacement': {
+                        id: 'saved-replacement',
+                        kind: 'video' as const,
+                        displayName: 'Replacement',
+                        sha256: PRIMARY_BADGE.sha256,
+                        bytes: PRIMARY_BADGE.bytes,
+                        descriptor: { mimeType: 'video/mp4', durationUs: 3 * SECOND_US },
+                      },
+                    }
+                  : {}),
               },
             }
           : {}),
@@ -3204,7 +3241,7 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
             />
             <EditorPanelContext.Provider
               value={
-                generationCase || projectSwitch
+                generationCase || projectSwitch || authoredProof
                   ? makeMinimalMonitorContext(active.session, showToast)
                   : undefined
               }
@@ -3226,6 +3263,7 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
                 onDispatch={noop}
                 showToast={showToast}
                 folderProjectBound={true}
+                {...(authoredProof ? { onReplaceAuthoredCurveSource: proof } : {})}
                 onResolveLibraryAssetForPlacement={(source, surfaceGuard, commitInQueue) => {
                   pointerDrop = active.controller.resolve(source, {
                     toastOnError: true,
@@ -3328,6 +3366,46 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
         expect(setup.session.projectRevisionId).toBe(initialRevision);
         expect(setup.session.historyEntries).toEqual(initialHistory);
         expect(setup.session.timelineProject).toEqual(initialTimeline);
+        return;
+      }
+
+      if (authoredProof) {
+        expect(proof).toHaveBeenCalledOnce();
+        expect(proof.mock.calls[0]![2]).toBe('saved-replacement');
+        expect(pointerDrop).toBeUndefined();
+        expect(releaseProof).toBeTypeOf('function');
+        const [, , , signal, current] = proof.mock.calls[0]!;
+        expect(current()).toBe(true);
+        if (change === 'authored-proof-selection') {
+          await act(async () => {
+            renderWithTimeline(initialTimeline, ['target-clip']);
+            await flushAsync();
+          });
+          await act(async () => {
+            renderWithTimeline(initialTimeline, []);
+            await flushAsync();
+          });
+        } else if (change === 'authored-proof-generation') {
+          await act(async () => scope.invalidateAsset('saved-replacement'));
+          expect(signal.aborted).toBe(true);
+        } else if (change === 'authored-proof-project') {
+          const next = createProductionPlacementSetup({
+            projectId: 'other-project',
+            timeline: { ...emptySpikeProject({ trackCount: 1 }), id: 'other-timeline' },
+          });
+          await act(async () => {
+            renderWithTimeline(next.session.timelineProject, [], next);
+            await flushAsync();
+          });
+        }
+        await act(async () => {
+          releaseProof?.();
+          await flushAsync();
+        });
+        expect(proofCommitted).toHaveBeenCalledTimes(change === 'authored-proof-valid' ? 1 : 0);
+        expect(setup.session.projectRevisionId).toBe(initialRevision);
+        expect(setup.session.historyEntries).toEqual(initialHistory);
+        expect(placement).not.toHaveBeenCalled();
         return;
       }
 
