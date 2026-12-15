@@ -64,6 +64,7 @@ export function InspectorSliderRow({
           step={step}
           disabled={disabled}
           scrub
+          preserveNativeDraft
         />
       </CompactField>
     </CompactFieldGroup>

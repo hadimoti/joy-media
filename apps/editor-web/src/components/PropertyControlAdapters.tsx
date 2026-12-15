@@ -1,4 +1,10 @@
-import { useRef, type ChangeEvent, type KeyboardEvent, type PointerEvent } from 'react';
+import {
+  useLayoutEffect,
+  useRef,
+  type ChangeEvent,
+  type KeyboardEvent,
+  type PointerEvent,
+} from 'react';
 import {
   TransientPropertyInteraction,
   type PropertyInteractionHost,
@@ -101,6 +107,7 @@ export interface NumericPropertyControlProps {
   readonly scrubStep?: number | undefined;
   readonly disabled?: boolean | undefined;
   readonly scrub?: boolean | undefined;
+  readonly preserveNativeDraft?: boolean | undefined;
 }
 
 export function NumericPropertyControl({
@@ -114,7 +121,17 @@ export function NumericPropertyControl({
   scrubStep,
   disabled = false,
   scrub = false,
+  preserveNativeDraft = false,
 }: NumericPropertyControlProps) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const nativeDraft = useRef(false);
+  // An uncontrolled number input keeps Chromium's incomplete sign and decimal buffer.
+  useLayoutEffect(() => {
+    if (preserveNativeDraft && !nativeDraft.current && inputRef.current !== null) {
+      inputRef.current.value = String(value);
+    }
+  }, [preserveNativeDraft, value]);
+
   const scrubBindings = useNumberScrub({
     value,
     adapter,
@@ -124,12 +141,14 @@ export function NumericPropertyControl({
     disabled,
   });
   const preview = (event: ChangeEvent<HTMLInputElement>) => {
+    if (preserveNativeDraft) nativeDraft.current = true;
     const next = event.currentTarget.valueAsNumber;
     if (!Number.isFinite(next)) return;
     adapter.begin();
     adapter.preview(next);
   };
   const commitOrCancelDraft = (input: HTMLInputElement) => {
+    nativeDraft.current = false;
     const next = input.valueAsNumber;
     const invalid =
       !Number.isFinite(next) ||
@@ -138,9 +157,11 @@ export function NumericPropertyControl({
       input.validity.stepMismatch;
     if (invalid) adapter.cancel();
     else adapter.commit();
+    if (preserveNativeDraft) input.value = String(value);
   };
   return (
     <input
+      ref={inputRef}
       id={id}
       className="property-control-input"
       type="number"
@@ -148,20 +169,29 @@ export function NumericPropertyControl({
       min={min}
       max={max}
       step={step}
-      value={value}
+      {...(preserveNativeDraft ? { defaultValue: value } : { value })}
       disabled={disabled}
       style={{ cursor: scrub ? scrubBindings.cursorStyle : undefined }}
       onChange={preview}
       onBlur={(event) => commitOrCancelDraft(event.currentTarget)}
       onPointerDown={scrub ? scrubBindings.onPointerDown : undefined}
-      onPointerMove={scrub ? scrubBindings.onPointerMove : undefined}
+      onPointerMove={
+        scrub
+          ? (event) => {
+              scrubBindings.onPointerMove(event);
+              if (preserveNativeDraft && event.defaultPrevented) nativeDraft.current = false;
+            }
+          : undefined
+      }
       onPointerUp={scrub ? scrubBindings.onPointerUp : undefined}
       onPointerCancel={scrub ? scrubBindings.onPointerCancel : undefined}
       onLostPointerCapture={scrub ? scrubBindings.onLostPointerCapture : undefined}
       onClickCapture={scrub ? scrubBindings.onClickCapture : undefined}
       onKeyDown={(event) => {
         const handled = scrub && scrubBindings.onKeyDown(event);
-        if (!handled) cancelOnEscape(event, adapter);
+        if (!handled && (!preserveNativeDraft || nativeDraft.current)) {
+          cancelOnEscape(event, adapter);
+        }
         if (event.key === 'Enter') {
           event.preventDefault();
           if (document.activeElement === event.currentTarget) {
