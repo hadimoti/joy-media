@@ -134,7 +134,11 @@ export function enterCompactWorkspace(
   const keys = compactWorkspaceKeys(mode, preset);
   if (storage.getItem(keys.backup) !== null) return;
   const original = serializeDockLayout(currentLayout);
-  const compact = storage.getItem(keys.saved);
+  let compact = storage.getItem(keys.saved);
+  if (compact !== null && !canRestoreDockLayout(compact)) {
+    archiveUnreadableWorkspaceLayout(storage, keys.saved, compact);
+    compact = null;
+  }
   const activeTool =
     preset === 'enhance'
       ? 'effects'
@@ -170,7 +174,7 @@ export function leaveCompactWorkspace(
     previousCompact !== compact &&
     !canRestoreDockLayout(previousCompact)
   )
-    archiveUnreadableWorkspaceLayout(storage, key, previousCompact);
+    archiveUnreadableWorkspaceLayout(storage, keys.saved, previousCompact);
   applyWorkspaceValues(storage, [
     [keys.saved, compact],
     [key, original],

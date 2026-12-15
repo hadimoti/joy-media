@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 import {
   collapseJoyCodeGroup,
+  compactDockLayout,
   DEFAULT_VIEW_MODE,
   dockLayoutKey,
   legacySeedDockLayout,
@@ -562,19 +563,66 @@ describe('compact workspace recovery', () => {
     ).toBe('changed');
   });
 
-  it('keeps an unreadable saved compact layout as recovery bytes across open and exit', () => {
-    const mode = 'vertical';
+  it.each(['{broken compact', '{"grid":{}}'])(
+    'recovers unreadable compact geometry independently of normal recovery: %s',
+    (raw) => {
+      const mode = 'vertical';
+      const key = workspacePresetLayoutKey(mode, 'edit');
+      const { backup, saved } = compactWorkspaceKeys(mode, 'edit');
+      const full = seedDockLayout(mode);
+      const previousFull = serializeDockLayout(full);
+      const storage = memoryStorage({
+        [key]: previousFull,
+        [`${key}.unreadable`]: '{older normal recovery',
+        [saved]: raw,
+      });
+      enterCompactWorkspace(storage, 'edit', mode, full, false);
+      const plan = planWorkspaceLayout(storage, 'edit', mode);
+      const expected = collapseJoyCodeGroup(compactDockLayout(mode, 'media'));
+      expect(serializeDockLayout(plan.layout)).toBe(serializeDockLayout(expected));
+      expect(storage.getItem(backup)).toBe(previousFull);
+      expect(storage.getItem(`${saved}.unreadable`)).toBe(raw);
+      expect(leaveCompactWorkspace(storage, 'edit', mode, plan.layout)).toBe(true);
+      expect(storage.getItem(`${key}.unreadable`)).toBe('{older normal recovery');
+      expect(storage.getItem(`${saved}.unreadable`)).toBe(raw);
+      expect(storage.getItem(key)).toBe(previousFull);
+      expect(storage.getItem(backup)).toBeNull();
+      expect(storage.getItem(saved)).toBe(serializeDockLayout(expected));
+      enterCompactWorkspace(storage, 'edit', mode, full, false);
+      expect(storage.getItem(key)).toBe(serializeDockLayout(expected));
+    },
+  );
+
+  it('archives a damaged compact save on exit without blocking the full restore', () => {
+    const mode = 'widescreen';
     const key = workspacePresetLayoutKey(mode, 'edit');
     const { backup, saved } = compactWorkspaceKeys(mode, 'edit');
-    const storage = memoryStorage({ [saved]: '{broken compact' });
-    enterCompactWorkspace(storage, 'edit', mode, seedDockLayout(mode), true);
-    const previousFull = storage.getItem(backup);
-    const plan = planWorkspaceLayout(storage, 'edit', mode);
-    expect(plan.restored).toBe(false);
-    expect(storage.getItem(`${key}.unreadable`)).toBe('{broken compact');
-    expect(leaveCompactWorkspace(storage, 'edit', mode, plan.layout)).toBe(true);
-    expect(storage.getItem(`${key}.unreadable`)).toBe('{broken compact');
-    expect(storage.getItem(key)).toBe(previousFull);
+    const storage = memoryStorage({ [`${key}.unreadable`]: '{older normal recovery' });
+    const full = seedDockLayout(mode);
+    enterCompactWorkspace(storage, 'edit', mode, full, true);
+    const compact = planWorkspaceLayout(storage, 'edit', mode).layout;
+    storage.setItem(saved, '{damaged compact');
+    expect(leaveCompactWorkspace(storage, 'edit', mode, compact)).toBe(true);
+    expect(storage.getItem(`${saved}.unreadable`)).toBe('{damaged compact');
+    expect(storage.getItem(`${key}.unreadable`)).toBe('{older normal recovery');
+    expect(storage.getItem(saved)).toBe(serializeDockLayout(compact));
+    expect(storage.getItem(key)).toBe(serializeDockLayout(full));
+    expect(storage.getItem(backup)).toBeNull();
+  });
+
+  it('retains the normal layout and compact source if the compact recovery copy is refused', () => {
+    const mode = 'vertical';
+    const key = workspacePresetLayoutKey(mode, 'edit');
+    const { saved } = compactWorkspaceKeys(mode, 'edit');
+    const full = seedDockLayout(mode);
+    const initial = { [key]: serializeDockLayout(full), [saved]: '{broken compact' };
+    const storage = memoryStorage(initial);
+    const write = storage.setItem;
+    storage.setItem = (name, value) => {
+      if (name !== `${saved}.unreadable`) write(name, value);
+    };
+    expect(() => enterCompactWorkspace(storage, 'edit', mode, full, true)).toThrow(/readback/u);
+    expect(Object.fromEntries(storage.entries())).toEqual(initial);
   });
 
   it('retains separate remembered widths for hidden full and compact rails', () => {
