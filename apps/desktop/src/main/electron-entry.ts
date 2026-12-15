@@ -880,6 +880,7 @@ if (invalidManagedProfile) {
     const agentStream =
       request?.channel === 'desktop.agent.stream-v1.start' ||
       request?.channel === 'desktop.agent.stream-v1.cancel';
+    const agentCancelV1 = request?.channel === 'desktop.agent.cancel-v1';
     if (agentCapability && (shuttingDown || !isProfileSettingsMainFrame(event, mainWindow)))
       return { ok: false, error: 'Blocked IPC request' };
     if (nativeExportSave && (shuttingDown || !isProfileSettingsMainFrame(event, mainWindow)))
@@ -916,6 +917,15 @@ if (invalidManagedProfile) {
     )
       return { ok: false, error: 'Blocked IPC request' };
     const senderOrigin = originOfPageUrl(event.senderFrame?.url ?? '');
+    if (agentCancelV1 || request?.channel === 'desktop.agent.request') {
+      const owner =
+        senderOrigin !== undefined &&
+        senderOrigin === request.origin &&
+        isAllowedEditorOrigin(senderOrigin, !isDev) &&
+        isProfileSettingsMainFrame(event, mainWindow);
+      if (owner) return dispatchIpcRequest(ipcHandlers, request, { agentPage: agentStreamPage });
+      if (agentCancelV1) return { ok: false, error: 'Blocked IPC request' };
+    }
     if (agentStream) {
       const frame = event.senderFrame;
       if (

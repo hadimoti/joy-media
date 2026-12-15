@@ -140,6 +140,7 @@ export type BrokerErrorCode =
   | 'RESPONSE_TOO_LARGE'
   | 'TIMEOUT'
   | 'NETWORK_ERROR'
+  | 'CANCELLED'
   | 'SIGN_IN_REQUIRED'
   | 'PLAN_LIMIT_REACHED'
   | 'RATE_LIMITED'
@@ -591,7 +592,11 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
     }
   }
 
-  async function resolveProfile(profileId: string, expectedBaseUrl?: string): Promise<Endpoint> {
+  async function resolveProfile(
+    profileId: string,
+    expectedBaseUrl?: string,
+    signal?: AbortSignal,
+  ): Promise<Endpoint> {
     const profile = deps.store.getProfile(profileId);
     if (profile === undefined)
       throw new BrokerError('PROFILE_NOT_FOUND', 'Unknown provider profile');
@@ -633,6 +638,7 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
       const addresses = await assertPublicHost(hostname, resolveHost);
       deps.pinPublicHost?.(hostname, addresses);
     }
+    signal?.throwIfAborted();
 
     let stored: string | null;
     try {
@@ -644,6 +650,7 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
         'The saved key could not be read. Enter it again.',
       );
     }
+    signal?.throwIfAborted();
     if (findRegistryProvider(profile.provider)?.api === 'chatgpt-responses') {
       const record = await chatGptRecord(profile.id, profile.secretHandleId, stored);
       return {
@@ -808,6 +815,7 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
   return {
     async complete(request) {
       try {
+        request.signal?.throwIfAborted();
         const parsed = parseCompletionBody(request.body);
         if (!parsed.ok) throw new BrokerError('REQUEST_INVALID', parsed.message);
         const limit = request.maxRequestBytes ?? MAX_AGENT_REQUEST_BYTES;
@@ -823,7 +831,8 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
             'This request cannot be sent with ChatGPT sign-in.',
           );
         }
-        const resolved = await resolveProfile(request.profileId, request.baseUrl);
+        const resolved = await resolveProfile(request.profileId, request.baseUrl, request.signal);
+        request.signal?.throwIfAborted();
         const endpoint =
           request.modelId === undefined
             ? resolved
@@ -839,6 +848,7 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
         );
         return { ok: true, data: { text } };
       } catch (error) {
+        if (request.signal?.aborted) return failureOf(cancelledRequest());
         return failureOf(error);
       }
     },
@@ -1667,6 +1677,7 @@ async function exchange<T>(
   if (signal?.aborted) controller.abort();
   signal?.addEventListener('abort', abortFromCaller, { once: true });
   try {
+    controller.signal.throwIfAborted();
     const response = await fetchImpl(call.url, {
       method: call.method,
       headers: call.headers,
@@ -1684,8 +1695,8 @@ async function exchange<T>(
     controller.signal.throwIfAborted();
     return await handle(response, controller.signal);
   } catch (error) {
+    if (signal?.aborted) throw cancelledRequest();
     if (error instanceof BrokerError) throw error;
-    if (signal?.aborted) throw new BrokerError('NETWORK_ERROR', 'The request was cancelled.');
     if (isAbortError(error))
       throw new BrokerError('TIMEOUT', 'The provider did not answer in time.');
     throw new BrokerError('NETWORK_ERROR', 'The provider could not be reached.');
@@ -1693,6 +1704,10 @@ async function exchange<T>(
     clearTimeout(timer);
     signal?.removeEventListener('abort', abortFromCaller);
   }
+}
+
+function cancelledRequest(): BrokerError {
+  return new BrokerError('CANCELLED', 'The request was cancelled.');
 }
 
 /**

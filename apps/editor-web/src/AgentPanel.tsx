@@ -5130,7 +5130,7 @@ export function AgentPanel({
             host,
             {
               onConnectionCleared: terminalizeConnectionReset,
-              ...(routeInfo.isLocalEndpoint && mode === 'tool-loop'
+              ...(mode === 'tool-loop'
                 ? {
                     stream: {
                       projectId: runScope.projectId,

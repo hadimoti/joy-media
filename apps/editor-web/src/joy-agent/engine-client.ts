@@ -1,4 +1,5 @@
 import { DEFAULT_JOY_AGENT_RUN_BUDGET, hasStockTools, STOCK_RUN_WALL_MS } from './run-budget.js';
+import { isLoopbackOrLocalHost } from './transfer-controls.js';
 import {
   desktopWorkhorseCapability,
   isDesktopHost,
@@ -286,6 +287,20 @@ export function normalizeSessionConfig(
   )
     throw new Error('Invalid model connection');
   return Object.freeze({ provider, baseUrl, modelId, profileId });
+}
+
+// The session is available before the settings panel finishes refreshing its route.
+// The broker still checks the bound endpoint and credential state on every call.
+function supportsLocalStream(session: ByokSessionConfig | undefined): boolean {
+  if (!session) return false;
+  try {
+    const url = new URL(session.baseUrl);
+    return (
+      (url.protocol === 'http:' || url.protocol === 'https:') && isLoopbackOrLocalHost(url.host)
+    );
+  } catch {
+    return false;
+  }
 }
 
 /** Runs one provider call and answers the Worker with its reply text or the broker's code. */
@@ -1142,7 +1157,9 @@ export function createSingleWorkerEngineClient(
       latestEpochByRunId.set(request.runId, epoch);
       const run = Object.freeze({ runId: request.runId, epoch });
       const stream =
-        request.mode === 'tool-loop' && providerCall === requestAgentCompletion
+        request.mode === 'tool-loop' &&
+        providerCall === requestAgentCompletion &&
+        supportsLocalStream(activeSession)
           ? lifecycleHooks?.stream
           : undefined;
       const workerRequest: JoyAgentRunRequest = {

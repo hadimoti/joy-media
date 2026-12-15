@@ -30,6 +30,7 @@ export const IPC_CHANNELS = [
   'desktop.provider.speech.cancel',
   'desktop.agent.request',
   'desktop.agent.cancel',
+  'desktop.agent.cancel-v1',
   'desktop.agent.stream-v1.start',
   'desktop.agent.stream-v1.cancel',
   'desktop.agent-slots.list',

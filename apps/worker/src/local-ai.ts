@@ -7,6 +7,13 @@
 /** The one provider a Worker relays for. Every other AI job type is refused before it is leased. */
 export type AiProvider = 'lm-studio';
 
+export class WorkerAiCancelledError extends Error {
+  constructor() {
+    super('The AI completion was cancelled.');
+    this.name = 'WorkerAiCancelledError';
+  }
+}
+
 export interface LocalAiReceipt {
   readonly kind: 'text';
   readonly jobId: string;

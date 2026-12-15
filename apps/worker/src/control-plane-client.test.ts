@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createControlPlaneHttpServer, LocalControlPlane } from '@joy-media/test-control-plane';
+import { AI_JOB_CANCELLED } from '@joy-media/job-protocol';
+import { WorkerAiCancelledError } from './local-ai.js';
 import {
   requestFailure,
   WorkerControlPlaneClient,
@@ -23,6 +25,13 @@ const stubMediaAuth = {
 };
 
 describe('requestFailure', () => {
+  it('distinguishes an explicitly cancelled AI job from an ordinary lease conflict', () => {
+    const body = { error: { code: AI_JOB_CANCELLED, message: 'the job was cancelled' } };
+    expect(requestFailure({ status: 409, body })).toBeInstanceOf(WorkerAiCancelledError);
+    expect(
+      requestFailure({ status: 409, body: { error: { message: 'lease expired' } } }),
+    ).not.toBeInstanceOf(WorkerAiCancelledError);
+  });
   const failure = (message: unknown) =>
     requestFailure({ status: 422, body: { error: { message } } }).message;
 

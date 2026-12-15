@@ -2,6 +2,8 @@ import { createReadStream, createWriteStream } from 'node:fs';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { DeviceIdentity } from './runtime.js';
+import { AI_JOB_CANCELLED } from '@joy-media/job-protocol';
+import { WorkerAiCancelledError } from './local-ai.js';
 import type {
   GpuPreviewFrameRequest,
   GpuPreviewFrameResponse,
@@ -105,6 +107,13 @@ export function requestFailure(response: {
 }): Error {
   let reason = '';
   const body = response.body;
+  if (
+    response.status === 409 &&
+    isRecord(body) &&
+    isRecord(body.error) &&
+    body.error.code === AI_JOB_CANCELLED
+  )
+    return new WorkerAiCancelledError();
   if (typeof body === 'object' && body !== null) {
     const error = (body as { readonly error?: unknown }).error;
     const message =

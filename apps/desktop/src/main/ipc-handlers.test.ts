@@ -3061,12 +3061,108 @@ describe('legacy provider profiles (v1.1.0)', () => {
       payload: { requestId: 'call-1' },
     });
 
-    expect(cancelled.ok).toBe(true);
+    expect(cancelled).toEqual({ ok: true, data: undefined });
     expect(providerSignal?.aborted).toBe(true);
     await expect(call).resolves.toMatchObject({
       ok: true,
-      data: { ok: false, code: 'NETWORK_ERROR' },
+      data: { ok: false, code: 'CANCELLED' },
     });
+  });
+
+  it('acknowledges local dispatch before late headers settle under concurrent buffered requests', async () => {
+    const d = deps();
+    const handlers = createIpcHandlers(d);
+    const owner = { agentPage: {} };
+    const baseUrl = 'http://127.0.0.1:1234/v1';
+    const saved = await dispatchIpcRequest(handlers, {
+      origin: renderer,
+      channel: 'desktop.provider-profile.save',
+      payload: { provider: 'openai-compatible', baseUrl, modelId: 'local' },
+    });
+    expect(saved.ok).toBe(true);
+    const httpAborts = new Map<string, number>();
+    const releaseResponse = new Map<string, (response: Response) => void>();
+    d.providerFetch.mockImplementation(async (_url, init) => {
+      const { messages } = JSON.parse(String(init.body)) as { messages: { content: string }[] };
+      const id = messages[0]!.content;
+      init.signal?.addEventListener('abort', () => httpAborts.set(id, performance.now()), {
+        once: true,
+      });
+      return new Promise((resolve) => releaseResponse.set(id, resolve));
+    });
+    const cancelRequest = (requestId: string, context = owner) =>
+      dispatchIpcRequest(
+        handlers,
+        {
+          origin: renderer,
+          channel: 'desktop.agent.cancel-v1',
+          payload: { version: 1, requestId },
+        },
+        context,
+      );
+    const calls = Array.from({ length: 16 }, (_, index) => {
+      const requestId = `buffered-${index}`;
+      return dispatchIpcRequest(
+        handlers,
+        {
+          origin: renderer,
+          channel: 'desktop.agent.request',
+          payload: {
+            profileId: (saved.data as { id: string }).id,
+            baseUrl,
+            requestId,
+            body: { messages: [{ role: 'user', content: requestId }] },
+          },
+        },
+        owner,
+      );
+    });
+    const target = 'buffered-3';
+    const settled = vi.fn();
+    void calls[3]!.then(settled);
+    const release = (id: string) =>
+      releaseResponse.get(id)?.(
+        new Response(JSON.stringify({ choices: [{ message: { content: 'late success' } }] })),
+      );
+    try {
+      await vi.waitFor(() => expect(releaseResponse.size).toBe(16));
+      await expect(cancelRequest(target, { agentPage: {} })).resolves.toMatchObject({
+        data: { version: 1, match: 'unknown', abortDispatched: false },
+      });
+      const requestedAt = performance.now();
+      const acknowledgement = await cancelRequest(target);
+      const acknowledgedAt = performance.now();
+      expect(acknowledgement).toMatchObject({
+        data: { version: 1, match: 'active', abortDispatched: true },
+      });
+      const abortAt = httpAborts.get(target);
+      expect(abortAt).toBeGreaterThanOrEqual(requestedAt);
+      expect(abortAt! - requestedAt).toBeLessThan(500);
+      expect(acknowledgedAt - requestedAt).toBeLessThan(500);
+      console.info('buffered cancellation timing ms', {
+        localAck: acknowledgedAt - requestedAt,
+        httpAbort: abortAt! - requestedAt,
+        concurrent: calls.length,
+      });
+      expect(httpAborts.size).toBe(1);
+      expect(settled).not.toHaveBeenCalled();
+      await expect(cancelRequest(target)).resolves.toMatchObject({
+        data: { version: 1, match: 'active', abortDispatched: false },
+      });
+      release(target);
+      await expect(calls[3]).resolves.toMatchObject({ data: { ok: false, code: 'CANCELLED' } });
+      await expect(cancelRequest(target)).resolves.toMatchObject({
+        data: { version: 1, match: 'settled', abortDispatched: false },
+      });
+      await expect(cancelRequest('missing')).resolves.toMatchObject({
+        data: { version: 1, match: 'unknown', abortDispatched: false },
+      });
+    } finally {
+      for (const id of releaseResponse.keys()) release(id);
+      const outcomes = await Promise.all(calls);
+      expect(outcomes.filter((result) => (result.data as { ok?: boolean }).ok)).toHaveLength(15);
+      d.localDatabase.close();
+    }
   });
 
   it('lets only the originating page and full attempt cancel a versioned agent stream', async () => {
@@ -3080,8 +3176,16 @@ describe('legacy provider profiles (v1.1.0)', () => {
     });
     expect(saved.ok).toBe(true);
     let providerSignal: AbortSignal | undefined;
+    let httpAbortAt = -1;
     d.providerFetch.mockImplementationOnce(async (_url, init) => {
       providerSignal = init.signal ?? undefined;
+      providerSignal?.addEventListener(
+        'abort',
+        () => {
+          httpAbortAt = performance.now();
+        },
+        { once: true },
+      );
       return new Response(new ReadableStream(), {
         headers: { 'content-type': 'text/event-stream' },
       });
@@ -3127,21 +3231,39 @@ describe('legacy provider profiles (v1.1.0)', () => {
       channel: 'desktop.agent.stream-v1.cancel' as const,
       payload: { ...identity, version: 1, type: 'cancel', seq: 1 },
     };
-    await dispatchIpcRequest(handlers, cancel, foreign);
-    await dispatchIpcRequest(
-      handlers,
-      { ...cancel, payload: { ...cancel.payload, attemptId: 'old' } },
-      owner,
-    );
+    await expect(dispatchIpcRequest(handlers, cancel, foreign)).resolves.toMatchObject({
+      data: { version: 1, match: 'unknown', abortDispatched: false },
+    });
+    await expect(
+      dispatchIpcRequest(
+        handlers,
+        { ...cancel, payload: { ...cancel.payload, attemptId: 'old' } },
+        owner,
+      ),
+    ).resolves.toMatchObject({ data: { match: 'unknown' } });
     await dispatchIpcRequest(handlers, {
       ...cancel,
       channel: 'desktop.agent.cancel',
       payload: { requestId: identity.requestId },
     });
     expect(providerSignal?.aborted).toBe(false);
-    await dispatchIpcRequest(handlers, cancel, owner);
+    const requestedAt = performance.now();
+    await expect(dispatchIpcRequest(handlers, cancel, owner)).resolves.toMatchObject({
+      data: { version: 1, match: 'active', abortDispatched: true },
+    });
+    const acknowledgedAt = performance.now();
+    expect(httpAbortAt).toBeGreaterThanOrEqual(requestedAt);
+    expect(httpAbortAt - requestedAt).toBeLessThan(500);
+    expect(acknowledgedAt - requestedAt).toBeLessThan(500);
+    console.info('stream cancellation timing ms', {
+      localAck: acknowledgedAt - requestedAt,
+      httpAbort: httpAbortAt - requestedAt,
+    });
     expect(providerSignal?.aborted).toBe(true);
-    await expect(call).resolves.toMatchObject({ ok: true, data: { ok: false } });
+    await expect(call).resolves.toMatchObject({ ok: true, data: { ok: false, code: 'CANCELLED' } });
+    await expect(dispatchIpcRequest(handlers, cancel, owner)).resolves.toMatchObject({
+      data: { version: 1, match: 'settled', abortDispatched: false },
+    });
     expect(publish).toHaveBeenLastCalledWith({
       ...identity,
       version: 1,
@@ -3384,7 +3506,7 @@ describe('legacy provider profiles (v1.1.0)', () => {
     });
     await expect(first).resolves.toMatchObject({
       ok: true,
-      data: { ok: false, code: 'NETWORK_ERROR' },
+      data: { ok: false, code: 'CANCELLED' },
     });
   });
 });

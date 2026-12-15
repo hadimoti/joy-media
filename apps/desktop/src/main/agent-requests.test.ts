@@ -63,6 +63,34 @@ describe('AgentRequestRegistry', () => {
     expect(calls.cancel('b')).toBe(false);
   });
 
+  it('bounds local settlement records and clears them with the retiring page', () => {
+    const calls = new AgentRequestRegistry();
+    const scope = { page: {}, attempt: 'old-attempt' };
+    for (let index = 0; index < 257; index += 1) {
+      const requestId = `attempt-${index}`;
+      calls.finish(requestId, calls.begin(requestId, scope)!);
+    }
+    expect(calls.cancelAcknowledged('attempt-0', scope)).toEqual({
+      version: 1,
+      match: 'unknown',
+      abortDispatched: false,
+    });
+    expect(calls.cancelAcknowledged('attempt-256', scope)).toEqual({
+      version: 1,
+      match: 'settled',
+      abortDispatched: false,
+    });
+    const newer = { ...scope, attempt: 'new-attempt' };
+    const controller = calls.begin('attempt-256', newer)!;
+    expect(calls.cancelAcknowledged('attempt-256', scope).match).toBe('unknown');
+    expect(controller.signal.aborted).toBe(false);
+    calls.cancelAll();
+    expect(controller.signal.aborted).toBe(true);
+    calls.finish('attempt-256', controller);
+    expect(calls.cancelAcknowledged('attempt-256', newer).match).toBe('unknown');
+    expect(calls.cancelAcknowledged('attempt-255', scope).match).toBe('unknown');
+  });
+
   it.each(['did-start-loading', 'render-process-gone'])(
     'ends every call in progress when the page emits %s',
     (pageEvent) => {

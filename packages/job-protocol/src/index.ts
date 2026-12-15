@@ -5,6 +5,7 @@
  * thumbnail job lifecycle with progress, cancellation, and retry.
  */
 export const PACKAGE_NAME = '@joy-media/job-protocol' as const;
+export const AI_JOB_CANCELLED = 'AI_JOB_CANCELLED' as const;
 export { exportFrameRate, exportFrameCount, exportFramePtsUs } from './export-frame-rate.js';
 
 export { parseSceneReconstructionJob } from './scene-reconstruction.js';

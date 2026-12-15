@@ -433,22 +433,20 @@ describe('requestAgentCompletion', () => {
     );
   });
 
-  it('cancels the desktop call when the caller aborts, and sends no signal across the bridge', async () => {
-    let finish: ((reply: unknown) => void) | undefined;
-    const invoke = vi.fn().mockImplementation(async (channel: string) => {
-      if (channel === 'desktop.agent.request') {
-        return new Promise((resolve) => {
-          finish = resolve;
-        });
-      }
-      if (channel === 'desktop.agent.cancel') {
-        // The desktop answers a cancelled call promptly, as the broker does.
-        finish?.({ ok: false, code: 'NETWORK_ERROR', message: 'The request was cancelled.' });
-      }
-      return undefined;
-    });
-    window.joyDesktop = { channels: ['desktop.agent.request', 'desktop.agent.cancel'], invoke };
-    const controller = new AbortController();
+  it.each(['desktop.agent.cancel', 'desktop.agent.cancel-v1'])(
+    'cancels through %s without waiting for provider settlement',
+    async (cancelChannel) => {
+      let finish: ((reply: unknown) => void) | undefined;
+      const invoke = vi.fn().mockImplementation(async (channel: string) => {
+        if (channel === 'desktop.agent.request') {
+          return new Promise((resolve) => {
+            finish = resolve;
+          });
+        }
+        return undefined;
+      });
+      window.joyDesktop = { channels: ['desktop.agent.request', cancelChannel], invoke };
+      const controller = new AbortController();
 
     const pending = requestAgentCompletion({ ...request, signal: controller.signal });
     await vi.waitFor(() =>
@@ -462,9 +460,14 @@ describe('requestAgentCompletion', () => {
     expect(sent).not.toHaveProperty('signal');
     controller.abort();
 
-    expect(invoke).toHaveBeenCalledWith('desktop.agent.cancel', { requestId: sent.requestId });
-    await expect(pending).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
-  });
+      expect(invoke).toHaveBeenCalledWith(cancelChannel, {
+        requestId: sent.requestId,
+        ...(cancelChannel === 'desktop.agent.cancel-v1' ? { version: 1 } : {}),
+      });
+      await expect(pending).rejects.toMatchObject({ code: 'CANCELLED' });
+      finish?.({ ok: true, text: 'late success' });
+    },
+  );
 
   it('gives every call its own request id, so an old page cannot match a new call', async () => {
     const invoke = vi.fn().mockResolvedValue({ ok: true, text: '{"choices":[]}' });
@@ -499,7 +502,7 @@ describe('requestAgentCompletion', () => {
     // The desktop's reply loses the race with the abort, so the caller never sees its text.
     reply?.({ ok: true, text: 'a reply that arrived too late' });
 
-    await expect(pending).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
+    await expect(pending).rejects.toMatchObject({ code: 'CANCELLED' });
   });
 
   it('starts no desktop call for a request that is already cancelled', async () => {
@@ -511,7 +514,7 @@ describe('requestAgentCompletion', () => {
     await expect(
       requestAgentCompletion({ ...request, signal: controller.signal }),
     ).rejects.toMatchObject({
-      code: 'NETWORK_ERROR',
+      code: 'CANCELLED',
     });
     expect(invoke).not.toHaveBeenCalled();
   });

@@ -15,6 +15,10 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createMemorySecretStore } from '@joy-media/provider-sdk';
+import { AI_JOB_CANCELLED } from '@joy-media/job-protocol';
+import { createProviderBroker, endpointBindingDigest } from '../main/providers/provider-broker.js';
+import { createWorkerCompletion } from '../main/providers/worker-completion.js';
 import { LocalDatabase } from '../store/local-database.js';
 import type { DispatchJob } from './job-dispatch.js';
 import { createJobOrchestrator, type JobOrchestrator } from './job-orchestrator.js';
@@ -72,6 +76,7 @@ describe('local job API', () => {
   let aiRequests: LocalAiRequest[];
   let aiReply: LocalAiResult;
   let holdAi: ((request: LocalAiRequest) => Promise<void>) | undefined;
+  let aiCompletionFixture: ((request: LocalAiRequest) => Promise<LocalAiResult>) | undefined;
   let currentWorkerRunNonce: string | undefined;
   let verifiedHellos: number;
   let folderSource:
@@ -92,6 +97,7 @@ describe('local job API', () => {
     aiRequests = [];
     aiReply = { ok: true, text: '{"choices":[]}' };
     holdAi = undefined;
+    aiCompletionFixture = undefined;
     currentWorkerRunNonce = undefined;
     verifiedHellos = 0;
     folderSource = undefined;
@@ -139,6 +145,7 @@ describe('local job API', () => {
       },
       completeAi: async (request) => {
         aiRequests.push(request);
+        if (aiCompletionFixture !== undefined) return aiCompletionFixture(request);
         await holdAi?.(request);
         return aiReply;
       },
@@ -1601,6 +1608,73 @@ describe('local job API', () => {
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
       expect(providerCallEnded).toBe(true);
+    });
+
+    it('dispatches the HTTP abort for an in-flight job cancel before durable settlement', async () => {
+      await leaseForAi('prof-saved');
+      const base = new URL('http://127.0.0.1:1234/v1');
+      const profile = {
+        id: 'prof-saved',
+        provider: 'openai-compatible',
+        modelId: 'local',
+        baseUrl: base.href,
+        secretHandleId: 'fixture-key',
+        bindingDigest: endpointBindingDigest('prof-saved', base.origin, base.pathname),
+        bindingSecretDigest: 'fixture-empty',
+      };
+      let abortAt = -1;
+      let releaseHeaders: (() => void) | undefined;
+      const providerFetch = vi.fn(async (_url: string, init: RequestInit) => {
+        init.signal?.addEventListener(
+          'abort',
+          () => {
+            abortAt = performance.now();
+          },
+          { once: true },
+        );
+        await new Promise<void>((resolve) => {
+          releaseHeaders = resolve;
+        });
+        return new Response(JSON.stringify({ choices: [{ message: { content: 'late result' } }] }));
+      });
+      aiCompletionFixture = createWorkerCompletion(
+        createProviderBroker({
+          secrets: createMemorySecretStore(),
+          store: {
+            getProfile: (id) => (id === profile.id ? profile : undefined),
+            isDisabledLegacy: () => false,
+            secretVersion: () => 'fixture-empty',
+            markCredentialUnavailable: () => undefined,
+          },
+          fetch: providerFetch,
+        }),
+      );
+      const jobId = 'job-http';
+      const pending = postJson(aiPath, { jobId, leaseToken, messages });
+      try {
+        await vi.waitFor(() => expect(releaseHeaders).toBeDefined());
+        const requestedAt = performance.now();
+        const ack = orchestrator.requestCancel(jobId);
+        const acknowledgedAt = performance.now();
+        expect(ack).toMatchObject({ ok: true, job: { cancelRequested: true, status: 'running' } });
+        expect(abortAt).toBeGreaterThanOrEqual(requestedAt);
+        expect(abortAt - requestedAt).toBeLessThan(500);
+        expect(acknowledgedAt - requestedAt).toBeLessThan(500);
+        console.info('worker job cancellation timing ms', {
+          localAck: acknowledgedAt - requestedAt,
+          httpAbort: abortAt - requestedAt,
+        });
+        releaseHeaders?.();
+        const response = await pending;
+        expect(response.status).toBe(409);
+        expect(await response.json()).toMatchObject({ error: { code: AI_JOB_CANCELLED } });
+        expect(orchestrator.get(jobId)).toMatchObject({ status: 'running', cancelRequested: true });
+        orchestrator.fail(WORKER, jobId, leaseToken, 'canceled');
+        expect(orchestrator.get(jobId)).toMatchObject({ status: 'cancelled' });
+        expect(providerFetch).toHaveBeenCalledTimes(1);
+      } finally {
+        releaseHeaders?.();
+      }
     });
   });
 });

@@ -382,6 +382,8 @@ export interface JobOrchestrator {
   ): void;
   fail(workerId: string, jobId: string, leaseToken: string, error: string): void;
   requestCancel(jobId: string): CancelResult;
+  /** Links an admitted in-flight completion to cancellation of its durable job. */
+  trackAiCompletion(jobId: string, controller: AbortController): () => void;
   shutdownActiveJobs(reason?: string): readonly DispatchJob[];
   recoverInterrupted(reason?: string): readonly DispatchJob[];
   expireLeases(): number;
@@ -395,6 +397,7 @@ export function createJobOrchestrator(options: JobOrchestratorOptions): JobOrche
   const newId = options.newId ?? (() => crypto.randomUUID());
   const newLeaseToken = options.newLeaseToken ?? (() => randomBytes(32).toString('base64url'));
   const leaseCap = Math.min(options.maxLeaseMs ?? MAX_LEASE_MS, MAX_LEASE_MS);
+  const activeAiCompletions = new Map<string, Set<AbortController>>();
   removeSpeechDerivative = options.removeDerivativeFile ?? ((path) => rmSync(path));
 
   function leaseExpiry(durationMs: number): string {
@@ -754,7 +757,7 @@ export function createJobOrchestrator(options: JobOrchestratorOptions): JobOrche
     },
 
     requestCancel(jobId) {
-      return store.transaction((): CancelResult => {
+      const result = store.transaction((): CancelResult => {
         const job = store.get(jobId);
         if (job === undefined) return { ok: false, error: 'Unknown job id' };
         if (job.status === 'queued') {
@@ -775,6 +778,21 @@ export function createJobOrchestrator(options: JobOrchestratorOptions): JobOrche
         }
         return { ok: false, error: `Cannot cancel a job in status "${job.status}"` };
       });
+      if (result.ok) {
+        for (const controller of activeAiCompletions.get(jobId) ?? []) controller.abort();
+      }
+      return result;
+    },
+
+    trackAiCompletion(jobId, controller) {
+      const active = activeAiCompletions.get(jobId) ?? new Set<AbortController>();
+      activeAiCompletions.set(jobId, active);
+      active.add(controller);
+      return () => {
+        active.delete(controller);
+        if (active.size === 0 && activeAiCompletions.get(jobId) === active)
+          activeAiCompletions.delete(jobId);
+      };
     },
 
     expireLeases() {

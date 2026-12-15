@@ -366,3 +366,47 @@ it('returns a typed refusal from both saved commands without publishing or queui
     rmSync(directory, { recursive: true, force: true });
   }
 });
+it('matches the current first-bus PCM policy when later buses disagree', () => {
+  const bus = (id: string, mute: boolean) => ({
+    id,
+    name: id,
+    gain: 1,
+    pan: 0,
+    mute,
+    solo: false,
+    inputs: [],
+  });
+  const ordinaryBundle = fixture(ordinary);
+  const timedBundle = fixture({ ...ordinary, timeRemap: legacyMap });
+  for (const [firstMuted, secondMuted] of [
+    [true, false],
+    [false, true],
+  ] as const) {
+    const audio = {
+      clips: { [clipId]: { gain: 1, pan: 0, mute: false, solo: false, fadeInUs: 0, fadeOutUs: 0 } },
+      buses: [bus('first', firstMuted), bus('second', secondMuted)],
+      effects: [],
+    };
+    const ordinaryCase = { ...ordinaryBundle, visual: { ...ordinaryBundle.visual, audio } };
+    const timedCase = { ...timedBundle, visual: { ...timedBundle.visual, audio } };
+    const plan = planFilmProgramAndRange(ordinaryCase, { preset: 'workprint' });
+    const pcm = mixOfflineAudioRange(
+      ordinaryCase,
+      {
+        images: new Map(),
+        audioStereo: new Map([
+          [assetId, [new Float32Array(96000).fill(1), new Float32Array(96000).fill(1)]],
+        ]),
+        sceneTextures: new Map(),
+      },
+      plan,
+    );
+    expect(pcm.audioPeakDb === -120).toBe(firstMuted);
+    if (firstMuted)
+      expect(() => assertFilmAudioTimingSupported(timedCase, 0, 4_000_000)).not.toThrow();
+    else
+      expect(() => assertFilmAudioTimingSupported(timedCase, 0, 4_000_000)).toThrow(
+        FilmAudioTimingUnsupportedError,
+      );
+  }
+});

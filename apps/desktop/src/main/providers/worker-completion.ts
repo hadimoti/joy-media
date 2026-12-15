@@ -26,8 +26,10 @@ export function createWorkerCompletion(
   };
 }
 
-export function statusFor(code: BrokerErrorCode): 413 | 422 | 429 | 502 {
+export function statusFor(code: BrokerErrorCode): 409 | 413 | 422 | 429 | 502 {
   switch (code) {
+    case 'CANCELLED':
+      return 409;
     case 'REQUEST_TOO_LARGE':
       return 413;
     case 'REQUEST_INVALID':

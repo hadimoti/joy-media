@@ -58,6 +58,22 @@ function answers(worker: RecordingWorker): Record<string, unknown>[] {
 }
 
 describe('engine client provider calls', () => {
+  it('keeps remote sessions buffered even with a panel subscriber', async () => {
+    const worker = new RecordingWorker();
+    const client = createSingleWorkerEngineClient(() => worker as unknown as Worker);
+    try {
+      await client.configure(CONFIG);
+      client.startRun(
+        { runId: 'remote', mode: 'tool-loop', prompt: 'hello' },
+        { methods: {} },
+        { stream: { projectId: 'project', sessionId: 'session', onBatch: vi.fn() } },
+      );
+      expect(worker.messages.at(-1)?.request).not.toHaveProperty('streamVersion');
+    } finally {
+      client.dispose();
+    }
+  });
+
   it('subscribes before a scoped desktop turn, paints admitted parts and sends the private reply exactly once', async () => {
     const worker = new RecordingWorker();
     const client = createSingleWorkerEngineClient(() => worker as unknown as Worker);
@@ -87,7 +103,8 @@ describe('engine client provider calls', () => {
       },
     });
     try {
-      await client.configure(CONFIG);
+      const baseUrl = 'http://127.0.0.1:8080/v1';
+      await client.configure({ ...CONFIG, provider: 'openai-compatible', baseUrl });
       const onBatch = vi.fn();
       const { run } = client.startRun(
         { runId: 'run-1', mode: 'tool-loop', prompt: 'hello' },
@@ -95,7 +112,7 @@ describe('engine client provider calls', () => {
         { stream: { projectId: 'project-1', sessionId: 'session-1', onBatch } },
       );
       expect(worker.messages.at(-1)).toMatchObject({ type: 'run', request: { streamVersion: 1 } });
-      worker.emit({ ...PROVIDER_REQUEST, run });
+      worker.emit({ ...PROVIDER_REQUEST, baseUrl, run });
       await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
       expect(command).toMatchObject({
         runId: run.runId,

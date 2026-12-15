@@ -12,7 +12,11 @@ import {
   JobProtocolError,
   type JobOrchestrator,
 } from './job-orchestrator.js';
-import { parseSpeechTranscript, parseSpeechTranscribeV1 } from '@joy-media/job-protocol';
+import {
+  AI_JOB_CANCELLED,
+  parseSpeechTranscript,
+  parseSpeechTranscribeV1,
+} from '@joy-media/job-protocol';
 import { MAX_LOCAL_ORIGINAL_BYTES } from '../main/local-originals.js';
 
 /**
@@ -485,23 +489,44 @@ export async function startLocalJobApi(options: LocalJobApiOptions): Promise<Loc
     // The lease token, the running status and the expiry are checked exactly as the other job
     // routes check them. A stale or cancelled lease is refused here too (PLAN-v4 §6b item 2).
     orchestrator.assertLeaseHolder(workerId, jobId, leaseToken);
-    if (job.cancelRequested) throw new JobProtocolError(409, 'the job was cancelled');
+    if (job.cancelRequested) {
+      sendError(response, 409, 'the job was cancelled', AI_JOB_CANCELLED);
+      return;
+    }
     if (job.profileId === undefined) throw new JobProtocolError(409, 'the job has no AI profile');
     // Only messages and the sampling parameters come from the Worker. Any other field, including a
     // profile name or a model, is left out here and dropped again by the broker's allow-list.
     // A Worker that has given up on the reply has stopped waiting, so the provider call is stopped
     // with it: a retry must not pay for a second request while the first still runs.
-    const abandoned = new AbortController();
-    response.once('close', () => {
-      if (!response.writableFinished) abandoned.abort();
-    });
-    const result = await complete({
-      workerId,
-      jobId,
-      profileId: job.profileId,
-      body: { messages: body.messages, ...samplingParams(body.params) },
-      signal: abandoned.signal,
-    });
+    const active = new AbortController();
+    const onClose = (): void => {
+      if (!response.writableFinished) active.abort();
+    };
+    if (response.destroyed) return;
+    response.once('close', onClose);
+    const dispose = orchestrator.trackAiCompletion(jobId, active);
+    let result: LocalAiResult;
+    try {
+      result = await complete({
+        workerId,
+        jobId,
+        profileId: job.profileId,
+        body: { messages: body.messages, ...samplingParams(body.params) },
+        signal: active.signal,
+      });
+    } catch (error) {
+      if (!active.signal.aborted) throw error;
+      if (!response.destroyed) sendError(response, 409, 'the job was cancelled', AI_JOB_CANCELLED);
+      return;
+    } finally {
+      dispose();
+      response.removeListener('close', onClose);
+    }
+    if (response.destroyed) return;
+    if (active.signal.aborted) {
+      sendError(response, 409, 'the job was cancelled', AI_JOB_CANCELLED);
+      return;
+    }
     if (!result.ok) {
       sendError(response, result.status, result.message);
       return;
@@ -842,7 +867,7 @@ function sendData(response: ServerResponse, data: unknown): void {
   response.end(JSON.stringify({ data }));
 }
 
-function sendError(response: ServerResponse, status: number, message: string): void {
+function sendError(response: ServerResponse, status: number, message: string, code?: string): void {
   response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
-  response.end(JSON.stringify({ error: { message } }));
+  response.end(JSON.stringify({ error: { message, ...(code === undefined ? {} : { code }) } }));
 }

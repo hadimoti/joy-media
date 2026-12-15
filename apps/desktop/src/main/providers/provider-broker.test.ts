@@ -2552,14 +2552,38 @@ describe('provider broker: the key in nested JSON, redirects and cancellation', 
     });
 
     const pending = broker.complete({ profileId: 'p1', body: CHAT_BODY, signal: caller.signal });
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
     caller.abort();
 
     expect(await pending).toMatchObject({
       ok: false,
-      code: 'NETWORK_ERROR',
+      code: 'CANCELLED',
       message: 'The request was cancelled.',
     });
     expect(sent).toHaveLength(1);
+  });
+
+  it('does not send a completion after cancellation during local endpoint resolution', async () => {
+    const profile = bound('local', 'openai-compatible', 'http://localhost:1234/v1');
+    let release: ((addresses: readonly string[]) => void) | undefined;
+    const { broker, sent } = harness({
+      profiles: [profile],
+      resolveHost: () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    });
+    const controller = new AbortController();
+    const pending = broker.complete({
+      profileId: profile.id,
+      body: CHAT_BODY,
+      signal: controller.signal,
+    });
+    await vi.waitFor(() => expect(release).toBeDefined());
+    controller.abort();
+    release?.(['127.0.0.1']);
+    await expect(pending).resolves.toMatchObject({ ok: false, code: 'CANCELLED' });
+    expect(sent).toHaveLength(0);
   });
 
   it('refuses a profile whose key has changed since the key was confirmed for this endpoint', async () => {

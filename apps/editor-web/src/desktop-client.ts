@@ -374,21 +374,36 @@ export async function fetchDesktopProviderModels(request: {
 export async function requestAgentCompletion(request: ProviderCallRequest): Promise<string> {
   const bridge = requireBridge();
   const { signal, ...payload } = request;
-  if (signal?.aborted) throw new ProviderCallError('NETWORK_ERROR', 'The request was cancelled.');
+  if (signal?.aborted) throw cancelledAgentRequest();
   // A random id per call: a counter restarts on every reload, and an old page's id could then match a new call.
   const requestId = `agent-${crypto.randomUUID()}`;
+  let interrupt: ((error: ProviderCallError) => void) | undefined;
+  const interrupted = new Promise<never>((_resolve, reject) => {
+    interrupt = reject;
+  });
   const cancel = (): void => {
-    void bridge.invoke('desktop.agent.cancel', { requestId }).catch(() => undefined);
+    const acknowledgement = bridge.channels.includes('desktop.agent.cancel-v1')
+      ? bridge.invoke('desktop.agent.cancel-v1', { version: 1, requestId })
+      : bridge.invoke('desktop.agent.cancel', { requestId });
+    void acknowledgement.catch(() => undefined);
+    interrupt?.(cancelledAgentRequest());
   };
   signal?.addEventListener('abort', cancel, { once: true });
   try {
-    const data = await bridge.invoke('desktop.agent.request', { ...payload, requestId });
+    const data = await Promise.race([
+      bridge.invoke('desktop.agent.request', { ...payload, requestId }),
+      interrupted,
+    ]);
     // A reply that lands after the caller aborted is not returned: the caller has stopped waiting for it.
-    if (signal?.aborted) throw new ProviderCallError('NETWORK_ERROR', 'The request was cancelled.');
+    if (signal?.aborted) throw cancelledAgentRequest();
     return agentCompletionText(data);
   } finally {
     signal?.removeEventListener('abort', cancel);
   }
+}
+
+function cancelledAgentRequest(): ProviderCallError {
+  return new ProviderCallError('CANCELLED', 'The request was cancelled.');
 }
 
 function agentCompletionText(value: unknown): string {
@@ -415,7 +430,7 @@ export async function requestAgentCompletionStream(
   )
     return requestAgentCompletion(request);
   const { signal, ...payload } = request;
-  signal?.throwIfAborted();
+  if (signal?.aborted) throw cancelledAgentRequest();
   const identity = { ...scope, requestId: `joy-stream-${crypto.randomUUID()}` };
   let reply: Promise<unknown> | undefined;
   let accepted = false;
@@ -445,7 +460,7 @@ export async function requestAgentCompletionStream(
   };
   const cancel = (): void => {
     stop();
-    interrupt?.(new ProviderCallError('NETWORK_ERROR', 'The request was cancelled.'));
+    interrupt?.(cancelledAgentRequest());
   };
   signal?.addEventListener('abort', cancel, { once: true });
   let deliveryDeadline: ReturnType<typeof setTimeout> | undefined;
@@ -488,7 +503,7 @@ export async function requestAgentCompletionStream(
     // Keep the listener for an in-flight terminal, with a bound if the channel closed.
     deliveryDeadline = setTimeout(() => resolveTerminal?.(), 500);
     await Promise.race([terminalReady, interrupted]);
-    signal?.throwIfAborted();
+    if (signal?.aborted) throw cancelledAgentRequest();
     const text = agentCompletionText(result);
     if (terminal?.status !== 'completed')
       throw new ProviderCallError('PROVIDER_INCOMPATIBLE', 'The agent stream did not complete.');

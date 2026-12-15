@@ -857,6 +857,7 @@ async function callProvider(
 
 /** Maps the broker's codes onto the engine's error codes. Anything unknown is a network failure. */
 function providerErrorCode(code: string): JoyAgentErrorCode {
+  if (code === 'CANCELLED') return 'JOY_AGENT_ABORTED';
   if (code === 'AUTH_FAILED' || code === 'CREDENTIAL_UNAVAILABLE') return 'JOY_AGENT_AUTH_FAILED';
   if (code === 'BILLING_REQUIRED') return 'JOY_AGENT_BILLING_REQUIRED';
   if (code === 'TIMEOUT') return 'JOY_AGENT_TIMEOUT';
