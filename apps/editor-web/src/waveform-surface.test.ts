@@ -8,6 +8,7 @@ const declarations = (selector: string) => {
 };
 it('uses the panel token for audio waveform backgrounds without compositing overlays', () => {
   expect(declarations('.waveform-preview-canvas')).toContain('background: var(--joy-bg-panel)');
+  expect(declarations('.asset-card-media-wrap canvas[data-waveform-state]')).not.toMatch(/background(?:-color)?\s*:/);
   expect(declarations('.timeline-clip-waveform')).toContain('background: var(--joy-bg-panel)');
   expect(declarations('.timeline-clip--audio .timeline-clip-chrome')).toContain(
     'background: transparent',

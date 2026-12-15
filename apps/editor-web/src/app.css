@@ -8295,7 +8295,6 @@ label {
   height: 1.35rem;
 }
 .asset-card-media-wrap canvas[data-waveform-state] {
-  background: #11151c;
   pointer-events: none;
 }
 .asset-card-media--video .asset-card-placeholder {
