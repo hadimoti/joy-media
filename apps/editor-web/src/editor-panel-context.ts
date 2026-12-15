@@ -232,6 +232,8 @@ export interface EditorPanelContextValue {
     instancePath: readonly string[],
   ) => void;
   /** The Monitor's frame, J K L, in and out, loop and timecode controls (T-M10). */
+  readonly monitorHeader?: HTMLSpanElement | null;
+  readonly setMonitorHeader?: (element: HTMLSpanElement | null) => void;
   readonly monitorTransport?: MonitorTransportControls;
   /** Reads the preview audio tap for the Monitor level meter; null until audio starts. */
   readonly readPreviewMeterAnalyser?: () => AnalyserNode | null;

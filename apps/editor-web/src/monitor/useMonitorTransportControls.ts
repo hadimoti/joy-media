@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { scopedKeyTable, type ScopedKeyEvent } from '../keyboard-shortcuts.js';
 import { MONITOR_KEY_SCOPE } from './MonitorViewport.js';
+import type { Rational } from '@joy-media/project-schema';
 import { stepFrameUs } from './monitor-timecode.js';
 import {
   JKL_IDLE,
@@ -21,14 +22,14 @@ export interface MonitorTransportInput {
   readonly playing: boolean;
   readonly durationUs: number;
   /** Frames per second of the root composition. */
-  readonly fps: number;
+  readonly frameRate: Rational;
   readonly seek: (timeUs: number) => void;
   readonly togglePlayback: () => void;
 }
 
 /** The transport controls the Monitor bar and the key table share. */
 export interface MonitorTransportControls {
-  readonly fps: number;
+  readonly frameRate: Rational;
   readonly playheadUs: number;
   readonly durationUs: number;
   readonly playing: boolean;
@@ -64,7 +65,7 @@ function isPlainArrow(event: ScopedKeyEvent): boolean {
 export function useMonitorTransportControls(
   input: MonitorTransportInput,
 ): MonitorTransportControls {
-  const { playheadUs, playing, durationUs, fps } = input;
+  const { playheadUs, playing, durationUs, frameRate } = input;
   const latest = useRef(input);
   latest.current = input;
   const [jkl, setJkl] = useState<JklState>(JKL_IDLE);
@@ -83,7 +84,7 @@ export function useMonitorTransportControls(
       const current = latest.current;
       applyJkl(JKL_IDLE);
       if (current.playing) current.togglePlayback();
-      current.seek(stepFrameUs(current.playheadUs, direction, current.fps, current.durationUs));
+      current.seek(stepFrameUs(current.playheadUs, direction, current.frameRate, current.durationUs));
     },
     [applyJkl],
   );
@@ -200,7 +201,7 @@ export function useMonitorTransportControls(
 
   return useMemo(
     () => ({
-      fps,
+      frameRate,
       playheadUs,
       durationUs,
       playing,
@@ -218,7 +219,7 @@ export function useMonitorTransportControls(
       seekTo,
     }),
     [
-      fps,
+      frameRate,
       playheadUs,
       durationUs,
       playing,

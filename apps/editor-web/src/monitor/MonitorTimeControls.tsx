@@ -1,9 +1,27 @@
-import { useContext, useEffect, useState } from 'react';
+import { useContext, useEffect, useState, type ReactNode } from 'react';
 import { computeMeter } from '@joy-media/audio-core';
 import { EditorPanelContext } from '../editor-panel-context.js';
 import type { MonitorTransportControls } from './useMonitorTransportControls.js';
 import { formatMonitorTimecode } from './monitor-timecode.js';
 import { clipHoldUntil, isClipHeld, jklSpeed, meterFill } from './monitor-transport-model.js';
+
+function MonitorIcon({ children }: { readonly children: ReactNode }) {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 20 20"
+      width="16"
+      height="16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      {children}
+    </svg>
+  );
+}
 
 /** How often the level meter reads the preview audio tap. */
 const METER_INTERVAL_MS = 100;
@@ -52,7 +70,9 @@ function LevelMeter({ read }: { readonly read: () => AnalyserNode | null }) {
         <span className="monitor-meter-bar" style={{ width: `${percent}%` }} />
       </span>
       <span className={`monitor-meter-clip${clipping ? ' is-lit' : ''}`} aria-hidden="true">
-        clip
+        <MonitorIcon>
+          <path d="M10 3 2 17h16L10 3Zm0 5v4m0 2v.1" />
+        </MonitorIcon>
       </span>
     </div>
   );
@@ -72,11 +92,11 @@ export function MonitorTimeControls() {
   const inText =
     controls.marks.inUs === undefined
       ? '--'
-      : formatMonitorTimecode(controls.marks.inUs, controls.fps);
+      : formatMonitorTimecode(controls.marks.inUs, controls.frameRate);
   const outText =
     controls.marks.outUs === undefined
       ? '--'
-      : formatMonitorTimecode(controls.marks.outUs, controls.fps);
+      : formatMonitorTimecode(controls.marks.outUs, controls.frameRate);
   return (
     <div className="monitor-time-controls">
       <div className="monitor-time-group" role="group" aria-label="Frame and speed">
@@ -87,7 +107,9 @@ export function MonitorTimeControls() {
           title="Step back one frame (,)"
           onClick={() => controls.stepFrame(-1)}
         >
-          {'<'}
+          <MonitorIcon>
+            <path d="M14 4 6 10l8 6M4 4v12" />
+          </MonitorIcon>
         </button>
         <button
           type="button"
@@ -97,7 +119,9 @@ export function MonitorTimeControls() {
           title="Reverse (J). Press again to double the speed, up to 8x."
           onClick={() => controls.pressJkl('j')}
         >
-          J
+          <MonitorIcon>
+            <path d="m14 4-8 6 8 6V4ZM4 4v12" />
+          </MonitorIcon>
         </button>
         <button
           type="button"
@@ -106,7 +130,9 @@ export function MonitorTimeControls() {
           title="Stop (K)"
           onClick={() => controls.pressJkl('k')}
         >
-          K
+          <MonitorIcon>
+            <rect x="5" y="5" width="10" height="10" />
+          </MonitorIcon>
         </button>
         <button
           type="button"
@@ -116,7 +142,9 @@ export function MonitorTimeControls() {
           title="Play forward (L). Press again to double the speed, up to 8x."
           onClick={() => controls.pressJkl('l')}
         >
-          L
+          <MonitorIcon>
+            <path d="m6 4 8 6-8 6V4ZM16 4v12" />
+          </MonitorIcon>
         </button>
         <button
           type="button"
@@ -125,7 +153,9 @@ export function MonitorTimeControls() {
           title="Step forward one frame (.)"
           onClick={() => controls.stepFrame(1)}
         >
-          {'>'}
+          <MonitorIcon>
+            <path d="m6 4 8 6-8 6M16 4v12" />
+          </MonitorIcon>
         </button>
         <span className="monitor-time-speed" aria-live="polite">
           {speed}
@@ -139,7 +169,9 @@ export function MonitorTimeControls() {
           title="Set in point at the playhead (I)"
           onClick={controls.setInPoint}
         >
-          I
+          <MonitorIcon>
+            <path d="M6 3v14M6 3h7M6 17h7" />
+          </MonitorIcon>
         </button>
         <button
           type="button"
@@ -148,7 +180,9 @@ export function MonitorTimeControls() {
           title="Set out point at the playhead (O)"
           onClick={controls.setOutPoint}
         >
-          O
+          <MonitorIcon>
+            <path d="M14 3v14M14 3H7M14 17H7" />
+          </MonitorIcon>
         </button>
         <span className="monitor-time-marks" title="In and out points">
           {inText} {outText}
@@ -160,7 +194,9 @@ export function MonitorTimeControls() {
           title="Clear in and out points (Shift+X)"
           onClick={controls.clearMarks}
         >
-          clear
+          <MonitorIcon>
+            <path d="M4 4l12 12M16 4 4 16" />
+          </MonitorIcon>
         </button>
         <button
           type="button"
@@ -169,7 +205,9 @@ export function MonitorTimeControls() {
           title="Play in to out (/)"
           onClick={controls.playInToOut}
         >
-          in-out
+          <MonitorIcon>
+            <path d="M3 4v12M17 4v12M6 10h8m-3-3 3 3-3 3" />
+          </MonitorIcon>
         </button>
         <button
           type="button"
@@ -179,7 +217,9 @@ export function MonitorTimeControls() {
           title="Loop on or off (\)"
           onClick={controls.toggleLoop}
         >
-          loop
+          <MonitorIcon>
+            <path d="M4 8V6h11l-2-2m2 2-2 2M16 12v2H5l2 2m-2-2 2-2" />
+          </MonitorIcon>
         </button>
       </div>
       {readMeter !== undefined && <LevelMeter read={readMeter} />}

@@ -301,6 +301,7 @@ function MonitorPanelContent({
   const {
     state,
     previewVideoFrame,
+    monitorHeader,
     clipFrameCache,
     clipFrameTick,
     visualProject,
@@ -510,7 +511,8 @@ function MonitorPanelContent({
     programActive,
   );
   const frameSize = useMemo(() => ({ width, height }), [width, height]);
-  const monitorView = useMonitorView(frameSize, programSurfaceRef, programActive);
+  const zoomHeader = programActive && !fullscreen ? (monitorHeader ?? null) : null;
+  const monitorView = useMonitorView(frameSize, programSurfaceRef, programActive, zoomHeader);
   useLayoutEffect(() => {
     if (restoreProgramFocus && document.activeElement === document.body) {
       monitorView.viewportRef.current?.focus({ preventScroll: true });
@@ -1921,6 +1923,7 @@ function MonitorPanelContent({
         <TimelineContextMenu menu={contextMenu} onClose={() => setContextMenu(undefined)} />
       )}
       <MonitorTransport
+        zoomHeader={zoomHeader}
         zoomDrawer={zoomDrawer}
         zoomFit={monitorView.fit}
         zoom={monitorView.view.zoom}

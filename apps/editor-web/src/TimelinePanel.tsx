@@ -139,7 +139,7 @@ import {
   writeStoredTimelineTrackGutterWidthPx,
 } from './TimelineTrackGutterHandle.js';
 import { TimecodeField } from './TimecodeField.js';
-import { monitorFps } from './monitor/monitor-timecode.js';
+import { monitorFrameRate } from './monitor/monitor-timecode.js';
 import { useTimelineMarkerSelection } from './useTimelineMarkerSelection.js';
 import type { ArtifactStore, ArtifactTransaction } from '@joy-media/commands';
 import type { DataLane } from './data-lanes.js';
@@ -1470,7 +1470,6 @@ export function TimelinePanel({
     | undefined
   >(undefined);
   const [colorMenuTrackId, setColorMenuTrackId] = useState<string | undefined>();
-  const [colorMenuAnchor, setColorMenuAnchor] = useState({ left: 0, bottom: 0 });
   const colorMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [marqueeRect, setMarqueeRect] = useState<TimelineRect | undefined>(undefined);
   const marqueeRef = useRef<{
@@ -1501,7 +1500,7 @@ export function TimelinePanel({
   const rootComposition = project.compositions[project.rootCompositionId] ?? composition;
   const timecodeControls = panelContext?.monitorTransport ?? {
     playheadUs,
-    fps: monitorFps(rootComposition.frameRate),
+    frameRate: monitorFrameRate(rootComposition.frameRate),
     seekTo: (timeUs: number) =>
       onSeek(Math.min(Math.max(0, rootComposition.durationUs), Math.max(0, timeUs))),
   };
@@ -5109,13 +5108,12 @@ export function TimelinePanel({
                         className="timeline-track-kind-icon timeline-track-kind-button"
                         title="Change track color"
                         aria-label={`Change label color for ${trackName}`}
+                        aria-description={`Current color: ${trackLabelColor ?? 'default'}`}
                         aria-haspopup="menu"
                         aria-expanded={colorMenuTrackId === track.id}
                         onClick={(event) => {
                           event.stopPropagation();
                           colorMenuTriggerRef.current = event.currentTarget;
-                          const rect = event.currentTarget.getBoundingClientRect();
-                          setColorMenuAnchor({ left: rect.left, bottom: rect.bottom });
                           setColorMenuTrackId((current) =>
                             current === track.id ? undefined : track.id,
                           );
@@ -5161,7 +5159,6 @@ export function TimelinePanel({
                       {colorMenuTrackId === track.id && (
                         <TimelineTrackColorMenu
                           current={trackLabelColor}
-                          anchor={colorMenuAnchor}
                           trigger={colorMenuTriggerRef.current}
                           onSelect={(labelColor?: TimelineTrackLabelColor) => {
                             onDispatch({

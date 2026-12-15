@@ -918,7 +918,7 @@ import {
 import { prepareExportStickerImageCache, type StickerImageCache } from './sticker-image-cache.js';
 import { MonitorPanel } from './monitor/index.js';
 import { useMonitorTransportControls } from './monitor/useMonitorTransportControls.js';
-import { monitorFps } from './monitor/monitor-timecode.js';
+import { monitorFps, monitorFrameRate } from './monitor/monitor-timecode.js';
 import { MONITOR_FULLSCREEN_EVENT } from './monitor/monitor-transport-model.js';
 import {
   exportHasVisibleOverlays,
@@ -6471,6 +6471,7 @@ function EditorWorkspace({
   // Monitor transport (T-M10): one frame step, J K L, in and out, loop, timecode.
   const monitorRootComposition =
     session.timelineProject.compositions[session.timelineProject.rootCompositionId];
+  const [monitorHeader, setMonitorHeader] = useState<HTMLSpanElement | null>(null);
   const monitorTransport = useMonitorTransportControls({
     playheadUs: state.playheadUs,
     playing: state.playing,
@@ -6478,7 +6479,7 @@ function EditorWorkspace({
       monitorRootComposition === undefined
         ? 0
         : timelineEffectiveDurationUs(monitorRootComposition),
-    fps: monitorFps(monitorRootComposition?.frameRate),
+    frameRate: monitorFrameRate(monitorRootComposition?.frameRate),
     seek,
     togglePlayback,
   });
@@ -15172,6 +15173,8 @@ function EditorWorkspace({
               activeTimelineInstancePath,
               onActiveTimelineCompositionChange: setActiveTimelineCompositionId,
               monitorTransport,
+              monitorHeader,
+              setMonitorHeader,
               readPreviewMeterAnalyser,
               readAudioLaneAnalyser,
               readAudioTrackAnalyser,

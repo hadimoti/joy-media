@@ -393,7 +393,7 @@ describe('Timeline track rows and the bottom of the panel', () => {
     expect(handle).toMatch(/left:\s*calc\(var\(--timeline-track-gutter-width\) - 8px\);/);
     expect(ruleBody('.timeline-gutter-resizer::after')).toMatch(/width:\s*1px;/);
     expect(appCss).toMatch(
-      /\.timeline-gutter-resizer:hover::after,\s*\.timeline-gutter-resizer:focus-visible::after,\s*\.timeline-gutter-resizer\.is-dragging::after\s*\{\s*background:\s*var\(--joy-accent\);/,
+      /\.timeline-gutter-resizer:hover::after,\s*\.timeline-gutter-resizer:focus-visible:not\(\[data-joy-pointer-focus\]\)::after,\s*\.timeline-gutter-resizer\.is-dragging::after\s*\{\s*background:\s*var\(--joy-accent\);/,
     );
   });
 });

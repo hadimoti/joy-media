@@ -117,6 +117,7 @@ export function useMonitorView(
   frame: MonitorSize,
   scopeRef: RefObject<HTMLElement | null>,
   active = true,
+  zoomHeader?: HTMLElement | null,
 ): MonitorViewController {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const [viewportSize, setViewportSize] = useState<MonitorSize>(EMPTY_SIZE);
@@ -205,13 +206,16 @@ export function useMonitorView(
     const onLeave = () => {
       pointerOver = false;
     };
-    element?.addEventListener('pointerenter', onEnter);
-    element?.addEventListener('pointerleave', onLeave);
+    const targets = [element, zoomHeader];
+    for (const target of targets) {
+      target?.addEventListener('pointerenter', onEnter);
+      target?.addEventListener('pointerleave', onLeave);
+    }
     const removeScope = scopedKeyTable.setScope(MONITOR_KEY_SCOPE, () => {
       const root = scopeRef.current;
       if (root === null) return false;
       const focused = document.activeElement;
-      return pointerOver || (focused !== null && root.contains(focused));
+      return pointerOver || root.contains(focused) || zoomHeader?.contains(focused) === true;
     });
     const removeZoomKeys = scopedKeyTable.register({
       scope: MONITOR_KEY_SCOPE,
@@ -226,12 +230,14 @@ export function useMonitorView(
       },
     });
     return () => {
-      element?.removeEventListener('pointerenter', onEnter);
-      element?.removeEventListener('pointerleave', onLeave);
+      for (const target of targets) {
+        target?.removeEventListener('pointerenter', onEnter);
+        target?.removeEventListener('pointerleave', onLeave);
+      }
       removeScope();
       removeZoomKeys();
     };
-  }, [active, scopeRef, setFit, setZoom, stepZoom]);
+  }, [active, scopeRef, setFit, setZoom, stepZoom, zoomHeader]);
 
   return {
     view,

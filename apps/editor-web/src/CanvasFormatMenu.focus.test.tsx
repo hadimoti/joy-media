@@ -4,21 +4,13 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CANVAS_FORMAT_POPOVER_ID, CanvasFormatPopover } from './CanvasFormatMenu.js';
 import { MonitorTransport, type MonitorTransportProps } from './monitor/MonitorTransport.js';
-import { PopupProvider, usePopup, type PopupControl } from './popup-manager.js';
+import { PopupProvider, usePopup } from './popup-manager.js';
 import { DEFAULT_MONITOR_VIEW_OPTIONS } from './monitor/monitor-view-options.js';
 import { POPUP_IDS } from './popup-ids.js';
 
 (
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
-
-const idlePopup: PopupControl = {
-  open: false,
-  show: () => undefined,
-  toggle: () => undefined,
-  close: () => undefined,
-  rootRef: () => undefined,
-};
 
 /**
  * Mirrors App.tsx: the header Format button owns and opens the Format popover.
@@ -36,8 +28,10 @@ function FormatHarness({
 }: FormatHarnessProps) {
   const formatMenu = usePopup(POPUP_IDS.canvasFormat);
   const [proxyPlayback, setProxyPlayback] = useState(false);
+  const [zoomHeader, setZoomHeader] = useState<HTMLSpanElement | null>(null);
   const props: MonitorTransportProps = {
-    zoomDrawer: idlePopup,
+    zoomHeader,
+    zoomDrawer: usePopup(POPUP_IDS.monitorZoom),
     zoomFit: true,
     zoom: 1,
     onZoomFit: () => undefined,
@@ -84,6 +78,7 @@ function FormatHarness({
           />
         )}
       </div>
+      <span className="monitor-header-scale" ref={setZoomHeader} />
       <MonitorTransport {...props} />
     </>
   );
@@ -121,6 +116,20 @@ afterEach(() => {
   host?.remove();
   root = undefined;
   host = undefined;
+});
+
+it('moves the single scale trigger to the header and restores focus on Escape', () => {
+  const panel = mount();
+  const selector = 'button[aria-label="Preview scale (Fit)"]';
+  const trigger = panel.querySelector<HTMLButtonElement>(`.monitor-header-scale ${selector}`)!;
+  expect(panel.querySelectorAll(selector)).toHaveLength(1);
+  act(() => trigger.click());
+  expect(panel.querySelector('#monitor-zoom-drawer')).not.toBeNull();
+  act(() => {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  });
+  expect(panel.querySelector('#monitor-zoom-drawer')).toBeNull();
+  expect(document.activeElement).toBe(trigger);
 });
 
 describe('Format popover opened from the header Format button', () => {

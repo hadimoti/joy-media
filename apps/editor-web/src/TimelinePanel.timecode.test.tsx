@@ -20,7 +20,7 @@ const noop = () => undefined;
 
 function transport(overrides: Partial<MonitorTransportControls> = {}): MonitorTransportControls {
   return {
-    fps: 30,
+    frameRate: { num: 30, den: 1 },
     playheadUs: 1_500_000,
     durationUs: 10_000_000,
     playing: false,
@@ -134,7 +134,7 @@ afterEach(async () => {
 
 describe('Timeline transport timecode', () => {
   it('moves the existing field to Timeline and keeps shared Monitor time in a nested view', async () => {
-    const controls = transport({ fps: 30_000 / 1001, playheadUs: 2_002_000 });
+    const controls = transport({ frameRate: { num: 30_000, den: 1001 }, playheadUs: 2_002_000 });
     const field = await render(controls);
     expect(field.classList.contains('monitor-timecode')).toBe(true);
     expect(field.value).toBe('00:00:02:00');
@@ -163,6 +163,19 @@ describe('Timeline transport timecode', () => {
     await act(async () => field.blur());
     expect(controls.seekTo).toHaveBeenCalledTimes(2);
     expect(controls.seekTo).toHaveBeenLastCalledWith(2_000_000);
+  });
+
+  it('keeps the entered 11:15 frame after the seek settles and the field blurs', async () => {
+    const controls = transport({ playheadUs: 11_499_999, durationUs: 15_000_000 });
+    const field = await render(controls);
+    expect(field.value).toBe('00:00:11:14');
+    await typeValue(field, '00:00:11:15');
+    await press(field, 'Enter');
+    expect(controls.seekTo).toHaveBeenCalledExactlyOnceWith(11_500_000);
+    await render({ ...controls, playheadUs: 11_500_000 });
+    await act(async () => field.blur());
+    expect(field.value).toBe('00:00:11:15');
+    expect(controls.seekTo).toHaveBeenCalledTimes(1);
   });
 
   it('cancels a valid draft on Escape without its blur seeking to the discarded position', async () => {

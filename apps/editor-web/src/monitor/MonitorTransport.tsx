@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import { createPortal } from 'react-dom';
 import type { PopupControl } from '../popup-manager.js';
 import { previewQualityLabel, type PreviewQuality } from '../preview-quality.js';
 import { CropIcon, CloseIcon, FullscreenIcon, MonitorIcon, ZoomInIcon } from '../icons.js';
@@ -11,6 +12,7 @@ import { MONITOR_ZOOM_PRESETS, formatZoomPercent, parseZoomPercent } from './mon
 
 /** Props are the monitor's own state and setters, passed through unchanged. */
 export interface MonitorTransportProps {
+  readonly zoomHeader?: HTMLElement | null;
   readonly zoomDrawer: PopupControl;
   /** True while the view follows the panel size. */
   readonly zoomFit: boolean;
@@ -34,6 +36,7 @@ export interface MonitorTransportProps {
 
 /** Monitor-only tools; shared playback and editable timecode live in Timeline. */
 export function MonitorTransport({
+  zoomHeader,
   zoomDrawer,
   zoomFit,
   zoom,
@@ -71,10 +74,26 @@ export function MonitorTransport({
     window.addEventListener(MONITOR_FULLSCREEN_EVENT, onRequest);
     return () => window.removeEventListener(MONITOR_FULLSCREEN_EVENT, onRequest);
   }, []);
+  const scaleButton = (
+    <button
+      type="button"
+      className="monitor-transport-btn"
+      title={`Preview scale ${zoomLabel}: Ctrl+plus and Ctrl+minus zoom, Ctrl+0 fits`}
+      aria-label={`Preview scale (${zoomLabel})`}
+      aria-expanded={zoomDrawer.open}
+      aria-controls="monitor-zoom-drawer"
+      aria-pressed={zoomDrawer.open}
+      data-guide="Scale"
+      onClick={(event) => zoomDrawer.toggle(event.currentTarget)}
+    >
+      <ZoomInIcon />
+    </button>
+  );
   return (
-    <div className="monitor-transport" ref={zoomDrawer.rootRef}>
+    <>
       {zoomDrawer.open && (
         <div
+          ref={zoomDrawer.rootRef}
           className="monitor-zoom-drawer"
           id="monitor-zoom-drawer"
           role="dialog"
@@ -158,67 +177,57 @@ export function MonitorTransport({
           </div>
         </div>
       )}
-      <MonitorTimeControls />
-      <div className="monitor-transport-end">
-        <label className="monitor-preview-control" title="Preview quality">
-          <MonitorIcon />
-          <select
-            aria-label="Preview quality"
-            value={previewQuality}
-            onChange={(event) => setPreviewQuality(event.target.value as PreviewQuality)}
+      <div className="monitor-transport">
+        <MonitorTimeControls />
+        <div className="monitor-transport-end">
+          <label className="monitor-preview-control" title="Preview quality">
+            <MonitorIcon />
+            <select
+              aria-label="Preview quality"
+              value={previewQuality}
+              onChange={(event) => setPreviewQuality(event.target.value as PreviewQuality)}
+            >
+              {(['auto', 'full', 'half', 'quarter'] as const).map((quality) => {
+                return (
+                  <option
+                    key={quality}
+                    value={quality}
+                    title={
+                      quality === 'quarter'
+                        ? 'Quarter uses fewer pixels for speed, so the picture looks softer.'
+                        : undefined
+                    }
+                  >
+                    {previewQualityLabel(quality)}
+                  </option>
+                );
+              })}
+            </select>
+          </label>
+          <button
+            type="button"
+            className="monitor-transport-btn monitor-crop-toggle"
+            aria-label="Crop"
+            aria-pressed={cropMode}
+            disabled={!cropAvailable && !cropMode}
+            title={cropMode ? 'Leave crop mode (Esc)' : 'Crop the selected picture'}
+            onClick={onCropToggle}
           >
-            {(['auto', 'full', 'half', 'quarter'] as const).map((quality) => {
-              return (
-                <option
-                  key={quality}
-                  value={quality}
-                  title={
-                    quality === 'quarter'
-                      ? 'Quarter uses fewer pixels for speed, so the picture looks softer.'
-                      : undefined
-                  }
-                >
-                  {previewQualityLabel(quality)}
-                </option>
-              );
-            })}
-          </select>
-        </label>
-        <button
-          type="button"
-          className="monitor-transport-btn monitor-crop-toggle"
-          aria-label="Crop"
-          aria-pressed={cropMode}
-          disabled={!cropAvailable && !cropMode}
-          title={cropMode ? 'Leave crop mode (Esc)' : 'Crop the selected picture'}
-          onClick={onCropToggle}
-        >
-          <CropIcon />
-        </button>
-        <MonitorViewMenu options={viewOptions} onChange={onViewOptionsChange} />
-        {viewOptions.showPerformanceStats && (
-          <span
-            className="monitor-performance-readout"
-            aria-label={`Preview performance: ${performanceStats.fps} frames per second; ${performanceStats.droppedFrames} dropped frames`}
-            title="Rendered frame rate and dropped frames during playback"
-          >
-            {performanceStats.fps} FPS · {performanceStats.droppedFrames} dropped
-          </span>
-        )}
-        <button
-          type="button"
-          className="monitor-transport-btn"
-          title={`Preview scale ${zoomLabel}: Ctrl+plus and Ctrl+minus zoom, Ctrl+0 fits`}
-          aria-label={`Preview scale (${zoomLabel})`}
-          aria-expanded={zoomDrawer.open}
-          aria-controls="monitor-zoom-drawer"
-          aria-pressed={zoomDrawer.open}
-          data-guide="Scale"
-          onClick={(event) => zoomDrawer.toggle(event.currentTarget)}
-        >
-          <ZoomInIcon />
-        </button>
+            <CropIcon />
+          </button>
+          <MonitorViewMenu options={viewOptions} onChange={onViewOptionsChange} />
+          {viewOptions.showPerformanceStats && (
+            <span
+              className="monitor-performance-readout"
+              aria-label={`Preview performance: ${performanceStats.fps} frames per second; ${performanceStats.droppedFrames} dropped frames`}
+              title="Rendered frame rate and dropped frames during playback"
+            >
+              {performanceStats.fps} FPS · {performanceStats.droppedFrames} dropped
+            </span>
+          )}
+          {zoomHeader ? createPortal(scaleButton, zoomHeader) : scaleButton}
+        </div>
       </div>
-    </div>
+    </>
   );
 }

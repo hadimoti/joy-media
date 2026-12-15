@@ -2672,10 +2672,17 @@ h2 {
 .monitor-transport-btn[data-guide] {
   position: relative;
 }
+.monitor-header-scale {
+  display: inline-flex;
+  vertical-align: middle;
+}
+.monitor-program-surface {
+  position: relative;
+}
 .monitor-zoom-drawer {
   position: absolute;
   z-index: 4;
-  bottom: calc(100% + 0.25rem);
+  top: 0.25rem;
   inset-inline-end: var(--space-2);
   display: flex;
   flex-direction: column;
@@ -3785,31 +3792,39 @@ label {
   width: 12px;
   height: 12px;
   border-radius: 50%;
-  background: var(--joy-border-hover);
+  background: var(--timeline-track-color, var(--joy-border-hover));
 }
-.timeline-track-color-swatch[data-color='violet'] {
-  background: #a78bfa;
+.timeline-track-color-swatch[data-color='violet'],
+.timeline-track[data-track-label-color='violet'] {
+  --timeline-track-color: #a78bfa;
 }
-.timeline-track-color-swatch[data-color='iris'] {
-  background: #818cf8;
+.timeline-track-color-swatch[data-color='iris'],
+.timeline-track[data-track-label-color='iris'] {
+  --timeline-track-color: #818cf8;
 }
-.timeline-track-color-swatch[data-color='caribbean'] {
-  background: #22d3ee;
+.timeline-track-color-swatch[data-color='caribbean'],
+.timeline-track[data-track-label-color='caribbean'] {
+  --timeline-track-color: #22d3ee;
 }
-.timeline-track-color-swatch[data-color='lavender'] {
-  background: #c4b5fd;
+.timeline-track-color-swatch[data-color='lavender'],
+.timeline-track[data-track-label-color='lavender'] {
+  --timeline-track-color: #c4b5fd;
 }
-.timeline-track-color-swatch[data-color='cerulean'] {
-  background: #60a5fa;
+.timeline-track-color-swatch[data-color='cerulean'],
+.timeline-track[data-track-label-color='cerulean'] {
+  --timeline-track-color: #60a5fa;
 }
-.timeline-track-color-swatch[data-color='forest'] {
-  background: #4ade80;
+.timeline-track-color-swatch[data-color='forest'],
+.timeline-track[data-track-label-color='forest'] {
+  --timeline-track-color: #4ade80;
 }
-.timeline-track-color-swatch[data-color='rose'] {
-  background: #fb7185;
+.timeline-track-color-swatch[data-color='rose'],
+.timeline-track[data-track-label-color='rose'] {
+  --timeline-track-color: #fb7185;
 }
-.timeline-track-color-swatch[data-color='mango'] {
-  background: #fbbf24;
+.timeline-track-color-swatch[data-color='mango'],
+.timeline-track[data-track-label-color='mango'] {
+  --timeline-track-color: #fbbf24;
 }
 .timeline-track strong {
   flex: 1 1 auto;
@@ -3914,7 +3929,7 @@ label {
   z-index: 2;
   display: block;
   padding: 0;
-  /* Neutral at rest (DESIGN.md §1a). Every clip used to carry an amber tint,
+  /* The default base is neutral at rest (DESIGN.md §1a). Every clip used to carry an amber tint,
      which left no ink to mark the selected one. Warmth now lives only in the
      3px rail and in the selection outline. */
   border: 1px solid var(--joy-border-hover);
@@ -3923,7 +3938,7 @@ label {
   border-radius: var(--radius-sm);
   background:
     linear-gradient(180deg, rgb(255 255 255 / 12%), transparent 42%, rgb(0 0 0 / 18%)),
-    var(--joy-bg-raised);
+    var(--clip-tint, var(--joy-bg-raised));
   color: var(--joy-text);
   cursor: grab;
   overflow: visible;
@@ -3934,6 +3949,11 @@ label {
     0 1px 2px rgb(0 0 0 / 35%),
     0 4px 10px rgb(0 0 0 / 32%);
   --clip-rail: var(--joy-accent);
+  --clip-tint: color-mix(
+    in srgb,
+    var(--timeline-track-color, var(--clip-type)) 28%,
+    var(--joy-bg-raised)
+  );
 }
 .timeline-gap-indicator {
   position: absolute;
@@ -3962,32 +3982,12 @@ label {
   outline: 2px solid var(--joy-accent);
   outline-offset: 1px;
 }
-.timeline-track[data-track-label-color='violet'] .timeline-clip {
-  --clip-rail: #a78bfa;
-}
-.timeline-track[data-track-label-color='iris'] .timeline-clip {
-  --clip-rail: #818cf8;
-}
-.timeline-track[data-track-label-color='caribbean'] .timeline-clip {
-  --clip-rail: #22d3ee;
-}
-.timeline-track[data-track-label-color='lavender'] .timeline-clip {
-  --clip-rail: #c4b5fd;
-}
-.timeline-track[data-track-label-color='cerulean'] .timeline-clip {
-  --clip-rail: #60a5fa;
-}
-.timeline-track[data-track-label-color='forest'] .timeline-clip {
-  --clip-rail: #4ade80;
-}
-.timeline-track[data-track-label-color='rose'] .timeline-clip {
-  --clip-rail: #fb7185;
-}
-.timeline-track[data-track-label-color='mango'] .timeline-clip {
-  --clip-rail: #fbbf24;
-}
 .timeline-track[data-track-label-color] .timeline-clip {
-  border-color: color-mix(in srgb, var(--clip-rail) 55%, var(--joy-border));
+  border-color: color-mix(
+    in srgb,
+    var(--timeline-track-color, var(--clip-rail)) 55%,
+    var(--joy-border)
+  );
 }
 .timeline-clip[role='button']:focus-visible:not([data-joy-pointer-focus]) {
   outline: 2px solid var(--joy-accent);
@@ -4011,12 +4011,12 @@ label {
 .timeline-clip--voice {
   background:
     linear-gradient(180deg, rgb(255 255 255 / 10%), transparent 42%, rgb(0 0 0 / 18%)),
-    var(--joy-bg-control);
+    var(--clip-tint, var(--joy-bg-control));
 }
 .timeline-clip--comp {
   background:
     linear-gradient(180deg, rgb(255 255 255 / 12%), transparent 40%, rgb(0 0 0 / 18%)),
-    var(--joy-bg-active);
+    var(--clip-tint, var(--joy-bg-active));
   --clip-rail: var(--joy-accent);
 }
 /* Text and effect take the T-D11 type tint, so they are not listed here. */
@@ -4024,11 +4024,9 @@ label {
 .timeline-clip--motion,
 .timeline-clip--filter,
 .timeline-clip--adjust,
-.timeline-clip--scene3d {
-  background: var(--joy-bg-raised);
-}
+.timeline-clip--scene3d,
 .timeline-clip--overlay {
-  background: var(--joy-bg-raised);
+  background: var(--clip-tint, var(--joy-bg-raised));
 }
 .timeline-clip--text .timeline-clip-kind-surface,
 .timeline-clip--caption .timeline-clip-kind-surface,
@@ -4048,19 +4046,20 @@ label {
   background:
     linear-gradient(180deg, rgb(255 255 255 / 9%), transparent 48%),
     repeating-linear-gradient(90deg, transparent 0 18px, rgb(255 255 255 / 7%) 18px 19px),
-    var(--joy-bg-raised);
+    var(--clip-tint, var(--joy-bg-raised));
 }
 .timeline-clip--motion .timeline-clip-kind-surface {
   background:
     linear-gradient(135deg, transparent 0 38%, rgb(255 255 255 / 8%) 39% 42%, transparent 43%),
-    linear-gradient(180deg, rgb(255 255 255 / 6%), transparent 52%), var(--joy-bg-control);
+    linear-gradient(180deg, rgb(255 255 255 / 6%), transparent 52%),
+    var(--clip-tint, var(--joy-bg-control));
 }
 .timeline-clip--filter .timeline-clip-kind-surface {
   background: linear-gradient(
     90deg,
-    var(--joy-bg-raised),
-    var(--joy-bg-active) 50%,
-    var(--joy-bg-raised)
+    var(--clip-tint, var(--joy-bg-raised)),
+    color-mix(in srgb, var(--clip-tint, var(--joy-bg-active)) 80%, var(--joy-bg-active)) 50%,
+    var(--clip-tint, var(--joy-bg-raised))
   );
 }
 .timeline-clip--adjust .timeline-clip-kind-surface {
@@ -4075,7 +4074,7 @@ label {
       rgb(255 255 255 / 10%) 79% 82%,
       transparent 83%
     ),
-    var(--joy-bg-control);
+    var(--clip-tint, var(--joy-bg-control));
 }
 .timeline-clip--scene3d .timeline-clip-kind-surface {
   background:
@@ -4084,7 +4083,7 @@ label {
     linear-gradient(150deg, transparent 48%, rgb(255 255 255 / 6%) 49% 51%, transparent 52%) 0 0 /
       20px 12px,
     linear-gradient(180deg, rgb(255 255 255 / 7%), transparent 58%),
-    var(--joy-bg-raised);
+    var(--clip-tint, var(--joy-bg-raised));
   perspective: 120px;
 }
 .timeline-clip--scene3d .timeline-clip-kind-surface::before {
@@ -4099,8 +4098,8 @@ label {
   box-shadow: 0.22rem -0.22rem 0 rgb(0 0 0 / 28%);
 }
 /* T-D11: clip colour by type. Each type sets --clip-type; its fill is a 28% tint of
-   that colour over the raised surface, and its left rail is the full colour. These
-   rules come after the base surfaces above, so they win at equal specificity.
+   that colour over the raised surface, and its left rail is the full colour.
+   An explicit track color takes precedence in both layers.
    The selection outline stays gold (--joy-accent). */
 .timeline-clip--video {
   --clip-type: #5b8def;
@@ -4118,11 +4117,7 @@ label {
 .timeline-clip--audio,
 .timeline-clip--text,
 .timeline-clip--effect {
-  --clip-tint: color-mix(in srgb, var(--clip-type) 28%, var(--joy-bg-raised));
   --clip-rail-fill: var(--clip-type);
-  background:
-    linear-gradient(180deg, rgb(255 255 255 / 12%), transparent 42%, rgb(0 0 0 / 18%)),
-    var(--clip-tint);
 }
 .timeline-clip--video .timeline-clip-cell {
   background: linear-gradient(145deg, rgb(255 255 255 / 13%), transparent 52%), var(--clip-tint);
@@ -4151,8 +4146,11 @@ label {
   inset: 0 auto 0 0;
   width: 3px;
   background: var(
-    --clip-rail-fill,
-    linear-gradient(180deg, color-mix(in srgb, var(--clip-rail) 88%, white), var(--clip-rail))
+    --timeline-track-color,
+    var(
+      --clip-rail-fill,
+      linear-gradient(180deg, color-mix(in srgb, var(--clip-rail) 88%, white), var(--clip-rail))
+    )
   );
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25);
   border-radius: var(--radius-sm) 0 0 var(--radius-sm);
@@ -4164,27 +4162,18 @@ label {
   border-top-color: rgb(255 255 255 / 20%);
   background:
     linear-gradient(180deg, rgb(255 255 255 / 10%), transparent 40%, rgb(0 0 0 / 22%)),
-    var(--joy-bg-active);
+    var(--clip-tint, var(--joy-bg-active));
   box-shadow:
     inset 0 1px 0 rgb(255 255 255 / 14%),
     inset 0 -1px 0 rgb(0 0 0 / 48%),
     0 2px 4px rgb(0 0 0 / 38%),
     0 6px 14px rgb(0 0 0 / 34%);
 }
-/* Audio hover is set by the T-D11 hover rule below; only voice keeps its own. */
+/* Voice keeps a softer hover gradient. */
 .timeline-clip--voice:hover {
   background:
     linear-gradient(180deg, rgb(255 255 255 / 8%), transparent 42%, rgb(0 0 0 / 26%)),
-    var(--joy-bg-active);
-}
-/* T-D11: hover keeps the type tint, so the colour does not drop on hover. */
-.timeline-clip--video:hover,
-.timeline-clip--audio:hover,
-.timeline-clip--text:hover,
-.timeline-clip--effect:hover {
-  background:
-    linear-gradient(180deg, rgb(255 255 255 / 10%), transparent 40%, rgb(0 0 0 / 22%)),
-    var(--clip-tint);
+    var(--clip-tint, var(--joy-bg-active));
 }
 .timeline-clip[aria-pressed='true'] {
   outline: 2px solid var(--joy-accent);
@@ -4214,7 +4203,8 @@ label {
   width: 26px;
   border-radius: 2px;
   background:
-    linear-gradient(145deg, rgb(255 255 255 / 13%), transparent 52%), var(--joy-bg-elevated);
+    linear-gradient(145deg, rgb(255 255 255 / 13%), transparent 52%),
+    var(--clip-tint, var(--joy-bg-elevated));
 }
 .timeline-clip-cell.has-frame {
   /* The whole picture fits inside its tile: never stretched or cropped. */
@@ -4236,7 +4226,8 @@ label {
 }
 .timeline-clip--overlay .timeline-clip-cell {
   background:
-    linear-gradient(165deg, rgb(255 255 255 / 12%), transparent 48%), var(--joy-bg-control);
+    linear-gradient(165deg, rgb(255 255 255 / 12%), transparent 48%),
+    var(--clip-tint, var(--joy-bg-control));
 }
 .timeline-clip-waveform {
   position: absolute;
@@ -4300,6 +4291,11 @@ label {
   opacity: 0.5;
   pointer-events: none;
   user-select: none;
+}
+.timeline-track[data-track-label-color]:not([data-track-label-color='default'])
+  .timeline-linked-audio-strip {
+  border-color: var(--timeline-track-color);
+  background-color: color-mix(in srgb, var(--timeline-track-color) 28%, transparent);
 }
 .timeline-clip-chrome {
   position: absolute;
@@ -4600,6 +4596,9 @@ label {
   min-width: 22px;
   height: 22px;
   min-height: 0;
+}
+.timeline-track-controls .timeline-track-kind-button {
+  color: var(--timeline-track-color, var(--joy-text-secondary));
 }
 .timeline-track-controls .timeline-track-kind-icon svg,
 .timeline-track-controls .icon-button svg {

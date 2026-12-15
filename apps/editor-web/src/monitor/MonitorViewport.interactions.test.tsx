@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { scopedKeyTable } from '../keyboard-shortcuts.js';
 import { act, createRef, useRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -61,6 +62,31 @@ function mount(overrides: Partial<MonitorViewportProps>) {
 }
 
 describe('MonitorViewport interactions', () => {
+  it('keeps Monitor zoom shortcuts scoped to the detached header trigger', () => {
+    container = document.createElement('div');
+    document.body.append(container);
+    const header = document.createElement('button');
+    const panel = document.createElement('div');
+    container.append(header, panel);
+    function View() {
+      const scope = useRef<HTMLDivElement>(null);
+      const controller = useMonitorView({ width: 100, height: 100 }, scope, true, header);
+      return <div ref={scope} data-fit={controller.fit} />;
+    }
+    root = createRoot(panel);
+    act(() => root?.render(<View />));
+    const zoom = () =>
+      scopedKeyTable.dispatch(
+        new KeyboardEvent('keydown', { ctrlKey: true, key: '=', code: 'Equal' }),
+      );
+    expect(zoom()).toBe(false);
+    header.focus();
+    act(() => {
+      expect(zoom()).toBe(true);
+    });
+    expect(panel.firstElementChild?.getAttribute('data-fit')).toBe('false');
+  });
+
   it('uses the Windows Shift-wheel horizontal delta without consuming unmodified horizontal scrolling', () => {
     function WheelViewport() {
       const scope = useRef<HTMLDivElement>(null);

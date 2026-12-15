@@ -9,6 +9,8 @@ import { emptySpikeProject, makeVideoClip } from '@joy-media/test-fixtures';
 import { TimelinePanel } from './TimelinePanel.js';
 import { clearTimelineClipClipboard, copyTimelineClips } from './timeline-clip-clipboard.js';
 import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
+import { EditorSession } from './editor-session.js';
+import { audioStateFromProject, prepareTimelinePresentation } from './timeline-presentation.js';
 
 (
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -662,6 +664,116 @@ describe('TimelinePanel toolbar and track controls', () => {
     expect(command?.payload).toMatchObject({
       ...(color === undefined ? {} : { labelColor: color }),
     });
+  });
+
+  it('keeps the palette reachable for a track near the bottom of the viewport', async () => {
+    mounted = await mount();
+    const trigger = mounted.container.querySelector<HTMLButtonElement>(
+      'button[aria-label^="Change label color for "]',
+    )!;
+    vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(100, window.innerHeight - 26, 22, 22),
+    );
+    const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(32);
+    try {
+      await click(trigger);
+      const palette = document.querySelector<HTMLElement>('.timeline-track-color-menu');
+      expect(palette?.style.top).toBe(`${window.innerHeight - 62}px`);
+      await click(palette!.querySelector<HTMLButtonElement>('[aria-label="Forest"]')!);
+      expect(mounted.dispatch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          commands: [
+            {
+              type: 'timeline.setTrackLabelColor',
+              payload: { compositionId: 'root', trackId: 'track-0', labelColor: 'forest' },
+            },
+          ],
+        }),
+      );
+    } finally {
+      height.mockRestore();
+    }
+  });
+
+  it('lets a second pointer activation close the same track palette after focus returns to its trigger', async () => {
+    mounted = await mount();
+    const trigger = mounted.container.querySelector<HTMLButtonElement>(
+      'button[aria-label^="Change label color for "]',
+    )!;
+    await click(trigger);
+    await act(async () => trigger.focus());
+    await click(trigger);
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('returns focus to the track button after a pointer chooses a swatch', async () => {
+    mounted = await mount();
+    const trigger = mounted.container.querySelector<HTMLButtonElement>(
+      '.timeline-track-kind-button',
+    )!;
+    await click(trigger);
+    const forest = document.querySelector<HTMLButtonElement>(
+      '[role="menuitemradio"][aria-label="Forest"]',
+    )!;
+    await act(async () =>
+      forest.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 })),
+    );
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(trigger);
+    expect(mounted.dispatch).toHaveBeenCalledOnce();
+  });
+
+  it('restores a track palette choice after reopening without recoloring a neighboring track', async () => {
+    const base = emptySpikeProject({ trackCount: 2, durationUs: 10 * SECOND_US });
+    const composition = base.compositions.root!;
+    const initial = {
+      ...base,
+      compositions: {
+        root: {
+          ...composition,
+          tracks: composition.tracks.map((track) => ({
+            ...track,
+            clips: [makeVideoClip(`clip-${track.id}`, SECOND_US, 3 * SECOND_US)],
+          })),
+        },
+      },
+    };
+    const values = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, value),
+      removeItem: (key: string) => values.delete(key),
+    };
+    const session = new EditorSession(storage, initial, INITIAL_EDITOR_PROJECT);
+    mounted = await mount({ customProject: session.timelineProject });
+    const track = (id: string) =>
+      mounted!.container.querySelector<HTMLElement>(`.timeline-track[data-track-id="${id}"]`)!;
+    await click(track('track-0').querySelector<HTMLButtonElement>('.timeline-track-kind-button')!);
+    await click(
+      document.querySelector<HTMLButtonElement>('[role="menuitemradio"][aria-label="Forest"]')!,
+    );
+    const transaction = mounted.dispatch.mock.calls[0]![0];
+    const prepared = prepareTimelinePresentation(
+      session.visualProject,
+      audioStateFromProject(session.visualProject),
+      session.timelineProject,
+      transaction,
+    );
+    session.dispatchCompound(transaction.label, {
+      timeline: transaction,
+      document: prepared.project,
+    });
+    await unmount(mounted);
+
+    const reopened = new EditorSession(storage, initial, INITIAL_EDITOR_PROJECT);
+    mounted = await mount({ customProject: reopened.timelineProject });
+    expect(track('track-0').querySelector('[data-clip-id="clip-track-0"]')).not.toBeNull();
+    expect(track('track-0').dataset.trackLabelColor).toBe('forest');
+    expect(track('track-1').querySelector('[data-clip-id="clip-track-1"]')).not.toBeNull();
+    expect(track('track-1').dataset.trackLabelColor).toBe('default');
+    expect(reopened.visualProject.timelineTrackDeck?.rows).toContainEqual(
+      expect.objectContaining({ compositionId: 'root', trackId: 'track-0', labelColor: 'forest' }),
+    );
   });
 
   it('moves focus into track colors, supports keyboard navigation and returns focus on close', async () => {

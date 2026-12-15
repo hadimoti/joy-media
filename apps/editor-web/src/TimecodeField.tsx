@@ -2,18 +2,18 @@ import { useRef, useState } from 'react';
 import type { MonitorTransportControls } from './monitor/useMonitorTransportControls.js';
 import { formatMonitorTimecode, parseMonitorTimecode } from './monitor/monitor-timecode.js';
 
-type TimecodeControls = Pick<MonitorTransportControls, 'playheadUs' | 'fps' | 'seekTo'>;
+type TimecodeControls = Pick<MonitorTransportControls, 'playheadUs' | 'frameRate' | 'seekTo'>;
 
 /** The shared transport timecode. Enter or leaving the field commits; Escape cancels. */
 export function TimecodeField({ controls }: { readonly controls: TimecodeControls }) {
-  const current = formatMonitorTimecode(controls.playheadUs, controls.fps);
+  const current = formatMonitorTimecode(controls.playheadUs, controls.frameRate);
   const [draft, setDraft] = useState<string | undefined>(undefined);
   const [invalid, setInvalid] = useState(false);
   const cancelOnBlur = useRef(false);
   const shown = draft ?? current;
   const commit = () => {
     if (draft === undefined) return;
-    const parsed = parseMonitorTimecode(draft, controls.fps);
+    const parsed = parseMonitorTimecode(draft, controls.frameRate);
     if (parsed === undefined) {
       setInvalid(true);
       return;

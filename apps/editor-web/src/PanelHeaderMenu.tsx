@@ -69,5 +69,13 @@ export function PanelHeaderMenu({
 export function PanelHeaderActions(props: IDockviewHeaderActionsProps) {
   const context = useContext(EditorPanelContext);
   if (context === undefined) return null;
-  return <PanelHeaderMenu {...props} onResetLayout={context.resetWorkspace} />;
+  const active = props.activePanel ?? props.group.activePanel;
+  return (
+    <>
+      {active?.id === 'monitor' && (
+        <span className="monitor-header-scale" ref={context.setMonitorHeader} />
+      )}
+      <PanelHeaderMenu {...props} onResetLayout={context.resetWorkspace} />
+    </>
+  );
 }
