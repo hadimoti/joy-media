@@ -187,6 +187,7 @@ import {
 import {
   LIBRARY_CATALOG_ASSET_ID_PATTERN,
   registerEditorPointerDndRoot,
+  resolveSavedCurveReplacementId,
   type EditorPointerDropTarget,
   type EditorPointerDragPayload,
   type EditorPointerMediaAsset,
@@ -4594,15 +4595,24 @@ export function TimelinePanel({
 
         if (authoredReplacement !== undefined && capturedTrackIntent?.mode === 'replace') {
           const before = authoredReplacement;
+          const replacementId = resolveSavedCurveReplacementId(
+            visualProjectRef.current?.assets ?? {},
+            asset,
+          );
+          if (replacementId === undefined) {
+            reportDropError(new Error('Choose a video with one matching saved project original.'));
+            return;
+          }
           const signal = AbortSignal.any([
             surfaceAbortRef.current.signal,
             mediaCacheScope.assetSignal(asset.assetId),
             mediaCacheScope.assetSignal(before.assetId),
+            mediaCacheScope.assetSignal(replacementId),
           ]);
           void onReplaceAuthoredCurveSource?.(
             capturedTrackIntent.trackId,
             before,
-            asset.assetId,
+            replacementId,
             signal,
             () => !signal.aborted && currentReplacementClip() === before,
           ).catch(reportDropError);

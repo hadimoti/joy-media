@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { emptySpikeProject, makeVideoClip, withClips } from '@joy-media/test-fixtures';
 import { validateCommandEnvelope } from '@joy-media/commands';
+import { resolveSavedCurveReplacementId } from './editor-pointer-dnd.js';
 import { EditorSession } from './editor-session.js';
 import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
 import {
@@ -87,11 +88,16 @@ describe('inspector speed duration guidance', () => {
     )!.commands[0]!;
     if (authored.type !== 'timeline.retimeClip') throw new Error('Expected curve fixture');
     const before = authored.payload.after;
-    const replacement = { ...asset, id: 'alternate', sha256: 'b'.repeat(64), bytes: 2000 };
+    const replacement = {
+      ...asset,
+      id: 'folder-import-c8cb7a9a4cdca6dd0f29916ad3909ca4',
+      sha256: 'cdbd553fde88fad2824ec63f85ffcad0be4942b590cedfb501e7aa41853a8efd',
+      bytes: 2_425_692,
+    };
     const timeline = withClips(emptySpikeProject(), 'track-0', [before]);
     const visual = {
       ...INITIAL_EDITOR_PROJECT,
-      assets: { source: asset, alternate: replacement },
+      assets: { source: asset, [replacement.id]: replacement },
       pluginData: { 'joy.clipObjects': { [before.id]: 'source-controller' } },
       visualObjects: {
         'source-controller': {
@@ -132,12 +138,15 @@ describe('inspector speed duration guidance', () => {
       setItem: (key: string, value: string) => void records.set(key, value),
     };
     const session = new EditorSession(storage, timeline, visual);
+    const catalogCard = { ...replacement, assetId: `joylib-${replacement.sha256}` };
+    const replacementId = resolveSavedCurveReplacementId(session.visualProject.assets, catalogCard);
+    expect(replacementId).toBe(replacement.id);
     const transaction = prepareAuthoredCurveSourceReplacement(
       session.visualProject,
       'root',
       'track-0',
       before,
-      replacement.id,
+      replacementId!,
     );
     expect(() =>
       validateCommandEnvelope({
@@ -154,7 +163,7 @@ describe('inspector speed duration guidance', () => {
           ...visual,
           assets: {
             source: asset,
-            alternate: {
+            [replacement.id]: {
               ...replacement,
               descriptor: { ...replacement.descriptor, durationUs: 29_000_000 },
             },
@@ -212,5 +221,34 @@ describe('inspector speed duration guidance', () => {
     const reopened = new EditorSession(storage, timeline, visual);
     expect(reopened.timelineProject).toEqual(updated);
     expect(reopened.visualProject).toEqual(paired);
+  });
+
+  it('refuses catalog replacements without a unique exact saved byte identity', () => {
+    const card = { ...asset, assetId: `joylib-${asset.sha256}` };
+    const duplicate = { ...asset, id: 'other-folder-original' };
+    expect(resolveSavedCurveReplacementId({}, card)).toBeUndefined();
+    expect(
+      resolveSavedCurveReplacementId({ source: asset }, { ...card, bytes: 999 }),
+    ).toBeUndefined();
+    expect(
+      resolveSavedCurveReplacementId(
+        { source: asset },
+        { ...card, assetId: `joylib-${'b'.repeat(64)}` },
+      ),
+    ).toBeUndefined();
+    expect(
+      resolveSavedCurveReplacementId({ source: asset, [duplicate.id]: duplicate }, card),
+    ).toBeUndefined();
+  });
+
+  it('refuses a stale direct project card after its saved bytes change', () => {
+    const card = { ...asset, assetId: asset.id };
+    expect(resolveSavedCurveReplacementId({ source: asset }, card)).toBe(asset.id);
+    expect(
+      resolveSavedCurveReplacementId({ source: { ...asset, sha256: 'b'.repeat(64) } }, card),
+    ).toBeUndefined();
+    expect(
+      resolveSavedCurveReplacementId({ source: { ...asset, bytes: 999 } }, card),
+    ).toBeUndefined();
   });
 });
