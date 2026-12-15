@@ -509,10 +509,10 @@ input[type='checkbox']:focus-visible:not([data-joy-pointer-focus]) {
   container-type: inline-size;
 }
 
-/* §3c — nothing selected. The panel keeps its shape and its previews; only
-   the body goes quiet, and every control inside also carries `disabled`. */
+/* Keep disabled text quiet without compositing translucent black controls over
+   the panel: entry interiors remain opaque when nothing is selected. */
 .joy-panel-body.is-inactive {
-  opacity: 0.4;
+  opacity: 1;
   pointer-events: none;
   color: var(--joy-text-disabled);
   user-select: none;
