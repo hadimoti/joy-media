@@ -871,7 +871,7 @@ describe.skipIf(process.platform !== 'win32')('dropped media import', () => {
     expect(harness.libraryAddedAssetIds).toEqual([]);
   });
 
-  it('folder-ticket refused saved revision never starts the legacy route', async () => {
+  it('folder-ticket reports an explicit stale admission and never starts the shared route', async () => {
     const harness = makeHarness();
     harness.files.set(dropPath('clip.wav'), { kind: 'file', bytes: new Uint8Array([1, 2, 3, 4]) });
     const batch = await harness.service.prepareDroppedPaths([
@@ -881,12 +881,69 @@ describe.skipIf(process.platform !== 'win32')('dropped media import', () => {
     target.request.mockResolvedValueOnce({ kind: 'stale' });
     expect(await harness.service.importTicket(batch.tickets[0]!.id, {}, target)).toMatchObject({
       ok: false,
-      error: expect.stringContaining('no shared library fallback'),
+      error: 'The saved project changed during import. Retry the import from the current project.',
     });
     expect(target.request).toHaveBeenCalledOnce();
     expect(harness.originals.beginOriginalUpload).not.toHaveBeenCalled();
     expect(harness.assets.size).toBe(0);
   });
+
+  it.each([
+    {
+      outcome: 'stale',
+      receipt: { kind: 'stale' },
+      error: 'The saved project changed during import. Retry the import from the current project.',
+    },
+    {
+      outcome: 'stale with uncertain cleanup',
+      receipt: { kind: 'stale', cleanupWarning: true },
+      error:
+        /The saved project changed during import\. Folder staging cleanup is unconfirmed for folder-import-[a-f0-9]{32}\. Reconcile before retrying\./u,
+    },
+    {
+      outcome: 'unavailable',
+      receipt: { kind: 'unavailable' },
+      error: /Folder import could not be confirmed for folder-import-[a-f0-9]{32}/u,
+    },
+    {
+      outcome: 'an unverified success',
+      receipt: { kind: 'added', revision: 'r2' },
+      error: /Folder import could not be confirmed for folder-import-[a-f0-9]{32}/u,
+    },
+    {
+      outcome: 'a lost reply with stale wording',
+      receipt: new Error('stale expectedRevision'),
+      error: /Folder publication unconfirmed for folder-import-[a-f0-9]{32}/u,
+    },
+  ])(
+    'folder-ticket reports publication outcome $outcome without guessing',
+    async ({ receipt, error }) => {
+      const harness = makeHarness();
+      const input = dropPath('clip.wav');
+      harness.files.set(input, { kind: 'file', bytes: new Uint8Array([1, 2, 3, 4]) });
+      const batch = await harness.service.prepareDroppedPaths([{ path: input, name: 'clip.wav' }]);
+      const target = folderTarget();
+      const stage = target.request.getMockImplementation()!;
+      target.request.mockImplementation(async (request) => {
+        if (request.action !== 'finish') return stage(request);
+        if (receipt instanceof Error) throw receipt;
+        return receipt;
+      });
+      const result = await harness.service.importTicket(batch.tickets[0]!.id, {}, target);
+      if (result.ok) throw new Error('Expected publication refusal');
+      if (typeof error === 'string') expect(result.error).toBe(error);
+      else expect(result.error).toMatch(error);
+      expect(target.request.mock.calls.map(([request]) => request.action)).toEqual([
+        'begin-import',
+        'append',
+        'append',
+        'finish',
+      ]);
+      expect(harness.originals.beginOriginalUpload).not.toHaveBeenCalled();
+      expect(harness.assets.size).toBe(0);
+      expect(harness.libraryAddedAssetIds).toEqual([]);
+    },
+  );
 
   it('mints opaque tickets and reports unsupported files in one plain skip message', async () => {
     const harness = makeHarness();

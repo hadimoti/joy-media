@@ -155,6 +155,47 @@ describe('SpeedCurveV1 timing', () => {
     expect(() => trimSpeedCurve(placement, -1, 3_072_000)).toThrow(/retained domain/u);
   });
 
+  it('rejoins both crop halves and stretches the retained polynomial without changing source span', () => {
+    const original = createSpeedCurvePlacement(curve('smooth'), source(8_192_000), 4_096_000);
+    const cropped = trimSpeedCurve(original, 1_024_000, 3_072_000);
+    const sampler = createSpeedCurveSampler(cropped);
+    const [left, right] = splitSpeedCurve(cropped, 512_000);
+    const leftSampler = createSpeedCurveSampler(left);
+    const rightSampler = createSpeedCurveSampler(right);
+    expect(leftSampler.sourceBoundaryAtUs(left.durationUs)).toBe(1_887_000);
+    expect(rightSampler.sourceBoundaryAtUs(0)).toBe(1_887_000);
+    for (const local of [0, 1, 400_000, right.durationUs - 1]) {
+      expect(rightSampler.sampleAtUs(local)).toBe(sampler.sampleAtUs(512_000 + local));
+    }
+    const stretched = stretchSpeedCurve(cropped, cropped.durationUs / 2);
+    const stretchedSampler = createSpeedCurveSampler(stretched);
+    expect(stretched.curve).toEqual(cropped.curve);
+    expect(stretched.domain).toEqual(cropped.domain);
+    expect(stretched.source).toEqual(cropped.source);
+    for (const local of [0, 256_000, 512_000, 1_023_999]) {
+      expect(stretchedSampler.sampleAtUs(local)).toBe(sampler.sampleAtUs(local * 2));
+    }
+  });
+
+  it('distinguishes advancing speed holds from frozen legacy position holds and jumps', () => {
+    const heldSpeed = createSpeedCurvePlacement(curve('hold', 1, 1), source(4_000_000), 4_000_000);
+    const compiled = compileSpeedCurveRemap(heldSpeed, { sourceFrameRate: ntsc });
+    expect(sampleTimeRemap(compiled.remap, 1_000_000)).toBe(1_000_000);
+    expect(sampleTimeRemap(compiled.remap, 2_000_000)).toBe(2_000_000);
+    const legacy = {
+      version: 2 as const,
+      direction: 'forward' as const,
+      keyframes: [
+        { timeUs: 0, sourceTimeUs: 10, interpolation: 'hold' as const },
+        { timeUs: 10, sourceTimeUs: 80, interpolation: 'linear' as const },
+        { timeUs: 20, sourceTimeUs: 100, interpolation: 'linear' as const },
+      ],
+    };
+    expect([0, 9, 10, 11, 20, 21, 100].map((time) => sampleTimeRemap(legacy, time))).toEqual([
+      10, 10, 10, 82, 100, 100, 100,
+    ]);
+  });
+
   it.each([0.1, 8])(
     'preserves the exact %s× legal boundary through an inexact tripartition',
     (speed) => {
@@ -186,6 +227,38 @@ describe('SpeedCurveV1 timing', () => {
         );
       }
       expect(trimSpeedCurve(last, -2 * third, third)).toEqual(initial);
+    },
+  );
+
+  it.each([
+    { num: 24_000, den: 1_001 },
+    { num: 30_000, den: 1_001 },
+  ] as const)(
+    'resolves repeated fixed-edge stretches from the locked source at $num/$den',
+    (frameRate) => {
+      const original = createSpeedCurvePlacement(curve('linear'), source(12_000_000), 6_000_000);
+      const fixedUs = frameStartUs(37, frameRate);
+      const request = {
+        members: [{ placement: original }],
+        frameRate,
+        fixedEdge: 'start' as const,
+        fixedUs,
+        available: { minUs: 1, maxUs: 8_000_000 },
+      };
+      const first = resolveSpeedCurveGrid({ ...request, targetDurationUs: 3_000_000 });
+      const priorStretch = stretchSpeedCurve(original, first.durationUs);
+      const direct = resolveSpeedCurveGrid({ ...request, targetDurationUs: 4_000_000 });
+      const repeated = resolveSpeedCurveGrid({
+        ...request,
+        members: [{ placement: priorStretch }],
+        targetDurationUs: 4_000_000,
+      });
+      expect(repeated).toEqual(direct);
+      const final = stretchSpeedCurve(priorStretch, repeated.durationUs);
+      const fromOriginal = stretchSpeedCurve(original, direct.durationUs);
+      expect(final).toEqual(fromOriginal);
+      expect(createSpeedCurveSampler(final).sourceBoundaryAtUs(final.durationUs)).toBe(12_000_000);
+      expect(direct.startUs).toBe(fixedUs);
     },
   );
 
@@ -475,6 +548,43 @@ describe('bounded TimeRemapV2 compilation', () => {
     },
   );
 
+  it.each(['forward', 'reverse'] as const)(
+    'retains exact fractional-knot brackets and playable/exclusive anchors for %s',
+    (direction) => {
+      const shape: SpeedCurveV1 = {
+        ...curve('linear'),
+        points: [
+          { at: 0, speed: 1, easing: 'hold' },
+          { at: 0.25, speed: 3, easing: 'smooth' },
+          { at: 1, speed: 2, easing: 'linear' },
+        ],
+      };
+      const placement = createSpeedCurvePlacement(
+        shape,
+        source(10_000_004, direction, 27),
+        5_000_002,
+      );
+      const compiled = compileSpeedCurveRemap(placement, {
+        sourceFrameRate: ntsc,
+        audioSampleRate: 48_000,
+      });
+      const sampler = createSpeedCurveSampler(placement);
+      const keys = new Map(compiled.remap.keyframes.map((key) => [key.timeUs, key.sourceTimeUs]));
+      for (const time of [
+        0,
+        1_250_000,
+        1_250_001,
+        placement.durationUs - 1,
+        placement.durationUs,
+      ]) {
+        expect(keys.has(time)).toBe(true);
+        expect(keys.get(time)).toBe(sampler.sampleAtUs(time));
+      }
+      expect(compiled.errorBudgetUs).toBe(1_000_000 / 48_000);
+      expect(compiled.worstCaseErrorUs).toBeLessThanOrEqual(compiled.errorBudgetUs);
+    },
+  );
+
   it('keeps exact output knots and surrounds fractional knots with integer keys', () => {
     const shape: SpeedCurveV1 = {
       ...curve('linear'),
@@ -536,6 +646,20 @@ describe('bounded TimeRemapV2 compilation', () => {
       );
     },
   );
+
+  it('stops subdivision when the caller’s time budget expires without returning partial keys', () => {
+    const placement = createSpeedCurvePlacement(curve('smooth'), source(12_000_000), 6_000_000);
+    const options = { audioSampleRate: 48_000 };
+    const reference = compileSpeedCurveRemap(placement, options);
+    let remaining = 3;
+    expect(() =>
+      compileSpeedCurveRemap(placement, { ...options, timeBudgetExpired: () => --remaining < 0 }),
+    ).toThrow(/time budget/u);
+    expect(remaining).toBe(-1);
+    expect(
+      compileSpeedCurveRemap(placement, { ...options, timeBudgetExpired: () => false }),
+    ).toEqual(reference);
+  });
 
   it('refuses impossible budgets and placements that would exceed speed capabilities', () => {
     const placement = createSpeedCurvePlacement(curve('smooth'), source(8_192_000), 4_096_000);

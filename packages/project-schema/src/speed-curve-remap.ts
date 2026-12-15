@@ -16,6 +16,8 @@ export interface SpeedCurveCompileOptions {
   /** Verified PCM rate before DSP. Also reserves integer output-time rounding. */
   readonly audioSampleRate?: number;
   readonly maxKeyframes?: number;
+  /** The caller owns the deadline so the compiler needs no ambient clock. */
+  readonly timeBudgetExpired?: () => boolean;
 }
 
 export interface CompiledSpeedCurve {
@@ -50,6 +52,10 @@ export function compileSpeedCurveRemap(
   placement: SpeedCurvePlacement,
   options: SpeedCurveCompileOptions,
 ): CompiledSpeedCurve {
+  const checkDeadline = () => {
+    if (options.timeBudgetExpired?.()) throw new RangeError('speed curve exceeds the time budget');
+  };
+  checkDeadline();
   const budget = errorBudget(options);
   const maxKeys = options.maxKeyframes ?? MAX_SPEED_CURVE_REMAP_KEYS;
   if (!Number.isSafeInteger(maxKeys) || maxKeys < 2 || maxKeys > MAX_SPEED_CURVE_REMAP_KEYS) {
@@ -125,6 +131,7 @@ export function compileSpeedCurveRemap(
   for (let index = 1; index < points.length; index += 1) {
     const stack: [Sample, Sample][] = [[points[index - 1]!, points[index]!]];
     while (stack.length > 0) {
+      checkDeadline();
       const [left, right] = stack.pop()!;
       const error = boundedError(left, right);
       if (error <= budget) {
@@ -145,6 +152,7 @@ export function compileSpeedCurveRemap(
   const remap: TimeRemapV2 = { version: 2, direction: prepared.direction, keyframes: keys };
   const [diagnostic] = validateTimeRemap(remap, placement.durationUs);
   if (diagnostic !== undefined) throw new RangeError(`invalid compiled remap: ${diagnostic}`);
+  checkDeadline();
   return {
     remap,
     effectiveSpeedScale: prepared.velocityScale,
