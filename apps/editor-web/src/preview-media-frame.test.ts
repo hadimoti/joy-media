@@ -131,6 +131,29 @@ describe('seekAndWaitForPreviewMediaFrame', () => {
     await expect(pending).resolves.toBeUndefined();
   });
 
+  it('accepts a cold presentation before seek and decoded data finish', async () => {
+    const video = new PresentedPreviewFrameVideo();
+    let resolved = false;
+    const pending = seekAndWaitForPreviewMediaFrame(
+      video as unknown as HTMLVideoElement,
+      options(video, 7.5),
+    ).then(() => {
+      resolved = true;
+    });
+    video.publishMetadata();
+    expect(video.readyState).toBe(1);
+    expect(video.seeking).toBe(true);
+    expect(video.currentSrc).toBe(video.src);
+    video.presentFrame();
+    await Promise.resolve();
+    expect(resolved).toBe(false);
+    video.finishSeek();
+    video.publishDecodedFrame(7.5);
+    await expect(pending).resolves.toBeUndefined();
+    expect(video.frames.size).toBe(0);
+    for (const count of video.listenerCounts.values()) expect(count).toBe(0);
+  });
+
   it('keeps the same cold source observation across superseded waits', async () => {
     const video = new PresentedPreviewFrameVideo();
     const controller = new AbortController();
