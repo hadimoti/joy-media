@@ -9,6 +9,7 @@ import {
   createSpeedCurvePlacement,
   createSpeedCurveSampler,
   integrateSpeedCurveV1,
+  prepareSpeedCurvePlacement,
   resolveSpeedCurveGrid,
   speedCurveDurationBounds,
   splitSpeedCurve,
@@ -97,6 +98,43 @@ describe('SpeedCurveV1 timing', () => {
     expect(createSpeedCurveSampler(stretched).sourceBoundaryAtUs(1_500_000)).toBe(4_500_000);
     expect(() => stretchSpeedCurve(placement, 2_000_000)).toThrow(/illegal instantaneous speed/u);
     expect(speedCurveDurationBounds(placement, { min: 0.25, max: 4 }).minUs).toBe(4_500_000);
+  });
+
+  it('keeps the Part 08 ramp within exact instantaneous limits at both duration boundaries', () => {
+    const placement = createSpeedCurvePlacement(curve('linear'), source(12_000_000), 6_000_000);
+    const doubled = prepareSpeedCurvePlacement(stretchSpeedCurve(placement, 3_000_000));
+    expect(doubled.velocityScale * doubled.velocity.min).toBe(2);
+    expect(doubled.velocityScale * doubled.velocity.max).toBe(6);
+    const video = speedCurveDurationBounds(placement);
+    const fast = prepareSpeedCurvePlacement(stretchSpeedCurve(placement, video.minUs));
+    const slow = prepareSpeedCurvePlacement(stretchSpeedCurve(placement, video.maxUs));
+    expect(fast.velocityScale * fast.velocity.max).toBe(8);
+    expect(slow.velocityScale * slow.velocity.min).toBe(0.1);
+    expect(() => stretchSpeedCurve(placement, video.minUs - 1)).toThrow(
+      /illegal instantaneous speed/u,
+    );
+    expect(() => stretchSpeedCurve(placement, video.maxUs + 1)).toThrow(
+      /illegal instantaneous speed/u,
+    );
+    const audio = { min: 0.25, max: 4 };
+    const audioBounds = speedCurveDurationBounds(placement, audio);
+    expect(audioBounds).toEqual({ naturalUs: 6_000_000, minUs: 4_500_000, maxUs: 24_000_000 });
+    expect(
+      prepareSpeedCurvePlacement(stretchSpeedCurve(placement, audioBounds.minUs, audio))
+        .velocityScale * 3,
+    ).toBe(4);
+    expect(() => stretchSpeedCurve(placement, audioBounds.minUs - 1, audio)).toThrow(
+      /illegal instantaneous speed/u,
+    );
+    expect(() => stretchSpeedCurve(placement, audioBounds.maxUs + 1, audio)).toThrow(
+      /illegal instantaneous speed/u,
+    );
+  });
+
+  it('integrates quarter-segment speed in multiplier space for all three easing modes', () => {
+    expect(integrateSpeedCurveV1(curve('hold'), 0.25)).toBe(0.25);
+    expect(integrateSpeedCurveV1(curve('linear'), 0.25)).toBe(0.3125);
+    expect(integrateSpeedCurveV1(curve('smooth'), 0.25)).toBe(0.27734375);
   });
 
   it('crops and splits on the original smooth polynomial as specified in decision 11', () => {

@@ -1,18 +1,15 @@
+import { resolveCustomShortcut, type ShortcutOverrides } from '../custom-shortcuts.js';
+
 /** Motion Studio owns history while open; text controls keep their native undo. */
 export function motionHistoryKeyDown(
   event: KeyboardEvent,
   undo: () => void,
   redo: () => void,
+  shortcutOverrides: ShortcutOverrides = {},
 ): void {
-  if (
-    event.defaultPrevented ||
-    event.isComposing ||
-    event.altKey ||
-    !(event.ctrlKey || event.metaKey)
-  )
-    return;
-  const key = event.key.toLowerCase();
-  if (key !== 'z' && (key !== 'y' || event.shiftKey)) return;
+  if (event.defaultPrevented || event.isComposing) return;
+  const action = resolveCustomShortcut(event, shortcutOverrides);
+  if (action !== 'history.undo' && action !== 'history.redo') return;
   const target = event.target;
   if (target instanceof Element) {
     if (target.closest('textarea, select, [contenteditable]:not([contenteditable="false"])'))
@@ -22,6 +19,6 @@ export function motionHistoryKeyDown(
   }
   event.preventDefault();
   event.stopPropagation();
-  if (key === 'y' || event.shiftKey) redo();
+  if (action === 'history.redo') redo();
   else undo();
 }

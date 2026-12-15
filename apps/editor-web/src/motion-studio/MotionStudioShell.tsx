@@ -19,6 +19,7 @@ import { useSceneEditor } from './state/useSceneEditor.js';
 import type { MotionLayer, MotionLayerId } from '@joy-media/motion-core';
 import { createBlankScene } from '@joy-media/motion-core';
 import { motionHistoryKeyDown } from './motion-history-shortcut.js';
+import type { ShortcutOverrides } from '../custom-shortcuts.js';
 import {
   createTextLayer,
   createRectangleLayer,
@@ -38,6 +39,7 @@ export interface MotionStudioShellProps {
   /** Guarded by the root project-writer capability for this browser tab. */
   readonly storage: BrowserKeyValueStore;
   readonly onClose: () => void;
+  readonly shortcutOverrides?: ShortcutOverrides;
 }
 
 const AUTOSAVE_DEBOUNCE_MS = 800;
@@ -58,7 +60,12 @@ function clamp(value: number, min: number, max: number): number {
 
 type MsResizeEdge = 'left' | 'right' | 'bottom';
 
-export function MotionStudioShell({ sceneId, storage, onClose }: MotionStudioShellProps) {
+export function MotionStudioShell({
+  sceneId,
+  storage,
+  onClose,
+  shortcutOverrides,
+}: MotionStudioShellProps) {
   const [initialDocument] = useState(
     () => loadMotionSceneDocument(storage, sceneId) ?? createBlankScene('Untitled Motion'),
   );
@@ -277,10 +284,11 @@ export function MotionStudioShell({ sceneId, storage, onClose }: MotionStudioShe
   );
 
   useEffect(() => {
-    const handleHistory = (event: KeyboardEvent) => motionHistoryKeyDown(event, undo, redo);
+    const handleHistory = (event: KeyboardEvent) =>
+      motionHistoryKeyDown(event, undo, redo, shortcutOverrides);
     window.addEventListener('keydown', handleHistory, true);
     return () => window.removeEventListener('keydown', handleHistory, true);
-  }, [undo, redo]);
+  }, [undo, redo, shortcutOverrides]);
 
   const handleKeyDown = useCallback(
     (event: KeyboardEvent) => {

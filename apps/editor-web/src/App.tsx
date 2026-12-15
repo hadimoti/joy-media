@@ -8588,6 +8588,11 @@ function EditorWorkspace({
       }
       const action = resolveCustomShortcut(event, shortcutOverrides);
       if (action === undefined) return;
+      if (
+        motionStudioSceneId !== undefined &&
+        (action === 'history.undo' || action === 'history.redo')
+      )
+        return;
       if (action === 'playback.toggle' && event.isComposing) return;
       // Escape must close the palette even while its search input has focus.
       if (
@@ -8770,6 +8775,7 @@ function EditorWorkspace({
   }, [
     keyboardShortcutsOpen,
     shortcutOverrides,
+    motionStudioSceneId,
     closePopup,
     copySelectedClips,
     duplicateSelectedClips,
@@ -15247,6 +15253,7 @@ function EditorWorkspace({
                 key={motionStudioSceneId}
                 sceneId={motionStudioSceneId}
                 storage={storage}
+                shortcutOverrides={shortcutOverrides}
                 onClose={() => setMotionStudioSceneId(undefined)}
               />
             </Suspense>
