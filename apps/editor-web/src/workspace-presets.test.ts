@@ -578,7 +578,7 @@ describe('compact workspace recovery', () => {
       });
       enterCompactWorkspace(storage, 'edit', mode, full, false);
       const plan = planWorkspaceLayout(storage, 'edit', mode);
-      const expected = collapseJoyCodeGroup(compactDockLayout(mode, 'media'));
+      const expected = collapseJoyCodeGroup(compactDockLayout(mode, 'media', false));
       expect(serializeDockLayout(plan.layout)).toBe(serializeDockLayout(expected));
       expect(storage.getItem(backup)).toBe(previousFull);
       expect(storage.getItem(`${saved}.unreadable`)).toBe(raw);
