@@ -1,4 +1,4 @@
-import { AssetCardAudition } from './AssetCardAudition.js';
+import { AssetCardAudition, handleAuditionKey } from './AssetCardAudition.js';
 import { libraryAudioAudition, type AuditionSource } from './library-audio-audition.js';
 import { LibraryWaveform } from './LibraryWaveform.js';
 import { initialAssetLibraryView, readAssetScope } from './asset-library-preferences.js';
@@ -3096,8 +3096,12 @@ export function AssetLibraryPanel({
                             });
                             return;
                           }
+                          if (!canAdd && audition && event.target === event.currentTarget) {
+                            handleAuditionKey(event, audition);
+                            return;
+                          }
                           if (
-                            event.target === event.currentTarget &&
+                            canAdd && event.target === event.currentTarget &&
                             (event.key === 'Enter' || event.key === ' ')
                           ) {
                             event.preventDefault();
@@ -3105,6 +3109,12 @@ export function AssetLibraryPanel({
                           }
                         }}
                         onClick={(event) => {
+                          if (!canAdd) {
+                            if ((event.target as HTMLElement).closest('button, input, label')) return;
+                            if (audition) libraryAudioAudition.toggle(audition);
+                            else if (!isAdditional && asset.kind === 'video') void openPreview(asset, derivatives);
+                            return;
+                          }
                           if (event.defaultPrevented || event.detail > 1) return;
                           const target = event.target as HTMLElement;
                           if (
@@ -3161,7 +3171,7 @@ export function AssetLibraryPanel({
                                 ? { libraryWitness: item.source.witness }
                                 : {})}
                               retryKey={mediaRetryKey}
-                              {...(canAdd ? { addLabel } : {})}
+                              {...(canAdd ? { addLabel } : asset.kind === 'video' ? { onOpenDerivative: () => void openPreview(asset, derivatives) } : {})}
                             />
                           )}
                         </div>
