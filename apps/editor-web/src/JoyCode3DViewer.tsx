@@ -13,6 +13,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { AgentPreviewBadge } from './AgentPreviewBadge.js';
+import { SceneTransformFields } from './SceneTransformFields.js';
 import { CubeIcon, UploadIcon } from './icons.js';
 import { revokeDetachedObjectUrl } from './media-object-url.js';
 import {
@@ -1409,6 +1410,7 @@ export function JoyCode3DViewer({
                       <button
                         type="button"
                         role="treeitem"
+                        data-scene-node-id={node.id}
                         aria-selected={node.id === selectedNodeId}
                         className={
                           node.id === selectedNodeId
@@ -1484,47 +1486,15 @@ export function JoyCode3DViewer({
               </fieldset>
 
               {selectedNode !== undefined && (
-                <fieldset className="joy-code-3d-section">
-                  <legend>Transform</legend>
-                  {(
-                    [
-                      ['Position', 'translation', 0.1],
-                      ['Rotation', 'rotation', 0.05],
-                      ['Scale', 'scale', 0.1],
-                    ] as const
-                  ).map(([label, prop, step]) => (
-                    <div key={prop} className="joy-code-3d-row">
-                      <span>{label}</span>
-                      {(['X', 'Y', 'Z'] as const).map((axis, idx) => (
-                        <label key={axis}>
-                          {axis}
-                          <input
-                            aria-label={`${label} ${axis}`}
-                            type="number"
-                            step={step}
-                            value={selectedNode[prop][idx]!}
-                            onChange={(e) => {
-                              const parsed = Number(e.currentTarget.value);
-                              if (!Number.isFinite(parsed)) return;
-                              const nextVec: [number, number, number] = [
-                                selectedNode[prop][0],
-                                selectedNode[prop][1],
-                                selectedNode[prop][2],
-                              ];
-                              nextVec[idx] = parsed;
-                              const next = updateSceneNodeTransform(
-                                authoringScene,
-                                selectedNode.id,
-                                { [prop]: nextVec },
-                              );
-                              commitAuthoringScene(next, `Edit ${selectedNode.id} ${prop}`);
-                            }}
-                          />
-                        </label>
-                      ))}
-                    </div>
-                  ))}
-                </fieldset>
+                <SceneTransformFields
+                  sceneId={authoringScene.id}
+                  node={selectedNode}
+                  readCurrent={() => ({
+                    scene: authoringSceneRef.current,
+                    selectedNodeId: selectedNodeIdRef.current,
+                  })}
+                  onCommitScene={commitAuthoringScene}
+                />
               )}
 
               {selectedNode?.materialId !== undefined && selectedMaterial !== undefined && (

@@ -62,6 +62,16 @@ describe('CanvasFormatPopover', () => {
     expect(markup).toContain('Apply size');
   });
 
+  it('lets both canvas size fields fill a single row and gives errors the full row', () => {
+    const css = readFileSync(join(SOURCE_DIR, 'app.css'), 'utf8');
+    expect(css).toMatch(
+      /\.canvas-format-size\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\) auto;/,
+    );
+    expect(css).toMatch(/\.canvas-format-size label\s*\{[^}]*margin:\s*0;/);
+    expect(css).toMatch(/\.canvas-format-size input\s*\{[^}]*\bwidth:\s*100%;/);
+    expect(css).toMatch(/\.canvas-format-error\s*\{[^}]*grid-column:\s*1 \/ -1;/);
+  });
+
   it('lists exactly the export presets of the T-N02 menu', () => {
     const markup = renderPopover();
     const items = markup.match(/role="menuitemradio"/g) ?? [];

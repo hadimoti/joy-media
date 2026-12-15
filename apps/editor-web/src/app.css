@@ -2855,19 +2855,22 @@ h2 {
   color: var(--joy-accent);
 }
 .canvas-format-size {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
   align-items: end;
   gap: 0.4rem;
 }
 .canvas-format-size label {
   display: grid;
+  min-width: 0;
+  margin: 0;
   gap: 0.15rem;
   color: var(--joy-text-secondary);
   font-size: var(--joy-type-xs);
 }
 .canvas-format-size input {
-  width: 5.5rem;
+  width: 100%;
+  min-width: 0;
   font-variant-numeric: tabular-nums;
 }
 .canvas-format-apply {
@@ -2876,7 +2879,7 @@ h2 {
   font-size: var(--joy-type-xs);
 }
 .canvas-format-error {
-  flex-basis: 100%;
+  grid-column: 1 / -1;
   margin: 0;
   color: var(--joy-text);
   font-size: var(--joy-type-xs);
@@ -21908,6 +21911,9 @@ input[type='number']::-webkit-outer-spin-button {
 }
 
 /* Shared measured field groups: keep a single mounted row in the wider sheet. */
+.joy-code-3d-transform {
+  min-inline-size: 0;
+}
 .compact-field-group,
 .enhance-control-grid.compact-field-group {
   display: block;
