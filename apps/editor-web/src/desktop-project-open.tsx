@@ -48,6 +48,7 @@ type OpenState =
       readonly flushSave: () => Promise<string | undefined>;
       readonly readConfirmedRevision: () => string;
       readonly confirmedRevision: string;
+      readonly confirmedAssets: ProjectDocumentBundle['visual']['assets'] | undefined;
       readonly canReopen: () => boolean;
       readonly matchesSavedDraft: (
         revision: string,
@@ -78,6 +79,7 @@ export interface DesktopProjectSaveStatus {
   readonly flushSave: () => Promise<string | undefined>;
   readonly readConfirmedRevision: () => string;
   readonly confirmedRevision: string;
+  readonly confirmedAssets?: ProjectDocumentBundle['visual']['assets'] | undefined;
   readonly matchesSavedDraft?: (
     revision: string,
     readDraft: () => ProjectDocumentBundle | undefined,
@@ -470,7 +472,11 @@ export function DesktopProjectOpenGate({
             savedRevision = confirmedRevision;
             setState((current) =>
               current.kind === 'native' && current.confirmedRevision !== confirmedRevision
-                ? { ...current, confirmedRevision }
+                ? {
+                    ...current,
+                    confirmedRevision,
+                    confirmedAssets: nativeLifecycle.confirmedAssets?.(confirmedRevision),
+                  }
                 : current,
             );
           };
@@ -571,6 +577,7 @@ export function DesktopProjectOpenGate({
             kind: 'native',
             projectId: entry.id,
             confirmedRevision: initialRevision,
+            confirmedAssets: nativeLifecycle.confirmedAssets?.(initialRevision),
             readConfirmedRevision: () => savedRevision,
             flushSave: async () => {
               await activeRevisionCheck;
@@ -1025,6 +1032,7 @@ export function DesktopProjectOpenGate({
         flushSave: state.flushSave,
         readConfirmedRevision: state.readConfirmedRevision,
         confirmedRevision: state.confirmedRevision,
+        confirmedAssets: state.confirmedAssets,
         matchesSavedDraft: state.matchesSavedDraft,
         beginApprovedWrite: state.beginApprovedWrite,
         acceptProjectedHead: state.acceptProjectedHead,

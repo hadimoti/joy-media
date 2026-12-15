@@ -1,17 +1,14 @@
 import { paintWaveform } from './waveform-canvas-painter.js';
 import { useDevicePixelRatio } from './monitor/MonitorViewport.js';
 import type { AuditionSource } from './library-audio-audition.js';
-import { decodeSourcePeaks } from './timeline-media-cache.js';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  derivePackedWaveformCardPreview,
-  type WaveformPeakSourceRequest,
-} from '@joy-media/audio-core';
-import { requestWaveformWithRetry } from './waveform-retry.js';
+import { decodeSourcePeaks, type TimelineMediaCacheScope } from './timeline-media-cache.js';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { type PackedWaveformPeaks, type WaveformPeakSourceRequest } from '@joy-media/audio-core';
+import { requestWitnessedWaveform, waveformBlobMatches } from './witnessed-waveform.js';
 import { WaveformPendingScheduler } from './waveform-pending-scheduler.js';
 import { WaveformPreviewCache } from './waveform-preview-cache.js';
 
-type Preview = ReturnType<typeof derivePackedWaveformCardPreview>;
+type Preview = ReturnType<PackedWaveformPeaks['cardPreview']>;
 type Failure =
   'invalid' | 'cancelled' | 'stale' | 'missing' | 'unsupported' | 'unavailable' | 'busy';
 type Outcome = { kind: 'ready' | 'silent'; preview: Preview } | { kind: Failure };
@@ -103,6 +100,8 @@ export function ProjectWaveform({
   projectAssetId,
   revision,
   expectedHash,
+  expectedBytes,
+  cacheScope,
   readOriginal,
   playing,
   progress = 0,
@@ -111,24 +110,39 @@ export function ProjectWaveform({
   readonly projectAssetId: string;
   readonly revision: string;
   readonly expectedHash: string;
+  readonly expectedBytes?: number;
+  readonly cacheScope?: TimelineMediaCacheScope;
   readonly readOriginal?: (signal: AbortSignal) => Promise<Blob | undefined>;
   readonly playing: boolean;
   readonly progress?: number;
 }) {
+  const generation = useSyncExternalStore(
+    cacheScope?.subscribe ?? subscribeNoScope,
+    () => cacheScope?.assetKey(projectAssetId),
+    () => cacheScope?.assetKey(projectAssetId),
+  );
   return (
     <WitnessedWaveform
       source={{ kind: 'project', projectId, projectAssetId, revision }}
       expectedHash={expectedHash}
+      expectedBytes={expectedBytes}
+      generation={generation}
+      lifetime={cacheScope?.assetSignal(projectAssetId)}
       readProjectOriginal={readOriginal}
       playing={playing}
       progress={progress}
     />
   );
 }
+const subscribeNoScope = () => () => {};
+
 function WitnessedWaveform({
   source,
   original,
   expectedHash,
+  expectedBytes,
+  generation,
+  lifetime,
   readProjectOriginal,
   playing,
   progress,
@@ -136,6 +150,9 @@ function WitnessedWaveform({
   readonly source: WaveformPeakSourceRequest | undefined;
   readonly original?: AuditionSource | undefined;
   readonly expectedHash?: string;
+  readonly expectedBytes?: number | undefined;
+  readonly generation?: string | undefined;
+  readonly lifetime?: AbortSignal | undefined;
   readonly readProjectOriginal?: ((signal: AbortSignal) => Promise<Blob | undefined>) | undefined;
   readonly playing: boolean;
   readonly progress: number;
@@ -147,7 +164,14 @@ function WitnessedWaveform({
     [original?.owner],
   );
   const ownerId = original ? waveformOwnerId(original.owner, fallbackOwner.id) : undefined;
-  const key = JSON.stringify([source, expectedHash, original?.key, ownerId]);
+  const key = JSON.stringify([
+    source,
+    expectedHash,
+    expectedBytes,
+    generation,
+    original?.key,
+    ownerId,
+  ]);
   const reader = useRef(readProjectOriginal ?? original?.readOriginal);
   useEffect(() => {
     reader.current = readProjectOriginal ?? original?.readOriginal;
@@ -160,8 +184,10 @@ function WitnessedWaveform({
   useEffect(() => {
     const node = canvas.current;
     if (!node) return;
-    const [requestSource, hash] = JSON.parse(key) as [
+    const [requestSource, hash, bytes, sourceGeneration] = JSON.parse(key) as [
       WaveformPeakSourceRequest | null,
+      string | null,
+      number | null,
       string | null,
     ];
     const readOriginal = reader.current;
@@ -185,8 +211,18 @@ function WitnessedWaveform({
           key,
           key,
           true,
-          async (signal) => {
-            const result = requestSource && (await requestWaveformWithRetry(requestSource, signal));
+          async (consumerSignal) => {
+            const signal = lifetime ? AbortSignal.any([consumerSignal, lifetime]) : consumerSignal;
+            const result =
+              requestSource &&
+              (await requestWitnessedWaveform(
+                requestSource,
+                signal,
+                hash ?? undefined,
+                bytes ?? undefined,
+                sourceGeneration ?? undefined,
+                lifetime,
+              ));
             if (signal.aborted) return { kind: 'cancelled' } as const;
             // Only unsupported formats or browser originals can bypass the packed WAV path.
             // A stale or missing desktop source must never fall back to another generation.
@@ -199,14 +235,11 @@ function WitnessedWaveform({
               const blob = await readOriginal(signal);
               if (signal.aborted) return { kind: 'cancelled' } as const;
               if (!blob) return { kind: 'unavailable' } as const;
-              if (requestSource?.kind === 'project') {
-                if (!hash || !/^[a-f0-9]{64}$/.test(hash)) return { kind: 'stale' } as const;
-                const { sha256OfBlob } = await import('./blob-sha256.js');
-                if (signal.aborted) return { kind: 'cancelled' } as const;
-                const actual = await sha256OfBlob(blob, { signal });
-                if (signal.aborted) return { kind: 'cancelled' } as const;
-                if (actual !== hash) return { kind: 'stale' } as const;
-              }
+              if (
+                requestSource?.kind === 'project' &&
+                !(await waveformBlobMatches(blob, hash ?? undefined, signal, bytes ?? undefined))
+              )
+                return { kind: 'stale' } as const;
               const preview = await decodeSourcePeaks(blob, true, signal);
               if (signal.aborted) return { kind: 'cancelled' } as const;
               if (!preview) return { kind: 'unsupported' } as const;
@@ -215,18 +248,12 @@ function WitnessedWaveform({
             }
             if (!requestSource || !result) return { kind: 'unavailable' } as const;
             if (result.kind !== 'ready') return { kind: result.kind };
-            if (
-              requestSource.kind === 'library'
-                ? requestSource.assetId !== 'joylib-' + result.identity.sha256
-                : hash !== result.identity.sha256
-            )
-              return { kind: 'stale' } as const;
-            const preview = derivePackedWaveformCardPreview(result.bytes, result.identity, 80);
+            const preview = result.peaks.cardPreview(80);
             const kind = previewKind(preview);
             return kind === 'unavailable' ? { kind } : { kind, preview };
           },
           (outcome) => {
-            if (!alive || !visible || epoch !== visibilityEpoch) return;
+            if (!alive || !visible || lifetime?.aborted || epoch !== visibilityEpoch) return;
             if (outcome.kind === 'ready' || outcome.kind === 'silent') {
               keep(key, outcome.preview);
               setState({ key, kind: outcome.kind, preview: outcome.preview });
@@ -274,7 +301,7 @@ function WitnessedWaveform({
       release?.();
       releaseOwner(key);
     };
-  }, [key]);
+  }, [key, lifetime]);
   useEffect(() => {
     const node = canvas.current;
     if (!node) return;

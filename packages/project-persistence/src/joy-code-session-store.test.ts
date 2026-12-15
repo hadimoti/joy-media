@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
-import { existsSync, mkdtempSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -22,6 +22,116 @@ import type { SpikeProject } from '@joy-media/project-schema';
 const payload = JSON.stringify({ schemaVersion: 3, sessions: [{ id: 'session-1' }] });
 
 describe('SqliteJoyCodeSessionStore', () => {
+  it('fences concurrent project append and deletion across connections without replay resurrection', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'joy-code-project-cas-'));
+    const path = join(directory, 'session.sqlite3');
+    const db = new DatabaseSync(path);
+    db.exec('CREATE TABLE project_heads (project_id TEXT PRIMARY KEY, revision TEXT NOT NULL)');
+    db.prepare('INSERT INTO project_heads VALUES (?, ?)').run('project-a', 'head-r1');
+    const a = new SqliteJoyCodeSessionStore(path);
+    const b = new SqliteJoyCodeSessionStore(path);
+    const at = '2026-01-01T00:00:00Z';
+    const session = (id: string, messages: readonly unknown[] = []) => ({
+      id,
+      createdAt: at,
+      updatedAt: at,
+      conversation: { version: 1, id, status: 'draft', messages, updatedAt: at },
+    });
+    const message = (id: string) => ({ id, role: 'user', body: id, createdAt: at });
+    const document = (revision: number, sessions: readonly unknown[]) =>
+      JSON.stringify({
+        schemaVersion: 3,
+        projectId: 'project-a',
+        revision,
+        activeSessionId: 'session-a',
+        sessions,
+        events: [],
+      });
+    const request = (
+      operationId: string,
+      expectedRevision: string | null,
+      revision: string,
+      payload: string,
+    ) => ({
+      projectId: 'project-a',
+      expectedProjectRevision: 'head-r1',
+      operationId,
+      expectedRevision,
+      revision,
+      payload,
+    });
+    try {
+      const initial = request(
+        'initial',
+        null,
+        'index-r1',
+        document(1, [session('session-a'), session('session-b')]),
+      );
+      expect(a.commitProject(initial)).toEqual({ status: 'committed', revision: 'index-r1' });
+      expect(a.readProjectInProjectScope('project-a', 'head-r1')).toEqual(
+        b.readProjectInProjectScope('project-a', 'head-r1'),
+      );
+      const earlyDelete = request(
+        'early-delete',
+        'index-r1',
+        'index-delete-stale',
+        document(2, [session('session-a')]),
+      );
+      const append = request(
+        'append',
+        'index-r1',
+        'index-r2',
+        document(2, [session('session-a'), session('session-b', [message('before-delete')])]),
+      );
+      expect(a.commitProject(append)).toEqual({ status: 'committed', revision: 'index-r2' });
+      expect(b.commitProject(earlyDelete)).toEqual({ status: 'stale', actualRevision: 'index-r2' });
+      const readA = a.readProjectInProjectScope('project-a', 'head-r1');
+      const readB = b.readProjectInProjectScope('project-a', 'head-r1');
+      expect(readA).toMatchObject({
+        status: 'ready',
+        record: { revision: 'index-r2', payload: append.payload },
+      });
+      expect(readB).toEqual(readA);
+      const remove = request('delete', 'index-r2', 'index-r3', document(3, [session('session-a')]));
+      const lateAppend = request(
+        'late-append',
+        'index-r2',
+        'index-r4',
+        document(3, [
+          session('session-a'),
+          session('session-b', [message('before-delete'), message('late')]),
+        ]),
+      );
+      expect(b.commitProject(remove)).toEqual({ status: 'committed', revision: 'index-r3' });
+      expect(a.commitProject(lateAppend)).toEqual({ status: 'stale', actualRevision: 'index-r3' });
+      expect(a.commitProject(append)).toEqual({ status: 'replayed', revision: 'index-r2' });
+      expect(a.commitProject({ ...append, payload: lateAppend.payload })).toEqual({
+        status: 'conflict',
+      });
+      expect(a.readProjectInProjectScope('project-a', 'head-r1')).toMatchObject({
+        status: 'ready',
+        record: { revision: 'index-r3', payload: remove.payload },
+      });
+      db.prepare('UPDATE project_heads SET revision = ? WHERE project_id = ?').run(
+        'head-r2',
+        'project-a',
+      );
+      expect(a.commitProject({ ...lateAppend, expectedRevision: 'index-r3' })).toEqual({
+        status: 'stale-project',
+        currentProjectRevision: 'head-r2',
+      });
+      expect(b.readProjectInProjectScope('project-a', 'head-r2')).toMatchObject({
+        status: 'ready',
+        record: { revision: 'index-r3', payload: remove.payload },
+      });
+    } finally {
+      a.close();
+      b.close();
+      db.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it('round-trips bounded edit receipt parts through native storage', () => {
     const db = new DatabaseSync(':memory:');
     const store = new SqliteJoyCodeSessionStore(db);

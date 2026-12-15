@@ -8,7 +8,7 @@ vi.mock('./desktop-client.js', () => ({
   requestDesktopWaveformPeaks: api.request,
 }));
 vi.mock('@joy-media/audio-core', () => ({
-  derivePackedWaveformCardPreview: api.derive,
+  openPackedWaveformPeaks: () => ({ cardPreview: api.derive }),
 }));
 import { LibraryWaveform, ProjectWaveform } from './LibraryWaveform.js';
 (

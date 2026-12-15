@@ -1,7 +1,8 @@
-import type { WaveformBucket } from '@joy-media/audio-core';
+import type { PackedWaveformPeaks, WaveformBucket } from '@joy-media/audio-core';
 import {
   MAX_SPEED_CURVE_REMAP_KEYS,
   sampleTimeRemap,
+  sourceTimeAtVideoClipTime,
   type TimeRemapV2,
   validateTimeRemap,
 } from '@joy-media/project-schema';
@@ -116,6 +117,62 @@ export function aggregateTimelineWaveform(
   });
 }
 
+/** Project checked source bins onto the visible clip range without allocating an unpacked pyramid. */
+export function projectPackedTimelineWaveform(
+  peaks: PackedWaveformPeaks,
+  media: TimelineElementMediaSource,
+  count: number,
+  window: { readonly startUs: number; readonly endUs: number },
+): readonly (WaveformBucket | undefined)[] | undefined {
+  const { startUs, endUs } = window;
+  if (
+    ![startUs, endUs, count, media.durationUs, media.sourceInUs].every(Number.isSafeInteger) ||
+    startUs < 0 ||
+    endUs <= startUs ||
+    endUs > media.durationUs ||
+    count < 1 ||
+    count > MAX_TIMELINE_WAVEFORM_BARS ||
+    (media.mappingClip !== undefined && media.mappingClip.durationUs !== media.durationUs)
+  )
+    return undefined;
+  const remap = media.mappingClip === undefined ? media.timeRemap : media.mappingClip.timeRemap;
+  if (remap)
+    return mapRemappedWaveformPeaks(
+      [],
+      peaks.identity.durationUs,
+      remap,
+      media.durationUs,
+      count,
+      media,
+      window,
+      peaks,
+    );
+
+  // Ordinary clips can sample their exclusive endpoint without clamping to the last output instant.
+  const { sourceInUs, playbackRate, reversed } = media;
+  const timing = media.mappingClip ?? {
+    startUs: 0,
+    sourceInUs,
+    ...(playbackRate === undefined ? {} : { playbackRate }),
+    ...(reversed === undefined ? {} : { reversed }),
+  };
+  const span = endUs - startUs;
+  const whole = Math.floor(span / count);
+  const remainder = span % count;
+  const edge = (index: number) => startUs + whole * index + Math.ceil((remainder * index) / count);
+  return Array.from({ length: count }, (_, bar) => {
+    const first = edge(bar);
+    const after = edge(bar + 1);
+    if (first === after) return undefined;
+    const a = sourceTimeAtVideoClipTime(timing, timing.startUs + first);
+    const b = sourceTimeAtVideoClipTime(timing, timing.startUs + after);
+    // Reverse owns the high endpoint. Shift the two integer bounds together.
+    return peaks.extrema(
+      timing.reversed ? { startUs: b + 1, endUs: a + 1 } : { startUs: a, endUs: b },
+    );
+  });
+}
+
 export interface FineWaveformInterval {
   readonly startUs: number;
   readonly endUs: number;
@@ -190,6 +247,7 @@ export function mapRemappedWaveformPeaks(
   count: number,
   media?: Omit<TimelineElementMediaSource, 'assetId'>,
   window?: { readonly startUs: number; readonly endUs: number },
+  packed?: PackedWaveformPeaks,
 ): readonly (WaveformBucket | undefined)[] | undefined {
   if (
     sourceDurationUs === undefined ||
@@ -200,7 +258,7 @@ export function mapRemappedWaveformPeaks(
     !Number.isSafeInteger(count) ||
     count < 1 ||
     count > MAX_TIMELINE_WAVEFORM_BARS ||
-    peaks.length === 0 ||
+    (peaks.length === 0 && packed === undefined) ||
     !Number.isSafeInteger(durationUs * count) ||
     !Number.isSafeInteger(sourceDurationUs * peaks.length) ||
     (window !== undefined &&
@@ -219,7 +277,7 @@ export function mapRemappedWaveformPeaks(
       ? sampleTimelineMediaSource({ sourceInUs: 0, durationUs, timeRemap: remap }, localUs)
       : sampleTimelineMediaSource(media, localUs);
   const bars: (WaveformBucket | undefined)[] = Array(count).fill(undefined);
-  const bucketWidthUs = sourceDurationUs / peaks.length;
+  const bucketWidthUs = packed?.finestBucketUs ?? sourceDurationUs / peaks.length;
   const bucketAt = (timeUs: number) =>
     (Math.max(0, Math.min(timeUs, sourceDurationUs)) * peaks.length) / sourceDurationUs;
   const windowStart = window?.startUs ?? 0;
@@ -239,7 +297,11 @@ export function mapRemappedWaveformPeaks(
       peaks.length,
       Math.floor(bucketAt(Math.max(startSample, endSample) + 1)),
     );
-    if (firstSafeBucket >= afterSafeBucket) return;
+    if (!packed && firstSafeBucket >= afterSafeBucket) return;
+    const sweep = {
+      startUs: Math.min(startSample, endSample),
+      endUs: Math.max(startSample, endSample) + 1,
+    };
 
     const lastBar = barAt(endUs - 1);
     for (let bar = barAt(startUs); bar <= lastBar; bar++) {
@@ -248,6 +310,22 @@ export function mapRemappedWaveformPeaks(
       if (firstUs > lastUs) continue;
       const firstSample = sample(firstUs);
       const lastSample = sample(lastUs);
+      if (packed) {
+        const peak = packed.extrema(
+          {
+            startUs: Math.min(firstSample, lastSample),
+            endUs: Math.max(firstSample, lastSample) + 1,
+          },
+          sweep,
+        );
+        if (peak) {
+          const previous = bars[bar];
+          bars[bar] = previous
+            ? { min: Math.min(previous.min, peak.min), max: Math.max(previous.max, peak.max) }
+            : peak;
+        }
+        continue;
+      }
       const firstBucket = Math.max(
         firstSafeBucket,
         Math.floor(bucketAt(Math.min(firstSample, lastSample))),

@@ -203,6 +203,7 @@ import { TimelinePropertyLanes } from './TimelinePropertyLanes.js';
 import { TimelineElementGlyph, TimelineElementMedia } from './TimelineElementVisual.js';
 import { TimelineLinkedAudioStrips } from './TimelineLinkedAudio.js';
 import { collectLinkedAudioInputs } from './timeline-linked-audio-source.js';
+import type { ProjectWaveformWitness } from './witnessed-waveform.js';
 import { EditorPanelContext } from './editor-panel-context.js';
 import { buildAudioDetachPlan } from './audio-detach.js';
 import { audioStateFromProject } from './timeline-presentation.js';
@@ -437,6 +438,7 @@ function TimelineClip({
   readTrimKey,
   effectFlags,
   loadAssetBlob,
+  projectWaveform,
   cacheScope,
   displayName,
   selected,
@@ -482,6 +484,7 @@ function TimelineClip({
   /** Set when the clip has an effect, a filter or a transition: shows a small icon for each. */
   readonly effectFlags?: ClipEffectFlags | undefined;
   readonly loadAssetBlob?: (assetId: string) => Promise<Blob | undefined>;
+  readonly projectWaveform?: ProjectWaveformWitness | undefined;
   readonly cacheScope: TimelineMediaCacheScope;
   readonly displayName?: string;
   /** Set when this clip's file is missing: the file's name, shown in the badge and tooltip (T-R03). */
@@ -1213,6 +1216,7 @@ function TimelineClip({
         pixelsPerSecond={viewport.pixelsPerSecond}
         {...(mediaSource === undefined ? {} : { media: mediaSource })}
         {...(loadAssetBlob === undefined ? {} : { loadAssetBlob })}
+        projectWaveform={projectWaveform}
       />
       {showChrome && (
         <span className="timeline-clip-chrome">
@@ -6082,6 +6086,11 @@ export function TimelinePanel({
                         inputs={linkedAudioInputs}
                         viewport={viewport}
                         loadAssetBlob={panelContext?.loadProjectAssetBlob}
+                        getProjectWaveformWitness={
+                          mediaCacheScope === panelContext?.session?.timelineMediaCacheScope
+                            ? panelContext?.getProjectWaveformWitness
+                            : undefined
+                        }
                         visibleRangeUs={linkedAudioVisibleRange}
                       />
                     )}
@@ -6090,6 +6099,12 @@ export function TimelinePanel({
                         key={clip.id}
                         cacheScope={mediaCacheScope}
                         clip={clip}
+                        projectWaveform={
+                          clip.kind === 'video' &&
+                          mediaCacheScope === panelContext?.session?.timelineMediaCacheScope
+                            ? panelContext?.getProjectWaveformWitness?.(clip.assetId)
+                            : undefined
+                        }
                         elementKind={timelinePresentationKindForClip(
                           clip,
                           elementKinds,

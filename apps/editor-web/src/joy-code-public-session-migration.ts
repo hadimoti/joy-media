@@ -10,6 +10,7 @@ import {
 import {
   isJoyCodeProjectSessionContract,
   JOY_CODE_SESSION_VALIDATION_MAX_BYTES,
+  JOY_CODE_SESSION_VALIDATION_MAX_SESSIONS,
   recoverJoyCodeSessionMessages,
   type JoyCodeProjectSessionContract,
   type JoyCodeSessionConversationPart,
@@ -49,39 +50,50 @@ function projectLegacyPart(part: JoyCodeSessionConversationPart): JoyCodePublicP
   }
 }
 
-/** Validate project metadata and recover individual legacy rows into a detached replay base. */
-export function projectJoyCodePublicSessionFromV3(
+export interface JoyCodePublicMigrationReport {
+  readonly session: JoyCodePublicSession;
+  /** Invalid, duplicate or excess source rows removed by legacy recovery. */
+  readonly omittedLegacyRows: number;
+  readonly omittedInvalidPublicRows: number;
+  readonly omittedForByteLimit: number;
+}
+
+/** Read-only projection with explicit counts for all omitted target-session rows. */
+export function inspectJoyCodePublicSessionFromV3(
   contract: JoyCodeProjectSessionContract,
   projectId: string,
   sessionId = contract.activeSessionId,
-): JoyCodePublicSession | undefined {
-  if (
-    !Array.isArray(contract.sessions) ||
-    !contract.sessions.every((session) => Array.isArray(session?.conversation?.messages))
-  )
-    return undefined;
+): JoyCodePublicMigrationReport | undefined {
+  if (!Array.isArray(contract.sessions)) return undefined;
+  const matches = contract.sessions.filter((session) => session?.id === sessionId);
+  if (matches.length !== 1) return undefined;
+  const source = matches[0]!;
+  if (!Array.isArray(source.conversation?.messages)) return undefined;
+  // Validate target metadata independently: a broken sibling cannot erase this
+  // session. Events are not migrated and cannot confer executable authority.
   const header = {
     ...contract,
-    sessions: contract.sessions.map((session) => ({
-      ...session,
-      conversation: { ...session.conversation, messages: [] },
-    })),
+    activeSessionId: sessionId,
+    sessions: [{ ...source, conversation: { ...source.conversation, messages: [] } }],
+    events: [],
   };
   if (!isJoyCodeProjectSessionContract(header, projectId)) return undefined;
-  const source = contract.sessions.find(({ id }) => id === sessionId);
-  if (!source) return undefined;
   const base = { version, projectId, sessionId, messages: [] };
   let bytes = encoder.encode(JSON.stringify(base)).byteLength;
   const messages: JoyCodePublicMessage[] = [];
-  const rows = [...recoverJoyCodeSessionMessages(source.conversation.messages)].reverse();
+  const recovered = recoverJoyCodeSessionMessages(source.conversation.messages);
+  const omittedLegacyRows = source.conversation.messages.length - recovered.length;
+  let omittedInvalidPublicRows = 0;
+  let omittedForByteLimit = 0;
+  const rows = [...recovered].reverse();
   for (const message of rows) {
     const parts = (message.parts ?? []).map(projectLegacyPart);
-    if (message.body && !parts.some((part) => part.kind === 'text' && part.text === message.body)) {
+    // Only the leading part mirrors the old body. A later matching part can
+    // be a distinct utterance and must not suppress the original body.
+    if (message.body && !(parts[0]?.kind === 'text' && parts[0].text === message.body)) {
       parts.unshift({ version, kind: 'text', text: message.body });
     }
-    if (message.failureKey) {
-      parts.push({ version, kind: 'legacy-failure', code: 'legacy-failure' });
-    }
+    if (message.failureKey) parts.push({ version, kind: 'legacy-failure', code: 'legacy-failure' });
     const row = JSON.stringify({
       version,
       id: message.id,
@@ -90,15 +102,33 @@ export function projectJoyCodePublicSessionFromV3(
       parts,
     });
     const rowBytes = encoder.encode(row).byteLength + (messages.length ? 1 : 0);
-    if (bytes + rowBytes > JOY_CODE_PUBLIC_MAX_BYTES) continue;
+    if (bytes + rowBytes > JOY_CODE_PUBLIC_MAX_BYTES) {
+      omittedForByteLimit++;
+      continue;
+    }
     try {
       messages.push(parseJoyCodePublicMessage(row));
     } catch {
+      omittedInvalidPublicRows++;
       continue;
     }
     bytes += rowBytes;
   }
-  return parseJoyCodePublicSession(JSON.stringify({ ...base, messages: messages.reverse() }));
+  return {
+    session: parseJoyCodePublicSession(JSON.stringify({ ...base, messages: messages.reverse() })),
+    omittedLegacyRows,
+    omittedInvalidPublicRows,
+    omittedForByteLimit,
+  };
+}
+
+/** Compatibility read-only view. Use inspectJoyCodePublicSessionFromV3 for omission diagnostics. */
+export function projectJoyCodePublicSessionFromV3(
+  contract: JoyCodeProjectSessionContract,
+  projectId: string,
+  sessionId = contract.activeSessionId,
+): JoyCodePublicSession | undefined {
+  return inspectJoyCodePublicSessionFromV3(contract, projectId, sessionId)?.session;
 }
 
 function recoverBrowserMessages(value: unknown): unknown {
@@ -108,7 +138,7 @@ function recoverBrowserMessages(value: unknown): unknown {
 }
 
 /** Reuse the browser projection with recovered messages in a read-only view of its input. */
-export function projectJoyCodePublicSessionFromBrowser(
+function projectLegacyBrowser(
   storage: JoyCodeHistoryStorage,
   projectId: string,
 ): JoyCodePublicSession | undefined {
@@ -154,4 +184,112 @@ export function projectJoyCodePublicSessionFromBrowser(
     projectId,
   );
   return contract && projectJoyCodePublicSessionFromV3(contract, projectId);
+}
+
+/** Inspect the stored V2 active session itself, without the V1 compatibility overlay or writes. */
+export function inspectJoyCodePublicSessionFromBrowser(
+  storage: JoyCodeHistoryStorage,
+  projectId: string,
+): (JoyCodePublicMigrationReport & { readonly ignoredSiblingSessions: number }) | undefined {
+  let raw: string | null;
+  try {
+    raw = storage.getItem(joyCodeSessionStoreKey(projectId));
+  } catch {
+    return undefined;
+  }
+  if (raw === null) {
+    // V1 recovery does not yet expose omission counts.
+    return undefined;
+  }
+  if (
+    raw.length > JOY_CODE_SESSION_VALIDATION_MAX_BYTES ||
+    encoder.encode(raw).byteLength > JOY_CODE_SESSION_VALIDATION_MAX_BYTES
+  )
+    return undefined;
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  if (
+    record.version !== 2 ||
+    record.projectId !== projectId ||
+    typeof record.activeSessionId !== 'string' ||
+    !Array.isArray(record.sessions) ||
+    record.sessions.length < 1 ||
+    record.sessions.length > JOY_CODE_SESSION_VALIDATION_MAX_SESSIONS
+  )
+    return undefined;
+  const ids = new Set<string>();
+  let target: Record<string, unknown> | undefined;
+  for (const candidate of record.sessions) {
+    if (typeof candidate !== 'object' || candidate === null || Array.isArray(candidate)) continue;
+    const session = candidate as Record<string, unknown>;
+    if (typeof session.id !== 'string') continue;
+    if (ids.has(session.id)) return undefined;
+    ids.add(session.id);
+    if (session.id === record.activeSessionId) target = session;
+  }
+  if (
+    !target ||
+    typeof target.conversation !== 'object' ||
+    target.conversation === null ||
+    Array.isArray(target.conversation)
+  )
+    return undefined;
+  const conversation = target.conversation as Record<string, unknown>;
+  const scopedConversation = {
+    ...conversation,
+    ...(Array.isArray(conversation.recentEntityReferences)
+      ? {
+          recentEntityReferences: conversation.recentEntityReferences.filter(
+            (ref) =>
+              typeof ref === 'object' &&
+              ref !== null &&
+              'projectId' in ref &&
+              ref.projectId === projectId,
+          ),
+        }
+      : {}),
+  };
+  const session = {
+    id: target.id,
+    createdAt: target.createdAt,
+    updatedAt: target.updatedAt,
+    ...(target.legacyThreadId === undefined ? {} : { legacyThreadId: target.legacyThreadId }),
+    conversation: scopedConversation,
+  };
+  const contract = {
+    schemaVersion: 3,
+    projectId,
+    revision: 0,
+    activeSessionId: record.activeSessionId,
+    sessions: [session],
+    events: [],
+  } as unknown as JoyCodeProjectSessionContract;
+  const report = inspectJoyCodePublicSessionFromV3(contract, projectId);
+  return report && { ...report, ignoredSiblingSessions: record.sessions.length - 1 };
+}
+
+/** Compatibility read-only view. The inspection API exposes V2 omission counts. */
+export function projectJoyCodePublicSessionFromBrowser(
+  storage: JoyCodeHistoryStorage,
+  projectId: string,
+): JoyCodePublicSession | undefined {
+  let raw: string | null;
+  try {
+    raw = storage.getItem(joyCodeSessionStoreKey(projectId));
+  } catch {
+    return undefined;
+  }
+  if (raw === null) return projectLegacyBrowser(storage, projectId);
+  // Refuse ambiguous or invalid V2 targets before consulting the legacy view.
+  const inspected = inspectJoyCodePublicSessionFromBrowser(storage, projectId);
+  if (!inspected) return undefined;
+  // Preserve the established V1 overlay when the full legacy projection can
+  // validate it; otherwise recover the independently validated V2 target.
+  return projectLegacyBrowser(storage, projectId) ?? inspected.session;
 }

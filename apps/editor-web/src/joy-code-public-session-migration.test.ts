@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { JoyCodeProjectSessionContract } from '@joy-media/project-persistence';
 import {
+  inspectJoyCodePublicSessionFromV3,
+  inspectJoyCodePublicSessionFromBrowser,
   projectJoyCodePublicSessionFromBrowser,
   projectJoyCodePublicSessionFromV3,
 } from './joy-code-public-session-migration.js';
@@ -173,6 +175,9 @@ describe('public Joy Code session migration', () => {
     } as JoyCodeProjectSessionContract;
     const original = JSON.stringify(source);
     const projected = projectJoyCodePublicSessionFromV3(source, projectId);
+    const report = inspectJoyCodePublicSessionFromV3(source, projectId);
+    expect(report?.omittedLegacyRows).toBe(3);
+    expect(report?.omittedForByteLimit).toBe(1);
     expect(projected?.messages.map(({ id }) => id)).toEqual(['prompt', 'answer', 'newer']);
     expect(projected?.messages.slice(0, 2)).toEqual(expected.messages);
     expect(projected?.messages[2]?.parts).toEqual(
@@ -181,5 +186,114 @@ describe('public Joy Code session migration', () => {
     expect(projectJoyCodePublicSessionFromV3(source, 'another-project')).toBeUndefined();
     expect(projectJoyCodePublicSessionFromV3(source, projectId, 'missing-session')).toBeUndefined();
     expect(JSON.stringify(source)).toBe(original);
+  });
+  it('isolates malformed siblings and reports omitted rows without suppressing a later equal part', () => {
+    const source = {
+      schemaVersion: 3,
+      projectId,
+      revision: 0,
+      activeSessionId: 'legacy:thread',
+      events: [],
+      sessions: [
+        {
+          id: 'legacy:thread',
+          createdAt: at,
+          updatedAt: at,
+          conversation: {
+            ...conversation,
+            messages: [
+              { id: 'bad', role: 'assistant', body: 'x'.repeat(8001), createdAt: at },
+              {
+                id: 'repeat',
+                role: 'assistant',
+                body: 'Repeated',
+                createdAt: at,
+                parts: [
+                  { kind: 'text', text: 'Different' },
+                  { kind: 'text', text: 'Repeated' },
+                ],
+              },
+            ],
+          },
+        },
+        { id: 'damaged', conversation: null },
+      ],
+    } as unknown as JoyCodeProjectSessionContract;
+    const report = inspectJoyCodePublicSessionFromV3(source, projectId);
+    expect(report?.omittedLegacyRows).toBe(1);
+    expect(report?.omittedInvalidPublicRows).toBe(0);
+    expect(report?.omittedForByteLimit).toBe(0);
+    expect(report?.session.messages[0]?.parts).toEqual([
+      { version: 1, kind: 'text', text: 'Repeated' },
+      { version: 1, kind: 'text', text: 'Different' },
+      { version: 1, kind: 'text', text: 'Repeated' },
+    ]);
+    expect(inspectJoyCodePublicSessionFromV3(source, 'other')).toBeUndefined();
+  });
+  it('inspects an active V2 session with damaged siblings and reports target row omissions', () => {
+    const active = {
+      id: 'legacy:thread',
+      createdAt: at,
+      updatedAt: at,
+      conversation: {
+        ...conversation,
+        messages: [conversation.messages[0], oversizedRows[0], conversation.messages[1]],
+      },
+    };
+    const store = {
+      version: 2,
+      projectId,
+      activeSessionId: active.id,
+      sessions: [active, null, { id: 'broken', conversation: null }],
+    };
+    let raw = JSON.stringify(store);
+    const storage = {
+      getItem: (key: string) => (key === joyCodeSessionStoreKey(projectId) ? raw : null),
+      setItem: () => {
+        throw new Error('must stay read only');
+      },
+    };
+    const original = raw;
+    const report = inspectJoyCodePublicSessionFromBrowser(storage, projectId);
+    expect(report?.session).toEqual(expected);
+    expect(report?.omittedLegacyRows).toBe(1);
+    expect(report?.omittedForByteLimit).toBe(0);
+    expect(report?.ignoredSiblingSessions).toBe(2);
+    expect(projectJoyCodePublicSessionFromBrowser(storage, projectId)).toEqual(expected);
+    expect(raw).toBe(original);
+    raw = JSON.stringify({ ...store, sessions: [active, { ...active }] });
+    expect(inspectJoyCodePublicSessionFromBrowser(storage, projectId)).toBeUndefined();
+    expect(projectJoyCodePublicSessionFromBrowser(storage, projectId)).toBeUndefined();
+    raw = JSON.stringify({ ...store, sessions: [active, { id: 'other' }, { id: 'other' }] });
+    expect(inspectJoyCodePublicSessionFromBrowser(storage, projectId)).toBeUndefined();
+    raw = JSON.stringify({ ...store, projectId: 'other' });
+    expect(inspectJoyCodePublicSessionFromBrowser(storage, projectId)).toBeUndefined();
+  });
+  it('preserves the valid V1 overlay in a mixed store without masking a duplicate V2 target', () => {
+    const active = { id: 'legacy:thread', createdAt: at, updatedAt: at, conversation };
+    const v2 = { version: 2, projectId, activeSessionId: active.id, sessions: [active] };
+    const v1 = {
+      ...conversation,
+      messages: [{ id: 'v1-message', role: 'user', body: 'V1 wins', createdAt: at }],
+    };
+    const entries = new Map([
+      [joyCodeConversationKey(projectId), JSON.stringify(v1)],
+      [joyCodeSessionStoreKey(projectId), JSON.stringify(v2)],
+    ]);
+    const storage = {
+      getItem: (key: string) => entries.get(key) ?? null,
+      setItem: () => {
+        throw new Error('must stay read only');
+      },
+    };
+    expect(inspectJoyCodePublicSessionFromBrowser(storage, projectId)?.session).toEqual(expected);
+    expect(
+      projectJoyCodePublicSessionFromBrowser(storage, projectId)?.messages.map((m) => m.id),
+    ).toEqual(['v1-message']);
+    entries.set(
+      joyCodeSessionStoreKey(projectId),
+      JSON.stringify({ ...v2, sessions: [active, active] }),
+    );
+    expect(projectJoyCodePublicSessionFromBrowser(storage, projectId)).toBeUndefined();
   });
 });

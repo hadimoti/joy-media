@@ -345,7 +345,8 @@ import type { OfflineMp4Capability } from './offline-mp4-export.js';
 import { HtmlSceneSurfaceCache } from './html-scene-surfaces.js';
 import { EMPTY_EDITOR_STATE, searchActions, selectedClipSupportsSpeed } from './editor-state.js';
 import { EditorSession } from './editor-session.js';
-import { mountTimelineMediaCache } from './timeline-media-cache.js';
+import { loadTimelineAssetBlob, mountTimelineMediaCache } from './timeline-media-cache.js';
+import type { ProjectWaveformWitness } from './witnessed-waveform.js';
 import { createMissingMediaHost, type MissingMediaHost } from './missing-media-host.js';
 import { usePublishedValue } from './published-resolver.js';
 import { missingAssetIdSet, type MissingMediaEntry } from './missing-media.js';
@@ -6759,9 +6760,47 @@ function EditorWorkspace({
     () => createLibraryPlacementFolderAuthority(projectId),
     [projectId],
   );
+  const [, setWaveformFolderBound] = useState<typeof libraryPlacementFolder>();
   useEffect(() => {
-    if (isDesktopHost()) void libraryPlacementFolder.inspectFolderImport(projectId);
+    if (!isDesktopHost()) return;
+    let active = true;
+    void libraryPlacementFolder.inspectFolderImport(projectId).then(() => {
+      if (active && libraryPlacementFolder.isFolderBound())
+        setWaveformFolderBound(libraryPlacementFolder);
+    });
+    return () => {
+      active = false;
+    };
   }, [libraryPlacementFolder, projectId]);
+  const getProjectWaveformWitness = (assetId: string): ProjectWaveformWitness | undefined => {
+    if (!nativeSave || !libraryPlacementFolder.isFolderBound()) return undefined;
+    const saved = nativeSave.confirmedAssets?.[assetId];
+    const current = session.visualProject.assets[assetId];
+    if (
+      saved?.id !== assetId ||
+      current?.id !== assetId ||
+      current.originalIdentity !== undefined ||
+      saved.originalIdentity !== undefined ||
+      current.kind !== saved.kind ||
+      (current.kind !== 'audio' && current.kind !== 'video') ||
+      !current.sha256 ||
+      !/^[a-f0-9]{64}$/.test(current.sha256) ||
+      current.sha256 !== saved.sha256 ||
+      current.bytes === undefined ||
+      current.bytes !== saved.bytes
+    )
+      return undefined;
+    return {
+      source: {
+        kind: 'project',
+        projectId,
+        projectAssetId: assetId,
+        revision: nativeSave.confirmedRevision,
+      },
+      expectedHash: current.sha256,
+      expectedBytes: current.bytes,
+    };
+  };
   const libraryPlacementController = useMemo(
     () =>
       createLibraryFolderPlacementController(
@@ -12711,20 +12750,32 @@ function EditorWorkspace({
         objectId === undefined ? undefined : readEffectLayerTargetMap(visualProject)[objectId];
       const sourceClip = selectedTimelineVideo?.clip;
       const original = sourceClip && visualProject.assets[sourceClip.assetId];
+      const waveformWitness = sourceClip && context.getProjectWaveformWitness?.(sourceClip.assetId);
       return (
         <InspectorPanel
           savedAudioWaveform={
-            sourceClip && sourceClip.id === state.selectedIds[0] &&
-            original?.kind === 'audio' && original.sha256 && nativeSave?.confirmedRevision ? (
+            sourceClip &&
+            sourceClip.id === state.selectedIds[0] &&
+            original?.kind === 'audio' &&
+            waveformWitness ? (
               <div aria-label="Saved audio source" role="group">
                 <span>Source waveform</span>
                 <div style={{ height: 48 }}>
                   <ProjectWaveform
-                    projectId={projectId}
+                    projectId={waveformWitness.source.projectId}
                     projectAssetId={sourceClip.assetId}
-                    revision={nativeSave.confirmedRevision}
-                    expectedHash={original.sha256}
-                    readOriginal={(signal) => loadProjectAssetBlob(sourceClip.assetId, signal)}
+                    revision={waveformWitness.source.revision}
+                    expectedHash={waveformWitness.expectedHash}
+                    expectedBytes={waveformWitness.expectedBytes}
+                    cacheScope={context.session.timelineMediaCacheScope}
+                    readOriginal={(signal) =>
+                      loadTimelineAssetBlob(
+                        context.session.timelineMediaCacheScope,
+                        sourceClip.assetId,
+                        context.loadProjectAssetBlob,
+                        signal,
+                      )
+                    }
                     playing={false}
                   />
                 </div>
@@ -15420,6 +15471,7 @@ function EditorWorkspace({
               controlPlaneProject,
               controlPlaneReady: controlPlaneProjectReady,
               loadProjectAssetBlob,
+              getProjectWaveformWitness,
               applyOriginalImageFit,
               editTool,
               setEditTool,

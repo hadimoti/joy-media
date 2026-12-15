@@ -6,6 +6,7 @@ import {
   derivePackedWaveformCardPreview,
   deriveWaveformCardPreview,
   encodeWaveformPeakFile,
+  openPackedWaveformPeaks,
   WaveformPeakPyramidBuilder,
   type WaveformPeakIdentity,
 } from './waveform-peak-file.js';
@@ -150,4 +151,39 @@ describe('checked packed waveform card projection', () => {
     expect(packed[0]![0]!.max).toBe(1);
     expect(packed[1]!.at(-1)!.min).toBe(-1);
   });
+});
+
+it('projects exact PCM sample ownership and rejects bins outside a motion sweep', () => {
+  const identity: WaveformPeakIdentity = {
+    sha256: 'a'.repeat(64),
+    sourceBytes: 100,
+    streamIndex: 0,
+    decoderVersion: 1,
+    sampleRate: 8000,
+    channels: 2,
+    sampleCount: 34,
+    durationUs: 9999,
+  };
+  const makeLane = (frame: number, value: number) => {
+    const samples = new Float32Array(identity.sampleCount);
+    samples[frame] = value;
+    return samples;
+  };
+  const builder = new WaveformPeakPyramidBuilder(identity);
+  builder.add([makeLane(31, -1), makeLane(33, 1)], 0);
+  const peaks = openPackedWaveformPeaks(builder.finish(), identity);
+
+  // The actual second bucket starts with sample 32 at 4ms, after its nominal 3.90625ms edge.
+  expect(peaks.extrema({ startUs: 3875, endUs: 4000 })).toEqual({ min: -1, max: 0 });
+  expect(peaks.extrema({ startUs: 4000, endUs: 4250 })).toEqual({ min: 0, max: 1 });
+  expect(peaks.extrema({ startUs: 4001, endUs: 4100 })).toBeUndefined();
+  expect(peaks.extrema({ startUs: 4250, endUs: identity.durationUs })).toBeUndefined();
+  expect(peaks.extrema({ startUs: 0, endUs: 4250 })).toEqual({ min: -1, max: 1 });
+  expect(peaks.extrema({ startUs: 3875, endUs: 4250 }, { startUs: 3875, endUs: 4250 })).toEqual({
+    min: 0,
+    max: 1,
+  });
+  expect(
+    peaks.extrema({ startUs: 4125, endUs: 4250 }, { startUs: 4125, endUs: 4250 }),
+  ).toBeUndefined();
 });

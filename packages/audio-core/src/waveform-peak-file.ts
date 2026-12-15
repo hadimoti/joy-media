@@ -357,8 +357,14 @@ export function derivePackedWaveformCardPreview(
   expected: WaveformPeakIdentity,
   bins = WAVEFORM_CARD_PREVIEW_BINS,
 ): readonly (readonly (WaveformBucket | undefined)[])[] {
+  return openPackedWaveformPeaks(bytes, expected).cardPreview(bins);
+}
+
+function packedCardPreview(
+  { identity, view, levels }: ReturnType<typeof checkedPackedPeaks>,
+  bins: number,
+): readonly (readonly (WaveformBucket | undefined)[])[] {
   validatePreviewBins(bins);
-  const { identity, view, levels } = checkedPackedPeaks(bytes, expected);
   const level = levels[cardPreviewLevel(levels, bins)]!;
   const size = identity.channels * bins;
   const minimums = new Int16Array(size).fill(32767);
@@ -380,6 +386,91 @@ export function derivePackedWaveformCardPreview(
     }),
   );
 }
+
+interface SourceInterval {
+  readonly startUs: number;
+  readonly endUs: number;
+}
+
+/** Open one checked peak record for both card and timeline projections. */
+export function openPackedWaveformPeaks(bytes: Uint8Array, expected: WaveformPeakIdentity) {
+  const packed = checkedPackedPeaks(bytes, expected);
+  const { identity, view, levels } = packed;
+  const finest = levels[0]!;
+  const rate = BigInt(identity.sampleRate);
+  const frameAt = (timeUs: number) =>
+    Math.min(
+      identity.sampleCount,
+      Number((BigInt(Math.max(0, timeUs)) * rate + 999_999n) / 1_000_000n),
+    );
+  const bucketAt = (frame: number) => Number((BigInt(frame) * BigInt(finest.rate)) / rate);
+  const bucketStart = (bucket: number) =>
+    Math.min(identity.sampleCount, sampleBoundary(bucket, finest.rate, identity.sampleRate));
+
+  return {
+    identity: Object.freeze(identity),
+    byteLength: bytes.byteLength,
+    finestBucketUs: 1_000_000 / finest.rate,
+    cardPreview: (bins = WAVEFORM_CARD_PREVIEW_BINS) => packedCardPreview(packed, bins),
+
+    /** Combine channel extrema over measured samples. A sweep fence excludes bins touching a gap. */
+    extrema(interval: SourceInterval, sweep?: SourceInterval): WaveformBucket | undefined {
+      if (
+        !Number.isSafeInteger(interval.startUs) ||
+        !Number.isSafeInteger(interval.endUs) ||
+        (sweep && (!Number.isSafeInteger(sweep.startUs) || !Number.isSafeInteger(sweep.endUs)))
+      )
+        return undefined;
+      const start = frameAt(interval.startUs);
+      const end = Math.min(identity.sampleCount, frameAt(interval.endUs));
+      if (end <= start) return undefined;
+      let first = bucketAt(start);
+      let after = bucketAt(end - 1) + 1;
+      if (sweep) {
+        const sweepStart = frameAt(sweep.startUs);
+        const sweepEnd = Math.min(identity.sampleCount, frameAt(sweep.endUs));
+        if (sweepEnd <= sweepStart) return undefined;
+        const firstSweepBucket = bucketAt(sweepStart);
+        const lastSweepBucket = bucketAt(sweepEnd - 1);
+        first = Math.max(
+          first,
+          firstSweepBucket + Number(bucketStart(firstSweepBucket) < sweepStart),
+        );
+        after = Math.min(
+          after,
+          lastSweepBucket + Number(bucketStart(lastSweepBucket + 1) <= sweepEnd),
+        );
+      }
+      let min = Infinity;
+      let max = -Infinity;
+      for (let bucket = first; bucket < after;) {
+        // Read coarser bins only when they cover exactly the selected finest buckets.
+        let level = finest;
+        let stride = 1;
+        for (let i = levels.length - 1; i > 0; i--) {
+          const candidate = levels[i]!;
+          const bins = finest.rate / candidate.rate;
+          if (bucket % bins === 0 && Math.min(finest.count, bucket + bins) <= after) {
+            level = candidate;
+            stride = bins;
+            break;
+          }
+        }
+        if (bucketStart(bucket) < bucketStart(bucket + stride)) {
+          for (let channel = 0; channel < identity.channels; channel++) {
+            const offset = peakOffset(level, channel, bucket / stride);
+            min = Math.min(min, view.getInt16(offset, true));
+            max = Math.max(max, view.getInt16(offset + 2, true));
+          }
+        }
+        bucket += stride;
+      }
+      return min > max ? undefined : decodePair(min, max);
+    },
+  };
+}
+
+export type PackedWaveformPeaks = ReturnType<typeof openPackedWaveformPeaks>;
 
 function decodePair(min: number, max: number): WaveformBucket {
   return { min: min / (min < 0 ? 32768 : 32767), max: max / (max < 0 ? 32768 : 32767) };

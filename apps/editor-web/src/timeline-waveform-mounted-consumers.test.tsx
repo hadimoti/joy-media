@@ -5,7 +5,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { extractWavWaveformPeaks } from '@joy-media/audio-core';
-import { LibraryWaveform } from './LibraryWaveform.js';
+import { ProjectWaveform } from './LibraryWaveform.js';
 import { TimelineElementMedia } from './TimelineElementVisual.js';
 import { clearTimelineMediaCaches, TimelineMediaCacheScope } from './timeline-media-cache.js';
 
@@ -89,7 +89,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('mounts packed card and timeline for one real stereo source and retires it on replacement', async () => {
+it('shares checked peaks across saved project card and timeline and retires them on replacement', async () => {
   const loud = wav(true),
     silent = wav(false);
   const [loudPacked, silentPacked] = await Promise.all([packed(loud), packed(silent)]);
@@ -97,8 +97,8 @@ it('mounts packed card and timeline for one real stereo source and retires it on
     ['w1', loudPacked],
     ['w2', silentPacked],
   ]);
-  desktop.request.mockImplementation(async ({ libraryWitness }: { libraryWitness: string }) => {
-    const result = sourceMap.get(libraryWitness)!;
+  desktop.request.mockImplementation(async ({ revision }: { revision: string }) => {
+    const result = sourceMap.get(revision)!;
     return { kind: 'ready', ...result };
   });
   vi.stubGlobal('Blob', NodeBlob);
@@ -155,25 +155,49 @@ it('mounts packed card and timeline for one real stereo source and retires it on
   const root = createRoot(host);
   const scope = new TimelineMediaCacheScope();
   let current = loud;
-  const load = async () => current.blob;
-  const render = (source: ReturnType<typeof wav>, witness: string) =>
+  const load = vi.fn(async () => current.blob);
+  const render = (
+    source: ReturnType<typeof wav>,
+    revision: string,
+    widthPx = 160,
+    durationUs = 2_000_125,
+  ) => {
+    const witness = {
+      source: {
+        kind: 'project',
+        projectId: 'project',
+        projectAssetId: 'project-audio',
+        revision,
+      } as const,
+      expectedHash: source.sha256,
+      expectedBytes: source.blob.size,
+    };
     root.render(
       <>
-        <LibraryWaveform
-          libraryWitness={witness}
-          assetId={'joylib-' + source.sha256}
+        <ProjectWaveform
+          projectId={witness.source.projectId}
+          projectAssetId={witness.source.projectAssetId}
+          revision={revision}
+          expectedHash={witness.expectedHash}
+          expectedBytes={witness.expectedBytes}
+          cacheScope={scope}
+          readOriginal={load}
           playing={false}
         />
         <TimelineElementMedia
           kind="audio"
-          widthPx={160}
+          widthPx={widthPx}
           pixelsPerSecond={80}
-          media={{ assetId: 'project-audio', sourceInUs: 0, durationUs: 2_000_125 }}
+          media={{ assetId: 'project-audio', sourceInUs: 0, durationUs }}
           cacheScope={scope}
+          projectWaveform={witness}
           loadAssetBlob={load}
         />
       </>,
     );
+  };
+  const origin = () =>
+    host.querySelector<HTMLElement>('.timeline-clip-waveform')?.dataset.waveformOrigin;
   const heights = () =>
     [...host.querySelectorAll<HTMLElement>('.timeline-clip-wave-bar')].map((e) =>
       parseFloat(e.style.height),
@@ -186,14 +210,33 @@ it('mounts packed card and timeline for one real stereo source and retires it on
     await vi.waitFor(() => {
       expect(host.querySelector('canvas')?.dataset.waveformState).toBe('ready');
       expect(heights()).toHaveLength(107);
+      expect(origin()).toBe('packed');
+      expect(desktop.request).toHaveBeenCalledOnce();
+      expect(load).not.toHaveBeenCalled();
     });
     expect(draws).toHaveLength(80);
     // PCM impulse at 0.5s, 75% magnitude; a separate 50% impulse is at the final sample.
     expect(draws.some((d) => d.x >= 36 && d.x <= 42 && Math.abs(d.h - 30) < 0.01)).toBe(true);
     expect(draws.some((d) => d.x >= 156 && Math.abs(d.h - 20) < 0.01)).toBe(true);
-    expect(heights().some((h, i) => i >= 25 && i <= 27 && h === 75)).toBe(true);
-    expect(heights().at(-1)).toBe(50);
+    expect(heights().some((h, i) => i >= 25 && i <= 27 && Math.abs(h - 75) < 0.004)).toBe(true);
+    expect(Math.abs(heights().at(-1)! - 50)).toBeLessThan(0.004);
     expect(heights().filter((h) => h > 0).length).toBeLessThan(5);
+    // Zoom projects a fresh bar count from the same checked record.
+    await act(async () => render(loud, 'w1', 240));
+    expect(heights()).toHaveLength(160);
+    expect(origin()).toBe('packed');
+    expect(desktop.request).toHaveBeenCalledOnce();
+    await act(async () => {
+      render(loud, 'w1', 767, 1_000_000);
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    });
+    expect(origin()).toBe('fine');
+    expect(heights()).toHaveLength(511);
+    expect(heights().filter((h) => h > 0)).toEqual([75]);
+    expect(desktop.request).toHaveBeenCalledOnce();
+    expect(load).toHaveBeenCalledOnce();
     current = silent;
     await act(async () => {
       scope.invalidateAsset('project-audio');
@@ -204,11 +247,21 @@ it('mounts packed card and timeline for one real stereo source and retires it on
     });
     await vi.waitFor(() => {
       expect(host.querySelector('canvas')?.dataset.waveformState).toBe('silent');
-      expect(heights().every((h) => h === 0)).toBe(true);
+      expect(heights()).toEqual(Array(107).fill(0));
+      expect(origin()).toBe('packed');
     });
     expect(draws).toHaveLength(80);
     expect(draws.every((d) => d.h === 1)).toBe(true);
     expect(desktop.request).toHaveBeenCalledTimes(2);
+    expect(load).toHaveBeenCalledOnce();
+
+    // Same native witness with a replacement generation must reacquire, then refuse wrong data.
+    desktop.request.mockResolvedValueOnce({ kind: 'ready', ...loudPacked });
+    await act(async () => scope.invalidateAsset('project-audio'));
+    expect(desktop.request).toHaveBeenCalledTimes(3);
+    expect(host.querySelector('canvas')?.dataset.waveformState).toBe('stale');
+    expect(origin()).toBeUndefined();
+    expect(load).toHaveBeenCalledOnce();
   } finally {
     await act(async () => root.unmount());
     host.remove();

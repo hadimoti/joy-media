@@ -1,3 +1,4 @@
+import type { ProjectWaveformWitness } from './witnessed-waveform.js';
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { timeToPixel, type TimelineViewport } from '@joy-media/timeline-engine';
 import { TimelineElementMedia } from './TimelineElementVisual.js';
@@ -110,11 +111,14 @@ export function TimelineLinkedAudioStrips({
   loadAssetBlob,
   visibleRangeUs,
   cacheScope,
+  getProjectWaveformWitness,
 }: {
   readonly inputs: LinkedAudioLaneInputs;
   readonly viewport: TimelineViewport;
   readonly loadAssetBlob?: ((assetId: string) => Promise<Blob | undefined>) | undefined;
   readonly cacheScope?: TimelineMediaCacheScope;
+  readonly getProjectWaveformWitness?:
+    ((assetId: string) => ProjectWaveformWitness | undefined) | undefined;
   /** The time span on screen. Only clips in (or near) it are probed; undefined probes every clip. */
   readonly visibleRangeUs?: { readonly startUs: number; readonly endUs: number } | undefined;
 }) {
@@ -183,6 +187,7 @@ export function TimelineLinkedAudioStrips({
               widthPx={widthPx}
               pixelsPerSecond={viewport.pixelsPerSecond}
               media={linkedStripMedia(clip, strip)}
+              projectWaveform={getProjectWaveformWitness?.(clip.assetId)}
               {...(loadAssetBlob === undefined ? {} : { loadAssetBlob })}
             />
           </span>

@@ -38,6 +38,7 @@ import { TimelineElementGlyph, TimelineElementMedia } from './TimelineElementVis
 import type { TimelineElementKind } from './timeline-element-kind.js';
 import type { TransitionV1 } from '@joy-media/project-schema';
 import { TimelineTransitionJunction } from './TimelineTransitionJunction.js';
+import type { ProjectWaveformWitness } from './witnessed-waveform.js';
 import { EditorPanelContext } from './editor-panel-context.js';
 import type { TimelineElementMediaSource } from './timeline-media.js';
 import type { TimelineMediaCacheScope } from './timeline-media-cache.js';
@@ -257,6 +258,7 @@ function InspectClip({
   onSelect,
   onSeek,
   loadAssetBlob,
+  projectWaveform,
   cacheScope,
 }: {
   readonly item: TimelineCanvasItem;
@@ -265,6 +267,7 @@ function InspectClip({
   readonly onSelect: () => void;
   readonly onSeek: (timeUs: number) => void;
   readonly loadAssetBlob?: (assetId: string) => Promise<Blob | undefined>;
+  readonly projectWaveform?: ProjectWaveformWitness | undefined;
   readonly cacheScope?: TimelineMediaCacheScope;
 }) {
   const durationUs = Math.max(1, item.endUs - item.startUs);
@@ -305,6 +308,7 @@ function InspectClip({
         pixelsPerSecond={viewport.pixelsPerSecond}
         {...(item.media === undefined ? {} : { media: item.media })}
         {...(loadAssetBlob === undefined ? {} : { loadAssetBlob })}
+        projectWaveform={projectWaveform}
       />
       {showChrome && (
         <span className="timeline-clip-chrome">
@@ -627,6 +631,9 @@ export function TimelineCanvas({
                         if (item.clipId !== undefined) onSelectClips([item.clipId]);
                       }}
                       onSeek={onSeek}
+                      projectWaveform={
+                        item.media && panelContext?.getProjectWaveformWitness?.(item.media.assetId)
+                      }
                       {...(panelContext?.session?.timelineMediaCacheScope === undefined
                         ? {}
                         : { cacheScope: panelContext.session.timelineMediaCacheScope })}

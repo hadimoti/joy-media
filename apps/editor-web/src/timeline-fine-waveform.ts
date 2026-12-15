@@ -1,4 +1,4 @@
-import type { WaveformBucket } from '@joy-media/audio-core';
+import type { WaveformBucket, WaveformPeakIdentity } from '@joy-media/audio-core';
 import type { VideoClip } from '@joy-media/project-schema';
 import { openStrictExportAudioWindowSession } from './export-audio-window.js';
 import { predictClipWaveformPixels } from './timeline-waveform-pixels.js';
@@ -13,6 +13,7 @@ export async function decodeTimelineFineWaveform(
   interval: { readonly startUs: number; readonly endUs: number },
   count: number,
   signal: AbortSignal,
+  verifiedClock?: Pick<WaveformPeakIdentity, 'sampleRate' | 'sampleCount'>,
 ): Promise<readonly (WaveformBucket | undefined)[] | undefined> {
   signal.throwIfAborted();
   const span = interval.endUs - interval.startUs;
@@ -56,12 +57,16 @@ export async function decodeTimelineFineWaveform(
   });
   if (source.status !== 'ready') return undefined;
   try {
+    if (verifiedClock && source.sampleRate !== verifiedClock.sampleRate) return undefined;
+    const verifiedSource = verifiedClock
+      ? { ...source, sampleCount: verifiedClock.sampleCount }
+      : source;
     const bars: (WaveformBucket | undefined)[] = [];
     for (const { start, end } of chunks) {
       signal.throwIfAborted();
       const result = await predictClipWaveformPixels({
         clip,
-        source,
+        source: verifiedSource,
         signal,
         window: {
           startUs: clip.startUs + interval.startUs,

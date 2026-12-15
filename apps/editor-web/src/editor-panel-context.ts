@@ -1,3 +1,4 @@
+import type { ProjectWaveformWitness } from './witnessed-waveform.js';
 import type { JoyAgentRunController } from './joy-agent/run-controller.js';
 import { createContext, type RefCallback } from 'react';
 import type { CreativeBriefV1, EditorContext } from '@joy-media/agent-tools';
@@ -103,7 +104,12 @@ export interface EditorPanelContextValue {
   readonly visualProject: JoyProjectV1;
   readonly controlPlaneProject: ControlPlaneProjectBinding;
   readonly controlPlaneReady: boolean;
-  readonly loadProjectAssetBlob: (assetId: string) => Promise<Blob | undefined>;
+  readonly loadProjectAssetBlob: (
+    assetId: string,
+    signal?: AbortSignal,
+  ) => Promise<Blob | undefined>;
+  readonly getProjectWaveformWitness?:
+    ((assetId: string) => ProjectWaveformWitness | undefined) | undefined;
   readonly applyOriginalImageFit?: (clipId: string, objectId: string, mode: 'fit' | 'fill') => void;
   readonly editSpeedCurve?: (
     trackId: string,

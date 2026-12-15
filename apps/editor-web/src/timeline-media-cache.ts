@@ -1,3 +1,4 @@
+import { clearWitnessedWaveforms } from './witnessed-waveform.js';
 import { WaveformPendingScheduler } from './waveform-pending-scheduler.js';
 import { type WaveformBucket, WaveformPeakAccumulator } from '@joy-media/audio-core';
 import { BoundedFrameStore } from './timeline-frame-store.js';
@@ -94,7 +95,7 @@ function bindTaskToAsset(
 export async function loadTimelineAssetBlob(
   scope: TimelineMediaCacheScope,
   assetId: string,
-  loadBlob: (assetId: string) => Promise<Blob | undefined>,
+  loadBlob: (assetId: string, signal?: AbortSignal) => Promise<Blob | undefined>,
   signal?: AbortSignal,
 ): Promise<Blob | undefined> {
   if (signal?.aborted) return undefined;
@@ -118,7 +119,7 @@ export async function loadTimelineAssetBlob(
     task = created;
     pendingBlobs.set(key, task);
     task.promise = Promise.resolve()
-      .then(() => (controller.signal.aborted ? undefined : loadBlob(assetId)))
+      .then(() => (controller.signal.aborted ? undefined : loadBlob(assetId, controller.signal)))
       .catch(() => undefined)
       .then((blob) => {
         if (controller.signal.aborted || epoch !== cacheEpoch || scope.assetKey(assetId) !== key)
@@ -245,9 +246,11 @@ export function getCachedWaveformPeaks(
   assetId: string,
   loadPeaks: (signal: AbortSignal) => Promise<readonly WaveformBucket[] | undefined>,
   signal?: AbortSignal,
+  verifiedRevision?: string,
 ): Promise<readonly WaveformBucket[] | undefined> {
   if (signal?.aborted) return Promise.resolve(undefined);
-  const key = scope.assetKey(assetId);
+  const assetKey = scope.assetKey(assetId);
+  const key = verifiedRevision === undefined ? assetKey : assetKey + '\0' + verifiedRevision;
   const cached = waveforms.get(key);
   if (cached !== undefined) return Promise.resolve(cached);
   let task = pendingWaveforms.get(key);
@@ -269,7 +272,11 @@ export function getCachedWaveformPeaks(
     task.promise = scheduleWaveform(key, controller.signal, loadPeaks)
       .catch(() => undefined)
       .then((peaks) => {
-        if (controller.signal.aborted || epoch !== cacheEpoch || scope.assetKey(assetId) !== key)
+        if (
+          controller.signal.aborted ||
+          epoch !== cacheEpoch ||
+          scope.assetKey(assetId) !== assetKey
+        )
           return undefined;
         if (peaks !== undefined) waveforms.put(key, peaks);
         return peaks;
@@ -296,8 +303,11 @@ function sourcePeakCount(
   durationSeconds: number,
   separateChannels: boolean,
 ): number {
-  const timelineBins = Math.min(MAX_SOURCE_PEAKS, Math.max(512, Math.ceil(durationSeconds * 128)));
-  return Math.min(frames, separateChannels ? 80 : timelineBins);
+  return Math.min(frames, separateChannels ? 80 : timelineSourcePeakCount(durationSeconds));
+}
+
+export function timelineSourcePeakCount(durationSeconds: number): number {
+  return Math.min(MAX_SOURCE_PEAKS, Math.max(512, Math.ceil(durationSeconds * 128)));
 }
 /** FLAC fallback is limited by the verified STREAMINFO sample clock before decodeAudioData. */
 async function decodeBoundedFlacPeaks(
@@ -480,6 +490,7 @@ export function mountTimelineMediaCache(scope: TimelineMediaCacheScope): () => v
 /** Clear all bounded stores; used by deterministic cache tests. */
 export function clearTimelineMediaCaches(): void {
   cacheEpoch += 1;
+  clearWitnessedWaveforms();
   waveformScheduler.dispose();
   waveformScheduler = new WaveformPendingScheduler<readonly WaveformBucket[] | undefined>();
   assetBlobs.clear();

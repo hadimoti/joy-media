@@ -55,6 +55,56 @@ export function sampleTimelineMediaSource(
   );
 }
 
+/** A bounded viewport subset of the existing whole-tile strip, indexed in clip space. */
+export function scheduleVisibleFilmstripTiles(
+  media: FilmstripScheduleOptions,
+  widthPx: number,
+  viewportStartPx: number,
+  viewportEndPx: number,
+  borderPx = CLIP_BORDER_PX,
+): readonly { readonly index: number; readonly sourceTimeUs: number }[] {
+  if (
+    ![
+      widthPx,
+      viewportStartPx,
+      viewportEndPx,
+      borderPx,
+      media.durationUs,
+      media.pixelsPerSecond,
+      media.sourceInUs,
+    ].every(Number.isFinite) ||
+    widthPx <= 0 ||
+    borderPx < 0 ||
+    media.durationUs < 1 ||
+    media.pixelsPerSecond <= 0 ||
+    media.sourceInUs < 0 ||
+    viewportEndPx <= viewportStartPx ||
+    (media.playbackRate !== undefined &&
+      (!Number.isFinite(media.playbackRate) || media.playbackRate < 0))
+  )
+    return [];
+  const room = widthPx - 2 * borderPx - FILMSTRIP_LEAD_PX - FILMSTRIP_TRAIL_PX + FILMSTRIP_GAP_PX;
+  const total = Math.max(0, Math.floor(room / FILMSTRIP_PITCH_PX));
+  if (!Number.isSafeInteger(total)) return [];
+  // Viewport coordinates are relative to the strip's own left edge.
+  const first = Math.max(
+    0,
+    Math.floor((viewportStartPx - FILMSTRIP_TILE_PX) / FILMSTRIP_PITCH_PX) + 1 - 2,
+  );
+  const end = Math.min(total, Math.ceil(viewportEndPx / FILMSTRIP_PITCH_PX) + 2, first + 192);
+  const result: { index: number; sourceTimeUs: number }[] = [];
+  for (let index = first; index < end; index++) {
+    const centerPx =
+      borderPx + FILMSTRIP_LEAD_PX + FILMSTRIP_TILE_PX / 2 + index * FILMSTRIP_PITCH_PX;
+    const localUs = Math.min(
+      media.durationUs - 1,
+      Math.max(0, Math.round((centerPx / media.pixelsPerSecond) * 1_000_000)),
+    );
+    result.push({ index, sourceTimeUs: Math.max(0, sampleTimelineMediaSource(media, localUs)) });
+  }
+  return result;
+}
+
 /** Convert the center of each whole tile to the same integer time used for timeline seeks. */
 export function scheduleFilmstripFrameTimes(
   {
