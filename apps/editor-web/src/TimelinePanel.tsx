@@ -798,15 +798,13 @@ function TimelineClip({
         width: `${layoutWidthPx}px`,
       }}
       onClick={(event) => {
-        if (suppressClickRef.current) {
+        // A cancelled drag can emit a trailing physical click. Semantic activation
+        // has detail 0 and must not disarm that protection.
+        if (suppressClickRef.current && event.detail !== 0) {
           suppressClickRef.current = false;
-          // A cancelled drag can emit a trailing physical click. Semantic activation
-          // has detail 0 and must remain available for keyboard and assistive technology.
-          if (event.detail !== 0) {
-            event.preventDefault();
-            event.stopPropagation();
-            return;
-          }
+          event.preventDefault();
+          event.stopPropagation();
+          return;
         }
         // Selection can remount Dockview between physical clicks. Preserve the
         // browser's second-click intent without treating one click on a member

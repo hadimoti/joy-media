@@ -110,7 +110,7 @@ const TABS: readonly PanelTabSpec[] = [
   { id: 'mask', label: 'Mask', ariaLabel: 'Mask and background removal' },
   { id: 'adjust', label: 'Adjust', ariaLabel: 'Adjustment layer' },
   { id: 'effects', label: 'Effects' },
-  { id: 'audio', label: 'Audio' },
+  { id: 'audio', label: 'Audio', ariaLabel: 'Clip audio' },
   { id: 'speed', label: 'Speed' },
 ];
 

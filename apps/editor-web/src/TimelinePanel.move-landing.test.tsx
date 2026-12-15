@@ -220,6 +220,11 @@ it('allows a semantic click after cancelling a drag', async () => {
   await act(async () => clip.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 0 })));
   expect(select).toHaveBeenCalledWith('a');
   expect(clear).toHaveBeenCalled();
+  select.mockClear();
+  clear.mockClear();
+  await act(async () => clip.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 })));
+  expect(select).not.toHaveBeenCalled();
+  expect(clear).not.toHaveBeenCalled();
 });
 
 it('suppresses a trailing physical click after cancelling a drag', async () => {

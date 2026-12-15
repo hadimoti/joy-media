@@ -290,6 +290,91 @@ export async function decodeTimelineWaveform(
   return (await decodeSourcePeaks(blob, false, signal))?.[0];
 }
 
+const MAX_FLAC_BYTES = 32 * 1024 * 1024;
+function sourcePeakCount(
+  frames: number,
+  durationSeconds: number,
+  separateChannels: boolean,
+): number {
+  const timelineBins = Math.min(MAX_SOURCE_PEAKS, Math.max(512, Math.ceil(durationSeconds * 128)));
+  return Math.min(frames, separateChannels ? 80 : timelineBins);
+}
+/** FLAC fallback is limited by the verified STREAMINFO sample clock before decodeAudioData. */
+async function decodeBoundedFlacPeaks(
+  blob: Blob,
+  separateChannels: boolean,
+  signal?: AbortSignal,
+): Promise<readonly (readonly WaveformBucket[])[] | undefined> {
+  if (signal?.aborted || blob.size < 42 || blob.size > MAX_FLAC_BYTES) return undefined;
+  const header = new Uint8Array(await blob.slice(0, 42).arrayBuffer());
+  if (
+    signal?.aborted ||
+    header.length !== 42 ||
+    header[0] !== 0x66 ||
+    header[1] !== 0x4c ||
+    header[2] !== 0x61 ||
+    header[3] !== 0x43 ||
+    (header[4]! & 0x7f) !== 0 ||
+    header[5] !== 0 ||
+    header[6] !== 0 ||
+    header[7] !== 34
+  )
+    return undefined;
+  const clock = new DataView(header.buffer, header.byteOffset, header.byteLength).getBigUint64(
+    18,
+    false,
+  );
+  const rate = Number(clock >> 44n),
+    channels = Number((clock >> 41n) & 7n) + 1,
+    bits = Number((clock >> 36n) & 31n) + 1,
+    frames = Number(clock & ((1n << 36n) - 1n));
+  if (
+    rate < 8000 ||
+    rate > 192000 ||
+    channels < 1 ||
+    channels > 8 ||
+    bits < 4 ||
+    bits > 32 ||
+    !Number.isSafeInteger(frames) ||
+    frames < 1 ||
+    frames * channels * 4 > MAX_FLAC_BYTES ||
+    typeof OfflineAudioContext === 'undefined'
+  )
+    return undefined;
+  const bytes = await blob.arrayBuffer();
+  if (signal?.aborted || bytes.byteLength !== blob.size) return undefined;
+  const context = new OfflineAudioContext(channels, 1, rate);
+  // Web Audio cannot interrupt this decode. Keep its scheduler slot until it settles.
+  const decoded = await context.decodeAudioData(bytes);
+  if (
+    signal?.aborted ||
+    !decoded ||
+    decoded.sampleRate !== rate ||
+    decoded.numberOfChannels !== channels ||
+    decoded.length !== frames
+  )
+    return undefined;
+  const durationSeconds = frames / rate;
+  const buckets = sourcePeakCount(frames, durationSeconds, separateChannels);
+  const peaks = Array.from(
+    { length: separateChannels ? channels : 1 },
+    () => new WaveformPeakAccumulator(frames, buckets),
+  );
+  for (let channel = 0; channel < channels; channel++) {
+    const samples = decoded.getChannelData(channel);
+    if (
+      samples.length !== frames ||
+      samples.some((value) => !Number.isFinite(value) || value < -1 || value > 1)
+    )
+      return undefined;
+    peaks[separateChannels ? channel : 0]!.add(samples, 0);
+  }
+  if (signal?.aborted) return undefined;
+  const result = peaks.map((peak) => peak.finish());
+  waveformSourceDurationUs.set(result[0]!, Math.round(durationSeconds * 1_000_000));
+  return result;
+}
+
 /** Cards retain independent channel extrema. Timeline bars combine extrema without summing PCM. */
 export async function decodeSourcePeaks(
   blob: Blob,
@@ -297,6 +382,21 @@ export async function decodeSourcePeaks(
   signal?: AbortSignal,
 ): Promise<readonly (readonly WaveformBucket[])[] | undefined> {
   if (signal?.aborted) return undefined;
+  const signature = new Uint8Array(await blob.slice(0, 4).arrayBuffer());
+  if (signal?.aborted) return undefined;
+  if (
+    signature.length === 4 &&
+    signature[0] === 0x66 &&
+    signature[1] === 0x4c &&
+    signature[2] === 0x61 &&
+    signature[3] === 0x43
+  ) {
+    try {
+      return await decodeBoundedFlacPeaks(blob, separateChannels, signal);
+    } catch {
+      return undefined;
+    }
+  }
   const { ALL_FORMATS, AudioBufferSink, BlobSource, Input } = await import('mediabunny');
   const input = new Input({
     formats: ALL_FORMATS,
@@ -331,12 +431,7 @@ export async function decodeSourcePeaks(
       if (channels < 1 || channels > 32 || offset > covered) return undefined;
       const lanes = separateChannels ? channels : 1;
       if (!peaks.length) {
-        // Retain finer timing for trimmed clips while bounding each cached source.
-        const timelineBins = Math.min(
-          MAX_SOURCE_PEAKS,
-          Math.max(512, Math.ceil(durationSeconds * 128)),
-        );
-        const buckets = Math.min(sampleCount, separateChannels ? 80 : timelineBins);
+        const buckets = sourcePeakCount(sampleCount, durationSeconds, separateChannels);
         for (let lane = 0; lane < lanes; lane++)
           peaks.push(new WaveformPeakAccumulator(sampleCount, buckets));
       }
