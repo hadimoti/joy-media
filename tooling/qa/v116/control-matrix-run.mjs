@@ -8,6 +8,7 @@ import { newProject } from '../live/steps.mjs';
 import { domInventory } from './reproductions.mjs';
 import { inventory } from './inventory.mjs';
 import { isSourceAction } from './control-source-evidence.mjs';
+import { sourceInventoryDigest } from './control-dispositions.mjs';
 
 const [origin, catalogPath, outputPath] = process.argv.slice(2);
 if (!origin || !catalogPath || !outputPath) {
@@ -25,6 +26,11 @@ const byCategory = (category) => rows.filter((entry) => entry.category === categ
 const map = new Map(rows.map((entry) => [entry.id, entry]));
 const sourceInventory = inventory();
 assert.equal(catalog.editorSource, sourceInventory.sha, 'Catalog must match the browser source');
+assert.equal(
+  catalog.sourceInventorySha256,
+  sourceInventoryDigest(sourceInventory),
+  'Catalog must match the exact browser source inventory',
+);
 const staticRows = new Map(
   sourceInventory.rows.filter(({ kind }) => kind === 'jsx').map((row) => [row.id, row]),
 );
@@ -107,6 +113,10 @@ try {
     });
   const settings = () => page.getByRole('dialog', { name: 'Joy Code Settings', exact: true });
   const shortcuts = () => page.getByRole('dialog', { name: 'Keyboard shortcuts', exact: true });
+  const formatTrigger = page.getByRole('button', { name: /^Format: /u });
+  const format = page.getByRole('dialog', { name: 'Format', exact: true });
+  const closeFormat = () =>
+    format.getByRole('button', { name: 'Close format options', exact: true }).click();
   const menuGroupLabel = (group) =>
     group === 'agent' ? 'Joy Code' : map.get(`menu-group/${group}`).label;
   const toolTab = (hub, id) =>
@@ -121,6 +131,7 @@ try {
   };
   const reset = async () => {
     if (await menu.isVisible()) await page.keyboard.press('Escape');
+    if (await format.isVisible()) await closeFormat();
     if (await settings().isVisible())
       await settings().getByRole('button', { name: 'Close settings', exact: true }).click();
     if (await shortcuts().isVisible())
@@ -131,7 +142,15 @@ try {
     const id = `${action}@${state}/${input}/${variant}`;
     const started = performance.now();
     const registration = map.get(action);
-    const planned = { id, action, state, input, variant, expected, sourceRefs: [] };
+    const planned = {
+      id,
+      action,
+      state,
+      input,
+      variant,
+      expected,
+      sourceRefs: registration.sourceRef ? [registration.sourceRef] : [],
+    };
     run.expected.push(planned);
     await page.evaluate(() => {
       window.__joyControlTrace.length = 0;
@@ -149,13 +168,17 @@ try {
           : 'supporting-event';
         return [{ ...entry, match }];
       });
-      planned.sourceRefs = [
+      const witnessed = [
         ...new Set(
           witnesses.filter(({ match }) => match === 'semantic-action').map(({ source }) => source),
         ),
       ];
       if (registration.category === 'monitor-control')
-        assert(planned.sourceRefs.includes(registration.sourceRef), 'Missing trusted Monitor handler witness');
+        assert(
+          witnessed.includes(registration.sourceRef),
+          `Missing trusted Monitor handler witness for ${action}: ${registration.sourceRef}`,
+        );
+      planned.sourceRefs = witnessed;
       run.observations.push({
         id,
         status: 'passed',
@@ -199,7 +222,7 @@ try {
 
   const monitor = page.locator('.monitor-panel');
   const stage = monitor.locator('[data-monitor-stage]');
-  const scale = monitor.getByRole('button', { name: /^Preview scale \(/u });
+  const scale = page.getByRole('button', { name: /^Preview scale \(/u });
   const drawer = monitor.locator('#monitor-zoom-drawer');
   const openScale = async () => {
     if (!(await drawer.isVisible())) await scale.click();
@@ -249,15 +272,20 @@ try {
     return { entered, exited: !(await fullscreen()) };
   });
   await monitorCheck('proxy', 'pointer', { enabled: true, restored: true }, async () => {
-    const proxy = monitor.getByRole('checkbox', { name: 'Use proxy playback', exact: true });
+    await formatTrigger.click();
+    await expect(format).toBeVisible();
+    const proxy = format.getByRole('checkbox', { name: 'Use proxy playback', exact: true });
     await expect(proxy).not.toBeChecked();
     await proxy.click();
     const enabled = await proxy.isChecked();
     await proxy.click();
-    return { enabled, restored: !(await proxy.isChecked()) };
+    const restored = !(await proxy.isChecked());
+    await closeFormat();
+    await expect(format).toBeHidden();
+    return { enabled, restored };
   });
   await monitorCheck('quality', 'keyboard', { selected: 'quarter', restored: 'auto' }, async () => {
-    const quality = monitor.getByRole('combobox', { name: 'Preview quality', exact: true });
+    const quality = page.getByRole('combobox', { name: 'Preview quality', exact: true });
     await quality.press('End');
     await expect(quality).toHaveValue('quarter');
     const selected = await quality.inputValue();
@@ -265,12 +293,11 @@ try {
     return { selected, restored: await quality.inputValue() };
   });
   await monitorCheck('format', 'pointer', { opened: true, closed: true }, async () => {
-    await monitor.getByRole('button', { name: /^Canvas format:/u }).click();
-    const format = page.locator('#canvas-format-popover');
+    await formatTrigger.click();
     await expect(format).toBeVisible();
     await remember('monitor-format-popover');
     const opened = await format.isVisible();
-    await format.getByRole('button', { name: 'Close format options', exact: true }).click();
+    await closeFormat();
     return { opened, closed: !(await format.isVisible()) };
   });
 

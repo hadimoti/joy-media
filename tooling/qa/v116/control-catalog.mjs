@@ -1,20 +1,16 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chromium } from '@playwright/test';
 import { fileHash } from './fixtures.mjs';
-import { inspectSource, inventory } from './inventory.mjs';
+import { inventory } from './inventory.mjs';
 import { sourceInventoryDigest } from './control-dispositions.mjs';
-import { readFileSync } from 'node:fs';
 
-const root = resolve(import.meta.dirname, '../../..');
-
-function projectControls() {
+function projectControls(sourceRows) {
   const file = 'apps/editor-web/src/ProjectLibrary.tsx';
-  return inspectSource(file, readFileSync(join(root, file), 'utf8')).flatMap((row) => {
-    if (row.kind !== 'jsx' || row.tag !== 'button') return [];
+  return sourceRows.flatMap((row) => {
+    if (row.path !== file || row.kind !== 'jsx' || row.tag !== 'button') return [];
     if (row.props.className?.includes('project-library-actions-trigger')) {
       const [name] = row.names['aria-label'];
       assert.equal(name.kind, 'template');
@@ -33,9 +29,7 @@ function projectControls() {
   });
 }
 
-function monitorControls() {
-  const file = 'apps/editor-web/src/monitor/MonitorTransport.tsx';
-  const sources = inspectSource(file, readFileSync(join(root, file), 'utf8'));
+export function monitorControls(sourceRows) {
   return [
     ['scale', 'Preview scale ({value})', 'onClick'],
     ['close-scale', 'Close scale options', 'onClick'],
@@ -43,19 +37,25 @@ function monitorControls() {
     ['zoom-preset', 'Zoom {value}', 'onClick'],
     ['zoom-percent', 'Zoom percent', 'onKeyDown'],
     ['fullscreen', 'Fullscreen preview', 'onClick'],
-    ['proxy', 'Use proxy playback', 'onChange'],
+    ['proxy', 'Use proxy playback', 'onChange', 'CanvasFormatMenu.tsx'],
     ['quality', 'Preview quality', 'onChange'],
-    ['format', 'Canvas format: {value}', 'onClick'],
-  ].map(([target, label, handler]) => {
-    const matches = sources.filter(
+    ['format', 'Format: {value}{value}', 'onClick', 'App.tsx'],
+  ].map(([target, label, handler, file = 'monitor/MonitorTransport.tsx']) => {
+    const path = `apps/editor-web/src/${file}`;
+    const matches = sourceRows.filter(
       (row) =>
+        row.path === path &&
         row.kind === 'jsx' &&
         row.handlers.includes(handler) &&
         row.names['aria-label']?.some(
           (name) => (name.kind === 'exact' ? name.text : name.parts?.join('{value}')) === label,
         ),
     );
-    assert.equal(matches.length, 1, `Monitor action source: ${label}`);
+    assert.equal(
+      matches.length,
+      1,
+      `Monitor action source: ${target} (${label}, ${handler}) in ${path}: found ${matches.length}`,
+    );
     return item('monitor-control', target, label, { sourceRef: matches[0].id, handler });
   });
 }
@@ -67,6 +67,8 @@ function item(category, target, label, details = {}) {
 export async function collectCatalog({ origin, stage }) {
   const sourceInventory = inventory();
   const sourceInventorySha256 = sourceInventoryDigest(sourceInventory);
+  const projectActions = projectControls(sourceInventory.rows);
+  const monitorActions = monitorControls(sourceInventory.rows);
   const activationDeclaration = sourceInventory.rows.find(
     (row) =>
       row.path === 'apps/editor-web/src/feature-architecture.ts' &&
@@ -156,8 +158,8 @@ export async function collectCatalog({ origin, stage }) {
   ]);
   assert(editor.features.every((feature) => feature.route));
   const rows = [
-    ...projectControls(),
-    ...monitorControls(),
+    ...projectActions,
+    ...monitorActions,
     ...editor.menu.flatMap(({ id, label, items }) => [
       item('menu-group', id, label),
       ...items.map((entry) =>
@@ -278,10 +280,7 @@ export async function collectCatalog({ origin, stage }) {
     'Source changed while collecting the catalog',
   );
   return {
-    editorSource: execFileSync('git', ['rev-parse', 'HEAD'], {
-      cwd: root,
-      encoding: 'utf8',
-    }).trim(),
+    editorSource: sourceInventory.sha,
     sourceInventorySha256,
     stage: { ipc: fileHash(ipcPath), entry: fileHash(join(stage, 'renderer/index.html')) },
     declarations,
