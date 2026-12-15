@@ -9,6 +9,7 @@ import {
 } from '@joy-media/audio-core';
 import { requestDesktopWaveformPeaks } from './desktop-client.js';
 import { WaveformPendingScheduler } from './waveform-pending-scheduler.js';
+import { WaveformPreviewCache } from './waveform-preview-cache.js';
 
 type Preview = ReturnType<typeof derivePackedWaveformCardPreview>;
 type Failure =
@@ -17,11 +18,14 @@ type Outcome = { kind: 'ready' | 'silent'; preview: Preview } | { kind: Failure 
 const scheduler = new WaveformPendingScheduler<Outcome>(2, 256);
 
 // Symbol owners distinguish independent library lifetimes even when their logical
-// source keys coincide. Weak keys do not retain closed panels. Older engines (or
-// registered symbols) fall back to per-view isolation.
+// source keys coincide. Weak keys do not retain closed panels. Registered
+// symbols have stable global keys and need no retained owner map. Older engines
+// fall back to per-view isolation for non-registered symbols.
 const ownerIds = new WeakMap<object, number>();
 let nextOwnerId = 0;
-function waveformOwnerId(owner: symbol, fallback: number): number {
+function waveformOwnerId(owner: symbol, fallback: number): string {
+  const registered = Symbol.keyFor(owner);
+  if (registered !== undefined) return JSON.stringify(['registered', registered]);
   try {
     const key = owner as unknown as object;
     let id = ownerIds.get(key);
@@ -29,9 +33,9 @@ function waveformOwnerId(owner: symbol, fallback: number): number {
       id = ++nextOwnerId;
       ownerIds.set(key, id);
     }
-    return id;
+    return JSON.stringify(['local', id]);
   } catch {
-    return fallback;
+    return JSON.stringify(['view', fallback]);
   }
 }
 
@@ -57,36 +61,17 @@ const labels: Record<'pending' | 'ready' | 'silent' | Failure, string> = {
   unavailable: 'Audio waveform unavailable',
   busy: 'Audio waveform busy',
 };
-const cache = new Map<string, { value: Preview; bytes: number }>();
+const cache = new WaveformPreviewCache(512 * 1024);
 const owners = new Map<string, number>();
-const MAX_PREVIEW_BYTES = 512 * 1024;
-let used = 0;
 function keep(key: string, value: Preview): void {
-  const count = owners.get(key) ?? 0;
-  if (!count) return;
-  const bytes = value.reduce((n, channel) => n + channel.length * 24, 0);
-  if (bytes > MAX_PREVIEW_BYTES) return;
-  const old = cache.get(key);
-  if (old) used -= old.bytes;
-  cache.delete(key);
-  while (used + bytes > MAX_PREVIEW_BYTES && cache.size) {
-    const first = cache.keys().next().value as string;
-    used -= cache.get(first)!.bytes;
-    cache.delete(first);
-  }
-  cache.set(key, { value, bytes });
-  used += bytes;
+  if (owners.has(key)) cache.put(key, value);
 }
 function releaseOwner(key: string) {
   const count = (owners.get(key) ?? 1) - 1;
   if (count > 0) owners.set(key, count);
   else {
     owners.delete(key);
-    const old = cache.get(key);
-    if (old) {
-      used -= old.bytes;
-      cache.delete(key);
-    }
+    cache.delete(key);
   }
 }
 /** Caller must rotate libraryWitness when its source generation changes. */
@@ -186,8 +171,8 @@ function WitnessedWaveform({
       const epoch = visibilityEpoch;
       const cached = cache.get(key);
       if (cached) {
-        const kind = previewKind(cached.value);
-        setState({ key, kind, preview: cached.value });
+        const kind = previewKind(cached);
+        setState({ key, kind, preview: cached });
         return;
       }
       try {

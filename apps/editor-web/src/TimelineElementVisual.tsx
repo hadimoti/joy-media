@@ -8,6 +8,9 @@ import {
   type RefObject,
 } from 'react';
 import type { WaveformBucket } from '@joy-media/audio-core';
+import type { VideoClip } from '@joy-media/project-schema';
+import { decodeTimelineFineWaveform } from './timeline-fine-waveform.js';
+import { WaveformPendingScheduler } from './waveform-pending-scheduler.js';
 import {
   AudioIcon,
   AutoCaptionIcon,
@@ -37,6 +40,10 @@ import {
   type TimelineElementMediaSource,
 } from './timeline-media.js';
 import { aggregateTimelineWaveform, MAX_TIMELINE_WAVEFORM_BARS } from './timeline-waveform.js';
+
+const fineWaveformScheduler = new WaveformPendingScheduler<
+  readonly (WaveformBucket | undefined)[] | undefined
+>(2, 256);
 
 function waveformBarCount(widthPx: number): number {
   return Math.max(8, Math.min(MAX_TIMELINE_WAVEFORM_BARS, Math.round(widthPx / 1.5)));
@@ -109,12 +116,20 @@ function Waveform({
   media,
   frozen,
   hostRef,
+  isInView,
+  cacheScope,
+  assetKey,
+  loadAssetBlob,
 }: {
   readonly widthPx: number;
   readonly peaks: readonly WaveformBucket[] | undefined;
   readonly media: TimelineElementMediaSource | undefined;
   readonly frozen: boolean;
   readonly hostRef: RefObject<HTMLSpanElement | null>;
+  readonly isInView: boolean;
+  readonly cacheScope: TimelineMediaCacheScope;
+  readonly assetKey: string;
+  readonly loadAssetBlob?: ((assetId: string) => Promise<Blob | undefined>) | undefined;
 }) {
   const [visible, setVisible] = useState({ startPx: 0, endPx: widthPx });
   useEffect(() => {
@@ -187,12 +202,96 @@ function Waveform({
     );
     return { startUs, endUs };
   }, [media, widthPx, startPx, endPx]);
+  const clip = useMemo<VideoClip | undefined>(() => {
+    if (
+      !media ||
+      media.timeRemap !== undefined ||
+      media.mappingClip?.timeRemap !== undefined ||
+      (media.mappingClip !== undefined && media.mappingClip.assetId !== media.assetId)
+    )
+      return undefined;
+    return (
+      media.mappingClip ?? {
+        id: media.assetId,
+        kind: 'video',
+        assetId: media.assetId,
+        startUs: 0,
+        durationUs: media.durationUs,
+        sourceInUs: media.sourceInUs,
+        ...(media.playbackRate === undefined ? {} : { playbackRate: media.playbackRate }),
+        ...(media.reversed === undefined ? {} : { reversed: media.reversed }),
+      }
+    );
+  }, [media]);
+  const fineKey = useMemo(() => {
+    if (
+      !clip ||
+      !interval ||
+      !peaks ||
+      !isInView ||
+      !loadAssetBlob ||
+      frozen ||
+      clip.speedCurve ||
+      interval.endUs - interval.startUs > 30_000_000 ||
+      (interval.endUs - interval.startUs) * (clip.playbackRate ?? 1) > 30_000_000
+    )
+      return undefined;
+    const duration = getWaveformSourceDurationUs(peaks);
+    if (
+      !duration ||
+      duration / peaks.length <=
+        ((interval.endUs - interval.startUs) * (clip.playbackRate ?? 1)) / count
+    )
+      return undefined;
+    return JSON.stringify([assetKey, clip, interval, count]);
+  }, [assetKey, clip, interval, count, peaks, isInView, loadAssetBlob, frozen]);
+  const [fine, setFine] = useState<{
+    key: string;
+    bars: readonly (WaveformBucket | undefined)[];
+  }>();
+  useEffect(() => {
+    if (!fineKey || !clip || !interval || !loadAssetBlob) return;
+    let current = true;
+    let release: (() => void) | undefined;
+    const sourceSignal = cacheScope.assetSignal(clip.assetId);
+    const cancel = () => {
+      current = false;
+      release?.();
+    };
+    sourceSignal.addEventListener('abort', cancel, { once: true });
+    try {
+      release = fineWaveformScheduler.acquire(
+        fineKey,
+        assetKey,
+        true,
+        async (signal) => {
+          const blob = await loadTimelineAssetBlob(cacheScope, clip.assetId, loadAssetBlob, signal);
+          if (!blob || signal.aborted || cacheScope.assetKey(clip.assetId) !== assetKey)
+            return undefined;
+          return decodeTimelineFineWaveform(blob, clip, interval, count, signal);
+        },
+        (result) => {
+          if (current && result && cacheScope.assetKey(clip.assetId) === assetKey)
+            setFine({ key: fineKey, bars: result });
+        },
+        () => {},
+      );
+    } catch {
+      /* Queue saturation leaves the coarse waveform visible. */
+    }
+    if (sourceSignal.aborted) cancel();
+    return () => {
+      sourceSignal.removeEventListener('abort', cancel);
+      cancel();
+    };
+  }, [fineKey, clip, interval, count, cacheScope, assetKey, loadAssetBlob]);
   const bars = useMemo(() => {
+    if (fineKey && fine?.key === fineKey) return fine.bars;
     if (frozen) return Array<WaveformBucket>(count).fill({ min: 0, max: 0 });
     if (peaks === undefined || peaks.length === 0) return undefined;
     const sourceDurationUs = getWaveformSourceDurationUs(peaks);
     return aggregateTimelineWaveform(peaks, sourceDurationUs, media, count, interval);
-  }, [count, frozen, media, peaks, interval]);
+  }, [count, frozen, media, peaks, interval, fineKey, fine]);
 
   if (bars === undefined) {
     return (
@@ -400,6 +499,10 @@ export const TimelineElementMedia = memo(function TimelineElementMedia({
             : undefined
         }
         hostRef={mediaRef}
+        isInView={isInView}
+        cacheScope={mediaCacheScope}
+        assetKey={assetKey}
+        loadAssetBlob={loadAssetBlob}
       />
     );
   }

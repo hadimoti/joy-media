@@ -316,3 +316,43 @@ describe('output waveform pixels', () => {
     expect(delayedRead).toHaveBeenCalledOnce();
   });
 });
+
+it('pixel slices preserve the original rational grid across non-divisible boundaries', async () => {
+  const channels = [
+    Float32Array.from({ length: 8_100 }, (_, i) => ((i % 41) - 20) / 32),
+    Float32Array.from({ length: 8_100 }, (_, i) => -((i % 41) - 20) / 32),
+  ];
+  const signal = new AbortController().signal;
+  const window = {
+    startUs: ordinary.startUs + 97,
+    endUs: ordinary.startUs + 987_654,
+    sampleRate,
+    pixels: 17,
+  };
+  const full = await predictClipWaveformPixels({
+    clip: ordinary,
+    source: prepareSource(channels),
+    signal,
+    window,
+  });
+  const slices = await Promise.all(
+    [
+      [0, 5],
+      [5, 11],
+      [11, 17],
+    ].map(([first, end]) =>
+      predictClipWaveformPixels({
+        clip: ordinary,
+        source: prepareSource(channels),
+        signal,
+        window,
+        pixelSlice: { first: first!, end: end! },
+      }),
+    ),
+  );
+  expect(full.kind).toBe('ready');
+  expect(slices.every((part) => part.kind === 'ready')).toBe(true);
+  if (full.kind !== 'ready' || slices.some((part) => part.kind !== 'ready'))
+    throw Error('missing PCM');
+  expect(slices.flatMap((part) => (part.kind === 'ready' ? part.pixels : []))).toEqual(full.pixels);
+});

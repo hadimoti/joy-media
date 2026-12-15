@@ -56,33 +56,40 @@ type WaveformAudioSource = StrictExportAudioWindowSession & {
 
 type PixelGrid = { readonly edges: number[]; readonly pixels: (WaveformPixel | undefined)[] };
 
-function pixelGrid(window: WaveformPixelWindow): PixelGrid | 'budget' | 'invalid-request' {
+function pixelGrid(
+  window: WaveformPixelWindow,
+  slice?: { readonly first: number; readonly end: number },
+): PixelGrid | 'budget' | 'invalid-request' {
   const { startUs, endUs, pixels, sampleRate } = window;
   if (!Number.isSafeInteger(pixels) || pixels <= 0 || endUs <= startUs) return 'invalid-request';
-  let frames: AbsoluteAudioFrames;
   try {
-    frames = absoluteAudioFrames(startUs, endUs, sampleRate);
+    absoluteAudioFrames(startUs, endUs, sampleRate);
   } catch (error) {
     if (error instanceof RangeError) return 'invalid-request';
     throw error;
   }
+  if (pixels > MAX_TIMELINE_WAVEFORM_BARS) return 'budget';
+  const first = slice?.first ?? 0;
+  const end = slice?.end ?? pixels;
   if (
-    pixels > MAX_TIMELINE_WAVEFORM_BARS ||
-    frames.endFrame - frames.firstFrame > MAX_WAVEFORM_PCM_FRAMES
+    !Number.isSafeInteger(first) ||
+    !Number.isSafeInteger(end) ||
+    first < 0 ||
+    end <= first ||
+    end > pixels
   )
-    return 'budget';
+    return 'invalid-request';
 
   // Compute fractional-us pixel boundaries directly on the absolute sample grid.
   const columns = BigInt(pixels);
   const step = BigInt(endUs - startUs) * BigInt(sampleRate);
   const offset = BigInt(startUs) * columns * BigInt(sampleRate);
   const denominator = columns * US_PER_SECOND;
-  return {
-    edges: Array.from({ length: pixels + 1 }, (_, index) =>
-      Number((offset + BigInt(index) * step + denominator - 1n) / denominator),
-    ),
-    pixels: Array(pixels).fill(undefined),
-  };
+  const edges = Array.from({ length: end - first + 1 }, (_, index) =>
+    Number((offset + BigInt(first + index) * step + denominator - 1n) / denominator),
+  );
+  if (edges.at(-1)! - edges[0]! > MAX_WAVEFORM_PCM_FRAMES) return 'budget';
+  return { edges, pixels: Array(end - first).fill(undefined) };
 }
 
 function addSilence(grid: PixelGrid, firstFrame: number, endFrame: number): void {
@@ -224,21 +231,26 @@ export async function predictClipWaveformPixels({
   source,
   config,
   signal,
+  pixelSlice,
 }: {
   readonly window: WaveformPixelWindow;
   readonly clip: VideoClip;
   readonly source?: WaveformAudioSource;
   readonly config?: Partial<AudioClipConfig>;
   readonly signal: AbortSignal;
+  readonly pixelSlice?: { readonly first: number; readonly end: number };
 }): Promise<WaveformPixels<'predicted-clip'>> {
   signal.throwIfAborted();
-  const grid = pixelGrid(window);
+  const grid = pixelGrid(window, pixelSlice);
   if (typeof grid === 'string') return { kind: 'unsupported', reason: grid };
   const rate = window.sampleRate;
   const rootRange = { startUs: window.startUs, endUs: window.endUs };
   const selection = {
     rootRange,
     occurrence: { rootStartUs: clip.startUs, clipOffsetUs: 0, durationUs: clip.durationUs },
+    ...(pixelSlice === undefined
+      ? {}
+      : { frames: { firstFrame: grid.edges[0]!, endFrame: grid.edges.at(-1)! } }),
   };
   let owned: AbsoluteAudioFrames;
   let clipFrames: AbsoluteAudioFrames;

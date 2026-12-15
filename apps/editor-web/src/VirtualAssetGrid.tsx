@@ -13,7 +13,7 @@ import {
   type AssetViewMode,
 } from './asset-library-state.js';
 
-const OVERSCAN_ROWS = 2;
+const OVERSCAN_ROWS = 1;
 const INITIAL_LAYOUT = { viewportHeight: 480, columns: 1, rowHeight: 128, gap: 0 };
 const CARD_SELECTOR = '[data-asset-index]';
 const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), a[href], [tabindex="0"]';

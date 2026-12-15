@@ -35,8 +35,12 @@ it('starts only when visible, releases old generation and never paints a late re
     createLinearGradient: () => ({ addColorStop: vi.fn() }),
   } as unknown as CanvasRenderingContext2D);
   let finish!: (value: unknown) => void;
+  let oldSignal!: AbortSignal;
   api.request
-    .mockImplementationOnce(() => new Promise((r) => (finish = r)))
+    .mockImplementationOnce((_source, signal) => {
+      oldSignal = signal;
+      return new Promise((r) => (finish = r));
+    })
     .mockResolvedValueOnce({ kind: 'unsupported' });
   api.derive.mockReturnValue([[{ min: -1, max: 1 }]]);
   const node = document.createElement('div');
@@ -55,6 +59,7 @@ it('starts only when visible, releases old generation and never paints a late re
     await act(async () =>
       root.render(<LibraryWaveform libraryWitness="w2" assetId="a" playing={false} />),
     );
+    expect(oldSignal.aborted).toBe(true);
     await act(async () => {
       finish({ kind: 'ready', bytes: new Uint8Array(), identity: {} });
       notify([{ isIntersecting: true }]);
@@ -555,13 +560,16 @@ it.each([
   },
 );
 
-it('coalesces original reads for consumers owned by the same panel', async () => {
+it.each([
+  ['local', Symbol('owner')],
+  ['registered', Symbol.for('qa-waveform-owner')],
+])('coalesces original reads for consumers with the same %s owner', async (_label, owner) => {
   vi.stubGlobal('IntersectionObserver', undefined);
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
   api.decode.mockReset().mockResolvedValue([[{ min: -1, max: 1 }]]);
   let finish!: (blob: Blob) => void;
   const original = {
-    owner: Symbol(),
+    owner,
     key: 'shared-fallback',
     resolve: vi.fn(),
     readOriginal: vi.fn(
@@ -602,6 +610,59 @@ it('coalesces original reads for consumers owned by the same panel', async () =>
     expect(
       [...node.querySelectorAll('canvas')].map((canvas) => canvas.dataset.waveformState),
     ).toEqual(['ready', 'ready']);
+  } finally {
+    await act(async () => root.unmount());
+    node.remove();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('cancels a project request on close and ignores a late result on reopen', async () => {
+  vi.stubGlobal('IntersectionObserver', undefined);
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+  let finish!: (value: unknown) => void;
+  let oldSignal!: AbortSignal;
+  api.request
+    .mockReset()
+    .mockImplementationOnce((_source, signal) => {
+      oldSignal = signal;
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    })
+    .mockResolvedValueOnce({ kind: 'missing' });
+  api.derive.mockReset();
+  const node = document.createElement('div');
+  document.body.append(node);
+  const root = createRoot(node);
+  const project = (
+    <ProjectWaveform
+      expectedHash={'ab'.repeat(32)}
+      projectId="close-test"
+      projectAssetId="a"
+      revision="r1"
+      playing={false}
+    />
+  );
+  try {
+    await act(async () => {
+      root.render(project);
+      await Promise.resolve();
+    });
+    await act(async () => root.render(null));
+    expect(oldSignal.aborted).toBe(true);
+    await act(async () => {
+      root.render(project);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(api.request).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      finish({ kind: 'ready', identity: { sha256: 'ab'.repeat(32) }, bytes: new Uint8Array() });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(api.derive).not.toHaveBeenCalled();
+    expect(node.querySelector('canvas')?.dataset.waveformState).toBe('missing');
   } finally {
     await act(async () => root.unmount());
     node.remove();

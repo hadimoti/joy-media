@@ -6,6 +6,8 @@ import { TimelineElementMedia } from './TimelineElementVisual.js';
 import { clearTimelineMediaCaches, TimelineMediaCacheScope } from './timeline-media-cache.js';
 import type { TimelineElementMediaSource } from './timeline-media.js';
 
+const fineEvidence = vi.hoisted(() => ({ decode: vi.fn() }));
+vi.mock('./timeline-fine-waveform.js', () => ({ decodeTimelineFineWaveform: fineEvidence.decode }));
 const waveformEvidence = vi.hoisted(() => ({ duration: 12 as number | undefined, decoded: 0 }));
 vi.mock('./timeline-media-cache.js', async (original) => ({
   ...(await original<Record<string, unknown>>()),
@@ -248,6 +250,70 @@ it('renders at least 80 bars for a 144px six-second clip', async () => {
     await act(async () => root.unmount());
     clearTimelineMediaCaches();
     waveformEvidence.duration = 12;
+    vi.unstubAllGlobals();
+  }
+});
+
+it('retires the old fine window on a same-asset placement change', async () => {
+  waveformEvidence.duration = 120_000_000;
+  const pending: {
+    signal: AbortSignal;
+    finish: (value: readonly { min: number; max: number }[]) => void;
+  }[] = [];
+  fineEvidence.decode.mockImplementation(
+    (_blob, _clip, _interval, _count, signal: AbortSignal) =>
+      new Promise((resolve) => pending.push({ signal, finish: resolve })),
+  );
+  let observer!: IntersectionObserverCallback;
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(callback: IntersectionObserverCallback) {
+        observer = callback;
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const scope = new TimelineMediaCacheScope();
+  const load = async () => new Blob(['source']);
+  const render = (sourceInUs: number) =>
+    root.render(
+      <TimelineElementMedia
+        kind="audio"
+        widthPx={144}
+        pixelsPerSecond={144}
+        media={{ assetId: 'stale-fine', sourceInUs, durationUs: 10_000_000 }}
+        cacheScope={scope}
+        loadAssetBlob={load}
+      />,
+    );
+  try {
+    await act(async () => render(1_000_000));
+    await act(async () =>
+      observer([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver),
+    );
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    await act(async () => render(2_000_000));
+    expect(pending[0]!.signal.aborted).toBe(true);
+    await vi.waitFor(() => expect(pending).toHaveLength(2));
+    await act(async () => pending[0]!.finish(Array(96).fill({ min: -0.95, max: 0.95 })));
+    expect(
+      [...host.querySelectorAll<HTMLElement>('.timeline-clip-wave-bar')].some(
+        (x) => x.style.height === '95%',
+      ),
+    ).toBe(false);
+    await act(async () => pending[1]!.finish(Array(96).fill({ min: -0.25, max: 0.25 })));
+    await vi.waitFor(() =>
+      expect(host.querySelector<HTMLElement>('.timeline-clip-wave-bar')?.style.height).toBe('25%'),
+    );
+  } finally {
+    await act(async () => root.unmount());
+    clearTimelineMediaCaches();
+    waveformEvidence.duration = 12;
+    fineEvidence.decode.mockReset();
     vi.unstubAllGlobals();
   }
 });
