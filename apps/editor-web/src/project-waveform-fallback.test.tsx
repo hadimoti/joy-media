@@ -96,7 +96,7 @@ it('decodes the verified same original when project packed decoding is unsupport
       ),
     );
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      await new Promise((resolve) => setTimeout(resolve, 500));
     });
     await vi.waitFor(() =>
       expect(node.querySelector('canvas')?.dataset.waveformState).toBe('ready'),

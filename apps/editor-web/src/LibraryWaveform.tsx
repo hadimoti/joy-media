@@ -190,7 +190,12 @@ function WitnessedWaveform({
             if (signal.aborted) return { kind: 'cancelled' } as const;
             // Only unsupported formats or browser originals can bypass the packed WAV path.
             // A stale or missing desktop source must never fall back to another generation.
-            if (readOriginal && (!result || result.kind === 'unsupported')) {
+            if (
+              readOriginal &&
+              (requestSource?.kind === 'project'
+                ? result?.kind === 'unsupported'
+                : !result || result.kind === 'unsupported')
+            ) {
               const blob = await readOriginal(signal);
               if (signal.aborted) return { kind: 'cancelled' } as const;
               if (!blob) return { kind: 'unavailable' } as const;
