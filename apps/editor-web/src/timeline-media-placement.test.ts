@@ -20,6 +20,7 @@ import {
 } from './timeline-clip-clipboard.js';
 import { audioStateFromProject } from './timeline-presentation.js';
 import { applyTimelineMediaPlacement } from './timeline-media-placement.js';
+import { readVideoMaskSourceMap, writeVideoMaskSource } from './masking.js';
 
 function memoryStorage() {
   const values = new Map<string, string>();
@@ -153,6 +154,100 @@ describe('timeline media placement history', () => {
     expect(redoneClip).toMatchObject({ id: clipId, assetId: replacementAssetId });
     expect(session.visualProject.visualObjects[controllerId]?.assetId).toBe(replacementAssetId);
     expect(readClipMediaKindMap(session.visualProject)[clipId]).toBe('video');
+  });
+});
+
+describe('replacement of a masked clip', () => {
+  it('clears the old derivative binding and restores it on Undo', () => {
+    const timeline = buildReferenceSpikeProject();
+    const track = timeline.compositions.root!.tracks.find((row) =>
+      row.clips.some((item) => item.id === 'product'),
+    )!;
+    const clip = track.clips.find((item) => item.id === 'product')!;
+    if (clip.kind !== 'video') throw new Error('Expected product video');
+    const mask = {
+      id: 'old-mask',
+      kind: 'video' as const,
+      displayName: 'Old mask',
+      descriptor: { mimeType: 'video/webm', durationUs: 30_000_000 },
+    };
+    const initialVisual = writeVideoMaskSource(
+      {
+        ...INITIAL_EDITOR_PROJECT,
+        universalTimeline: {
+          schemaVersion: 1,
+          items: [
+            {
+              id: clip.id,
+              compositionId: timeline.rootCompositionId,
+              trackId: track.id,
+              elementKind: 'video',
+              startUs: clip.startUs,
+              durationUs: clip.durationUs,
+              sourceInUs: clip.sourceInUs,
+              source: { kind: 'asset', id: clip.assetId },
+              withinTrackOrder: 0,
+            },
+          ],
+        },
+        assets: { ...INITIAL_EDITOR_PROJECT.assets, [mask.id]: mask },
+        pluginData: {
+          ...INITIAL_EDITOR_PROJECT.pluginData,
+          'joy.masking': {
+            [clip.id]: {
+              provider: 'auto',
+              lastJob: { id: 'old-job', state: 'completed', resultAssetId: mask.id },
+            },
+          },
+          'joy.videoMaskSource': { sibling: mask.id },
+        },
+      },
+      clip.id,
+      mask.id,
+    );
+    const session = new EditorSession(memoryStorage(), timeline, initialVisual);
+    const beforeTimeline = session.timelineProject;
+    const beforeVisual = session.visualProject;
+    const replacement = {
+      id: 'new-source',
+      kind: 'video' as const,
+      displayName: 'New source',
+      descriptor: { mimeType: 'video/mp4', durationUs: 30_000_000 },
+    };
+    const transaction = buildTimelineClipReplaceTransaction({
+      composition: timeline.compositions.root!,
+      trackId: track.id,
+      clip,
+      assetId: replacement.id,
+      displayName: replacement.displayName,
+    });
+    expect(transaction).toBeDefined();
+    applyTimelineMediaPlacement(session, audioStateFromProject(initialVisual), transaction!, [
+      { clipId: clip.id, asset: replacement },
+    ]);
+    const afterTimeline = session.timelineProject;
+    const afterVisual = session.visualProject;
+    expect(
+      afterTimeline.compositions
+        .root!.tracks.find((row) => row.id === track.id)!
+        .clips.find((item) => item.id === clip.id),
+    ).toMatchObject({ assetId: replacement.id });
+    expect(readVideoMaskSourceMap(afterVisual)[clip.id]).toBeUndefined();
+    expect(readVideoMaskSourceMap(afterVisual).sibling).toBe(mask.id);
+    expect(afterVisual.universalTimeline?.items[0]?.source).toEqual({
+      kind: 'asset',
+      id: replacement.id,
+    });
+    expect(afterVisual.pluginData['joy.masking']).toEqual({ [clip.id]: { provider: 'auto' } });
+    expect(afterVisual.assets[mask.id]).toEqual(mask);
+    session.undo();
+    expect(session.timelineProject).toStrictEqual(beforeTimeline);
+    expect(session.visualProject).toStrictEqual(beforeVisual);
+    expect(readVideoMaskSourceMap(session.visualProject)[clip.id]).toBe(mask.id);
+    session.redo();
+    expect(session.timelineProject).toStrictEqual(afterTimeline);
+    expect(session.visualProject).toStrictEqual(afterVisual);
+    expect(readVideoMaskSourceMap(session.visualProject)[clip.id]).toBeUndefined();
   });
 });
 

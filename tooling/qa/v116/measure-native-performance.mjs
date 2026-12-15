@@ -25,7 +25,7 @@ const root = resolve(import.meta.dirname, '../../..');
 const [stagePath, outputPath, ...flags] = process.argv.slice(2);
 if (!stagePath || !outputPath)
   throw Error(
-    'Usage: measure-native-performance.mjs <disposable stage> <new output directory> [--visible-focused] [--mcp-after] [--park-reopens] [--mixed-playback] [--profile] [--short] [--require-worker]',
+    'Usage: measure-native-performance.mjs <disposable stage> <new output directory> [--visible-focused] [--mcp-after] [--park-reopens] [--mixed-playback] [--profile] [--short] [--require-worker] [--diagnostic-listeners [--diagnostic-listener-brackets]]',
   );
 const stage = resolve(stagePath);
 const output = resolve(outputPath);
@@ -37,12 +37,14 @@ const diagnosticLivePrime = flags.includes('--diagnostic-live-prime');
 const diagnosticWebGL2Prime = flags.includes('--diagnostic-webgl2-prime');
 const diagnosticPixiWorker = flags.includes('--diagnostic-pixi-worker');
 const diagnosticListeners = flags.includes('--diagnostic-listeners');
+const diagnosticListenerBrackets = flags.includes('--diagnostic-listener-brackets');
 const requireWorker = flags.includes('--require-worker');
 const parkReopens = flags.includes('--park-reopens');
 const mixedPlayback = flags.includes('--mixed-playback');
 const visibleFocused = flags.includes('--visible-focused');
 const mcpAfter = flags.includes('--mcp-after');
 assert(!mcpAfter || visibleFocused, 'An attended MCP pass requires a visible QA window');
+assert(!diagnosticListenerBrackets || diagnosticListeners, 'Listener brackets require diagnostics');
 const qaTitle = `JOY Media QA — ${basename(output)}`;
 mkdirSync(output);
 const write = (name, value) =>
@@ -115,6 +117,7 @@ write('source', {
   renderer: fileHash(join(stage, 'renderer/index.html')),
   electron: fileHash(executablePath),
   flags,
+  ...(diagnosticListenerBrackets ? { diagnosticOnly: true } : {}),
   window: visibleFocused
     ? 'visible and focused on primary display, timed input scoped through CDP'
     : 'transparent, non-focusable, input scoped through CDP',
@@ -422,10 +425,64 @@ try {
     });
     write('diagnostic-worker-prime', workerResult);
   }
+  const listenerPhases = [];
+  const sampleListenerPhase = async (label, phase) => {
+    if (diagnosticListenerBrackets && label.startsWith('reopen-')) {
+      const dom = await cdp.send('Memory.getDOMCounters');
+      listenerPhases.push({ label, phase, dom });
+      write('listener-phases-diagnostic', listenerPhases);
+    }
+  };
+  const sampleDetachedListenerTargets = async () => {
+    const objectGroup = 'diagnostic-detached-listener-targets';
+    try {
+      const targets = await cdp.send('Runtime.evaluate', {
+        expression: `window.__joyListenerNodes
+          .flatMap(({ ref, count }) => {
+            const node = ref.deref();
+            return node?.isConnected === false ? [{ node, count }] : [];
+          })
+          .sort((a, b) => b.count - a.count)
+          .slice(0, 12)
+          .map(({ node }) => node)`,
+        objectGroup,
+      });
+      assert(targets.result.objectId, 'Detached listener target probe returned no object');
+      const { result } = await cdp.send('Runtime.getProperties', {
+        objectId: targets.result.objectId,
+        ownProperties: true,
+      });
+      const measured = [];
+      for (const { name, value } of result) {
+        if (!/^\d+$/u.test(name) || !value?.objectId) continue;
+        const { listeners } = await cdp.send('DOMDebugger.getEventListeners', {
+          objectId: value.objectId,
+          depth: 1,
+          pierce: true,
+        });
+        const sites = new Map();
+        for (const { type, scriptId, lineNumber, columnNumber } of listeners) {
+          const site = JSON.stringify({ type, scriptId, lineNumber, columnNumber });
+          sites.set(site, (sites.get(site) ?? 0) + 1);
+        }
+        measured.push({
+          target: value.description ?? value.className,
+          listeners: listeners.length,
+          // Neighbouring samples can overlap through DOM descendants.
+          sites: [...sites].map(([key, count]) => ({ ...JSON.parse(key), count })),
+        });
+      }
+      return measured;
+    } finally {
+      // Holding an inspector handle can itself keep a detached target alive.
+      await cdp.send('Runtime.releaseObjectGroup', { objectGroup });
+    }
+  };
   const snapshot = async (label) => {
     const dom = await cdp.send('Memory.getDOMCounters');
     const heap = diagnosticListeners ? await cdp.send('Runtime.getHeapUsage') : undefined;
     let activeDomListeners;
+    let listenerProbeBracket;
     if (diagnosticListeners) {
       const objectGroup = 'diagnostic-dom-listeners';
       try {
@@ -454,6 +511,17 @@ try {
       } finally {
         await cdp.send('Runtime.releaseObjectGroup', { objectGroup });
       }
+    }
+    if (diagnosticListenerBrackets && /^(warm-baseline|reopen-[1-3]|idle-1000)$/u.test(label)) {
+      const afterAttachedProbe = await cdp.send('Memory.getDOMCounters');
+      const detachedTargets = await sampleDetachedListenerTargets();
+      const afterDetachedProbe = await cdp.send('Memory.getDOMCounters');
+      listenerProbeBracket = {
+        // The ordinary `dom` field above is the count before either probe.
+        afterAttachedProbe,
+        afterDetachedProbe,
+        detachedTargets,
+      };
     }
     const { processes, frames } = await app.evaluate(({ app, BrowserWindow }) => {
       const owner = BrowserWindow.getAllWindows().find((win) =>
@@ -540,6 +608,7 @@ try {
       dom,
       ...(heap === undefined ? {} : { heap }),
       ...(activeDomListeners === undefined ? {} : { activeDomListeners }),
+      ...(listenerProbeBracket === undefined ? {} : { listenerProbeBracket }),
       web,
       processes,
       frames,
@@ -569,6 +638,10 @@ try {
       }
       await openMenu(page, 'File');
       await page.getByRole('menuitem', { name: /Projects Library/u }).click();
+      if (diagnosticListenerBrackets && label.startsWith('reopen-')) {
+        await showcase.waitFor({ state: 'visible' });
+        await sampleListenerPhase(label, 'library-visible');
+      }
     }
     await page.evaluate((name) => performance.mark(name), label);
     await showcase.click();
@@ -578,6 +651,7 @@ try {
         .locator('[data-monitor-renderer="worker"] canvas')
         .first()
         .waitFor({ timeout: 5000 });
+    if (diagnosticListenerBrackets) await sampleListenerPhase(label, 'monitor-ready');
     if (parkReopens)
       await page.waitForFunction(() => document.fonts.status === 'loaded', undefined, {
         timeout: 5000,

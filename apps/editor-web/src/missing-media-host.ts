@@ -8,6 +8,7 @@ import {
 } from '@joy-media/project-schema';
 import type { ArtifactStore, CommandTransaction } from '@joy-media/commands';
 import { withoutLibraryServedEntries } from './library-media-available.js';
+import { detachReplacedVideoMasks } from './masking.js';
 import {
   folderMediaPreview,
   restoreFolderMedia,
@@ -762,7 +763,7 @@ export function createMissingMediaHost(
       if (object.kind === 'image' && object.assetId === entry.assetId)
         affectedClipIds.add(object.id);
     const document: JoyProjectV1 = {
-      ...repointedVisual,
+      ...detachReplacedVideoMasks(repointedVisual, timeline),
       assets: { ...repointedVisual.assets, [replacementId]: record },
     };
     try {

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { reconcileMatrix } from './control-matrix.mjs';
 import { inspectSource } from './inventory.mjs';
-import { isSourceAction } from './control-source-evidence.mjs';
+import { isSourceAction, TIMELINE_TOOLBAR_VARIANT } from './control-source-evidence.mjs';
 import { TRACK_JOURNAL_VARIANT } from './control-track-journal.mjs';
 import { readFileSync } from 'node:fs';
 import {
@@ -40,6 +40,60 @@ test('timeline command evidence identifies a trusted clip context leaf and exact
   ]) {
     assert.equal(
       isSourceAction({ category: 'timeline-command', target }, row, { ...trace, ...change }),
+      false,
+    );
+  }
+});
+
+test('timeline toolbar command evidence requires a trusted click on the exact routed handler', () => {
+  const path = 'apps/editor-web/src/TimelinePanel.tsx';
+  const code = readFileSync(new URL(`../../../${path}`, import.meta.url), 'utf8');
+  const rows = inspectSource(path, code);
+  for (const [target, name] of [
+    ['playback.toggle', 'Play'],
+    ['playback.toggle', 'Pause'],
+    ['playback.back1s', 'Back one second'],
+    ['playback.forward1s', 'Forward one second'],
+    ['track.addVideo', 'Add video track'],
+    ['marker.add', 'Add marker at playhead'],
+    ['tool.select', 'Select tool'],
+    ['tool.snapping', 'Snapping enabled'],
+    ['tool.snapping', 'Snapping disabled'],
+    ['clip.paste', 'Paste clip'],
+    ['zoom.in', 'Zoom in'],
+    ['zoom.out', 'Zoom out'],
+    ['zoom.fit', 'Fit timeline to width'],
+  ]) {
+    const [row] = rows.filter(({ names }) =>
+      names?.['aria-label']?.some(({ kind, text }) => kind === 'exact' && text === name),
+    );
+    assert(row, `Missing ${name} JSX row`);
+    const registration = { category: 'timeline-command', target };
+    const trace = {
+      trusted: true,
+      source: row.id,
+      domSource: row.id,
+      name,
+      handler: 'onClick',
+      timelineToolbar: true,
+    };
+    assert.equal(isSourceAction(registration, row, trace, TIMELINE_TOOLBAR_VARIANT), true);
+    assert.equal(isSourceAction(registration, row, trace), false);
+    for (const other of [
+      { trusted: false },
+      { domSource: 'wrong-row' },
+      { timelineToolbar: false },
+      { handler: 'onKeyDown' },
+      { name: 'Other command' },
+    ]) {
+      assert.equal(
+        isSourceAction(registration, row, { ...trace, ...other }, TIMELINE_TOOLBAR_VARIANT),
+        false,
+      );
+    }
+    const matchingNameWrongHandler = { ...row, props: { ...row.props, onClick: '{unrelated}' } };
+    assert.equal(
+      isSourceAction(registration, matchingNameWrongHandler, trace, TIMELINE_TOOLBAR_VARIANT),
       false,
     );
   }

@@ -1,3 +1,4 @@
+import type { CommandTransaction } from '@joy-media/commands';
 import { readVideoMaskSourceMap, VIDEO_MASK_SOURCE_PLUGIN_KEY } from '@joy-media/project-schema';
 import type { MaskJobPayload, MaskProvider, MaskSelectionMode } from '@joy-media/job-protocol';
 import type { JoyProjectV1, JsonValue } from '@joy-media/project-schema';
@@ -217,6 +218,44 @@ export function writeMaskSettings(
       [MASKING_PLUGIN_KEY]: { ...root, [targetId]: settings } as unknown as JsonValue,
     },
     updatedAt: new Date().toISOString(),
+  };
+}
+
+/** A tracked video is rendered from the old bytes. Retain the user's mask
+ * settings, but detach its result and stop polling the old job on replacement. */
+export function detachReplacedVideoMasks(
+  project: JoyProjectV1,
+  transaction: CommandTransaction,
+): JoyProjectV1 {
+  const sources = record(project.pluginData?.[VIDEO_MASK_SOURCE_PLUGIN_KEY]);
+  const settings = record(project.pluginData?.[MASKING_PLUGIN_KEY]);
+  if (!sources && !settings) return project;
+  const nextSources = { ...sources };
+  const nextSettings = { ...settings };
+  let removed = false;
+  let cleared = false;
+  for (const command of transaction.commands) {
+    if (command.type !== 'timeline.setClipAsset') continue;
+    const { clipId } = command.payload;
+    if (Object.hasOwn(nextSources, clipId)) {
+      delete nextSources[clipId];
+      removed = true;
+    }
+    const current = record(nextSettings[clipId]);
+    if (current && Object.hasOwn(current, 'lastJob')) {
+      const { lastJob: _job, ...rest } = current;
+      nextSettings[clipId] = rest;
+      cleared = true;
+    }
+  }
+  if (!removed && !cleared) return project;
+  return {
+    ...project,
+    pluginData: {
+      ...project.pluginData,
+      ...(removed ? { [VIDEO_MASK_SOURCE_PLUGIN_KEY]: nextSources as JsonValue } : {}),
+      ...(cleared ? { [MASKING_PLUGIN_KEY]: nextSettings as JsonValue } : {}),
+    },
   };
 }
 

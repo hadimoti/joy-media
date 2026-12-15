@@ -284,6 +284,15 @@ export function findSavedMediaOverrun(
             prior?.kind === 'video' &&
             beforeMasks?.[clip.id] === maskId &&
             oldMask?.sha256 === mask?.sha256;
+          if (sameMask) {
+            const previous = before.assets[prior.assetId];
+            const replacement = after.assets[clip.assetId];
+            const sameOriginal =
+              previous?.sha256 && replacement?.sha256
+                ? previous.sha256 === replacement.sha256
+                : prior.assetId === clip.assetId;
+            if (!sameOriginal) return { compositionId, clipId: clip.id };
+          }
           // The saved map has no composition key. Preserve existing legacy
           // owners, but never let a new binding silently redirect two leaves.
           const retained =

@@ -227,6 +227,21 @@ export function prepareTimelinePresentation(
       commands: [command],
     };
     switch (command.type) {
+      case 'timeline.setClipAsset': {
+        const document = preparedProject.universalTimeline;
+        if (!document) break;
+        const { compositionId, trackId, clipId, assetId } = command.payload;
+        const items = document.items.map((item) =>
+          item.id === clipId &&
+          item.compositionId === compositionId &&
+          item.trackId === trackId &&
+          item.source.kind === 'asset'
+            ? { ...item, source: { ...item.source, id: assetId } }
+            : item,
+        );
+        preparedProject = { ...preparedProject, universalTimeline: { ...document, items } };
+        break;
+      }
       case 'timeline.splitClip': {
         const source = findClip(scratchTimeline, command.payload.clipId);
         const splitLocalUs =

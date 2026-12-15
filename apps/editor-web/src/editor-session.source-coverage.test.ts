@@ -137,6 +137,36 @@ function withMaskRecord(session: EditorSession) {
 }
 
 describe('paired effective video mask coverage', () => {
+  it('refuses different original bytes under the same ID while a mask result remains linked', () => {
+    const { session, expectAtomicRejection } = fixture(clipWithDuration(maskDurationUs));
+    const doc = writeVideoMaskSource(withMaskRecord(session), target.clipId, mask.id);
+    session.replaceVisualProject(doc);
+    expectAtomicRejection(() =>
+      session.replaceVisualProject({
+        ...doc,
+        assets: { ...doc.assets, [asset.id]: { ...asset, sha256: 'c'.repeat(64) } },
+      }),
+    );
+  });
+
+  it('rejects a raw source swap that silently retains a result from the old video', () => {
+    const { session, expectAtomicRejection } = fixture(clipWithDuration(maskDurationUs));
+    const replacement = { ...asset, id: 'new-video', sha256: 'c'.repeat(64) };
+    const doc = withMaskRecord(session);
+    session.replaceVisualProject(
+      writeVideoMaskSource(
+        {
+          ...doc,
+          assets: { ...doc.assets, [replacement.id]: replacement },
+        },
+        target.clipId,
+        mask.id,
+      ),
+    );
+    const swap = repointClipsTransaction(session.timelineProject, asset.id, replacement.id, 'Swap');
+    expectAtomicRejection(() => session.dispatchTimeline(swap));
+  });
+
   it.each([maskDurationUs - 1, maskDurationUs])(
     'checks a remap that holds at source time %i us',
     (sourceTimeUs) => {

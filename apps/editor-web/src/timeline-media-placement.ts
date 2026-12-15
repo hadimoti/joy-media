@@ -1,6 +1,7 @@
 import type { AudioState, CommandTransaction } from '@joy-media/commands';
 import { restoreClipPropertyAnimations } from '@joy-media/property-system';
 import { withProjectAudio } from './audio-session.js';
+import { detachReplacedVideoMasks } from './masking.js';
 import type { EditorSession } from './editor-session.js';
 import {
   bindMediaClipToProject,
@@ -84,7 +85,7 @@ export function applyTimelineMediaPlacement(
   );
   session.dispatchCompound(transaction.label, {
     timeline: transaction,
-    document: withProjectAudio(project, nextAudio),
+    document: withProjectAudio(detachReplacedVideoMasks(project, transaction), nextAudio),
   });
   return nextAudio;
 }

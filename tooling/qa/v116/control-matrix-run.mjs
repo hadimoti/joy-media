@@ -14,6 +14,7 @@ import {
   clipCommandTarget,
   isSourceAction,
   TIMELINE_CLIP_COMMAND_LABELS,
+  TIMELINE_TOOLBAR_VARIANT,
   TRACK_DOCUMENT_COMMANDS,
 } from './control-source-evidence.mjs';
 import { sourceInventoryDigest } from './control-dispositions.mjs';
@@ -119,6 +120,7 @@ const openControlPage = async () => {
             timelineClipId: node.matches('.timeline-clip[data-clip-id]')
               ? node.getAttribute('data-clip-id')
               : undefined,
+            timelineToolbar: node.closest('.timeline-toolbar') !== null,
             timelineContextLabel: node.closest('.timeline-context-menu')
               ? node.querySelector('.timeline-context-label')?.textContent?.trim()
               : undefined,
@@ -247,19 +249,23 @@ try {
       if (variant === CLIP_JOURNAL_VARIANT)
         assertClipJournal(registration, details.documentCommandJournal, witnesses, staticRows);
       if (registration.category === 'timeline-command') {
-        const opened = witnesses.findIndex(
-          (entry) =>
-            entry.trusted &&
-            entry.handler === 'onContextMenu' &&
-            entry.domSource === entry.source &&
-            entry.timelineClipId === planned.expected.targetClip &&
-            staticRows.get(entry.source)?.path === 'apps/editor-web/src/TimelinePanel.tsx',
-        );
-        assert(
-          opened >= 0 &&
-            witnesses.slice(opened + 1).some(({ match }) => match === 'semantic-action'),
-          `Missing trusted clip context opener and command witness for ${action}`,
-        );
+        if (variant === TIMELINE_TOOLBAR_VARIANT) {
+          assert.equal(witnessed.length, 1, `Missing unique trusted toolbar witness for ${action}`);
+        } else {
+          const opened = witnesses.findIndex(
+            (entry) =>
+              entry.trusted &&
+              entry.handler === 'onContextMenu' &&
+              entry.domSource === entry.source &&
+              entry.timelineClipId === planned.expected.targetClip &&
+              staticRows.get(entry.source)?.path === 'apps/editor-web/src/TimelinePanel.tsx',
+          );
+          assert(
+            opened >= 0 &&
+              witnesses.slice(opened + 1).some(({ match }) => match === 'semantic-action'),
+            `Missing trusted clip context opener and command witness for ${action}`,
+          );
+        }
       }
       planned.sourceRefs = witnessed;
       run.observations.push({
@@ -1800,6 +1806,275 @@ try {
     await openAppMenu(fixturePage, 'Edit');
     await fixturePage.getByRole('menuitem', { name: new RegExp(`^${direction}\\b`, 'u') }).click();
   };
+
+  const toolbarPage = await openControlPage();
+  try {
+    await openReferenceProject(toolbarPage);
+    const toolbar = toolbarPage.locator('.timeline-toolbar');
+    const button = (name) => toolbar.getByRole('button', { name, exact: true });
+    const timecode = toolbarPage.getByRole('textbox', { name: 'Timecode', exact: true });
+    const playhead = toolbarPage.getByRole('slider', { name: 'Playhead', exact: true });
+    const position = async () => Number(await playhead.getAttribute('aria-valuenow'));
+    const seek = async (seconds) => {
+      await timecode.fill(`00:00:${String(seconds).padStart(2, '0')}:00`);
+      await timecode.press('Enter');
+      await expect(playhead).toHaveAttribute('aria-valuenow', String(seconds * 1_000_000));
+    };
+    const toolbarCase = (command, expected, prepare, perform) =>
+      verify(
+        {
+          action: `timeline-command/${command}`,
+          state: `timeline-toolbar-${command.replace('.', '-')}`,
+          input: 'pointer',
+          variant: TIMELINE_TOOLBAR_VARIANT,
+          expected,
+          prepare,
+          casePage: toolbarPage,
+          recover: async () => {
+            if (await button('Pause').isVisible()) await button('Pause').click();
+            await toolbarPage.keyboard.press('Escape');
+          },
+        },
+        perform,
+      );
+    const rootTracks = ({ timeline }) => timeline.compositions[timeline.rootCompositionId].tracks;
+    const read = () => readReferenceState(toolbarPage);
+
+    await toolbarCase(
+      'playback.toggle',
+      { advanced: true, paused: true },
+      async () => {
+        await seek(2);
+        await expect(button('Play')).toBeEnabled();
+      },
+      async () => {
+        await button('Play').click();
+        await expect(button('Pause')).toBeVisible();
+        await expect.poll(position).toBeGreaterThan(2_000_000);
+        const advanced = (await position()) > 2_000_000;
+        await button('Pause').click();
+        await expect(button('Play')).toBeVisible();
+        return { advanced, paused: await button('Play').isVisible() };
+      },
+    );
+    for (const [command, label, timeUs] of [
+      ['playback.back1s', 'Back one second', 1_000_000],
+      ['playback.forward1s', 'Forward one second', 3_000_000],
+    ]) {
+      await toolbarCase(
+        command,
+        { timeUs },
+        () => seek(2),
+        async () => {
+          await button(label).click();
+          await expect(playhead).toHaveAttribute('aria-valuenow', String(timeUs));
+          return { timeUs: await position() };
+        },
+      );
+    }
+
+    let beforeTrack;
+    await toolbarCase(
+      'track.addVideo',
+      { command: 'timeline.addTrack', newVisualTrack: true, undoRestored: true },
+      async () => {
+        beforeTrack = await read();
+      },
+      async () => {
+        await button('Add video track').click();
+        await expect
+          .poll(async () => (await read()).revision)
+          .toBeGreaterThan(beforeTrack.revision);
+        const after = await readReferenceState(toolbarPage, beforeTrack.revision);
+        const beforeIds = new Set(rootTracks(beforeTrack).map(({ id }) => id));
+        const addedTracks = rootTracks(after).filter(({ id }) => !beforeIds.has(id));
+        const command = after.transactions[0]?.payload.commands[0]?.type;
+        const newVisualTrack =
+          addedTracks.length === 1 &&
+          addedTracks[0].family === 'visual' &&
+          addedTracks[0].clips.length === 0;
+        await clickEditHistory(toolbarPage, 'Undo');
+        return {
+          command,
+          newVisualTrack,
+          undoRestored: isDeepStrictEqual((await read()).timeline, beforeTrack.timeline),
+        };
+      },
+    );
+
+    const markerButtons = toolbarPage.locator('.timeline-marker-hit');
+    const markerNames = () =>
+      markerButtons.evaluateAll((nodes) =>
+        nodes.map((node) => node.getAttribute('aria-label')).sort(),
+      );
+    let beforeMarker;
+    await toolbarCase(
+      'marker.add',
+      { newMarker: true, markerTimeUs: 2_000_000, restored: true },
+      async () => {
+        await seek(2);
+        beforeMarker = await markerNames();
+      },
+      async () => {
+        await button('Add marker at playhead').click();
+        await expect(markerButtons).toHaveCount(beforeMarker.length + 1);
+        const addedMarkers = (await markerNames()).filter((name) => !beforeMarker.includes(name));
+        assert.equal(addedMarkers.length, 1, 'Expected one newly named marker');
+        const marker = toolbarPage.getByRole('button', { name: addedMarkers[0], exact: true });
+        await seek(1);
+        await marker.click();
+        await expect(playhead).toHaveAttribute('aria-valuenow', '2000000');
+        const markerTimeUs = await position();
+        await marker.click({ button: 'right' });
+        await expect(markerButtons).toHaveCount(beforeMarker.length);
+        return {
+          newMarker: addedMarkers.length === 1,
+          markerTimeUs,
+          restored: isDeepStrictEqual(await markerNames(), beforeMarker),
+        };
+      },
+    );
+
+    await toolbarCase(
+      'tool.select',
+      { selectActive: true, splitInactive: true },
+      async () => {
+        await button('Split tool').click();
+        await expect(button('Split tool')).toHaveAttribute('aria-pressed', 'true');
+        await expect(button('Select tool')).toHaveAttribute('aria-pressed', 'false');
+      },
+      async () => {
+        await button('Select tool').click();
+        return {
+          selectActive: (await button('Select tool').getAttribute('aria-pressed')) === 'true',
+          splitInactive: (await button('Split tool').getAttribute('aria-pressed')) === 'false',
+        };
+      },
+    );
+    await toolbarCase(
+      'tool.snapping',
+      { disabled: true, restored: true },
+      () => expect(button('Snapping enabled')).toHaveAttribute('aria-pressed', 'true'),
+      async () => {
+        await button('Snapping enabled').click();
+        await expect(button('Snapping disabled')).toHaveAttribute('aria-pressed', 'false');
+        const disabled =
+          (await button('Snapping disabled').getAttribute('aria-pressed')) === 'false';
+        await button('Snapping disabled').click();
+        return {
+          disabled,
+          restored: (await button('Snapping enabled').getAttribute('aria-pressed')) === 'true',
+        };
+      },
+    );
+
+    let beforePaste;
+    await toolbarCase(
+      'clip.paste',
+      {
+        copiedSource: true,
+        pastedStartUs: 29_000_000,
+        destinationWasFree: true,
+        undoRestored: true,
+      },
+      async () => {
+        await toolbarPage.locator('.timeline-clip[data-clip-id="intro"]').click();
+        await button('Copy clip').click();
+        await seek(29);
+        await expect(button('Paste clip')).toBeEnabled();
+        beforePaste = await read();
+        assert.equal(beforePaste.clipboard.length, 1);
+      },
+      async (details) => {
+        await button('Paste clip').click();
+        await expect
+          .poll(async () => (await read()).revision)
+          .toBeGreaterThan(beforePaste.revision);
+        const after = await read();
+        const beforeClips = rootTracks(beforePaste).flatMap(({ clips }) => clips);
+        const copied = beforePaste.clipboard[0].clip;
+        const beforeIds = new Set(beforeClips.map(({ id }) => id));
+        const inserted = rootTracks(after).flatMap(({ id, clips }) =>
+          clips.filter((clip) => !beforeIds.has(clip.id)).map((clip) => ({ trackId: id, clip })),
+        );
+        assert.equal(inserted.length, 1);
+        const [{ trackId, clip: pasted }] = inserted;
+        const destinationBefore = rootTracks(beforePaste).find(({ id }) => id === trackId);
+        const destinationWasFree = destinationBefore?.clips.every(
+          (existing) =>
+            existing.startUs + existing.durationUs <= pasted.startUs ||
+            existing.startUs >= pasted.startUs + pasted.durationUs,
+        );
+        details.pasteReadback = { copied, pasted, trackId, destinationBefore };
+        const copiedSource =
+          copied.id === 'intro' &&
+          pasted.assetId === copied.assetId &&
+          pasted.durationUs === copied.durationUs &&
+          pasted.sourceInUs === copied.sourceInUs;
+        await clickEditHistory(toolbarPage, 'Undo');
+        return {
+          copiedSource,
+          pastedStartUs: pasted.startUs,
+          destinationWasFree,
+          undoRestored: isDeepStrictEqual((await read()).timeline, beforePaste.timeline),
+        };
+      },
+    );
+
+    const zoom = toolbar.getByRole('slider', { name: 'Timeline zoom', exact: true });
+    const density = async () => {
+      const current = Number(await zoom.inputValue());
+      assert(Number.isFinite(current) && current > 0, 'Invalid Timeline density');
+      return current;
+    };
+    const fit = button('Fit timeline to width');
+    let beforeZoom;
+    for (const [direction, label, metric] of [
+      ['in', 'Zoom in', 'toBeGreaterThan'],
+      ['out', 'Zoom out', 'toBeLessThan'],
+    ]) {
+      await toolbarCase(
+        `zoom.${direction}`,
+        { direction, fitInactive: true },
+        async () => {
+          await fit.click();
+          if (direction === 'out') await button('Zoom in').click();
+          beforeZoom = await density();
+        },
+        async () => {
+          await button(label).click();
+          await expect.poll(density)[metric](beforeZoom);
+          const current = await density();
+          return {
+            direction: current > beforeZoom ? 'in' : 'out',
+            fitInactive: (await fit.getAttribute('aria-pressed')) === 'false',
+          };
+        },
+      );
+    }
+    let fittedDensity;
+    await toolbarCase(
+      'zoom.fit',
+      { fitActive: true, fittedDensityRestored: true },
+      async () => {
+        await fit.click();
+        fittedDensity = await density();
+        await button('Zoom in').click();
+        await expect.poll(density).toBeGreaterThan(fittedDensity);
+        await expect(fit).toHaveAttribute('aria-pressed', 'false');
+      },
+      async () => {
+        await fit.click();
+        await expect.poll(density).toBe(fittedDensity);
+        return {
+          fitActive: (await fit.getAttribute('aria-pressed')) === 'true',
+          fittedDensityRestored: (await density()) === fittedDensity,
+        };
+      },
+    );
+  } finally {
+    await toolbarPage.context().close();
+  }
 
   const clipPage = await openControlPage();
   try {

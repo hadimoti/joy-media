@@ -134,8 +134,7 @@ export function reconcileSourceControls(rows, states) {
   return { sourceCandidates, runtimeControls: controls };
 }
 
-// These catalog entries explicitly feed buildClipContextMenu. The other
-// timeline registrations must not borrow a same-named toolbar operation.
+// These catalog entries explicitly feed buildClipContextMenu.
 export const TIMELINE_CLIP_COMMAND_LABELS = Object.freeze({
   'tool.split': 'Split at playhead',
   'clip.copy': 'Copy clip',
@@ -146,6 +145,47 @@ export const TIMELINE_CLIP_COMMAND_LABELS = Object.freeze({
   'clip.reverse': 'Reverse clip',
   'clip.setRate': 'Set playback rate…',
 });
+
+export const TIMELINE_TOOLBAR_VARIANT = 'timeline-toolbar-pointer';
+
+// Each route must match its actual JSX handler as well as its visible label.
+const TIMELINE_TOOLBAR_ROUTES = {
+  'playback.toggle': [['Play', 'Pause'], '{onTogglePlayback}'],
+  'playback.back1s': [['Back one second'], '{() => onSeek(Math.max(0, playheadUs - 1_000_000))}'],
+  'playback.forward1s': [
+    ['Forward one second'],
+    '{() => onSeek(Math.min(timelineDurationUs, playheadUs + 1_000_000))}',
+  ],
+  'track.addVideo': [['Add video track'], "{() => addTrack('visual')}"],
+  'marker.add': [
+    ['Add marker at playhead'],
+    '{() => onAddMarker(playheadUs, nextTimelineMarkerLabel(markers))}',
+  ],
+  'tool.select': [
+    ['Select tool'],
+    '{() => { setEditTool(undefined); setSelectToolActive((active) => { if (active) return false; setSplitToolActive(false); return true; }); }}',
+  ],
+  'tool.snapping': [['Snapping enabled', 'Snapping disabled'], '{handleToggleSnapping}'],
+  'clip.paste': [['Paste clip'], '{handlePaste}'],
+  'zoom.out': [['Zoom out'], '{() => applyZoom(viewport.pixelsPerSecond / 1.25)}'],
+  'zoom.in': [['Zoom in'], '{() => applyZoom(viewport.pixelsPerSecond * 1.25)}'],
+  'zoom.fit': [['Fit timeline to width'], '{fitToWidth}'],
+};
+
+function isTimelineToolbarControl(command, row, trace) {
+  if (!Object.hasOwn(TIMELINE_TOOLBAR_ROUTES, command)) return false;
+  const [labels, handler] = TIMELINE_TOOLBAR_ROUTES[command];
+  return (
+    row.path === 'apps/editor-web/src/TimelinePanel.tsx' &&
+    row.tag === 'button' &&
+    row.props?.onClick === handler &&
+    trace.handler === 'onClick' &&
+    trace.timelineToolbar === true &&
+    labels.includes(trace.name) &&
+    row.names?.['aria-label']?.some(({ kind, text }) => kind === 'exact' && text === trace.name) ===
+      true
+  );
+}
 
 export const CLIP_JOURNAL_VARIANT = 'clip-journal-undo-redo';
 
@@ -247,7 +287,9 @@ export function isSourceAction(registration, row, trace, variant) {
         variant === 'track-journal-undo' && isTrackDocumentControl(registration.target, row, trace)
       );
     case 'timeline-command':
-      return isClipContextLeaf(row, trace, registration.target);
+      return variant === TIMELINE_TOOLBAR_VARIANT
+        ? isTimelineToolbarControl(registration.target, row, trace)
+        : isClipContextLeaf(row, trace, registration.target);
     case 'workspace-preset':
       return (
         row.path === 'apps/editor-web/src/WorkspaceSwitcher.tsx' &&
