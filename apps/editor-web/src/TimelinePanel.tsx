@@ -1073,7 +1073,7 @@ function TimelineClip({
           <TimelineElementGlyph kind={elementKind} />
         </span>
       )}
-      {missingName !== undefined && (
+      {missingName !== undefined && (onRelinkMissing === undefined || !('assetId' in clip)) && (
         <span className="timeline-clip-missing-badge" aria-hidden="true">
           !
         </span>

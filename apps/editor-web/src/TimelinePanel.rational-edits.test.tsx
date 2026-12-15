@@ -59,7 +59,7 @@ function fixture(): SpikeProject {
     id: 'edit01-t4-ui',
   };
   const video = withClips(base, 'track-0', [
-    makeVideoClip('a', 0, frame(30), { assetId: 'asset-intro' }),
+    makeVideoClip('a', 0, frame(30), { assetId: 'asset-intro', sourceInUs: 0 }),
     makeVideoClip('b', frame(30), frame(60) - frame(30), {
       assetId: 'asset-product',
       sourceInUs: frame(100),
@@ -104,6 +104,7 @@ async function mount() {
     root?.render(
       <TimelinePanel
         project={session.timelineProject}
+        visualProject={session.visualProject}
         playheadUs={0}
         playing={false}
         selectedIds={[]}
@@ -159,6 +160,45 @@ const clips = (project: SpikeProject) =>
   Object.fromEntries(project.compositions.root!.tracks[0]!.clips.map((clip) => [clip.id, clip]));
 
 describe('EDIT-01-T4 rational edits from timeline pointer gestures', () => {
+  it('Alt+Shift drags the middle clip between adjacent clips as one undoable slide', async () => {
+    const { session, opened, toast, host } = await mount();
+    const beforeVisual = session.visualProject;
+    const clipB = host.querySelector<HTMLElement>('[data-clip-id="b"]')!;
+    await drag(clipB, clipB, PX_PER_SECOND / 4, { altKey: true, shiftKey: true });
+    expect(toast).not.toHaveBeenCalled();
+    expect(session.historyEntries.map(({ label }) => label)).toEqual(['Document', 'Slide edit']);
+    expect(clips(session.timelineProject)).toMatchObject({
+      a: { startUs: 0, durationUs: frame(36), sourceInUs: 0 },
+      b: { startUs: frame(36), durationUs: frame(66) - frame(36), sourceInUs: frame(100) },
+      c: {
+        startUs: frame(66),
+        durationUs: frame(90) - frame(66),
+        sourceInUs: frame(200) + frame(66) - frame(60),
+      },
+    });
+    const after = session.timelineProject;
+    const afterVisual = session.visualProject;
+    session.undo();
+    expect(session.timelineProject).toEqual(opened);
+    expect(session.visualProject).toEqual(beforeVisual);
+    session.redo();
+    expect(session.timelineProject).toEqual(after);
+    expect(session.visualProject).toEqual(afterVisual);
+  });
+
+  it('refuses a slip before the source start without changing the paired project or history', async () => {
+    const { session, opened, toast, host } = await mount();
+    const visual = session.visualProject;
+    const revision = session.projectRevisionId;
+    const history = session.historyEntries;
+    const clipA = host.querySelector<HTMLElement>('[data-clip-id="a"]')!;
+    await drag(clipA, clipA, -PX_PER_SECOND / 2, { altKey: true });
+    expect(toast).toHaveBeenCalled();
+    expect(session.timelineProject).toBe(opened);
+    expect(session.visualProject).toBe(visual);
+    expect(session.projectRevisionId).toBe(revision);
+    expect(session.historyEntries).toEqual(history);
+  });
   it('Shift-dragging a trim handle ripples on the 24000/1001 grid as one shared history step', async () => {
     const { session, opened, toast, host } = await mount();
     const clipB = host.querySelector<HTMLElement>('[data-clip-id="b"]')!;

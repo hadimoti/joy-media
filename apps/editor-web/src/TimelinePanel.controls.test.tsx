@@ -360,15 +360,13 @@ describe('TimelinePanel toolbar and track controls', () => {
     'keeps the editable 3D $edge trim paired through normal Timeline controls ($key)',
     async ({ edge, key, startUs, durationUs, commandTypes }) => {
       const values = new Map<string, string>();
-      const session = new EditorSession(
-        {
-          getItem: (id) => values.get(id) ?? null,
-          setItem: (id, value) => void values.set(id, value),
-          removeItem: (id) => void values.delete(id),
-        },
-        emptySpikeProject({ trackCount: 1, durationUs: 10 * SECOND_US }),
-        INITIAL_EDITOR_PROJECT,
-      );
+      const storage = {
+        getItem: (id: string) => values.get(id) ?? null,
+        setItem: (id: string, value: string) => void values.set(id, value),
+        removeItem: (id: string) => void values.delete(id),
+      };
+      const seed = emptySpikeProject({ trackCount: 1, durationUs: 10 * SECOND_US });
+      const session = new EditorSession(storage, seed, INITIAL_EDITOR_PROJECT);
       const scene = buildPresetSceneDocument('studio-pedestal', { sceneId: 'timeline-trim-scene' });
       const placement = addEditableSceneClipWithUndo(session, {
         scene,
@@ -389,7 +387,27 @@ describe('TimelinePanel toolbar and track controls', () => {
         kind: 'image',
         descriptor: { mimeType: 'application/vnd.joy.scene+json' },
       });
+      expect(beforeProject.visualObjects[placement.objectId]).toMatchObject({
+        kind: 'image',
+        assetId: clip.assetId,
+      });
       expect(canTrimStill(beforeTimeline, beforeProject, clip)).toBe(true);
+      expect(
+        canTrimStill(
+          beforeTimeline,
+          {
+            ...beforeProject,
+            visualObjects: {
+              ...beforeProject.visualObjects,
+              [placement.objectId]: {
+                ...beforeProject.visualObjects[placement.objectId]!,
+                assetId: 'other',
+              },
+            },
+          },
+          clip,
+        ),
+      ).toBe(false);
       mounted = await mount({
         customProject: beforeTimeline,
         visualProject: beforeProject,
@@ -439,6 +457,10 @@ describe('TimelinePanel toolbar and track controls', () => {
       session.redo();
       expect(session.timelineProject).toEqual(afterTimeline);
       expect(session.visualProject).toEqual(afterProject);
+      const reopened = new EditorSession(storage, seed, INITIAL_EDITOR_PROJECT);
+      expect(reopened.timelineProject).toEqual(afterTimeline);
+      // JSON persistence normalizes signed zero in the preset meshes.
+      expect(reopened.visualProject).toEqual(JSON.parse(JSON.stringify(afterProject)));
     },
   );
 
@@ -763,6 +785,7 @@ describe('TimelinePanel toolbar and track controls', () => {
     ) as HTMLButtonElement | null;
     expect(button).not.toBeNull();
     expect(node.contains(button)).toBe(false);
+    expect(node.querySelector('.timeline-clip-missing-badge')).toBeNull();
     expect(button!.closest('[role="button"]')).toBeNull();
     expect(button!.getAttribute('aria-label')).toContain('Relink');
     button!.focus();
@@ -781,6 +804,7 @@ describe('TimelinePanel toolbar and track controls', () => {
       onRelinkMissing: relink,
     });
     expect(mounted.container.querySelector('button[data-relink-asset-id]')).toBeNull();
+    expect(mounted.container.querySelector('.timeline-clip-missing-badge')).not.toBeNull();
   });
 
   it('shows effective Deck solo, including an explicit false over Creative and Classic', async () => {
