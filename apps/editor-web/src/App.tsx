@@ -889,6 +889,7 @@ import {
   type DestinationContext,
   type DestinationRequest,
 } from './destination-routing.js';
+import { TimelineSurfaceAnchors } from './timeline-surface-anchors.js';
 import { AdjustmentLayersPanel } from './AdjustmentLayersPanel.js';
 import {
   isAdjustmentTargetKind,
@@ -7808,6 +7809,12 @@ function EditorWorkspace({
     [readProjectAudio, reconcileSelection, reconcileWorkerResultOperations, session],
   );
   const [destinationGeneration] = useState(() => globalThis.crypto.randomUUID());
+  const [timelineAnchors] = useState(
+    () => new TimelineSurfaceAnchors(projectId, destinationGeneration),
+  );
+  const [timelineVisits] = useState(
+    () => new WeakMap<ReturnType<typeof appAgentPresenceStore.getState>, DestinationRequest>(),
+  );
   const readDestinationContext = useCallback(
     (): DestinationContext => ({
       active: importOwnerRef.current.active,
@@ -7819,6 +7826,17 @@ function EditorWorkspace({
       selectedIds: stateRef.current.selectedIds,
     }),
     [destinationGeneration, projectId, session],
+  );
+  const resolveTimelineAnchor = useCallback(
+    (root: ParentNode | null) => {
+      const visible = dockviewApiRef.current?.getPanel('timeline')?.api.isVisible;
+      return timelineAnchors.resolve(
+        visible ? root : null,
+        readDestinationContext(),
+        timelineVisits.get(appAgentPresenceStore.getState()),
+      );
+    },
+    [readDestinationContext, timelineAnchors, timelineVisits],
   );
   const resolvePanelDestination = useCallback(
     (input: string | DestinationRequest) => {
@@ -11389,6 +11407,19 @@ function EditorWorkspace({
       )
         pendingWorkbenchFollow.current = undefined;
       if (activatePanel(request) === undefined) return false;
+      // Automatic events carry no occurrence path. Only an explicit Show Target
+      // can bind an entity to the owner's current occurrence and presence state.
+      if (!automatic && route.dockPanelId === 'timeline') {
+        const state = appAgentPresenceStore.getState();
+        if (
+          state.status === 'active' &&
+          state.targetSurface === 'timeline' &&
+          agentTargetIdentity(state.targets[0]) === agentTargetIdentity(target)
+        )
+          timelineVisits.set(state, request);
+        else timelineVisits.delete(state);
+        timelineAnchors.invalidate();
+      }
       if (route.dockPanelId === 'inspector' && route.sectionId !== undefined) {
         const tab = route.sectionId;
         setInspectorTabRequest((current) => ({ tab, serial: (current?.serial ?? 0) + 1 }));
@@ -11398,7 +11429,14 @@ function EditorWorkspace({
       }
       return true;
     },
-    [activatePanel, issueAgentPanelCommand, readDestinationContext, resolvePanelDestination],
+    [
+      activatePanel,
+      issueAgentPanelCommand,
+      readDestinationContext,
+      resolvePanelDestination,
+      timelineAnchors,
+      timelineVisits,
+    ],
   );
   const revealAgentPresenceSurface = useCallback(
     (surface: JoyAgentRunTargetSurface, target?: JoyAgentTarget) => {
@@ -13625,6 +13663,7 @@ function EditorWorkspace({
         selectedObjectId === undefined ? undefined : visualProject.visualObjects[selectedObjectId];
       return (
         <TimelinePanel
+          surfaceAnchors={timelineAnchors}
           project={context.timelineProject}
           elementKinds={timelineElementKinds}
           transitions={visualProject.transitions ?? []}
@@ -15457,6 +15496,8 @@ function EditorWorkspace({
           <Suspense fallback={null}>
             <LazyAgentPresenceOverlay
               store={appAgentPresenceStore}
+              resolveTimeline={resolveTimelineAnchor}
+              subscribeTimeline={timelineAnchors.subscribe}
               onRevealSurface={revealAgentPresenceSurface}
             />
           </Suspense>

@@ -34,6 +34,10 @@ import { JoyMovingLogoMark } from './JoyCodeProcessingIcon.js';
 import type { JoyAgentRunTargetSurface } from './joy-agent/run-events.js';
 
 export interface AgentPresenceOverlayProps {
+  readonly resolveTimeline?: (
+    root: ParentNode | null,
+  ) => ReturnType<typeof resolveSemanticSurfaceAnchor>;
+  readonly subscribeTimeline?: (listener: () => void) => () => void;
   readonly store?: AgentPresenceStore;
   readonly rootRef?: RefObject<HTMLElement | null>;
   readonly onRevealSurface?: (surface: JoyAgentRunTargetSurface, target?: JoyAgentTarget) => void;
@@ -86,6 +90,8 @@ export function AgentPresenceOverlay({
   store: storeProp,
   rootRef,
   onRevealSurface,
+  resolveTimeline,
+  subscribeTimeline,
 }: AgentPresenceOverlayProps) {
   const contextStore = useAgentPresenceStore();
   const store = storeProp ?? contextStore;
@@ -125,6 +131,13 @@ export function AgentPresenceOverlay({
     if (rootRef?.current) return rootRef.current;
     return typeof document !== 'undefined' ? document.body : null;
   }, [rootRef]);
+  const sampleSurface = useCallback(
+    (root: ParentNode | null, surface: JoyAgentRunTargetSurface) =>
+      surface === 'timeline' && resolveTimeline
+        ? resolveTimeline(root)
+        : resolveSemanticSurfaceAnchor(root, surface),
+    [resolveTimeline],
+  );
 
   const cancelAsyncWork = useCallback(() => {
     const cur = internalsRef.current;
@@ -396,14 +409,14 @@ export function AgentPresenceOverlay({
       cur.surface = targetSurface;
 
       if (state.status === 'active' && targetSurface !== 'composer') {
-        const directCheck = resolveSemanticSurfaceAnchor(root, targetSurface);
+        const directCheck = sampleSurface(root, targetSurface);
         if (!directCheck.verified) {
           const waitBudgetMs =
             onRevealSurface !== undefined ? AGENT_PRESENCE_TIMING.REVEAL_POLL_TIMEOUT_MS : 48;
           cur.revealTimerId = window.setTimeout(() => {
             if (!activeSampleIsCurrent()) return;
             cur.revealTimerId = undefined;
-            const retry = resolveSemanticSurfaceAnchor(resolveRoot(), targetSurface);
+            const retry = sampleSurface(resolveRoot(), targetSurface);
             if (!retry.verified) {
               recordDiagnosticOnce(state, targetSurface, retry.diagnosticCode, retry.reason);
             }
@@ -442,7 +455,7 @@ export function AgentPresenceOverlay({
         cur.revealTimerId = undefined;
       }
       if (!activeSampleIsCurrent()) return;
-      const resolved = resolveSemanticSurfaceAnchor(root, targetSurface);
+      const resolved = sampleSurface(root, targetSurface);
       if (resolved.verified) {
         if (
           cur.surface === targetSurface &&
@@ -479,7 +492,7 @@ export function AgentPresenceOverlay({
       const poll = () => {
         if (!activeSampleIsCurrent()) return;
         cur.revealTimerId = undefined;
-        const retry = resolveSemanticSurfaceAnchor(resolveRoot(), targetSurface);
+        const retry = sampleSurface(resolveRoot(), targetSurface);
         if (retry.verified) {
           startFlightTo(targetSurface, retry.anchor, false);
           return;
@@ -514,6 +527,7 @@ export function AgentPresenceOverlay({
     cancelAsyncWork,
     discardAnchor,
     onRevealSurface,
+    sampleSurface,
     recordDiagnosticOnce,
     reducedMotion,
     resolveRoot,
@@ -541,7 +555,7 @@ export function AgentPresenceOverlay({
       const reduced = reducedMotionRef.current;
       const surface = reduced || !active ? 'composer' : (latest.targetSurface ?? 'composer');
       if (active && !reduced && cur.surface !== surface) return;
-      const resolved = resolveSemanticSurfaceAnchor(resolveRoot(), surface);
+      const resolved = sampleSurface(resolveRoot(), surface);
       if (!resolved.verified) {
         discardAnchor(reduced);
         if (cur.phase === 'returning') {
@@ -581,15 +595,32 @@ export function AgentPresenceOverlay({
       }
     };
 
+    // Sample after Dockview finishes reparenting, never midway through a React commit.
+    let frame: number | undefined;
+    const unsubscribe =
+      state.status === 'active' && state.targetSurface === 'timeline'
+        ? subscribeTimeline?.(() => {
+            if (frame === undefined)
+              frame = window.requestAnimationFrame(() => {
+                frame = undefined;
+                resample();
+              });
+          })
+        : undefined;
     window.addEventListener('resize', resample, { passive: true });
     window.addEventListener('scroll', resample, { capture: true, passive: true });
     return () => {
       window.removeEventListener('resize', resample);
+      unsubscribe?.();
+      if (frame !== undefined) window.cancelAnimationFrame(frame);
       window.removeEventListener('scroll', resample, true);
     };
   }, [
     discardAnchor,
     resolveRoot,
+    subscribeTimeline,
+    state.targetSurface,
+    sampleSurface,
     scheduleHandoff,
     startFlightTo,
     state.runId,

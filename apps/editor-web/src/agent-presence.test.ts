@@ -11,6 +11,7 @@ import {
   type JoyAgentPresenceEvent,
 } from './agent-presence.js';
 import { AgentPresenceOverlay } from './AgentPresenceOverlay.js';
+import { TimelineSurfaceAnchors } from './timeline-surface-anchors.js';
 import {
   anchorPointForSurface,
   resolveSemanticSurfaceAnchor,
@@ -338,7 +339,11 @@ describe('AgentPresenceOverlay live flight & workspace fidelity (AI-03-T2)', () 
     vi.unstubAllGlobals();
   });
 
-  function mountOverlay(fixture: ReturnType<typeof makeWorkspaceFixture>, reducedMotion = false) {
+  function mountOverlay(
+    fixture: ReturnType<typeof makeWorkspaceFixture>,
+    reducedMotion = false,
+    anchors?: TimelineSurfaceAnchors,
+  ) {
     vi.stubGlobal(
       'matchMedia',
       vi.fn(() => ({
@@ -358,12 +363,54 @@ describe('AgentPresenceOverlay live flight & workspace fidelity (AI-03-T2)', () 
           store,
           rootRef: { current: fixture.container },
           onRevealSurface: fixture.revealSurface,
+          ...(anchors && {
+            subscribeTimeline: anchors.subscribe,
+            resolveTimeline: (root: ParentNode | null) =>
+              anchors.resolve(root, {
+                active: true,
+                projectId: 'p',
+                generationId: 'g',
+                compositionId: 'c',
+                revisionId: 'r',
+                occurrencePath: [],
+                selectedIds: [],
+              }),
+          }),
         }),
       );
     });
     const overlay = () => fixture.container.querySelector<HTMLElement>('.joy-presence-overlay');
     return { store, overlay };
   }
+
+  it('resamples a registered Timeline after a dock swap and ignores an unregistered copy', () => {
+    vi.useFakeTimers();
+    const fixture = makeWorkspaceFixture();
+    const panel = fixture.container.querySelector<HTMLElement>('.timeline-panel')!;
+    const anchors = new TimelineSurfaceAnchors('p', 'g');
+    const location = { compositionId: 'c', occurrencePath: [] };
+    const retire = anchors.register(panel, location);
+    const { store, overlay } = mountOverlay(fixture, false, anchors);
+    fixture.composerInput.focus();
+    act(() => {
+      store.beginRun('run-1', 4);
+      store.dispatch(event({ seq: 1, targetSurface: 'timeline' }));
+    });
+    act(() => vi.advanceTimersByTime(640));
+    expect(Number(overlay()?.dataset.presenceX)).toBeCloseTo(480, 0);
+    act(() => {
+      retire();
+      vi.advanceTimersByTime(64);
+    });
+    expect(overlay()?.dataset.presenceX).toBeUndefined();
+    fixture.rects.timeline.left += 90;
+    act(() => {
+      anchors.register(panel, location);
+      vi.advanceTimersByTime(640);
+    });
+    expect(Number(overlay()?.dataset.presenceX)).toBeCloseTo(570, 0);
+    expect(document.activeElement).toBe(fixture.composerInput);
+  });
 
   it.each([false, true])(
     'retires unverified coordinates and recovers on scroll (reduced motion %s)',

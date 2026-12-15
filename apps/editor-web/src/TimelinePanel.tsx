@@ -2,6 +2,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -9,6 +10,7 @@ import {
   type PointerEvent,
 } from 'react';
 import './designer-ui-polish.css';
+import type { TimelineSurfaceAnchors } from './timeline-surface-anchors.js';
 import {
   buildRulerTicks,
   applyFrameTrim,
@@ -1261,6 +1263,7 @@ export function TimelinePanel({
   onSnappingChange,
   agentPreview,
   agentPreviewSurfaceVisible = true,
+  surfaceAnchors,
   onAgentPreviewRendered,
 }: {
   readonly project: SpikeProject;
@@ -1385,6 +1388,7 @@ export function TimelinePanel({
     | undefined;
   /** Dockview confirms this mounted panel is actually visible to the owner. */
   readonly agentPreviewSurfaceVisible?: boolean;
+  readonly surfaceAnchors?: TimelineSurfaceAnchors;
   /** Called after this mounted timeline surface has committed an immutable preview bundle. */
   readonly onAgentPreviewRendered?: (runId: string, bundleVersion: number) => void;
 }) {
@@ -1492,6 +1496,14 @@ export function TimelinePanel({
       ? project.rootCompositionId
       : requestedCompositionId;
   const composition = project.compositions[activeCompositionId];
+  useLayoutEffect(() => {
+    const panel = pointerDndRootRef.current;
+    if (!panel || !agentPreviewSurfaceVisible) return;
+    return surfaceAnchors?.register(panel, {
+      compositionId: activeCompositionId,
+      occurrencePath: instancePath,
+    });
+  }, [surfaceAnchors, agentPreviewSurfaceVisible, activeCompositionId, instancePath]);
   if (composition === undefined) throw new Error('timeline root composition is unavailable');
   const isCompoundView = activeCompositionId !== project.rootCompositionId;
   const canPlayTimeline = composition.tracks.some((track) => track.clips.length > 0);
@@ -1749,6 +1761,7 @@ export function TimelinePanel({
     const measure = () => {
       const width = panel.clientWidth;
       if (width > 0) setPanelWidthPx(width);
+      surfaceAnchors?.invalidate();
     };
     if (typeof ResizeObserver === 'undefined') {
       measure();
@@ -1758,7 +1771,11 @@ export function TimelinePanel({
     const observer = new ResizeObserver(measure);
     observer.observe(panel);
     return () => observer.disconnect();
-  }, []);
+  }, [surfaceAnchors]);
+
+  useLayoutEffect(() => {
+    surfaceAnchors?.invalidate();
+  }, [surfaceAnchors, composition, viewport.pixelsPerSecond, trackGutterWidthPx]);
 
   useEffect(() => {
     if (!playing || autoFit) return;
