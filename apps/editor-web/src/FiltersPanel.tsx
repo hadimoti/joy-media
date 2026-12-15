@@ -139,6 +139,7 @@ export function FiltersPanel({
         </button>
       }
       search={{
+        inline: true,
         value: query,
         onChange: (next) => setLibraryQuery(next, librarySearch),
         placeholder: 'Search filters…',

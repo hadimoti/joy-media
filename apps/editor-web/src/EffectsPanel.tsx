@@ -258,6 +258,7 @@ export function EffectsPanel({
         </>
       }
       search={{
+        inline: true,
         value: query,
         onChange: (next) => setLibraryQuery(next, librarySearch),
         placeholder: 'Search effects…',

@@ -62,12 +62,13 @@ export interface PanelShellProps {
   readonly leadingActions?: ReactNode;
   /** Icon buttons for the header's inline end. Order: create · favourites · filter. */
   readonly actions?: ReactNode;
-  /** Renders the ⌕ toggle and the collapsible field when provided. */
+  /** Search collapses behind a toggle unless the panel requests an inline toolbar. */
   readonly search?:
     | {
         readonly value: string;
         readonly onChange: (next: string) => void;
         readonly placeholder?: string | undefined;
+        readonly inline?: boolean;
       }
     | undefined;
   readonly tabs?: readonly PanelTabSpec[] | undefined;
@@ -160,6 +161,10 @@ function PanelSectionTab({
   );
 }
 
+function PanelToolbar({ children }: { readonly children: ReactNode }) {
+  return <div className="panel-toolbar">{children}</div>;
+}
+
 export function PanelShell({
   title,
   className,
@@ -211,6 +216,26 @@ export function PanelShell({
         ))
       : null;
 
+  const inlineSearch = search?.inline && !hideHeader && !tabsInHeader;
+  const searchField = search !== undefined && (
+    <div className="joy-panel-search" id={`${searchFieldId}-wrap`}>
+      <input
+        id={searchFieldId}
+        ref={searchInputRef}
+        type="search"
+        role="searchbox"
+        placeholder={search.placeholder ?? 'Search…'}
+        aria-label={`Search ${title}`}
+        aria-controls={`${searchFieldId}-results`}
+        data-release-observer-search={title === 'Effects' ? 'true' : undefined}
+        value={search.value}
+        onChange={(event) => search.onChange(event.currentTarget.value)}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape' && !event.nativeEvent.isComposing) closeSearch();
+        }}
+      />
+    </div>
+  );
   const hasHeaderActions =
     leadingActions !== undefined || actions !== undefined || search !== undefined;
 
@@ -225,60 +250,51 @@ export function PanelShell({
         effectivePanelId !== undefined && panelPresence.active ? panelPresence.phase : undefined
       }
     >
-      {!hideHeader && (tabsInHeader || hasHeaderActions) && (
-        <div className="joy-panel-header">
-          {leadingActions !== undefined && (
-            <div className="joy-panel-leading-actions">{leadingActions}</div>
-          )}
-          {tabsInHeader && tabButtons !== null ? (
-            <div
-              className="joy-panel-tabs joy-panel-tabs-in-header"
-              role="tablist"
-              aria-label={`${title} sections`}
-            >
-              {tabButtons}
-            </div>
-          ) : !tabsInHeader ? (
-            <span className="sr-only">{title}</span>
-          ) : null}
-          <div className="joy-panel-actions">
-            {actions}
-            {search !== undefined && (
-              <button
-                type="button"
-                className="icon-button"
-                aria-label={searchOpen ? `Close ${title} search` : `Search ${title}`}
-                title={searchOpen ? 'Close search' : 'Search'}
-                aria-expanded={searchOpen}
-                aria-controls={searchFieldId}
-                onClick={() => (searchOpen ? closeSearch() : setSearchOpen(true))}
-              >
-                <SearchIcon />
-              </button>
+      {inlineSearch ? (
+        <PanelToolbar>
+          {leadingActions}
+          {searchField}
+          {actions}
+        </PanelToolbar>
+      ) : (
+        !hideHeader &&
+        (tabsInHeader || hasHeaderActions) && (
+          <div className="joy-panel-header">
+            {leadingActions !== undefined && (
+              <div className="joy-panel-leading-actions">{leadingActions}</div>
             )}
+            {tabsInHeader && tabButtons !== null ? (
+              <div
+                className="joy-panel-tabs joy-panel-tabs-in-header"
+                role="tablist"
+                aria-label={`${title} sections`}
+              >
+                {tabButtons}
+              </div>
+            ) : !tabsInHeader ? (
+              <span className="sr-only">{title}</span>
+            ) : null}
+            <div className="joy-panel-actions">
+              {actions}
+              {search !== undefined && (
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label={searchOpen ? `Close ${title} search` : `Search ${title}`}
+                  title={searchOpen ? 'Close search' : 'Search'}
+                  aria-expanded={searchOpen}
+                  aria-controls={searchFieldId}
+                  onClick={() => (searchOpen ? closeSearch() : setSearchOpen(true))}
+                >
+                  <SearchIcon />
+                </button>
+              )}
+            </div>
           </div>
-        </div>
+        )
       )}
 
-      {search !== undefined && searchOpen && (
-        <div className="joy-panel-search" id={`${searchFieldId}-wrap`}>
-          <input
-            id={searchFieldId}
-            ref={searchInputRef}
-            type="search"
-            role="searchbox"
-            placeholder={search.placeholder ?? 'Search…'}
-            aria-label={`Search ${title}`}
-            aria-controls={`${searchFieldId}-results`}
-            data-release-observer-search={title === 'Effects' ? 'true' : undefined}
-            value={search.value}
-            onChange={(event) => search.onChange(event.currentTarget.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Escape') closeSearch();
-            }}
-          />
-        </div>
-      )}
+      {!inlineSearch && searchOpen && searchField}
 
       {!tabsInHeader && tabButtons !== null && (
         <div className="joy-panel-tabs" role="tablist" aria-label={`${title} sections`}>

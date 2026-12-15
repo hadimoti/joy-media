@@ -14,6 +14,25 @@ describe('PanelShell header actions', () => {
     expect(markup).toContain('aria-label="Effects"');
   });
 
+  it('places inline search and actions together without a duplicate search toggle', () => {
+    const markup = renderToStaticMarkup(
+      <PanelShell
+        title="Effects"
+        search={{ inline: true, value: 'blur', onChange: () => undefined }}
+        actions={<button>Add</button>}
+      >
+        Results
+      </PanelShell>,
+    );
+    expect(markup).toContain('class="panel-toolbar"');
+    expect(markup).not.toContain('class="joy-panel-header"');
+    expect(markup).toContain('aria-controls="effects-panel-search-results"');
+    expect(markup).toContain('id="effects-panel-search-results"');
+    expect(markup).toContain('value="blur"');
+    expect(markup.match(/<button/g)).toHaveLength(1);
+    expect(markup.indexOf('role="searchbox"')).toBeLessThan(markup.indexOf('>Add</button>'));
+  });
+
   it('places leading actions before the centered title and trailing actions after it', () => {
     const markup = renderToStaticMarkup(
       <PanelShell

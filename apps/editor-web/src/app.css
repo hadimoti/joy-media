@@ -269,7 +269,86 @@ input[type='checkbox']:focus-visible:not([data-joy-pointer-focus]) {
   color: var(--joy-accent);
 }
 
-/* Search stays collapsed until the ⌕ toggle asks for it. */
+/* Compact panels keep search and actions on one line above the scroll viewport. */
+.joy-panel-root:has(> .panel-toolbar) {
+  padding: 0;
+  gap: 0;
+}
+.library-panel:has(> .panel-toolbar) > .joy-panel-body {
+  scrollbar-gutter: auto;
+}
+.library-panel:has(> .panel-toolbar) .library-browser-main {
+  scrollbar-gutter: stable;
+}
+.panel-toolbar {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  flex: 0 0 34px;
+  min-width: 0;
+  padding: 4px 8px;
+  gap: 4px;
+}
+.panel-toolbar .joy-panel-search {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.panel-toolbar .joy-panel-search input {
+  width: 100%;
+  height: 26px;
+}
+.panel-toolbar > .icon-button {
+  flex: 0 0 26px;
+  width: 26px;
+  height: 26px;
+  min-width: 26px;
+  min-height: 26px;
+}
+.section-accordion {
+  min-width: 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+.section-accordion-heading {
+  margin: 0;
+}
+.section-accordion-trigger {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--joy-text);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: start;
+  cursor: pointer;
+}
+.section-accordion-chevron {
+  flex: none;
+  transition: transform 120ms ease;
+}
+.section-accordion-trigger[aria-expanded='true'] .section-accordion-chevron {
+  transform: rotate(90deg);
+}
+.section-accordion-title {
+  min-width: 0;
+}
+.section-accordion-summary {
+  margin-inline-start: auto;
+  color: var(--joy-text-secondary);
+}
+.section-accordion-content[hidden] {
+  display: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .section-accordion-chevron {
+    transition: none;
+  }
+}
+
+/* Panels with a collapsible search show the input after the toggle is pressed. */
 .joy-panel-search {
   display: flex;
   gap: var(--space-1);
