@@ -130,6 +130,30 @@ describe('compact field whole-group sheet state', () => {
     );
   }
 
+  it('reserves the same width for narrow and wide digits in a tabular input', () => {
+    const context = document.createElement('canvas').getContext('2d')!;
+    vi.spyOn(context, 'measureText').mockImplementation(
+      (text) =>
+        ({
+          width: [...text].reduce((sum, ch) => sum + (ch === '1' ? 4 : 8), 0),
+        }) as TextMetrics,
+    );
+    const minimum = (value: string) => {
+      renderGroup(
+        <input
+          id="axis-0"
+          type="number"
+          style={{ fontVariantNumeric: 'tabular-nums' }}
+          value={value}
+          readOnly
+        />,
+        1,
+      );
+      return container.querySelector<HTMLElement>('.compact-field-group')!.dataset.compactMinWidth;
+    };
+    expect(minimum('11111111')).toBe(minimum('00000000'));
+  });
+
   it('keeps a triplet as one full row, using all option labels for its minimum', () => {
     renderGroup();
     const group = container.querySelector<HTMLElement>('.compact-field-group')!;

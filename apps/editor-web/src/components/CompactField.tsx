@@ -78,9 +78,14 @@ const px = (value: string) => Number.parseFloat(value) || 0;
 
 function textWidth(text: string, element: Element, context: CanvasRenderingContext2D): number {
   const style = getComputedStyle(element);
+  // Canvas omits CSS numeric variants. Measure tabular digits with the font's
+  // zero advance (the CSS ch unit) so runs of narrow digits still fit.
+  const sample = style.fontVariantNumeric?.includes('tabular-nums')
+    ? text.replace(/[0-9]/gu, '0')
+    : text;
   context.font = style.font || `${style.fontSize} ${style.fontFamily}`;
   return (
-    context.measureText(text).width +
+    context.measureText(sample).width +
     Math.max(0, Array.from(text).length - 1) * px(style.letterSpacing)
   );
 }
